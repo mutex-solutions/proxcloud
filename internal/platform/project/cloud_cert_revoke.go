@@ -152,7 +152,7 @@ func lbSettled(lb *loadBalancer, gens map[string]int) bool {
 }
 
 // certMayServe are the places of a project that may still serve a certificate they do not name any more: those that were not seen
-// with what they are to serve now. No list of what a listener named before is kept, since the hash of what an appliance runs says it.
+// with what they are to serve now. Compare the config of every surviving appliance, not the pair's last applied hash.
 func (h *Handler) certMayServe(ctx context.Context, projectID string) (out []lbCertPlace, err error) {
 	var certs []lbCertificate
 	if err := h.lbCerts.Find(ctx, pgdoc.M{"projectId": projectID}, &certs); err != nil {
@@ -172,7 +172,14 @@ func (h *Handler) certMayServe(ctx context.Context, projectID string) (out []lbC
 	}
 	for i := range rows {
 		lb, err := lbOfRow(&rows[i])
-		if err != nil || lb.Cluster != nil { // a cluster's balancer serves the cluster's certificates, never a project's
+		if err != nil {
+			continue
+		}
+		// Secrets have neither project owners nor generations. Older uploads
+		// have only the owners, even while an appliance still serves them.
+		if lb.Cluster != nil && len(lbClusterCertUsers(lb)) == 0 && !slices.ContainsFunc(lb.Appliances, func(a lbAppliance) bool {
+			return a.State != lbAppGone && len(a.CertGenerations) != 0
+		}) {
 			continue
 		}
 		lbNowFiles(lb, byID)

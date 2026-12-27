@@ -151,7 +151,7 @@ on("GET /project/:pid/certificate-options", () => ({
       help: "A token needs two rights at Cloudflare, for the domain it is for: Zone, DNS, Edit and Zone, Zone, Read. Make it for one domain alone. The Global API Key is not taken: it opens the whole account" }] }],
     ...(hooks().__mockIssuing ? {
       authorities: [{ id: "letsencrypt", name: "Let's Encrypt", public: true }, { id: "test", name: "Test authority", public: false }],
-      clusterAnnotation: "proxcloud.io/lb-certificate",
+      clusterAnnotation: "proxcloud.io/lb-certificate", clustersToUpdate: ["old-shop"],
     } : {}),
   },
 }))

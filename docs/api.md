@@ -1005,7 +1005,9 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   company. **No route returns the token.**
   - `GET /api/v1/project/{id}/certificate-options`: `providers`, each with `id`, `name` and the `fields` of its form (today
     `cloudflare` alone), and `authorities`, each with `id`, `name` and `public` (`false`: no client trusts its certificates).
-    Without `authorities` the site gets no certificates by itself.
+    Without `authorities` the site gets no certificates by itself. Where available, `clusterAnnotation` is
+    `proxcloud.io/lb-certificate` and `clustersToUpdate` lists this project's cluster ids still on protocol 1.
+    Those controllers do not forward the annotation.
   - `GET /api/v1/project/{id}/dns-credentials`: a list of `id`, `name`, `provider`, `createdAt`, `checkedAt`, `problem`
     (why Cloudflare refused the token at the last check, or at a write for a certificate; such a token is not used until it is
     replaced or checked again), `pending` and `leftover` (below) and `zones`: every domain the token
@@ -1987,8 +1989,12 @@ before its first call) next to the portal's own (`protocol`), and the cluster's 
 `balancer` its status, appliances, each Service's address and state, and the listeners with their protocol; absent
 before the first Service). A `controllerProtocol` below `protocol` is the controller of an earlier release: it gets
 no UDP port served and none of its annotations but `proxcloud.io/lb-proxy-protocol` read, until the cluster is moved
-to the provider's chart. `certificates` (absent without one) are the certificates the cluster's Services end TLS
-with: `id` is what a listener's `certificates` names, `secret` the Secret as `namespace/name`, then `subject`,
+to the provider's chart. `balancer.cluster.projectCerts` maps each project certificate id on the desired listeners to its Services as
+`namespace/name`. Each `balancer.appliances[].tlsBindings` maps `ServiceUID:port` to the TLS file names that appliance
+last confirmed. Only project certificates include `ids` and `service`. Secret bindings contain only `files`.
+`pendingProjectCerts` lists additional Services by certificate id when a reload has no reply.
+Neither confirmed nor pending certificates can be deleted while an appliance may still serve them. `certificates` lists certificates from Secrets only:
+`id` is what a listener's `certificates` names, `secret` the Secret as `namespace/name`, then `subject`,
 `dnsNames`, `notBefore`, `notAfter` and the public `fingerprint`; never a key. `data` is `null` when the cluster has no
 controller, or when it is a cluster of another Kubernetes provider. The tenant has the same as the cluster action
 `GET_LOAD_BALANCER` on `POST /api/v1/project/{pid}/cloud/{id}/action` (`{"result": ...}`, `null` without a

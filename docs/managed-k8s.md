@@ -1927,7 +1927,11 @@ call for its own cluster, and minting it again rotates it.
   port in mode tcp of the accepted workers on the node port: a TCP check for policy Cluster, an HTTP check on
   `healthCheckNodePort` for Local, PROXY v2 when annotated. Idle connections are cut after an hour (a tenant's own
   balancer keeps 60 s): MetalLB, which the product balancer replaces, has no idle timeout. The config stays within
-  45 KiB: the newest Service that does not fit is refused `TooLarge`. A repeated PUT takes no second address.
+  45 KiB, and the pair holds 16 certificates. Room goes first to every Service that serves, as it serves; then to
+  the changes of those Services; then to Services without an address, the oldest first. A change that does not fit
+  leaves its Service as it is served, with a `TooLarge` warning. A Service without an address that does not fit is
+  refused `TooLarge`. No change takes the listener or the address of another Service. A repeated PUT takes no
+  second address.
 - A Service gone from the state loses its listeners at once, and its address once no appliance holds it any more. The
   approved design kept an unreferenced address for a day; there is no grace here, because the state is always the
   cluster's whole list, and an address is not kept across a Service's delete and create.
@@ -2074,7 +2078,7 @@ second one of the `proxcloud-api` image: no image, tag or workflow of its own.
   takes a node out at the next turn, where Kubernetes' controller waits for another reason to sync. What was sent is the process's memory: a
   controller that starts takes every node it finds for a member, Ready or not, so a restart takes no member out of
   a balancer, and a node that joins in that very turn is sent before it is Ready. The oldest Service is sent first,
-  so a full balancer refuses the newest.
+  so a full balancer refuses the newest of the Services that have no address yet.
 - An owned Service gets the finalizer `proxcloud.io/load-balancer` before it is first sent. A Service deleted, turned
   into another type or of another class keeps it until a PUT without it is accepted, then loses it (and its address in
   the status); while the gateway cannot be reached it stays `Terminating`, as with any cloud controller.
@@ -2189,6 +2193,7 @@ read by the controller, because they need the tenant's API: the node selector (t
 | `node-selector` | `key=value, key` | only the nodes with every one of these labels are behind the Service; none = no member and `UnAvailableLoadBalancer`. Spaces around a term and around `=` are dropped. A term with `=` and no key (`=edge`) matches no node, so the Service has no member; an empty term (a trailing comma) is skipped. Before the controller of the release after v0.11.1 a term without a key was dropped, and a selector made only of such terms left every node behind the Service: such a Service has no member once the cluster's controller is updated |
 | `keep-address` | `true`, `false` | `true`: when the Service goes, its address stays the cluster's, for a Service that names it in `spec.loadBalancerIP` ("Keeping a Service's address" below). A cluster keeps 5 addresses at most; with 5 kept, `KeepAddressLimit` says that this one will be given back |
 | `internal` | `true`, `false` | `true` **refuses** the Service (`InternalNotSupported`): it never gets a public address |
+| `certificate` | one to four project certificate ids, separated by commas | end TLS on the balancer without putting the key in the cluster; use instead of `tls-secret` |
 | `tls-secret` | one to four names of Secrets, between commas | TLS ends on the balancer with the certificates of these `kubernetes.io/tls` Secrets of the Service's namespace; the first one answers a client that asks for no name |
 | `tls-ports` | TCP ports of the Service, between commas | only these ports end TLS; unset, every TCP port does. A list that cannot be read is not obeyed (`InvalidAnnotation`) and every TCP port ends TLS |
 | `backend-protocol` | `http`, `tcp` | what the nodes are spoken to in behind a port that ends TLS: HTTP with `X-Forwarded-For` and `X-Forwarded-Proto: https` (the default), or plain TCP |
@@ -2287,9 +2292,10 @@ purpose:
 5. **Other defaults.** A check every 3 s, 2 good checks up, 2 bad ones down, and an idle timeout of an hour;
    OCCM: 5 s, 3 s timeout, 1 up, 3 down, and 50 s. The annotations set OCCM's figures.
 6. **TLS.** OCCM's `default-tls-container-ref` names a container of its secret store, which does not exist here.
-   Here `proxcloud.io/lb-tls-secret` names `kubernetes.io/tls` Secrets of the Service's own namespace. OCCM turns
+   Here `proxcloud.io/lb-certificate` names project certificates, or `proxcloud.io/lb-tls-secret` names
+   `kubernetes.io/tls` Secrets of the Service's own namespace. OCCM turns
    every port of such a Service, UDP too, into a listener that ends TLS; here only TCP ports end TLS, all of them
-   or the ones `proxcloud.io/lb-tls-ports` names. Without the annotation a Service's TLS passes through a TCP port
+   or the ones `proxcloud.io/lb-tls-ports` names. Without either annotation TLS passes through a TCP port
    as before.
 7. **`proxy-protocol: "true"` is version 2**, as v0.11.0 shipped it; OCCM's `"true"` is version 1. A manifest that
    is renamed says `v1` to keep version 1.
@@ -2342,11 +2348,58 @@ otherwise.
 | `keep-floatingip` | `proxcloud.io/lb-keep-address` | at most 5 kept addresses a cluster; each is billed until it is released |
 | the internal-load-balancer annotation | `proxcloud.io/lb-internal` | `"true"` refuses the Service; left under OCCM's name the Service gets a public address |
 | `timeout-tcp-inspect` | none | nothing of a TCP stream is inspected here: leave it out |
-| `default-tls-container-ref` | none; `proxcloud.io/lb-tls-secret` does its work | the value is not a container reference but the name of a `kubernetes.io/tls` Secret in the Service's namespace: put the certificate there (difference 6) |
+| `default-tls-container-ref` | `proxcloud.io/lb-certificate` or `proxcloud.io/lb-tls-secret` | a project certificate id or a TLS Secret name, not a container reference (difference 6) |
 | `load-balancer-id`, `load-balancer-address` | none | no shared balancer; `spec.loadBalancerIP` is obeyed for an address the cluster keeps only (difference 9) |
 | the network, subnet, port, floating network and subnet, member subnet, class, flavor, availability zone, tag and hostname keys | none | the provider's `config.cluster.loadBalancer` decides these; leave them out |
 
 A key with "none" written under the product's prefix all the same is named in `AnnotationNotSupported`.
+
+#### TLS from a project certificate
+
+On **Certificates**, choose **In a cluster**. Copy the id into the Service's annotations.
+The Service must use the platform's public load balancer, not MetalLB. The protocol 2 controller
+(chart 0.1.19 or later) already forwards these annotations. No new controller or Secret is needed.
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: shop
+  annotations:
+    proxcloud.io/lb-certificate: "<certificate-id>"
+    proxcloud.io/lb-tls-ports: "443"
+spec:
+  type: LoadBalancer
+  selector: {app: shop}
+  ports:
+    - {name: http, port: 80, targetPort: 8080}
+    - {name: https, port: 443, targetPort: 8080}
+```
+
+Port 80 stays plain. Port 443 ends TLS on the pair and sends plain HTTP to the workers, or plain TCP
+with `proxcloud.io/lb-backend-protocol: tcp`. Without `lb-tls-ports`, all TCP ports end TLS.
+For a [Gateway](managed-k8s-gateway-api.md#tls-on-the-platform-load-balancer), put the annotations under
+`spec.infrastructure.annotations` and use an HTTP listener on 443.
+
+- **Scope:** anyone who can write Services can serve any certificate of the cluster's project by id.
+  The key goes to the appliances, never to the cluster. Consider this when teams share a project.
+- **Selection:** up to four distinct ids per Service, 16 certificates per cluster including Secrets.
+  The limit counts usable certificates and any the pair keeps for running Services. New Services take the remaining slots.
+  SNI selects the certificate. The first is the default. Renewals reach the pair without a Service edit.
+- **Errors:** a blank list, both certificate sources, or an id outside this project gives `InvalidCertificate`.
+  Unknown, deleted and other projects' ids get the same message. While a certificate is being issued, a new
+  Service waits without an address. A running Service keeps its address and existing TLS ports. A port
+  newly marked for TLS stays closed until the balancer can use the certificate. If the change would
+  exceed the config limit, that Service gets a `TooLarge` warning. Other Services keep their listeners.
+  If a portal-issued certificate expires, each appliance keeps the TLS files it last served on that port.
+  Clients may reject the expired certificate. Other Services can still change.
+- **Removal:** delete the annotation to pass TCP through again. An empty value does not detach TLS.
+  The portal refuses deletion while an admitted or waiting Service names the certificate, or an appliance still serves it.
+  A Service that was refused for lack of room does not reserve one.
+  The certificate list names the Service until the last appliance detaches it.
+- **Before rollback:** a portal before 0.18 ignores this annotation. Remove the public port or switch to a
+  working `lb-tls-secret` first. A protocol 1 controller also passes traffic through without TLS and gives
+  no warning about the annotation. Apply the cluster's **Platform update** before using it.
 
 #### TLS from a Service's Secret
 
@@ -2482,8 +2535,8 @@ Gateway (the add-on dialog says so too); its cluster action `GET_LOAD_BALANCER` 
 `GET /admin/service/{id}/k8s-clusters/{clusterId}/load-balancer` (`admin:service:read`) answer when the controller's
 credential was minted and last used (`lastSeenAt`, written at most once a minute), the protocol of `/lb/v1` the
 controller named at that call next to the portal's own (`controllerProtocol`, `protocol`; the gateway writes a
-changed one at once, so a bumped cluster reads right with its first call), the certificates the cluster's Services
-end TLS with (`certificates`: per row the id a listener names, the Secret, the subject, the names, both dates and
+changed one at once, so a bumped cluster reads right with its first call), the certificates from the cluster's Secrets
+(`certificates`: per row the id a listener names, the Secret, the subject, the names, both dates and
 the public fingerprint; nothing of a key and not the Secret's hash) and the cluster's balancer row
 (status, appliances, each Service's address and state, and the addresses the cluster keeps in `cluster.kept`;
 none before the first Service), `null` without a controller. The tenant's page lists the kept addresses with a

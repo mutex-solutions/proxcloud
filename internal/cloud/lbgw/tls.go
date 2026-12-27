@@ -1,7 +1,8 @@
 package lbgw
 
-// tls.go: TLS that ends on the balancer, with the certificate of a Secret the Service names.
+// tls.go: TLS that ends on the balancer, with project certificates or Secrets the Service names.
 //
+//	proxcloud.io/lb-certificate: id[,id]              certificates of the cluster's project, instead of Secrets
 //	proxcloud.io/lb-tls-secret: web-tls[,other-tls]   Secrets of type kubernetes.io/tls in the Service's namespace
 //	proxcloud.io/lb-tls-ports: "443,8443"             the TCP ports that end TLS (absent: every TCP port)
 //	proxcloud.io/lb-backend-protocol: tcp             members are spoken plain TCP (absent or http: HTTP)
@@ -34,12 +35,13 @@ import (
 
 const (
 	KnobTLSSecret       = "tls-secret"
+	KnobCertificate     = "certificate"
 	KnobTLSPorts        = "tls-ports"
 	KnobBackendProtocol = "backend-protocol"
 
 	// TLSSecretType is the one type of Secret a Service may name.
 	TLSSecretType = "kubernetes.io/tls"
-	// MaxServiceCerts is how many Secrets a Service names (the first one answers a client that asks for no name, the
+	// MaxServiceCerts is how many certificates a Service names (the first one answers a client that asks for no name, the
 	// others are chosen by the name the client asks for), MaxClusterCerts how many different certificates the
 	// Services of a cluster name together.
 	MaxServiceCerts = 4
@@ -50,7 +52,8 @@ const (
 	// its line ends and its field names.
 	maxCertBody = MaxClusterCerts * (MaxCertBundle + 2<<10)
 
-	ReasonInvalidCertificate = "InvalidCertificate"
+	ReasonInvalidCertificate    = "InvalidCertificate"
+	ReasonWaitingForCertificate = "WaitingForCertificate"
 	// ReasonTLSNotAvailable: the portal has no key to seal a certificate with, so it takes none.
 	ReasonTLSNotAvailable = "TLSNotAvailable"
 	// ReasonCertificateExpired: a certificate that is served and is past its last day.
@@ -108,8 +111,9 @@ func SecretHash(certificate, privateKey []byte) string {
 // annotation counts when it is there, whatever it holds: an empty value (a template that filled nothing in) still
 // marks ports that are meant for TLS, and CertProblem holds such a Service back.
 func WantsTLS(s *Service) bool {
-	_, set := s.Annotations[OwnPrefix+KnobTLSSecret]
-	return len(s.Certificates) > 0 || set
+	_, secret := s.Annotations[OwnPrefix+KnobTLSSecret]
+	_, project := s.Annotations[OwnPrefix+KnobCertificate]
+	return len(s.Certificates) > 0 || secret || project
 }
 
 // TLSSecretNames reads the value of proxcloud.io/lb-tls-secret: one to MaxServiceCerts names of Secrets, between
@@ -127,6 +131,29 @@ func TLSSecretNames(value string) (names []string, ok bool) {
 		names = append(names, n)
 	}
 	return names, len(names) <= MaxServiceCerts
+}
+
+// HasProjectCertificates includes malformed annotations: only the portal can
+// decide which previously accepted Service to retain in their place.
+func HasProjectCertificates(services []Service) bool {
+	return slices.ContainsFunc(services, func(s Service) bool {
+		_, ok := s.Annotations[OwnPrefix+KnobCertificate]
+		return ok
+	})
+}
+
+// CertificateIDs returns the project certificate ids in SNI order. They fit the
+// same bounded, comma-separated list as Secret names. CertProblem rejects a bad list.
+func CertificateIDs(s *Service) []string {
+	v, set := s.Annotations[OwnPrefix+KnobCertificate]
+	if !set {
+		return nil
+	}
+	ids, ok := TLSSecretNames(v)
+	if !ok {
+		return nil
+	}
+	return ids
 }
 
 // checkCertRefs is the gateway's check of the form of a Service's certificates.
@@ -150,6 +177,15 @@ func checkCertRefs(refs []CertRef) (reason, message string) {
 // Service asks for none.
 func CertProblem(s *Service) string {
 	name := OwnPrefix + KnobTLSSecret
+	if _, set := s.Annotations[OwnPrefix+KnobCertificate]; set {
+		if _, secret := s.Annotations[name]; secret || len(s.Certificates) != 0 {
+			return "Name a Secret or a certificate, not both"
+		}
+		if len(CertificateIDs(s)) == 0 {
+			return fmt.Sprintf("%s must name one to %d different certificate ids, separated by commas", OwnPrefix+KnobCertificate, MaxServiceCerts)
+		}
+		return ""
+	}
 	mustName := fmt.Sprintf("must name one to %d Secrets of the Service's namespace, by name, between commas", MaxServiceCerts)
 	if v, set := s.Annotations[name]; set && strings.TrimSpace(v) == "" {
 		return name + " is empty: it " + mustName // whatever the controller sent with it
@@ -217,5 +253,5 @@ func tlsOptions(s *Service, ann map[string]string, bad func(name, value, want st
 // EndsTLS: port p of Service s ends TLS on the balancer. Only a TCP port does, and only of a Service that came with
 // its certificates.
 func (o Options) EndsTLS(s *Service, p Port) bool {
-	return len(s.Certificates) > 0 && p.Protocol != "UDP" && (o.TLSPorts == nil || slices.Contains(o.TLSPorts, p.Port))
+	return (len(s.Certificates) > 0 || len(CertificateIDs(s)) > 0) && p.Protocol != "UDP" && (o.TLSPorts == nil || slices.Contains(o.TLSPorts, p.Port))
 }

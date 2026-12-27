@@ -19,6 +19,7 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
+	"github.com/mutex-solutions/proxcloud/internal/acme"
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/lbgw"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
@@ -146,7 +147,10 @@ func testLBClusterTLSFromSecret(t *testing.T) {
 
 	// The gateway, with what it audits; every answer it gave is kept.
 	var gwAudit []audit.AuditEvent
-	gw := &lbgw.Handler{Reg: store, Portal: h, Audit: func(ev audit.AuditEvent) { gwAudit = append(gwAudit, ev) }, Log: logger}
+	gateway := func() *lbgw.Handler {
+		return &lbgw.Handler{Reg: store, Portal: h, Audit: func(ev audit.AuditEvent) { gwAudit = append(gwAudit, ev) }, Log: logger}
+	}
+	gw := gateway()
 	var answers []string
 	put := func(req lbgw.Request) *lbgw.Answer {
 		t.Helper()
@@ -476,11 +480,11 @@ func testLBClusterTLSFromSecret(t *testing.T) {
 	// 8. Nobody else reaches the cluster's certificate. A project's listener cannot name it, the project holds no
 	// certificate, and another cluster that names the same Secret content is asked for it: it has a row of its own.
 	spec := pve.LBSpec{Listeners: []pve.LBListener{{Port: 443, Protocol: "https", Pool: "web", Certificates: []string{lbClusterCertID("c1", hashB)}}}}
-	if _, _, why, err := h.lbResolveCerts(ctx, "p1", &spec, true); err != nil || !strings.Contains(why, "not a certificate of this project") || len(certRows("p1")) != 0 {
+	if _, _, why, err := h.lbResolveCerts(ctx, "p1", nil, &spec, true); err != nil || !strings.Contains(why, "not a certificate of this project") || len(certRows("p1")) != 0 {
 		t.Fatalf("a project's listener naming the cluster's certificate: %q %v", why, err)
 	}
 	c2 := &lbgw.Credential{ID: "c2", ProjectID: "p1", ComputeServiceID: "svc", KubernetesServiceID: "k8s", NetworkID: "net-1", Vnet: "v1"}
-	if kept, _, held, need, err := h.lbClusterTLS(ctx, c2, []lbgw.Service{shop(named(hashB))}, nil); err != nil || !slices.Equal(need, []string{hashB}) || len(kept) != 0 || held["shop"].State != lbgw.StateBuilding {
+	if kept, held, need, err := h.lbClusterTLS(ctx, c2, []lbgw.Service{shop(named(hashB))}, nil, nil, nil); err != nil || !slices.Equal(need, []string{hashB}) || len(kept.Services) != 0 || held["shop"].State != lbgw.StateBuilding {
 		t.Fatalf("another cluster naming the same Secret content: need %v, kept %v, %+v %v", need, kept, held, err)
 	}
 	// A certificate past its last day is served, which is its owner's choice, and the Service says so.
@@ -489,7 +493,7 @@ func testLBClusterTLSFromSecret(t *testing.T) {
 	if err := certStore.Upsert(ctx, expired.ID, &expired); err != nil {
 		t.Fatal(err)
 	}
-	if kept, _, held, need, err := h.lbClusterTLS(ctx, c2, []lbgw.Service{shop(named(hashA))}, nil); err != nil || len(need) != 0 || len(kept) != 1 || held["shop"].State != "" ||
+	if kept, held, need, err := h.lbClusterTLS(ctx, c2, []lbgw.Service{shop(named(hashA))}, nil, nil, nil); err != nil || len(need) != 0 || len(kept.Services) != 1 || held["shop"].State != "" ||
 		!strings.Contains(event(held["shop"], lbgw.ReasonCertificateExpired), "expired on") {
 		t.Fatalf("an expired certificate: kept %v, %+v %v", kept, held, err)
 	}
@@ -499,8 +503,8 @@ func testLBClusterTLSFromSecret(t *testing.T) {
 	// 9. A portal without its key takes no certificate, asks for none, and gives such a Service no address.
 	noKey := &Handler{svc: h.svc, cloud: h.cloud, sdnLock: h.sdnLock, publicIPs: h.publicIPs, esSvc: h.esSvc, pveFlavors: h.pveFlavors, lbGW: store, pveFor: h.pveFor}
 	noKey.SetLBCertificates(certStore, nil)
-	kept, _, held, need, err := noKey.lbClusterTLS(ctx, c2, []lbgw.Service{shop(named(hashA))}, []lbgw.CertificateData{data(first)})
-	if st := held["shop"]; err != nil || len(need) != 0 || len(kept) != 0 || st.State != lbgw.StateRefused || st.Reason != lbgw.ReasonTLSNotAvailable || len(certRows(lbClusterCertOwner("c2"))) != 0 {
+	kept, held, need, err := noKey.lbClusterTLS(ctx, c2, []lbgw.Service{shop(named(hashA))}, []lbgw.CertificateData{data(first)}, nil, nil)
+	if st := held["shop"]; err != nil || len(need) != 0 || len(kept.Services) != 0 || st.State != lbgw.StateRefused || st.Reason != lbgw.ReasonTLSNotAvailable || len(certRows(lbClusterCertOwner("c2"))) != 0 {
 		t.Fatalf("a portal without its key: %+v, need %v, %v", st, need, err)
 	}
 
@@ -528,6 +532,486 @@ func testLBClusterTLSFromSecret(t *testing.T) {
 	f.mu.Unlock()
 	suspend(StatusEnabled)
 	f.set("301", func(g *lbGuest) { g.stopped = false })
+
+	// A protocol 2 controller sends only the annotations. Keep a Secret on another
+	// Service of the same pair throughout, including during the portal renewal.
+	t.Run("PortalCertificate", func(t *testing.T) {
+		const key = "proxcloud.io/lb-certificate"
+		gw = gateway() // the Secret requests above used most of the gateway's rate limit
+		x := &certFixture{t: t, f: f, h: h, proj: &Project{ID: "p1", Status: StatusEnabled}}
+		// An old portal saved unknown annotations. A pass before the next
+		// controller PUT must not use them or replace the existing Secret.
+		old := stored()
+		before := lbStateDigest(old)
+		old.Services[0].Annotations[key] = "unknown"
+		if err := store.PutState(ctx, old); err != nil || lbStateDigest(stored()) != before {
+			t.Fatalf("a pre-upgrade annotation changed the state: %v", err)
+		}
+		portal := shop()
+		portal.UID, portal.Name = "gateway", "gateway"
+		delete(portal.Annotations, "proxcloud.io/lb-tls-secret")
+		request := func(id string) lbgw.ServiceStatus {
+			t.Helper()
+			portal.Annotations[key] = id
+			a := put(lbgw.Request{Services: []lbgw.Service{shop(named(hashB)), plain, portal}})
+			if len(a.NeedCertificates) != 0 {
+				t.Fatal("the portal asked the cluster for its own certificate")
+			}
+			return status(a, portal.UID)
+		}
+		foreign, _, err := h.lbCertStore(ctx, "p2", "user", "foreign", first.Chain, first.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gone := x.upload("gone", first)
+		if _, err := h.lbCertRemove(ctx, "p1", gone.ID); err != nil {
+			t.Fatal(err)
+		}
+		var refused string
+		for _, id := range []string{strings.Repeat("0", 32), foreign.ID, gone.ID, lbClusterCertID("c1", hashB)} {
+			st := request(id)
+			if st.State != lbgw.StateRefused || st.Reason != lbgw.ReasonInvalidCertificate || st.Address != "" || st.Message == "" ||
+				(refused != "" && st.Message != refused) || len(stored().Services) != 2 {
+				t.Errorf("not a project certificate: %+v, want the same refusal as %q", st, refused)
+			}
+			refused = st.Message
+		}
+		order := &acme.Order{CertificateID: strings.Repeat("a", 32), Owner: "p1", Names: []string{"shop.example.org"}, KeyType: acme.KeyRSA}
+		pending := &lbCertificate{ID: order.CertificateID, ProjectID: order.Owner, Name: "waiting", Status: lbCertIssuing, ACME: certOrdered(order)}
+		if err := certStore.Upsert(ctx, pending.ID, pending); err != nil {
+			t.Fatal(err)
+		}
+		if st := request(pending.ID); st.State != lbgw.StateBuilding || st.Address != "" || !strings.Contains(st.Message, "waiting for the certificate") || len(stored().Services) != 2 {
+			t.Errorf("no address or plain port before issue: %+v", st)
+		}
+		inUse := func(id string) {
+			t.Helper()
+			if _, err := h.lbCertRemove(ctx, "p1", id); statusOf(err) != http.StatusConflict || !strings.Contains(err.Error(), "cluster c1, Service web/gateway") {
+				t.Fatalf("delete while named: %v", err)
+			}
+		}
+		inUse(pending.ID)
+		if _, _, err := h.certWatchPass(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.PublishCertificate(ctx, order, first.Chain, first.Key); err != nil {
+			t.Fatal(err)
+		}
+		cert := x.cert(order.CertificateID)
+		if st := request(cert.ID); len(st.Events) != 0 {
+			t.Errorf("project certificate: %+v", st)
+		}
+		inUse(cert.ID) // also before the pass finishes
+		lb := converge("project certificate and Secret", func(lb *loadBalancer) bool {
+			return lbClusterStatus(lb, portal.UID).State == lbgw.StateReady
+		})
+		addr := lbClusterStatus(lb, portal.UID).Address
+		if addr == "" || !strings.Contains(lbRender(lb), "bind "+addr+":443 ssl crt /etc/haproxy/certs/"+cert.File+".pem") ||
+			strings.Contains(lbRender(lb), addr+":80 ssl") || !strings.Contains(lbRender(lb), "bind "+vip+":443 ssl crt /etc/haproxy/certs/"+fileB+".pem") {
+			t.Fatalf("both sources on the pair:\n%s", lbRender(lb))
+		}
+		inUse(cert.ID)
+		if p := x.place(cert.ID); p.State != lbPlaceCurrent || p.Name != "cluster c1, Service web/gateway" {
+			t.Fatalf("mixed pair: %+v", p)
+		}
+		waiting := x.pending(strings.Repeat("b", 32), lbCertWaiting)
+		unreadable := x.upload("unreadable", unasked)
+		if _, err := certStore.SetByID(ctx, unreadable.ID, pgdoc.M{"keyId": "retired"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{waiting, foreign.ID, "", unreadable.ID} {
+			st := request(id)
+			if st.State != lbgw.StateReady || st.Address != addr || len(st.Events) == 0 || stored().Services[2].Annotations[key] != cert.ID {
+				t.Fatalf("the old certificate did not stay: %+v", st)
+			}
+		}
+		t.Run("NewTLSPorts", func(t *testing.T) {
+			// The plain Service waits for its first certificate. The gateway already
+			// ends TLS on 443 and now asks for TLS on both ports with a bad id.
+			ip := lbClusterStatus(lb, plain.UID).Address
+			pending, mixed := plain, portal
+			pending.Annotations = map[string]string{key: waiting}
+			mixed.Annotations = map[string]string{key: ""}
+			a := put(lbgw.Request{Services: []lbgw.Service{shop(named(hashB)), pending, mixed}})
+			if event(status(a, plain.UID), lbgw.ReasonWaitingForCertificate) == "" || event(status(a, portal.UID), lbgw.ReasonInvalidCertificate) == "" {
+				t.Fatalf("missing certificate warnings: %+v", a.Services)
+			}
+			got := converge("first TLS on port 80", func(lb *loadBalancer) bool { return lb.Status == lbStatusActive })
+			if lbClusterStatus(got, plain.UID).Address != ip || lbClusterStatus(got, portal.UID).Address != addr {
+				t.Error("a Service lost its address")
+			}
+			for _, app := range got.Appliances {
+				f.set(app.ServerID, func(g *lbGuest) {
+					if strings.Contains(g.loaded, "bind "+ip+":80") || strings.Contains(g.loaded, "bind "+addr+":80") ||
+						!strings.Contains(g.loaded, "bind "+addr+":443 ssl crt /etc/haproxy/certs/"+cert.File+".pem") || !strings.Contains(g.loaded, "bind "+vip+":80\n") {
+						t.Errorf("appliance %s must close only the two newly requested TLS ports", app.ServerID)
+					}
+				})
+			}
+			request(cert.ID)
+			converge("plain ports restored", func(lb *loadBalancer) bool { return strings.Contains(lbRender(lb), "bind "+ip+":80\n") })
+			// Switching from the project certificate to a Secret can also mark port 80 for TLS.
+			mixed.Annotations = map[string]string{"proxcloud.io/lb-tls-secret": "new"}
+			mixed.Certificates = []lbgw.CertRef{{Secret: "new", SHA256: hashA}}
+			a = put(lbgw.Request{Services: []lbgw.Service{shop(named(hashB)), plain, mixed}})
+			if kept := stored().Services[2]; !slices.Equal(a.NeedCertificates, []string{hashA}) || kept.Annotations[key] != cert.ID || len(kept.Ports) != 1 || kept.Ports[0].Port != 443 {
+				t.Errorf("waiting for the Secret left a plain port or dropped TLS: %+v", kept)
+			}
+			request(cert.ID)
+		})
+		t.Run("UnusableReplacement", func(t *testing.T) {
+			ended := x.upload("ended", lbcerttest.New(t, lbcerttest.RSA(t, 2048), time.Now().Add(-time.Hour), "shop.example.org"))
+			ended.Issued, ended.CheckedAt = certOrdered(order), ended.CreatedAt
+			if err := certStore.Upsert(ctx, ended.ID, ended); err != nil {
+				t.Fatal(err)
+			}
+			// The same expired, portal-issued certificate on a new Service and a
+			// running one must not block a different Service's new backend.
+			portal.Annotations[key] = ended.ID
+			newService := portal
+			newService.UID, newService.Name = "new", "new"
+			plain.Ports[0].NodePort = 30082
+			a := put(lbgw.Request{Services: []lbgw.Service{shop(named(hashB)), plain, portal, newService}})
+			if st := status(a, newService.UID); st.State != lbgw.StateRefused || st.Reason != lbgw.ReasonInvalidCertificate || st.Address != "" {
+				t.Errorf("unusable first certificate: %+v", st)
+			}
+			if st := status(a, portal.UID); st.Address != addr || event(st, lbgw.ReasonInvalidCertificate) == "" || stored().Services[2].Annotations[key] != cert.ID {
+				t.Fatalf("unusable replacement displaced the served certificate: %+v", st)
+			}
+			lb := converge("unrelated Service updated", func(lb *loadBalancer) bool {
+				return lb.Status == lbStatusActive && lb.AppliedHash == lbAppliedHash(lb) && strings.Contains(lbRender(lb), ":30082")
+			})
+			for _, a := range lb.Appliances {
+				if a.HAProxyHash != lbHash(lbRender(lb)) || !x.serves(a.ServerID, cert) {
+					t.Fatalf("appliance %s did not keep the certificate and update the other Service", a.ServerID)
+				}
+			}
+		})
+		partialReload := func(t *testing.T, oldFile string, port int) {
+			t.Helper()
+			// The holder and standby confirmed different files before expiry.
+			replacement := x.upload(fmt.Sprintf("partial-%d", port), unasked)
+			replacement.Issued, replacement.CheckedAt = certOrdered(order), replacement.CreatedAt
+			if err := certStore.Upsert(ctx, replacement.ID, replacement); err != nil {
+				t.Fatal(err)
+			}
+			for _, a := range read().Appliances {
+				if a.HoldsVIP {
+					f.set(a.ServerID, func(g *lbGuest) { g.applyFails = "reload refused" })
+				}
+			}
+			request(replacement.ID)
+			before := converge("partial reload", func(lb *loadBalancer) bool {
+				return lb.Status == lbStatusError && x.serves("301", replacement) != x.serves("302", replacement)
+			})
+			if _, err := certStore.SetByID(ctx, replacement.ID, pgdoc.M{"notAfter": time.Now().Add(-time.Hour)}, nil); err != nil {
+				t.Fatal(err)
+			}
+			for _, a := range before.Appliances {
+				f.set(a.ServerID, func(g *lbGuest) { g.applyFails = "" })
+			}
+			plain.Ports[0].NodePort = port
+			backend := fmt.Sprintf(":%d", port)
+			request(replacement.ID)
+			lb := converge("partial expiry", func(lb *loadBalancer) bool { return strings.Contains(lbRender(lb), backend) })
+			if lbClusterStatus(lb, plain.UID).State != lbgw.StateReady {
+				t.Error("the outdated holder blocked an unrelated Service")
+			}
+			for _, a := range before.Appliances {
+				want := replacement.File
+				if a.HoldsVIP {
+					want = oldFile
+				}
+				f.set(a.ServerID, func(g *lbGuest) {
+					if !strings.Contains(g.loaded, backend) || !strings.Contains(g.loaded, "bind "+addr+":443 ssl crt /etc/haproxy/certs/"+want+".pem") {
+						t.Errorf("appliance %s did not update the backend beside its confirmed TLS binding", a.ServerID)
+					}
+				})
+			}
+			request(cert.ID)
+			converge("original certificate", func(lb *loadBalancer) bool {
+				return lb.Status == lbStatusActive && x.serves("301", cert) && x.serves("302", cert)
+			})
+		}
+		t.Run("ExpiresAfterPartialReload", func(t *testing.T) { partialReload(t, cert.File, 30084) })
+		t.Run("SecretToProjectPartialReload", func(t *testing.T) {
+			old := shop(named(hashB))
+			old.UID, old.Name = portal.UID, portal.Name
+			put(lbgw.Request{Services: []lbgw.Service{shop(named(hashB)), plain, old}})
+			lb := converge("gateway on a Secret", func(lb *loadBalancer) bool {
+				return lb.Status == lbStatusActive && strings.Contains(lbRender(lb), "bind "+addr+":443 ssl crt /etc/haproxy/certs/"+fileB+".pem")
+			})
+			if users := lbClusterCertUsers(lb); len(users) != 0 {
+				t.Error("a Secret was counted as a project certificate")
+			}
+			for _, a := range lb.Appliances {
+				if !slices.Equal(a.TLSBindings[portal.UID+":443"].Files, []string{fileB}) {
+					t.Error("missing confirmed Secret file")
+				}
+			}
+			// On the first change after upgrade only the old config hash is available.
+			if _, err := h.lbEdit(ctx, es, ext, func(lb *loadBalancer) {
+				for i := range lb.Appliances {
+					lb.Appliances[i].TLSBindings = nil
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			partialReload(t, fileB, 30085)
+		})
+		t.Run("ExpiresInService", func(t *testing.T) {
+			// Age the issued row after both appliances took it, not the replacement.
+			if _, err := certStore.SetByID(ctx, cert.ID, pgdoc.M{"notAfter": time.Now().Add(-time.Hour)}, nil); err != nil {
+				t.Fatal(err)
+			}
+			at := mark()
+			plain.Ports[0].NodePort = 30083
+			if st := request(cert.ID); st.Address != addr || event(st, lbgw.ReasonInvalidCertificate) == "" {
+				t.Errorf("expiry: %+v", st)
+			}
+			lb := converge("backend changed after expiry", func(lb *loadBalancer) bool { return strings.Contains(lbRender(lb), ":30083") })
+			for _, a := range lb.Appliances {
+				f.set(a.ServerID, func(g *lbGuest) {
+					if !strings.Contains(g.loaded, ":30083") || !strings.Contains(g.loaded, "bind "+addr+":443 ssl crt /etc/haproxy/certs/"+cert.File+".pem") {
+						t.Errorf("appliance %s did not update the backend beside the retained TLS listener", a.ServerID)
+					}
+				})
+			}
+			if writes := certWrites(at); len(writes) != 0 {
+				t.Errorf("expiry caused certificate writes: %v", writes)
+			}
+			if files, ok := h.lbApplyCerts(ctx, x.proj, lb); !ok || len(files) != 1 || files[0].Name != fileB {
+				t.Error("only the other Service's Secret may be sent after expiry")
+			}
+			if lbClusterStatus(lb, plain.UID).State != lbgw.StateReady || lbClusterStatus(lb, portal.UID).Address != addr {
+				t.Error("expiry held the unrelated Service or released the TLS address")
+			}
+		})
+		// No controller call from here until the new content has reached both appliances.
+		renewal := lbcerttest.New(t, lbcerttest.RSA(t, 2048), until, "shop.example.org")
+		keyLines = append(keyLines, strings.Split(renewal.Key, "\n")[2])
+		order.BaseGeneration = 1
+		if err := h.PublishCertificate(ctx, order, renewal.Chain, renewal.Key); err != nil || x.place(cert.ID).State == lbPlaceCurrent {
+			t.Fatalf("renewal before delivery: %v", err)
+		}
+		next, reloads := x.cert(cert.ID), x.reloads()
+		h.DeliverCertificates(ctx)
+		h.DeliverCertificates(ctx)
+		if p := x.place(cert.ID); p.State != lbPlaceCurrent || x.reloads() != reloads+2 || !x.serves("301", next) || !x.serves("302", next) {
+			t.Fatalf("one renewal per appliance: %+v, %d reloads", p, x.reloads()-reloads)
+		}
+		// An upload under the same id also reaches the pair immediately.
+		next = x.replace(cert.ID, first, 0)
+		h.lbCertDeliver(ctx, x.proj, cert.ID)
+		x.settle(cert.ID, lbPlaceCurrent)
+		if x.reloads() != reloads+4 || !x.serves("301", next) || !x.serves("302", next) {
+			t.Fatal("replacement did not reach both appliances once")
+		}
+		// Another id for the same file changes ownership without a reload.
+		next = x.upload("same-file", first)
+		request(next.ID)
+		lb = converge("new id, same file", func(lb *loadBalancer) bool {
+			return len(lb.Cluster.ProjectCerts[next.ID]) != 0 && lbClusterStatus(lb, portal.UID).State == lbgw.StateReady
+		})
+		if _, err := h.lbCertRemove(ctx, "p1", cert.ID); err != nil || x.reloads() != reloads+4 {
+			t.Fatalf("old id after switching without a reload: %v, %d reloads", err, x.reloads()-reloads-4)
+		}
+		stale := stored()
+		for _, a := range lb.Appliances {
+			f.set(a.ServerID, func(g *lbGuest) { g.applyFails = "reload refused" })
+		}
+		delete(portal.Annotations, key)
+		put(lbgw.Request{Services: []lbgw.Service{shop(named(hashB)), plain, portal}})
+		lb = converge("detach refused", func(lb *loadBalancer) bool {
+			return lb.Status == lbStatusError && !strings.Contains(lbRender(lb), next.File)
+		})
+		if !x.serves("301", next) || !x.serves("302", next) {
+			t.Fatal("failed detach did not leave both appliances serving the certificate")
+		}
+		detaching := func() {
+			t.Helper()
+			inUse(next.ID)
+			v, err := h.lbCertAnswer(ctx, x.proj, next.ID)
+			if err != nil || !slices.Equal(v.UsedBy, []string{"cluster c1, Service web/gateway"}) || len(v.Places) != 1 ||
+				v.Places[0].State == lbPlaceCurrent || !strings.Contains(v.Places[0].Reason, "still") {
+				t.Errorf("certificate while detaching: %+v, %v", v, err)
+			}
+		}
+		detaching()
+		// Let the standby detach. The holder alone still protects the certificate.
+		for _, a := range lb.Appliances {
+			if !a.HoldsVIP {
+				f.set(a.ServerID, func(g *lbGuest) { g.applyFails = "" })
+			}
+		}
+		converge("one appliance detached", func(*loadBalancer) bool { return x.serves("301", next) != x.serves("302", next) })
+		detaching()
+		for _, a := range lb.Appliances {
+			f.set(a.ServerID, func(g *lbGuest) { g.applyFails = "" })
+		}
+		lb = converge("annotation removed", func(lb *loadBalancer) bool {
+			return lb.Status == lbStatusActive && !x.serves("301", next) && !x.serves("302", next)
+		})
+		if !strings.Contains(lbRender(lb), "bind "+addr+":443\n") || !strings.Contains(lbRender(lb), fileB) {
+			t.Fatalf("TCP passthrough beside the Secret:\n%s", lbRender(lb))
+		}
+		if _, _, err := h.lbClusterApply(ctx, es, x.proj, ext, stale); err == nil || strings.Contains(lbRender(read()), next.File) {
+			t.Fatal("a late pass restored the removed certificate")
+		}
+		if v, err := h.lbCertAnswer(ctx, x.proj, next.ID); err != nil || len(v.Places)+len(v.UsedBy) != 0 {
+			t.Fatalf("certificate after detach: %+v, %v", v, err)
+		}
+		if _, err := h.lbCertRemove(ctx, "p1", next.ID); err != nil {
+			t.Fatal(err)
+		}
+
+		t.Run("LostReloadResponse", func(t *testing.T) {
+			lost := x.upload("lost", unasked)
+			for _, app := range lb.Appliances {
+				f.set(app.ServerID, func(g *lbGuest) { g.loseReload = true })
+			}
+			request(lost.ID)
+			converge("reload without a reply", func(*loadBalancer) bool { return x.serves("301", lost) || x.serves("302", lost) })
+			delete(portal.Annotations, key)
+			put(lbgw.Request{Services: []lbgw.Service{shop(named(hashB)), plain, portal}})
+			got := converge("unconfirmed detach", func(lb *loadBalancer) bool { return !strings.Contains(lbRender(lb), lost.File) })
+			if !x.serves("301", lost) && !x.serves("302", lost) {
+				t.Fatal("the fixture did not leave a guest serving the certificate")
+			}
+			for _, app := range got.Appliances {
+				if _, confirmed := app.TLSBindings[portal.UID+":443"]; confirmed {
+					t.Error("a lost response must not confirm the new binding")
+				}
+			}
+			if v, err := h.lbCertAnswer(ctx, x.proj, lost.ID); err != nil || !slices.Equal(v.UsedBy, []string{"cluster c1, Service web/gateway"}) || len(v.Places) != 1 || v.Places[0].State == lbPlaceCurrent {
+				t.Errorf("missing unconfirmed binding: %+v, %v", v, err)
+			}
+			if _, err := h.lbCertRemove(ctx, "p1", lost.ID); statusOf(err) != http.StatusConflict {
+				t.Errorf("delete while a guest still serves the certificate: %v", err)
+			}
+			for _, app := range got.Appliances {
+				f.set(app.ServerID, func(g *lbGuest) { g.agentDown, g.loseReload = false, false })
+			}
+			converge("detach confirmed", func(lb *loadBalancer) bool {
+				return lb.Status == lbStatusActive && !x.serves("301", lost) && !x.serves("302", lost)
+			})
+			if _, err := h.lbCertRemove(ctx, "p1", lost.ID); err != nil {
+				t.Fatal(err)
+			}
+		})
+
+		t.Run("SharedLimit", func(t *testing.T) {
+			if _, err := db.C("project").SetByID(ctx, "p1", pgdoc.M{"quota": pgdoc.M{"floatingIps": 8}}, nil); err != nil {
+				t.Fatal(err)
+			}
+			// One Secret and fifteen project ids. The same id on another Service costs no slot.
+			var ids []string
+			for i := range lbgw.MaxClusterCerts {
+				ids = append(ids, x.upload(fmt.Sprintf("limit-%d", i), first).ID)
+			}
+			tls := func(name string, ids ...string) lbgw.Service {
+				s := portal
+				s.UID, s.Name, s.Annotations = name, name, map[string]string{key: strings.Join(ids, ",")}
+				return s
+			}
+			full := []lbgw.Service{plain, shop(named(hashB)), tls("a", ids[:4]...), tls("b", ids[4:8]...), tls("c", ids[8:12]...), tls("d", ids[12:15]...)}
+			put(lbgw.Request{Services: full})
+			lb := converge("sixteen certificates", func(lb *loadBalancer) bool { return lbClusterStatus(lb, "d").State == lbgw.StateReady })
+			before := slices.Clone(lb.VIPs)
+			full[0].Annotations = map[string]string{key: ids[15]}
+			if a := put(lbgw.Request{Services: full}); event(status(a, plain.UID), lbgw.ReasonTooLarge) == "" || len(stored().Services[0].Ports) != 0 {
+				t.Errorf("a seventeenth certificate left a plaintext listener: %+v", status(a, plain.UID))
+			}
+			full[0].Annotations = map[string]string{key: "unknown"}
+			for _, extra := range [][]lbgw.Service{nil, {tls("extra", ids[15]), tls("shared", ids[0])}} {
+				if len(extra) > 0 {
+					full[2] = tls("a", "unknown") // its four retained ids must still count
+				}
+				a := put(lbgw.Request{Services: append(extra, full...)})
+				if event(status(a, plain.UID), lbgw.ReasonInvalidCertificate) == "" ||
+					status(a, "d").Address != lbClusterStatus(lb, "d").Address {
+					t.Errorf("invalid id displaced a running Service: %+v", a.Services)
+				}
+				if len(extra) > 0 && (event(status(a, "a"), lbgw.ReasonInvalidCertificate) == "" || status(a, "extra").Reason != lbgw.ReasonTooLarge || status(a, "shared").State == lbgw.StateRefused) {
+					t.Errorf("only the additional id should be refused: %+v", a.Services)
+				}
+				got := converge("limit", func(lb *loadBalancer) bool { return lb.Status == lbStatusActive })
+				if len(got.VIPs) < len(before) || !slices.Equal(got.VIPs[:len(before)], before) || len(got.Cluster.ProjectCerts) != 15 ||
+					!strings.Contains(lbRender(got), "bind "+lbClusterStatus(lb, "d").Address+":443 ssl") {
+					t.Fatalf("at the limit: addresses %v, want %v; %d project ids", got.VIPs, before, len(got.Cluster.ProjectCerts))
+				}
+			}
+		})
+		configLimit := func(t *testing.T, addPorts bool) {
+			t.Helper()
+			gw = gateway()
+			nodes = nil
+			for i, addr := range reserved[:14] {
+				nodes = append(nodes, lbgw.Node{Name: fmt.Sprintf("worker-%d", i), Address: addr})
+			}
+			services := []lbgw.Service{{UID: "first", Name: "first", Namespace: "web"}, {UID: "second", Name: "second", Namespace: "web"}}
+			for i := range services {
+				for j := range lbgw.MaxPorts {
+					services[i].Ports = append(services[i].Ports, lbgw.Port{Protocol: "TCP", Port: 8000 + j, NodePort: 30000 + i*100 + j})
+				}
+			}
+			// In the same request as the TLS change, four workers join or the
+			// second Service adds four ports. Both need room on the pair.
+			workers, initial := nodes, slices.Clone(services)
+			if addPorts {
+				initial[1].Ports = initial[1].Ports[:lbgw.MaxPorts-4]
+			} else {
+				nodes = workers[:10]
+			}
+			put(lbgw.Request{Services: initial})
+			before := converge("two running Services", func(lb *loadBalancer) bool { return lbClusterStatus(lb, "second").State == lbgw.StateReady })
+			nodes = workers
+			ids := []string{}
+			for i := range lbgw.MaxServiceCerts {
+				ids = append(ids, x.upload(fmt.Sprintf("config-%t-%d", addPorts, i), first).ID)
+			}
+			// Four certificates do not fit. One fits, and must then stay in place
+			// when the same four are requested again.
+			steps := []struct{ ask, want, peer int }{{4, 0, lbgw.MaxPorts}, {1, 1, lbgw.MaxPorts}, {4, 1, lbgw.MaxPorts}}
+			if addPorts {
+				// Two changes ask for the same room, and the first Service is the older one: its four
+				// certificates fit beside what the second serves, and the second's four ports wait.
+				steps[0].want, steps[0].peer = 4, lbgw.MaxPorts-4
+			}
+			for _, tc := range steps {
+				services[0].Annotations = map[string]string{key: strings.Join(ids[:tc.ask], ",")}
+				a := put(lbgw.Request{Services: services})
+				got := converge("TLS at the config limit", func(lb *loadBalancer) bool { return lb.Status == lbStatusActive })
+				config := lbRender(got)
+				warned := event(status(a, "first"), lbgw.ReasonTooLarge) != ""
+				binds := min(tc.want, 1) * lbgw.MaxPorts
+				if !slices.Equal(got.VIPs, before.VIPs) || len(got.Cluster.Releasing) != 0 || warned != (tc.ask > tc.want) ||
+					(event(status(a, "second"), lbgw.ReasonTooLarge) != "") != (tc.peer < lbgw.MaxPorts) ||
+					lbClusterStatus(got, "second").State != lbgw.StateReady || strings.Count(config, "bind "+before.VIPs[1]+":") != tc.peer ||
+					len(got.Cluster.ProjectCerts) != tc.want || strings.Count(config, "bind "+before.VIPs[0]+":") != binds || strings.Count(config, " ssl crt ") != binds {
+					t.Fatalf("TLS expansion %+v: %d bytes before, %d after, addresses %v -> %v, Services %+v", tc, len(lbRender(before)), len(config), before.VIPs, got.VIPs, a.Services)
+				}
+			}
+			t.Run("ProjectToSecrets", func(t *testing.T) {
+				// Only the source changes. The other Service and the workers stay put.
+				before := read()
+				names := []string{"one", "two", "three", "four"}
+				uploads := []lbgw.CertificateData{data(second), data(first), data(unasked), data(renewal)}
+				services[0].Annotations = map[string]string{"proxcloud.io/lb-tls-secret": strings.Join(names, ",")}
+				for i, up := range uploads {
+					services[0].Certificates = append(services[0].Certificates, lbgw.CertRef{Secret: names[i], SHA256: hash(up)})
+				}
+				a := put(lbgw.Request{Services: services, CertificateData: uploads})
+				got := converge("oversized switch to Secrets", func(lb *loadBalancer) bool { return lb.Status == lbStatusActive })
+				if event(status(a, "first"), lbgw.ReasonTooLarge) == "" || len(status(a, "second").Events) != 0 ||
+					stored().Services[0].Annotations[key] != ids[0] || !slices.Equal(got.VIPs, before.VIPs) || lbRender(got) != lbRender(before) {
+					t.Fatalf("switch to Secrets: addresses %v -> %v, Services %+v", before.VIPs, got.VIPs, a.Services)
+				}
+			})
+		}
+		t.Run("ConfigLimit", func(t *testing.T) { configLimit(t, false) })
+		t.Run("ConfigLimitPeerEdit", func(t *testing.T) { configLimit(t, true) })
+	})
 
 	// 10. Nothing but the sealed blob and the appliances' certificate files holds a key. The audit writes its events in
 	// the background: the two certificates taken and the one refused.
@@ -605,7 +1089,7 @@ func testLBClusterTLSFromSecret(t *testing.T) {
 	}
 	api := lbgw.Service{UID: "api", Namespace: "web", Name: "api", ExternalTrafficPolicy: "Cluster", Certificates: []lbgw.CertRef{{Secret: "api-tls", SHA256: hashB}},
 		Ports: []lbgw.Port{{Protocol: "TCP", Port: 8443, NodePort: 30843}}, Annotations: map[string]string{"proxcloud.io/lb-tls-secret": "api-tls"}}
-	kept, _, held, _, err = h.lbClusterTLS(ctx, c3, []lbgw.Service{shop(lbgw.CertRef{Secret: "shop-tls", Problem: lbgw.CertNotFound}), api}, []lbgw.CertificateData{data(second)})
+	kept, held, _, err = h.lbClusterTLS(ctx, c3, []lbgw.Service{shop(lbgw.CertRef{Secret: "shop-tls", Problem: lbgw.CertNotFound}), api}, []lbgw.CertificateData{data(second)}, nil, nil)
 	var left []string
 	for _, row := range certRows(lbClusterCertOwner("c3")) {
 		left = append(left, row.SecretHash)
@@ -613,7 +1097,7 @@ func testLBClusterTLSFromSecret(t *testing.T) {
 	slices.Sort(left)
 	want := []string{hashA, hashB}
 	slices.Sort(want)
-	if err != nil || len(kept) != 2 || !slices.Equal(kept[0].Certificates, []lbgw.CertRef{named(hashA)}) || event(held["shop"], lbgw.ReasonInvalidCertificate) == "" || !slices.Equal(left, want) {
+	if err != nil || len(kept.Services) != 2 || !slices.Equal(kept.Services[0].Certificates, []lbgw.CertRef{named(hashA)}) || event(held["shop"], lbgw.ReasonInvalidCertificate) == "" || !slices.Equal(left, want) {
 		t.Fatalf("more rows than a cluster may leave: %d rows left, kept %+v, %+v %v", len(left), kept, held, err)
 	}
 	if err := h.lbDropState(ctx, "c3"); err != nil {
@@ -627,5 +1111,42 @@ func testLBClusterTLSFromSecret(t *testing.T) {
 	}
 	if st, _ := store.State(ctx, "c1"); st != nil || len(certRows(lbClusterCertOwner("c1"))) != 0 {
 		t.Fatalf("after the release: state %v, %d certificate rows", st != nil, len(certRows(lbClusterCertOwner("c1"))))
+	}
+}
+
+// A cluster that never used project certificates must not hold up a revocation.
+// But the last listener can have gone while an appliance still has its certificate.
+func TestLBCertificateAfterClusterDetach(t *testing.T) {
+	x := newCertFixture(t)
+	x.balancer("abc", "192.0.2.1")
+	confirmed := map[string]lbClusterBinding{"shop:443": {Service: "web/shop", IDs: []string{"shop"}}}
+	pending := map[string][]string{"shop": {"web/shop"}}
+	for _, tc := range []struct {
+		state   string
+		users   map[string]lbClusterBinding
+		pending map[string][]string
+		gens    map[string]int
+		used    bool
+	}{
+		{lbAppUp, nil, nil, nil, false},
+		{lbAppDown, map[string]lbClusterBinding{"shop:443": {Files: []string{"secret-file"}}}, nil, nil, false},
+		{lbAppUp, nil, nil, map[string]int{"shop": 1}, true},
+		{lbAppDown, confirmed, nil, nil, true}, // an upload from before generations
+		{lbAppDown, nil, pending, nil, true},
+		{lbAppGone, confirmed, pending, map[string]int{"shop": 1}, false},
+	} {
+		if _, err := x.h.lbEdit(t.Context(), x.es, "lb-abc", func(lb *loadBalancer) {
+			lb.Cluster = &lbCluster{ID: "c1"}
+			a := &lb.Appliances[0]
+			a.State, a.TLSBindings, a.PendingProjectCerts, a.CertGenerations = tc.state, tc.users, tc.pending, tc.gens
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if places, err := x.h.certMayServe(t.Context(), "p1"); err != nil || (len(places) != 0) != tc.used {
+			t.Errorf("revocation with %+v: %+v, %v", tc, places, err)
+		}
+		if used, err := x.h.lbCertsUsed(t.Context(), "p1"); err != nil || (len(used["shop"]) != 0) != (tc.used && (tc.users != nil || tc.pending != nil)) {
+			t.Errorf("delete with %+v: %+v, %v", tc, used, err)
+		}
 	}
 }
