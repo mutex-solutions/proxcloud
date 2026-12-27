@@ -407,7 +407,7 @@ host storage.
   enforces ([the chart's README](../deploy/charts/proxcloud-services-gateway/README.md#chunked-uploads)). From chart
   0.3.2 a refusal is an S3 error with a message; before, it was an HTML page.
   From chart 0.4.2, if the store sends no bytes for 12 s on a single-object GET or HEAD, the gateway tries once more
-  with the usual 60 s timeout, without shortening the time allowed for pauses in a download.
+  with the usual 60 s timeout, without shortening the time allowed for pauses in a download. The AWS SDKs get this second try from chart 0.5.1.
 - **Quota is fail-open** for a short window after a bucket is created and is not a billing guarantee.
 - **Settings cannot change on a built pair** except the certificate source and `pagesWithoutCookies`; the two claims cannot be enlarged.
   Invalid claim settings an earlier release stored stop new applies at validation ([Upgrade](#upgrade)).

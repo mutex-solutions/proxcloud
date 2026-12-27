@@ -151,8 +151,7 @@ func TestServicesGatewayMoveChangesOnlyTheConfig(t *testing.T) {
 			was, is := byKindName(t, helm, pinnedChart(t, o.Chart), c.Name, c.Namespace, values), byKindName(t, helm, local, c.Name, c.Namespace, values)
 			config, deployment := "ConfigMap/gateway-"+c.Name, "Deployment/gateway-"+c.Name
 			want := []string{config, deployment}
-			// 0.5.0 only adds tls.mode issuer to 0.4.2: with the settings here it renders the same.
-			if o.Chart.Version == "0.4.2" || strings.Contains(string(tree), "\nversion: "+o.Chart.Version+"\n") {
+			if strings.Contains(string(tree), "\nversion: "+o.Chart.Version+"\n") {
 				want = nil
 			}
 			if diff := differing(was, is); !slices.Equal(diff, want) || len(is) != len(was) {
@@ -181,8 +180,12 @@ func TestServicesGatewayMoveChangesOnlyTheConfig(t *testing.T) {
 					}
 				}
 			}
-			if images = slices.Compact(images); len(images) != 2 || !gatewayImagePinned(images[0]) || !gatewayImagePinned(images[1]) {
-				t.Fatalf("chart %s to the tree: images %v, want one pinned image in each chart, and another one", o.Chart.Version, images)
+			count := 2 // from 0.4.1 on the image is the tree's
+			if versionAtLeast(o.Chart.Version, "0.4.1") {
+				count = 1
+			}
+			if images = slices.Compact(images); len(images) != count || !gatewayImagePinned(images[0]) || !gatewayImagePinned(images[count-1]) {
+				t.Fatalf("chart %s to the tree: images %v, want one pinned image in each chart, %d in all", o.Chart.Version, images, count)
 			}
 			published[o.Chart.Version] = images[0]
 			if !sameJSON(was[deployment], is[deployment]) {

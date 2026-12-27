@@ -108,11 +108,12 @@ frontend tenant_https
   {{- end }}
 
   # No root, bucket list, request body or subresource (including multipart uploadId).
+  # x-id only names the operation: the AWS SDKs send ?x-id=GetObject with every object they read.
   acl object_path path -m reg ^/[^/]+/+[^/]
   acl read_query url -m reg '^[^?]*[?]?$'
   # Strip values up to the next raw '&' before decoding names. Keep '=' as the end of each name;
   # an encoded '=' inside a name must not create that marker. Never change the signed request.
-  acl read_query query,regsub(=[^&]*,=,g),regsub(%3D,!,gi),url_dec -m reg '^((^|&)(versionId|partNumber|(response|X-Amz)-[a-zA-Z0-9-]+)=)+$'
+  acl read_query query,regsub(=[^&]*,=,g),regsub(%3D,!,gi),url_dec -m reg '^((^|&)(versionId|partNumber|x-id|(response|X-Amz)-[a-zA-Z0-9-]+)=)+$'
   use_backend object_read if tenant_sni tenant_host { method GET HEAD } object_path read_query !{ req.hdr_val(content-length) gt 0 }
   use_backend tenant_s3 if tenant_sni tenant_host
 
