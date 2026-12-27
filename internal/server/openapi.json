@@ -192,6 +192,40 @@
      "disabledReason": {"const": "project_moved"}
     }
    },
+   "ServiceAccountRegistryToken": {
+    "type": "object",
+    "required": ["id", "kind", "serviceAccountId", "madeBy", "name", "hint", "createdAt", "projectId", "registryId", "push"],
+    "properties": {
+     "id": {"type": "string"},
+     "kind": {"const": "service_account"},
+     "serviceAccountId": {"type": "string"},
+     "madeBy": {"type": "string", "description": "Subject ID of the member who issued the credential."},
+     "name": {"minLength": 1, "type": "string", "maxLength": 100},
+     "hint": {"type": "string"},
+     "createdAt": {"type": "string", "format": "date-time"},
+     "lastUsedAt": {"type": "string", "format": "date-time"},
+     "projectId": {"type": "string"},
+     "registryId": {"type": "string"},
+     "push": {"type": "boolean"},
+     "expiresAt": {"type": "string", "format": "date-time"}
+    }
+   },
+   "ServiceAccountSandboxKey": {
+    "type": "object",
+    "required": ["id", "kind", "serviceAccountId", "madeBy", "name", "hint", "createdAt", "projectId", "serviceId"],
+    "properties": {
+     "id": {"type": "string"},
+     "kind": {"const": "service_account"},
+     "serviceAccountId": {"type": "string"},
+     "madeBy": {"type": "string", "description": "Subject ID of the member who issued the credential."},
+     "projectId": {"type": "string"},
+     "name": {"type": "string", "maxLength": 100},
+     "hint": {"type": "string"},
+     "createdAt": {"type": "string", "format": "date-time"},
+     "lastUsedAt": {"type": "string", "format": "date-time"},
+     "serviceId": {"type": "string"}
+    }
+   },
    "ProjectToken": {
     "properties": {
      "createdAt": {
@@ -6398,14 +6432,14 @@
     "operationId": "getProjectByIdServiceAccounts",
     "tags": ["project"],
     "summary": "List service accounts",
-    "description": "Requires a signed-in customer session and iam:manage in this project. Removing a member does not stop their service accounts. Use tokenMadeBy to check which accounts need new tokens.",
+    "description": "Requires a signed-in customer session and iam:manage in this project. Removing a member does not stop service account credentials they issued. Use tokenMadeBy to find accounts whose credentials may need to be replaced.",
     "parameters": [
      {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
      {
       "name": "tokenMadeBy",
       "in": "query",
       "schema": {"type": "string"},
-      "description": "Only accounts with an unexpired token issued by this member (subject ID)."
+      "description": "Only accounts with an unexpired access token, unexpired registry token, or sandbox key issued by this member (subject ID)."
      }
     ],
     "responses": {
@@ -6628,6 +6662,185 @@
       "description": "Revoke a service account token.",
       "content": {
        "application/json": {"schema": {"type": "object", "properties": {"data": {"type": "object"}}, "required": ["data"]}}
+      }
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/project/{id}/service-accounts/{accountId}/registry/tokens": {
+   "get": {
+    "operationId": "getProjectByIdServiceAccountsByAccountIdRegistryTokens",
+    "tags": ["project"],
+    "summary": "List service account registry tokens",
+    "description": "Requires a signed-in customer session and iam:manage in the project. Returns metadata only.",
+    "parameters": [
+     {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "accountId", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "location", "in": "query", "schema": {"type": "string"}, "description": "Only credentials at this project location."},
+     {"name": "serviceId", "in": "query", "schema": {"type": "string"}, "description": "Only tokens for this registry."}
+    ],
+    "responses": {
+     "200": {
+      "description": "Success.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/ServiceAccountRegistryToken"}}},
+         "required": ["data"]
+        }
+       }
+      }
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   },
+   "post": {
+    "operationId": "postProjectByIdServiceAccountsByAccountIdRegistryTokens",
+    "tags": ["project"],
+    "summary": "Create a service account registry token",
+    "description": "Requires a signed-in customer session and iam:manage in the project. The caller must also hold the cloud resource permissions the login grants. The secret is shown once and stays valid if its maker leaves. Read accounts may pull only. Pushing requires manage or full.",
+    "parameters": [
+     {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "accountId", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "serviceId", "in": "query", "schema": {"type": "string"}, "description": "Name the provider when there are several."}
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "properties": {"name": {"minLength": 1, "type": "string", "maxLength": 100}, "push": {"type": "boolean", "default": false}, "expiresAt": {"type": "string", "format": "date-time"}}, "required": ["name"]}}}
+    },
+    "responses": {
+     "200": {
+      "description": "Success.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {"data": {"allOf": [{"$ref": "#/components/schemas/ServiceAccountRegistryToken"}, {"type": "object", "properties": {"token": {"type": "string", "pattern": "^pcr_[0-9a-f]{40}$"}}, "required": ["token"]}]}},
+         "required": ["data"]
+        }
+       }
+      }
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/project/{id}/service-accounts/{accountId}/registry/tokens/{tokenId}": {
+   "delete": {
+    "operationId": "deleteProjectByIdServiceAccountsByAccountIdRegistryTokensByTokenId",
+    "tags": ["project"],
+    "summary": "Revoke a service account registry token",
+    "description": "Requires a signed-in customer session and iam:manage in the project. Use the credential ID, not the secret. Already issued passes can last up to five minutes.",
+    "parameters": [
+     {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "accountId", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "tokenId", "in": "path", "schema": {"type": "string"}, "required": true}
+    ],
+    "responses": {
+     "200": {
+      "description": "Success.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {"data": {"type": "object"}},
+         "required": ["data"]
+        }
+       }
+      }
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/project/{id}/service-accounts/{accountId}/sandbox-api-keys": {
+   "get": {
+    "operationId": "getProjectByIdServiceAccountsByAccountIdSandboxApiKeys",
+    "tags": ["project"],
+    "summary": "List service account sandbox API keys",
+    "description": "Requires a signed-in customer session and iam:manage in the project. Returns metadata only.",
+    "parameters": [
+     {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "accountId", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "location", "in": "query", "schema": {"type": "string"}, "description": "Only credentials at this project location."}
+    ],
+    "responses": {
+     "200": {
+      "description": "Success.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/ServiceAccountSandboxKey"}}},
+         "required": ["data"]
+        }
+       }
+      }
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   },
+   "post": {
+    "operationId": "postProjectByIdServiceAccountsByAccountIdSandboxApiKeys",
+    "tags": ["project"],
+    "summary": "Create a service account sandbox API key",
+    "description": "Requires a signed-in customer session and iam:manage in the project. The caller must also hold the cloud resource permissions the login grants. The project must have a sandbox provider. The secret is shown once and stays valid if its maker leaves. Read accounts cannot start or change sandboxes or obtain credentials that allow writing.",
+    "parameters": [
+     {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "accountId", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "serviceId", "in": "query", "schema": {"type": "string"}, "description": "Name the provider when there are several."}
+    ],
+    "requestBody": {
+     "required": false,
+     "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "properties": {"name": {"type": "string", "maxLength": 100}}}}}
+    },
+    "responses": {
+     "200": {
+      "description": "Success.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {"data": {"allOf": [{"$ref": "#/components/schemas/ServiceAccountSandboxKey"}, {"type": "object", "properties": {"key": {"type": "string", "pattern": "^e2b_sa_[0-9a-f]{40}$"}}, "required": ["key"]}]}},
+         "required": ["data"]
+        }
+       }
+      }
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/project/{id}/service-accounts/{accountId}/sandbox-api-keys/{keyId}": {
+   "delete": {
+    "operationId": "deleteProjectByIdServiceAccountsByAccountIdSandboxApiKeysByKeyId",
+    "tags": ["project"],
+    "summary": "Revoke a service account sandbox API key",
+    "description": "Requires a signed-in customer session and iam:manage in the project. Use the credential ID, not the secret. The key stops working immediately.",
+    "parameters": [
+     {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "accountId", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "keyId", "in": "path", "schema": {"type": "string"}, "required": true}
+    ],
+    "responses": {
+     "200": {
+      "description": "Success.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {"data": {"type": "object"}},
+         "required": ["data"]
+        }
+       }
       }
      },
      "401": {"$ref": "#/components/responses/Unauthorized"},

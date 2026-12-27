@@ -7,7 +7,7 @@ package project
 //
 // The surface follows E2B's openapi.yml (e2b-dev/infra spec/openapi.yml): the same paths, bodies, field names and
 // {code, message} errors. What is not here answers 404 "not supported", and docs/e2b-compat.md lists it. Every call runs
-// as the key's creator inside the key's project, through the same checks as the native API (cloud_sandbox.go): the
+// as the key's owner inside the key's project, through the same checks as the native API (cloud_sandbox.go): the
 // project permission, the suspension gate, the provider's DISABLED state, the release gates and the project quota.
 
 import (
@@ -144,21 +144,24 @@ func e2bError(err error) (int, string) {
 
 type e2bCtxKey struct{}
 
-// e2bCaller is the resolved X-API-Key: the creating user, acting in the key's project, on the key's sandbox provider.
+const sandboxKeyReadOnly = "this API key is read-only"
+
+// e2bCaller is the resolved X-API-Key owner, acting in the key's project and on its sandbox provider.
 type e2bCaller struct {
 	user *user.User
 	proj *Project
 	es   *externalservice.ExternalService
 	ss   *sandbox.Service
 	// several: the project is on more than one sandbox provider (callerOn), so a record that names none is not this one's.
-	several bool
+	several  bool
+	readOnly bool
 }
 
 func e2bFrom(r *http.Request) *e2bCaller { return r.Context().Value(e2bCtxKey{}).(*e2bCaller) }
 
-// e2bAuth resolves X-API-Key (or `Authorization: Bearer <key>`) to a caller. The key's creator must still hold
-// cloud-resource rights in the project, checked on every call: removing a member stops their keys. When one of the reads
-// fails the answer is 503: a 401 or 403 would tell the client that its key is dead.
+// e2bAuth resolves X-API-Key (or `Authorization: Bearer <key>`) to a caller. A member must still hold cloud-resource
+// rights in the project. A service account must still be active and its current level limits access. A failed read
+// gives 503: a 401 or 403 would tell the client that its key is dead.
 func (h *Handler) e2bAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key := r.Header.Get("X-API-Key")
@@ -174,24 +177,52 @@ func (h *Handler) e2bAuth(next http.Handler) http.Handler {
 			return
 		}
 		ctx := r.Context()
-		u, err := h.users.Require(ctx, k.Sub)
-		if e2bUnchecked(w, err) {
-			return
-		}
-		if err != nil {
-			e2bErr(w, http.StatusUnauthorized, "Invalid API key")
-			return
-		}
-		proj, err := h.svc.GetProject(ctx, u.Sub, k.ProjectID)
-		if err == nil {
-			err = h.policy.RequireProjectPermission(ctx, u.Sub, proj, rbac.ProjectCloudResourceManage)
-		}
-		if e2bUnchecked(w, err) {
-			return
-		}
-		if err != nil {
-			e2bErr(w, http.StatusForbidden, "the API key's owner can no longer manage sandboxes in this project")
-			return
+		var u *user.User
+		var proj *Project
+		var readOnly bool
+		if k.Kind == serviceAccountKind {
+			proj, err = h.svc.GetProjectByID(ctx, k.ProjectID)
+			if e2bUnchecked(w, err) {
+				return
+			}
+			if err != nil {
+				e2bErr(w, http.StatusUnauthorized, "Invalid API key")
+				return
+			}
+			sa, err := h.activeLoginAccount(ctx, proj, k.ServiceAccountID)
+			if e2bUnchecked(w, err) {
+				return
+			}
+			if sa.ID == "" {
+				e2bErr(w, http.StatusUnauthorized, "Invalid API key")
+				return
+			}
+			readOnly = !sa.covers("manage")
+			if readOnly && r.Method != http.MethodGet {
+				e2bErr(w, http.StatusForbidden, sandboxKeyReadOnly)
+				return
+			}
+			u = &user.User{ID: sa.ID, Sub: sa.ID, FirstName: sa.Name, Credential: k.ID, ServiceAccount: true}
+		} else {
+			u, err = h.users.Require(ctx, k.Sub)
+			if e2bUnchecked(w, err) {
+				return
+			}
+			if err != nil {
+				e2bErr(w, http.StatusUnauthorized, "Invalid API key")
+				return
+			}
+			proj, err = h.svc.GetProject(ctx, u.Sub, k.ProjectID)
+			if err == nil {
+				err = h.policy.RequireProjectPermission(ctx, u.Sub, proj, rbac.ProjectCloudResourceManage)
+			}
+			if e2bUnchecked(w, err) {
+				return
+			}
+			if err != nil {
+				e2bErr(w, http.StatusForbidden, "the API key's owner can no longer manage sandboxes in this project")
+				return
+			}
 		}
 		at := k.ServiceID
 		if at == "" {
@@ -206,6 +237,7 @@ func (h *Handler) e2bAuth(next http.Handler) http.Handler {
 			e2bErr(w, status, msg)
 			return
 		}
+		c.readOnly = readOnly
 		touchLastUsed(h.sbKeys, k.ID, k.LastUsedAt)
 		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, e2bCtxKey{}, c)))
 	})
@@ -728,6 +760,10 @@ func (h *Handler) e2bLive(w http.ResponseWriter, r *http.Request) (string, map[s
 
 func (h *Handler) e2bGet(w http.ResponseWriter, r *http.Request) {
 	c := e2bFrom(r)
+	if c.readOnly { // This endpoint returns the envd credential.
+		e2bErr(w, http.StatusForbidden, sandboxKeyReadOnly)
+		return
+	}
 	if p := h.callerPaused(r.Context(), c, chi.URLParam(r, "sandboxID")); p != nil {
 		e2bJSON(w, http.StatusOK, pausedListed(p))
 		return

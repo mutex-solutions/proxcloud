@@ -10,7 +10,7 @@ package project
 // A token is the password of `docker login` and good for nothing else: a personal access token there would hand a CI
 // job everything its member may do. Only its SHA-256 is stored (registry_tokens, _id = hash). A member's token acts as
 // that member, re-checked for every pass, so a pass (5 minutes, internal/cloud/registry) is all that is left of a
-// revoked token or a lost right.
+// revoked token or a lost right. A service account token checks that account instead of a member.
 
 import (
 	"context"
@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -66,7 +67,7 @@ func (h *Handler) SetRegistryTokens(s *pgdoc.Store) { h.regTokens = s }
 type registryToken struct {
 	ID        string `json:"id"` // sha256(token), hex
 	ProjectID string `json:"projectId"`
-	Kind      string `json:"kind"` // registry.KindUser, KindCluster, KindBuild
+	Kind      string `json:"kind"` // registry login kind
 	Name      string `json:"name"`
 	Hint      string `json:"hint"` // pcr_1234…abcd
 	Push      bool   `json:"push"`
@@ -74,21 +75,27 @@ type registryToken struct {
 	// Repository, Tag and RefID are a build's: one repository, one tag (none for a source) and the attempt.
 	// ServiceID, RefID and Namespace are a cluster's: its provider, its external id there, and the namespace that has the
 	// token (registry_cluster.go).
-	RegistryID string     `json:"registryId,omitempty"`
-	Repository string     `json:"repository,omitempty"`
-	Tag        string     `json:"tag,omitempty"`
-	ServiceID  string     `json:"serviceId,omitempty"`
-	RefID      string     `json:"refId,omitempty"`
-	Namespace  string     `json:"namespace,omitempty"`
-	Sub        string     `json:"sub,omitempty"` // the member who made a KindUser token
-	CreatedAt  time.Time  `json:"createdAt"`
-	ExpiresAt  *time.Time `json:"expiresAt,omitempty"`
-	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
+	RegistryID       string     `json:"registryId,omitempty"`
+	Repository       string     `json:"repository,omitempty"`
+	Tag              string     `json:"tag,omitempty"`
+	ServiceID        string     `json:"serviceId,omitempty"`
+	RefID            string     `json:"refId,omitempty"`
+	Namespace        string     `json:"namespace,omitempty"`
+	Sub              string     `json:"sub,omitempty"` // the member who made a KindUser token
+	ServiceAccountID string     `json:"serviceAccountId,omitempty"`
+	MadeBy           string     `json:"madeBy,omitempty"` // issuer of a service account token, not its owner
+	CreatedAt        time.Time  `json:"createdAt"`
+	ExpiresAt        *time.Time `json:"expiresAt,omitempty"`
+	LastUsedAt       *time.Time `json:"lastUsedAt,omitempty"`
 }
 
 func (t *registryToken) expired(now time.Time) bool {
 	return t.ExpiresAt != nil && !now.Before(*t.ExpiresAt)
 }
+
+// Account logins use a separate lookup ID. Existing registry fronts accept only pcr_ tokens,
+// but older API replicas look up only the plain digest and cannot find an account's row.
+func serviceRegistryTokenID(secret string) string { return hashSandboxKey("service_account/" + secret) }
 
 // newRegistryToken stores t under a new secret and returns the secret. The project is read again under its row lock: one
 // suspended or deleted since the caller's read gets no token, and a deletion that starts later finds the row. So is the
@@ -100,6 +107,9 @@ func (h *Handler) newRegistryToken(ctx context.Context, t *registryToken) (strin
 	}
 	secret := registryTokenPrefix + random
 	t.ID, t.Hint, t.CreatedAt = hashSandboxKey(secret), secret[:8]+"…"+secret[len(secret)-4:], time.Now().UTC()
+	if t.Kind == registry.KindServiceAccount {
+		t.ID = serviceRegistryTokenID(secret)
+	}
 	if err := h.regTokens.Ensure(ctx); err != nil { // a transaction makes no table on the way
 		return "", err
 	}
@@ -222,6 +232,9 @@ func (h *Handler) registryTokenProject(w http.ResponseWriter, r *http.Request) (
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "registry tokens are not configured")
 		return nil, nil, false
 	}
+	if chi.URLParam(r, "accountId") != "" {
+		return h.serviceLoginOwner(w, r)
+	}
 	u, ok := h.principal(w, r)
 	if !ok {
 		return nil, nil, false
@@ -265,7 +278,7 @@ func (h *Handler) customerRegistry(ctx context.Context, p *Project, named string
 	}
 	// Refuse only when both reads show no use. Older tokens did not name a registry.
 	used, err := h.regTokens.Exists(ctx, pgdoc.M{
-		"projectId": p.ID, "kind": pgdoc.M{"$in": []string{registry.KindUser, registry.KindCluster, "revoked"}},
+		"projectId": p.ID, "kind": pgdoc.M{"$in": []string{registry.KindUser, registry.KindServiceAccount, registry.KindCluster, "revoked"}},
 		"$or": []pgdoc.M{{"registryId": es.ID}, {"registryId": nil}},
 	})
 	if err != nil || used {
@@ -298,6 +311,9 @@ func registryAudit(u *user.User, p *Project, action string) audit.AuditEvent {
 func (h *Handler) registryTokenAudit(u *user.User, p *Project, action string, t *registryToken) {
 	ev := registryAudit(u, p, action)
 	ev.ResourceMetadata = map[string]any{"field": "registryToken", "tokenId": t.ID[:12], "name": t.Name, "push": t.Push}
+	if t.ServiceAccountID != "" {
+		ev.ResourceMetadata["serviceAccountId"] = t.ServiceAccountID
+	}
 	h.audit.LogAsync(ev)
 }
 
@@ -339,6 +355,9 @@ func (h *Handler) registryTokenList(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	filter := customerRegistryTokens(p.ID, elsewhere...)
+	if id := chi.URLParam(r, "accountId"); id != "" {
+		filter["kind"], filter["serviceAccountId"] = registry.KindServiceAccount, id
+	}
 	tokens := []registryToken{}
 	if err := h.regTokens.Find(r.Context(), filter, &tokens, pgdoc.Sort(pgdoc.DescK("createdAt", pgdoc.KTime))); err != nil {
 		h.fail(w, err)
@@ -384,12 +403,30 @@ func (h *Handler) registryTokenCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t.RegistryID = es.ID
-	secret, err := h.newRegistryToken(r.Context(), t)
+	var secret string
+	issue := func(ctx context.Context) error {
+		var err error
+		secret, err = h.newRegistryToken(ctx, t)
+		return err
+	}
+	if id := chi.URLParam(r, "accountId"); id != "" {
+		t.Kind, t.Sub, t.ServiceAccountID, t.MadeBy = registry.KindServiceAccount, "", id, u.Sub
+		level := "read"
+		if t.Push {
+			level = "manage"
+		}
+		err = h.issueServiceLogin(r, u, p, h.regTokens, level, issue)
+	} else {
+		err = issue(r.Context())
+	}
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
 	h.registryTokenAudit(u, p, audit.ActionCreate, t)
+	if t.ServiceAccountID != "" {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	httpx.OK(w, struct {
 		registryToken
 		Token string `json:"token"`
@@ -402,6 +439,9 @@ func (h *Handler) registryTokenDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filter := customerRegistryTokens(p.ID)
+	if id := chi.URLParam(r, "accountId"); id != "" {
+		filter["kind"], filter["serviceAccountId"] = registry.KindServiceAccount, id
+	}
 	filter["_id"] = chi.URLParam(r, "tokenId")
 	tokens, err := h.revokeCustomerRegistryTokens(r.Context(), p, filter)
 	if err != nil {
@@ -440,18 +480,22 @@ func (h *Handler) revokeCustomerRegistryTokens(ctx context.Context, p *Project, 
 			tokens = nil
 			return err
 		}
-		for id := range registries {
-			row := pgdoc.M{"projectId": p.ID, "kind": "revoked"}
-			if id != "" {
-				row["registryId"] = id
-			}
-			if err := h.regTokens.Upsert(ctx, "revoked/"+p.ID+"/"+id, row); err != nil {
+		for _, id := range slices.Sorted(maps.Keys(registries)) {
+			if err := rememberRegistryUse(ctx, h.regTokens, p.ID, id); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
 	return tokens, err
+}
+
+func rememberRegistryUse(ctx context.Context, tokens *pgdoc.Store, projectID, registryID string) error {
+	row := pgdoc.M{"projectId": projectID, "kind": "revoked"}
+	if registryID != "" {
+		row["registryId"] = registryID
+	}
+	return tokens.Upsert(ctx, "revoked/"+projectID+"/"+registryID, row)
 }
 
 // ---- the token service -------------------------------------------------------------------------
@@ -528,14 +572,24 @@ func (h *Handler) registryPassFor(r *http.Request, scopes []string) (string, tim
 	stored := registryTokenRe.MatchString(secret) // any user name goes with a token
 	switch {
 	case stored && h.regTokens != nil:
-		found, err := h.regTokens.Get(ctx, hashSandboxKey(secret), &tok)
+		memberID, accountID := hashSandboxKey(secret), serviceRegistryTokenID(secret)
+		found, err := h.regTokens.FindOne(ctx, pgdoc.M{"_id": pgdoc.M{"$in": []string{memberID, accountID}}}, &tok)
 		if err != nil {
 			return "", none, err
 		}
 		if !found || tok.expired(time.Now()) || tok.templateAttempt() && !tok.validTemplateAttempt() {
 			return "", none, errRegistryLogin
 		}
-		if tok.Kind != registry.KindUser && tok.Kind != registry.KindCluster && tok.Kind != registry.KindBuild {
+		switch tok.Kind {
+		case registry.KindServiceAccount:
+			if tok.ID != accountID {
+				return "", none, errRegistryLogin
+			}
+		case registry.KindUser, registry.KindCluster, registry.KindBuild:
+			if tok.ID != memberID {
+				return "", none, errRegistryLogin
+			}
+		default:
 			return "", none, errRegistryLogin
 		}
 	case len(secret) == registryPasswordLen:
@@ -615,9 +669,8 @@ func (h *Handler) registryPassFor(r *http.Request, scopes []string) (string, tim
 
 // registryLoginProject is the login's project. A member's token needs its member's right to API credentials there, the
 // right it was made with, and ends like his API tokens where his organization requires single sign-on; a cluster's, a
-// build's and a function's login hang on no member. A cluster's token needs its cluster, however that went away. While the
-// project waits for its deletion its images are still pulled, as the deletion can be cancelled; once that has begun they
-// are not.
+// build's and a function's login hang on no member. A cluster's token needs its cluster, however that went away. Other
+// logins can still pull during the deletion grace period, but an account login is refused as soon as deletion is scheduled.
 func (h *Handler) registryLoginProject(ctx context.Context, tok *registryToken) (*Project, error) {
 	proj, err := h.svc.GetProjectByID(ctx, tok.ProjectID)
 	var he *httpx.HTTPError
@@ -638,6 +691,18 @@ func (h *Handler) registryLoginProject(ctx context.Context, tok *registryToken) 
 		if err != nil {
 			return nil, err
 		}
+	}
+	if tok.Kind == registry.KindServiceAccount {
+		sa, err := h.activeLoginAccount(ctx, proj, tok.ServiceAccountID)
+		if err != nil {
+			return nil, err
+		}
+		if sa.ID == "" || tok.Sub != "" {
+			return nil, errRegistryLogin
+		}
+		// A token issued for push can only pull while its account has read access.
+		tok.Push = tok.Push && sa.covers("manage")
+		return proj, nil
 	}
 	if tok.Kind != registry.KindUser {
 		return proj, nil

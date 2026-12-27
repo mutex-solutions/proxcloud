@@ -23,16 +23,21 @@ import (
 func newE2BFixture(t *testing.T, gates func(context.Context, *externalservice.ExternalService) []sandbox.Gate) (*sbxFixture, string, string) {
 	t.Helper()
 	f := newSbxFixture(t, gates)
+	f.enableE2B()
+	return f, f.mintKey(sbxA, "pa"), f.mintKey(sbxB, "pb")
+}
+
+func (f *sbxFixture) enableE2B() {
+	f.t.Helper()
 	f.cluster.autoReady = true
 	if _, err := f.db.C("externalService").SetByID(context.Background(), "sbx", pgdoc.M{
 		"config": pgdoc.M{"provider": "sandbox", "region": "az1", "services": pgdoc.M{"sandbox": pgdoc.M{"az1": true}},
 			"sandbox": pgdoc.M{"envd": true, "domain": "sbx.example.org",
 				"templates": pgdoc.M{"base": pgdoc.M{"image": "base:1", "cpu": 1, "memoryGiB": 1}}}}}, nil); err != nil {
-		t.Fatal(err)
+		f.t.Fatal(err)
 	}
 	f.h.SetSandboxKeys(f.db.C("sandbox_api_keys"))
 	f.router.Route("/e2b", f.h.E2BRoutes)
-	return f, f.mintKey(sbxA, "pa"), f.mintKey(sbxB, "pb")
 }
 
 func (f *sbxFixture) mintKey(sub, proj string) string {

@@ -267,9 +267,8 @@ sequenceDiagram
   `proxcloud.io/display-name`; every object is named after the generated id. A create
   trims it, and an empty one, one over 64 characters or one with a control character
   answers `400`.
-- **Ownership marker:** ProxCloud only lists, patches and deletes objects labeled
-  `app.kubernetes.io/managed-by: proxcloud`. Anything else on the management
-  cluster is invisible to it. Two deletes reach objects without the label, which
+- **Ownership marker:** The Kubernetes provider only lists, patches and deletes Applications labeled
+  `app.kubernetes.io/managed-by: proxcloud`. Two deletes reach objects without the label, which
   Cluster API or the chart make for a cluster whose Application carries it: a worker
   Machine ([replace](#a-worker-that-does-not-join)) and a MachineDeployment
   ([a node group that is removed](#a-node-group-that-is-removed)). Both are held to
@@ -315,6 +314,25 @@ sequenceDiagram
   place says what a newer chart adds; for 0.1.13 to 0.1.14 that is the automatic replacement of a worker that
   does not join ("A worker that does not join" below), while Replace and the worker firewall work on any chart
   version. Nothing moves a cluster by itself: a platform upgrade changes the provider's version only.
+
+### A Kubernetes version change stays at Updating
+
+After a restart the Cluster API provider can miss the end of a control plane upgrade. The workers keep the old version.
+On managed platforms the portal checks about once a minute. If Kamaji is Ready at the requested version but Cluster API
+still reports the old one, the portal asks the provider to look again with one annotation, at most once every two minutes.
+It does not restart the control plane or change the requested version.
+
+On a site built by the installer, check the two objects named `<clusterId>-kamaji-cp` in the same namespace. Use this
+only if the `TenantControlPlane` reports `Ready` and the requested version in `status.kubernetesResources.version`,
+but the `KamajiControlPlane` still reports the old `status.version` instead of its `spec.version`. Leave paused or
+deleting objects and clusters alone. With `NS` set to the project namespace, `ID` to the cluster ID and `VERSION` to
+the requested version, run once on the management cluster:
+
+```sh
+kubectl -n "$NS" annotate kamajicontrolplane "$ID-kamaji-cp" --overwrite "proxcloud.io/kamaji-version-check=$VERSION $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+```
+
+The provider updates `status.version` and Cluster API can then replace the workers. Do not delete the old workers by hand.
 
 ### Downloading the kubeconfig
 

@@ -873,7 +873,8 @@ var errRegistryDraining = errors.New("a push from before the deletion may still 
 func (h *Handler) teardownRegistry(ctx context.Context, p *Project, rows []cloud.CloudResource) error {
 	draining := p.BillingStoppedAt != nil && time.Since(*p.BillingStoppedAt) < registryDrain
 	if h.regTokens != nil {
-		if _, err := h.regTokens.DeleteMany(ctx, pgdoc.M{"projectId": p.ID}); err != nil {
+		// The project delete transaction removes service account credentials together.
+		if _, err := h.regTokens.DeleteMany(ctx, pgdoc.M{"projectId": p.ID, "kind": pgdoc.M{"$ne": registry.KindServiceAccount}}); err != nil {
 			return fmt.Errorf("tokens: %w", err)
 		}
 	}

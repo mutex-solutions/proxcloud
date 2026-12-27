@@ -641,6 +641,10 @@ var filesHashRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{8,128}$`)
 // GET /templates/{templateID}/files/{hash}
 func (h *Handler) e2bTemplateFile(w http.ResponseWriter, r *http.Request) {
 	c := e2bFrom(r)
+	if c.readOnly { // This endpoint can return a context upload credential.
+		e2bErr(w, http.StatusForbidden, sandboxKeyReadOnly)
+		return
+	}
 	if !h.templatesOn(w) {
 		return
 	}

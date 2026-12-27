@@ -271,6 +271,23 @@ func (h *Handler) writeAccess(r *http.Request, u *user.User, p *Project, action,
 			return err
 		}
 	}
+	return h.withAccessWrite(r, u, p, action, manageAccounts, func(ctx context.Context, f rbac.Facts) error {
+		if err := write(ctx, f); err != nil {
+			return err
+		}
+		ev := projectEvent(u)
+		ev.EventContext, ev.Action, ev.ResourceType = audit.ContextProject, action, resource
+		if resource == "ACCESS_TOKEN" && accountID != "" {
+			ev.ResourceMetadata = map[string]any{"serviceAccountId": accountID}
+		}
+		ev.OrganizationID, ev.ProjectID, ev.ResourceID, ev.Outcome = p.OrganizationID, p.ID, id, audit.OutcomeSuccess
+		return h.audit.Log(ctx, ev)
+	})
+}
+
+// withAccessWrite holds the project (and, for an account, its organization) while rechecking the actor.
+func (h *Handler) withAccessWrite(r *http.Request, u *user.User, p *Project, action string, manageAccounts bool, write func(context.Context, rbac.Facts) error) error {
+	ctx := r.Context()
 	apply := func(ctx context.Context) error {
 		var f rbac.Facts
 		// Revoking one's own token needs no role lookup, just the owner filter.
@@ -300,19 +317,10 @@ func (h *Handler) writeAccess(r *http.Request, u *user.User, p *Project, action,
 				return httpx.Forbidden("Managing service accounts requires iam:manage.")
 			}
 		}
-		if err := write(ctx, f); err != nil {
-			return err
-		}
-		ev := projectEvent(u)
-		ev.EventContext, ev.Action, ev.ResourceType = audit.ContextProject, action, resource
-		if resource == "ACCESS_TOKEN" && accountID != "" {
-			ev.ResourceMetadata = map[string]any{"serviceAccountId": accountID}
-		}
-		ev.OrganizationID, ev.ProjectID, ev.ResourceID, ev.Outcome = p.OrganizationID, p.ID, id, audit.OutcomeSuccess
-		return h.audit.Log(ctx, ev)
+		return write(ctx, f)
 	}
 	if manageAccounts && p.OrganizationID != "" {
 		return h.svc.orgRepo.InOrganization(ctx, p.OrganizationID, apply)
 	}
-	return db.WithTx(ctx, apply)
+	return h.accessTokens.DB().WithTx(ctx, apply)
 }
