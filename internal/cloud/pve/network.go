@@ -484,6 +484,19 @@ func (s *Service) DeleteProjectZoneIfEmpty(ctx context.Context, projectID string
 	return false, nil
 }
 
+// IsolationBlocked combines the live management networks and the provider's blocked networks in firewall order.
+func IsolationBlocked(mgmt, blocked []string) []string {
+	nets := slices.Concat(mgmt, blocked)
+	slices.Sort(nets)
+	return slices.Compact(nets)
+}
+
+// SandboxDropCIDRs lists the destinations of the sandbox FORWARD and IN DROPs. The exceptions above them
+// do not open DNS, so the installation checks its resolvers against the same list.
+func SandboxDropCIDRs(pool string, blocked []string) []string {
+	return append([]string{pool}, blocked...)
+}
+
 // isolationRules is the provider-wide part of the isolation rule set, in the order wanted in
 // the cluster firewall (first match wins): nothing from the pool reaches another address of the
 // pool or a blocked network. Each project's own ACCEPTs sit above these (projectIsolationRules).
@@ -537,7 +550,7 @@ func isolationRules(pool string, blocked, sandbox []string, owner string, allow 
 		for _, fl := range clusterAccepts(allow, pool) {
 			out = append(out, FirewallRule{Type: "forward", Action: "ACCEPT", Proto: fl[0], Source: src, Dest: fl[1], DPort: fl[2], Enable: 1, Comment: owner})
 		}
-		drop(src, append([]string{pool}, blocked...))
+		drop(src, SandboxDropCIDRs(pool, blocked))
 	}
 	return out
 }
@@ -935,7 +948,7 @@ func (s *Service) isolationWant(ctx context.Context, pool string, blocked, sandb
 		return nil, "", nil, nil, false, err
 	}
 	allow = managementEndpoints(allow, append([]string{poolNet.String()}, blocked...))
-	blocked = slices.Compact(slices.Sorted(slices.Values(append(mgmt, blocked...))))
+	blocked = IsolationBlocked(mgmt, blocked)
 	if sandbox, err = sandboxNets(poolNet, blocked, sandbox); err != nil {
 		return nil, "", nil, nil, false, err
 	}

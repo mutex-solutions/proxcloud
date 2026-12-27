@@ -146,8 +146,13 @@ func (in *Installation) LocationProblems(old *Installation, all []Installation, 
 			continue
 		}
 		where := location(owner, es.Name)
-		if host := str(cfg, "registry", "host"); host != "" {
-			check(where, locationName{kind: "host", value: locationHost(host)})
+		if es.IsRegistry() {
+			host := locationHost(str(cfg, "registry", "host"))
+			if owner != in.ServiceID {
+				check(where, locationName{kind: "host", value: host})
+			} else if host != "" && slices.Contains(mine, locationName{"host", "spec.registry.host", host}) {
+				problems = append(problems, fmt.Sprintf("spec.registry.host %q is already in use at location %q", host, where))
+			}
 		}
 		if owner == in.ServiceID {
 			continue

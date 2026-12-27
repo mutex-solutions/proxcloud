@@ -28,7 +28,11 @@ test("the form of a platform's own provider says what an apply writes over and w
   const provider = (id: string, by: object) => ({ [`GET /admin/service/${id}`]: { id, name: id, type: "CLOUD", status: "PUBLIC", config: {
     ...by, provider: "dbaas", region: "az1", regions: { az1: {} }, services: { database: { az1: true } }, argocd: { chartVersion: "0.6.4" },
     database: { egressFence: true, engines: { postgresql: { versions: ["18"], default: "18", replicas: [1, 3] } } } } } })
-  await recordCalls(page, { ...provider("svc-platform", { platformInstallationId: "pi-1" }), ...provider("svc-own", {}) })
+  await recordCalls(page, {
+    ...provider("svc-platform", { platformInstallationId: "pi-1" }),
+    ...provider("svc-kept", { platformInstallationId: "pi-1", platformReplaced: true }),
+    ...provider("svc-own", {}),
+  })
   const warning = page.getByRole("note").filter({ hasText: "A managed-services platform wrote this provider." })
   await navigate(page, "/system/cloud-providers/svc-platform")
   await page.getByRole("tab", { name: "Connection" }).click()
@@ -38,9 +42,13 @@ test("the form of a platform's own provider says what an apply writes over and w
   await expect(warning).toContainText("Where none has, a new MariaDB line here puts it on sale with this save, and taking the line out ends the sale.")
   const removing = page.getByText("Removing an engine or version stops it being offered")
   await expect(removing).toContainText("(for MariaDB read the box above)") // its entry stays when an apply wrote it
-  await navigate(page, "/system/cloud-providers/svc-own")
-  await page.getByRole("tab", { name: "Connection" }).click()
-  await expect(page.getByLabel(/^Engines/)).toHaveValue("postgresql=18@1,3")
-  await expect(warning).toHaveCount(0)
-  await expect(removing).not.toContainText("MariaDB")
+  for (const id of ["svc-own", "svc-kept"]) {
+    await navigate(page, `/system/cloud-providers/${id}`)
+    await expect(page.getByRole("heading", { name: id, exact: true })).toBeVisible()
+    await page.getByRole("tab", { name: "Connection" }).click()
+    await expect(page.getByLabel("Display name")).toHaveValue(id)
+    await expect(page.getByLabel(/^Engines/)).toHaveValue("postgresql=18@1,3")
+    await expect(warning).toHaveCount(0)
+    await expect(removing).not.toContainText("MariaDB")
+  }
 })

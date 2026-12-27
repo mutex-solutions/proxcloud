@@ -1045,6 +1045,21 @@ class ScriptDryRunTests(unittest.TestCase):
         self.assertLess(first.stdout.index(line), first.stdout.index("Waiting for Keycloak"))  # nothing has started yet
         self.assertNotIn("Update check:", install.real(*args).stdout)  # an installation that has started once
 
+    def test_the_notice_shows_the_request_it_sends_and_links_the_description(self):
+        # What internal/updatecheck/updatecheck.go sends: one GET, the query field method, and headers (headers()).
+        for version, method in (("v0.18.0", "compose"), ("v0.17.1", "compose"), ("v1.0.0-rc.1", "compose")):
+            with self.subTest(version=version):
+                result = Install(self).real("install", "--project-name", "pc-compose-test", *BASE,
+                                            "--tls", "internal", "--version", version)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                (line,) = [line for line in result.stdout.splitlines() if line.startswith("Update check:")]
+                for part in ("one GET request to https://updates.mutex.solutions/v1/proxcloud/check?method=%s," % method,
+                             "whose only query field is method",
+                             "X-Client-Session, X-Client-Version, X-Request-Time, X-Request-Id, X-Request-Token, "
+                             "User-Agent and Accept",
+                             "https://github.com/mutex-solutions/proxcloud/blob/%s/docs/update-check.md" % version):
+                    self.assertIn(part, line)
+
     def test_what_the_script_says_of_the_update_check_is_what_the_api_gets(self):
         # .env is written by hand here: the script reads it as Compose does.
         for lines, shell, sends in (

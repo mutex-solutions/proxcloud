@@ -93,7 +93,7 @@ def write(g, path, data, mode=0o600):
         g.mkdir_p(path.rsplit('/', 1)[0])
     g.write(path, data)
     g.chmod(mode, path)
-    require(read(g, path) == data, 'verify')
+    require(read(g, path) == data, 'verify-write')
 
 
 def entries(g, directory, pattern):
@@ -479,7 +479,7 @@ def drivers(directory):
 
 def initrd(g):
     images = [path for path in entries(g, '/boot', r'(?:initrd\.img-|initramfs-)[A-Za-z0-9_.+-]+') if not path.endswith(".pre-v2v")]
-    require(images, 'verify')
+    require(images, 'verify-initrd')
     # Follow a literal GRUB default, or its saved Boot Loader Specification entry.
     for cfg in ('/boot/grub/grub.cfg', '/boot/grub2/grub.cfg'):
         if not g.exists(safe(g, cfg)):
@@ -491,50 +491,72 @@ def initrd(g):
             path = cfg.removesuffix('.cfg') + 'env'
             if g.exists(safe(g, path)):
                 env = read(g, path).decode()
-            require(not re.search(r'(?m)^next_entry=.', env), 'verify')
+            require(not re.search(r'(?m)^next_entry=.', env), 'verify-default')
             defaults.discard('${next_entry}')
-        require(len(defaults) == 1, 'verify')
+        require(len(defaults) == 1, 'verify-default')
         default = defaults.pop()
         if re.search(r'(?m)^\s*blscfg\s*$', body):
-            require(default == '${saved_entry}', 'verify')
+            require(default == '${saved_entry}', 'verify-default')
             selected = re.findall(r'(?m)^saved_entry=([A-Za-z0-9][A-Za-z0-9_.+-]{0,127})$', env)
-            require(len(selected) == 1, 'verify')
+            require(len(selected) == 1, 'verify-default')
             entry = '/boot/loader/entries/' + selected[0] + '.conf'
-            require(g.exists(safe(g, entry)), 'verify')
+            require(g.exists(safe(g, entry)), 'verify-menu')
             stanza = read(g, entry).decode()
         else:
             # Only count flat entries. A submenu changes the numbering of later entries.
-            require(re.fullmatch(r'[0-9]{1,6}', default), 'verify')
+            require(re.fullmatch(r'[0-9]{1,6}', default), 'verify-default')
             index = int(default)
             flat = re.split(r'(?m)^[ \t]*submenu[ \t]+', body, maxsplit=1)[0]
             menus = re.split(r'(?m)^[ \t]*menuentry[ \t]+', flat, maxsplit=index + 2)
-            require(index + 1 < len(menus), 'verify')
+            require(index + 1 < len(menus), 'verify-menu')
             entry = re.split(r'(?m)^[ \t]*}', menus[index + 1], maxsplit=1)
-            require(len(entry) == 2, 'verify')
+            require(len(entry) == 2, 'verify-menu')
             stanza = entry[0]
         lines = re.findall(r'(?m)^[ \t]*initrd(?:efi|16)?[ \t]+([^\n]+)', stanza)
         paths = [v if v.startswith('/boot/') else '/boot' + v for line in lines for v in line.split()]
         images = [v for v in images if v in paths]
-        require(len(images) == 1, 'verify')
-        return images[0]
-    raise Failure('verify')
+        require(len(images) == 1, 'verify-initrd')
+        kernels = re.findall(r'(?m)^[ \t]*linux(?:efi|16)?[ \t]+(\S+)', stanza)
+        return images[0], kernels, lines
+    raise Failure('verify-grub')
 
 
-def modules(listing):
-    return all(re.search(rb'(?m)^(?:[^\n]*/)?virtio_' + mod + rb'\.ko(?:\.(?:xz|gz|zst))?$', listing)
-               for mod in (b'blk', b'net'))
+def modules(listing, version=''):
+    prefix = rb'(?:\./)?(?:usr/)?lib/modules/' + re.escape(version.encode()) + b'/' if version else b''
+    return {m[1] for m in re.finditer(rb'(?m)^' + prefix + rb'(?:[^\n]*/)?virtio_(blk|net|pci)\.ko(?:\.(?:xz|gz|zst))?$', listing)}
 
 
 def check_linux(g, tmp):
-    image = initrd(g)
-    require(g.is_file(image, followsymlinks=False) and 0 < g.filesize(image) <= 256 << 20, 'verify')
+    image, kernels, initrds = initrd(g)
+    require(g.is_file(image, followsymlinks=False) and 0 < g.filesize(image) <= 256 << 20, 'verify-initrd')
     local = tmp / 'initrd'
     g.download(image, str(local))
     # List only: no cpio file from the guest is ever extracted into this VM.
     with tempfile.TemporaryFile() as listing:
-        run(['prlimit', '--fsize=16777216', '--', 'lsinitramfs', local], stdout=listing)
+        try:
+            run(['prlimit', '--fsize=16777216', '--', 'lsinitramfs', local], stdout=listing)
+        except (OSError, subprocess.SubprocessError):
+            raise Failure('verify-list') from None
         listing.seek(0)
-        require(modules(listing.read()), 'verify')
+        contents = listing.read()
+    if {b'blk', b'net'} <= modules(contents):
+        return
+
+    # Ubuntu can build virtio into the kernel. Trust only the config for the
+    # literal kernel/initrd pair selected by GRUB, relative to its boot filesystem.
+    require(re.search(rb'(?m)^(?:\./)?init$', contents), 'verify-initrd')
+    version = image.removeprefix('/boot/initrd.img-')
+    require(version != image, 'verify-kernel')
+    prefix = '/' if '/boot' in g.mountpoints().values() else '/boot/'
+    require(kernels == [prefix + 'vmlinuz-' + version] and initrds == [prefix + 'initrd.img-' + version], 'verify-kernel')
+    kernel = safe(g, '/boot/vmlinuz-' + version)
+    require(g.is_file(kernel, followsymlinks=False) and g.filesize(kernel) > 0, 'verify-kernel')
+    path = safe(g, '/boot/config-' + version)
+    config = read(g, path, 1 << 20) if g.exists(path) else b''
+    drivers = modules(contents, version)
+    for mod in (b'blk', b'net', b'pci'):
+        require(mod in drivers or re.findall(rb'(?m)^CONFIG_VIRTIO_' + mod.upper() + rb'=(.*)$', config) == [b'y'],
+                'verify-' + mod.decode())
 
 
 def check_windows(g, root):
@@ -563,7 +585,7 @@ def repair(req, disks, facts, efi):
                 raise Failure('convert') from None
         with guest(disks, writable=True) as g:
             root, actual = mount(g, writable=True)
-            require(system == actual, 'verify')
+            require(system == actual, 'verify-os')
             if system == 'linux':
                 check_linux(g, tmp)
                 found = profiles(g)
@@ -575,7 +597,7 @@ def repair(req, disks, facts, efi):
                 check_windows(g, root)
             g.umount_all()
             index, loader = boot(g, system, efi)
-            require(index == 0, 'verify')
+            require(index == 0, 'verify-boot')
         if efi:
             number, path = loader
             run(['efibootmgr', '--create', '--disk', disks[0], '--part', str(number), '--label', 'Migrated OS',
@@ -609,7 +631,7 @@ def main(args):
     print(json.dumps({'version': 1, 'error': reason}, separators=(',', ':')))
     if reason == 'request':
         return 2
-    return 4 if reason in ('inspect', 'repair', 'convert', 'verify') else 3
+    return 4 if reason in ('inspect', 'repair', 'convert', 'verify') or reason.startswith('verify-') else 3
 
 
 if __name__ == '__main__':
