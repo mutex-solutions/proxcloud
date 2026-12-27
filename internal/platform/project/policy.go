@@ -50,19 +50,28 @@ func (p *Policy) HasProjectPermission(ctx context.Context, sub string, proj *Pro
 
 // decide collects the facts about sub in the project and its organization and asks rbac.Decide.
 func (p *Policy) decide(ctx context.Context, sub string, proj *Project, permKey string) (rbac.Decision, error) {
+	f, err := p.facts(ctx, sub, proj)
+	if err != nil {
+		return rbac.Decision{}, err
+	}
+	return rbac.Decide(f, permKey), nil
+}
+
+func (p *Policy) facts(ctx context.Context, sub string, proj *Project) (rbac.Facts, error) {
 	var f rbac.Facts
 	if proj != nil && sub != "" {
 		if proj.OrganizationID != "" {
 			var err error
 			if f, err = p.org.Facts(ctx, sub, proj.OrganizationID); err != nil {
-				return rbac.Decision{}, err
+				return rbac.Facts{}, err
 			}
 		}
 		f.Project = projectFacts(proj, sub)
 	}
-	return rbac.Decide(f, permKey), nil
+	f.Token = httpx.Token(ctx)
+	return f, nil
 }
 
 func projectFacts(p *Project, sub string) *rbac.ProjectFacts {
-	return &rbac.ProjectFacts{NoOrganization: p.OrganizationID == "", Member: p.IsMember(sub), Owner: p.IsUserOwner(sub)}
+	return &rbac.ProjectFacts{ID: p.ID, NoOrganization: p.OrganizationID == "", Member: p.IsMember(sub), Owner: p.IsUserOwner(sub)}
 }

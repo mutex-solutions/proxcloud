@@ -8,6 +8,7 @@ import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { Copy, Info, MoreHorizontal, Pause, Play, Plus, RefreshCw, Rocket, ScrollText, SquareFunction, Trash2, Undo2 } from "lucide-react"
 import { PageHeader } from "@/components/layout/PageHeader"
+import { useProviderChoice } from "@/components/provider-choice"
 import { DataTable } from "@/components/data-table"
 import { sortableHeader } from "@/components/data-table-headers"
 import { EmptyState } from "@/components/empty-state"
@@ -30,7 +31,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { apiFetch } from "@/lib/api"
 import { registryHost, serverHost, timeAgo } from "@/lib/format"
-import { useProjectId, useProjectServices, useUIMenu } from "@/lib/hooks"
+import { useLocations, useProjectId, useProjectServices, useUIMenu } from "@/lib/hooks"
 import type { CloudFunction, FunctionDeployment, FunctionLimits, ProjectService } from "@/lib/types"
 import { ImagePicker } from "@/pages/registry/ImagePicker"
 import { ownImage, useRegistry } from "@/pages/registry/useRegistry"
@@ -41,8 +42,8 @@ const DEFAULT_LIMITS: FunctionLimits = {
   maxCpuMillis: 2000, maxMemoryMi: 4096, maxFunctions: 20, maxInstances: 5, defaultConcurrency: 50, maxConcurrency: 1000,
 }
 // The limits of the location that runs functions, or undefined where none does.
-const functionLimits = (services?: ProjectService[]): FunctionLimits | undefined => {
-  const block = services?.find((s) => s.functions)?.functions
+const functionLimits = (provider?: ProjectService): FunctionLimits | undefined => {
+  const block = provider?.functions
   return block ? { ...DEFAULT_LIMITS, ...(block === true ? {} : block) } : undefined
 }
 
@@ -305,12 +306,17 @@ export default function FunctionsPage() {
   const pid = useProjectId()
   const qc = useQueryClient()
   const services = useProjectServices(pid)
-  const limits = functionLimits(services.data)
-  const serviceId = services.data?.find((s) => s.functions)?.id // the location the limits are of: a new function goes there
+  const providers = services.data?.filter((s) => s.functions) ?? []
+  const locations = useLocations(pid, { retryOnMount: false }).data ?? []
+  const { scope, picker, search } = useProviderChoice(locations.filter((l) => providers.some((s) => s.id === l.serviceId)))
+  const serviceId = search ? scope?.serviceId : providers[0]?.id
+  const limitsFor = (id?: string) => functionLimits(providers.find((s) => s.id === id))
+  const limits = limitsFor(serviceId)
+  const rowLimits = (row?: CloudFunction) => (search && row?.serviceId ? limitsFor(row.serviceId) : limits) ?? DEFAULT_LIMITS
   const list = useQuery({
-    queryKey: ["functions", pid],
-    queryFn: () => apiFetch<CloudFunction[]>(`/project/${pid}/functions`),
-    enabled: !!pid && !!limits,
+    queryKey: ["functions", pid, ...(search ? [search] : [])],
+    queryFn: () => apiFetch<CloudFunction[]>(`/project/${pid}/functions${search}`),
+    enabled: !!pid, // The menu also lets projects with retained rows read this list.
     // A rollout settles in seconds, and instances come and go with traffic.
     refetchInterval: 5000,
   })
@@ -437,13 +443,11 @@ export default function FunctionsPage() {
         },
       },
     ],
-    [action],
+    [action, setDetail, setEditId, setToDelete],
   )
 
-  // The shell hides this page where no location runs functions; nothing to draw until the limits are known.
-  if (!limits) return null
-
-  const full = (list.data?.length ?? 0) >= limits.maxFunctions
+  const used = list.data?.filter((f) => !search || !f.serviceId || f.serviceId === serviceId).length ?? 0
+  const full = !limits || used >= limits.maxFunctions
   const editing = byId(editId)
   return (
     <>
@@ -453,6 +457,7 @@ export default function FunctionsPage() {
         description="Run a container image behind a stable internal URL. A function stops when it is idle and starts again on the next request; it is billed per minute only while an instance runs."
         actions={
           <>
+            {picker}
             <Button variant="outline" onClick={() => list.refetch()} disabled={list.isFetching} aria-label="Refresh">
               <RefreshCw className={list.isFetching ? "animate-spin" : ""} aria-hidden="true" />
             </Button>
@@ -464,15 +469,16 @@ export default function FunctionsPage() {
       />
       {list.data && list.data.length === 0 ? (
         <EmptyState
+          resourceType="FUNCTION"
           icon={SquareFunction}
           title="No functions"
           hint="Deploy a container image that serves HTTP. It gets its own internal URL and costs nothing while idle."
-          action={<Button onClick={() => setCreateOpen(true)}><Plus aria-hidden="true" /> New function</Button>}
+          action={!full && <Button onClick={() => setCreateOpen(true)}><Plus aria-hidden="true" /> New function</Button>}
         />
       ) : (
         <DataTable columns={columns} data={list.data ?? []} isLoading={list.isLoading} error={list.error as Error | null} />
       )}
-      <Notes limits={limits} />
+      {limits && <Notes limits={limits} />}
 
       {(createOpen || editing) && (
         // Mounted only while open, so each opening starts fresh: from the function's current
@@ -482,7 +488,7 @@ export default function FunctionsPage() {
           open
           onClose={() => { setCreateOpen(false); setEditId(null) }}
           pid={pid}
-          limits={limits}
+          limits={rowLimits(editing)}
           serviceId={serviceId}
           fn={editing}
           onSaved={invalidate}
@@ -493,7 +499,7 @@ export default function FunctionsPage() {
         // closes or its function goes away (deleted elsewhere), never offered for the next one.
         key={byId(detail?.id)?.id ?? "none"}
         pid={pid}
-        limits={limits}
+        limits={rowLimits(byId(detail?.id))}
         fn={byId(detail?.id)}
         tab={detail?.tab ?? "overview"}
         onTab={(tab) => detail && setDetail({ ...detail, tab })}
@@ -559,7 +565,7 @@ function FunctionDialog({
   const img = image.trim()
   // The project's own registry, where the site has one whose images functions can run.
   const menu = useUIMenu(pid).data?.menu?.items?.registry
-  const { data: site } = useRegistry(pid, menu?.enabled === true && menu.newMenuItem !== true)
+  const { data: site, target, picker } = useRegistry(pid, menu?.enabled === true && menu.newMenuItem !== true)
   const mine = site?.functions && followed === undefined ? site : undefined
   const own = !!site && !!ownImage(site, img)
   const imageOk = !!img && !/\s/.test(img) && imageHostOk(img)
@@ -634,7 +640,8 @@ function FunctionDialog({
                 ? "Any image the platform's machines can pull. A tag can move: a later instance may then run another image than the first. Use a digest to run exactly one image."
                 : "The registry must be named by a DNS name: not an IP address, not localhost, and no spaces in the reference."}
             </p>
-            {mine && <ImagePicker pid={pid} registry={mine} image={image} onPick={setImage} />}
+            {menu?.enabled && !menu.newMenuItem && picker}
+            {mine && <ImagePicker key={target.cloud?.serviceId} target={target} pid={pid} registry={mine} image={image} onPick={setImage} />}
             {own && site.functions && fn?.registryAuth && (
               <p className="text-xs text-muted-foreground">The stored registry credentials ({serverHost(fn.registryAuth.server)}) are not used for this image. They are removed once its deployment works.</p>
             )}

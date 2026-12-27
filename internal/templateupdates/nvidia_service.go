@@ -393,8 +393,8 @@ type NvidiaImage struct {
 // nvidiaListed bounds the jobs without an image that the page shows; an image that is there is always listed.
 const nvidiaListed = 50
 
-// NvidiaImages lists a provider's jobs, newest first. rows are its cluster's VMs.
-func (s *Service) NvidiaImages(ctx context.Context, serviceID string, rows []pve.ClusterResource, serverUsers, nodeUsers TemplateUsers) ([]NvidiaImage, error) {
+// NvidiaImages lists a provider's jobs, newest first.
+func (s *Service) NvidiaImages(ctx context.Context, serviceID string, pr ProviderRows, serverUsers, nodeUsers TemplateUsers) ([]NvidiaImage, error) {
 	recs, err := s.Nvidia.NvidiaOf(ctx, serviceID)
 	if err != nil {
 		return nil, err
@@ -410,7 +410,7 @@ func (s *Service) NvidiaImages(ctx context.Context, serviceID string, rows []pve
 		if err != nil {
 			return nil, err
 		}
-		there := slices.ContainsFunc(rows, func(row pve.ClusterResource) bool {
+		there := slices.ContainsFunc(pr.Rows, func(row pve.ClusterResource) bool {
 			return row.VMID == r.VMID && row.Node == p.Node && (row.Name == p.Name() || row.NodeDown)
 		})
 		switch {
@@ -421,11 +421,13 @@ func (s *Service) NvidiaImages(ctx context.Context, serviceID string, rows []pve
 			if r.Step != NvidiaFailed { // its last lease ran out: the dead-job pass will say so on the receipt
 				v.Code, v.Message = SmokeJobDead, "The job ended without a result; what it left is being removed"
 			}
-		case r.Gone || !there:
+		case r.Gone || !there && pr.showsSince(r.UpdatedAt):
 			v.State = "gone"
+		case !there:
+			v.State = "running"
 		default:
 			v.State, v.VMID, v.Name = "not_offered", r.VMID, p.Name()
-			if r.offered(rows) {
+			if r.offered(pr.Rows) {
 				v.State = "offered"
 			}
 			users := serverUsers

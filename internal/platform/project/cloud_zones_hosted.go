@@ -132,7 +132,7 @@ func (h *Handler) hostedDNSOf(ctx context.Context, p *Project) string {
 // used from then on.
 func (h *Handler) zoneConnect(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, es *externalservice.ExternalService, req providers.CreateRequest) {
 	allowed := func(ctx context.Context) error {
-		fresh, err := h.svc.GetProject(ctx, u.Sub, proj.ID)
+		fresh, err := h.svc.getProject(ctx, u.Sub, proj.ID, rbac.ProjectCloudResourceAPIAcc)
 		if err != nil {
 			return err
 		}

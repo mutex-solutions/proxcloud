@@ -37,7 +37,7 @@ func (h *Handler) dnsCredentialGate(w http.ResponseWriter, r *http.Request, chan
 		return nil, false
 	}
 	allowed := func(ctx context.Context) error {
-		fresh, err := h.svc.GetProject(ctx, u.Sub, p.ID)
+		fresh, err := h.svc.getProject(ctx, u.Sub, p.ID, perm)
 		if err != nil {
 			return err
 		}

@@ -1,0 +1,569 @@
+/.well-known/oauth-protected-resource GET
+/.well-known/oauth-protected-resource/mcp GET
+/admin-api/v1/account_credits GET=list_account_credits POST=create_account_credit
+/admin-api/v1/account_credits/{id} DELETE=delete_account_credit GET=get_account_credit
+/admin-api/v1/billing_profiles GET=list_billing_profiles POST
+/admin-api/v1/billing_profiles/{id} GET=get_billing_profile PUT
+/admin-api/v1/billing_profiles/{id}/activate POST=activate_billing_profile
+/admin-api/v1/billing_profiles/{id}/resume POST=resume_billing_profile
+/admin-api/v1/billing_profiles/{id}/suspend POST=suspend_billing_profile
+/admin-api/v1/bills GET=list_bills
+/admin-api/v1/bills/{id} GET=get_bill
+/admin-api/v1/organizations GET=list_organizations POST=create_organization
+/admin-api/v1/organizations/{id} DELETE=delete_organization GET=get_organization PUT
+/admin-api/v1/organizations/{id}/members GET=list_org_members POST
+/admin-api/v1/organizations/{id}/members/{sub} DELETE
+/admin-api/v1/organizations/{id}/members/{sub}/role PUT
+/admin-api/v1/projects GET=list_projects POST=create_project
+/admin-api/v1/projects/{id} DELETE=delete_project GET=get_project
+/admin-api/v1/projects/{id}/provision POST=provision_project
+/admin-api/v1/service_providers GET=list_service_providers
+/admin-api/v1/service_providers/{id} GET=get_service_provider
+/admin-api/v1/users GET=list_users POST=create_user
+/admin-api/v1/users/{id} DELETE=delete_user GET=get_user
+/api/v1/account-credit-transactions GET
+/api/v1/account-credit-transactions/{transactionId} GET
+/api/v1/account-credit-transactions/{transactionId}/download/{downloadTxnId} GET
+/api/v1/account/audit GET
+/api/v1/account/details GET=get_current_user
+/api/v1/account/name POST
+/api/v1/account/sign-in-methods GET
+/api/v1/admin/account-credit GET
+/api/v1/admin/account-credit-transactions GET=list_account_credit_transactions
+/api/v1/admin/account-credit-transactions/refund/{id} POST=refund_transaction
+/api/v1/admin/account-credit-transactions/{billingProfileId}/billing-profile GET
+/api/v1/admin/account-credit-transactions/{id} DELETE GET PUT
+/api/v1/admin/account-credit-transactions/{id}/payment-gateway GET
+/api/v1/admin/account-credit-transactions/{id}/sync GET
+/api/v1/admin/account-credit/{id} DELETE POST PUT
+/api/v1/admin/account-credit/{id}/{accountId} GET
+/api/v1/admin/admin-permissions GET POST
+/api/v1/admin/admin-permissions/available-permissions GET
+/api/v1/admin/admin-permissions/{userSub} DELETE PUT
+/api/v1/admin/admin-roles GET POST
+/api/v1/admin/admin-roles/{roleId} DELETE PUT
+/api/v1/admin/audit GET=search_audit_log
+/api/v1/admin/audit/export GET
+/api/v1/admin/bank-transfer GET
+/api/v1/admin/bank-transfer/{id} GET
+/api/v1/admin/bank-transfer/{id}/approve POST=approve_bank_transfer
+/api/v1/admin/bank-transfer/{id}/proof GET
+/api/v1/admin/bank-transfer/{id}/reject POST=reject_bank_transfer
+/api/v1/admin/bill GET
+/api/v1/admin/bill/download/{billId} GET
+/api/v1/admin/bill/{id} DELETE GET PUT
+/api/v1/admin/bill/{id}/billing-profile GET
+/api/v1/admin/bill/{id}/record-payment POST=record_bill_payment
+/api/v1/admin/billing-profile GET POST
+/api/v1/admin/billing-profile/automatic-suspension/{id} PUT
+/api/v1/admin/billing-profile/financial/{id} GET
+/api/v1/admin/billing-profile/message-templates/{id} PUT
+/api/v1/admin/billing-profile/project-provisioning-quota/{id} PUT
+/api/v1/admin/billing-profile/reseller/{id} PUT
+/api/v1/admin/billing-profile/search GET
+/api/v1/admin/billing-profile/tax-configuration/{id} PUT
+/api/v1/admin/billing-profile/validations GET
+/api/v1/admin/billing-profile/validations/{validationId}/status/{status} POST
+/api/v1/admin/billing-profile/{id} DELETE GET PUT
+/api/v1/admin/billing-profile/{id}/action/{status} POST
+/api/v1/admin/billing-profile/{id}/cost-info GET
+/api/v1/admin/billing/configuration GET POST=create_billing_configuration
+/api/v1/admin/billing/configuration/countries GET
+/api/v1/admin/billing/configuration/currencies GET=list_currencies
+/api/v1/admin/billing/configuration/current GET=get_billing_configuration
+/api/v1/admin/billing/configuration/invoice-gateway PUT
+/api/v1/admin/billing/configuration/{id} DELETE GET PUT=update_billing_configuration
+/api/v1/admin/built-in-invoice/download/{id} GET
+/api/v1/admin/built-in-invoice/{id} GET
+/api/v1/admin/certificate-options GET
+/api/v1/admin/cloud-resource GET
+/api/v1/admin/cloud-resource/project/{projectId} GET=list_project_cloud_resources
+/api/v1/admin/cloud-resource/public-networks/{id} GET
+/api/v1/admin/cloud-resource/user/{userId} GET
+/api/v1/admin/cloud-resource/{id} DELETE GET
+/api/v1/admin/cloud-resource/{id}/sync POST
+/api/v1/admin/collect-transactions GET=list_collect_transactions
+/api/v1/admin/collect-transactions/download/{transactionId} GET
+/api/v1/admin/collect-transactions/{billingProfileId}/billing-profile GET
+/api/v1/admin/collect-transactions/{id} DELETE GET PUT
+/api/v1/admin/collect-transactions/{id}/close POST
+/api/v1/admin/collect-transactions/{id}/payment-gateway GET
+/api/v1/admin/collect-transactions/{id}/sync GET
+/api/v1/admin/credit-card-transaction/{billingProfileId}/billing-profile GET
+/api/v1/admin/credit-card-transaction/{id} DELETE GET PUT
+/api/v1/admin/credit-card-transaction/{id}/payment-gateway GET
+/api/v1/admin/dns-credentials GET POST
+/api/v1/admin/dns-credentials/{credId} DELETE PUT
+/api/v1/admin/dns-credentials/{credId}/check POST
+/api/v1/admin/durable-jobs GET
+/api/v1/admin/durable-jobs/{id}/replay POST
+/api/v1/admin/external-resource-providers GET POST
+/api/v1/admin/external-resource-providers/{id} DELETE PUT
+/api/v1/admin/external-resource-providers/{id}/test/billing-resource-types POST
+/api/v1/admin/external-resource-providers/{id}/test/billing-resources POST
+/api/v1/admin/flavor-categories GET=list_flavor_categories POST=create_flavor_category
+/api/v1/admin/flavor-categories/flavors GET=list_live_flavors
+/api/v1/admin/flavor-categories/{id} DELETE=delete_flavor_category GET=get_flavor_category PUT=update_flavor_category
+/api/v1/admin/flavors GET POST
+/api/v1/admin/flavors/{slug} DELETE PUT
+/api/v1/admin/hmac-keys GET POST
+/api/v1/admin/hmac-keys/{id} DELETE GET
+/api/v1/admin/images/categories GET=list_image_categories POST=create_image_category
+/api/v1/admin/images/categories/{id} DELETE=delete_image_category GET=get_image_category PUT=update_image_category
+/api/v1/admin/images/categories/{id}/groups GET=list_image_category_groups
+/api/v1/admin/images/groups POST=create_image_group
+/api/v1/admin/images/groups/{id} DELETE=delete_image_group GET=get_image_group PUT=update_image_group
+/api/v1/admin/init GET
+/api/v1/admin/instance-metadata-options GET=list_instance_metadata_options POST=create_instance_metadata_option
+/api/v1/admin/instance-metadata-options/{id} DELETE=delete_instance_metadata_option GET=get_instance_metadata_option PUT=update_instance_metadata_option
+/api/v1/admin/instance-metadata-options/{id}/reactivate POST=reactivate_instance_metadata_option
+/api/v1/admin/integrations GET=list_integrations POST=create_integration
+/api/v1/admin/integrations/category/{category} GET
+/api/v1/admin/integrations/healthcheck POST
+/api/v1/admin/integrations/healthcheck/{id} POST
+/api/v1/admin/integrations/stats GET
+/api/v1/admin/integrations/type/{type} GET
+/api/v1/admin/integrations/{id} DELETE=delete_integration GET PUT=update_integration
+/api/v1/admin/job/billing/bills-recover POST
+/api/v1/admin/job/billing/rate POST
+/api/v1/admin/job/cloud-resource GET
+/api/v1/admin/job/collect POST
+/api/v1/admin/job/collect/{id} POST
+/api/v1/admin/job/external-service/sync POST
+/api/v1/admin/job/external-service/sync/{type} POST
+/api/v1/admin/job/kubernetes/cluster/sync POST
+/api/v1/admin/job/notifications/reminder POST
+/api/v1/admin/job/savings-contracts/expiry-check POST
+/api/v1/admin/job/savings-contracts/reminder-check POST
+/api/v1/admin/job/send-bill POST
+/api/v1/admin/job/send-bill/{id} POST
+/api/v1/admin/job/transactions/sync POST
+/api/v1/admin/job/usage/metrics POST
+/api/v1/admin/job/user/contacts/sync POST
+/api/v1/admin/job/user/segments/sync POST
+/api/v1/admin/job/user/sync POST
+/api/v1/admin/mail-outbox GET
+/api/v1/admin/mail-outbox/{id} GET
+/api/v1/admin/mcp/reach GET
+/api/v1/admin/me GET
+/api/v1/admin/menu GET=list_menu_items POST=create_menu_item
+/api/v1/admin/menu/placeholders GET=get_menu_placeholders
+/api/v1/admin/menu/reorder PUT
+/api/v1/admin/menu/{id} DELETE=delete_menu_item GET PUT=update_menu_item
+/api/v1/admin/message-templates GET=list_message_templates POST
+/api/v1/admin/message-templates/placeholders GET
+/api/v1/admin/message-templates/{id} DELETE GET=get_message_template PUT=update_message_template
+/api/v1/admin/migrations GET POST
+/api/v1/admin/migrations/go-live POST
+/api/v1/admin/migrations/{id} GET
+/api/v1/admin/migrations/{id}/cancel POST
+/api/v1/admin/migrations/{id}/retry POST
+/api/v1/admin/onboarding/status GET
+/api/v1/admin/organizations GET POST
+/api/v1/admin/organizations/by-billing-profile/{billingProfileId} GET
+/api/v1/admin/organizations/by-member/{sub} GET
+/api/v1/admin/organizations/{id} DELETE GET PUT
+/api/v1/admin/organizations/{id}/billing-profile POST=create_organization_billing_profile
+/api/v1/admin/organizations/{id}/member POST
+/api/v1/admin/organizations/{id}/member/{userSub} DELETE
+/api/v1/admin/organizations/{id}/member/{userSub}/role PUT
+/api/v1/admin/organizations/{id}/members GET
+/api/v1/admin/organizations/{organizationId}/roles GET POST
+/api/v1/admin/organizations/{organizationId}/roles/{roleId} DELETE GET PUT
+/api/v1/admin/pdf-templates GET POST
+/api/v1/admin/pdf-templates/by-type/{type} GET
+/api/v1/admin/pdf-templates/placeholders/{type} GET
+/api/v1/admin/pdf-templates/{id} DELETE GET PUT
+/api/v1/admin/pdf-templates/{id}/download POST
+/api/v1/admin/pdf-templates/{id}/preview POST
+/api/v1/admin/pdf-templates/{id}/preview-pdf GET
+/api/v1/admin/pdf-templates/{id}/revert-to-default POST
+/api/v1/admin/permissions GET
+/api/v1/admin/platform-configuration GET POST
+/api/v1/admin/platform-configuration/current GET=get_platform_configuration
+/api/v1/admin/platform-configuration/login-config GET
+/api/v1/admin/platform-configuration/{id} DELETE GET PUT=update_platform_configuration
+/api/v1/admin/platform-configuration/{id}/regions PUT=set_platform_regions
+/api/v1/admin/platform/bom GET
+/api/v1/admin/platform/installations GET POST
+/api/v1/admin/platform/installations/{id} GET PUT
+/api/v1/admin/platform/installations/{id}/certificates/{use} PUT
+/api/v1/admin/platform/installations/{id}/credentials PUT
+/api/v1/admin/platform/installations/{id}/kubernetes-version POST
+/api/v1/admin/platform/installations/{id}/object-store-ca GET
+/api/v1/admin/platform/installations/{id}/plan GET
+/api/v1/admin/platform/installations/{id}/platform-kubeconfig GET
+/api/v1/admin/platform/installations/{id}/preflight POST
+/api/v1/admin/platform/installations/{id}/runs GET POST
+/api/v1/admin/platform/installations/{id}/runs/{runId} GET
+/api/v1/admin/platform/installations/{id}/runs/{runId}/cancel POST
+/api/v1/admin/platform/installations/{id}/seed-credential/rotate POST
+/api/v1/admin/platform/installations/{id}/seed-kubeconfig GET
+/api/v1/admin/platform/installations/{id}/store-acme-token PUT
+/api/v1/admin/platform/installations/{id}/tenant-path-probe GET POST
+/api/v1/admin/price-adjustment-rules POST=create_price_adjustment_rule
+/api/v1/admin/price-adjustment-rules/price-plan/{pricePlanId} GET=list_price_adjustment_rules
+/api/v1/admin/price-adjustment-rules/{id} DELETE=delete_price_adjustment_rule GET PUT=update_price_adjustment_rule
+/api/v1/admin/price-adjustment-rules/{id}/usage GET
+/api/v1/admin/price-plan GET=list_price_plans POST=create_price_plan
+/api/v1/admin/price-plan/clone POST
+/api/v1/admin/price-plan/resource-types GET=list_billing_resource_types
+/api/v1/admin/price-plan/rule POST=create_price_plan_rule
+/api/v1/admin/price-plan/rule/clone POST
+/api/v1/admin/price-plan/rule/{id} DELETE=delete_price_plan_rule GET=get_price_plan_rule PUT=update_price_plan_rule
+/api/v1/admin/price-plan/rule/{id}/usage GET=get_price_plan_rule_usage
+/api/v1/admin/price-plan/{id} DELETE GET=get_price_plan PUT=update_price_plan
+/api/v1/admin/price-plan/{id}/resource-types GET
+/api/v1/admin/price-plan/{id}/rule GET=list_price_plan_rules
+/api/v1/admin/project GET POST
+/api/v1/admin/project/by-organization GET
+/api/v1/admin/project/by-user GET
+/api/v1/admin/project/external-services/{externalServiceId} GET
+/api/v1/admin/project/{billingProfileId}/billing-profile GET
+/api/v1/admin/project/{id} DELETE GET PUT=update_project
+/api/v1/admin/project/{id}/cancel DELETE
+/api/v1/admin/project/{id}/external-service/{externalServiceId} POST
+/api/v1/admin/project/{id}/function-quota PUT
+/api/v1/admin/project/{id}/gpu-capacity-visible PUT
+/api/v1/admin/project/{id}/gpu-usage GET
+/api/v1/admin/project/{id}/members GET=list_project_members_admin
+/api/v1/admin/project/{id}/now DELETE
+/api/v1/admin/project/{id}/public-networks PUT=set_project_public_networks
+/api/v1/admin/project/{id}/quota PUT=set_project_quota
+/api/v1/admin/project/{id}/resources/counts GET=get_project_resource_counts
+/api/v1/admin/project/{id}/sync POST=sync_project
+/api/v1/admin/project/{id}/{status} POST=set_project_status
+/api/v1/admin/projects/manage POST
+/api/v1/admin/projects/manage/invite POST
+/api/v1/admin/projects/manage/remove POST
+/api/v1/admin/promotion-codes GET=list_promotion_codes POST=create_promotion_code
+/api/v1/admin/promotion-codes/{id} DELETE=delete_promotion_code GET PUT=update_promotion_code
+/api/v1/admin/promotion-codes/{id}/push POST
+/api/v1/admin/promotional-credits POST
+/api/v1/admin/promotional-credits/billing-profile/{billingProfileId} GET
+/api/v1/admin/promotional-credits/{id} DELETE GET PUT
+/api/v1/admin/sandbox/abuse GET
+/api/v1/admin/savings-contracts GET
+/api/v1/admin/savings-contracts/billing-profile/{id} GET
+/api/v1/admin/savings-contracts/savings-plan/{id} GET
+/api/v1/admin/savings-contracts/{id} DELETE GET POST PUT
+/api/v1/admin/savings-contracts/{id}/record-payment POST
+/api/v1/admin/savings-plans GET=list_savings_plans POST=create_savings_plan
+/api/v1/admin/savings-plans/available/{billingProfileId} GET
+/api/v1/admin/savings-plans/{id} DELETE=delete_savings_plan GET PUT=update_savings_plan
+/api/v1/admin/service GET=list_cloud_providers POST
+/api/v1/admin/service/object-store/test POST
+/api/v1/admin/service/os-images GET=list_live_images
+/api/v1/admin/service/proxmox/auth POST=test_proxmox_connection
+/api/v1/admin/service/regions GET
+/api/v1/admin/service/{id} DELETE GET=get_cloud_provider PUT
+/api/v1/admin/service/{id}/attach-policy PUT
+/api/v1/admin/service/{id}/block-volumes GET POST
+/api/v1/admin/service/{id}/bulk-attach GET POST
+/api/v1/admin/service/{id}/bulk-attach/candidates GET
+/api/v1/admin/service/{id}/bulk-attach/preview POST
+/api/v1/admin/service/{id}/bulk-attach/{runId} GET
+/api/v1/admin/service/{id}/bulk-attach/{runId}/cancel POST
+/api/v1/admin/service/{id}/bulk-attach/{runId}/items GET
+/api/v1/admin/service/{id}/bulk-attach/{runId}/retry POST
+/api/v1/admin/service/{id}/configuration PUT
+/api/v1/admin/service/{id}/db-clusters GET
+/api/v1/admin/service/{id}/db-clusters/bump-chart POST
+/api/v1/admin/service/{id}/db-clusters/{clusterId}/bump-chart POST
+/api/v1/admin/service/{id}/features PUT=set_provider_features
+/api/v1/admin/service/{id}/firewall-size GET
+/api/v1/admin/service/{id}/gpu-info GET=get_gpu_capacity
+/api/v1/admin/service/{id}/gpu-node-groups PUT
+/api/v1/admin/service/{id}/holder-operations/{project} GET
+/api/v1/admin/service/{id}/holder-operations/{project}/poll POST
+/api/v1/admin/service/{id}/k8s-clusters GET
+/api/v1/admin/service/{id}/k8s-clusters/bump-chart POST
+/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/block-volumes POST
+/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/bump-chart POST
+/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/csi-gateway POST
+/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/load-balancer GET POST
+/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/machines GET
+/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/machines/{machine}/replace POST
+/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/worker-firewall DELETE GET POST
+/api/v1/admin/service/{id}/metrics-config PUT=set_metrics_config
+/api/v1/admin/service/{id}/metrics-test POST=test_metrics_config
+/api/v1/admin/service/{id}/nvidia-driver PUT
+/api/v1/admin/service/{id}/object-store/test POST=test_object_store
+/api/v1/admin/service/{id}/offer PUT
+/api/v1/admin/service/{id}/os-flavors GET
+/api/v1/admin/service/{id}/os-images GET
+/api/v1/admin/service/{id}/peer-fence GET PUT
+/api/v1/admin/service/{id}/project/services GET
+/api/v1/admin/service/{id}/quota PUT=set_provider_default_quota
+/api/v1/admin/service/{id}/sandbox/release-check POST=get_sandbox_release_gates
+/api/v1/admin/service/{id}/sandbox/rotation-plan GET
+/api/v1/admin/service/{id}/seed-cleanup GET
+/api/v1/admin/service/{id}/server/{vmid}/migrate POST
+/api/v1/admin/service/{id}/server/{vmid}/sort-gpus POST
+/api/v1/admin/service/{id}/storage-classes PUT
+/api/v1/admin/service/{id}/storage/detect POST
+/api/v1/admin/service/{id}/test-dns POST
+/api/v1/admin/service/{id}/unpriced-flavors GET=list_unpriced_flavors
+/api/v1/admin/service/{id}/update PUT=update_cloud_provider
+/api/v1/admin/service/{id}/user/services GET
+/api/v1/admin/service/{id}/volume/types GET
+/api/v1/admin/setup/defaults GET POST
+/api/v1/admin/setup/esxi-script GET
+/api/v1/admin/setup/proxmox-script GET
+/api/v1/admin/setup/status GET
+/api/v1/admin/sso GET
+/api/v1/admin/sso/domains/{domain} DELETE
+/api/v1/admin/sso/platform GET
+/api/v1/admin/sso/{orgId}/disable POST
+/api/v1/admin/sso/{orgId}/enable POST
+/api/v1/admin/stats GET=get_admin_stats
+/api/v1/admin/suspensions/{billingProfileId} GET=list_billing_profile_suspensions
+/api/v1/admin/tax GET=list_taxes POST=create_tax
+/api/v1/admin/tax/{id} DELETE=delete_tax GET PUT=update_tax
+/api/v1/admin/template-updates GET
+/api/v1/admin/template-updates/blocklist GET
+/api/v1/admin/template-updates/catalog GET
+/api/v1/admin/template-updates/catalog/entries/{package}/approve POST
+/api/v1/admin/template-updates/catalog/entries/{package}/reject POST
+/api/v1/admin/template-updates/catalog/entries/{package}/reset POST
+/api/v1/admin/template-updates/catalog/serial/reset POST
+/api/v1/admin/template-updates/catalog/upload POST
+/api/v1/admin/template-updates/history GET
+/api/v1/admin/template-updates/nvidia GET POST
+/api/v1/admin/template-updates/nvidia/{id} DELETE
+/api/v1/admin/template-updates/placement/{serviceId} GET
+/api/v1/admin/template-updates/publish-all GET POST
+/api/v1/admin/template-updates/sandbox POST
+/api/v1/admin/template-updates/sandbox/pins GET
+/api/v1/admin/template-updates/sandbox/pins/* DELETE
+/api/v1/admin/template-updates/sandbox/rollback POST
+/api/v1/admin/template-updates/sandbox/state GET
+/api/v1/admin/template-updates/status GET
+/api/v1/admin/template-updates/templates GET
+/api/v1/admin/template-updates/templates/{id} DELETE
+/api/v1/admin/template-updates/templates/{id}/publish POST
+/api/v1/admin/template-updates/templates/{id}/smoke POST
+/api/v1/admin/template-updates/templates/{id}/withdraw POST
+/api/v1/admin/template-updates/vm POST
+/api/v1/admin/transactions/{billingProfileId} GET=list_billing_profile_transactions
+/api/v1/admin/update-check GET PUT
+/api/v1/admin/user GET POST
+/api/v1/admin/user-management/credentials GET
+/api/v1/admin/user-management/credentials/{credentialId} DELETE
+/api/v1/admin/user-management/password PUT
+/api/v1/admin/user/project/{projectId} GET
+/api/v1/admin/user/sub/{sub} GET
+/api/v1/admin/user/{id} DELETE GET PUT
+/api/v1/admin/user/{id}/impersonate POST
+/api/v1/affiliate/check GET
+/api/v1/affiliate/project/{id}/config GET
+/api/v1/affiliate/project/{id}/log GET
+/api/v1/auth/providers GET
+/api/v1/auth/sso/discover POST
+/api/v1/bill/gateways GET
+/api/v1/bill/{billingProfileId} GET=list_bills
+/api/v1/bill/{billingProfileId}/cost-info GET
+/api/v1/bill/{billingProfileId}/download/{billId}/statement GET
+/api/v1/bill/{billingProfileId}/{billId} GET
+/api/v1/billing-configuration/default GET
+/api/v1/billing-profile GET=list_billing_profiles POST
+/api/v1/billing-profile/countries GET
+/api/v1/billing-profile/{billingProfileId} DELETE GET PUT
+/api/v1/billing-profile/{billingProfileId}/restricted GET
+/api/v1/billing-profile/{billingProfileId}/validation GET POST
+/api/v1/callbacks/auth/websso POST
+/api/v1/callbacks/payment/{gateway}/card/confirm/{transactionId} GET
+/api/v1/callbacks/payment/{gateway}/funds/confirm/{transactionId} GET
+/api/v1/card/{billingProfileId} DELETE GET
+/api/v1/card/{billingProfileId}/add POST
+/api/v1/card/{billingProfileId}/transactions/{transactionId} GET
+/api/v1/card/{billingProfileId}/{cardId}/default POST
+/api/v1/collect-transactions GET
+/api/v1/collect-transactions/{billingProfileId} GET
+/api/v1/collect-transactions/{billingProfileId}/bill/{billId} GET
+/api/v1/collect-transactions/{billingProfileId}/download/{transactionId} GET
+/api/v1/console/{token}/websockify GET
+/api/v1/download/{token} GET
+/api/v1/events/{projectId} GET
+/api/v1/features GET
+/api/v1/features/{feature} GET
+/api/v1/flavor-categories GET
+/api/v1/groups/images GET
+/api/v1/init/{projectId} GET
+/api/v1/internal/functions/activity POST
+/api/v1/internal/functions/{functionID}/wake POST
+/api/v1/internal/registry/token GET
+/api/v1/internal/sandboxes/{sandboxID}/wake POST
+/api/v1/kyc/{projectId} POST
+/api/v1/nocloud/{token}/{file} GET
+/api/v1/orders/{billingProfileId} POST
+/api/v1/orders/{id} GET
+/api/v1/organization-invites/accept/{token} POST
+/api/v1/organization-invites/decline/{token} POST
+/api/v1/organization-invites/mine GET
+/api/v1/organization-invites/{token} GET
+/api/v1/organizations GET=list_organizations POST
+/api/v1/organizations/self-service GET
+/api/v1/organizations/{id} DELETE GET PUT
+/api/v1/organizations/{id}/audit GET
+/api/v1/organizations/{id}/audit/export GET
+/api/v1/organizations/{id}/invites GET
+/api/v1/organizations/{id}/invites/{inviteId} DELETE
+/api/v1/organizations/{id}/member POST
+/api/v1/organizations/{id}/member/{sub} DELETE
+/api/v1/organizations/{id}/member/{sub}/role PUT
+/api/v1/organizations/{id}/members GET=list_org_members
+/api/v1/organizations/{id}/roles GET POST
+/api/v1/organizations/{id}/roles/permissions GET
+/api/v1/organizations/{id}/roles/{roleId} DELETE GET PUT
+/api/v1/organizations/{id}/sso DELETE GET PUT
+/api/v1/organizations/{id}/sso/domains POST
+/api/v1/organizations/{id}/sso/domains/{domain} DELETE
+/api/v1/organizations/{id}/sso/domains/{domain}/verify POST
+/api/v1/organizations/{id}/sso/test POST
+/api/v1/payment/deposit/{billingProfileId} POST
+/api/v1/payment/deposit/{billingProfileId}/card POST
+/api/v1/payment/{billingProfileId}/bank-transfers GET
+/api/v1/payment/{billingProfileId}/bank-transfers/{transferId}/cancel POST
+/api/v1/payment/{billingProfileId}/bank-transfers/{transferId}/proof GET
+/api/v1/payment/{billingProfileId}/bank-transfers/{transferId}/submit POST
+/api/v1/payment/{billingProfileId}/bill/{billId}/collect POST
+/api/v1/payment/{billingProfileId}/bill/{billId}/pay POST
+/api/v1/payment/{billingProfileId}/gateway GET
+/api/v1/platform-configuration/default GET
+/api/v1/pricing/{projectId}/service/{externalServiceId} POST
+/api/v1/pricing/{projectId}/service/{externalServiceId}/types POST
+/api/v1/project GET=list_projects POST
+/api/v1/project-invites/accept/{token} POST
+/api/v1/project-invites/decline/{token} POST
+/api/v1/project-invites/invite POST=invite_user_to_project
+/api/v1/project-invites/mine GET
+/api/v1/project-invites/project/{projectId} GET=list_project_invites
+/api/v1/project-invites/project/{projectId}/{inviteId} DELETE=delete_project_invite
+/api/v1/project-invites/{token} GET
+/api/v1/project/{id} DELETE GET=get_project
+/api/v1/project/{id}/access-tokens GET POST
+/api/v1/project/{id}/access-tokens/{tokenId} DELETE
+/api/v1/project/{id}/billing GET=get_project_billing
+/api/v1/project/{id}/billing/{billingProfileId} POST
+/api/v1/project/{id}/cancel DELETE
+/api/v1/project/{id}/certificate-options GET:read
+/api/v1/project/{id}/certificates GET:read POST:manage
+/api/v1/project/{id}/certificates/check POST:manage
+/api/v1/project/{id}/certificates/{certId} DELETE:manage GET:read PUT:manage
+/api/v1/project/{id}/certificates/{certId}/renew POST:manage
+/api/v1/project/{id}/cloud POST:manage=create_bucket,create_database,create_dns_zone,create_kubernetes_cluster,create_sandbox,create_server,create_volume
+/api/v1/project/{id}/cloud/action POST:manage=list_flavors,list_public_images
+/api/v1/project/{id}/cloud/{resourceId} DELETE:manage=delete_bucket,delete_database,delete_dns_zone,delete_kubernetes_cluster,delete_sandbox,delete_server,delete_volume GET:read=get_cloud_resource
+/api/v1/project/{id}/cloud/{resourceId}/action POST:manage=attach_volume,create_backup,create_server_snapshot,delete_dns_record,delete_server_backup,delete_server_snapshot,detach_volume,disable_server_protection,enable_kubernetes_block_volumes,enable_kubernetes_ha,enable_server_protection,exec_in_sandbox,get_database_connection,get_kubeconfig,get_sandbox_access,get_sandbox_logs,get_server_protection,list_backups,list_server_snapshots,restore_server_backup,rollback_server_snapshot,server_action,set_database_access,set_database_parameters,set_dns_record,set_kubernetes_node_groups,set_sandbox_timeout,upgrade_kubernetes_cluster
+/api/v1/project/{id}/cloud/{resourceId}/records GET:read=list_dns_records
+/api/v1/project/{id}/cloud/{resourceId}/upload-bucket-file POST:manage
+/api/v1/project/{id}/cost-info GET=get_project_cost
+/api/v1/project/{id}/dns-credentials GET:read POST:full
+/api/v1/project/{id}/dns-credentials/{credId} DELETE:full PUT:full
+/api/v1/project/{id}/dns-credentials/{credId}/check POST:full
+/api/v1/project/{id}/dns-lookup POST:manage
+/api/v1/project/{id}/dns-names GET:read
+/api/v1/project/{id}/dns-names/{nameId}/put-back POST:manage
+/api/v1/project/{id}/dns-ownership POST:manage=create_dns_ownership_challenge
+/api/v1/project/{id}/dns-ownership/{ownershipId} DELETE:manage=cancel_dns_ownership GET:manage=get_dns_ownership
+/api/v1/project/{id}/dns-ownership/{ownershipId}/verify POST:manage=verify_dns_ownership
+/api/v1/project/{id}/functions GET:read=list_functions POST:manage=create_function
+/api/v1/project/{id}/functions/{fn} DELETE:manage=delete_function GET:read=get_function PATCH:manage=update_function
+/api/v1/project/{id}/functions/{fn}/action POST:manage=function_action
+/api/v1/project/{id}/functions/{fn}/deployments GET:read=list_function_deployments
+/api/v1/project/{id}/functions/{fn}/logs GET:read=get_function_logs
+/api/v1/project/{id}/functions/{fn}/rollback POST:manage=rollback_function
+/api/v1/project/{id}/functions/{fn}/token POST
+/api/v1/project/{id}/gpu-capacity GET:read
+/api/v1/project/{id}/init POST
+/api/v1/project/{id}/instance-metadata-options GET
+/api/v1/project/{id}/members DELETE GET POST
+/api/v1/project/{id}/members/{sub}/role PUT
+/api/v1/project/{id}/now DELETE
+/api/v1/project/{id}/organization PUT
+/api/v1/project/{id}/public-networks GET
+/api/v1/project/{id}/quota-usage GET:read
+/api/v1/project/{id}/registry GET:read
+/api/v1/project/{id}/registry/cluster-access POST
+/api/v1/project/{id}/registry/repositories GET:read
+/api/v1/project/{id}/registry/tags DELETE:manage GET:read
+/api/v1/project/{id}/registry/tokens GET POST
+/api/v1/project/{id}/registry/tokens/{tokenId} DELETE
+/api/v1/project/{id}/rename POST
+/api/v1/project/{id}/resource POST:read=list_buckets,list_databases,list_dns_zones,list_floating_ips,list_images,list_kubernetes_clusters,list_load_balancers,list_networks,list_sandboxes,list_security_groups,list_servers,list_volumes
+/api/v1/project/{id}/resource-types GET:read
+/api/v1/project/{id}/resource/count GET
+/api/v1/project/{id}/resources/counts GET:read
+/api/v1/project/{id}/s3-credentials GET:full
+/api/v1/project/{id}/s3-credentials/rotate POST
+/api/v1/project/{id}/s3-keys GET:full=list_s3_keys POST=create_s3_key
+/api/v1/project/{id}/s3-keys/{keyId} DELETE:full=delete_s3_key
+/api/v1/project/{id}/s3-keys/{keyId}/rotate POST
+/api/v1/project/{id}/sandbox-api-keys GET POST
+/api/v1/project/{id}/sandbox-api-keys/{keyId} DELETE
+/api/v1/project/{id}/sandbox-paused GET:manage
+/api/v1/project/{id}/sandbox-paused/{sandboxID} DELETE:manage
+/api/v1/project/{id}/sandbox-paused/{sandboxID}/resume POST:manage
+/api/v1/project/{id}/sandbox-templates GET:manage=list_sandbox_templates
+/api/v1/project/{id}/sandbox-templates/capabilities GET:manage
+/api/v1/project/{id}/sandbox-templates/import POST:manage
+/api/v1/project/{id}/sandbox-templates/{templateId} DELETE:manage
+/api/v1/project/{id}/sandbox-templates/{templateId}/aliases DELETE:manage POST:manage
+/api/v1/project/{id}/sandbox-templates/{templateId}/builds POST:manage
+/api/v1/project/{id}/sandbox-templates/{templateId}/builds/{buildId}/logs GET:manage
+/api/v1/project/{id}/sandbox-templates/{templateId}/prepare GET:manage POST:manage
+/api/v1/project/{projectId}/service GET=list_project_services
+/api/v1/project/{projectId}/service/{serviceType} GET
+/api/v1/project/{projectId}/service/{serviceType}/location GET
+/api/v1/promotion/deposit GET
+/api/v1/promotion/{billingProfileId}/code POST
+/api/v1/promotional-credits/{billingProfileId} GET
+/api/v1/savings-contracts/{billingProfileId} GET POST
+/api/v1/savings-contracts/{billingProfileId}/{savingsContractId} DELETE
+/api/v1/savings-contracts/{billingProfileId}/{savingsContractId}/cancel-non-upfront POST
+/api/v1/savings-contracts/{billingProfileId}/{savingsContractId}/eligible GET
+/api/v1/savings-contracts/{billingProfileId}/{savingsContractId}/extend POST
+/api/v1/savings-plans GET
+/api/v1/search/{projectId} GET
+/api/v1/user POST
+/api/v1/user/api-keys GET POST
+/api/v1/user/api-keys/{id} DELETE
+/api/v1/user/custom-info/{key} DELETE POST
+/api/v1/user/token POST
+/e2b/health GET
+/e2b/openapi.json GET
+/e2b/sandboxes GET POST
+/e2b/sandboxes/metrics GET
+/e2b/sandboxes/{sandboxID} DELETE GET
+/e2b/sandboxes/{sandboxID}/connect POST
+/e2b/sandboxes/{sandboxID}/fork POST
+/e2b/sandboxes/{sandboxID}/logs GET
+/e2b/sandboxes/{sandboxID}/metrics GET
+/e2b/sandboxes/{sandboxID}/network PUT
+/e2b/sandboxes/{sandboxID}/pause POST
+/e2b/sandboxes/{sandboxID}/refreshes POST
+/e2b/sandboxes/{sandboxID}/resume POST
+/e2b/sandboxes/{sandboxID}/snapshots POST
+/e2b/sandboxes/{sandboxID}/timeout POST
+/e2b/snapshots GET
+/e2b/templates GET
+/e2b/templates/aliases/{alias} GET
+/e2b/templates/import POST
+/e2b/templates/tags DELETE POST
+/e2b/templates/{templateID} DELETE GET
+/e2b/templates/{templateID}/aliases DELETE POST
+/e2b/templates/{templateID}/builds/{buildID}/status GET
+/e2b/templates/{templateID}/files/{hash} GET
+/e2b/templates/{templateID}/files/{hash}/upload PUT
+/e2b/templates/{templateID}/prepare GET POST
+/e2b/templates/{templateID}/tags GET
+/e2b/v2/sandboxes GET POST
+/e2b/v2/sandboxes/{sandboxID}/connect POST
+/e2b/v2/sandboxes/{sandboxID}/logs GET
+/e2b/v2/templates/{templateID}/builds/{buildID} POST
+/e2b/v3/templates POST
+/livez GET
+/mcp CONNECT DELETE GET HEAD OPTIONS PATCH POST:read PUT QUERY TRACE
+/mcp/* CONNECT DELETE GET HEAD OPTIONS PATCH POST PUT QUERY TRACE
+/openapi.json GET

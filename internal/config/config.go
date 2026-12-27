@@ -44,8 +44,9 @@ type Config struct {
 		MaxBodyBytes int64
 		// WriteRatePerMinute and WriteBurst bound the mutating requests (POST, PUT, PATCH, DELETE) of one principal
 		// on one replica: a token bucket of WriteBurst that refills at WriteRatePerMinute. 0 = no limit.
-		WriteRatePerMinute int
-		WriteBurst         int
+		WriteRatePerMinute  int
+		WriteBurst          int
+		ProjectTokenMaxDays int // 0 disables creation only
 		// ShutdownDelay is how long the pod stays up, already not ready, before it stops taking connections: the
 		// time the endpoint removal needs to reach every proxy.
 		ShutdownDelay time.Duration
@@ -369,6 +370,14 @@ func Load() (*Config, error) {
 	c.Jobs.LeaseDuration = time.Minute
 	c.Jobs.SyncProjectTimeout = 5 * time.Minute
 	// The HTTP server's limits and its shutdown, and the primary pool's bounds (docs/configuration.md).
+	c.Server.ProjectTokenMaxDays = 365
+	if raw := os.Getenv("PROXCLOUD_PROJECT_TOKEN_MAX_DAYS"); raw != "" {
+		days, err := strconv.Atoi(raw)
+		if err != nil || days < 0 || days > 365 {
+			return nil, fmt.Errorf("PROXCLOUD_PROJECT_TOKEN_MAX_DAYS must be between 0 and 365")
+		}
+		c.Server.ProjectTokenMaxDays = days
+	}
 	c.Server.MaxBodyBytes, c.Server.WriteRatePerMinute, c.Server.WriteBurst = 1<<20, 600, 300
 	c.Server.ShutdownDelay, c.Server.ShutdownGrace = 5*time.Second, 16*time.Minute
 	c.DB.MaxConns, c.DB.MaxConnIdleTime, c.DB.MaxConnLifetime = 0, 5*time.Minute, time.Hour

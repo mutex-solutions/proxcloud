@@ -121,8 +121,13 @@ func (h *Handler) sandboxKeyList(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	of, _, err := h.listLocation(r, p)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
 	var keys []sandboxKey
-	if err := h.sbKeys.Find(r.Context(), pgdoc.M{"projectId": p.ID}, &keys, pgdoc.Sort(pgdoc.DescK("createdAt", pgdoc.KTime))); err != nil {
+	if err := h.sbKeys.Find(r.Context(), of, &keys, pgdoc.Sort(pgdoc.DescK("createdAt", pgdoc.KTime))); err != nil {
 		h.fail(w, err)
 		return
 	}

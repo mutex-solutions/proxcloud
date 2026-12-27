@@ -177,11 +177,85 @@
      "id"
     ],
     "type": "object"
+   },
+   "ProjectToken": {
+    "properties": {
+     "createdAt": {
+      "format": "date-time",
+      "type": "string"
+     },
+     "expiresAt": {
+      "format": "date-time",
+      "type": "string"
+     },
+     "hint": {
+      "type": "string"
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+     },
+     "lastUsedAt": {
+      "description": "Last successful project request, updated at most once a minute.",
+      "format": "date-time",
+      "type": "string"
+     },
+     "level": {
+      "enum": [
+       "read",
+       "manage",
+       "full"
+      ],
+      "type": "string"
+     },
+     "madeBy": {
+      "type": "string"
+     },
+     "name": {
+      "maxLength": 100,
+      "minLength": 1,
+      "type": "string"
+     },
+     "principal": {
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "type": {
+        "const": "user"
+       }
+      },
+      "required": [
+       "id",
+       "type"
+      ],
+      "type": "object"
+     },
+     "projectId": {
+      "type": "string"
+     },
+     "source": {
+      "const": "session"
+     }
+    },
+    "required": [
+     "id",
+     "principal",
+     "projectId",
+     "level",
+     "name",
+     "hint",
+     "createdAt",
+     "expiresAt",
+     "madeBy",
+     "source"
+    ],
+    "type": "object"
    }
   },
   "securitySchemes": {
    "bearerAuth": {
-    "description": "An OIDC bearer token (customer realm for the customer API; operator-console tokens reach /api/v1/admin/**) or a customer personal access token (`pk... .sk...`).",
+    "description": "An OIDC bearer token (customer realm for the customer API; operator-console tokens reach /api/v1/admin/**), a customer personal access token (`pk... .sk...`), or a project token (`pct_...`) for resource operations in one project only.",
     "scheme": "bearer",
     "type": "http"
    }
@@ -3127,6 +3201,205 @@
     ]
    }
   },
+  "/api/v1/project/{id}/access-tokens": {
+   "get": {
+    "description": "Requires a signed-in customer session with access to this project. API tokens cannot manage tokens.",
+    "operationId": "getProjectByIdAccessTokens",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "properties": {
+          "data": {
+           "items": {
+            "$ref": "#/components/schemas/ProjectToken"
+           },
+           "type": "array"
+          }
+         },
+         "required": [
+          "data"
+         ],
+         "type": "object"
+        }
+       }
+      },
+      "description": "List your own project tokens without the secrets."
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "summary": "List your own project tokens without the secrets",
+    "tags": [
+     "project"
+    ]
+   },
+   "post": {
+    "description": "Requires a signed-in customer session with access to this project. API tokens cannot manage tokens. The caller must hold all requested cloud resource permissions: read, manage (includes read), or full (adds api_access).",
+    "operationId": "postProjectByIdAccessTokens",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "additionalProperties": false,
+        "properties": {
+         "expiresAt": {
+          "description": "In the future, within the operator limit (365 days by default). Omit for 90 days or the limit if lower.",
+          "format": "date-time",
+          "type": "string"
+         },
+         "level": {
+          "enum": [
+           "read",
+           "manage",
+           "full"
+          ],
+          "type": "string"
+         },
+         "name": {
+          "maxLength": 100,
+          "minLength": 1,
+          "type": "string"
+         }
+        },
+        "required": [
+         "name",
+         "level"
+        ],
+        "type": "object"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "properties": {
+          "data": {
+           "allOf": [
+            {
+             "$ref": "#/components/schemas/ProjectToken"
+            },
+            {
+             "properties": {
+              "token": {
+               "pattern": "^pct_[0-9a-f]{40}$",
+               "readOnly": true,
+               "type": "string"
+              }
+             },
+             "required": [
+              "token"
+             ],
+             "type": "object"
+            }
+           ]
+          }
+         },
+         "required": [
+          "data"
+         ],
+         "type": "object"
+        }
+       }
+      },
+      "description": "Create a project token and show it once."
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "summary": "Create a project token and show it once",
+    "tags": [
+     "project"
+    ]
+   }
+  },
+  "/api/v1/project/{id}/access-tokens/{tokenId}": {
+   "delete": {
+    "description": "Requires a signed-in customer session with access to this project. API tokens cannot manage tokens.",
+    "operationId": "deleteProjectByIdAccessTokensByTokenId",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "tokenId",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "properties": {
+          "data": {
+           "type": "object"
+          }
+         },
+         "required": [
+          "data"
+         ],
+         "type": "object"
+        }
+       }
+      },
+      "description": "Revoke one of your own project tokens."
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "summary": "Revoke one of your own project tokens",
+    "tags": [
+     "project"
+    ]
+   }
+  },
   "/api/v1/project/{id}/billing": {
    "get": {
     "operationId": "getProjectByIdBilling",
@@ -4556,6 +4829,7 @@
   },
   "/api/v1/project/{id}/instance-metadata-options": {
    "get": {
+    "description": "Project tokens cannot list instance metadata options.",
     "operationId": "getProjectByIdInstanceMetadataOptions",
     "parameters": [
      {

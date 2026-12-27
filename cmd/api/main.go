@@ -371,6 +371,7 @@ func run() error {
 	projectH.SetE2BConsoleURL(cfg.Self.UIBaseURL)
 	// Sandbox API keys (SHA-256 only) for the E2B-compatible API at /e2b.
 	projectH.SetSandboxKeys(pg.C("sandbox_api_keys"))
+	projectH.SetProjectTokens(pg.C("access_tokens"), cfg.Server.ProjectTokenMaxDays)
 	// Tokens of the container registry (SHA-256 only). Without a registry provider none can be made.
 	projectH.SetRegistryTokens(pg.C("registry_tokens"))
 	// TLS certificates of load balancers, sealed with the portal's encryption key. blobKeys is nil when the key is
@@ -634,6 +635,7 @@ func run() error {
 		return k, true
 	}
 	authn.SetClientKeyLookup(clientKeyLookup)
+	authn.SetProjectTokenLookup(projectH.LookupProjectToken)
 
 	// Scheduled jobs: the charge cron + the usage metrics
 	// ingestion, each guarded by a distributed lock so it runs once across the fleet. The charge

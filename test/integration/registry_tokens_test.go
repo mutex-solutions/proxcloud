@@ -137,6 +137,120 @@ func (f *regFixture) want(what string, code, wantCode int, msg, wantMsg string) 
 	}
 }
 
+func (f *regFixture) addSecondRegistry(t *testing.T) {
+	t.Helper()
+	ctx := t.Context()
+	var second pgdoc.M
+	if ok, err := f.db.C("externalService").Get(ctx, "reg", &second); err != nil || !ok {
+		t.Fatal(err)
+	}
+	second["_id"] = "reg2"
+	cfg := second["config"].(map[string]any)
+	cfg["registry"].(map[string]any)["host"] = "second.example.org"
+	cfg["platformInstallationId"] = "two"
+	mustInsert(t, f.db, "externalService", second)
+	mustInsert(t, f.db, "platformInstallation", pgdoc.M{"_id": "one", "serviceId": "west"})
+	mustInsert(t, f.db, "platformInstallation", pgdoc.M{"_id": "two", "serviceId": "east"})
+	if _, err := f.db.C("externalService").SetByID(ctx, "reg", pgdoc.M{"config.platformInstallationId": "one"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.C("project").PushToArray(ctx, pgdoc.M{"_id": "pa"}, "services", pgdoc.M{"serviceId": "reg2", "region": "az1"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRegistryLocations(t *testing.T) {
+	f := newRegFixture(t)
+	// Tokens issued before the upgrade had no registry ID.
+	id, _ := f.mint(sbxA, "pa", `{"name":"legacy"}`)
+	if ok, err := f.db.C("registry_tokens").SetByID(t.Context(), id, nil, []string{"registryId"}); err != nil || !ok {
+		t.Fatal("remove registry scope:", err)
+	}
+	f.addSecondRegistry(t)
+	f.h.SetRegistryHTTPForTest(&http.Client{Transport: registryStub(func(string) string { return `{"repositories":["pa/app"]}` })})
+	check := func(path string, status int, part string) string {
+		t.Helper()
+		code, body := f.do(sbxA, "GET", "/project/pa/"+path, "")
+		if code != status || !strings.Contains(body, part) {
+			t.Errorf("%s: %d %s", path, code, body)
+		}
+		return body
+	}
+	check("resource-types", 200, `"REGISTRY"`)
+	check("registry?location=east", 200, "second.example.org")
+	check("registry?location=west", 200, regHost)
+	check("registry/repositories?location=east&serviceId=reg", 404, "")
+	check("registry/repositories?location=east&serviceId=reg2", 200, `"app"`)
+	check("registry/tags?location=unknown", 400, "location")
+	code, body := f.do(sbxA, "POST", "/project/pa/registry/tokens?serviceId=reg2", `{"name":"east-only"}`)
+	if code != 200 {
+		t.Fatal(code, body)
+	}
+	if body := check("registry/tokens?location=west", 200, "legacy"); strings.Contains(body, "east-only") {
+		t.Error("the other registry's token appears in the list")
+	}
+	var minted struct{ Data struct{ Token string } }
+	if err := json.Unmarshal([]byte(body), &minted); err != nil {
+		t.Fatal(err)
+	}
+	for host, want := range map[string]int{regHost: http.StatusForbidden, "second.example.org": http.StatusOK} {
+		if got, _, _, _ := f.pass("user", minted.Data.Token, host); got != want {
+			t.Errorf("login for %s: %d, want %d", host, got, want)
+		}
+	}
+	if body := check("registry/tokens?location=east", 200, "east-only"); !strings.Contains(body, "legacy") {
+		t.Error("the project-wide token is missing from the second registry")
+	}
+	if body := check("registry/tokens?serviceId=reg", 200, "legacy"); strings.Contains(body, "east-only") {
+		t.Error("the list ignored the registry picker")
+	}
+	check("registry/tokens?location=unknown", 400, "location")
+	if _, err := f.db.C("externalService").SetByID(t.Context(), "reg2", pgdoc.M{"config.services": pgdoc.M{"registry": pgdoc.M{"r1": false}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	check("registry/tokens?location=west", 200, "east-only") // Its own location has no page for it any more.
+}
+
+func TestRetainedRegistryTokenMenu(t *testing.T) {
+	f := newRegFixture(t)
+	id, _ := f.mint(sbxA, "pa", `{"name":"runner"}`)
+	check := func(sub, projectID string, want bool) {
+		t.Helper()
+		code, body := f.do(sub, "GET", "/init/"+projectID, "")
+		var init struct {
+			Data struct {
+				Menu struct{ RetainedRegistryTokens bool }
+			}
+		}
+		if code != 200 || json.Unmarshal([]byte(body), &init) != nil || init.Data.Menu.RetainedRegistryTokens != want {
+			t.Fatalf("%s: want retained tokens %v, got %d %s", projectID, want, code, body)
+		}
+	}
+	check(sbxA, "pa", false)                 // The token is already visible at its registry.
+	for _, on := range []bool{false, true} { // The Services tab leaves the provider PUBLIC.
+		if _, err := f.db.C("externalService").SetByID(t.Context(), "reg", pgdoc.M{"config.services": pgdoc.M{"registry": pgdoc.M{"r1": on}}}, nil); err != nil {
+			t.Fatal(err)
+		}
+		check(sbxA, "pa", !on)
+	}
+	if _, err := f.db.C("externalService").SetByID(t.Context(), "reg", pgdoc.M{"status": "DISABLED"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	check(sbxA, "pa", true)
+	check(sbxB, "pb", false)
+	if _, err := f.db.C("project").SetByID(t.Context(), "pa", pgdoc.M{"services": []any{}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.C("externalService").SetByID(t.Context(), "reg", pgdoc.M{"status": externalservice.StatusPublic}, nil); err != nil {
+		t.Fatal(err)
+	}
+	check(sbxA, "pa", true) // The site offers a registry, but the project is no longer attached.
+	if code, body := f.do(sbxA, "DELETE", "/project/pa/registry/tokens/"+id, ""); code != 200 {
+		t.Fatal(code, body)
+	}
+	check(sbxA, "pa", false) // The revocation marker is not a token.
+}
+
 // A token is shown once, stored as its hash, listed without it, bound to its project, and dead for the next pass once
 // it is deleted.
 func TestRegistryTokenRoutes(t *testing.T) {
@@ -395,6 +509,11 @@ func TestRegistryTokenRights(t *testing.T) {
 	check("a member", http.StatusOK, http.StatusOK)
 	set("organization_members", "md", pgdoc.M{"roles": []string{"VIEWER"}})
 	check("a role that only reads", http.StatusForbidden, http.StatusForbidden)
+	set("externalService", "reg", pgdoc.M{"status": "DISABLED"})
+	if code, body := f.do(d, "GET", "/init/pa", ""); code != 200 || strings.Contains(body, "retainedRegistryTokens") {
+		t.Fatalf("the read-only role must not see token ownership: %d %s", code, body)
+	}
+	set("externalService", "reg", pgdoc.M{"status": externalservice.StatusPublic})
 	set("organization_members", "md", pgdoc.M{"roles": []string{"MEMBER"}})
 	check("the role is back", http.StatusOK, http.StatusOK)
 	set("project", "pa", pgdoc.M{"memberships": []pgdoc.M{owner}})

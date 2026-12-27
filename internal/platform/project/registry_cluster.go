@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
@@ -26,6 +27,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/registry"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -77,6 +79,11 @@ func (h *Handler) registryClusterAccess(w http.ResponseWriter, r *http.Request) 
 		h.fail(w, httpx.BadRequest("The name of a namespace has 1 to 63 lowercase letters, digits and hyphens, and no hyphen at its start or end"))
 		return
 	}
+	named, err := namedService(r, p)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
 	cr, err := h.ownedResource(r.Context(), req.ClusterID, p)
 	if err != nil {
 		h.fail(w, err)
@@ -90,7 +97,7 @@ func (h *Handler) registryClusterAccess(w http.ResponseWriter, r *http.Request) 
 	// are few, and a cluster that does not answer would hold them.
 	var made *registryToken
 	held, err := h.regTokens.DB().WithAdvisoryLock(r.Context(), "registry-cluster-access:"+cr.ServiceID+":"+cr.ExternalID, true, func() (err error) {
-		made, err = h.giveClusterRegistryAccess(r.Context(), u, p, cr, req.Namespace)
+		made, err = h.giveClusterRegistryAccess(r.Context(), u, p, cr, req.Namespace, named)
 		return err
 	})
 	if err == nil && !held {
@@ -108,8 +115,8 @@ func (h *Handler) registryClusterAccess(w http.ResponseWriter, r *http.Request) 
 // The caller holds the cluster's lock. Should that be lost on the way (its connection broke), no login that a Secret holds
 // is revoked all the same: the tokens to revoke are read before the Secret, the Secret before the new token is made, and
 // the write names the Secret's version.
-func (h *Handler) giveClusterRegistryAccess(ctx context.Context, u *user.User, p *Project, cr *cloud.CloudResource, namespace string) (*registryToken, error) {
-	reg, err := h.customerRegistry(ctx, p)
+func (h *Handler) giveClusterRegistryAccess(ctx context.Context, u *user.User, p *Project, cr *cloud.CloudResource, namespace, named string) (*registryToken, error) {
+	reg, err := h.customerRegistry(ctx, p, named)
 	if err != nil {
 		return nil, err
 	}
@@ -136,6 +143,71 @@ func (h *Handler) giveClusterRegistryAccess(ctx context.Context, u *user.User, p
 		return nil, err
 	}
 
+	// Only a shared Secret needs its old logins. A single registry replaces the file outright.
+	other, err := h.registryOf(ctx, p, "", []string{reg.ID})
+	if err != nil {
+		return nil, err
+	}
+	images := cfg.Host + "/" + p.ID
+	config := map[string]any{}
+	if other != nil {
+		data, _ := secret["data"].(map[string]any)
+		if encoded, present := data[".dockerconfigjson"]; present {
+			raw, err := base64.StdEncoding.DecodeString(strAny(encoded))
+			if err != nil || json.Unmarshal(raw, &config) != nil || config == nil {
+				return nil, conflict("The portal cannot read the registry logins in " + registryPullSecret)
+			}
+		}
+	}
+	if config["auths"] == nil {
+		config["auths"] = map[string]any{}
+	}
+	auths, ok := config["auths"].(map[string]any)
+	if !ok {
+		return nil, conflict("The portal cannot read the registry logins in " + registryPullSecret)
+	}
+	// A single registry owns every older grant, even if the Secret is gone. With several,
+	// each unscoped token must match exactly one registry's login before we write anything.
+	if slices.ContainsFunc(replaced, func(t registryToken) bool { return t.RegistryID == "" }) {
+		paths := map[string]string{reg.ID: images}
+		for _, id := range p.ServiceIDs() {
+			if id == reg.ID {
+				continue
+			}
+			es, err := h.esSvc.Get(ctx, id)
+			if errors.Is(err, externalservice.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if es.IsRegistry() {
+				other, err := es.RegistryConfig()
+				if err != nil {
+					return nil, fmt.Errorf("provider %s: %w", id, err)
+				}
+				paths[id] = other.Host + "/" + p.ID
+			}
+		}
+		for i, t := range replaced {
+			if t.RegistryID != "" {
+				continue
+			}
+			var matches []string
+			for id, path := range paths {
+				entry, _ := auths[path].(map[string]any)
+				if len(paths) == 1 || hashSandboxKey(strAny(entry["password"])) == t.ID {
+					matches = append(matches, id)
+				}
+			}
+			if len(matches) != 1 {
+				return nil, conflict("Cannot tell which registry the old login belongs to. Please revoke the old access token and try again")
+			}
+			replaced[i].RegistryID = matches[0]
+		}
+	}
+	replaced = slices.DeleteFunc(replaced, func(t registryToken) bool { return t.RegistryID != reg.ID })
+
 	// From here on a caller who left must not leave half of it.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
@@ -150,7 +222,8 @@ func (h *Handler) giveClusterRegistryAccess(ctx context.Context, u *user.User, p
 	if err != nil {
 		return nil, err
 	}
-	refused, werr := writeRegistryPullSecret(ctx, tenant, secret, namespace, cfg.Host+"/"+p.ID, token)
+	auths[images] = map[string]any{"username": "token", "password": token, "auth": base64.StdEncoding.EncodeToString([]byte("token:" + token))}
+	refused, werr := writeRegistryPullSecret(ctx, tenant, secret, namespace, config)
 	if refused {
 		if err := h.endRegistryTokens(ctx, *made); err != nil {
 			h.registryTokenAudit(u, p, audit.ActionCreate, made)
@@ -234,9 +307,8 @@ func readRegistryPullSecret(ctx context.Context, ks *kamaji.Service, projectID, 
 	return tenant, secret, nil
 }
 
-// writeRegistryPullSecret puts token into secret, or into a new one when it is nil. refused: the cluster said no, so
-// nothing was written.
-func writeRegistryPullSecret(ctx context.Context, tenant *kamajik8s.Client, secret map[string]any, namespace, images, token string) (refused bool, err error) {
+// writeRegistryPullSecret puts the logins into secret, or a new one when it is nil. refused means nothing was written.
+func writeRegistryPullSecret(ctx context.Context, tenant *kamajik8s.Client, secret map[string]any, namespace string, logins map[string]any) (refused bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, tenantReadWait)
 	defer cancel()
 	fresh, write := secret == nil, tenant.ReplaceCore
@@ -245,10 +317,7 @@ func writeRegistryPullSecret(ctx context.Context, tenant *kamajik8s.Client, secr
 		secret = map[string]any{"apiVersion": "v1", "kind": "Secret", "type": registryPullSecretType, "metadata": map[string]any{
 			"name": registryPullSecret, "namespace": namespace, "labels": map[string]any{kamaji.LabelManagedBy: kamaji.ManagedByValue}}}
 	}
-	// By the project's path and not by the host alone, so a pod can have the Secrets of two projects. The user name says
-	// nothing: the token is the login.
-	config, err := json.Marshal(map[string]any{"auths": map[string]any{images: map[string]any{
-		"username": "token", "password": token, "auth": base64.StdEncoding.EncodeToString([]byte("token:" + token))}}})
+	config, err := json.Marshal(logins)
 	if err != nil {
 		return true, err
 	}
