@@ -371,7 +371,11 @@ export function useFirewallNotEnforcing(pid: string): { at?: string } | undefine
 }
 
 // An absent service may still have rows. hiddenServices is the operator's site-wide override.
-export type UIMenu = { items?: Record<string, { enabled?: boolean; newMenuItem?: boolean }>; hiddenServices?: string[] }
+export type UIMenu = {
+  items?: Record<string, { enabled?: boolean; newMenuItem?: boolean }>
+  hiddenServices?: string[]
+  retainedRegistryTokens?: boolean
+}
 
 // Optional actions a provider's backend serves (/init features, keyed by service id; see
 // cloudFeatures in internal/platform/project/clientcloud.go). An action whose flag is

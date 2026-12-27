@@ -16,7 +16,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ApiError, apiFetch, apiFetchEnvelope } from "@/lib/api"
 import { fmtBytes, fmtDateTime, timeAgo } from "@/lib/format"
-import { LocationContext, locationName, useProjectId } from "@/lib/hooks"
+import { LocationContext, locationName, useLocations, useProjectId, useUIMenu } from "@/lib/hooks"
 import type { Location, Registry, RegistryTag, RegistryTagDeleted } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { Snippet } from "@/pages/platform/SandboxApiKeys"
@@ -270,16 +270,33 @@ function Repositories({ pid, target }: { pid: string; target: RegistryTarget }) 
 export default function RegistryPage() {
   const pid = useProjectId()
   const qc = useQueryClient()
-  const registry = useRegistry(pid)
+  const menu = useUIMenu(pid).data?.menu
+  const at = useContext(LocationContext)?.current.location
+  const locations = useLocations(pid, { retryOnMount: false }).data
+  const offered = locations?.some((p) => p.resourceTypes?.includes("REGISTRY"))
+  // A retained token alone is not an image offering or a storage row.
+  const stored = locations?.length ? locations.some((p) => (!at || p.location === at) && p.counts?.REGISTRY)
+    : qc.getQueryData<Record<string, number>>(["locations", pid, "counts"])?.REGISTRY
+  const tokensOnly = menu?.retainedRegistryTokens && !offered && !stored
+  const registry = useRegistry(pid, !tokensOnly)
+  const canCreate = at ? !!registry.target.cloud : !!offered || (!menu?.retainedRegistryTokens && !!menu?.items?.registry?.enabled)
   const fetching = useIsFetching({ queryKey: ["registry", pid] }) > 0
   // A new project is attached by the call the shell makes on entry, which may take minutes: until it is done a 404 says
   // nothing about the operator.
   const attaching = useIsFetching({ queryKey: ["project-init", pid] }) > 0
   const refresh = () => void qc.invalidateQueries({ queryKey: ["registry", pid] })
   const info = registry.data
-  // The menu is the site's: it has the entry also for a project that is not attached to the registry. Not once the page
-  // was there: a new token may be on it.
-  if (!info && registry.error instanceof ApiError && registry.error.status === 404) {
+  const missing = !info && registry.error instanceof ApiError && registry.error.status === 404
+  if (tokensOnly || (menu?.retainedRegistryTokens && missing)) {
+    return (
+      <div className="min-w-0">
+        <PageHeader title="Access tokens" eyebrow="Container registry" />
+        <RegistryTokens key={pid} pid={pid} target={registry.target} canCreate={false} />
+      </div>
+    )
+  }
+  // The menu is the site's: it has the entry also for a project that is not attached to the registry.
+  if (missing) {
     if (attaching) return <Loading subject="container registry" />
     return (
       <EmptyState
@@ -350,7 +367,7 @@ export default function RegistryPage() {
           </p>
         </TabsContent>
         <TabsContent value="tokens" className="min-w-0">
-          <RegistryTokens pid={pid} target={registry.target} />
+          <RegistryTokens pid={pid} target={registry.target} canCreate={canCreate} />
         </TabsContent>
       </Tabs>
     </div>

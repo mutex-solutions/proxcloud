@@ -704,7 +704,7 @@ for (const [path, button, provider, request, originalService, count] of managedP
       const lists = seen.filter((url) => url.startsWith(request.split("?")[0] + "?") || url === `${request}:${originalService}`)
       expect(lists.some((url) => url.includes("location=b"))).toBe(true)
       expect(lists.every((url) => url.includes("location="))).toBe(true)
-      if (path === "registry") expect(seen).toEqual(expect.arrayContaining(["registry?location=b:reg-b", "registry/tokens?location=b:reg-b"]))
+      if (path === "registry") expect(seen).toEqual(expect.arrayContaining(["registry?location=b:reg-b", "registry/tokens?location=b:"]))
     }
   })
 }
@@ -814,6 +814,52 @@ for (const disabled of [false, true]) test(`two registries without a location sw
   await page.getByLabel("Name", { exact: true }).fill("testapp")
   await page.getByRole("button", { name: "Create token" }).click()
   await expect.poll(() => sent[0]?.service).toBe(disabled ? "reg-a" : "other")
+})
+
+test("a token issued before its registry was disabled can still be revoked", async ({ page }) => {
+  const answers = managedAnswers(true)
+  answers["/project/p1/service"] = [
+    { id: "reg-a", name: "Main", provider: "registry" },
+    { id: "other", name: "Archive", provider: "registry", status: "DISABLED" },
+  ]
+  const path = "/project/p1/registry/tokens"
+  const current = { id: "new", registryId: "reg-a", name: "runner", hint: "new", push: false, createdAt: "2026-01-01T00:00:00Z" }
+  const detached = { ...current, id: "previous", registryId: "former-registry", hint: "previous" }
+  answers[path] = [current, detached, { ...current, id: "old", registryId: "other", hint: "old" }]
+  answers[`${path}/old`] = {}
+  await open(page, "/p/p1/registry", answers)
+  await expect(page.getByText("No repositories yet")).toBeVisible()
+  const list = page.waitForRequest((r) => r.method() === "GET" && r.url().endsWith(path))
+  await page.getByRole("tab", { name: "Access tokens" }).click()
+  expect((await list).headers()["x-service-id"]).toBeUndefined()
+  const old = page.getByRole("row").filter({ hasText: "Archive" })
+  await old.getByRole("button", { name: /Revoke/ }).click()
+  await expect(page.getByRole("dialog")).toContainText("Archive")
+  answers[path] = [current, detached]
+  const revoked = page.waitForRequest((r) => r.method() === "DELETE")
+  await page.getByRole("button", { name: "Revoke", exact: true }).click()
+  expect((await revoked).url()).toBe(`${API}${path}/old`)
+  await expect(old).toHaveCount(0)
+  await expect(page.getByRole("row").filter({ hasText: "Main" })).toBeVisible()
+  await expect(page.getByRole("row").filter({ hasText: "former-registry" })).toBeVisible()
+})
+
+test("a detached registry still has a storage row: a 404 for its images does not hide its tokens", async ({ page }) => {
+  const answers = managedAnswers()
+  answers["/init/p1"] = { menu: { items: { registry: { enabled: true } }, retainedRegistryTokens: true } }
+  answers["/project/p1/resource-types"] = [places[0], ...managed("a"), { ...places[1], counts: { REGISTRY: 1 } }]
+  delete answers["/project/p1/registry?location=b"]
+  answers["/project/p1/registry/tokens?location=b"] = [
+    { id: "old", registryId: "former-registry", name: "runner", hint: "old", push: false, createdAt: "2026-01-01T00:00:00Z" },
+  ]
+  const info = page.waitForResponse((r) => r.url().endsWith("/registry?location=b") && r.status() === 404)
+  await open(page, "/p/p1/registry?location=b", answers)
+  await info
+  await expect(page.getByRole("button", { name: /Revoke access token runner/ })).toBeVisible()
+  await expect(page.getByRole("button", { name: /New access token|Use in cluster/ })).toHaveCount(0)
+  await choose(page, "a")
+  await page.getByRole("tab", { name: "Access tokens" }).click()
+  await expect(page.getByRole("button", { name: "New access token" })).toBeVisible()
 })
 
 test("registry lists, tags and cluster access use the chosen provider, not the first registry", async ({ page }) => {

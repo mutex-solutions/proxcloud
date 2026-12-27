@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -241,8 +242,13 @@ func (h *Handler) registryTokenAudit(u *user.User, p *Project, action string, t 
 }
 
 // customerRegistryTokens leaves out the logins of builds, which are the platform's.
-func customerRegistryTokens(projectID string) pgdoc.M {
-	return pgdoc.M{"projectId": projectID, "kind": pgdoc.M{"$in": []string{registry.KindUser, registry.KindCluster}}}
+func customerRegistryTokens(projectID string, elsewhere ...string) pgdoc.M {
+	filter := pgdoc.M{"projectId": projectID, "kind": pgdoc.M{"$in": []string{registry.KindUser, registry.KindCluster}}}
+	if len(elsewhere) > 0 {
+		// serviceId on a cluster's token is the cluster provider, not its registry.
+		filter["registryId"] = pgdoc.M{"$nin": elsewhere}
+	}
+	return filter
 }
 
 func (h *Handler) registryTokenList(w http.ResponseWriter, r *http.Request) {
@@ -255,6 +261,11 @@ func (h *Handler) registryTokenList(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
+	// The console has no page for a registry that is switched off: its tokens show in every location, to be revoked.
+	elsewhere = slices.DeleteFunc(elsewhere, func(id string) bool {
+		es, err := h.esSvc.Get(r.Context(), id)
+		return err == nil && es.IsRegistry() && !es.RegistryEnabled()
+	})
 	named, err := namedService(r, p)
 	if err != nil {
 		h.fail(w, err)
@@ -267,11 +278,7 @@ func (h *Handler) registryTokenList(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	filter := customerRegistryTokens(p.ID)
-	if len(elsewhere) > 0 {
-		// serviceId on a cluster's token is the cluster provider, not its registry.
-		filter["registryId"] = pgdoc.M{"$nin": elsewhere}
-	}
+	filter := customerRegistryTokens(p.ID, elsewhere...)
 	tokens := []registryToken{}
 	if err := h.regTokens.Find(r.Context(), filter, &tokens, pgdoc.Sort(pgdoc.DescK("createdAt", pgdoc.KTime))); err != nil {
 		h.fail(w, err)

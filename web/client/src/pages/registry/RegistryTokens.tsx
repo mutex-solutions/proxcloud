@@ -19,6 +19,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { apiFetch } from "@/lib/api"
 import { copy } from "@/lib/copy"
 import { fmtDate, timeAgo } from "@/lib/format"
+import { useProjectServices } from "@/lib/hooks"
 import type { RegistryToken } from "@/lib/types"
 import { Snippet } from "@/pages/platform/SandboxApiKeys"
 import { UseInCluster } from "./UseInCluster"
@@ -37,8 +38,8 @@ export function LoadError({ subject, error, retry }: { subject: string; error: E
 }
 
 const LIFETIMES = [["never", "Does not expire"], ["30", "30 days"], ["90", "90 days"], ["365", "1 year"]] as const
-// Two clusters can have one name, and so their tokens.
-const label = (t: RegistryToken) => (t.name || t.hint) + (t.refId ? ` (${t.refId})` : "")
+// Tokens can have the same name in different registries or clusters.
+const label = (t: RegistryToken, registry: string) => (t.name || t.hint) + (t.refId ? ` (${t.refId})` : "") + (registry ? ` — ${registry}` : "")
 const expired = (t: RegistryToken) => !!t.expiresAt && Date.parse(t.expiresAt) <= Date.now()
 
 function CreateDialog({ pid, target, onClose }: { pid: string; target: RegistryTarget; onClose: () => void }) {
@@ -137,13 +138,20 @@ function CreateDialog({ pid, target, onClose }: { pid: string; target: RegistryT
   )
 }
 
-export function RegistryTokens({ pid, target }: { pid: string; target: RegistryTarget }) {
+export function RegistryTokens({ pid, target, canCreate }: { pid: string; target: RegistryTarget; canCreate: boolean }) {
   const qc = useQueryClient()
+  // The picker is for new tokens. Filtering by registry would hide tokens from disabled registries.
   const tokens = useQuery({
-    queryKey: ["registry", pid, "tokens", ...target.key],
-    queryFn: () => apiFetch<RegistryToken[]>(`/project/${pid}/registry/tokens${target.search}`, { cloud: target.cloud }),
+    queryKey: ["registry", pid, "tokens", target.search],
+    queryFn: () => apiFetch<RegistryToken[]>(`/project/${pid}/registry/tokens${target.search}`),
     enabled: !!pid,
   })
+  const services = useProjectServices(pid).data
+  const registryName = useMemo(() => {
+    const names = new Map(services?.filter((s) => s.provider === "registry").map((s) => [s.id, s.name || s.id]))
+    const several = names.size > 1 || tokens.data?.some((t) => t.registryId && !names.has(t.registryId))
+    return (t: RegistryToken) => several && t.registryId ? names.get(t.registryId) || t.registryId : ""
+  }, [services, tokens.data])
   const [creating, setCreating] = useState(false)
   const [toRevoke, setToRevoke] = useState<RegistryToken | null>(null)
   const revoke = useMutation({
@@ -152,6 +160,7 @@ export function RegistryTokens({ pid, target }: { pid: string; target: RegistryT
       toast.success("Access token revoked")
       setToRevoke(null)
       void qc.invalidateQueries({ queryKey: ["registry", pid, "tokens"] })
+      void qc.invalidateQueries({ queryKey: ["ui-menu", pid] })
     },
     onError: (e: Error) => toast.error(e.message),
   })
@@ -161,6 +170,7 @@ export function RegistryTokens({ pid, target }: { pid: string; target: RegistryT
       { id: "name", accessorFn: (t) => t.name, header: sortableHeader("Name"), cell: ({ getValue, row: { original: t } }) => (
         <>
           <span className="font-medium wrap-anywhere">{getValue() || "—"}</span>
+          <span className="block text-xs text-muted-foreground wrap-anywhere">{registryName(t)}</span>
           {t.refId && <span className="block font-mono text-xs text-muted-foreground wrap-anywhere">{t.refId}</span>}
         </>
       ) },
@@ -180,14 +190,14 @@ export function RegistryTokens({ pid, target }: { pid: string; target: RegistryT
         id: "actions", header: () => null, enableSorting: false, meta: { width: "w-28" },
         cell: ({ row }) => (
           <div className="flex justify-end">
-            <Button variant="ghost" size="sm" onClick={() => setToRevoke(row.original)} aria-label={`Revoke access token ${label(row.original)}`}>
+            <Button variant="ghost" size="sm" onClick={() => setToRevoke(row.original)} aria-label={`Revoke access token ${label(row.original, registryName(row.original))}`}>
               <Trash2 aria-hidden="true" /> Revoke
             </Button>
           </div>
         ),
       },
     ],
-    [],
+    [registryName],
   )
 
   return (
@@ -198,7 +208,7 @@ export function RegistryTokens({ pid, target }: { pid: string; target: RegistryT
           made it: it stops working when that member leaves the project. One made with Use in cluster stops when its
           cluster is deleted.
         </p>
-        {(!target.search || target.cloud) && (
+        {canCreate && (
           <div className="flex gap-2 max-sm:flex-wrap">
             <UseInCluster pid={pid} target={target} />
             <Button onClick={() => setCreating(true)}><Plus aria-hidden="true" /> New access token</Button>
@@ -210,7 +220,7 @@ export function RegistryTokens({ pid, target }: { pid: string; target: RegistryT
       {tokens.data?.length || tokens.isPending || (tokens.isFetching && !tokens.error) ? (
         <DataTable columns={columns} data={tokens.data} isLoading={!tokens.data?.length} />
       ) : !tokens.error && (
-        <EmptyState icon={KeyRound} title="No access tokens" hint="To push your first image, create one with the access Pull and push." />
+        <EmptyState icon={KeyRound} title="No access tokens" hint={canCreate ? "To push your first image, create one with the access Pull and push." : undefined} />
       )}
 
       {creating && <CreateDialog pid={pid} target={target} onClose={() => setCreating(false)} />}
@@ -220,7 +230,7 @@ export function RegistryTokens({ pid, target }: { pid: string; target: RegistryT
           <DialogHeader>
             <DialogTitle>Revoke access token?</DialogTitle>
             <DialogDescription>
-              {toRevoke ? `"${label(toRevoke)}" gets no new login from now on. A login it already has ends within 5 minutes, and a transfer that has begun is finished.` : ""}
+              {toRevoke ? `"${label(toRevoke, registryName(toRevoke))}" gets no new login from now on. A login it already has ends within 5 minutes, and a transfer that has begun is finished.` : ""}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

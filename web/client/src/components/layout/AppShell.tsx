@@ -139,9 +139,10 @@ function useNavGate(pid: string) {
     if (it.waitForMenu && !items) return false
     const type = it.resourceType
     // Before resolving a deep link, rows anywhere in the project suffice. Then check only the selected location.
-    const retained = type && (noProviders ? counts.data?.[type] : locations.data?.some((entry) =>
+    const rows = type && (noProviders ? counts.data?.[type] : locations.data?.some((entry) =>
       (!at || entry.location === at) && entry.counts?.[type]
     ))
+    const retained = rows || (type === "REGISTRY" && init.data?.menu?.retainedRegistryTokens)
     if (it.service && init.data?.menu?.hiddenServices?.includes(it.service)) return false
     if (it.service && items) {
       const service = items[it.service]

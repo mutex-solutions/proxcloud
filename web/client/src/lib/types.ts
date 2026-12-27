@@ -381,6 +381,7 @@ export type RegistryTagDeleted = { imageDeleted: boolean; cleanupPending: boolea
 // A registry token as listed. The secret comes once, as `token` in the answer to the create.
 export type RegistryToken = {
   id: string
+  registryId?: string // absent on older, project-wide tokens
   name: string
   hint: string
   push: boolean

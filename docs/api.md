@@ -94,6 +94,9 @@ Proxmox providers with no offerings, even if they have no rows. Each entry has i
 `GET /api/v1/init/{projectId}` includes `menu.hiddenServices` when the operator hides services across the site.
 Keep these pages hidden even when they have rows. A service missing from `menu.items` for lack of an offering can
 still have rows at the selected location. Keep its list and details available, without offering Create.
+`menu.retainedRegistryTokens` is true for callers with `project:cloud_resource:api_access` when the project has
+customer tokens without an enabled registry. Unless the registry is hidden, keep token listing and revocation
+available in every location, even before the first image push or after the last registry is detached.
 
 `POST /api/v1/project/{id}/resource?type=SERVER&location={locationId}` filters before paging. Keep the location on each
 page. Only rows known to belong to a different location are left out. Rows without a provider and rows of disabled,

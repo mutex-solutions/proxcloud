@@ -205,6 +205,50 @@ func TestRegistryLocations(t *testing.T) {
 		t.Error("the list ignored the registry picker")
 	}
 	check("registry/tokens?location=unknown", 400, "location")
+	if _, err := f.db.C("externalService").SetByID(t.Context(), "reg2", pgdoc.M{"config.services": pgdoc.M{"registry": pgdoc.M{"r1": false}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	check("registry/tokens?location=west", 200, "east-only") // Its own location has no page for it any more.
+}
+
+func TestRetainedRegistryTokenMenu(t *testing.T) {
+	f := newRegFixture(t)
+	id, _ := f.mint(sbxA, "pa", `{"name":"runner"}`)
+	check := func(sub, projectID string, want bool) {
+		t.Helper()
+		code, body := f.do(sub, "GET", "/init/"+projectID, "")
+		var init struct {
+			Data struct {
+				Menu struct{ RetainedRegistryTokens bool }
+			}
+		}
+		if code != 200 || json.Unmarshal([]byte(body), &init) != nil || init.Data.Menu.RetainedRegistryTokens != want {
+			t.Fatalf("%s: want retained tokens %v, got %d %s", projectID, want, code, body)
+		}
+	}
+	check(sbxA, "pa", false)                 // The token is already visible at its registry.
+	for _, on := range []bool{false, true} { // The Services tab leaves the provider PUBLIC.
+		if _, err := f.db.C("externalService").SetByID(t.Context(), "reg", pgdoc.M{"config.services": pgdoc.M{"registry": pgdoc.M{"r1": on}}}, nil); err != nil {
+			t.Fatal(err)
+		}
+		check(sbxA, "pa", !on)
+	}
+	if _, err := f.db.C("externalService").SetByID(t.Context(), "reg", pgdoc.M{"status": "DISABLED"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	check(sbxA, "pa", true)
+	check(sbxB, "pb", false)
+	if _, err := f.db.C("project").SetByID(t.Context(), "pa", pgdoc.M{"services": []any{}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.C("externalService").SetByID(t.Context(), "reg", pgdoc.M{"status": externalservice.StatusPublic}, nil); err != nil {
+		t.Fatal(err)
+	}
+	check(sbxA, "pa", true) // The site offers a registry, but the project is no longer attached.
+	if code, body := f.do(sbxA, "DELETE", "/project/pa/registry/tokens/"+id, ""); code != 200 {
+		t.Fatal(code, body)
+	}
+	check(sbxA, "pa", false) // The revocation marker is not a token.
 }
 
 // A token is shown once, stored as its hash, listed without it, bound to its project, and dead for the next pass once
@@ -465,6 +509,11 @@ func TestRegistryTokenRights(t *testing.T) {
 	check("a member", http.StatusOK, http.StatusOK)
 	set("organization_members", "md", pgdoc.M{"roles": []string{"VIEWER"}})
 	check("a role that only reads", http.StatusForbidden, http.StatusForbidden)
+	set("externalService", "reg", pgdoc.M{"status": "DISABLED"})
+	if code, body := f.do(d, "GET", "/init/pa", ""); code != 200 || strings.Contains(body, "retainedRegistryTokens") {
+		t.Fatalf("the read-only role must not see token ownership: %d %s", code, body)
+	}
+	set("externalService", "reg", pgdoc.M{"status": externalservice.StatusPublic})
 	set("organization_members", "md", pgdoc.M{"roles": []string{"MEMBER"}})
 	check("the role is back", http.StatusOK, http.StatusOK)
 	set("project", "pa", pgdoc.M{"memberships": []pgdoc.M{owner}})
