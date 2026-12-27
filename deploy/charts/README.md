@@ -97,7 +97,7 @@ Published charts:
 - **`proxcloud-registry`**: the container registry of the managed platform, off by default: Zot behind ProxCloud's front,
   on a volume of its own. The platform BOM pins it from 0.18.0 on, and a platform run installs it for `spec.registry`. See
   [its README](proxcloud-registry/README.md).
-- **`proxcloud-sandbox`**: the sandbox runtime of the managed platform, 0.1.0. `mode: shared` runs it on a
+- **`proxcloud-sandbox`**: the sandbox runtime of the managed platform. `mode: shared` runs it on a
   node group `sandbox` of the platform cluster, `mode: separate` on the platform-owned sandbox cluster, where cluster
   chart 0.1.18's `addons.sandbox` installs it. It carries `deploy/sandbox-cluster`'s node-setup, telemetry, guardrail,
   agent-sandbox (a copy of the vendored file) and sandbox-proxy, with placement by mode, the RuntimeClass `gvisor`
@@ -107,6 +107,8 @@ Published charts:
   equal; `test/policy` runs its policies through the API server's CEL. The platform BOM pinned 0.1.0 up to 0.12.0,
   0.2.1 in 0.13.0-rc.1, 0.2.2 from 0.13.0 to 0.14.2, 0.2.3 in 0.14.3, 0.2.4 in 0.15.0-rc.1 and 0.2.5 from
   0.15.0-rc.2 to 0.15.3 and 0.2.6 from 0.16.0-rc.1 to 0.16.1; those of 0.17.0-rc.1 to 0.18.1 pin 0.2.7.
+  The BOM on `main` pins 0.3.0. From 0.2.7 only the node setup, telemetry and template prepull pods roll.
+  [Running sandboxes keep their gVisor](../../docs/managed-sandbox.md#41-sandbox-proxy).
 
   0.2.0 adds what serverless functions need on that cluster, behind `functions.enabled` (default `false`):
   ClusterRole `proxcloud-function-namespace` (Deployments, their scale, Secrets write-only, pod lists, logs, the
@@ -193,7 +195,7 @@ Published charts:
   stands in front of it answers 404; the older proxies took that for the portal's answer and called a paused sandbox or a
   function without an instance "not found" for ten seconds. This one answers `503` with `Retry-After` and asks again
   ([managed-sandbox.md §4.4](../../docs/managed-sandbox.md#44-wake-and-the-tokens-a-tenant-needs)). The move from 0.2.6
-  replaces sandbox-proxy one replica at a time, with its drain (`TestSandboxChartMoveFrom025And026ReplacesOnlyTheProxy`).
+  replaces sandbox-proxy one replica at a time, with its drain (`TestSandboxChartMoveFrom025Through027`).
   The platform BOMs of 0.17.0-rc.1 to 0.18.1 pin it, with `upgradeFrom` as 0.2.6 has it and 0.2.6.
 
   Sandbox chart 0.3.0 adds the `sbx-build` namespace behind `builds.enabled` (default `false`), in either placement
@@ -488,15 +490,15 @@ has them. Database `0.6.1` closes open connections 5 seconds into a planned rest
 database, and starts the first backup after the restart that turning backups on makes. Database `0.6.0` runs a
 new PostgreSQL database on the Debian 13 images and keeps an existing one on its image
 ([baseline](../../docs/managed-postgresql-version-baseline.md)). Sandbox `0.2.8` takes gVisor 20261225.0, busybox 1.38 and
-pause 3.10.2; no BOM pins it, services gateway `0.5.1` or registry `0.2.0` yet. Sandbox `0.2.7`
+pause 3.10.2; the BOM takes these in `0.3.0`. Sandbox `0.2.7`
 takes a newer sandbox-proxy; `0.2.6` gives the warming deny-all policy a rule Cilium accepts.
 Database `0.5.3` passes the path-style flag to the Barman base restore command. Before adopting `0.5.3` or later on a backup-enabled site, verify the plugin and its ObjectStore CRD support
 `spec.configuration.data.restoreAdditionalCommandArgs` (present in plugin `v0.15.1`, absent in `v0.7.0`).
 The split installer packages the checkout's chart and registers that version for a new provider. It skips
 existing providers. The platform BOM on `main` pins Kubernetes `0.3.3` (tenant clusters and a new
-`pc-sandbox`) and `0.2.1` (the platform cluster), database `0.7.3`, platform `0.1.10`, services gateway `0.4.2`, registry `0.1.0` and sandbox `0.2.7`
-by digest; that of 0.17.1 pins Kubernetes `0.2.1` for all three, database `0.6.2`, platform `0.1.5`, services gateway `0.3.3`, no registry and the same sandbox chart.
-The BOM of `0.18.1` pins Kubernetes `0.3.2` for new tenant clusters and `pc-sandbox`, and platform `0.1.9`.
+`pc-sandbox`) and `0.2.1` (the platform cluster), database `0.7.3`, platform `0.1.10`, services gateway `0.5.1`, registry `0.2.0` and sandbox `0.3.0`
+by digest; that of 0.17.1 pins Kubernetes `0.2.1` for all three, database `0.6.2`, platform `0.1.5`, services gateway `0.3.3`, no registry and sandbox `0.2.7`.
+The BOM of `0.18.1` pins Kubernetes `0.3.2` for new tenant clusters and `pc-sandbox`, platform `0.1.9`, registry `0.1.0` and sandbox `0.2.7`.
 Only the services gateway pin changed from `0.18.0` to `0.18.1`, from `0.4.0` to `0.4.2`.
 Chart versions are independent of the app's version. A published version is never replaced: a
 tag whose version is published with the same content is skipped, one whose version is

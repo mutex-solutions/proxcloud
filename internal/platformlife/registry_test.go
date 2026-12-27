@@ -295,6 +295,68 @@ func TestRegistryChartTakesTheValues(t *testing.T) {
 	}
 }
 
+// An ordinary apply keeps the installed charts. Only the upgrade changes the gateway config and
+// the front of the single registry pod. In particular the claim, storage class and certificates stay.
+func TestRegistryAndGatewayPinnedCharts(t *testing.T) {
+	helm := helmBin(t)
+	in := storeRunInstallation(t)
+	in.Spec.Registry = withRegistry()
+	keys := &Secrets{Registry: must(newRegistryKeys(nil))}
+	old := &BOMRef{Release: "0.18.1", SHA256: previousSHA256["0.18.1"]}
+	render := func(ref *BOMRef, registry, gateway string) map[string]map[string]any {
+		t.Helper()
+		in.Status.BOM = ref
+		b := must(bomOf(in))
+		ri := storeRenderInput()
+		ri.ObjectStore, ri.Registry = in.Spec.ObjectStore, in.renderRegistry(keys)
+		want := map[string]string{FeatureRegistry: registry, servicesGateway: gateway}
+		var objects map[string]map[string]any
+		for _, a := range must(Applications(b, ri)) {
+			name := strings.TrimPrefix(str(a, "metadata", "name"), ClusterName+"-")
+			if name == FeatureSandbox {
+				t.Fatal("sandbox chart installed without sandboxes")
+			}
+			if want[name] == "" {
+				continue
+			}
+			c := comp(t, b, ClusterWorkload, name)
+			if rev := str(a, "spec", "source", "targetRevision"); rev != want[name] || rev != c.Chart.Version {
+				t.Fatalf("%s: %s revision %s, want %s", b.Release, name, rev, want[name])
+			}
+			delete(want, name)
+			got := byKindName(t, helm, pinnedChart(t, c.Chart), name, c.Namespace, dig(a, "spec", "source", "helm", "valuesObject"))
+			if name == servicesGateway {
+				cfg := str(got["ConfigMap/gateway-"+name], "data", "haproxy.cfg")
+				if cfg == "" || strings.Contains(cfg, "|x-id|") != (ref == nil) {
+					t.Errorf("%s: unexpected SDK retry rule in gateway %s", b.Release, c.Chart.Version)
+				}
+			} else {
+				objects = got
+			}
+		}
+		if len(want) > 0 {
+			t.Fatalf("%s: missing Applications %v", b.Release, want)
+		}
+		return objects
+	}
+	was, now := render(old, "0.1.0", "0.4.2"), render(nil, "0.2.0", "0.5.1")
+	const dep = "Deployment/registry"
+	front := func(objects map[string]map[string]any) map[string]any {
+		return dig(objects[dep], "spec", "template", "spec", "containers").([]any)[0].(map[string]any)
+	}
+	if dig(now[dep], "spec", "replicas") != 1 || str(now[dep], "spec", "strategy", "type") != "Recreate" ||
+		front(now)["name"] != "front" || front(was)["image"] == front(now)["image"] {
+		t.Fatal("expected the new front to replace the single registry pod")
+	}
+	front(now)["image"] = front(was)["image"]
+	if diff := differing(was, now); len(diff) != 0 {
+		t.Errorf("the registry changes more than the front image: %v", diff)
+	}
+	issuer := &StoreTLS{Mode: StoreTLSIssuer, IssuerRef: IssuerRef{Kind: "ClusterIssuer", Name: "site"}}
+	in.Spec.ObjectStore.TLS, in.Spec.Registry.TLS = issuer, issuer
+	render(nil, "0.2.0", "0.5.1")
+}
+
 // Before its BOM has the registry a platform is refused it, with the way there; a PUT without the block keeps it; what a
 // run took on stays, and with a registered provider the name and the address too.
 func TestRegistryOnAnInstalledPlatform(t *testing.T) {
@@ -553,7 +615,6 @@ func (p *platform) registryApplyEnds(t *testing.T, want string) (*Installation, 
 // A fresh registry needs neither of the portal's Cloudflare tokens nor an uploaded certificate. It waits
 // for its own Certificate and leaves other resources of cert-manager alone.
 func TestRegistryExistingIssuer(t *testing.T) {
-	withCurrentBOM(t, func(b *BOM) { b.Feature(FeatureRegistry).Chart.Version = "0.2.0" })
 	p := registryPlatform(t)
 	registryAnswers(t, time.Now().AddDate(0, 2, 0), nil)
 	ref := IssuerRef{Kind: "Issuer", Name: "site"}

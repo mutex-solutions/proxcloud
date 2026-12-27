@@ -234,13 +234,13 @@ func TestStoreTmpDirMoveInThePlan(t *testing.T) {
 			}
 			i := slices.IndexFunc(up.Changes, func(c PlanChange) bool { return c.Name == storeTmpRow })
 			e := slices.IndexFunc(up.Effects, func(e Effect) bool { return e.Service == "Object storage" })
-			if name == "first enable" || name == "off" || release == "0.18.1" { // neither store nor gateway restarts
+			if name == "first enable" || name == "off" { // neither store nor gateway restarts
 				if i >= 0 || e >= 0 || slices.ContainsFunc(up.Changes, func(c PlanChange) bool { return c.Name == servicesGateway }) {
 					t.Errorf("from %s, %s: %+v %+v", release, name, up.Changes, up.Effects)
 				}
 				continue
 			}
-			// The four earlier gateways roll. Only the stores before 0.18.0-rc.1 need the temporary directory.
+			// All five gateways roll. Only the stores before 0.18.0-rc.1 need the temporary directory.
 			drain := "295 seconds"
 			if release == "0.16.1" {
 				drain = "30 seconds"

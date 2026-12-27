@@ -846,6 +846,10 @@ On `main` (`0.19.0-dev`), `tenantCharts.kubernetes` pins `proxmox-kamaji-cluster
 `images.clusterctl` pins the digest published from `proxcloud-clusterctl-v1.14.4-5`. Its Proxmox manifest names that same
 provider build. Only a development BOM may name an older image (`deploy/tests/test_clusterctl_image.py`).
 
+The same BOM pins the published `proxcloud-services-gateway` `0.5.1` (`upgradeFrom` as in `0.18.1`, plus `0.4.2`),
+`proxcloud-registry` `0.2.0` (from `0.1.0`) and `proxcloud-sandbox` `0.3.0` (from `0.1.0` and `0.2.1` through `0.2.7`).
+The sandbox chart carries gVisor 20261225.0, busybox 1.38 and pause 3.10.2. The holds for the three old versions are gone.
+
 `make image` / `make push` build/push **only the API**. `make deploy` sets only
 `api.image.tag`; it does not roll matching frontend/sandbox images automatically.
 For a coordinated development deployment, set all required image pins explicitly
@@ -3691,30 +3695,21 @@ image. `go test
   test also fails when step 0 already renders the target's machines. The steps
   after 0 are `TestRollRendersOneUnitAtATime`'s. The comparison of a pair that
   replaces no machine is unchanged.
-- **A sandbox chart move replaces the proxy alone
-  (`TestSandboxChartMoveReplacesOnlyTheProxy`, `sandbox_functions_test.go`).**
-  The sandbox chart is a feature component: a pair that moves it has a row
-  only for an installation whose sandboxes a run built
-  (`TestSandboxChartMovePlansByPlacement`, with the three plans from the BOM
-  `0.12.0` as files under `testdata/upgrade/0.12.0-to-0.13.0-sandbox-*`). For
-  the pair `0.12.0` to this build the test takes both charts as published, by
-  each BOM's digest (the test chart cache, below), and renders them with the
-  values a run writes under each BOM. Placement `shared`: the values must be
-  equal, and of everything the chart renders only the Deployment
-  `sandbox-proxy` may differ, in its image and its drain; node-setup's
-  DaemonSet must be the same bytes (a change there restarts containerd on
-  every sandbox machine, which ends every sandbox), the chart must render no
-  Cluster API object, and the platform's cluster chart must render the same
-  machines with the sandbox group under both BOMs. Placement `separate`: the
-  values of `pc-sandbox` may differ in the add-on's version alone, and its
-  cluster chart then only in the add-on's HelmChartProxy. List a version in
-  `upgradeFrom` of `sandbox` only for a pair this test compared: a new sandbox
-  chart version needs the comparison from every version it lists.
-- **A services gateway move changes the image and the config, and from an older chart how a pod stops
-  (`TestServicesGatewayMoveChangesOnlyTheConfig`, `services_gateway_test.go`).** The test renders the gateway chart of
+- **A sandbox chart move changes only the expected objects** (`TestSandboxChartMovePlansByPlacement` and the
+  `TestSandboxChartMoveFrom*` tests in `sandbox_functions_test.go`). Compare every version in `upgradeFrom` by
+  digest, with the values a run writes. With no sandboxes there is no chart row. With shared sandboxes the
+  Application changes version. With separate sandboxes the add-on changes version in `pc-sandbox`.
+  From 0.2.7 to 0.3.0 only five fields change in the rendered objects: the gVisor version and checksum, two busybox
+  images and one pause image. The setup script and containerd settings stay the same. The proxy stays too, with or
+  without functions. No build objects appear. Earlier versions also roll the proxy.
+- **The registry move replaces its one pod** (`TestRegistryAndGatewayPinnedCharts`). The front image alone changes
+  from 0.1.0 to 0.2.0. The claim, storage class and certificate stay. An ordinary apply keeps the installed versions.
+- **A services gateway move can change the image, configuration and how a pod stops**
+  (`TestServicesGatewayMoveChangesOnlyTheConfig`, `services_gateway_test.go`). The test renders the gateway chart of
   every previous BOM and of this one, as published, and the chart in the tree with the values a run writes. Only the pods' image,
   the ConfigMap and its `checksum/config` annotation may differ, and from a chart before 0.3.3 also how a pod stops. The Services with the
-  site's address, the certificates and the issuers stay. List a version in `upgradeFrom` of `services-gateway` only while this holds for it. Without the entry every
+  site's address, the certificates and the issuers stay. From 0.4.2 to 0.5.1 only the config and checksum change:
+  `rollsGateway` must still report a rollout. List a version in `upgradeFrom` of `services-gateway` only while this holds for it. Without the entry every
   platform of a release with that version is refused the move, also one without object storage.
 - **A third-party chart move was read (`TestThirdPartyMoveRenders`).** Every
   row a pair allows for a third-party chart on the move allow-list
@@ -3806,7 +3801,8 @@ only the release record changes. The other 38 plans are the ones below, with `0.
 
 After the forward merge, `main` keeps 53 previous BOMs. From all three `0.18` BOMs, the plan for `0.19.0-dev`
 changes the release, `images.clusterctl`, `images.capmox`, `tenantCharts.kubernetes` and the three `proxcloud-platform`
-rows. From `0.18.0-rc.1` and `0.18.0` it also moves the services gateway to `0.4.2`. No machine is replaced.
+rows, the Kamaji pull policy and `evictAfterSeconds`. It moves the gateway to `0.5.1`, the registry to `0.2.0` and the
+sandbox chart to `0.3.0` where those services run. From `0.17.x` the registry is an addition and stays off. No machine is replaced.
 A development BOM is not an upgrade target.
 
 After the `v0.18.1` tag, `release/v0.18` keeps 53 previous BOMs. From `0.18.1` to a release with the same pins,

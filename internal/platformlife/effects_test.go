@@ -198,11 +198,13 @@ func TestEffectsFollowTheChartsOfAMove(t *testing.T) {
 	in.Spec.Sandbox, in.Status.Sandbox = &SandboxSpec{Placement: SandboxShared}, &SandboxStatus{Placement: SandboxShared}
 	b, _ := Current()
 	for _, c := range []struct{ name, from, to, service, want string }{
-		{servicesGateway, "0.3.2", "0.4.2", "Object storage", "still open 30 seconds later"},
-		{servicesGateway, "0.3.3", "0.4.2", "Object storage", "still open 295 seconds later"},
-		{servicesGateway, "0.4.0", "0.4.2", "Object storage", "still open 295 seconds later"},
-		{"sandbox", "0.2.6", "0.2.8", "Sandboxes and functions", "is cut once"},
+		{servicesGateway, "0.3.2", "0.5.1", "Object storage", "still open 30 seconds later"},
+		{servicesGateway, "0.3.3", "0.5.1", "Object storage", "still open 295 seconds later"},
+		{servicesGateway, "0.4.0", "0.5.1", "Object storage", "still open 295 seconds later"},
+		{servicesGateway, "0.4.2", "0.5.1", "Object storage", "still open 295 seconds later"},
+		{"sandbox", "0.2.6", "0.3.0", "Sandboxes and functions", "is cut once"},
 		{"sandbox", "0.2.7", "0.2.8", "Sandboxes and functions", ""}, // the same proxy
+		{"sandbox", "0.2.7", "0.3.0", "Sandboxes and functions", ""},
 	} {
 		change := PlanChange{Cluster: ClusterWorkload, Name: c.name, From: c.from, To: c.to, Class: ClassChart}
 		got := in.effects([]PlanChange{change})
@@ -217,8 +219,62 @@ func TestEffectsFollowTheChartsOfAMove(t *testing.T) {
 		if drain := gatewayDrain(c.from); c.name == servicesGateway && !strings.Contains(rows[0].Impact, "stops after "+drain+" is cut") {
 			t.Errorf("%s from %s: %s", c.name, c.from, rows[0].Impact)
 		}
+		if c.name == "sandbox" && c.to == "0.3.0" {
+			impact := rows[0].Impact
+			if !strings.Contains(impact, "gVisor on every sandbox machine") || !strings.Contains(impact, "keep their old gVisor") ||
+				strings.Contains(impact, "is cut once") != (c.from == "0.2.6") || strings.Contains(impact, "The proxy stays up") != (c.from == "0.2.7") {
+				t.Errorf("sandbox from %s: %s", c.from, impact)
+			}
+		}
 		if strings.Contains(rows[0].Impact, "changes only the image of sandbox-proxy") { // true of 0.2.6 to 0.2.7 alone
 			t.Errorf("%s %s to %s: %s", c.name, c.from, c.to, rows[0].Impact)
+		}
+	}
+}
+
+// Both release lines have the same sandbox proxy as the new chart. Only 0.18.x can
+// already have a registry. A first install is not a restart.
+func TestOptionalChartMovesFrom017And018(t *testing.T) {
+	cur := must(Current())
+	if c := cur.Feature(FeatureRegistry); !slices.Equal(c.UpgradeFrom, []string{"0.1.0"}) {
+		t.Fatalf("registry upgradeFrom: %v", c.UpgradeFrom)
+	}
+	for _, release := range []string{"0.17.0-rc.1", "0.17.0", "0.17.1", "0.18.0-rc.1", "0.18.0", "0.18.1"} {
+		for _, tc := range []struct {
+			sandbox  *SandboxSpec
+			registry *RegistrySpec
+			built    *RegistryStatus
+		}{
+			{},
+			{sharedSandbox(), withRegistry(), nil}, // first enable
+			{separateSandbox(), withRegistry(), &RegistryStatus{SizeGiB: 100}}, // a run began the install
+			{withFunctions(sharedSandbox(), portalURL), withRegistry(), &RegistryStatus{Applied: true, QuotaGiB: 10}},
+		} {
+			in := validInstallation(t)
+			in.Status.BOM = &BOMRef{Release: release, SHA256: previousSHA256[release]}
+			if sb := tc.sandbox; sb != nil {
+				in.Spec.Sandbox, in.Status.Sandbox = sb, &SandboxStatus{Placement: sb.Placement}
+			}
+			if strings.HasPrefix(release, "0.18.") {
+				in.Spec.Registry, in.Status.Registry = tc.registry, tc.built
+			}
+			_, up, err := move(in, cur.SHA256)
+			if err != nil || up == nil {
+				t.Fatalf("no move from %s: %v", release, err)
+			}
+			i := slices.IndexFunc(up.Changes, func(c PlanChange) bool { return c.Name == FeatureSandbox })
+			if (i >= 0) != (tc.sandbox != nil) ||
+				i >= 0 && (!strings.Contains(up.Changes[i].Impact, "The proxy stays up") || (up.Changes[i].Wave == nil) != (in.Spec.sandboxMode() == SandboxSeparate)) ||
+				slices.ContainsFunc(up.Effects, func(e Effect) bool { return e.Service == "Sandboxes and functions" && e.Interrupts }) {
+				t.Errorf("from %s, %s: unexpected sandbox move: %+v", release, in.Spec.sandboxMode(), up)
+			}
+			want := in.Status.Registry != nil
+			i = slices.IndexFunc(up.Changes, func(c PlanChange) bool { return c.Name == FeatureRegistry && c.Class == ClassChart })
+			e := slices.IndexFunc(up.Effects, func(e Effect) bool { return e.Service == "Container registry" })
+			if (i >= 0) != want || (e >= 0) != want ||
+				want && (!up.Effects[e].Interrupts || !strings.Contains(up.Effects[e].What, "pushes and pulls fail") || !strings.Contains(up.Changes[i].Impact, "volume")) {
+				t.Errorf("from %s: row %d, effect %d, want registry restart: %t", release, i, e, want)
+			}
 		}
 	}
 }

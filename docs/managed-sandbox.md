@@ -1081,13 +1081,15 @@ says what the new proxy does). The apply of a BOM that pins it replaces `sandbox
 drain above: a stream through a replaced replica that is still open about 125 s after its delete is cut once.
 `node-setup` does not roll, no sandbox ends and no machine is replaced. The platform BOMs of
 0.17.0-rc.1 to 0.18.1 pin 0.2.7, published by the tag `proxcloud-sandbox-v0.2.7`. From 0.2.5 the move also changes the warming deny-all policy
-(`TestSandboxChartMoveFrom025And026ReplacesOnlyTheProxy`), and from older charts what the moves above change. Not run on
+(`TestSandboxChartMoveFrom025Through027`), and from older charts what the moves above change. Not run on
 a cluster.
 
-**The move to chart 0.2.8.** 0.2.8 takes gVisor 20261225.0 (was 20261116.0), busybox 1.38 and pause 3.10.2, and nothing
-else: the setup script, the containerd settings, the proxy and the runtime image are those of 0.2.7. No BOM pins it yet.
+**The move from chart 0.2.7 to 0.3.0.** The platform BOM on `main` pins 0.3.0. It includes the changes in 0.2.8:
+gVisor 20261225.0 (was 20261116.0), busybox 1.38 and pause 3.10.2. The setup script, the containerd settings,
+the proxy and the runtime image are those of 0.2.7. The new `builds.enabled` setting stays off. Neither placement
+creates the `sbx-build` namespace or grants build permissions. Leave builds off on existing separate clusters.
 
-- **What an apply does:** `node-setup` rolls one node at a time and installs the new package there. containerd is not
+- **What the platform upgrade does:** `node-setup` rolls one node at a time and installs the new package there. containerd is not
   restarted. `sandbox-telemetry` and the template prepull are replaced; the template images are on the nodes already.
   `sandbox-proxy` does not roll and no machine is replaced.
 - **Sandboxes and functions that run stay**, on the gVisor they started with, until they end. New ones take the new one.
@@ -1101,9 +1103,8 @@ else: the setup script, the containerd settings, the proxy and the runtime image
 - **gVisor is stricter by default in two more places.** `--device-cgroup=enforce`: a sandbox does not start when the rules for its
   devices cannot be set up on the node. `--uts-namespace-policy=enforce` refuses a sandbox that asks to join a host name namespace that is
   there already. Neither was tried on a node, so look at what the site offers after the move: start a new sandbox on every site,
-  and make a template build and an image import on an installer site that has a sandbox registry with build storage. When a BOM pins this
-  chart, start a function on a managed platform with functions (placement `shared`; an installer site has none, and a managed platform
-  has no template builds).
+  and make a template build and an image import on an installer site that has a sandbox registry with build storage. On a managed platform
+  with functions, start a function too (placement `shared`).
 
 A site of the installer gets gVisor and busybox with `make upgrade` (stage 55 applies `deploy/sandbox-cluster`), and pause when it has a
 sandbox registry.

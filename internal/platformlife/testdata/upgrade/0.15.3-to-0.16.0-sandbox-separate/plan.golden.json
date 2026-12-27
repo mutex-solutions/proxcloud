@@ -115,7 +115,7 @@
     {
       "cluster": "workload",
       "name": "services-gateway",
-      "to": "0.4.2",
+      "to": "0.5.1",
       "class": "added",
       "stage": "workload-platform",
       "wave": 3,
@@ -124,7 +124,7 @@
     {
       "cluster": "workload",
       "name": "registry",
-      "to": "0.1.0",
+      "to": "0.2.0",
       "class": "added",
       "stage": "workload-platform",
       "wave": 4,
@@ -143,10 +143,10 @@
       "cluster": "workload",
       "name": "sandbox",
       "from": "0.2.5",
-      "to": "0.2.7",
+      "to": "0.3.0",
       "class": "chart",
       "stage": "workload-platform",
-      "impact": "The sandbox chart is an add-on of the cluster pc-sandbox: the run writes the new version into that cluster's Application on the seed (addonCharts.sandbox.version), and the add-on controller of the platform cluster upgrades the release inside pc-sandbox in place. Where the new chart changes sandbox-proxy (its image or its settings), its replicas are replaced one at a time, and a connection open through the replaced replica, to a sandbox or to a function, is cut once. Where it changes node-setup (the sandbox runtime), node-setup's pods are replaced one node at a time. Where it changes the CiliumNetworkPolicy sandbox-warming-deny-all (0.2.6: one empty ingress and one empty egress rule, which Cilium accepts), ArgoCD updates the policy in place and no pod is restarted. Running sandboxes stay, and no machine is replaced."
+      "impact": "The sandbox chart is an add-on of the cluster pc-sandbox: the run writes the new version into that cluster's Application on the seed (addonCharts.sandbox.version), and the add-on controller of the platform cluster upgrades the release inside pc-sandbox in place. The node-setup pods update gVisor on every sandbox machine, one at a time. The telemetry and template prepull pods restart. Running sandboxes and function instances keep their old gVisor until they end. New ones use the new version. No machine is replaced. The image of sandbox-proxy changes: its replicas are replaced one at a time, and a connection still open through a replica when it stops is cut once."
     },
     {
       "cluster": "pc-platform",

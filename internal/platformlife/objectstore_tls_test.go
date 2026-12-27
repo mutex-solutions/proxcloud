@@ -207,6 +207,14 @@ func TestExistingIssuerSettings(t *testing.T) {
 	if err := in.Validate(); err != nil {
 		t.Fatal(err)
 	}
+	for _, installed := range []*BOMRef{nil, {Release: "0.18.1", SHA256: previousSHA256["0.18.1"]}} {
+		in.Status.BOM = installed
+		if (len(in.ObjectStoreTLSProblems(nil, time.Now())) != 0) != (installed != nil) ||
+			(len(in.RegistryTLSProblems(nil, time.Now())) != 0) != (installed != nil) {
+			t.Errorf("existing issuer must require the upgraded charts, installed: %+v", installed)
+		}
+	}
+	in.Status.BOM = nil
 	for _, bad := range []StoreTLS{
 		{Mode: StoreTLSIssuer}, {Mode: StoreTLSIssuer, IssuerRef: IssuerRef{Kind: "Other", Name: "site"}},
 		{Mode: StoreTLSIssuer, IssuerRef: IssuerRef{Kind: "Issuer", Name: "bad/name"}},
@@ -505,9 +513,7 @@ func TestStoreTLSRunWrites(t *testing.T) {
 
 // The gateway reloads its Secret before the portal can replace the providers' trusted CA.
 func TestStoreTLSIssuerRejectsInternalSwitch(t *testing.T) {
-	b := withCurrentBOM(t, func(b *BOM) {
-		comp(t, b, ClusterWorkload, servicesGateway).Chart.Version = "0.5.0"
-	}).BOM
+	b := embedded(t)
 	p := newPlatform(t, RunApply)
 	wl := tlsTestClient(t, p.wl)
 	in := storeRunInstallation(t)
@@ -534,7 +540,7 @@ func TestStoreTLSIssuerRejectsInternalSwitch(t *testing.T) {
 
 func TestStoreTLSExistingIssuer(t *testing.T) {
 	b := storeRunFixture(t)
-	comp(t, b, ClusterWorkload, servicesGateway).Chart.Version = "0.5.0"
+	comp(t, b, ClusterWorkload, servicesGateway).Chart = comp(t, embedded(t), ClusterWorkload, servicesGateway).Chart
 	ref := IssuerRef{Kind: "Issuer", Name: "site"}
 	p := storeTLSPlatform(t, b, &StoreTLS{Mode: StoreTLSIssuer, IssuerRef: ref}, nil, "")
 	const certs = "/apis/cert-manager.io/v1/namespaces/platform-edge/certificates"
@@ -565,10 +571,7 @@ func TestStoreTLSExistingIssuer(t *testing.T) {
 // The old condition may still say Ready after the Certificate was edited. Keep the serving Secret and
 // the old solver until cert-manager has observed the new generation. Neither mode needs a platform token.
 func TestExistingIssuerSwitch(t *testing.T) {
-	b := withCurrentBOM(t, func(b *BOM) {
-		comp(t, b, ClusterWorkload, servicesGateway).Chart.Version = "0.5.0"
-		b.Feature(FeatureRegistry).Chart.Version = "0.2.0"
-	}).BOM
+	b := embedded(t)
 	p := newPlatform(t, RunApply)
 	ref := IssuerRef{Kind: "ClusterIssuer", Name: "site"}
 	p.mutate(func(_ *Run, in *Installation, _ *Secrets) {
@@ -655,10 +658,7 @@ func TestExistingIssuerSwitch(t *testing.T) {
 // cert-manager can accept a matching upload as Ready without ever making a CertificateRequest.
 // The first revision, unlike Ready alone, follows a successful write of the new certificate.
 func TestExistingIssuerAdoptsUpload(t *testing.T) {
-	b := withCurrentBOM(t, func(b *BOM) {
-		comp(t, b, ClusterWorkload, servicesGateway).Chart.Version = "0.5.0"
-		b.Feature(FeatureRegistry).Chart.Version = "0.2.0"
-	}).BOM
+	b := embedded(t)
 	p := newPlatform(t, RunApply)
 	ref := IssuerRef{Kind: "Issuer", Name: "site"}
 	p.mutate(func(_ *Run, in *Installation, _ *Secrets) {

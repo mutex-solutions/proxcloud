@@ -246,14 +246,15 @@ components:
     cluster: workload
     wave: 3
     namespace: platform-edge
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-services-gateway, version: 0.4.2, digest: sha256:467eae5bd6824830c7d020c5b63eec3f623fc1e2031517f5903c39c484f0d6a9}   # 0.3.2 is the first that takes the chunked uploads of current AWS clients (#1166); 0.3.3 the first whose pods finish what they hold when they stop (#1179); 0.4.0 the first that can serve pages from buckets (off, and then it renders as 0.3.3); 0.4.2 retries a single-object read once after 12 seconds without a first byte (#1447)
-    upgradeFrom: ["0.3.1", "0.3.2", "0.3.3", "0.4.0"]
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-services-gateway, version: 0.5.1, digest: sha256:9f1ab4ade700adee17cc49b6e523c4d6b962a2acd2ddb76ea290f893263aa8eb}   # 0.3.2 is the first that takes the chunked uploads of current AWS clients (#1166); 0.3.3 the first whose pods finish what they hold when they stop (#1179); 0.4.0 the first that can serve pages from buckets (off, and then it renders as 0.3.3); 0.4.2 retries a single-object read once after 12 seconds without a first byte (#1447); 0.5.1 includes AWS SDK reads
+    upgradeFrom: ["0.3.1", "0.3.2", "0.3.3", "0.4.0", "0.4.2"]
     group: system
   - name: registry                 # the container registry of the projects, only with spec.registry (feature registry)
     cluster: workload
     wave: 4                        # after cert-manager (its certificate), proxmox-csi (its volume) and platform (the MetalLB pool)
     namespace: registry            # the only one its chart runs in
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-registry, version: 0.1.0, digest: sha256:4d7fa43f58433be36d9a54fc9ab953e80a575857456c7ebbb3ec77411ad9578e}
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-registry, version: 0.2.0, digest: sha256:bb5f5a2395198fcf433f72b52ec68dc432142471e4db10410dc15cfd5eaecd65}
+    upgradeFrom: ["0.1.0"]
     group: system
     stateful: true
     feature: registry
@@ -269,6 +270,6 @@ components:
     cluster: workload
     wave: 4
     namespace: sandbox-system
-    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-sandbox, version: 0.2.7, digest: sha256:076ea491978ef09bfb1d9b79de0f283d837f8c6d8836c08c57f29bf989774c1c}
-    upgradeFrom: ["0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6"]
+    chart: {repo: ghcr.io/mutex-solutions/charts, name: proxcloud-sandbox, version: 0.3.0, digest: sha256:39ad26f27f82b07a27285e23128122b575112a682e75cd35eb2586bc66895a4d}
+    upgradeFrom: ["0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.2.7"]
     feature: sandbox

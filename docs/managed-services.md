@@ -4590,6 +4590,20 @@ restart in wave 2 as above. In either case, where object storage runs, wave 3 re
 New requests can fail for some seconds (1.8 to 17 seconds in earlier upgrades). The old pod has 295 seconds to finish its
 uploads and downloads after it stops taking new connections. The client must repeat any transfer still open then.
 
+**The 0.19 chart pins, from 0.17.x or 0.18.x.** Upgrading the portal alone leaves the platform on its own charts.
+These three chart changes apply only where the service runs:
+
+- **Object storage:** gateway 0.5.1 replaces both gateway pods one at a time, even from 0.18.1. New requests can fail
+  for a few seconds. A pod has 295 seconds to finish open transfers. Retry any that are cut. From 0.17.x both stores
+  also restart first, as above. From 0.18.x the stores stay up. The gateway now retries unanswered AWS SDK reads too.
+- **Container registry:** from 0.18.x, registry 0.2.0 replaces the single pod running Zot and the front. Retry pushes and pulls
+  once it is back. Images and running containers stay. From 0.17.x the registry is listed as added but stays off.
+  Both the registry and gateway can use an existing cert-manager issuer. The upgrade keeps the current certificates.
+- **Sandboxes and functions:** in either placement, [sandbox 0.3.0](managed-sandbox.md) updates gVisor on every sandbox
+  machine in turn. The telemetry and template prepull pods restart, not the proxy. Running sandboxes and function instances
+  keep their old gVisor until they end. New ones use the new version. Template builds stay off. From 0.17.x, a separate
+  cluster with one member of etcd still loses API access while that member restarts.
+
 **A release with a newer Kubernetes or node image** replaces every machine. This one does not; an upgrade to 0.10.1 did:
 
 | Service | A one-node site | A lab of three nodes, one machine in each group |
@@ -4764,7 +4778,9 @@ lists every difference. The upgrade is allowed when every difference is one of t
 | platform cluster `platform` (chart `proxcloud-platform`) | chart | The Application moves to the new chart version. ArgoCD syncs what the new chart renders differently of provider RBAC, tenant AppProjects and the MetalLB pool. To 0.1.5 (the 0.17.0 BOM) it renders the same objects: the machines that answer for the load balancer addresses are named by a later run ([Which machines answer for the addresses](#which-machines-answer-for-the-addresses)). To 0.1.9 (the 0.18.0 BOM) it gives the Databases provider rights to delete pods, change or delete volume claims, create MariaDB connections and delete the operator object of a PostgreSQL or MariaDB database |
 | platform cluster `kamaji.image.pullPolicy` | chart | In wave 3, ArgoCD replaces the Kamaji controller pod once. With `IfNotPresent` it uses the pinned image on the node and contacts Docker Hub only if the image is missing. This change restarts no tenant API server, node, database or object store. When the Kamaji chart version changes too, the plan has only the `kamaji` row |
 | platform cluster `etcd.cpu` | chart | No component moves: from the BOM that first names a cluster chart whose control planes request CPU (that of 0.18.0) the customers' etcd requests it too, and its members are replaced for it ([Three members of etcd](#three-members-of-etcd)). A BOM that moves the chart of `kamaji-etcd` as well has only that row |
-| platform cluster `services-gateway` | chart | Only where a run has begun to install object storage. To 0.4.2 the gateway replaces its two pods one at a time ([what stops](#what-stops-and-for-how-long)). The address and certificate stay |
+| platform cluster `services-gateway` | chart | Only where a run has begun to install object storage. To 0.5.1 the gateway replaces its two pods one at a time ([what stops](#what-stops-and-for-how-long)). The address and certificate stay |
+| platform cluster `registry` | chart | Only where a run has begun to install the registry. To 0.2.0 its single pod restarts. Retry pushes and pulls once it is back. The volume stays |
+| `sandbox` on the platform or a separate cluster | chart | Only where sandboxes are built. From 0.2.7 to 0.3.0 the node setup, telemetry and template prepull pods restart. The proxy stays up |
 | platform cluster `objectstore.tmpDir` | chart | No component moves: from the BOM that first gives the two object stores a place for temporary files (that of 0.18.0) their pods have the variable `TMPDIR`, and both are replaced once for it ([The size of a large bucket](managed-object-storage.md#the-size-of-a-large-bucket)). In the plan only where a run has begun to install the stores, not where this apply is the first to ask for them |
 | seed `pc-platform` (chart `proxmox-kamaji-cluster`) | chart | The Application moves to the new chart version. ArgoCD syncs the Cluster API objects of the platform cluster that the new chart renders differently, after the check that no machine is replaced (below). On a move that replaces machines it moves with the first step of the roll. The 0.12.0 BOM moves it from 0.1.16 to 0.1.19, which renders the same objects for a platform without a sandbox group; the 0.17.0 BOM to 0.2.1, which renders the same objects for a platform without a group that [autoscales](#node-autoscaling) |
 | platform cluster `barman-cloud` (chart `plugin-barman-cloud`, in `cnpg`'s namespace), new in the 0.16.0 BOM | added | The CloudNativePG backup plugin joins `cnpg`'s namespace with its `barmancloud.cnpg.io` CRDs and its controller. It starts no engine pod and no database restarts; no machine is replaced ([Optional stateful components](#optional-stateful-components-feature-selection-and-the-delete-data-approval) and [managed-object-storage.md](managed-object-storage.md)) |
@@ -5329,7 +5345,8 @@ still apply settings with its own pins. The branch moves to `0.18.2-dev` with th
 pins changes only the release record from `0.18.1`. The development BOM itself is not an upgrade target.
 
 The GPU pins on `main` (`0.19.0-dev`) replace no machine from 0.17.1 or any of the three 0.18 releases. The platform cluster stays on 0.2.1.
-From 0.18.0-rc.1 and 0.18.0 the gateway moves to 0.4.2. From 0.18.1 it stays there.
+From all three 0.18 BOMs the gateway moves to 0.5.1, the registry to 0.2.0 and the sandbox chart to 0.3.0
+[where installed](#what-stops-and-for-how-long).
 From all three the plan includes both `images.clusterctl` and `images.capmox`. Only the latter restarts the
 [Proxmox provider](#the-provider-image) with `v0.9.2-pc.5`. Chart `proxcloud-platform` 0.1.10 lets the portal
 list MachineSets and ProxmoxMachineTemplates to check which node images are in use. New customer clusters and a new
@@ -7222,8 +7239,8 @@ that takes their values (0.2.2), and they are off until the settings tick them. 
 compared as renders only: the values of `separate` and its fence input. A lab must still show:
 `sandbox-proxy` reaching the portal from a fenced machine with the one address open (`separate`), and
 which certificate it meets there; the add-on controller upgrading the release inside `pc-sandbox` in
-place for a changed value and for a new chart version, with the node setup of the sandbox machines not
-restarting; that the function records' intervals are ended before Remove deletes a cluster.
+place for a changed value and for a new chart version, with running sandboxes surviving the `node-setup`
+rollout; that the function records' intervals are ended before Remove deletes a cluster.
 
 **The sandbox provider and the fence on the platform network** were run against fakes only: a fake
 Proxmox for the VM firewall (it stores rules and does not filter a packet), fake clusters for the

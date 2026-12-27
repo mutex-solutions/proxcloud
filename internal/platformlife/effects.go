@@ -16,7 +16,7 @@ type Effect struct {
 }
 
 // effects says what customers notice of a move with these rows. The clusters, the databases, load balancers and servers are
-// always named; object storage and sandboxes when the move touches what this installation runs of them, and what is left to
+// always named; object storage, the registry and sandboxes when the move touches what this installation runs of them, and what is left to
 // do when new clusters start to request CPU. None for a move that replaces machines.
 // Its sentences are for the moves the releases make now: TestEffectsKnowEveryMove fails when a release moves another
 // component, so that somebody reads them again.
@@ -81,9 +81,12 @@ func (in *Installation) effects(changes []PlanChange) []Effect {
 		}
 		out = append(out, Effect{Service: "Object storage", Interrupts: true, What: what})
 	}
+	if registry, ok := row(FeatureRegistry); ok {
+		out = append(out, Effect{Service: "Container registry", Interrupts: true, What: registry.Impact})
+	}
 	if st := in.Status.Sandbox; st != nil && in.Spec.sandboxMode() == st.Placement {
 		e := Effect{Service: "Sandboxes and functions", What: "Running sandboxes stay."}
-		if c, ok := row("sandbox"); ok && !(c.From == "0.2.7" && c.To == "0.2.8") { // 0.2.8 has the proxy of 0.2.7
+		if c, ok := row("sandbox"); ok && rollsSandboxProxy(c) {
 			e.Interrupts = true
 			e.What += " A connection to a sandbox or a function that is still open two minutes after its proxy was replaced is cut once."
 		}

@@ -89,7 +89,7 @@
     {
       "cluster": "workload",
       "name": "registry",
-      "to": "0.1.0",
+      "to": "0.2.0",
       "class": "added",
       "stage": "workload-platform",
       "wave": 4,
@@ -108,10 +108,10 @@
       "cluster": "workload",
       "name": "sandbox",
       "from": "0.2.6",
-      "to": "0.2.7",
+      "to": "0.3.0",
       "class": "chart",
       "stage": "workload-platform",
-      "impact": "The sandbox chart is an add-on of the cluster pc-sandbox: the run writes the new version into that cluster's Application on the seed (addonCharts.sandbox.version), and the add-on controller of the platform cluster upgrades the release inside pc-sandbox in place. This move changes only the image of sandbox-proxy: its replicas are replaced one at a time, and a connection through a replaced replica, to a sandbox or to a function, that is still open two minutes later is cut once. Running sandboxes stay, and no machine is replaced."
+      "impact": "The sandbox chart is an add-on of the cluster pc-sandbox: the run writes the new version into that cluster's Application on the seed (addonCharts.sandbox.version), and the add-on controller of the platform cluster upgrades the release inside pc-sandbox in place. The node-setup pods update gVisor on every sandbox machine, one at a time. The telemetry and template prepull pods restart. Running sandboxes and function instances keep their old gVisor until they end. New ones use the new version. No machine is replaced. The image of sandbox-proxy changes: its replicas are replaced one at a time, and a connection still open through a replica when it stops is cut once."
     },
     {
       "cluster": "pc-platform",

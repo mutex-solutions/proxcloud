@@ -141,15 +141,19 @@ func TestServicesGatewayMoveChangesOnlyTheConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seen, published := map[string]bool{}, map[string]string{} // published: chart version to the image it brings
-	for _, old := range append(boms, cur) {
+	// The development pin of #1184 is in upgradeFrom but no release kept it.
+	v032 := c
+	v032.Chart.Version, v032.Chart.Digest = "0.3.2", "sha256:dc13786b8bf35b7b7094a1d37e97a812399a727211dad8ac5d643b1e02e1764f"
+	sources := append(slices.Clone(boms), cur, Embedded{BOM: &BOM{Components: []Component{v032}}})
+	pods := map[string]string{} // chart version to the pod template, including the configuration checksum
+	for _, old := range sources {
 		for _, o := range old.Components {
-			if o.Name != servicesGateway || seen[o.Chart.Version] {
+			if o.Name != servicesGateway || pods[o.Chart.Version] != "" {
 				continue
 			}
-			seen[o.Chart.Version] = true
 			was, is := byKindName(t, helm, pinnedChart(t, o.Chart), c.Name, c.Namespace, values), byKindName(t, helm, local, c.Name, c.Namespace, values)
 			config, deployment := "ConfigMap/gateway-"+c.Name, "Deployment/gateway-"+c.Name
+			pods[o.Chart.Version] = jsonOf(dig(was[deployment], "spec", "template"))
 			want := []string{config, deployment}
 			if strings.Contains(string(tree), "\nversion: "+o.Chart.Version+"\n") {
 				want = nil
@@ -187,21 +191,23 @@ func TestServicesGatewayMoveChangesOnlyTheConfig(t *testing.T) {
 			if images = slices.Compact(images); len(images) != count || !gatewayImagePinned(images[0]) || !gatewayImagePinned(images[count-1]) {
 				t.Fatalf("chart %s to the tree: images %v, want one pinned image in each chart, %d in all", o.Chart.Version, images, count)
 			}
-			published[o.Chart.Version] = images[0]
 			if !sameJSON(was[deployment], is[deployment]) {
 				t.Errorf("chart %s to the tree changes the Deployment in more than its image, checksum/config and, before 0.3.3, how a pod stops", o.Chart.Version)
 			}
 		}
 	}
-	for from, image := range published {
-		for to, other := range published {
-			if from != to && !rollsGateway(PlanChange{From: from, To: to}) && image != other {
-				t.Errorf("chart %s to %s: the plan says that no pod is replaced, and the image changes from %s to %s", from, to, image, other)
+	for _, target := range sources {
+		for _, o := range target.Components {
+			if o.Name != servicesGateway {
+				continue
+			}
+			for _, from := range o.UpgradeFrom {
+				to := o.Chart.Version
+				if pods[from] == "" || pods[to] == "" || rollsGateway(PlanChange{From: from, To: to}) != (pods[from] != pods[to]) {
+					t.Errorf("gateway %s to %s: missing chart or planned rollout differs from the published pod templates", from, to)
+				}
 			}
 		}
-	}
-	if !seen["0.3.1"] || !seen["0.3.3"] || !seen["0.4.0"] {
-		t.Fatalf("the previous BOMs pin gateway charts %v, not 0.3.1, 0.3.3 and 0.4.0", seen)
 	}
 }
 
@@ -267,7 +273,7 @@ func TestServicesGatewayMoveInThePlan(t *testing.T) {
 	}
 	cur := copyBOM(embedded(t))
 	c := comp(t, cur, ClusterWorkload, servicesGateway)
-	if c.Chart.Version != "0.4.2" || !slices.Equal(c.UpgradeFrom, []string{"0.3.1", "0.3.2", "0.3.3", "0.4.0"}) {
+	if c.Chart.Version != "0.5.1" || !slices.Equal(c.UpgradeFrom, []string{"0.3.1", "0.3.2", "0.3.3", "0.4.0", "0.4.2"}) {
 		t.Fatalf("the BOM pins gateway chart %s, upgradeFrom %v", c.Chart.Version, c.UpgradeFrom)
 	}
 	row := func(in *Installation) *PlanChange {

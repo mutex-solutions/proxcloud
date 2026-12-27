@@ -580,8 +580,14 @@ func (in *Installation) functionsStop() string {
 }
 
 // rollsGateway reports whether a chart row of the services gateway replaces its pods. From 0.3.3 to 0.4.0 it does not: with
-// pagesWithoutCookies off, which it is on 0.3.3, the two render the same (TestServicesGatewayMoveChangesOnlyTheConfig).
+// pagesWithoutCookies off, which it is on 0.3.3, the two render the same. Even from 0.4.2 to 0.5.1, which use the same
+// image, the config checksum changes the pod template (TestServicesGatewayMoveChangesOnlyTheConfig).
 func rollsGateway(row PlanChange) bool { return row.From != "0.3.3" || row.To != storePagesChart }
+
+// Both charts keep the proxy image and settings of 0.2.7, also with functions enabled.
+func rollsSandboxProxy(row PlanChange) bool {
+	return row.From != "0.2.7" || (row.To != "0.2.8" && row.To != "0.3.0")
+}
 
 // featureRows makes the rows Classify gave for the components of a feature say what the move does to this
 // installation. Classify compares the two BOMs as they are, and a feature's component is rendered for some
@@ -608,6 +614,14 @@ func (in *Installation) featureRows(changes []PlanChange, to *BOM) []PlanChange 
 			}
 			continue // nothing of the chart runs
 		}
+		if row.Cluster == ClusterWorkload && row.Name == FeatureRegistry && row.Class == ClassChart {
+			if in.Spec.Registry.enabled() && in.Status.Registry != nil {
+				row.Impact = "The registry's single pod restarts: pushes and pulls fail until it is back. Retry interrupted transfers. " +
+					"Images stay on the volume and existing containers keep running."
+				out = append(out, row)
+			}
+			continue // registryChanges covers the first install
+		}
 		if row.Name == storeTmpRow && !stores {
 			continue
 		}
@@ -623,8 +637,17 @@ func (in *Installation) featureRows(changes []PlanChange, to *BOM) []PlanChange 
 		const proxyOnly = " This move changes only the image of sandbox-proxy: its replicas are replaced one at a time, and a connection through a replaced replica, to a " +
 			"sandbox or to a function, that is still open two minutes later is cut once. Running sandboxes stay, and no machine is replaced."
 		after := proxy
-		if row.From == "0.2.6" && row.To == "0.2.7" {
+		switch {
+		case row.From == "0.2.6" && row.To == "0.2.7":
 			after = proxyOnly
+		case row.To == "0.3.0" || row.To == "0.2.8":
+			after = " The node-setup pods update gVisor on every sandbox machine, one at a time. The telemetry and template prepull pods restart. " +
+				"Running sandboxes and function instances keep their old gVisor until they end. New ones use the new version. No machine is replaced."
+			if rollsSandboxProxy(row) {
+				after += " The image of sandbox-proxy changes: its replicas are replaced one at a time, and a connection still open through a replica when it stops is cut once."
+			} else {
+				after += " The proxy stays up and keeps its connections."
+			}
 		}
 		switch mode {
 		case SandboxShared:
