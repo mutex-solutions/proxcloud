@@ -6,11 +6,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/google/uuid"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 )
 
 // seedRead is deliberately GET-only. A credential's identity is never returned
@@ -39,14 +44,26 @@ func privilegeFlag(v any) bool {
 	}
 	return false
 }
-func (c *Client) seedPermission(ctx context.Context, p, priv string, propagate bool) error {
+
+// PVE reports propagation, not a grant bit. A zero still grants the exact path.
+func (c *Client) seedPermissions(ctx context.Context, p string) (map[string]any, error) {
 	var perms map[string]map[string]any
 	if err := c.seedRead(ctx, "/access/permissions", url.Values{"path": {p}}, &perms); err != nil {
-		return err
+		return nil, err
 	}
-	v, ok := perms[p][priv]
-	if !ok || (propagate && !privilegeFlag(v)) {
-		return fmt.Errorf("seed inventory needs %s on %s (including restrictive ACL paths)", priv, p)
+	for _, v := range perms[p] {
+		if !privilegeFlag(v) && v != false && v != float64(0) {
+			return nil, fmt.Errorf("seed permissions on %s are malformed", p)
+		}
+	}
+	return perms[p], nil
+}
+
+func (c *Client) seedPermission(ctx context.Context, p, priv string, propagate bool) error {
+	perms, err := c.seedPermissions(ctx, p)
+	v, ok := perms[priv]
+	if err != nil || !ok || (propagate && !privilegeFlag(v)) {
+		return fmt.Errorf("cannot verify %s on %s; grant the inventory user and token Sys.Audit on / and /access, and propagate Sys.Audit on /nodes, VM.Audit on /vms and /pool, and Datastore.Audit on /storage, including child ACLs", priv, p)
 	}
 	return nil
 }
@@ -56,45 +73,37 @@ func (c *Client) seedPermission(ctx context.Context, p, priv string, propagate b
 // completeness proof. Every relevant ACL path is checked explicitly instead.
 func (c *Client) proveSeedVisibility(ctx context.Context) (string, error) {
 	for _, p := range []struct{ path, priv string }{{"/access", "Sys.Audit"}, {"/", "Sys.Audit"}, {"/nodes", "Sys.Audit"}, {"/vms", "VM.Audit"}, {"/pool", "VM.Audit"}, {"/storage", "Datastore.Audit"}} {
-		if err := c.seedPermission(ctx, p.path, p.priv, true); err != nil {
+		if err := c.seedPermission(ctx, p.path, p.priv, p.path != "/" && p.path != "/access"); err != nil {
 			return "", err
 		}
 	}
-	var acls []struct {
-		Path      string `json:"path"`
-		Type      string `json:"type"`
-		UGID      string `json:"ugid"`
-		Role      string `json:"roleid"`
-		Propagate int    `json:"propagate"`
-	}
+	var acls []ACLEntry
 	if err := c.seedRead(ctx, "/access/acl", nil, &acls); err != nil {
 		return "", err
 	}
-	paths := map[string]bool{}
+	paths := map[string]string{}
 	for _, a := range acls {
-		if a.Path == "" || a.Type == "" || a.Role == "" {
+		if a.Path == "" || a.Type == "" || a.RoleID == "" || a.UGID == "" || (a.Propagate != 0 && a.Propagate != 1) {
 			return "", fmt.Errorf("seed inventory ACL tree is incomplete")
 		}
-		if strings.HasPrefix(a.Path, "/vms/") || strings.HasPrefix(a.Path, "/pool/") {
-			paths[a.Path] = true
-		}
-		if strings.HasPrefix(a.Path, "/storage/") {
-			paths[a.Path] = true
+		switch {
+		case strings.HasPrefix(a.Path, "/vms/"), strings.HasPrefix(a.Path, "/pool/"):
+			paths[a.Path] = "VM.Audit"
+		case strings.HasPrefix(a.Path, "/storage/"):
+			paths[a.Path] = "Datastore.Audit"
+		case strings.HasPrefix(a.Path, "/nodes/"):
+			paths[a.Path] = "Sys.Audit"
 		}
 	}
-	for p := range paths {
-		priv := "VM.Audit"
-		if strings.HasPrefix(p, "/storage/") {
-			priv = "Datastore.Audit"
-		}
-		if err := c.seedPermission(ctx, p, priv, true); err != nil {
+	for p, priv := range paths {
+		if err := c.seedPermission(ctx, p, priv, strings.HasPrefix(p, "/pool/")); err != nil {
 			return "", err
 		}
 	}
 	// A digest detects changes during a scan without exposing usernames/ACLs.
 	rows := make([]string, 0, len(acls))
 	for _, a := range acls {
-		rows = append(rows, fmt.Sprintf("%s|%s|%s|%s|%d", a.Path, a.Type, a.UGID, a.Role, a.Propagate))
+		rows = append(rows, fmt.Sprintf("%s|%s|%s|%s|%d", a.Path, a.Type, a.UGID, a.RoleID, a.Propagate))
 	}
 	slices.Sort(rows)
 	h := sha256.Sum256([]byte(strings.Join(rows, "\n")))
@@ -140,6 +149,36 @@ func (c *Client) seedBacking(ctx context.Context, node, store string) (string, e
 	return hex.EncodeToString(h[:]), nil
 }
 
+// A known reason to keep this CD need not block others. Any other error
+// means the inventory could not be trusted for this pass.
+type seedVeto string
+
+func (v seedVeto) Error() string { return string(v) }
+
+const seedInUse seedVeto = "seed remains referenced by a guest or its original VM is still present"
+
+func (c *Client) seedISO(ctx context.Context, a *SeedArtifact, store string) (StorageContent, error) {
+	var file StorageContent
+	files, err := c.StorageContents(ctx, a.Node, store, "iso", 0)
+	if err != nil || files == nil {
+		return file, fmt.Errorf("seed ISO inventory unavailable")
+	}
+	for _, f := range files {
+		if f.VolID != a.Volume {
+			continue
+		}
+		if file.VolID != "" || f.Content != "iso" || f.Size <= 0 || f.CTime <= 0 {
+			return file, fmt.Errorf("seed ISO inventory is incomplete")
+		}
+		file = f
+		file.SHA256 = strings.ToLower(f.SHA256)
+	}
+	if file.VolID == "" {
+		return file, seedVeto("seed ISO is not listed on its original store")
+	}
+	return file, nil
+}
+
 // SeedReferences returns only a veto, never VM configs or guest data. Every
 // reader failure makes absence unproven. All matching basenames veto even on
 // another store: conservative alias handling covers the same NFS export or
@@ -153,23 +192,40 @@ func (c *Client) SeedReferences(ctx context.Context, owner *Client, a *SeedArtif
 	if err != nil {
 		return err
 	}
-	cluster, err := c.seedClusterIdentity(ctx)
+	cluster, err := c.seedClusterIdentity(ctx, a.Node)
 	if err != nil {
 		return err
 	}
-	writerCluster, err := owner.seedClusterIdentity(ctx)
+	writerCluster, err := owner.seedClusterIdentity(ctx, a.Node)
 	if err != nil {
 		return err
 	}
 	if cluster != a.Cluster || writerCluster != a.Cluster {
-		return fmt.Errorf("seed cluster identity changed")
+		return seedVeto("seed cluster identity changed")
 	}
+	// A VM can return under another number. Check its UUID across the entire site.
+	original, err := uuid.Parse(a.VMUUID)
+	if err != nil || original == uuid.Nil {
+		return seedVeto("original seed VM identity is unavailable")
+	}
+	standalone := strings.HasPrefix(cluster, standaloneSeedPrefix)
 	backing, err := c.seedBacking(ctx, a.Node, store)
 	if err != nil {
 		return err
 	}
 	if backing != a.Backing {
-		return fmt.Errorf("seed storage definition changed")
+		return seedVeto("seed storage definition changed")
+	}
+	if a.ISOSize <= 0 || a.ISOCTime <= 0 {
+		return seedVeto("original seed ISO identity is unavailable; operator inspection required")
+	}
+	file, err := c.seedISO(ctx, a, store)
+	if err != nil {
+		return err
+	}
+	if file.Size != a.ISOSize || int64(file.CTime) != a.ISOCTime || file.SHA256 != a.ISOSHA256 ||
+		(a.NoRefsAt != nil && a.ISOCTime > a.NoRefsAt.Unix()) {
+		return seedVeto("seed ISO does not match the upload; operator inspection required")
 	}
 	var vms []ClusterResource
 	if err := c.seedRead(ctx, "/cluster/resources", url.Values{"type": {"vm"}}, &vms); err != nil {
@@ -207,7 +263,14 @@ func (c *Client) SeedReferences(ctx context.Context, owner *Client, a *SeedArtif
 				return fmt.Errorf("seed inventory guest config is locked")
 			}
 			if seedMentions(cfg, name) {
-				return fmt.Errorf("seed remains referenced by a guest configuration")
+				return seedInUse
+			}
+			id, err := uuid.Parse(vmConfigUUID(cfg))
+			if (standalone && vm.Node != a.Node) || err != nil || id == uuid.Nil {
+				return fmt.Errorf("original seed VM is not proven gone")
+			}
+			if id == original {
+				return seedInUse
 			}
 		}
 		var pending []map[string]any
@@ -215,7 +278,7 @@ func (c *Client) SeedReferences(ctx context.Context, owner *Client, a *SeedArtif
 			return err
 		}
 		if seedMentions(pending, name) {
-			return fmt.Errorf("seed remains referenced by pending guest configuration")
+			return seedInUse
 		}
 		var snaps []struct {
 			Name      string `json:"name"`
@@ -246,7 +309,7 @@ func (c *Client) SeedReferences(ctx context.Context, owner *Client, a *SeedArtif
 				return fmt.Errorf("seed inventory snapshot config is busy")
 			}
 			if seedMentions(map[string]any(cfg), name) {
-				return fmt.Errorf("seed remains referenced by a guest snapshot")
+				return seedInUse
 			}
 		}
 	}
@@ -298,13 +361,39 @@ func seedMentions(v any, name string) bool {
 	return false
 }
 
-// seedClusterIdentity pins the quorate cluster membership, not just a mutable
-// URL. Replacing/reforming the cluster or adding nodes deliberately requires
-// operator reconciliation before an old artifact may be erased.
-func (c *Client) seedClusterIdentity(ctx context.Context) (string, error) {
+const standaloneSeedPrefix = "standalone-v1:"
+
+// seedClusterIdentity pins the creation site, not a mutable URL. Keep the
+// existing digest for named clusters, including clusters of one.
+func (c *Client) seedClusterIdentity(ctx context.Context, node string) (string, error) {
 	var rows []map[string]any
 	if err := c.seedRead(ctx, "/cluster/status", nil, &rows); err != nil {
 		return "", err
+	}
+	if len(rows) == 1 && rows[0]["type"] == "node" {
+		// Standalone Proxmox has no cluster row or corosync node number.
+		// A partial cluster read or an offline peer is not a standalone site.
+		r := rows[0]
+		ip, _ := r["ip"].(string)
+		_, ipErr := netip.ParseAddr(ip)
+		id, numbered := r["nodeid"]
+		if !observationID(node) || r["name"] != node || !privilegeFlag(r["local"]) || !privilegeFlag(r["online"]) ||
+			(numbered && id != float64(0)) || ipErr != nil {
+			return "", fmt.Errorf("standalone seed node identity is incomplete")
+		}
+		var nodes []Node
+		if err := c.seedRead(ctx, "/nodes", nil, &nodes); err != nil {
+			return "", err
+		}
+		if len(nodes) != 1 || nodes[0].Node != node || nodes[0].Status != "online" {
+			return "", fmt.Errorf("standalone seed node inventory disagrees")
+		}
+		root := c.ClusterCAFingerprint(ctx, node)
+		if root == "" {
+			return "", fmt.Errorf("standalone seed node root certificate is unavailable")
+		}
+		h := sha256.Sum256([]byte(node + "|" + ip + "|" + root))
+		return standaloneSeedPrefix + hex.EncodeToString(h[:]), nil
 	}
 	identity := []string{}
 	cluster := false
@@ -329,6 +418,13 @@ func (c *Client) seedClusterIdentity(ctx context.Context) (string, error) {
 	slices.Sort(identity)
 	h := sha256.Sum256([]byte(strings.Join(identity, "|")))
 	return hex.EncodeToString(h[:]), nil
+}
+
+// StandaloneCandidate lets the full UUID scan decide after VMID reuse, even
+// within the same project. The cache can skip work, never authorize removal.
+func (a SeedArtifact) StandaloneCandidate(row *cloud.CloudResource) bool {
+	return strings.HasPrefix(a.Cluster, standaloneSeedPrefix) && a.VMUUID != "" &&
+		(row == nil || !strings.EqualFold(vmRowUUID(row), a.VMUUID))
 }
 
 // SeedVMExists asks the same complete reader whether a server ID still exists.

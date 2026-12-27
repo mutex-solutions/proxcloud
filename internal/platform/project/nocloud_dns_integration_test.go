@@ -62,7 +62,10 @@ func TestSeedTakesTheTemplatesDNSServers(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var mu sync.Mutex
+			var file pve.StorageContent
 			tt.cfg["digest"] = "d"
+			const uuid = "142a9407-bb39-4159-b3a1-da7c0c01ae38"
+			tt.cfg["smbios1"] = "uuid=" + uuid
 			reply := func(w http.ResponseWriter, v any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
@@ -79,7 +82,13 @@ func TestSeedTakesTheTemplatesDNSServers(t *testing.T) {
 					}
 					reply(w, "UPID:n1:0:0:0:qmconfig:"+tt.vmid+":t:")
 				case p == "/cluster/status":
-					reply(w, []map[string]any{{"type": "cluster", "name": "test", "quorate": 1}, {"type": "node", "name": "n1", "nodeid": 1, "ip": "192.0.2.10"}})
+					reply(w, []map[string]any{{"type": "node", "name": "n1", "local": 1, "online": 1, "ip": "192.0.2.10"}})
+				case p == "/nodes/n1/certificates/info":
+					if tt.vmid == "102" { // No cleanup authority. Create and rebuild must still work.
+						http.Error(w, "denied", http.StatusForbidden)
+						return
+					}
+					reply(w, []map[string]string{{"filename": "pve-root-ca.pem", "fingerprint": strings.Repeat("a", 64)}})
 				case p == "/nodes":
 					reply(w, []pve.Node{{Node: "n1", Status: "online"}})
 				case p == "/storage/iso":
@@ -88,8 +97,23 @@ func TestSeedTakesTheTemplatesDNSServers(t *testing.T) {
 					reply(w, []map[string]any{{"storage": "iso", "type": "dir", "content": "iso"}})
 				case p == "/cluster/resources":
 					reply(w, []any{})
+				case p == "/access/permissions": // no global audit grant during rebuild
+					reply(w, map[string]any{})
 				case p == "/nodes/n1/storage/iso/upload":
+					f, part, err := r.FormFile("filename")
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					f.Close()
+					file = pve.StorageContent{VolID: "iso:iso/" + part.Filename, Size: part.Size, Content: "iso", CTime: 1000}
 					reply(w, "UPID:n1:0:0:0:imgcopy::t:")
+				case p == "/nodes/n1/storage/iso/content":
+					if tt.vmid == "104" { // An unreadable upload must not block attachment.
+						http.Error(w, "unavailable", http.StatusServiceUnavailable)
+						return
+					}
+					reply(w, []pve.StorageContent{file})
 				case strings.HasPrefix(p, "/nodes/n1/tasks/"):
 					reply(w, map[string]any{"status": "stopped", "exitstatus": "OK"})
 				default:
@@ -126,7 +150,7 @@ func TestSeedTakesTheTemplatesDNSServers(t *testing.T) {
 			}
 
 			vmid, _ := strconv.Atoi(tt.vmid)
-			if err := h.pveSeedStep(ps, es, proj, pveSeedInput{Name: "web", PasswordHash: "$2a$10$x"}, tt.static, func() {})(ctx, "n1", vmid, ""); err != nil {
+			if err := h.pveSeedStep(ps, es, proj, pveSeedInput{Name: "web", PasswordHash: "$2a$10$x"}, tt.static, func() {})(ctx, "n1", vmid, uuid); err != nil {
 				t.Fatal(err)
 			}
 			check("create")
@@ -139,6 +163,17 @@ func TestSeedTakesTheTemplatesDNSServers(t *testing.T) {
 				t.Fatal(err)
 			}
 			check("rebuild")
+			if tt.static {
+				artifacts, err := h.seeds.artifacts.ForSeed(ctx, es.ID, s.ID)
+				if err != nil || len(artifacts) != 2 {
+					t.Fatalf("create and rebuild journals: %d, %v", len(artifacts), err)
+				}
+				for _, a := range artifacts {
+					if (a.ISOSize > 0 && a.ISOCTime == 1000) != (tt.vmid == "101") || a.VMUUID != uuid || (a.Cluster == "") != (tt.vmid == "102") {
+						t.Fatalf("wrong seed identity: %+v", a)
+					}
+				}
+			}
 		})
 	}
 }

@@ -6,6 +6,7 @@ package pve
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -19,7 +20,7 @@ import (
 var ErrSeedCleanupPending = errors.New("seed cleanup pending")
 
 // SeedArtifact contains identity and cleanup evidence, never seed payloads or credentials.
-// Identity fields are immutable; only status/evidence fields are updated after Prepare.
+// Upload and attachment evidence is recorded once, never inferred from a cleanup scan.
 type SeedArtifact struct {
 	ID             string     `json:"id"`
 	InstallationID string     `json:"installationId"`
@@ -39,8 +40,12 @@ type SeedArtifact struct {
 	// Unknown mutation outcomes cannot be reclaimed automatically: a delayed
 	// PVE worker might still attach/upload after an absence scan.
 	MutationPending bool `json:"mutationPending,omitempty"`
-	// VMUUID is the SMBIOS uuid of the VM the CD is for ("" = not checked): the attach refuses any other one.
-	VMUUID string `json:"-"`
+	// A VM can come back under another number. Preserve its SMBIOS UUID for cleanup.
+	VMUUID string `json:"vmUuid,omitempty"`
+	// The file observed when the upload task completed, not just its reusable path.
+	ISOSize   int64  `json:"isoSize,omitempty"`
+	ISOCTime  int64  `json:"isoCTime,omitempty"`
+	ISOSHA256 string `json:"isoSHA256,omitempty"`
 }
 
 // SeedArtifactRepo is services-side only. DB ownership plus an exact 128-bit
@@ -186,13 +191,14 @@ func (r *SeedArtifactRepo) Prepare(ctx context.Context, c *Client, a SeedArtifac
 	// Missing identity only removes automatic cleanup authority, never journaling.
 	// The reason is logged: without both the artifact can never be cleaned up automatically.
 	var cerr, berr error
-	a.Cluster, cerr = c.seedClusterIdentity(ctx)
+	a.Cluster, cerr = c.seedClusterIdentity(ctx, a.Node)
 	a.Backing, berr = c.seedBacking(ctx, a.Node, storage)
 	if cerr != nil || berr != nil {
 		slog.Warn("seed artifact: the cluster or storage identity could not be read; this artifact will need a cleanup by hand",
 			"artifact", a.ID, "storage", storage, "cluster", cerr, "backing", berr)
 	}
 	a.CreatedAt = time.Now().UTC()
+	a.ISOSize, a.ISOCTime, a.ISOSHA256, a.NoRefsAt = 0, 0, "", nil
 	a.State = "prepared"
 	_, err = r.col.InsertOne(ctx, &a)
 	return &a, err
@@ -226,19 +232,46 @@ func (r *SeedArtifactRepo) status(ctx context.Context, a *SeedArtifact, state, r
 	_, err := r.col.SetByID(ctx, a.ID, pgdoc.M{"state": state, "lastReason": reason, "noRefsAt": absent}, nil)
 	return err
 }
+func (r *SeedArtifactRepo) deferRemoval(ctx context.Context, a *SeedArtifact, reason string, absent *time.Time) error {
+	if err := r.status(ctx, a, "cleanup-pending", reason, absent); err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: %s", ErrSeedCleanupPending, reason)
+}
 func (r *SeedArtifactRepo) mutation(ctx context.Context, a *SeedArtifact, pending bool) error {
 	_, err := r.col.SetByID(ctx, a.ID, pgdoc.M{"mutationPending": pending}, nil)
 	return err
 }
-func (r *SeedArtifactRepo) Attached(ctx context.Context, a *SeedArtifact) error {
-	if err := r.mutation(ctx, a, false); err != nil {
-		return err
+
+// Record what the store can verify later. Failure to list the upload costs cleanup
+// authority, not a working create or rebuild. Never adopt a file on a later scan.
+func (r *SeedArtifactRepo) uploaded(ctx context.Context, c *Client, a *SeedArtifact, store string, iso []byte) error {
+	set := pgdoc.M{"state": "uploaded"}
+	if a.Cluster != "" && a.Backing != "" {
+		f, err := c.seedISO(ctx, a, store)
+		if err == nil && f.Size == int64(len(iso)) && (f.SHA256 == "" || f.SHA256 == fmt.Sprintf("%x", sha256.Sum256(iso))) {
+			set["isoSize"], set["isoCTime"], set["isoSHA256"] = f.Size, f.CTime, f.SHA256
+		} else {
+			slog.Warn("seed artifact: upload identity unavailable; operator inspection required", "artifact", a.ID, "storage", store, "err", err)
+		}
 	}
-	return r.status(ctx, a, "attached", "", nil)
+	_, err := r.col.SetByID(ctx, a.ID, set, nil)
+	return err
 }
-func (r *SeedArtifactRepo) Pending(ctx context.Context, service string) ([]SeedArtifact, error) {
-	out := []SeedArtifact{}
-	err := r.col.Find(ctx, pgdoc.M{"serviceId": service, "state": pgdoc.M{"$nin": []string{"deleted", "emptied"}}}, &out)
+
+func (r *SeedArtifactRepo) Attached(ctx context.Context, a *SeedArtifact) error {
+	_, err := r.col.SetByID(ctx, a.ID, pgdoc.M{"mutationPending": false, "state": "attached", "vmUuid": a.VMUUID, "lastReason": "", "noRefsAt": nil}, nil)
+	return err
+}
+
+// Pending also returns the exact CDs still named by active sources. A previous
+// pass may have finished a removal but not retired the source.
+func (r *SeedArtifactRepo) Pending(ctx context.Context, service string, active ...string) ([]SeedArtifact, error) {
+	var out []SeedArtifact
+	err := r.col.Find(ctx, pgdoc.M{"serviceId": service, "$or": []pgdoc.M{
+		{"state": pgdoc.M{"$nin": []string{"deleted", "emptied"}}},
+		{"volume": pgdoc.M{"$in": active}},
+	}}, &out)
 	return out, err
 }
 
@@ -257,10 +290,7 @@ func (r *SeedArtifactRepo) PinRecovery(ctx context.Context, service, server stri
 }
 func (r *SeedArtifactRepo) recoveryPinned(ctx context.Context, service, server string) (bool, error) {
 	var pin pgdoc.M
-	// An archive of another VM may name this ISO (cross-VM CD attachments are
-	// valid PVE). Until archives are inventoried, any recovery pin fences the
-	// entire provider rather than guessing its reference set from a VMID.
-	return r.pins.FindOne(ctx, pgdoc.M{"serviceId": service}, &pin)
+	return r.pins.FindOne(ctx, pgdoc.M{"serviceId": service, "serverId": server}, &pin)
 }
 
 // ForSeed includes every generation and superseded file. Active ServerSeed.ISO
@@ -289,6 +319,8 @@ func (r *SeedArtifactRepo) Report(ctx context.Context, service string) (map[stri
 		case "emptied":
 			emptied++
 		default:
+			// Internal evidence, not part of the operator response.
+			a.VMUUID, a.ISOSize, a.ISOCTime, a.ISOSHA256 = "", 0, 0, ""
 			pending = append(pending, a)
 		}
 	}

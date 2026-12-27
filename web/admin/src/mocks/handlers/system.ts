@@ -536,13 +536,25 @@ on("GET /admin/price-plan/:id", ({ params }) => ({
   data: db.pricePlans.find((p) => p.id === params.id) ?? notFound("Price plan"),
 }))
 
+function checkPlanAssignments(id: string, confirm: unknown) {
+  const n = db.billingProfiles.filter((p) => p.pricePlanConfig?.pricePlanIds?.includes(id)).length
+  if (n && confirm !== true) {
+    throw new ApiError(409, 409, `This plan is assigned to ${n} billing profile${n === 1 ? "" : "s"}. If you confirm, charges may change.`, { reason: "plan_assigned" })
+  }
+}
+
 on("PUT /admin/price-plan/:id", ({ params, opts }) => {
   const item = db.pricePlans.find((p) => p.id === params.id) ?? notFound("Price plan")
-  Object.assign(item, (opts.body ?? {}) as Doc)
+  const { confirm, ...changes } = (opts.body ?? {}) as Doc
+  if ((item.enabled && !changes.enabled) || (item.accessMode !== "PUBLIC" && changes.accessMode === "PUBLIC")) {
+    checkPlanAssignments(params.id, confirm)
+  }
+  Object.assign(item, changes)
   return { data: item }
 })
 
-on("DELETE /admin/price-plan/:id", ({ params }) => {
+on("DELETE /admin/price-plan/:id", ({ params, opts }) => {
+  checkPlanAssignments(params.id, (opts.body as Doc | undefined)?.confirm)
   db.pricePlans = db.pricePlans.filter((p) => p.id !== params.id)
   db.pricePlanRules = db.pricePlanRules.filter((r) => r.pricePlanId !== params.id)
   return { data: { ok: true } }

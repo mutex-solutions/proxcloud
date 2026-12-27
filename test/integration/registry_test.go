@@ -4,6 +4,7 @@ package integration
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,8 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"slices"
 	"strings"
@@ -30,6 +33,8 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
+	"github.com/mutex-solutions/proxcloud/internal/registryfront"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
@@ -48,10 +53,13 @@ type siteRegistry struct {
 	*regFixture
 	zot string
 
-	mu     sync.Mutex
-	down   bool
-	usage  string                    // the answer of /usage; "" = 503, nothing measured yet
-	before func(method, path string) // runs ahead of a request of the portal
+	mu       sync.Mutex
+	down     bool
+	usage    string                    // the answer of /usage; "" = 503, nothing measured yet
+	before   func(method, path string) // runs ahead of a request of the portal
+	activity string                    // empty: the front before activity reporting
+	ack      string
+	front    http.Handler // the real front when set
 }
 
 func newSiteRegistry(t *testing.T) *siteRegistry {
@@ -89,6 +97,23 @@ func (s *siteRegistry) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		return answer(http.StatusOK, usage)
 	}
+	if s.front != nil {
+		if before != nil {
+			before(r.Method, r.URL.Path)
+		}
+		w := httptest.NewRecorder()
+		s.front.ServeHTTP(w, r)
+		return w.Result(), nil
+	}
+	if r.URL.Path == "/activity" {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.ack = r.URL.Query().Get("ack")
+		if s.activity == "" {
+			return answer(http.StatusNotFound, "")
+		}
+		return answer(http.StatusOK, s.activity)
+	}
 	action, repo := "pull", ""
 	if r.Method == http.MethodDelete {
 		action = "delete"
@@ -103,6 +128,9 @@ func (s *siteRegistry) RoundTrip(r *http.Request) (*http.Response, error) {
 		before(r.Method, r.URL.Path)
 	}
 	r = r.Clone(r.Context())
+	if action == "delete" && (r.Header.Get("Seen") != "" || r.Header.Get("If-Match") != "" || r.Header.Get("If-Untagged") != "") {
+		return nil, errors.New("unexpected condition on registry delete")
+	}
 	r.URL.Scheme, r.URL.Host, _ = strings.Cut(s.zot, "://")
 	return http.DefaultTransport.RoundTrip(r)
 }
@@ -928,7 +956,10 @@ func TestTeardownRemovesTheRegistrysImages(t *testing.T) {
 	multi := s.index("pa/app", "multi", map[string]int{app: n, part: partLen})
 	fn, _, _ := s.image("pa/functions/fn-1", "b", "2")
 	s.image("pb/app", "v1", "1")
-	s.set(func() { s.usage = `{"measuredAt":"2026-12-24T10:00:00Z","projects":{"pa":5,"pb":5}}` })
+	s.set(func() {
+		s.usage = `{"measuredAt":"2026-12-24T10:00:00Z","projects":{"pa":5,"pb":5}}`
+		s.activity = fmt.Sprintf(`{"seen":"a.1","notes":[{"repository":"pa/app","digest":%q},{"repository":"pb/app","digest":%q}]}`, app, app)
+	})
 	s.h.SyncRegistryUsage(ctx)
 	row := s.row("pa")
 	s.mint(sbxA, "pa", `{"name":"ci"}`)
@@ -988,8 +1019,555 @@ func TestTeardownRemovesTheRegistrysImages(t *testing.T) {
 	if ok, err := s.db.C("cloudResourceHistory").Exists(ctx, pgdoc.M{"cloudResourceId": row.ID}); err != nil || !ok {
 		t.Errorf("the row is not archived, so its last hours are never billed (%v)", err)
 	}
+	s.set(func() {
+		s.activity = fmt.Sprintf(`{"seen":"a.2","notes":[{"repository":"pa/app","tag":"v1","digest":%q},{"repository":"pa/app","digest":%q}]}`, app, app)
+	})
 	s.h.SyncRegistryUsage(ctx) // the registry still counts what its clean-up has not taken
+	for _, table := range []string{"registry_tags", "registry_pulls"} {
+		for id, want := range map[string]int64{"pa": 0, "pb": 1} {
+			if n, err := s.db.C(table).Count(ctx, pgdoc.M{"projectId": id}); err != nil || n != want {
+				t.Errorf("%s: %s has %d rows, want %d (%v)", table, id, n, want, err)
+			}
+		}
+	}
 	if s.row("pa") != nil {
 		t.Error("the row of a deleted project came back")
+	}
+}
+
+func TestRegistryActivity(t *testing.T) {
+	s := newSiteRegistry(t)
+	ctx := t.Context()
+	const path = "/project/pa/registry/tags?repository=app"
+	one, length, _ := s.image("pa/app", "old", "1")
+	s.retag("pa/app", one, "new")
+	s.index("pa/app", "index", map[string]int{one: length})
+	s.image("pb/app", "new", "1") // same repository name, tag and digest
+	type tag struct {
+		Name                                          string
+		CreatedAt, PushedAt, LastPulledAt, PullsSince time.Time
+		FirstSeen                                     bool
+	}
+	read := func(sub, p string) map[string]tag {
+		t.Helper()
+		var env struct{ Data []tag }
+		if code := s.get(sub, p, &env); code != http.StatusOK || len(env.Data) == 0 {
+			t.Fatalf("tags: %d %+v", code, env)
+		}
+		out := map[string]tag{}
+		for _, v := range env.Data {
+			out[v.Name] = v
+		}
+		return out
+	}
+	run := func(body, ack string) {
+		t.Helper()
+		s.set(func() { s.activity = body })
+		s.h.SyncRegistryUsage(ctx)
+		if s.ack != ack {
+			t.Fatalf("ack=%q, want %q", s.ack, ack)
+		}
+	}
+	s.set(func() { s.usage = `{"measuredAt":"2026-12-24T10:00:00Z","projects":{"pa":123}}` })
+	s.h.SetRegistryClockForTest(func() time.Time { return time.Unix(123, 0) })
+	run("", "")
+	if v := read(sbxA, path)["old"]; v.CreatedAt.IsZero() || !v.PushedAt.IsZero() || !v.PullsSince.IsZero() {
+		t.Fatalf("old front: %+v", v)
+	}
+	batch := fmt.Sprintf(`{"seen":"start.1","notes":[{"repository":"pa/app","tag":"new","digest":%q},{"repository":"pa/app","digest":%q}]}`, one, one)
+	var repeated atomic.Int32
+	s.set(func() {
+		s.before = func(method, path string) {
+			if method == http.MethodHead && path == "/v2/pa/app/manifests/new" {
+				repeated.Add(1)
+			}
+		}
+	})
+	run(batch, "")
+	s.set(func() { s.before = nil })
+	if repeated.Load() != 0 {
+		t.Fatal("inventory asked again for the digest the front just supplied")
+	}
+	got := read(sbxA, path)
+	old, fresh := got["old"], got["new"]
+	if !old.FirstSeen || old.PushedAt.IsZero() || old.PushedAt == old.CreatedAt || fresh.FirstSeen || fresh.PushedAt.IsZero() || fresh.PullsSince.IsZero() || fresh.LastPulledAt.IsZero() || old.LastPulledAt != fresh.LastPulledAt || got["index"].LastPulledAt != old.LastPulledAt {
+		t.Fatalf("dates, including aliases and an index part: %+v", got)
+	}
+	var now time.Time
+	if err := s.db.Pool.QueryRow(ctx, "SELECT now()").Scan(&now); err != nil || fresh.PushedAt.After(now) || now.Sub(fresh.PushedAt) > time.Minute {
+		t.Fatalf("not the database clock: %v %v (%v)", fresh, now, err)
+	}
+	if other := read(sbxB, strings.Replace(path, "/pa/", "/pb/", 1))["new"]; !other.FirstSeen || !other.LastPulledAt.IsZero() {
+		t.Fatalf("other project: %+v", other)
+	}
+	var scans atomic.Int32
+	s.set(func() {
+		s.before = func(_, p string) {
+			if strings.HasSuffix(p, "/tags/list") || p == "/v2/_catalog" {
+				scans.Add(1)
+			}
+		}
+	})
+	run(batch, "start.1")
+	if scans.Load() != 0 || !maps.Equal(read(sbxA, path), got) {
+		t.Fatal("a replay rescanned or changed the dates")
+	}
+	s.set(func() { s.before = nil; s.usage = `{"measuredAt":"2026-12-24T10:05:00Z","projects":{"pa":456}}` })
+	run(`{"seen":`, "start.1")
+	if row := s.row("pa"); row == nil || row.Data["usedBytes"] != float64(456) {
+		t.Fatalf("activity failure changed usage: %+v", row)
+	}
+	// A failed cursor write must roll back the preceding push too. The same
+	// unacknowledged batch can then be collected on the next run.
+	next := strings.Replace(batch, "start.1", "start.2", 1)
+	if _, err := s.db.Pool.Exec(ctx, `ALTER TABLE registry_tags ADD CONSTRAINT stop_poll CHECK (doc->>'seen' <> 'start.2')`); err != nil {
+		t.Fatal(err)
+	}
+	run(next, "start.1")
+	if !maps.Equal(read(sbxA, path), got) {
+		t.Fatal("a failed poll changed the dates")
+	}
+	if _, err := s.db.Pool.Exec(ctx, `ALTER TABLE registry_tags DROP CONSTRAINT stop_poll`); err != nil {
+		t.Fatal(err)
+	}
+	run(next, "start.1")
+	if v := read(sbxA, path)["new"]; !v.PushedAt.After(fresh.PushedAt) || v.LastPulledAt != fresh.LastPulledAt || v.PullsSince != fresh.PullsSince {
+		t.Fatalf("identical push or hot pull: %+v", v)
+	}
+	run(`{"seen":"start.4"}`, "start.2") // a missing batch could contain another push of the same digest
+	if v := read(sbxA, path)["new"]; !v.PullsSince.After(fresh.PullsSince) || !v.PushedAt.IsZero() || v.LastPulledAt != fresh.LastPulledAt {
+		t.Fatalf("skipped batch: %+v", v)
+	}
+	moved, _, _ := s.image("pa/app", "new", "moved")
+	if v := read(sbxA, path)["new"]; !v.PushedAt.IsZero() || !v.LastPulledAt.IsZero() {
+		t.Fatalf("dates from a prior digest: %+v", v)
+	}
+	run(`{"seen":"restart.1","notes":null}`, "start.4")
+	restarted := read(sbxA, path)
+	if !restarted["new"].FirstSeen || !restarted["old"].PullsSince.After(old.PullsSince) || restarted["old"].PushedAt != old.PushedAt {
+		t.Fatalf("restart: %+v", restarted)
+	}
+	run(fmt.Sprintf(`{"seen":"restart.2","over":true,"notes":[{"repository":"pa/app","digest":%q}]}`, moved), "restart.1")
+	if v := read(sbxA, path)["new"]; !v.PullsSince.After(restarted["new"].PullsSince) || v.LastPulledAt != v.PullsSince {
+		t.Fatalf("incomplete batch must restart history and retain the pull: %+v", v)
+	}
+	if code, body := s.do(sbxA, http.MethodDelete, path+"&tag=old", ""); code != http.StatusOK || s.there("pa/app", "old") {
+		t.Fatalf("delete: %d %s", code, body)
+	}
+	if _, ok := read(sbxA, path)["old"]; ok {
+		t.Fatal("a stored date put a deleted tag back in the list")
+	}
+	if v := read(sbxA, path)["index"]; v.LastPulledAt != old.LastPulledAt {
+		t.Fatal("deleting a tag lost the pull of a part the index still names")
+	}
+	run("", "restart.2")
+	if v := read(sbxA, path)["new"]; !v.PullsSince.IsZero() || !v.PushedAt.IsZero() {
+		t.Fatalf("downgrade: %+v", v)
+	}
+}
+
+// No scheduler means no reports. A replay renews support, not the dates.
+func TestRegistryActivitySupport(t *testing.T) {
+	s := newSiteRegistry(t)
+	ctx := t.Context()
+	one, _, _ := s.image("pa/app", "v1", "1")
+	s.usage = `{"measuredAt":"2026-12-24T10:00:00Z","projects":{"pa":123}}`
+	s.activity = fmt.Sprintf(`{"seen":"a.1","notes":[{"repository":"pa/app","tag":"v1","digest":%q},{"repository":"pa/app","digest":%q}]}`, one, one)
+	read := func(supported bool) string {
+		t.Helper()
+		code, body := s.do(sbxA, http.MethodGet, "/project/pa/registry/tags?repository=app", "")
+		if code != http.StatusOK || !strings.Contains(body, `"createdAt":"2026-05-02`) || strings.Contains(body, `"revision"`) {
+			t.Fatalf("tag list: %d %s", code, body)
+		}
+		for _, field := range []string{"pullsSince", "pushedAt", "lastPulledAt"} {
+			if strings.Contains(body, field) != supported {
+				t.Fatalf("supported=%v: %s", supported, body)
+			}
+		}
+		return body
+	}
+	read(false)
+	s.h.SyncRegistryUsage(ctx)
+	before := read(true)
+	for _, age := range []time.Duration{9 * time.Minute, 11 * time.Minute} {
+		if ok, err := s.db.C("registry_tags").SetByID(ctx, "@reg", pgdoc.M{"supportedAt": time.Now().Add(-age)}, nil); err != nil || !ok {
+			t.Fatalf("age the poll: %v", err)
+		}
+		read(age < 10*time.Minute)
+	}
+	s.h.SyncRegistryUsage(ctx)
+	if after := read(true); before != after {
+		t.Fatalf("replay changed dates: %s, %s", before, after)
+	}
+	batch := s.activity
+	s.activity = "" // rollback to a front that answers 404
+	s.h.SyncRegistryUsage(ctx)
+	read(false)
+	s.activity = batch
+	s.h.SyncRegistryUsage(ctx)
+	if after := read(true); s.ack != "a.1" || after != before {
+		t.Fatalf("temporary 404 lost the acknowledgment or redated a batch: %q, %s", s.ack, after)
+	}
+	// A busy dates table must not time out the live tag list.
+	tx, err := s.db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "LOCK TABLE registry_pulls IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	read(false)
+	if time.Since(start) > 10*time.Second {
+		t.Fatal("optional dates held up the tag list")
+	}
+
+	// The uncached image fits the request budget, but not if we spend three
+	// seconds waiting on the dates first. Skip the lookup with little time left.
+	digest, _, _ := s.image("pa/slow", "v1", "uncached")
+	s.set(func() {
+		s.before = func(method, path string) {
+			if method == http.MethodGet && path == "/v2/pa/slow/manifests/"+digest {
+				time.Sleep(1500 * time.Millisecond)
+			}
+		}
+	})
+	short, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	req := httptest.NewRequestWithContext(httpx.WithRC(short, &httpx.RequestContext{Sub: sbxA}), http.MethodGet, "/project/pa/registry/tags?repository=slow", nil)
+	w := httptest.NewRecorder()
+	s.router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || short.Err() != nil || !strings.Contains(w.Body.String(), `"createdAt":"2026-05-02`) || strings.Contains(w.Body.String(), "pullsSince") {
+		t.Fatalf("live tag list with little time left: %d %s (%v)", w.Code, w.Body, short.Err())
+	}
+}
+
+// The first activity request stalls, whichever registry the job starts with.
+type slowActivity struct {
+	registryStub
+	first string
+}
+
+func (s *slowActivity) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Path == "/activity" && s.first == "" {
+		s.first = r.URL.Host
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	}
+	return s.registryStub.RoundTrip(r)
+}
+
+func TestRegistryActivitySlowProvider(t *testing.T) {
+	f := newRegFixture(t)
+	f.addSecondRegistry(t)
+	transport := &slowActivity{registryStub: func(path string) string {
+		switch path {
+		case "/usage":
+			return `{"measuredAt":"2026-12-24T10:00:00Z","projects":{"pa":123}}`
+		case "/activity":
+			return `{"seen":"healthy.1"}`
+		default:
+			return `{"repositories":[]}`
+		}
+	}}
+	f.h.SetRegistryHTTPForTest(&http.Client{Transport: transport})
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	f.h.SyncRegistryUsage(ctx)
+	for id, host := range map[string]string{"reg": regHost, "reg2": "second.example.org"} {
+		if row, err := f.rows.FindByServiceIDAndExternalID(t.Context(), id, "pa"); err != nil || row == nil || row.Data["usedBytes"] != float64(123) {
+			t.Fatalf("usage for %s: %+v (%v)", id, row, err)
+		}
+		var cursor struct{ SupportedAt time.Time }
+		if _, err := f.db.C("registry_tags").Get(t.Context(), "@"+id, &cursor); err != nil || cursor.SupportedAt.IsZero() != (transport.first == host) {
+			t.Fatalf("first provider %q, report for %s: %+v (%v)", transport.first, id, cursor, err)
+		}
+	}
+}
+
+func TestRegistryActivityBusyProject(t *testing.T) {
+	s := newSiteRegistry(t)
+	ctx := t.Context()
+	s.usage = `{"measuredAt":"2026-12-24T10:00:00Z","projects":{}}`
+	s.activity = `{"seen":"a.1"}`
+	s.h.SyncRegistryUsage(ctx)
+	tx, err := s.db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "SELECT id FROM project WHERE id='pb' FOR UPDATE"); err != nil {
+		t.Fatal(err)
+	}
+	digest := "sha256:" + strings.Repeat("a", 64)
+	s.activity = fmt.Sprintf(`{"seen":"a.2","notes":[{"repository":"pa/app","digest":%q},{"repository":"pb/app","digest":%q}]}`, digest, digest)
+	job, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	// The batch reaches pa before pb. It must release pa without waiting for
+	// pb or the job deadline, so pa can start deletion while pb is still busy.
+	update, stop := context.WithTimeout(ctx, 2*time.Second)
+	defer stop()
+	s.h.SyncRegistryUsage(job)
+	if ok, err := s.db.C("project").SetByID(update, "pa", pgdoc.M{"status": project.StatusDeleteInProgress}, nil); err != nil || !ok {
+		t.Fatalf("project deletion delayed by an unrelated project: %v", err)
+	}
+	if n, err := s.db.C("registry_pulls").Count(ctx, pgdoc.M{}); err != nil || n != 0 {
+		t.Fatalf("partial batch: %d pulls (%v)", n, err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.h.SyncRegistryUsage(ctx)
+	if n, err := s.db.C("registry_pulls").Count(ctx, pgdoc.M{"projectId": "pb"}); err != nil || n != 1 || s.ack != "a.1" {
+		t.Fatalf("retry: ack=%q, %d pulls (%v)", s.ack, n, err)
+	}
+}
+
+func TestRegistryActivityHotPulls(t *testing.T) {
+	s := newSiteRegistry(t)
+	ctx := t.Context()
+	s.image("pa/app", "v1", "1")
+	s.set(func() { s.usage = `{"measuredAt":"2026-12-24T10:00:00Z","projects":{"pa":123}}` })
+	var notes []string
+	for i := range 10_000 {
+		notes = append(notes, fmt.Sprintf(`{"repository":"pa/app","digest":"sha256:%064x"}`, i))
+	}
+	poll := func(n int) string {
+		t.Helper()
+		s.set(func() { s.activity = fmt.Sprintf(`{"seen":"start.%d","notes":[%s]}`, n, strings.Join(notes, ",")) })
+		s.h.SyncRegistryUsage(ctx)
+		var count int
+		var version string
+		if err := s.db.Pool.QueryRow(ctx, `SELECT count(*), min(xmin::text) FROM registry_pulls GROUP BY xmin::text ORDER BY count(*) DESC LIMIT 1`).Scan(&count, &version); err != nil || count != len(notes) {
+			t.Fatalf("%d hot images in one transaction: %v", count, err)
+		}
+		return version
+	}
+	first := poll(1)
+	if v := poll(2); v != first {
+		t.Fatal("hot pulls wrote the same rows twice in an hour")
+	}
+	var locked int
+	if err := s.db.Pool.QueryRow(ctx, `SELECT count(*) FROM registry_pulls WHERE xmax <> 0`).Scan(&locked); err != nil || locked != 0 {
+		t.Fatalf("the hot poll took write locks on %d unchanged rows (%v)", locked, err)
+	}
+	if _, err := s.db.Pool.Exec(ctx, `UPDATE registry_pulls SET doc=jsonb_set(doc,'{lastPulledAt}',to_jsonb(now()-interval '1 hour'))`); err != nil {
+		t.Fatal(err)
+	}
+	poll(3)
+	if n, err := s.db.C("registry_pulls").Count(ctx, pgdoc.M{}); err != nil || n != int64(len(notes)) {
+		t.Fatalf("%d pulls after an hour: %v", n, err)
+	}
+	var recent bool
+	if err := s.db.Pool.QueryRow(ctx, `SELECT min((doc->>'lastPulledAt')::timestamptz) > now() - interval '1 minute' FROM registry_pulls`).Scan(&recent); err != nil || !recent {
+		t.Fatalf("no refresh after an hour: %v", err)
+	}
+}
+
+func TestRegistryActivityInventory(t *testing.T) {
+	s := newSiteRegistry(t)
+	ctx := t.Context()
+	one, _, _ := s.image("pa/app", "v1", "1")
+	s.retag("pa/app", one, "gone")
+	s.set(func() {
+		s.usage = `{"measuredAt":"2026-12-24T10:00:00Z","projects":{"pa":123}}`
+		s.activity = `{"seen":"start.1"}`
+	})
+	s.h.SyncRegistryUsage(ctx)
+	s.retag("pa/app", one, "discovered")
+	if code, _, _ := s.raw(http.MethodDelete, "pa/app", "/v2/pa/app/manifests/gone", "", nil); code != http.StatusAccepted {
+		t.Fatalf("delete: %d", code)
+	}
+	part, _, _ := s.image("pa/app", "", "untagged")
+	gone := "sha256:" + strings.Repeat("b", 64)
+	old := time.Now().UTC().Add(-25 * time.Hour)
+	for _, repo := range []string{"pa/gone", "pa/app"} {
+		for digest, at := range map[string]time.Time{gone: old, part: old, one: time.Now()} {
+			mustInsert(t, s.db, "registry_pulls", pgdoc.M{"_id": "reg/" + repo + "@" + digest, "serviceId": "reg", "projectId": "pa", "repository": repo, "digest": digest, "lastPulledAt": at})
+		}
+		for tag, at := range map[string]time.Time{"expired": old, "recent": time.Now()} {
+			mustInsert(t, s.db, "registry_tags", pgdoc.M{"serviceId": "reg", "projectId": "pa", "repository": repo, "digest": one, "tag": tag, "pushedAt": at})
+		}
+	}
+	var heads atomic.Int32
+	s.set(func() {
+		s.activity = `{"seen":"start.2"}`
+		s.before = func(method, path string) {
+			if method == http.MethodHead {
+				heads.Add(1)
+			}
+		}
+	})
+	if ok, err := s.db.C("registry_tags").SetByID(ctx, "@reg", pgdoc.M{"nextScan": time.Unix(1, 0)}, nil); err != nil || !ok {
+		t.Fatalf("schedule daily scan: %v", err)
+	}
+	s.h.SyncRegistryUsage(ctx)
+	if heads.Load() != 3 {
+		t.Fatalf("daily scan asked %d digests, want the new tag and two old untagged digests", heads.Load())
+	}
+	for repo, want := range map[string][]string{"pa/gone": {"recent"}, "pa/app": {"discovered", "gone", "recent", "v1"}} {
+		tags, err := s.db.C("registry_tags").Distinct(ctx, "tag", pgdoc.M{"repository": repo})
+		if err != nil || !slices.Equal(tags, want) {
+			t.Fatalf("tags of %s: %v, want %v (%v)", repo, tags, want, err)
+		}
+	}
+	for repo, want := range map[string][]string{"pa/gone": {one}, "pa/app": {one, part}} {
+		slices.Sort(want)
+		pulls, err := s.db.C("registry_pulls").Distinct(ctx, "digest", pgdoc.M{"repository": repo})
+		if err != nil || !slices.Equal(pulls, want) {
+			t.Fatalf("pulls of %s: %v, want %v (%v)", repo, pulls, want, err)
+		}
+	}
+
+	// A job stopped part way through this repository. The next one must
+	// read the rest without starting from the first tag every five minutes.
+	s.retag("pa/app", one, "aaa") // before the checkpoint
+	s.retag("pa/app", one, "zzz") // after it
+	heads.Store(0)
+	s.set(func() { s.activity = `{"seen":"start.3"}` })
+	if _, err := s.db.C("registry_tags").SetByID(ctx, "@reg", pgdoc.M{"nextScan": time.Time{}, "after": "pa/app", "through": "v1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.h.SyncRegistryUsage(ctx)
+	if heads.Load() != 1 {
+		t.Fatalf("resumed inventory asked for %d digests, want just zzz", heads.Load())
+	}
+}
+
+// The real front and Zot. A push of identical bytes is invisible to a HEAD.
+func TestRegistryActivityFront(t *testing.T) {
+	s := newSiteRegistry(t)
+	ctx := t.Context()
+	const repo, path = "pa/app", "/project/pa/registry/tags?repository=app&tag=v1"
+	digest, _, _ := s.image(repo, "v1", "1")
+	s.retag(repo, digest, "other")
+	zot, err := url.Parse(s.zot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dropDigest atomic.Bool
+	proxy := httputil.NewSingleHostReverseProxy(zot)
+	proxy.ModifyResponse = func(res *http.Response) error {
+		if res.Request.Method == http.MethodPut && dropDigest.Swap(false) {
+			res.Header.Del("Docker-Content-Digest")
+		}
+		return nil
+	}
+	upstream := httptest.NewServer(proxy)
+	defer upstream.Close()
+	front, err := registryfront.New(registryfront.Config{Host: regHost, PortalURL: "https://portal.example.org", PassKey: s.pub, Zot: upstream.URL, Storage: t.TempDir(), UploadsPerProject: 1, Log: slog.Default()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.front = front
+	s.usage = `{"measuredAt":"2026-12-24T10:00:00Z","projects":{"pa":123}}`
+	const manifests = "/v2/pa/app/manifests/"
+	_, header, body := s.raw(http.MethodGet, repo, manifests+"v1", "", nil)
+	manifest := func(method, ref string) {
+		t.Helper()
+		kind, action, want := registry.KindUser, "pull", http.StatusOK
+		q := httptest.NewRequest(method, manifests+ref, nil)
+		if method == http.MethodPut {
+			kind, action, want = registry.KindPortal, "push", http.StatusCreated
+			q = httptest.NewRequest(method, manifests+ref, strings.NewReader(body))
+			q.Header.Set("Content-Type", header.Get("Content-Type"))
+		}
+		pass, _, err := registry.Sign(s.key, registry.Claims{Audience: regHost, Subject: kind, Portal: registry.PortalClaim{Kind: kind, Project: "pa"}, Access: []registry.Access{{Type: "repository", Name: repo, Actions: []string{action}}}}, time.Now(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q.Header.Set("Authorization", "Bearer "+pass)
+		w := httptest.NewRecorder()
+		front.ServeHTTP(w, q)
+		if w.Code != want {
+			t.Fatalf("%s %s: %d %s", method, ref, w.Code, w.Body)
+		}
+	}
+	remove := func() {
+		t.Helper()
+		if code, body := s.do(sbxA, http.MethodDelete, path, ""); code != http.StatusOK || s.there(repo, "v1") {
+			t.Fatalf("delete between polls: %d %s", code, body)
+		}
+	}
+	manifest(http.MethodPut, "v1")
+	manifest(http.MethodHead, digest)
+	remove() // a new push must not make the button wait for the scheduler
+	s.h.SyncRegistryUsage(ctx)
+	type tag struct {
+		Name                               string
+		PushedAt, LastPulledAt, PullsSince time.Time
+		FirstSeen                          bool
+	}
+	var tags struct{ Data []tag }
+	if code := s.get(sbxA, path, &tags); code != http.StatusOK || len(tags.Data) != 1 || tags.Data[0].Name != "other" || tags.Data[0].LastPulledAt.IsZero() {
+		t.Fatalf("retained alias: %d %+v", code, tags)
+	}
+	pulled := tags.Data[0].LastPulledAt
+	manifest(http.MethodPut, "v1")
+	s.h.SyncRegistryUsage(ctx)
+	tags.Data = nil
+	if code := s.get(sbxA, path, &tags); code != http.StatusOK || len(tags.Data) != 2 {
+		t.Fatalf("re-push: %d %+v", code, tags)
+	}
+	for _, tag := range tags.Data {
+		if tag.LastPulledAt != pulled || tag.Name == "v1" && !tag.PushedAt.After(pulled) {
+			t.Fatalf("re-push lost the pull or kept the first push: %+v", tag)
+		}
+	}
+	if code, body := s.do(sbxA, http.MethodDelete, strings.Replace(path, "tag=v1", "tag=other", 1), ""); code != http.StatusOK {
+		t.Fatalf("delete alias: %d %s", code, body)
+	}
+	remove()
+	if s.there(repo, digest) {
+		t.Fatal("the final tag did not take the image with it")
+	}
+	pollV1 := func() tag {
+		t.Helper()
+		s.h.SyncRegistryUsage(ctx)
+		tags.Data = nil
+		if code := s.get(sbxA, path, &tags); code != http.StatusOK || len(tags.Data) != 1 || tags.Data[0].Name != "v1" || tags.Data[0].LastPulledAt != pulled {
+			t.Fatalf("re-push of the deleted digest lost its pull: %d %+v", code, tags)
+		}
+		return tags.Data[0]
+	}
+	manifest(http.MethodPut, "v1")
+	before := pollV1()
+	if before.PushedAt.IsZero() || before.FirstSeen {
+		t.Fatalf("missing push before restart: %+v", before)
+	}
+
+	// Lose the replacement push before the next poll. The same digest still
+	// has its pull history, but cannot prove when the tag was pushed.
+	remove()
+	manifest(http.MethodPut, "v1")
+	front, err = registryfront.New(front.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.front = front
+	restarted := pollV1()
+	if !restarted.PullsSince.After(before.PushedAt) || !restarted.PushedAt.IsZero() {
+		t.Fatalf("same digest after a restart: %+v", restarted)
+	}
+	manifest(http.MethodPut, "v1")
+	confirmed := pollV1()
+	if !confirmed.PushedAt.After(restarted.PullsSince) || confirmed.FirstSeen {
+		t.Fatalf("confirmed push after a restart: %+v", confirmed)
+	}
+
+	// Zot accepts both pushes, but the front only gets the first digest.
+	// Its incomplete batch still contains the push of the deleted tag.
+	manifest(http.MethodPut, "v1")
+	remove()
+	dropDigest.Store(true)
+	manifest(http.MethodPut, "v1")
+	incomplete := pollV1()
+	if !incomplete.PullsSince.After(confirmed.PushedAt) || !incomplete.PushedAt.IsZero() {
+		t.Fatalf("same digest after a lost push in the same batch: %+v", incomplete)
+	}
+	manifest(http.MethodPut, "v1")
+	if v := pollV1(); !v.PushedAt.After(incomplete.PullsSince) || v.FirstSeen {
+		t.Fatalf("confirmed push after an incomplete batch: %+v", v)
 	}
 }

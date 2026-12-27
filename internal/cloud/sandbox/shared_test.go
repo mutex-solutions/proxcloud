@@ -151,10 +151,21 @@ func TestSharedIdentityIsTheCharts(t *testing.T) {
 }
 
 func TestSharedClusterBindsEachNamespaceAndListsThroughThem(t *testing.T) {
+	for _, shared := range []bool{true, false} {
+		name := "separate-with-builds"
+		if shared {
+			name = "shared"
+		}
+		t.Run(name, func(t *testing.T) { testSharedClusterBindsEachNamespaceAndListsThroughThem(t, shared) })
+	}
+}
+
+func testSharedClusterBindsEachNamespaceAndListsThroughThem(t *testing.T, shared bool) {
+	t.Helper()
 	ctx := context.Background()
 	api := newSharedAPI()
 	cfg := testConfig()
-	cfg.Shared = true
+	cfg.Shared, cfg.ScopedTenantRBAC = shared, !shared
 	s := NewWithAPI(api, cfg, "svc")
 	for _, p := range []string{"p1", "p2"} {
 		if err := s.EnsureProjectNamespace(ctx, p, nil); err != nil {
@@ -184,7 +195,7 @@ func TestSharedClusterBindsEachNamespaceAndListsThroughThem(t *testing.T) {
 		t.Fatalf("the identity was refused: %v", api.refused)
 	}
 	// The same calls as the installer's cluster-wide identity makes them are refused here: the mode is what holds.
-	cfg.Shared = false
+	cfg.Shared, cfg.ScopedTenantRBAC = false, false
 	plain := NewWithAPI(api, cfg, "svc")
 	if _, err := plain.DueForAutoPause(ctx); err == nil {
 		t.Fatal("a cluster-wide list passed on a shared cluster")

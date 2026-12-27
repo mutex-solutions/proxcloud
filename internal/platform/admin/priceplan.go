@@ -25,6 +25,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"strings"
@@ -83,6 +84,7 @@ type pricePlanReq struct {
 	Enabled          bool             `json:"enabled"`
 	AccessMode       *string          `json:"accessMode"`
 	ServiceProviders *json.RawMessage `json:"serviceProviders"`
+	Confirm          bool             `json:"confirm"`
 }
 
 // pricePlanNotFound is the exact 404 for a missing price plan
@@ -116,6 +118,23 @@ func (h *Handler) pricePlanCreate(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, shapeDoc(saved))
 }
 
+// Called under the same lock as a profile assignment. Count profiles, not occurrences of the ID.
+func (h *Handler) checkPlanAssignments(ctx context.Context, id string, confirm bool) error {
+	if confirm {
+		return nil
+	}
+	n, err := h.repo.c(billingProfileCollection).Count(ctx, pgdoc.M{"pricePlanConfig.pricePlanIds": pgdoc.M{"$contains": id}})
+	if err != nil || n == 0 {
+		return err
+	}
+	profiles := "billing profiles"
+	if n == 1 {
+		profiles = "billing profile"
+	}
+	msg := fmt.Sprintf("This plan is assigned to %d %s. If you confirm, charges may change.", n, profiles)
+	return httpx.NewError(http.StatusConflict, http.StatusConflict, msg).WithDetails(pgdoc.M{"reason": "plan_assigned"})
+}
+
 // pricePlanUpdate loads the plan (404 if absent), sets name/enabled/serviceProviders, overwrites
 // accessMode only when the request supplies it (non-null), then saves and returns it.
 func (h *Handler) pricePlanUpdate(w http.ResponseWriter, r *http.Request) {
@@ -128,32 +147,35 @@ func (h *Handler) pricePlanUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
 	}
-	existing, err := h.repo.PricePlanByID(r.Context(), id)
+	var before, existing pgdoc.M
+	err := h.pricePlanWrite(r.Context(), func(ctx context.Context) error {
+		var err error
+		before, err = h.repo.PricePlanByID(ctx, id)
+		if err != nil {
+			return err
+		}
+		if before == nil {
+			return pricePlanNotFound(id)
+		}
+		existing = maps.Clone(before)
+		delete(existing, "serviceProviders") // omitted providers are cleared, omitted accessMode is kept
+		maps.Copy(existing, req.doc())
+		if req.AccessMode != nil && *req.AccessMode != "" {
+			existing["accessMode"] = *req.AccessMode
+		}
+		disabling := before["enabled"] == true && !req.Enabled
+		publishing := before["accessMode"] != pricing.AccessPublic && existing["accessMode"] == pricing.AccessPublic
+		if disabling || publishing {
+			if err := h.checkPlanAssignments(ctx, id, req.Confirm); err != nil {
+				return err
+			}
+		}
+		return h.repo.ReplacePricePlanDoc(ctx, id, existing)
+	})
 	if httpx.WriteError(w, err) {
 		return
 	}
-	if existing == nil {
-		httpx.WriteError(w, pricePlanNotFound(id))
-		return
-	}
-	before := maps.Clone(existing)
-	// Set: name, enabled, serviceProviders (always); accessMode only when non-null. Drop the
-	// overwritten optional keys first so an omitted field becomes absent (nulls omitted).
-	for _, k := range []string{"name", "serviceProviders"} {
-		delete(existing, k)
-	}
-	for k, v := range req.doc() {
-		existing[k] = v
-	}
-	if req.AccessMode != nil && *req.AccessMode != "" {
-		existing["accessMode"] = *req.AccessMode
-	}
-	if err := h.pricePlanWrite(r.Context(), func(ctx context.Context) error { return h.repo.ReplacePricePlanDoc(ctx, id, existing) }); httpx.WriteError(w, err) {
-		return
-	}
-	// Record an audit event with a field-level diff of the before/after documents.
-	after, _ := h.repo.PricePlanByID(r.Context(), id)
-	audit.RecordSnapshots(r.Context(), before, after)
+	audit.RecordSnapshots(r.Context(), before, maps.Clone(existing))
 	httpx.OK(w, shapeDoc(existing))
 }
 
@@ -182,21 +204,29 @@ func (h *Handler) pricePlanDelete(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("Price plan is in use in projects"))
 		return
 	}
-	existing, err := h.repo.PricePlanByID(r.Context(), id)
-	if httpx.WriteError(w, err) {
+	var req struct {
+		Confirm bool `json:"confirm"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
 	}
-	if existing == nil {
-		httpx.WriteError(w, pricePlanNotFound(id))
-		return
-	}
-	// TODO(audit): write an admin audit event when a price plan is deleted.
-	// cascade: delete every rule for the plan, then delete the plan.
+	// Check before cascading to the rules. Confirmation never bypasses the service or project guards.
 	if err := h.pricePlanWrite(r.Context(), func(ctx context.Context) error {
+		existing, err := h.repo.PricePlanByID(ctx, id)
+		if err != nil {
+			return err
+		}
+		if existing == nil {
+			return pricePlanNotFound(id)
+		}
+		if err := h.checkPlanAssignments(ctx, id, req.Confirm); err != nil {
+			return err
+		}
 		if err := h.repo.DeletePricePlanRulesByPlanID(ctx, id); err != nil {
 			return err
 		}
-		_, err := h.repo.DeletePricePlanDoc(ctx, id)
+		_, err = h.repo.DeletePricePlanDoc(ctx, id)
 		return err
 	}); httpx.WriteError(w, err) {
 		return
@@ -516,6 +546,10 @@ func (h *Handler) pricePlanRuleCreate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
 	}
+	if verr := validatePricePlanRule(&req); verr != nil {
+		httpx.WriteError(w, verr)
+		return
+	}
 	var saved pgdoc.M
 	if err := h.pricePlanWrite(r.Context(), func(ctx context.Context) (err error) {
 		saved, err = h.insertPricePlanRule(ctx, &req)
@@ -527,11 +561,8 @@ func (h *Handler) pricePlanRuleCreate(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, shapeDoc(saved))
 }
 
-// insertPricePlanRule checks a rule and stores it in its plan.
+// insertPricePlanRule stores a validated rule in its plan.
 func (h *Handler) insertPricePlanRule(ctx context.Context, req *pricePlanRuleReq) (pgdoc.M, error) {
-	if verr := validatePricePlanRule(req); verr != nil {
-		return nil, verr
-	}
 	plan, err := h.repo.PricePlanByID(ctx, req.PricePlanID)
 	if err != nil {
 		return nil, err
