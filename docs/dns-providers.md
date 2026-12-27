@@ -12,7 +12,7 @@ The portal adds a random TXT value at the challenge name and removes it. That pr
 
 ## Cloudflare (`cloudflare`)
 
-The token can change all DNS records of the domains it opens.
+The token can change all DNS records in zones where it has DNS Edit permission.
 
 Tested against a fake API only. Tell us how it went.
 

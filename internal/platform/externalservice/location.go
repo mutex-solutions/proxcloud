@@ -22,6 +22,20 @@ const ProxmoxServiceIDKey = "proxmoxServiceId"
 // package).
 const installationKey = "platformInstallationId"
 
+// replacedKey marks a row that keeps the marker of the installation that registered it and is the operator's since: he
+// pointed it at a cluster or store of his own, and a Remove left it (platformlife.ProviderReplaced).
+const replacedKey = "platformReplaced"
+
+// OwningInstallation is the managed-services installation whose runs write this provider, "" for none. Where the
+// provider is, and what its site can do, go by it and not by PlatformInstallation: a row that was replaced is on the
+// operator's machines, which the installation says nothing about.
+func (e *ExternalService) OwningInstallation() string {
+	if e.Config[replacedKey] != nil {
+		return ""
+	}
+	return str(e.Config[installationKey])
+}
+
 // locationField is the block of config that holds the link to the location ("" = config itself). ok is false for a kind
 // that has none: Proxmox is its own location, and a DNS server belongs to every one.
 func (e *ExternalService) locationField() (block string, ok bool) {
@@ -48,14 +62,14 @@ func (e *ExternalService) namedLocation() string {
 	return str(at[ProxmoxServiceIDKey])
 }
 
-// LocationOf is the Proxmox provider es belongs to: itself, the one its managed-services installation is on, or the one
-// it names. "" = it belongs to every location (DNS, a Kubernetes provider without a Proxmox address of its own), or nobody
+// LocationOf is the Proxmox provider es belongs to: itself, the one its managed-services installation is on
+// (OwningInstallation), or the one it names. "" = it belongs to every location (DNS, a Kubernetes provider without a Proxmox address of its own), or nobody
 // has said which.
 func (s *Service) LocationOf(ctx context.Context, es *ExternalService) (string, error) {
 	if es.IsProxmox() {
 		return es.ID, nil
 	}
-	if in := str(es.Config[installationKey]); in != "" {
+	if in := es.OwningInstallation(); in != "" {
 		if id, err := s.repo.installationService(ctx, in); err != nil || id != "" {
 			return id, err
 		}
@@ -106,7 +120,7 @@ func (f Filled) AuditEvent() audit.AuditEvent {
 //   - An object store or a file server: only by the region key, with one Proxmox provider too. The keys of regions count
 //     and never region, which is the signing region of a store and often us-east-1.
 //
-// The other rows an installation made need nothing: LocationOf reads the installation.
+// The other rows an installation made and still owns need nothing: LocationOf reads the installation.
 //
 // Each field and its audit event are stored together: an error leaves every row as it was, and filled is then empty.
 func (s *Service) FillLocations(ctx context.Context, fallback string, joining *ExternalService, log AuditLog) (filled []Filled, open []string, err error) {
@@ -128,7 +142,7 @@ func (s *Service) FillLocations(ctx context.Context, fallback string, joining *E
 		for i := range rows {
 			es := &rows[i]
 			block, ok := es.locationField()
-			if !ok || es.namedLocation() != "" || str(es.Config[installationKey]) != "" && !es.IsKamaji() {
+			if !ok || es.namedLocation() != "" || es.OwningInstallation() != "" && !es.IsKamaji() {
 				continue
 			}
 			if _, has := es.Config[block].(map[string]any); block != "" && !has {
@@ -155,7 +169,9 @@ func (s *Service) FillLocations(ctx context.Context, fallback string, joining *E
 				continue
 			}
 			field := strings.Join(slices.DeleteFunc([]string{"config", block, ProxmoxServiceIDKey}, func(p string) bool { return p == "" }), ".")
-			wrote, err := s.repo.setEmpty(ctx, Filled{ServiceID: es.ID, Name: es.Name, Field: field, Value: at}, func(now *ExternalService) bool { return now.namedLocation() == "" }, log)
+			wrote, err := s.repo.setEmpty(ctx, Filled{ServiceID: es.ID, Name: es.Name, Field: field, Value: at}, func(now *ExternalService) bool {
+				return now.namedLocation() == "" && now.OwningInstallation() == es.OwningInstallation()
+			}, log)
 			if err != nil {
 				return err
 			}

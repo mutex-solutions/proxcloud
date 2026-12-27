@@ -54,8 +54,6 @@
      "why": "cluster chart 0.3.2, the one this BOM pins, is published with this version, and another chart version has to be tried on test sites first; the five fixes of 2.9.2 need the Gateway API objects of 1.7 in the same chart, so both go into the next one. The add-on is off by default, and an attacker needs rights inside that one cluster"},
     {"component": "gateway-api", "pinned": "v1.6.3", "since": "2026-12-25", "until": "2027-01-24",
      "why": "cluster chart 0.3.2, the one this BOM pins, is published with this version, and another chart version has to be tried on test sites first; 1.7 goes together with NGINX Gateway Fabric 2.9 into the next one"},
-    {"component": "haproxy", "pinned": "3.2.29", "since": "2026-12-25", "until": "2027-01-08",
-     "why": "only in the published chart proxcloud-services-gateway 0.4.0 that this BOM pins; 0.4.1 in the source has the newer build of the same HAProxy and is published from its tag after this change. The pull request that pins it removes this line"},
     {"component": "postgresql-debian11", "pinned": "14.23", "since": "2026-12-25", "until": "2027-01-24",
      "why": "the next database chart is about MariaDB alone; this image is only for existing databases of PostgreSQL 14, which upstream stopped supporting on 2026-11-12, and their way to fixes is an upgrade to a newer version"},
     {"component": "percona-server", "pinned": "8.0.46-37", "since": "2026-12-25", "until": "2027-01-24",

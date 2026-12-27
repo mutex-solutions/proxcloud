@@ -301,6 +301,13 @@ func testProviderRoutes(t *testing.T, p Provider, fields map[string]string, fake
 	path := "/dns-credentials/" + id + "/check"
 	const probeBody = `{"name":"example.org"}`
 	post(path, probeBody, 200)
+	if !strings.Contains(audit.String(), "Writing proved for "+proofName) {
+		t.Error("write check must name the record, not claim the whole zone")
+	}
+	post(path, `{}`, 200) // listing again must preserve the name, not infer it from the domain
+	if rows, err := s.List(ctx, "owner"); err != nil || len(rows) != 1 || rows[0].Zones[0].ProvedFor != proofName {
+		t.Error("the domain lost the name at which writing was proved")
+	}
 	if !slices.Equal(fake.values(), []string{"foreign"}) {
 		t.Fatal("probe changed existing records")
 	}
@@ -333,8 +340,18 @@ func testProviderRoutes(t *testing.T, p Provider, fields map[string]string, fake
 	s.Sweep(ctx)
 	s.Endpoint = fake.fault(t, fields, http.MethodPost, 500)
 	post(path, probeBody, 502)
+	s.Endpoint = fake.fault(t, fields, http.MethodPost, http.StatusForbidden)
+	if err := s.AddTXT(ctx, "owner", id, proofName, "one"); err == nil {
+		t.Fatal("refused write succeeded")
+	}
+	if rows, err := s.List(ctx, "owner"); err != nil || len(rows) != 1 || !strings.HasPrefix(rows[0].Problem, p.Name+" refused") {
+		t.Error("refused write did not name its provider")
+	}
 	s.Endpoint = fake.fault(t, fields, http.MethodGet, http.StatusForbidden)
 	post(path, `{}`, 200)
+	if rows, err := s.List(ctx, "owner"); err != nil || len(rows) != 1 || rows[0].Zones[0].ProvedFor != "" {
+		t.Error("refused token still has proof")
+	}
 	if !strings.Contains(audit.String(), p.Name+" does not accept this token") {
 		t.Fatal("refusal not audited")
 	}

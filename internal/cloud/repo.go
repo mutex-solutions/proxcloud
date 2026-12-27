@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/paging"
 )
@@ -153,8 +155,8 @@ func (r *Repo) upsert(ctx context.Context, res *CloudResource, merge func(cached
 				found = false
 			}
 		}
-		// A server's refresh or rename that comes after its delete must not bring the row, and its bill, back.
-		if merge != nil && res.Type == TypeServer && res.ID != "" && (!found || id != res.ID) {
+		// A late refresh must not bring a deleted row and its bill back or overwrite a replacement with the same name.
+		if merge != nil && (res.Type == TypeServer || res.Type == TypeBucket) && res.ID != "" && (!found || id != res.ID) {
 			return ErrRowGone
 		}
 		record := res
@@ -544,6 +546,66 @@ func (r *Repo) DeleteAndArchive(ctx context.Context, res *CloudResource, now tim
 	})
 }
 
+// EndRows archives every row that filter matches: what they stand for was deleted for good at that time
+// (externalservice.DataGoneSince), so each is billed up to then, whenever this runs. Returns how many rows went.
+//
+// It writes them all at once, so that it reads the history once: that table has no index on cloudResourceId and is never
+// pruned, and the transaction of the run that calls this has to end within the run's lease of a minute.
+func (r *Repo) EndRows(ctx context.Context, filter pgdoc.M, at time.Time) (n int, err error) {
+	if err := r.ensure(ctx); err != nil { // a read of a missing table would end the caller's transaction
+		return 0, err
+	}
+	rows, err := r.findAll(ctx, filter)
+	if err != nil || len(rows) == 0 {
+		return 0, err
+	}
+	ids := make([]string, len(rows))
+	for i := range rows {
+		ids[i] = rows[i].ID
+	}
+	err = r.db.WithTx(ctx, func(tc context.Context) error {
+		tx, err := r.db.Tx(tc)
+		if err != nil {
+			return err
+		}
+		// Archived is what this deletes, as it is then: a row that somebody else deletes at the same time is his to archive.
+		deleted, err := tx.Query(tc, `DELETE FROM "cloudResource" WHERE id = ANY($1) RETURNING id, doc`, ids)
+		if err != nil {
+			return err
+		}
+		ended, err := pgx.CollectRows(deleted, func(row pgx.CollectableRow) (res CloudResource, err error) {
+			var id string
+			var doc []byte
+			if err = row.Scan(&id, &doc); err == nil {
+				err = pgdoc.Unmarshal(doc, id, &res)
+			}
+			return res, err
+		})
+		if err != nil {
+			return err
+		}
+		n = len(ended)
+		archived, err := r.history.Distinct(tc, "cloudResourceId", pgdoc.M{"cloudResourceId": pgdoc.M{"$in": ids}})
+		if err != nil {
+			return err
+		}
+		var historyIDs, docs []string
+		for i := range ended {
+			if slices.Contains(archived, ended[i].ID) {
+				continue // idempotent per cloudResourceId, like archive
+			}
+			doc, _, err := pgdoc.Marshal(historyOf(&ended[i], at))
+			if err != nil {
+				return err
+			}
+			historyIDs, docs = append(historyIDs, pgdoc.NewID()), append(docs, string(doc))
+		}
+		_, err = tx.Exec(tc, `INSERT INTO "cloudResourceHistory" (id, doc) SELECT id, doc::jsonb FROM unnest($1::text[], $2::text[]) AS n(id, doc)`, historyIDs, docs)
+		return err
+	})
+	return n, err
+}
+
 // archive writes a one-time history copy:
 // no-op if a record already exists for this cloudResourceId; copies only
 // cloudResourceId/region/serviceId/type/data/createdAt/externalId/projectId + deletedAt.
@@ -562,19 +624,24 @@ func (r *Repo) archive(ctx context.Context, res *CloudResource, now time.Time, s
 	if len(sourceHash) == 1 {
 		hash = sourceHash[0]
 	}
-	_, err = r.history.InsertOne(ctx, History{
-		SourceSnapshotHash: hash,
-		CloudResourceID:    res.ID,
-		Region:             res.Region,
-		ServiceID:          res.ServiceID,
-		Type:               res.Type,
-		Data:               res.Data,
-		CreatedAt:          res.CreatedAt,
-		ExternalID:         res.ExternalID,
-		ProjectID:          res.ProjectID,
-		DeletedAt:          &now,
-	})
+	h := historyOf(res, now)
+	h.SourceSnapshotHash = hash
+	_, err = r.history.InsertOne(ctx, h)
 	return err
+}
+
+func historyOf(res *CloudResource, deletedAt time.Time) History {
+	return History{
+		CloudResourceID: res.ID,
+		Region:          res.Region,
+		ServiceID:       res.ServiceID,
+		Type:            res.Type,
+		Data:            res.Data,
+		CreatedAt:       res.CreatedAt,
+		ExternalID:      res.ExternalID,
+		ProjectID:       res.ProjectID,
+		DeletedAt:       &deletedAt,
+	}
 }
 
 // WasUserDeletedAfter is the recreation guard: true iff the

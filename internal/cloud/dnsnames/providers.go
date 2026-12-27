@@ -92,7 +92,7 @@ var Providers = []Provider{{
 		Help: rightsMsg + ". Make it for one domain alone. The Global API Key is not taken: it opens the whole account",
 	}},
 	Levels: []string{"certificates", "records"}, Zones: "list", Writes: "values",
-	Reach: "The token can change all DNS records of the domains it opens.",
+	Reach: "The token can change all DNS records in zones where it has DNS Edit permission.",
 	Proof: "fake", Wait: 90 * time.Second, Poll: 5 * time.Second, TTL: cfProofTTL, Guide: "#cloudflare",
 	open: func(fields map[string]string, base string) (Driver, error) {
 		return cloudflare{endpoint: cmp.Or(base, cloudflareAPI), token: fields["token"]}, nil

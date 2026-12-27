@@ -1276,6 +1276,7 @@ func newEnv(t *testing.T, kind string) *env {
 		Secret: map[string]any{"tokenSecret": "portal-secret-0000"}}
 	e.r = &Runner{Jobs: e.jobs, State: e.state, Imports: e.imports, Log: slog.New(slog.NewTextHandler(e.logs, nil)), Lease: time.Minute,
 		Provider: func(context.Context, string) (*externalservice.ExternalService, error) { return es, nil },
+		Disable:  func(context.Context, *Installation, *Secrets, ...string) (map[string]string, error) { return nil, nil },
 		Preflight: func(context.Context, *Installation) ([]Check, error) {
 			return []Check{{ID: "flags", Status: CheckOK}}, nil
 		}}
