@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/registry"
 )
 
 // Policy is operator-owned input, not caller request JSON. It is passed to the
@@ -15,7 +17,9 @@ import (
 // SourceRepositories maps canonical HTTPS origins to EXACT repository names.
 // The literal {project} may stand for the current, validated platform project ID.
 type Policy struct {
-	TemplateRegistry   string              `json:"templateRegistry"`
+	TemplateRegistry string `json:"templateRegistry"`
+	// ProjectRegistry selects the platform registry instead of the installer's exact source list.
+	ProjectRegistry    bool                `json:"projectRegistry,omitempty"`
 	SourceRepositories map[string][]string `json:"sourceRepositories,omitempty"`
 	AllowAnonymous     bool                `json:"allowAnonymous,omitempty"`
 }
@@ -123,14 +127,22 @@ func (p Policy) Source(ref, project string) (bool, error) {
 	if !ok || !digestRE.MatchString(digest) {
 		return false, errors.New("source must be an immutable repository@sha256:<64 lowercase hex> reference")
 	}
-	host, path, err := repository(repo)
-	if err != nil {
-		return false, err
-	}
 	if p.ManagedRepository(repo, project) {
 		return true, nil
 	}
 	managedHost, _, _ := strings.Cut(p.TemplateRegistry, "/")
+	if p.ProjectRegistry {
+		// Copy only from the project's ordinary repositories, never the platform's functions tree.
+		path, ok := strings.CutPrefix(repo, managedHost+"/")
+		if !ok || !registry.InProject(project, path) || strings.HasPrefix(path+"/", project+"/"+registry.FunctionsPath) {
+			return false, errors.New("source must be an ordinary repository in the current project's registry")
+		}
+		return false, nil
+	}
+	host, path, err := repository(repo)
+	if err != nil {
+		return false, err
+	}
 	// Another project's managed path cannot be turned into an external source policy.
 	if host == managedHost && (path == "t" || strings.HasPrefix(path, "t/")) {
 		return false, errors.New("managed source must belong to the current project")

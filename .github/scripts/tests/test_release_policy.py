@@ -1403,7 +1403,7 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertEqual((image["pull"], image["no-cache-filters"], image["load"]), (True, "runtime", True))
         self.assertNotIn("push", image)
         published = {dockerfile for dockerfile, _, _, name in ci_changes.IMAGES.values() if name}
-        self.assertEqual(len(published), 4)  # web/Dockerfile builds both consoles
+        self.assertEqual(len(published), 5)  # web/Dockerfile builds both consoles
         for dockerfile in published:
             froms = re.findall(r"^FROM (.+)$", (ROOT / dockerfile).read_text(encoding="utf-8"), re.MULTILINE)
             self.assertTrue(froms[-1].endswith(" AS runtime"), dockerfile)

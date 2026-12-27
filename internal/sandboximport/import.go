@@ -118,9 +118,10 @@ func DockerCredential(data []byte, host string) (authn.AuthConfig, error) {
 // Private registry IPs are intentional; HTTPS verifies the operator-owned DNS names. Proxies
 // are disabled so untrusted proxy environment cannot redirect the credential-bearing request.
 type GuardTransport struct {
-	Base            http.RoundTripper
-	Repositories    map[string]bool
-	MetadataDigests map[string]bool
+	Base                http.RoundTripper
+	Repositories        map[string]bool
+	MetadataDigests     map[string]bool
+	projectRegistryHost string
 }
 type boundedBody struct {
 	io.Reader
@@ -186,7 +187,7 @@ func (t GuardTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, errors.New("registry redirects are not supported")
 	}
 	last := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
-	if strings.Contains(r.URL.Path, "/manifests/") || r.URL.Path == "/service/token" || t.MetadataDigests[last] {
+	if strings.Contains(r.URL.Path, "/manifests/") || r.URL.Path == "/service/token" || r.URL.Path == "/token" || t.MetadataDigests[last] {
 		if resp.ContentLength > 2<<20 {
 			resp.Body.Close()
 			return nil, errors.New("registry metadata exceeds the import budget")
@@ -200,6 +201,13 @@ func (t GuardTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // does not copy: it verifies that the runtime's pull robot can read the pinned manifest,
 // config and every blob. Migration credentials are used ONLY for their exact source repo.
 func Run(ctx context.Context, policy Policy, project, source, destination string, sourceAuth, pushAuth, pullAuth authn.AuthConfig) (*Result, error) {
+	base := http.DefaultTransport.(*http.Transport).Clone()
+	base.Proxy = nil
+	base.ResponseHeaderTimeout = 30 * time.Second
+	return run(ctx, policy, project, source, destination, sourceAuth, pushAuth, pullAuth, base)
+}
+
+func run(ctx context.Context, policy Policy, project, source, destination string, sourceAuth, pushAuth, pullAuth authn.AuthConfig, base http.RoundTripper) (*Result, error) {
 	canonical, err := policy.Source(source, project)
 	if err != nil {
 		return nil, err
@@ -210,23 +218,20 @@ func Run(ctx context.Context, policy Policy, project, source, destination string
 		return nil, err
 	}
 	if !canonical {
-		if sourceAuth == (authn.AuthConfig{}) && !policy.AllowAnonymous {
+		if sourceAuth == (authn.AuthConfig{}) && (policy.ProjectRegistry || !policy.AllowAnonymous) {
 			return nil, errors.New("anonymous source access is not enabled")
 		}
 		if sourceAuth != (authn.AuthConfig{}) && (sourceAuth.Username == "" || sourceAuth.Password == "" || sourceAuth.IdentityToken != "" || sourceAuth.RegistryToken != "") {
 			return nil, errors.New("source requires an explicit username/password pair")
 		}
 	}
-	base := http.DefaultTransport.(*http.Transport).Clone()
-	base.Proxy = nil
-	base.ResponseHeaderTimeout = 30 * time.Second
-	return run(ctx, source, srcRepo, srcDigest, dstRepo, destination, canonical, sourceAuth, pushAuth, pullAuth, base)
-}
-
-func run(ctx context.Context, source, srcRepo, srcDigest, dstRepo, destination string, canonical bool, sourceAuth, pushAuth, pullAuth authn.AuthConfig, base http.RoundTripper) (*Result, error) {
 	metadata := map[string]bool{}
 	sourceTransport := GuardTransport{Base: base, Repositories: map[string]bool{srcRepo: true}, MetadataDigests: metadata}
 	transport := GuardTransport{Base: base, Repositories: map[string]bool{dstRepo: true}, MetadataDigests: metadata}
+	if policy.ProjectRegistry {
+		host, _, _ := strings.Cut(policy.TemplateRegistry, "/")
+		sourceTransport.projectRegistryHost, transport.projectRegistryHost = host, host
+	}
 	auth := Credentials{srcRepo: sourceAuth}
 	if canonical {
 		auth[srcRepo] = pullAuth

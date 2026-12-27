@@ -98,8 +98,8 @@ runtime test, an envd test or proof that deployed binaries changed. The ordinary
 root unit suite does not include the separate external envd module.
 
 The [regular Docker matrix](../.github/workflows/docker.yml) builds API,
-sandbox-proxy and sandbox-runtime (alongside the two SPAs). It does **not** build
-sandbox-import or MCP gateway. MCP gateway uses the separate
+sandbox-proxy, sandbox-runtime and sandbox-import (alongside the two SPAs).
+MCP gateway uses the separate
 [sandbox-template workflow](../.github/workflows/sandbox-templates.yml) and
 [named-context build path](../deploy/templates/build.sh). A green regular matrix
 must not be reported as seven-output Go coverage.

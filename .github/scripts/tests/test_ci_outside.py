@@ -574,7 +574,7 @@ class RuleTests(unittest.TestCase):
         self.refused("docker.yml", docker, "IMAGES: " + images, "IMAGES: ${{ needs.changes.outputs.images }}",
                      "job attest: its token may write and it reads needs.changes.outputs.images")
         # The matrix as it was: the image name and the build context came from `changes`.
-        listed = re.search(r"        include:\n(?:          - \{image: .*\n){5}", docker)[0]
+        listed = re.search(r"        include:\n(?:          - \{image: .*\n)+", docker)[0]
         self.refused("docker.yml", docker, listed, "        include: ${{ fromJSON(needs.changes.outputs.images) }}\n",
                      said + "reads needs.changes.outputs.images")
         for expression in ("toJSON(needs)", "needs['changes'].outputs.images", "needs.changes['outputs'].images",

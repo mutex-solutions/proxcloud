@@ -23,7 +23,7 @@ branch](#the-release-procedure-on-a-release-branch).
 |---|---|---|
 | `test.yml` | PRs targeting `main` (only the jobs the changed files can affect: [What runs when](#what-runs-when)); the merge queue (`merge_group`); pushes to `main`; nightly schedule, or the same nightly run started by hand (`workflow_dispatch`) | Hosted Go unit/integration tests, both SPA build/smoke tests, installer syntax/tests, credential-free Packer validation and offline image-pipeline tests, naming gates; required check `test-gate`. The nightly run loops every real-guest test 20 times ([The nightly run](#the-nightly-run)). Not triggered by release tags. |
 | `security-scan.yml` | PRs targeting `main` (only the scans the changed files can affect: [What runs when](#what-runs-when)); the merge queue (the same, for the group's changes); pushes to `main`; daily schedule, which then starts a manual run on the newest release branch; manual dispatch | Exact-head Trivy 0.76.2 scans of lockfiles, six local product images, eleven non-GPU template outputs, thirteen raw upstream bases (report-only) and a nondefault controlled-base prototype; required `security-gate` job and a PR summary comment. Nothing is pushed. Not triggered by release tags. |
-| `docker.yml` | PRs to `main`, the merge queue, `main` pushes, `v*` tags, manual dispatch | Job `bom-verify` runs first; on a tag it is the [platform BOM release gate](#platform-bom-verification-and-release-gate), [the nightly gate](#the-nightly-run) and [the upstream gate](#upstream-versions-and-fixes), and the builds wait for it. Required check `docker-gate`; a merge queue run builds like a PR and pushes nothing. PRs build, without pushing, those of the five images whose sources they change ([What runs when](#what-runs-when)). Image-relevant `main` pushes publish `dev-<7-char-sha>`; docs/chart-only changes can skip. On a tag each image goes up under a tag of the run, the job `attest` signs the digests, the job `tag-images` then sets the release's tag on them, and the Release follows ([The images of a release](#the-images-of-a-release)); after the Release the job `release-issues` comments on the issues it fixes ([What a release does to issues](#what-a-release-does-to-issues)); manual dispatch pushes `dev-<sha>` or `dev-<suffix>`, and refuses a suffix that reads like a commit (7 to 40 hexadecimal digits, in either case). Every image is scanned with the gate of `security-scan.yml` before it is pushed ([the build cache](#the-build-cache-of-the-product-images)). Hosted runner. |
+| `docker.yml` | PRs to `main`, the merge queue, `main` pushes, `v*` tags, manual dispatch | Job `bom-verify` runs first; on a tag it is the [platform BOM release gate](#platform-bom-verification-and-release-gate), [the nightly gate](#the-nightly-run) and [the upstream gate](#upstream-versions-and-fixes), and the builds wait for it. Required check `docker-gate`; a merge queue run builds like a PR and pushes nothing. PRs build, without pushing, the images whose sources they change ([What runs when](#what-runs-when)). Image-relevant `main` pushes publish `dev-<7-char-sha>`; docs/chart-only changes can skip. On a tag each image goes up under a tag of the run, the job `attest` signs the digests, the job `tag-images` then sets the release's tag on them, and the Release follows ([The images of a release](#the-images-of-a-release)); after the Release the job `release-issues` comments on the issues it fixes ([What a release does to issues](#what-a-release-does-to-issues)); manual dispatch pushes `dev-<sha>` or `dev-<suffix>`, and refuses a suffix that reads like a commit (7 to 40 hexadecimal digits, in either case). Every image is scanned with the gate of `security-scan.yml` before it is pushed ([the build cache](#the-build-cache-of-the-product-images)). Hosted runner. |
 | `helm.yml` | PRs that change a chart, the platform BOM or this workflow; app or managed-chart tags | PR lint/render, and the services gateway on its pinned HAProxy image in front of the BOM's RustFS image, with a browser for the pages in buckets (`test_runtime.py`, about 105 s and the pull of the browser's image) and the container registry's Zot with the Docker client (its `test_runtime.py`, about four minutes); no publication. App `v*` publishes `proxcloud`; `database-cluster-v*`, `proxmox-kamaji-cluster-v*`, `proxcloud-platform-v*`, `proxcloud-sandbox-v*`, `proxcloud-services-gateway-v*` and `proxcloud-registry-v*` publish their independent charts. A chart version already published is skipped when its content is the same and fails the job when it differs. Before the registry login a job checks the tagged commit, the Helm binary and, for the app chart, the bundled charts ([What goes into a chart](#what-goes-into-a-chart)); the job `attest-chart` signs the digest of the app chart. Hosted runner; no publication on ordinary merge. |
 | `charts-mirror.yml` | PRs to `main` that touch the mirror manifest, the BOM, the script or its tests; `charts-mirror-v*` tags | PR runs the script's tests and a dry run with a read-only token: every third-party chart of the BOM is fetched, verified against its pin and packaged, nothing is pushed. A tag on a commit of `main` pushes each chart version that [the chart mirror](#chart-mirror) definitely does not serve yet to `ghcr.io/mutex-solutions/charts-mirror`, does not push over a served version, and records the digests. That is a rule of the script, not of the registry; see [limits of the gate](#limits-of-the-gate). Hosted runner. |
 | `bom-verify.yml` | PRs to `main` that touch `deploy/platform/**` or the script; weekly schedule; manual dispatch | Compares every pin of the platform BOM, and of each [previous BOM](#previous-boms), with its registry by anonymous pull; on a release PR (the BOM's `release` is not `-dev`) with `--release`, the tag's gate before the tag. Never a required check (it has a `paths` filter). Read-only token, no secret, nothing is pushed. Hosted runner. |
@@ -66,8 +66,9 @@ counts under both names and a deleted file under its own) and matches them again
 | Documentation a test reads: `CHANGELOG.md`, `SECURITY.md` | `installer`, `rebrand-gate` | none | none |
 | `docs/releases/**` (a release pull request) | `installer`, `go-guest`, `rebrand-gate` | none | none |
 | `docs/managed-services.md`, `docs/proxmox-permissions.md`, `docs/vm-artifact-publishing.md`, `docs/billing.md`, `docs/update-check.md` | `go-test`, `rebrand-gate` | none | none |
-| Go: `cmd/**`, `internal/**`, `pkg/**` | `go-test`, `installer` | api, sandbox-proxy, sandbox-runtime | filesystem, api, sandbox-proxy, sandbox-runtime (and sandbox-import for `cmd/sandbox-import/**`, `internal/sandboximport/**`; `template-images` for `cmd/mcp-gateway/**`) |
-| `go.mod`, `go.sum` | `go-test`, `installer` | api, sandbox-proxy, sandbox-runtime | filesystem, the four Go images, `template-images` |
+| Go: `cmd/**`, `internal/**`, `pkg/**` | `go-test`, `installer` | api, sandbox-proxy, sandbox-runtime | filesystem, api, sandbox-proxy, sandbox-runtime (`template-images` for `cmd/mcp-gateway/**`) |
+| of which `cmd/sandbox-import/**`, `internal/sandboximport/**`, `internal/cloud/registry/**` | the same | also sandbox-import | also sandbox-import |
+| `go.mod`, `go.sum` | `go-test`, `installer` | the four Go images | filesystem, the four Go images, `template-images` |
 | `test/**` | `go-test`, `installer` | none | filesystem |
 | `deploy/**` (charts, Compose, cluster manifests, clusterctl, ...) | `go-test`, `installer` | none | filesystem |
 | of which `deploy/seed/**`, `deploy/platform/**`, `deploy/embed.go`, the two `argocd-health.yaml`, `deploy/Dockerfile` (and a `deploy/Dockerfile.dockerignore`) | the same | api | also api (`base-images` for the Dockerfile) |
@@ -594,7 +595,7 @@ Building them locally: [CONTRIBUTING.md](../CONTRIBUTING.md#the-guest-images-of-
 
 ### The build cache of the product images
 
-`docker.yml` keeps BuildKit layers of the five images in the repository's Actions cache
+`docker.yml` keeps BuildKit layers of the product images in the repository's Actions cache
 (`type=gha`). GitHub keeps 10 GB per repository and evicts the least recently used
 entries first. Six rules; the first three were measured in #516:
 
@@ -611,7 +612,7 @@ entries first. Six rules; the first three were measured in #516:
   mostly found the layers of another image.
 - **`mode=max` only for `proxcloud-sandbox-runtime`.** Its `envd` stage clones and
   builds a pinned commit (46 seconds) that no source of ours changes, and only
-  `mode=max` keeps the layers of a stage that is not the final image. The four other
+  `mode=max` keeps the layers of a stage that is not the final image. The other
   images write `mode=min`, the layers of the final image (4 to 33 MB an image). What
   `mode=max` added for them was the Go module download (201 MB, in each of three
   images), `npm ci` (137 and 161 MB) and the Go compile (49 and 168 MB, rebuilt by
@@ -633,7 +634,7 @@ entries first. Six rules; the first three were measured in #516:
   3.5.9-r1 (CVE-2026-124709 and CVE-2026-107494, high, both fixed), while
   `security-scan.yml`, which builds with `--pull` and no cache, scanned fresh packages
   and passed. Only `proxcloud-sandbox-runtime` (`mode=max`) can still take its build stages
-  (envd, the Go compile) from the cache, in `build-check`; the four `mode=min` images cached nothing but
+  (envd, the Go compile) from the cache, in `build-check`; the `mode=min` images cached nothing but
   their final stage, so they now run every stage in every build.
 - **Scanned before it is pushed.** Each leg loads its image (`load: true`, no
   provenance attestation, so the registry gets a single-platform manifest), scans it
@@ -646,7 +647,7 @@ entries first. Six rules; the first three were measured in #516:
   three days (artifact `docker-scan-<image>-<sha>`).
 
 What to expect on a pull request: `proxcloud-sandbox-runtime` takes its build stages from the
-cache and runs only its final stage again; the four other images compile in every build, which a
+cache and runs only its final stage again; the other images compile in every build, which a
 build whose sources changed did before too (16 to 79 seconds a leg). The scan adds about
 10 seconds a leg (Trivy and database downloads, the scan). Measured on the pull request
 that made this change: 45 to 108 seconds a leg in all, against 19 to 91 seconds on the
@@ -729,13 +730,14 @@ merges with `--admin`.
 
 ## Container images and chart versions
 
-Five app-release image repositories are used:
+App-release image repositories:
 
 - `ghcr.io/mutex-solutions/proxcloud-api`
 - `ghcr.io/mutex-solutions/proxcloud-web`
 - `ghcr.io/mutex-solutions/proxcloud-admin`
 - `ghcr.io/mutex-solutions/proxcloud-sandbox-proxy`
 - `ghcr.io/mutex-solutions/proxcloud-sandbox-runtime`
+- `ghcr.io/mutex-solutions/proxcloud-sandbox-import`
 
 Do not assume `latest` or the Compose-only `dev` tag is a CI output. Pin an
 actually published version/digest; source `main` image tags use `dev-<short-sha>`.
@@ -850,7 +852,7 @@ has the same commands):
 
 ```sh
 tag=vX.Y.Z
-for image in ghcr.io/mutex-solutions/proxcloud-admin ghcr.io/mutex-solutions/proxcloud-api ghcr.io/mutex-solutions/proxcloud-sandbox-proxy ghcr.io/mutex-solutions/proxcloud-sandbox-runtime ghcr.io/mutex-solutions/proxcloud-web; do
+for image in ghcr.io/mutex-solutions/proxcloud-admin ghcr.io/mutex-solutions/proxcloud-api ghcr.io/mutex-solutions/proxcloud-sandbox-import ghcr.io/mutex-solutions/proxcloud-sandbox-proxy ghcr.io/mutex-solutions/proxcloud-sandbox-runtime ghcr.io/mutex-solutions/proxcloud-web; do
   digest=$(docker buildx imagetools inspect "$image:$tag" | awk '/^Digest:/ {print $2}')
   gh attestation verify "oci://$image@$digest" \
     --repo mutex-solutions/proxcloud \
@@ -1718,7 +1720,7 @@ is cut. A patch without a candidate goes straight to its release pull request.
    ```
 
 7. **The tag**: `git tag vX.Y.Z C && git push origin vX.Y.Z`. The tag's runs gate again, then publish
-   the five images, the app chart and the GitHub Release; read the `docker` and `helm` runs and the
+   the images, the app chart and the GitHub Release; read the `docker` and `helm` runs and the
    Release before telling anyone to install. A red run is finished with **Re-run failed jobs**
    ([A release run that stopped half way](#a-release-run-that-stopped-half-way)), within the 48 hours of the upstream check: in
    `helm.yml` the gate and the chart push are one job, so a later start asks for a newer check of `C` too. After a stable tag read the
@@ -1782,7 +1784,7 @@ changes, and what it leaves:
 | `CHANGELOG.md` | `[Unreleased]` stays; a short `## [X.Y.Z-rc.N]` section is added, written from the fragments; the fragments stay | The final's release pull request joins the fragments into its section ([Change log fragments](#change-log-fragments)). `test_release_notes.py` wants a changelog section for every file under `docs/releases/` |
 | `docs/releases/vX.Y.Z-rc.N.md` | Added, short | It is the body of the prerelease. Without it the body is the changelog section |
 
-The tag publishes the five images as `vX.Y.Z-rc.N` and the app chart as `X.Y.Z-rc.N`, and
+The tag publishes the images as `vX.Y.Z-rc.N` and the app chart as `X.Y.Z-rc.N`, and
 creates the GitHub Release with `--prerelease --latest=false`
 (`GITHUB_REF_NAME=vX.Y.Z-rc.N python3 .github/scripts/release_policy.py` prints the flags).
 
@@ -5250,7 +5252,7 @@ The workflows currently **do not** provide a single atomic release gate:
   push. Choose an exact commit of the release branch whose push runs of the tests
   and the security gate completed successfully there
   ([The release procedure on a release branch](#the-release-procedure-on-a-release-branch)).
-- GitHub Release creation waits until all five images are attested and tagged, but not for the
+- GitHub Release creation waits until all images are attested and tagged, but not for the
   separate Helm publication workflow (which runs the platform BOM gate itself). Verify both before telling users to install.
 - The Release job validates the tag from the environment with the stdlib
   [release policy](../.github/scripts/release_policy.py). Only `vX.Y.Z` and
