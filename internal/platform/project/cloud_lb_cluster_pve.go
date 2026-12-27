@@ -98,6 +98,13 @@ func (h *Handler) lbPassDue(clusterID, digest string) bool {
 type lbCluster struct {
 	ID       string         `json:"id"` // the cluster
 	Services []lbClusterSvc `json:"services,omitempty"`
+	// ProjectCerts names the Services using each project certificate. Every
+	// other listener certificate belongs to the cluster, as on older rows.
+	ProjectCerts map[string][]string `json:"projectCerts,omitempty"`
+	// Project ids that cannot be sent in this apply. Only an appliance's own
+	// confirmed files may stay on the affected listener.
+	heldCerts   map[string]bool
+	heldApplied bool // the holder confirmed every other listener in this pass
 	// Releasing are the addresses of Services gone from the state. They are held until no appliance serves them any
 	// more (loadBalancer.settled), so the pool never hands out an address a keepalived may still announce.
 	Releasing []string `json:"releasing,omitempty"`
@@ -115,8 +122,9 @@ type lbCluster struct {
 	BuiltAt string `json:"builtAt,omitempty"`
 }
 
-// lbClusterSvc is one Service as the balancer has it, in the order the balancer first saw them: when the config is
-// full, the newest is the one refused.
+// lbClusterSvc is one Service as the balancer has it, in the order the balancer first saw them, which is the order
+// within each group of lbClusterTurns: when the balancer is full, the newest Service without an address is the one
+// refused, and never one that serves for one that does not.
 type lbClusterSvc struct {
 	UID       string `json:"uid"`
 	Namespace string `json:"namespace,omitempty"`
@@ -247,15 +255,9 @@ func (h *Handler) LBClusterState(ctx context.Context, cred *lbgw.Credential, ser
 			accepted = append(accepted, n.Address)
 		}
 	}
-	row, err := h.cloud.FindByServiceIDAndExternalID(ctx, cred.ComputeServiceID, lbClusterExternalID(cred.ID))
+	lb, err := h.lbClusterRow(ctx, cred)
 	if err != nil {
 		return nil, err
-	}
-	var lb *loadBalancer
-	if row != nil {
-		if lb, err = lbOfRow(row); err != nil {
-			return nil, err
-		}
 	}
 	if lb == nil && len(services) > 0 {
 		// Before the pair exists, a site that cannot build it says so now; once it exists it keeps its own settings.
@@ -272,21 +274,40 @@ func (h *Handler) LBClusterState(ctx context.Context, cred *lbgw.Credential, ser
 		}
 	}
 	// A Service whose TLS is not as it asks stays as the last state had it, or out of the state (lbClusterTLS).
-	stored, keep, held, need, err := h.lbClusterTLS(ctx, cred, services, certs)
+	var st *lbgw.State
+	var held map[string]lbgw.ServiceStatus
+	save := func(ctx context.Context) error {
+		var err error
+		st, held, ans.NeedCertificates, err = h.lbClusterTLS(ctx, cred, services, certs, lb, accepted)
+		if err != nil {
+			return err
+		}
+		if st.KeepGone, err = h.lbClusterKeepGone(ctx, cred.ID, lb, st.Services, gone); err != nil {
+			return err
+		}
+		return h.lbGW.PutState(ctx, st)
+	}
+	err = func() error {
+		unlock, err := h.lbClusterRoomLock(ctx, cred.ID)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		if lb, err = h.lbClusterRow(ctx, cred); err != nil { // as the last pass left it
+			return err
+		}
+		// A delete must see the accepted reference even before the first pass.
+		if h.lbCerts != nil && lbgw.HasProjectCertificates(services) {
+			return h.lbCertsLocked(ctx, cred.ProjectID, save)
+		}
+		return save(ctx)
+	}()
 	if err != nil {
-		return nil, err
-	}
-	st := &lbgw.State{ID: cred.ID, Services: stored, Nodes: accepted, CertHashes: keep}
-	if st.KeepGone, err = h.lbClusterKeepGone(ctx, cred.ID, lb, stored, gone); err != nil {
-		return nil, err
-	}
-	if err := h.lbGW.PutState(ctx, st); err != nil {
 		return nil, err
 	}
 	if h.lbPassDue(cred.ID, lbStateDigest(st)) {
 		go h.lbClusterConverge(context.WithoutCancel(ctx), cred.ID, false)
 	}
-	ans.NeedCertificates = need
 	var kept []string // the addresses the cluster keeps, and the ones the next pass keeps for it
 	if lb != nil && lb.Cluster != nil {
 		kept = slices.Clone(lb.Cluster.Kept)
@@ -312,6 +333,26 @@ func (h *Handler) LBClusterState(ctx context.Context, cred *lbgw.Credential, ser
 		ans.Services = append(ans.Services, status)
 	}
 	return ans, nil
+}
+
+// lbClusterRow is the cluster's balancer as its row has it, nil before the cluster's first Service.
+func (h *Handler) lbClusterRow(ctx context.Context, cred *lbgw.Credential) (*loadBalancer, error) {
+	row, err := h.cloud.FindByServiceIDAndExternalID(ctx, cred.ComputeServiceID, lbClusterExternalID(cred.ID))
+	if err != nil || row == nil {
+		return nil, err
+	}
+	return lbOfRow(row)
+}
+
+// lbClusterRoomLock is held while the room of a cluster's balancer is handed out and the outcome is written: by a PUT
+// from its read of the row to the state's write, by a pass from its look at the state to the row's save. So each of
+// them decides with what the other decided last. Nothing outside the database is called under it.
+func (h *Handler) lbClusterRoomLock(ctx context.Context, clusterID string) (release func(), err error) {
+	release, ok, err := h.sdnLock.Hold(ctx, "lb-room-"+clusterID, lbLease, lbLockWait)
+	if err == nil && !ok {
+		err = errors.New("the room of the cluster's load balancer is being handed out")
+	}
+	return release, err
 }
 
 // lbClusterKeepGone is the new state's KeepGone: the Services that are not in stored, that asked to keep their address
@@ -651,7 +692,7 @@ func (h *Handler) lbClusterApply(ctx context.Context, es *externalservice.Extern
 		return false, false, err
 	}
 	lb, err := lbOfRow(cr)
-	if err != nil || lb.Cluster == nil {
+	if err != nil || lb.Cluster == nil || cr.ProjectID != proj.ID {
 		return false, false, err
 	}
 	was, _ := json.Marshal(lb)
@@ -659,7 +700,21 @@ func (h *Handler) lbClusterApply(ctx context.Context, es *externalservice.Extern
 	for _, s := range lb.Cluster.Services {
 		ready[s.UID] = s.State == lbgw.StateReady
 	}
-	if err := h.lbClusterDesired(ctx, es, proj, lb, st); err != nil {
+	// The room is handed out for the state that is stored now, and the row is saved, under the lock a PUT stores
+	// its state under. A pass that is late for its state changes nothing: the next one applies the newer state.
+	unlock, err := h.lbClusterRoomLock(ctx, lb.Cluster.ID)
+	if err != nil {
+		return false, false, err
+	}
+	latest, err := h.lbGW.State(ctx, lb.Cluster.ID)
+	if err == nil && lbStateDigest(latest) != lbStateDigest(st) {
+		err = errors.New("the cluster's state changed during the pass")
+	}
+	if err == nil {
+		err = h.lbClusterDesired(ctx, es, proj, lb, st)
+	}
+	if err != nil {
+		unlock()
 		return false, false, err
 	}
 	// The row says what this pass decided before the appliances are pushed, which takes the pass most of its time:
@@ -674,9 +729,15 @@ func (h *Handler) lbClusterApply(ctx context.Context, es *externalservice.Extern
 		}
 	}
 	if now, _ := json.Marshal(lb); !bytes.Equal(was, now) {
-		if err := h.lbSave(ctx, cr, lb); err != nil {
-			return false, false, err
+		if len(lb.Cluster.ProjectCerts) == 0 {
+			err = h.lbSave(ctx, cr, lb)
+		} else { // a delete of a certificate reads who names it under this lock
+			err = h.lbCertsLocked(ctx, proj.ID, func(ctx context.Context) error { return h.lbSave(ctx, cr, lb) })
 		}
+	}
+	unlock()
+	if err != nil {
+		return false, false, err
 	}
 	// And each address the balancer holds has its FLOATING_IP row from this pass on, not from the next provider sync.
 	if err := h.lbAddressRows(ctx, es, proj, LBAddressOwner(lb.ID)); err != nil {
@@ -736,8 +797,13 @@ func (h *Handler) lbClusterApply(ctx context.Context, es *externalservice.Extern
 		if w, ok := want[s.UID]; ok {
 			digest = lbServedDigest(w, s.VIP)
 		}
+		ready := applied
+		if served && lb.Cluster.heldApplied {
+			w := want[s.UID]
+			ready = !slices.ContainsFunc(lbgw.CertificateIDs(&w), func(id string) bool { return lb.Cluster.heldCerts[id] })
+		}
 		switch {
-		case s.VIP != "" && applied:
+		case s.VIP != "" && ready:
 			s.State, s.Served = lbgw.StateReady, digest
 		case s.VIP != "" && stays && s.Served != "" && s.Served == digest:
 			s.State = lbgw.StateReady
@@ -762,9 +828,111 @@ func lbServedDigest(s lbgw.Service, vip string) string {
 	return lbHash(string(raw) + "\n" + vip)
 }
 
+const lbClusterSizeMessage = "The load balancer's config would be too large with this Service: use fewer Services, ports or workers"
+
+// lbClusterRoom is the room of a cluster's balancer: the size of its config (pve.LBMaxConfig) and the certificates it
+// holds (lbgw.MaxClusterCerts). The PUT and the converge hand it out by the same rule: in the order of lbClusterTurns,
+// and to a turn only what is left beside everything that has room already (take). So no change of a Service, and no
+// Service that comes, takes what a Service that works has.
+type lbClusterRoom struct {
+	cluster          string
+	nodes            []string
+	secrets, project map[string]*lbCertificate // the cluster's certificates by Secret hash, the project's by id
+	svcs             []lbClusterSvc            // the Services in the balancer's order, which is the config's
+	has              map[string]lbgw.Service   // the Services that have room, each as it has it
+}
+
+// lbClusterTurn is one turn at the room: Service svc, which is at place at of the balancer's order.
+type lbClusterTurn struct {
+	at  int
+	svc lbgw.Service
+}
+
+// lbClusterTurns is the order in which the room is handed out. First every Service that serves, as it serves now
+// (now, by UID). Then what such a Service asks instead (want), and a Service that has an address and was not seen to
+// serve. Then the Services without an address. Each group in the balancer's order.
+func lbClusterTurns(svcs []lbClusterSvc, now, want map[string]lbgw.Service) (turns []lbClusterTurn) {
+	for i, s := range svcs {
+		if w, ok := now[s.UID]; ok {
+			turns = append(turns, lbClusterTurn{i, w})
+		}
+	}
+	for i, s := range svcs {
+		n, serves := now[s.UID]
+		if w, ok := want[s.UID]; ok && s.VIP != "" && !(serves && lbServedDigest(n, "") == lbServedDigest(w, "")) {
+			turns = append(turns, lbClusterTurn{i, w})
+		}
+	}
+	for i, s := range svcs {
+		if w, ok := want[s.UID]; ok && s.VIP == "" {
+			turns = append(turns, lbClusterTurn{i, w})
+		}
+	}
+	return turns
+}
+
+// lbClusterJoin adds the Services the balancer has not seen yet to its own, in the order they come.
+func lbClusterJoin(svcs []lbClusterSvc, services []lbgw.Service) []lbClusterSvc {
+	for _, s := range services {
+		if !slices.ContainsFunc(svcs, func(c lbClusterSvc) bool { return c.UID == s.UID }) {
+			svcs = append(svcs, lbClusterSvc{UID: s.UID})
+		}
+	}
+	return svcs
+}
+
+// spec is the balancer's spec of the Services that have room, and their addresses.
+func (r *lbClusterRoom) spec() (spec pve.LBSpec, vips []string) {
+	for _, c := range r.svcs {
+		w, ok := r.has[c.UID]
+		if !ok {
+			continue
+		}
+		certs := r.secrets
+		if len(lbgw.CertificateIDs(&w)) != 0 {
+			certs = r.project
+		}
+		vip := cmp.Or(c.VIP, lbSizePlaceholder)
+		spec, vips = lbClusterServiceSpecTLS(spec, w, vip, r.nodes, r.cluster, certs), append(vips, vip)
+	}
+	return spec, vips
+}
+
+// take gives Service w room, in place of what it had, when everything else that has room keeps it. It answers "", or
+// why w got none, in the words its owner reads: then the room is as it was.
+// ponytail: every turn renders the whole config again, some 50 times for a cluster at the most Services. Keep the
+// rendered parts per Service if a profile ever shows it.
+func (r *lbClusterRoom) take(w lbgw.Service) (why string) {
+	old, had := r.has[w.UID]
+	r.has[w.UID] = w
+	certs := map[string]bool{}
+	for _, s := range r.has {
+		for _, id := range lbgw.CertificateIDs(&s) {
+			certs[id] = true
+		}
+		for _, c := range s.Certificates {
+			if c.SHA256 != "" {
+				certs["secret:"+c.SHA256] = true
+			}
+		}
+	}
+	if spec, vips := r.spec(); len(certs) > lbgw.MaxClusterCerts {
+		why = lbClusterCertLimitMessage()
+	} else if len(pve.RenderClusterHAProxy(spec, vips)) > pve.LBMaxConfig || len(pve.RenderLVS(spec, vips)) > pve.LBMaxConfig {
+		why = lbClusterSizeMessage
+	}
+	if why != "" && had {
+		r.has[w.UID] = old
+	} else if why != "" {
+		delete(r.has, w.UID)
+	}
+	return why
+}
+
 // lbClusterDesired folds the state into the row: Services gone give up their address (kept for the cluster when they
-// asked so, State.KeepGone), new ones are added in the order they come, each one that fits the config gets an address
-// (the kept one it names, or one of the pool for a floatingIps quota), and the spec is made from them.
+// asked so, State.KeepGone), new ones are added in the order they come, each one that has room on the balancer
+// (lbClusterRoom) gets an address (the kept one it names, or one of the pool for a floatingIps quota), and the spec
+// is made from them, in the balancer's order.
 // No state (the controller never sent one) changes nothing.
 func (h *Handler) lbClusterDesired(ctx context.Context, es *externalservice.ExternalService, proj *Project, lb *loadBalancer, st *lbgw.State) error {
 	if st == nil {
@@ -806,40 +974,57 @@ func (h *Handler) lbClusterDesired(ctx context.Context, es *externalservice.Exte
 			giveUp(s.VIP, slices.Contains(st.KeepGone, s.UID))
 		}
 	}
-	for _, s := range st.Services {
-		if !slices.ContainsFunc(svcs, func(c lbClusterSvc) bool { return c.UID == s.UID }) {
-			svcs = append(svcs, lbClusterSvc{UID: s.UID})
-		}
-	}
+	svcs = lbClusterJoin(svcs, st.Services)
 	pn := pveAllowedPublicNetwork(es, proj, lb.PublicNetworkID)
-	var certs map[string]*lbCertificate // the cluster's certificates, read when a Service ends TLS
+	var secrets map[string]*lbCertificate // by Secret hash, separate from project ids
 	if slices.ContainsFunc(st.Services, func(s lbgw.Service) bool { return len(s.Certificates) > 0 }) {
 		var err error
-		if certs, err = h.lbClusterCertRowsOf(ctx, lb.Cluster.ID); err != nil {
+		if secrets, err = h.lbClusterCertRowsOf(ctx, lb.Cluster.ID); err != nil {
 			return err
 		}
 	}
-	var spec pve.LBSpec
-	var vips []string
-	for i := range svcs {
-		s := &svcs[i]
-		w := want[s.UID]
+	project, err := h.lbClusterProjectCerts(ctx, proj.ID, st.Services)
+	if err != nil {
+		return err
+	}
+	// The first PUT after an upgrade can already replace a Secret. Before
+	// overwriting the old listeners, recover only files this appliance confirmed.
+	if len(project) != 0 && len(lb.Cluster.ProjectCerts) == 0 && lb.HasTLS() {
+		old := lbRender(lb)
+		for i := range lb.Appliances {
+			a := &lb.Appliances[i]
+			if a.TLSBindings == nil && (a.HAProxyHash == lbHash(old) || a.HAProxyHash == lbHash(pve.LBConfigBefore(old))) {
+				_, a.TLSBindings = lbClusterBindings(lb, a, old)
+			}
+		}
+	}
+	// The Services the holder of the addresses was seen to serve as the state has them come first. The PUT gave every
+	// change its room already (lbClusterAdmit); when the room shrank since (more workers), a change gives way first.
+	serves := map[string]lbgw.Service{}
+	for _, s := range svcs {
+		if w := want[s.UID]; s.VIP != "" && s.Served == lbServedDigest(w, s.VIP) {
+			serves[s.UID] = w
+		}
+	}
+	room := &lbClusterRoom{cluster: lb.Cluster.ID, nodes: st.Nodes, secrets: secrets, project: project, svcs: svcs, has: map[string]lbgw.Service{}}
+	for _, t := range lbClusterTurns(svcs, serves, want) {
+		s, w := &svcs[t.at], t.svc
+		for _, id := range lbgw.CertificateIDs(&w) {
+			if st.CertificateProject != proj.ID || !project[id].serves() {
+				return errors.New("the cluster's project certificate is no longer available")
+			}
+		}
 		s.Namespace, s.Name, s.State, s.Reason, s.Message = w.Namespace, w.Name, lbgw.StateBuilding, "", ""
 		refuse := func(reason, msg string) {
 			s.State, s.Reason, s.Message = lbgw.StateRefused, reason, msg
+			delete(room.has, s.UID)
 			if s.VIP != "" {
 				giveUp(s.VIP, lbgw.KeepsAddress(&w))
 				s.VIP = ""
 			}
 		}
-		vip := s.VIP
-		if vip == "" {
-			vip = lbSizePlaceholder
-		}
-		trial := lbClusterServiceSpecTLS(spec, w, vip, st.Nodes, lb.Cluster.ID, certs)
-		with := append(slices.Clone(vips), vip)
-		if len(pve.RenderClusterHAProxy(trial, with)) > pve.LBMaxConfig || len(pve.RenderLVS(trial, with)) > pve.LBMaxConfig {
-			refuse(lbgw.ReasonTooLarge, "The load balancer's config would be too large with this Service: use fewer Services, ports or workers")
+		if why := room.take(w); why != "" { // sized with the longest address while it has none
+			refuse(lbgw.ReasonTooLarge, why)
 			continue
 		}
 		if i := slices.Index(lb.Cluster.Kept, w.LoadBalancerIP); s.VIP == "" && w.LoadBalancerIP != "" && i >= 0 {
@@ -847,7 +1032,6 @@ func (h *Handler) lbClusterDesired(ctx context.Context, es *externalservice.Exte
 			// already, counted in the quota and billed, so neither the quota nor the pool is asked. Kept is this
 			// cluster's row alone: an address of another cluster or project, or a free one, is never found here.
 			s.VIP, lb.Cluster.Kept = w.LoadBalancerIP, slices.Delete(lb.Cluster.Kept, i, i+1)
-			trial = lbClusterServiceSpecTLS(spec, w, s.VIP, st.Nodes, lb.Cluster.ID, certs)
 		}
 		if s.VIP == "" {
 			if pn == nil {
@@ -872,10 +1056,19 @@ func (h *Handler) lbClusterDesired(ctx context.Context, es *externalservice.Exte
 				}
 				s.VIP = ip.IP
 			}
-			trial = lbClusterServiceSpecTLS(spec, w, s.VIP, st.Nodes, lb.Cluster.ID, certs)
 		}
-		spec, vips = trial, append(vips, s.VIP)
 	}
+	lb.Cluster.ProjectCerts = nil
+	for _, s := range svcs {
+		w := room.has[s.UID]
+		for _, id := range lbgw.CertificateIDs(&w) {
+			if lb.Cluster.ProjectCerts == nil {
+				lb.Cluster.ProjectCerts = map[string][]string{}
+			}
+			lb.Cluster.ProjectCerts[id] = append(lb.Cluster.ProjectCerts[id], w.Namespace+"/"+w.Name)
+		}
+	}
+	spec, vips := room.spec()
 	lb.Cluster.Releasing = append(lb.Cluster.Releasing, left...)
 	lb.Cluster.Services, lb.LBSpec, lb.VIPs = svcs, spec, vips
 	lb.PublicIP = ""
@@ -903,10 +1096,10 @@ func lbClusterServiceSpec(spec pve.LBSpec, w lbgw.Service, vip string, nodes []s
 	return lbClusterServiceSpecTLS(spec, w, vip, nodes, "", nil)
 }
 
-// lbClusterServiceSpecTLS is lbClusterServiceSpec with the certificates of cluster clusterID (by the hash of their
-// Secret), for the TCP ports of w that end TLS (lbgw.Options.EndsTLS): such a port is an https listener to an HTTP
+// lbClusterServiceSpecTLS is lbClusterServiceSpec with the certificates of cluster clusterID (by Secret hash or
+// project id), for the TCP ports of w that end TLS (lbgw.Options.EndsTLS): such a port is an https listener to an HTTP
 // pool, which adds the two forwarded headers, or with proxcloud.io/lb-backend-protocol: tcp a tls listener to a TCP
-// pool. It presents the certificates of the Service's Secrets in their order, the first one to a client that asks
+// pool. It presents the certificates in their order, the first one to a client that asks
 // for no name. Its members are spoken to without TLS either way, on the node port. The forwarded-for annotation
 // says nothing on such a port: the backend protocol decides.
 func lbClusterServiceSpecTLS(spec pve.LBSpec, w lbgw.Service, vip string, nodes []string, clusterID string, certs map[string]*lbCertificate) pve.LBSpec {
@@ -1190,8 +1383,8 @@ type LBClusterView struct {
 	Protocol           int    `json:"protocol"`
 	BalancerID         string `json:"balancerId,omitempty"` // the LOAD_BALANCER row
 	Balancer           any    `json:"balancer,omitempty"`   // its data.loadbalancer, as the tenant's list has it
-	// Certificates are the certificates the cluster's Services end TLS with, by the id a listener of the balancer
-	// names: the Secret each came from and what it says in public. Nothing of a key, and not the Secret's hash.
+	// Certificates lists the cluster's Secrets by listener certificate id. Project
+	// certificates are listed separately on the project's Certificates page.
 	Certificates []LBClusterCertView `json:"certificates,omitempty"`
 	projectID    string
 	kubernetesID string

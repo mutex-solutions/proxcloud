@@ -86,6 +86,7 @@ export type CertificateOptions = {
   providers?: DnsProvider[]
   authorities?: { id: string; name: string; public?: boolean }[]
   clusterAnnotation?: string
+  clustersToUpdate?: string[]
 }
 
 // An API from before these routes has nothing of it. Any other error says nothing about what there is: no data, then.

@@ -50,6 +50,10 @@ type State struct {
 	// CertHashes are the hashes of the Secrets the cluster's Services name, in the last request and in Services:
 	// the certificates the portal keeps for the cluster. A hash, never a certificate.
 	CertHashes []string `json:"certHashes,omitempty"`
+	// A project certificate is in use from acceptance, even before the first
+	// pass or while it is being issued. Neither field comes from the controller.
+	CertificateProject string              `json:"certificateProject,omitempty"`
+	CertificateUsers   map[string][]string `json:"certificateUsers,omitempty"` // id -> namespace/Service
 	// KeepGone are the UIDs of Services that left the state while they asked to keep their address
 	// (proxcloud.io/lb-keep-address) and whose address the balancer still holds for them: the converge keeps it for
 	// the cluster instead of giving it back. The PUT that drops a Service is the last word of it the portal gets,
@@ -105,6 +109,22 @@ func (s *Store) Credential(ctx context.Context, clusterID string) (*Credential, 
 	return &c, nil
 }
 
+// CertificateOptions names the annotation the portal reads and the project's
+// clusters whose controllers still send protocol 1 (no annotations).
+func (s *Store) CertificateOptions(ctx context.Context, projectID string) (string, []string, error) {
+	var old []struct {
+		ID string `json:"id"`
+	}
+	if err := s.creds.Find(ctx, pgdoc.M{"projectId": projectID, "protocol": 1, "revokedAt": pgdoc.M{"$exists": false}}, &old); err != nil {
+		return "", nil, err
+	}
+	var ids []string
+	for _, c := range old {
+		ids = append(ids, c.ID)
+	}
+	return OwnPrefix + KnobCertificate, ids, nil
+}
+
 // Seen records an authenticated call and the protocol its controller named.
 func (s *Store) Seen(ctx context.Context, clusterID string, at time.Time, protocol int) error {
 	_, err := s.creds.SetByID(ctx, clusterID, pgdoc.M{"lastSeenAt": at, "protocol": protocol}, nil)
@@ -124,6 +144,13 @@ func (s *Store) State(ctx context.Context, clusterID string) (*State, error) {
 	found, err := s.states.Get(ctx, clusterID, &st)
 	if err != nil || !found {
 		return nil, err
+	}
+	if st.CertificateProject == "" {
+		// An older portal stored unknown annotations verbatim. Do not turn one
+		// into a TLS listener before the controller's next validated PUT.
+		for i := range st.Services {
+			delete(st.Services[i].Annotations, OwnPrefix+KnobCertificate)
+		}
 	}
 	return &st, nil
 }

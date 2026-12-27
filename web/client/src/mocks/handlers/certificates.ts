@@ -175,7 +175,7 @@ on("GET /project/:pid/certificate-options", () => ({
     providers: dnsProviders(),
     ...(hooks().__mockIssuing ? {
       authorities: [{ id: "letsencrypt", name: "Let's Encrypt", public: true }, { id: "test", name: "Test authority", public: false }],
-      clusterAnnotation: "proxcloud.io/lb-certificate",
+      clusterAnnotation: "proxcloud.io/lb-certificate", clustersToUpdate: ["old-shop"],
     } : {}),
   },
 }))

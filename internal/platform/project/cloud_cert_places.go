@@ -725,8 +725,8 @@ func certTries(ctx context.Context, n int, try func(i int)) {
 
 // certBehind says that an appliance of lb, of project projectID, was not seen with the content of now of a certificate its
 // listeners name. Only the certificates are looked at: an appliance that is down, or has another change to take, is no
-// matter of this loop, and a content from before generations was the only one, so its balancer is left alone. So is one of a
-// Kubernetes cluster: its certificates are no project's. One whose apply was held up by a certificate is asked again: a change
+// matter of this loop, and a content from before generations was the only one, so its balancer is left alone. Secret certificates of a
+// Kubernetes cluster are not in certs. One whose apply was held up by a certificate is asked again: a change
 // of another kind may wait with it.
 func certBehind(lb *loadBalancer, projectID string, certs map[string]certNow) bool {
 	if lb.CertsHeld {
