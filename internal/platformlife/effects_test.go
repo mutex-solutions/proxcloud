@@ -198,9 +198,9 @@ func TestEffectsFollowTheChartsOfAMove(t *testing.T) {
 	in.Spec.Sandbox, in.Status.Sandbox = &SandboxSpec{Placement: SandboxShared}, &SandboxStatus{Placement: SandboxShared}
 	b, _ := Current()
 	for _, c := range []struct{ name, from, to, service, want string }{
-		{servicesGateway, "0.3.2", "0.4.1", "Object storage", "still open 30 seconds later"},
-		{servicesGateway, "0.3.3", "0.4.1", "Object storage", "still open 295 seconds later"},
-		{servicesGateway, "0.4.0", "0.4.1", "Object storage", "still open 295 seconds later"},
+		{servicesGateway, "0.3.2", "0.4.2", "Object storage", "still open 30 seconds later"},
+		{servicesGateway, "0.3.3", "0.4.2", "Object storage", "still open 295 seconds later"},
+		{servicesGateway, "0.4.0", "0.4.2", "Object storage", "still open 295 seconds later"},
 		{"sandbox", "0.2.6", "0.2.8", "Sandboxes and functions", "is cut once"},
 		{"sandbox", "0.2.7", "0.2.8", "Sandboxes and functions", ""}, // the same proxy
 	} {

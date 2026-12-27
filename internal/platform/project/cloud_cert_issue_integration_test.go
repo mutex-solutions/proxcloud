@@ -368,6 +368,64 @@ func (x *certFixture) away(d time.Duration) {
 	x.exec(`UPDATE "certificateWatch" SET doc=jsonb_set(doc, '{seenAt}', to_jsonb(clock_timestamp()-$1*interval '1 microsecond'))`, d.Microseconds())
 }
 
+func TestCertificateDNSProviderMessages(t *testing.T) {
+	ctx := t.Context()
+	x := newCertFixture(t)
+	x.authority()
+	before := dnsnames.Providers
+	t.Cleanup(func() { dnsnames.Providers = before })
+	dnsnames.Providers = append(slices.Clone(before), dnsnames.Provider{ID: "example", Name: "Example DNS", Levels: []string{"certificates"}})
+	way := func() dnsnames.Item {
+		item, err := x.h.certDoor(ctx, "p1", "example.org", false, dnsnames.Door{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return item
+	}
+	if msg := way().Message; !strings.Contains(msg, "Cloudflare") || !strings.Contains(msg, "Example DNS") {
+		t.Errorf("missing providers: %s", msg)
+	}
+	_, err := x.h.dnsCreds.Store.InsertOne(ctx, &dnsnames.Credential{ID: "example", Name: "main", ProjectID: "p1", Provider: "example",
+		Problem: "refused", Zones: []dnsnames.Zone{{Name: "example.org"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if title := way().Title; !strings.Contains(title, "Example DNS refused DNS token main") {
+		t.Errorf("wrong provider: %s", title)
+	}
+	item, err := x.h.certDoor(ctx, "p1", "example.org", false, dnsnames.Door{Target: "proof.example.net"})
+	if err != nil || !strings.HasPrefix(item.Message, "Add the CNAME") || len(item.Values) == 0 {
+		t.Errorf("a token was offered before the CNAME: %+v, %v", item, err)
+	}
+}
+
+func TestCertificateDNSProofByName(t *testing.T) {
+	ctx := t.Context()
+	x := newCertFixture(t)
+	x.authority()
+	_, err := x.h.dnsCreds.Store.InsertOne(ctx, &dnsnames.Credential{ID: "token", Name: "main", ProjectID: "p1", Provider: "cloudflare",
+		Zones: []dnsnames.Zone{
+			{Name: "example.org", Editable: true, ProvedFor: "_acme-challenge.first.example.org"},
+			{Name: "example.net", Editable: true}, // older check without a name
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"*.first.example.org", "second.example.org", "old.example.net"}
+	items, err := x.h.certDoors(ctx, "p1", names, true)
+	if err != nil || len(items) != 3 || items[0].State != dnsnames.Ready {
+		t.Fatalf("exact proof: %+v, %v", items, err)
+	}
+	for _, item := range items[1:] {
+		if item.State != dnsnames.Waiting || item.Required || !strings.Contains(item.Title, item.ID) || strings.Contains(item.Message, "Prove writing") {
+			t.Errorf("unverified name: %+v", item)
+		}
+	}
+	if blocked, err := x.h.certInTheWay(ctx, "p1", names); err != nil || len(blocked) != 0 {
+		t.Errorf("an unverified name blocked the order: %+v, %v", blocked, err)
+	}
+}
+
 // A certificate from the form to its renewal on a site whose scheduler is off: a listener names it before it exists, a missing
 // token is a thing to do and no failure, and the token alone sets it going. Every record of the portal goes, no other does. The
 // renewal starts in the authority's window, has another key and arrives without a change of a listener.

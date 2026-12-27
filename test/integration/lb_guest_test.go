@@ -4,10 +4,14 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"strings"
+	"testing"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
 
 // lbBakedImage names, for each distribution an appliance is built from, the variable that holds the image of
@@ -73,7 +77,7 @@ func lbInit(packages ...string) []string {
 // update fails, mirror or no mirror; TestLBSingleApplianceInstalls asks once where the mirror has just answered.)
 func (g *guestAgent) mirror(ctx context.Context) string {
 	code, out, _ := g.sh(ctx, "mirror", "sh", "-c", "mkdir -p /tmp/lb-mirror-probe/partial && apt-get update -qq -o APT::Update::Error-Mode=any -o Dir::State::lists=/tmp/lb-mirror-probe 2>&1")
-	if code == 0 {
+	if code != 100 { // apt's own error; anything else, as a step whose time is over, says nothing of the mirror
 		return ""
 	}
 	return "\nmirror: apt-get update fails in the guest: the distribution's package mirror did not answer the product's install, which is not the test's doing\n" + out
@@ -88,17 +92,89 @@ func (g *guestAgent) booted(ctx context.Context) {
 			return
 		}
 		st, err := g.c.State(ctx)
-		if gone := err == nil && !st.Running; gone || time.Now().After(deadline) {
+		if gone := err == nil && !st.Running; gone || lastMinute(ctx) || time.Now().After(deadline) {
 			logs := ""
 			if r, err := g.c.Logs(ctx); err == nil {
 				b, _ := io.ReadAll(io.LimitReader(r, 1<<16))
 				logs = string(b)
 			}
-			why := "in 5 minutes"
+			why := "in the time it has (5 minutes at most)"
 			if gone {
 				why = "its command ended"
 			}
 			g.t.Fatalf("systemd did not come up in the container: %s\n%s", why, logs)
 		}
+	}
+}
+
+// steps gives each step of a test a deadline of its own. next starts a step: *ctx, which the test's calls use, ends
+// with that step's bound, so a step that hangs fails under its own name, and a slow one takes nothing from the steps
+// after it. Each step that ends is one line of the test's output, written at once: go test's own -timeout, which runs
+// no defer, still shows them. The caller defers end: for a test that failed it says what ran in the guest at that
+// moment.
+//
+// A bound is what a hang is told by, not a measure of speed: about twice, or more, what the step takes on a CPU so
+// limited that the whole test takes twice its time. A step that needs more has a cause to find first: in December
+// 2026 an install of ten minutes was a pile of 150 installs, and the one deadline of the whole test, raised once, named
+// whatever step it ran out in.
+func (g *guestAgent) steps(ctx *context.Context) (next func(name string, bound time.Duration), end func()) {
+	stop := func() {}
+	next = func(name string, bound time.Duration) {
+		stop()
+		c, cancel := context.WithTimeout(context.Background(), bound)
+		start := time.Now()
+		*ctx, stop = c, func() {
+			over := ""
+			if c.Err() != nil {
+				over = ", its bound is over"
+			}
+			g.t.Logf("step %s: %.1f s of %s%s", name, time.Since(start).Seconds(), bound, over)
+			cancel()
+		}
+	}
+	return next, func() {
+		stop()
+		if !g.t.Failed() || g.c == nil {
+			return
+		}
+		c, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_, out, stderr := g.sh(c, "steps", "sh", "-c", "ps -eo pid,ppid,etimes,stat,wchan:20,args --sort=-etimes | head -n 60; timeout 10 systemctl list-jobs --no-pager")
+		g.t.Logf("the guest when the last step failed:\n%s%s", out, stderr)
+	}
+}
+
+// lastMinute ends a loop that waits for the guest: a timer of the loop's own could outlast the step's, and a minute is
+// left for what the failure asks the guest. The push's own answer does not end it: on a context that is over it is "not
+// ready yet" as well.
+func lastMinute(ctx context.Context) bool {
+	end, bound := ctx.Deadline()
+	return bound && time.Until(end) < time.Minute
+}
+
+// No guest: the bounds themselves.
+func TestLBStepsEndTheirLoops(t *testing.T) {
+	var ctx context.Context
+	step, end := (&guestAgent{t: t}).steps(&ctx)
+	defer end()
+	step("with time left", 2*time.Minute)
+	before := ctx
+	if lastMinute(ctx) {
+		t.Fatal("a step of two minutes is in its last one at once")
+	}
+	step("over", time.Nanosecond)
+	if before.Err() == nil {
+		t.Fatal("the step before goes on")
+	}
+	ps, err := pve.NewService(pve.Config{APIURL: "http://127.0.0.1:1", TokenID: "t", Secret: "s"}, "svc", "pc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ps.PushKeepalived(ctx, "n1", 100, "", "lo"); !errors.Is(err, pve.ErrLBNotReady) || !lastMinute(ctx) {
+		t.Fatalf("a push after the step's bound: %v; the loop ends: %t", err, lastMinute(ctx))
+	}
+	step("the next one", 2*time.Minute)
+	if ctx.Err() != nil || lastMinute(ctx) {
+		t.Fatal("a step whose bound is over took the time of the next one")
 	}
 }

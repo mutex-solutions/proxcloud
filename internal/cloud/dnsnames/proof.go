@@ -14,8 +14,6 @@ import (
 // proof.go: the TXT values of a certificate's proof, written with a stored token. Which token is the one for a name is asked
 // anew for each value: tokens and what they see change between a certificate and its renewal.
 
-const refusedWriteMsg = "Cloudflare refused to change a record with this token. It may be expired or withdrawn, or lack a right. " + rightsMsg
-
 func (s *Credentials) rows(ctx context.Context, owner string) (rows []Credential, err error) {
 	return rows, s.Store.Find(ctx, pgdoc.M{"projectId": owner}, &rows, pgdoc.Sort(pgdoc.AscK("createdAt", pgdoc.KTime)))
 }
@@ -84,8 +82,12 @@ func (s *Credentials) AddTXT(ctx context.Context, owner, id, fqdn, value string)
 	}
 	_, err = driver.AddTXT(ctx, z.ZoneID, fqdn, value)
 	if no := (*refusal)(nil); errors.As(err, &no) && no.token() {
+		msg := c.ProviderName() + " refused to change a record with this token. It may be expired or withdrawn, or lack a right."
+		if c.Provider == "cloudflare" {
+			msg += " " + rightsMsg
+		}
 		// Not after somebody entered another token meanwhile.
-		if _, serr := s.Store.SetFieldsOne(ctx, pgdoc.M{"_id": c.ID, "sealed": c.Sealed}, pgdoc.M{"problem": refusedWriteMsg}, nil); serr != nil {
+		if _, serr := s.Store.SetFieldsOne(ctx, pgdoc.M{"_id": c.ID, "sealed": c.Sealed}, pgdoc.M{"problem": msg}, nil); serr != nil {
 			slog.Warn("DNS token: that it was refused is not stored", "credential", c.ID, "err", serr)
 		}
 	}

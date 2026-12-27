@@ -41,6 +41,10 @@ func TestDatabaseStorageClassOfItsOwnLocation(t *testing.T) {
 		{"names A", map[string]any{"proxmoxServiceId": "loc-a"}, false},
 		{"names B", map[string]any{"proxmoxServiceId": "loc-b"}, true},
 		{"made by A's installation, whatever it names", map[string]any{"platformInstallationId": "pi-a", "proxmoxServiceId": "loc-b"}, false},
+		// A's installation registered it, and a Remove left it to the operator, on the cluster it names since.
+		{"let go by A's installation, names B", map[string]any{"platformInstallationId": "pi-a", "platformReplaced": true, "proxmoxServiceId": "loc-b"}, true},
+		{"let go by A's installation, names A", map[string]any{"platformInstallationId": "pi-a", "platformReplaced": true, "proxmoxServiceId": "loc-a"}, false},
+		{"let go by A's installation, names none", map[string]any{"platformInstallationId": "pi-a", "platformReplaced": true}, true},
 		{"names none", map[string]any{}, true},
 		{"names one that is gone", map[string]any{"proxmoxServiceId": "gone"}, true},
 	} {

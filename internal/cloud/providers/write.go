@@ -27,6 +27,8 @@ type Writer interface {
 type WriteService struct {
 	w    Writer
 	repo *cloud.Repo
+	// LockProvider checks the store used for creation before the new row is written.
+	LockProvider func(context.Context) error
 }
 
 func NewWriteService(w Writer, repo *cloud.Repo) *WriteService {
@@ -81,7 +83,21 @@ func (s *WriteService) Create(ctx context.Context, serviceID, region, projectID,
 	default:
 		return nil, fmt.Errorf("unsupported create type %q", req.Type)
 	}
-	saved, err := s.repo.Insert(ctx, cr)
+	if s.LockProvider == nil {
+		return s.repo.Insert(ctx, cr)
+	}
+	if err := s.repo.Ensure(ctx); err != nil {
+		return nil, err
+	}
+	var saved *cloud.CloudResource
+	err := s.repo.DB().WithTx(ctx, func(ctx context.Context) error {
+		if err := s.LockProvider(ctx); err != nil {
+			return err
+		}
+		var err error
+		saved, err = s.repo.Insert(ctx, cr)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}

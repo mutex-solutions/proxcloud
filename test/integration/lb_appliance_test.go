@@ -196,8 +196,11 @@ command -v ss >/dev/null && systemctl cat haproxy.service keepalived.service >/d
 func TestLBApplianceServesWhatIsRecorded(t *testing.T) {
 	for _, image := range []string{"debian:trixie", "ubuntu:26.04"} {
 		t.Run(image, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 16*time.Minute)
-			defer cancel()
+			var ctx context.Context
+			g := &guestAgent{t: t, runs: map[int]*guestRun{}}
+			step, end := g.steps(&ctx)
+			defer end()
+			step("0 the guest boots", 6*time.Minute)
 			// The image as a cloud image has it, with systemd as PID 1 and sshd: the product installs the rest.
 			c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 				ContainerRequest: testcontainers.ContainerRequest{
@@ -212,7 +215,7 @@ func TestLBApplianceServesWhatIsRecorded(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = c.Terminate(context.Background()) })
-			g := &guestAgent{t: t, c: c, runs: map[int]*guestRun{}}
+			g.c = c
 			g.booted(ctx)
 			if got := g.run(ctx, `dpkg-query -W -f='${Package} ${Status}\n' haproxy socat keepalived iproute2 2>/dev/null | grep ' installed$' || true`); got != "" {
 				t.Fatalf("the image has what the pair's install line installs, and the line would show less:\n%s", got)
@@ -267,11 +270,30 @@ func TestLBApplianceServesWhatIsRecorded(t *testing.T) {
 			// (No ss yet: iproute2 comes with the product's install. g.run fails the test when sshd is not up.)
 			g.run(ctx, "systemctl start ssh.socket 2>/dev/null || systemctl start ssh.service; systemctl is-active ssh.service ssh.socket | grep -qx active")
 
+			step("1 the first push installs", 6*time.Minute)
 			// 1. The first push, through the product's own install line. Asked as fast as the agent answers, so the
 			// push lands as early as the ready check lets it. Every refusal while the binaries already exist is one
 			// the check of v0.11.0-rc.1 (command -v) would have let through, into dpkg's configure.
+			//
+			// Twenty pushes at once first: what a slow machine makes of one push after the other, each of which finds no
+			// package and no apt-get yet and starts the install. One of them installs. With the lines of v0.17.1 each
+			// had systemd reloaded four times, dpkg waited behind them, and on a busy machine this step never ended.
+			reloads := func() int {
+				t.Helper()
+				n, err := strconv.Atoi(g.run(ctx, "journalctl _PID=1 --no-pager | grep -cE 'Reload(ing)? requested' || true"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			reloaded := reloads()
+			var pushes sync.WaitGroup
+			for range 20 {
+				pushes.Go(func() { _ = ps.PushKeepalived(ctx, "n1", 100, keepalived, "lo") })
+			}
+			pushes.Wait()
 			early := 0
-			for deadline := time.Now().Add(15 * time.Minute); ; time.Sleep(200 * time.Millisecond) {
+			for ; ; time.Sleep(200 * time.Millisecond) {
 				err := ps.PushKeepalived(ctx, "n1", 100, keepalived, "lo")
 				if err == nil {
 					_, err = ps.PushPairHAProxy(ctx, "n1", 100, pair)
@@ -285,13 +307,19 @@ func TestLBApplianceServesWhatIsRecorded(t *testing.T) {
 				if code, _, _ := g.sh(ctx, "early", "sh", "-c", "command -v haproxy && command -v socat && command -v keepalived"); code == 0 {
 					early++
 				}
-				if time.Now().After(deadline) {
+				if lastMinute(ctx) {
 					t.Fatalf("the appliance did not become ready: %v%s", err, g.mirror(ctx))
 				}
 			}
 			t.Logf("%s; %s; refused %d times while the binaries were already there",
 				g.run(ctx, "haproxy -v | head -1"), g.run(ctx, "keepalived --version 2>&1 | head -1"), early)
 			listens("after the first push", vip+":80")
+			// Four are the install's mask of sshd, about ten the packages' own; twenty installs would make over eighty.
+			n := reloads() - reloaded
+			t.Logf("twenty pushes at once had the guest's systemd reloaded %d times", n)
+			if n > 40 {
+				t.Fatalf("more than one of twenty pushes at once installed: the guest's systemd was reloaded %d times", n)
+			}
 			// The install masked sshd: nothing listens, and nothing can start it.
 			sshOff := func(when string) {
 				t.Helper()
@@ -310,6 +338,7 @@ func TestLBApplianceServesWhatIsRecorded(t *testing.T) {
 				t.Fatalf("pushed while dpkg said %q", got)
 			}
 
+			step("2 a push during the package's start", 3*time.Minute)
 			// 2. The drill's race, held still: the package's own start has read the package's config and is not done.
 			// The control first: rc.1's apply answers 0, nothing listens, and the state read now says so.
 			g.run(ctx, lbPackageStart)
@@ -350,6 +379,7 @@ func TestLBApplianceServesWhatIsRecorded(t *testing.T) {
 			}
 			g.run(ctx, "rm /etc/systemd/system/haproxy.service.d/slow.conf && systemctl daemon-reload")
 
+			step("3 a push with a service stopped", 3*time.Minute)
 			// 3. A service stopped on a running guest: the state read says which, the same push starts it.
 			g.run(ctx, "systemctl stop haproxy")
 			if st := state(); st.HAProxy || st.Serving {
@@ -374,6 +404,7 @@ func TestLBApplianceServesWhatIsRecorded(t *testing.T) {
 				}
 			}
 
+			step("3a twenty reloads on the master", 3*time.Minute)
 			// 3a. A reload on the appliance that holds the address is no failed run of keepalived's track script
 			// (drill Q1-o1 of v0.11.1-rc.1: one failed run at the reload of a push, on the master, with "fall 2" as
 			// the only thing between a second one and the addresses moving at every push). HAProxy's master execs
@@ -386,6 +417,7 @@ func TestLBApplianceServesWhatIsRecorded(t *testing.T) {
 				return g.run(ctx, "journalctl -u keepalived --no-pager | grep -c '"+what+"' || true")
 			}
 			failedBefore, enteredBefore := journal("now returning 1"), journal("Entering")
+			reloaded = reloads()
 			g.run(ctx, `cat > /root/track-probe <<'EOF'
 #!/bin/sh
 f=0; r=0
@@ -415,6 +447,10 @@ chmod 0755 /root/track-probe && : > /root/track-probe.out && systemd-run -q --un
 			if st := state(); st.State != "MASTER" || !st.HoldsVIP || !st.Serving {
 				t.Fatalf("after 20 reloads: %+v", st)
 			}
+			// Nor does a push reload the guest's systemd: sshd was masked by the install, and no push does it again.
+			if n := reloads() - reloaded; n != 0 {
+				t.Fatalf("20 pushes reloaded the guest's systemd %d times, want none", n)
+			}
 			t.Logf("20 reloads on the master: %d runs of the track script, none failed", runs)
 			// HAProxy gone for good: the address is given up. Today's worst case is two runs a second apart; each
 			// run now takes up to 0.6 s more to fail, which delays the second one by that much.
@@ -442,6 +478,7 @@ echo $(( ($(date +%s%N) - t0) / 1000000 ))`)
 			}
 			listens("after the reloads", vip+":80")
 
+			step("4 the proof fails", 3*time.Minute)
 			// 4. The proof fails: HAProxy answers the reload and does not run the pushed file (here it is started on
 			// another one). Not applied, said why, and the file in use before is back.
 			g.run(ctx, "cp /etc/haproxy/haproxy.cfg /etc/haproxy/other.cfg && echo CONFIG=/etc/haproxy/other.cfg >> /etc/default/haproxy && systemctl restart haproxy")
@@ -462,6 +499,7 @@ echo $(( ($(date +%s%N) - t0) / 1000000 ))`)
 				t.Fatalf("health of a serving appliance: %+v %q %v", health, notLoaded, err)
 			}
 
+			step("5 members and reloads", 3*time.Minute)
 			// 5. Members and reloads (drill N3-8 of v0.11.0: 2.2 to 10.3 s of lost requests at every reload or node
 			// change). A pool of two members: one answers (a listener in the guest), one never does (its address is
 			// routed into the guest's loopback, where nobody has it: a connection to it gets no answer, as to a VM
@@ -576,6 +614,7 @@ echo $(( ($(date +%s%N) - t0) / 1000000 ))`)
 			}
 			g.run(ctx, "systemctl stop lb-test-member")
 
+			step("6 a single appliance", 3*time.Minute)
 			// 6. A single appliance's config binds every address.
 			if _, err := ps.PushHAProxy(ctx, "n1", 100, pve.RenderHAProxy(spec(80))); err != nil {
 				t.Fatalf("single appliance: %v", err)
@@ -599,6 +638,7 @@ echo $(( ($(date +%s%N) - t0) / 1000000 ))`)
 			}
 			listens("single appliance started again", "0.0.0.0:80")
 
+			step("7 the files", 3*time.Minute)
 			// 7. The agent made every file 0666 (the control); what the product left is root's, 0644, scripts 0755.
 			if err := ps.C.GuestWriteFile(ctx, "n1", 100, "/root/agent-wrote.new", "x"); err != nil {
 				t.Fatal(err)
@@ -624,11 +664,14 @@ echo $(( ($(date +%s%N) - t0) / 1000000 ))`)
 			if got := g.run(ctx, "cat /etc/keepalived/keepalived.conf; for f in /etc/sysctl.d/90-proxcloud-lb.conf /etc/systemd/system/keepalived.service.d/proxcloud.conf /usr/local/sbin/proxcloud-lb-check /usr/local/sbin/proxcloud-lb-notify; do echo $f; cat $f; done"); got != strings.TrimSpace(keepalived+pve.LBPairFilesDigest("lo")) {
 				t.Errorf("keepalived's config and support files on the guest are not the ones the product renders:\n%s", got)
 			}
-			// The notify script writes keepalived's state by a rename too: no temporary file stays beside it. HAProxy
-			// was stopped and started a moment ago (step 6), which takes keepalived through FAULT and BACKUP: it is
-			// MASTER again about 4 s after HAProxy listens, so the state is waited for and not read once.
+			// The notify script writes keepalived's state by a rename too: no temporary file stays beside it, but for one
+			// that says STOP, or nothing yet: systemd ends keepalived's processes at a stop (step 3), and on a busy machine
+			// that can meet the script of the stop before its rename (1 of 40 stops). Nobody reads that file: the state read
+			// asks systemd first.
+			// HAProxy was stopped and started a moment ago (step 6), which takes keepalived through FAULT and BACKUP: it
+			// is MASTER again about 4 s after HAProxy listens, so the state is waited for and not read once.
 			for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(500 * time.Millisecond) {
-				got := g.run(ctx, "cat /run/proxcloud-lb.state; ls /run/proxcloud-lb.state.* 2>/dev/null | wc -l")
+				got := g.run(ctx, "cat /run/proxcloud-lb.state; cat /run/proxcloud-lb.state.* 2>/dev/null | grep -cvx STOP || true")
 				if got == "MASTER\n0" {
 					break
 				}
@@ -638,6 +681,7 @@ echo $(( ($(date +%s%N) - t0) / 1000000 ))`)
 				}
 			}
 
+			step("8 a change while apt runs", 3*time.Minute)
 			// 8. A change while the image's package manager runs (drill R3-F1 and R2b-1 of v0.11.1-rc.2: Ubuntu's apt
 			// timers ran 2 to 6.5 minutes on each appliance, and every change waited for them). A process named
 			// apt-get runs, as apt-daily's does; the packages are installed. The check of v0.11.1-rc.2 says "busy"
@@ -686,6 +730,7 @@ sed -i '/^Package: haproxy$/,/^$/ s/^Status: install ok installed$/Status: insta
 			}
 			listens("after dpkg was done with haproxy", vip+":80 "+vip+":8083")
 
+			step("9 sshd over a reboot", 3*time.Minute)
 			// 9. sshd over a reboot (drill R4-o1 of v0.11.1-rc.2: with both units disabled, cloud-init started
 			// ssh.service at boot and sshd listened until the next HAProxy reload). The control is what v0.11.1-rc.2
 			// did, a disable: the unit starts for whoever asks. Then any push of the product's masks it again, which
@@ -704,7 +749,7 @@ sed -i '/^Package: haproxy$/,/^$/ s/^Status: install ok installed$/Status: insta
 			if err := c.Start(ctx); err != nil {
 				t.Fatal(err)
 			}
-			for deadline := time.Now().Add(5 * time.Minute); ; time.Sleep(2 * time.Second) {
+			for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(2 * time.Second) {
 				if code, out, _ := g.sh(ctx, "reboot", "systemctl", "is-system-running"); code == 0 || strings.TrimSpace(out) == "degraded" {
 					break
 				}
@@ -723,6 +768,7 @@ sed -i '/^Package: haproxy$/,/^$/ s/^Status: install ok installed$/Status: insta
 				}
 			}
 
+			step("10 the UDP service installs", 6*time.Minute)
 			// 10. The install line of the first UDP listener: nftables, which the image lacks
 			// (every other UDP test runs on the baked image, where it is in). The appliance serves when the line
 			// runs, so it names nftables alone and upgrades nothing: HAProxy and keepalived keep their processes,
@@ -740,12 +786,12 @@ sed -i '/^Package: haproxy$/,/^$/ s/^Status: install ok installed$/Status: insta
 				Pools: []pve.LBPool{{Name: "udp", Protocol: "udp", Algorithm: "roundrobin",
 					Members: []pve.LBMember{{ServerID: "101", Port: 5000, Weight: 1, Address: "10.0.0.11"}}}},
 			}, []string{vip})
-			for deadline := time.Now().Add(8 * time.Minute); ; time.Sleep(time.Second) {
+			for ; ; time.Sleep(time.Second) {
 				err := ps.PushLVS(ctx, "n1", 100, lvs, "eth0")
 				if !errors.Is(err, pve.ErrLBNotReady) {
 					break
 				}
-				if time.Now().After(deadline) {
+				if lastMinute(ctx) {
 					t.Fatalf("the UDP service's install did not end: %v%s", err, g.mirror(ctx))
 				}
 			}

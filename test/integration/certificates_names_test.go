@@ -559,9 +559,42 @@ func TestATokenBesideTheNamesEngine(t *testing.T) {
 		t.Fatalf("no other way is offered: %+v", it)
 	}
 	target := it.Values[2].Value
-	if code, out := remove(); code != http.StatusConflict || !strings.Contains(out, "is renewed with this token") || !strings.Contains(out, "_acme-challenge."+certHosted+" CNAME "+target) {
+	code, out = remove()
+	if code != http.StatusConflict || !strings.Contains(out, "is renewed with this token") || !strings.Contains(out, "_acme-challenge."+certHosted+" CNAME "+target) {
 		t.Fatalf("the token goes: %d %s", code, out)
 	}
+	for _, msg := range []string{it.Message, out} {
+		if !strings.Contains(msg, "this name no longer needs the token") || !strings.Contains(msg, "only if no other name or connected zone uses it") {
+			t.Errorf("a CNAME frees only this name: %s", msg)
+		}
+	}
+
+	// Both checks succeed, but the token keeps only the last proof in this zone.
+	const other = "other.example.org"
+	for _, name := range []string{other, certHosted} {
+		if _, check, err := f.creds.Check(t.Context(), "pb", cred, name); err != nil || !check.OK {
+			t.Fatalf("proof for %s: %+v %v", name, check, err)
+		}
+	}
+	if first := f.check(sbxB, "pb", other)[0]; first.State != dnsnames.Waiting || first.Required || !strings.Contains(first.Title, "No saved proof that DNS token main can write to _acme-challenge."+other) {
+		t.Errorf("earlier successful check: %+v", first)
+	}
+
+	// A record conflict disproves a previous check at that name alone, not the token's right to write in the zone.
+	for _, tc := range []struct{ name, want string }{{other, dnsnames.Ready}, {certHosted, dnsnames.Waiting}} {
+		f.cf.Set(func(s *cftest.Server) {
+			s.Records["z1"] = append(s.Records["z1"], cftest.Record{ID: tc.name, Type: "CNAME", Name: "_acme-challenge." + tc.name, Content: "proofs.example.edu", TTL: 60})
+		})
+		c, check, err := f.creds.Check(t.Context(), "pb", cred, tc.name)
+		if err != nil || check.OK || !strings.Contains(check.Message, "CNAME") || !c.Holding(certHosted).Editable {
+			t.Fatalf("conflict at %s: %+v %v", tc.name, check, err)
+		}
+		it := f.check(sbxB, "pb", certHosted)[0]
+		if it.State != tc.want || it.State == dnsnames.Waiting && it.Required {
+			t.Errorf("proof after conflict at %s: %+v", tc.name, it)
+		}
+	}
+
 	f.set(func() { f.public["_acme-challenge."+certHosted] = "proofs.example.edu" })
 	if it := f.check(sbxB, "pb", certHosted)[0]; it.Kind != "dns-token" || !strings.Contains(it.Message, "leads to proofs.example.edu") || it.Values[2].Value != target {
 		t.Errorf("another record: %+v", it)

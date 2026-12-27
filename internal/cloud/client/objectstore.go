@@ -11,7 +11,8 @@ import (
 )
 
 // objectstore.go = what every object-store backend implements. A bucket's externalId == the bucket name.
-// Bucket data = {bucketName, objectCount, sizeInGb, sizeInBytes, quotaBytes?, storageBackend, usageUnknown?, pastUsage?}.
+// Bucket data = {bucketName, objectCount, sizeInGb, sizeInBytes, quotaBytes?, storageBackend, pastUsage?, usageCountedAt?},
+// KeepLastUsage resolves usageUnknown, quotaUnknown and usageIfOlder against the previous row.
 
 // objectBackend is the bucket surface. cephBackend talks to RGW; rustfsBackend reuses its plain-S3 data plane
 // and replaces everything RGW does through Admin Ops or bucket ownership (users, quota, usage, ownership).
@@ -183,7 +184,35 @@ func usageNumber(v any) float64 {
 	return 0
 }
 
+// keepUnknownUsage gives fresh the figures that hold for this row. The row's usageCountedAt is when the store last counted the
+// bucket, by the store's clock. After its last start: what the store adds up since is right, and fresh stays as it is.
+// Before it: the store adds to an old count, and usageIfOlder holds until it has counted the bucket again (rustfsUsage).
 func keepUnknownUsage(old, fresh map[string]any) {
+	if unknown, _ := fresh["quotaUnknown"].(bool); unknown {
+		delete(fresh, "quotaUnknown")
+		if quota, ok := old["quotaBytes"]; ok {
+			fresh["quotaBytes"] = quota
+		}
+	}
+	if fresh["storageBackend"] == BackendRustFS && fresh["usageCountedAt"] == nil && old["usageCountedAt"] != nil {
+		fresh["usageCountedAt"] = old["usageCountedAt"]
+	}
+	if older, ok := fresh["usageIfOlder"].(map[string]any); ok {
+		delete(fresh, "usageIfOlder")
+		counted := usageNumber(fresh["usageCountedAt"])
+		if counted == 0 {
+			// For an old row the store's last completed scan can show a restart, but it
+			// does not certify this bucket. Never save it as the bucket's count.
+			counted = usageNumber(older["last"])
+		}
+		if counted > 0 && counted <= usageNumber(older["than"]) {
+			for _, k := range []string{"objectCount", "sizeInBytes", "sizeInGb", "usageUnknown"} {
+				if v, ok := older[k]; ok {
+					fresh[k] = v
+				}
+			}
+		}
+	}
 	if unknown, _ := fresh["usageUnknown"].(bool); !unknown {
 		return
 	}
@@ -191,11 +220,8 @@ func keepUnknownUsage(old, fresh map[string]any) {
 	for _, k := range []string{"objectCount", "sizeInBytes", "sizeInGb"} {
 		if v, ok := old[k]; ok {
 			fresh[k] = v
-		}
-	}
-	if _, has := fresh["quotaBytes"]; !has {
-		if v, ok := old["quotaBytes"]; ok {
-			fresh["quotaBytes"] = v
+		} else {
+			delete(fresh, k)
 		}
 	}
 }

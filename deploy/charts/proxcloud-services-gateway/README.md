@@ -1,6 +1,6 @@
 # Managed-services gateway: S3
 
-Chart 0.4.1 is **off by default**. `enabled: false` renders no objects. A tag `proxcloud-services-gateway-v<version>`
+Chart 0.4.2 is **off by default**. `enabled: false` renders no objects. A tag `proxcloud-services-gateway-v<version>`
 publishes it via `.github/workflows/helm.yml` to the same OCI repository as the other charts. The platform BOM pins one
 published version, and a run enables it with `spec.objectStore`. Installing the chart by hand is not supported.
 
@@ -85,6 +85,9 @@ checks its listener, not S3 availability.
 - `s3.maxBodyBytes` (1–1,073,741,824; default 64 MiB) bounds **each request**, including multipart parts. Use multipart
   for larger objects. Upgrades are refused. Timeouts are 10 s for headers and keep-alive, 5 s for connection and queue,
   60 s for client/server inactivity (not total upload duration).
+- From chart 0.4.2, a bodyless GET or HEAD of one object gets a second try if the store closes without answering
+  or sends no bytes for 12 s. Only `versionId`, `partNumber`, `response-*` and `X-Amz-*` may appear in the query.
+  The second try and pauses during a download keep the 60 s timeout. No HTTP status triggers a retry.
 - An upload states its size in one of two ways ([Chunked uploads](#chunked-uploads)): one Content-Length, even for
   zero bytes, or, for a PUT, `Transfer-Encoding: chunked` with a `STREAMING-*` payload and one
   `x-amz-decoded-content-length`. The second is what current AWS CLIs and SDKs send by default; chart 0.3.1 and older
@@ -102,7 +105,7 @@ checks its listener, not S3 availability.
 ## Pages from buckets
 
 All buckets of all customers share one host below the site's domain, so a page in a bucket could plant a cookie for that
-domain. With `s3.pagesWithoutCookies: true` the backend `tenant_s3` sets `Content-Security-Policy: sandbox allow-scripts
+domain. With `s3.pagesWithoutCookies: true` the frontend `tenant_https` sets `Content-Security-Policy: sandbox allow-scripts
 allow-forms allow-popups allow-downloads` on the store's answers, in place of one the store sent. A browser gives such a
 page no cookies and no storage.
 
@@ -159,7 +162,7 @@ helm lint --strict deploy/charts/proxcloud-services-gateway
 helm template review deploy/charts/proxcloud-services-gateway  # no manifests
 python3 -B deploy/charts/proxcloud-services-gateway/tests/test_render.py -v
 go test ./internal/platformlife -run '^TestServicesGateway'
-# With Docker and boto3: the rendered config on the pinned images, about 105 s and the pull of a browser image.
+# With Docker and boto3: the rendered config on the pinned images, about three minutes plus image pulls.
 python3 -B deploy/charts/proxcloud-services-gateway/tests/test_runtime.py -v
 ```
 
@@ -171,7 +174,8 @@ and the reload sidecar. They pull no image and send no request.
 `test_runtime.py` starts the rendered config on the chart's HAProxy image in front of the RustFS image of the platform
 BOM. It uploads with boto3 on its default settings (single, multipart, a pipe, zero bytes, the largest request), and
 sends over raw sockets what no client does: ambiguous framing, wrong sizes, endless bodies and checksums that do not
-match. It also stops a gateway in the middle of a slow upload, which must finish, and opens pages from a bucket in Chromium
+match. A test store counts requests while it delays headers and pauses mid-download. The suite also stops a gateway
+in the middle of a slow upload, which must finish, and opens pages from a bucket in Chromium
 (Playwright's image, pinned by digest), with `pagesWithoutCookies` and without it. CI runs both on a pull request that changes a chart or the BOM, so a new pin of either image is held to the
 same checks.
 

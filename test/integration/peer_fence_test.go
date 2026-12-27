@@ -227,6 +227,12 @@ func TestPeerFenceInstallation(t *testing.T) {
 	if got := rig.peerCall(t, "GET", "service/"+second+"/peer-fence", ""); !strings.Contains(fmt.Sprint(got["warnings"]), "stage 60") {
 		t.Errorf("no registration warning: %v", got)
 	}
+	if _, err := rig.db.C("externalService").SetByID(ctx, "kube", pgdoc.M{"config.platformInstallationId": "pi-old", "config.platformReplaced": true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := rig.peerCall(t, "GET", "service/"+second+"/peer-fence", ""); !strings.Contains(fmt.Sprint(got["warnings"]), "stage 60") {
+		t.Errorf("no registration warning for a kept provider: %v", got)
+	}
 	rig.peerCall(t, "PUT", "service/"+first, `{"config":{"installerNetwork":{"platformCidrs":["192.0.2.32/28"],"loadBalancers":["198.51.100.1-198.51.100.8"]}}}`)
 	if got := read(); strings.Contains(fmt.Sprint(got["proposed"]), "198.51.100.3/32") || !strings.Contains(fmt.Sprint(got["warnings"]), "load balancer range") {
 		t.Errorf("installer load balancer: %v", got)
