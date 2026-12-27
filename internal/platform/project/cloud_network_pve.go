@@ -198,9 +198,9 @@ func (h *Handler) pveCreateNetwork(w http.ResponseWriter, r *http.Request, u *us
 		Type: cloud.TypeNetwork, ExternalID: result.Vnet,
 		Data: pve.NetworkData(result.Vnet, name, zone.Key, map[string]any{
 			"cidr": result.CIDR, "gateway": result.Gateway, "snat": snat, "dhcp": dhcp,
-			"subnets": []any{result.CIDR},
+			"staticPool": !zoneDHCP, "subnets": []any{result.CIDR},
 			// The Subnets tab reads this. The sync writes it too (pve.SubnetDetail), but a site may run without one.
-			"subnetDetails": []any{map[string]any{"cidr": result.CIDR, "gateway": result.Gateway, "snat": snat}},
+			"subnetDetails": []any{map[string]any{"cidr": result.CIDR, "gateway": result.Gateway, "snat": snat, "staticPool": !zoneDHCP}},
 		}),
 		CreatedAt: &now, UpdatedAt: &now,
 		Info: &cloud.Info{CreatedAt: &now, UpdatedAt: &now},
@@ -236,15 +236,6 @@ func (h *Handler) pveDeleteNetwork(ctx context.Context, w http.ResponseWriter, e
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox client not ready")
 		return false
 	}
-	inUse, uerr := ps.VnetInUse(ctx, proj.ID, cr.ExternalID)
-	if uerr != nil {
-		h.fail(w, pveVolumeErr(uerr))
-		return false
-	}
-	if inUse {
-		httpx.Err(w, http.StatusConflict, http.StatusConflict, "Network is in use by a server")
-		return false
-	}
 	if h.publicIPs != nil {
 		rows, err := h.publicIPs.InNetwork(ctx, es.ID, cr.ExternalID)
 		if err != nil {
@@ -263,6 +254,17 @@ func (h *Handler) pveDeleteNetwork(ctx context.Context, w http.ResponseWriter, e
 	}
 	netCfg := es.PVENetworkConfig()
 	return h.withSDNLock(ctx, w, ps, func() error {
+		if err := h.checkMigrationNetwork(ctx, es.ID, cr.ExternalID); err != nil {
+			return err
+		}
+		// A handover that just released its hold is visible in the project pool.
+		inUse, err := ps.VnetInUse(ctx, proj.ID, cr.ExternalID)
+		if err != nil {
+			return pveVolumeErr(err)
+		}
+		if inUse {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, "Network is in use by a server")
+		}
 		// A freed CIDR may be carved for another tenant next, so no export may still list it.
 		return h.withShareAccessRevoked(ctx, proj.ID, networkCIDRs(cr), func() error {
 			if err := ps.DeleteNetwork(ctx, proj.ID, cr.ExternalID); err != nil {
@@ -473,6 +475,10 @@ func (h *Handler) pvePublicNetworkAction(w http.ResponseWriter, r *http.Request,
 		httpx.OK(w, map[string]any{"result": map[string]any{"rebootRequired": true}})
 		return true
 	}
+	if pve.HasTag(vm.Tags, pve.TagMoved) {
+		httpx.Err(w, http.StatusConflict, http.StatusConflict, "An imported server has no cloud-init drive for a public network. Use a load balancer instead")
+		return true
+	}
 	netID := strAny(data["networkId"])
 	pn := pveAllowedPublicNetwork(es, proj, netID)
 	if pn == nil {
@@ -624,19 +630,6 @@ func (h *Handler) pveSubnetAction(w http.ResponseWriter, r *http.Request, u *use
 	}
 	netCfg := es.PVENetworkConfig()
 	cidr := strAny(data["cidr"])
-	if action == "REMOVE_SUBNET" {
-		held, err := h.publicIPs.InNetwork(ctx, es.ID, cr.ExternalID)
-		if err != nil {
-			h.fail(w, err)
-			return true
-		}
-		for _, row := range held {
-			if pve.SubnetHolds(cidr, row.IP) {
-				httpx.Err(w, http.StatusConflict, http.StatusConflict, "Subnet "+cidr+" is in use by server "+row.ServerID)
-				return true
-			}
-		}
-	}
 	// The network's zone decides what a subnet can have (pveNetFlags). A project's EVPN zone is not among the provider's
 	// zones: kind "", so SNAT as before.
 	net, _ := cr.Data["network"].(map[string]any)
@@ -668,6 +661,16 @@ func (h *Handler) pveSubnetAction(w http.ResponseWriter, r *http.Request, u *use
 				return pveVolumeErr(err)
 			}
 		case "REMOVE_SUBNET":
+			// Check under the same lock as a migration reserving its address.
+			held, err := h.publicIPs.InNetwork(ctx, es.ID, cr.ExternalID)
+			if err != nil {
+				return err
+			}
+			for _, row := range held {
+				if pve.SubnetHolds(cidr, row.IP) {
+					return httpx.NewError(http.StatusConflict, http.StatusConflict, "Subnet "+cidr+" is in use by server "+row.ServerID)
+				}
+			}
 			// Off the exports first, and the row follows inside the lock: a freed CIDR may be carved for
 			// another tenant next.
 			return h.withShareAccessRevoked(ctx, proj.ID, []string{cidr}, func() error {

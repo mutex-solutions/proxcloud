@@ -13,10 +13,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/metrics"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/providers"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
+	"github.com/mutex-solutions/proxcloud/internal/platform/pveflavor"
+	"github.com/mutex-solutions/proxcloud/pkg/billingapi"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -38,6 +44,14 @@ type migrationFake struct {
 	ctime                                 int
 	failPool, running, startOnSpace       bool
 	shared                                int
+
+	starts, moves, configs, moveStatus, puts        int
+	peer                                            *pve.ClusterResource
+	group, secure, refuseStart, loseStart, loseMove bool
+	noFirewall, otherVnet, dhcp, interruptStart     bool
+	stagingDown, delayStart                         bool
+	projectPoolErr                                  *pve.APIError
+	filter                                          string
 
 	fault, command                       string
 	consumed                             bool
@@ -97,17 +111,204 @@ func (f *migrationFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/cluster/nextid":
 		reply("101")
 	case p == "/pools/proxcloud-migration":
-		if f.failPool {
-			if m, err := f.h.Migration(r.Context(), f.id); err == nil && m.VM.Task.Action == "create" {
+		if f.failPool || f.interruptStart {
+			if m, err := f.h.Migration(r.Context(), f.id); err == nil && (f.failPool && m.VM.Task.Action == "create" || f.interruptStart && m.VM.Task.Action == "start") {
 				w.WriteHeader(503)
 				return
 			}
 		}
 		pool := pve.PoolInfo{PoolID: "proxcloud-migration", Comment: "ProxCloud migration pool " + migrationPoolID, Members: []pve.PoolMember{}}
-		if f.cfg != nil {
+		if f.cfg != nil && f.moves == 0 {
 			pool.Members = append(pool.Members, pve.PoolMember{ID: "qemu/101", VMID: 101, Type: "qemu", Node: "n"})
 		}
 		reply(pool)
+	case p == "/pools/pc-p":
+		if e := f.projectPoolErr; e != nil {
+			w.WriteHeader(e.Status)
+			_ = json.NewEncoder(w).Encode(map[string]any{"errors": e.Errors})
+			return
+		}
+		pool := pve.PoolInfo{PoolID: "pc-p", Members: []pve.PoolMember{}}
+		if f.peer != nil {
+			pool.Members = append(pool.Members, pve.PoolMember{ID: f.peer.ID, VMID: f.peer.VMID, Type: "qemu", Node: f.peer.Node})
+		}
+		if f.moves > 0 && f.cfg != nil {
+			pool.Members = append(pool.Members, pve.PoolMember{ID: "qemu/101", VMID: 101, Type: "qemu", Node: "n"})
+		}
+		reply(pool)
+	case p == "/cluster/sdn/vnets":
+		owner := "p"
+		if f.otherVnet {
+			owner = "other"
+		}
+		reply([]pve.SDNVnet{{Vnet: "private", Zone: "z", Alias: "st:" + owner + ":test"}})
+	case p == "/cluster/sdn/zones":
+		z := pve.SDNZone{Zone: "z"}
+		if f.dhcp {
+			z.DHCP = "dnsmasq"
+		}
+		reply([]pve.SDNZone{z})
+	case p == "/cluster/sdn/vnets/private/subnets":
+		sub := pve.SDNSubnet{Subnet: "z-test", CIDR: "192.0.2.0/24", Gateway: "192.0.2.1"}
+		other := pve.SDNSubnet{Subnet: "z-other", CIDR: "198.51.100.0/24", Gateway: "198.51.100.1"}
+		switch f.fault {
+		case "no subnet":
+			reply([]pve.SDNSubnet{})
+			return
+		case "other subnet":
+			sub = other
+		case "prefix":
+			sub.CIDR = "192.0.2.0/25"
+		case "no usable hosts":
+			sub.CIDR, sub.Gateway = "192.0.2.20/31", "192.0.2.21"
+		case "gateway":
+			sub.Gateway = "192.0.2.2"
+		case "second subnet":
+			reply([]pve.SDNSubnet{other, sub})
+			return
+		}
+		reply([]pve.SDNSubnet{sub})
+	case p == "/nodes":
+		nodes := []pve.Node{{Node: "n", Status: "online"}}
+		if f.stagingDown {
+			nodes[0].Status = "offline"
+		}
+		if f.peer != nil {
+			nodes = append(nodes, pve.Node{Node: f.peer.Node, Status: "online"})
+		}
+		reply(nodes)
+	case p == "/cluster/replication" || p == "/cluster/ha/resources":
+		reply([]any{})
+	case p == "/cluster/firewall/options":
+		on := 1
+		if f.noFirewall {
+			on = 0
+		}
+		reply(map[string]int{"enable": on})
+	case p == "/nodes/n/firewall/options":
+		reply(map[string]int{"nftables": 1})
+	case p == "/cluster/resources":
+		pool := "proxcloud-migration"
+		if f.moves > 0 {
+			pool = "pc-p"
+		}
+		page := []pve.ClusterResource{{VMID: 101, ID: "qemu/101", Type: "qemu", Node: "n", Pool: pool, Name: f.cfg.Str("name"), Tags: f.cfg.Str("tags"), Status: "running", MaxCPU: 2, MaxMem: 2048 << 20, MaxDisk: 4 << 30}}
+		if f.moves > 0 && f.cfg == nil {
+			page = []pve.ClusterResource{}
+		}
+		if f.peer != nil {
+			page = append(page, *f.peer)
+		}
+		reply(page)
+	case p == "/access/permissions":
+		reply(map[string]any{r.Form.Get("path"): map[string]int{"VM.Audit": 1, "Sys.Audit": 1}})
+	case p == "/cluster/status":
+		nodes := []any{map[string]any{"type": "node", "name": "n", "online": 1}}
+		if f.peer != nil {
+			nodes = append(nodes, map[string]any{"type": "node", "name": f.peer.Node, "online": 1})
+		}
+		reply(nodes)
+	case p == "/nodes/other/qemu/102/config" && f.peer != nil:
+		reply(pve.VMConfig{"name": f.peer.Name, "tags": f.peer.Tags, "smbios1": "uuid=" + migrationPoolID, "digest": "d"})
+	case p == "/nodes/other/qemu/102/pending":
+		reply([]any{})
+	case p == "/cluster/firewall/groups":
+		reply([]pve.FirewallGroup{{Group: "g", Comment: "st:p:default"}})
+	case p == "/cluster/firewall/groups/g" || p == "/cluster/firewall/ipset":
+		reply([]any{})
+	case strings.HasPrefix(p, "/nodes/n/qemu/101/firewall/"):
+		if f.running || f.moves > 0 {
+			f.t.Error("changed firewall after start")
+		}
+		if r.Method == "GET" {
+			reply([]any{})
+			return
+		}
+		if r.Form.Get("action") == "g" {
+			f.group = true
+		}
+		if r.Form.Get("enable") == "1" && r.Form.Get("policy_in") == "DROP" && r.Form.Get("ipfilter") == "1" {
+			f.secure = true
+		}
+		if strings.HasSuffix(p, "/ipfilter-net0") {
+			f.filter = r.Form.Get("cidr")
+		}
+		reply(nil)
+	case p == "/nodes/n/qemu/101/agent/network-get-interfaces":
+		reply(map[string]any{"result": []any{}})
+	case p == "/nodes/n/qemu/101/config" && r.Method == "POST" && r.Form.Has("name"):
+		m := intent("configure")
+		nic := "virtio"
+		mac := "02:00:00:00:00:01"
+		if n := m.Repair.Network; n != nil {
+			nic += "=" + n.MAC
+			if f.fault != "wrong MAC" {
+				mac = strings.ToUpper(n.MAC)
+			}
+		}
+		if f.running || f.moves > 0 || !pve.HasTag(r.Form.Get("tags"), m.VM.Tag) || r.Form.Get("digest") != "d" || r.Form.Get("net0") != nic+",bridge=private,firewall=1" {
+			f.t.Error("bad configure", r.Form)
+		}
+		for k := range r.Form {
+			f.cfg[k] = r.Form.Get(k)
+		}
+		f.cfg["net0"] = "virtio=" + mac + ",bridge=private,firewall=1"
+		f.configs++
+		reply("UPID:n:b:2:3:qmconfig:101:u:")
+	case p == "/nodes/n/qemu/101/status/start" && r.Method == "POST" && f.cfg.Str("boot") != "order=ide2":
+		m := intent("start")
+		if f.moves != 0 || !f.secure || !f.group || f.filter != m.Address.IP+"/32" || m.ServerID != "" || f.cfg.Str("boot") != "order=virtio0" {
+			f.t.Error("start without staging checks")
+		}
+		if row, err := f.h.cloud.FindByServiceIDAndExternalID(r.Context(), "svc", "101"); err != nil || row != nil {
+			f.t.Error("row before start", row, err)
+		}
+		f.starts++
+		if f.refuseStart {
+			w.WriteHeader(403)
+			return
+		}
+		f.running = !f.delayStart
+		if f.loseStart || f.delayStart {
+			w.WriteHeader(502)
+			return
+		}
+		reply("UPID:n:c:2:3:qmstart:101:u:")
+	case p == "/pools" && r.Method == "PUT":
+		m, err := f.h.Migration(r.Context(), f.id)
+		if err != nil || m.ServerID == "" || m.VM.ProjectPool != "pc-p" || r.Form.Get("poolid") != "pc-p" || r.Form.Get("allow-move") != "1" || r.Form.Get("vms") != "101" {
+			f.t.Error("move before row", m, err)
+		}
+		if row, err := f.h.cloud.FindByServiceIDAndExternalID(r.Context(), "svc", "101"); err != nil || row == nil || row.ID != m.ServerID {
+			f.t.Error("missing row before pool move", row, err)
+		}
+		f.puts++
+		if f.moveStatus != 0 && !f.loseMove {
+			// A disable must not pass the final check and start its suspension walk here.
+			var unlocked bool
+			if err := f.h.migrations.DB().Pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM project WHERE id='p' FOR UPDATE SKIP LOCKED)`).Scan(&unlocked); err != nil || unlocked {
+				f.t.Error("project not locked across move", err)
+			}
+			w.WriteHeader(f.moveStatus)
+			return
+		}
+		f.moves++
+		if f.loseMove {
+			f.running = false
+			if f.moveStatus != 0 {
+				w.WriteHeader(f.moveStatus)
+				return
+			}
+			w.WriteHeader(502)
+			return
+		}
+		reply(nil)
+	case p == "/nodes/n/qemu/101/config" && r.Method == "PUT":
+		if f.moves != 1 || r.Form.Get("digest") != "d" || !pve.HasTag(r.Form.Get("tags"), pve.TagMoved) {
+			f.t.Error("unexpected handover edit", r.Form)
+		}
+		f.cfg["tags"] = r.Form.Get("tags")
+		reply(nil)
 	case p == "/nodes/n/qemu" && r.Method == "POST":
 		m := intent("create")
 		if r.Form.Has("tags") {
@@ -126,15 +327,19 @@ func (f *migrationFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.cfg = pve.VMConfig{"digest": "d", "smbios1": r.Form.Get("smbios1"), "name": r.Form.Get("name"), "tags": r.Form.Get("tags")}
 		reply("UPID:n:1:2:3:qmcreate:101:u:")
 	case p == "/nodes/n/qemu/101/config" && r.Method == "GET":
+		if f.stagingDown {
+			w.WriteHeader(503)
+			return
+		}
 		reply(f.cfg)
 	case p == "/nodes/n/qemu/101/pending":
 		reply([]any{})
 	case p == "/nodes/n/qemu/101/status/current":
 		if f.running {
-			reply(pve.VMStatus{Status: "running"})
+			reply(pve.VMStatus{Status: "running", Tags: f.cfg.Str("tags")})
 			return
 		}
-		reply(pve.VMStatus{Status: "stopped"})
+		reply(pve.VMStatus{Status: "stopped", Tags: f.cfg.Str("tags")})
 	case p == "/nodes/n/qemu/101/config" && r.Method == "POST":
 		if r.Form.Has("tags") {
 			m := intent("tag")
@@ -212,6 +417,10 @@ func (f *migrationFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if f.running || f.cfg.Str("net0") != "" || f.cfg.Str("boot") != "order=ide2" || f.cfg.Str("ide2") != "files:iso/tools.iso,media=cdrom" || f.cfg.Int("agent") != 1 || f.cfg.Int("memory") != 4096 || f.cfg.Int("cores") != 2 || f.cfg.Str("vga") != "std" {
 			f.t.Errorf("unexpected boot: %v", f.cfg)
+		}
+		if f.fault == "refuse tool start" {
+			w.WriteHeader(http.StatusForbidden)
+			return
 		}
 		f.running = true
 		f.boots++
@@ -332,6 +541,14 @@ func (f *migrationFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		reply(pve.TaskStatus{Status: "stopped", ExitStatus: "OK"})
+	case p == "/nodes/n/qemu/101" && r.Method == "DELETE" && f.moves == 1:
+		m, err := f.h.Migration(r.Context(), f.id)
+		if err != nil || !m.VM.HandedOver || f.running {
+			f.t.Error("tenant delete before durable handover", m, err)
+		}
+		f.cfg = nil
+		f.deletes++
+		reply("UPID:n:1:2:3:qmdestroy:101:u:")
 	case p == "/nodes/n/qemu/101" && r.Method == "DELETE":
 		m := intent("remove")
 		if f.running || f.cfg == nil || f.cfg.Str("smbios1") != "uuid="+m.VM.UUID || r.Form.Has("destroy-unreferenced-disks") || f.hold {
@@ -359,6 +576,8 @@ func TestMigrationJob(t *testing.T) {
 		h := serverJobHandler(ctx, t, db, jobs, ts.URL)
 		ps, _ := h.pveFor(nil)
 		ps.FirewallLock = lock.New(db).Hold
+		h.SetSDNLock(lock.New(db))
+		h.SetPVEFlavors(pveflavor.New(db))
 		return h
 	}
 	req := MigrationRequest{ServiceID: "svc", ProjectID: "p", Node: "n", Storage: "data", Disks: []string{"files:import/a.raw"}}
@@ -412,7 +631,7 @@ func TestMigrationJob(t *testing.T) {
 			if m.State == state {
 				return
 			}
-			if m.State == "ready" || m.State == "cancelled" || m.State == "attention" {
+			if m.State == "ready" || m.State == "cancelled" || m.State == "attention" || m.State == "live" {
 				break
 			}
 			if err := step(t); err != nil {
@@ -543,6 +762,10 @@ func TestMigrationJob(t *testing.T) {
 		start(t, req)
 		advance(t, "ready")
 		disable(t)
+		rows, err := h.Migrations(ctx)
+		if err != nil || len(rows) != 1 || !rows[0].ProviderDisabled || rows[0].ProjectInactive || rows[0].State != "ready" || rows[0].Revision != m.Revision {
+			t.Fatalf("disabled provider: %+v, %v", rows, err)
+		}
 		action(t, false)
 		advance(t, "cancelled")
 		if held, err := h.pveReserved(ctx, "p", "svc"); err != nil || held.Servers != 0 || held.DiskGb != 0 || f.deletes != 1 {
@@ -827,7 +1050,707 @@ func TestMigrationJob(t *testing.T) {
 		})
 	}
 
+	if err := h.pveFlavors.Save(ctx, &pveflavor.Flavor{Slug: "small", VCPUs: 2, RAMMb: 2048, DiskGb: 4, Active: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.cloud.Insert(ctx, &cloud.CloudResource{ServiceID: "svc", ProjectID: "p", ExternalID: "private", Type: cloud.TypeNetwork, Data: pve.NetworkData("private", "test", "z", nil)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.publicIPs.col.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ready := func(t *testing.T) GoLiveRequest {
+		t.Helper()
+		sql(t, `TRUNCATE "pvePublicIp"; DELETE FROM "cloudResource" WHERE doc->>'type' != 'NETWORK'`)
+		start(t, req)
+		advance(t, "copying")
+		want := "copy"
+		if m.Repair.ISO != "" {
+			advance(t, "repairing")
+			want = "tool-remove"
+		}
+		advance(t, "ready")
+		if m.VM.Task.Action != want || m.VM.Task.Result != "ok" {
+			t.Fatal(m.VM.Task)
+		}
+		return GoLiveRequest{ID: m.ID, Revision: m.Revision, ProjectID: "p", Name: "demo", FlavorID: "small", NetworkID: "private"}
+	}
+	reg := map[string]billingresource.Provider{cloud.TypeServer: billingresource.NewServerProvider(metrics.NewRepo(db)), cloud.TypeVolume: billingresource.NewVolumeProvider()}
+	bills := func(t *testing.T, count int) {
+		t.Helper()
+		rows, err := billingresource.GetBillingResources(ctx, h.cloud, reg, "p", "svc", billingapi.BillingContext{})
+		if err != nil || len(rows) != count {
+			t.Fatalf("bills: %+v %v, want %d", rows, err, count)
+		}
+		for _, b := range rows {
+			row, err := h.cloud.FindByID(ctx, b.ResourceID)
+			if err != nil || row == nil || row.CreatedAt == nil || !row.CreatedAt.After(m.CreatedAt) || b.CreatedAt == nil || !b.CreatedAt.Equal(*row.CreatedAt) || b.NotEligibleForBilling {
+				t.Fatalf("bill did not begin at row: %+v %+v %v", row, b, err)
+			}
+		}
+	}
+	goLive := func(t *testing.T, q GoLiveRequest) {
+		t.Helper()
+		var err error
+		m, err = h.GoLiveMigration(ctx, q)
+		if err != nil || m.State != "going-live" || m.Address == nil {
+			t.Fatalf("go live: %+v %v", m, err)
+		}
+		expectHTTP(t, h.checkMigrationNetwork(ctx, "svc", "private"), 409)
+		_, cancelErr := h.MigrationAction(ctx, m.ID, m.Revision, false)
+		expectHTTP(t, cancelErr, 409)
+		disk := 4 * len(m.Disks)
+		if m.Firmware == "uefi" {
+			disk++
+		}
+		if u, err := h.pveQuotaUsage(ctx, "p", "svc"); err != nil || u.Servers != 1 || u.VCPUs != 2 || u.RAMMb != 2048 || u.DiskGb != disk {
+			t.Fatal(u, err)
+		}
+		bills(t, 0)
+	}
+	live := func(t *testing.T, starts int) {
+		t.Helper()
+		advance(t, "live")
+		if !m.VM.HandedOver || f.starts != starts || f.moves != 1 || f.configs != 1 || f.deletes != 0 || pve.HasTag(f.cfg.Str("tags"), m.VM.Tag) {
+			t.Fatalf("starts=%d moves=%d configs=%d deletes=%d: %+v", f.starts, f.moves, f.configs, f.deletes, m)
+		}
+		if rows, err := h.publicIPs.ForServer(ctx, "svc", "101"); err != nil || len(rows) != 1 || rows[0].IP != m.Address.IP {
+			t.Fatal(rows, err)
+		}
+		if u, err := h.pveQuotaUsage(ctx, "p", "svc"); err != nil || u.Servers != 1 || u.VCPUs != 2 || u.RAMMb != 2048 || u.DiskGb != 4*len(m.Disks) {
+			t.Fatal(u, err)
+		}
+		if err := h.svc.CanScheduleDeletion(ctx, "p"); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.checkMigrationNetwork(ctx, "svc", "private"); err != nil {
+			t.Fatal(err)
+		}
+		_, err := h.MigrationAction(ctx, m.ID, m.Revision, false)
+		expectHTTP(t, err, 409)
+		bills(t, 1+len(m.Disks))
+	}
+	t.Run("go live holds the network and all disks", func(t *testing.T) {
+		r := req
+		r.Disks = []string{"files:import/a.raw", "files:import/a.vmdk"}
+		sql(t, `TRUNCATE "pvePublicIp"; DELETE FROM "cloudResource" WHERE doc->>'type' != 'NETWORK'`)
+		start(t, r)
+		advance(t, "ready")
+		goLive(t, GoLiveRequest{ID: m.ID, Revision: m.Revision, ProjectID: "p", Name: "demo", FlavorID: "small", NetworkID: "private"})
+		ps, _ := h.pveFor(nil)
+		ps.ApplyGuardOff = true
+		es, _ := h.esSvc.Get(ctx, "svc")
+		cr, err := h.cloud.FindByServiceIDAndExternalID(ctx, "svc", "private")
+		if err != nil || cr == nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		if h.pveDeleteNetwork(ctx, w, es, &Project{ID: "p"}, cr) || w.Code != 409 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		w = httptest.NewRecorder()
+		if !h.pveSubnetAction(w, httptest.NewRequest("POST", "/", nil), nil, &Project{ID: "p"}, es, cr, "REMOVE_SUBNET", map[string]any{"cidr": "192.0.2.0/24"}) || w.Code != 409 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		live(t, 1)
+	})
+	t.Run("go live interrupted before the power request", func(t *testing.T) {
+		goLive(t, ready(t))
+		f.interruptStart = true
+		sql(t, `INSERT INTO stop_after VALUES ($1)`, m.Revision+4)
+		if err := step(t); err == nil || m.VM.Task.Action != "start" || m.VM.Task.UPID != "" || f.starts != 0 {
+			t.Fatal(m, err)
+		}
+		f.interruptStart = false
+		sql(t, `TRUNCATE stop_after`)
+		h = newHandler(t)
+		f.h = h
+		advance(t, "attention")
+		if m.Reason == "" || m.ServerID != "" || f.starts != 0 || f.moves != 0 {
+			t.Fatal(m)
+		}
+		bills(t, 0)
+	})
+	t.Run("go live stopped", func(t *testing.T) {
+		q := ready(t)
+		off := false
+		q.Start = &off
+		goLive(t, q)
+		live(t, 0)
+		if f.running {
+			t.Error("unexpected start")
+		}
+	})
+	t.Run("go live lost start and lost move reply", func(t *testing.T) {
+		goLive(t, ready(t))
+		f.loseStart, f.loseMove = true, true
+		live(t, 1)
+		if f.running {
+			t.Error("undid customer's stop")
+		}
+	})
+	t.Run("go live refused start", func(t *testing.T) {
+		for _, cancel := range []bool{false, true} {
+			q := ready(t)
+			goLive(t, q)
+			f.refuseStart = true
+			advance(t, "ready")
+			if m.Reason == "" || m.ServerID != "" {
+				t.Fatal(m)
+			}
+			bills(t, 0)
+			if cancel {
+				action(t, false)
+				advance(t, "cancelled")
+				if rows, err := h.publicIPs.ForServer(ctx, "svc", "101"); err != nil || len(rows) != 0 {
+					t.Fatal(rows, err)
+				}
+			} else {
+				f.refuseStart = false
+				q.Revision = m.Revision
+				goLive(t, q)
+				live(t, 2)
+			}
+		}
+	})
+	t.Run("go live checks", func(t *testing.T) {
+		q := ready(t)
+		bad := q
+		bad.Revision--
+		_, err := h.GoLiveMigration(ctx, bad)
+		expectHTTP(t, err, 409)
+		bad = q
+		bad.ProjectID = "other"
+		_, err = h.GoLiveMigration(ctx, bad)
+		expectHTTP(t, err, 409)
+		bad = q
+		bad.FlavorID = "missing"
+		_, err = h.GoLiveMigration(ctx, bad)
+		expectHTTP(t, err, 400)
+		if err := h.pveFlavors.Save(ctx, &pveflavor.Flavor{Slug: "gpu", GPUModel: "card", GPUCount: 1, VCPUs: 2, RAMMb: 2048, Active: true}); err != nil {
+			t.Fatal(err)
+		}
+		bad.FlavorID = "gpu"
+		_, err = h.GoLiveMigration(ctx, bad)
+		expectHTTP(t, err, 400)
+		f.otherVnet = true
+		_, err = h.GoLiveMigration(ctx, q)
+		expectHTTP(t, err, 400)
+		f.otherVnet, f.dhcp = false, true
+		_, err = h.GoLiveMigration(ctx, q)
+		expectHTTP(t, err, 400)
+		f.dhcp = false
+		other := *m
+		other.ID = "other"
+		other.Target = &q
+		if _, err := h.migrations.InsertOne(ctx, other); err != nil {
+			t.Fatal(err)
+		}
+		_, err = h.GoLiveMigration(ctx, q)
+		expectHTTP(t, err, 409)
+		if !strings.Contains(err.Error(), "name") {
+			t.Fatal(err)
+		}
+		if _, err := h.migrations.DeleteByID(ctx, "other"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.C("project").SetByID(ctx, "p", pgdoc.M{"quota.vcpus": 1}, nil); err != nil {
+			t.Fatal(err)
+		}
+		_, err = h.GoLiveMigration(ctx, q)
+		expectHTTP(t, err, 409)
+		if _, err := db.C("project").SetByID(ctx, "p", pgdoc.M{"quota.vcpus": 2}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if rows, err := h.publicIPs.ForServer(ctx, "svc", "101"); err != nil || len(rows) != 0 {
+			t.Fatal(rows, err)
+		}
+		goLive(t, q)
+		f.noFirewall = true
+		advance(t, "attention")
+		if f.starts != 0 || f.configs != 0 {
+			t.Fatal(m)
+		}
+		bills(t, 0)
+	})
+	t.Run("go live versus cancel", func(t *testing.T) {
+		for range 20 {
+			q := ready(t)
+			ch := make(chan error, 2)
+			go func() { _, err := h.GoLiveMigration(ctx, q); ch <- err }()
+			go func() { _, err := h.MigrationAction(ctx, q.ID, q.Revision, false); ch <- err }()
+			a, b := <-ch, <-ch
+			if (a == nil) == (b == nil) {
+				t.Fatal(a, b)
+			}
+			expectHTTP(t, errors.Join(a, b), 409)
+			load(t)
+			if m.State == "going-live" {
+				live(t, 1)
+			} else {
+				advance(t, "cancelled")
+				if f.starts != 0 || f.deletes != 1 {
+					t.Fatal(m)
+				}
+				if rows, err := h.publicIPs.ForServer(ctx, "svc", "101"); err != nil || len(rows) != 0 {
+					t.Fatal(rows, err)
+				}
+			}
+		}
+	})
+	stopLive := func(t *testing.T, n int64) {
+		t.Helper()
+		goLive(t, ready(t))
+		stop := m.Revision + n
+		sql(t, `INSERT INTO stop_after VALUES ($1)`, stop)
+		if err := step(t); err == nil || !strings.Contains(err.Error(), "portal stopped") || m.Revision != stop {
+			t.Fatalf("missed stop %d: %+v %v", n, m, err)
+		}
+		sql(t, `TRUNCATE stop_after`)
+	}
+	t.Run("go live missing project pool", func(t *testing.T) {
+		stopLive(t, 7) // rows committed, no move sent
+		for _, e := range []pve.APIError{
+			{Status: http.StatusGatewayTimeout},
+			{Status: http.StatusNotFound},
+			{Status: 500, Errors: map[string]string{"poolid": "pool 'pc-other' does not exist"}},
+		} {
+			f.projectPoolErr = &e
+			if err := step(t); err != nil || m.State != "going-live" || m.ServerID == "" || f.starts != 1 || f.puts != 0 {
+				t.Fatal("unconfirmed pool read", e, m, err)
+			}
+			bills(t, 0)
+		}
+		f.projectPoolErr = &pve.APIError{Status: 500, Errors: map[string]string{"poolid": "pool 'pc-p' does not exist"}}
+		if err := step(t); err != nil || m.State != "attention" || m.Reason == "" || m.VM.HandedOver || f.starts != 1 || f.puts != 0 || f.deletes != 0 {
+			t.Fatal(m, err, f.starts, f.puts, f.deletes)
+		}
+		bills(t, 0)
+	})
+	for _, change := range []string{"pool", "UUID", "hardware"} {
+		t.Run("go live handover conflict "+change, func(t *testing.T) {
+			goLive(t, ready(t))
+			f.moveStatus = http.StatusBadGateway
+			f.loseMove = change != "hardware" // hardware must still match while in staging
+			if err := step(t); err != nil || m.State != "going-live" || m.ServerID == "" || f.puts != 1 {
+				t.Fatal(m, err)
+			}
+			switch change {
+			case "pool":
+				f.cfg = nil // neither pool claims the VM
+			case "UUID":
+				f.cfg["smbios1"] = "uuid=" + migrationPoolID
+			case "hardware":
+				f.cfg["cores"] = "8"
+			}
+			if err := step(t); err != nil || m.State != "attention" || m.Reason == "" || m.VM.HandedOver || f.starts != 1 || f.puts != 1 || f.deletes != 0 {
+				t.Fatal(m, err, f.starts, f.puts, f.deletes)
+			}
+			bills(t, 0)
+		})
+	}
+	t.Run("go live tenant deletes after lost move reply", func(t *testing.T) {
+		goLive(t, ready(t))
+		f.loseMove = true
+		if err := step(t); err != nil || f.moves != 1 || m.VM.HandedOver || m.ServerID == "" {
+			t.Fatal(m, err)
+		}
+		proj := &Project{ID: "p"}
+		es, _ := h.esSvc.Get(ctx, "svc")
+		ps, _ := h.pveFor(es)
+		// The normal sampler and an inline volume refresh can win this race too.
+		page, err := ps.C.ClusterResources(ctx, "vm")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := providers.Reconcile(ctx, ps.SampledServerProvider("", "p", page, nil), h.cloud, "svc", time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+		h.pveSyncVolumes(ctx, es, proj)
+		bills(t, 0)
+		f.cfg["smbios1"] = "uuid=" + migrationPoolID
+		if _, err := h.ownedResource(ctx, m.ServerID, proj); err == nil {
+			t.Fatal("accepted another generation")
+		}
+		f.cfg["smbios1"] = "uuid=" + m.VM.UUID
+		sql(t, `INSERT INTO stop_after VALUES ($1)`, m.Revision)
+		if _, err := h.ownedResource(ctx, m.ServerID, proj); err == nil {
+			t.Fatal("allowed delete without a durable receipt")
+		}
+		bills(t, 0)
+		sql(t, `TRUNCATE stop_after`)
+		row, err := h.ownedResource(ctx, m.ServerID, proj)
+		if err != nil || row == nil {
+			t.Fatal(row, err)
+		}
+		bills(t, 2)
+		if err := h.pveDeleteResource(ctx, es, proj, row, true); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.cloud.DeleteAndArchive(ctx, row, time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+		h = newHandler(t)
+		f.h = h
+		if err := step(t); err != nil || m.State != "live" || !m.VM.HandedOver || f.deletes != 1 || f.starts != 1 || f.puts != 1 {
+			t.Fatal(m, err)
+		}
+		bills(t, 0)
+		archived, err := billingresource.GetArchivedBillingResources(ctx, h.cloud, reg, "p", "svc", m.CreatedAt, billingapi.BillingContext{})
+		if err != nil || len(archived) != 2 {
+			t.Fatal(archived, err)
+		}
+		for _, bill := range archived {
+			if bill.CreatedAt == nil || !bill.CreatedAt.Equal(*row.CreatedAt) || bill.DeletedAt == nil || !bill.DeletedAt.After(*bill.CreatedAt) || bill.NotEligibleForBilling {
+				t.Fatal(bill)
+			}
+		}
+		if ips, err := h.publicIPs.ForServer(ctx, "svc", "101"); err != nil || len(ips) != 0 {
+			t.Fatal(ips, err)
+		}
+	})
+	t.Run("go live refused move", func(t *testing.T) {
+		goLive(t, ready(t))
+		f.moveStatus = http.StatusForbidden
+		advance(t, "attention")
+		if f.puts != 1 || f.moves != 0 || f.starts != 1 || !f.running || m.Reason == "" {
+			t.Fatal(f.puts, f.moves, f.starts, m)
+		}
+		bills(t, 0)
+		if u, err := h.pveQuotaUsage(ctx, "p", "svc"); err != nil || u.Servers != 1 || u.DiskGb != 4 {
+			t.Fatal(u, err)
+		}
+	})
+	t.Run("go live refusal after a prior move landed", func(t *testing.T) {
+		goLive(t, ready(t))
+		f.loseMove, f.moveStatus = true, http.StatusForbidden
+		live(t, 1)
+		if f.running || f.puts != 1 {
+			t.Fatal("did not honor the confirmed move and customer stop")
+		}
+	})
+	for _, n := range []int64{7, 8} {
+		t.Run(fmt.Sprintf("go live disabled at %d", n), func(t *testing.T) {
+			stopLive(t, n)
+			if _, err := db.C("project").SetByID(ctx, "p", pgdoc.M{"status": StatusDisabled}, nil); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _, _ = db.C("project").SetByID(ctx, "p", pgdoc.M{"status": StatusEnabled}, nil) })
+			if n == 7 {
+				advance(t, "attention")
+				if f.puts != 0 || f.starts != 1 {
+					t.Fatal(f.puts, f.starts)
+				}
+				bills(t, 0)
+			} else {
+				f.running = false // already in the project, power belongs to the suspension walk
+				live(t, 1)
+				if f.running || f.puts != 1 {
+					t.Fatal("repeated a move or start")
+				}
+			}
+		})
+	}
+	for _, typ := range []string{cloud.TypeServer, cloud.TypeImage} {
+		t.Run("go live reused number "+typ, func(t *testing.T) {
+			stopLive(t, 6)
+			// The previous generation was sampled after admission, but before VMID allocation.
+			at, previous := m.CreatedAt.Add(time.Microsecond), migrationPoolID
+			if typ == cloud.TypeImage {
+				previous = m.VM.UUID // identical UUID still cannot turn an image row into a server
+			}
+			for _, row := range []cloud.CloudResource{
+				{ExternalID: "101", Type: typ, Data: map[string]any{"pveUUID": previous}},
+				{ExternalID: "data:vm-101-disk-0", Type: cloud.TypeVolume, Data: map[string]any{"volume": map[string]any{"vmid": 101, "pveUUID": migrationPoolID}}},
+			} {
+				row.ProjectID, row.ServiceID, row.CreatedAt, row.UpdatedAt = "p", "svc", &at, &at
+				if _, err := h.cloud.Insert(ctx, &row); err != nil {
+					t.Fatal(err)
+				}
+			}
+			oldPolicy := serverEgress{ID: egressID("svc", "101"), ServiceID: "svc", ProjectID: "p", ServerID: "101", VMUUID: migrationPoolID, At: at, Enforced: true}
+			if err := egressStore(db).Upsert(ctx, oldPolicy.ID, &oldPolicy); err != nil {
+				t.Fatal(err)
+			}
+			live(t, 1)
+			server, err := h.cloud.FindByID(ctx, m.ServerID)
+			if err != nil || server == nil {
+				t.Fatal(server, err)
+			}
+			h.stampServerEgress(ctx, "p", []*cloud.CloudResource{server})
+			srv := server.Data["server"].(map[string]any)
+			if srv["egressPolicy"] != egressAllow || srv["egressEnforced"] != nil {
+				t.Fatal("inherited outbound policy from the old VM", srv)
+			}
+			archived, err := h.cloud.FindArchivedSince(ctx, "p", "svc", at)
+			if err != nil || len(archived) != 2 {
+				t.Fatal(archived, err)
+			}
+			for _, old := range archived {
+				row, err := h.cloud.FindByServiceIDAndExternalID(ctx, "svc", old.ExternalID)
+				if err != nil || row == nil || row.ID == old.CloudResourceID || !row.CreatedAt.After(at) {
+					t.Fatal(row, old, err)
+				}
+			}
+		})
+	}
+	t.Run("go live unknown disk generation rolls back all rows", func(t *testing.T) {
+		stopLive(t, 6)
+		other, err := h.cloud.Insert(ctx, &cloud.CloudResource{ServiceID: "svc", ProjectID: "other", Type: cloud.TypeVolume, ExternalID: "data:vm-101-disk-0", Data: map[string]any{"volume": map[string]any{"vmid": 101, "pveUUID": "invalid"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		advance(t, "attention")
+		if row, err := h.cloud.FindByID(ctx, other.ID); err != nil || row == nil || row.ProjectID != "other" || f.puts != 0 || m.ServerID != "" {
+			t.Fatal(row, err, m)
+		}
+		if row, err := h.cloud.FindByServiceIDAndExternalID(ctx, "svc", "101"); err != nil || row != nil {
+			t.Fatal(row, err)
+		}
+		bills(t, 0)
+	})
+	t.Run("go live delayed move keeps project meter healthy", func(t *testing.T) {
+		goLive(t, ready(t))
+		f.moveStatus = http.StatusOK // accepted but not visible yet
+		if err := step(t); err != nil || m.ServerID == "" || m.State != "going-live" || f.moves != 0 {
+			t.Fatal(m, err)
+		}
+		if _, err := h.ownedResource(ctx, m.ServerID, &Project{ID: "p"}); err == nil || f.puts != 1 {
+			t.Fatal("tenant advanced the pool move", err, f.puts)
+		}
+		f.peer = &pve.ClusterResource{VMID: 102, ID: "qemu/102", Type: "qemu", Node: "other", Pool: "pc-p", Name: "peer", Status: "running", MaxCPU: 1, MaxMem: 1024 << 20, MaxDisk: 4 << 30, Tags: pve.TagManaged}
+		now := time.Now().UTC()
+		peer, err := h.cloud.Insert(ctx, &cloud.CloudResource{ServiceID: "svc", ProjectID: "p", Type: cloud.TypeServer, ExternalID: "102", CreatedAt: &now, UpdatedAt: &now, Data: map[string]any{"pveUUID": migrationPoolID}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ps, _ := h.pveFor(nil)
+		page, err := ps.C.ClusterResources(ctx, "vm")
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.stagingDown = true
+		if err := step(t); err != nil || m.State != "going-live" || f.puts != 1 || f.starts != 1 {
+			t.Fatal("a failed config read is not a conflict", m, err)
+		}
+		sample := ps.SampledServerProvider("", "p", page, map[string]*cloud.CloudResource{"102": peer})
+		later := now.Add(time.Hour) // beyond both the vanish grace and the stale-meter window
+		st, err := providers.Reconcile(ctx, sample, h.cloud, "svc", later)
+		if err != nil || st.Updated != 1 || st.Deleted != 0 {
+			t.Fatal(st, err)
+		}
+		vols, err := h.cloud.FindByServiceProjectAndType(ctx, "svc", "p", cloud.TypeVolume)
+		if err != nil || len(vols) != 1 {
+			t.Fatal(vols, err)
+		}
+		if gone, err := sample.GoneDisks(ctx, vols); err != nil || len(gone) != 0 {
+			t.Fatal(gone, err)
+		}
+		if err := h.cloud.DeleteAndArchive(ctx, &vols[0], later); err == nil {
+			t.Fatal("archived an unconfirmed disk")
+		}
+		if st, err := providers.Reconcile(ctx, ps.VolumeSyncProvider("", "p", nil), h.cloud, "svc", later); err != nil || st.Deleted != 0 {
+			t.Fatal(st, err)
+		}
+		bills(t, 1)
+		f.stagingDown = false
+		for k, changed := range map[string]string{"smbios1": "uuid=" + migrationPoolID, "tags": pve.TagManaged} {
+			original := f.cfg[k]
+			f.cfg[k] = changed
+			if st, err := providers.Reconcile(ctx, sample, h.cloud, "svc", later); err != nil || st.Deleted != 0 {
+				t.Fatal("staging drift affected project inventory", k, st, err)
+			}
+			f.cfg[k] = original
+		}
+		original := f.cfg["virtio0"]
+		f.cfg["virtio0"] = "data:vm-101-disk-1,size=4G"
+		if gone, err := sample.GoneDisks(ctx, vols); err != nil || len(gone) != 0 {
+			t.Fatal("sampler retired a pending disk", gone, err)
+		}
+		if st, err := providers.Reconcile(ctx, ps.VolumeSyncProvider("", "p", nil), h.cloud, "svc", later); err != nil || st.Deleted != 0 {
+			t.Fatal("staging drift affected project disks", st, err)
+		}
+		bills(t, 1)
+		f.cfg["virtio0"] = original
+		staged, err := h.cloud.FindByID(ctx, m.ServerID)
+		if err != nil || staged == nil || staged.PendingMigration != m.ID {
+			t.Fatal(staged, err)
+		}
+		if u, err := h.pveQuotaUsage(ctx, "p", "svc"); err != nil || u.Servers != 2 || u.DiskGb != 8 { // 4 GiB per VM
+			t.Fatal(u, err)
+		}
+		staged.PendingMigration = ""
+		if err := sample.VerifyInventory(ctx, []cloud.CloudResource{*staged}, nil); err == nil {
+			t.Fatal("a regular server outside its project passed verification")
+		}
+		f.moveStatus = 0
+		advance(t, "live")
+		if f.starts != 1 || f.moves != 1 || f.puts != 2 {
+			t.Fatal(f.starts, f.moves, f.puts)
+		}
+		bills(t, 3)
+	})
+	t.Run("go live sync and row time", func(t *testing.T) {
+		goLive(t, ready(t))
+		sql(t, `INSERT INTO stop_after VALUES ($1)`, m.Revision+6)
+		if err := step(t); err == nil || !f.running || m.VM.Task.Result != "ok" || m.ServerID != "" {
+			t.Fatal(err, m)
+		}
+		sql(t, `TRUNCATE stop_after`)
+		ps, _ := h.pveFor(nil)
+		if rows, err := ps.ServerSyncProvider("", "p", nil).List(ctx); err != nil || len(rows) != 0 {
+			t.Fatal("sync adopted staged server", rows, err)
+		}
+		if rows, err := ps.VolumeSyncProvider("", "p", nil).List(ctx); err != nil || len(rows) != 0 {
+			t.Fatal("sync adopted staged disks", rows, err)
+		}
+		bills(t, 0)
+		// If a sampler wrote the VM first, take its row and bill, not another one.
+		now := time.Now().UTC()
+		data := pve.ServerData(pve.ClusterResource{VMID: 101, Name: "demo", Tags: f.cfg.Str("tags"), Status: "running", MaxCPU: 2, MaxMem: 2048 << 20, MaxDisk: 4 << 30}, nil, nil)
+		data["pveUUID"] = m.VM.UUID
+		early, err := h.cloud.Insert(ctx, &cloud.CloudResource{ServiceID: "svc", ProjectID: "p", Type: cloud.TypeServer, ExternalID: "101", CreatedAt: &now, UpdatedAt: &now, Data: data})
+		if err != nil {
+			t.Fatal(err)
+		}
+		policy := serverEgress{ID: egressID("svc", "101"), ServiceID: "svc", ProjectID: "p", ServerID: "101", VMUUID: m.VM.UUID, At: now}
+		if err := egressStore(db).Upsert(ctx, policy.ID, &policy); err != nil {
+			t.Fatal(err)
+		}
+		live(t, 1)
+		if ok, err := egressStore(db).Exists(ctx, pgdoc.M{"_id": policy.ID, "vmUuid": m.VM.UUID}); err != nil || !ok {
+			t.Fatal("lost the current VM's policy", err)
+		}
+		row, err := h.cloud.FindByID(ctx, m.ServerID)
+		if err != nil || early.ID != m.ServerID || row.CreatedAt == nil || !row.CreatedAt.Equal(now) || row.Data["pveUUID"] != m.VM.UUID {
+			t.Fatal(row, err)
+		}
+		w := httptest.NewRecorder()
+		es, _ := h.esSvc.Get(ctx, "svc")
+		if !h.pvePublicNetworkAction(w, httptest.NewRequest("POST", "/", nil), nil, &Project{ID: "p"}, es, row, "ATTACH_PUBLIC_NETWORK", nil) || w.Code != 409 {
+			t.Fatalf("public network: %d %s", w.Code, w.Body.String())
+		}
+	})
+	t.Run("go live delayed start stays in staging", func(t *testing.T) {
+		goLive(t, ready(t))
+		f.delayStart = true
+		if err := step(t); err != nil || m.State != "going-live" || m.VM.Task.UPID != "" || f.starts != 1 {
+			t.Fatal(m, err)
+		}
+		advance(t, "attention") // no active task yet, VM still stopped
+		f.running = true        // the original request finally takes effect
+		if m.Reason == "" || m.ServerID != "" || f.moves != 0 || f.starts != 1 || m.VM.Task.Result != "" {
+			t.Fatal(m)
+		}
+		_, err := h.MigrationAction(ctx, m.ID, m.Revision, false)
+		expectHTTP(t, err, 409)
+		bills(t, 0)
+	})
+	t.Run("go live loses the final acknowledgement", func(t *testing.T) {
+		goLive(t, ready(t))
+		live(t, 1)
+		before := m.Revision
+		f.running = false
+		sql(t, `UPDATE durable_job SET state='pending',finished_at=NULL WHERE id=$1`, m.JobID)
+		h = newHandler(t)
+		f.h = h
+		if err := step(t); err != nil || m.Revision != before || f.running || f.starts != 1 || f.moves != 1 {
+			t.Fatal(m, err)
+		}
+		bills(t, 2)
+	})
+	t.Run("go live rechecks quota", func(t *testing.T) {
+		goLive(t, ready(t))
+		if _, err := db.C("project").SetByID(ctx, "p", pgdoc.M{"quota.ramMb": 1024}, nil); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = db.C("project").SetByID(ctx, "p", pgdoc.M{"quota.ramMb": 2048}, nil) })
+		advance(t, "attention")
+		if f.starts != 0 || f.moves != 0 {
+			t.Fatal(m)
+		}
+		bills(t, 0)
+	})
+	t.Run("go live lists a suspended project without changing the ready copy", func(t *testing.T) {
+		q := ready(t)
+		t.Cleanup(func() { _, _ = db.C("project").SetByID(ctx, q.ProjectID, pgdoc.M{"status": StatusEnabled}, nil) })
+		for _, status := range []string{StatusDisabled, StatusEnabled} {
+			if _, err := db.C("project").SetByID(ctx, q.ProjectID, pgdoc.M{"status": status}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if status == StatusDisabled {
+				_, err := h.GoLiveMigration(ctx, q)
+				expectHTTP(t, err, 409)
+			}
+			rows, err := h.Migrations(ctx)
+			if err != nil || len(rows) != 1 || rows[0].ProviderDisabled || rows[0].ProjectInactive != (status == StatusDisabled) || rows[0].State != "ready" || rows[0].Revision != q.Revision || rows[0].Address != nil {
+				t.Fatalf("project %s: %+v, %v", status, rows, err)
+			}
+		}
+	})
+	t.Run("go live rechecks disabled project", func(t *testing.T) {
+		goLive(t, ready(t))
+		if _, err := db.C("project").SetByID(ctx, "p", pgdoc.M{"status": StatusDisabled}, nil); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = db.C("project").SetByID(ctx, "p", pgdoc.M{"status": StatusEnabled}, nil) })
+		advance(t, "attention")
+		if f.starts != 0 || f.moves != 0 {
+			t.Fatal(m)
+		}
+		bills(t, 0)
+	})
+	t.Run("go live checks for drift after configure", func(t *testing.T) {
+		goLive(t, ready(t))
+		sql(t, `INSERT INTO stop_after VALUES ($1)`, m.Revision+3)
+		if err := step(t); err == nil || m.VM.Task.Action != "configure" || m.VM.Task.Result != "ok" {
+			t.Fatal(m, err)
+		}
+		sql(t, `TRUNCATE stop_after`)
+		f.cfg["cores"] = "8"
+		advance(t, "attention")
+		if f.starts != 0 || f.moves != 0 {
+			t.Fatal(m)
+		}
+		bills(t, 0)
+	})
+	t.Run("go live checks allocation again", func(t *testing.T) {
+		goLive(t, ready(t))
+		sql(t, `TRUNCATE "pvePublicIp"`)
+		advance(t, "attention")
+		if f.starts != 0 || f.moves != 0 {
+			t.Fatal(m)
+		}
+		bills(t, 0)
+	})
+	// Fail the next checkpoint after each durable transition, then replace
+	// the handler. The provider may already have acted on the last intent.
+	for n := 0; n <= 8; n++ {
+		t.Run(fmt.Sprintf("go live stop %d", n), func(t *testing.T) {
+			stopLive(t, int64(n))
+			bills(t, 0)
+			if f.moves > 0 {
+				f.running = false
+			}
+			h = newHandler(t)
+			f.h = h
+			if n == 1 {
+				advance(t, "attention") // no config UPID
+				if f.starts != 0 || f.configs != 1 {
+					t.Fatal(m)
+				}
+				bills(t, 0)
+				return
+			}
+			live(t, 1)
+			if f.running != (n < 8) {
+				t.Fatal("changed customer power state", n)
+			}
+		})
+	}
+
 	// A provider pin is opt-in. Jobs already copying keep their original plan.
+	sql(t, `TRUNCATE "pvePublicIp"; DELETE FROM "cloudResource" WHERE doc->>'type' != 'NETWORK'`)
 	start(t, req)
 	advance(t, "copying")
 	config := pgdoc.M{"provider": "proxmox", "isoStorage": "files", "migration": pgdoc.M{"toolISO": "tools.iso", "toolISOSHA256": strings.Repeat("a", 64)}}
@@ -845,7 +1768,13 @@ func TestMigrationJob(t *testing.T) {
 		if err != nil || len(rows) != 1 || m.State != "ready" || m.Repair.Status != "skipped" || rows[0].Repair.Status != "skipped" || m.Firmware != "bios" || rows[0].Firmware != "bios" {
 			t.Fatal(m, rows, err)
 		}
+		goLive(t, GoLiveRequest{ID: m.ID, Revision: m.Revision, ProjectID: "p", Name: "demo", FlavorID: "small", NetworkID: "private"})
+		live(t, 1)
+		if f.boots != 0 || m.Address.IP != "192.0.2.10" || f.cfg.Str("ipconfig0") != "ip=192.0.2.10/24,gw=192.0.2.1" {
+			t.Fatal(m, f.cfg)
+		}
 	})
+	sql(t, `TRUNCATE "pvePublicIp"; DELETE FROM "cloudResource" WHERE doc->>'type' != 'NETWORK'`)
 	req.Network = &MigrationNetwork{Address: "192.0.2.20", Prefix: 24, Gateway: "192.0.2.1", DNS: []string{"192.0.2.53"}}
 	checkClean := func(t *testing.T) {
 		t.Helper()
@@ -1044,6 +1973,20 @@ func TestMigrationJob(t *testing.T) {
 			}
 		})
 	}
+	t.Run("recovered repair start refusal is not ready", func(t *testing.T) {
+		start(t, req)
+		advance(t, "repairing")
+		f.fault = "refuse tool start"
+		sql(t, `INSERT INTO stop_after VALUES ($1)`, m.Revision+5) // after saving the refusal
+		if err := step(t); err == nil || m.VM.Task.Action != "tool-start" || m.VM.Task.Result != "refused" {
+			t.Fatal(m, err)
+		}
+		sql(t, `TRUNCATE stop_after`)
+		advance(t, "attention")
+		if m.WasReady || f.boots != 0 || f.starts != 0 {
+			t.Fatal(m)
+		}
+	})
 	for _, task := range []string{"tools", "tool-start"} {
 		t.Run("cancel during "+task, func(t *testing.T) {
 			start(t, req)
@@ -1145,5 +2088,102 @@ func TestMigrationJob(t *testing.T) {
 				t.Fatalf("replayed a mutation: %+v", f)
 			}
 		})
+	}
+
+	req = uefi
+	t.Run("go live after repair", func(t *testing.T) {
+		q := ready(t)
+		checkClean(t)
+		mac := m.Repair.Network.MAC
+		f.fault = "second subnet"
+		goLive(t, q)
+		if m.Address.IP != "192.0.2.20" || m.Address.Prefix != 24 || m.Address.NetworkID != "private" || m.Address.NIC != privateNIC {
+			t.Errorf("did not reserve the guest address: %+v", m.Address)
+		}
+		live(t, 1)
+		if f.boots != 1 || f.repairs != 1 || f.shutdowns != 1 || f.cfg.Str("efidisk0") != migrationEFI ||
+			f.cfg.Str("ipconfig0") != "ip=192.0.2.20/24,gw=192.0.2.1" || f.filter != "192.0.2.20/32" ||
+			!strings.EqualFold(f.cfg.Str("net0"), "virtio="+mac+",bridge=private,firewall=1") {
+			t.Fatal(m, f.cfg, f.filter)
+		}
+	})
+	for _, fault := range []string{"other subnet", "no subnet", "dhcp", "prefix", "no usable hosts", "gateway", "reserved", "taken", "missing plan"} {
+		t.Run("go live repair conflict "+fault, func(t *testing.T) {
+			if fault == "reserved" {
+				req.Network.Address = "192.0.2.5"
+				defer func() { req.Network.Address = "192.0.2.20" }()
+			}
+			q := ready(t)
+			f.fault = fault
+			switch fault {
+			case "missing plan":
+				sql(t, `UPDATE "pveMigration" SET doc=doc #- '{repair,network}'`)
+			case "dhcp":
+				f.dhcp = true
+			case "taken":
+				ps, _ := h.pveFor(nil)
+				pool, err := h.serverIPPool(ctx, ps, "private", "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				pool.Ranges = []string{req.Network.Address}
+				if _, err := h.publicIPs.Allocate(ctx, "svc", "p", "102", privateNIC, *pool); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := h.GoLiveMigration(ctx, q)
+			expectHTTP(t, err, 409)
+			load(t)
+			if !strings.Contains(err.Error(), "address") || m.State != "ready" || m.Revision != q.Revision || m.Address != nil || f.configs != 0 || f.starts != 0 {
+				t.Fatal(m, err)
+			}
+			if rows, err := h.publicIPs.ForServer(ctx, "svc", "101"); err != nil || len(rows) != 0 {
+				t.Fatal(rows, err)
+			}
+			if fault == "taken" {
+				if rows, err := h.publicIPs.ForServer(ctx, "svc", "102"); err != nil || len(rows) != 1 || rows[0].IP != req.Network.Address {
+					t.Fatal(rows, err)
+				}
+			}
+		})
+	}
+	t.Run("go live repair address taken before a retry", func(t *testing.T) {
+		q := ready(t)
+		goLive(t, q)
+		f.refuseStart = true
+		advance(t, "ready")
+		if _, err := h.publicIPs.col.SetByID(ctx, m.Address.ID, pgdoc.M{"serverId": "102"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		q.Revision = m.Revision
+		_, err := h.GoLiveMigration(ctx, q)
+		expectHTTP(t, err, 409)
+		load(t)
+		if !strings.Contains(err.Error(), "address") || m.State != "ready" || f.starts != 1 || f.moves != 0 {
+			t.Fatal(m, err)
+		}
+	})
+	for _, fault := range []string{"gateway", "wrong MAC"} {
+		t.Run("go live repair drift "+fault, func(t *testing.T) {
+			req.Network.MAC = "02:ab:cd:00:00:20"
+			goLive(t, ready(t))
+			f.fault = fault
+			advance(t, "attention")
+			if f.starts != 0 || f.moves != 0 || m.ServerID != "" {
+				t.Fatal(m)
+			}
+			bills(t, 0)
+		})
+	}
+}
+
+func TestMigrationDiskQuotaIncludesStorageRounding(t *testing.T) {
+	m := Migration{Disks: []migrationDisk{{StagingCopy: pve.StagingCopy{Slot: "virtio0", Bytes: 4 << 30}}}}
+	if m.diskGiB() != 4 {
+		t.Fatal(m.diskGiB())
+	}
+	m.VM.Disks = map[string]string{"virtio0": "data:disk,size=4100M"}
+	if m.diskGiB() != 5 {
+		t.Fatal(m.diskGiB())
 	}
 }

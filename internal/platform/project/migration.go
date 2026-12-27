@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -42,8 +43,17 @@ type Migration struct {
 	JobID     string          `json:"jobId"`
 	Retry     bool            `json:"retry,omitempty"`
 	WasReady  bool            `json:"wasReady"`
+	Target    *GoLiveRequest  `json:"target,omitempty"`
+	VCPUs     int             `json:"vcpus,omitempty"`
+	RAMMb     int             `json:"ramMb,omitempty"`
+	Address   *PublicIP       `json:"address,omitempty"`
+	ServerID  string          `json:"serverId,omitempty"`
 	CreatedAt time.Time       `json:"createdAt"`
 	UpdatedAt time.Time       `json:"updatedAt"`
+
+	// List only: project and provider status do not change the copy or its revision.
+	ProjectInactive  bool `json:"projectInactive,omitempty"`
+	ProviderDisabled bool `json:"providerDisabled,omitempty"`
 }
 
 type migrationDisk struct {
@@ -57,7 +67,8 @@ type migrationDisk struct {
 func (m *Migration) diskGiB() int {
 	n := 0
 	for _, d := range m.Disks {
-		n += gibUp(d.Bytes)
+		// A store may round an import up across a GiB boundary.
+		n += gibUp(max(d.Bytes, m.VM.DiskBytes(d.Slot)))
 		if d.EFI {
 			n++ // The variables disk rounds up separately.
 		}
@@ -107,7 +118,7 @@ func (m *Migration) verifySource(ctx context.Context, src migrationSource, d mig
 }
 
 func (r *Repo) checkNoMigration(ctx context.Context, id string) error {
-	open, err := r.col.DB().C("pveMigration").Exists(ctx, pgdoc.M{"projectId": id, "state": pgdoc.M{"$ne": "cancelled"}})
+	open, err := r.col.DB().C("pveMigration").Exists(ctx, pgdoc.M{"projectId": id, "state": pgdoc.M{"$nin": []string{"cancelled", "live"}}})
 	if open {
 		return httpx.NewError(409, 409, "Cancel the project's migrations before deleting it")
 	}
@@ -128,7 +139,7 @@ func (h *Handler) migrationProject(ctx context.Context, m *Migration) (*Project,
 func (h *Handler) migrationProvider(ctx context.Context, m *Migration) (*externalservice.ExternalService, *pve.Service, error) {
 	es, err := h.esSvc.Get(ctx, m.ServiceID)
 	// Cleanup still needs the connection. A retry returns to checking first.
-	if err != nil || !es.IsProxmox() || (es.IsDisabled() && m.State != "cancelling") || h.pveFor == nil {
+	if err != nil || !es.IsProxmox() || (es.IsDisabled() && m.State != "cancelling" && m.ServerID == "") || h.pveFor == nil {
 		return nil, nil, httpx.BadRequest("Choose an enabled Proxmox provider")
 	}
 	ps, err := h.pveFor(es)
@@ -237,10 +248,39 @@ func (m *Migration) defaults() {
 func (h *Handler) Migrations(ctx context.Context) ([]Migration, error) {
 	rows := []Migration{}
 	err := h.migrations.Find(ctx, nil, &rows, pgdoc.Sort(pgdoc.Desc("createdAt")))
+	projectEnabled, providerDisabled := map[string]bool{}, map[string]bool{}
 	for i := range rows {
 		rows[i].defaults()
+		if rows[i].State == "ready" {
+			projectEnabled[rows[i].ProjectID] = false
+			providerDisabled[rows[i].ServiceID] = false
+		}
 	}
-	return rows, err
+	if err != nil || len(projectEnabled) == 0 {
+		return rows, err
+	}
+	// Migration operators need not have permission to list projects.
+	var projects []Project
+	filter := pgdoc.M{"_id": pgdoc.M{"$in": slices.Collect(maps.Keys(projectEnabled))}}
+	if err := h.svc.repo.col.Find(ctx, filter, &projects); err != nil {
+		return nil, err
+	}
+	for i := range projects {
+		projectEnabled[projects[i].ID] = projects[i].IsEnabled()
+	}
+	var providers []externalservice.ExternalService
+	filter = pgdoc.M{"_id": pgdoc.M{"$in": slices.Collect(maps.Keys(providerDisabled))}, "status": externalservice.StatusDisabled}
+	if err := h.migrations.DB().C("externalService").Find(ctx, filter, &providers); err != nil {
+		return nil, err
+	}
+	for i := range providers {
+		providerDisabled[providers[i].ID] = true
+	}
+	for i := range rows {
+		rows[i].ProjectInactive = rows[i].State == "ready" && !projectEnabled[rows[i].ProjectID]
+		rows[i].ProviderDisabled = rows[i].State == "ready" && providerDisabled[rows[i].ServiceID]
+	}
+	return rows, nil
 }
 
 func (h *Handler) Migration(ctx context.Context, id string) (*Migration, error) {
@@ -267,7 +307,8 @@ func (h *Handler) MigrationAction(ctx context.Context, id string, revision int64
 		}
 		m.defaults()
 		idle := m.State == "ready" || m.State == "attention"
-		if m.Revision != revision || (!idle && m.State != "checking" && m.State != "copying" && m.State != "repairing") ||
+		if m.Revision != revision || m.ServerID != "" || (m.VM.Task.Action == "start" && m.State != "ready") ||
+			(!idle && m.State != "checking" && m.State != "copying" && m.State != "repairing") ||
 			(retry && (m.State != "attention" || m.WasReady)) || (idle && m.unresolved() && m.VM.Task.UPID == "") {
 			return httpx.NewError(409, 409, "This action does not match the migration or its revision")
 		}

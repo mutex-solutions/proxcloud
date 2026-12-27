@@ -128,10 +128,28 @@ func (h *Handler) saveMigration(ctx context.Context, j *durablejobs.Job, m *Migr
 			}
 			m.State, m.Retry = cur.State, cur.Retry
 		}
-		m.Revision, m.UpdatedAt = cur.Revision+1, time.Now().UTC()
-		_, err = h.migrations.Replace(tc, m.ID, m)
-		return err
+		m.Revision = cur.Revision
+		return h.writeMigration(tc, m)
 	})
+}
+
+// The caller holds the migration row. Commit ownership and the entire bill
+// together, even if a tenant request beat the worker to the receipt.
+func (h *Handler) writeMigration(ctx context.Context, m *Migration) error {
+	if m.VM.HandedOver {
+		filter := pgdoc.M{"serviceId": m.ServiceID, "projectId": m.ProjectID, "pendingMigration": m.ID}
+		if _, err := h.cloud.DB().C("cloudResource").SetFields(ctx, filter, nil, []string{"pendingMigration"}); err != nil {
+			return err
+		}
+		m.State, m.Reason = "live", ""
+		if m.VM.Task.Result == "off" {
+			m.Reason = "The server is off. Press Start on its page"
+		}
+	}
+	m.Revision++
+	m.UpdatedAt = time.Now().UTC()
+	_, err := h.migrations.Replace(ctx, m.ID, m)
+	return err
 }
 
 func (h *Handler) runMigration(ctx context.Context, j *durablejobs.Job) error {
@@ -140,7 +158,7 @@ func (h *Handler) runMigration(ctx context.Context, j *durablejobs.Job) error {
 	if err != nil {
 		return err
 	}
-	if m.JobID != j.ID || m.State == "ready" || m.State == "attention" || m.State == "cancelled" {
+	if m.JobID != j.ID || m.State == "ready" || m.State == "attention" || m.State == "cancelled" || m.State == "live" {
 		return h.serverJobs.Complete(ctx, j, nil)
 	}
 	before := m.State
@@ -167,7 +185,11 @@ func (h *Handler) runMigration(ctx context.Context, j *durablejobs.Job) error {
 	}, Pending: func(ctx context.Context, pool, store, node string) (int64, bool, error) {
 		return h.migrationPending(ctx, m, pool, store, node)
 	}}
-	err = h.migrationStep(ctx, m, stage)
+	if m.State == "going-live" {
+		err = h.goLiveStep(ctx, j, m, stage)
+	} else {
+		err = h.migrationStep(ctx, m, stage)
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -177,12 +199,24 @@ func (h *Handler) runMigration(ctx context.Context, j *durablejobs.Job) error {
 	if saveErr != nil {
 		return saveErr
 	}
+	if m.State == "live" { // the handover checkpoint already committed the final state
+		return h.serverJobs.Complete(ctx, j, nil)
+	}
+	// Once the rows exist, only finish the pool move. A lost start reply is
+	// settled by Start observing the VM on the next run, never by starting again.
+	if err != nil && (m.ServerID != "" || (m.VM.Task.Action == "start" && m.unresolved() && errors.Is(err, pve.ErrStagingUnresolved))) {
+		return h.serverJobs.Defer(ctx, j, 5*time.Second, "waiting_for_handover")
+	}
 	if errors.Is(err, pve.ErrStagingRunning) || errors.Is(err, pve.ErrStagingBusy) {
 		return h.serverJobs.Defer(ctx, j, 2*time.Second, "waiting_for_task")
 	}
 	if err != nil {
 		m.State, m.Reason = "attention", "Check the provider, task and staged VM identity before continuing"
 		switch {
+		case m.VM.Task.Action == "start" && errors.Is(err, pve.ErrStagingStartFailed):
+			m.State, m.Reason = "ready", "The server did not start. Try Go live again or cancel"
+		case m.unresolved() && m.VM.Task.Action == "start":
+			m.Reason = "The start request may still take effect. Check Proxmox. The VM stays in staging"
 		case m.unresolved() && m.VM.Task.UPID == "":
 			m.Reason = "The task ID is missing. Check Proxmox. No operation will be repeated"
 		case errors.Is(err, pve.ErrStorageFull):
@@ -236,6 +270,15 @@ func (h *Handler) migrationStep(ctx context.Context, m *Migration, stage *pve.St
 		}
 		if err := stage.Remove(ctx); err != nil {
 			return err
+		}
+		if a := m.Address; a != nil {
+			if h.publicIPs == nil || a.CreatedAt == nil {
+				return errMigrationChanged
+			}
+			if err := h.publicIPs.release(ctx, m.addressFilter()); err != nil {
+				return err
+			}
+			m.Address = nil
 		}
 		m.removed()
 		return nil

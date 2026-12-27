@@ -258,6 +258,12 @@ func (h *Handler) ownedResource(ctx context.Context, resourceID string, proj *Pr
 	if err != nil || !resourceOwnedBy(cr, proj.ID) {
 		return nil, httpx.AccessUnchecked(err)
 	}
+	if cr.PendingMigration != "" {
+		if err := h.confirmMigration(ctx, cr); err != nil {
+			return nil, err
+		}
+		cr.PendingMigration = ""
+	}
 	return cr, nil
 }
 

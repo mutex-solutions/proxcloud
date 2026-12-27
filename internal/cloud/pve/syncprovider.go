@@ -304,7 +304,7 @@ func (p *ServerSyncProvider) GoneDisks(ctx context.Context, volumes []cloud.Clou
 	for i := range volumes {
 		cr := &volumes[i]
 		id, err := vmRowID(cr)
-		if err != nil || CSIClusterOf(cr.Data) != "" || moveUnresolved(cr) {
+		if err != nil || cr.PendingMigration != "" || CSIClusterOf(cr.Data) != "" || moveUnresolved(cr) {
 			continue
 		}
 		if cfg := p.inventory.configs[id]; cfg != nil && (vmRowUUID(cr) == "" || vmRowUUID(cr) == vmConfigUUID(cfg)) {
@@ -328,7 +328,7 @@ func (p *ServerSyncProvider) KeepUnread(cached *cloud.CloudResource) (keep, chan
 	if asked == nil && cached.Info != nil {
 		asked = cached.Info.CreatedAt
 	}
-	return cached.PendingCreate() && asked != nil && nowUTC().Sub(*asked) < PendingRowKeep, false
+	return cached.PendingMigration != "" || cached.PendingCreate() && asked != nil && nowUTC().Sub(*asked) < PendingRowKeep, false
 }
 
 // PendingRowKeep bounds how long the sync keeps the row of a server create that has not made it: far beyond any
@@ -471,74 +471,80 @@ func (p *VolumeSyncProvider) list(ctx context.Context, skip func(ClusterResource
 		if skipVM(r, known) != "" {
 			continue
 		}
-		profile := TagValue(cfg.Str("tags"), tagProfilePref)
-		identity := taggedIdentity(cfg.Str("tags"), cfg.Str("lock"))
-		if identity == "" {
-			identity = metaIdentity(cfg)
-		}
 		disks, err := p.inventory.disks(ctx, r)
 		if err != nil {
 			return nil, vmInventoryError(p.Type(), itoa0(r.VMID), "disk inventory incomplete", err)
 		}
-		for _, d := range disks {
-			// A PVC's disk belongs to the tenant cluster, not to this VM: it moves with the pod and
-			// outlives the worker. It is no volume of the project's (plan: hidden everywhere).
-			if isCSIDisk(d.VolID) {
-				continue
-			}
-			status := "in-use"
-			attachments := []any{map[string]any{"server_id": itoa0(r.VMID), "device": d.Slot}}
-			if len(d.Slot) >= 6 && d.Slot[:6] == "unused" {
-				status = "available"
-				attachments = []any{}
-			}
-			name := r.Name + "-" + d.Slot
-			if isHolder(r.Tags) { // no server to name it after: the disk's file name, not its path on the store
-				name = path.Base(d.VolID[strings.IndexByte(d.VolID, ':')+1:])
-				name = strings.TrimSuffix(name, path.Ext(name))
-			}
-			diskProfile, class := "", ""
-			if p.profileOf != nil {
-				diskProfile, class = p.profileOf(r.Node, d.Storage, profile)
-			}
-			volType := volumeTypeOf(profile, d.Storage)
-			if diskProfile != "" {
-				volType = diskProfile
-			}
-			out = append(out, cloud.CloudResource{
-				ExternalID: d.VolID,
-				ProjectID:  p.projectID,
-				Region:     p.region,
-				Type:       cloud.TypeVolume,
-				Data: map[string]any{
-					"volume": map[string]any{
-						"name":              name,
-						"size":              d.SizeGiB,
-						"bootable":          d.Boot,
-						"volume_type":       volType,
-						"profile":           diskProfile,
-						"storage_class":     class,
-						"status":            status,
-						"attachments":       attachments,
-						"availability_zone": r.Node,
-						"storage":           d.Storage,
-						"vmid":              r.VMID,
-						"slot":              d.Slot,
-						dataIdentity:        identity,
-						vmUUIDKey:           vmConfigUUID(cfg),
-					},
-				},
-				Info: &cloud.Info{UpdatedAt: &now},
-			})
-		}
+		out = append(out, p.volumeRows(r, cfg, disks, now)...)
 	}
 	return out, nil
+}
+
+func (p *VolumeSyncProvider) volumeRows(r ClusterResource, cfg VMConfig, disks []VMDisk, now time.Time) []cloud.CloudResource {
+	var out []cloud.CloudResource
+	profile := TagValue(cfg.Str("tags"), tagProfilePref)
+	identity := taggedIdentity(cfg.Str("tags"), cfg.Str("lock"))
+	if identity == "" {
+		identity = metaIdentity(cfg)
+	}
+	for _, d := range disks {
+		// A PVC's disk belongs to the tenant cluster, not to this VM: it moves with the pod and
+		// outlives the worker. It is no volume of the project's (plan: hidden everywhere).
+		if isCSIDisk(d.VolID) {
+			continue
+		}
+		status := "in-use"
+		attachments := []any{map[string]any{"server_id": itoa0(r.VMID), "device": d.Slot}}
+		if len(d.Slot) >= 6 && d.Slot[:6] == "unused" {
+			status = "available"
+			attachments = []any{}
+		}
+		name := r.Name + "-" + d.Slot
+		if isHolder(r.Tags) { // no server to name it after: the disk's file name, not its path on the store
+			name = path.Base(d.VolID[strings.IndexByte(d.VolID, ':')+1:])
+			name = strings.TrimSuffix(name, path.Ext(name))
+		}
+		diskProfile, class := "", ""
+		if p.profileOf != nil {
+			diskProfile, class = p.profileOf(r.Node, d.Storage, profile)
+		}
+		volType := volumeTypeOf(profile, d.Storage)
+		if diskProfile != "" {
+			volType = diskProfile
+		}
+		out = append(out, cloud.CloudResource{
+			ExternalID: d.VolID,
+			ProjectID:  p.projectID,
+			Region:     p.region,
+			Type:       cloud.TypeVolume,
+			Data: map[string]any{
+				"volume": map[string]any{
+					"name":              name,
+					"size":              d.SizeGiB,
+					"bootable":          d.Boot,
+					"volume_type":       volType,
+					"profile":           diskProfile,
+					"storage_class":     class,
+					"status":            status,
+					"attachments":       attachments,
+					"availability_zone": r.Node,
+					"storage":           d.Storage,
+					"vmid":              r.VMID,
+					"slot":              d.Slot,
+					dataIdentity:        identity,
+					vmUUIDKey:           vmConfigUUID(cfg),
+				},
+			},
+			Info: &cloud.Info{UpdatedAt: &now},
+		})
+	}
+	return out
 }
 
 // KeepUnread: the disks of a VM nobody can read right now are still there. A tenant cluster's disk is no VM's: its row
 // comes from the CSI gateway's registry (csigw.VolumeRows), and this sync leaves it alone.
 func (p *VolumeSyncProvider) KeepUnread(cached *cloud.CloudResource) (keep, changed bool) {
-	if CSIClusterOf(cached.Data) != "" {
+	if CSIClusterOf(cached.Data) != "" || cached.PendingMigration != "" {
 		return true, false
 	}
 	vol, _ := cached.Data["volume"].(map[string]any)

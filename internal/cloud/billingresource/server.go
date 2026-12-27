@@ -44,8 +44,8 @@ func (p *ServerProvider) GetBillingInformation(ctx context.Context, bc billingap
 		}
 		return append(out, snapshotBRs(&addon)...), nil
 	}
-	if cr.PendingCreate() {
-		return out, nil // no server yet: billing starts when it exists (its row's info.createdAt), as before the create job
+	if cr.PendingCreate() || cr.PendingMigration != "" {
+		return out, nil // billing starts at the row time once ownership is confirmed
 	}
 	notEligible := false
 	if server, ok := mapAt(cr.Data, "server"); ok {

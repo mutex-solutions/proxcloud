@@ -261,27 +261,7 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 	// it rather than start it open. A clone inherits the source's firewall config, so a
 	// server made from a project image starts from its groups: only the chosen ones stay. A chosen group deleted
 	// while the clone ran refuses the create (attachNewServer).
-	err = s.clearVMRules(ctx, node, vmid)
-	if err == nil {
-		err = s.fwLocked(ctx, func(ctx context.Context) error { return s.attachNewServer(ctx, req, node, vmid, fixedIP) })
-	}
-	if err == nil {
-		err = s.SecureVM(ctx, node, vmid)
-	}
-	if err == nil && fixedIP != "" {
-		err = s.SetIPFilter(ctx, node, vmid, "net0", []string{fixedIP + "/32"})
-	}
-	if err == nil && !req.EgressDeny {
-		err = s.writeOpenEgress(ctx, node, vmid)
-	}
-	if err == nil && req.EgressDeny {
-		if req.RecordEgress != nil {
-			err = req.RecordEgress(ctx, vmid, uuid)
-		}
-		if err == nil {
-			_, err = s.DenyEgress(ctx, node, vmid)
-		}
-	}
+	err = s.newServerFirewall(ctx, req, node, vmid, fixedIP, uuid)
 	if err != nil {
 		return nil, undo(fmt.Errorf("pve create: firewall: %w", err))
 	}
@@ -547,6 +527,31 @@ func (r *ClusterResource) PoweredOn() bool { return r.Status == "running" || r.S
 // ErrNotInProject is ResolveVM refusing a vmid that names no VM of the project's pool. Tenant input reaches it (an attach
 // target, a load balancer member), so callers answer it as a missing server, not as a failing backend.
 var ErrNotInProject = errors.New("pve: server not in this project")
+
+func (s *Service) newServerFirewall(ctx context.Context, req CreateServerReq, node string, vmid int, fixedIP, uuid string) error {
+	err := s.clearVMRules(ctx, node, vmid)
+	if err == nil {
+		err = s.fwLocked(ctx, func(ctx context.Context) error { return s.attachNewServer(ctx, req, node, vmid, fixedIP) })
+	}
+	if err == nil {
+		err = s.SecureVM(ctx, node, vmid)
+	}
+	if err == nil && fixedIP != "" {
+		err = s.SetIPFilter(ctx, node, vmid, "net0", []string{fixedIP + "/32"})
+	}
+	if err == nil && !req.EgressDeny {
+		err = s.writeOpenEgress(ctx, node, vmid)
+	}
+	if err == nil && req.EgressDeny {
+		if req.RecordEgress != nil {
+			err = req.RecordEgress(ctx, vmid, uuid)
+		}
+		if err == nil {
+			_, err = s.DenyEgress(ctx, node, vmid)
+		}
+	}
+	return err
+}
 
 // attachNewServer gives a server being created its groups, under the firewall lock. The groups were resolved before
 // the clone, which takes its time: one deleted since is refused here, because a server that names a missing group

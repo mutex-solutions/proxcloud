@@ -818,6 +818,60 @@ func TestNetworkSyncProviderAnswersVLANZoneWithoutDHCPAndSNAT(t *testing.T) {
 	}
 }
 
+// A /29 has no DHCP range even when its zone runs DHCP. Only the static zone can serve Go live.
+func TestNetworkSyncStaticPool(t *testing.T) {
+	routes := map[string]func(http.ResponseWriter, *http.Request){
+		"GET /api2/json/cluster/sdn/zones": func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `{"data":[{"zone":"auto","dhcp":"dnsmasq"},{"zone":"fixed"}]}`)
+		},
+		"GET /api2/json/cluster/sdn/vnets": func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `{"data":[{"vnet":"v1","zone":"auto","alias":"st:p1:auto"},{"vnet":"v2","zone":"fixed","alias":"st:p1:fixed"},{"vnet":"v3","zone":"fixed","alias":"st:p1:mixed"}]}`)
+		},
+		"GET /api2/json/cluster/sdn/vnets/v3/subnets": func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `{"data":[{"cidr":"2001:db8::/64","gateway":"2001:db8::1"},{"cidr":"192.0.2.0/29","gateway":"192.0.2.1"}]}`)
+		},
+	}
+	for _, vnet := range []string{"v1", "v2"} {
+		routes["GET /api2/json/cluster/sdn/vnets/"+vnet+"/subnets"] = func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `{"data":[{"cidr":"192.0.2.0/29","gateway":"192.0.2.1"}]}`)
+		}
+	}
+	_, c := fakePVE(t, routes)
+	s := &Service{C: c}
+	ctx := context.Background()
+	rows, err := s.NetworkSyncProvider("pve", "p1").List(ctx)
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("rows %+v, err %v", rows, err)
+	}
+	for _, row := range rows {
+		n := row.Data["network"].(map[string]any)
+		// IPv4 sorts first for display, even when Proxmox defaults to IPv6.
+		details := n["subnetDetails"].([]any)
+		v4 := details[0].(map[string]any)
+		_, _, _, _, static, err := s.VnetStaticPoolFor(ctx, row.ExternalID, "192.0.2.0/29")
+		if err != nil || static != (row.ExternalID != "v1") || v4["staticPool"] != static || n["staticPool"] != (row.ExternalID == "v2") || n["dhcp"] != false {
+			t.Errorf("%s: inventory %v, live static pool %v, err %v", row.ExternalID, n, static, err)
+		}
+		if row.ExternalID == "v3" && details[1].(map[string]any)["staticPool"] != false {
+			t.Errorf("IPv6 should not have a static IPv4 pool: %v", details)
+		}
+	}
+}
+
+func TestSubnetDetailWithoutStaticPool(t *testing.T) {
+	fixed := SDNZone{Zone: "fixed"}
+	for _, n := range []map[string]any{
+		SubnetDetail(nil, fixed),
+		// Without repair, the first subnet in Proxmox order must work even if a usable one sorts first.
+		SubnetDetail([]SDNSubnet{{CIDR: "192.0.2.8/31"}, {CIDR: "192.0.2.0/29"}}, fixed),
+		SubnetDetail([]SDNSubnet{{CIDR: "192.0.2.0/29"}}, SDNZone{}), // zone not visible
+	} {
+		if n["staticPool"] != false {
+			t.Errorf("unexpected static pool: %v", n)
+		}
+	}
+}
+
 // F2: the live zone says whether Proxmox hands out addresses; a zone not made yet gets what EnsureZone gives it.
 func TestZoneDHCP(t *testing.T) {
 	var created url.Values
