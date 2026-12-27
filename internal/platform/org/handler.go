@@ -315,10 +315,9 @@ func (h *Handler) removeMember(w http.ResponseWriter, r *http.Request) {
 	sub := chi.URLParam(r, "sub")
 	// The membership and the member's project memberships in this organization go in one
 	// transaction; the check runs on the membership as it stands under the member lock. An OWNER is
-	// removed by an OWNER only, the last owner by nobody, and nobody removes a member whose role
-	// holds more than their own.
+	// removed by an OWNER only, the last owner by nobody. Check the role being revoked under that lock.
 	removed, err := h.repo.RemoveMemberChecked(r.Context(), id, sub, func(ctx context.Context, target *Member) error {
-		return h.policy.RequireRoleWithinOwn(ctx, u.Sub, id, target.Role())
+		return h.policy.requireRoleChange(ctx, u.Sub, id, target.Role(), true)
 	})
 	if err != nil {
 		h.fail(w, err)
@@ -372,7 +371,7 @@ func (h *Handler) updateMemberRole(w http.ResponseWriter, r *http.Request) {
 		if err := h.policy.RequireRoleWithinOwn(ctx, u.Sub, id, req.Role); err != nil {
 			return err
 		}
-		return h.policy.RequireRoleWithinOwn(ctx, u.Sub, id, target.Role())
+		return h.policy.requireRoleChange(ctx, u.Sub, id, target.Role(), true)
 	})
 	if err != nil {
 		h.fail(w, err)

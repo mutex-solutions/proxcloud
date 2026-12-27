@@ -3,6 +3,7 @@ package org
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 
 	"github.com/go-chi/chi/v5"
 
@@ -148,19 +149,24 @@ func (h *RoleHandler) updateRole(w http.ResponseWriter, r *http.Request) {
 		Permissions []string `json:"permissions"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	// Both what the role would hold and what it holds now: editing a role the actor could not
-	// grant would take it from, or hand it to, people above them.
-	if err := h.policy.RequirePermissionsWithinOwn(r.Context(), u.Sub, orgID, req.Permissions); err != nil {
-		h.fail(w, err)
-		return
-	}
 	cur, err := h.roleSvc.GetByID(r.Context(), orgID, chi.URLParam(r, "roleId"))
 	if httpx.IsAccessUnchecked(err) {
 		h.fail(w, httpx.AccessUnchecked(err))
 		return
 	}
+	// The console sends the permissions back with every description. The same set is no change of them.
+	if cur != nil && samePermissions(req.Permissions, cur.Permissions) {
+		req.Permissions = nil
+	}
+	// Check every new grant in full. Editing a description or removing an existing
+	// grant requires only the authority the actor needed before the upgrade.
+	if err := h.policy.RequirePermissionsWithinOwn(r.Context(), u.Sub, orgID, req.Permissions); err != nil {
+		h.fail(w, err)
+		return
+	}
 	if cur != nil {
-		if err := h.policy.RequirePermissionsWithinOwn(r.Context(), u.Sub, orgID, cur.Permissions); err != nil {
+		current := existingRolePermissions(cur.Name, cur.Permissions)
+		if err := h.policy.RequirePermissionsWithinOwn(r.Context(), u.Sub, orgID, current); err != nil {
 			h.fail(w, err)
 			return
 		}
@@ -172,6 +178,14 @@ func (h *RoleHandler) updateRole(w http.ResponseWriter, r *http.Request) {
 	}
 	h.roleAudit(u.Sub, u.FullName(), audit.ActionUpdate, role.OrganizationID, role.ID, role.Name)
 	httpx.OK(w, roleDtoFromRole(role))
+}
+
+// samePermissions compares two lists of patterns as sets.
+func samePermissions(a, b []string) bool {
+	within := func(a, b []string) bool {
+		return !slices.ContainsFunc(a, func(p string) bool { return !slices.Contains(b, p) })
+	}
+	return within(a, b) && within(b, a)
 }
 
 func (h *RoleHandler) deleteRole(w http.ResponseWriter, r *http.Request) {
@@ -188,7 +202,7 @@ func (h *RoleHandler) deleteRole(w http.ResponseWriter, r *http.Request) {
 	}
 	if role != nil {
 		name = role.Name
-		if err := h.policy.RequirePermissionsWithinOwn(r.Context(), u.Sub, orgID, role.Permissions); err != nil {
+		if err := h.policy.RequirePermissionsWithinOwn(r.Context(), u.Sub, orgID, existingRolePermissions(role.Name, role.Permissions)); err != nil {
 			h.fail(w, err)
 			return
 		}

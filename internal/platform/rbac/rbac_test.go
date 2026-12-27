@@ -55,7 +55,7 @@ func TestRoleHasPermission(t *testing.T) {
 
 func TestRolePermissionsRaw(t *testing.T) {
 	owner := RolePermissions(RoleOwner)
-	want := []string{"organization:*", "project:*", "billing_profile:*"}
+	want := []string{"organization:*", "project:*", "billing_profile:*", "iam:*"}
 	if !reflect.DeepEqual(owner, want) {
 		t.Errorf("OWNER patterns = %v, want %v", owner, want)
 	}
@@ -89,6 +89,34 @@ func TestIsStaticRole(t *testing.T) {
 	for _, r := range []string{RoleBilling, "CUSTOM", ""} {
 		if IsStaticRole(r) {
 			t.Errorf("%s should NOT be static", r)
+		}
+	}
+}
+
+func TestWhoCanManageServiceAccounts(t *testing.T) {
+	const key = "iam:manage"
+	old := []string{"organization:*", "project:*", "billing_profile:*"}
+	if !IsValidPermission(key) || !IsValidPermission("iam:*") || Description(key) == "" || Covers(old, []string{"*"}) || !Covers(RolePermissions(RoleOwner), []string{"*"}) {
+		t.Error("only a role that also holds iam:manage can cover *")
+	}
+	for _, role := range []string{RoleOwner, RoleAdmin, RoleMember, RoleBilling, "CUSTOM"} {
+		for _, pattern := range append([]string{"*", "project:cloud_resource:*", ""}, old...) {
+			p := person{orgMember: true, role: role}
+			if role == "CUSTOM" {
+				p.custom = []string{pattern}
+			}
+			want := role == RoleOwner || role == RoleAdmin || role == "CUSTOM" && pattern == "*"
+			for _, p.projectRole = range []string{"", RoleMember, RoleOwner} {
+				org, project := Decide(p.facts(false), key), Decide(p.facts(true), key)
+				if org.Allowed != want || project.Allowed != (want || p.projectRole == RoleOwner) {
+					t.Errorf("%+v: organization=%t project=%t", p, org.Allowed, project.Allowed)
+				}
+			}
+		}
+	}
+	for _, p := range []person{{projectRole: RoleOwner}, {noOrganization: true, projectRole: RoleOwner}} {
+		if got := Decide(p.facts(true), key).Allowed; got != p.noOrganization {
+			t.Errorf("%+v: project=%t", p, got)
 		}
 	}
 }

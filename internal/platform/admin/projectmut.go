@@ -532,13 +532,11 @@ func (h *Handler) projectUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	before := maps.Clone(existing)
+	var hold bool
+	var err error
 	if h.projectCloud != nil && h.projectCloud.HoldForMove != nil {
-		disable, err := h.projectCloud.HoldForMove(r.Context(), id, req.BillingProfileId, req.OrganizationId)
+		hold, err = h.projectCloud.HoldForMove(r.Context(), id, req.BillingProfileId, req.OrganizationId)
 		if httpx.WriteError(w, err) {
-			return
-		}
-		// Not pinned: the project comes up on the next open once it is on a profile that pays.
-		if disable && !h.setProjectStatus(w, r, id, "ENABLED", pgdoc.M{"status": "DISABLED"}) {
 			return
 		}
 	}
@@ -553,9 +551,13 @@ func (h *Handler) projectUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	write := func(ctx context.Context) error {
-		ok, err := h.repo.setLiveProject(ctx, id, existingOrg, set, unset)
+		ok, err := h.repo.setLiveProject(ctx, id, existingOrg, hold, set, unset)
 		if err == nil && !ok {
-			err = httpx.NewError(http.StatusConflict, http.StatusConflict, "The project changed meanwhile. Try again")
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, "The project changed meanwhile. Try again")
+		}
+		if err == nil && req.OrganizationId != existingOrg {
+			actor := adminActor(r)
+			return project.DisableServiceAccounts(ctx, h.repo.db, id, existingOrg, audit.AdminEvent(actor, actor))
 		}
 		return err
 	}
@@ -570,7 +572,6 @@ func (h *Handler) projectUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	// A move to another paying profile goes through the charge job, which bills the old profile up to the
 	// move and starts the project's items on the new one there (project.BillingMover).
-	var err error
 	if h.projectCloud != nil && h.projectCloud.BillingMove != nil {
 		err = h.projectCloud.BillingMove(r.Context(), id, write)
 	} else {

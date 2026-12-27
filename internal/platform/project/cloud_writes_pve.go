@@ -193,8 +193,10 @@ type pveServerPlan struct {
 	// ReservationID is the create's hold on its project's quota ("" without a reservation store).
 	ReservationID string `json:"reservationId,omitempty"`
 	// By and ByName are who asked: the egress record (Req.EgressDeny) and a job's audit event name them.
-	By     string `json:"by,omitempty"`
-	ByName string `json:"byName,omitempty"`
+	By               string `json:"by,omitempty"`
+	ByName           string `json:"byName,omitempty"`
+	ByServiceAccount bool   `json:"byServiceAccount,omitempty"`
+	Credential       string `json:"credential,omitempty"`
 }
 
 // pvePlanServer checks a server create, places it and holds its quota: everything before the clone, a few reads of
@@ -477,7 +479,7 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 		return nil, nil, nil, upstreamErr(computeBackend, gerr)
 	}
 	// A vnet whose zone has no DHCP (EVPN, VLAN): the platform allocates net0's address.
-	plan := &pveServerPlan{ReservationID: reservation, By: u.Sub, ByName: u.FullName()}
+	plan := &pveServerPlan{ReservationID: reservation, By: u.Sub, ByName: u.FullName(), ByServiceAccount: u.ServiceAccount, Credential: u.Credential}
 	plan.Pool, err = h.serverIPPool(ctx, ps, bridge, pveWantedSubnet(data))
 	if err != nil {
 		return nil, nil, nil, err

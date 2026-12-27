@@ -2,6 +2,7 @@ package org
 
 import (
 	"context"
+	"slices"
 
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -82,8 +83,21 @@ func (p *Policy) RequirePermission(ctx context.Context, sub, orgID, permKey stri
 	return p.refuse(ctx, f, orgID, permKey, "You do not have permission to perform this action: "+rbac.Description(permKey))
 }
 
-// RequireRoleWithinOwn is the rule for giving a role, and for changing or removing a member who
-// holds it: nobody hands out, or takes away, more than they hold themselves.
+// RequireRoleWithinOwn checks the role being granted, including every new permission.
+func (p *Policy) RequireRoleWithinOwn(ctx context.Context, actorSub, orgID, role string) error {
+	return p.requireRoleChange(ctx, actorSub, orgID, role, false)
+}
+
+// ADMIN and * acquired iam:manage on upgrade. Keep the old comparison for removals
+// and description edits, never for grants or roles with only explicit IAM rights.
+func existingRolePermissions(role string, patterns []string) []string {
+	if role != rbac.RoleAdmin && !slices.Contains(patterns, "*") {
+		return patterns
+	}
+	return slices.DeleteFunc(rbac.ExpandPatterns(patterns), func(key string) bool { return key == rbac.IAMManage })
+}
+
+// requireRoleChange checks each side of a role change separately.
 //
 //   - OWNER is the owners' own: only an OWNER grants it, changes it or removes its holder. An ADMIN
 //     holds organization:manage_roles and organization:manage_members, which without this rule is
@@ -91,7 +105,7 @@ func (p *Policy) RequirePermission(ctx context.Context, sub, orgID, permKey stri
 //   - MEMBER is the ordinary role every member manager may give and take (its permissions are the
 //     baseline of belonging to the organization, not a delegation of the manager's own).
 //   - Any other role, built-in or custom, must grant nothing the actor's own role does not.
-func (p *Policy) RequireRoleWithinOwn(ctx context.Context, actorSub, orgID, role string) error {
+func (p *Policy) requireRoleChange(ctx context.Context, actorSub, orgID, role string, revoking bool) error {
 	actor, err := p.actor(ctx, actorSub, orgID)
 	if err != nil {
 		return err
@@ -108,6 +122,9 @@ func (p *Policy) RequireRoleWithinOwn(ctx context.Context, actorSub, orgID, role
 	wanted, err := p.patterns(ctx, orgID, role)
 	if err != nil {
 		return err
+	}
+	if revoking {
+		wanted = existingRolePermissions(role, wanted)
 	}
 	if missing := rbac.Missing(actor.Patterns, wanted); missing != "" {
 		return p.refuse(ctx, actor, orgID, missing, "The role '"+role+"' holds permissions your own role does not, so you cannot grant, change or remove it")

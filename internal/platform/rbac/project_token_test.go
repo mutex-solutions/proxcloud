@@ -42,3 +42,26 @@ func TestProjectTokenCeiling(t *testing.T) {
 		}
 	}
 }
+
+func TestServiceAccountHasOnlyItsOwnGrant(t *testing.T) {
+	token := &httpx.ProjectToken{ProjectID: "p", Level: "full", ServiceAccount: &httpx.ServiceAccount{ID: "machine", Level: "read"}}
+	// Even a matching human owner entry cannot supply a missing account or grant.
+	f := Facts{OrgMember: true, Role: RoleOwner, Patterns: []string{"*"}, Project: &ProjectFacts{ID: "p", Member: true, Owner: true}, Token: token}
+	if d := Decide(f, ProjectCloudResourceRead); d.Visible || d.Allowed {
+		t.Fatal("fell back to a human owner")
+	}
+	f.Project.ServiceAccount = true
+	for _, key := range AllPermissions {
+		if got := Decide(f, key).Allowed; got != (key == ProjectCloudResourceRead) {
+			t.Errorf("read account, full token: %s = %t", key, got)
+		}
+	}
+	token.ServiceAccount.Level, token.Level, token.ReadRequest = "full", "read", true
+	if Decide(f, ProjectCloudResourceManage).Allowed || !Decide(f, ProjectCloudResourceRead).Allowed {
+		t.Fatal("lost token ceiling")
+	}
+	token.ReadRequest = false
+	if Decide(f, ProjectCloudResourceRead).Allowed {
+		t.Fatal("read token on a write")
+	}
+}

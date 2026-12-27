@@ -279,6 +279,92 @@ func TestRemovedOrDemotedMemberLosesTheProjects(t *testing.T) {
 	})
 }
 
+func TestLegacyRoleCanRevokeButNotGrantAdmin(t *testing.T) {
+	f := newAuthzFixture(t)
+	o := f.org("roles", map[string]string{"owner": rbac.RoleOwner, "legacy": "LEGACY", "admin": rbac.RoleAdmin,
+		"demote": rbac.RoleAdmin, "limited": "LIMITED", "manager": "IAM", "all": "OLD_ALL", "root": "ROOT"})
+	for name, patterns := range map[string][]string{
+		"LEGACY":  {"organization:read", "organization:update", "organization:manage_members", "organization:manage_roles", "project:*", "billing_profile:*"},
+		"LIMITED": {"organization:manage_members", "organization:manage_roles"},
+		"IAM":     {"iam:manage"},
+		"OLD_ALL": {"organization:*", "project:*", "billing_profile:*"},
+		"ROOT":    {"*"},
+	} {
+		if _, err := f.orgs.InsertRole(t.Context(), &org.Role{OrganizationID: o, Name: name, Permissions: patterns}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := "/organizations/" + o
+	member := base + "/member"
+	const invite = `{"email":"invited@example.invalid","role":"ADMIN"}`
+	f.want("owner", "POST", member, invite, 202)
+	id := f.orgInvites("owner", o)["invited@example.invalid"].ID
+	f.want("limited", "DELETE", member+"/admin", "", 403)
+	f.want("legacy", "DELETE", member+"/owner", "", 403)
+	f.want("legacy", "DELETE", member+"/manager", "", 403)
+	f.want("legacy", "DELETE", base+"/invites/"+id, "", 200)
+	f.want("legacy", "DELETE", member+"/admin", "", 200)
+	f.want("legacy", "PUT", member+"/demote/role", `{"role":"MEMBER"}`, 200)
+	f.want("legacy", "PUT", member+"/demote/role", `{"role":"ADMIN"}`, 403)
+	f.want("legacy", "POST", member, invite, 403)
+	f.want("legacy", "POST", base+"/roles", `{"name":"NEW","permissions":["iam:manage"]}`, 403)
+	f.want("legacy", "DELETE", member+"/root", "", 403)
+	f.want("all", "DELETE", member+"/root", "", 200)
+	f.want("all", "PUT", member+"/demote/role", `{"role":"ROOT"}`, 403)
+	root, err := f.orgs.FindRoleByOrgAndName(t.Context(), o, "ROOT")
+	if err != nil || root == nil {
+		t.Fatalf("ROOT: %v", err)
+	}
+	path := base + "/roles/" + root.ID
+	f.want("legacy", "PUT", path, `{"description":"changed"}`, 403)
+	f.want("all", "PUT", path, `{"description":"changed"}`, 200)
+	f.want("legacy", "PUT", path, `{"description":"changed","permissions":["*"]}`, 403)
+	f.want("all", "PUT", path, `{"description":"changed","permissions":["*"]}`, 200) // as the console sends it
+	f.want("all", "PUT", path, `{"permissions":["iam:manage"]}`, 403)
+	if got, err := f.orgs.FindRoleByID(t.Context(), root.ID); err != nil || got == nil || got.Description != "changed" || len(got.Permissions) != 1 || got.Permissions[0] != "*" {
+		t.Fatalf("description edit changed more than the description: %+v %v", got, err)
+	}
+	f.want("owner", "POST", base+"/roles", `{"name":"GLOBAL","permissions":["*"]}`, 200)
+	global, err := f.orgs.FindRoleByOrgAndName(t.Context(), o, "GLOBAL")
+	if err != nil || global == nil {
+		t.Fatalf("GLOBAL: %v", err)
+	}
+	f.want("all", "PUT", base+"/roles/"+global.ID, `{"permissions":["organization:read"]}`, 200)
+	f.want("all", "PUT", base+"/roles/"+global.ID, `{"permissions":["*"]}`, 403)
+	f.want("all", "DELETE", base+"/roles/"+root.ID, "", 200)
+}
+
+// Let the description edit read the old wildcard, then commit the narrower permissions before its write.
+func TestRoleDescriptionDoesNotRestorePermissions(t *testing.T) {
+	f := newAuthzFixture(t)
+	o := f.org("roles", map[string]string{"owner": rbac.RoleOwner})
+	role, err := f.orgs.InsertRole(t.Context(), &org.Role{OrganizationID: o, Name: "ROOT", Permissions: []string{"*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan int, 1)
+	if err := f.db.WithTx(t.Context(), func(ctx context.Context) error {
+		role.Permissions = []string{rbac.OrganizationRead}
+		if err := f.orgs.SaveRole(ctx, role); err != nil {
+			return err
+		}
+		go func() {
+			code, _ := f.do("owner", "PUT", "/organizations/"+o+"/roles/"+role.ID, `{"description":"changed"}`)
+			done <- code
+		}()
+		waitBlocked(t, f.db, "transactionid")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code := <-done; code != http.StatusOK {
+		t.Fatalf("description edit: %d", code)
+	}
+	if got, err := f.orgs.FindRoleByID(t.Context(), role.ID); err != nil || got == nil || got.Description != "changed" || len(got.Permissions) != 1 || got.Permissions[0] != rbac.OrganizationRead {
+		t.Fatalf("description edit overwrote a concurrent change: %+v %v", got, err)
+	}
+}
+
 // M1. organization:manage_roles and organization:manage_members, which an ADMIN holds, must not be enough to become
 // OWNER, to remove or demote the owner, or to hand out permissions the caller does not hold.
 func TestOnlyAnOwnerGrantsOrTakesTheOwnerRole(t *testing.T) {

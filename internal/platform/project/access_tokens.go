@@ -19,22 +19,26 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
+const serviceAccountKind = "service_account"
+
+type tokenPrincipal struct {
+	Type string `json:"type"`
+	ID   string `json:"id"`
+}
+
 // access_tokens is deliberately not client_api_keys. An older API must never read a project token as a full PAT.
 type accessToken struct {
-	ID        string `json:"id"` // SHA-256 of the whole bearer
-	Principal struct {
-		Type string `json:"type"`
-		ID   string `json:"id"`
-	} `json:"principal"`
-	ProjectID  string     `json:"projectId"`
-	Level      string     `json:"level"`
-	Name       string     `json:"name"`
-	Hint       string     `json:"hint"`
-	CreatedAt  time.Time  `json:"createdAt"`
-	ExpiresAt  time.Time  `json:"expiresAt"`
-	MadeBy     string     `json:"madeBy"`
-	Source     string     `json:"source"`
-	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
+	ID         string         `json:"id"` // SHA-256 of the whole bearer
+	Principal  tokenPrincipal `json:"principal"`
+	ProjectID  string         `json:"projectId"`
+	Level      string         `json:"level"`
+	Name       string         `json:"name"`
+	Hint       string         `json:"hint"`
+	CreatedAt  time.Time      `json:"createdAt"`
+	ExpiresAt  time.Time      `json:"expiresAt"`
+	MadeBy     string         `json:"madeBy"`
+	Source     string         `json:"source"`
+	LastUsedAt *time.Time     `json:"lastUsedAt,omitempty"`
 }
 
 // Store the membership alongside the public fields. It is not the identity of the token or part of the API.
@@ -55,24 +59,38 @@ func (h *Handler) LookupProjectToken(ctx context.Context, digest string) (string
 	}
 	var t storedAccessToken
 	found, err := h.accessTokens.Get(ctx, digest, &t)
-	if err != nil || !found || t.Principal.Type != "user" || t.Principal.ID == "" ||
-		t.MadeBy != t.Principal.ID || t.Source != "session" || !time.Now().Before(t.ExpiresAt) {
+	if err != nil || !found || t.Principal.ID == "" || t.MadeBy == "" || t.Source != "session" || !time.Now().Before(t.ExpiresAt) {
 		return "", httpx.ProjectToken{}, nil, err
 	}
-	// A bearer cannot recreate a customer who has been removed.
-	if u, err := h.users.FindBySub(ctx, t.Principal.ID); err != nil || u == nil {
-		return "", httpx.ProjectToken{}, nil, err
+	token := httpx.ProjectToken{ProjectID: t.ProjectID, Level: t.Level, MembershipID: t.MembershipID, Credential: digest}
+	switch t.Principal.Type {
+	case "user":
+		// A bearer cannot recreate a customer who has been removed.
+		if t.MadeBy != t.Principal.ID {
+			return "", httpx.ProjectToken{}, nil, nil
+		}
+		if u, err := h.users.FindBySub(ctx, t.Principal.ID); err != nil || u == nil {
+			return "", httpx.ProjectToken{}, nil, err
+		}
+	case serviceAccountKind:
+		var sa storedServiceAccount
+		found, err := h.accessTokens.DB().C("service_accounts").Get(ctx, t.Principal.ID, &sa)
+		if err != nil || !found || sa.ID != t.Principal.ID || sa.Disabled || sa.ProjectID != t.ProjectID || t.MembershipID != "" || !sa.covers(t.Level) {
+			return "", httpx.ProjectToken{}, nil, err
+		}
+		token.ServiceAccount = &httpx.ServiceAccount{ID: sa.ID, Name: sa.Name, Level: sa.Level, OrganizationID: sa.OrganizationID}
+	default:
+		return "", httpx.ProjectToken{}, nil, nil
 	}
-	token := httpx.ProjectToken{ProjectID: t.ProjectID, Level: t.Level, MembershipID: t.MembershipID}
 	return t.Principal.ID, token, func() { touchLastUsed(h.accessTokens, digest, t.LastUsedAt) }, nil
 }
 
-func (h *Handler) accessTokenOwner(w http.ResponseWriter, r *http.Request) (*Project, *user.User, bool) {
+func (h *Handler) accessOwner(w http.ResponseWriter, r *http.Request, manageAccounts bool) (*Project, *user.User, bool) {
 	if h.accessTokens == nil {
 		h.fail(w, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Project tokens are not configured."))
 		return nil, nil, false
 	}
-	if rc := httpx.FromRequest(r); rc == nil || rc.Sub == "" || rc.SigV4KeyID != "" || rc.PAT {
+	if rc := httpx.FromRequest(r); rc == nil || rc.Sub == "" || rc.SigV4KeyID != "" || rc.PAT || rc.ProjectToken != nil {
 		h.fail(w, httpx.Forbidden("Project tokens require a signed-in session."))
 		return nil, nil, false
 	}
@@ -81,6 +99,9 @@ func (h *Handler) accessTokenOwner(w http.ResponseWriter, r *http.Request) (*Pro
 		return nil, nil, false
 	}
 	p, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "id"))
+	if err == nil && manageAccounts {
+		err = h.policy.RequireProjectPermission(r.Context(), u.Sub, p, rbac.IAMManage)
+	}
 	if err != nil {
 		h.fail(w, err)
 		return nil, nil, false
@@ -88,25 +109,40 @@ func (h *Handler) accessTokenOwner(w http.ResponseWriter, r *http.Request) (*Pro
 	return p, u, true
 }
 
-func ownTokens(projectID, sub string) pgdoc.M {
-	return pgdoc.M{"projectId": projectID, "principal.type": "user", "principal.id": sub}
+func tokenOwner(accountID, sub string) tokenPrincipal {
+	if accountID != "" {
+		return tokenPrincipal{serviceAccountKind, accountID}
+	}
+	return tokenPrincipal{"user", sub}
+}
+
+func (owner tokenPrincipal) tokens(projectID string) pgdoc.M {
+	return pgdoc.M{"projectId": projectID, "principal.type": owner.Type, "principal.id": owner.ID}
 }
 
 func (h *Handler) accessTokenList(w http.ResponseWriter, r *http.Request) {
-	p, u, ok := h.accessTokenOwner(w, r)
+	accountID := chi.URLParam(r, "accountId")
+	p, u, ok := h.accessOwner(w, r, accountID != "")
 	if !ok {
 		return
 	}
+	if accountID != "" {
+		if _, err := h.getServiceAccount(r.Context(), p, accountID); err != nil {
+			h.fail(w, err)
+			return
+		}
+	}
 	tokens := []accessToken{}
-	if err := h.accessTokens.Find(r.Context(), ownTokens(p.ID, u.Sub), &tokens, pgdoc.Sort(pgdoc.DescK("createdAt", pgdoc.KTime))); err != nil {
-		h.fail(w, err)
+	if err := h.accessTokens.Find(r.Context(), tokenOwner(accountID, u.Sub).tokens(p.ID), &tokens, pgdoc.Sort(pgdoc.DescK("createdAt", pgdoc.KTime))); err != nil {
+		h.fail(w, httpx.AccessUnchecked(err))
 		return
 	}
 	httpx.OK(w, tokens)
 }
 
 func (h *Handler) accessTokenCreate(w http.ResponseWriter, r *http.Request) {
-	p, u, ok := h.accessTokenOwner(w, r)
+	accountID := chi.URLParam(r, "accountId")
+	p, u, ok := h.accessOwner(w, r, accountID != "")
 	if !ok {
 		return
 	}
@@ -154,34 +190,23 @@ func (h *Handler) accessTokenCreate(w http.ResponseWriter, r *http.Request) {
 	secret := "pct_" + random
 	t := accessToken{ID: hashSandboxKey(secret), ProjectID: p.ID, Level: req.Level, Name: req.Name, Hint: secret[:8] + "…" + secret[len(secret)-4:],
 		CreatedAt: now, ExpiresAt: end, MadeBy: u.Sub, Source: "session"}
-	t.Principal.Type, t.Principal.ID = "user", u.Sub
-	err = h.writeAccessToken(r.Context(), u, p, audit.ActionCreate, &t, func(ctx context.Context) error {
-		// Check the current membership and each key again under the project's lock.
-		var fresh Project
-		found, err := h.svc.repo.col.GetForUpdate(ctx, p.ID, &fresh)
-		if err != nil {
-			return httpx.AccessUnchecked(err)
+	t.Principal = tokenOwner(accountID, u.Sub)
+	err = h.writeAccess(r, u, p, audit.ActionCreate, "ACCESS_TOKEN", t.ID, func(ctx context.Context, f rbac.Facts) error {
+		membership := f.MembershipID
+		if accountID != "" {
+			sa, err := h.getServiceAccount(ctx, p, accountID)
+			if err != nil {
+				return err
+			}
+			if sa.Disabled || !sa.covers(t.Level) {
+				return httpx.Forbidden("The service account is disabled or does not hold this level.")
+			}
+			membership = "" // The account does not leave with its maker.
 		}
-		if !found || fresh.OrganizationID != p.OrganizationID {
-			return httpx.NotFound("Project not found")
-		}
-		if err := refuseNewUsage(&fresh); err != nil {
+		if err := canGrantLevel(f, p, keys); err != nil {
 			return err
 		}
-		f, err := h.policy.facts(ctx, u.Sub, &fresh)
-		if err != nil {
-			return err
-		}
-		for _, key := range keys {
-			d := rbac.Decide(f, key)
-			if !d.Visible {
-				return httpx.NotFound("Project not found")
-			}
-			if !d.Allowed {
-				return httpx.Forbidden("You cannot give a project token a permission you do not hold.").WithDetails(d.Refusal(key, &rbac.Place{ID: p.ID, Name: p.Name}, nil))
-			}
-		}
-		_, err = h.accessTokens.InsertOne(ctx, storedAccessToken{t, f.MembershipID})
+		_, err := h.accessTokens.InsertOne(ctx, storedAccessToken{t, membership})
 		return err
 	})
 	if err != nil {
@@ -196,14 +221,15 @@ func (h *Handler) accessTokenCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) accessTokenDelete(w http.ResponseWriter, r *http.Request) {
-	p, u, ok := h.accessTokenOwner(w, r)
+	accountID := chi.URLParam(r, "accountId")
+	p, u, ok := h.accessOwner(w, r, accountID != "")
 	if !ok {
 		return
 	}
-	t := accessToken{ID: chi.URLParam(r, "tokenId")}
-	err := h.writeAccessToken(r.Context(), u, p, audit.ActionDelete, &t, func(ctx context.Context) error {
-		filter := ownTokens(p.ID, u.Sub)
-		filter["_id"] = t.ID
+	id := chi.URLParam(r, "tokenId")
+	err := h.writeAccess(r, u, p, audit.ActionDelete, "ACCESS_TOKEN", id, func(ctx context.Context, _ rbac.Facts) error {
+		filter := tokenOwner(accountID, u.Sub).tokens(p.ID)
+		filter["_id"] = id
 		deleted, err := h.accessTokens.DeleteOne(ctx, filter)
 		if err == nil && !deleted {
 			return httpx.NotFound("Project token not found")
@@ -217,21 +243,76 @@ func (h *Handler) accessTokenDelete(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, map[string]any{})
 }
 
-// The audit entry and the credential change commit together. No bearer ever goes into an event.
-func (h *Handler) writeAccessToken(ctx context.Context, u *user.User, p *Project, action string, t *accessToken, write func(context.Context) error) error {
+func canGrantLevel(f rbac.Facts, p *Project, keys []string) error {
+	if len(keys) == 0 {
+		return httpx.Forbidden("Unknown permission level.")
+	}
+	for _, key := range keys {
+		if d := rbac.Decide(f, key); !d.Allowed {
+			return httpx.Forbidden("You cannot give a project token a permission you do not hold.").WithDetails(d.Refusal(key, &rbac.Place{ID: p.ID, Name: p.Name}, nil))
+		}
+	}
+	return nil
+}
+
+// Serialize credential changes with moves and deletion. Recheck the actor under the project lock;
+// the audit event and the change commit together. No bearer ever goes into an event.
+func (h *Handler) writeAccess(r *http.Request, u *user.User, p *Project, action, resource, id string, write func(context.Context, rbac.Facts) error) error {
+	ctx := r.Context()
 	db := h.accessTokens.DB()
-	for _, store := range []*pgdoc.Store{h.accessTokens, db.C("auditEvent")} {
+	accountID := chi.URLParam(r, "accountId")
+	manageAccounts := resource == "SERVICE_ACCOUNT" || accountID != ""
+	stores := []*pgdoc.Store{h.accessTokens, db.C("auditEvent")}
+	if manageAccounts {
+		stores = append(stores, db.C("service_accounts"))
+	}
+	for _, store := range stores {
 		if err := store.Ensure(ctx); err != nil {
 			return err
 		}
 	}
-	return db.WithTx(ctx, func(ctx context.Context) error {
-		if err := write(ctx); err != nil {
+	apply := func(ctx context.Context) error {
+		var f rbac.Facts
+		// Revoking one's own token needs no role lookup, just the owner filter.
+		if manageAccounts || action == audit.ActionCreate {
+			var fresh Project
+			found, err := h.svc.repo.col.GetForUpdate(ctx, p.ID, &fresh)
+			if err != nil {
+				return httpx.AccessUnchecked(err)
+			}
+			if !found || fresh.OrganizationID != p.OrganizationID {
+				return httpx.NotFound("Project not found")
+			}
+			if action == audit.ActionCreate {
+				if err := refuseNewUsage(&fresh); err != nil {
+					return err
+				}
+			}
+			*p = fresh
+			f, err = h.policy.facts(ctx, u.Sub, p)
+			if err != nil {
+				return err
+			}
+			if !rbac.Decide(f, "").Visible {
+				return httpx.NotFound("Project not found")
+			}
+			if manageAccounts && !rbac.Decide(f, rbac.IAMManage).Allowed {
+				return httpx.Forbidden("Managing service accounts requires iam:manage.")
+			}
+		}
+		if err := write(ctx, f); err != nil {
 			return err
 		}
-		ev := audit.ClientUserEvent(u.Sub, u.FullName())
-		ev.EventContext, ev.Action, ev.ResourceType = audit.ContextProject, action, "ACCESS_TOKEN"
-		ev.OrganizationID, ev.ProjectID, ev.ResourceID, ev.Outcome = p.OrganizationID, p.ID, t.ID, audit.OutcomeSuccess
+		ev := projectEvent(u)
+		ev.EventContext, ev.Action, ev.ResourceType = audit.ContextProject, action, resource
+		if resource == "ACCESS_TOKEN" && accountID != "" {
+			ev.ResourceMetadata = map[string]any{"serviceAccountId": accountID}
+		}
+		ev.OrganizationID, ev.ProjectID, ev.ResourceID, ev.Outcome = p.OrganizationID, p.ID, id, audit.OutcomeSuccess
 		return h.audit.Log(ctx, ev)
-	})
+	}
+	if manageAccounts && p.OrganizationID != "" {
+		return h.svc.orgRepo.InOrganization(ctx, p.OrganizationID, apply)
+	}
+	return db.WithTx(ctx, apply)
 }

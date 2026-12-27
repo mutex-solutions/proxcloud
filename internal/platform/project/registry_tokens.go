@@ -282,7 +282,7 @@ func (h *Handler) customerRegistry(ctx context.Context, p *Project, named string
 
 // registryAudit is the event of a change in the project's registry; the caller says what changed.
 func registryAudit(u *user.User, p *Project, action string) audit.AuditEvent {
-	ev := audit.ClientUserEvent(u.Sub, u.FullName())
+	ev := projectEvent(u)
 	ev.EventContext = audit.ContextProject
 	ev.Action = action
 	ev.ResourceType = audit.ResourceProject

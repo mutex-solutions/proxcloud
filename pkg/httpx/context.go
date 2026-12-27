@@ -32,6 +32,17 @@ type ProjectToken struct {
 	ProjectID, Level string
 	MembershipID     string // a new invitation must not revive an old token
 	ReadRequest      bool
+	Credential       string          // token digest, never the bearer
+	ServiceAccount   *ServiceAccount // set only by a live service account lookup
+}
+
+// ServiceAccount is a project principal, never an organization member or a customer login.
+type ServiceAccount struct {
+	ID, Name, Level, OrganizationID string
+}
+
+func (t *ProjectToken) IsServiceAccount() bool {
+	return t != nil && t.ServiceAccount != nil
 }
 
 func Token(ctx context.Context) *ProjectToken {

@@ -675,7 +675,8 @@ func (h *Handler) serverJobAudit(b *pveServerBuild, proj *Project, cr *cloud.Clo
 	if h.audit == nil {
 		return
 	}
-	ev := newCloudResourceEvent(&user.User{Sub: b.Plan.By, FirstName: b.Plan.ByName}, proj, "CLOUD_RESOURCE_CREATE", "", cr)
+	u := &user.User{Sub: b.Plan.By, FirstName: b.Plan.ByName, ServiceAccount: b.Plan.ByServiceAccount, Credential: b.Plan.Credential}
+	ev := newCloudResourceEvent(u, proj, "CLOUD_RESOURCE_CREATE", "", cr)
 	ev.ResourceMetadata["jobId"] = b.JobID
 	if fault != "" {
 		ev.Outcome, ev.ErrorMessage = audit.OutcomeFailure, fault

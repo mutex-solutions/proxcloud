@@ -430,7 +430,7 @@ func (h *Handler) dnsAudit(u *user.User, p *Project, d *dnsOwnership, verb, outc
 	if h.audit == nil {
 		return
 	}
-	ev := audit.ClientUserEvent(u.Sub, u.FullName())
+	ev := projectEvent(u)
 	ev.EventContext, ev.Action, ev.ResourceType = audit.ContextProject, "DNS_OWNERSHIP_"+verb, "DNS_OWNERSHIP"
 	ev.OrganizationID, ev.ProjectID, ev.ResourceID, ev.ResourceDisplayName = p.OrganizationID, p.ID, d.ID, d.Name
 	ev.ResourceMetadata = map[string]any{"serviceId": d.ServiceID, "name": d.Name, "state": d.state(time.Now().UTC())}

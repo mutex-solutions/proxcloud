@@ -47,13 +47,15 @@ const (
 	OutcomeSuccess = "SUCCESS"
 	OutcomeFailure = "FAILURE"
 
-	ActorUser   = "USER"
-	ActorAdmin  = "ADMIN"
-	ActorSystem = "SYSTEM"
+	ActorUser           = "USER"
+	ActorServiceAccount = "SERVICE_ACCOUNT"
+	ActorAdmin          = "ADMIN"
+	ActorSystem         = "SYSTEM"
 )
 
 // AuditActor is the event's actor.
 type AuditActor struct {
+	Credential  string `json:"credential,omitempty"`
 	Type        string `json:"type,omitempty"`
 	ID          string `json:"id,omitempty"`
 	DisplayName string `json:"displayName,omitempty"`

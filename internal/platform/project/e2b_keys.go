@@ -103,7 +103,7 @@ func (h *Handler) sandboxKeyProject(w http.ResponseWriter, r *http.Request) (*Pr
 
 // sandboxKeyAudit emits a PROJECT event for a key create/revoke (never the key itself).
 func (h *Handler) sandboxKeyAudit(u *user.User, p *Project, action, keyID, name string) {
-	ev := audit.ClientUserEvent(u.Sub, u.FullName())
+	ev := projectEvent(u)
 	ev.EventContext = audit.ContextProject
 	ev.Action = action
 	ev.ResourceType = audit.ResourceProject

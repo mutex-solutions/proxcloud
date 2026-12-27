@@ -178,6 +178,20 @@
     ],
     "type": "object"
    },
+   "ServiceAccount": {
+    "type": "object",
+    "required": ["id", "projectId", "name", "level", "madeBy", "createdAt", "disabled"],
+    "properties": {
+     "id": {"type": "string"},
+     "projectId": {"type": "string"},
+     "name": {"type": "string", "minLength": 1, "maxLength": 100},
+     "level": {"type": "string", "enum": ["read", "manage", "full"]},
+     "madeBy": {"type": "string"},
+     "createdAt": {"type": "string", "format": "date-time"},
+     "disabled": {"type": "boolean"},
+     "disabledReason": {"const": "project_moved"}
+    }
+   },
    "ProjectToken": {
     "properties": {
      "createdAt": {
@@ -222,7 +236,8 @@
         "type": "string"
        },
        "type": {
-        "const": "user"
+        "type": "string",
+        "enum": ["user", "service_account"]
        }
       },
       "required": [
@@ -6244,6 +6259,248 @@
     "tags": [
      "project"
     ]
+   }
+  },
+  "/api/v1/project/{id}/service-accounts": {
+   "get": {
+    "operationId": "getProjectByIdServiceAccounts",
+    "tags": ["project"],
+    "summary": "List service accounts",
+    "description": "Requires a signed-in customer session and iam:manage in this project. Removing a member does not stop their service accounts. Use tokenMadeBy to check which accounts need new tokens.",
+    "parameters": [
+     {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
+     {
+      "name": "tokenMadeBy",
+      "in": "query",
+      "schema": {"type": "string"},
+      "description": "Only accounts with an unexpired token issued by this member (subject ID)."
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "List service accounts.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/ServiceAccount"}}},
+         "required": ["data"]
+        }
+       }
+      }
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   },
+   "post": {
+    "operationId": "postProjectByIdServiceAccounts",
+    "tags": ["project"],
+    "summary": "Create a service account",
+    "description": "Requires a signed-in customer session and iam:manage in this project. The caller must hold the requested cloud resource permissions. The account has no login and is not subject to sign-in rules.",
+    "parameters": [{"name": "id", "in": "path", "schema": {"type": "string"}, "required": true}],
+    "responses": {
+     "200": {
+      "description": "Create a service account.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {"data": {"$ref": "#/components/schemas/ServiceAccount"}},
+         "required": ["data"]
+        }
+       }
+      }
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    },
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "name": {"maxLength": 100, "minLength": 1, "type": "string"},
+         "level": {"enum": ["read", "manage", "full"], "type": "string"}
+        },
+        "additionalProperties": false,
+        "required": ["name", "level"]
+       }
+      }
+     },
+     "required": true
+    }
+   }
+  },
+  "/api/v1/project/{id}/service-accounts/{accountId}": {
+   "patch": {
+    "operationId": "patchProjectByIdServiceAccountsByAccountId",
+    "tags": ["project"],
+    "summary": "Disable or enable a service account",
+    "description": "Requires a signed-in customer session and iam:manage in this project. Disabling an account or moving its project revokes all its tokens. Enabling it requires its permission level. Issue fresh tokens afterwards.",
+    "parameters": [
+     {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "accountId", "in": "path", "schema": {"type": "string"}, "required": true}
+    ],
+    "responses": {
+     "200": {
+      "description": "Disable or enable a service account.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {"data": {"$ref": "#/components/schemas/ServiceAccount"}},
+         "required": ["data"]
+        }
+       }
+      }
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    },
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {"disabled": {"type": "boolean"}},
+        "required": ["disabled"],
+        "additionalProperties": false
+       }
+      }
+     },
+     "required": true
+    }
+   },
+   "delete": {
+    "operationId": "deleteProjectByIdServiceAccountsByAccountId",
+    "tags": ["project"],
+    "summary": "Delete a service account and revoke its tokens",
+    "description": "Requires a signed-in customer session and iam:manage in this project. The audit history stays.",
+    "parameters": [
+     {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "accountId", "in": "path", "schema": {"type": "string"}, "required": true}
+    ],
+    "responses": {
+     "200": {
+      "description": "Delete a service account and revoke its tokens.",
+      "content": {
+       "application/json": {"schema": {"type": "object", "properties": {"data": {"type": "object"}}, "required": ["data"]}}
+      }
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/project/{id}/service-accounts/{accountId}/access-tokens": {
+   "get": {
+    "operationId": "getProjectByIdServiceAccountsByAccountIdAccessTokens",
+    "tags": ["project"],
+    "summary": "List service account tokens",
+    "description": "Requires a signed-in customer session and iam:manage in this project. Returns metadata only, newest first.",
+    "parameters": [
+     {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "accountId", "in": "path", "schema": {"type": "string"}, "required": true}
+    ],
+    "responses": {
+     "200": {
+      "description": "List service account tokens.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {"data": {"items": {"$ref": "#/components/schemas/ProjectToken"}, "type": "array"}},
+         "required": ["data"]
+        }
+       }
+      }
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   },
+   "post": {
+    "operationId": "postProjectByIdServiceAccountsByAccountIdAccessTokens",
+    "tags": ["project"],
+    "summary": "Create a service account token and show it once",
+    "description": "Requires a signed-in customer session and iam:manage in this project. Both the caller and the enabled account must hold the requested level. The token stays valid when its maker leaves.",
+    "parameters": [
+     {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "accountId", "in": "path", "schema": {"type": "string"}, "required": true}
+    ],
+    "responses": {
+     "200": {
+      "description": "Create a service account token and show it once.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "allOf": [
+            {"$ref": "#/components/schemas/ProjectToken"},
+            {
+             "properties": {"token": {"pattern": "^pct_[0-9a-f]{40}$", "readOnly": true, "type": "string"}},
+             "required": ["token"],
+             "type": "object"
+            }
+           ]
+          }
+         },
+         "required": ["data"]
+        }
+       }
+      }
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    },
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "additionalProperties": false,
+        "properties": {
+         "expiresAt": {
+          "description": "In the future, within the operator limit (365 days by default). Omit for 90 days or the limit if lower.",
+          "format": "date-time",
+          "type": "string"
+         },
+         "level": {"enum": ["read", "manage", "full"], "type": "string"},
+         "name": {"maxLength": 100, "minLength": 1, "type": "string"}
+        },
+        "required": ["name", "level"],
+        "type": "object"
+       }
+      }
+     },
+     "required": true
+    }
+   }
+  },
+  "/api/v1/project/{id}/service-accounts/{accountId}/access-tokens/{tokenId}": {
+   "delete": {
+    "operationId": "deleteProjectByIdServiceAccountsByAccountIdAccessTokensByTokenId",
+    "tags": ["project"],
+    "summary": "Revoke a service account token",
+    "description": "Requires a signed-in customer session and iam:manage in this project. Use the token ID, not the secret.",
+    "parameters": [
+     {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "accountId", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "tokenId", "in": "path", "schema": {"type": "string"}, "required": true}
+    ],
+    "responses": {
+     "200": {
+      "description": "Revoke a service account token.",
+      "content": {
+       "application/json": {"schema": {"type": "object", "properties": {"data": {"type": "object"}}, "required": ["data"]}}
+      }
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
    }
   },
   "/api/v1/project/{projectId}/service": {

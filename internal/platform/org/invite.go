@@ -273,7 +273,7 @@ func (h *Handler) listInvites(w http.ResponseWriter, r *http.Request) {
 
 // revokeInvite is DELETE /organizations/{id}/invites/{inviteId}: the invitation is deleted and its
 // token admits nobody. Revoking takes what removing a member with its role takes
-// (Policy.RequireRoleWithinOwn): an invitation to OWNER is revoked by an OWNER only. An id that is
+// (Policy.requireRoleChange): an invitation to OWNER is revoked by an OWNER only. An id that is
 // not a pending invitation of this organization answers 404.
 func (h *Handler) revokeInvite(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
@@ -291,7 +291,7 @@ func (h *Handler) revokeInvite(w http.ResponseWriter, r *http.Request) {
 		err = httpx.NotFound("Organization invite not found")
 	}
 	if err == nil {
-		err = h.policy.RequireRoleWithinOwn(ctx, u.Sub, orgID, inv.Role)
+		err = h.policy.requireRoleChange(ctx, u.Sub, orgID, inv.Role, true)
 	}
 	if err == nil {
 		_, err = h.repo.invites.DeleteByID(ctx, inv.ID)

@@ -13,6 +13,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/admin"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
@@ -72,9 +73,58 @@ func TestAdminConsoleProjectWritesKeepNameAndOrganization(t *testing.T) {
 	if code, out := do(http.MethodPut, "/admin/project/p1", `{"name":"q","organizationId":"o1"}`); code != http.StatusOK {
 		t.Errorf("valid update: %d %s, want 200", code, out)
 	}
-	// An organization deleted under an existing project: keeping the stored organizationId still updates the
-	// project; moving it to another missing organization is refused.
+	// The billing hold, move, credential revocation and audit must commit together.
+	h.SetProjectCloudOps(&admin.ProjectCloudOps{HoldForMove: func(_ context.Context, _, _, target string) (bool, error) {
+		return target == "o2", nil
+	}})
 	mustInsert(t, db, "organization", pgdoc.M{"_id": "o2", "name": "o2"})
+	mustInsert(t, db, "service_accounts", pgdoc.M{"_id": "machine", "projectId": "p1", "disabled": false})
+	mustInsert(t, db, "access_tokens", pgdoc.M{"projectId": "p1", "principal": pgdoc.M{"type": "service_account", "id": "machine"}})
+	const move = `{"name":"moved","organizationId":"o2"}`
+	if err := db.C("auditEvent").Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	restore := unreadable(t, db, "auditEvent")
+	if code, _ := do(http.MethodPut, "/admin/project/p1", move); code != http.StatusInternalServerError {
+		t.Fatalf("operator move without audit: %d", code)
+	}
+	restore()
+	if name, orgID := stored(); name != "q" || orgID != "o1" {
+		t.Fatal("operator move did not roll back")
+	}
+	if ok, err := db.C("project").Exists(ctx, pgdoc.M{"_id": "p1", "status": "ENABLED", "billingStoppedAt": pgdoc.M{"$exists": false}}); err != nil || !ok {
+		t.Fatalf("failed move left a billing hold or cutoff: %v", err)
+	}
+	if code, out := do(http.MethodPut, "/admin/project/p1", move); code != http.StatusOK {
+		t.Fatalf("operator move: %d %s", code, out)
+	}
+	if ok, err := db.C("project").Exists(ctx, pgdoc.M{"_id": "p1", "organizationId": "o2", "status": "DISABLED", "billingStoppedAt": pgdoc.M{"$ne": nil}}); err != nil || !ok {
+		t.Fatalf("successful move did not apply the billing hold and cutoff: %v", err)
+	}
+	if code, _ := do(http.MethodPut, "/admin/project/p1", move); code != http.StatusConflict {
+		t.Fatalf("hold on a project no longer enabled: %d", code)
+	}
+	checkCredentialAudit(t, db, "o1", "p1", audit.ActionUpdate, audit.ActorAdmin, "admin-sub", "project_moved")
+	if ok, err := db.C("service_accounts").Exists(ctx, pgdoc.M{"_id": "machine", "disabled": true}); err != nil || !ok {
+		t.Fatalf("operator move left the service account on: %v", err)
+	}
+	if n, err := db.C("access_tokens").Count(ctx, pgdoc.M{}); err != nil || n != 0 {
+		t.Fatalf("operator move kept %d service tokens: %v", n, err)
+	}
+	// A move decided when the project had no organization must not take it from a new one.
+	mustInsert(t, db, "project", pgdoc.M{"_id": "p3", "name": "p3", "status": "ENABLED"})
+	h.SetProjectCloudOps(&admin.ProjectCloudOps{HoldForMove: func(ctx context.Context, id, _, _ string) (bool, error) {
+		_, err := db.C("project").SetByID(ctx, id, pgdoc.M{"organizationId": "o1"}, nil)
+		return true, err
+	}})
+	if code, _ := do(http.MethodPut, "/admin/project/p3", move); code != http.StatusConflict {
+		t.Fatalf("stale operator move: %d", code)
+	}
+	if ok, err := db.C("project").Exists(ctx, pgdoc.M{"_id": "p3", "organizationId": "o1", "status": "ENABLED"}); err != nil || !ok {
+		t.Fatalf("stale operator move changed the project: %v", err)
+	}
+	h.SetProjectCloudOps(nil)
+	// Keeping an organization that has since been deleted is allowed; moving to a missing one is not.
 	mustInsert(t, db, "project", pgdoc.M{"_id": "p2", "name": "p2", "organizationId": "gone-org", "status": "ENABLED"})
 	if code, out := do(http.MethodPut, "/admin/project/p2", `{"name":"r","organizationId":"gone-org"}`); code != http.StatusOK {
 		t.Errorf("update keeping deleted org: %d %s, want 200", code, out)

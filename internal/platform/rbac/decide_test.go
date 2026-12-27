@@ -73,7 +73,7 @@ func TestDecideAnswersAsBefore(t *testing.T) {
 		r.orgMember = true
 		people = append(people, r)
 	}
-	keys := append([]string{"", "iam:manage"}, AllPermissions...)
+	keys := append([]string{"", "unknown:permission"}, AllPermissions...)
 	asked := 0
 	for _, who := range people {
 		for _, who.projectRole = range []string{"", "MEMBER", "OWNER"} {

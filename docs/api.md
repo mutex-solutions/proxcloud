@@ -73,6 +73,21 @@ Another project gives the same response as for a nonmember: `404`, or `403` for 
 search, pricing, project invitation and affiliate routes return `404` even in the token's own project. A request beyond
 the level or to an account or organization route returns `403`. An expired or revoked token returns `401`; a failed lookup returns `503`.
 
+### Project service accounts
+
+Use a signed-in session with `iam:manage` in the project. Under `/api/v1/project/{id}/service-accounts`:
+
+| Method and suffix | Result in `data` |
+|---|---|
+| `POST` | Create an account with `name` and `level` as above. You must hold that level. No secret is issued. |
+| `GET` | List accounts. Before removing a member, use `?tokenMadeBy={sub}` to find accounts with unexpired tokens that member issued. |
+| `PATCH /{accountId}` | Set `disabled` to `true` or `false`. Disabling revokes all tokens. Enabling requires the account's level and does not restore tokens. |
+| `DELETE /{accountId}` | Delete the account and revoke all its tokens. |
+
+Use the three [project token](#project-tokens) operations under `/{accountId}/access-tokens` instead of your own list.
+Both you and the account must hold the requested level. The principal is `service_account` with the account ID.
+`madeBy` names the person who saw the secret. To replace a token, issue a new one, switch the job over and revoke the old one.
+
 ### Operator disk migrations
 
 For the console workflow, see the [Migration guide](../web/admin/src/docs/content/platform-admin/cloud/migration.md).
