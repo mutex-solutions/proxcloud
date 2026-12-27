@@ -8,6 +8,7 @@ import io
 import json
 from pathlib import Path
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 
@@ -148,6 +149,15 @@ class BomVerifyTest(unittest.TestCase):
         registry.fail[index] = [urllib.error.URLError("reset"), http_error(index, 429)]
         self.assertEqual(run(registry=registry)[0], 0)
         self.assertEqual(sum(url == index for _, url in registry.calls), 3)
+
+    def test_a_busy_registry_gets_more_time_than_a_broken_one(self):
+        index = "https://charts.test/repo/index.yaml"
+        for code, extra, want in ((429, 0, 0), (429, 1, 1), (503, 0, 1)):
+            registry, slept = Registry(), []
+            registry.fail[index] = [http_error(index, code)] * (len(bv.BUSY_WAITS) + extra)
+            with unittest.mock.patch.object(bv.time, "sleep", slept.append):
+                self.assertEqual(run(registry=registry)[0], want, (code, extra))
+            self.assertEqual(slept[:4], list(bv.BUSY_WAITS) if code == 429 else [2, 4])
 
     def test_download_size_cap(self):
         failures, lines = run(max_download=4)

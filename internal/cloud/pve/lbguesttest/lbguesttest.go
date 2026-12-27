@@ -56,10 +56,13 @@ type Guest struct {
 // stubs are the guest's commands. Each answers from a file of the guest's "stub" directory, which a test writes
 // with Stub: no file is the command failing (a stopped service, a socket that refuses, a table that is not loaded).
 var stubs = map[string]string{
-	// "is-active": the units listed in stub/active are. Every other verb succeeds, does nothing and is listed in
-	// stub/systemctl-calls.
-	"systemctl": `for a; do u=$a; done
-case " $* " in *" is-active "*) grep -qxF -e "$u" "$R/stub/active" 2>/dev/null ;; *) echo "$*" >> "$R/stub/systemctl-calls" ;; esac`,
+	// "is-active": 0 when one of the units it names is listed in stub/active. Every other verb succeeds and is listed
+	// in stub/systemctl-calls; "mask" links the units to /dev/null besides. While stub/systemctl-busy exists the
+	// guest's systemd answers none of them.
+	"systemctl": `case " $* " in *" is-active "*) for u; do grep -qxF -e "$u" "$R/stub/active" 2>/dev/null && exit 0; done; exit 3 ;; esac
+echo "$*" >> "$R/stub/systemctl-calls"
+while [ -e "$R/stub/systemctl-busy" ]; do sleep 0.05; done
+case "$1" in mask) mkdir -p "$R/etc/systemd/system"; for u; do case $u in *.*) ln -sf /dev/null "$R/etc/systemd/system/$u" ;; esac; done ;; esac`,
 	// What an apply asks besides: the owner cannot be root's here, so chown does nothing and stat says root for
 	// what is this user's; sysctl does nothing; keepalived -t and haproxy -c take every config unless
 	// stub/keepalived-refuses or stub/haproxy-refuses holds what they say of one they refuse.
@@ -73,6 +76,8 @@ case " $* " in *" is-active "*) grep -qxF -e "$u" "$R/stub/active" 2>/dev/null ;
 	// line per question and the last one from then on: a package dpkg is at work on changes its state between two
 	// questions of one script.
 	"pgrep": `[ -e "$R/stub/pgrep" ]`,
+	// apt-get installs nothing, is listed in stub/apt-calls and leaves a process behind, as a package's script may.
+	"apt-get": `echo "$*" >> "$R/stub/apt-calls"; sleep 3 </dev/null >/dev/null 2>&1 &`,
 	"dpkg-query": `for a; do p=$a; done
 f="$R/stub/dpkg-$p"
 [ -e "$f" ] || { printf 'install ok installed'; exit 0; }
@@ -162,7 +167,7 @@ func New(tb testing.TB) *Guest {
 		tb.Skip("this machine lacks a POSIX shell or the GNU tools the appliance's scripts call")
 	}
 	g := &Guest{tb: tb, root: tb.TempDir()}
-	for _, dir := range []string{"bin", "stub"} {
+	for _, dir := range []string{"bin", "stub", "run"} {
 		if err := os.MkdirAll(filepath.Join(g.root, dir), 0o755); err != nil {
 			tb.Fatal(err)
 		}

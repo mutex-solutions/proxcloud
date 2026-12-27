@@ -3,10 +3,13 @@
 {{- $adminSrc := join " " $s3.adminSources -}}
 global
   log stdout format raw local0
-  maxconn 1024
+  # Keep 1024 TLS clients and leave room for one local connection per object read.
+  maxconn 2048
+  maxsslconn 1024
   ssl-load-extra-files key
 
 defaults
+  maxconn 1024
   mode http
   log global
   timeout http-request 10s
@@ -87,9 +90,7 @@ frontend tenant_https
   # A client that waits for "100 Continue" never sends the body of a refused upload, and HAProxy would
   # read the next request on the connection as that body. So a refused upload ends its connection.
   http-after-response set-header Connection close if { method PUT POST } { status ge 400 }
-  use_backend tenant_s3 if tenant_sni tenant_host
 
-backend tenant_s3
   filter bwlim-out downloads default-limit 10m default-period 1s
   http-response set-bandwidth-limit downloads
   # After a refusal the store and HAProxy still read and drop what the client goes on sending: not at full speed.
@@ -105,7 +106,42 @@ backend tenant_s3
   acl pdf res.fhdr(content-type) -m str -i application/pdf
   http-response set-header Content-Security-Policy "sandbox allow-scripts allow-forms allow-popups allow-downloads" unless one_type pdf or { status 304 } !{ res.fhdr(content-type) -m found }
   {{- end }}
+
+  # No root, bucket list, request body or subresource (including multipart uploadId).
+  acl object_path path -m reg ^/[^/]+/+[^/]
+  acl read_query url -m reg '^[^?]*[?]?$'
+  # Strip values up to the next raw '&' before decoding names. Keep '=' as the end of each name;
+  # an encoded '=' inside a name must not create that marker. Never change the signed request.
+  acl read_query query,regsub(=[^&]*,=,g),regsub(%3D,!,gi),url_dec -m reg '^((^|&)(versionId|partNumber|(response|X-Amz)-[a-zA-Z0-9-]+)=)+$'
+  use_backend object_read if tenant_sni tenant_host { method GET HEAD } object_path read_query !{ req.hdr_val(content-length) gt 0 }
+  use_backend tenant_s3 if tenant_sni tenant_host
+
+backend tenant_s3
   server objectstore objectstore-svc.{{ $s3.tenantNamespace }}.svc.cluster.local:9000 check
+
+# HAProxy keeps a request's server timeout across retries. Send only the first attempt through
+# a local socket. On an empty answer, redispatch skips the zero-weight server and goes direct.
+backend object_read
+  option abortonclose
+  option redispatch
+  # TCP inspection runs once per connection. Keep the client's connection, not the store's.
+  option http-server-close
+  retries 1
+  retry-on empty-response
+  use-server first if TRUE
+  server first abns@first-read weight 0 track tenant_s3/objectstore
+  server objectstore objectstore-svc.{{ $s3.tenantNamespace }}.svc.cluster.local:9000 track tenant_s3/objectstore
+
+# Inspect each fresh connection only up to the first byte, not a complete header or body.
+listen first_read
+  bind abns@first-read
+  mode tcp
+  no option disable-h2-upgrade
+  no log
+  tcp-response inspect-delay 12s
+  tcp-response content accept if { res.len gt 0 }
+  tcp-response content reject if WAIT_END
+  server objectstore objectstore-svc.{{ $s3.tenantNamespace }}.svc.cluster.local:9000 track tenant_s3/objectstore
 
 # Admin ports (9443 tenant store, 9444 internal store): the portal's admin API over the same
 # certificate and SNI host, admitted only from the configured admin sources and never otherwise.

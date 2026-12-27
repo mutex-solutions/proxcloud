@@ -29,7 +29,8 @@ COPY --from=node /usr/local/bin/node /opt/mcp/node/bin/node
 # unzipper (desktop-commander -> exceljs 4.4.0 -> unzipper ^0.10.11, CVE-2026-59972 up to 0.12.3) goes past the range
 # exceljs declares: remove that override once a released exceljs accepts unzipper ^0.12.4. zod, minimatch, glob and
 # uuid are lifted for open Dependabot advisories (GHSA-mrhx-c7xc-m3w5, GHSA-3924-r96c-gp9w, GHSA-c859-jr93-m5j4,
-# GHSA-g3hv-75wg-m249, GHSA-c6wh-w8c3-cv3g, GHSA-3g3m-2fjr-6pw4, GHSA-w5hq-g745-h8pq) and all land on one version each,
+# GHSA-g3hv-75wg-m249, GHSA-c6wh-w8c3-cv3g, GHSA-3g3m-2fjr-6pw4, GHSA-w5hq-g745-h8pq), as are axios
+# (GHSA-26pv-57r2-4g6r) and hono (GHSA-fchq-xxfc-3c5m), and all land on one version each,
 # which the check below enforces: remove the override once every server's own range admits it. One exception:
 # minimatch is lifted only from 7 up, the versions the advisories name. desktop-commander 0.3.1 declares zod 3 and builds
 # its tool schemas with zod-to-json-schema 3.25, which reads no zod 4 schema: patch-desktop-commander.mjs points both of
@@ -58,9 +59,10 @@ find /opt/mcp/npm/lib/node_modules -path '*/node_modules/@modelcontextprotocol/s
   -o -path '*/node_modules/basic-ftp/package.json' -o -path '*/node_modules/unzipper/package.json' \
   -o -path '*/node_modules/zod/package.json' -o -path '*/node_modules/minimatch/package.json' \
   -o -path '*/node_modules/glob/package.json' -o -path '*/node_modules/uuid/package.json' -o -path '*/node_modules/axios/package.json' \
+  -o -path '*/node_modules/hono/package.json' \
   | /opt/mcp/node/bin/node -e '
 const fs = require("fs");
-const want = { "@modelcontextprotocol/sdk": "1.32.2", "basic-ftp": "6.2.6", "unzipper": "0.12.5", "zod": "4.6.7", "minimatch": "11.0.10", "glob": "14.0.9", "uuid": "14.0.3", "axios": "1.21.1" };
+const want = { "@modelcontextprotocol/sdk": "1.32.2", "basic-ftp": "6.2.6", "unzipper": "0.12.5", "zod": "4.6.7", "minimatch": "11.0.10", "glob": "14.0.9", "uuid": "14.0.3", "axios": "1.22.0", "hono": "4.13.26" };
 // The one exception package.json makes: minimatch below 7 is outside every advisory, so only minimatch >= 7 is lifted.
 const allowed = (f, n, v) => v === want[n] || (n === "minimatch" && Number(v.split(".")[0]) < 7);
 const seen = {};

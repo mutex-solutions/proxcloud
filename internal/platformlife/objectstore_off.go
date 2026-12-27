@@ -9,6 +9,9 @@ package platformlife
 //   - the recorded store volumes with the CSI token, by their exact handles (deleteRecordedVolumes);
 //   - the store's records in status: its component rows, volumes and the claim journal.
 //
+// The provider of the tenants' store is disabled first. The customers' bucket rows end with the write that drops the
+// records (Runner.DataGone), and not before: the buckets may still be there.
+//
 // A Remove deletes the recorded store volumes like every recorded volume (deleteVolumes); the store Applications
 // stay on the seed until the seed VM goes. The approval never enables or manages a store: a run with the store
 // feature on is refused whatever the approval says.
@@ -21,10 +24,10 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 )
 
-// storeOffWanted reports an apply whose settings turned the store pair off, with the operator's approval to delete
-// its data, while store records still exist (a save with the approval only disabled the block; the data goes now).
+// A switch-off before v0.18.1 dropped the records but kept the roots and left the provider on. Another approved apply
+// can still identify it by its key (GaveConnection) and end the buckets.
 func (x *acq) storeOffWanted() bool {
-	return x.run.Kind == RunApply && x.run.DeleteData && !x.in.Spec.ObjectStore.enabled() && x.in.ObjectStoreBlocked()
+	return x.run.Kind == RunApply && x.run.DeleteData && !x.in.Spec.ObjectStore.enabled() && (x.in.ObjectStoreBlocked() || x.sec.StoreRoots != nil)
 }
 
 // storeApps are the Applications the store feature renders: the BOM's components of feature objectstore, the
@@ -52,6 +55,16 @@ func (x *acq) storeApps() []string {
 func (x *acq) storeOff(ctx context.Context, seed *kamajik8s.Client) error {
 	if !x.storeOffWanted() {
 		return nil
+	}
+	// Before the first delete, so that the portal makes no bucket there any more. By its kind: a run that stopped in stage
+	// register has a row that status.providers does not name. Nothing gives the row its status back but an install that
+	// builds the stores again.
+	if err := x.check(ctx); err != nil {
+		return err
+	}
+	took, err := x.r.Disable(ctx, x.in, x.sec, StoreProvider)
+	if err != nil {
+		return err
 	}
 	for _, name := range x.storeApps() {
 		appName := ClusterName + "-" + name
@@ -93,8 +106,8 @@ func (x *acq) storeOff(ctx context.Context, seed *kamajik8s.Client) error {
 	if err := x.deleteRecordedVolumes(ctx, vols); err != nil {
 		return err
 	}
-	if !x.in.ObjectStoreBlocked() {
+	if !x.in.ObjectStoreBlocked() && len(took) == 0 {
 		return nil
 	}
-	return x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.dropStoreRecords() })
+	return x.write(ctx, false, func(_ *Run, in *Installation, _ *Secrets) { in.Status.dropStoreRecords() }, x.dataGone(took))
 }

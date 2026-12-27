@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 """The Go jobs of test.yml: the shards of go-guest cover every real-guest test once, and go_test_report.py
-fails where a shard would otherwise turn green with nothing tested.
+fails where a shard would otherwise turn green with nothing tested. What the workflows download with a tool that tries
+once goes through retry.sh.
 
 Uses the installer lane's Python/PyYAML; no network, no Go, no Docker.
 """
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 import yaml
@@ -164,6 +169,101 @@ class GuestShardTests(unittest.TestCase):
             # A run that is not a pull request is a group of its own: never cancelled, never queued behind another.
             self.assertTrue(concurrency["group"].endswith("${{ github.event.pull_request.number || github.run_id }}"),
                             workflow)
+
+
+class DownloadTests(unittest.TestCase):
+    def test_modules_and_images_are_there_before_the_tests(self):
+        retry = "bash .github/scripts/retry.sh "
+        jobs = 0
+        for name, job in [job for path in ROOT.glob(".github/workflows/*.yml")
+                          for job in yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"].items()]:
+            runs = [step.get("run", "") for step in job.get("steps", [])]
+            first = next((i for i, run in enumerate(runs) if re.search(r"\bgo test\b|sso-drill/run\.sh|\bmake test\b", run)), None)
+            if first is None:
+                continue
+            jobs += 1
+            want = [] if name == "installer" else ["go mod download"]
+            if name == "installer" or "cd test/policy" in "\n".join(runs):  # the installer's tests run test/policy
+                want.append("go -C test/policy mod download")
+            if re.search(r"tags=integration", "\n".join(runs)):
+                want += ["docker pull -q postgres:17-alpine", "docker pull -q testcontainers/ryuk:"]
+            for command in want:
+                self.assertIn(retry + command, "\n".join(runs[:first]), f"job {name}")
+        self.assertEqual(jobs, 7)
+
+    def test_the_pulled_postgresql_is_the_one_the_tests_start(self):
+        images = {image for path in ROOT.glob("**/*_test.go") if "node_modules" not in path.parts
+                  for image in re.findall(r'tcpostgres\.Run\([^,]+, "([^"]+)"', path.read_text(encoding="utf-8"))}
+        self.assertEqual(images, {"postgres:17-alpine"})
+
+    def test_a_test_pulls_its_image_before_it_starts_a_container(self):
+        pulled = 0
+        for path in ROOT.glob("**/*_test.go"):
+            if "node_modules" in path.parts:
+                continue
+            for func in re.split(r"(?m)^func ", path.read_text(encoding="utf-8"))[1:]:
+                for start in re.finditer(r"testcontainers\.(GenericContainer|Run)\(", func):
+                    if re.search(r"\bImage: +(\S+)|FromDockerfile:", func[start.end():])[0].split()[-1].startswith(("lbImage(", "lbInstallGuest(", "FromDockerfile")):
+                        continue  # the test builds it
+                    pulled += 1
+                    self.assertRegex(func[:start.start()], r'\b(pullImage|budgetAfterPull)\(t, |"docker", "pull"', f"{path.name}: {func[:60]}")
+        self.assertGreaterEqual(pulled, 5)
+
+    def stand_ins(self, tmp, **scripts):
+        for name, script in scripts.items():
+            Path(tmp, name).write_text("#!/bin/sh\n" + script)
+            Path(tmp, name).chmod(0o755)
+        Path(tmp, "job").mkdir()
+        return {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "RUNNER_TEMP": f"{tmp}/job"}
+
+    def test_the_sign_in_drill_pulls_before_it_starts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self.stand_ins(tmp, sleep="", docker=f"""echo "$*" >> {tmp}/calls
+                case "$*" in *" pull "*) [ "$(grep -c ' pull ' {tmp}/calls)" -ge 3 ];; *" up "*) exit 9;; esac""")
+            result = subprocess.run(["bash", str(ROOT / "test/sso-drill/run.sh")], env={**env, "DRILL_API_BIN": shutil.which("true")},
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 9, result.stderr)
+            calls = [line.rsplit("/compose.yaml ", 1)[1] for line in Path(tmp, "calls").read_text().splitlines()]
+        self.assertEqual([call.split()[0] for call in calls[:4]], ["pull", "pull", "pull", "up"])
+        services = yaml.safe_load((ROOT / "test/sso-drill/compose.yaml").read_text(encoding="utf-8"))["services"]
+        for call in calls[:3]:
+            self.assertRegex(call, r"^pull -q --policy missing ")  # one that is there needs no registry
+            self.assertEqual(set(call.split()[4:]), {"postgres", *services})
+
+    def test_govulncheck_is_the_one_this_job_installed(self):
+        step = next(step for step in WORKFLOW["jobs"]["go-test"]["steps"] if step.get("name") == "govulncheck")
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self.stand_ins(tmp, go=f"""case "$1" in env) echo {tmp}/other;; install) mkdir -p "$GOBIN" && cp {tmp}/new "$GOBIN/govulncheck";; esac""",
+                                 new="echo new", govulncheck="echo old")
+            result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=ROOT, env={**env, "GOBIN": f"{tmp}/runner"}, capture_output=True, text=True)
+            self.assertEqual((result.stdout, Path(tmp, "runner").exists()), ("new\n", False), result.stderr)
+
+    def test_what_tries_once_goes_through_the_helper(self):
+        files = [*ROOT.glob(".github/workflows/*.yml"), ROOT / ".github/actions/bom-upstream/action.yml", ROOT / "images/packer/validate.sh"]
+        found = 0
+        for path in files:
+            text = re.sub(r"\\\n\s*", "", path.read_text(encoding="utf-8"))
+            for line in map(str.strip, text.splitlines()):
+                if re.search(r"--download-db-only|helm repo add|helm dependency build|docker pull|packer init \.|go install|mod download", line) \
+                        and not line.startswith("#"):
+                    found += 1
+                    self.assertRegex(line, r"^(run: |docker image inspect \S+ > /dev/null 2>&1 \|\| )?bash (\.\./)*\.github/scripts/retry\.sh ", path.name)
+                    self.assertEqual("docker pull" in line, "image inspect" in line, line)  # one that is there needs no registry
+        self.assertGreaterEqual(found, 20)
+
+    def test_the_helper_tries_three_times_and_keeps_the_exit_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "sleep").write_text("#!/bin/sh\n")  # without the ten seconds
+            Path(tmp, "sleep").chmod(0o755)
+            for tool in ("bash", "wc"):  # and nothing else: also where there is no `timeout`
+                Path(tmp, tool).symlink_to(shutil.which(tool))
+            for good, code, tries, path in ((1, 0, 1, ""), (3, 0, 3, ""), (9, 7, 3, ""), (3, 0, 3, ":/usr/bin:/bin"), (9, 7, 3, ":/usr/bin:/bin")):
+                Path(tmp, "n").write_text("")
+                result = subprocess.run(["bash", str(ROOT / ".github/scripts/retry.sh"), "bash", "-c",
+                                         f'echo "$1" >> {tmp}/n; [ $(wc -l < {tmp}/n) -ge {good} ] || exit 7', "x", "a b"],
+                                        env={"PATH": tmp + path}, capture_output=True, text=True)
+                self.assertEqual((result.returncode, Path(tmp, "n").read_text()), (code, "a b\n" * tries), result.stderr)
+                self.assertEqual("::error" in result.stdout, code != 0)
 
 
 def run_report(lines, *args):

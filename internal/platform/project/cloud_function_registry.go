@@ -200,6 +200,9 @@ func (h *Handler) unpin(ctx context.Context, dep *functionDeployment) error {
 	if err != nil && !gone {
 		return err
 	}
+	if err == nil {
+		_, gone = es.DataGoneSince()
+	}
 	return h.withRegistryLock(ctx, dep.ProjectID, func() error {
 		if !gone {
 			_, path, _ := strings.Cut(dep.Image, "/")

@@ -70,7 +70,15 @@ export const neededItems = (items?: TodoItem[]) => openItems(items).filter((i) =
 
 export const MAX_LISTENER_CERTIFICATES = 10 // of the API
 
-export type DnsProvider = { id: string; name: string; fields: { name: string; label: string; secret: boolean; help: string }[] }
+// Older sites offer only Cloudflare, without field rules, levels or a guide.
+export type DnsProvider = {
+  id: string; name: string; levels?: string[]; reach?: string; proof?: string; guide?: string
+  zones?: "list" | "named"; writes?: "values" | "guarded-set" | "set"
+  fields: {
+    name: string; label: string; secret: boolean; help: string
+    optional?: boolean; kind?: "line" | "text" | "choice"; choices?: string[]; max?: number; pattern?: string
+  }[]
+}
 
 // What the site offers for certificates, and nothing else is shown: a site that names no authority issues none, and one
 // that names no annotation serves none on the load balancer of a cluster.
@@ -98,8 +106,8 @@ export function useCertificateOptions(pid: string) {
 
 export type DnsRecord = { name: string; value: string }
 export type DnsToken = {
-  id: string; name: string; provider: string; createdAt?: string; checkedAt?: string; problem?: string
-  zones: { name: string; zoneId: string; active: boolean; editable: boolean; checkedAt?: string }[]
+  id: string; name: string; provider: string; levels?: string[]; createdAt?: string; checkedAt?: string; problem?: string
+  zones: { name: string; zoneId: string; active: boolean; editable: boolean; provedFor?: string; checkedAt?: string }[]
   pending?: DnsRecord[]; leftover?: DnsRecord[]
 }
 export type DnsTokenCheck = DnsToken & { check?: { ok: boolean; zone?: string; record?: string; message: string } | null }
