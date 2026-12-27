@@ -29,8 +29,8 @@ func TestEveryAnnotationByItsName(t *testing.T) {
 		knob, value string
 		want        Options
 	}{
-		// The three of TLS on the balancer (tls_test.go): the Secrets are the controller's to read, and the other
-		// two say nothing of a Service that came without certificates.
+		// Either TLS source is checked by CertProblem (tls_test.go).
+		{KnobCertificate, "shop", Options{}},
 		{KnobTLSSecret, "web-tls", Options{}},
 		{KnobTLSPorts, "", Options{}},
 		{KnobBackendProtocol, "tcp", Options{TLSBackendTCP: true}},

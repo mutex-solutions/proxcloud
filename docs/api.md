@@ -1070,7 +1070,8 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     `records` to connect a zone), `zones` (`list` or `named`), `writes`, `reach`, `proof`, `guide` (a link within the
     provider guide), `wait`, `poll` and `ttl` in seconds, and `fields` describing the form. Each field has `name`,
     `label`, `help`, `secret`, `optional`, `kind` (`line`, `text` or `choice`) and, where applicable, `choices`,
-    `max` (bytes) and `pattern`.
+    `max` (bytes) and `pattern`. Where available, `clusterAnnotation` is `proxcloud.io/lb-certificate` and
+    `clustersToUpdate` lists this project's cluster ids still on protocol 1. Those controllers do not forward the annotation.
   - `GET /api/v1/project/{id}/dns-credentials`: a list of `id`, `name`, `provider`, `levels`, `createdAt`, `checkedAt`,
     `problem` (a refused credential is not used until replaced or checked again), `pending`, `leftover` (below) and
     `zones`. Each domain the key **sees** has `name`, `zoneId`, `nameServers`, `active` (the provider serves it) and
@@ -1084,6 +1085,7 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   - `PUT .../dns-credentials/{credId}` with `name`, `fields` or both. A rename alone keeps the key. Send the full set
     of fields to replace it. This repeats the read and clears old write checks. The provider cannot change.
     Both POST and PUT still take a top-level `token` instead of `fields` for Cloudflare. Sending both is a `400`.
+    While portals of v0.18 still run beside new ones, send `token`: an older one ignores `fields`.
     The request body limit is 8 KiB.
   - `POST .../dns-credentials/{credId}/check`: reads the domains again. With `{"name": "shop.example.org"}` (or
     `*.example.org`) it also writes a random TXT value at `_acme-challenge.<name>` and removes it; other values at that
@@ -2064,8 +2066,12 @@ before its first call) next to the portal's own (`protocol`), and the cluster's 
 `balancer` its status, appliances, each Service's address and state, and the listeners with their protocol; absent
 before the first Service). A `controllerProtocol` below `protocol` is the controller of an earlier release: it gets
 no UDP port served and none of its annotations but `proxcloud.io/lb-proxy-protocol` read, until the cluster is moved
-to the provider's chart. `certificates` (absent without one) are the certificates the cluster's Services end TLS
-with: `id` is what a listener's `certificates` names, `secret` the Secret as `namespace/name`, then `subject`,
+to the provider's chart. `balancer.cluster.projectCerts` maps each project certificate id on the desired listeners to its Services as
+`namespace/name`. Each `balancer.appliances[].tlsBindings` maps `ServiceUID:port` to the TLS file names that appliance
+last confirmed. Only project certificates include `ids` and `service`. Secret bindings contain only `files`.
+`pendingProjectCerts` lists additional Services by certificate id when a reload has no reply.
+Neither confirmed nor pending certificates can be deleted while an appliance may still serve them. `certificates` lists certificates from Secrets only:
+`id` is what a listener's `certificates` names, `secret` the Secret as `namespace/name`, then `subject`,
 `dnsNames`, `notBefore`, `notAfter` and the public `fingerprint`; never a key. `data` is `null` when the cluster has no
 controller, or when it is a cluster of another Kubernetes provider. The tenant has the same as the cluster action
 `GET_LOAD_BALANCER` on `POST /api/v1/project/{pid}/cloud/{id}/action` (`{"result": ...}`, `null` without a
