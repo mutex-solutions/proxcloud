@@ -1,5 +1,7 @@
 // Org members/roles/audit + project members + account profile.
 import { ApiError, type Paging } from "@/lib/api"
+import type { ProjectToken, ServiceAccount } from "@/pages/org/AccessTokens"
+import { PID } from "../fixtures/platform"
 import { on } from "../router"
 import { db } from "../db"
 import { accountAuditEvents, accountDetails, accountSignInMethods, orgAuditEvents, permissionMeta } from "../fixtures/people"
@@ -84,24 +86,65 @@ on("GET /organizations/:orgId/audit/export", () => ({
   data: new Response(new Blob(["id,timestamp,action,outcome\nevt-1,2026-07-10T09:15:00Z,server.start,SUCCESS\n"], { type: "text/csv" })),
 }))
 
+const accounts: (ServiceAccount & { projectId: string })[] = [
+  { id: "sa_moved", name: "Old inventory", projectId: PID, madeBy: "user-alice", level: "read", disabled: true, disabledReason: "project_moved" },
+]
 // Only the create response contains the secret, never the list or the mock store.
-let projectTokens: { id: string; projectId: string; name: string; level: string; hint: string; createdAt: string; expiresAt: string }[] = []
-on("GET /project/:pid/access-tokens", ({ params }) => ({ data: projectTokens.filter((t) => t.projectId === params.pid) }))
-on("POST /project/:pid/access-tokens", ({ params, opts }) => {
-  const { name, level, expiresAt } = opts.body as { name: string; level: string; expiresAt: string }
-  const now = Date.now()
-  if (!(Date.parse(expiresAt) > now && Date.parse(expiresAt) <= now + 365 * 86_400_000)) {
-    throw new ApiError(400, 400, "expiresAt must be in the future and within 365 days.")
-  }
-  const token = "pct_" + Array.from(crypto.getRandomValues(new Uint8Array(20)), (b) => b.toString(16).padStart(2, "0")).join("")
-  const row = { id: db.nextId("pct"), projectId: params.pid, name, level, expiresAt, createdAt: new Date(now).toISOString(), hint: token.slice(0, 8) + "…" + token.slice(-4) }
-  projectTokens.unshift(row)
-  return { data: { ...row, token } }
+let projectTokens: (ProjectToken & { projectId: string; accountId?: string })[] = []
+const servicePath = "/project/:pid/service-accounts"
+on(`GET ${servicePath}`, ({ params, query }) => {
+  const sub = query.get("tokenMadeBy")
+  return { data: accounts.filter((a) => a.projectId === params.pid && (!sub || projectTokens.some((t) =>
+    t.accountId === a.id && t.madeBy === sub && Date.parse(t.expiresAt) > Date.now()))) }
 })
-on("DELETE /project/:pid/access-tokens/:id", ({ params }) => {
-  projectTokens = projectTokens.filter((t) => t.projectId !== params.pid || t.id !== params.id)
+on(`POST ${servicePath}`, ({ params, opts }) => {
+  const { name, level } = opts.body as { name: string; level: string }
+  const row = { id: db.nextId("sa"), projectId: params.pid, name, level, madeBy: accountDetails.sub, disabled: false }
+  accounts.unshift(row)
+  return { data: row }
+})
+on(`PATCH ${servicePath}/:accountId`, ({ params, opts }) => {
+  const row = accounts.find((a) => a.projectId === params.pid && a.id === params.accountId)
+  if (!row) throw new ApiError(404, 404, "Service account not found")
+  row.disabled = (opts.body as { disabled: boolean }).disabled
+  if (row.disabled) projectTokens = projectTokens.filter((t) => t.accountId !== row.id)
+  else delete row.disabledReason
+  return { data: row }
+})
+on(`DELETE ${servicePath}/:accountId`, ({ params }) => {
+  const index = accounts.findIndex((a) => a.projectId === params.pid && a.id === params.accountId)
+  if (index < 0) throw new ApiError(404, 404, "Service account not found")
+  accounts.splice(index, 1)
+  projectTokens = projectTokens.filter((t) => t.accountId !== params.accountId)
   return { data: {} }
 })
+
+for (const path of ["/project/:pid/access-tokens", `${servicePath}/:accountId/access-tokens`]) {
+  on(`GET ${path}`, ({ params }) => ({ data: projectTokens.filter((t) => t.projectId === params.pid && t.accountId === params.accountId) }))
+  on(`POST ${path}`, ({ params, opts }) => {
+    const { name, level, expiresAt } = opts.body as { name: string; level: string; expiresAt: string }
+    const now = Date.now()
+    if (!(Date.parse(expiresAt) > now && Date.parse(expiresAt) <= now + 365 * 86_400_000)) {
+      throw new ApiError(400, 400, "expiresAt must be in the future and within 365 days.")
+    }
+    if (params.accountId) {
+      const account = accounts.find((a) => a.projectId === params.pid && a.id === params.accountId)
+      const levels = ["read", "manage", "full"]
+      if (!account || account.disabled || levels.indexOf(level) > levels.indexOf(account.level)) {
+        throw new ApiError(403, 403, "The service account is disabled or does not hold this level.")
+      }
+    }
+    const token = "pct_" + Array.from(crypto.getRandomValues(new Uint8Array(20)), (b) => b.toString(16).padStart(2, "0")).join("")
+    const row = { id: db.nextId("pct"), projectId: params.pid, accountId: params.accountId, madeBy: accountDetails.sub,
+      name, level, expiresAt, createdAt: new Date(now).toISOString(), hint: token.slice(0, 8) + "…" + token.slice(-4) }
+    projectTokens.unshift(row)
+    return { data: { ...row, token } }
+  })
+  on(`DELETE ${path}/:id`, ({ params }) => {
+    projectTokens = projectTokens.filter((t) => t.projectId !== params.pid || t.accountId !== params.accountId || t.id !== params.id)
+    return { data: {} }
+  })
+}
 
 on("GET /project/:pid/members", () => ({ data: db.projectMembers }))
 on("POST /project/:pid/members", () => ({ data: {} }))

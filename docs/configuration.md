@@ -282,14 +282,15 @@ What it needs:
 
 - An [encryption key](#encryption-data-at-rest-key) of 32 characters or more, and the [maintenance jobs](jobs-scheduling.md#maintenance-jobs)
   on. With either missing no authority is offered.
-- Outgoing HTTPS from the API to the authority (`acme-v02.api.letsencrypt.org`) and to `api.cloudflare.com`, and DNS over
-  TCP port 53 to `1.1.1.1` and `8.8.8.8`, where it looks whether a proof is visible and what the domain's CAA records allow. Without that
-  DNS it goes on and lets the authority look, with one exception: **an order over a CNAME record needs an answer**. The portal then asks the
-  `ownershipResolvers` of the project's [DNS provider](cloud-integration.md), or these two when it names none. While none of them answers, such
-  orders wait, renewals too, and the page says that no DNS resolver answered.
-- A domain that a project can prove: in one of its DNS zones here or at Cloudflare, or at Cloudflare with an API token that it stored. For
-  a domain at any other DNS host the site needs a [site zone](cloud-integration.md#domains-at-cloudflare): then one CNAME record does it,
-  and without one such a certificate has to be uploaded. No port has to be opened.
+- Outgoing HTTPS from the API to the authority (`acme-v02.api.letsencrypt.org`) and to the DNS providers you use:
+  `api.cloudflare.com` for Cloudflare and `desec.io` for deSEC. It also needs DNS over TCP port 53 to `1.1.1.1` and `8.8.8.8`
+  to check for the proof and the domain's CAA records. Without DNS, the portal can let the authority check, except when it
+  must verify a CNAME target or a provider's public delegation.
+  For those checks it asks the `ownershipResolvers` of the project's [DNS provider](cloud-integration.md), or the public
+  resolvers above when none are set. Without a usable answer, orders and renewals that need those checks wait.
+- A domain that a project can prove: in one of its connected DNS zones or with a stored token from a
+  [supported DNS provider](dns-providers.md). At any other DNS host, add one CNAME record if the operator has set up a
+  [site zone](cloud-integration.md#domains-at-cloudflare). Otherwise, upload a certificate. No inbound port needs to be opened.
 - A [mail server](#mail--smtp), when the owners of a project are to be told about a renewal that fails, a certificate that is about
   to end and a place that does not take one. Without one, only the console says it. The text is the template `certificate_alarm`.
 

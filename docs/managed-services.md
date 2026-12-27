@@ -4093,9 +4093,10 @@ After the cuts every write that had been acknowledged was there: about 890,000 i
 #### A `system` machine that is off
 
 Kubernetes cannot tell a machine that is off from one that is only slow or cut off from the network and still writes to its disk. So it
-waits: 40 to 50 seconds until it calls the machine lost and 300 seconds more until it deletes the machine's pods. The volume of such a pod stays
-with the machine until that is back, or until somebody deletes the pod by force, and then 6 minutes more. Proxmox can tell. On a platform of release 0.18.0 or newer the portal
-asks it, every 15 seconds, when a `system` machine is lost.
+waits: 40 to 50 seconds until it calls the machine lost and, by default, 300 seconds more until it asks for the pods to be deleted.
+That request does not detach a volume. Kubernetes can [force a detach after six minutes](https://kubernetes.io/docs/concepts/cluster-administration/node-shutdown/#storage-force-detach-on-timeout)
+if the node is still unhealthy and the volume is being unmounted. That is not proof that the old machine has stopped writing.
+From platform release 0.18.0 the portal checks with Proxmox every 15 seconds when a `system` machine is lost.
 
 When Proxmox says that the VM is stopped, the portal sets the taint Kubernetes has for this,
 `node.kubernetes.io/out-of-service=proxcloud:NoExecute`. Kubernetes then deletes the machine's pods and takes their volumes from the VM at once, and the
@@ -4143,8 +4144,15 @@ volumes are one pod each. MariaDB's operator is one pod with a single `dbaas` ma
 leave a lost machine after 30 seconds and not after 300 (the plan of the upgrade names them in the row `evictAfterSeconds`), also when nobody can say that it is off, as with a whole Proxmox node. They
 have no volume. The old pod of one can run beside the new one for a moment when its machine was only cut off, as in every update of it. They elect a
 leader; MariaDB's operator does so only as a pair.
-A machine that is silent for about 80 seconds and comes back has lost these pods to another one. etcd, the object stores, the API servers of
-customer clusters and the other controllers wait 300 seconds as before.
+
+From platform release 0.19.0 the same 30 seconds apply to the Cilium operator, the cert-manager controller, webhook and CA injector,
+the ArgoCD server, repository server and Redis cache, and the Kamaji controller. The upgrade replaces each of these pods once.
+Certificate requests and cluster changes can pause briefly. The Cilium agents on the nodes and the API servers of customer clusters do not restart for this.
+
+The 30 seconds start when Kubernetes marks the machine not ready or unreachable, not at power loss. A replacement still needs another
+machine with room in the right group. The timer cannot free a volume or replace a StatefulSet pod that is still terminating.
+It does not change recovery of etcd, the object stores or the container registry. The stores and registry still need the safe handover above.
+The ArgoCD application controller is a StatefulSet. MetalLB's address allocator has no leader election. Neither uses the shorter timer.
 
 #### A machine with broken images after a power loss
 

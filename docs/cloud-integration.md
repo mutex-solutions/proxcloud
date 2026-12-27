@@ -2098,16 +2098,17 @@ decided anew before each order and each value (`dnsnames/door.go`), and what the
 - **A name below the site zone**, only when the site gave exactly this name to a server or a load balancer that the project has now: a row of
   `dns_name` of the project `site`, of type A or AAAA, with the owner `server/<resource id>` or `lb/<resource id>`. The site writes it. No
   wildcard, no name below it, and no other way opens a name there, a token of a project for the whole domain neither.
-- **A DNS token of the project** for a domain that is not connected: straight at Cloudflare, by the exact value (`dnsnames/proof.go`).
+- **A DNS token of the project** at a [supported DNS provider](dns-providers.md): the portal adds and removes only its TXT value.
+  With deSEC, the public DNS delegation must match deSEC. Only Cloudflare supports connecting a zone for record editing.
 
 Before an order starts, the portal proves again with a test record that the token of each zone at Cloudflare may still write there, unless it
 did within the last five minutes, and every hour for one that was refused. While it may not, no order starts and the page says why. This holds
 for the token of the site zone too, which writes for all projects that use a CNAME record. A write that Cloudflare refuses, of a proof or of any
 other record, is noted on the token at once, so a right that goes in those five minutes costs one failed try and no more.
 
-Who writes a value, a token or the names engine, is stored with the order before the write, and only that one takes it out: a record of the
-customer's with the same text stays. That nobody wants a value any more is stored before its zone is looked up, so the sweep takes it out
-whatever becomes of the order. When the site's own zone does not take it back at once, the customer is not asked to do anything.
+The order records who writes each value before the write. Cleanup tries the selected credential first for a scoped writer and
+can fall back to another token if the original one is no longer usable. It removes only the recorded value, not other values
+at the same name. The order records when the value is no longer needed so the sweep can remove it later.
 
 Deleting a zone deletes everything in it; names that something still needs become to-dos.
 

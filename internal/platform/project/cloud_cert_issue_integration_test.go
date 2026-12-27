@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -20,10 +21,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/letsencrypt/pebble/v2/ca"
 	pebbledb "github.com/letsencrypt/pebble/v2/db"
 	"github.com/letsencrypt/pebble/v2/va"
 	"github.com/letsencrypt/pebble/v2/wfe"
+	"github.com/miekg/dns"
 
 	"github.com/mutex-solutions/proxcloud/internal/acme"
 	"github.com/mutex-solutions/proxcloud/internal/acme/acmetest"
@@ -1263,6 +1266,107 @@ func TestCertificatePassThatLookedEarly(t *testing.T) {
 	x.exec(`UPDATE lb_certificates SET doc=doc||jsonb_build_object('acme', doc->'issued')`)
 	if n := look(); n != 0 {
 		t.Errorf("%d orders that nobody wants", n)
+	}
+}
+
+func TestCertificateDeleteDeSECToken(t *testing.T) {
+	ctx := t.Context()
+	x := newCertFixture(t)
+	x.authority()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dnsServer := &dns.Server{Listener: listener, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, q *dns.Msg) {
+		m := new(dns.Msg).SetReply(q)
+		if q.Question[0].Name == "example.org." && q.Question[0].Qtype == dns.TypeNS {
+			rr, _ := dns.NewRR("example.org. 60 IN NS ns1.desec.io.")
+			m.Answer = []dns.RR{rr}
+		}
+		_ = w.WriteMsg(m)
+	})}
+	go func() { _ = dnsServer.ActivateAndServe() }()
+	t.Cleanup(func() { _ = dnsServer.Shutdown() })
+	x.h.dnsNames = dnsnames.NewEngine(x.db.C("dns_name"), func(context.Context, string) ([]dnsnames.Place, error) { return nil, nil },
+		func(context.Context, string) ([]string, error) { return []string{listener.Addr().String()}, nil })
+
+	const shop = "shop.example.org"
+	var mu sync.Mutex
+	records := map[string][]string{
+		"_acme-challenge": {`"foreign"`}, "_acme-challenge.shop": {`"foreign"`}, "_acme-challenge.api": {`"foreign"`},
+	}
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		sub := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/domains/example.org/rrsets/"), "/TXT/")
+		switch {
+		case r.URL.Path == "/domains/" && r.Method == http.MethodGet:
+			_, _ = io.WriteString(w, `[{"name":"example.org","published":"2018-09-18T17:21:38Z"}]`)
+		case records[sub] == nil:
+			http.NotFound(w, r)
+		case r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{"subname": sub, "type": "TXT", "records": records[sub]})
+		case r.Header.Get("Authorization") == "Token fake-apex-token" && sub != "_acme-challenge":
+			w.WriteHeader(http.StatusForbidden)
+		case r.Method == http.MethodPatch:
+			var patch struct{ Records []string }
+			if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			records[sub] = patch.Records
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	t.Cleanup(provider.Close)
+	x.h.dnsCreds.Endpoint = provider.URL
+	if _, err := x.h.certCreate(ctx, "p1", "owner", "shop", &lbCertACME{Names: []string{shop}}); err != nil {
+		t.Fatal(err)
+	}
+	router := chi.NewRouter()
+	x.h.Routes(router)
+	request := func(method, suffix, body string, status int) string {
+		t.Helper()
+		w := consoleSessionRequest(router, ctx, "owner", method, "/project/p1/dns-credentials"+suffix, body)
+		if w.Code != status {
+			t.Fatalf("%s %s: got %d, want %d: %s", method, suffix, w.Code, status, w.Body)
+		}
+		return w.Body.String()
+	}
+	add := func(name string) string {
+		t.Helper()
+		body := fmt.Sprintf(`{"name":%q,"provider":"desec","fields":{"token":%q}}`, name, "fake-"+name+"-token")
+		var credential httpx.Response[dnsnames.View]
+		if err := json.Unmarshal([]byte(request(http.MethodPost, "", body, http.StatusOK)), &credential); err != nil || credential.Data == nil || credential.Data.ID == "" {
+			t.Fatalf("missing credential: %v", err)
+		}
+		return credential.Data.ID
+	}
+	check := func(id, name string, ok bool) {
+		t.Helper()
+		var check httpx.Response[struct{ Check dnsnames.CheckResult }]
+		got := request(http.MethodPost, "/"+id+"/check", fmt.Sprintf(`{"name":%q}`, name), http.StatusOK)
+		if err := json.Unmarshal([]byte(got), &check); err != nil || check.Data == nil || check.Data.Check.OK != ok || check.Data.Check.Record != certChallenge(name) {
+			t.Fatalf("unexpected check: %s, %v", got, err)
+		}
+	}
+	primary := add("primary")
+	check(primary, shop, true)
+	request(http.MethodDelete, "/"+primary, "", http.StatusConflict)
+	apex := add("apex")
+	check(apex, "example.org", true)
+	check(apex, shop, false)
+	if got := request(http.MethodDelete, "/"+primary, "", http.StatusConflict); !strings.Contains(got, "Check the replacement token for "+shop) {
+		t.Fatalf("missing advice to check the exact name: %s", got)
+	}
+	backup := add("backup")
+	check(backup, shop, true)
+	check(backup, "api.example.org", true)
+	request(http.MethodDelete, "/"+primary, "", http.StatusOK)
+	request(http.MethodDelete, "/"+backup, "", http.StatusConflict)
+	if items, err := x.h.certDoors(ctx, "p1", []string{shop}, true); err != nil || len(items) != 1 || items[0].State != dnsnames.Ready {
+		t.Fatalf("the earlier shop proof should still be ready: %+v, %v", items, err)
 	}
 }
 

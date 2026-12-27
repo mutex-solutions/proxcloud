@@ -71,7 +71,7 @@ type Provider struct {
 	Proof  string        `json:"proof"`
 	Wait   time.Duration `json:"-"`
 	Poll   time.Duration `json:"-"`
-	TTL    int           `json:"ttl"`
+	TTL    int           `json:"ttl"` // zero if the driver reads it from the zone
 	Guide  string        `json:"guide"`
 
 	open   func(fields map[string]string, base string) (Driver, error)
@@ -112,6 +112,17 @@ var Providers = []Provider{{
 	Proof: "fake", Wait: time.Minute, Poll: 5 * time.Second, TTL: digitalOceanTTL, Guide: "#digitalocean",
 	open: func(fields map[string]string, base string) (Driver, error) {
 		return digitalOcean{endpoint: cmp.Or(base, digitalOceanAPI), token: fields["token"]}, nil
+	},
+}, {
+	ID: "desec", Name: "deSEC", Fields: []Field{{
+		Name: "token", Label: "API token", Secret: true, Kind: "line", Max: 128, Pattern: `^[!-~]+$`,
+		Help: "Use a default deny policy and allow TXT writes at each exact challenge name",
+	}},
+	Levels: []string{"certificates"}, Zones: "list", Writes: "set",
+	Reach: "Without write policies, the token can change DNS records across the account. Ordinary tokens can still read all domains in the account.",
+	Proof: "fake", Wait: 120 * time.Second, Poll: 4 * time.Second, Guide: "#desec",
+	open: func(fields map[string]string, base string) (Driver, error) {
+		return desec{endpoint: cmp.Or(base, desecAPI), token: fields["token"]}, nil
 	},
 }}
 
@@ -184,15 +195,19 @@ func (p *Provider) validate(fields map[string]string) error {
 }
 
 // ErrUnavailable means the request may or may not have taken effect.
-var ErrUnavailable = errors.New("cloudflare is unavailable")
+var ErrUnavailable = errors.New("DNS provider is unavailable")
 
-var errTooMany = errors.New("cloudflare lists more than the portal reads")
+var errTooMany = errors.New("DNS provider lists more than the portal reads")
 
-// A refusal means nothing changed. Keep only the numbers.
-type refusal struct{ status, code int }
+// A refusal means nothing changed. Keep the status, code and local metadata, never the provider's text.
+type refusal struct {
+	status, code int
+	provider     string
+	recordDenied bool // a write policy can deny the record without refusing the token
+}
 
 func (e *refusal) Error() string {
-	return fmt.Sprintf("cloudflare refused the request: status %d, code %d", e.status, e.code)
+	return fmt.Sprintf("%s refused the request: status %d, code %d", cmp.Or(e.provider, "cloudflare"), e.status, e.code)
 }
 
 func (e *refusal) token() bool {
@@ -206,6 +221,7 @@ var providerClient = &http.Client{Timeout: 10 * time.Second,
 type providerReply struct {
 	status     int
 	body       []byte
+	link       string
 	retryAfter time.Duration
 }
 
@@ -254,6 +270,7 @@ func sendProviderRequest(ctx context.Context, method, target string, headers map
 	}
 	defer res.Body.Close()
 	reply.status = res.StatusCode
+	reply.link = strings.Join(res.Header.Values("Link"), ",")
 	reply.body, err = io.ReadAll(io.LimitReader(res.Body, 8<<20))
 	if err != nil {
 		reply.body = nil // an incomplete refusal has a status, not a trusted code

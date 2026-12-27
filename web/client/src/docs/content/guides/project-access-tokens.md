@@ -8,7 +8,7 @@ Use a project token for a script or MCP client that needs just one project. Sign
 - **Manage** can also change or delete resources and get cluster logins (kubeconfig), but cannot read S3 keys.
 - **Full** can also read S3 keys and connect DNS zones, but cannot manage the project itself.
 
-No level gives access to your account, your organization, other projects, members or billing. A token cannot make another token. Your current permissions and your organization’s sign-in rules still apply.
+No level gives access to your account, your organization, other projects, members or billing. A token cannot make another token. Tokens you create under **Access tokens** follow your current permissions and your organization’s sign-in rules.
 
 ## Create and use a token
 
@@ -18,6 +18,21 @@ No level gives access to your account, your organization, other projects, member
 4. Have your secret store set `PROJECT_TOKEN` in the job’s environment. The dialog shows a curl command to count resources and an MCP configuration for clients that expand environment variables. Both send the token as a bearer, not in the URL.
 
 For MCP, give the tool the project ID. A project token cannot list your projects. A tool appearing in the list does not mean the token can run it.
+
+## Run a job as a service account
+
+A service account belongs to one project. **It keeps working when its creator or the person who made a token leaves.** It cannot sign in to the console. Your organization’s sign-in rules do not apply to it.
+
+1. Open **Organization → Members → Service accounts**. You need `iam:manage` in this project. Organization owners, organization admins and project owners have it.
+2. Select **New service account**, enter a name and choose the lowest level the job needs. Select **Create account**. This does not issue a token.
+3. Find the account and select **Tokens → New access token**. Choose a level both you and the account hold, set the expiry and copy the token as above. The secret appears only once.
+4. To stop one job, select **Revoke** beside its token. To stop every job using the account, open the account’s actions menu and select **Switch off**. This revokes all its tokens immediately. **Switch on** does not restore them. Issue new tokens before restarting jobs.
+
+Moving a project to another organization switches off its service accounts. Review them before switching them back on. **Delete** removes the account and revokes its tokens.
+
+## When a member leaves
+
+When you remove a member from a project or organization, the dialog checks the service accounts you can manage. It links to each account where the member created a token that still works. Follow each link and check **Created by** on the tokens. Replace or revoke those tokens separately. If the check fails, you can still remove the member and review tokens afterward.
 
 ## Replace or revoke a token
 

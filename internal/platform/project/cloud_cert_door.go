@@ -157,7 +157,7 @@ func (h *Handler) certDoor(ctx context.Context, projectID, host string, below bo
 	switch {
 	case token != nil:
 		item.Kind, item.Values = "dns-token", certAlias(record, door)
-		if !zone.Editable || zone.ProvedFor != record {
+		if !token.ProvedTXT(zone, record) {
 			item.State, item.Required = dnsnames.Waiting, false
 			item.Title = "No saved proof that DNS token " + token.Name + " can write to " + record
 			item.Message = "The token sees " + zone.Name + ". The order will try to write this record"
@@ -306,22 +306,28 @@ func (h *Handler) certTokenInUse(projectID string) func(ctx context.Context, tok
 				return err
 			}
 			for host, name := range hosts {
-				door := doors[certChallenge(host)]
-				token, _, err := h.dnsCreds.For(ctx, projectID, certChallenge(host), door)
+				record := certChallenge(host)
+				door := doors[record]
+				token, _, err := h.dnsCreds.For(ctx, projectID, record, door)
 				if err != nil {
 					return err
 				}
 				if token == nil || token.ID != tokenID {
 					continue
 				}
-				if other, _, err := h.dnsCreds.For(ctx, projectID, certChallenge(host), door, tokenID); err != nil {
+				other, zone, err := h.dnsCreds.For(ctx, projectID, record, door, tokenID)
+				if err != nil {
 					return err
-				} else if other != nil {
+				}
+				if other != nil && (other.Provider != "desec" || other.ProvedTXT(zone, record)) {
 					continue
 				}
 				msg := "Certificate " + name + " is renewed with this token, and no other reaches the domain of " + host + ". Replace the token, or delete the certificate first"
+				if other != nil {
+					msg = "Certificate " + name + " is renewed with this token. Check the replacement token for " + host + ", or delete the certificate first"
+				}
 				if door.Target != "" {
-					msg += ". Or add the record " + certChallenge(host) + " CNAME " + door.Target + " at your DNS provider" + certTokenAfterAlias
+					msg += ". Or add the record " + record + " CNAME " + door.Target + " at your DNS provider" + certTokenAfterAlias
 				}
 				return certConflict(msg)
 			}

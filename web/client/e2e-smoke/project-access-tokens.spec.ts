@@ -9,7 +9,7 @@ const secret = `pct_${"ab".repeat(20)}`
 const tab = (page: Page) => page.getByRole("tab", { name: "Access tokens" })
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true })
 
-async function open(page: Page, listStatus = () => 200) {
+async function open(page: Page, listStatus = () => 200, overrides: Record<string, unknown> = {}) {
   await page.addInitScript(([key, user]) => sessionStorage.setItem(key, user), [
     `oidc.user:${issuer}:proxcloud-ui`, JSON.stringify({ access_token: "at", token_type: "Bearer", scope: "openid",
       expires_at: Date.now() / 1000 + 3600, profile: { sub: "u1" } }),
@@ -20,6 +20,7 @@ async function open(page: Page, listStatus = () => 200) {
   const answers: Record<string, unknown> = {
     "/user": { sub: "u1" }, "/project": [{ id: "p1", name: "Shop" }], "/init/p1": { menu: { items: {} } },
     "/project/p1/init": {}, "/project-invites/project/p1": { invites: [], mailConfigured: true },
+    ...overrides,
   }
   await page.route(`${issuer}/**`, (route) => route.fulfill({ status: 404, headers }))
   await page.route(`${api}/**`, (route) => {
@@ -182,3 +183,86 @@ for (const status of [403, 404]) {
     await expect(button(page, "New access token")).toHaveCount(0)
   })
 }
+
+const servicePath = "/project/p1/service-accounts"
+const account = { id: "sa_one", name: "deployer", madeBy: "u1", level: "read", disabled: false }
+const member = { sub: "former+member", email: "former@example.com", role: "MEMBER" }
+const serviceTab = (page: Page) => page.getByRole("tab", { name: "Service accounts" })
+
+function access(permissions: string[], role = "MEMBER") {
+  return {
+    "/project": [
+      { id: "p1", name: "Shop", organizationId: "org", memberships: [{ sub: "u1", role }] },
+      { id: "p2", name: "Store", organizationId: "org" },
+      { id: "p3", name: "Elsewhere", organizationId: "other" },
+    ],
+    "/organizations": [{ id: "other", currentUserPermissions: ["*"] }, { id: "org", currentUserPermissions: permissions }],
+    "/organizations/org/members": [member], "/project/p1/members": [member],
+    [servicePath]: [account, { ...account, id: "sa_two", name: "unrelated", madeBy: member.sub }],
+    [`${servicePath}?tokenMadeBy=former%2Bmember`]: [account],
+    "/project/p2/service-accounts?tokenMadeBy=former%2Bmember": [{ ...account, id: "sa_three", name: "warehouse" }],
+    [`${servicePath}/sa_one/access-tokens`]: [{ id: "token", name: "deploy", hint: "hint", madeBy: member.sub, level: "read", expiresAt: "2030-12-01T00:00:00Z" }],
+  }
+}
+
+async function startRemoval(page: Page, project: boolean) {
+  const actions = button(page, `Actions for ${member.email}`)
+  await expect(actions).toHaveCount(2)
+  await actions.nth(project ? 1 : 0).click()
+  await page.getByRole("menuitem", { name: "Remove" }).click()
+  return page.getByRole("dialog")
+}
+
+test("project:* and another organization's wildcard do not open service accounts or probe their routes", async ({ page }) => {
+  const calls = await open(page, undefined, access(["project:*"]))
+  await page.getByRole("tab", { name: "Members" }).click()
+  for (const project of [true, false]) {
+    const dialog = await startRemoval(page, project)
+    await expect(dialog).not.toContainText(/service account/i)
+    await button(page, "Cancel").click()
+  }
+  await expect(serviceTab(page)).toHaveCount(0)
+  expect(calls.filter((c) => c.includes("service-accounts"))).toEqual([])
+})
+
+for (const permission of ["iam:manage", "iam:*", "*", "project owner"]) {
+  test(`${permission}: removal links only accounts with live tokens this member saw`, async ({ page }) => {
+    const owner = permission === "project owner"
+    const calls = await open(page, undefined, owner ? access([], "OWNER") : access([permission]))
+    await expect(serviceTab(page)).toBeVisible()
+    await page.getByRole("tab", { name: "Members" }).click()
+    const project = await startRemoval(page, true)
+    await expect(project.getByRole("link", { name: /deployer/ })).toBeVisible()
+    await expect(project).not.toContainText(/warehouse|unrelated/)
+    expect(calls.filter((c) => c.includes("tokenMadeBy"))).toEqual([`GET ${servicePath}?tokenMadeBy=former%2Bmember`])
+    await button(page, "Cancel").click()
+    const org = await startRemoval(page, false)
+    if (!owner) await expect(org.getByRole("link", { name: /warehouse/ })).toHaveAttribute("href", /\/p\/p2\/org\/members.*sa_three/)
+    await expect(org).not.toContainText("unrelated")
+    await expect(button(page, "Remove member")).toBeEnabled()
+    await org.getByRole("link", { name: /deployer/ }).click()
+    await expect(page.getByRole("button", { name: /Revoke deploy/ })).toBeVisible()
+    await expect(page.getByText(member.email, { exact: true })).toBeVisible()
+    expect(calls.some((c) => c.includes("/project/p3/service-accounts"))).toBe(false)
+    if (owner) expect(calls.some((c) => c.includes("/project/p2/service-accounts"))).toBe(false)
+    expect(calls.some((c) => c.startsWith("DELETE"))).toBe(false)
+  })
+}
+
+test("giving up the project owner role hides service accounts without another probe", async ({ page }) => {
+  const data = access([], "OWNER")
+  const self = { sub: "u1", email: "me@example.com", role: "OWNER" }
+  data["/project/p1/members"] = [self, { ...member, role: "OWNER" }]
+  data["/project"][0].memberships = data["/project/p1/members"]
+  const calls = await open(page, undefined, data)
+  await expect(serviceTab(page)).toBeVisible()
+  await page.getByRole("tab", { name: "Members" }).click()
+  await page.getByLabel(`Project role for ${self.email}`).click()
+  self.role = "MEMBER"
+  await page.getByRole("option", { name: "Member" }).click()
+  await expect(page.getByText("Project role updated", { exact: true })).toBeVisible()
+  await expect(serviceTab(page)).toHaveCount(0, { timeout: 5000 })
+  const dialog = await startRemoval(page, true)
+  await expect(dialog).not.toContainText(/service account/i)
+  expect(calls.filter((c) => c.includes("service-accounts"))).toEqual([`GET ${servicePath}`])
+})

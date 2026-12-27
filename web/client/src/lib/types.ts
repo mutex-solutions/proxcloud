@@ -7,7 +7,7 @@ export type Project = {
   status?: string
   organizationId?: string
   billingProfileId?: string
-  memberships?: Array<{ sub?: string; roles?: string[] }>
+  memberships?: Array<{ sub?: string; role?: string }>
   services?: Array<{ serviceId?: string; config?: Record<string, unknown> }>
   // false/absent = the client gets no external-network picker (the server auto-picks the pool for
   // public NICs); true = the client chooses.

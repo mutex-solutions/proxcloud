@@ -625,13 +625,10 @@ func renderApplication(b *BOM, in RenderInput, c Component, p part, ownsMetadata
 	return app, nil
 }
 
-// evictable are the components that may leave a lost machine early (Component.EvictAfterSeconds): without a volume,
-// one pod each but the MariaDB operator's two (operatorPair), which the recovery of a customer's service waits for. No database fails over without its operator, nor, with
-// backups on, without the backup plugin (CloudNativePG stops its reconcile when it cannot reach it), and no volume follows
-// a pod without the CSI controller. The old pod can still run beside the new one for a while, as in every update of
-// these Deployments; each elects a leader where there can be two. Never one with a volume: Kubernetes leaves the volume on
-// the lost machine until the pod has ended there, so the pod would leave and could start nowhere (lostmachine.go).
-var evictable = []string{"cnpg", barmanCloud, "mariadb-operator", "proxmox-csi"}
+// Only Deployments that can overlap during a partition: stateless servers, a disposable cache and controllers
+// with leader election. Not MetalLB's address allocator (no election), nor a volume owner (lostmachine.go).
+// A StatefulSet cannot replace a pod that is still Terminating, even one without a volume.
+var evictable = []string{"cilium", "cert-manager", "argocd", "cnpg", barmanCloud, "mariadb-operator", "proxmox-csi", "kamaji"}
 
 // evictAfter adds c's EvictAfterSeconds to its chart values as tolerations. It must be in the pod: the namespace's
 // default tolerations cannot shorten the 300 seconds, because DefaultTolerationSeconds runs before
@@ -653,9 +650,36 @@ func evictAfter(c Component, values map[string]any) map[string]any {
 		out["tolerations"] = have
 		return out
 	}
-	out := add(values)
-	if webhook, ok := out["webhook"].(map[string]any); ok && c.Name == "mariadb-operator" {
-		out["webhook"] = add(webhook) // a Deployment of its own, which every change of a MariaDB passes
+	var out map[string]any
+	var parts []string
+	switch c.Name {
+	case "cilium":
+		// The root tolerations are the node agent's. Replacing the operator's list drops its startup
+		// tolerations: keep them, but limit the open-ended not-ready one to scheduling. The chart
+		// itself appends the agent-not-ready key.
+		out = maps.Clone(values)
+		op := add(values["operator"].(map[string]any))
+		op["tolerations"] = append(op["tolerations"].([]any),
+			map[string]any{"key": "node-role.kubernetes.io/control-plane", "operator": "Exists"},
+			map[string]any{"key": "node-role.kubernetes.io/master", "operator": "Exists"},
+			map[string]any{"key": "node.kubernetes.io/not-ready", "operator": "Exists", "effect": "NoSchedule"},
+			map[string]any{"key": "node.cloudprovider.kubernetes.io/uninitialized", "operator": "Exists"})
+		out["operator"] = op
+	case "argocd":
+		out = maps.Clone(values)
+		parts = []string{"server", "repoServer", "redis"} // not the application controller's StatefulSet
+	case "cert-manager":
+		out = add(values)
+		parts = []string{"webhook", "cainjector"}
+	case "mariadb-operator":
+		out = add(values)
+		parts = []string{"webhook"}
+	default:
+		return add(values)
+	}
+	for _, key := range parts {
+		v, _ := values[key].(map[string]any)
+		out[key] = add(v)
 	}
 	return out
 }
