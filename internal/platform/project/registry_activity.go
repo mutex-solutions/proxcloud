@@ -69,7 +69,8 @@ func (h *Handler) syncRegistryActivity(ctx context.Context, services []externals
 	defer cancel()
 	var registries, scans []*externalservice.ExternalService
 	for i := range services {
-		if services[i].IsRegistry() {
+		// Nobody answers for a registry whose data a Remove deleted.
+		if _, gone := services[i].DataGoneSince(); services[i].IsRegistry() && !gone {
 			registries = append(registries, &services[i])
 		}
 	}
