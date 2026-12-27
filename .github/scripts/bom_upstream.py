@@ -765,7 +765,7 @@ def check(root, up, trivy=None, chart_text=render, scanner=None, now=None, worke
 
 def clean(text):
     """Text of a registry or of the vulnerability database inside a code span: no character that ends it."""
-    return "`%s`" % (re.sub(r"[^\w.,:/+~@() -]", "?", str(text))[:120] or "?")
+    return "`%s`" % (re.sub(r"[^\w.,:/+~@() -]", "?", str(text))[:200] or "?")
 
 
 def advisories(images, kind):

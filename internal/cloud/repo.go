@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/paging"
 )
@@ -108,7 +110,7 @@ func (r *Repo) Insert(ctx context.Context, res *CloudResource) (*CloudResource, 
 // Upsert is Insert for a caller that read no row for res: should one be there by now (a retype just moved its row
 // onto this id), merge(stored, res) first carries over what res does not know (CacheMerger).
 func (r *Repo) Upsert(ctx context.Context, res *CloudResource, merge func(cached, fresh map[string]any)) (*CloudResource, error) {
-	return r.upsert(ctx, res, merge, false)
+	return r.upsert(ctx, res, merge, false, nil)
 }
 
 // UpsertOwn is Upsert for a writer that may only write rows of res.ProjectID (an inline write of a Proxmox project's
@@ -118,10 +120,16 @@ func (r *Repo) Upsert(ctx context.Context, res *CloudResource, merge func(cached
 // the merge and before any write, so nothing of that row reaches res either. A row of the project keeps everything
 // but its data and updatedAt. A user-scoped SSH key must instead belong to the same user and no project.
 func (r *Repo) UpsertOwn(ctx context.Context, res *CloudResource, merge func(cached, fresh map[string]any)) (*CloudResource, error) {
-	return r.upsert(ctx, res, merge, true)
+	return r.upsert(ctx, res, merge, true, nil)
 }
 
-func (r *Repo) upsert(ctx context.Context, res *CloudResource, merge func(cached, fresh map[string]any), own bool) (*CloudResource, error) {
+// UpsertGeneration is UpsertOwn with a generation check under the external-id
+// and row locks. Only proof that the old resource is gone permits replacing it.
+func (r *Repo) UpsertGeneration(ctx context.Context, res *CloudResource, replaces func(old, next *CloudResource) (bool, error)) (*CloudResource, error) {
+	return r.upsert(ctx, res, nil, true, replaces)
+}
+
+func (r *Repo) upsert(ctx context.Context, res *CloudResource, merge func(cached, fresh map[string]any), own bool, replaces func(old, next *CloudResource) (bool, error)) (*CloudResource, error) {
 	if err := r.ensure(ctx); err != nil {
 		return nil, err
 	}
@@ -135,10 +143,23 @@ func (r *Repo) upsert(ctx context.Context, res *CloudResource, merge func(cached
 		if err != nil {
 			return err
 		}
-		// A server's refresh or rename that comes after its delete must not bring the row, and its bill, back.
-		if merge != nil && res.Type == TypeServer && res.ID != "" && (!found || id != res.ID) {
+		if found && replaces != nil {
+			stale, err := replaces(&cur, res)
+			if err != nil {
+				return err
+			}
+			if stale {
+				if err := r.DeleteAndArchive(tc, &cur, time.Now().UTC()); err != nil {
+					return err
+				}
+				found = false
+			}
+		}
+		// A late refresh must not bring a deleted row and its bill back or overwrite a replacement with the same name.
+		if merge != nil && (res.Type == TypeServer || res.Type == TypeBucket) && res.ID != "" && (!found || id != res.ID) {
 			return ErrRowGone
 		}
+		record := res
 		if found {
 			if own && res.Type == TypeKeypair && (cur.Type != TypeKeypair || cur.ProjectID != "" || res.UserID == "" || cur.UserID != res.UserID) {
 				return &ExternalIDHeldError{ExternalID: res.ExternalID, ProjectID: cur.ProjectID, RowID: id}
@@ -152,16 +173,36 @@ func (r *Repo) upsert(ctx context.Context, res *CloudResource, merge func(cached
 			if err := r.settleAddons(tc, &cur, res.Data); err != nil {
 				return err
 			}
-			rec := toDbRecord(res)
 			if own {
 				cur.Data, cur.UpdatedAt = res.Data, res.UpdatedAt
-				rec = toDbRecord(&cur)
+				record = &cur
 			}
-			if _, err := r.resources.SetByID(tc, id, rec, nil); err != nil {
+		}
+		doc := toDbRecord(record)
+		if replaces != nil {
+			doc["pendingMigration"] = res.PendingMigration
+		}
+		// A disk import already answered with a BUILD row. Promote only that
+		// project's pending row, under the same generation and external-ID locks.
+		if replaces != nil && res.ID != "" && !found {
+			var pending CloudResource
+			ok, err := r.resources.GetForUpdate(tc, res.ID, &pending)
+			if err != nil {
+				return err
+			}
+			if ok {
+				if !pending.PendingCreate() || pending.ServiceID != res.ServiceID || pending.ProjectID != res.ProjectID || pending.Type != res.Type {
+					return ErrRowGone
+				}
+				id, found = res.ID, true
+				doc["createdAt"], doc["externalIdSince"] = res.CreatedAt, time.Now().UTC()
+			}
+		}
+		if found {
+			if _, err := r.resources.SetByID(tc, id, doc, nil); err != nil {
 				return err
 			}
 		} else {
-			doc := toDbRecord(res)
 			if res.CreatedAt != nil {
 				doc["createdAt"] = res.CreatedAt
 			}
@@ -521,10 +562,73 @@ func (r *Repo) DeleteAndArchive(ctx context.Context, res *CloudResource, now tim
 	})
 }
 
+// EndRows archives every row that filter matches: what they stand for was deleted for good at that time
+// (externalservice.DataGoneSince), so each is billed up to then, whenever this runs. Returns how many rows went.
+//
+// It writes them all at once, so that it reads the history once: that table has no index on cloudResourceId and is never
+// pruned, and the transaction of the run that calls this has to end within the run's lease of a minute.
+func (r *Repo) EndRows(ctx context.Context, filter pgdoc.M, at time.Time) (n int, err error) {
+	if err := r.ensure(ctx); err != nil { // a read of a missing table would end the caller's transaction
+		return 0, err
+	}
+	rows, err := r.findAll(ctx, filter)
+	if err != nil || len(rows) == 0 {
+		return 0, err
+	}
+	ids := make([]string, len(rows))
+	for i := range rows {
+		ids[i] = rows[i].ID
+	}
+	err = r.db.WithTx(ctx, func(tc context.Context) error {
+		tx, err := r.db.Tx(tc)
+		if err != nil {
+			return err
+		}
+		// Archived is what this deletes, as it is then: a row that somebody else deletes at the same time is his to archive.
+		deleted, err := tx.Query(tc, `DELETE FROM "cloudResource" WHERE id = ANY($1) RETURNING id, doc`, ids)
+		if err != nil {
+			return err
+		}
+		ended, err := pgx.CollectRows(deleted, func(row pgx.CollectableRow) (res CloudResource, err error) {
+			var id string
+			var doc []byte
+			if err = row.Scan(&id, &doc); err == nil {
+				err = pgdoc.Unmarshal(doc, id, &res)
+			}
+			return res, err
+		})
+		if err != nil {
+			return err
+		}
+		n = len(ended)
+		archived, err := r.history.Distinct(tc, "cloudResourceId", pgdoc.M{"cloudResourceId": pgdoc.M{"$in": ids}})
+		if err != nil {
+			return err
+		}
+		var historyIDs, docs []string
+		for i := range ended {
+			if slices.Contains(archived, ended[i].ID) {
+				continue // idempotent per cloudResourceId, like archive
+			}
+			doc, _, err := pgdoc.Marshal(historyOf(&ended[i], at))
+			if err != nil {
+				return err
+			}
+			historyIDs, docs = append(historyIDs, pgdoc.NewID()), append(docs, string(doc))
+		}
+		_, err = tx.Exec(tc, `INSERT INTO "cloudResourceHistory" (id, doc) SELECT id, doc::jsonb FROM unnest($1::text[], $2::text[]) AS n(id, doc)`, historyIDs, docs)
+		return err
+	})
+	return n, err
+}
+
 // archive writes a one-time history copy:
 // no-op if a record already exists for this cloudResourceId; copies only
 // cloudResourceId/region/serviceId/type/data/createdAt/externalId/projectId + deletedAt.
 func (r *Repo) archive(ctx context.Context, res *CloudResource, now time.Time, sourceHash ...string) error {
+	if res.PendingMigration != "" {
+		return errors.New("cloud: migration handover is not confirmed")
+	}
 	exists, err := r.history.Exists(ctx, pgdoc.M{"cloudResourceId": res.ID})
 	if err != nil {
 		return err
@@ -536,19 +640,24 @@ func (r *Repo) archive(ctx context.Context, res *CloudResource, now time.Time, s
 	if len(sourceHash) == 1 {
 		hash = sourceHash[0]
 	}
-	_, err = r.history.InsertOne(ctx, History{
-		SourceSnapshotHash: hash,
-		CloudResourceID:    res.ID,
-		Region:             res.Region,
-		ServiceID:          res.ServiceID,
-		Type:               res.Type,
-		Data:               res.Data,
-		CreatedAt:          res.CreatedAt,
-		ExternalID:         res.ExternalID,
-		ProjectID:          res.ProjectID,
-		DeletedAt:          &now,
-	})
+	h := historyOf(res, now)
+	h.SourceSnapshotHash = hash
+	_, err = r.history.InsertOne(ctx, h)
 	return err
+}
+
+func historyOf(res *CloudResource, deletedAt time.Time) History {
+	return History{
+		CloudResourceID: res.ID,
+		Region:          res.Region,
+		ServiceID:       res.ServiceID,
+		Type:            res.Type,
+		Data:            res.Data,
+		CreatedAt:       res.CreatedAt,
+		ExternalID:      res.ExternalID,
+		ProjectID:       res.ProjectID,
+		DeletedAt:       &deletedAt,
+	}
 }
 
 // WasUserDeletedAfter is the recreation guard: true iff the
@@ -648,13 +757,17 @@ func (r *Repo) CountByType(ctx context.Context, projectID string) (map[string]in
 	return counter, nil
 }
 
-// CountsByService reads the raw list sizes for all of a project's providers in one query, including rows without one.
+// CountsByService reads list sizes for all of a project's providers, including rows without one.
+// Like the sandbox list, skip ended sandboxes kept for billing and template builds.
 func (r *Repo) CountsByService(ctx context.Context, projectID string) (map[string]map[string]int64, error) {
 	if err := r.resources.Ensure(ctx); err != nil {
 		return nil, err
 	}
 	rows, err := r.db.Pool.Query(ctx,
-		`SELECT coalesce(doc->>'serviceId',''), coalesce(doc->>'type',''), count(*) FROM "cloudResource" WHERE doc->>'projectId' = $1 GROUP BY 1,2`, projectID)
+		`SELECT coalesce(doc->>'serviceId',''), coalesce(doc->>'type',''), count(*) FROM "cloudResource"
+		 WHERE doc->>'projectId' = $1 AND (doc->>'type' IS DISTINCT FROM $2 OR
+		   (doc->'data'->>'status' IS DISTINCT FROM 'DELETED' AND doc->'data'->>'kind' IS DISTINCT FROM 'build'))
+		 GROUP BY 1,2`, projectID, TypeSandbox)
 	if err != nil {
 		return nil, err
 	}

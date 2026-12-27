@@ -943,7 +943,7 @@ type fakeSeed struct {
 	argo     func(app map[string]any) map[string]map[string]any
 	tracked  map[string]map[string]bool // per Application: every path a sync of it wrote
 	rendered map[string]map[string]bool // per Application: the paths of its last render
-	// refuse denies matching DELETE and PVC POST requests for as long as they are listed.
+	// refuse denies matching GET, PATCH, DELETE and PVC POST requests for as long as they are listed.
 	// A denied PVC POST is recorded in writes; a denied DELETE returns before recording.
 	refuse map[string]denial
 	// The controllers of etcdWorld (etcd_fakes_test.go), all under mu: tick runs before every request, onApply sees an
@@ -1276,6 +1276,7 @@ func newEnv(t *testing.T, kind string) *env {
 		Secret: map[string]any{"tokenSecret": "portal-secret-0000"}}
 	e.r = &Runner{Jobs: e.jobs, State: e.state, Imports: e.imports, Log: slog.New(slog.NewTextHandler(e.logs, nil)), Lease: time.Minute,
 		Provider: func(context.Context, string) (*externalservice.ExternalService, error) { return es, nil },
+		Disable:  func(context.Context, *Installation, *Secrets, ...string) (map[string]string, error) { return nil, nil },
 		Preflight: func(context.Context, *Installation) ([]Check, error) {
 			return []Check{{ID: "flags", Status: CheckOK}}, nil
 		}}
@@ -1411,6 +1412,10 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	if r.Method != http.MethodGet {
 		f.writes = append(f.writes, r.Method+" "+path)
+	} else if d, ok := f.refuse["GET "+path]; ok {
+		w.WriteHeader(d.status)
+		answer(map[string]any{"message": d.message})
+		return
 	} else if f.onRead != nil {
 		f.onRead(path)
 	}

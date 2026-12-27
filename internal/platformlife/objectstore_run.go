@@ -218,22 +218,17 @@ func storeChartValues(b *BOM, in RenderInput, c Component) (map[string]any, erro
 
 // gatewayChartValues are the gateway chart's overrides when the run enables it: the enabled flag and the inputs
 // from spec.objectStore. The image is the one the pinned chart brings, so that its pods are replaced by a move of the
-// chart, which the plan names, and never by an update of the portal. The settings have one path-style host and
-// introduced address; storeGatewayValues holds the full preview checks and runs in the plan and Check stages.
+// chart, which the plan names, and never by an update of the portal.
 func gatewayChartValues(b *BOM, c Component, in RenderInput) (map[string]any, error) {
 	route, err := b.storeGateway()
 	if err != nil {
 		return nil, err
 	}
 	s := in.ObjectStore
-	if s == nil || !s.Enabled || !s.PathStyle || !storeSiteDomain.MatchString(s.Host) || !strings.HasPrefix(s.Host, "s3.") ||
-		!storeTLSSecretNameOK(s.storeTLSSecretName()) {
-		return nil, errors.New("platform: expected path-style S3 at the site hostname with a separate gateway TLS Secret name")
+	if err := s.validateGateway(in.SeedAPISources, nil); err != nil {
+		return nil, err
 	}
-	if why := objectStoreTLSProblem(s); why != "" {
-		return nil, errors.New(why)
-	}
-	// Validate covers the pool; check the address shape and the values the render input holds.
+	// Check the pool and assignments the render input holds.
 	inst := &Installation{Spec: Spec{
 		Network: Network{Prefix: in.NetworkPrefix}, Access: Access{ArgoCD: in.ArgoCD},
 		Clusters: []ClusterSpec{{MetalLBRange: in.Cluster.MetalLBRange}},
@@ -244,14 +239,10 @@ func gatewayChartValues(b *BOM, c Component, in RenderInput) (map[string]any, er
 	if err := storeGatewayAddressProblem(inst, s.GatewayIP); err != nil {
 		return nil, err
 	}
-	adminSources, err := storeAdminSources(s, in.SeedAPISources)
-	if err != nil {
-		return nil, err
-	}
 	return map[string]any{
 		"enabled": true, "address": s.GatewayIP, "tlsSecretName": s.storeTLSSecretName(),
 		"tls": storeGatewayTLSValues(s),
-		"s3":  storeGatewayS3Values(s, route, adminSources),
+		"s3":  storeGatewayS3Values(s, route, s.adminSources(in.SeedAPISources)),
 	}, nil
 }
 
@@ -375,6 +366,11 @@ func StoreFencePolicy(namespace, storeComponent, gatewayNamespace string, adminS
 	}
 }
 
+// storeAddresses are where the provider of the tenant store finds it: the S3 path of the gateway and its admin port.
+func storeAddresses(host string) (s3, admin string) {
+	return "https://" + host, fmt.Sprintf("https://%s:%d", host, storeAdminTenantPort)
+}
+
 // ObjectStoreProviderBody is the POST /admin/service body the register stage creates or adopts for a managed store:
 // a rustfs object-store provider named "<Name> Object Storage", pointing at the gateway's published endpoint for the
 // tenant store and at the internal store's Service for the admin API, with the root credential of the tenant store in
@@ -388,8 +384,7 @@ func ObjectStoreProviderBody(b *BOM, in RenderInput, store *ObjectStoreSpec, adm
 	// Both endpoints are the gateway over TLS: the S3 path on port 443 and the admin API on the tenant admin port
 	// 9443, reached with the tenant root key from the admin sources only. The portal verifies the gateway certificate;
 	// a non-public CA goes in config.caCert.
-	endpoint := "https://" + store.Host
-	adminURL := fmt.Sprintf("https://%s:%d", store.Host, storeAdminTenantPort)
+	endpoint, adminURL := storeAddresses(store.Host)
 	cfg := map[string]any{
 		"provider": "rustfs", "region": storeRegion, "regions": map[string]any{region: map[string]any{}},
 		"services":   map[string]any{"object-store": map[string]any{region: true}},

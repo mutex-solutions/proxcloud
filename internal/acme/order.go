@@ -36,10 +36,6 @@ const (
 	reasonLimit = "authority_limit"
 )
 
-// txtWait is how long a try waits for its TXT values to show at the resolvers. Then the authority looks: a resolver that was
-// asked too early remembers "no such name" for a while. A var for the tests.
-var txtWait = 90 * time.Second
-
 var (
 	errCancelled = errors.New("the order was cancelled")
 	// errNotExempt ends a try that was started as exempt and is not: the authority has a replacement already. The next one
@@ -198,25 +194,31 @@ func (e *Engine) others(tc context.Context, o *Order, v TXTValue, now time.Time)
 
 // claim says in the row that v is about to be removed. It refuses while another open order needs v, and when the row does not
 // name it. ctx is the removal's too: its time has to run before RemovingUntil is taken.
-func (e *Engine) claim(ctx context.Context, j *durablejobs.Job, o *Order, v *TXTValue) (ok bool, err error) {
+func (e *Engine) claim(ctx context.Context, j *durablejobs.Job, o *Order, v *TXTValue, landed bool) (ok bool, err error) {
 	err = e.save(ctx, j, o, func(tc context.Context, now time.Time) error {
 		ok = false
 		i := slices.IndexFunc(o.TXT, v.same)
 		if i < 0 {
 			return nil
 		}
+		settle := e.TXT.Settlement(o.TXT[i].By)
+		// A lost answer can leave either change in flight. A successful
+		// presentation lets CleanUp remove the proof immediately.
+		if settle > 0 && (o.TXT[i].RemovingUntil.After(now) || !landed && o.TXT[i].LandsUntil.After(now)) {
+			return nil
+		}
 		atWork, _, err := e.others(tc, o, *v, now)
 		if err != nil || atWork {
 			return err
 		}
-		v.RemovingUntil = now.Add(removesFor)
+		v.RemovingUntil = now.Add(max(removesFor, dbLimit+settle))
 		o.TXT[i].RemovingUntil, v.By, ok = v.RemovingUntil, o.TXT[i].By, true
 		return nil
 	})
 	return ok && err == nil, err
 }
 
-// tidy removes the TXT values an ended try left, and then ends its job. A value whose write was cut off is removed at once
+// tidy removes the TXT values an ended try left, and then ends its job. By default a cut-off write is removed at once
 // and once more when the write can no longer land: the run that sent it may have been stopped in the middle of it. One that
 // another order needs now stays, and is looked at again: the late write may land after that order has cleaned up.
 func (e *Engine) tidy(ctx context.Context, j *durablejobs.Job, o *Order) error {
@@ -231,7 +233,7 @@ func (e *Engine) tidy(ctx context.Context, j *durablejobs.Job, o *Order) error {
 	for _, v := range o.TXT {
 		if v.Tries < cleanTries {
 			rctx, cancel := context.WithTimeout(ctx, dbLimit)
-			ok, err := e.claim(rctx, j, o, &v)
+			ok, err := e.claim(rctx, j, o, &v, false)
 			if err != nil && ctx.Err() == nil {
 				cancel()
 				return err
@@ -246,7 +248,7 @@ func (e *Engine) tidy(ctx context.Context, j *durablejobs.Job, o *Order) error {
 			lands := v.LandsUntil.Sub(now)
 			switch {
 			case !ok:
-				pause = max(pause, time.Minute)
+				pause = max(pause, time.Minute, v.RemovingUntil.Sub(now))
 			case err == nil && lands <= 0:
 				continue
 			case err == nil:
@@ -446,11 +448,11 @@ type attempt struct {
 
 	commit     func() bool // ends the time in which a stop of the process stops the try; false when it stopped already
 	keyPEM     string
-	asked      bool          // a proof was asked for
-	landed     []string      // the TXT values whose write was answered with success
-	until      time.Time     // how long to wait for the TXT values
-	replaced   bool          // the authority said that the old certificate has a replacement
-	retryAfter time.Duration // what the last refusal said
+	asked      bool                      // a proof was asked for
+	landed     map[[2]string]propagation // one clock per successfully written value
+	lastWrite  time.Time                 // default propagation wait starts after the last proof
+	replaced   bool                      // the authority said that the old certificate has a replacement
+	retryAfter time.Duration             // what the last refusal said
 }
 
 func (t *attempt) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -484,16 +486,17 @@ func (t *attempt) Present(ctx context.Context, c proto.Challenge) error {
 	v := TXTValue{FQDN: c.DNS01TXTRecordName(), Value: c.DNS01KeyAuthorization()}
 	ask, cancel := context.WithTimeout(ctx, addLimit)
 	defer cancel()
-	var err error
-	if v.By, err = t.e.TXT.Writer(ask, t.o.Owner, v.FQDN); err != nil {
+	by, wait, poll, err := t.e.TXT.Writer(ask, t.o.Owner, v.FQDN)
+	if err != nil {
 		return writeError{err}
 	}
+	v.By = by
 	for {
-		err := t.write(ctx, v)
+		err := t.write(ctx, v, wait, poll)
 		if !errors.Is(err, errRemoving) {
 			return err
 		}
-		select { // for removesFor at most
+		select { // until the removal settles
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(time.Second):
@@ -501,7 +504,7 @@ func (t *attempt) Present(ctx context.Context, c proto.Challenge) error {
 	}
 }
 
-func (t *attempt) write(ctx context.Context, v TXTValue) error {
+func (t *attempt) write(ctx context.Context, v TXTValue, wait, poll time.Duration) error {
 	// The time starts to run before LandsUntil is taken: a process that is frozen anywhere from here on wakes up with ctx ended.
 	ctx, cancel := context.WithTimeout(ctx, addLimit)
 	defer cancel()
@@ -516,7 +519,7 @@ func (t *attempt) write(ctx context.Context, v TXTValue) error {
 		if removing {
 			return errRemoving
 		}
-		v.LandsUntil = now.Add(landsFor)
+		v.LandsUntil = now.Add(max(landsFor, addLimit+t.e.TXT.Settlement(v.By)))
 		t.o.TXT = append(t.o.TXT, v)
 		return nil
 	}); err != nil {
@@ -525,8 +528,11 @@ func (t *attempt) write(ctx context.Context, v TXTValue) error {
 	if err := t.e.TXT.AddTXT(ctx, t.o.Owner, dnsOwner(t.o), v.By, v.FQDN, v.Value); err != nil {
 		return writeError{err}
 	}
-	t.landed = append(t.landed, v.Value)
-	t.until = time.Now().Add(txtWait)
+	if t.landed == nil {
+		t.landed = make(map[[2]string]propagation)
+	}
+	t.lastWrite = time.Now()
+	t.landed[[2]string{v.FQDN, v.Value}] = propagationFor(t.lastWrite, wait, poll)
 	return nil
 }
 
@@ -542,17 +548,46 @@ type writeError struct{ error }
 
 func (w writeError) Unwrap() error { return w.error }
 
+type propagation struct {
+	first, until time.Time
+	poll         time.Duration
+}
+
+func propagationFor(written time.Time, wait, poll time.Duration) propagation {
+	if poll <= 0 {
+		poll = 5 * time.Second
+	}
+	p := propagation{first: written, poll: poll}
+	if wait > 0 {
+		p.first = written.Add(poll) // avoid caching a negative answer for this provider
+		p.until = written.Add(min(wait, 10*time.Minute))
+	}
+	return p
+}
+
+// Default proofs are checked immediately and share a deadline: acmez
+// presents all challenges before waiting for the first one.
 func (t *attempt) Wait(ctx context.Context, c proto.Challenge) error {
-	for !t.e.visible(ctx, c.DNS01TXTRecordName(), c.DNS01KeyAuthorization()) && time.Now().Before(t.until) {
+	if len(t.e.Resolvers) == 0 {
+		return ctx.Err()
+	}
+	name, value := c.DNS01TXTRecordName(), c.DNS01KeyAuthorization()
+	p := t.landed[[2]string{name, value}]
+	if p.until.IsZero() {
+		p.until = t.lastWrite.Add(90 * time.Second)
+	}
+	limited, cancel := context.WithDeadline(ctx, p.until)
+	defer cancel()
+	for pause := time.Until(p.first); ; pause = p.poll {
 		select {
-		case <-ctx.Done():
-		case <-time.After(min(5*time.Second, txtWait/10)):
-		}
-		if ctx.Err() != nil {
-			break
+		case <-limited.Done():
+			return ctx.Err()
+		case <-time.After(pause):
+			if t.e.visible(limited, name, value) {
+				return ctx.Err()
+			}
 		}
 	}
-	return ctx.Err()
 }
 
 // CleanUp removes the value also when the process stops. What it cannot remove stays in the row, and so does a value whose
@@ -562,10 +597,11 @@ func (t *attempt) CleanUp(ctx context.Context, c proto.Challenge) error {
 	ctx, cancel := detached(ctx)
 	defer cancel()
 	v := TXTValue{FQDN: c.DNS01TXTRecordName(), Value: c.DNS01KeyAuthorization()}
-	if ok, err := t.e.claim(ctx, t.j, t.o, &v); err != nil || !ok {
+	_, landed := t.landed[[2]string{v.FQDN, v.Value}]
+	if ok, err := t.e.claim(ctx, t.j, t.o, &v, landed); err != nil || !ok {
 		return err
 	}
-	if err := t.e.TXT.RemoveTXT(ctx, t.o.Owner, dnsOwner(t.o), v.By, v.FQDN, v.Value); err != nil || !slices.Contains(t.landed, v.Value) {
+	if err := t.e.TXT.RemoveTXT(ctx, t.o.Owner, dnsOwner(t.o), v.By, v.FQDN, v.Value); err != nil || !landed {
 		return err
 	}
 	return t.e.save(ctx, t.j, t.o, func(context.Context, time.Time) error {

@@ -511,7 +511,7 @@ func RegistryProviderBody(in RenderInput, keys *RegistrySecrets, functions bool)
 // (externalservice.RegistryByHost), a disabled one included, as a Remove leaves it.
 func RegistryHostTaken(rows []map[string]any, installation, host string) string {
 	for _, row := range rows {
-		if str(row, "config", "provider") == "registry" && str(row, "config", "registry", "host") == host && str(row, "config", ProviderMarker) != installation {
+		if str(row, "config", "provider") == "registry" && str(row, "config", "registry", "host") == host && !OwnsProvider(row, installation) {
 			return fmt.Sprintf("the provider %q (%s) has the registry host %s already, and logins to both would fail. Choose another spec.registry.host, or delete that provider if its registry is gone",
 				str(row, "name"), str(row, "status"), host)
 		}

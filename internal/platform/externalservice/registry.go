@@ -39,6 +39,22 @@ const defaultRegistryQuotaGiB = 10
 // IsRegistry reports a container registry provider.
 func (e *ExternalService) IsRegistry() bool { return e.Provider() == "registry" }
 
+// RegistryEnabled reports whether the console offers this registry: the provider is on, and so is the registry on its
+// Services tab in some region. A row without that map counts as on (ServiceEnabledInRegion).
+func (e *ExternalService) RegistryEnabled() bool {
+	if !e.IsRegistry() || e.IsDisabled() {
+		return false
+	}
+	services, _ := e.Config["services"].(map[string]any)
+	regions, _ := services["registry"].(map[string]any)
+	for _, on := range regions {
+		if boolean(on) {
+			return true
+		}
+	}
+	return len(services) == 0
+}
+
 // RegistryConfig is config.registry with the decrypted keys.
 type RegistryConfig struct {
 	Host       string

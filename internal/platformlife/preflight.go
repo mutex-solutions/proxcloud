@@ -30,7 +30,7 @@ const (
 
 // Check is one row of the preflight. The ids are part of the API (docs/api.md): flags, scheduler (a warning, present only while the job scheduler is off), spec, network, bridge (a failure before the
 // first install, a warning after it), isolation (a warning when the rules in place differ from the provider's settings only in what names the installation's own sandbox range, which a run writes itself),
-// tenant-network and tenant-path (a warning or ok, never a failure; absent when the provider names no zone), sandbox (present while spec.sandbox asks for sandboxes), csi-vmid (a warning or ok, never a failure), credentials,
+// tenant-network and tenant-path (a warning or ok, never a failure; absent when the provider names no zone), sandbox and sandbox-dns (present while spec.sandbox asks for sandboxes), csi-vmid (a warning or ok, never a failure), credentials,
 // machines (a warning or ok, never a failure; absent while the installation has no VM), kamaji-cpu (a warning or ok, never a failure; absent until a machine of the group kamaji has run for half an hour), nodes (a warning or ok, never a failure; absent while the platform cluster cannot be read), certificates (a warning or ok, never a failure; absent while the seed or the platform cluster cannot be read), capacity (a failure before the first install; after it a warning, and a failure only where the settings make a control plane larger than the one a run built and it does not fit; a warning when it cannot be read; absent while the CAPI token is not stored), privileges:capi, privileges:csi, privileges:kubemint, mint-scope, pool-fence, token-scope, iso-store-visibility,
 // boot-iso-grant, boot-iso, placement, argocd-access (present while spec.access.argocd is set: a failure on an address or networks Validate refuses, a warning when the operator networks contain a Proxmox node's address), boot-store (a failure when the store is missing or takes no disk image, a warning
 // when it holds other VMs' disks), pve-api-rule (a warning or ok, never a failure), seed-backup (a warning or ok, never a failure; present once the installation has a seed VM), images, registry-* (present while spec.registry is enabled: registryChecks), block-volumes (a warning or ok, never a failure; the admin handler adds it, last). A run's first stage fails preflight_failed with the failed rows as its items, or
@@ -53,6 +53,9 @@ type Preflight struct {
 	CAPI, CSI         *pve.Client  // the platform tokens; nil when not stored
 	TemplateUpdatesVM bool         // PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED
 	GitHub            bool         // a GitHub integration is saved
+	// Without an integration, verify each BOM image stage 2 still needs to import.
+	Imports       Imports
+	CheckPublicVM func(ctx context.Context, pkg, digest, tag string) error
 	// SchedulerOff: the job scheduler does not run (PROXCLOUD_JOBS_SCHEDULER_ENABLED): row scheduler, a warning.
 	SchedulerOff bool
 	// Seed and Workload are the seed's and the platform cluster's API (RollClients) for rows nodes and certificates; nil = no row.
@@ -77,6 +80,7 @@ func SiteOf(es *externalservice.ExternalService) Site {
 	site := Site{CIDRPool: n.CIDRPool, Blocked: n.BlockedCIDRs, Sandbox: n.SandboxCIDRs, PoolPrefix: es.PVEPoolPrefix()}
 	if sb, ok := es.PVESandboxConfig(); ok {
 		site.SandboxPool, site.SandboxOwner = sb.Pool, sb.Owner
+		site.SandboxRegistered = sb.Owner != "" && sb.Kubeconfig != ""
 	}
 	for _, p := range n.PublicNetworks {
 		site.Public = append(site.Public, p.CIDR)
@@ -127,7 +131,7 @@ func (p Preflight) isolationRow(ctx context.Context, site Site, mgmt []string) C
 	fail := func(msg string) Check { return Check{ID: "isolation", Status: CheckFail, Message: msg} }
 	ok := func(msg string) Check { return Check{ID: "isolation", Status: CheckOK, Message: msg} }
 	// Layer 0 drops tenant traffic to the management and blocked networks only.
-	if unf := in.Unfenced(append(slices.Clone(site.Blocked), mgmt...)); len(unf) > 0 {
+	if unf := in.Unfenced(pve.IsolationBlocked(mgmt, site.Blocked)); len(unf) > 0 {
 		return fail("Tenants could reach the seed, the API VIP or the node range: " + strings.Join(unf, ", ") +
 			" are not in the provider's blockedCidrs. Saving the settings adds them (step 1, Save settings; or by hand under Cloud providers, config.network.blockedCidrs); then run a provider sync so the cluster firewall drops them (with this installation saved it needs no project).")
 	}
@@ -151,6 +155,38 @@ func (p Preflight) isolationRow(ctx context.Context, site Site, mgmt []string) C
 		return fail(err.Error())
 	}
 	return ok("The cluster firewall drops tenant traffic to the seed, the API VIP and the node range.")
+}
+
+// sandboxDNSCheck checks the rules a run will write, even before the provider knows the sandbox range.
+func (in *Installation) sandboxDNSCheck(site Site) Check {
+	dns := in.Spec.sandboxDNS()
+	var drops []netip.Prefix
+	for _, raw := range pve.SandboxDropCIDRs(site.CIDRPool, pve.IsolationBlocked(site.Mgmt, site.Blocked)) {
+		// Parse each entry separately so an invalid one cannot hide another drop.
+		prefixes, _ := pve.IPv4Prefixes([]string{raw})
+		drops = append(drops, prefixes...)
+	}
+	var blocked []string
+	for _, resolver := range dns {
+		a, _ := netip.ParseAddr(resolver) // the spec row checks the address
+		for _, p := range drops {
+			if p.Contains(a) {
+				blocked = append(blocked, fmt.Sprintf("%s in %s", a, p))
+				break // overlapping networks still block just one resolver
+			}
+		}
+	}
+	if len(blocked) == 0 {
+		return Check{ID: "sandbox-dns", Status: CheckOK, Message: "The isolation rules do not block the sandbox machines' DNS servers."}
+	}
+	status := CheckFail
+	// BuiltAt precedes Cilium in both placements. Only registration follows the workload checks,
+	// and unlike the sandbox provider ID, the firewall identity does not survive switching off.
+	if len(blocked) < len(dns) || in.Installed() && site.SandboxRegistered && site.SandboxOwner == in.ID {
+		status = CheckWarn
+	}
+	return Check{ID: "sandbox-dns", Status: status, Message: "The isolation rules block DNS from sandbox machines to " + strings.Join(blocked, ", ") +
+		". Set spec.sandbox.dns to a resolver outside the Proxmox management networks, tenant pool and blocked networks so the machines can pull images."}
 }
 
 // ownSandboxOnly reports that the isolation rules in place differ from the provider's settings in nothing but what
@@ -194,10 +230,11 @@ func (p Preflight) Run(ctx context.Context) []Check {
 	if !p.TemplateUpdatesVM {
 		flags = append(flags, "PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED is off: the platform images are imported through Template updates (proxcloud-up.sh install --managed-services).")
 	}
+	ready := "Managed services and VM template updates are on, and a GitHub integration is saved."
 	if !p.GitHub {
-		flags = append(flags, "No GitHub integration is saved: Template updates finds the platform images through it. Save one under Integrations, GitHub.")
+		ready = "Managed services and VM template updates are on. Public images need no GitHub token."
 	}
-	row("flags", flags, "Managed services and VM template updates are on, and a GitHub integration is saved.")
+	row("flags", flags, ready)
 	// The operator's call (it starts charging), so never a failure: a warning while it is off, and the row all the same
 	// while it runs.
 	scheduler := Check{ID: "scheduler", Status: CheckOK, Message: SchedulerOnNote}
@@ -261,6 +298,9 @@ func (p Preflight) Run(ctx context.Context) []Check {
 		}
 		row("network", in.SiteProblems(site), passed)
 		out = append(out, p.isolationRow(ctx, site, mgmt))
+		if s.sandboxMode() != "" {
+			out = append(out, in.sandboxDNSCheck(site))
+		}
 	}
 
 	out = append(out, p.bridge(ctx))
@@ -541,26 +581,15 @@ func (p Preflight) Run(ctx context.Context) []Check {
 	}
 
 	if p.Blocked != nil {
-		var blocked []string
-		if bom, err := bomOf(p.Installation); err != nil {
-			blocked = []string{err.Error()}
-		} else {
-			for _, im := range []struct {
-				want bool
-				what string
-				d    string
-			}{{s.Seed.Mode == SeedVM, "the seed image", bom.Seed.Image.Digest}, {s.NodeImage.Mode == ImageBOM, "the node image", bom.Kubernetes.NodeImage.Digest}} {
-				if !im.want {
-					continue
-				}
-				if b, err := p.Blocked(ctx, im.d); err != nil {
-					blocked = append(blocked, readErr("the template update blocklist", err)...)
-				} else if b {
-					blocked = append(blocked, im.what+" "+im.d+" is on the blocklist: "+blockedAdvice(p.Installation))
-				}
-			}
+		passed := "Neither BOM image is on the blocklist."
+		if p.TemplateUpdatesVM && !p.GitHub {
+			passed = "The required BOM images are not blocked and are installed or available without a GitHub token."
 		}
-		row("images", blocked, "Neither BOM image is on the blocklist.")
+		problems, err := p.ImageProblems(ctx, "")
+		if err != nil {
+			problems = []string{err.Error()}
+		}
+		row("images", problems, passed)
 	}
 	if in.ObjectStoreBlocked() {
 		// One row among the others: a run holding an approved deleteData drops it (stage validate) and the rest stay
@@ -568,6 +597,62 @@ func (p Preflight) Run(ctx context.Context) []Check {
 		out = append(out, Check{ID: CodeObjectStorePreserved, Status: CheckFail, Message: ErrObjectStorePreserved.Error()})
 	}
 	return out
+}
+
+// ImageProblems checks the images row before an anonymous apply is queued and
+// again in stage 1. Use the same BOM selection as StartRun, including a retry
+// of an upgrade. With an integration keep the installed BOM's blocklist check.
+func (p Preflight) ImageProblems(ctx context.Context, target string) ([]string, error) {
+	in := p.Installation
+	public := p.TemplateUpdatesVM && !p.GitHub
+	var bom *BOM
+	if public {
+		to, _, err := move(in, target)
+		if err != nil {
+			return nil, err
+		}
+		bom = to.BOM.For(in.Spec)
+	} else {
+		var err error
+		if bom, err = bomOf(in); err != nil {
+			return nil, err
+		}
+	}
+	var problems []string
+	check := func(what string, img VMImage, nodes []string) {
+		if b, err := p.Blocked(ctx, img.Digest); err != nil {
+			problems = append(problems, "Could not read the template update blocklist: "+err.Error())
+		} else if b {
+			problems = append(problems, what+" "+img.Digest+" is on the blocklist: "+blockedAdvice(in))
+		} else if public {
+			if err := p.publicImage(ctx, img, nodes); err != nil {
+				problems = append(problems, "Could not read "+what+" "+img.Tag+": "+err.Error())
+			}
+		}
+	}
+	if in.Spec.Seed.Mode == SeedVM {
+		check("the seed image", bom.Seed.Image, []string{in.Spec.Seed.Node})
+	}
+	if in.Spec.NodeImage.Mode == ImageBOM {
+		check("the node image", bom.Kubernetes.NodeImage, in.ClusterNodes())
+	}
+	return problems, nil
+}
+
+// Stage 2 reuses finished imports even when GHCR is offline. Otherwise one
+// check of the exact image covers every node that needs a copy.
+func (p Preflight) publicImage(ctx context.Context, img VMImage, nodes []string) error {
+	if p.Portal == nil {
+		return errors.New("the Proxmox provider is not available")
+	}
+	_, missing, err := imageTemplates(ctx, RollSite{Portal: p.Portal.C, Imports: p.Imports}, p.Installation, img, nodes)
+	if err != nil || len(missing) == 0 {
+		return err
+	}
+	if p.CheckPublicVM == nil {
+		return errors.New("public image checks are unavailable")
+	}
+	return p.CheckPublicVM(ctx, img.Package, img.Digest, img.Tag)
 }
 
 // enrollRemedy is the one action that stores a platform token.

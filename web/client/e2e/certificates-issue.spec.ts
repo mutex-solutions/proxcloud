@@ -5,11 +5,12 @@ import { expect, test, type Page } from "@playwright/test"
 // shows this only where the API says that the site offers it.
 const PATH = "/p/prj-aurora/certificates"
 type Hooks = {
-  __mockIssuing?: boolean; __mockRecordsRight?: boolean; __mockCertificates?: object; __mockDnsTokens?: object[]
+  __mockIssuing?: boolean; __mockRecordsRight?: boolean; __mockCertificates?: object; __mockDnsTokens?: object[]; __mockDnsProviders?: "multiple" | "guarded" | "legacy"
   __mockCalls?: string[]; __mockFail?: (call: string) => number | undefined; __mockFailMessage?: string
   __lbConfig?: { listeners: Array<{ port: number; certificates?: string[] }> }; __mockListeners?: object[]; __mockLatency?: (call: string) => number | undefined
 }
 const issuing = (page: Page) => page.addInitScript(() => { (globalThis as Hooks).__mockIssuing = true })
+const cfToken = (kind: string) => kind.padEnd(40, "-")
 const calls = (page: Page, part: string) => page.evaluate((p) => ((globalThis as Hooks).__mockCalls ?? []).filter((c) => c.includes(p)), part)
 const names = (page: Page) => page.getByRole("dialog").getByLabel("Domain names")
 const row = (page: Page, name: string) => page.getByRole("row", { name: new RegExp(`^${name}`) })
@@ -57,7 +58,9 @@ test("an older API without these answers: the page takes uploads and says no err
 // It can open a connected domain under DNS all the same, so a new value has to have a place here.
 test("a token that is stored already can be replaced and deleted where the site gets no certificates", async ({ page }) => {
   await page.addInitScript(() => {
-    (globalThis as Hooks).__mockDnsTokens = [{ id: "dns-old", name: "old", provider: "cloudflare", zones: [{ name: "example.net", zoneId: "z", active: true, editable: false }] }]
+    const g = globalThis as Hooks
+    g.__mockDnsProviders = "legacy"
+    g.__mockDnsTokens = [{ id: "dns-old", name: "old", provider: "cloudflare", zones: [{ name: "example.net", zoneId: "z", active: true, editable: false }] }]
   })
   await page.goto(PATH)
   await expect(page.getByText("This site gets no certificates by itself. A token can still open a domain under DNS.")).toBeVisible()
@@ -172,7 +175,7 @@ test("a CNAME that is missing is shown with the record, the form can be sent, an
 test("a zone that the domain does not use says so, and a token in use names the record that replaces it", async ({ page }) => {
   await issuing(page)
   await page.addInitScript(() => {
-    (globalThis as Hooks).__mockDnsTokens = [{ id: "dns-1", name: "main", provider: "cloudflare", zones: [{ name: "example.net", zoneId: "z", active: true, editable: true }] }]
+    (globalThis as Hooks).__mockDnsTokens = [{ id: "dns-1", name: "main", provider: "cloudflare", zones: [{ name: "example.net", zoneId: "z", active: true, editable: true, provedFor: "_acme-challenge.shop.example.net" }] }]
   })
   await page.goto(PATH)
   await page.getByRole("button", { name: "New certificate", exact: true }).click()
@@ -183,15 +186,21 @@ test("a zone that the domain does not use says so, and a token in use names the 
   await expect(check).toContainText("set the name servers ns1.example.com")
   await expect(check.getByRole("region", { name: "Target" })).toBeVisible()
 
+  await names(page).fill("other.example.net")
+  await names(page).blur()
+  await expect(check).toContainText("No saved proof that DNS token main can write to _acme-challenge.other.example.net (optional)")
+  await expect(check).not.toContainText("Prove writing")
   await names(page).fill("shop.example.net")
   await names(page).blur()
   await expect(check).toContainText("shop.example.net: nothing to do")
+  await expect(check).toContainText("Once the portal verifies the CNAME, this name no longer needs the token")
+  await expect(check).toContainText("Delete the token only if no other name or connected zone uses it")
   await expect(check.getByRole("region", { name: "Target" })).toBeHidden() // only an option, and folded
   await check.getByText("Do without the token: one CNAME record").click()
   await expect(check.getByRole("region", { name: "Name" })).toHaveText("_acme-challenge.shop.example.net")
   await expect(check.getByRole("region", { name: "Target" })).toBeVisible()
   await axe(page)
-  // The record is there now: the form that is open says so by itself, and the token is free to go.
+  // The form detects the record. This name no longer needs the token.
   await page.evaluate(() => { (globalThis as Hooks).__mockRecordsRight = true })
   await expect(check).toContainText("The CNAME record is right", { timeout: 15_000 })
 })
@@ -211,8 +220,14 @@ test("each domain says how it is proved: a zone here, a name of this cloud, a re
   const token = check.getByLabel("Cloudflare API token")
   await expect(check.getByRole("region")).toHaveCount(3)
   await expect(token).toBeHidden()
-  await check.getByText("The domain is at Cloudflare?").click()
-  await expect(token).toBeVisible()
+  const alternative = check.getByText("The domain is at Cloudflare?")
+  await alternative.click()
+  await token.fill(cfToken("unsaved"))
+  await alternative.click()
+  await expect(token).toHaveCount(0)
+  await alternative.click()
+  await expect(token).toHaveValue("")
+  await expect(check.getByRole("button", { name: "Connect" })).toBeDisabled()
   await axe(page)
 
   // A name of this cloud that is not this project's, and a wildcard below one that is.
@@ -280,7 +295,7 @@ test("a certificate that waits for a token takes it on the page", async ({ page 
   await names(page).fill("*.shop.example.net")
   await order(page)
   const todo = page.getByRole("region", { name: "To do for certificate shop-example-net" })
-  await todo.getByLabel("Cloudflare API token").fill("good")
+  await todo.getByLabel("Cloudflare API token").fill(cfToken("good"))
   await todo.getByRole("button", { name: "Connect" }).click()
   await expect(todo).toHaveCount(0)
   await expect(row(page, "shop-example-net")).toContainText("Being issued", { timeout: 15_000 }) // by itself
@@ -294,11 +309,19 @@ test("a token that is refused says why, one that may not write is said, and a ri
   await names(page).fill("shop.example.net")
   await names(page).blur()
   const check = page.getByTestId("certificate-check")
-  await expect(check).toContainText("DNS of shop.example.net is at Cloudflare")
+  await expect(check).toContainText("No DNS token of this project reaches the domain of shop.example.net")
+  await expect(check.getByLabel("DNS provider")).toHaveCount(0)
   await expect(check).toContainText("everybody who may manage resources in this project can change the records")
+  await expect(check).toContainText("Tested against a fake API only")
+  await expect(check).toContainText("The token can change all DNS records in zones where it has DNS Edit permission.")
+  await expect(check.getByRole("link", { name: "Cloudflare guide" })).toHaveAttribute("href", /dns-providers\.md#cloudflare$/)
   const token = check.getByLabel("Cloudflare API token")
   await expect(token).toHaveAttribute("type", "password")
-  await token.fill("refused")
+  await token.fill("short")
+  await check.getByRole("button", { name: "Connect" }).click()
+  await expect(check.getByRole("alert")).toContainText("Invalid field token")
+  expect(await calls(page, "POST /project/prj-aurora/dns-credentials")).toHaveLength(1)
+  await token.fill(` ${cfToken("refused")} `)
   await check.getByRole("button", { name: "Connect" }).click()
   await expect(check.getByRole("alert")).toContainText("Cloudflare refuses this token")
   // A role without the right for tokens: the API's sentence, at the field.
@@ -306,20 +329,20 @@ test("a token that is refused says why, one that may not write is said, and a ri
   await check.getByRole("button", { name: "Connect" }).click()
   await expect(check.getByRole("alert")).toContainText("You may not use this project's credentials")
   await page.evaluate(() => { (globalThis as Hooks).__mockFail = undefined })
-  await token.fill("readonly wide")
+  await token.fill(cfToken("readonly-wide"))
   await check.getByRole("button", { name: "Connect" }).click()
   await expect(page.getByText("This token may not change records of example.net")).toBeVisible()
   await expect(page.getByText("This token can see 2 domains")).toBeVisible()
-  await expect(check).toContainText("DNS of shop.example.net is at Cloudflare") // seeing a domain proves nothing
+  await expect(check).toContainText("No DNS token of this project reaches the domain of shop.example.net") // seeing a domain proves nothing
   await expect(token).toHaveValue("")
-  await token.fill("good")
+  await token.fill(cfToken("good"))
   await check.getByRole("button", { name: "Connect" }).click()
   await expect(check).toContainText("shop.example.net: nothing to do")
   await expect(token).toHaveCount(0)
   await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click()
 
   // Both tokens are on the page, each with what it proved.
-  await expect(page.getByRole("listitem", { name: "shop-example-net-2", exact: true })).toContainText("Writing was proved")
+  await expect(page.getByRole("listitem", { name: "shop-example-net-2", exact: true })).toContainText("Writing was proved for _acme-challenge.shop.example.net")
   const first = page.getByRole("listitem", { name: "shop-example-net", exact: true })
   await expect(first).toContainText("example.edu")
   await expect(first).not.toContainText("Writing was proved")
@@ -327,11 +350,150 @@ test("a token that is refused says why, one that may not write is said, and a ri
   await first.getByRole("button", { name: /Prove writing for example.net/ }).click()
   await expect(page.getByText("This token may not change records of example.net").last()).toBeVisible()
   await first.getByRole("button", { name: "Replace token" }).click()
-  await page.getByRole("dialog").getByLabel("Cloudflare API token").fill("good")
+  await page.getByRole("dialog").getByLabel("Cloudflare API token").fill(cfToken("good"))
   await page.getByRole("dialog").getByRole("button", { name: "Replace token" }).click()
   await expect(first).not.toContainText("example.edu")
   await first.getByRole("button", { name: /Prove writing for example.net/ }).click()
   await expect(first).toContainText("Writing was proved")
+})
+
+test("DNS provider fields, proof and replacement stay with the chosen provider", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 667 })
+  await issuing(page)
+  await page.addInitScript(() => { (globalThis as Hooks).__mockDnsProviders = "multiple" })
+  await page.goto(PATH)
+  const add = page.getByRole("button", { name: "Add token" })
+  const dialog = page.getByRole("dialog")
+  const provider = dialog.getByLabel("DNS provider")
+  const connect = dialog.getByRole("button", { name: "Connect" })
+  const zone = dialog.getByLabel("Example DNS Zone ID")
+  const key = dialog.getByLabel("Example DNS Private key")
+  const region = dialog.getByLabel("Example DNS Region")
+  await add.click()
+  await provider.selectOption("example")
+  await expect(dialog).toContainText("Proven live, 2026-01-02")
+  await expect(dialog).toContainText("This key can delete every domain")
+  await expect(dialog).toContainText("Certificates only")
+  await expect(dialog).not.toContainText("everybody who may manage resources")
+  await expect(dialog).toContainText("Paste both lines")
+  await expect(dialog.getByRole("link", { name: "Example DNS guide" })).toHaveAttribute("href", /dns-providers\.md#example$/)
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await zone.fill("one")
+  await expect(connect).toBeDisabled()
+  await key.fill("first\nsecond")
+  await region.selectOption("east")
+  await provider.selectOption("cloudflare")
+  await expect(key).toHaveCount(0)
+  await expect(dialog).not.toContainText("Proven live")
+  await dialog.getByLabel("Cloudflare API token").fill(cfToken("unused"))
+  await provider.selectOption("example")
+  await expect(zone).toHaveValue("")
+  await expect(key).toHaveValue("")
+  await expect(region).toHaveValue("")
+  await key.fill("discard me")
+  await page.keyboard.press("Escape")
+  await add.click()
+  await provider.selectOption("example")
+  await expect(key).toHaveValue("")
+  await zone.fill("ONE")
+  await key.fill("first\nsecond")
+  await connect.click()
+  await expect(dialog.getByRole("alert")).toContainText("Missing or invalid field: zone")
+  expect(await calls(page, "POST /project/prj-aurora/dns-credentials")).toHaveLength(1)
+  await zone.fill("one") // valid for Go's [[:lower:]], not the same pattern in JavaScript
+  await key.fill("é".repeat(17))
+  await connect.click()
+  await expect(dialog.getByRole("alert")).toContainText("32 bytes")
+  expect(await calls(page, "POST /project/prj-aurora/dns-credentials")).toHaveLength(1)
+  await key.fill("first\nsecond")
+  await region.selectOption("west")
+  await axe(page)
+  await connect.click()
+  const stored = page.getByRole("listitem", { name: "example", exact: true })
+  await expect(stored).toContainText("Example DNS")
+  await expect(stored).toContainText("Seen")
+  await expect(stored).toContainText("Certificates only")
+  await expect(stored).toContainText("can be lost")
+  await expect(stored).not.toContainText("Writing was proved")
+  await stored.getByRole("button", { name: /Prove writing/ }).click()
+  await expect(stored).toContainText("Writing was proved for _acme-challenge.example.net")
+  await stored.getByRole("button", { name: "Replace token example" }).click()
+  await expect(provider).toHaveCount(0)
+  await expect(zone).toHaveValue("")
+  await expect(key).toHaveValue("")
+  await expect(region).toHaveValue("")
+  await zone.fill("one")
+  await key.fill("new\nkey") // optional choice stays unset
+  await dialog.getByRole("button", { name: "Replace token" }).click()
+  await expect(stored).not.toContainText("Writing was proved")
+  await expect(stored).toContainText("Example DNS")
+  expect(await calls(page, "PUT /project/prj-aurora/dns-credentials/")).toHaveLength(1)
+})
+
+test("the certificate guide warns about concurrent edits at the same TXT name", async ({ page }) => {
+  await page.goto("/docs/guides/load-balancers")
+  const warning = page.getByText("If your provider replaces the whole TXT record set without checking for changes")
+  await expect(warning).toContainText("an edit at the same TXT name during a check, issue or renewal can be lost")
+  await expect(page.getByText("Your own records at that name stay")).toHaveCount(0)
+  await expect(page.getByText("The portal saves only the latest proof for each token and zone.")).toBeVisible()
+})
+
+test("the token list explains how each provider writes, without inventing a name for old proofs", async ({ page }) => {
+  await page.addInitScript(() => {
+    const g = globalThis as Hooks
+    g.__mockDnsProviders = "guarded"
+    g.__mockDnsTokens = [
+      { id: "dns-1", name: "old", provider: "cloudflare", zones: [{ name: "example.net", zoneId: "z", active: true, editable: true }] },
+      { id: "dns-2", name: "second", provider: "example", zones: [] },
+    ]
+  })
+  await page.goto(PATH)
+  const old = page.getByRole("listitem", { name: "old", exact: true })
+  await expect(old).toContainText("Each TXT value has its own record")
+  await expect(old).not.toContainText("_acme-challenge.example.net")
+  const second = page.getByRole("listitem", { name: "second", exact: true })
+  await expect(second).toContainText("Certificates only")
+  await expect(second).toContainText("refuses the write")
+  await expect(second).not.toContainText("can be lost")
+})
+
+test("the certificate offers a CNAME first and clears the chosen provider's fields as soon as saved", async ({ page }) => {
+  await issuing(page)
+  await page.addInitScript(() => {
+    const g = globalThis as Hooks
+    g.__mockDnsProviders = "multiple"
+    g.__mockLatency = (call) => call.includes("dns-credentials/") && call.endsWith("/check") ? 1500 : undefined
+    g.__mockCertificates = { "api-2026": { names: ["api.example.net"], items: [{ id: "t", kind: "dns-credential", state: "WAITING",
+      title: "A DNS token was refused", values: [{ label: "Type", value: "CNAME" }, { label: "Target", value: "proof.example.org" }] }] } }
+  })
+  await page.goto(PATH)
+  const todo = page.getByRole("region", { name: "To do for certificate api-2026" })
+  await expect(todo.getByRole("region", { name: "Target" })).toBeVisible()
+  await expect(todo.getByLabel("DNS provider")).toBeHidden()
+  await todo.getByText(/Cloudflare or Example DNS/).click()
+  await todo.getByLabel("DNS provider").selectOption("example")
+  await expect(todo.getByLabel("Example DNS Private key")).toBeVisible()
+  await page.getByRole("button", { name: "New certificate", exact: true }).click()
+  await names(page).fill("shop.example.com")
+  await names(page).blur()
+  const check = page.getByTestId("certificate-check")
+  await expect(check.getByRole("region", { name: "Target" })).toBeVisible()
+  await expect(check.getByLabel("DNS provider")).toBeHidden()
+  await check.getByText(/Cloudflare or Example DNS/).click()
+  await check.getByLabel("DNS provider").selectOption("example")
+  await expect(check).toContainText("can be lost")
+  await names(page).fill("shop.example.net")
+  await names(page).blur()
+  await check.getByLabel("DNS provider").selectOption("example")
+  const key = check.getByLabel("Example DNS Private key")
+  await check.getByLabel("Example DNS Zone ID").fill("one")
+  await key.fill("readonly-marker\nsecret-line")
+  await check.getByRole("button", { name: "Connect" }).click()
+  await expect.poll(async () => (await calls(page, "dns-credentials/")).some((c) => c.endsWith("/check"))).toBe(true)
+  await expect(key).toHaveValue("", { timeout: 800 })
+  await expect(check.getByLabel("Example DNS Zone ID")).toHaveValue("")
+  await expect(page.getByText("This token may not change records of example.net")).toBeVisible()
+  expect(await page.evaluate(() => [document.body.innerHTML, JSON.stringify([localStorage, sessionStorage])].join())).not.toContain("readonly-marker")
 })
 
 test("the portal takes over an upload: names filled in, a lost one needs a yes, no listener is edited", async ({ page }) => {
@@ -410,6 +572,8 @@ test("the lines for a cluster name the certificate by its id", async ({ page }) 
   const dialog = page.getByRole("dialog")
   await expect(dialog.getByRole("region", { name: "lines for a Service" })).toHaveText("metadata:\n  annotations:\n    proxcloud.io/lb-certificate: c0ffee00000000000000000000000001\n    proxcloud.io/lb-tls-ports: \"443\"")
   await expect(dialog.getByRole("region", { name: "lines for a Gateway" })).toContainText("infrastructure:")
+  await expect(dialog).toContainText("without TLS")
+  await expect(dialog.getByRole("link", { name: "Update the cluster old-shop" })).toHaveAttribute("href", "/p/prj-aurora/kubernetes/old-shop")
 })
 
 test("a listener gets a new certificate from the load balancer's page, and nothing else of the draft is lost", async ({ page }) => {
@@ -497,7 +661,7 @@ test("a token for one of two domains is right, and one for none of them is said"
     await page.getByRole("button", { name: "New certificate", exact: true }).click()
     await names(page).fill("shop.example.net other.example.com")
     await names(page).blur()
-    await check.getByRole("textbox", { name: "Cloudflare API token" }).fill(token) // the open one: beside the CNAME it is folded
+    await check.getByRole("textbox", { name: "Cloudflare API token" }).fill(cfToken(token)) // the open one: beside the CNAME it is folded
     await check.getByRole("button", { name: "Connect" }).click()
   }
   await connect("elsewhere")
@@ -586,7 +750,7 @@ test("a read that failed is said, and nothing is concluded from it", async ({ pa
   await expect(page.getByText("No token is stored")).toBeVisible()
   await page.evaluate(() => { (globalThis as Hooks).__mockFail = (c) => (c.startsWith("GET") && c.includes("dns-credentials") ? 503 : undefined) })
   await page.getByRole("button", { name: "Add token" }).click()
-  await page.getByLabel("Cloudflare API token").fill("good")
+  await page.getByLabel("Cloudflare API token").fill(cfToken("good"))
   await page.getByRole("button", { name: "Connect" }).click()
   await expect(page.getByText("The DNS tokens of this project could not be read")).toBeVisible()
   await expect(page.getByText("No token is stored")).toHaveCount(0)

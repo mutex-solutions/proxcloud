@@ -26,6 +26,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ApiError, apiFetch } from "@/lib/api"
+import { hasPermission, useAdminMe } from "@/lib/auth"
 import { timeAgo } from "@/lib/format"
 import { useAdminGet, useTabParam } from "@/lib/hooks"
 import { chartAtLeast } from "@/pages/platform/model"
@@ -210,7 +211,7 @@ function KamajiConnectionTab({ id, provider }: TabProps) {
 // blank-kubeconfig-keeps semantics as the kamaji tab above.
 function DbaasConnectionTab({ id, provider }: TabProps) {
   const [form, setForm] = useState<DbaasFormState>(() => dbaasFormFromService(provider))
-  const platform = !!provider.config?.platformInstallationId
+  const platform = !!provider.config?.platformInstallationId && provider.config.platformReplaced == null
   const save = useEsSave(id)
   const submit = () => {
     save.mutate({
@@ -249,17 +250,21 @@ function DbaasConnectionTab({ id, provider }: TabProps) {
 // refused while a gate does not hold (the API answers 409 with the gates' reasons).
 function SandboxConnectionTab({ id, provider }: TabProps) {
   const [form, setForm] = useState<SandboxFormState>(() => sandboxFormFromService(provider))
+  // Keep the catalog the operator saw, not a later background refresh or the appended draft.
+  const [expectedSandboxTemplates, setExpectedSandboxTemplates] = useState(() => form.storedSandbox.templates ?? null)
   const save = useEsSave(id)
   const submit = () => {
+    const config = sandboxConfigBlocks(form)
     save.mutate({
       path: `/admin/service/${id}`,
       body: {
         name: form.name.trim(),
         status: form.status,
-        config: sandboxConfigBlocks(form),
+        expectedSandboxTemplates,
+        config,
         ...(Object.keys(sandboxSecret(form)).length ? { secret: sandboxSecret(form) } : {}),
       },
-    })
+    }, { onSuccess: () => setExpectedSandboxTemplates(config.sandbox.templates) })
   }
   return (
     <div className="grid gap-6">
@@ -293,17 +298,23 @@ function SandboxConnectionTab({ id, provider }: TabProps) {
 // A dedicated form per block is an upgrade path; the JSON editor is complete and
 // honest today (the doc shapes are documented in externalservice/proxmox.go).
 function ProxmoxConfigCard({ id, provider }: TabProps) {
+  const { data: me } = useAdminMe()
   const cfg = asObj(provider.config)
   const blocks: { key: string; label: string; hint: string }[] = [
     { key: "network", label: "Network", hint: '{"defaultZone":"overlay","zones":{"overlay":{"kind":"evpn","peers":["10.0.0.1"],"exitNodes":["pve1"]}},"cidrPool":"10.100.0.0/16","isolation":"shared","publicNetworks":[{"id":"vmbr1","name":"Internet","cidr":"203.0.113.0/24","gateway":"203.0.113.1","ranges":["203.0.113.10-203.0.113.200"]}]}' },
     { key: "storageProfiles", label: "Storage profiles", hint: '{"std":{"label":"Local NVMe (ZFS)","storages":{"*":"local-zfs"},"snapshots":true,"thin":true,"replication":true},"capacity":{"label":"Capacity HDD (NFS)","storages":{"*":"nas-capacity"},"shared":true,"liveMigrate":true}}' },
     { key: "templates", label: "OS templates (optional: tagged templates are discovered; vmid + node pins one, the rest overlays)", hint: '{"ubuntu-24.04":{"name":"Ubuntu 24.04","minDiskGb":10}}' },
     { key: "gpus", label: "GPU mappings", hint: '{"<pci-mapping-id>":{"alias":"nvidia-4090"}}' },
+    { key: "migration", label: "Migration repair CD", hint: '{"toolISO":"repair.iso","toolISOSHA256":"<64 hex digits>"} or {} to skip Linux repair for new copies' },
     { key: "metadata", label: "Server seeds (user-data delivery)", hint: '{"url":"https://api.example.com","isoStorage":"nas-templates","forceIso":false,"vendorData":"#cloud-config\\n..."}' },
   ]
   const [drafts, setDrafts] = useState<Record<string, string>>(() => {
     const out: Record<string, string> = {}
-    for (const b of blocks) out[b.key] = JSON.stringify(cfg[b.key] ?? {}, null, 2)
+    for (const b of blocks) {
+      const value = cfg[b.key] ?? {}
+      // The opt-in belongs to New resources, not the CD form.
+      out[b.key] = JSON.stringify(value, (key, v) => b.key === "migration" && key === "customerFiles" ? undefined : v, 2)
+    }
     return out
   })
   const save = useEsSave(id)
@@ -315,6 +326,15 @@ function ProxmoxConfigCard({ id, provider }: TabProps) {
       toast.error("Not valid JSON")
       return
     }
+    if (key === "migration") {
+      const cd = asObj(parsed)
+      const valid = typeof cd.toolISO === "string" && /^[\w][\w.-]*\.iso$/.test(cd.toolISO) &&
+        typeof cd.toolISOSHA256 === "string" && /^[0-9a-f]{64}$/i.test(cd.toolISOSHA256)
+      if (parsed !== cd || (Object.keys(cd).length > 0 && !valid)) {
+        toast.error("Enter the ISO file name and its 64-digit SHA-256, or {} to skip repair.")
+        return
+      }
+    }
     save.mutate({ path: `/admin/service/${id}`, body: { config: { [key]: parsed } } })
   }
   return (
@@ -323,7 +343,7 @@ function ProxmoxConfigCard({ id, provider }: TabProps) {
         <CardTitle className="text-eyebrow">Proxmox resources</CardTitle>
       </CardHeader>
       <CardContent className="grid grid-cols-1 gap-6">
-        {blocks.map((b) => (
+        {blocks.filter((b) => b.key !== "migration" || hasPermission(me?.permissions ?? [], "admin:service:manage")).map((b) => (
           <div key={b.key} className="grid grid-cols-1 gap-2">
             <Label htmlFor={`pve-config-${b.key}`} className="font-medium">{b.label} <span className="font-mono text-xs text-muted-foreground">config.{b.key}</span></Label>
             <Textarea
@@ -1283,7 +1303,7 @@ function PowerDNSTest({ id }: { id: string }) {
 }
 
 const products: Record<string, Record<string, string>> = {
-  proxmox: { compute: "Servers", volume: "Volumes", "load-balancer": "Load balancers" },
+  proxmox: { compute: "Servers", "server-import": "Servers from disk files", volume: "Volumes", "load-balancer": "Load balancers" },
   kamaji: { kubernetes: "Kubernetes clusters", "kubernetes-gpu": "GPU node groups" },
   dbaas: { database: "Databases" },
   sandbox: { sandbox: "Sandboxes", functions: "Functions" },
@@ -1315,7 +1335,7 @@ function OffersTab({ id, provider }: TabProps) {
           <div key={service} className="flex items-center gap-3 border-b py-3 last:border-0">
             <Switch
               id={`offer-${service}`}
-              checked={!provider.config?.notOffered?.includes(service)}
+              checked={service === "server-import" ? provider.config?.migration?.customerFiles === true : !provider.config?.notOffered?.includes(service)}
               disabled={save.isPending}
               onCheckedChange={(offered) => {
                 if (!offered && !window.confirm(`Turn off “${label}” for new orders on ${provider.name ?? id}? Existing resources keep running.`)) return
@@ -1326,7 +1346,7 @@ function OffersTab({ id, provider }: TabProps) {
           </div>
         ))}
         {kind === "kamaji" && <Note>Turning off GPU node groups also blocks increases to their node count or autoscaling maximum. Groups can still scale within that maximum.</Note>}
-        {kind === "proxmox" && <Note>Server imports from customer disks: not installed.</Note>}
+        {kind === "proxmox" && <Note>Servers from disk files require an import store and the Linux repair CD with its SHA-256 on the ISO store. Turning this off does not interrupt a copy.</Note>}
       </CardContent>
     </Card>
   )

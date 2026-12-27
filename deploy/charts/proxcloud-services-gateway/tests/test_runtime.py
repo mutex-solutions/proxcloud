@@ -1,11 +1,12 @@
 """The rendered gateway in front of the store: the pinned HAProxy image, the pinned RustFS image, a current AWS
 client on its default settings, raw sockets for what no client sends, and a browser for the pages in buckets.
 
-Needs Docker, helm, openssl, PyYAML and boto3. Takes about 90 s (one test waits for the gateway's idle timeout), and
-the pull of the browser's image.
+Needs Docker, helm, openssl, PyYAML and boto3. Takes about three minutes (including two idle timeout tests), and
+the pull of the images.
 """
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import http.client
 import io
 import os
@@ -452,6 +453,136 @@ class Unavailable(unittest.TestCase):
             if len(seen) == 2:
                 break
         self.assertEqual(seen, {503: "ServiceUnavailable", 429: "SlowDown"})
+
+
+# Keep the first request open without answering. Count at the store, not in the gateway's access log.
+SLOW_STORE = r"""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import time
+
+class Store(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    seen = set()
+
+    def do_GET(self):
+        self.rfile.read(int(self.headers.get('Content-Length', 0)))
+        print(time.monotonic(), self.command, self.path, flush=True)
+        if self.path == '/bucket/paused':
+            self.wfile.write(b'HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\na')
+            for part in (b'b', b'c'):
+                time.sleep(30)
+                self.wfile.write(part)
+        elif self.path == '/bucket/partial':
+            self.wfile.write(b'H')
+            time.sleep(15)
+            self.wfile.write(b'TTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok')
+        elif self.path == '/bucket/error':
+            self.wfile.write(b'HTTP/1.1 504 Gateway Timeout\r\nContent-Length: 5\r\n\r\nstore')
+        elif self.path not in ('/', '/bucket/warm') and (self.path not in self.seen or self.path == '/bucket/silent'):
+            self.seen.add(self.path)
+            self.close_connection = True
+            try:
+                self.connection.recv(1)  # until the gateway gives up
+            except ConnectionResetError:
+                pass
+        else:
+            if self.command == 'HEAD':
+                time.sleep(15)  # longer than the first attempt allows
+            self.wfile.write(b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n')
+            if self.command != 'HEAD':
+                self.wfile.write(b'ok')
+
+    do_HEAD = do_PUT = do_POST = do_DELETE = do_OPTIONS = do_GET
+
+ThreadingHTTPServer.request_queue_size = 64
+ThreadingHTTPServer(('', 9000), Store).serve_forever()
+"""
+
+
+class ReadTimeout(unittest.TestCase):
+    def test_only_an_unanswered_object_read_is_retried_once(self):
+        store = NAME + "-slow-store"
+        self.addCleanup(docker, "rm", "-f", "-v", NAME + "-slow", store, check=False)
+        docker("run", "-d", "--rm", "--name", store, "--network", NAME,
+               "--network-alias", "objectstore-svc.slow-store.svc.cluster.local",
+               "python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89",
+               "python", "-c", SLOW_STORE)
+        start_gateway("slow", "slow-store")
+        for _ in range(60):
+            try:
+                if PagesFromBuckets.get("slow", "/")[0] == 200:
+                    break
+            except OSError:
+                pass
+            time.sleep(0.2)
+        else:
+            self.fail("the slow store did not start")
+
+        context = ssl.create_default_context(cafile=str(CA))
+
+        def send(method, path):
+            raw = socket.create_connection(("127.0.0.1", PORTS["slow"]), timeout=85)
+            with context.wrap_socket(raw, server_hostname=HOST) as s:
+                if path == "/bucket/key":  # a second read on the same client connection
+                    s.sendall(f"GET /bucket/warm HTTP/1.1\r\nHost: {HOST}\r\n\r\n".encode())
+                    warm = http.client.HTTPResponse(s)
+                    warm.begin()
+                    self.assertEqual(warm.read(), b"ok")
+                body = b"data" if method in ("PUT", "POST") or path == "/bucket/body" else b""
+                start = time.monotonic()
+                s.sendall(f"{method} {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
+                if path == "/bucket/gone":
+                    time.sleep(1)
+                    return
+                reply = http.client.HTTPResponse(s, method=method)
+                reply.begin()
+                return reply.status, reply.read(), time.monotonic() - start
+
+        # Exercise real timeouts together so the suite pays for just the longest one.
+        cases = {
+            ("GET", "/bucket/key"): (2, 200, 12),
+            ("HEAD", "/bucket/a//b?versionId=v&partNumber=2"): (2, 200, 27),
+            ("GET", "/bucket/link?X-Amz-Date=d&response-content-type=text%2Fplain&X-Amz-Signature=s"): (2, 200, 12),
+            ("GET", "/bucket/encoded?X-Amz-Date=d&%72esponse%2Dcontent%2dtype=text%2Fplain"): (2, 200, 12),
+            ("GET", "/bucket/charset?response-content-type=text%2Fplain;charset=utf-8"): (2, 200, 12),
+            ("GET", "/bucket/value?versionId=v%26uploadId%3Du&partNumber=2"): (2, 200, 12),
+            ("GET", "/bucket/silent"): (2, 504, 72),
+            ("GET", "/bucket/paused"): (1, 200, 60),
+            ("GET", "/bucket/partial"): (1, 200, 15),
+            ("GET", "/bucket/error"): (1, 504, 0),
+            ("GET", "/bucket/body"): (1, 504, 60),
+            ("GET", "/bucket///"): (1, 504, 60),
+            ("GET", "/bucket/gone"): (1, None, None),
+            ("GET", "/bucket"): (1, 504, 60),
+            ("GET", "/bucket/"): (1, 504, 60),
+            ("GET", "/bucket?list-type=2"): (1, 504, 60),
+            ("GET", "/bucket/parts?partNumber=2&uploadId=u"): (1, 504, 60),
+            ("GET", "/bucket/tags?tagging&X-Amz-Date=d"): (1, 504, 60),
+            ("GET", "/bucket/sep?versionId%3D%26partNumber=2"): (1, 504, 60),
+            ("GET", "/bucket/upload?versionId=v&%75ploadId=u"): (1, 504, 60),
+            ("GET", "/bucket/other?X-Amz-Date=d&acl&versionId=v"): (1, 504, 60),
+            **{(m, "/bucket/" + m): (1, 504, 60) for m in ("PUT", "POST", "DELETE", "OPTIONS")},
+        }
+        with ThreadPoolExecutor(max_workers=len(cases)) as pool:
+            results = {case: pool.submit(send, *case) for case in cases}
+        log = docker("logs", store).splitlines()
+        for (method, path), (count, status, seconds) in cases.items():
+            with self.subTest(method=method, path=path):
+                times = [float(t) for t, m, p in map(str.split, log) if (m, p) == (method, path)]
+                self.assertEqual(len(times), count, times)
+                if count == 2:
+                    self.assertAlmostEqual(times[1] - times[0], 12, delta=3)
+                result = results[method, path].result()
+                if status is None:  # the client went away
+                    continue
+                code, data, elapsed = result
+                self.assertEqual(code, status)
+                self.assertAlmostEqual(elapsed, seconds, delta=4)
+                if status == 504 and path != "/bucket/error":
+                    self.assertIn(b"<Code>ServiceUnavailable</Code>", data)
+                else:
+                    bodies = {"/bucket/paused": b"abc", "/bucket/error": b"store"}
+                    self.assertEqual(data, bodies.get(path, b"" if method == "HEAD" else b"ok"))
 
 
 class SlowBody(io.BytesIO):

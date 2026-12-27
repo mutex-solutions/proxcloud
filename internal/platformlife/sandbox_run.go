@@ -657,7 +657,7 @@ func (x *acq) sandboxCluster(ctx context.Context, seed, wl *kamajik8s.Client) er
 				return err
 			}
 		}
-		return waiting(CodeControlPlaneTimeout, "The sandbox cluster %s: %d of %d machines are Running (%d exist).%s%s", SandboxClusterName, look.running, look.total, len(machines), scalingNote(groups, look.moving), clip(look.note))
+		return waiting(CodeControlPlaneTimeout, "The sandbox cluster %s: %d of %d machines are Running (%d exist).%s%s%s", SandboxClusterName, look.running, look.total, len(machines), ciliumPullHint(ctx, sc), scalingNote(groups, look.moving), clip(look.note))
 	}
 	if st := x.in.Status.Sandbox; st != nil {
 		if next := builtAutoscale(groups, st.Autoscale); !maps.Equal(st.Autoscale, next) {
@@ -685,6 +685,10 @@ func (x *acq) sandboxCluster(ctx context.Context, seed, wl *kamajik8s.Client) er
 	// The sandbox chart is installed inside the cluster once its machines run; stage register reads the two
 	// identities it makes. Waited for here, where the deadline is the long one.
 	_, _, err = x.sandboxKubeconfigs(ctx, wl)
+	var se *stageErr
+	if errors.As(err, &se) && se.kind == kindWait && se.code == CodeComponentUnhealthy {
+		return waiting(se.code, "%s%s", se.msg, ciliumPullHint(ctx, sc))
+	}
 	return sandboxStarting(err)
 }
 

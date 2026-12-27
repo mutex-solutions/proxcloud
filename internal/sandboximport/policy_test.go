@@ -28,6 +28,41 @@ func TestPolicyDefaultsAndExactProjectScope(t *testing.T) {
 	}
 }
 
+func TestProjectRegistrySource(t *testing.T) {
+	p, err := ParsePolicy(`{"templateRegistry":"registry.example.test/t","projectRegistry":true}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const host = "registry.example.test/"
+	source := host + project + "/team/app--v2@" + hash
+	own := Registry + "/" + project + "/" + template
+	if verify, err := p.Source(source, project); err != nil || verify {
+		t.Fatalf("ordinary source must be copied: %v, %v", verify, err)
+	}
+	if p.Destination(source, project, own+":build") != nil || p.Destination(source, project, own) == nil {
+		t.Fatal("copy requires an owned destination tag")
+	}
+	if verify, err := p.Source(own+"@"+hash, project); err != nil || !verify {
+		t.Fatal("template must still be verified in place", err)
+	}
+	installer := Policy{TemplateRegistry: Registry}
+	if raw, err := installer.JSON(); err != nil || strings.Contains(raw, "projectRegistry") {
+		t.Fatal("old workers reject unknown fields", raw, err)
+	}
+	if _, err := installer.Source(host+project+"/app@"+hash, project); err == nil {
+		t.Fatal("installer policy admitted an unlisted repository")
+	}
+	foreign := "ffffffffffffffffffffffff/app"
+	p.SourceRepositories = map[string][]string{"https://registry.example.test": {foreign}, "https://other.test": {project + "/app"}}
+	for _, repo := range []string{host + foreign, host + project + "a/app", host + project, host + project + "/../app",
+		host + project + "/functions", host + project + "/functions/app", host + "t/" + foreign,
+		"other.test/" + project + "/app", "registry.example.test:443/" + project + "/app", host + project + "/app:latest"} {
+		if _, err := p.Source(repo+"@"+hash, project); err == nil {
+			t.Errorf("accepted %q", repo)
+		}
+	}
+}
+
 func TestPolicyCanonicalOriginsAndBoundedExactRepositories(t *testing.T) {
 	for _, origin := range []string{"http://example.test", "https://u:p@example.test", "https://example.test/", "https://example.test/path", "https://example.test?x=1", "https://example.test#x", "https://EXAMPLE.test", "https://example.test:000443"} {
 		p := Policy{TemplateRegistry: Registry, SourceRepositories: map[string][]string{origin: {"migration/app"}}}

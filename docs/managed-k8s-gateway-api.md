@@ -101,7 +101,7 @@ have `Prune=false`, so disabling the controller cannot remove shared CRDs/routes
 The [carrier sync fix](https://github.com/mutex-solutions/proxcloud/issues/824)
 is separate from the initial Gateway Fabric support in chart `0.1.10`: it is in
 chart `0.1.21` (published 2026-12-10) and later, not in `0.1.20`. The platform BOMs from `0.15.0-rc.1` to `0.16.1`
-pin `0.1.21` for new tenant clusters, those of `0.17.0-rc.1` to `0.17.1` pin `0.2.1`, and those up to `0.14.3` pin `0.1.20` or older. An existing cluster keeps its chart until its own chart upgrade.
+pin `0.1.21` for new tenant clusters, those of `0.17.0-rc.1` to `0.17.1` pin `0.2.1`, those of `0.18.0-rc.1` to `0.18.1` pin `0.3.2`, and those up to `0.14.3` pin `0.1.20` or older. An existing cluster keeps its chart until its own chart upgrade.
 Only the carrier Secrets opt into server-side
 apply: the HTTPRoute schema alone is larger than Kubernetes' 256 KiB annotation
 limit, so client-side apply cannot record it in `last-applied-configuration`.
@@ -169,10 +169,42 @@ spec:
 The namespace, Service endpoints and `kubernetes.io/tls` Secret must already exist.
 Do not place certificate private keys in Application/chart values. The controller's
 internal Service is ClusterIP; a user Gateway creates the NGF data-plane
-LoadBalancer (`externalTrafficPolicy: Local`) using the tenant's existing MetalLB
-pool. No application Gateway, TLS issuer, DNS record or public listener is created
-at addon installation. Same-namespace route attachment is intentional; broader
+LoadBalancer (`externalTrafficPolicy: Local`). Its address comes from the platform's
+load balancer on clusters with public addresses by default, otherwise from MetalLB.
+No application Gateway, TLS issuer, DNS record or public listener is created at
+addon installation. Same-namespace route attachment is intentional; broader
 cross-namespace trust requires explicit Gateway API policy.
+
+## TLS on the platform load balancer
+
+If the generated Service gets a public address from the platform, the load balancer can end TLS
+with a certificate from **Certificates** in the same project. NGINX Gateway Fabric copies
+`spec.infrastructure.annotations` to the Service. It does **not** copy the Gateway's own
+`metadata.annotations` there. Use this Gateway **instead of** the one above. Keep the HTTPRoute.
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: web
+  namespace: application
+spec:
+  gatewayClassName: nginx
+  infrastructure:
+    annotations:
+      proxcloud.io/lb-certificate: "<certificate-id>"
+      proxcloud.io/lb-tls-ports: "443"
+  listeners:
+    - name: https
+      port: 443
+      protocol: HTTP
+```
+
+Clients use HTTPS. NGINX gets plain HTTP, so this listener has no `tls` block or `certificateRefs`.
+A second HTTP listener on port 80 stays plain. The key never enters the cluster. Renewal needs no
+Gateway change. For errors, inspect Events on the generated Service. Before removing the annotation,
+move TLS to the Gateway or close the public port. A protocol 1 controller or a portal before 0.18
+ignores the annotation and passes traffic through without TLS. See [project certificates](managed-k8s.md#tls-from-a-project-certificate).
 
 ## Existing-cluster migration checklist
 

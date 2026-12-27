@@ -38,6 +38,7 @@ type lbGuest struct {
 	pending    string // haproxy.cfg.new
 	loaded     string // the config the running HAProxy read; not file after the package's own first start
 	applyFails string // what an apply's proof says when it fails: the file is not taken
+	loseReload bool   // the agent stops answering after HAProxy loads the file, before exec-status
 	keepalived bool
 	vrrpFails  string // what keepalived's apply says when it refuses its config: the file is not taken
 	role       string // MASTER or BACKUP while keepalived and HAProxy run
@@ -396,6 +397,9 @@ func (f *pairWire) exec(vm string, g *lbGuest, cmd string) lbRun {
 			return lbRun{exit: 1, err: "[ALERT] (8464) : Binding [/etc/haproxy/haproxy.cfg:17] for frontend l" + m[1] + ": protocol tcpv4: cannot bind socket (Cannot assign requested address) for [" + m[1] + "]"}
 		}
 		g.load(g.pending)
+		if g.loseReload {
+			g.agentDown, g.loseReload = true, false
+		}
 		for _, path := range g.certFiles() { // served: the certificate files the config does not name go
 			if !strings.Contains(g.file, " "+path) {
 				delete(g.disk, path)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -55,7 +56,11 @@ type platform struct {
 	registers []map[string]any
 	offs      []string // the installations whose sandbox provider a run marked as having no placement
 	disabled  int
-	conflict  error
+	// disabledOnly are the kinds the last of those calls named, which it answers as the ids; none: all of them. gone are the
+	// ends of data a run told of, each the ids of the call (Runner.DataGone).
+	disabledOnly []string
+	gone         [][]string
+	conflict     error
 	// sbx is the API of the separate sandbox cluster pc-sandbox (sandboxPlatform); sites are the writes of the run to
 	// the Proxmox provider's sandbox settings, in order, and siteErr what the next one answers.
 	sbx     *fakeSeed
@@ -106,7 +111,19 @@ func newPlatform(t *testing.T, kind string) *platform {
 		p.registers = append(p.registers, body)
 		return "svc-" + str(body, "config", "provider"), nil
 	}
-	p.r.Disable = func(context.Context, string) error { p.disabled++; return nil }
+	p.r.Disable = func(_ context.Context, _ *Installation, _ *Secrets, only ...string) (map[string]string, error) {
+		p.disabled++
+		p.disabledOnly = only
+		took := map[string]string{}
+		for _, id := range only {
+			took[id] = "revision"
+		}
+		return took, nil
+	}
+	p.r.DataGone = func(_ context.Context, _ string, _ time.Time, took map[string]string) error {
+		p.gone = append(p.gone, slices.Sorted(maps.Keys(took)))
+		return nil
+	}
 	p.r.SandboxOff = func(_ context.Context, id string, _ time.Time) error { p.offs = append(p.offs, id); return nil }
 	p.r.SandboxSite = func(_ context.Context, _ *Installation, s *SandboxSite) error {
 		if p.siteErr != nil {
@@ -289,6 +306,11 @@ func TestWaveGating(t *testing.T) {
 	p.only(stageWorkloadPlatform)
 	p.seed.unsynced["pc-platform-cilium"] = true
 	p.wl.objs["/api/v1/nodes/pc-platform-dbaas-pve3"]["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "False"}}}
+	pod := meta("cilium-abcde", map[string]any{"k8s-app": "cilium"})
+	pod["spec"] = map[string]any{"nodeName": "pc-platform-dbaas-pve3"}
+	pull := map[string]any{"reason": "ErrImagePull", "message": "raw kubelet message"}
+	pod["status"] = map[string]any{"initContainerStatuses": []any{map[string]any{"state": map[string]any{"waiting": pull}}}}
+	p.wl.put(seedNS+"kube-system/pods/cilium-abcde", pod)
 	if end := p.once(); end != "defer:waiting_workload_platform" {
 		t.Fatalf("end %s", end)
 	}
@@ -300,6 +322,9 @@ func TestWaveGating(t *testing.T) {
 	if s.Code != CodeComponentUnhealthy || s.Progress != "step 1 of 4, wave 0" || len(s.Items) != 1 || s.Items[0].ID != "pc-platform-cilium" ||
 		p.seed.obj(appsPath+"pc-platform-cilium") == nil || p.seed.obj(appsPath+"pc-platform-cert-manager") != nil {
 		t.Fatalf("wave 1 not Synced: %+v", s)
+	}
+	if !strings.Contains(s.Message, "pc-platform-dbaas-pve3") || !strings.Contains(s.Message, "ErrImagePull") || strings.Contains(s.Message, "raw kubelet message") {
+		t.Errorf("Cilium wait: %s", s.Message)
 	}
 	// Synced and Healthy, but compared against another version: still not this wave's.
 	old := map[string]any{"health": map[string]any{"status": "Healthy"},
@@ -317,9 +342,14 @@ func TestWaveGating(t *testing.T) {
 		t.Fatalf("a status of other values passed: %s %+v", end, p.stage(stageWorkloadPlatform))
 	}
 	delete(p.seed.unsynced, "pc-platform-cilium")
+	pull["reason"] = "ImagePullBackOff"
+	p.wl.put(seedNS+"kube-system/pods/cilium-abcde", pod)
 	if end := p.once(); end != "defer:waiting_workload_platform" || p.stage(stageWorkloadPlatform).Code != CodeNodesTimeout ||
 		p.seed.obj(appsPath+"pc-platform-cert-manager") != nil {
 		t.Fatalf("a node is not Ready: %s %+v", end, p.stage(stageWorkloadPlatform))
+	}
+	if msg := p.stage(stageWorkloadPlatform).Message; !strings.Contains(msg, "ImagePullBackOff") {
+		t.Errorf("node wait: %s", msg)
 	}
 	p.wl.objs["/api/v1/nodes/pc-platform-dbaas-pve3"]["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
 	first := *p.stage(stageWorkloadPlatform).Deadline
@@ -1440,8 +1470,7 @@ func TestAdoptProvider(t *testing.T) {
 		dig(row, "config", "namespacePlacement") == nil {
 		t.Fatalf("owned keys not rewritten: %v", row["config"])
 	}
-	// A Remove disables the row and notes the status it had; the next install's stage 10 gives that status back. The row
-	// above, disabled by the operator, stayed disabled.
+	// A Remove disables the row and notes the status it had; the next install's stage 10 gives that status back.
 	removed := map[string]any{"_id": "svc-5", "name": "lab Kubernetes", "status": "ACTIVE", "config": map[string]any{"provider": "kamaji", ProviderMarker: inID}}
 	if !DisableProvider(removed) || DisableProvider(removed) || str(removed, "status") != "DISABLED" {
 		t.Fatalf("disable: %v", removed)
@@ -1449,8 +1478,34 @@ func TestAdoptProvider(t *testing.T) {
 	if row, err := AdoptProvider([]map[string]any{removed}, body); err != nil || str(row, "status") != "ACTIVE" || dig(row, "config", providerStatusBefore) != nil {
 		t.Fatalf("a row disabled by a Remove: %v %v", row, err)
 	}
-	if DisableProvider(mine) {
-		t.Fatal("a row that is disabled already was marked as disabled by the Remove")
+	// The row above, disabled by the operator, is noted too, and the next install leaves it disabled.
+	if !DisableProvider(mine) || DisableProvider(mine) || str(mine, "config", providerStatusBefore) != "DISABLED" {
+		t.Fatalf("a row that was disabled before the Remove: %v", mine)
+	}
+	if row, err := AdoptProvider([]map[string]any{mine}, body); err != nil || str(row, "status") != "DISABLED" || dig(row, "config", providerStatusBefore) != nil {
+		t.Fatalf("a row that was disabled before the Remove: %v %v", row, err)
+	}
+	// One at which the operator's own cluster answers is not taken over: his connection would be lost. Under another name it
+	// stands beside the new one.
+	cluster := map[string]any{"gpuNodeGroups": true}
+	own := map[string]any{"_id": "svc-6", "name": "lab Kubernetes", "status": "PUBLIC", "config": map[string]any{"provider": "kamaji", ProviderMarker: inID, providerStatusBefore: "PUBLIC", "cluster": cluster}}
+	if ReplacedProvider(own); OwnsProvider(own, inID) || dig(own, "config", providerStatusBefore) != nil {
+		t.Fatalf("a row that the operator pointed at a cluster of his own: %v", own)
+	}
+	if _, set := cluster["gpuNodeGroups"]; set {
+		t.Fatal("the operator's cluster inherited the installation's GPU capability")
+	}
+	cluster["gpuNodeGroups"] = true // the operator has checked the new cluster
+	ReplacedProvider(own)
+	if cluster["gpuNodeGroups"] != true {
+		t.Fatal("a second handover lost the operator's GPU opt-in")
+	}
+	if _, err := AdoptProvider([]map[string]any{own}, body); !errors.Is(err, ErrProviderConflict) {
+		t.Fatalf("the operator's own cluster under the name: %v", err)
+	}
+	own["name"] = "mine"
+	if row, err := AdoptProvider([]map[string]any{own}, body); row != nil || err != nil {
+		t.Fatalf("the operator's own cluster: %v %v", row, err)
 	}
 	other["name"] = "lab Kubernetes"
 	if _, err := AdoptProvider([]map[string]any{other}, body); !errors.Is(err, ErrProviderConflict) {

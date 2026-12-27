@@ -235,10 +235,7 @@ func (x *acq) renderInput() RenderInput {
 		}
 	}
 	if sb := sp.Sandbox; sp.sandboxMode() != "" {
-		rs := &RenderSandbox{Mode: sb.Placement, NodeRange: sb.NodeRange, PlatformPrefix: prefix.String(), DNS: sb.DNS, ProxyAddress: sb.ProxyAddress, Domain: sb.Domain, Registry: x.in.registryOpening()}
-		if len(rs.DNS) == 0 {
-			rs.DNS = sp.Network.DNS
-		}
+		rs := &RenderSandbox{Mode: sb.Placement, NodeRange: sb.NodeRange, PlatformPrefix: prefix.String(), DNS: sp.sandboxDNS(), ProxyAddress: sb.ProxyAddress, Domain: sb.Domain, Registry: x.in.registryOpening()}
 		if st := x.in.Status.Sandbox; st != nil {
 			rs.ChartVersion, rs.Autoscaler = st.ChartVersion, st.Autoscaler
 		}
@@ -644,6 +641,10 @@ func (x *acq) waves(ctx context.Context, seed, target *kamajik8s.Client, apps []
 				}
 				if msg != "" {
 					detail = strings.TrimSuffix(msg+"; "+detail, "; ")
+				}
+				// Cilium can hold the first wave before the run even checks node readiness.
+				if a.c.Cluster == ClusterWorkload && a.c.Name == "cilium" {
+					detail = strings.TrimSpace(ciliumPullHint(ctx, target) + " " + detail)
 				}
 				if why == "" && detail != "" {
 					why = " " + a.name() + ": " + detail
@@ -1309,9 +1310,7 @@ func unapplied(ctx context.Context, seed *kamajik8s.Client, in *Installation, im
 				if nics, _ := dig(t, "network", "networkDevices").([]any); len(nics) > 0 {
 					hasDNS = dig(nics[0], "dnsServers")
 				}
-				if wantDNS = in.Spec.Network.DNS; len(in.Spec.Sandbox.DNS) > 0 {
-					wantDNS = in.Spec.Sandbox.DNS
-				}
+				wantDNS = in.Spec.sandboxDNS()
 			}
 			has := size(num("numCores"), num("memoryMiB"), num("disks", "bootVolume", "sizeGb"), str(t, "storage"), num("templateID"), hasDNS)
 			if want := size(g.Cores, g.MemoryMiB, g.DiskGiB, in.Spec.Storage.Boot, images[node], wantDNS); has != want {
@@ -2243,20 +2242,25 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 	return x.registryWait(ctx, wl, err)
 }
 
-// keepAnnouncers has stage 9 render the machines that answer for the load balancer addresses as the live Application names
-// them, when no run recorded them: the portal database came back from before a run named them. Rendered from that record
-// every machine would answer again, and rendered from the settings addresses could move that no plan announced. The next
-// run has the record, and its plan says when another choice is due. Read here and not in stage 7, which a restored run
-// may have passed.
+func waitForAnnouncers(err error) error {
+	return waiting(CodeSeedAPIUnreachable, "Waiting to read the live ArgoCD state before changing which machines answer for load balancer addresses: %s", clip(err.Error()))
+}
+
+// keepAnnouncers reads the live Application again before stage 9 can add groups that answer for load balancer addresses.
+// When no run recorded them, keep the live choice: the database may have been restored. A restored run can have passed
+// stage 7 already, so its earlier read cannot stand in for this one.
 func (x *acq) keepAnnouncers(ctx context.Context, seed *kamajik8s.Client) error {
-	if !x.in.everyAnnounces() && !x.receipt().AnnouncersKept {
+	keep := x.in.everyAnnounces() || x.receipt().AnnouncersKept
+	if !keep && (!x.in.Installed() || x.in.platformAnnouncers(x.bom) == nil) {
 		return nil
 	}
 	live, err := seed.GetApplication(ctx, argoNamespace, ClusterName+"-"+platformComponent)
 	if err != nil {
-		return classify(CodeSeedAPIUnreachable, err)
+		return waitForAnnouncers(err)
 	}
-	x.announcers = namedAnnouncers(live)
+	if keep {
+		x.announcers = namedAnnouncers(live)
+	}
 	return nil
 }
 
@@ -2309,7 +2313,7 @@ func (x *acq) nameAnnouncers(ctx context.Context, seed *kamajik8s.Client) error 
 	a := apps[i]
 	live, err := seed.GetApplication(ctx, argoNamespace, a.name())
 	if err != nil {
-		return classify(CodeSeedAPIUnreachable, err)
+		return waitForAnnouncers(err)
 	}
 	// Not installed yet, or by a chart that would drop the value without a word: an upgrade that brings the chart.
 	if !versionAtLeast(str(live, "spec", "source", "targetRevision"), announcersChart) {
@@ -2324,7 +2328,7 @@ func (x *acq) nameAnnouncers(ctx context.Context, seed *kamajik8s.Client) error 
 	if !x.rolls {
 		cluster, err := seed.GetApplication(ctx, argoNamespace, ClusterName)
 		if err != nil {
-			return classify(CodeSeedAPIUnreachable, err)
+			return waitForAnnouncers(err)
 		}
 		changed = x.in.changedGroups(cluster, x.renderInput().Templates)
 	} else if rollOf(x.in) != nil { // it has begun
@@ -2633,6 +2637,21 @@ func CertificatesCheck(ctx context.Context, seed, wl *kamajik8s.Client) *Check {
 		"holds until a new one is issued: read why with kubectl describe certificate, and fix it before an upgrade that moves cert-manager. No run waits on this row."}
 }
 
+// ciliumPullHint reports the first agent pull error, never the kubelet's raw message. An unavailable
+// pod list leaves the original wait unchanged.
+func ciliumPullHint(ctx context.Context, wl *kamajik8s.Client) string {
+	short, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	pods, _ := wl.ListPods(short, "kube-system", "k8s-app=cilium")
+	for _, pod := range pods {
+		node, why := str(pod, "spec", "nodeName"), podReason(pod)
+		if node != "" && (why == "ErrImagePull" || why == "ImagePullBackOff") {
+			return fmt.Sprintf(" Node %s cannot pull a Cilium image (%s).", node, why)
+		}
+	}
+	return ""
+}
+
 // nodeNames lists nodes by name, each with what its Ready condition says.
 func nodeNames(nodes []map[string]any) string {
 	out := make([]string, 0, len(nodes))
@@ -2662,7 +2681,7 @@ func (x *acq) nodes(ctx context.Context, seed, wl *kamajik8s.Client) error {
 			unready = append(unready, n)
 		}
 	}
-	ownerless := ""
+	nodeNote := ""
 	if len(unready) > 0 { // the seed is read only when a node is not Ready
 		machines, _, infra, err := x.machines(ctx, seed)
 		if err != nil {
@@ -2706,8 +2725,9 @@ func (x *acq) nodes(ctx context.Context, seed, wl *kamajik8s.Client) error {
 				names = append(names, name)
 			}
 		}
+		nodeNote = ciliumPullHint(ctx, wl)
 		if len(names) > 0 {
-			ownerless = " No Machine names " + strings.Join(names, ", ") + " as its node yet."
+			nodeNote += " No Machine names " + strings.Join(names, ", ") + " as its node yet."
 		}
 	}
 	ready, total := map[string]int{}, x.in.Spec.platformCluster().ControlPlane.Count()
@@ -2730,7 +2750,7 @@ func (x *acq) nodes(ctx context.Context, seed, wl *kamajik8s.Client) error {
 			}
 			if ready[g.Name] < need {
 				return waiting(CodeNodesTimeout, "%d nodes of group %s are Ready with the label %s, and it needs %d. Not Ready: %s.%s", ready[g.Name], g.Name, GroupLabel, need,
-					cmp.Or(nodeNames(unready), "none"), ownerless)
+					cmp.Or(nodeNames(unready), "none"), nodeNote)
 			}
 			total += ready[g.Name]
 			continue
@@ -2738,12 +2758,12 @@ func (x *acq) nodes(ctx context.Context, seed, wl *kamajik8s.Client) error {
 		total += g.Count
 		if ready[g.Name] != g.Count {
 			return waiting(CodeNodesTimeout, "%d of %d nodes of group %s are Ready with the label %s. Not Ready: %s.%s", ready[g.Name], g.Count, g.Name, GroupLabel,
-				cmp.Or(nodeNames(unready), "none"), ownerless)
+				cmp.Or(nodeNames(unready), "none"), nodeNote)
 		}
 	}
 	switch {
 	case len(unready) > 0:
-		return waiting(CodeNodesTimeout, "%d nodes exist, %d of them not Ready: %s; the cluster has %d.%s", len(nodes), len(unready), nodeNames(unready), total, ownerless)
+		return waiting(CodeNodesTimeout, "%d nodes exist, %d of them not Ready: %s; the cluster has %d.%s", len(nodes), len(unready), nodeNames(unready), total, nodeNote)
 	case len(nodes) != total:
 		return waiting(CodeNodesTimeout, "%d nodes exist and the cluster has %d machines: %s.", len(nodes), total, nodeNames(nodes))
 	}
@@ -2989,21 +3009,117 @@ var ErrObjectStoreUnavailable = errors.New("object store connection check failed
 // ProviderMarker is the config key that makes a provider row an installation's.
 const ProviderMarker = "platformInstallationId"
 
-// providerStatusBefore is the config key a Remove leaves on a provider row it disables: the status the row had. Stage
-// 10 gives a row that carries it that status back, so an install after a Remove does not end ready with both
-// providers disabled; a row the operator disabled has no such key and stays as it is.
+// ProviderReplaced is the config key on the row of an installation that the operator pointed at a cluster or store of his own
+// (ReplacedProvider): no run takes such a row away, or over, any more (OwnsProvider).
+const ProviderReplaced = "platformReplaced"
+
+// OwnsProvider reports a provider row that the runs of that installation write, and end with what they delete.
+func OwnsProvider(row map[string]any, installation string) bool {
+	return str(row, "config", ProviderMarker) == installation && dig(row, "config", ProviderReplaced) == nil
+}
+
+// GaveConnection reports whether this is still the provider the installation registered. A status
+// note from an earlier Remove is not proof: the operator may have replaced the store at the same address.
+func (in *Installation) GaveConnection(es *externalservice.ExternalService, sec *Secrets) bool {
+	secret, _ := es.Secret.(map[string]any)
+	switch kind := es.Provider(); {
+	case kind == "sandbox": // the end of its data is told apart (SandboxProviderOff)
+		return true
+	case sec.SeedKubeconfig == nil && !es.IsDisabled():
+		return false
+	case kind == "kamaji" || kind == "dbaas":
+		c, err := kamajik8s.New(str(secret, "kubeconfig"))
+		return err == nil && len(in.Spec.Clusters) > 0 && c.Server() == WorkloadServer(in.Spec.Clusters[0].Endpoint)
+	case kind == StoreProvider:
+		var host string
+		if in.Spec.ObjectStore != nil {
+			host = in.Spec.ObjectStore.Host
+		}
+		if sec.StoreRoots == nil || sec.StoreRoots.Tenant == nil {
+			return false
+		}
+		root := sec.StoreRoots.Tenant
+		if root.AccessKey == "" || root.SecretKey == "" || str(secret, "adminAccessKey") != root.AccessKey || str(secret, "adminSecretKey") != root.SecretKey {
+			return false
+		}
+		// Switching off clears the host. The keys identify the store if the two addresses belong together.
+		host = cmp.Or(host, strings.TrimPrefix(str(es.Config, "s3Endpoint"), "https://"))
+		s3, admin := storeAddresses(host)
+		return host != "" && str(es.Config, "s3Endpoint") == s3 && str(es.Config, "adminApiUrl") == admin
+	case kind == "registry":
+		return in.Spec.Registry != nil && in.Spec.Registry.Host != "" && str(es.Config, "registry", "host") == in.Spec.Registry.Host &&
+			sec.Registry != nil && sec.Registry.SigningKey != "" && str(secret, "signingKey") == sec.Registry.SigningKey
+	}
+	return false
+}
+
+// ReplacedProvider lets go of a row that has another connection than the installation gave it (GaveConnection), with the note
+// of a run that had taken it before. The platform's internal store is not the operator's either (DropStoreBackup).
+func ReplacedProvider(row map[string]any) {
+	DropStoreBackup(row)
+	if cfg, ok := row["config"].(map[string]any); ok {
+		delete(cfg, providerStatusBefore)
+		// A run verified GPU support only on its own cluster. Leave the switch unset for a new opt-in.
+		if cfg["provider"] == "kamaji" && cfg[ProviderReplaced] == nil {
+			if cluster, _ := cfg["cluster"].(map[string]any); cluster["gpuNodeGroups"] == true {
+				delete(cluster, "gpuNodeGroups")
+			}
+		}
+		cfg[ProviderReplaced] = true
+	}
+}
+
+// providerStatusBefore is the config key a run leaves on every provider row it takes away (a Remove, or an apply that
+// switches object storage off): the status the row had. Stage 10 gives a row that carries it that status back, so an
+// install after a Remove does not end ready with both providers disabled, and a row the operator had disabled stays so.
 const providerStatusBefore = "platformStatusBeforeRemove"
 
-// DisableProvider sets a provider row DISABLED for a Remove, notes the status it had and takes the database engines off sale
-// whose operators go with the cluster (closeCatalog); false = it was so already.
+// TakenProvider reports a provider that is disabled with the note of a run (DisableProvider).
+func TakenProvider(es *externalservice.ExternalService) bool {
+	return es.IsDisabled() && str(es.Config, providerStatusBefore) != ""
+}
+
+// DisableProvider notes the previous status even if the operator had already disabled the provider. It also takes the
+// database engines whose operators go with the cluster off sale (closeCatalog). It returns whether the row changed.
 func DisableProvider(row map[string]any) bool {
 	cfg, _ := row["config"].(map[string]any)
 	closed := closeCatalog(cfg)
 	was := str(row, "status")
-	if cfg == nil || was == "DISABLED" {
+	if cfg == nil || was == "DISABLED" && str(cfg, providerStatusBefore) != "" {
 		return closed
 	}
 	cfg[providerStatusBefore], row["status"] = was, "DISABLED"
+	return true
+}
+
+// StoreProvider is config.provider of the tenants' object store.
+const StoreProvider = "rustfs"
+
+// EndProvider marks a provider row that the run took away (DisableProvider) as one whose data was deleted for good at that time
+// (externalservice.DataGoneSince). false: somebody switched it on since, or it says so already, with its time. A sandbox
+// provider has a mark of its own (SandboxProviderOff).
+func EndProvider(row map[string]any, at time.Time) bool {
+	cfg, _ := row["config"].(map[string]any)
+	if str(cfg, "provider") == "sandbox" || str(row, "status") != "DISABLED" || str(cfg, externalservice.DataGoneKey) != "" {
+		return false
+	}
+	cfg[externalservice.DataGoneKey] = at.UTC().Format(time.RFC3339Nano)
+	return true
+}
+
+// DropStoreBackup takes the platform's internal store, which goes with the tenants' one, out of a database provider row: a
+// project that is deleted would be refused by its admin endpoint for ever. Stage 10 does the same for an apply that gets
+// that far (AdoptProvider). false: the row names no such store.
+func DropStoreBackup(row map[string]any) bool {
+	db, _ := dig(row, "config", "database").(map[string]any)
+	if dig(db, "backup", "platformManaged") != true {
+		return false
+	}
+	delete(db, "backup")
+	if sec, ok := row["secret"].(map[string]any); ok {
+		delete(sec, "backupAdminAccessKey")
+		delete(sec, "backupAdminSecretKey")
+	}
 	return true
 }
 
@@ -3030,13 +3146,13 @@ var providerOwned = [][]string{{"argocd"}, {"namespacePlacement"}, {"cluster", "
 // AdoptProvider finds among the stored provider rows the one a stage 10 body adopts, the row of the body's
 // config.provider that carries its marker, and rewrites the owned keys on it. nil = there is none: create it. Two rows
 // with the marker, or a row without it under the body's name, are ErrProviderConflict, and so is another registry of the
-// same host. A row a Remove disabled gets
-// the status it had before. The caller stores the row and the body's secret.
+// same host. A row a Remove disabled gets the status it had before, and one that the operator pointed at a cluster or
+// store of his own is not the installation's (OwnsProvider). The caller stores the row and the body's secret.
 func AdoptProvider(rows []map[string]any, body map[string]any) (map[string]any, error) {
 	var found map[string]any
 	for _, row := range rows {
 		switch {
-		case str(row, "config", "provider") == str(body, "config", "provider") && str(row, "config", ProviderMarker) == str(body, "config", ProviderMarker):
+		case str(row, "config", "provider") == str(body, "config", "provider") && OwnsProvider(row, str(body, "config", ProviderMarker)):
 			if found != nil {
 				return nil, fmt.Errorf("%w: two %s providers carry the marker of installation %s", ErrProviderConflict,
 					str(body, "config", "provider"), str(body, "config", ProviderMarker))
@@ -3055,22 +3171,30 @@ func AdoptProvider(rows []map[string]any, body map[string]any) (map[string]any, 
 	if found == nil {
 		return nil, nil
 	}
-	if was := str(found, "config", providerStatusBefore); was != "" { // disabled by a Remove, not by the operator
+	if was := str(found, "config", providerStatusBefore); was != "" { // a run took it away
 		// A sandbox provider stays disabled: it goes live only through its release gates, never through a run.
 		if str(found, "config", "provider") != "sandbox" {
 			found["status"] = was
 		}
 		delete(found["config"].(map[string]any), providerStatusBefore)
 	}
+	// It is built again. The rows of what was there before ended with the mark (EndProvider).
+	if cfg, ok := found["config"].(map[string]any); ok {
+		delete(cfg, externalservice.DataGoneKey)
+	}
+	// The egress fence admits the internal store only. A run without that store leaves it as it is beside the operator's own
+	// backup destination: with the fence back on, the provider would be refused (dbaas.Config.BackupFenceProblem).
+	backup, _ := dig(found, "config", "database", "backup").(map[string]any)
+	ownBackup := dig(body, "config", "database", "backup") == nil && str(backup, "endpoint") != "" && backup["platformManaged"] != true
 	for _, path := range providerOwned {
+		if ownBackup && slices.Equal(path, []string{"database", "egressFence"}) {
+			continue
+		}
 		v := dig(body, append([]string{"config"}, path...)...)
 		if v == nil {
-			// config.database.backup is owned outright: a body without it (object storage off, or before the
-			// store's credential exists) clears the stored block, else an adopted row would keep a stale store.
+			// The operator may have set an external destination since the internal store was removed.
 			if slices.Equal(path, []string{"database", "backup"}) {
-				if db, ok := dig(found, "config", "database").(map[string]any); ok {
-					delete(db, "backup")
-				}
+				DropStoreBackup(found)
 			}
 			// config.caCert is owned too: a body without it (the trust moved to a public certificate) clears a
 			// pinned CA, which would otherwise replace the system roots and refuse the new certificate.

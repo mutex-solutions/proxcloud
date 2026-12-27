@@ -188,6 +188,10 @@ func (h *Handler) consoleProject(w http.ResponseWriter, r *http.Request) (*user.
 
 // consoleCaller is the session's caller on the location the request is about (consoleLocation).
 func (h *Handler) consoleCaller(w http.ResponseWriter, r *http.Request) (*e2bCaller, bool) {
+	return h.resolveConsoleCaller(w, r, false)
+}
+
+func (h *Handler) resolveConsoleCaller(w http.ResponseWriter, r *http.Request, allowOff bool) (*e2bCaller, bool) {
 	u, p, ok := h.consoleProject(w, r)
 	if !ok {
 		return nil, false
@@ -197,7 +201,7 @@ func (h *Handler) consoleCaller(w http.ResponseWriter, r *http.Request) (*e2bCal
 		h.fail(w, err)
 		return nil, false
 	}
-	c, status, msg := h.e2bCallerFor(r.Context(), u, p, at)
+	c, status, msg := h.resolveE2BCaller(r.Context(), u, p, at, allowOff)
 	if c == nil {
 		httpx.Err(w, status, status, msg)
 		return nil, false
@@ -282,7 +286,7 @@ func (h *Handler) consoleTemplateList(w http.ResponseWriter, r *http.Request) {
 	}
 	offered, status, msg := len(about) == 0, 0, ""
 	for _, id := range about {
-		c, s, m := h.e2bCallerFor(r.Context(), u, p, id)
+		c, s, m := h.resolveE2BCaller(r.Context(), u, p, id, true)
 		if offered = c != nil; offered {
 			break
 		}
@@ -315,7 +319,7 @@ func (h *Handler) consoleTemplate(w http.ResponseWriter, r *http.Request, c *e2b
 // Logs/status includes waiting, active and finalized builds. Offset is a stable
 // index into the immutable archived prefix, including terminal diagnostics.
 func (h *Handler) consoleTemplateLogs(w http.ResponseWriter, r *http.Request) {
-	c, ok := h.consoleCaller(w, r)
+	c, ok := h.resolveConsoleCaller(w, r, true)
 	if !ok {
 		return
 	}
@@ -337,7 +341,7 @@ func (h *Handler) consoleTemplateLogs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if (bl.Registry != nil || buildNeedsSync(bl)) && (t.Kind != "snapshot" || buildTerminal(bl)) {
+	if c.ss != nil && (bl.Registry != nil || buildNeedsSync(bl)) && (t.Kind != "snapshot" || buildTerminal(bl)) {
 		h.syncBuild(r.Context(), c, t, bl)
 	}
 	logs := []string{}

@@ -37,7 +37,7 @@ func (h *Handler) dnsCredentialGate(w http.ResponseWriter, r *http.Request, chan
 		return nil, false
 	}
 	allowed := func(ctx context.Context) error {
-		fresh, err := h.svc.GetProject(ctx, u.Sub, p.ID)
+		fresh, err := h.svc.getProject(ctx, u.Sub, p.ID, perm)
 		if err != nil {
 			return err
 		}
@@ -51,7 +51,7 @@ func (h *Handler) dnsCredentialGate(w http.ResponseWriter, r *http.Request, chan
 		authorities = append(authorities, dnsnames.Authority{ID: a.ID, Name: a.Name, Public: a.Public})
 	}
 	needed := h.certTokenInUse(p.ID)
-	return &dnsnames.Access{Credentials: h.dnsCreds, Owner: p.ID, Sub: u.Sub, Allowed: allowed, Authorities: authorities,
+	access := &dnsnames.Access{Credentials: h.dnsCreds, Owner: p.ID, Sub: u.Sub, Allowed: allowed, Authorities: authorities,
 		InUse: func(ctx context.Context, id string) error {
 			if err := h.dnsTokenFree(ctx, p.ID, id); err != nil {
 				return err
@@ -75,5 +75,9 @@ func (h *Handler) dnsCredentialGate(w http.ResponseWriter, r *http.Request, chan
 			if action != audit.ActionDelete {
 				h.certHurry(r.Context(), p.ID)
 			}
-		}}, true
+		}}
+	if h.lbGW != nil && h.lbCerts != nil && h.lbCertKeys != nil {
+		access.ClusterOptions = h.lbGW.CertificateOptions
+	}
+	return access, true
 }

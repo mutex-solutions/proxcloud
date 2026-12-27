@@ -798,16 +798,20 @@ func (s *Service) OnMemberRemoved(ctx context.Context, orgID, sub string) {
 	}
 }
 
-// tokens are the tables of what people made that acts as them: API tokens and registry tokens.
+// tokens are the tables of credentials that can act as a person.
 func (s *Service) tokens() []*pgdoc.Store {
-	return []*pgdoc.Store{s.pat, s.pat.DB().C("registry_tokens")}
+	return []*pgdoc.Store{s.pat, s.pat.DB().C("registry_tokens"), s.pat.DB().C("access_tokens")}
 }
 
 // revokeTokens deletes the tokens of these people. The registry's other ones, of a cluster and of a build, are nobody's and have no sub.
 // One table that fails keeps no token in the other, unless the caller has a transaction.
 func (s *Service) revokeTokens(ctx context.Context, subs []string) (err error) {
 	for _, t := range s.tokens() {
-		_, e := t.DeleteMany(ctx, pgdoc.M{"sub": pgdoc.M{"$in": subs}})
+		filter := pgdoc.M{"sub": pgdoc.M{"$in": subs}}
+		if t.Name() == "access_tokens" {
+			filter = pgdoc.M{"principal.type": "user", "principal.id": pgdoc.M{"$in": subs}}
+		}
+		_, e := t.DeleteMany(ctx, filter)
 		err = errors.Join(err, e)
 	}
 	return err

@@ -142,7 +142,7 @@ function Prerequisites({ serviceId, providerName, multiple }: { serviceId: strin
       : { id: "template-updates", state: "fail", message: <>Template updates are off, so no run can start. Run <code>{INSTALL_SWITCH}</code> on the host.</> })
     rows.push(tu.data.configured
       ? { id: "github", state: "ok", message: "A GitHub token is saved: the images can be downloaded." }
-      : { id: "github", state: "fail", message: <>No GitHub token is saved. <Link to="/system/integrations" className="underline underline-offset-4">Add one under Integrations</Link>.</> })
+      : { id: "github", state: "ok", message: "Public VM images need no GitHub token. The Check step verifies the images before installation." })
   }
   if (scheduler && scheduler.state !== "done") {
     rows.push({ id: "scheduler", state: "warn", message: "The job scheduler is off. Tenant clusters and databases then update their status only when a provider sync runs." })

@@ -3,6 +3,7 @@
 // the portal; no call returns a key. New content keeps the certificate's id, so no listener is edited; the page then says
 // for each place whether it was seen with it.
 import { useMemo, useState } from "react"
+import { Link } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
@@ -233,7 +234,7 @@ export default function CertificatesPage() {
               : `${hasContent(c) ? `The certificate in use of ${c.name} still serves. The next one waits for this.` : `Certificate ${c.name} is not ready.`} The portal looks again by itself, also when this page is closed.`}
           </p>
           <TodoItems items={openItems(c.items)} extra={(item) => issues && (
-            <TokenWay item={item} provider={options?.providers?.[0]} hosts={certificateHosts(askedNames(c) ?? [])} onDone={invalidate} />
+            <TokenWay item={item} providers={options?.providers} hosts={certificateHosts(askedNames(c) ?? [])} onDone={invalidate} />
           )} />
         </section>
       ))}
@@ -264,15 +265,23 @@ export default function CertificatesPage() {
       {form && <CertificateDialog pid={pid} mode={form.mode} target={form.target} onClose={() => setForm(null)} />}
 
       <Dialog open={!!inCluster && !!annotation} onOpenChange={(o) => !o && setInCluster(null)}>
-        <DialogContent className="sm:max-w-2xl">
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>Use {inCluster?.name} in a cluster</DialogTitle>
             <DialogDescription>
-              The load balancer of the cluster ends TLS with this certificate and follows its renewals. The key does not enter the cluster. The
-              lines stay as they are, so they can live in your Git.
+              Use the platform's public load balancer. It ends TLS and picks up renewals. The key stays out of the cluster.
+              Traffic to your pods is plain HTTP.
             </DialogDescription>
           </DialogHeader>
           <div className="grid min-w-0 grid-cols-1 gap-3 text-sm">
+            {!!options?.clustersToUpdate?.length && (
+              <div className="grid gap-1 border border-warning/40 bg-warning/10 p-3">
+                <p>Update these clusters first. Their controllers ignore the annotation and pass traffic through without TLS.</p>
+                {options.clustersToUpdate.map((id) => (
+                  <Link key={id} className="underline" to={`/p/${pid}/kubernetes/${encodeURIComponent(id)}`}>Update the cluster {id}</Link>
+                ))}
+              </div>
+            )}
             <p>On a Service of type LoadBalancer:</p>
             <Snippet label="lines for a Service" text={`metadata:\n  annotations:\n    ${annotation}: ${inCluster?.id}\n    proxcloud.io/lb-tls-ports: "443"`} />
             <p>On a Gateway, whose listener on port 443 then says protocol: HTTP, since TLS has ended before it:</p>

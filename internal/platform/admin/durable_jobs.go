@@ -82,7 +82,7 @@ func (h *Handler) durableReplay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A server create is never replayed: a failed one shows ERROR on its row, and the tenant creates the server again.
-	if kind == durablejobs.ServerCreate {
+	if kind == durablejobs.ServerCreate || kind == durablejobs.ServerImport {
 		httpx.Err(w, 409, 409, "A server create is not replayed: the tenant creates the server again")
 		return
 	}

@@ -129,9 +129,9 @@ scheduler. It's off by default; turning it on starts scheduled resource sync and
 - **Sandboxes and functions.** Sandboxes are off by default. **Do not use `shared` sandbox placement
   for untrusted tenants.** It puts sandbox workers in the same cluster as managed Kubernetes control
   planes and databases. See [placement options and verification limits](docs/managed-services.md#sandboxes-on-the-platform).
-  On stable v0.17, functions require `shared`, so keep them off for untrusted tenants. Function endpoints
+  On stable v0.18, functions require `shared`, so keep them off for untrusted tenants. Function endpoints
   lack caller authentication and rate limiting: **do not expose the proxy to the internet**.
-  See the [v0.17 release limits](docs/releases/v0.17.1.md#known-issues).
+  See the [v0.18 release limits](docs/releases/v0.18.1.md#known-limits).
 - **Billing.** Follow the [billing accuracy checklist](docs/billing-accuracy.md#check-before-charging-customers)
   to compare metered usage and an invoice against your cluster before charging customers.
 

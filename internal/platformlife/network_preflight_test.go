@@ -6,8 +6,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
 // The rows that know the network mode: bridge (the bridge on every node used, or the routed vnet's name), spec (a
@@ -106,6 +108,70 @@ func TestPreflightNetworkModes(t *testing.T) {
 	want("routed, made", rows["tenant-path"], CheckOK, "routed by the node itself")
 	rows = run(routed, &preflightPVE{vnets: `[{"vnet":"pcplat0","zone":"lan","alias":"st:p1:net"}]`})
 	want("routed, the name taken", rows["bridge"], CheckFail, "this installation did not make")
+}
+
+func TestPreflightSandboxDNS(t *testing.T) {
+	f := &preflightPVE{}
+	srv := httptest.NewServer(http.HandlerFunc(f.serve))
+	defer srv.Close()
+	in := validInstallation(t)
+	in.ID = "pi-0a1b2c3d"
+	in.Spec.Network.DNS = []string{"192.0.2.1"} // the gateway on the management bridge
+	es := &externalservice.ExternalService{Config: map[string]any{"network": map[string]any{
+		"cidrPool": "10.100.0.0/16", "blockedCidrs": anyList(append(in.Unfenced(nil), "192.0.2.128/25", "203.0.113.53", "198.51.100.2-198.51.100.7")),
+	}}}
+	pf := Preflight{Installation: in, Portal: &pve.Service{C: f.client(t, srv.URL, pve.DefaultPlatformTokenID)}}
+	check := func(want string, parts ...string) {
+		t.Helper()
+		pf.Site = SiteOf(es)
+		c := checkMap(pf.Run(context.Background()))["sandbox-dns"]
+		if c.Status != want {
+			t.Errorf("%s sandbox DNS: got %+v, want %q", in.Spec.sandboxMode(), c, want)
+		}
+		if want == CheckWarn || want == CheckFail {
+			parts = append(parts, "spec.sandbox.dns", "outside")
+		}
+		for _, part := range parts {
+			if !strings.Contains(c.Message, part) {
+				t.Errorf("missing %q in %q", part, c.Message)
+			}
+		}
+	}
+	check("")
+	in.Spec.Sandbox = &SandboxSpec{Placement: SandboxOff}
+	check("")
+	for _, sb := range []*SandboxSpec{sharedSandbox(), separateSandbox()} {
+		in.Spec.Sandbox = sb
+		in.Status = Status{}
+		check(CheckFail, "192.0.2.1", "192.0.2.0/24")
+		sb.DNS = []string{"203.0.113.53", "198.51.100.6"} // a bare address and the second prefix of a range
+		check(CheckFail, "203.0.113.53", "198.51.100.6")
+		sb.DNS = []string{"198.51.100.1", "198.51.100.8"}
+		check(CheckOK)
+		sb.DNS = []string{"192.0.2.129", "198.51.100.1"} // the first address matches two ranges
+		check(CheckWarn, "192.0.2.129")
+		sb.DNS = []string{"10.100.0.53", "10.200.200.10"}
+		check(CheckFail, "10.100.0.53", "10.100.0.0/16", "10.200.200.10", "10.200.200.10/32")
+		// A first install or first enablement on an installed platform can reach Running but stall on Cilium.
+		sb.DNS = nil
+		now := time.Now()
+		in.Status.Sandbox = &SandboxStatus{Placement: sb.Placement, BuiltAt: &now}
+		pool := map[string]any{ProviderMarker: in.ID, "pool": pve.SandboxPool, "mode": sb.Placement}
+		es.Config["sandbox"] = pool
+		check(CheckFail)
+		in.Status.BOM = &BOMRef{Release: "0.17.1", SHA256: previousSHA256["0.17.1"]}
+		check(CheckFail)
+		// Only registration writes the firewall identity. Off clears it but keeps the provider ID.
+		in.Status.Providers = &ProviderIDs{Sandbox: "svc-sandbox"}
+		es.Secret = map[string]any{"sandboxKubeconfig": "stored"}
+		pool[ProviderMarker] = "another-installation"
+		check(CheckFail)
+		pool[ProviderMarker] = in.ID
+		check(CheckWarn, "192.0.2.1", "192.0.2.0/24")
+		es.Secret = nil
+		check(CheckFail)
+		delete(es.Config, "sandbox")
+	}
 }
 
 // kamajiChartTagsNICs: the embedded BOM's cluster chart reads proxmox.network.vlan. True since the BOM pins chart

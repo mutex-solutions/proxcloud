@@ -26,6 +26,9 @@ func TestProofWithATokenOfTheProject(t *testing.T) {
 	const wide, narrow = "wide0123456789wide0123456789wide01234567", "narrow3456789narrow3456789narrow12345678"
 	zones := map[string][]string{wide: {"example.org", "example.com"}, narrow: {"sub.example.org", "example.org"}}
 	refused := map[string]bool{}
+	var throttled string
+	var lostDelete bool
+	var reads, deletes int
 	records := map[string]map[string][2]string{} // by zone, then id
 	next, posts := 0, []string{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -57,9 +60,19 @@ func TestProofWithATokenOfTheProject(t *testing.T) {
 			posts = append(posts, token[:4]+" "+part[2])
 			answer(map[string]string{"id": fmt.Sprint(next)})
 		case r.Method == http.MethodDelete:
+			deletes++
+			if lostDelete {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			delete(records[part[2]], part[4])
 			answer(nil)
 		default:
+			if token == throttled {
+				reads++
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
 			out := []map[string]string{}
 			for id, rec := range records[part[2]] {
 				if rec[0] == r.URL.Query().Get("name") {
@@ -91,7 +104,7 @@ func TestProofWithATokenOfTheProject(t *testing.T) {
 	add("p2", "theirs", narrow)
 	uses := func(what, name, without, want string) {
 		t.Helper()
-		c, _, err := s.For(ctx, "p1", name, without)
+		c, _, err := s.For(ctx, "p1", name, Door{}, without)
 		got := ""
 		if c != nil {
 			got = c.Name
@@ -122,6 +135,44 @@ func TestProofWithATokenOfTheProject(t *testing.T) {
 	if !slices.Equal(posts, []string{"narr id-example.org", "narr id-example.org"}) {
 		t.Errorf("written: %v", posts)
 	}
+	// A failed lookup is not a lost deletion. The next token can still
+	// remove the value within this call, without retrying the first read.
+	for _, mixed := range []bool{false, true} {
+		writer := a.ID
+		var other *Credential
+		if mixed {
+			original := Providers
+			t.Cleanup(func() { Providers = original })
+			p := original[0]
+			p.ID = "other"
+			Providers = append(slices.Clone(original), p)
+			other, err = s.create(ctx, "p1", "sub", credentialInput{name: "other", provider: p.ID, fields: map[string]string{"token": narrow}}, yes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writer += "/" + HostedKey("id-example.org")
+		}
+		if err := s.AddTXT(ctx, "p1", writer, top, "backup"); err != nil {
+			t.Fatal(err)
+		}
+		if mixed {
+			lostDelete, deletes = true, 0
+			if err := s.RemoveTXT(ctx, "p1", writer, top, "backup"); !errors.Is(err, ErrUnavailable) || deletes != 1 {
+				t.Errorf("lost delete reply: %d deletes, %v", deletes, err)
+			}
+			lostDelete = false
+		}
+		throttled, reads, deletes = wide, 0, 0
+		if err := s.RemoveTXT(ctx, "p1", writer, top, "backup"); err != nil || reads != 1 || deletes != 1 {
+			t.Errorf("after a throttled lookup (mixed=%t): %d reads, %d deletes, %v", mixed, reads, deletes, err)
+		}
+		throttled = ""
+		if mixed {
+			if _, _, err := s.Delete(ctx, "p1", other.ID, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	refused[narrow] = true
 	if err := s.AddTXT(ctx, "p1", b.ID, top, "third"); err == nil {
 		t.Fatal("a refusal is no error")
@@ -131,19 +182,19 @@ func TestProofWithATokenOfTheProject(t *testing.T) {
 		t.Errorf("the refused one: %+v %v", c, err)
 	}
 	// The value that token wrote goes with the other one, and the domain only it sees is no reason to fail.
-	if err := s.RemoveTXT(ctx, "p1", top, "mine"); err != nil {
+	if err := s.RemoveTXT(ctx, "p1", b.ID, top, "mine"); err != nil {
 		t.Errorf("removed with the other token: %v", err)
 	}
-	if err := s.RemoveTXT(ctx, "p1", top, "mine"); err != nil {
+	if err := s.RemoveTXT(ctx, "p1", b.ID, top, "mine"); err != nil {
 		t.Errorf("removed once more: %v", err)
 	}
 	if left := records["id-example.org"]; len(left) != 1 {
 		t.Errorf("left %v", left)
 	}
-	if err := s.RemoveTXT(ctx, "p1", deep, "v"); err == nil {
+	if err := s.RemoveTXT(ctx, "p1", b.ID, deep, "v"); err == nil {
 		t.Error("nobody could look into the domain, and that is no error")
 	}
-	if err := s.RemoveTXT(ctx, "p1", "_acme-challenge.example.net", "v"); err == nil {
+	if err := s.RemoveTXT(ctx, "p1", b.ID, "_acme-challenge.example.net", "v"); err == nil {
 		t.Error("no token sees the domain, and that is no error")
 	}
 	refused[narrow] = false

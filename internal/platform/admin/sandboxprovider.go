@@ -35,6 +35,7 @@ func (h *Handler) routeSandboxProvider(r chi.Router) {
 	r.Post("/service/{id}/sandbox/release-check", h.sandboxReleaseCheck)
 	r.Get("/service/{id}/sandbox/rotation-plan", h.sandboxRotationPlan)
 	r.Get("/sandbox/abuse", h.sandboxAbuseList)
+	r.Get("/sandbox/templates", h.sandboxReleaseTemplates)
 }
 
 // sandboxOf reads a stored doc as a sandbox provider with its secret decrypted; nil for any other provider.

@@ -126,7 +126,7 @@ func (e *ExternalService) KamajiConfig() kamaji.Config {
 			GPUNodeGroups:        cl["gpuNodeGroups"] == true,        // as workerFirewall
 
 			ProxmoxServiceID:       str(cl["proxmoxServiceId"]),
-			PlatformInstallationID: str(e.Config["platformInstallationId"]),
+			PlatformInstallationID: e.OwningInstallation(),
 		},
 		NamespacePlacement: namespacePlacement(e.Config),
 	}

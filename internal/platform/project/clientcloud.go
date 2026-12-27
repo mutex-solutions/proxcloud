@@ -56,13 +56,30 @@ func (h *Handler) initUI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	features := map[string][]string{}
+	var registries []string
 	for _, id := range p.ServiceIDs() {
 		if es, err := h.esSvc.Get(r.Context(), id); err == nil && es != nil && !es.IsDisabled() {
 			features[es.ID] = cloudFeatures(es)
+			if h.offersFileServers(r.Context(), es) {
+				features[es.ID] = append(features[es.ID], "serverImport")
+			}
+			if es.RegistryEnabled() {
+				registries = append(registries, es.ID)
+			}
 		}
 	}
 	hidden := h.svc.HiddenServices(r.Context())
 	menu := map[string]any{"items": h.uiMenuItems(r, hidden)}
+	// Before the first push there is no storage row. Keep tokens without an enabled registry reachable in every location.
+	if h.regTokens != nil && !slices.Contains(hidden, "registry") {
+		if retained, err := h.regTokens.Exists(r.Context(), customerRegistryTokens(p.ID, registries...)); err != nil {
+			slog.Warn("could not check for retained registry tokens", "projectId", p.ID, "err", err)
+		} else if retained {
+			if may, err := h.policy.HasProjectPermission(r.Context(), u.Sub, p, rbac.ProjectCloudResourceAPIAcc); err == nil && may {
+				menu["retainedRegistryTokens"] = true
+			}
+		}
+	}
 	if len(hidden) != 0 {
 		// An absent item can also mean that the last provider stopped offering new resources.
 		menu["hiddenServices"] = hidden
@@ -189,6 +206,12 @@ func (h *Handler) projectServices(w http.ResponseWriter, r *http.Request) {
 		dto := externalServiceDto(es)
 		if h.fnBillingExternal { // functions are offered nowhere (functionsOffered): the menu entry hides with the routes
 			delete(dto, "functions")
+		}
+		// Clusters and sandbox templates keep their location after a provider stops taking new work.
+		if es.IsKamaji() || (es.IsSandbox() && es.IsDisabled()) {
+			if at, err := h.esSvc.LocationOf(r.Context(), es); err == nil && at != "" {
+				dto["location"] = at
+			}
 		}
 		if es.IsKamaji() {
 			dto["kubernetesBlockVolumes"] = h.projectBlockVolumes(r.Context(), p, es)

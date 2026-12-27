@@ -14,6 +14,52 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 )
 
+func TestProjectTokenGuard(t *testing.T) {
+	const host = "registry.example.test:5443"
+	const repo = project + "/app"
+	const query = "?service=" + host + "&scope=repository:" + repo + ":pull"
+	calls := 0
+	g := GuardTransport{projectRegistryHost: host, Repositories: map[string]bool{host + "/" + repo: true, "other.test/" + repo: true},
+		Base: rt(func(r *http.Request) (*http.Response, error) {
+			calls++
+			return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+		})}
+	for _, path := range []string{
+		"other.test/token?service=other.test&scope=repository:" + repo + ":pull",
+		host + "/token?service=other.test&scope=repository:" + repo + ":pull",
+		host + "/token/" + query, host + "/%74oken" + query, host + "/token" + query + "&extra=%xx",
+		host + "/token?service=" + host, host + "/token" + query + "&scope=repository:other/app:pull",
+		host + "/token" + query + "&extra=1", host + "/token" + query + ",delete",
+		host + "/token?service=" + host + "&scope=repository:" + repo + "/nested:pull"} {
+		r, _ := http.NewRequest(http.MethodGet, "https://"+path, nil)
+		if _, err := g.RoundTrip(r); err == nil {
+			t.Errorf("accepted %s", path)
+		}
+	}
+	r, _ := http.NewRequest(http.MethodGet, "https://"+host+"/token"+query, nil)
+	post, _ := http.NewRequest(http.MethodPost, r.URL.String(), nil)
+	if _, err := g.RoundTrip(post); err == nil {
+		t.Error("accepted a token POST")
+	}
+	installer := g
+	installer.projectRegistryHost = ""
+	if _, err := installer.RoundTrip(r); err == nil || calls != 0 {
+		t.Fatal("unapproved token request reached the network")
+	}
+	if _, err := g.RoundTrip(r); err != nil {
+		t.Fatal(err)
+	}
+	for _, resp := range []*http.Response{
+		{StatusCode: 307, Header: http.Header{"Location": {"https://" + host + "/v2/"}}, Body: http.NoBody},
+		{StatusCode: 200, ContentLength: 2<<20 + 1, Body: http.NoBody},
+	} {
+		g.Base = rt(func(*http.Request) (*http.Response, error) { return resp, nil })
+		if _, err := g.RoundTrip(r); err == nil {
+			t.Error("accepted a redirected or oversized token response")
+		}
+	}
+}
+
 func TestGuardRejectsNestedRepositoriesAndUploadLocations(t *testing.T) {
 	calls := 0
 	g := GuardTransport{Repositories: map[string]bool{"registry.example.test/migration/app": true}, Base: rt(func(*http.Request) (*http.Response, error) {

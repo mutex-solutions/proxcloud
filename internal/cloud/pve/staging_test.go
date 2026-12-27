@@ -374,6 +374,7 @@ func TestStagingInvalidInputs(t *testing.T) {
 		{Source: nextCopy.Source, Storage: "data", Slot: "virtio0", Bytes: 4 << 30},
 		{Source: nextCopy.Source, Storage: "data", Slot: "boot", Bytes: 4 << 30},
 		{Source: nextCopy.Source, Storage: "data", Slot: "virtio1"},
+		{Source: nextCopy.Source, Storage: "data", Slot: "virtio1", Bytes: 4 << 30, EFI: true},
 		{Source: nextCopy.Source, Storage: "data", Slot: "virtio1", Bytes: 1<<63 - 1},
 	} {
 		if err := f.CopyDisk(ctx, d, 10); err == nil || f.saved.Task.Result != "ok" {
@@ -400,6 +401,7 @@ func TestStagingOwnership(t *testing.T) {
 		"two owners":      func(f *stageFake) { f.cfg["tags"] = "pc-mig-one;pc-mig-two" },
 		"onboot":          func(f *stageFake) { f.cfg["onboot"] = 1 },
 		"lock":            func(f *stageFake) { f.cfg["lock"] = "backup" },
+		"missing digest":  func(f *stageFake) { delete(f.cfg, "digest") },
 		"extra":           func(f *stageFake) { f.cfg["scsi0"] = "data:other,size=1G" },
 		"EFI":             func(f *stageFake) { f.cfg["efidisk0"] = "data:other,size=4M" },
 		"TPM":             func(f *stageFake) { f.cfg["tpmstate0"] = "data:other,size=4M" },
@@ -423,8 +425,11 @@ func TestStagingOwnership(t *testing.T) {
 			if _, err := f.Check(ctx); err == nil {
 				t.Fatal("accepted a change")
 			}
-			if f.Start(ctx) == nil || f.CopyDisk(ctx, nextCopy, 10) == nil || f.MoveToProject(ctx, "p") == nil || len(f.writes) != 0 {
-				t.Fatalf("changed VM: %v", f.writes)
+			var conflict *ConflictError
+			err := f.MoveToProject(ctx, "p")
+			wantConflict := name != "lock" && name != "pending unknown" && name != "missing digest"
+			if err == nil || errors.As(err, &conflict) != wantConflict || f.Start(ctx) == nil || f.CopyDisk(ctx, nextCopy, 10) == nil || len(f.writes) != 0 {
+				t.Fatalf("changed VM: %v, want conflict %t, writes %v", err, wantConflict, f.writes)
 			}
 		})
 	}
@@ -471,6 +476,40 @@ func TestStagingRecheckAfterIntent(t *testing.T) {
 			}
 			if err == nil || f.saved.Task.Action != action || len(f.writes) != 0 {
 				t.Fatalf("stale write: %v, %v", f.writes, err)
+			}
+		})
+	}
+}
+
+func TestStagingToolGuards(t *testing.T) {
+	for _, key := range []string{"net1", "hostpci0", "usb0", "args", "agent", "vga", "memory", "cores", "boot", "ide2", "virtio0", "bios", "efidisk0"} {
+		t.Run(key, func(t *testing.T) {
+			f := newStage(t)
+			if err := f.BootTools(t.Context(), stageISO, ""); err != nil {
+				t.Fatal(err)
+			}
+			f.cfg[key] = "changed"
+			if f.CheckTools(t.Context(), stageISO) == nil || f.FinishTools(t.Context(), false) == nil || len(f.writes) != 2 {
+				t.Fatal("accepted changed tool boot", f.writes)
+			}
+		})
+	}
+	for _, action := range []string{"tool-stop", "tool-remove"} {
+		t.Run(action, func(t *testing.T) {
+			f := newStage(t)
+			if err := f.BootTools(t.Context(), stageISO, ""); err != nil {
+				t.Fatal(err)
+			}
+			if action == "tool-remove" {
+				f.powerState = "stopped"
+			}
+			f.Save = func(_ context.Context, v StagedVM) error {
+				f.saved = v
+				f.pool = "pc-other"
+				return nil
+			}
+			if f.FinishTools(t.Context(), false) == nil || f.saved.Task.Action != action || len(f.writes) != 2 {
+				t.Fatal("changed the wrong VM", f.writes)
 			}
 		})
 	}
@@ -697,7 +736,7 @@ func TestStagingStart(t *testing.T) {
 		failed              bool
 	}{
 		{"refused", "stopped", "refused", true}, {"failed", "stopped", "failed", true},
-		{"answer", "running", "ok", false}, {"answer", "stopped", "off", false},
+		{"answer", "running", "ok", false}, {"completed", "stopped", "off", false},
 		{"ok", "running", "ok", false},
 	} {
 		t.Run(tc.mode+"-"+tc.state, func(t *testing.T) {
@@ -706,7 +745,7 @@ func TestStagingStart(t *testing.T) {
 			switch tc.mode {
 			case "failed":
 				f.exit = "failed"
-			case "refused", "answer":
+			case "refused", "answer", "completed":
 				f.lose = tc.mode
 			}
 			err := f.Start(ctx)
@@ -738,6 +777,36 @@ func TestStagingStart(t *testing.T) {
 	}
 }
 
+func TestStagingDelayedStart(t *testing.T) {
+	ctx := t.Context()
+	f := newStage(t)
+	f.lose = "answer"
+	if err := f.Start(ctx); !errors.Is(err, ErrStagingUnresolved) {
+		t.Fatal(err)
+	}
+	// The worker has not registered its task yet. An empty list is not a receipt.
+	f.VM = f.saved
+	if err := f.Start(ctx); err == nil || f.saved.Task.Result != "" || f.MoveToProject(ctx, "p") == nil {
+		t.Fatal("handed over before the start was settled", err, f.saved)
+	}
+	f.active = []NodeTask{{ID: "101", Type: "qmstart"}}
+	if err := f.Start(ctx); !errors.Is(err, ErrStagingUnresolved) || len(f.writes) != 1 || f.pool != stagingPool {
+		t.Fatal(err, f.writes, f.pool)
+	}
+}
+
+func TestStagingPoolGoneAtMove(t *testing.T) {
+	for _, e := range []APIError{
+		{Status: 500, Message: "pool 'pc-p' does not exist"},
+		{Status: 404, Message: "pool 'pc-p' does not exist"},
+		{Status: 400, Errors: map[string]string{"poolid": "pool 'pc-p' does not exist"}},
+	} {
+		f := newStage(t)
+		f.GuardMove = func(context.Context, func(context.Context) error) error { return &e }
+		wantConflict(t, f.MoveToProject(t.Context(), "p"), "pc-p")
+	}
+}
+
 func TestStagingPoolMoveRecovery(t *testing.T) {
 	for _, mode := range []string{"before", "after", "replaced", "no start"} {
 		t.Run(mode, func(t *testing.T) {
@@ -750,6 +819,13 @@ func TestStagingPoolMoveRecovery(t *testing.T) {
 					t.Fatal(err)
 				}
 				want = append(want, "/nodes/n/qemu/101/status/start")
+			} else {
+				f.powerState = "unknown"
+				var conflict *ConflictError
+				if err := f.MoveToProject(ctx, "p"); err == nil || errors.As(err, &conflict) || len(f.writes) != 0 {
+					t.Fatal("unknown power state must wait", err)
+				}
+				f.powerState = "stopped"
 			}
 			f.lose = mode
 			if err := f.MoveToProject(ctx, "p"); err == nil || f.saved.HandedOver {
@@ -778,9 +854,14 @@ func TestStagingPoolMoveRecovery(t *testing.T) {
 				want = append(want, qemuPath(f.node, 101)+"/config")
 			}
 			if mode == "after" {
-				delete(f.cfg, "digest")
-				if err := f.MoveToProject(ctx, "p"); err == nil || f.saved.HandedOver {
-					t.Fatal("removed a tag without a digest")
+				cfg := f.cfg
+				delete(cfg, "digest")
+				for _, incomplete := range []VMConfig{nil, cfg} {
+					f.cfg = incomplete
+					var conflict *ConflictError
+					if err := f.MoveToProject(ctx, "p"); err == nil || errors.As(err, &conflict) || f.saved.HandedOver {
+						t.Fatal("must wait for a complete config read", err)
+					}
 				}
 				f.cfg["digest"], f.lose = "d", "tag"
 				if err := f.MoveToProject(ctx, "p"); err == nil || f.saved.HandedOver {

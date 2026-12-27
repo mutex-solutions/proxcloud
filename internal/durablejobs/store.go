@@ -51,6 +51,8 @@ const (
 	ServerCreate = "pve.server.create/v1"
 	// Migration copies import volumes to a stopped VM in the staging pool.
 	Migration = "pve.migration/v1"
+	// Older migration workers cannot handle links, uploads or automatic handover.
+	ServerImport = "pve.server.import/v1"
 	// ServerPower follows one Proxmox power task (start, stop, reboot) a server action answered at acceptance, and
 	// writes its failure on the server's row (project.ServerPowerRunner). External-effect kind, never replayed: the tenant
 	// runs the action again. Waiting goes through Defer, so no cleanup pass is needed and a crash spends an attempt.
@@ -120,7 +122,7 @@ func known(kind string) bool { return kind == Billing || kind == Selftest || Ext
 // Worker refuses to register them.
 func External(kind string) bool {
 	return kind == TemplateUpdateVM || kind == ProviderAttach || kind == TemplateUpdateSmoke || kind == TemplateUpdateSandbox || kind == TemplateUpdateNvidia ||
-		kind == PlatformRun || kind == KamajiRelease || kind == ServerCreate || kind == Migration || kind == ServerPower || kind == CertificateIssue
+		kind == PlatformRun || kind == KamajiRelease || kind == ServerCreate || kind == Migration || kind == ServerImport || kind == ServerPower || kind == CertificateIssue
 }
 
 // ClaimDeadKinds are the kinds ClaimDead re-acquires for a cleanup: the template update runner's

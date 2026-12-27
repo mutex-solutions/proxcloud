@@ -371,6 +371,7 @@ func run() error {
 	projectH.SetE2BConsoleURL(cfg.Self.UIBaseURL)
 	// Sandbox API keys (SHA-256 only) for the E2B-compatible API at /e2b.
 	projectH.SetSandboxKeys(pg.C("sandbox_api_keys"))
+	projectH.SetProjectTokens(pg.C("access_tokens"), cfg.Server.ProjectTokenMaxDays)
 	// Tokens of the container registry (SHA-256 only). Without a registry provider none can be made.
 	projectH.SetRegistryTokens(pg.C("registry_tokens"))
 	// TLS certificates of load balancers, sealed with the portal's encryption key. blobKeys is nil when the key is
@@ -634,6 +635,7 @@ func run() error {
 		return k, true
 	}
 	authn.SetClientKeyLookup(clientKeyLookup)
+	authn.SetProjectTokenLookup(projectH.LookupProjectToken)
 
 	// Scheduled jobs: the charge cron + the usage metrics
 	// ingestion, each guarded by a distributed lock so it runs once across the fleet. The charge
@@ -1144,6 +1146,7 @@ func run() error {
 	// A server create on Proxmox answers 202 and builds in a durable job (cloud_server_job_pve.go), always on. At a stop
 	// the runner cancels its builds and returns once they did (within the shutdown grace, below); the next process
 	// resumes their jobs.
+	projectH.SetServerFileKeys(blobKeys)
 	if err := projectH.SetServerJobs(ctx, jobStore, pg); err != nil {
 		return fmt.Errorf("server create jobs: %w", err)
 	}
@@ -1284,7 +1287,7 @@ func run() error {
 			prRunner := &platformlife.Runner{
 				Jobs: jobStore, State: platformStore, CertificateKeys: blobKeys, Log: log, Preflight: adminH.PlatformPreflight, SkipRolloutGate: cfg.Jobs.PlatformSkipRolloutGate,
 				Imports:  platformlife.TemplateUpdates{Service: tuSvc},
-				Register: adminH.PlatformRegister, Disable: adminH.PlatformDisable, Attach: adminH.PlatformAttach,
+				Register: adminH.PlatformRegister, Disable: adminH.PlatformDisable, DataGone: adminH.PlatformDataGone, Attach: adminH.PlatformAttach,
 				SandboxSite: adminH.PlatformSandboxSite, BlockVolumes: adminH.PlatformBlockVolumes,
 				// The wake token of a platform's functions on its sandbox provider (FunctionsExist and EndFunctions:
 				// wireFunctionRecords below).
@@ -1473,7 +1476,7 @@ func run() error {
 				if err != nil {
 					return nil, err
 				}
-				gh, err := tuSvc.Client(ctx)
+				gh, err := tuSvc.VMClient(ctx)
 				if err != nil {
 					return nil, err
 				}

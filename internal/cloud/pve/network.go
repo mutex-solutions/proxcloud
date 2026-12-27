@@ -152,6 +152,9 @@ func (s *Service) EnsureZone(ctx context.Context, z ZoneConfig) error {
 	}
 }
 
+// A zone with a DHCP server rules out static allocation even on subnets without a DHCP range.
+func (z SDNZone) hasDHCP() bool { return z.DHCP != "" }
+
 // ZoneDHCP reports whether Proxmox hands out addresses in the networks of z. The live zone decides, as it does for a
 // server's address (VnetStaticPoolFor): a subnet's dhcp-range does nothing in a zone without a DHCP server. A zone
 // EnsureZone has yet to make gets one when it is simple and not NoDHCP.
@@ -162,7 +165,7 @@ func (s *Service) ZoneDHCP(ctx context.Context, z ZoneConfig) (bool, error) {
 	}
 	for _, existing := range zones {
 		if existing.Zone == z.Key {
-			return existing.DHCP != "", nil
+			return existing.hasDHCP(), nil
 		}
 	}
 	return z.Kind == "simple" && !z.NoDHCP, nil
@@ -481,6 +484,19 @@ func (s *Service) DeleteProjectZoneIfEmpty(ctx context.Context, projectID string
 	return false, nil
 }
 
+// IsolationBlocked combines the live management networks and the provider's blocked networks in firewall order.
+func IsolationBlocked(mgmt, blocked []string) []string {
+	nets := slices.Concat(mgmt, blocked)
+	slices.Sort(nets)
+	return slices.Compact(nets)
+}
+
+// SandboxDropCIDRs lists the destinations of the sandbox FORWARD and IN DROPs. The exceptions above them
+// do not open DNS, so the installation checks its resolvers against the same list.
+func SandboxDropCIDRs(pool string, blocked []string) []string {
+	return append([]string{pool}, blocked...)
+}
+
 // isolationRules is the provider-wide part of the isolation rule set, in the order wanted in
 // the cluster firewall (first match wins): nothing from the pool reaches another address of the
 // pool or a blocked network. Each project's own ACCEPTs sit above these (projectIsolationRules).
@@ -534,7 +550,7 @@ func isolationRules(pool string, blocked, sandbox []string, owner string, allow 
 		for _, fl := range clusterAccepts(allow, pool) {
 			out = append(out, FirewallRule{Type: "forward", Action: "ACCEPT", Proto: fl[0], Source: src, Dest: fl[1], DPort: fl[2], Enable: 1, Comment: owner})
 		}
-		drop(src, append([]string{pool}, blocked...))
+		drop(src, SandboxDropCIDRs(pool, blocked))
 	}
 	return out
 }
@@ -932,7 +948,7 @@ func (s *Service) isolationWant(ctx context.Context, pool string, blocked, sandb
 		return nil, "", nil, nil, false, err
 	}
 	allow = managementEndpoints(allow, append([]string{poolNet.String()}, blocked...))
-	blocked = slices.Compact(slices.Sorted(slices.Values(append(mgmt, blocked...))))
+	blocked = IsolationBlocked(mgmt, blocked)
 	if sandbox, err = sandboxNets(poolNet, blocked, sandbox); err != nil {
 		return nil, "", nil, nil, false, err
 	}
@@ -1201,17 +1217,14 @@ func (s *Service) VnetStaticPoolFor(ctx context.Context, vnet, within string) (c
 	if err != nil {
 		return "", "", "", "", false, err
 	}
-	if zone.DHCP != "" {
+	if zone.hasDHCP() {
 		return "", "", "", "", false, nil
 	}
 	subs, err := s.C.ListSDNSubnets(ctx, vnet)
 	if err != nil {
 		return "", "", "", "", false, err
 	}
-	if len(subs) == 0 {
-		return "", "", "", "", false, fmt.Errorf("pve: vnet %s has no subnet", vnet)
-	}
-	sub := subs[0]
+	var sub SDNSubnet
 	if within != "" {
 		found := false
 		for _, c := range subs {
@@ -1223,6 +1236,10 @@ func (s *Service) VnetStaticPoolFor(ctx context.Context, vnet, within string) (c
 		if !found {
 			return "", "", "", "", false, conflictf("Network %s has no subnet %s", vnet, within)
 		}
+	} else if len(subs) == 0 {
+		return "", "", "", "", false, fmt.Errorf("pve: vnet %s has no subnet", vnet)
+	} else {
+		sub = subs[0]
 	}
 	_, ipnet, err := net.ParseCIDR(sub.CIDR)
 	if err != nil {
@@ -1344,17 +1361,26 @@ func (s *Service) NetworkDetail(ctx context.Context, vnet string) (map[string]an
 // written before CreateNetwork left the dhcp-range out there still carries it): the answer is false.
 func SubnetDetail(subs []SDNSubnet, zone SDNZone) map[string]any {
 	vlan := zone.Type == "vlan"
-	det := map[string]any{}
+	staticPool := func(sub SDNSubnet) bool {
+		if zone.Zone == "" || zone.hasDHCP() {
+			return false
+		}
+		_, ipnet, _ := net.ParseCIDR(sub.CIDR)
+		first, _ := staticHostRange(ipnet, sub.Gateway)
+		return first != ""
+	}
+	// VnetStaticPoolFor defaults to the first subnet in Proxmox order, before the display sort.
+	det := map[string]any{"staticPool": len(subs) > 0 && staticPool(subs[0])}
 	slices.SortFunc(subs, func(a, b SDNSubnet) int { return cmp.Compare(a.CIDR, b.CIDR) })
 	cidrs := make([]any, 0, len(subs))
 	rows := make([]any, 0, len(subs))
 	for i, sub := range subs {
 		cidrs = append(cidrs, sub.CIDR)
 		snat := !vlan && sub.SNAT == 1
-		rows = append(rows, map[string]any{"cidr": sub.CIDR, "gateway": sub.Gateway, "snat": snat})
+		rows = append(rows, map[string]any{"cidr": sub.CIDR, "gateway": sub.Gateway, "snat": snat, "staticPool": staticPool(sub)})
 		if i == 0 {
 			det["cidr"], det["gateway"] = sub.CIDR, sub.Gateway
-			det["snat"], det["dhcp"] = snat, zone.DHCP != "" && len(sub.DHCPRange) > 0
+			det["snat"], det["dhcp"] = snat, zone.hasDHCP() && len(sub.DHCPRange) > 0
 		}
 	}
 	det["subnets"], det["subnetDetails"] = cidrs, rows

@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	proto "github.com/mholt/acmez/v3/acme"
+
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -1453,5 +1455,157 @@ func TestUnwantedOrder(t *testing.T) {
 	}
 	if err := s.CancelUnless(t.Context(), "c1", nil); err != nil { // there is none to look at
 		t.Error(err)
+	}
+}
+
+func TestTXTVisibleNeedsAnAnswer(t *testing.T) {
+	const name = "_acme-challenge.example.org"
+	missing, yes := newTestDNS(t), newTestDNS(t)
+	yes.set(func() { yes.txt[name] = []string{"other", "mine"} })
+	e := &Engine{}
+	if e.visible(t.Context(), name, "mine") {
+		t.Fatal("no resolver is not a yes")
+	}
+	e.Resolvers = []string{missing.addr}
+	missing.set(func() { missing.broken[name] = true })
+	if e.visible(t.Context(), name, "mine") {
+		t.Fatal("no answer is not a yes")
+	}
+	e.Resolvers = append(e.Resolvers, yes.addr)
+	if !e.visible(t.Context(), name, "mine") {
+		t.Fatal("a resolver error must not veto a positive answer")
+	}
+	missing.set(func() { missing.broken[name] = false })
+	for range 2 {
+		if e.visible(t.Context(), name, "mine") {
+			t.Error("a resolver still answers without the proof")
+		}
+		slices.Reverse(e.Resolvers)
+	}
+	missing.set(func() { missing.txt[name] = []string{"mine"} })
+	if !e.visible(t.Context(), name, "mine") || e.visible(t.Context(), name, "absent") {
+		t.Fatal("the resolvers now agree on the proof")
+	}
+}
+
+func TestTXTPropagationPerValue(t *testing.T) {
+	dns := newTestDNS(t)
+	one := proto.Challenge{Identifier: proto.Identifier{Value: "example.org"}, KeyAuthorization: "one"}
+	two := one
+	two.KeyAuthorization = "two"
+	dns.set(func() { dns.txt[one.DNS01TXTRecordName()] = []string{one.DNS01KeyAuthorization()} })
+	start := time.Now()
+	slow := propagationFor(start, time.Hour, 50*time.Millisecond)
+	if slow.until.Sub(start) != 10*time.Minute || slow.poll != 50*time.Millisecond || slow.first.Sub(start) != slow.poll {
+		t.Fatalf("propagation limits: %+v", slow)
+	}
+	fast := propagationFor(start, 150*time.Millisecond, 10*time.Millisecond)
+	a := attempt{e: &Engine{Resolvers: []string{dns.addr}}, landed: map[[2]string]propagation{
+		{one.DNS01TXTRecordName(), one.DNS01KeyAuthorization()}: slow,
+		{two.DNS01TXTRecordName(), two.DNS01KeyAuthorization()}: fast,
+	}}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := a.Wait(ctx, one); err != nil || time.Now().Before(slow.first) {
+		t.Fatalf("first lookup after %v: %v", time.Since(start), err)
+	}
+	if err := a.Wait(ctx, two); err != nil || time.Now().Before(fast.until) {
+		t.Fatalf("wait for second value: %v %v", time.Since(start), err)
+	}
+}
+
+func TestTXTDefaultWaitShortBudget(t *testing.T) {
+	dns := newTestDNS(t)
+	c := proto.Challenge{Identifier: proto.Identifier{Value: "example.org"}, KeyAuthorization: "one"}
+	name, value := c.DNS01TXTRecordName(), c.DNS01KeyAuthorization()
+	dns.set(func() { dns.txt[name] = []string{value} })
+	now := time.Now()
+	a := attempt{e: &Engine{Resolvers: []string{dns.addr}}, lastWrite: now, landed: map[[2]string]propagation{
+		{name, value}: propagationFor(now, 0, 5*time.Second),
+	}}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := a.Wait(ctx, c); err != nil {
+		t.Fatalf("already visible proof must not wait for the first poll: %v", err)
+	}
+}
+
+// The default wait starts with the last write. The first proof may become
+// visible after its own 90 seconds but still before the order's deadline.
+func TestTXTDefaultWaitAfterLastWrite(t *testing.T) {
+	s := newSite(t, 0)
+	o := s.ask("p1", "c1", false, "example.org", "example.net")
+	j, err := s.Jobs.ClaimKinds(t.Context(), time.Minute, []string{durablejobs.CertificateIssue})
+	if err != nil || j == nil {
+		t.Fatal(j, err)
+	}
+	one := proto.Challenge{Identifier: proto.Identifier{Value: "example.org"}, KeyAuthorization: "one"}
+	name, value := one.DNS01TXTRecordName(), one.DNS01KeyAuthorization()
+	const poll = 10 * time.Millisecond
+	a := attempt{e: s.Engine, o: o, j: j, landed: map[[2]string]propagation{
+		{name, value}: propagationFor(time.Now().Add(-100*time.Second), 0, poll),
+	}}
+	second := TXTValue{FQDN: "_acme-challenge.example.net", Value: "two"}
+	second.By = "who writes " + second.FQDN
+	if err := a.write(t.Context(), second, 0, poll); err != nil {
+		t.Fatal(err)
+	}
+	timer := time.AfterFunc(50*time.Millisecond, func() { s.dns.set(func() { s.dns.txt[name] = []string{value} }) })
+	defer timer.Stop()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := a.Wait(ctx, one); err != nil || !slices.Contains(s.dns.values(name), value) {
+		t.Fatalf("validation began before the first proof appeared: %v", err)
+	}
+}
+
+// A request whose response was lost could have been sent at the end of
+// its deadline. Advance the durable clocks, including across a job retry.
+func TestTXTProviderSettlement(t *testing.T) {
+	const name = "_acme-challenge.example.org"
+	const window = 5 * time.Minute
+	for _, add := range []bool{true, false} {
+		t.Run(map[bool]string{true: "late add", false: "late removal"}[add], func(t *testing.T) {
+			s := newSite(t, 0)
+			s.dns.settle = window
+			var calls atomic.Int32
+			s.dns.removal = func() { calls.Add(1) }
+			if add {
+				s.TXT = writerFunc{s.dns, func(context.Context) error { return context.DeadlineExceeded }}
+			} else {
+				s.dns.stuck = context.DeadlineExceeded
+			}
+			s.ask("p1", "c1", false, "example.org")
+			s.drain()
+			first := s.rows("c1")[0]
+			if len(first.TXT) != 1 {
+				t.Fatalf("missing pending value: %+v", first.TXT)
+			}
+			v := first.TXT[0]
+			if add && v.LandsUntil.Sub(*first.StartedAt) < addLimit+window || !add && v.RemovingUntil.Sub(*first.StartedAt) < dbLimit+window {
+				t.Errorf("short settlement window: %+v", v)
+			}
+			s.dns.set(func() { s.dns.stuck = nil })
+			for _, step := range []time.Duration{2 * time.Minute, 3*time.Minute + dbLimit/2} {
+				s.pass(step)
+				s.exec(`UPDATE durable_job SET next_at=clock_timestamp() WHERE key=$1`, first.ID)
+				s.drain()
+				left := s.rows("c1")[0].TXT
+				if len(left) != 1 || left[0].Tries != 0 || !add && calls.Load() != 1 {
+					t.Fatalf("before settlement: %d removal calls, journal %+v", calls.Load(), left)
+				}
+			}
+			s.dns.set(func() {
+				s.dns.txt[name] = []string{theirs}
+				if add {
+					s.dns.txt[name] = append(s.dns.txt[name], v.Value)
+				}
+			})
+			s.pass(2 * time.Minute)
+			s.drain()
+			if left := s.rows("c1")[0].TXT; len(left) != 0 || !slices.Equal(s.dns.values(name), []string{theirs}) {
+				t.Fatalf("after settlement: journal %+v, values %v", left, s.dns.values(name))
+			}
+		})
 	}
 }

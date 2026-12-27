@@ -353,13 +353,13 @@ func nodeTemplates(ctx context.Context, s RollSite, in *Installation, b *BOM) (m
 	if in.Spec.NodeImage.Mode != ImageBOM {
 		return in.Spec.NodeImage.Templates, nil
 	}
-	found, _, err := nodeImageTemplates(ctx, s, in, b.Kubernetes.NodeImage)
+	found, _, err := imageTemplates(ctx, s, in, b.Kubernetes.NodeImage, in.ClusterNodes())
 	return found, err
 }
 
-// nodeImageTemplates finds the template of image img on every node the cluster uses, as stage 2 does: an import
+// imageTemplates finds the template of image img on the requested nodes, as stage 2 does: an import
 // receipt of this provider, node and digest that finished and still has its template in the template pool.
-func nodeImageTemplates(ctx context.Context, s RollSite, in *Installation, img VMImage) (found map[string]int, missing []string, err error) {
+func imageTemplates(ctx context.Context, s RollSite, in *Installation, img VMImage, nodes []string) (found map[string]int, missing []string, err error) {
 	if s.Portal == nil || s.Imports == nil {
 		return nil, nil, errors.New("the installation's Proxmox provider or Template updates is not available")
 	}
@@ -368,7 +368,7 @@ func nodeImageTemplates(ctx context.Context, s RollSite, in *Installation, img V
 		return nil, nil, err
 	}
 	found = map[string]int{}
-	for _, node := range in.ClusterNodes() {
+	for _, node := range nodes {
 		recs, err := s.Imports.ByKey(ctx, in.ServiceID, node, img.Digest)
 		if err != nil {
 			return nil, nil, err
@@ -402,7 +402,7 @@ func ReadRoll(ctx context.Context, in *Installation, to *BOM, s RollSite) RollRe
 	}
 
 	img := to.Kubernetes.NodeImage
-	found, missing, err := nodeImageTemplates(ctx, s, in, img)
+	found, missing, err := imageTemplates(ctx, s, in, img, in.ClusterNodes())
 	if err != nil {
 		block(CodeNodeImageMissing, "whether the nodes hold a template of node image %s could not be read (%s); read the plan again", img.Tag, clip(err.Error()))
 	}

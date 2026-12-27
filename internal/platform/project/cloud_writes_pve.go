@@ -111,7 +111,10 @@ func (h *Handler) pveCreateServer(w http.ResponseWriter, r *http.Request, u *use
 	var saved *cloud.CloudResource
 	var err error
 	status := http.StatusOK
-	if h.serverJobs != nil {
+	if _, importing := data["import"]; importing {
+		status = http.StatusAccepted
+		saved, err = h.queueFileServer(r.Context(), u, proj, es, data)
+	} else if h.serverJobs != nil {
 		status = http.StatusAccepted
 		saved, err = h.pveQueueServer(r.Context(), u, proj, es, data)
 	} else {
@@ -478,18 +481,13 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	}
 	// A vnet whose zone has no DHCP (EVPN, VLAN): the platform allocates net0's address.
 	plan := &pveServerPlan{ReservationID: reservation, By: u.Sub, ByName: u.FullName()}
-	cidr, gateway, first, last, static, serr := ps.VnetStaticPoolFor(ctx, bridge, pveWantedSubnet(data))
-	if serr != nil {
-		return nil, nil, nil, upstreamErr(computeBackend, serr)
+	plan.Pool, err = h.serverIPPool(ctx, ps, bridge, pveWantedSubnet(data))
+	if err != nil {
+		return nil, nil, nil, err
 	}
+	static := plan.Pool != nil
 	if ap != nil && !static {
 		return nil, nil, nil, httpx.BadRequest("A load balancer needs a network whose addresses the platform assigns (a network without DHCP)")
-	}
-	if static {
-		if h.publicIPs == nil {
-			return nil, nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "IP allocation service not configured")
-		}
-		plan.Pool = &externalservice.PVEPublicNetwork{ID: bridge, CIDR: cidr, Gateway: gateway, Ranges: []string{first + "-" + last}}
 	}
 	// User-data, vendor-data or instance metadata need the platform's own seed.
 	userData := strAny(data["userData"])
@@ -550,6 +548,20 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	}
 	planned = true
 	return plan, ps, releaseQuota, nil
+}
+
+func (h *Handler) serverIPPool(ctx context.Context, ps *pve.Service, bridge, subnet string) (*externalservice.PVEPublicNetwork, error) {
+	cidr, gateway, first, last, static, err := ps.VnetStaticPoolFor(ctx, bridge, subnet)
+	if err != nil {
+		return nil, upstreamErr(computeBackend, err)
+	}
+	if !static {
+		return nil, nil
+	}
+	if h.publicIPs == nil {
+		return nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "IP allocation service not configured")
+	}
+	return &externalservice.PVEPublicNetwork{ID: bridge, CIDR: cidr, Gateway: gateway, Ranges: []string{first + "-" + last}}, nil
 }
 
 // pveRunPlan builds the planned server: the clone and all that follows, minutes. What it allocated for a server that

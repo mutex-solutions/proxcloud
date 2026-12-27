@@ -1,12 +1,13 @@
 // Package registryfront stands in front of the platform's container registry (Zot), in the same pod
-// (cmd/sandbox-proxy, registry-front). Every image is <project id>/<name>. The front does what Zot cannot: it holds each
+// (cmd/sandbox-proxy, registry-front). Images use <project id>/<name> or t/<project id>/<template id>. The front holds each
 // project's quota byte by byte, keeps free space on the volume, and keeps customers from what the portal owns. It also
 // holds the border between projects by itself, from the path and the portal's pass alone: a mistake in Zot is not enough
 // for one project to read the images of another.
 //
-//	GET /token   the login goes to the portal's token service, which answers a pass (5 minutes)
-//	/v2/...      the distribution API, to Zot, for what the pass names
-//	GET /usage   what each project has on the volume, for the portal
+//	GET /token     the login goes to the portal's token service, which answers a pass (5 minutes)
+//	/v2/...        the distribution API, to Zot, for what the pass names
+//	GET /usage     what each project has on the volume, for the portal
+//	GET /activity  pushes and pulls since the last poll, for the portal
 //
 // Without a pass everything but /token is the 401 that starts the login.
 package registryfront
@@ -15,6 +16,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +24,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/http/httputil"
 	"net/url"
 	"path/filepath"
@@ -30,6 +33,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/registry"
 )
 
 // TokenRoute is the portal's token service, below its address.
@@ -42,6 +47,10 @@ const (
 	pinPrefix     = "proxcloud-"
 
 	tokenRequests = 32 // open to the portal at a time
+
+	maxManifest  = 4 << 20  // Zot refuses larger manifests
+	manifestRoom = 64 << 20 // bodies being read, queued or sent, across all projects
+	pinRoom      = 16 << 20 // keep room for the portal even when customers fill theirs
 
 	tokenWait  = 15 * time.Second // for a place among the token requests, and then for the portal
 	uploadWait = 10 * time.Minute // for the first walk and a place among the project's writes
@@ -64,11 +73,14 @@ type Config struct {
 // Front is the handler. Run has to run beside it.
 type Front struct {
 	Config
-	zot       *url.URL
-	transport *http.Transport // to Zot
-	portal    *http.Client
-	asking    chan struct{} // one place for each open token request to the portal
-	ledger    *ledger
+	zot           *url.URL
+	transport     *http.Transport // to Zot
+	portal        *http.Client
+	asking        chan struct{} // one place for each open token request to the portal
+	ledger        *ledger
+	activity      *activity
+	manifestBytes atomic.Int64
+	pinBytes      atomic.Int64
 }
 
 // New checks c and makes the front.
@@ -92,8 +104,9 @@ func New(c Config) (*Front, error) {
 			MaxIdleConnsPerHost: 64, IdleConnTimeout: time.Minute},
 		portal: &http.Client{Timeout: tokenWait,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		asking: make(chan struct{}, tokenRequests),
-		ledger: newLedger(c.Storage, c.UploadsPerProject, c.Log)}, nil
+		asking:   make(chan struct{}, tokenRequests),
+		ledger:   newLedger(c.Storage, c.UploadsPerProject, c.Log),
+		activity: newActivity()}, nil
 }
 
 // Run measures the volume until ctx ends. No upload is taken before the first measurement; pulls do not wait for it.
@@ -130,6 +143,7 @@ var routeRe = regexp.MustCompile(`^/v2/((?:` + namePart + `/)*` + namePart + `)/
 type route struct {
 	name, kind, ref string
 	action          string // what the pass has to name
+	template        bool
 }
 
 const (
@@ -192,30 +206,84 @@ func (f *Front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/usage" && r.Method == http.MethodGet && portal:
 		f.usage(w)
 		return
-	case r.URL.Path == "/usage":
+	case r.URL.Path == "/activity" && r.Method == http.MethodGet && portal:
+		f.activity.send(w, r.URL.Query().Get("ack"))
+		return
+	case r.URL.Path == "/usage" || r.URL.Path == "/activity":
 		f.challenge(w, route{})
 		return
 	case !known:
 		refuse(w, http.StatusNotFound, "UNSUPPORTED", "this registry does not serve this path")
 		return
 	case rt.kind == kindBase:
-		f.forward(w, r, token, nil)
+		f.forward(w, r, token, rt, p.Portal.Kind, nil)
 		return
 	}
 	id, rest, _ := strings.Cut(rt.name, "/")
+	rt.template = id == "t"
+	if rt.template {
+		id, rest, _ = strings.Cut(rest, "/")
+		if !registry.TemplateRepo(id, rt.name) {
+			refuse(w, http.StatusNotFound, "NAME_UNKNOWN", "this is not a sandbox template repository")
+			return
+		}
+		if !p.allowsTemplate(rt.action) {
+			refuse(w, http.StatusForbidden, "DENIED", "this login may not perform this action on sandbox templates")
+			return
+		}
+	} else if p.Portal.Kind == registry.KindSandbox {
+		refuse(w, http.StatusForbidden, "DENIED", "this login may only pull sandbox templates")
+		return
+	}
 	if !p.allows(rt.name, rt.action) || (!portal && (id == "" || id != p.Portal.Project)) {
 		f.challenge(w, rt)
 		return
 	}
-	if rt.action != "push" {
-		f.forward(w, r, token, nil)
+	if rt.action == "pull" {
+		f.forward(w, r, token, rt, p.Portal.Kind, nil)
 		return
 	}
-	if why := notYours(p, rt, rest); why != "" {
-		refuse(w, http.StatusForbidden, "DENIED", why)
+	if rt.action == "push" {
+		if why := notYours(p, rt, rest); why != "" {
+			refuse(w, http.StatusForbidden, "DENIED", why)
+			return
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), uploadWait)
+	defer cancel()
+	if rt.kind == "manifests" {
+		if rt.action == "delete" && !portal {
+			f.challenge(w, rt)
+			return
+		}
+		if r.ContentLength != 0 {
+			size := r.ContentLength
+			if size < 0 || size > maxManifest {
+				size = maxManifest
+			}
+			used, limit := &f.manifestBytes, int64(manifestRoom)
+			if portal {
+				used, limit = &f.pinBytes, pinRoom
+			}
+			defer used.Add(-size)
+			if used.Add(size) > limit {
+				busy(w, "too many manifests are waiting, try again")
+				return
+			}
+		}
+		if portal {
+			r = r.WithContext(r.Context())
+			if _, ok := readManifest(w, r, nil); ok {
+				f.writeManifest(ctx, w, r, token, rt, p, nil)
+			}
+			return
+		}
+	}
+	if rt.action == "push" && !portal {
+		f.upload(ctx, w, r, token, rt, p, id)
 		return
 	}
-	f.upload(w, r, token, rt, p, id)
+	f.forward(w, r, token, rt, p.Portal.Kind, nil)
 }
 
 // notYours is why a pass that may push here may not write this all the same: the path or the tag is the portal's, or
@@ -242,26 +310,53 @@ func notYours(p *pass, rt route, rest string) string {
 // upload lets a write pass as far as the quota and the volume have room for it. What the portal writes itself (the
 // second tag of an image a deployment needs) always passes: it adds no data, and without it the clean-up could take a
 // running image.
-func (f *Front) upload(w http.ResponseWriter, r *http.Request, token string, rt route, p *pass, id string) {
-	if p.Portal.Kind == kindPortal {
-		f.forward(w, r, token, nil)
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), uploadWait)
-	defer cancel()
+func (f *Front) upload(ctx context.Context, w http.ResponseWriter, r *http.Request, token string, rt route, p *pass, id string) {
+	r = r.WithContext(r.Context()) // a copy: the server looks at its own to see whether the client still sends
+	manifest := rt.kind == "manifests"
+	var body []byte
+	buffered := false
 	select {
 	case <-f.ledger.measured:
-	case <-ctx.Done():
-		busy(w, "the registry has just started and is still counting what is stored, try again")
-		return
+	default:
+		// Even before the first count, read to EOF so a disconnect cancels
+		// the wait. Charge the exact length once the count is available.
+		if manifest {
+			body, buffered = readManifest(w, r, nil)
+			if !buffered {
+				return
+			}
+		}
+		select {
+		case <-f.ledger.measured:
+		case <-ctx.Done():
+			busy(w, "the registry has just started and is still counting what is stored, try again")
+			return
+		}
 	}
-	free, err := f.ledger.place(ctx, id)
-	if err != nil {
-		busy(w, "too many uploads of this project are running, try again")
-		return
+	if manifest && rt.template {
+		if !buffered {
+			body, buffered = readManifest(w, r, nil)
+			if !buffered {
+				return
+			}
+		}
+		unlock := f.lockManifest(ctx, w, rt, id)
+		if unlock == nil {
+			return
+		}
+		defer unlock()
+		// An existing tag needs no space. Keep the lock through any new write.
+		if !f.checkTemplateTag(ctx, w, r.URL.Path, token, rt, body) {
+			return
+		}
+	} else if !manifest {
+		free, err := f.ledger.place(ctx, id)
+		if err != nil {
+			busy(w, "too many uploads of this project are running, try again")
+			return
+		}
+		defer free()
 	}
-	defer free()
-	r = r.WithContext(r.Context()) // a copy: the server looks at its own to see whether the client still sends
 
 	// What it costs is known before anything is sent, but for the length of a body that does not say it.
 	var running write
@@ -323,9 +418,181 @@ func (f *Front) upload(w http.ResponseWriter, r *http.Request, token string, rt 
 		}
 		return ""
 	}}
-	defer func() { f.ledger.end(id, &running, m.answered) }() // also when the client is gone, which is a panic
+	defer func() { // also when the client is gone, which is a panic
+		if manifest && !m.connected.Load() {
+			running.left = running.charged // nothing reached Zot, not even the repository
+		}
+		f.ledger.end(id, &running, m.answered)
+	}()
+	if manifest {
+		if !buffered {
+			if _, ok := readManifest(w, r, m); !ok {
+				return
+			}
+		}
+		running.left = 0
+		f.writeManifest(ctx, w, r, token, rt, p, m)
+		return
+	}
 	r.Body = m
-	f.forward(w, r, token, m)
+	f.forward(w, r, token, rt, p.Portal.Kind, m)
+}
+
+// HTTP/1.1 only watches for a disconnect once the handler has read the body.
+// Neither a slow client nor a queued writer should hold the repository.
+func readManifest(w http.ResponseWriter, r *http.Request, m *meter) ([]byte, bool) {
+	if r.ContentLength == 0 {
+		return nil, true
+	}
+	if m == nil {
+		m = &meter{ReadCloser: r.Body, ctl: http.NewResponseController(w)}
+	}
+	var data []byte
+	var err error
+	if r.ContentLength < 0 {
+		data, err = io.ReadAll(io.LimitReader(m, maxManifest+1))
+	} else if r.ContentLength <= maxManifest {
+		data = make([]byte, r.ContentLength)
+		_, err = io.ReadFull(m, data)
+	}
+	_ = m.ctl.SetReadDeadline(time.Time{})
+	switch {
+	case r.ContentLength > maxManifest || len(data) > maxManifest:
+		refuse(w, http.StatusRequestEntityTooLarge, "MANIFEST_INVALID", "a manifest may be at most 4 MiB")
+	case errors.Is(err, errRefused):
+		refuse(w, http.StatusForbidden, "DENIED", *m.refused.Load())
+	case err != nil:
+		refuse(w, http.StatusBadGateway, "UNKNOWN", "could not read the manifest, try again")
+	default:
+		r.Body = io.NopCloser(bytes.NewReader(data))
+		r.ContentLength, r.TransferEncoding = int64(len(data)), nil
+		return data, true
+	}
+	return nil, false
+}
+
+// A portal pin has 20 seconds for the whole request.
+var manifestWait = 15 * time.Second
+
+// lockManifest takes the repository and, for a customer write, a project upload place.
+func (f *Front) lockManifest(ctx context.Context, w http.ResponseWriter, rt route, id string) func() {
+	var stopWaiting context.CancelFunc
+	for ctx.Err() == nil {
+		var free func()
+		if id != "" { // the portal's pin and delete need no project place
+			var err error
+			free, err = f.ledger.place(ctx, id)
+			if err != nil {
+				busy(w, "too many uploads of this project are running, try again")
+				return nil
+			}
+			if !rt.template { // templates check space after checking the tag
+				// Quota is reserved, but the volume can fill while a layer runs.
+				_, _, share := f.ledger.space()
+				if share < runFree || share < openFree && !f.ledger.pushing(id, rt.name) {
+					free()
+					refuse(w, http.StatusForbidden, "DENIED", volumeSentence)
+					return nil
+				}
+			}
+		}
+		unlock, wait := f.activity.tryLock(rt.name)
+		if unlock != nil {
+			release := func() {
+				unlock()
+				if free != nil {
+					free()
+				}
+			}
+			if ctx.Err() == nil { // the lock can become available just as the wait expires
+				return release
+			}
+			release()
+			break
+		}
+		if free != nil {
+			free()
+		}
+		if stopWaiting == nil { // one deadline from the first conflict, including the next project place
+			ctx, stopWaiting = context.WithTimeout(ctx, manifestWait)
+			defer stopWaiting()
+		}
+		select {
+		case <-wait:
+		case <-ctx.Done():
+		}
+	}
+	busy(w, "another manifest write is still running, try again")
+	return nil
+}
+
+func (f *Front) writeManifest(ctx context.Context, w http.ResponseWriter, r *http.Request, token string, rt route, p *pass, m *meter) {
+	if m == nil || !rt.template { // a template push already holds the lock
+		id := ""
+		if m != nil {
+			id = p.Portal.Project
+		}
+		unlock := f.lockManifest(ctx, w, rt, id)
+		if unlock == nil {
+			return
+		}
+		defer unlock()
+	}
+	if rt.action == "delete" {
+		if code := f.checkDelete(r, rt, token); code != 0 {
+			w.WriteHeader(code)
+			return
+		}
+	}
+	if r.Context().Err() != nil {
+		return
+	}
+	// A client can leave after Zot has the body. Wait for the write's
+	// answer (and note it) before letting another writer in.
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), uploadWait)
+	defer cancel()
+	if m != nil {
+		writeCtx = httptrace.WithClientTrace(writeCtx, &httptrace.ClientTrace{
+			GotConn: func(httptrace.GotConnInfo) { m.connected.Store(true) },
+		})
+	}
+	f.forward(w, r.WithContext(writeCtx), token, rt, p.Portal.Kind, m)
+}
+
+// checkTemplateTag runs under the repository's write lock, held until Zot answers the PUT.
+func (f *Front) checkTemplateTag(ctx context.Context, w http.ResponseWriter, path, token string, rt route, body []byte) bool {
+	ctx, cancel := context.WithTimeout(ctx, manifestWait)
+	defer cancel()
+	u := url.URL{Scheme: f.zot.Scheme, Host: f.zot.Host, Path: path}
+	q, err := http.NewRequestWithContext(ctx, http.MethodHead, u.String(), nil)
+	if err == nil {
+		q.Host = f.Host
+		q.Header.Set("Authorization", "Bearer "+token)
+		q.Header.Set("Accept", "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, "+
+			"application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json")
+		res, err := f.transport.RoundTrip(q)
+		if err == nil {
+			defer func() { _ = res.Body.Close() }()
+			if res.StatusCode == http.StatusNotFound {
+				return true
+			}
+			old := res.Header.Get("Docker-Content-Digest")
+			if res.StatusCode == http.StatusOK && manifestDigest.MatchString(old) {
+				if old == fmt.Sprintf("sha256:%x", sha256.Sum256(body)) {
+					f.activity.record(rt, old)
+					w.Header().Set("Docker-Content-Digest", old)
+					w.Header().Set("Location", strings.TrimSuffix(path, rt.ref)+old)
+					w.Header().Set("Docker-Distribution-Api-Version", "registry/2.0")
+					w.WriteHeader(http.StatusCreated)
+					return false
+				}
+				refuse(w, http.StatusConflict, "MANIFEST_INVALID", "an existing sandbox template tag cannot be overwritten")
+				return false
+			}
+		}
+	}
+	refuse(w, http.StatusBadGateway, "UNKNOWN", "could not check the sandbox template tag, try again")
+	return false
 }
 
 // Docker prints the sentence of a 4xx, and of a 5xx the status only, so a full volume is not a 507.
@@ -357,7 +624,8 @@ type meter struct {
 	take    func(n int) string // counts n bytes, or says why not
 	refused atomic.Pointer[string]
 
-	answered bool // by Zot, in whatever way
+	connected atomic.Bool // a buffered manifest may have reached Zot, even without an answer
+	answered  bool        // by Zot, in whatever way
 }
 
 var errRefused = errors.New("upload refused")
@@ -365,7 +633,7 @@ var errRefused = errors.New("upload refused")
 func (m *meter) Read(b []byte) (int, error) {
 	_ = m.ctl.SetReadDeadline(time.Now().Add(stall)) // a client that hangs would hold the project's place
 	n, err := m.ReadCloser.Read(b)
-	if n > 0 {
+	if n > 0 && m.take != nil {
 		if why := m.take(n); why != "" {
 			m.refused.Store(&why)
 			return 0, errRefused
@@ -401,19 +669,31 @@ func (s steady) Write(b []byte) (int, error) {
 var query = []string{"digest", "digest-algorithm", "n", "last", "artifactType"}
 
 // forward hands the request to Zot: the path that was read, the queries above, and the pass that was checked.
-func (f *Front) forward(w http.ResponseWriter, r *http.Request, token string, m *meter) {
+func (f *Front) forward(w http.ResponseWriter, r *http.Request, token string, rt route, kind string, m *meter) {
+	manifest := rt.kind == "manifests"
 	(&httputil.ReverseProxy{Transport: f.transport, Rewrite: func(pr *httputil.ProxyRequest) {
 		in, out := pr.In.URL.Query(), url.Values{}
-		for _, k := range query {
-			if in.Has(k) && (k != "digest" || pr.In.Method != http.MethodPost) {
-				out.Set(k, in.Get(k))
+		if !(rt.template && manifest && rt.action == "push") { // the template tag check uses the canonical SHA-256 of the body
+			for _, k := range query {
+				if in.Has(k) && (k != "digest" || pr.In.Method != http.MethodPost) {
+					out.Set(k, in.Get(k))
+				}
 			}
 		}
 		pr.Out.URL = &url.URL{Scheme: f.zot.Scheme, Host: f.zot.Host, Path: pr.In.URL.Path, RawQuery: out.Encode()}
 		pr.Out.Host = f.Host
 		pr.Out.Header.Set("Authorization", "Bearer "+token)
 		pr.Out.Header.Del("Cookie")
-	}, ModifyResponse: func(*http.Response) error {
+		if manifest && rt.action == "delete" {
+			pr.Out.Header.Del("If-Match")
+			pr.Out.Header.Del("Seen")
+			pr.Out.Header.Del("Not-Pulled")
+		}
+	}, ModifyResponse: func(res *http.Response) error {
+		if manifest && res.StatusCode >= 200 && res.StatusCode < 300 &&
+			(rt.action == "push" || rt.action == "pull" && kind != kindPortal && kind != "mirror") {
+			f.activity.record(rt, res.Header.Get("Docker-Content-Digest"))
+		}
 		if m != nil {
 			m.answered = true
 		}
@@ -424,6 +704,9 @@ func (f *Front) forward(w http.ResponseWriter, r *http.Request, token string, m 
 				refuse(w, http.StatusForbidden, "DENIED", *why)
 				return
 			}
+		}
+		if manifest && rt.action == "push" { // Zot may have written it without answering
+			f.activity.record(rt, "")
 		}
 		if r.Context().Err() == nil {
 			f.Log.Error("registry-front: Zot did not answer", "method", r.Method, "path", r.URL.Path, "err", err)
@@ -448,6 +731,7 @@ const badLogin = "unknown, revoked or expired registry token"
 var (
 	tokenRe    = regexp.MustCompile(`^pcr_[0-9a-f]{40}$`)
 	functionRe = regexp.MustCompile(`^fn\.fn-[0-9a-f]{16}$`)
+	sandboxRe  = regexp.MustCompile(`^sbx-[a-z0-9]{1,40}$`)
 	derivedRe  = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 )
 
@@ -462,7 +746,7 @@ func (f *Front) token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, secret, _ := r.BasicAuth()
-	if !tokenRe.MatchString(secret) && !(functionRe.MatchString(user) && derivedRe.MatchString(secret)) {
+	if !tokenRe.MatchString(secret) && !((functionRe.MatchString(user) || sandboxRe.MatchString(user)) && derivedRe.MatchString(secret)) {
 		w.Header().Set("WWW-Authenticate", `Basic realm="registry"`)
 		refuse(w, http.StatusUnauthorized, "UNAUTHORIZED", badLogin)
 		return

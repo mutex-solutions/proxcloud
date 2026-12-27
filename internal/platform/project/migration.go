@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,11 +18,13 @@ import (
 )
 
 type MigrationRequest struct {
-	ServiceID string   `json:"serviceId"`
-	ProjectID string   `json:"projectId"`
-	Node      string   `json:"node"`
-	Storage   string   `json:"storage"`
-	Disks     []string `json:"disks"`
+	ServiceID string            `json:"serviceId"`
+	ProjectID string            `json:"projectId"`
+	Node      string            `json:"node"`
+	Storage   string            `json:"storage"`
+	Firmware  string            `json:"firmware,omitempty"`
+	Disks     []string          `json:"disks"`
+	Network   *MigrationNetwork `json:"network,omitempty"`
 }
 
 type Migration struct {
@@ -30,36 +33,57 @@ type Migration struct {
 	ProjectID string          `json:"projectId"`
 	Node      string          `json:"node"`
 	Storage   string          `json:"storage"`
+	Firmware  string          `json:"firmware"`
 	Disks     []migrationDisk `json:"disks"`
 	VM        pve.StagedVM    `json:"vm"`
+	Repair    migrationRepair `json:"repair"`
 	State     string          `json:"state"`
 	Reason    string          `json:"reason,omitempty"`
 	Revision  int64           `json:"revision"`
 	JobID     string          `json:"jobId"`
 	Retry     bool            `json:"retry,omitempty"`
 	WasReady  bool            `json:"wasReady"`
+	Target    *GoLiveRequest  `json:"target,omitempty"`
+	VCPUs     int             `json:"vcpus,omitempty"`
+	RAMMb     int             `json:"ramMb,omitempty"`
+	Address   *PublicIP       `json:"address,omitempty"`
+	ServerID  string          `json:"serverId,omitempty"`
+	Customer  *fileServer     `json:"customer,omitempty"`
 	CreatedAt time.Time       `json:"createdAt"`
 	UpdatedAt time.Time       `json:"updatedAt"`
+
+	// List only: project and provider status do not change the copy or its revision.
+	ProjectInactive  bool `json:"projectInactive,omitempty"`
+	ProviderDisabled bool `json:"providerDisabled,omitempty"`
 }
 
 type migrationDisk struct {
 	pve.StagingCopy
-	CTime    int64     `json:"ctime"`
-	UPID     pve.UPID  `json:"upid,omitempty"`
-	Result   string    `json:"result,omitempty"`
-	CopiedAt time.Time `json:"copiedAt,omitzero"`
+	UploadTask pve.UPID  `json:"uploadTask,omitempty"`
+	Uploading  bool      `json:"uploading,omitempty"`
+	CTime      int64     `json:"ctime"`
+	UPID       pve.UPID  `json:"upid,omitempty"`
+	Result     string    `json:"result,omitempty"`
+	CopiedAt   time.Time `json:"copiedAt,omitzero"`
 }
 
 func (m *Migration) diskGiB() int {
 	n := 0
 	for _, d := range m.Disks {
-		n += gibUp(d.Bytes)
+		// A store may round an import up across a GiB boundary.
+		n += gibUp(max(d.Bytes, m.VM.DiskBytes(d.Slot)))
+		if d.EFI {
+			n++ // The variables disk rounds up separately.
+		}
 	}
 	return n
 }
 
 // Only file volumes, never an arbitrary Proxmox volume or a path on the node.
 var importVolume = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9._-]*:import/[a-zA-Z0-9_][a-zA-Z0-9_.-]*\.(raw|qcow2|vmdk)$`)
+
+// Only this reserved, generated namespace belongs to customer uploads.
+var customerVolume = regexp.MustCompile(`:import/pc-customer-[0-9a-f]{24}-([0-9]|1[0-5])\.(qcow2|vmdk)$`)
 var migrationStore = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9._-]*$`)
 var errMigrationSource = errors.New("The import file is missing, has changed or is not a supported disk")
 
@@ -100,7 +124,7 @@ func (m *Migration) verifySource(ctx context.Context, src migrationSource, d mig
 }
 
 func (r *Repo) checkNoMigration(ctx context.Context, id string) error {
-	open, err := r.col.DB().C("pveMigration").Exists(ctx, pgdoc.M{"projectId": id, "state": pgdoc.M{"$ne": "cancelled"}})
+	open, err := r.col.DB().C("pveMigration").Exists(ctx, pgdoc.M{"projectId": id, "state": pgdoc.M{"$nin": []string{"cancelled", "live"}}})
 	if open {
 		return httpx.NewError(409, 409, "Cancel the project's migrations before deleting it")
 	}
@@ -121,7 +145,7 @@ func (h *Handler) migrationProject(ctx context.Context, m *Migration) (*Project,
 func (h *Handler) migrationProvider(ctx context.Context, m *Migration) (*externalservice.ExternalService, *pve.Service, error) {
 	es, err := h.esSvc.Get(ctx, m.ServiceID)
 	// Cleanup still needs the connection. A retry returns to checking first.
-	if err != nil || !es.IsProxmox() || (es.IsDisabled() && m.State != "cancelling") || h.pveFor == nil {
+	if err != nil || !es.IsProxmox() || (es.IsDisabled() && m.State != "cancelling" && m.ServerID == "") || h.pveFor == nil {
 		return nil, nil, httpx.BadRequest("Choose an enabled Proxmox provider")
 	}
 	ps, err := h.pveFor(es)
@@ -133,18 +157,25 @@ func (h *Handler) CreateMigration(ctx context.Context, req MigrationRequest) (*M
 		return nil, httpx.BadRequest("Choose a project, provider, node, storage and 1 to 16 disks")
 	}
 	for i, vol := range req.Disks {
-		if !importVolume.MatchString(vol) || slices.Contains(req.Disks[:i], vol) {
+		if !importVolume.MatchString(vol) || customerVolume.MatchString(vol) || slices.Contains(req.Disks[:i], vol) {
 			return nil, httpx.BadRequest("Choose distinct raw, qcow2 or vmdk import files")
 		}
 	}
 	m := &Migration{ID: pgdoc.NewID(), ProjectID: req.ProjectID, ServiceID: req.ServiceID, Node: req.Node, Storage: req.Storage, State: "checking", Revision: 1, CreatedAt: time.Now().UTC()}
-	m.UpdatedAt = m.CreatedAt
+	m.UpdatedAt, m.Firmware = m.CreatedAt, req.Firmware
+	m.defaults()
+	if m.Firmware != "bios" && m.Firmware != "uefi" {
+		return nil, httpx.BadRequest("Choose bios or uefi for the guest firmware")
+	}
 	proj, err := h.migrationProject(ctx, m)
 	if err != nil {
 		return nil, err
 	}
 	es, ps, err := h.migrationProvider(ctx, m)
 	if err != nil {
+		return nil, err
+	}
+	if err := m.planRepair(es, req.Network); err != nil {
 		return nil, err
 	}
 	stores, err := ps.C.NodeStorages(ctx, m.Node)
@@ -168,7 +199,7 @@ func (h *Handler) CreateMigration(ctx context.Context, req MigrationRequest) (*M
 		if err != nil {
 			return nil, httpx.BadRequest(errMigrationSource.Error())
 		}
-		d := pve.StagingCopy{Source: vol, Storage: m.Storage, Slot: fmt.Sprintf("virtio%d", i), Bytes: size}
+		d := pve.StagingCopy{Source: vol, Storage: m.Storage, Slot: fmt.Sprintf("virtio%d", i), Bytes: size, EFI: i == 0 && m.Firmware == "uefi"}
 		m.Disks = append(m.Disks, migrationDisk{StagingCopy: d, CTime: ctime})
 	}
 	// Warm the same collections as a server create before the quota transaction.
@@ -205,15 +236,61 @@ func (h *Handler) CreateMigration(ctx context.Context, req MigrationRequest) (*M
 // A single active job. Ready and attention have no worker. An operator action
 // there queues a new acquisition in the same transaction as the new revision.
 func (h *Handler) queueMigration(ctx context.Context, m *Migration) error {
-	id, err := h.serverJobs.EnqueueTx(ctx, durablejobs.Migration, fmt.Sprintf("%s:%d", m.ID, m.Revision), []byte(`{}`), 20)
+	kind := durablejobs.Migration
+	if m.Customer != nil {
+		kind = durablejobs.ServerImport
+	}
+	id, err := h.serverJobs.EnqueueTx(ctx, kind, fmt.Sprintf("%s:%d", m.ID, m.Revision), []byte(`{}`), 20)
 	m.JobID = id
 	return err
+}
+
+// Older records have neither field. Never infer a plan from today's provider.
+func (m *Migration) defaults() {
+	if m.Firmware == "" {
+		m.Firmware = "bios"
+	}
+	if m.Repair.ISO == "" && m.Repair.Status == "" {
+		m.Repair.Status = "skipped"
+	}
 }
 
 func (h *Handler) Migrations(ctx context.Context) ([]Migration, error) {
 	rows := []Migration{}
 	err := h.migrations.Find(ctx, nil, &rows, pgdoc.Sort(pgdoc.Desc("createdAt")))
-	return rows, err
+	projectEnabled, providerDisabled := map[string]bool{}, map[string]bool{}
+	for i := range rows {
+		rows[i].defaults()
+		if rows[i].State == "ready" {
+			projectEnabled[rows[i].ProjectID] = false
+			providerDisabled[rows[i].ServiceID] = false
+		}
+	}
+	if err != nil || len(projectEnabled) == 0 {
+		return rows, err
+	}
+	// Migration operators need not have permission to list projects.
+	var projects []Project
+	filter := pgdoc.M{"_id": pgdoc.M{"$in": slices.Collect(maps.Keys(projectEnabled))}}
+	if err := h.svc.repo.col.Find(ctx, filter, &projects); err != nil {
+		return nil, err
+	}
+	for i := range projects {
+		projectEnabled[projects[i].ID] = projects[i].IsEnabled()
+	}
+	var providers []externalservice.ExternalService
+	filter = pgdoc.M{"_id": pgdoc.M{"$in": slices.Collect(maps.Keys(providerDisabled))}, "status": externalservice.StatusDisabled}
+	if err := h.migrations.DB().C("externalService").Find(ctx, filter, &providers); err != nil {
+		return nil, err
+	}
+	for i := range providers {
+		providerDisabled[providers[i].ID] = true
+	}
+	for i := range rows {
+		rows[i].ProjectInactive = rows[i].State == "ready" && !projectEnabled[rows[i].ProjectID]
+		rows[i].ProviderDisabled = rows[i].State == "ready" && providerDisabled[rows[i].ServiceID]
+	}
+	return rows, nil
 }
 
 func (h *Handler) Migration(ctx context.Context, id string) (*Migration, error) {
@@ -222,6 +299,7 @@ func (h *Handler) Migration(ctx context.Context, id string) (*Migration, error) 
 	if err == nil && !ok {
 		err = httpx.NotFound("Migration not found")
 	}
+	m.defaults()
 	return &m, err
 }
 
@@ -237,8 +315,10 @@ func (h *Handler) MigrationAction(ctx context.Context, id string, revision int64
 		if !ok {
 			return httpx.NotFound("Migration not found")
 		}
+		m.defaults()
 		idle := m.State == "ready" || m.State == "attention"
-		if m.Revision != revision || (!idle && m.State != "checking" && m.State != "copying") ||
+		if (m.Customer != nil && retry) || m.Revision != revision || m.ServerID != "" || (m.VM.Task.Action == "start" && m.State != "ready") ||
+			(!idle && m.State != "checking" && m.State != "copying" && m.State != "repairing") ||
 			(retry && (m.State != "attention" || m.WasReady)) || (idle && m.unresolved() && m.VM.Task.UPID == "") {
 			return httpx.NewError(409, 409, "This action does not match the migration or its revision")
 		}

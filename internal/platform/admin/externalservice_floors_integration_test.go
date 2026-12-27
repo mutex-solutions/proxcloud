@@ -150,16 +150,113 @@ func TestProviderSaveKeepsWhatARunWrote(t *testing.T) {
 	}
 	r := chi.NewRouter()
 	r.Put("/service/{id}", h.externalServiceUpdate)
-	put := func(id string, body io.Reader) map[string]any {
-		t.Helper()
+	send := func(ctx context.Context, id string, body io.Reader) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/service/"+id, body).WithContext(httpx.WithRC(ctx, &httpx.RequestContext{SigV4KeyID: "pk-test"})))
+		return w
+	}
+	put := func(id string, body io.Reader) map[string]any {
+		t.Helper()
+		w := send(ctx, id, body)
 		doc, err := h.repo.FindDoc(ctx, externalServiceCollection, id)
 		if w.Code != http.StatusOK || err != nil {
 			t.Fatalf("save of %s: %d %s, %v", id, w.Code, w.Body, err)
 		}
 		return doc["config"].(map[string]any)
 	}
+	t.Run("stale sandbox catalog", func(t *testing.T) {
+		const original = `{"base":{"image":"old","cpu":1}}`
+		const updated = `{"base":{"image":"new","startCmd":"start"},"custom":{"image":"mine"}}`
+		const draft = `{"expectedSandboxTemplates":` + original + `,"config":{"sandbox":{"templates":{"base":{"image":"old","cpu":1},"browser":{"image":"release"}}}}}`
+		for _, during := range []bool{false, true} {
+			id := fmt.Sprintf("sandbox-%t", during)
+			if err := h.repo.InsertDocKeepID(ctx, externalServiceCollection, pgdoc.M{"_id": id, "status": "DISABLED", "config": pgdoc.M{"provider": "sandbox"}}); err != nil {
+				t.Fatal(err)
+			}
+			put(id, strings.NewReader(`{"config":{"sandbox":{"templates":`+original+`}}}`))
+			edit := func() {
+				put(id, strings.NewReader(`{"expectedSandboxTemplates":`+original+`,"config":{"sandbox":{"templates":`+updated+`}}}`))
+			}
+			var body io.Reader = strings.NewReader(draft)
+			if during { // after the API read the row, before it locked it
+				body = io.MultiReader(readerFunc(func([]byte) (int, error) { edit(); return 0, io.EOF }), body)
+			} else { // after the page loaded, before the save
+				edit()
+			}
+			w := send(ctx, id, body)
+			doc, err := h.repo.FindDoc(ctx, externalServiceCollection, id)
+			if err != nil || w.Code != http.StatusConflict || asJSON(doc["config"].(pgdoc.M)["sandbox"].(pgdoc.M)["templates"]) != updated {
+				t.Errorf("during save=%t: %d %s, stored %v, %v", during, w.Code, w.Body, doc, err)
+			}
+		}
+	})
+	t.Run("sandbox catalog across switch-off", func(t *testing.T) {
+		const original = `{"base":{"image":"mine","startCmd":"start"}}`
+		const appended = `{"base":{"image":"mine","startCmd":"start"},"browser":{"image":"release"}}`
+		const draft = `{"expectedSandboxTemplates":` + original + `,"config":{"sandbox":{"templates":` + appended + `}}}`
+		at := time.Now().UTC().Truncate(time.Second)
+		for _, when := range []string{"before PUT", "during PUT", "during credential edit", "while PUT holds the row"} {
+			id := "off-" + strings.ReplaceAll(when, " ", "-")
+			if err := h.repo.InsertDocKeepID(ctx, externalServiceCollection, pgdoc.M{"_id": id, "status": "DISABLED",
+				"config": pgdoc.M{"provider": "sandbox", platformlife.ProviderMarker: id},
+				"secret": pgdoc.M{"kubeconfig": "old", "rotationKubeconfig": "old", "proxyWakeToken": "old", "registryMirror": "keep"}}); err != nil {
+				t.Fatal(err)
+			}
+			put(id, strings.NewReader(`{"config":{"sandbox":{"templates":`+original+`}}}`))
+			off := func() error { return h.PlatformSandboxOffRun(ctx, id, at) }
+			want := appended
+			switch when {
+			case "before PUT":
+				if err := off(); err != nil {
+					t.Fatal(err)
+				}
+				put(id, strings.NewReader(draft))
+			case "during PUT", "during credential edit":
+				body, status := draft, http.StatusOK
+				if when == "during credential edit" {
+					body, status, want = `{"secret":{"kubeconfig":"new"},`+draft[1:], http.StatusConflict, original
+				}
+				turnOff := readerFunc(func([]byte) (int, error) {
+					if err := off(); err != nil {
+						t.Fatal(err)
+					}
+					return 0, io.EOF
+				})
+				if w := send(ctx, id, io.MultiReader(turnOff, strings.NewReader(body))); w.Code != status {
+					t.Errorf("switch-off %s: got %d, want %d", when, w.Code, status)
+				}
+			case "while PUT holds the row":
+				done := make(chan error, 1)
+				if err := db.WithTx(ctx, func(tx context.Context) error {
+					if w := send(tx, id, strings.NewReader(draft)); w.Code != http.StatusOK {
+						return fmt.Errorf("save: %d %s", w.Code, w.Body)
+					}
+					go func() { done <- off() }()
+					// Commit the PUT only after the run is waiting for its row.
+					for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+						var waits bool
+						if err := db.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')`).Scan(&waits); err != nil || waits {
+							return err
+						}
+					}
+					return fmt.Errorf("switch-off did not wait for the provider")
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+			}
+			doc, err := h.repo.FindDoc(ctx, externalServiceCollection, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			es := h.sandboxOf(doc)
+			if since, off := es.SandboxOffSince(); !off || !since.Equal(at) || asJSON(es.Secret) != `{"registryMirror":"keep"}` || asJSON(sandboxCatalog(es.Config)) != want {
+				t.Errorf("switch-off %s: off=%t since=%v, catalog=%s", when, off, since, asJSON(sandboxCatalog(es.Config)))
+			}
+		}
+	})
 	// The form of a page opened before the run turned the requests on.
 	cluster := put("k8s", strings.NewReader(`{"name":"k2","config":{"cluster":{"dnsZone":"b.example","controlPlaneRequests":false}}}`))["cluster"].(map[string]any)
 	if cluster["controlPlaneRequests"] != true || cluster["dnsZone"] != "b.example" {
@@ -371,13 +468,21 @@ func TestGPUSwitchesStayBesideAnotherSave(t *testing.T) {
 	managed[platformlife.ProviderMarker] = "pi-1"
 	row("run", managed)
 	row("bare", map[string]any{"provider": "kamaji"})
-	for path, want := range map[string]int{"run": 409, "bare": 400, "pve": 400, "gone": 404} {
+	// It keeps the marker of the installation that registered it, and is on the operator's cluster since: no run writes the key.
+	kept := kamaji(map[string]any{})
+	kept[platformlife.ProviderMarker], kept[platformlife.ProviderReplaced] = "pi-1", true
+	row("kept", kept)
+	for path, want := range map[string]int{"run": 409, "kept": 200, "bare": 400, "pve": 400, "gone": 404} {
 		if code, answer := send(path+"/gpu-node-groups", strings.NewReader(`{}`)); code != want {
 			t.Errorf("%s: %d %s, want %d", path, code, answer, want)
 		}
 	}
 	if _, cfg := stored("run"); len(cfg["cluster"].(map[string]any)) != 0 {
 		t.Errorf("the row of an installation: %v", cfg)
+	}
+	put("kept", `{"name":"new"}`) // a save keeps what he said, and that the row is his
+	if name, cfg := stored("kept"); name != "new" || cfg["cluster"].(map[string]any)["gpuNodeGroups"] != true || cfg[platformlife.ProviderReplaced] != true {
+		t.Errorf("the row an installation let go of: %s, %v", name, cfg)
 	}
 }
 

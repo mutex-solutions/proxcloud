@@ -8,7 +8,44 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames/cftest"
 )
+
+func cloudflareFake(t *testing.T, fields map[string]string) providerFake {
+	cf := cftest.New(t)
+	ids := []string{"z1"}
+	for i := 2; i <= cfPerPage+1; i++ {
+		id := fmt.Sprintf("z%d", i)
+		ids = append(ids, id)
+		cf.Zones = append(cf.Zones, cftest.Zone{ID: id, Name: id + ".example.org", Status: "active"})
+	}
+	cf.Tokens[fields["token"]] = cftest.Token{Zones: ids}
+	cf.Records["z1"] = []cftest.Record{{ID: "other", Name: proofName, Type: "TXT", Content: `"foreign"`}}
+	return providerFake{
+		server: cf.Server, zones: len(ids),
+		short: func(b bool) { cf.Set(func(s *cftest.Server) { s.Short = b }) },
+		lose:  func(b bool) { cf.Set(func(s *cftest.Server) { s.Lose = b }) },
+		values: func() (out []string) {
+			cf.Set(func(s *cftest.Server) {
+				for _, r := range s.Records["z1"] {
+					if r.Name == proofName && r.Type == "TXT" {
+						out = append(out, strings.Trim(r.Content, `"`))
+					}
+				}
+			})
+			return out
+		},
+	}
+}
+
+func TestCloudflareFixedEndpoint(t *testing.T) {
+	fields := map[string]string{"token": "tok", "endpoint": "https://example.org"}
+	d, err := providerByID("cloudflare").open(fields, NewCredentials(nil, nil).Endpoint)
+	if err != nil || d.(cloudflare).endpoint != cloudflareAPI {
+		t.Fatal("the driver did not use its fixed API address")
+	}
+}
 
 // The domains of a token come page by page, with the token in the header and never in the address.
 func TestZonesReadsEveryPage(t *testing.T) {
@@ -34,6 +71,19 @@ func TestZonesReadsEveryPage(t *testing.T) {
 	zones, err := cloudflare{srv.URL, "tok"}.zones(context.Background())
 	if err != nil || len(zones) != 2*cfPerPage+7 || pages != 3 || zones[len(zones)-1].Name != "d3-6.example.org" {
 		t.Fatalf("%d zones in %d pages, err %v", len(zones), pages, err)
+	}
+}
+
+func TestCloudflarePageLimit(t *testing.T) {
+	pages := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		pages++
+		fmt.Fprint(w, `{"success":true,"result":[{"id":"z1"}],"result_info":{"total_pages":41}}`)
+	}))
+	defer srv.Close()
+	zones, err := cloudflare{srv.URL, "tok"}.Zones(t.Context())
+	if !errors.Is(err, errTooMany) || len(zones) != 0 || pages != 40 {
+		t.Fatalf("%d zones, %d pages, %v", len(zones), pages, err)
 	}
 }
 

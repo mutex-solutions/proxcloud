@@ -70,6 +70,8 @@ on("PUT /admin/service/:id", ({ params, opts }) => {
   const body = (opts.body ?? {}) as Doc
   if (body.name != null) svc.name = body.name
   if (body.config) deepMerge((svc.config ??= {}), body.config as Doc)
+  // The API replaces the block. An empty object switches repair off.
+  if (body.config?.migration) svc.config.migration = body.config.migration
   return { data: svc }
 })
 
@@ -107,6 +109,10 @@ on("POST /admin/service/:id/metrics-test", () => ({
 on("PUT /admin/service/:id/offer", ({ params, opts }) => {
   const svc = db.services.find((s) => s.id === params.id) ?? notFound("Cloud provider")
   const { service, offered } = opts.body as { service: string; offered: boolean }
+  if (service === "server-import") {
+    svc.config.migration = { ...svc.config.migration, customerFiles: offered }
+    return { data: svc }
+  }
   const closed = new Set<string>(svc.config.notOffered)
   if (offered) closed.delete(service)
   else closed.add(service)

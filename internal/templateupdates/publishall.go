@@ -159,15 +159,16 @@ func (s *Service) PublishAll(ctx context.Context, pv LifecyclePVE, in PublishAll
 		}
 		defer release()
 	}
-	rows, err := pv.ClusterResources(ctx, "vm")
+	pr, err := ReadProviderRows(ctx, pv)
 	if err != nil {
 		return nil, lcErr(http.StatusBadGateway, "pve_unreadable", "The provider's cluster could not be read; nothing was changed")
 	}
+	rows := pr.Rows
 	out := &PublishAllReport{Digest: in.Digest, Nodes: []PublishAllNode{}, NodesMissing: []string{}}
 	var payload *VMPayload
 	nodes := append([]pve.Node(nil), in.Nodes...)
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].Node < nodes[j].Node })
-	prov := map[string]ProviderRows{in.ServiceID: {Rows: rows}}
+	prov := map[string]ProviderRows{in.ServiceID: pr}
 	for _, n := range nodes {
 		recs, err := s.Receipts.ByKey(ctx, in.ServiceID, n.Node, in.Digest)
 		if err != nil {

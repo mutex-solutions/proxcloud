@@ -432,6 +432,11 @@ func (v *vmInventory) verify(ctx context.Context, typ string, cached, listed []c
 		if cr.PendingCreate() {
 			continue // no VM yet: its create job owns the row (KeepUnread)
 		}
+		// Only the migration may release these exact rows. No proof of a staging
+		// VM is needed to keep them; it is not part of this pool's inventory.
+		if cr.PendingMigration != "" && fresh[cr.ExternalID] == nil {
+			continue
+		}
 		if moveUnresolved(cr) {
 			return bad(cr.ExternalID, "resource move is unresolved", nil)
 		}

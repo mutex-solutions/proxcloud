@@ -182,6 +182,40 @@ func (s *sbxSites) uploadURL(key, template string) string {
 	return at.RequestURI()
 }
 
+func TestSandboxLocationCounts(t *testing.T) {
+	s := newSbxSites(t)
+	if err := s.attach(); err != nil {
+		t.Fatal(err)
+	}
+	for id, data := range map[string]pgdoc.M{
+		"active": {"status": "RUNNING"},
+		"ended":  {"status": "DELETED"},
+		"build":  {"status": "RUNNING", "kind": "build"},
+	} {
+		mustInsert(t, s.db, "cloudResource", pgdoc.M{"projectId": "pa", "serviceId": "sbx2", "externalId": id, "type": cloud.TypeSandbox, "data": data})
+	}
+	body := s.want("location counts", 200, "pve2")(s.do(sbxA, "GET", "/project/pa/resource-types", ""))
+	var places struct {
+		Data []struct {
+			Location string
+			Counts   map[string]int
+		}
+	}
+	if err := json.Unmarshal([]byte(body), &places); err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	for _, place := range places.Data {
+		counts[place.Location] = place.Counts[cloud.TypeSandbox]
+	}
+	if counts["pve"] != 0 || counts["pve2"] != 1 {
+		t.Fatalf("only the active sandbox should count: %v", counts)
+	}
+	if rows, err := s.rows.FindByProjectAndService(t.Context(), "pa", "sbx2"); err != nil || len(rows) != 3 {
+		t.Fatalf("billing read: %d rows, want 3: %v", len(rows), err)
+	}
+}
+
 const sbxCreateBase = `{"templateID":"base","timeout":300}`
 
 // An API key starts sandboxes where it was made, and nowhere else when that place is switched off; one from before the
@@ -246,6 +280,13 @@ func TestSandboxKeyStaysInItsLocation(t *testing.T) {
 	s.want("key for a service that is not the project's", 400, "not attached")(s.do(sbxA, "POST", keys+"?serviceId=other", `{}`))
 	key2 := field(t, s.want("key in b", 200, `"serviceId":"sbx2"`)(s.do(sbxA, "POST", keys+"?serviceId=sbx2", `{}`)), "key")
 	s.want("the list says where", 200, `"serviceId":"sbx2"`)(s.do(sbxA, "GET", keys, ""))
+	for at, own := range map[string]string{"pve": "sbx", "pve2": "sbx2"} {
+		body := s.want("keys at "+at, 200, `"serviceId":"`+own+`"`)(s.do(sbxA, "GET", keys+"?location="+at, ""))
+		if strings.Count(body, `"serviceId"`) != 1 {
+			t.Errorf("keys at %s: %s", at, body)
+		}
+	}
+	s.want("unknown key location", 400, "location")(s.do(sbxA, "GET", keys+"?location=other", ""))
 	s.want("sandbox without a place", 400, "sbx, sbx2")(s.do(sbxA, "POST", "/project/pa/cloud", native))
 	before := s.b.count()
 	s.want("sandbox in b", 200, `"serviceId":"sbx2"`)(s.do(sbxA, "POST", "/project/pa/cloud?serviceId=sbx2", native))

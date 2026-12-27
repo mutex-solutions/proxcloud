@@ -18,6 +18,7 @@ package admin
 //	GET  /admin/platform/installations/{id}/plan          the installed BOM against this release's          (service:read)
 //	GET  /admin/platform/installations/{id}?live=1        one, with the components' live sync and health    (service:read)
 //	POST /admin/platform/installations/{id}/runs          {kind: apply|remove, confirm} → 202 {runId}       (service:manage)
+//	POST /admin/platform/installations/{id}/removed-provider/{serviceId}  resolve an earlier removal (service:manage)
 //	GET  /admin/platform/installations/{id}/runs[/{runId}] the newest runs, or one, with their stages       (service:read)
 //	POST /admin/platform/installations/{id}/runs/{runId}/cancel                                             (service:manage)
 //	GET  /admin/platform/installations/{id}/seed-kubeconfig a one-hour cluster-admin kubeconfig of the seed  (service:manage)
@@ -41,6 +42,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"slices"
@@ -49,6 +51,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -85,6 +88,7 @@ func (h *Handler) routePlatform(r chi.Router) {
 	r.Post("/platform/installations/{id}/tenant-path-probe", h.platformTenantProbeStart)
 	r.Get("/platform/installations/{id}/plan", h.platformPlan)
 	r.Post("/platform/installations/{id}/runs", h.platformRunStart)
+	r.Post("/platform/installations/{id}/removed-provider/{serviceId}", h.platformRemovedProvider)
 	r.Get("/platform/installations/{id}/runs", h.platformRuns)
 	r.Get("/platform/installations/{id}/runs/{runId}", h.platformRun)
 	r.Post("/platform/installations/{id}/runs/{runId}/cancel", h.platformRunCancel)
@@ -431,12 +435,13 @@ func (h *Handler) checked(ctx context.Context, in *platformlife.Installation, pr
 		if conflicts := in.LocationProblems(old, all, rows); len(conflicts) != 0 {
 			return &invalidInstallation{status: http.StatusConflict, code: "location_conflict", msg: conflicts[0], problems: conflicts}
 		}
-	} else if in.Spec.Registry != nil && in.Spec.Registry.Enabled {
+	} else if reg := in.Spec.Registry; reg != nil && reg.Enabled &&
+		(stored == nil || stored.Registry == nil || !stored.Registry.Enabled || stored.Registry.Host != reg.Host) {
 		rows, err := h.repo.ListRaw(ctx, externalServiceCollection)
 		if err != nil {
 			return err
 		}
-		if why := platformlife.RegistryHostTaken(rows, in.ID, in.Spec.Registry.Host); why != "" {
+		if why := platformlife.RegistryHostTaken(rows, in.ID, reg.Host); why != "" {
 			problems = append(problems, "spec.registry.host: "+why)
 		}
 	}
@@ -802,6 +807,24 @@ func (h *Handler) importedTemplates(ctx context.Context, serviceID string) (func
 	}, nil
 }
 
+func (h *Handler) setImageChecks(ctx context.Context, pf *platformlife.Preflight) error {
+	n, err := h.githubCount(ctx)
+	if err != nil {
+		return err
+	}
+	pf.GitHub = n > 0
+	if svc := h.templateUpdates; svc != nil {
+		pf.TemplateUpdatesVM = svc.VMEnabled
+		pf.Imports = platformlife.TemplateUpdates{Service: svc}
+		pf.CheckPublicVM = svc.CheckPublicVM
+		pf.Blocked = func(ctx context.Context, digest string) (bool, error) {
+			b, err := svc.Receipts.Blocked(ctx, digest)
+			return b != nil, err
+		}
+	}
+	return nil
+}
+
 // PlatformPreflight runs the read-only checks of an installation against its provider; a run's first stage calls it.
 func (h *Handler) PlatformPreflight(ctx context.Context, in *platformlife.Installation) ([]platformlife.Check, error) {
 	if h.esSvc == nil {
@@ -826,8 +849,7 @@ func (h *Handler) PlatformPreflight(ctx context.Context, in *platformlife.Instal
 		sec = &platformlife.Secrets{}
 	}
 	pf := platformlife.Preflight{Installation: in, Site: platformlife.SiteOf(es), Allow: es.PVESandboxEndpoints(), Certificates: sec.Certificates, StoreACME: sec.StoreACME, Registry: sec.Registry,
-		Portal: portal, ProviderDisabled: es.IsDisabled(),
-		TemplateUpdatesVM: h.templateUpdates != nil && h.templateUpdates.VMEnabled, SchedulerOff: !h.jobsScheduler}
+		Portal: portal, ProviderDisabled: es.IsDisabled(), SchedulerOff: !h.jobsScheduler}
 	pf.MintStores, pf.MintZones = platformlife.MintScopeOf(es)
 	if in.Status.Seed != nil && len(in.Status.Clusters) > 0 {
 		pf.Seed, pf.Workload = platformlife.RollClients(ctx, in, sec)
@@ -838,15 +860,8 @@ func (h *Handler) PlatformPreflight(ctx context.Context, in *platformlife.Instal
 	if pf.CSI, err = platformlife.TokenClient(es, sec.CSI); err != nil {
 		return nil, err
 	}
-	if n, err := h.githubCount(ctx); err == nil {
-		pf.GitHub = n > 0
-	}
-	if h.templateUpdates != nil {
-		rec := h.templateUpdates.Receipts
-		pf.Blocked = func(ctx context.Context, digest string) (bool, error) {
-			b, err := rec.Blocked(ctx, digest)
-			return b != nil, err
-		}
+	if err := h.setImageChecks(ctx, &pf); err != nil {
+		return nil, err
 	}
 	checks := pf.Run(ctx)
 	if in.ObjectStoreBlocked() {
@@ -1101,10 +1116,29 @@ func (h *Handler) platformRunStart(w http.ResponseWriter, r *http.Request) {
 	}
 	backup := platformlife.SeedBackup{Taken: req.SeedBackupTaken}
 	var roll platformlife.RollRead
-	// The read of Proxmox is here, the decision in StartRun: only for an apply that would start such an upgrade (a
-	// Retry names no target), and not when the operator already answers for the backup.
 	if req.Kind == platformlife.RunApply {
-		if in, err := h.platform.Get(r.Context(), chi.URLParam(r, "id")); err == nil && in.Installed() {
+		in, err := h.platform.Get(r.Context(), chi.URLParam(r, "id"))
+		if platformStoreErr(w, err) {
+			return
+		}
+		// A direct apply can skip Check, and only the apply names an upgrade
+		// target. Do not queue it if a required public image is unavailable.
+		pf := platformlife.Preflight{Installation: in}
+		if httpx.WriteError(w, h.setImageChecks(r.Context(), &pf)) {
+			return
+		}
+		if pf.TemplateUpdatesVM && !pf.GitHub {
+			pf.Portal = h.platformPortal(r.Context(), in)
+			problems, err := pf.ImageProblems(r.Context(), req.TargetBOM)
+			if platformStoreErr(w, err) {
+				return
+			}
+			if len(problems) > 0 {
+				platformErr(w, http.StatusConflict, platformlife.CodePreflightFailed, strings.Join(problems, "\n"), nil)
+				return
+			}
+		}
+		if in.Installed() {
 			plan, err := platformlife.PlanFor(in, req.TargetBOM)
 			if up := plan.Upgrade; err == nil && up != nil {
 				portal := h.platformPortal(r.Context(), in)
@@ -1387,6 +1421,9 @@ func (h *Handler) PlatformRegister(ctx context.Context, body map[string]any) (id
 			if _, err := h.repo.c(externalServiceCollection).GetForUpdate(ctx, str(row["_id"]), &now); err != nil {
 				return err
 			}
+			if err := h.checkStorageAdoption(ctx, now, body); err != nil {
+				return err
+			}
 			rows[i] = now
 		}
 		row, err := platformlife.AdoptProvider(rows, body)
@@ -1439,22 +1476,206 @@ func (h *Handler) PlatformRegister(ctx context.Context, body map[string]any) (id
 	return id, err
 }
 
-// PlatformDisable sets the provider rows of an installation DISABLED (Remove), each with a note of the status it had,
-// which the next install's stage 10 gives back (platformlife.DisableProvider, AdoptProvider).
-func (h *Handler) PlatformDisable(ctx context.Context, installationID string) error {
-	rows, err := h.repo.ListRaw(ctx, externalServiceCollection)
-	if err != nil {
+// A new install must not take over a replacement store's bills. An older Remove wiped
+// the installation keys, but the provider still has the keys of the store it serves.
+func (h *Handler) checkStorageAdoption(ctx context.Context, row, body pgdoc.M) error {
+	cfg, _ := body["config"].(map[string]any)
+	stored, _ := row["config"].(map[string]any)
+	if !platformlife.OwnsProvider(row, str(cfg[platformlife.ProviderMarker])) || stored[externalservice.DataGoneKey] != nil {
+		return nil
+	}
+	es := &externalservice.ExternalService{Config: stored, Secret: row["secret"]}
+	if !es.IsRustFS() && !es.IsRegistry() {
+		return nil
+	}
+	// Only the keys that identify the backend matter here. A different region or an extra secret is not a new store.
+	prev, _ := h.esSvc.Decrypt(es).Secret.(map[string]any)
+	next, _ := body["secret"].(map[string]any)
+	if es.IsRustFS() {
+		if str(stored["s3Endpoint"]) == str(cfg["s3Endpoint"]) && str(stored["adminApiUrl"]) == str(cfg["adminApiUrl"]) &&
+			str(prev["adminAccessKey"]) == str(next["adminAccessKey"]) && str(prev["adminSecretKey"]) == str(next["adminSecretKey"]) {
+			return nil
+		}
+	} else {
+		before, _ := stored["registry"].(map[string]any)
+		after, _ := cfg["registry"].(map[string]any)
+		if str(before["host"]) == str(after["host"]) && str(prev["signingKey"]) == str(next["signingKey"]) {
+			return nil
+		}
+	}
+	if err := h.repo.c("cloudResource").Ensure(ctx); err != nil {
 		return err
 	}
-	for _, row := range rows {
-		cfg, _ := row["config"].(map[string]any)
-		if cfg[platformlife.ProviderMarker] != installationID || !platformlife.DisableProvider(row) {
-			continue
-		}
-		id, _ := row["_id"].(string)
-		if err := h.repo.ReplaceDoc(ctx, externalServiceCollection, id, row); err != nil {
+	id := str(row["_id"])
+	if used, err := h.repo.externalServiceInUse(ctx, "cloudResource", id); err != nil || !used {
+		return err
+	}
+	return fmt.Errorf("%w: provider %s still has billed data at another connection. Check the provider before installing again", platformlife.ErrProviderConflict, id)
+}
+
+// platformProviders gives change every provider row that is an installation's (platformlife.OwnsProvider), under its run lock,
+// and stores the ones it changed. Each is read again once it is locked: a save of the provider by the operator then comes
+// before or after (writeProvider), and neither takes the other back.
+func (h *Handler) platformProviders(ctx context.Context, installationID string, change func(ctx context.Context, id, kind string, row pgdoc.M) (changed bool, err error)) error {
+	return h.repo.db.WithTx(ctx, func(ctx context.Context) error {
+		if err := h.repo.db.LockXact(ctx, "platform-run:"+installationID); err != nil {
 			return err
 		}
+		rows, err := h.repo.ListRaw(ctx, externalServiceCollection)
+		if err != nil {
+			return err
+		}
+		for _, listed := range rows {
+			if !platformlife.OwnsProvider(listed, installationID) {
+				continue
+			}
+			id, _ := listed["_id"].(string)
+			var row pgdoc.M
+			if found, err := h.repo.c(externalServiceCollection).GetForUpdate(ctx, id, &row); err != nil {
+				return err
+			} else if !found || !platformlife.OwnsProvider(row, installationID) {
+				continue
+			}
+			cfg, _ := row["config"].(map[string]any)
+			changed, err := change(ctx, id, str(cfg["provider"]), row)
+			if err == nil && changed {
+				err = h.repo.ReplaceDoc(ctx, externalServiceCollection, id, row)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// PlatformDisable returns the id and connection revision of each provider it takes. A status
+// note alone says nothing about the connection an earlier run disabled.
+func (h *Handler) PlatformDisable(ctx context.Context, in *platformlife.Installation, sec *platformlife.Secrets, kinds ...string) (took map[string]string, err error) {
+	took = make(map[string]string)
+	err = h.platformProviders(ctx, in.ID, func(ctx context.Context, id, kind string, row pgdoc.M) (bool, error) {
+		cfg, _ := row["config"].(map[string]any)
+		if len(kinds) > 0 && !slices.Contains(kinds, kind) || cfg[externalservice.DataGoneKey] != nil {
+			return false, nil
+		}
+		es := &externalservice.ExternalService{Status: str(row["status"]), Config: cfg, Secret: row["secret"]}
+		// After a Remove the operator can give the sandbox provider another kubeconfig and switch it on again.
+		// A repeated Remove must leave it alone, without marking it as replaced.
+		if es.IsSandbox() && sec.SeedKubeconfig == nil && !es.IsDisabled() {
+			return false, nil
+		}
+		if in.GaveConnection(h.esSvc.Decrypt(es), sec) {
+			took[id] = providerConnection(row)
+			return platformlife.DisableProvider(row), nil
+		}
+		if platformlife.TakenProvider(es) || es.IsDisabled() && (es.IsRustFS() || es.IsRegistry()) {
+			slog.Info("platform: cannot identify the disabled provider. Its resources stay billed", "serviceId", id, "installation", in.ID)
+			return false, nil
+		}
+		slog.Info("platform: a provider has another connection than managed services gave it: it is the operator's, and runs leave it alone from now on", "serviceId", id, "installation", in.ID)
+		platformlife.ReplacedProvider(row)
+		return true, h.forgetOf(ctx, "dbaasBackupCredential", id)
+	})
+	return took, err
+}
+
+// PlatformDataGone ends what the providers served that a run took (PlatformDisable), now that it has deleted it for good at
+// that time (platformlife.Runner.DataGone). In one transaction, the run's own when it calls this: the rows in every project
+// end then, so the bills do, and each provider is marked, so that nothing is asked of it and projects can be deleted
+// (externalservice.DataGoneSince). What waited for the registry is forgotten, as the next install may put another one in its
+// place. The internal store goes with the tenants' one, whatever the run took: with it go the database provider's backup
+// settings and the users that projects had there. A sandbox provider has an end of its own (PlatformSandboxOff).
+func (h *Handler) PlatformDataGone(ctx context.Context, installationID string, at time.Time, took map[string]string) error {
+	return h.platformProviders(ctx, installationID, func(ctx context.Context, id, kind string, row pgdoc.M) (changed bool, err error) {
+		revision := took[id]
+		matches := revision != "" && revision == providerConnection(row)
+		if kind == "dbaas" {
+			changed = platformlife.DropStoreBackup(row)
+			if err := h.forgetOf(ctx, "dbaasBackupCredential", id); err != nil {
+				return false, err
+			}
+		}
+		if !matches || !platformlife.EndProvider(row, at) {
+			return changed, nil
+		}
+		return true, h.endPlatformRows(ctx, installationID, id, at)
+	})
+}
+
+func (h *Handler) endPlatformRows(ctx context.Context, installationID, id string, at time.Time) error {
+	if err := h.forgetOf(ctx, "registry_cleanups", id); err != nil {
+		return err
 	}
-	return nil
+	n, err := cloud.NewRepo(h.repo.db).EndRows(ctx, pgdoc.M{"serviceId": id}, at)
+	if err == nil {
+		slog.Info("platform: the provider's data is gone and its rows end", "serviceId", id, "installation", installationID, "at", at, "rows", n)
+	}
+	return err
+}
+
+// An old Remove wiped the keys without ending the bills. Only the operator can now tell
+// a deleted store from a replacement at the same address. Resolve one disabled provider at a time.
+func (h *Handler) platformRemovedProvider(w http.ResponseWriter, r *http.Request) {
+	if !h.platformGate(w, r, externalServiceManagePerm) {
+		return
+	}
+	installation, id := chi.URLParam(r, "id"), chi.URLParam(r, "serviceId")
+	var req struct {
+		Confirm string `json:"confirm"`
+	}
+	if !decodeStrictLimited(w, r, &req, 1<<10) {
+		return
+	}
+	keep := req.Confirm == "keep "+id
+	if !keep && req.Confirm != "end billing for "+id {
+		platformErr(w, http.StatusBadRequest, "invalid_confirmation", "Confirm with 'end billing for <serviceId>' or 'keep <serviceId>'", nil)
+		return
+	}
+	err := h.repo.db.WithTx(r.Context(), func(ctx context.Context) error {
+		if err := h.repo.db.LockXact(ctx, "platform-run:"+installation); err != nil {
+			return err
+		}
+		in, err := h.platform.Get(ctx, installation)
+		if err != nil {
+			return err
+		}
+		if in.Status.Phase != platformlife.PhaseRemoved {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, "Only for a removed installation")
+		}
+		var row pgdoc.M
+		if found, err := h.repo.c(externalServiceCollection).GetForUpdate(ctx, id, &row); err != nil {
+			return err
+		} else if !found || !platformlife.OwnsProvider(row, installation) {
+			return serviceNotFoundErr(id)
+		}
+		cfg, _ := row["config"].(map[string]any)
+		if row["status"] != externalservice.StatusDisabled || cfg[externalservice.DataGoneKey] != nil || (cfg["provider"] != platformlife.StoreProvider && cfg["provider"] != "registry") {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, "Only for a disabled store or registry whose removal is not yet confirmed")
+		}
+		if keep {
+			platformlife.ReplacedProvider(row)
+		} else {
+			at := time.Now().UTC()
+			platformlife.EndProvider(row, at)
+			if err := h.endPlatformRows(ctx, installation, id, at); err != nil {
+				return err
+			}
+		}
+		return h.repo.ReplaceDoc(ctx, externalServiceCollection, id, row)
+	})
+	if platformStoreErr(w, err) {
+		return
+	}
+	audit.RecordSnapshots(r.Context(), map[string]any{"removedProvider": ""}, map[string]any{"removedProvider": req.Confirm})
+	httpx.OK(w, map[string]string{"serviceId": id})
+}
+
+// forgetOf deletes what a collection holds of a provider.
+func (h *Handler) forgetOf(ctx context.Context, collection, serviceID string) error {
+	col := h.repo.c(collection)
+	if err := col.Ensure(ctx); err != nil { // a write to a missing table would end the transaction
+		return err
+	}
+	_, err := col.DeleteMany(ctx, pgdoc.M{"serviceId": serviceID})
+	return err
 }

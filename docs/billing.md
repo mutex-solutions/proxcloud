@@ -332,8 +332,8 @@ Each cadence tick **accumulates** onto a per-resource `BillItem`:
 - Skip if the resource is `NotEligibleForBilling` (its watermark stays, so a `BUILD`
   VM is back-billed when it comes up; `SkipInterval` advances it instead, see below), or if this
   time unit's share of the item is already at its cap (share ≥ `getTotalCap` = Σ `timeUnitLimit ×
-  ruleSum` over this pass's rules) — the cap freezes a runaway line. See *Each time unit has its own
-  cap* below for what the share is.
+  ruleSum` over this pass's rules). See *Each time unit has its own cap* below for the share and
+  *Resources whose values change* for when a `minute` or `hour` rule has no money cap.
 - Advance the cadence counter by `getTimeUnitsDiff`: `month` is always `+1`;
   `minute`/`hour` add the units **started** since the last rate time (or `+1` on the
   first charge), clamped to `[0, remaining headroom to the cap]`. A started hour is a
@@ -459,7 +459,12 @@ and at no other time. In particular none of these is billed, then or later:
   billed: they hold storage and addresses whatever the VM does. A **stopped** server is billed in
   full, like a running one: it holds its node's resources). `BUILD` is the one state billed back,
   from the server's creation, once it is up;
-- the time a provider's metering, or one project's on it, was stale (see *Metering staleness*).
+- the time a provider's metering, or one project's on it, was stale (see *Metering staleness*);
+- the time after a Remove of managed services that succeeded, for what the project had there, or after an apply
+  deleted the object storage that was switched off. The run archives the rows with that time, in
+  the write that drops its record of it, like those of a deleted resource, so what they ran since their last
+  charge is billed. An outage, or a run that stopped half way, ends no row
+  ([managed-services.md](managed-services.md#what-a-remove-ends)).
 
 A watermark moves only when a pass moves it, so "not billed later" needs a pass to move it while
 nothing accrues. That is what the charge does (`billingjob/stopped.go`):
@@ -627,6 +632,19 @@ cases through the engine pass by pass.
 
 ### Resources whose values change
 
+**Resizes.** A lower price used to stop charges once the bill reached a full month at that price.
+New bills count each hour or minute at the rate the charge job sees. This applies to servers, their
+protection and snapshots, volumes (including changes of storage profile), project images, shares,
+Kubernetes control planes and database clusters.
+At 0.0685 USD per machine-hour, a PostgreSQL cluster with three machines for 360 hours and one for
+the next 360 costs 73.98 + 24.66 = 98.64 USD. The default limit of 720 hours or 43,200 minutes still
+applies. Monthly fees do not change.
+
+**Upgrade.** The open bill for the running month keeps the old counting. The rating service sets
+`resizeRates` only when it opens a bill. Earlier bills are not recalculated. The forecast follows the
+open bill's rule and uses the new rule for a month without a bill. Buckets, registries and functions
+already used variable rates and keep them on every bill.
+
 A charge bills the units since the item's watermark at the values it finds. Mostly that is one unit. It is more when
 charges were missed, and when a rule rated the resource to nothing, because such a charge does not move the watermark:
 the first charge of a bucket that got data after nine empty days would bill the nine days too. The optional field `past`
@@ -670,7 +688,7 @@ billable resources exactly as a pass does (an `ACTIVE` profile, its `ENABLED` pr
 registry with its eligibility rules, the price-plan rules `ChargeRules` selects) and rates each one
 with the same `Engine`, read-only. `pricing.ProjectedAccrual` then follows the bill-item accrual
 from each item's watermark to the month end: the per-unit `round16` amount × the units left, stopping
-at the time-unit limit and the item's cap for that time unit.
+at the time-unit limit and, where it applies, the item's money cap for that time unit.
 
 - **The month is the billing cycle**: UTC calendar months, the same for every profile (there is no
   per-profile time zone). The units left are `ceil((month end − watermark) / unit)`: right after the

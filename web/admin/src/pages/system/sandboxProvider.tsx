@@ -15,7 +15,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { apiFetch, apiFetchEnvelope } from "@/lib/api"
 import { FUNCTION_GATE_LABEL, isFunctionGate, isFunctionWarning } from "@/pages/platform/model"
 import {
-  type SandboxFormState, automaticActionError, FN_NUMBERS, FN_QUOTA, functionsFormError,
+  type SandboxFormState, type TemplateOffer, automaticActionError, FN_NUMBERS, FN_QUOTA, functionsFormError, withMissingTemplates,
 } from "./sandboxForm"
 
 function Field({ id, label, value, onChange, placeholder, hint }: {
@@ -51,6 +51,13 @@ export function SandboxProviderForm({ form, setForm, mode = "create" }: {
     enabled: !!form.installationId,
     retry: false,
   })
+  const release = useQuery({
+    queryKey: ["sandbox-release-templates"],
+    queryFn: () => apiFetch<Record<string, TemplateOffer>>("/admin/sandbox/templates"),
+    enabled: edit && !!form.installationId,
+    retry: false,
+  })
+  const appended = edit && form.installationId && release.data && withMissingTemplates(form, release.data)
   const functionsOffered = form.storedSandbox.functions !== undefined || !!installation.data?.status?.sandbox?.functions
   const fnError = functionsFormError(form)
   const floor = (id: string, label: string, k: "fnMinInstances" | "fnMaxMinInstances", zero: string, one: string, hint: string) => (
@@ -129,6 +136,10 @@ export function SandboxProviderForm({ form, setForm, mode = "create" }: {
           onChange={(e) => setForm({ ...form, templates: e.target.value })}
           placeholder={"python=python:3.12-slim 1 2 Python 3.12\nnode=node:22-slim 1 2 Node.js 22"}
         />
+        {appended && <Button type="button" size="sm" variant="outline" className="h-auto justify-self-start whitespace-normal py-2"
+          disabled={appended === form} onClick={() => { setForm(appended); toast.success("Templates added to the list. Save to offer them.") }}>
+          Add this release's templates that are missing
+        </Button>}
         <p className="text-xs text-muted-foreground">Only these images are offered. Customers may raise CPU and memory up to the limits below.</p>
       </div>
       <div className="grid gap-4 sm:grid-cols-2">

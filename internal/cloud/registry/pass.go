@@ -2,7 +2,8 @@
 // proven login may do in which repository (Login.Grant), and the pass that says so to the registry (Sign).
 //
 // The registry asks for a pass on every pull and push (the token authentication of the distribution project); the
-// portal hands it out (internal/platform/project/registry_tokens.go). Every image is <project id>/<name>.
+// portal hands it out (internal/platform/project/registry_tokens.go). Customer images are <project id>/<name>.
+// Sandbox templates have their own tree: t/<project id>/<template id>.
 package registry
 
 import (
@@ -31,6 +32,7 @@ const (
 	KindCluster  = "cluster"  // the pull token of a customer's cluster
 	KindBuild    = "build"    // one build attempt: one repository, one tag
 	KindFunction = "function" // a function's instances: pull
+	KindSandbox  = "sandbox"  // a project's sandboxes: pull templates only
 	KindPortal   = "portal"   // the portal itself: reads, deletes, the list of all repositories, the usage. Never a login
 )
 
@@ -103,9 +105,18 @@ var repositoryRe = regexp.MustCompile(`^[a-z0-9]+(?:(?:\.|_|__|-+)[a-z0-9]+)*(?:
 
 var tagRe = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$`)
 
-// InProject reports a well-formed repository name below the project's own path.
+// InProject reports an ordinary project repository. The whole t/ tree is reserved, even malformed names.
 func InProject(projectID, name string) bool {
-	return projectID != "" && len(name) <= 255 && repositoryRe.MatchString(name) && strings.HasPrefix(name, projectID+"/")
+	first, _, _ := strings.Cut(name, "/")
+	return first != "t" && first == projectID && len(name) <= 255 && repositoryRe.MatchString(name)
+}
+
+var templateRepoRe = regexp.MustCompile(`^t/([a-z0-9]{1,40})/[0-9a-f]{20}$`)
+
+// TemplateRepo reports an exact sandbox template repository of projectID, without a host, tag or digest.
+func TemplateRepo(projectID, name string) bool {
+	parts := templateRepoRe.FindStringSubmatch(name)
+	return parts != nil && parts[1] == projectID
 }
 
 // ValidTag reports a tag the distribution specification allows.
@@ -113,11 +124,27 @@ func ValidTag(tag string) bool { return tagRe.MatchString(tag) }
 
 // Login is what a proven login may do.
 type Login struct {
+	Kind    string
 	Project string
-	// NoPush is why the login may not push. "" = it may.
+	// NoPush is why an otherwise writable login may not push.
 	NoPush string
-	// Repository, when set, is the only repository of the login (a build's).
+	// Repository is required for a build and limits it to this one source or destination.
 	Repository string
+}
+
+func (l Login) allowsRepository(name string) bool {
+	if l.Repository != "" && l.Repository != name {
+		return false
+	}
+	switch l.Kind {
+	case KindUser, KindCluster, KindFunction:
+		return InProject(l.Project, name)
+	case KindSandbox:
+		return TemplateRepo(l.Project, name)
+	case KindBuild:
+		return l.Repository != "" && (InProject(l.Project, name) || TemplateRepo(l.Project, name))
+	}
+	return false
 }
 
 // Grant answers the part of the scopes ("repository:<name>:<action>,<action>") the login has. refused, a sentence for
@@ -134,11 +161,13 @@ func (l Login) Grant(scopes []string) (access []Access, refused string) {
 		pull, push := slices.Contains(actions, "pull"), slices.Contains(actions, "push")
 		why := ""
 		switch {
-		case typ != "repository" || !InProject(l.Project, name) || (l.Repository != "" && name != l.Repository):
+		case typ != "repository" || !l.allowsRepository(name):
 			why = refusedRepository
 		case push && l.NoPush != "":
 			why = l.NoPush
-		case push && l.Repository == "" && strings.HasPrefix(name+"/", l.Project+"/"+FunctionsPath):
+		case push && l.Kind != KindUser && l.Kind != KindBuild:
+			why = RefusedPush
+		case push && l.Kind != KindBuild && strings.HasPrefix(name+"/", l.Project+"/"+FunctionsPath):
 			why = refusedFunctions
 		case !pull && !push:
 			why = refusedAction
@@ -153,7 +182,8 @@ func (l Login) Grant(scopes []string) (access []Access, refused string) {
 			continue
 		}
 		a := Access{Type: "repository", Name: name}
-		if pull {
+		if pull || push && TemplateRepo(l.Project, name) {
+			// The front checks the current digest with HEAD before a template write.
 			a.Actions = append(a.Actions, "pull")
 		}
 		if push {

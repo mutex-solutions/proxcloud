@@ -177,11 +177,85 @@
      "id"
     ],
     "type": "object"
+   },
+   "ProjectToken": {
+    "properties": {
+     "createdAt": {
+      "format": "date-time",
+      "type": "string"
+     },
+     "expiresAt": {
+      "format": "date-time",
+      "type": "string"
+     },
+     "hint": {
+      "type": "string"
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+     },
+     "lastUsedAt": {
+      "description": "Last successful project request, updated at most once a minute.",
+      "format": "date-time",
+      "type": "string"
+     },
+     "level": {
+      "enum": [
+       "read",
+       "manage",
+       "full"
+      ],
+      "type": "string"
+     },
+     "madeBy": {
+      "type": "string"
+     },
+     "name": {
+      "maxLength": 100,
+      "minLength": 1,
+      "type": "string"
+     },
+     "principal": {
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "type": {
+        "const": "user"
+       }
+      },
+      "required": [
+       "id",
+       "type"
+      ],
+      "type": "object"
+     },
+     "projectId": {
+      "type": "string"
+     },
+     "source": {
+      "const": "session"
+     }
+    },
+    "required": [
+     "id",
+     "principal",
+     "projectId",
+     "level",
+     "name",
+     "hint",
+     "createdAt",
+     "expiresAt",
+     "madeBy",
+     "source"
+    ],
+    "type": "object"
    }
   },
   "securitySchemes": {
    "bearerAuth": {
-    "description": "An OIDC bearer token (customer realm for the customer API; operator-console tokens reach /api/v1/admin/**) or a customer personal access token (`pk... .sk...`).",
+    "description": "An OIDC bearer token (customer realm for the customer API; operator-console tokens reach /api/v1/admin/**), a customer personal access token (`pk... .sk...`), or a project token (`pct_...`) for resource operations in one project only.",
     "scheme": "bearer",
     "type": "http"
    }
@@ -3127,6 +3201,205 @@
     ]
    }
   },
+  "/api/v1/project/{id}/access-tokens": {
+   "get": {
+    "description": "Requires a signed-in customer session with access to this project. API tokens cannot manage tokens.",
+    "operationId": "getProjectByIdAccessTokens",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "properties": {
+          "data": {
+           "items": {
+            "$ref": "#/components/schemas/ProjectToken"
+           },
+           "type": "array"
+          }
+         },
+         "required": [
+          "data"
+         ],
+         "type": "object"
+        }
+       }
+      },
+      "description": "List your own project tokens without the secrets."
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "summary": "List your own project tokens without the secrets",
+    "tags": [
+     "project"
+    ]
+   },
+   "post": {
+    "description": "Requires a signed-in customer session with access to this project. API tokens cannot manage tokens. The caller must hold all requested cloud resource permissions: read, manage (includes read), or full (adds api_access).",
+    "operationId": "postProjectByIdAccessTokens",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "additionalProperties": false,
+        "properties": {
+         "expiresAt": {
+          "description": "In the future, within the operator limit (365 days by default). Omit for 90 days or the limit if lower.",
+          "format": "date-time",
+          "type": "string"
+         },
+         "level": {
+          "enum": [
+           "read",
+           "manage",
+           "full"
+          ],
+          "type": "string"
+         },
+         "name": {
+          "maxLength": 100,
+          "minLength": 1,
+          "type": "string"
+         }
+        },
+        "required": [
+         "name",
+         "level"
+        ],
+        "type": "object"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "properties": {
+          "data": {
+           "allOf": [
+            {
+             "$ref": "#/components/schemas/ProjectToken"
+            },
+            {
+             "properties": {
+              "token": {
+               "pattern": "^pct_[0-9a-f]{40}$",
+               "readOnly": true,
+               "type": "string"
+              }
+             },
+             "required": [
+              "token"
+             ],
+             "type": "object"
+            }
+           ]
+          }
+         },
+         "required": [
+          "data"
+         ],
+         "type": "object"
+        }
+       }
+      },
+      "description": "Create a project token and show it once."
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "summary": "Create a project token and show it once",
+    "tags": [
+     "project"
+    ]
+   }
+  },
+  "/api/v1/project/{id}/access-tokens/{tokenId}": {
+   "delete": {
+    "description": "Requires a signed-in customer session with access to this project. API tokens cannot manage tokens.",
+    "operationId": "deleteProjectByIdAccessTokensByTokenId",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "tokenId",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "properties": {
+          "data": {
+           "type": "object"
+          }
+         },
+         "required": [
+          "data"
+         ],
+         "type": "object"
+        }
+       }
+      },
+      "description": "Revoke one of your own project tokens."
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "summary": "Revoke one of your own project tokens",
+    "tags": [
+     "project"
+    ]
+   }
+  },
   "/api/v1/project/{id}/billing": {
    "get": {
     "operationId": "getProjectByIdBilling",
@@ -3482,6 +3755,7 @@
   },
   "/api/v1/project/{id}/cloud": {
    "post": {
+    "description": "For SERVER, a location offering serverImport accepts data.import instead of imageId: disks (1 to 16 items, each with format qcow2 or vmdk, url or uploadBytes, optional checksum), firmware (bios or uefi) and start (default true). Upload files to the returned server id in disk order.",
     "operationId": "postProjectByIdCloud",
     "parameters": [
      {
@@ -3495,6 +3769,9 @@
     ],
     "responses": {
      "200": {
+      "$ref": "#/components/responses/Success"
+     },
+     "202": {
       "$ref": "#/components/responses/Success"
      },
      "401": {
@@ -3705,6 +3982,63 @@
       }
      }
     ],
+    "responses": {
+     "200": {
+      "$ref": "#/components/responses/Success"
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   }
+  },
+  "/api/v1/project/{id}/cloud/{resourceId}/upload-server-disk/{slot}": {
+   "post": {
+    "description": "Stream one disk of a pending server in this project. Use the zero-based disk index and the declared uploadBytes as Content-Length. One hour and 200 GiB per file.",
+    "operationId": "postProjectByIdCloudByResourceIdUploadServerDiskBySlot",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "resourceId",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "slot",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/octet-stream": {
+       "schema": {
+        "format": "binary",
+        "type": "string"
+       }
+      }
+     },
+     "required": true
+    },
     "responses": {
      "200": {
       "$ref": "#/components/responses/Success"
@@ -4556,6 +4890,7 @@
   },
   "/api/v1/project/{id}/instance-metadata-options": {
    "get": {
+    "description": "Project tokens cannot list instance metadata options.",
     "operationId": "getProjectByIdInstanceMetadataOptions",
     "parameters": [
      {
@@ -6677,9 +7012,31 @@
   }
  ],
  "x-admin-paths": {
+  "/api/v1/admin/cloud-resource/project/{projectId}": {
+   "get": {
+    "summary": "List a project's cloud resources (admin:cloud_resource:read)",
+    "parameters": [{"name": "projectId", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "responses": {
+     "200": {"description": "Project resources in the response envelope.", "content": {"application/json": {"schema": {
+      "$ref": "#/components/schemas/CustomHttpResponse",
+      "properties": {"data": {"type": "array", "items": {"type": "object", "properties": {
+       "data": {"type": "object", "properties": {"network": {"type": "object", "properties": {
+        "staticPool": {"type": "boolean", "description": "Proxmox NETWORK: the default subnet has a static IPv4 pool. False in a DHCP zone even if the subnet has no DHCP range. Older rows may omit this until sync. This does not guarantee a free address."},
+        "subnetDetails": {"type": "array", "items": {"type": "object", "properties": {
+         "cidr": {"type": "string"}, "gateway": {"type": "string"},
+         "staticPool": {"type": "boolean", "description": "This subnet has a static IPv4 pool. For a repaired guest, check the subnet matching its address, prefix and gateway."}
+        }}}
+       }}}}
+      }}}}
+     }}}},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
   "/api/v1/admin/migrations": {
    "get": {
     "summary": "List migration records, newest first (admin:service:read)",
+    "description": "For ready copies the list adds projectInactive: true if the project is inactive and providerDisabled: true if the provider is disabled. Either blocks Go live but not Cancel. The copy's revision does not change.",
     "responses": {"200": {"$ref": "#/components/responses/Success"}, "default": {"$ref": "#/components/responses/Error"}}
    },
    "post": {
@@ -6690,6 +7047,19 @@
      "properties": {
       "serviceId": {"type": "string"}, "projectId": {"type": "string"},
       "node": {"type": "string"}, "storage": {"type": "string"},
+      "firmware": {"type": "string", "enum": ["bios", "uefi"], "default": "bios", "description": "Match the source firmware. UEFI keeps an EFI variables disk on the target store."},
+      "network": {
+       "type": "object", "additionalProperties": false,
+       "description": "Required for Linux repair when the provider sets migration.toolISO and migration.toolISOSHA256. No network card is attached during repair.",
+       "required": ["address", "prefix", "gateway"],
+       "properties": {
+        "address": {"type": "string", "format": "ipv4"},
+        "prefix": {"type": "integer", "minimum": 1, "maximum": 30},
+        "gateway": {"type": "string", "format": "ipv4", "description": "Gateway in the same subnet"},
+        "dns": {"type": "array", "maxItems": 3, "items": {"type": "string", "format": "ipv4"}},
+        "mac": {"type": "string", "pattern": "^[0-9a-f][02468ace](:[0-9a-f]{2}){5}$", "description": "Nonzero unicast MAC. Generated if omitted."}
+       }
+      },
       "disks": {"type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true,
        "items": {"type": "string", "description": "Import volume ID: store:import/file.raw, .qcow2 or .vmdk"}}
      }
@@ -6697,9 +7067,28 @@
     "responses": {"202": {"$ref": "#/components/responses/Success"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
+  "/api/v1/admin/migrations/go-live": {
+   "post": {
+    "summary": "Hand ready file imports to their projects (admin:service:manage and admin:project:update)",
+    "description": "One result per migration in request order. Use the current revision and the original project. Choose an active network in that project on the same provider. Check data.network.staticPool for the default subnet or, after repair, staticPool on the matching entry in data.network.subnetDetails. Go live checks the live pool again. Go live uses the MAC, address, prefix and gateway in repair.network after Linux repair. A taken address or a mismatch with the static pool returns 409. Without repair, Go live allocates a free address. Set start to false to hand over stopped. Billing waits for confirmed handover. A refused move that leaves the VM in staging needs operator attention.",
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {
+     "type": "object", "additionalProperties": false, "required": ["migrations"],
+     "properties": {"migrations": {"type": "array", "minItems": 1, "maxItems": 32, "items": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "revision", "projectId", "name", "flavorId", "networkId"],
+      "properties": {
+       "id": {"type": "string"}, "revision": {"type": "integer", "minimum": 1}, "projectId": {"type": "string"},
+       "name": {"type": "string"}, "flavorId": {"type": "string"}, "networkId": {"type": "string"}, "start": {"type": "boolean", "default": true}
+      }
+     }}}
+    }}}},
+    "responses": {"202": {"$ref": "#/components/responses/Success"}, "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
   "/api/v1/admin/migrations/{id}": {
    "get": {
     "summary": "Read a migration and its revision (admin:service:read)",
+    "description": "After copying, an optional repairing step inspects and repairs Linux before ready. See repair.network, repair.inspection and repair.agent (installed, firstBoot or absent). Without an ISO, repair.status is skipped. Failed or uncertain repairs need a fresh copy from attention. Go live moves a ready copy through going-live to live after confirmed handover.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
     "responses": {"200": {"$ref": "#/components/responses/Success"}, "default": {"$ref": "#/components/responses/Error"}}
    }

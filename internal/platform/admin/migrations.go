@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -14,6 +15,7 @@ func (h *Handler) routeMigrations(r chi.Router) {
 	r.Get("/migrations", h.migrationRead)
 	r.Get("/migrations/{id}", h.migrationRead)
 	r.Post("/migrations", h.migrationWrite(false))
+	r.Post("/migrations/go-live", h.migrationGoLive)
 	r.Post("/migrations/{id}/cancel", h.migrationWrite(false))
 	r.Post("/migrations/{id}/retry", h.migrationWrite(true))
 }
@@ -72,4 +74,44 @@ func (h *Handler) migrationWrite(retry bool) http.HandlerFunc {
 			httpx.Raw(w, http.StatusAccepted, httpx.Response[project.Migration]{Data: m})
 		}
 	}
+}
+
+func (h *Handler) migrationGoLive(w http.ResponseWriter, r *http.Request) {
+	if !h.migrationGate(w, r, "admin:service:manage", projectUpdatePerm) {
+		return
+	}
+	var req struct {
+		Migrations []project.GoLiveRequest `json:"migrations"`
+	}
+	if !decodeStrictBody(w, r, &req) {
+		return
+	}
+	if len(req.Migrations) == 0 || len(req.Migrations) > 32 {
+		httpx.Err(w, 400, 400, "Choose 1 to 32 migrations")
+		return
+	}
+	type result struct {
+		ID        string             `json:"id"`
+		Status    int                `json:"status"`
+		Migration *project.Migration `json:"migration,omitempty"`
+		Error     string             `json:"error,omitempty"`
+	}
+	out := make([]result, len(req.Migrations))
+	for i, item := range req.Migrations {
+		m, err := h.migrations.GoLiveMigration(r.Context(), item)
+		if err == nil {
+			out[i] = result{ID: item.ID, Status: http.StatusAccepted, Migration: m}
+			continue
+		}
+		if len(out) == 1 {
+			httpx.WriteError(w, err)
+			return
+		}
+		var he *httpx.HTTPError
+		if !errors.As(err, &he) {
+			he = httpx.NewError(500, 500, "internal.error")
+		}
+		out[i] = result{ID: item.ID, Status: he.Status, Error: he.Msg}
+	}
+	httpx.Raw(w, http.StatusAccepted, httpx.Response[[]result]{Data: &out})
 }

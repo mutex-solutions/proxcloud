@@ -34,9 +34,10 @@ below; `adminSources`, `caCert` and `host` exist for the API (`docs/api.md`).
 | `tls` | The gateway's certificate source: `mode`, and `acmeEmail` for the ACME mode (below). |
 | `pagesWithoutCookies` | `true`: a web page opened from a bucket runs without cookies ([below](#pages-from-buckets)). Absent is off. The form has it on for a new pair. Needs gateway chart 0.4.0 or newer in the platform's release; a save is refused without it. |
 
-Installation saves reject newly enabled settings with invalid claim sizes or a storage profile other than `std`,
-also when a save enables a block on an installation that had none. An otherwise valid API `PUT` that edits other
-fields or only `tls` and `pagesWithoutCookies` can retain invalid claim settings from an earlier release. The console may block submission
+When you enable object storage or change its settings, the API checks the claim sizes, storage profile and gateway
+settings before saving. In particular, `spec.objectStore.host` must be `s3.<site domain>` in lower case, such as
+`s3.example.org`. An otherwise valid API `PUT` that edits other fields or only `tls` and `pagesWithoutCookies` can
+retain invalid claim or gateway settings from an earlier release. The console may block submission
 when editing TLS on such a block. New applies stop at validation ([Upgrade](#upgrade)).
 
 **Before a run built the stores** the saved block is only a setting: a save may change every field, switch it off with
@@ -138,9 +139,8 @@ To stop new buckets without losing usage updates, use [New resources](cloud-inte
   does not write to the store: the name of a bucket deleted past the portal stays in the project's policy until a bucket
   of that name is created through the portal. One made by hand with the root key before that is open to this project. A bucket
   bills on `size_gb` (used, rounded up to whole GB) at 0.0000274 per GB-hour (0.02 per GB-month), storage only.
-  After a restart the store goes on from its last count until it has counted again, and longer for a bucket that is written to all
-  the time: that misses what was written and deleted between that count and the restart, and
-  [bills use it meanwhile](#the-size-of-a-large-bucket).
+  After a restart the store can report an old count. From v0.18.1 the portal checks the count against the store's start time
+  before [using it for billing](cloud-integration.md#sizes-after-a-restart-of-a-rustfs-store).
   On a platform release before 0.18.0 [the sizes can be wrong, and far too small](#the-size-of-a-large-bucket).
 
 ### The size of a large bucket
@@ -183,14 +183,17 @@ files have no name there and are gone when they are closed, also after a crash.
 
   The line `Scanner cycle deadline expired` in the log of the store says that a count was cut and is still under way. It is no fault, and on a
   store of this size it comes again in later counts.
-- **Until then all buckets of the store have the size of its last count from before the restart**, with what was written and deleted since the
-  restart, and each hourly charge uses it. So **a bucket that was emptied shortly before the restart can be charged at its old size for these
-  hours**. On a store that had stopped counting the last count can be old: there it is also a bucket that was emptied long before. With a price by
-  the month the running month is charged at that size. The count corrects the size, and nothing that was charged is taken off. The same
-  holds for every other restart of a store.
-- **A bucket that is written to all the time can stay wrong after the count too**, too large or too small, and is charged so. The store goes on
-  adding to its old count there, until it counts the bucket in a pause of its writes. In a test an emptied bucket in which one object was
-  overwritten again and again kept its old size until the writes stopped, while a bucket beside it was right after the first count.
+- **From v0.18.1**, when the portal can tell that the count predates the restart, it keeps the last known size until a new
+  count. If a bucket changed during a count, it can use what the count found instead of the running total. When the store
+  gives no date or uptime, or runs for 24 hours without a completed count, the portal can still use a stale size
+  ([details](cloud-integration.md#sizes-after-a-restart-of-a-rustfs-store)).
+- **An older portal** bills each hour using the last count before the restart plus writes and deletions since the restart.
+  It misses changes between that count and the restart. **A bucket emptied in that interval can be billed at its old size
+  for hours.** Where the store stopped counting, even a bucket emptied long ago can be affected. The next count corrects
+  the size, not past charges.
+- **On an older portal a busy bucket can stay wrong even after the count.** The store keeps adding to its old count until
+  it counts the bucket during a pause in writes. In a test, an emptied bucket in which one object was overwritten again and
+  again kept its old size until the writes stopped. A bucket beside it was right after the first count.
 - **Bills use the counted size then**, from the first sync that reads it: it can be much larger, or smaller. With the built-in billing no hour
   before is billed at it, and nothing billed before is changed, also not where the size was too large. With a price by the month the running
   month is charged at a larger size, as after every growth, and a smaller one takes nothing off. A
@@ -272,10 +275,11 @@ not offered, path-style only). Two kinds of clients must get an answer:
 | 9443 | Tenant store admin, `https://s3.<site>:9443` (`/rustfs/admin/v3`) | The row check's admin leg; root-keyed bucket create, delete and versioning, quotas, IAM users, keys and bucket policies, and the usage read the bucket sync uses (the provider row's `adminApiUrl`). |
 | 9444 | Internal store admin, `https://s3.<site>:9444` (`/rustfs/admin/v3`) | The register stage's bootstrap check (`client.CheckRustFS`, recorded as `status.storeBootstrapDone`), each project's backup bucket and limited user when a project's first database needs a backup, and every 15 minutes the lifecycle rules of those buckets. |
 
-The source address the gateway sees must be in `spec.objectStore.adminSources` (one to 16 IPv4 CIDRs narrower
-than `/0`; empty uses `spec.seed.apiSources`, which already has to include the address the portal reaches the
-seed from). If something translates the portal's address on the way to the platform network, list the
-translated address; on Compose the container usually leaves with the host's address. The admin Service's
+The source address the gateway sees must be in `spec.objectStore.adminSources` (one to 16 IPv4 CIDRs with
+prefixes from `/8` through `/32`). An empty list uses `spec.seed.apiSources`, which must then meet the same
+limits and include the address the portal reaches the seed from. If something translates the portal's address
+on the way to the platform network, list the translated address. On Compose the container usually leaves with
+the host's address. The admin Service's
 `loadBalancerSourceRanges` drops other sources, and HAProxy's `src` ACL answers them `403`. `adminSources` may
 overlap no tenant pool, sandbox network or public network; the Check row `object-store-admin-sources` fails when
 one does. The route is the same one the API host already needs to the platform network (the seed and the
@@ -388,6 +392,8 @@ host storage.
   slashes are normalised by the store. A chunked upload is taken only with a declared size, which the store
   enforces ([the chart's README](../deploy/charts/proxcloud-services-gateway/README.md#chunked-uploads)). From chart
   0.3.2 a refusal is an S3 error with a message; before, it was an HTML page.
+  From chart 0.4.2, if the store sends no bytes for 12 s on a single-object GET or HEAD, the gateway tries once more
+  with the usual 60 s timeout, without shortening the time allowed for pauses in a download.
 - **Quota is fail-open** for a short window after a bucket is created and is not a billing guarantee.
 - **Settings cannot change on a built pair** except the certificate source and `pagesWithoutCookies`; the two claims cannot be enlarged.
   Invalid claim settings an earlier release stored stop new applies at validation ([Upgrade](#upgrade)).
@@ -421,11 +427,12 @@ none.
   and apply. In `v0.16.0` this could not be undone.
 - **Upgrades with the store on**: the BOM moves the RustFS chart/image and the gateway chart like any other
   pinned chart; the store rolls in place, one deployment per store, its data claim kept (`helm.sh/resource-policy:
-  keep`). Most moves of the gateway chart replace its two pods one after the other, with the address, the
-  certificate and the stores unchanged. New requests go to the pod that serves. A pod of gateway chart 0.3.3 or later finishes
-  the transfers it holds for up to 295 seconds, one of an older chart for 30; what runs longer is cut, and the client repeats
-  it. From 0.3.3 to 0.4.0 no pod is replaced: the two render the same. 0.4.1, which no BOM pins yet, has a newer image and will
-  replace them. The image comes with the chart, so an update of the portal alone replaces no pod.
+  keep`). From gateway chart 0.3.3 to 0.4.0 no gateway pod is replaced: the two render the same. The BOM now pins
+  0.4.2, with a newer image and the second try on an unanswered read. From either chart it replaces the two gateway
+  pods one after the other. New requests can fail for some seconds. A pod of chart 0.3.3 or later finishes the transfers
+  it holds for up to 295 seconds, one of an older chart for 30; what runs longer is cut, and the client repeats it.
+  From 0.18.0-rc.1 or 0.18.0 the stores keep running. From 0.17.1 both [restart first](managed-services.md#what-stops-and-for-how-long)
+  for their temporary files. An update of the portal alone replaces no pod.
   An upgrade never moves the certificates or re-creates the claims; a mode change is its own apply. A
   second-major RustFS on-disk change would need a step down path its release notes state; read them before moving
   the pin.
@@ -451,12 +458,22 @@ none.
   Without it the server refuses the Remove. **`v0.16.0` does not refuse a Remove of a completed pair**: it deletes both
   stores' disks without asking. Upgrade the portal before you use Remove on such a site. A Remove that `v0.16.0`
   started and the new portal resumes stops with `object_store_preserved`; what it already deleted is gone.
+  After a Remove and a new install, the store does not know the S3 users of projects from before: a bucket create
+  answers `409` and asks you to rotate the project's S3 credentials, which makes the user again.
 - **Switching off** without a Remove is an API step: a save with `deleteData: "delete the data"` turns the block to
-  `{"enabled": false}`, and an apply with the same approval deletes the store Applications and the recorded volumes.
+  `{"enabled": false}`, and an apply with the same approval disables the object storage provider and deletes the store
+  Applications and the recorded volumes. From then on the portal makes no bucket there (`409`); a program that has a
+  project's S3 keys can write until the store itself is gone.
   Object storage cannot be enabled again on that platform.
-- **Buckets stay on the bills after a switch-off or a Remove**, with the last size that was read, because the portal cannot tell a store that
-  is gone from one that does not answer. Let the customers delete their buckets before, or set the price of the rule for object storage to
-  `0` right after. After a Remove the same holds for the images of the [container registry](managed-services.md#container-registry).
+- **From v0.18.1 the bills end with the data.** When the Remove succeeds or the apply deletes the volumes, every project stops
+  paying for its buckets. The hour in which that happens is the last one billed, and a project that is attached to the
+  provider can be deleted. A run that failed or was cancelled before that ends nothing, although the console no longer offers
+  the store to the customers: start it again. A store that does not answer is billed on, at the sizes read last
+  ([What a Remove ends](managed-services.md#what-a-remove-ends)).
+- **Earlier releases kept billing for deleted buckets and registry images** at the last size read. If you switched off the stores
+  and the platform still runs, leave them off. Start another apply over the API with `{"kind":"apply","deleteData":"delete the data"}`.
+  If you removed the platform, the old keys are gone. Confirm which disabled providers lost their data before installing
+  again ([steps for a removed platform](managed-services.md#what-a-remove-ends)).
 - **Sites that used the installer's object store** are a different path: the installer pins its own RustFS VM
   (`45-object-store.yml`, 1.0.4); the platform's store is a separate instance and does not adopt it.
 

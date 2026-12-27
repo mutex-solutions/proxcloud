@@ -26,6 +26,7 @@ var (
 	ErrStagingBusy        = errors.New("another copy holds the storage")
 	ErrStagingUnresolved  = errors.New("the staging task is unresolved")
 	ErrStagingStartFailed = errors.New("the server did not start")
+	ErrStagingMoveRefused = errors.New("the pool move was refused")
 	stagingStore          = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9._-]*$`)
 )
 
@@ -42,6 +43,7 @@ type StagedVM struct {
 	VMID        int               `json:"vmid"`
 	Disks       map[string]string `json:"disks"` // slot -> full config, including volume and exact size
 	Task        StagingTask       `json:"task"`
+	Hardware    map[string]string `json:"hardware,omitempty"` // final config, pinned until the pool move
 	ProjectPool string            `json:"projectPool,omitempty"`
 	HandedOver  bool              `json:"handedOver,omitempty"`
 }
@@ -51,10 +53,19 @@ type StagingCopy struct {
 	Storage string `json:"storage"`
 	Slot    string `json:"slot"`
 	Bytes   int64  `json:"bytes"`
+	EFI     bool   `json:"efi,omitempty"` // allocate the variables disk with virtio0
 }
 
-// TargetBytes includes up to 128 MiB of rounding, regardless of storage type.
-func (d StagingCopy) TargetBytes() int64 { return d.Bytes + 128<<20 }
+const efiTargetBytes = (4 + 128) << 20
+
+// TargetBytes includes up to 128 MiB of rounding per volume.
+func (d StagingCopy) TargetBytes() int64 {
+	n := d.Bytes + 128<<20
+	if d.EFI {
+		n += efiTargetBytes
+	}
+	return n
+}
 
 type StagingTask struct {
 	Action      string      `json:"action"`
@@ -63,7 +74,7 @@ type StagingTask struct {
 	ISO         string      `json:"iso,omitempty"`
 	Drivers     string      `json:"drivers,omitempty"`
 	UPID        UPID        `json:"upid,omitempty"`
-	Result      string      `json:"result,omitempty"` // empty = intent, then ok, off (start uncertain), not-sent, refused or failed
+	Result      string      `json:"result,omitempty"` // empty = intent, then ok, off (start completed), not-sent, refused or failed
 	Stopping    bool        `json:"stopping,omitempty"`
 }
 
@@ -75,6 +86,8 @@ type Staging struct {
 	Poll    bool // return ErrStagingRunning instead of waiting inside one lease
 	VM      StagedVM
 	Save    func(context.Context, StagedVM) error
+	// GuardMove serializes just the pool PUT with disabling the destination.
+	GuardMove func(context.Context, func(context.Context) error) error
 	// Under the pool/store lock, sum TargetBytes across all registrations,
 	// including recent completions but excluding this intent. Other sent or
 	// unresolved copies keep the store busy even after a worker dies.
@@ -108,10 +121,21 @@ func hasStagingTag(tags string) bool {
 	return strings.Contains(";"+tags, ";"+stagingTagPrefix)
 }
 
+// A bare 404 or a missing dependency does not prove this pool is gone.
+func stagingPoolError(pool string, err error) error {
+	var ae *APIError
+	missing := "pool '" + pool + "' does not exist"
+	if errors.As(err, &ae) && (ae.Status == 400 || IsNotFound(ae)) &&
+		(strings.TrimSpace(ae.Message) == missing || strings.TrimSpace(ae.Errors["poolid"]) == missing) {
+		return conflictf("Pool %s no longer exists", pool)
+	}
+	return err
+}
+
 func (m *Staging) memberNode(ctx context.Context, pool string) (string, error) {
 	info, err := m.Service.holderPool(ctx, pool)
 	if err != nil {
-		return "", err
+		return "", stagingPoolError(pool, err)
 	}
 	if pool == stagingPool && (m.VM.PoolUUID == "" || info.stagingID() != m.VM.PoolUUID) {
 		return "", conflictf("The migration pool changed")
@@ -160,16 +184,27 @@ func (m *Staging) config(ctx context.Context, added ...string) (VMConfig, error)
 	if err != nil {
 		return nil, err
 	}
+	if cfg.Str("digest") == "" || cfg.Str("lock") != "" {
+		return nil, errors.New("cannot verify the staged VM's configuration")
+	}
 	cur["digest"] = cfg["digest"]
 	tags := cfg.Str("tags")
 	tagOK := HasTag(tags, v.Tag) && !hasStagingTag(removeTag(tags, v.Tag))
 	if v.Untagged {
 		tagOK = tags == "" && len(v.Disks) == 0
 	}
-	if !reflect.DeepEqual(cur, cfg) || cfg.Str("digest") == "" || cfg.Int("template") != 0 ||
+	if !reflect.DeepEqual(cur, cfg) || cfg.Int("template") != 0 ||
 		vmConfigUUID(cfg) != v.UUID || cfg.Str("name") != v.Name || !tagOK ||
 		(cfg.Str("onboot") != "" && cfg.Str("onboot") != "0") {
-		return nil, conflictf("The staged VM changed or is locked")
+		return nil, conflictf("The staged VM changed")
+	}
+	for key, value := range v.Hardware {
+		if cfg.Str(key) != value {
+			return nil, conflictf("The staged server configuration changed")
+		}
+	}
+	if v.Hardware != nil && len(nicKeys(cfg)) != 1 {
+		return nil, conflictf("The staged network card changed")
 	}
 	live := map[string]string{}
 	for slot := range cfg {
@@ -209,7 +244,7 @@ func (m *Staging) power(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if st.Lock != "" || (st.Status != "running" && st.Status != "stopped") {
-		return "", conflictf("The staged VM's power state is unknown")
+		return "", errors.New("the staged VM's power state is unknown")
 	}
 	return st.Status, nil
 }
@@ -274,10 +309,13 @@ func (m *Staging) begin(ctx context.Context, v StagedVM, checked VMConfig) error
 	if err == nil && !reflect.DeepEqual(fresh, checked) {
 		err = conflictf("The staged VM changed before dispatch")
 	}
-	if err == nil && (v.Task.Action == "remove" || v.Task.Action == "tag") {
+	action := v.Task.Action
+	tool := action == "tools" || strings.HasPrefix(action, "tool-")
+	needStopped := action == "remove" || action == "tag" || action == "configure" || tool && action != "tool-stop"
+	if err == nil && needStopped {
 		err = m.stopped(ctx)
 	}
-	if err != nil && (v.Task.Action == "copy" || v.Task.Action == "remove" || v.Task.Action == "tag") {
+	if err != nil && (needStopped || action == "tool-stop" || action == "copy") {
 		return errors.Join(err, m.finish(ctx, "not-sent", nil))
 	}
 	return err
@@ -317,6 +355,8 @@ func (v StagedVM) validTask(up UPID) bool {
 		kind = "qmdestroy"
 	case "start", "tool-start":
 		kind = "qmstart"
+	case "tool-stop":
+		kind = "qmshutdown"
 	}
 	parts := strings.Split(string(up), ":")
 	return parts[5] == kind && parts[6] == strconv.Itoa(v.VMID)
@@ -449,7 +489,7 @@ func (m *Staging) CopyDisk(ctx context.Context, d StagingCopy, headroomPct float
 	retry := same && v.Task.Result == "not-sent" && v.Task.UPID == ""
 	if !same || retry {
 		ready := v.Task.Result == "ok" && (v.Task.Action == "create" || v.Task.Action == "tag" || v.Task.Action == "copy")
-		if v.Untagged || (!ready && !retry) || v.Disks[d.Slot] != "" {
+		if v.Untagged || (!ready && !retry) || v.Disks[d.Slot] != "" || d.EFI && (d.Slot != "virtio0" || len(v.Disks) != 0) {
 			return conflictf("The staged VM is not ready for this disk")
 		}
 		s := m.Service
@@ -485,14 +525,19 @@ func (m *Staging) CopyDisk(ctx context.Context, d StagingCopy, headroomPct float
 	if err := m.wait(ctx); err != nil {
 		return err
 	}
-	cfg, err := m.config(ctx, d.Slot)
+	slots, limit := []string{d.Slot}, m.VM.Task.TargetBytes
+	if d.EFI {
+		slots = append(slots, "efidisk0")
+		limit -= efiTargetBytes
+	}
+	cfg, err := m.config(ctx, slots...)
 	if err != nil {
 		return err
 	}
 	raw := cfg.Str(d.Slot)
 	size, ok := diskSizeBytes(raw)
 	vol := diskVol(raw)
-	if !ok || size < d.Bytes || size > m.VM.Task.TargetBytes || slotStorage(vol) != d.Storage || strings.Contains(raw, "media=cdrom") {
+	if !ok || size < d.Bytes || size > limit || slotStorage(vol) != d.Storage || strings.Contains(raw, "media=cdrom") {
 		return conflictf("The copied disk does not match its recorded store and size")
 	}
 	for _, other := range v.Disks {
@@ -504,12 +549,24 @@ func (m *Staging) CopyDisk(ctx context.Context, d StagingCopy, headroomPct float
 	if err != nil {
 		return err
 	}
-	if !slices.ContainsFunc(rows, func(r StorageContent) bool {
-		return r.VMID == v.VMID && r.VolID == vol && r.Size == size
-	}) {
+	owned := func(vol string, size int64) bool {
+		return slices.ContainsFunc(rows, func(r StorageContent) bool {
+			return r.VMID == v.VMID && r.VolID == vol && r.Size == size
+		})
+	}
+	if !owned(vol, size) {
 		return conflictf("The staged VM does not own the copied disk")
 	}
-	return m.finish(ctx, "ok", cfg, d.Slot)
+	if d.EFI {
+		raw := cfg.Str("efidisk0")
+		efi, opts := diskVol(raw), strings.Split(raw, ",")
+		n, ok := diskSizeBytes(raw)
+		if cfg.Str("bios") != "ovmf" || !slices.Contains(opts, "efitype=4m") || slices.Contains(opts, "pre-enrolled-keys=1") ||
+			!ok || n > efiTargetBytes || efi == vol || slotStorage(efi) != d.Storage || !owned(efi, n) {
+			return conflictf("The staged VM has the wrong EFI variables disk")
+		}
+	}
+	return m.finish(ctx, "ok", cfg, slots...)
 }
 
 func (m *Staging) sendCopy(ctx context.Context, d StagingCopy, storeNode string, headroomPct float64) error {
@@ -534,7 +591,11 @@ func (m *Staging) sendCopy(ctx context.Context, d StagingCopy, storeNode string,
 	if err != nil {
 		return errors.Join(err, m.finish(ctx, "not-sent", nil))
 	}
-	up, err := s.C.SetVMConfig(ctx, v.Node, v.VMID, map[string]string{"digest": cfg.Str("digest"), d.Slot: d.Storage + ":0,import-from=" + d.Source})
+	params := map[string]string{"digest": cfg.Str("digest"), d.Slot: d.Storage + ":0,import-from=" + d.Source}
+	if d.EFI {
+		params["bios"], params["efidisk0"] = "ovmf", d.Storage+":0,efitype=4m,pre-enrolled-keys=0"
+	}
+	up, err := s.C.SetVMConfig(ctx, v.Node, v.VMID, params)
 	return m.submitted(ctx, up, err)
 }
 
@@ -641,23 +702,26 @@ func (m *Staging) Remove(ctx context.Context) error {
 	return m.finish(ctx, "ok", nil)
 }
 
-func isolatedTools(cfg VMConfig) bool {
+func toolHardware(cfg VMConfig) bool {
 	for k := range cfg {
-		if numberedConfigKey(k, "net") || numberedConfigKey(k, "hostpci") || k == "args" {
+		if numberedConfigKey(k, "net") || numberedConfigKey(k, "hostpci") || numberedConfigKey(k, "usb") || k == "args" {
 			return false
 		}
 	}
-	return true
+	// The CD probes for a loader using its own firmware. The variables disk
+	// is already part of the checked guest disk set, not a temporary tool.
+	if cfg.Str("efidisk0") != "" {
+		return cfg.Str("bios") == "ovmf"
+	}
+	return cfg.Str("bios") == "" || cfg.Str("bios") == "seabios"
 }
 
 // BootTools boots only the repair CD, never falling back to a guest disk.
 func (m *Staging) BootTools(ctx context.Context, iso, drivers string) error {
 	v := m.VM
 	cds := map[string]string{"ide2": iso}
-	slots := []string{"ide2"}
 	if drivers != "" {
 		cds["ide3"] = drivers
-		slots = append(slots, "ide3")
 	}
 	for _, vol := range cds {
 		if !validStagingVolume(vol) || !strings.HasPrefix(strings.SplitN(vol, ":", 2)[1], "iso/") || !strings.HasSuffix(vol, ".iso") {
@@ -669,8 +733,8 @@ func (m *Staging) BootTools(ctx context.Context, iso, drivers string) error {
 		if err != nil {
 			return err
 		}
-		if !isolatedTools(cfg) || cfg.Str("ide2") != "" || cfg.Str("ide3") != "" {
-			return conflictf("The staged VM is not isolated or its CD slots are occupied")
+		if !toolHardware(cfg) || cfg.Str("ide2") != "" || cfg.Str("ide3") != "" {
+			return conflictf("Check the staged VM's isolation, firmware and CD slots")
 		}
 		params := map[string]string{"digest": cfg.Str("digest"), "boot": "order=ide2", "cores": "2", "memory": "4096", "agent": "1", "vga": "std"}
 		for slot, vol := range cds {
@@ -690,23 +754,36 @@ func (m *Staging) BootTools(ctx context.Context, iso, drivers string) error {
 		return conflictf("The staged VM is not ready for this tool ISO")
 	}
 	if t.Action == "tools" && t.Result == "" {
-		if err := m.wait(ctx); err != nil {
-			return err
-		}
-		cfg, err := m.config(ctx, slots...)
-		if err != nil {
-			return err
-		}
-		for slot, vol := range cds {
-			if diskVol(cfg.Str(slot)) != vol || !slices.Contains(strings.Split(cfg.Str(slot), ","), "media=cdrom") {
-				return conflictf("The staged VM has the wrong CD in %s", slot)
-			}
-		}
-		if err := m.finish(ctx, "ok", cfg, slots...); err != nil {
+		if err := m.finishToolCD(ctx); err != nil {
 			return err
 		}
 	}
-	return m.start(ctx, "tool-start")
+	if err := m.start(ctx, "tool-start"); err != nil {
+		return err
+	}
+	return m.CheckTools(ctx, iso)
+}
+
+func (m *Staging) finishToolCD(ctx context.Context) error {
+	if err := m.wait(ctx); err != nil {
+		return err
+	}
+	t := m.VM.Task
+	slots := []string{"ide2"}
+	if t.Drivers != "" {
+		slots = append(slots, "ide3")
+	}
+	cfg, err := m.config(ctx, slots...)
+	if err != nil {
+		return err
+	}
+	cds := []string{t.ISO, t.Drivers}
+	for i, slot := range slots {
+		if diskVol(cfg.Str(slot)) != cds[i] || !slices.Contains(strings.Split(cfg.Str(slot), ","), "media=cdrom") {
+			return conflictf("The staged VM has the wrong CD in %s", slot)
+		}
+	}
+	return m.finish(ctx, "ok", cfg, slots...)
 }
 
 func guestBoot(cfg VMConfig) bool {
@@ -733,7 +810,7 @@ func (m *Staging) start(ctx context.Context, action string) error {
 			return err
 		}
 		if action == "tool-start" {
-			if !isolatedTools(cfg) || cfg.Str("boot") != "order=ide2" || cfg.Int("cores") < 2 || cfg.Int("memory") < 4096 {
+			if !toolBoot(cfg) {
 				return conflictf("The repair boot configuration changed")
 			}
 		} else if !guestBoot(cfg) {
@@ -755,6 +832,12 @@ func (m *Staging) start(ctx context.Context, action string) error {
 		return nil
 	case "failed", "refused":
 		return ErrStagingStartFailed
+	}
+	if action == "tool-start" {
+		if err := m.wait(ctx); err != nil {
+			return err
+		}
+		return m.finish(ctx, "ok", nil)
 	}
 	result := BoundedTaskResult{Outcome: TaskUncertain}
 	if t.UPID != "" {
@@ -785,10 +868,61 @@ func (m *Staging) start(ctx context.Context, action string) error {
 		}
 		return errors.Join(ErrStagingStartFailed, result.Err)
 	}
-	if action == "tool-start" {
-		return ErrStagingUnresolved
+	// A delayed request may not have registered a task yet. Only a completed
+	// start proves it cannot turn this stopped VM on after the pool move.
+	if result.Outcome != TaskSucceeded {
+		return conflictf("The start request may still take effect")
 	}
 	return m.finish(ctx, "off", nil)
+}
+
+// ConfirmHandover verifies an already requested move and removes our tag.
+// A tenant operation can finish this receipt, never initiate the move.
+func (m *Staging) ConfirmHandover(ctx context.Context, projectID string) (bool, error) {
+	v, s := m.VM, m.Service
+	if v.ProjectPool == "" || v.ProjectPool != s.PoolFor(projectID) {
+		return false, conflictf("The handover has not begun for this project")
+	}
+	stagedNode, err := m.memberNode(ctx, stagingPool)
+	if err != nil {
+		return false, err
+	}
+	projectNode, err := m.memberNode(ctx, v.ProjectPool)
+	if err != nil {
+		return false, err
+	}
+	if (stagedNode == "") == (projectNode == "") {
+		return false, conflictf("Cannot confirm which pool owns the staged VM")
+	}
+	if projectNode == "" {
+		return false, nil
+	}
+	// The customer may already have renamed, stopped or moved it.
+	cfg, err := s.C.GetVMConfigCurrent(ctx, projectNode, v.VMID)
+	if err != nil {
+		return false, err
+	}
+	if len(cfg) == 0 {
+		return false, errors.New("missing project VM configuration")
+	}
+	if v.UUID == "" || vmConfigUUID(cfg) != v.UUID {
+		return false, conflictf("The project VM has a different UUID")
+	}
+	// Remove only our tag. A synchronous, digest-checked PUT preserves
+	// project edits and a lost reply is settled by the next read.
+	if tags := cfg.Str("tags"); HasTag(tags, v.Tag) {
+		if cfg.Str("digest") == "" {
+			return false, errors.New("cannot verify the project VM's configuration")
+		}
+		form := formVals{"digest": cfg.Str("digest"), "tags": removeTag(tags, v.Tag)}
+		if form["tags"] == "" {
+			form["delete"] = "tags"
+		}
+		if err := s.C.put(ctx, qemuPath(projectNode, v.VMID)+"/config", form.values(), nil); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // MoveToProject also handles a file import whose owner opted out of Start.
@@ -819,50 +953,25 @@ func (m *Staging) MoveToProject(ctx context.Context, projectID string) error {
 			return err
 		}
 	}
+	refused := false
 	for sent := false; ; sent = true {
-		stagedNode, err := m.memberNode(ctx, stagingPool)
+		confirmed, err := m.ConfirmHandover(ctx, projectID)
 		if err != nil {
 			return err
 		}
-		projectNode, err := m.memberNode(ctx, target)
-		if err != nil {
-			return err
-		}
-		if (stagedNode == "") == (projectNode == "") {
-			return conflictf("Cannot confirm which pool owns the staged VM")
-		}
-		if projectNode != "" {
-			// The customer may already have renamed, stopped or moved it.
-			cfg, err := s.C.GetVMConfigCurrent(ctx, projectNode, v.VMID)
-			if err != nil {
-				return err
-			}
-			if v.UUID == "" || vmConfigUUID(cfg) != v.UUID {
-				return conflictf("The project VM has a different UUID")
-			}
-			// Remove only our tag. A synchronous, digest-checked PUT preserves
-			// project edits and a lost reply is settled by the next read.
-			if tags := cfg.Str("tags"); HasTag(tags, v.Tag) {
-				if cfg.Str("digest") == "" {
-					return conflictf("Cannot verify the project VM's configuration")
-				}
-				form := formVals{"digest": cfg.Str("digest"), "tags": removeTag(tags, v.Tag)}
-				if form["tags"] == "" {
-					form["delete"] = "tags"
-				}
-				if err := s.C.put(ctx, qemuPath(projectNode, v.VMID)+"/config", form.values(), nil); err != nil {
-					return err
-				}
-			}
+		if confirmed {
 			v.HandedOver = true
 			return m.save(ctx, v)
 		}
-		if sent {
-			return conflictf("The pool move is not visible yet")
+		if sent && !refused {
+			return ErrStagingUnresolved // accepted, but the move is not visible yet
 		}
 		cfg, err := m.config(ctx)
 		if err != nil {
 			return err
+		}
+		if refused { // both pools and the exact staged VM have been checked again
+			return ErrStagingMoveRefused
 		}
 		if !guestBoot(cfg) {
 			return conflictf("The guest boot disk is not configured")
@@ -876,8 +985,20 @@ func (m *Staging) MoveToProject(ctx context.Context, projectID string) error {
 				return conflictf("The server must be stopped for handover without a start")
 			}
 		}
-		if err := s.C.moveStagedVM(ctx, target, v.VMID); err != nil {
-			return err
+		move := func(ctx context.Context) error { return s.C.moveStagedVM(ctx, target, v.VMID) }
+		if m.GuardMove != nil {
+			err = m.GuardMove(ctx, move)
+		} else {
+			err = move(ctx)
+		}
+		if err != nil {
+			err = stagingPoolError(target, err)
+			var ae *APIError
+			// A VM lock is temporary. A lost reply is not a refusal either.
+			if !errors.Is(err, ErrStagingMoveRefused) && !(errors.As(err, &ae) && ae.Status < 500 && holderRefused(err)) {
+				return err
+			}
+			refused = true
 		}
 	}
 }
