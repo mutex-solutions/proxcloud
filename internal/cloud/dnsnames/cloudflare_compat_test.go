@@ -25,8 +25,25 @@ func TestCloudflareOptions(t *testing.T) {
 	})
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/certificate-options", nil))
-	const want = `{"data":{"providers":[{"id":"cloudflare","name":"Cloudflare","fields":[{"name":"token","label":"API token","secret":true,"help":"A token needs two rights at Cloudflare, for the domain it is for: Zone, DNS, Edit and Zone, Zone, Read. Make it for one domain alone. The Global API Key is not taken: it opens the whole account"}]}]}}` + "\n"
-	if w.Code != http.StatusOK || w.Body.String() != want {
+	// The previous console reads providers[0].fields[0]. New clients also get the validation and timing rules.
+	var out struct {
+		Data struct {
+			Providers []struct {
+				ID, Name, Zones, Writes, Reach, Proof, Guide string
+				Levels                                       []string
+				Wait, Poll, TTL                              int
+				Fields                                       []Field
+			}
+		}
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusOK || len(out.Data.Providers) == 0 {
+		t.Fatalf("options: %d %s", w.Code, w.Body)
+	}
+	p := out.Data.Providers[0]
+	if p.ID != "cloudflare" || p.Name != "Cloudflare" || p.Zones != "list" || p.Writes != "values" || p.Reach == "" || p.Proof == "" || p.Guide != "#cloudflare" ||
+		strings.Join(p.Levels, ",") != "certificates,records" || p.Wait != 90 || p.Poll != 5 || p.TTL != 60 || len(p.Fields) != 1 ||
+		p.Fields[0].Name != "token" || p.Fields[0].Label != "API token" || !p.Fields[0].Secret || p.Fields[0].Kind != "line" ||
+		p.Fields[0].Max != 128 || p.Fields[0].Pattern != cfToken.String() || !strings.Contains(p.Fields[0].Help, "Global API Key") {
 		t.Fatalf("options: %d %s", w.Code, w.Body)
 	}
 }

@@ -735,7 +735,8 @@ does not answer. A project has at most 50 zones: past that `POST /api/v1/project
 
 **Connecting a domain at Cloudflare** (from v0.18.0). `POST /api/v1/project/{id}/cloud` with
 `{"type": "DNS_ZONE", "data": {"name": "example.org", "credentialId": "<id>"}}`, where `credentialId` is a
-[DNS token](#dns-tokens-of-a-project) of the project. The domain stays where it is and becomes a zone of the project, with the
+[DNS token](#dns-tokens-of-a-project) of the project with the `records` level. A certificates-only credential is refused (`400`)
+before the portal writes a test record. The domain stays where it is and becomes a zone of the project, with the
 same actions as any other. It goes to the project's provider of the kind `dns-hosted` when the request names no service. It needs
 `project:cloud_resource:api_access`; editing records afterwards needs `manage`, as always.
 
@@ -1061,25 +1062,29 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   - The chain and the key are stored as one blob encrypted with the portal's encryption key (AES-256-GCM, bound to
     the project and the certificate id). `POST` answers `503` on a portal whose encryption key is missing or
     shorter than 32 characters, and nothing is stored. A project's certificates are deleted with the project.
-- <a id="dns-tokens-of-a-project"></a>**DNS tokens** of a project: a token with which the portal may write records of a domain at Cloudflare.
-  Reading needs `project:cloud_resource:read`. Storing, changing, checking and deleting one needs
-  `project:cloud_resource:api_access`, not `manage`: the project then acts with somebody's credential at another
-  company. **No route returns the token.**
-  - `GET /api/v1/project/{id}/certificate-options`: `providers`, each with `id`, `name` and the `fields` of its form (today
-    `cloudflare` alone), and `authorities`, each with `id`, `name` and `public` (`false`: no client trusts its certificates).
-    Without `authorities` the site gets no certificates by itself.
-  - `GET /api/v1/project/{id}/dns-credentials`: a list of `id`, `name`, `provider`, `createdAt`, `checkedAt`, `problem`
-    (why Cloudflare refused the token at the last check, or at a write for a certificate; such a token is not used until it is
-    replaced or checked again), `pending` and `leftover` (below) and `zones`: every domain the token
-    **sees**, with `name`, `zoneId`, `nameServers`, `active` (Cloudflare serves the domain) and `editable` with `checkedAt`: a record
-    was **written there and removed again** with this token. Seeing a domain proves no right to change it. A write in a
-    connected zone, or in the site's, that Cloudflare refuses for want of the right ends it.
-  - `POST .../dns-credentials` with `name` (lowercase letters, digits, dashes, at most 32), `provider` and `token`. The
-    token is checked at Cloudflare before it is stored. `400` when Cloudflare refuses it or it sees no domain, and for a
-    Global API Key, which is never taken; `409` for a name the project has, past 10 tokens, and in a suspended project;
-    `502` when Cloudflare does not answer; `503` on a portal without an encryption key. The token needs *Zone, DNS, Edit*
-    and *Zone, Zone, Read*; make it for one domain.
-  - `PUT .../dns-credentials/{credId}` with `name`, `token` or both. After a new token nothing counts as proved.
+- <a id="dns-tokens-of-a-project"></a>**DNS credentials** of a project. Reading needs `project:cloud_resource:read`.
+  Storing, changing, checking and deleting one needs `project:cloud_resource:api_access`, not `manage`.
+  **No route returns credential values.** Cloudflare is the only [DNS provider](dns-providers.md) offered today.
+  - `GET /api/v1/project/{id}/certificate-options` returns `providers` and, if the site can get certificates,
+    `authorities` (`id`, `name`, `public`). Each provider has `id`, `name`, `levels` (`certificates` for TXT proofs,
+    `records` to connect a zone), `zones` (`list` or `named`), `writes`, `reach`, `proof`, `guide` (a link within the
+    provider guide), `wait`, `poll` and `ttl` in seconds, and `fields` describing the form. Each field has `name`,
+    `label`, `help`, `secret`, `optional`, `kind` (`line`, `text` or `choice`) and, where applicable, `choices`,
+    `max` (bytes) and `pattern`.
+  - `GET /api/v1/project/{id}/dns-credentials`: a list of `id`, `name`, `provider`, `levels`, `createdAt`, `checkedAt`,
+    `problem` (a refused credential is not used until replaced or checked again), `pending`, `leftover` (below) and
+    `zones`. Each domain the key **sees** has `name`, `zoneId`, `nameServers`, `active` (the provider serves it) and
+    `editable` with `checkedAt`. The latter records a write check, not permission to edit the whole zone.
+  - `POST .../dns-credentials` with `name` (lowercase letters, digits, dashes, at most 32), `provider` and `fields`,
+    an object of text values keyed by field name. For example, `{"name":"main","provider":"cloudflare","fields":{"token":"<API token>"}}`.
+    Saving reads all visible domains (`list`) or the one zone specified in the fields (`named`). It writes no test record.
+    `400` for missing, unknown or invalid fields, a refused key or no domain; `409` for a name already taken, past 10
+    credentials or in a suspended project; `502` for a failed read; `503` without a portal encryption key.
+    For Cloudflare use *Zone Read* and *DNS Edit* on one domain. The Global API Key is refused.
+  - `PUT .../dns-credentials/{credId}` with `name`, `fields` or both. A rename alone keeps the key. Send the full set
+    of fields to replace it. This repeats the read and clears old write checks. The provider cannot change.
+    Both POST and PUT still take a top-level `token` instead of `fields` for Cloudflare. Sending both is a `400`.
+    The request body limit is 8 KiB.
   - `POST .../dns-credentials/{credId}/check`: reads the domains again. With `{"name": "shop.example.org"}` (or
     `*.example.org`) it also writes a random TXT value at `_acme-challenge.<name>` and removes it; other values at that
     name stay. The answer is the token as in the list, with `check`: `{ok, zone, record, message}`. `ok` is `true` only
@@ -1095,10 +1100,13 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     [maintenance job](jobs-scheduling.md#maintenance-jobs) does so every minute. A write whose answer was lost is looked
     for during five minutes. After five refusals, for example of a withdrawn token, the record moves to `leftover`. Such a
     record does no harm; delete it at Cloudflare.
-  - The token is stored encrypted like a certificate's key, bound to the project and the row, and deleted with the project. The
-    deletion first removes what is `pending` and waits for it, for a day at most; what is left then is in the API's log.
-    There is no MCP tool for DNS tokens: what is given to a tool stays in a conversation.
-  - The site has tokens of its own on the same routes below `/api/v1/admin` (`admin:service:manage`). No project sees them.
+  - The portal encrypts credentials and binds them to the project and the row. Cloudflare keeps its original token format.
+    For other providers the encrypted fields are also bound to the provider. Deleting a project removes its credentials
+    after cleaning up `pending` records. Cleanup waits at most a day and logs any records left behind.
+  - The MCP tools `list_dns_providers` and `list_dns_credentials` use the two GET routes with `?view=summary`.
+    They list provider capabilities and project credential ids, names, providers, levels and domains. Neither accepts a key.
+  - The site has credentials of its own on the same routes below `/api/v1/admin` (`admin:service:manage`). Only providers
+    with the `records` level can open the site zone. No project sees the site's credentials.
 - **`REPLACE_APPLIANCES`** (a pair only; `409` on a single VM, while it is still being created, or while a replace
   runs): answers the row with `replacing` set and rebuilds the appliances one at a time, the standby first. A
   delete answers `409` while it runs. Refused while the project is suspended, like any change.

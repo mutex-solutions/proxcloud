@@ -130,6 +130,21 @@ func TestTypedDeleteTools(t *testing.T) {
 	}
 }
 
+func TestDNSCredentialTools(t *testing.T) {
+	for _, d := range clientTools {
+		switch d.name {
+		case "list_dns_credentials", "list_dns_providers":
+			if !d.strict || !toolAnnotations(d).ReadOnlyHint || len(d.params) != 1 || d.params[0].name != "id" {
+				t.Errorf("%s must take only the project id", d.name)
+			}
+		case "create_dns_zone":
+			if !strings.Contains(d.desc, dnsRecordProviders()) || !strings.Contains(d.desc, "list_dns_credentials") {
+				t.Error("zone creation must say which providers and credential ids can be used")
+			}
+		}
+	}
+}
+
 func TestClientManagedTools(t *testing.T) {
 	groups := map[string]any{"nodeGroups": []any{map[string]any{"name": "workers", "flavorId": "f1", "count": float64(2)}}}
 	record := map[string]any{"name": "www", "type": "A", "records": []any{"192.0.2.10"}}
@@ -153,6 +168,8 @@ func TestClientManagedTools(t *testing.T) {
 		{"get_database_connection", pr, sent{"POST", actionURI, map[string]any{"action": "GET_CONNECTION_INFO"}}},
 		{"set_database_access", with(pr, "data", access), sent{"POST", actionURI, map[string]any{"action": "MANAGE_ACCESS", "data": access}}},
 		{"set_database_parameters", with(pr, "data", params), sent{"POST", actionURI, map[string]any{"action": "SET_PARAMETERS", "data": params}}},
+		{"list_dns_providers", map[string]any{"id": "p1"}, sent{"GET", "/api/v1/project/p1/certificate-options?view=summary", nil}},
+		{"list_dns_credentials", map[string]any{"id": "p1"}, sent{"GET", "/api/v1/project/p1/dns-credentials?view=summary", nil}},
 		{"list_dns_zones", map[string]any{"id": "p1"}, sent{"POST", "/api/v1/project/p1/resource?type=DNS_ZONE", nil}},
 		{"create_dns_ownership_challenge", map[string]any{"id": "p1", "serviceId": "dns", "name": "example.org"}, sent{"POST", "/api/v1/project/p1/dns-ownership", map[string]any{"serviceId": "dns", "name": "example.org"}}},
 		{"get_dns_ownership", map[string]any{"id": "p1", "serviceId": "dns", "ownershipId": "d1"}, sent{"GET", "/api/v1/project/p1/dns-ownership/d1?serviceId=dns", nil}},

@@ -278,6 +278,33 @@ func TestConnectAZoneAtCloudflare(t *testing.T) {
 	}
 }
 
+func TestConnectingNeedsRecordAccessBeforeTheProbe(t *testing.T) {
+	f := newHostedFixture(t)
+	id := f.token(sbxA, "pa", "main", cfGood)
+	code, out := f.admin(http.MethodPost, "/admin/dns-credentials", `{"name":"main","provider":"cloudflare","fields":{"token":"`+cfNext+`"}}`)
+	site := hostedData[dnsCredView](t, code, out).ID
+	if _, check, err := f.creds.Check(t.Context(), "pa", id, "example.org"); err != nil || !check.OK {
+		t.Fatal("could not establish a write proof")
+	}
+	// Even a driver with an editor cannot connect a zone without the records level.
+	old := dnsnames.Providers[0].Levels
+	t.Cleanup(func() { dnsnames.Providers[0].Levels = old })
+	dnsnames.Providers[0].Levels = []string{"certificates"}
+	f.cf.Set(func(s *cftest.Server) { s.OnRecord = func() { t.Error("wrote a probe before checking the level") } })
+	if _, err := f.creds.Zone(t.Context(), "pa", id, "z1", "example.org"); !errors.Is(err, dnsnames.ErrToken) {
+		t.Error("opened the editor with a certificates-only token")
+	}
+	if err := f.db.WithTx(t.Context(), func(ctx context.Context) error { return f.creds.Hold(ctx, "pa", id, "z1") }); err == nil {
+		t.Error("a previous write proof was enough to connect a zone")
+	}
+	if code, _ := f.connect(sbxA, "pa", "example.org", id); code != http.StatusBadRequest {
+		t.Errorf("project connect: %d", code)
+	}
+	if code, _ := f.admin(http.MethodPut, "/admin/service/hosted", `{"config":{"siteZone":"apps.example.org","credentialId":"`+site+`"}}`); code != http.StatusBadRequest {
+		t.Errorf("site connect: %d", code)
+	}
+}
+
 // The limit of zones counts connected ones, and connecting one again is none more.
 func TestConnectedZonesCount(t *testing.T) {
 	f := newHostedFixture(t)

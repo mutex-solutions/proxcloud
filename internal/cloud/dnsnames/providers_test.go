@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -48,7 +49,7 @@ func TestProviders(t *testing.T) {
 	original := Providers
 	t.Cleanup(func() { Providers = original })
 	other := Providers[0]
-	other.ID, other.Levels = "test-only", []string{"certificates"}
+	other.ID, other.Name, other.Levels = "test-only", "Test DNS", []string{"certificates"}
 	other.open = func(fields map[string]string, base string) (Driver, error) {
 		d, err := original[0].open(fields, base)
 		return noIDs{d}, err
@@ -217,7 +218,7 @@ func testProviderErrors(t *testing.T, p Provider, fields map[string]string, fake
 				t.Error("error retained the request URL")
 			}
 			w := httptest.NewRecorder()
-			httpx.WriteError(w, listErr(err)) // also logs the cause
+			httpx.WriteError(w, p.listErr(err)) // also logs the cause
 			checkPrivate(t, fields, err.Error()+w.Body.String())
 		}
 	}
@@ -244,21 +245,55 @@ func testProviderRoutes(t *testing.T, p Provider, fields map[string]string, fake
 		}}
 	r := chi.NewRouter()
 	Routes(r, "", func(http.ResponseWriter, *http.Request, bool) (*Access, bool) { return access, true })
-	post := func(path, body string, status int) {
+	request := func(method, path, body string, status int) {
 		t.Helper()
 		w := httptest.NewRecorder()
-		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))
+		r.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
 		checkPrivate(t, fields, w.Body.String()+audit.String())
 		if w.Code != status {
 			t.Fatalf("%s: status %d, want %d", path, w.Code, status)
 		}
 	}
-	post("/dns-credentials", fmt.Sprintf(`{"name":"main","provider":%q,"token":%q}`, p.ID, fields["token"]), 200)
+	post := func(path, body string, status int) {
+		t.Helper()
+		request(http.MethodPost, path, body, status)
+	}
+	body, err := json.Marshal(map[string]any{"name": "main", "provider": p.ID, "fields": fields})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.short(true)
+	post("/dns-credentials", string(body), 502)
+	fake.short(false)
+	post("/dns-credentials", string(body), 200)
 	rows, err := s.List(ctx, "owner")
 	if err != nil || len(rows) != 1 || rows[0].Provider != p.ID {
 		t.Fatal("missing credential")
 	}
 	id := rows[0].ID
+	if p.ID == "cloudflare" {
+		for _, replace := range []bool{false, true} {
+			if replace {
+				request(http.MethodPut, "/dns-credentials/"+id, string(body), 200)
+			}
+			var row Credential
+			if ok, err := s.Store.Get(ctx, id, &row); !ok || err != nil {
+				t.Fatal("missing Cloudflare credential")
+			}
+			blob, err := base64.StdEncoding.DecodeString(row.Sealed)
+			if err != nil {
+				t.Fatal("Cloudflare fields changed the stored format")
+			}
+			plain, err := keys.Open(row.KeyID, blob, []byte("dns-credential\x00owner\x00"+id))
+			if err != nil || string(plain) != fields["token"] {
+				t.Fatal("older releases cannot read the Cloudflare token")
+			}
+		}
+	} else {
+		legacy := fmt.Sprintf(`{"name":"legacy","provider":%q,"token":%q}`, p.ID, fields["token"])
+		post("/dns-credentials", legacy, 400)
+		request(http.MethodPut, "/dns-credentials/"+id, fmt.Sprintf(`{"token":%q}`, fields["token"]), 400)
+	}
 	_, err = s.Zone(ctx, "owner", id, "z1", "example.org")
 	if (err == nil) != slices.Contains(p.Levels, "records") {
 		t.Fatal("stored token opened the wrong kind of driver")
@@ -300,7 +335,7 @@ func testProviderRoutes(t *testing.T, p Provider, fields map[string]string, fake
 	post(path, probeBody, 502)
 	s.Endpoint = fake.fault(t, fields, http.MethodGet, http.StatusForbidden)
 	post(path, `{}`, 200)
-	if !strings.Contains(audit.String(), refusedMsg) {
+	if !strings.Contains(audit.String(), p.Name+" does not accept this token") {
 		t.Fatal("refusal not audited")
 	}
 }

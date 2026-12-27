@@ -11,16 +11,21 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // Driver is one provider's API with one credential. Errors are a refusal,
 // ErrUnavailable or errTooMany, never the provider's text or a request URL.
 type Driver interface {
-	// Zones returns all the domains the credential opens, or an error.
+	// Zones reads the single named zone, or all pages for a listing provider.
+	// A partial list is an error, not proof of which domains the key sees.
 	Zones(ctx context.Context) ([]Zone, error)
 	// AddTXT adds one value beside the others, unless it already stands there.
 	AddTXT(ctx context.Context, zoneID, fqdn, value string) (id string, err error)
@@ -34,42 +39,53 @@ type Zoner interface {
 	Zone(zoneID, name string, refused func(context.Context)) Editor
 }
 
-// Field is one input of a provider's form. The extra rules are not on the wire.
+// Field is one input of a provider's form.
 type Field struct {
 	Name   string `json:"name"`
 	Label  string `json:"label"`
 	Secret bool   `json:"secret"`
 	Help   string `json:"help"`
 
-	Optional bool     `json:"-"`
-	Kind     string   `json:"-"`
-	Choices  []string `json:"-"`
-	Max      int      `json:"-"`
-	Pattern  string   `json:"-"`
+	Optional bool     `json:"optional"`
+	Kind     string   `json:"kind"`
+	Choices  []string `json:"choices,omitempty"`
+	Max      int      `json:"max,omitempty"`
+	Pattern  string   `json:"pattern,omitempty"`
 }
 
 // Provider describes a DNS API. Its address is fixed by the driver, never
-// taken from a field. Only the existing form is sent in certificate-options.
+// taken from a field.
 type Provider struct {
 	ID     string  `json:"id"`
 	Name   string  `json:"name"`
 	Fields []Field `json:"fields"`
 
-	Levels []string      `json:"-"`
-	Zones  string        `json:"-"`
-	Writes string        `json:"-"`
-	Reach  string        `json:"-"`
-	Proof  string        `json:"-"`
+	Levels []string      `json:"levels"`
+	Zones  string        `json:"zones"`
+	Writes string        `json:"writes"`
+	Reach  string        `json:"reach"`
+	Proof  string        `json:"proof"`
 	Wait   time.Duration `json:"-"`
 	Poll   time.Duration `json:"-"`
-	TTL    int           `json:"-"`
-	Guide  string        `json:"-"`
+	TTL    int           `json:"ttl"`
+	Guide  string        `json:"guide"`
 
 	open   func(fields map[string]string, base string) (Driver, error)
-	refuse func(fields map[string]string) string
+	refuse func(fields map[string]string) string // public advice only; never include values
 }
 
-// Providers are the providers a credential can name.
+// MarshalJSON exposes the provider timings in seconds, not Go nanoseconds.
+func (p Provider) MarshalJSON() ([]byte, error) {
+	type row Provider
+	return json.Marshal(struct {
+		row
+		Wait int `json:"wait"`
+		Poll int `json:"poll"`
+	}{row(p), int(p.Wait / time.Second), int(p.Poll / time.Second)})
+}
+
+// Providers are the providers a credential can name. Cloudflare and its token
+// must stay first for older consoles.
 var Providers = []Provider{{
 	ID: "cloudflare", Name: "Cloudflare", Fields: []Field{{
 		Name: "token", Label: "API token", Secret: true, Kind: "line", Max: 128, Pattern: cfToken.String(),
@@ -88,6 +104,65 @@ func providerByID(id string) *Provider {
 	for i := range Providers {
 		if Providers[i].ID == id {
 			return &Providers[i]
+		}
+	}
+	return nil
+}
+
+func (p *Provider) records() bool {
+	return p != nil && slices.Contains(p.Levels, "records")
+}
+
+// RecordProviders are the providers that can connect a zone, including the site's own.
+func RecordProviders() []Provider {
+	return slices.DeleteFunc(slices.Clone(Providers), func(p Provider) bool { return !p.records() })
+}
+
+var fieldName = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,31}$`)
+
+func (f Field) valid(v string) bool {
+	if strings.TrimSpace(v) == "" || f.Max > 0 && len(v) > f.Max {
+		return false
+	}
+	if f.Kind == "line" && strings.ContainsAny(v, "\r\n") || f.Kind == "choice" && !slices.Contains(f.Choices, v) {
+		return false
+	}
+	if f.Pattern != "" {
+		matched, _ := regexp.MatchString(f.Pattern, v)
+		return matched
+	}
+	return true
+}
+
+func (p *Provider) validate(fields map[string]string) error {
+	for name := range fields {
+		if slices.ContainsFunc(p.Fields, func(f Field) bool { return name == f.Name }) {
+			continue
+		}
+		// Only echo a short identifier that is not itself a supplied value.
+		for _, value := range fields {
+			if !fieldName.MatchString(name) || name == value {
+				return httpx.BadRequest("Unknown DNS credential field")
+			}
+		}
+		return httpx.BadRequest("Unknown field: " + name)
+	}
+	for _, f := range p.Fields {
+		v, ok := fields[f.Name]
+		if !ok && f.Optional {
+			continue
+		}
+		if !f.valid(v) {
+			// Keep the existing advice for malformed tokens and global keys.
+			if p.ID == "cloudflare" {
+				return httpx.BadRequest("Invalid field token. " + refuseCloudflare(fields))
+			}
+			return httpx.BadRequest("Missing or invalid field: " + f.Name)
+		}
+	}
+	if p.refuse != nil {
+		if msg := p.refuse(fields); msg != "" {
+			return httpx.BadRequest(msg)
 		}
 	}
 	return nil
