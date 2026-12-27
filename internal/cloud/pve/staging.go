@@ -51,10 +51,19 @@ type StagingCopy struct {
 	Storage string `json:"storage"`
 	Slot    string `json:"slot"`
 	Bytes   int64  `json:"bytes"`
+	EFI     bool   `json:"efi,omitempty"` // allocate the variables disk with virtio0
 }
 
-// TargetBytes includes up to 128 MiB of rounding, regardless of storage type.
-func (d StagingCopy) TargetBytes() int64 { return d.Bytes + 128<<20 }
+const efiTargetBytes = (4 + 128) << 20
+
+// TargetBytes includes up to 128 MiB of rounding per volume.
+func (d StagingCopy) TargetBytes() int64 {
+	n := d.Bytes + 128<<20
+	if d.EFI {
+		n += efiTargetBytes
+	}
+	return n
+}
 
 type StagingTask struct {
 	Action      string      `json:"action"`
@@ -274,10 +283,11 @@ func (m *Staging) begin(ctx context.Context, v StagedVM, checked VMConfig) error
 	if err == nil && !reflect.DeepEqual(fresh, checked) {
 		err = conflictf("The staged VM changed before dispatch")
 	}
-	if err == nil && (v.Task.Action == "remove" || v.Task.Action == "tag") {
+	tool := v.Task.Action == "tools" || strings.HasPrefix(v.Task.Action, "tool-")
+	if err == nil && (v.Task.Action == "remove" || v.Task.Action == "tag" || tool && v.Task.Action != "tool-stop") {
 		err = m.stopped(ctx)
 	}
-	if err != nil && (v.Task.Action == "copy" || v.Task.Action == "remove" || v.Task.Action == "tag") {
+	if err != nil && (tool || v.Task.Action == "copy" || v.Task.Action == "remove" || v.Task.Action == "tag") {
 		return errors.Join(err, m.finish(ctx, "not-sent", nil))
 	}
 	return err
@@ -317,6 +327,8 @@ func (v StagedVM) validTask(up UPID) bool {
 		kind = "qmdestroy"
 	case "start", "tool-start":
 		kind = "qmstart"
+	case "tool-stop":
+		kind = "qmshutdown"
 	}
 	parts := strings.Split(string(up), ":")
 	return parts[5] == kind && parts[6] == strconv.Itoa(v.VMID)
@@ -449,7 +461,7 @@ func (m *Staging) CopyDisk(ctx context.Context, d StagingCopy, headroomPct float
 	retry := same && v.Task.Result == "not-sent" && v.Task.UPID == ""
 	if !same || retry {
 		ready := v.Task.Result == "ok" && (v.Task.Action == "create" || v.Task.Action == "tag" || v.Task.Action == "copy")
-		if v.Untagged || (!ready && !retry) || v.Disks[d.Slot] != "" {
+		if v.Untagged || (!ready && !retry) || v.Disks[d.Slot] != "" || d.EFI && (d.Slot != "virtio0" || len(v.Disks) != 0) {
 			return conflictf("The staged VM is not ready for this disk")
 		}
 		s := m.Service
@@ -485,14 +497,19 @@ func (m *Staging) CopyDisk(ctx context.Context, d StagingCopy, headroomPct float
 	if err := m.wait(ctx); err != nil {
 		return err
 	}
-	cfg, err := m.config(ctx, d.Slot)
+	slots, limit := []string{d.Slot}, m.VM.Task.TargetBytes
+	if d.EFI {
+		slots = append(slots, "efidisk0")
+		limit -= efiTargetBytes
+	}
+	cfg, err := m.config(ctx, slots...)
 	if err != nil {
 		return err
 	}
 	raw := cfg.Str(d.Slot)
 	size, ok := diskSizeBytes(raw)
 	vol := diskVol(raw)
-	if !ok || size < d.Bytes || size > m.VM.Task.TargetBytes || slotStorage(vol) != d.Storage || strings.Contains(raw, "media=cdrom") {
+	if !ok || size < d.Bytes || size > limit || slotStorage(vol) != d.Storage || strings.Contains(raw, "media=cdrom") {
 		return conflictf("The copied disk does not match its recorded store and size")
 	}
 	for _, other := range v.Disks {
@@ -504,12 +521,24 @@ func (m *Staging) CopyDisk(ctx context.Context, d StagingCopy, headroomPct float
 	if err != nil {
 		return err
 	}
-	if !slices.ContainsFunc(rows, func(r StorageContent) bool {
-		return r.VMID == v.VMID && r.VolID == vol && r.Size == size
-	}) {
+	owned := func(vol string, size int64) bool {
+		return slices.ContainsFunc(rows, func(r StorageContent) bool {
+			return r.VMID == v.VMID && r.VolID == vol && r.Size == size
+		})
+	}
+	if !owned(vol, size) {
 		return conflictf("The staged VM does not own the copied disk")
 	}
-	return m.finish(ctx, "ok", cfg, d.Slot)
+	if d.EFI {
+		raw := cfg.Str("efidisk0")
+		efi, opts := diskVol(raw), strings.Split(raw, ",")
+		n, ok := diskSizeBytes(raw)
+		if cfg.Str("bios") != "ovmf" || !slices.Contains(opts, "efitype=4m") || slices.Contains(opts, "pre-enrolled-keys=1") ||
+			!ok || n > efiTargetBytes || efi == vol || slotStorage(efi) != d.Storage || !owned(efi, n) {
+			return conflictf("The staged VM has the wrong EFI variables disk")
+		}
+	}
+	return m.finish(ctx, "ok", cfg, slots...)
 }
 
 func (m *Staging) sendCopy(ctx context.Context, d StagingCopy, storeNode string, headroomPct float64) error {
@@ -534,7 +563,11 @@ func (m *Staging) sendCopy(ctx context.Context, d StagingCopy, storeNode string,
 	if err != nil {
 		return errors.Join(err, m.finish(ctx, "not-sent", nil))
 	}
-	up, err := s.C.SetVMConfig(ctx, v.Node, v.VMID, map[string]string{"digest": cfg.Str("digest"), d.Slot: d.Storage + ":0,import-from=" + d.Source})
+	params := map[string]string{"digest": cfg.Str("digest"), d.Slot: d.Storage + ":0,import-from=" + d.Source}
+	if d.EFI {
+		params["bios"], params["efidisk0"] = "ovmf", d.Storage+":0,efitype=4m,pre-enrolled-keys=0"
+	}
+	up, err := s.C.SetVMConfig(ctx, v.Node, v.VMID, params)
 	return m.submitted(ctx, up, err)
 }
 
@@ -641,23 +674,26 @@ func (m *Staging) Remove(ctx context.Context) error {
 	return m.finish(ctx, "ok", nil)
 }
 
-func isolatedTools(cfg VMConfig) bool {
+func toolHardware(cfg VMConfig) bool {
 	for k := range cfg {
-		if numberedConfigKey(k, "net") || numberedConfigKey(k, "hostpci") || k == "args" {
+		if numberedConfigKey(k, "net") || numberedConfigKey(k, "hostpci") || numberedConfigKey(k, "usb") || k == "args" {
 			return false
 		}
 	}
-	return true
+	// The CD probes for a loader using its own firmware. The variables disk
+	// is already part of the checked guest disk set, not a temporary tool.
+	if cfg.Str("efidisk0") != "" {
+		return cfg.Str("bios") == "ovmf"
+	}
+	return cfg.Str("bios") == "" || cfg.Str("bios") == "seabios"
 }
 
 // BootTools boots only the repair CD, never falling back to a guest disk.
 func (m *Staging) BootTools(ctx context.Context, iso, drivers string) error {
 	v := m.VM
 	cds := map[string]string{"ide2": iso}
-	slots := []string{"ide2"}
 	if drivers != "" {
 		cds["ide3"] = drivers
-		slots = append(slots, "ide3")
 	}
 	for _, vol := range cds {
 		if !validStagingVolume(vol) || !strings.HasPrefix(strings.SplitN(vol, ":", 2)[1], "iso/") || !strings.HasSuffix(vol, ".iso") {
@@ -669,8 +705,8 @@ func (m *Staging) BootTools(ctx context.Context, iso, drivers string) error {
 		if err != nil {
 			return err
 		}
-		if !isolatedTools(cfg) || cfg.Str("ide2") != "" || cfg.Str("ide3") != "" {
-			return conflictf("The staged VM is not isolated or its CD slots are occupied")
+		if !toolHardware(cfg) || cfg.Str("ide2") != "" || cfg.Str("ide3") != "" {
+			return conflictf("Check the staged VM's isolation, firmware and CD slots")
 		}
 		params := map[string]string{"digest": cfg.Str("digest"), "boot": "order=ide2", "cores": "2", "memory": "4096", "agent": "1", "vga": "std"}
 		for slot, vol := range cds {
@@ -690,23 +726,36 @@ func (m *Staging) BootTools(ctx context.Context, iso, drivers string) error {
 		return conflictf("The staged VM is not ready for this tool ISO")
 	}
 	if t.Action == "tools" && t.Result == "" {
-		if err := m.wait(ctx); err != nil {
-			return err
-		}
-		cfg, err := m.config(ctx, slots...)
-		if err != nil {
-			return err
-		}
-		for slot, vol := range cds {
-			if diskVol(cfg.Str(slot)) != vol || !slices.Contains(strings.Split(cfg.Str(slot), ","), "media=cdrom") {
-				return conflictf("The staged VM has the wrong CD in %s", slot)
-			}
-		}
-		if err := m.finish(ctx, "ok", cfg, slots...); err != nil {
+		if err := m.finishToolCD(ctx); err != nil {
 			return err
 		}
 	}
-	return m.start(ctx, "tool-start")
+	if err := m.start(ctx, "tool-start"); err != nil {
+		return err
+	}
+	return m.CheckTools(ctx, iso)
+}
+
+func (m *Staging) finishToolCD(ctx context.Context) error {
+	if err := m.wait(ctx); err != nil {
+		return err
+	}
+	t := m.VM.Task
+	slots := []string{"ide2"}
+	if t.Drivers != "" {
+		slots = append(slots, "ide3")
+	}
+	cfg, err := m.config(ctx, slots...)
+	if err != nil {
+		return err
+	}
+	cds := []string{t.ISO, t.Drivers}
+	for i, slot := range slots {
+		if diskVol(cfg.Str(slot)) != cds[i] || !slices.Contains(strings.Split(cfg.Str(slot), ","), "media=cdrom") {
+			return conflictf("The staged VM has the wrong CD in %s", slot)
+		}
+	}
+	return m.finish(ctx, "ok", cfg, slots...)
 }
 
 func guestBoot(cfg VMConfig) bool {
@@ -733,7 +782,7 @@ func (m *Staging) start(ctx context.Context, action string) error {
 			return err
 		}
 		if action == "tool-start" {
-			if !isolatedTools(cfg) || cfg.Str("boot") != "order=ide2" || cfg.Int("cores") < 2 || cfg.Int("memory") < 4096 {
+			if !toolBoot(cfg) {
 				return conflictf("The repair boot configuration changed")
 			}
 		} else if !guestBoot(cfg) {
@@ -755,6 +804,12 @@ func (m *Staging) start(ctx context.Context, action string) error {
 		return nil
 	case "failed", "refused":
 		return ErrStagingStartFailed
+	}
+	if action == "tool-start" {
+		if err := m.wait(ctx); err != nil {
+			return err
+		}
+		return m.finish(ctx, "ok", nil)
 	}
 	result := BoundedTaskResult{Outcome: TaskUncertain}
 	if t.UPID != "" {
@@ -784,9 +839,6 @@ func (m *Staging) start(ctx context.Context, action string) error {
 			return err
 		}
 		return errors.Join(ErrStagingStartFailed, result.Err)
-	}
-	if action == "tool-start" {
-		return ErrStagingUnresolved
 	}
 	return m.finish(ctx, "off", nil)
 }

@@ -107,15 +107,15 @@ func (h *Handler) templateUpdatesTemplates(w http.ResponseWriter, r *http.Reques
 				rows[es.ID] = templateupdates.ProviderRows{Error: "provider configuration is incomplete"}
 				continue
 			}
-			got, err := ps.C.ClusterResources(r.Context(), "vm")
+			got, err := templateupdates.ReadProviderRows(r.Context(), ps.C)
 			if err != nil {
 				rows[es.ID] = templateupdates.ProviderRows{Error: "the cluster could not be read"}
 				continue
 			}
-			if got == nil {
-				got = []pve.ClusterResource{}
+			if got.Rows == nil {
+				got.Rows = []pve.ClusterResource{}
 			}
-			rows[es.ID] = templateupdates.ProviderRows{Rows: got}
+			rows[es.ID] = got
 		}
 	}
 	items, err := h.templateUpdates.States(r.Context(), rows)

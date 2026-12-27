@@ -63,12 +63,12 @@ func (h *Handler) templateUpdatesNvidiaGet(w http.ResponseWriter, r *http.Reques
 		templateUpdatesErr(w, err)
 		return
 	}
-	rows, err := ps.C.ClusterResources(ctx, "vm")
+	inventory, err := templateupdates.ReadProviderRows(ctx, ps.C)
 	if err != nil {
 		templateUpdatesErr(w, pveUnreadable())
 		return
 	}
-	out := nvidiaView{ServiceID: es.ID, Enabled: h.templateUpdates.VMEnabled, Lines: templateupdates.NvidiaLines(rows), GeForce: geForceOf(ctx, es, ps)}
+	out := nvidiaView{ServiceID: es.ID, Enabled: h.templateUpdates.VMEnabled, Lines: templateupdates.NvidiaLines(inventory.Rows), GeForce: geForceOf(ctx, es, ps)}
 	if out.Lines == nil {
 		out.Lines = []templateupdates.NvidiaLine{}
 	}
@@ -78,7 +78,7 @@ func (h *Handler) templateUpdatesNvidiaGet(w http.ResponseWriter, r *http.Reques
 	if l, accepted := es.PVENvidiaLicence(); accepted {
 		out.Licence = &l
 	}
-	if out.Images, err = h.templateUpdates.NvidiaImages(ctx, es.ID, rows, h.nvidiaUsers(false), h.nvidiaUsers(true)); err != nil {
+	if out.Images, err = h.templateUpdates.NvidiaImages(ctx, es.ID, inventory, h.nvidiaUsers(false), h.nvidiaUsers(true)); err != nil {
 		templateUpdatesErr(w, err)
 		return
 	}

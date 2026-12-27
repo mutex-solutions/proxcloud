@@ -657,11 +657,11 @@ func (h *Handler) readSetupLive(ctx context.Context, es *externalservice.Externa
 	}
 	l.Images = len(h.pveTemplateImages(ctx, es))
 	if h.templateUpdates != nil {
-		if rows, err := ps.C.ClusterResources(ctx, "vm"); err == nil {
-			if rows == nil {
-				rows = []pve.ClusterResource{}
+		if inventory, err := templateupdates.ReadProviderRows(ctx, ps.C); err == nil {
+			if inventory.Rows == nil {
+				inventory.Rows = []pve.ClusterResource{}
 			}
-			if states, err := h.templateUpdates.States(ctx, map[string]templateupdates.ProviderRows{es.ID: {Rows: rows}}); err == nil {
+			if states, err := h.templateUpdates.States(ctx, map[string]templateupdates.ProviderRows{es.ID: inventory}); err == nil {
 				l.Imports = map[string]int{}
 				for _, st := range states {
 					if st.ServiceID == es.ID {

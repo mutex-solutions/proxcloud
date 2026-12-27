@@ -73,7 +73,8 @@ func (n *looseInt) UnmarshalJSON(b []byte) error {
 
 // StorageContent is one volume/ISO/template on a storage.
 type StorageContent struct {
-	VolID   string   `json:"volid"` // "local-zfs:vm-101-disk-0"
+	SHA256  string   `json:"sha256,omitempty"` // only when the store reports a digest
+	VolID   string   `json:"volid"`            // "local-zfs:vm-101-disk-0"
 	Content string   `json:"content"`
 	Format  string   `json:"format"`
 	Size    int64    `json:"size"`

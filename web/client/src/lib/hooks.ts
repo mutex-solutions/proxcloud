@@ -32,6 +32,7 @@ export type Place = Location & { location: string }
 export const LocationContext = createContext<{
   current: Place
   choices: Place[]
+  byService: Map<string, Place>
   search: string
   select: (id: string) => void
   registerDraft: () => () => void
@@ -160,7 +161,7 @@ export function useLocationSwitch(pid: string, base?: string, rowId?: string, ty
     // Write the resolved location before the database page consumes the restore parameters.
     pending: pending || !!oldRestore,
     searchPlaces: isPending ? undefined : byService,
-    selection: current && { current, choices, select, registerDraft, search: `?location=${encodeURIComponent(current.location)}` },
+    selection: current && { current, choices, byService, select, registerDraft, search: `?location=${encodeURIComponent(current.location)}` },
   }
 }
 
@@ -178,7 +179,8 @@ export function useLocations(pid: string, { all, ...options }: { all?: boolean; 
 }
 
 function useCloudProvider(pid: string) {
-  const { data } = useLocations(pid)
+  // A registry now appears in resource-types. It must not become the default on a storage-only project.
+  const data = useLocations(pid).data?.filter((entry) => entry.provider !== "registry")
   // Generic compute/network/storage pages need a compute (Proxmox) scope. A project can
   // also attach an object store (buckets only), Kamaji (managed Kubernetes control planes) or
   // DBaaS (managed databases), and any may appear first — skip them all, mirroring the
@@ -369,7 +371,11 @@ export function useFirewallNotEnforcing(pid: string): { at?: string } | undefine
 }
 
 // An absent service may still have rows. hiddenServices is the operator's site-wide override.
-export type UIMenu = { items?: Record<string, { enabled?: boolean; newMenuItem?: boolean }>; hiddenServices?: string[] }
+export type UIMenu = {
+  items?: Record<string, { enabled?: boolean; newMenuItem?: boolean }>
+  hiddenServices?: string[]
+  retainedRegistryTokens?: boolean
+}
 
 // Optional actions a provider's backend serves (/init features, keyed by service id; see
 // cloudFeatures in internal/platform/project/clientcloud.go). An action whose flag is

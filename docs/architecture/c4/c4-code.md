@@ -993,7 +993,7 @@ sequenceDiagram
 
 ### Operator disk copies
 
-`project.RunMigrations` claims `pve.migration/v1`. The `pveMigration` record holds the revision, staging identity, source metadata and task receipts. `pve.Staging` checks the pool, VM and disks before each change. `migrationPending` counts the store's remaining bytes and recent copies under the pool and store lock. The job stops at `ready`, outside the project pool.
+`project.RunMigrations` claims `pve.migration/v1`. The `pveMigration` record holds the revision, staging identity, source metadata and task receipts. `pve.Staging` checks the pool, VM and disks before each change. `migrationPending` counts the store's remaining bytes and recent copies under the pool and store lock. For UEFI, the first copy task creates the variables disk and records it with the guest disks. When the provider names a repair CD and its SHA-256, `migration_repair_pve.go` verifies it before staging and again before boot. It runs `inspect` and `repair` through the guest agent. The record holds the command intent, process ID and result. `pve.Staging` shuts down the isolated VM and verifies that the CD and its boot settings are gone. The job stops at `ready`, outside the project pool.
 
 ## Sequence (b): create network
 
