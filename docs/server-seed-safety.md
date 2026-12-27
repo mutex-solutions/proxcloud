@@ -20,12 +20,17 @@ cannot strip an active source. A stale source read cannot overwrite a newer iid/
 
 Every delete or empty-CD fallback goes through one gate:
 
-1. Exact canonical owned name + journal row for this installation/provider.
+1. Exact canonical owned name and journal row for this installation and provider. After the upload task
+   succeeds, the portal records the ISO's size and `ctime`. It checks the size against the uploaded bytes
+   and verifies and records SHA-256 if the store lists it. Each scan must match this original evidence.
+   Missing evidence or a different file at the same path requires operator inspection, not a new grace period.
 2. No uncertain upload/attach/delete task. Journal `mutationPending=true` is committed before mutation;
    a timeout or process crash remains operator-reconciliation work, not a timer-based delete.
-3. Same quorate cluster name/membership/IP identity and storage-definition hash as creation. Missing
-   original identity permits normal creation but disables automatic cleanup. Legitimate membership or
-   storage edits can conservatively retain old artifacts; never rewrite evidence blindly to force cleanup.
+3. Same site and storage definition as at creation. A named cluster must still have quorum and the same
+   name, members and addresses. A standalone node has no cluster row. Both `/cluster/status` and `/nodes`
+   must show just the original node online. Its name, address and Proxmox root CA fingerprint must match.
+   Missing original identity permits normal creation and rebuild but disables automatic cleanup. Never fill
+   in an old journal entry from today's site settings.
    Cluster name/membership is a drift fingerprint, not a cryptographically unique cluster UUID. Replacing
    a cluster with identical names/IPs/backing under the same trusted endpoint remains coordinated operator
    work; restoring old DB/storage together must not be used to reuse a retired filename.
@@ -34,36 +39,47 @@ Every delete or empty-CD fallback goes through one gate:
    storage aliases is needed. LXC/unknown guest types conservatively block this first implementation.
 5. Two no-reference observations separated by 24 hours and an immediate fresh recheck. Observed reference,
    ACL change, migration, malformed/null response or failed read resets evidence and prevents erasure.
+   Each scan must find the exact ISO on its store and prove the original VM's SMBIOS UUID is gone, even
+   under another number. Earlier CDs of a rebuilt VM stay until the VM is gone. On a standalone node, a
+   replacement VM with the old number does not keep the old CD alive. Sync retires the old rebuild source
+   as soon as it proves absence, even if a later read fails. It keeps the encrypted data until every CD
+   for that source has been removed or emptied. Sync can finish retirement from the exact journal entry
+   after an interrupted cleanup. URL seeds and older sources still require the separate reader and a free VMID.
+6. Sync checks the portal token's rights on each seed store and rechecks the whole batch before any write.
+   `Datastore.Allocate` allows physical deletion. With only `Datastore.AllocateTemplate`, the portal replaces
+   the CD with an empty one instead. An unexpected denial stops the pass. The next pass checks permissions
+   and references again. Sync removes or empties at most four CDs per provider per pass and logs each result.
 
 The PostgreSQL connection-level advisory lock plus non-expiring `pveSeedOperation` claim serialize this
 provider's seed writers and cleanup across replicas, with progress committed independently. The durable
 claim prevents a second holder entering if the advisory-lock connection dies while PVE work continues.
 A crashed callback/failed claim release blocks later operations until operator task reconciliation; no
 lease expiry guesses safety. Any unknown seed task also blocks other artifacts/generations of that VMID.
-Product backup/restore commits a `pveSeedRecoveryPin` under this lock **before dispatch**. Any such pin
-retains **all artifacts of the provider** (another VM's archive can name the CD); it intentionally survives
-DELETE_BACKUP and VMID reuse. Operators must prove all archives/tasks gone before clearing it. This
-conservative availability/storage tradeoff avoids pretending current configs cover backup references.
+Backup and restore commit a `pveSeedRecoveryPin` under this lock **before dispatch**. A pin retains all
+seed generations for that VMID on that provider, including after DELETE_BACKUP or VMID reuse. Other VMs'
+CDs are still checked against every live guest and snapshot. Do not share a seed CD between VMs: an archive
+of a different VM does not pin the CD after the last live reference is gone.
 The lock does **not** coordinate independent portals or external administrators. PVE DELETE/overwrite has no atomic unreferenced-file CAS. Privileged external
 operators must coordinate seed attachments and cluster/storage reconfiguration; this is a trusted-ops
-boundary, not an atomic global safety guarantee. Never attach or reuse a retired random artifact name.
+boundary, not an atomic global safety guarantee. Without a store digest, size and `ctime` cannot distinguish
+a replacement with identical metadata. Never attach or reuse a retired random artifact name.
 
 ## Optional complete inventory reader
 
-Default: no reader configured, therefore no destructive cleanup. The usual portal token intentionally
-cannot see system VMs; its successful empty list is not proof. Operator provisioning is explicit;
-neither installer nor API silently mints tokens or broadens the portal's grants.
+Without a separate reader the portal checks its own token. Both paths require the same proof. A failed
+configured reader never falls back to the portal token. The standard portal role deliberately hides system
+VMs. A successful but filtered list is not proof. Keep that isolation: use a separate read-only user and
+privilege-separated token if the portal cannot see the entire inventory. No grants change automatically.
 
-Use a **different** user and privilege-separated API token, kept services-side with these propagated
-read grants on both user and token (exact effective privileges must survive all child ACLs):
+Required effective grants on **both** the inventory user and token:
 
-| Path | Required read privilege |
-|---|---|
-| `/` | `Sys.Audit` |
-| `/access` | `Sys.Audit` (full ACL tree visibility) |
-| `/nodes` | `Sys.Audit` |
-| `/vms`, `/pool` | `VM.Audit` |
-| `/storage` | `Datastore.Audit` |
+| Path | Read privilege | Propagate |
+|---|---|---|
+| `/` | `Sys.Audit` | not required |
+| `/access` | `Sys.Audit` (full ACL tree) | not required |
+| `/nodes` | `Sys.Audit` | yes |
+| `/vms`, `/pool` | `VM.Audit` | yes |
+| `/storage` | `Datastore.Audit` | yes |
 
 No `Permissions.Modify`, storage allocation, console, guest-agent, VM config or power privileges are
 needed by the reader. This is broad **read** access: VM configs can contain seed URLs/password hashes;
@@ -77,8 +93,8 @@ of metadata and secret fields. Token rotation does not change artifact ownership
 
 Completeness proof deliberately does not use the no-path `/access/permissions` map: PVE omits empty
 NoAccess shadows there. It verifies exact `/access` Sys.Audit, reads the full `/access/acl`, then checks
-exact effective propagated audit rights at **every** VM/pool/storage ACL path, including unrelated
-principals' paths and restrictive children; each listed VMID is checked too. Lack of any grant blocks
+effective audit rights at **every** VM, pool, node and storage ACL path, including restrictive children.
+Pools must pass the right on to their members. Each listed VMID is checked too. Lack of any grant blocks
 cleanup. Confirm coverage against an independent root read-only manifest, including a VM outside all
 portal project pools, before considering this operationally enabled. No new grant is applied here.
 
@@ -90,15 +106,17 @@ start/state and fixed/sanitized reasons—no seed contents, full VM config, toke
 The existing provider Test connection also directs operators to this status. Sync retries known journal
 artifacts; it never inventories/adopts arbitrary `pcseed-*` files on a shared store.
 
-- **Missing reader/permission:** leave CDs in place, fix the explicit reader's read-only scope, then sync.
+- **Missing permission:** check the pending reason for the privilege and path. Configure a separate reader if needed, then sync.
 - **Unknown mutation:** inspect the exact PVE task/actual+pending configs on the original cluster and all
   references. After proving every matching task finished and original ownership/backing unchanged, an
   operator may reconcile that artifact's `mutationPending` and status in the DB under the seed lock.
   There is intentionally no automatic age-based escape or force-delete API.
 - **Stuck operation claim:** pause competing seed operations, prove the original process and all its PVE
   tasks have ended, then reconcile the exact `pveSeedOperation` row under the seed lock. Never clear a live
-  claim or auto-expire it. Recovery pins similarly require proving **all provider archives and restore
-  tasks** no longer reference any CD; deleting one visible backup is insufficient. No force-clear API.
+  claim or auto-expire it. Before clearing a recovery pin, check all archives and tasks for that VMID.
+  Deleting one visible backup is insufficient. No force-clear API.
+- **Older CDs:** an entry without upload evidence, or without the original site or VM identity,
+  still needs operator inspection. Changing grants or adding the reader does not recover that evidence.
 - **Legacy files:** inventory contents/references with a trusted operator, then act on an exact named file
   only. The journal cannot retrospectively prove whose six-character legacy name it was. Do not bulk
   delete, trust only this portal DB, use VMID absence, or touch another portal's CD.
