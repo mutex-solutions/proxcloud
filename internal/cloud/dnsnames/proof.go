@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
@@ -14,22 +16,159 @@ import (
 // proof.go: the TXT values of a certificate's proof, written with a stored token. Which token is the one for a name is asked
 // anew for each value: tokens and what they see change between a certificate and its renewal.
 
-const refusedWriteMsg = "Cloudflare refused to change a record with this token. It may be expired or withdrawn, or lack a right. " + rightsMsg
-
 func (s *Credentials) rows(ctx context.Context, owner string) (rows []Credential, err error) {
 	return rows, s.Store.Find(ctx, pgdoc.M{"projectId": owner}, &rows, pgdoc.Sort(pgdoc.AscK("createdAt", pgdoc.KTime)))
 }
 
-// For is the owner's token that reaches the domain of name, and that domain: the longest that holds name, and of several tokens
-// for it one whose domain is served there and where writing was proved. One the provider refused is passed over, and so are those
-// with the ids without. nil: there is none.
-func (s *Credentials) For(ctx context.Context, owner, name string, without ...string) (*Credential, *Zone, error) {
+// Only usable tokens for this name take part in a provider choice.
+func otherZone(rows []Credential, name string) *Zone {
+	for _, c := range rows {
+		if c.Provider != "cloudflare" && c.Problem == "" {
+			if z := zoneOf(c.Zones, name); z != nil {
+				return z
+			}
+		}
+	}
+	return nil
+}
+
+// Keep these answers separate from zone checks, which follow aliases.
+const tokenNS = "delegation NS"
+
+// LookTokens finds the first delegation at or above each challenge. Ask in
+// one batch, only down to domains a token covers, before any deletion lock.
+func (s *Credentials) LookTokens(ctx context.Context, owner string, e *Engine, doors map[string]Door, look Look) error {
+	rows, err := s.rows(ctx, owner)
+	if err != nil {
+		return err
+	}
+	asks := map[question]bool{}
+	for name, d := range doors {
+		if d.Ending != "" || d.Way == ByAlias || otherZone(rows, name) == nil {
+			continue
+		}
+		d.NeedsDelegation = true
+		doors[name] = d
+		outer := len(name) + 1
+		for _, c := range rows {
+			if c.Problem != "" || c.ID == d.Token && d.OfToken {
+				continue
+			}
+			for _, z := range c.Zones {
+				if len(z.Name) < outer && (name == z.Name || strings.HasSuffix(name, "."+z.Name)) {
+					outer = len(z.Name)
+				}
+			}
+		}
+		for zone := name; zone != "" && len(zone) >= outer; {
+			asks[question{zone, tokenNS}] = true
+			_, zone, _ = strings.Cut(zone, ".")
+		}
+	}
+	if len(asks) == 0 || e.Resolvers == nil {
+		return nil
+	}
+	answers, err := e.public(ctx, owner, slices.Collect(maps.Keys(asks)), look == AtLately)
+	if err != nil {
+		return nil // leave the delegation unknown; For will not guess
+	}
+	for name, d := range doors {
+		if !d.NeedsDelegation {
+			continue
+		}
+		for zone := name; zone != ""; {
+			replies := answers[question{zone, tokenNS}]
+			if len(replies) == 0 { // no answer is not evidence for the parent
+				break
+			}
+			if servers := slices.Concat(replies...); len(servers) > 0 {
+				slices.Sort(servers)
+				d.TokenZone, d.TokenServers = zone, strings.Join(slices.Compact(servers), ", ")
+				doors[name] = d
+				break
+			}
+			_, zone, _ = strings.Cut(zone, ".")
+		}
+	}
+	return nil
+}
+
+// For returns the token for a proof. A zone without a token means that
+// public DNS did not identify one provider and the order must wait.
+func (s *Credentials) For(ctx context.Context, owner, name string, d Door, without ...string) (*Credential, *Zone, error) {
+	if s == nil || d.Ending != "" || d.Way == ByAlias {
+		return nil, nil, nil
+	}
 	rows, err := s.rows(ctx, owner)
 	if err != nil {
 		return nil, nil, err
 	}
-	c, z := reaching(slices.DeleteFunc(rows, func(c Credential) bool { return slices.Contains(without, c.ID) }), name)
+	other := otherZone(rows, name)
+	connected := strings.HasPrefix(d.Place, HostedKey(""))
+	if other == nil && connected && !d.OfToken {
+		return nil, nil, nil
+	}
+	rows = slices.DeleteFunc(rows, func(c Credential) bool {
+		return slices.Contains(without, c.ID) || c.ID == d.Token && (!connected || d.OfToken)
+	})
+	if other != nil {
+		if d.TokenZone == "" {
+			return nil, other, nil
+		}
+		local := d.Way == ByZone && !connected
+		if local && len(d.TokenZone) < len(d.Zone) {
+			return nil, nil, nil
+		}
+		if c, z := delegated(rows, d); c != nil {
+			// Only a unique match can go through the connected zone's names engine.
+			if !d.OfToken && d.Zone == z.Name && d.Place == c.Provider+"/"+z.ZoneID {
+				return nil, nil, nil
+			}
+			z.scoped = true
+			return c, z, nil
+		}
+		// A local zone can serve its own names, not a delegation below it.
+		if local && d.TokenZone == d.Zone {
+			return nil, nil, nil
+		}
+		return nil, other, nil
+	}
+	c, z := reaching(rows, name)
+	if c == nil || !z.Active && d.Unserved != "" || d.Way != "" && !(z.Active && len(z.Name) >= len(d.Zone)) {
+		return nil, nil, nil
+	}
 	return c, z, nil
+}
+
+// delegated matches the closest public zone. More than one matching
+// provider is not a choice; keys of one provider use the usual ranking.
+func delegated(rows []Credential, d Door) (*Credential, *Zone) {
+	servers := strings.Split(d.TokenServers, ", ")
+	public := func(ns string) bool {
+		return slices.Contains(servers, strings.TrimSuffix(strings.ToLower(ns), "."))
+	}
+	var matches []Credential
+	for _, c := range rows {
+		if c.Problem != "" {
+			continue
+		}
+		// One token can list several physical zones with the same name.
+		var zones []Zone
+		for _, z := range c.Zones {
+			if z.Name == d.TokenZone && (z.Active || c.Provider != "cloudflare") && slices.ContainsFunc(z.NameServers, public) {
+				zones = append(zones, z)
+			}
+		}
+		if len(zones) == 0 {
+			continue
+		}
+		if len(matches) > 0 && matches[0].Provider != c.Provider {
+			return nil, nil
+		}
+		c.Zones = zones
+		matches = append(matches, c)
+	}
+	return reaching(matches, d.TokenZone)
 }
 
 // reaching is the choice of For among rows.
@@ -67,15 +206,56 @@ func (s *Credentials) Refused(ctx context.Context, owner, name string) (*Credent
 	return &rows[i], nil
 }
 
+// Writer keeps only the token id for Cloudflare-only orders. With another
+// provider in the choice it also records the provider and zone.
+func (c *Credential) Writer(z *Zone) (string, time.Duration, time.Duration, error) {
+	p := providerByID(c.Provider)
+	if p == nil {
+		return "", 0, 0, ErrUnavailable
+	}
+	if c.Provider == "cloudflare" && !z.scoped {
+		return c.ID, 0, p.Poll, nil // keep the order's shared deadline
+	}
+	return c.ID + "/" + c.Provider + "/" + z.ZoneID, p.Wait, p.Poll, nil
+}
+
+// ProofSettlement is the late-write window after the last possible send.
+// The names engine and unscoped token ids retain the original deadlines.
+func ProofSettlement(by string) time.Duration {
+	if !strings.Contains(by, "/") {
+		return 0
+	}
+	return arrives
+}
+
+// A scoped writer must use the selected zone even if the same token also
+// opens a more specific zone.
+func (c *Credential) writerZone(zone, fqdn string) *Zone {
+	if zone == "" {
+		return zoneOf(c.Zones, fqdn)
+	}
+	for i := range c.Zones {
+		z := &c.Zones[i]
+		if zone == c.Provider+"/"+z.ZoneID && (fqdn == z.Name || strings.HasSuffix(fqdn, "."+z.Name)) {
+			return z
+		}
+	}
+	return nil
+}
+
 // AddTXT writes one value with a token of the owner, beside those that stand at the name; one that stands there already is not written
 // again. A token that the provider refuses is marked, so that nothing is tried with it until somebody replaces it or checks it again.
-func (s *Credentials) AddTXT(ctx context.Context, owner, id, fqdn, value string) error {
+func (s *Credentials) AddTXT(ctx context.Context, owner, by, fqdn, value string) error {
+	id, zone, _ := strings.Cut(by, "/")
 	rows, err := s.rows(ctx, owner)
 	if err != nil {
 		return err
 	}
 	c, z := reaching(slices.DeleteFunc(rows, func(c Credential) bool { return c.ID != id }), fqdn)
-	if c == nil {
+	if c != nil && zone != "" {
+		z = c.writerZone(zone, fqdn)
+	}
+	if z == nil {
 		return errors.New("no DNS token reaches the domain of " + fqdn)
 	}
 	driver, err := s.client(c)
@@ -84,21 +264,80 @@ func (s *Credentials) AddTXT(ctx context.Context, owner, id, fqdn, value string)
 	}
 	_, err = driver.AddTXT(ctx, z.ZoneID, fqdn, value)
 	if no := (*refusal)(nil); errors.As(err, &no) && no.token() {
+		msg := c.ProviderName() + " refused to change a record with this token. It may be expired or withdrawn, or lack a right."
+		if c.Provider == "cloudflare" {
+			msg += " " + rightsMsg
+		}
 		// Not after somebody entered another token meanwhile.
-		if _, serr := s.Store.SetFieldsOne(ctx, pgdoc.M{"_id": c.ID, "sealed": c.Sealed}, pgdoc.M{"problem": refusedWriteMsg}, nil); serr != nil {
+		if _, serr := s.Store.SetFieldsOne(ctx, pgdoc.M{"_id": c.ID, "sealed": c.Sealed}, pgdoc.M{"problem": msg}, nil); serr != nil {
 			slog.Warn("DNS token: that it was refused is not stored", "credential", c.ID, "err", serr)
 		}
 	}
 	return err
 }
 
-// RemoveTXT deletes this value at the name wherever a token of the owner sees the domain: the token that wrote it may be another
-// by now. An error says that it may still stand somewhere.
-func (s *Credentials) RemoveTXT(ctx context.Context, owner, fqdn, value string) error {
+// RemoveTXT keeps the Cloudflare search when no other provider participates.
+// Otherwise try the writer first. For older orders even a hit after a token
+// change cannot rule out a copy in the original zone.
+func (s *Credentials) RemoveTXT(ctx context.Context, owner, by, fqdn, value string) error {
 	rows, err := s.rows(ctx, owner)
 	if err != nil {
 		return err
 	}
+	id, zone, _ := strings.Cut(by, "/")
+	if zone == "" && otherZone(rows, fqdn) == nil {
+		return s.removeCloudflare(ctx, slices.DeleteFunc(rows, func(c Credential) bool { return c.Provider != "cloudflare" }), fqdn, value)
+	}
+	type result struct {
+		err   error
+		retry bool
+	}
+	done := map[string]result{}
+	remove := func(c *Credential, z *Zone) {
+		key := c.Provider + "/" + z.ZoneID
+		if last, seen := done[key]; seen && !last.retry || zone != "" && key != zone {
+			return
+		}
+		driver, err := s.client(c)
+		if err != nil {
+			done[key] = result{err, true}
+			return
+		}
+		// Cloudflare reports found even if the DELETE reply was lost.
+		// A failed lookup sent no DELETE, so another token can try now.
+		found, err := driver.RemoveTXT(ctx, z.ZoneID, fqdn, value, "")
+		var no *refusal
+		done[key] = result{err, errors.As(err, &no) || c.Provider == "cloudflare" && !found && err != nil}
+	}
+	var tried *Zone
+	if i := slices.IndexFunc(rows, func(c Credential) bool { return c.ID == id }); i >= 0 {
+		c := &rows[i]
+		tried = c.writerZone(zone, fqdn)
+		if tried != nil {
+			remove(c, tried)
+		}
+	}
+	for i := range rows {
+		c := &rows[i]
+		for j := range c.Zones {
+			z := &c.Zones[j]
+			if z != tried && (fqdn == z.Name || strings.HasSuffix(fqdn, "."+z.Name)) {
+				remove(c, z)
+			}
+		}
+	}
+	if len(done) == 0 {
+		return fmt.Errorf("no DNS token reaches the domain of %s any more", fqdn)
+	}
+	var errs []error
+	for _, r := range done {
+		errs = append(errs, r.err)
+	}
+	return errors.Join(errs...)
+}
+
+// Keep Cloudflare's order and fallback on any failed lookup or removal.
+func (s *Credentials) removeCloudflare(ctx context.Context, rows []Credential, fqdn, value string) error {
 	seen, done := []string{}, map[string]error{}
 	for i := range rows {
 		for _, z := range rows[i].Zones {
@@ -125,4 +364,95 @@ func (s *Credentials) RemoveTXT(ctx context.Context, owner, fqdn, value string) 
 		errs = append(errs, done[id])
 	}
 	return errors.Join(errs...)
+}
+
+// A guarded API may report errSetChanged only if it rejected the whole
+// change, never on a lost reply.
+var errSetChanged = errors.New("the DNS record set changed")
+
+// ErrTXTSettling means no request was sent because a previous change may still land.
+var ErrTXTSettling = fmt.Errorf("%w: waiting for an earlier TXT change", ErrUnavailable)
+
+// setDriver covers orders, checks and both cleanup paths. Each call to the
+// driver reads the current set before changing it.
+type setDriver struct {
+	Driver
+	provider *Provider
+	db       *pgdoc.DB
+}
+
+func (d setDriver) AddTXT(ctx context.Context, zone, name, value string) (string, error) {
+	return "", d.change(ctx, zone, name, value, true, func(ctx context.Context) error {
+		_, err := d.Driver.AddTXT(ctx, zone, name, value)
+		return err
+	})
+}
+
+func (d setDriver) RemoveTXT(ctx context.Context, zone, name, value, id string) (found bool, err error) {
+	err = d.change(ctx, zone, name, value, false, func(ctx context.Context) error {
+		found, err = d.Driver.RemoveTXT(ctx, zone, name, value, id)
+		return err
+	})
+	return found, err
+}
+
+func (d setDriver) change(ctx context.Context, zone, name, value string, add bool, change func(context.Context) error) error {
+	guarded := d.provider.Writes == "guarded-set"
+	// Only unguarded sets need a readback from the provider.
+	reader, ok := d.Driver.(interface {
+		hasTXT(context.Context, string, string, string) (bool, error)
+	})
+	if !guarded && !ok {
+		return ErrUnavailable
+	}
+	if err := pgdoc.RejectInheritedTransaction(ctx); err != nil {
+		return err
+	}
+	key := "dns-txt:" + d.provider.ID + "/" + zone + "/" + strings.ToLower(strings.TrimSuffix(name, "."))
+	_, err := d.db.WithAdvisoryLockSession(ctx, key, false, func(lock pgdoc.LockSession) error {
+		// A request can outlive this session. A hand edit can look just like
+		// its result, so only the sender can clear the marker before expiry.
+		ctx, cancel := context.WithTimeout(ctx, checkLimit)
+		defer cancel()
+		var last struct {
+			Until time.Time `json:"until"`
+		}
+		found, err := d.db.C("dnsTXTChange").Get(ctx, key, &last)
+		if err != nil {
+			return err
+		}
+		var now time.Time
+		if err := lock.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+			return err
+		}
+		if found && now.Before(last.Until) {
+			return ErrTXTSettling
+		}
+		// The driver can send as late as checkLimit after the call began.
+		// Allow the full settlement window after that, even if this session dies.
+		if _, err := lock.Exec(ctx, `INSERT INTO "dnsTXTChange" (id, doc) VALUES ($1, $2)
+			ON CONFLICT (id) DO UPDATE SET doc = EXCLUDED.doc`, key, pgdoc.M{"until": now.Add(checkLimit + arrives)}); err != nil {
+			return err
+		}
+		for range 4 { // retry only a confirmed rejection of the entire guarded batch
+			err = change(ctx)
+			if !guarded || !errors.Is(err, errSetChanged) {
+				break
+			}
+		}
+		var no *refusal
+		switch {
+		case guarded && errors.Is(err, errSetChanged):
+			err = ErrUnavailable // all attempts were rejected, nothing is pending
+		case err != nil && !errors.As(err, &no):
+			return err // no definite answer: leave the marker for the next writer
+		case err == nil && !guarded:
+			if present, err := reader.hasTXT(ctx, zone, name, value); err != nil || present != add {
+				return ErrUnavailable
+			}
+		}
+		_, clearErr := lock.Exec(ctx, `DELETE FROM "dnsTXTChange" WHERE id = $1`, key)
+		return errors.Join(err, clearErr)
+	})
+	return err
 }

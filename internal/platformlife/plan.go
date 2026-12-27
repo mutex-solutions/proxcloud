@@ -1020,7 +1020,7 @@ const evictRow = "evictAfterSeconds"
 const storeTmpRow = "objectstore.tmpDir"
 
 // storeRestart is what the restart of both stores for it means: a row of the plan (Classify) and a line of effects say it.
-const storeRestart = "Each of the two object stores is one pod and restarts once: it does not answer until its pod is back, about 14 seconds on a test cluster of one machine and longer when the pod comes back on another machine. " +
+const storeRestart = "Each of the two object stores restarts once and does not answer until its one pod is back. This took 28 to 37 seconds on quiet test sites and 54 seconds on one where the disk had to move and the new machine had to download the image. " +
 	"A transfer that is open is cut and must be repeated, and a database backup that runs meanwhile can fail and must be started again. The objects stay."
 
 // k3sVersion splits "v1.35.10+k3s1" into major, minor, patch and the k3s build.

@@ -110,6 +110,13 @@ jobs:
           cache-dependency-path: |
             go.sum
             test/policy/go.sum
+      # Fetched here with three tries (docs/ci-release.md, "Downloads"): `go` tries a module once, in the middle of a test.
+      - &gomods
+        name: Go modules
+        run: bash .github/scripts/retry.sh go mod download
+      - &policymods
+        name: Go modules of test/policy
+        run: bash .github/scripts/retry.sh go -C test/policy mod download
       # The Helm the chart goldens are made with (goldenHelm in internal/cloud/kamaji/chart_golden_test.go).
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
@@ -119,7 +126,10 @@ jobs:
       # Known vulnerabilities of the standard library and of the modules the code calls, read with the
       # release toolchain (the setup-go version above, go.mod's toolchain line and the images' golang tag).
       - name: govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+        run: |
+          export GOBIN="$RUNNER_TEMP/govulncheck" # a folder of this job: what a machine of our own has elsewhere is not run
+          bash .github/scripts/retry.sh go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          "$GOBIN/govulncheck" ./...
       # The published charts the platform tests render (internal/platformlife/chartcache_test.go): files named by
       # their sha256, hashed against the BOM's digest at every use, so a restored file is trusted no more than a
       # pulled one. The key is the BOMs; a changed BOM restores the newest cache and pulls only what it added.
@@ -169,6 +179,15 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: true
+      - *gomods
+      # Testcontainers pulls an image once and hides why a pull broke off: the test then says "No such image". The second
+      # image is its own helper (ReaperDefaultImage), which every test binary starts. Only what the runner lacks is pulled,
+      # as Testcontainers does: `docker pull` asks the registry for an image that is there too.
+      - &testimages
+        name: Images that every integration test starts
+        run: |
+          docker image inspect postgres:17-alpine > /dev/null 2>&1 || bash .github/scripts/retry.sh docker pull -q postgres:17-alpine
+          docker image inspect testcontainers/ryuk:0.14.0 > /dev/null 2>&1 || bash .github/scripts/retry.sh docker pull -q testcontainers/ryuk:0.14.0
       - name: Integration tests (testcontainers PostgreSQL, no guest)
         run: go test -json -tags=integration -timeout 35m ./test/integration/... ./cmd/api/... 2>&1 | python3 .github/scripts/go_test_report.py
 
@@ -226,7 +245,7 @@ jobs:
           - shard: other-b
             run: '^TestLB'
             skip: 'UDP|^TestLBApplianceServesWhatIsRecorded$'
-            expect: TestLBApplianceTLS TestLBFirstApplianceServesAlone TestLBPairConfigsPassTheirChecks TestLBSingleApplianceInstalls
+            expect: TestLBApplianceTLS TestLBFirstApplianceServesAlone TestLBPairConfigsPassTheirChecks TestLBSingleApplianceInstalls TestLBStepsEndTheirLoops
     # The UDP tests fail instead of skipping when the guest has no IPVS.
     env:
       LB_UDP_REQUIRE_IPVS: "1"
@@ -243,6 +262,8 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: true
+      - *gomods
+      - *testimages
       # The UDP tests need the kernel's IPVS. A runner without the module fails the job here: in this job the UDP
       # tests run, they never skip.
       - name: Kernel IPVS for the UDP load balancer tests
@@ -371,6 +392,8 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: true
+      - *gomods
+      - *testimages
       - name: Platform integration tests (testcontainers PostgreSQL)
         run: |
           go test -json -tags=integration -timeout 35m ./internal/platform/project -run '^(TestGPUCreateWithoutVisibleMappings|TestBucketRefreshKeepsLaterChanges|TestLBClusterImageMissing|TestServerCreatePlacesGPUs|TestRestoreKeepsTheServersGPUs|TestBuildArchiveSurvivesCleanupAndRestart|TestPVESubnetRefreshFollowsTheLiveZone|TestPricePreviewReadsOnlyTheProjectsOwnServer|TestPVEServerRefreshKeepsTheRowIdentity|TestPVEServerRefreshEndsAddonsOnlyOnAGoodRead|TestPVEServerLateRowWriteEndsNoSnapshot|TestLBPairApplyOrderAndStatus|TestLBClusterStateConverges|TestLBClusterBuildsItsPair|TestLBClusterBuildThatFails|TestLBClusterQuotaForOneAppliance|TestLBClusterReplaceWaitsForABuild|TestLBClusterReleaseWaitsForAReplace|TestLBClusterBuildAfterAStop|TestLBClusterAddressAfterAStop|TestLBClusterDiskQuota|TestLBClusterPanicStaysInItsWork|TestLBClusterPairGoesToItsWorkers|TestLBClusterApplianceWithoutARow|TestLBClusterApplianceThatIsRemovedLater|TestLBClusterLeftApplianceGoesWithoutAPlace|TestLBClusterFailedBuildLeavesTheServerWithItsNumber|TestLBDeletedVMLeavesTheNextServerOfItsNumber|TestLBClusterBuildBesideAutoscaling|TestLBLeftApplianceGoesWhenItsNodeIsBack|TestLBTwoClustersOneAddress|TestLBPairOfAPersonAtTheLimit|TestLBControllerEnable|TestLBTenantAddressRows|TestPVEQuotaReservationHoldsParallelCreates|TestPVEGPUQuotaAcrossLocations|TestCreateIdempotencyKey|TestSandboxSetNetworkAction|TestCreateStillWantedReadsTheProjectNow|TestServerEgressRecordAndStamp|TestServerCreateForgetsAStaleEgressRecord|TestServerCreateJobResumesAfterTheProcessStops|TestServerCreateJobFailures|TestServerCreateJobTakesAFreshVMIDWhenAnotherCreateTookIt|TestServerCreateJobGoesPastALeftVolume|TestServerCreateThatFailsLeavesTheNextServerOfItsVMIDAlone|TestServerCreateSeedStaysOffTheNextServerOfItsVMID|TestServerCreateJobLeaseAndStop|TestServerPowerActionAnswersAtAcceptanceAndJobShowsFailure|TestServerPowerActionWithoutJobsKeepsTheTimeout409|TestServerPowerActionStaleFaultIsIgnored|TestServerPowerActionTaskWriteFailureFallsBackToTheRequest|TestServerPowerActionUnreadableTaskPastLifetimeWritesOutcomeUnknown)$' 2>&1 | python3 .github/scripts/go_test_report.py
@@ -399,6 +422,7 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: true
+      - *gomods
       - name: Sign-in drill
         run: bash test/sso-drill/run.sh
 
@@ -451,6 +475,7 @@ jobs:
         env:
           PACKER_GITHUB_API_TOKEN: ${{ github.token }}
         run: bash images/packer/validate.sh
+      - *policymods
       - name: Check the installer
         working-directory: installer
         run: |

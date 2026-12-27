@@ -62,7 +62,7 @@ const REMOVED_CLUSTER_KEYS = ["csiSharedStores", "pveCsiUrl"]
 const COMPUTE_KEY = "proxmoxServiceId"
 
 // The config.cluster keys the form owns or leaves to the API; anything else survives a save untouched.
-const CLUSTER_FORM_KEYS = ["dataStoreName", "dnsZone", "rootVolumeGiB", "allowedCidrs", "flavors", "versions", "imageVariants", "pveApiUrl", "workerMtu", "loadBalancer", COMPUTE_KEY, ...REMOVED_CLUSTER_KEYS]
+const CLUSTER_FORM_KEYS = ["dataStoreName", "dnsZone", "rootVolumeGiB", "allowedCidrs", "flavors", "versions", "imageVariants", "pveApiUrl", "workerMtu", "loadBalancer", "gpuNodeGroups", COMPUTE_KEY, ...REMOVED_CLUSTER_KEYS]
 
 // splitLines is the shared reader for the one-per-line textarea fields.
 const splitLines = (s: string) => s.split("\n").map((v) => v.trim()).filter(Boolean)
@@ -213,7 +213,7 @@ export function kamajiFormFromService(svc: {
     pveApiUrl: String(cluster.pveApiUrl ?? ""),
     proxmoxServiceId: String(cluster[COMPUTE_KEY] ?? ""),
     storedCompute: String(cluster[COMPUTE_KEY] ?? ""),
-    installed: !!cfg.platformInstallationId,
+    installed: !!cfg.platformInstallationId && cfg.platformReplaced == null,
     removedKeys: REMOVED_CLUSTER_KEYS.filter((k) => k in cluster),
     workerMtu: cluster.workerMtu ? String(cluster.workerMtu) : "",
     lbPublicNetworkId: String(cluster.loadBalancer?.publicNetworkId ?? ""),

@@ -326,3 +326,26 @@ func TestMayHoldWorkers(t *testing.T) {
 		t.Error("a Kubernetes provider holds no workers")
 	}
 }
+
+// A provider that the operator pointed at a cluster of his own keeps the marker of the installation that registered it
+// (platformlife.ReplacedProvider), and is no longer its: neither where it is nor what its nodes can do is read there.
+func TestReplacedProviderHasNoOwningInstallation(t *testing.T) {
+	for _, tc := range []struct {
+		cfg  map[string]any
+		want string
+	}{
+		{map[string]any{"platformInstallationId": "pi-1"}, "pi-1"},
+		{map[string]any{"platformInstallationId": "pi-1", "platformReplaced": true}, ""},
+		{map[string]any{}, ""},
+	} {
+		tc.cfg["provider"], tc.cfg["cluster"] = "kamaji", map[string]any{"gpuNodeGroups": true}
+		es := &ExternalService{Config: tc.cfg}
+		d := es.KamajiConfig().Defaults
+		if es.OwningInstallation() != tc.want || d.PlatformInstallationID != tc.want || !d.GPUNodeGroups {
+			t.Errorf("%v: owned by %q, settings %q (GPUs %v), want %q", tc.cfg, es.OwningInstallation(), d.PlatformInstallationID, d.GPUNodeGroups, tc.want)
+		}
+	}
+	if es := (&ExternalService{Config: map[string]any{"platformInstallationId": "pi-1", "platformReplaced": true}}); es.PlatformInstallation() != "pi-1" {
+		t.Errorf("the installation that registered it reads %q", es.PlatformInstallation())
+	}
+}
