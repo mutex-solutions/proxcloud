@@ -13,7 +13,7 @@ export const projects: Project[] = [
     status: "ACTIVE",
     organizationId: ORG_ID,
     billingProfileId: BP_ID,
-    memberships: [{ sub: mockProfile.sub, roles: ["OWNER"] }],
+    memberships: [{ sub: mockProfile.sub, role: "OWNER" }],
     services: [{ serviceId: "svc-proxmox-1" }, { serviceId: "svc-ceph-1" }, { serviceId: "svc-dbaas-1" }, { serviceId: "svc-sandbox-1" }],
     publicNetworksVisible: true,
     gpuCapacityVisible: true,
@@ -24,7 +24,7 @@ export const projects: Project[] = [
     status: "ACTIVE",
     organizationId: ORG_ID,
     billingProfileId: BP_ID,
-    memberships: [{ sub: mockProfile.sub, roles: ["OWNER"] }],
+    memberships: [{ sub: mockProfile.sub, role: "OWNER" }],
     services: [{ serviceId: "svc-proxmox-1" }],
   },
   // Seeded mid-deletion so the projects list renders the scheduled-for-deletion
@@ -35,7 +35,7 @@ export const projects: Project[] = [
     status: "SCHEDULED_FOR_DELETION",
     organizationId: ORG_ID,
     billingProfileId: BP_ID,
-    memberships: [{ sub: mockProfile.sub, roles: ["OWNER"] }],
+    memberships: [{ sub: mockProfile.sub, role: "OWNER" }],
     services: [{ serviceId: "svc-proxmox-1" }],
   },
 ]

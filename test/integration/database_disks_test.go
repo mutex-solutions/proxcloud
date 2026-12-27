@@ -305,3 +305,56 @@ func TestDatabaseDiskReadingAndItsRow(t *testing.T) {
 		t.Errorf("after the growth: %v", d)
 	}
 }
+
+// A MySQL instance has a volume claim but no disk-use readings. A failed read after a warning must clear the row.
+type mysqlDisk struct {
+	*dbKube
+	id, size string
+}
+
+func (k *mysqlDisk) ListPods(context.Context, string, string) ([]map[string]any, error) {
+	type M = map[string]any
+	return []M{{"metadata": M{"name": k.id + "-mysql-0", "labels": M{"app.kubernetes.io/instance": k.id}},
+		"spec": M{"containers": []any{M{"name": "mysql"}}, "volumes": []any{M{"persistentVolumeClaim": M{"claimName": "datadir-" + k.id + "-mysql-0"}}}}}}, nil
+}
+
+func (k *mysqlDisk) GetCore(_ context.Context, plural, ns, name string) (map[string]any, error) {
+	if plural != "persistentvolumeclaims" || ns != "pc-db-p1" || name != "datadir-"+k.id+"-mysql-0" || k.size == "" {
+		return nil, errors.New("claim unavailable")
+	}
+	return map[string]any{"metadata": map[string]any{"name": name}, "status": map[string]any{"phase": "Bound", "capacity": map[string]any{"storage": k.size}}}, nil
+}
+
+func TestDatabaseDiskCapacity(t *testing.T) {
+	type M = map[string]any
+	call, kubes, rows := dbRig(t, "db")
+	db := rows.DB()
+	made := dbCreate(t, call, "db", "orders")
+	kube := &mysqlDisk{kubes["db"], made.ExternalID, "5Gi"}
+	kube.synced(kube.id)
+	values := kube.apps[kube.id]["spec"].(M)["source"].(M)["helm"].(M)["valuesObject"].(M)
+	values["engine"] = "mysql"
+	dbList(t, call) // refresh the row from the Application
+	now := time.Now().UTC().Truncate(time.Second)
+	job := syncjob.New(project.NewRepo(db), externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key")), rows, nil).
+		WithDbaasFactory(func(es *externalservice.ExternalService) (*dbaas.Service, error) {
+			return dbaas.NewWithAPI(kube, es.DbaasConfig(), es.ID), nil
+		})
+	read := func(minutesAgo int, want any) {
+		t.Helper()
+		job.WithNow(func() time.Time { return now.Add(-time.Duration(minutesAgo) * time.Minute) })
+		if err := job.RunDatabaseDisks(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		d := dbList(t, call)[0].Data.Database
+		short, _ := d["storage_shortfall"].(M)
+		if d["disk"] != nil || d["storage_gib"] != 10.0 || short["actual_gib"] != want {
+			t.Fatalf("%d minutes ago: %v", minutesAgo, d)
+		}
+	}
+	read(15, nil)
+	read(10, nil)
+	read(5, 5.0)
+	kube.size = ""
+	read(0, nil)
+}

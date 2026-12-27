@@ -15,9 +15,9 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
-// databasedisks.go: how full the disk of each managed database is, for its row (dbaas/diskuse.go). A job of its own beside
-// the services sync: a slow answer here holds back no list, and the volumes are read once per provider, however many
-// databases it has.
+// databasedisks.go: volume capacity and disk use on the database row (dbaas/diskuse.go). A job of its own beside
+// the services sync: a slow answer here holds back no list. File system metrics are read once per provider;
+// capacity comes from a get of each instance's volume claim.
 //
 // The volumes are measured by the kubelets, and who can ask them depends on the site. On a managed-services platform the
 // portal asks the kubelets with the admin credential that it runs the platform with, also when the provider has a
@@ -68,12 +68,12 @@ func (j *Job) databaseDisks(ctx context.Context, es *externalservice.ExternalSer
 	var errs []error
 	projects := map[string][]*cloud.CloudResource{}
 	dbs := map[string][]dbaas.DiskDatabase{}
+	measureUse := false
 	for i := range rows {
 		d, _ := rows[i].Data["database"].(map[string]any)
 		engine, _ := d["engine"].(string)
-		if !dbaas.MeasuresDisk(engine) {
-			continue
-		}
+		// Every engine has volume claims. Only some also report file system use.
+		measureUse = measureUse || dbaas.MeasuresDisk(engine)
 		if unavailable != nil {
 			errs = append(errs, j.cloud.SetDatabaseDisk(ctx, &rows[i], dbaas.UnknownDisk(rows[i].Data, rows[i].DatabaseDisk, j.now())))
 			continue
@@ -90,9 +90,12 @@ func (j *Job) databaseDisks(ctx context.Context, es *externalservice.ExternalSer
 	}
 	reading, cancel := context.WithTimeout(ctx, databaseDisksFor)
 	defer cancel()
-	volumes, err := j.databaseVolumes(reading, es)
-	if err != nil {
-		j.log.Warn("syncjob: the use of some or all database volumes could not be read; it is not known on their databases", "serviceId", es.ID, "err", err)
+	var volumes dbaas.Volumes
+	if measureUse {
+		volumes, err = j.databaseVolumes(reading, es)
+		if err != nil {
+			j.log.Warn("syncjob: the use of some or all database volumes could not be read; it is not known on their databases", "serviceId", es.ID, "err", err)
+		}
 	}
 	var g errgroup.Group
 	g.SetLimit(databaseDisksAt)

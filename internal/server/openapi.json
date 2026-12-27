@@ -5336,7 +5336,78 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "content": {
+       "application/json": {
+        "schema": {
+         "properties": {
+          "data": {
+           "items": {
+            "properties": {
+             "createdAt": {
+              "description": "Creation date inside the image, not the push.",
+              "format": "date-time",
+              "type": [
+               "string",
+               "null"
+              ]
+             },
+             "digest": {
+              "type": "string"
+             },
+             "firstSeen": {
+              "description": "The portal first saw this tag without a push record. The actual push date is unknown.",
+              "type": "boolean"
+             },
+             "lastPulledAt": {
+              "description": "Last recorded pull of this image or a part in this repository. Pulls are recorded at most once an hour per manifest digest.",
+              "format": "date-time",
+              "type": "string"
+             },
+             "name": {
+              "type": "string"
+             },
+             "pullsSince": {
+              "description": "Start of the current pull history. Earlier records may be incomplete. Absent on older registries.",
+              "format": "date-time",
+              "type": "string"
+             },
+             "pushedAt": {
+              "description": "When the portal recorded the latest push of this tag, or first saw it if firstSeen is true.",
+              "format": "date-time",
+              "type": "string"
+             },
+             "sizeBytes": {
+              "type": [
+               "integer",
+               "null"
+              ]
+             },
+             "usedBy": {
+              "items": {
+               "type": "string"
+              },
+              "type": "array"
+             }
+            },
+            "required": [
+             "name",
+             "digest",
+             "sizeBytes",
+             "createdAt"
+            ],
+            "type": "object"
+           },
+           "type": "array"
+          }
+         },
+         "required": [
+          "data"
+         ],
+         "type": "object"
+        }
+       }
+      },
+      "description": "Live tags. Activity dates are optional and can lag behind the registry."
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"

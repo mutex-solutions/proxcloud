@@ -119,7 +119,7 @@ func (s *Credentials) For(ctx context.Context, owner, name string, d Door, witho
 		if local && len(d.TokenZone) < len(d.Zone) {
 			return nil, nil, nil
 		}
-		if c, z := delegated(rows, d); c != nil {
+		if c, z := delegated(rows, name, d); c != nil {
 			// Only a unique match can go through the connected zone's names engine.
 			if !d.OfToken && d.Zone == z.Name && d.Place == c.Provider+"/"+z.ZoneID {
 				return nil, nil, nil
@@ -141,8 +141,8 @@ func (s *Credentials) For(ctx context.Context, owner, name string, d Door, witho
 }
 
 // delegated matches the closest public zone. More than one matching
-// provider is not a choice; keys of one provider use the usual ranking.
-func delegated(rows []Credential, d Door) (*Credential, *Zone) {
+// provider is not a choice; keys of one provider are ranked for the challenge name.
+func delegated(rows []Credential, name string, d Door) (*Credential, *Zone) {
 	servers := strings.Split(d.TokenServers, ", ")
 	public := func(ns string) bool {
 		return slices.Contains(servers, strings.TrimSuffix(strings.ToLower(ns), "."))
@@ -168,15 +168,96 @@ func delegated(rows []Credential, d Door) (*Credential, *Zone) {
 		c.Zones = zones
 		matches = append(matches, c)
 	}
-	return reaching(matches, d.TokenZone)
+	return reaching(matches, name)
+}
+
+// ProvedTXT reports whether this token proved the exact TXT name in z.
+func (c *Credential) ProvedTXT(z *Zone, name string) bool {
+	if c.Provider == "desec" {
+		return c.txtProofIndex(z.ZoneID, name) >= 0
+	}
+	return z.Editable && z.ProvedFor == name
+}
+
+func (c *Credential) txtProofIndex(zone, name string) int {
+	return slices.IndexFunc(c.TXTProofs, func(p txtProof) bool { return p.ZoneID == zone && p.Name == name })
+}
+
+// Keep the current history under the row lock: an order or cleanup can be
+// refused during a check, rename, or sweep. A replacement starts empty.
+func (c *Credential) syncTXTProofs(row *Credential) {
+	if c.Provider != "desec" {
+		return
+	}
+	c.TXTProofs = nil
+	if c.Sealed == row.Sealed && c.Problem == "" {
+		checked := c.checkedTXT
+		for _, p := range row.TXTProofs {
+			if checked != nil && p.ZoneID == checked.ZoneID && (checked.Name == "" || p.Name == checked.Name) {
+				continue
+			}
+			if slices.ContainsFunc(c.Zones, func(z Zone) bool { return z.ZoneID == p.ZoneID }) {
+				c.TXTProofs = append(c.TXTProofs, p)
+			}
+		}
+		if checked != nil && checked.Check != "" {
+			c.TXTProofs = append(c.TXTProofs, *checked)
+		}
+		const maxProofs = 64
+		c.TXTProofs = c.TXTProofs[max(0, len(c.TXTProofs)-maxProofs):]
+	}
+	c.showTXTProofs()
+}
+
+// Keep the API's last proof, without putting the history in responses.
+func (c *Credential) showTXTProofs() {
+	for i := range c.Zones {
+		z := &c.Zones[i]
+		z.Editable, z.ProvedFor = false, ""
+		for _, p := range slices.Backward(c.TXTProofs) {
+			if p.ZoneID == z.ZoneID {
+				z.Editable, z.ProvedFor = true, p.Name
+				break
+			}
+		}
+	}
+}
+
+func (s *Credentials) forgetTXTProof(ctx context.Context, c *Credential, zone, name string) {
+	i := c.txtProofIndex(zone, name)
+	if i < 0 {
+		return
+	}
+	proof := c.TXTProofs[i]
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeLimit)
+	defer cancel()
+	if err := s.Store.DB().WithTx(ctx, func(tc context.Context) error {
+		var row Credential
+		found, err := s.Store.GetForUpdate(tc, c.ID, &row)
+		i := slices.Index(row.TXTProofs, proof)
+		if err != nil || !found || row.Sealed != c.Sealed || i < 0 {
+			return err
+		}
+		row.TXTProofs = slices.Delete(row.TXTProofs, i, i+1)
+		row.showTXTProofs()
+		_, err = s.Store.Replace(tc, c.ID, &row)
+		return err
+	}); err != nil {
+		slog.Warn("DNS token: record denial not stored", "credential", c.ID, "record", name, "err", err)
+	}
 }
 
 // reaching is the choice of For among rows.
 func reaching(rows []Credential, name string) (*Credential, *Zone) {
 	var c *Credential
 	var best *Zone
-	rank := func(z *Zone) int {
-		n := 4 * len(z.Name)
+	rank := func(c *Credential, z *Zone) int {
+		n := 8 * len(z.Name)
+		// Providers with record-scoped policies can have multiple writers
+		// for one zone. A proof for another name is not evidence for this one.
+		if c.Provider != "cloudflare" && c.ProvedTXT(z, name) {
+			n += 4
+		}
 		if z.Active {
 			n += 2
 		}
@@ -189,7 +270,7 @@ func reaching(rows []Credential, name string) (*Credential, *Zone) {
 		if rows[i].Problem != "" {
 			continue
 		}
-		if z := zoneOf(rows[i].Zones, name); z != nil && (best == nil || rank(z) > rank(best)) {
+		if z := zoneOf(rows[i].Zones, name); z != nil && (best == nil || rank(&rows[i], z) > rank(c, best)) {
 			c, best = &rows[i], z
 		}
 	}
@@ -244,7 +325,7 @@ func (c *Credential) writerZone(zone, fqdn string) *Zone {
 }
 
 // AddTXT writes one value with a token of the owner, beside those that stand at the name; one that stands there already is not written
-// again. A token that the provider refuses is marked, so that nothing is tried with it until somebody replaces it or checks it again.
+// again. A refusal of the token (not just the record) marks it unusable until somebody replaces it or checks it again.
 func (s *Credentials) AddTXT(ctx context.Context, owner, by, fqdn, value string) error {
 	id, zone, _ := strings.Cut(by, "/")
 	rows, err := s.rows(ctx, owner)
@@ -263,7 +344,7 @@ func (s *Credentials) AddTXT(ctx context.Context, owner, by, fqdn, value string)
 		return err
 	}
 	_, err = driver.AddTXT(ctx, z.ZoneID, fqdn, value)
-	if no := (*refusal)(nil); errors.As(err, &no) && no.token() {
+	if no := (*refusal)(nil); errors.As(err, &no) && no.token() && !no.recordDenied {
 		msg := c.ProviderName() + " refused to change a record with this token. It may be expired or withdrawn, or lack a right."
 		if c.Provider == "cloudflare" {
 			msg += " " + rightsMsg
@@ -379,6 +460,7 @@ type setDriver struct {
 	Driver
 	provider *Provider
 	db       *pgdoc.DB
+	denied   func(context.Context, string, string) // record-level refusals only
 }
 
 func (d setDriver) AddTXT(ctx context.Context, zone, name, value string) (string, error) {
@@ -454,5 +536,8 @@ func (d setDriver) change(ctx context.Context, zone, name, value string, add boo
 		_, clearErr := lock.Exec(ctx, `DELETE FROM "dnsTXTChange" WHERE id = $1`, key)
 		return errors.Join(err, clearErr)
 	})
+	if no := (*refusal)(nil); d.denied != nil && errors.As(err, &no) && no.recordDenied {
+		d.denied(ctx, zone, name)
+	}
 	return err
 }

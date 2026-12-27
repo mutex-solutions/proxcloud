@@ -266,6 +266,10 @@ func (o *ociRegistry) send(ctx context.Context, method, path, accept, contentTyp
 }
 
 func (o *ociRegistry) getJSON(ctx context.Context, path, accept string, out any) (http.Header, error) {
+	return o.getJSONLimit(ctx, path, accept, out, 8<<20)
+}
+
+func (o *ociRegistry) getJSONLimit(ctx context.Context, path, accept string, out any, limit int64) (http.Header, error) {
 	resp, err := o.do(ctx, http.MethodGet, path, accept)
 	if err != nil {
 		return nil, err
@@ -275,7 +279,7 @@ func (o *ociRegistry) getJSON(ctx context.Context, path, accept string, out any)
 		_, _ = io.Copy(io.Discard, resp.Body)
 		return nil, ociStatus{"GET " + path, resp.StatusCode}
 	}
-	return resp.Header, json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(out)
+	return resp.Header, json.NewDecoder(io.LimitReader(resp.Body, limit)).Decode(out)
 }
 
 // repos lists the catalog under prefix, which starts with t/ (the registry shows only what this account may read).

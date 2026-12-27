@@ -1124,7 +1124,8 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   - `GET /api/v1/project/{id}/certificate-options` returns `providers` and, if the site can get certificates,
     `authorities` (`id`, `name`, `public`). Each provider has `id`, `name`, `levels` (`certificates` for TXT proofs,
     `records` to connect a zone), `zones` (`list` or `named`), `writes`, `reach`, `proof`, `guide` (a link within the
-    provider guide), `wait`, `poll` and `ttl` in seconds, and `fields` describing the form. Each field has `name`,
+    provider guide), `wait`, `poll` and `ttl` in seconds, and `fields` describing the form. `ttl: 0` means the domain
+    supplies the TTL for a new TXT record set. Each field has `name`,
     `label`, `help`, `secret`, `optional`, `kind` (`line`, `text` or `choice`) and, where applicable, `choices`,
     `max` (bytes) and `pattern`. Where available, `clusterAnnotation` is `proxcloud.io/lb-certificate` and
     `clustersToUpdate` lists this project's cluster ids still on protocol 1. Those controllers do not forward the annotation.
@@ -1156,12 +1157,13 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     the message says that it is not known whether the value was written, and it is in `pending`.
   - `DELETE .../dns-credentials/{credId}` answers `409` while a connected zone is opened with the token (for the site: while a
     provider's `siteZone` is). Otherwise it tries to remove what is pending and answers as `leftover` what may be left. `409` while a
-    certificate is renewed with the token and neither another token nor another way proves its domain. The message names the CNAME record
-    that would, where the site has a site zone.
+    certificate is renewed with the token and neither another token nor another way proves its domain. A replacement deSEC token must
+    pass a write check for the exact challenge name. The portal remembers the last 64 names proved per deSEC token and forgets a name
+    if deSEC refuses its TXT write. The message names the CNAME record that would work, where the site has a site zone.
   - `pending` names test records (`name`, `value`) the portal wrote, or may have written, and still tries to remove: a
     [maintenance job](jobs-scheduling.md#maintenance-jobs) does so every minute. A write whose answer was lost is looked
     for during five minutes. After five refusals, for example of a withdrawn token, the record moves to `leftover`. Such a
-    record does no harm; delete it at your DNS provider.
+    record does no harm; delete only that TXT value at your DNS provider.
   - The portal encrypts credentials and binds them to the project and the row. Cloudflare keeps its original token format.
     For other providers the encrypted fields are also bound to the provider. Deleting a project removes its credentials
     after cleaning up `pending` records. Cleanup waits at most a day and logs any records left behind.
@@ -1646,8 +1648,14 @@ is attached to none, and answers `503` while the registry does not answer (`GET 
 |---|---|---|
 | `GET /registry` | `project:cloud_resource:read` | `{host, prefix, state, usedBytes, measuredAt?, quotaGiB, functions}`. `functions`: the project's functions can run its images. An image is `<host>/<prefix>/<repository>:<tag>`. `state` is `READY` or `UNAVAILABLE`, asked at each call. `usedBytes` is the last measurement, at most about 10 minutes old while the registry answers and the job scheduler runs. Without `measuredAt` the portal has no count yet and `0` is no figure: the project has stored nothing, the first count after its first push is still to come, the job could not read the registry, or the scheduler is off. The quota holds all the same, as the registry counts for itself |
 | `GET /registry/repositories?after=&limit=` | the same | The names without the prefix, sorted; `limit` 50, 200 at most. `paging.nextMarker` is the `after` of the next page and `paging.total` counts all |
-| `GET /registry/tags?repository=` | the same | Every tag of one repository: `{name, digest, sizeBytes, createdAt, usedBy?}`. `sizeBytes` adds up the configuration and layers of every platform, a shared layer once; `createdAt` is the date in the image, not that of the push. Either is `null` when the image does not say. `usedBy` names the project's functions that need the image |
+| `GET /registry/tags?repository=` | the same | Every tag of one repository: `{name, digest, sizeBytes, createdAt, usedBy?, pushedAt?, firstSeen?, lastPulledAt?, pullsSince?}`. `sizeBytes` adds up the configuration and layers of every platform, a shared layer once; `createdAt` is the date in the image, not that of the push. Either is `null` when the image does not say. `usedBy` names the project's functions that need the image |
 | `DELETE /registry/tags?repository=&tag=` | `project:cloud_resource:manage` | `{imageDeleted, cleanupPending}`, below. Deletes the tag, and the image with everything inside it when no other tag names it. `409` with the name of a function that needs the image (`usedBy`), also when another tag names it too. `403` for what the platform writes: `functions/` and tags that begin with `proxcloud-`. `404` for a repository or a tag that is not there |
+
+The usage job checks for activity every five minutes. Refresh the registry page to see updates. Dates use the database clock at collection, not the date inside the image.
+
+- `pushedAt` is the last recorded push of this tag, including a push of the same image. With `firstSeen: true`, the push date is unknown. The date is when the portal first saw the tag. A new or moved tag can have no date until the next poll. If the registry restarts or loses activity records, the portal hides earlier push dates until it records a new push, even if the digest has not changed.
+- `lastPulledAt` is the last recorded manifest read (GET or HEAD) of the image or a part of it in this repository, by tag or digest. The portal records pulls at most once an hour per manifest digest. The portal's own reads do not count. An absent date does not prove the image is unused.
+- `pullsSince` starts again after a registry restart or lost notes. Earlier records may be incomplete. Without a successful report in the last ten minutes, or if the registry reports no support, the list omits the activity fields and the page shows `createdAt` instead.
 
 What the answer of the `DELETE` says, once the tag is gone:
 

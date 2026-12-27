@@ -89,6 +89,15 @@ functions:
   # annotation of the proxy: the proxy reads the token when it starts, so a new token needs new pods.
   wakeTokenVersion: ""
 
+# -- Opt-in namespace and fence for template builds and imports. Does not start a worker.
+builds:
+  # -- Leave off on existing separate sites. Opting in on a new separate site requires scoped tenant RBAC at install.
+  enabled: false
+  # -- The registry front's IPv4 address on TCP 443. Required when enabled.
+  registryAddress: ""
+  # -- Optional published sandbox import worker image, pinned by digest. No credentials.
+  importWorkerImage: ""
+
 # -- By digest. runtime: envd, sandbox-init and sandbox-netguard (deploy/sandbox-runtime.Dockerfile), the CI build of
 # main a87bff35 (0.2.5: Go 1.27.5; 0.2.4 pins the Go 1.27.4 build of e039f984), whose sandbox-init kills a command at
 # its exec timeout (#674; the build of d26edd2e that 0.2.3 and older pin lacks it) and whose scan before push found no

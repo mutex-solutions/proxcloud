@@ -41,7 +41,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -50,6 +52,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
+	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -301,25 +304,25 @@ func (h *Handler) findBillingProfileOr404(w http.ResponseWriter, r *http.Request
 // these fields are applied (the rest of the loaded doc is preserved). Optional strings are pointers so
 // an absent field is skipped (it stays as-is) while a present "" clears it — a
 // missing key decodes to nil and a present key to its value, which is then written.
-// pricePlanConfig is passed through as raw JSON (admin-configured sub-doc).
 type billingProfileUpdateReq struct {
-	FirstName       *string          `json:"firstName"`
-	LastName        *string          `json:"lastName"`
-	Company         *bool            `json:"company"`
-	CompanyName     *string          `json:"companyName"`
-	VatCode         *string          `json:"vatCode"`
-	Bank            *string          `json:"bank"`
-	Iban            *string          `json:"iban"`
-	TaxPayer        *bool            `json:"taxPayer"`
-	Phone           *string          `json:"phone"`
-	ZipCode         *string          `json:"zipCode"`
-	Address         *string          `json:"address"`
-	City            *string          `json:"city"`
-	County          *string          `json:"county"`
-	Country         *string          `json:"country"`
-	Email           *string          `json:"email"`
-	Currency        *string          `json:"currency"`
-	PricePlanConfig *json.RawMessage `json:"pricePlanConfig"`
+	FirstName   *string `json:"firstName"`
+	LastName    *string `json:"lastName"`
+	Company     *bool   `json:"company"`
+	CompanyName *string `json:"companyName"`
+	VatCode     *string `json:"vatCode"`
+	Bank        *string `json:"bank"`
+	Iban        *string `json:"iban"`
+	TaxPayer    *bool   `json:"taxPayer"`
+	Phone       *string `json:"phone"`
+	ZipCode     *string `json:"zipCode"`
+	Address     *string `json:"address"`
+	City        *string `json:"city"`
+	County      *string `json:"county"`
+	Country     *string `json:"country"`
+	Email       *string `json:"email"`
+	Currency    *string `json:"currency"`
+	// Use the same field names for assignments that the billing job reads.
+	PricePlanConfig *billing.PricePlanConfiguration `json:"pricePlanConfig"`
 	// contacts = the extra invoice/billing e-mail recipients (validated + de-duplicated, max 10).
 	Contacts *[]billing.Contact `json:"contacts"`
 	// paymentMode (PREPAID | POSTPAID) + paymentGatewayId — the customer's payment settings.
@@ -390,7 +393,7 @@ func (req billingProfileUpdateReq) setMap() (pgdoc.M, error) {
 		d["currency"] = *req.Currency
 	}
 	if req.PricePlanConfig != nil {
-		d["pricePlanConfig"] = rawJSON(*req.PricePlanConfig)
+		d["pricePlanConfig"] = req.PricePlanConfig
 	}
 	if req.PaymentMode != nil {
 		mode := billing.ValidPaymentMode(*req.PaymentMode)
@@ -417,18 +420,49 @@ func (h *Handler) billingProfileUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
 	}
-	existing, ok := h.findBillingProfileOr404(w, r, id)
-	if !ok {
-		return
+	var existing pgdoc.M
+	save := func(ctx context.Context) error {
+		var err error
+		existing, err = h.repo.BillingProfileByIDRaw(ctx, id)
+		if err != nil {
+			return err
+		}
+		if existing == nil {
+			return billingProfileIDNotFound(id)
+		}
+		set, err := req.setMap()
+		if err != nil {
+			return err
+		}
+		if req.PricePlanConfig != nil {
+			// A plan may have changed since the picker opened. Only check new IDs: old assignments
+			// must still be removable one at a time, even if the plans no longer exist.
+			cfg, _ := existing["pricePlanConfig"].(map[string]any)
+			assigned := stringSlice(cfg["pricePlanIds"])
+			for _, planID := range req.PricePlanConfig.PricePlanIDs {
+				if slices.Contains(assigned, planID) {
+					continue
+				}
+				plan, err := h.repo.PricePlanByID(ctx, planID)
+				if err != nil {
+					return err
+				}
+				if plan["accessMode"] != pricing.AccessScoped || plan["enabled"] != true {
+					return httpx.NewError(http.StatusConflict, http.StatusConflict, "Only enabled scoped price plans can be assigned. Refresh the list and try again.")
+				}
+			}
+		}
+		maps.Copy(existing, set)
+		_, err = h.repo.SetFields(ctx, billingProfileCollection, id, set)
+		return err
 	}
-	set, err := req.setMap()
+	var err error
+	if req.PricePlanConfig != nil {
+		err = h.withPricePlanLock(r.Context(), save)
+	} else {
+		err = save(r.Context())
+	}
 	if httpx.WriteError(w, err) {
-		return
-	}
-	for k, v := range set {
-		existing[k] = v
-	}
-	if _, err := h.repo.SetFields(r.Context(), billingProfileCollection, id, set); httpx.WriteError(w, err) {
 		return
 	}
 	// TODO(audit): write an admin audit event for the profile update (UPDATE, ORGANIZATION) with the before/after diff.

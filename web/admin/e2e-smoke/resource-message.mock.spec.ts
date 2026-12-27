@@ -2,6 +2,34 @@
 import { expect, test } from "@playwright/test"
 import { calls, navigate, recordCalls } from "../e2e/mock-calls.ts"
 
+test("the storage shortfalls filter covers every database, including one stopped with a full disk", async ({ page }) => {
+  await page.goto("/clients/projects")
+  await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible()
+  const normal = { id: "db-1", type: "DATABASE_CLUSTER", data: { database: { name: "orders", storage_gib: 40 } } }
+  const short = { id: "db-2", type: "DATABASE_CLUSTER", data: { database: {
+    name: "stock", storage_gib: 40, disk_full: true, status_message: "The disk is full.",
+    storage_shortfall: { actual_gib: 20, since: "2026-12-20T09:00:00Z", message: "Storage expansion is incomplete." },
+  } } }
+  await recordCalls(page, { "GET /admin/cloud-resource": [normal], "GET /admin/cloud-resource?type=DATABASE_CLUSTER": [normal, short] })
+  await navigate(page, "/clients/cloud-resources")
+  const filter = page.getByRole("combobox", { name: "Filter by type" })
+  await filter.click()
+  await page.getByRole("option", { name: "Storage shortfalls" }).click()
+  const table = page.locator("table")
+  await expect(table).toContainText("stock")
+  await expect(table).not.toContainText("orders")
+  await expect(table).toContainText("Stored: 40 GiB")
+  await expect(table).toContainText("Smallest volume: 20 GiB")
+  await expect(table).toContainText(/First seen: .*Dec 2026/)
+  await expect(table).toContainText("The disk is full.")
+  await recordCalls(page, { "GET /admin/cloud-resource": [normal] })
+  await page.getByRole("button", { name: "Refresh", exact: true }).click()
+  await expect(page.getByText("No database storage shortfalls reported.")).toBeVisible()
+  await filter.click()
+  await page.getByRole("option", { name: "All types" }).click()
+  await expect(table).toContainText("orders")
+})
+
 test("a database whose disk is full says so to the operator", async ({ page }) => {
   await page.goto("/clients/projects")
   await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible()

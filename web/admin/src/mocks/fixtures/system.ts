@@ -509,7 +509,7 @@ export const pricePlans: Doc[] = [
     id: "pp-0002",
     name: "Enterprise reserved",
     enabled: true,
-    accessMode: "PRIVATE",
+    accessMode: "SCOPED",
     serviceProviders: [{ serviceId: "svc-proxmox-01" }],
     createdAt: "2026-01-10T10:00:00Z",
   },

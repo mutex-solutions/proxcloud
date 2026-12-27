@@ -3,8 +3,10 @@ package dbaas
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -75,7 +77,11 @@ type DiskDatabase struct {
 // warning stands, and since when the size is a new one.
 func UnknownDisk(data, was map[string]any, now time.Time) map[string]any {
 	db, _ := data["database"].(map[string]any)
-	d := map[string]any{"state": diskUnknown, "read_at": stamp(now), "storage_gib": db["storage_gib"], "replicas": db["replicas"]}
+	d := map[string]any{"read_at": stamp(now), "storage_gib": db["storage_gib"], "replicas": db["replicas"]}
+	if !MeasuresDisk(digStr(db, "engine")) {
+		return d // capacity only, no disk use on this engine
+	}
+	d["state"] = diskUnknown
 	if was["warned"] == true {
 		d["warned"] = true
 	}
@@ -110,9 +116,8 @@ type diskInstances struct {
 	stopped bool
 }
 
-// DiskUse is the reading for the row of each of a project's databases, in their order. It lists the Cluster and MariaDB
-// objects once, because only they say which instances there are, and reads a log only for a disk that is nearly full or not
-// known. ctx bounds the whole project: what was not looked at by its end is not known.
+// DiskUse is the reading for each database, in order. List each kind of object once per project to find the instances
+// and their claims. Only a disk that is nearly full or not known needs a log. ctx bounds the whole project.
 func (s *Service) DiskUse(ctx context.Context, projectID string, dbs []DiskDatabase, volumes Volumes, now time.Time) []map[string]any {
 	ns := NamespaceFor(projectID)
 	read := map[string]map[string]map[string]any{}
@@ -122,10 +127,15 @@ func (s *Service) DiskUse(ctx context.Context, projectID string, dbs []DiskDatab
 		}
 		return read[plural][name]
 	}
+	pods := sync.OnceValues(func() ([]map[string]any, error) { return s.api.ListPods(ctx, ns, "") })
 	out := make([]map[string]any, 0, len(dbs))
 	for _, db := range dbs {
 		engine, of := digStr(db.Data, "database", "engine"), diskInstances{claims: map[string]string{}}
-		if engine == EngineMariaDB {
+		if !MeasuresDisk(engine) {
+			if list, err := pods(); err == nil {
+				of.claims = podClaims(list, engine, db.ID)
+			}
+		} else if engine == EngineMariaDB {
 			if c := object("k8s.mariadb.com", "v1alpha1", "mariadbs", db.ID); c != nil {
 				want, _ := dig(c, "spec", "replicas").(float64)
 				for i := range int(want) {
@@ -151,8 +161,92 @@ func (s *Service) DiskUse(ctx context.Context, projectID string, dbs []DiskDatab
 	return out
 }
 
+// podClaims reads the single data claim of each instance on engines without a Cluster or MariaDB object. Ignore
+// proxies, backup jobs and the OpenSearch bootstrap pod. Never guess which of several claims holds the data.
+func podClaims(pods []map[string]any, engine, id string) map[string]string {
+	label, _, _ := strings.Cut(PodSelectorFor(engine, id), "=")
+	prefix, container := PodNamePrefixFor(engine, id)+"-", LogContainerFor(engine)
+	claims := map[string]string{}
+	for _, pod := range pods {
+		name := digStr(pod, "metadata", "name")
+		if !strings.HasPrefix(name, prefix) || digStr(pod, "metadata", "labels", label) != id || dig(pod, "metadata", "deletionTimestamp") != nil ||
+			engine == EngineOpenSearch && digStr(pod, "metadata", "labels", "opensearch.org/opensearch-nodepool") != "nodes" {
+			continue
+		}
+		containers, _ := dig(pod, "spec", "containers").([]any)
+		if !slices.ContainsFunc(containers, func(raw any) bool {
+			c, _ := raw.(map[string]any)
+			return container != "" && c["name"] == container
+		}) {
+			continue
+		}
+		volumes, _ := dig(pod, "spec", "volumes").([]any)
+		for _, raw := range volumes {
+			v, _ := raw.(map[string]any)
+			if claim := digStr(v, "persistentVolumeClaim", "claimName"); claim != "" {
+				if claims[name] != "" {
+					return nil
+				}
+				claims[name] = claim
+			}
+		}
+	}
+	return claims
+}
+
+// readCapacity needs every instance. A request is not a capacity, and the usable space the kubelet reports excludes
+// file system overhead. Use only bound claims' status, even when a larger request has already been accepted.
+func (s *Service) readCapacity(ctx context.Context, ns, engine string, db DiskDatabase, claims map[string]string, d map[string]any, now time.Time) {
+	stored := intAt(d, "storage_gib")
+	if stored <= 0 || len(claims) == 0 || len(claims) != intAt(d, "replicas") {
+		return
+	}
+	smallest := math.Inf(1)
+	seen := map[string]bool{}
+	for _, name := range claims {
+		if seen[name] {
+			return
+		}
+		seen[name] = true
+		pvc, err := s.api.GetCore(ctx, "persistentvolumeclaims", ns, name)
+		if err != nil || digStr(pvc, "status", "phase") != "Bound" || dig(pvc, "metadata", "deletionTimestamp") != nil {
+			return
+		}
+		if (engine == EnginePostgreSQL || engine == EngineFerretDB) && digStr(pvc, "metadata", "labels", "cnpg.io/cluster") != cnpgClusterName(engine, db.ID) {
+			return
+		}
+		gi, err := parseGiQty(digStr(pvc, "status", "capacity", "storage"))
+		if err != nil || gi <= 0 || math.IsNaN(gi) || math.IsInf(gi, 0) {
+			return
+		}
+		smallest = min(smallest, gi)
+	}
+	capacity := map[string]any{"actual_gib": smallest}
+	d["capacity"] = capacity
+	if smallest >= float64(stored) {
+		return
+	}
+	// A first reading, a different target or a gap in readings starts a new grace period. Only a fresh reading
+	// can raise the warning, not the passage of time while the cluster is unreachable.
+	now = now.Truncate(time.Second) // read_at and since are stored to the second
+	was := db.Was
+	previous, _ := was["capacity"].(map[string]any)
+	since := timeAt(previous, "since")
+	if since.IsZero() || was["storage_gib"] != d["storage_gib"] || was["replicas"] != d["replicas"] || now.Sub(timeAt(was, "read_at")) > growthSettles {
+		since = now
+	}
+	capacity["since"] = stamp(since)
+	if now.Sub(since) >= growthSettles {
+		capacity["message"] = fmt.Sprintf("Storage expansion is incomplete. The smallest volume is %g GiB. Billing uses %d GiB per instance. Ask your operator to check storage limits and your bill before requesting more space.", smallest, stored)
+	}
+}
+
 func (s *Service) diskUse(ctx context.Context, ns string, db DiskDatabase, engine string, of diskInstances, volumes Volumes, now time.Time) map[string]any {
 	d := UnknownDisk(db.Data, db.Was, now)
+	s.readCapacity(ctx, ns, engine, db, of.claims, d, now)
+	if !MeasuresDisk(engine) {
+		return d
+	}
 	row, _ := db.Data["database"].(map[string]any)
 	limit, replicas := diskWarnFrom, max(intAt(row, "replicas"), 1)
 	if d["warned"] == true {

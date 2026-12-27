@@ -86,44 +86,66 @@ function TagList({ pid, target, repository, onDelete }: { pid: string; target: R
   if (tags.error) return <LoadError subject="tags" error={tags.error} retry={() => void tags.refetch()} />
   if (!tags.data) return <Loading subject="tags" />
   if (!tags.data.length) return <EmptyState icon={Tags} title="No tags in this repository" />
+  const pullsSince = tags.data[0].pullsSince
   return (
-    <ul aria-label="Tags" className="divide-y">
-      {tags.data.map((tag) => {
-        const kept = keptByPlatform(repository, tag.name)
-        const functions = tag.usedBy?.length ? `for function ${tag.usedBy.join(", ")}` : ""
-        return (
-          <li key={tag.name} className="py-3 first:pt-0 last:pb-0">
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <h3 className="font-medium wrap-anywhere">{tag.name}</h3>
-                {(kept || functions) && (
-                  <p className="text-xs text-muted-foreground">{kept ? `Kept by the platform ${functions}` : `Needed ${functions}`}</p>
+    <div className="space-y-3">
+      {pullsSince && (
+        <p className="text-sm text-muted-foreground">
+          Pull history since {fmtDateTime(pullsSince)}. Earlier records may be incomplete. The portal checks for activity every five minutes.
+          Refresh the registry to see updates. Pulls are recorded at most once an hour per manifest digest.
+        </p>
+      )}
+      <ul aria-label="Tags" className="divide-y">
+        {tags.data.map((tag) => {
+          const kept = keptByPlatform(repository, tag.name)
+          const functions = tag.usedBy?.length ? `for function ${tag.usedBy.join(", ")}` : ""
+          return (
+            <li key={tag.name} className="py-3 first:pt-0 last:pb-0">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h3 className="font-medium wrap-anywhere">{tag.name}</h3>
+                  {(kept || functions) && (
+                    <p className="text-xs text-muted-foreground">{kept ? `Kept by the platform ${functions}` : `Needed ${functions}`}</p>
+                  )}
+                </div>
+                {!kept && (
+                  <Button variant="ghost" size="sm" onClick={() => onDelete(tag)} aria-label={`Delete tag ${tag.name}`}>
+                    <Trash2 aria-hidden="true" /> Delete
+                  </Button>
                 )}
               </div>
-              {!kept && (
-                <Button variant="ghost" size="sm" onClick={() => onDelete(tag)} aria-label={`Delete tag ${tag.name}`}>
-                  <Trash2 aria-hidden="true" /> Delete
-                </Button>
-              )}
-            </div>
-            <dl className="mt-2 grid grid-cols-2 gap-3 text-sm sm:grid-cols-[1fr_auto_auto] sm:gap-6">
-              <div className="max-sm:col-span-2">
-                <dt className="text-eyebrow">Digest</dt>
-                <dd><code className="text-xs wrap-anywhere select-all">{tag.digest || "—"}</code></dd>
-              </div>
-              <div>
-                <dt className="text-eyebrow">Size</dt>
-                <dd>{fmtBytes(tag.sizeBytes)}</dd>
-              </div>
-              <div>
-                <dt className="text-eyebrow">Created</dt>
-                <dd>{fmtDateTime(tag.createdAt ?? undefined)}</dd>
-              </div>
-            </dl>
-          </li>
-        )
-      })}
-    </ul>
+              <dl className={cn("mt-2 grid grid-cols-2 gap-3 text-sm sm:gap-6", pullsSince ? "lg:grid-cols-[1fr_auto_auto_auto]" : "sm:grid-cols-[1fr_auto_auto]")}>
+                <div className={pullsSince ? "max-lg:col-span-2" : "max-sm:col-span-2"}>
+                  <dt className="text-eyebrow">Digest</dt>
+                  <dd><code className="text-xs wrap-anywhere select-all">{tag.digest || "—"}</code></dd>
+                </div>
+                <div>
+                  <dt className="text-eyebrow">Size</dt>
+                  <dd>{fmtBytes(tag.sizeBytes)}</dd>
+                </div>
+                {pullsSince ? (
+                  <>
+                    <div>
+                      <dt className="text-eyebrow">{tag.firstSeen ? "First seen" : "Pushed"}</dt>
+                      <dd>{tag.pushedAt ? fmtDateTime(tag.pushedAt) : "Not known yet"}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-eyebrow">Last pulled</dt>
+                      <dd>{tag.lastPulledAt ? fmtDateTime(tag.lastPulledAt) : "Not known yet"}</dd>
+                    </div>
+                  </>
+                ) : (
+                  <div>
+                    <dt className="text-eyebrow">Created</dt>
+                    <dd>{fmtDateTime(tag.createdAt ?? undefined)}</dd>
+                  </div>
+                )}
+              </dl>
+            </li>
+          )
+        })}
+      </ul>
+    </div>
   )
 }
 

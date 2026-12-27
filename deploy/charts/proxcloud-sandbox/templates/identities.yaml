@@ -7,13 +7,10 @@ The portal's two identities on the cluster that runs sandboxes, each with a toke
   sandbox VM and take its proxcloud.io/unsecured taint off; the NodeRestriction probe; the fence gate's RuntimeClass
   read).
 
-Mode separate keeps the installer's cluster-wide rules (deploy/sandbox-cluster/rbac.yaml): the cluster runs sandboxes
-alone. Mode shared runs them next to kamaji-etcd and every tenant's control plane, so there the portal's identity holds
-cluster-wide only namespaces, RoleBindings and the right to bind ONE ClusterRole (proxcloud-sandbox-namespace, every
-namespaced right above), which the portal binds in each sb-* namespace when it creates it; the policies below keep the
-namespaces, the RoleBindings and the firewall identity's node writes to the sandbox side. A stolen token then reads,
-execs and writes inside sb-* namespaces only, and lists the pods of this namespace (Role proxcloud-sandbox-prepull,
-below).
+Mode separate with builds off keeps the installer's cluster-wide rules (deploy/sandbox-cluster/rbac.yaml).
+In shared mode, or when builds are enabled, the portal's identity holds
+namespaced sandbox rights through RoleBindings of proxcloud-sandbox-namespace in sb-* namespaces. In separate mode,
+cluster-wide pod listing still counts all workloads for capacity. That verb is already allowed in the build namespace.
 
 In both modes the pod policy holds every pod of a tenant namespace (label proxcloud.io/tenant=true), whoever creates it
 (the agent-sandbox controller, from a Sandbox CR), to the RuntimeClass, so the RuntimeClass's scheduling keeps it on a
@@ -23,9 +20,8 @@ hostPath every sandbox mounts.
 With functions.enabled the same identity also writes serverless functions: Deployments fn-<16 hex>, their scale and
 their Secrets, in fn-<projectId> namespaces. Those carry the tenant label too, so the pod policy and the guardrail hold
 there as they are, and in fn-* the pod policy asks for more (no mounted token, no volume). Its rights there are a
-second ClusterRole, proxcloud-function-namespace (no exec, no Sandbox kind, no read of a Secret), which in mode shared
-it binds in fn-* and nowhere else: the RoleBinding policy holds each role to its prefix. Mode separate adds the same
-rules to its cluster-wide list, where no RoleBinding narrows them, so policy proxcloud-function-objects (both modes)
+second ClusterRole, proxcloud-function-namespace (no exec, no Sandbox kind, no read of a Secret), bound in fn-* only.
+Separate mode without builds adds these rules to its cluster-wide list. Policy proxcloud-function-objects (both modes)
 holds its Deployments, scales and Secrets to fn-* tenant namespaces: a Deployment anywhere else would be a pod outside
 gVisor that could mount the proxy's key. Off, nothing of this renders.
 */ -}}
@@ -34,9 +30,12 @@ gVisor that could mount the proxy's key. Off, nothing of this renders.
 {{- $portal := include "sbx.sa" (dict "root" . "name" "proxcloud-sandbox") }}
 {{- $firewall := include "sbx.sa" (dict "root" . "name" "proxcloud-sandbox-firewall") }}
 {{- $fn := .Values.functions.enabled }}
+{{- $build := eq true ((.Values.builds | default dict).enabled | default false) }}
+{{- $scoped := or $shared $build }}
 {{- $labelled := `namespaceObject != null && has(namespaceObject.metadata.labels) && namespaceObject.metadata.labels[?"proxcloud.io/tenant"].orValue("") == "true"` }}
 {{- $tenantNS := printf "%s && %s" (ternary `(request.namespace.startsWith("sb-") || request.namespace.startsWith("fn-"))` `request.namespace.startsWith("sb-")` $fn) $labelled }}
 {{- $functionNS := printf "%s && %s" `request.namespace.startsWith("fn-")` $labelled }}
+{{- $secretWrite := dict "apiGroups" (list "") "resources" (list "secrets") "verbs" (list "create" "patch") }}
 {{- $namespaced := list
   (dict "apiGroups" (list "") "resources" (list "resourcequotas" "limitranges") "verbs" (list "get" "list" "create" "patch"))
   (dict "apiGroups" (list "") "resources" (list "pods") "verbs" (list "get" "list" "watch"))
@@ -52,7 +51,7 @@ are owned by its Deployment and collected with it. */}}
 {{- $functionRules := list
   (dict "apiGroups" (list "apps") "resources" (list "deployments") "verbs" (list "get" "list" "create" "patch" "delete"))
   (dict "apiGroups" (list "apps") "resources" (list "deployments/scale") "verbs" (list "patch"))
-  (dict "apiGroups" (list "") "resources" (list "secrets") "verbs" (list "create" "patch"))
+  $secretWrite
   (dict "apiGroups" (list "") "resources" (list "pods") "verbs" (list "list"))
   (dict "apiGroups" (list "") "resources" (list "pods/log") "verbs" (list "get"))
   (dict "apiGroups" (list "") "resources" (list "resourcequotas") "verbs" (list "create" "patch")) }}
@@ -72,13 +71,17 @@ type: kubernetes.io/service-account-token
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata: {name: proxcloud-sandbox}
-{{- if $shared }}
+{{- if $scoped }}
 # Exec over WebSocket is authorized as get and (Kubernetes >= 1.30) create on pods/exec: both, in the namespaced role.
 rules:
   - {apiGroups: [""], resources: [namespaces], verbs: [get, list, create, patch, delete]}
-  - {apiGroups: [rbac.authorization.k8s.io], resources: [rolebindings], verbs: [get, create, patch, delete]}
+  - {apiGroups: [rbac.authorization.k8s.io], resources: [rolebindings], verbs: [{{ if $build }}create, patch{{ else }}get, create, patch, delete{{ end }}]}
   - {apiGroups: [rbac.authorization.k8s.io], resources: [clusterroles], verbs: [bind], resourceNames: [proxcloud-sandbox-namespace{{ if $fn }}, proxcloud-function-namespace{{ end }}]}
   - {{ toJson $nodesRead }}
+{{- if not $shared }}
+  # Separate placement counts system pods as well as tenant pods in capacity checks.
+  - {apiGroups: [""], resources: [pods], verbs: [list]}
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -86,6 +89,9 @@ metadata: {name: proxcloud-sandbox-namespace}
 rules:
 {{- range $namespaced }}
   - {{ toJson . }}
+{{- end }}
+{{- if $build }}
+  - {{ toJson $secretWrite }}
 {{- end }}
 {{- if $fn }}
 ---
@@ -302,13 +308,13 @@ metadata: {name: proxcloud-noderestriction-probe-dry-run-only}
 spec:
   policyName: proxcloud-noderestriction-probe-dry-run-only
   validationActions: ["Deny"]
-{{- if $fn }}
+{{- if or $fn $build }}
 ---
 {{- /* The portal's identity, in both modes: Deployments, their scale and Secrets only in fn-* tenant namespaces (so
 every pod they make is under the pod policy above), and a Secret only of the two types a function has: its
 environment (Opaque) and its registry login. Not a service account token, which the cluster would fill in. In mode
 shared RBAC already holds the three to the namespaces it bound the function role in; in mode separate this policy is
-what does. */}}
+what does. With builds enabled, also allow the named sandbox pull Secret and build Pod-owned registry logins. */}}
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata: {name: proxcloud-function-objects}
@@ -316,15 +322,32 @@ spec:
   failurePolicy: Fail
   matchConstraints:
     resourceRules:
+    {{- if $fn }}
     - {apiGroups: [apps], apiVersions: [v1], operations: [CREATE, UPDATE, DELETE], resources: [deployments, deployments/scale]}
+    {{- end }}
     - {apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE, DELETE], resources: [secrets]}
   matchConditions:
   - {name: portal-identity, expression: 'request.userInfo.username == {{ $portal | quote }}'}
   validations:
+  {{- if $build }}
+  - expression: >-
+      {{- if $fn }}
+      (({{ $functionNS }}) && (request.resource.resource != "secrets" || request.operation == "DELETE" ||
+        (has(object.type) && (object.type == "Opaque" || object.type == "kubernetes.io/dockerconfigjson")))) ||
+      {{- end }}
+      (request.resource.resource == "secrets" && request.operation != "DELETE" &&
+        has(object.type) && object.type == "kubernetes.io/dockerconfigjson" &&
+        ((request.namespace.startsWith("sb-") && {{ $labelled }} && object.metadata.name == "sandbox-template-pull") ||
+         (request.namespace == "sbx-build" && has(object.metadata.ownerReferences) &&
+          size(object.metadata.ownerReferences) == 1 && object.metadata.ownerReferences.all(o,
+            o.apiVersion == "v1" && o.kind == "Pod" && o.name.startsWith("build-")))))
+    message: the sandbox identity may write only sandbox pull logins, build Pod registry logins{{ if $fn }}, or function objects in fn-* tenant namespaces{{ end }}
+  {{- else }}
   - expression: {{ $functionNS | quote }}
     message: the sandbox identity may write Deployments, their scale and Secrets only inside fn-* tenant namespaces
   - expression: 'request.resource.resource != "secrets" || request.operation == "DELETE" || (has(object.type) && (object.type == "Opaque" || object.type == "kubernetes.io/dockerconfigjson"))'
     message: the sandbox identity may write only Opaque and kubernetes.io/dockerconfigjson Secrets
+  {{- end }}
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -355,6 +378,8 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata: {name: proxcloud-sandbox-namespaces}
 spec: {policyName: proxcloud-sandbox-namespaces, validationActions: [Deny]}
+{{- end }}
+{{- if $scoped }}
 ---
 {{- /* The portal's identity: RoleBindings only in sb-* tenant namespaces, only of ClusterRole
 proxcloud-sandbox-namespace, and only to itself. With functions.enabled also in fn-* tenant namespaces, and there only
@@ -386,6 +411,8 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata: {name: proxcloud-sandbox-rolebindings}
 spec: {policyName: proxcloud-sandbox-rolebindings, validationActions: [Deny]}
+{{- end }}
+{{- if $shared }}
 ---
 {{- /* The firewall identity: writes only Nodes labelled as the sandbox group, before and after the write (the label is
 CAPI's; NodeRestriction keeps a kubelet from setting it). */}}

@@ -71,6 +71,14 @@ type probe struct {
 	At     time.Time `json:"at"`              // database time of the claim it was stored in
 }
 
+// txtProof belongs to a physical deSEC zone. Check identifies this proof, so
+// a late refusal cannot erase a newer check for the same record.
+type txtProof struct {
+	ZoneID string `json:"zoneId"`
+	Name   string `json:"name"`
+	Check  string `json:"check"`
+}
+
 // Credential is a row of dnsCredential: a DNS token of a project, or of the site. No answer, log line or audit event
 // holds the token: answers are made of View.
 type Credential struct {
@@ -88,9 +96,11 @@ type Credential struct {
 	Probes    []probe    `json:"probes,omitempty"`
 	// BusyUntil (database time) is set while a check, a change or a cleanup of this row runs. It ends by itself after a
 	// crash. Claim names that run: one that outlived its time writes nothing over the next one's work (held).
-	BusyUntil *time.Time `json:"busyUntil,omitempty"`
-	Claim     string     `json:"claim,omitempty"`
-	claimedAt time.Time  // database time
+	BusyUntil  *time.Time `json:"busyUntil,omitempty"`
+	Claim      string     `json:"claim,omitempty"`
+	TXTProofs  []txtProof `json:"txtProofs,omitempty"` // deSEC only, oldest first
+	claimedAt  time.Time  // database time
+	checkedTXT *txtProof  // a check's change to the list, applied at release
 }
 
 // ProviderName labels the credential even if its provider is no longer offered.
@@ -236,7 +246,11 @@ func (s *Credentials) client(c *Credential) (Driver, error) {
 		return nil, unreadable
 	}
 	if p.Writes == "set" || p.Writes == "guarded-set" {
-		return setDriver{driver, p, s.Store.DB()}, nil
+		d := setDriver{Driver: driver, provider: p, db: s.Store.DB()}
+		if p.ID == "desec" {
+			d.denied = func(ctx context.Context, zone, name string) { s.forgetTXTProof(ctx, c, zone, name) }
+		}
+		return d, nil
 	}
 	return driver, nil
 }
@@ -528,7 +542,7 @@ func (s *Credentials) claim(ctx context.Context, owner, id string) (*Credential,
 
 // held runs write in a transaction that locks the row, and only while the claim is still this one's: a run that was
 // stopped for longer than busyFor finds the row changed, claimed by another or gone, and must leave it alone.
-func (s *Credentials) held(ctx context.Context, c *Credential, write func(tc context.Context) error) error {
+func (s *Credentials) held(ctx context.Context, c *Credential, write func(tc context.Context, row *Credential) error) error {
 	return s.Store.DB().WithTx(ctx, func(tc context.Context) error {
 		var row Credential
 		found, err := s.Store.GetForUpdate(tc, c.ID, &row)
@@ -540,12 +554,13 @@ func (s *Credentials) held(ctx context.Context, c *Credential, write func(tc con
 		case row.Claim != c.Claim:
 			return conflict(busyMsg)
 		}
-		return write(tc)
+		return write(tc, &row)
 	})
 }
 
 // release writes the claimed row back and ends the claim, in the transaction of held.
-func (s *Credentials) release(tc context.Context, c *Credential) error {
+func (s *Credentials) release(tc context.Context, c, row *Credential) error {
+	c.syncTXTProofs(row)
 	done := *c
 	done.BusyUntil, done.Claim = nil, ""
 	_, err := s.Store.Replace(tc, c.ID, &done)
@@ -556,7 +571,7 @@ func (s *Credentials) release(tc context.Context, c *Credential) error {
 func (s *Credentials) save(ctx context.Context, c *Credential) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	return s.held(ctx, c, func(tc context.Context) error { return s.release(tc, c) })
+	return s.held(ctx, c, func(tc context.Context, row *Credential) error { return s.release(tc, c, row) })
 }
 
 // giveBack ends the claim of a row whose change failed. When that fails too, the claim ends by itself.
@@ -610,14 +625,14 @@ func (s *Credentials) update(ctx context.Context, owner, id string, in credentia
 		}
 	}
 	if err == nil {
-		err = s.held(ctx, old, func(tc context.Context) error {
+		err = s.held(ctx, old, func(tc context.Context, row *Credential) error {
 			if err := s.nameFree(tc, &c); err != nil {
 				return err
 			}
 			if err := allowed(tc); err != nil {
 				return err
 			}
-			return s.release(tc, &c)
+			return s.release(tc, &c, row)
 		})
 	}
 	if err != nil {
@@ -652,7 +667,7 @@ func (s *Credentials) Delete(ctx context.Context, owner, id string, inUse func(c
 
 // remove deletes the claimed row, or gives it back. inUse is nil or as in Delete.
 func (s *Credentials) remove(ctx context.Context, c *Credential, inUse func(ctx context.Context, id string) error) error {
-	err := s.held(ctx, c, func(tc context.Context) error {
+	err := s.held(ctx, c, func(tc context.Context, _ *Credential) error {
 		if inUse != nil {
 			if err := inUse(tc, c.ID); err != nil {
 				return err
@@ -816,7 +831,8 @@ func (s *Credentials) check(ctx context.Context, c *Credential, bare, record, pl
 	}
 	p := probe{ZoneID: z.ZoneID, Name: record, Value: "proxcloud-check-" + base64.RawURLEncoding.EncodeToString(raw), At: c.claimedAt.UTC()}
 	c.Probes = append(c.Probes, p)
-	if err := s.held(ctx, c, func(tc context.Context) error { // the row stays claimed
+	if err := s.held(ctx, c, func(tc context.Context, row *Credential) error { // the row stays claimed
+		c.syncTXTProofs(row)
 		_, err := s.Store.Replace(tc, c.ID, c)
 		return err
 	}); err != nil {
@@ -830,11 +846,23 @@ func (s *Credentials) check(ctx context.Context, c *Credential, bare, record, pl
 	}); ok {
 		add = direct.addTXT
 	}
+	rejectTXT := func(no *refusal) {
+		if c.Provider == "desec" && !no.recordDenied { // record denials are saved by the set driver
+			c.checkedTXT = &txtProof{ZoneID: z.ZoneID, Name: record}
+			if no.token() {
+				c.checkedTXT.Name = "" // a refusal of the token is not limited to this name
+			}
+		}
+	}
 	recID, err := add(ctx, p.ZoneID, p.Name, p.Value)
 	var no *refusal
 	if errors.As(err, &no) {
+		rejectTXT(no)
 		c.Probes = c.Probes[:len(c.Probes)-1] // a clear no: nothing was written
-		if res.Message = provider.Name + " did not take a record at " + record + ". A CNAME or NS record at that name can be the reason"; no.token() {
+		res.Message = provider.Name + " did not take a record at " + record + ". A CNAME or NS record at that name can be the reason"
+		if no.recordDenied {
+			res.Message = "This token may not change the TXT record at " + record
+		} else if no.token() {
 			z.Editable, z.CheckedAt, z.ProvedFor = false, &now, ""
 			res.Message = "This token may not change records of " + z.Name
 			if provider.ID == "cloudflare" {
@@ -849,7 +877,10 @@ func (s *Credentials) check(ctx context.Context, c *Credential, bare, record, pl
 	}
 	if _, err := driver.RemoveTXT(ctx, p.ZoneID, p.Name, p.Value, recID); err != nil { // proved is writing and removing; an outage disproves nothing
 		if errors.As(err, &no) {
-			z.Editable, z.CheckedAt, z.ProvedFor = false, &now, ""
+			rejectTXT(no)
+			if !no.recordDenied {
+				z.Editable, z.CheckedAt, z.ProvedFor = false, &now, ""
+			}
 		}
 		slog.Warn("DNS token check: the test record is not removed yet", "credential", c.ID, "record", p.Name, "err", err)
 		res.Message = "The test record at " + record + " was written, but it is not removed yet. The portal tries that again. Check again in a few minutes"
@@ -857,6 +888,9 @@ func (s *Credentials) check(ctx context.Context, c *Credential, bare, record, pl
 	}
 	c.Probes = c.Probes[:len(c.Probes)-1]
 	z.Editable, z.CheckedAt, z.ProvedFor = true, &now, record
+	if c.Provider == "desec" {
+		c.checkedTXT = &txtProof{ZoneID: z.ZoneID, Name: record, Check: c.Claim}
+	}
 	res.OK, res.Message = true, "Writing proved for "+record
 	if !z.Active {
 		res.Message += ", but " + provider.Name + " does not serve that domain yet: its name servers are elsewhere"
