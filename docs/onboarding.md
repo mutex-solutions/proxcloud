@@ -48,7 +48,6 @@ What our site had before the first command:
   ([DNS and TLS modes](../deploy/compose/README.md#dns-and-tls-modes)).
 - A platform network for managed services: an existing bridge on the node with a VLAN, a /24 with a gateway, and free
   addresses for the seed, the cluster's API, its machines (a range), a load balancer range and the sandbox machines.
-- A GitHub personal access token (classic) with `read:packages`, for the OS image imports.
 - Room for the **Homelab** preset: the seed, one control plane machine and one machine per group `system`, `kamaji`
   and `dbaas`, each 2 cores and 4 GiB, plus one sandbox machine of 4 cores, 8 GiB and 40 GiB. From v0.17.0 the preset
   gives the control plane machine 6 GiB, which an upgrade of the platform needs, and the `dbaas` machine 4 cores and 8 GiB.
@@ -199,7 +198,7 @@ Operator console, **System**, **Platform setup** (`/setup`): one tab per step, e
    page and made it the default. The import store list offers only the stores that take `import` content (ours:
    `local`); when none does, the list is empty and the tab shows a `pvesm set` command like the one of step 1: run
    it as root, then **Detect storage** again.
-5. **OS templates.** Save the GitHub token (masked on the page), set the smoke-test network (a bridge, an address,
+5. **OS templates.** Public VM images in the signed catalog need no GitHub token. Set the smoke-test network (a bridge, an address,
    gateway and name server for the test VM), pick the images (ours: Ubuntu 24.04 and Ubuntu 26.04), **Import**. Each
    import is smoke-tested by itself; then **Publish all that passed**. On our site both were "PASS / ready to publish"
    **about 5 min** after Import.

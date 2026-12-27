@@ -329,43 +329,24 @@ func (s *Spec) PreserveObjectStore(stored *Spec, heldBy []string, approveDelete 
 	return nil
 }
 
-// validateObjectStoreAddresses checks the store's load balancer addresses in Validate: GatewayIP is IPv4 in the
-// MetalLB pool and distinct from the platform network's addresses
-// (gateway, seed address, API VIP). The rest of the network rules are in storeGatewayValues and ObjectStoreSourceProblems.
+// validateObjectStoreAddresses checks that the gateway is in the MetalLB pool and distinct from the other addresses.
 func (s Spec) validateObjectStoreAddresses(bad func(string, ...any), f string, gw, seedAddr, vip netip.Addr, lbs addrRange, lbsOK bool) {
-	st := s.ObjectStore
-	if !st.enabled() {
+	if !s.ObjectStore.enabled() {
 		return
 	}
-	// The certificate source is checked here because Validate is pure (no stored certificate or token is read).
-	if why := objectStoreTLSProblem(st); why != "" {
-		bad("%s", why)
+	a, err := netip.ParseAddr(s.ObjectStore.GatewayIP)
+	if err != nil || !a.Is4() {
+		return // validateGateway names the invalid address
 	}
-	fields := []struct{ name, v string }{
-		{"spec.objectStore.gatewayIP", st.GatewayIP},
+	if lbsOK && !lbs.contains(a) {
+		bad("spec.objectStore.gatewayIP %s is outside %s.metallbRange %s: MetalLB announces only addresses of that range", a, f, s.Clusters[0].MetalLBRange)
 	}
-	seen := map[netip.Addr]string{}
-	for _, fd := range fields {
-		a, err := netip.ParseAddr(fd.v)
-		if err != nil || !a.Is4() {
-			bad("%s %q is not an IPv4 address in the load balancer range", fd.name, fd.v)
-			continue
-		}
-		if lbsOK && !lbs.contains(a) {
-			bad("%s %s is outside %s.metallbRange %s: MetalLB announces only addresses of that range", fd.name, a, f, s.Clusters[0].MetalLBRange)
-		}
-		if prev, dup := seen[a]; dup {
-			bad("%s and %s are the same address", prev, fd.name)
-		} else {
-			seen[a] = fd.name
-		}
-		for _, p := range []struct {
-			field string
-			addr  netip.Addr
-		}{{"spec.network.gateway", gw}, {"spec.seed.address", seedAddr}, {f + ".endpoint", vip}} {
-			if p.addr.IsValid() && p.addr == a {
-				bad("%s %s is already %s", fd.name, a, p.field)
-			}
+	for _, p := range []struct {
+		field string
+		addr  netip.Addr
+	}{{"spec.network.gateway", gw}, {"spec.seed.address", seedAddr}, {f + ".endpoint", vip}} {
+		if p.addr == a {
+			bad("spec.objectStore.gatewayIP %s is already %s", a, p.field)
 		}
 	}
 }

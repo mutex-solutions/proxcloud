@@ -172,6 +172,8 @@ on("POST /project/:pid/cloud", ({ params, opts }) => {
     if (seen.body !== JSON.stringify(body)) throw new ApiError(422, 422, "This Idempotency-Key was used with a different request")
     return { data: seen.resource }
   }
+  // Never copy a signed link to the resource, even in the mock.
+  const fields = body.type === "SERVER" && body.data?.import ? { name: body.data.name, flavorId: body.data.flavorId } : body.data
   if (body.type === "SECURITY_GROUP") sgQuota("securityGroups", ownGroups().length, sgHooks().__mockSgLimits?.groups ?? 10)
   const id = db.nextId("res-new")
   const name = body.data?.name ?? body.data?.bucketName ?? id
@@ -190,8 +192,8 @@ on("POST /project/:pid/cloud", ({ params, opts }) => {
     projectId: params.pid,
     createdAt: new Date().toISOString(),
     data: {
-      ...(body.data ?? {}),
-      ...(key ? { [key]: { id: `vm-${id}`, status: "BUILD", ...(body.data ?? {}) } } : {}),
+      ...fields,
+      ...(key ? { [key]: { id: `vm-${id}`, status: "BUILD", ...fields } } : {}),
     },
   }
   // Database clusters cache the snake_case sync shape under data.database (the request body is
@@ -555,6 +557,15 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
 })
 
 // --- Misc cloud endpoints -----------------------------------------------------
+
+on("POST /project/:pid/cloud/:resourceId/upload-server-disk/:slot", ({ opts, params }) => {
+  if (!(opts.rawBody instanceof File)) throw new ApiError(400, 400, "Expected a disk file")
+  const log = (globalThis as { __mockDiskUploads?: string[] }).__mockDiskUploads
+  if (log?.push(`${params.resourceId}/${params.slot}`) === 1) {
+    throw new ApiError(409, 409, "Another disk is being uploaded", { reason: "upload_busy" })
+  }
+  return { data: { uploaded: true } }
+})
 
 on("POST /project/:pid/cloud/:resourceId/upload-bucket-file", ({ query }) => {
   const name = query.get("objectName") ?? "upload.bin"

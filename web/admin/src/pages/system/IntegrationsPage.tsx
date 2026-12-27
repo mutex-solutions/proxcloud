@@ -97,8 +97,8 @@ const SCHEMAS: Record<string, VendorSchema> = {
     secret: [{ key: "token", label: "Personal access token (classic)", type: "password", placeholder: "ghp_…" }],
     help: (
       <>
-        Used for every GitHub Packages (ghcr.io) call of <b>System → Template updates</b>, so listing is never
-        rate-limited as anonymous. GitHub Packages accepts only a <b>classic</b> token with the{" "}
+        Public VM images in the signed catalog need no token. For private images, built-in versions outside the catalog,
+        higher rate limits or sandbox templates, use a <b>classic</b> token with the{" "}
         <code>read:packages</code> scope. The token is checked with GitHub when you save, stored encrypted and never
         shown again.
       </>

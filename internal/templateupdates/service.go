@@ -85,30 +85,56 @@ func (s *Service) SetRegistryFactory(f func(token string) (Registry, error)) { s
 // ErrNotConfigured surfaces as "configure the GitHub integration" (HTTP 409).
 var ErrNotConfigured = errors.New("configure the GitHub integration (a classic personal access token with read:packages) first")
 
-func (s *Service) integration(ctx context.Context) (string, string, error) {
+var errPublicCatalog = fmt.Errorf("Public VM images require a verified catalog; refresh the catalog or %w", ErrNotConfigured)
+
+// Only an absent integration allows anonymous VM reads. A saved integration
+// with an unreadable or blank token must never silently change modes.
+func (s *Service) vmToken(ctx context.Context) (string, string, error) {
 	tok, id, err := s.Token(ctx)
 	if err != nil {
 		return "", "", err
 	}
-	if strings.TrimSpace(tok) == "" {
+	if (tok != "" || id != "") && strings.TrimSpace(tok) == "" {
 		return "", "", ErrNotConfigured
 	}
 	return tok, id, nil
 }
 
-// Client builds a GitHub client from the integration's current token.
-func (s *Service) Client(ctx context.Context) (*Client, error) {
-	tok, _, err := s.integration(ctx)
+// VMClient also serves the import worker, which downloads the pinned disk.
+func (s *Service) VMClient(ctx context.Context) (*Client, error) {
+	tok, _, err := s.vmToken(ctx)
 	if err != nil {
 		return nil, err
+	}
+	return s.clientFor(tok)
+}
+
+func (s *Service) clientFor(tok string) (*Client, error) {
+	if tok == "" {
+		return newRegistryClient("", s.Options), nil
+	}
+	return NewClient(tok, s.Options)
+}
+
+// Client builds an authenticated GitHub client for the sandbox mirror.
+func (s *Service) Client(ctx context.Context) (*Client, error) {
+	tok, _, err := s.vmToken(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if tok == "" {
+		return nil, ErrNotConfigured
 	}
 	return NewClient(tok, s.Options)
 }
 
 func (s *Service) registry(ctx context.Context) (Registry, *Client, error) {
-	tok, _, err := s.integration(ctx)
+	tok, _, err := s.vmToken(ctx)
 	if err != nil {
 		return nil, nil, err
+	}
+	if tok == "" {
+		return nil, nil, ErrNotConfigured
 	}
 	return s.registryFor(tok)
 }
@@ -118,7 +144,7 @@ func (s *Service) registryFor(tok string) (Registry, *Client, error) {
 		r, err := s.newRegistry(tok)
 		return r, nil, err
 	}
-	c, err := NewClient(tok, s.Options)
+	c, err := s.clientFor(tok)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -212,7 +238,7 @@ func (s *Service) Discover(ctx context.Context, providers []ProviderView, sandbo
 	s.mu.Unlock()
 
 	// The same configuration snapshot must select both the cache entry and the registry.
-	tok, id, err := s.integration(ctx)
+	tok, id, err := s.vmToken(ctx)
 	if err != nil {
 		s.beginDiscoveryWrite(lookup)
 		return nil, err
@@ -242,6 +268,10 @@ func (s *Service) Discover(ctx context.Context, providers []ProviderView, sandbo
 			return nil, err
 		}
 	}
+	if tok == "" && sel.document == nil {
+		s.beginDiscoveryWrite(lookup)
+		return nil, errPublicCatalog
+	}
 	if c != nil && !refresh && c.key == key && now().Sub(c.at) < cacheTTL && (s.Catalog == nil || sel.document == nil || !c.fromCatalog) {
 		vm, sb, checkedAt = cloneVM(c.vm), cloneSB(c.sandbox), c.at
 	} else {
@@ -254,7 +284,9 @@ func (s *Service) Discover(ctx context.Context, providers []ProviderView, sandbo
 		if vm, err = sel.discoverVM(ctx, reg, PortalVersion); err != nil {
 			return nil, err
 		}
-		if sb, err = DiscoverSandbox(ctx, reg, sandboxNames); err != nil {
+		if tok == "" {
+			sb = []SandboxRow{}
+		} else if sb, err = DiscoverSandbox(ctx, reg, sandboxNames); err != nil {
 			return nil, err
 		}
 		if client != nil {
@@ -296,60 +328,38 @@ func refuseNonBuiltin(pkg string) error {
 // decides which packages may be imported. It resolves the current verified
 // snapshot (its own read coalesces the refresh) and the stored decisions
 // together, so an approval and a rejection cannot mix with an old document.
-func (s *Service) catalogGate(ctx context.Context, pkg string) (catalogMark, bool, *catalogEntry, error) {
-	// No reader (mode off) or no reference (off, placeholder floor): there is
-	// no catalog and so no approval. Only a compiled-in package may import,
-	// exactly as in v0.15.1; the artifact contract accepts any slug of a known
-	// family, so this gate is what keeps a catalog-only package out.
-	if s.Catalog == nil {
-		return catalogMark{}, false, nil, refuseNonBuiltin(pkg)
-	}
-	if _, enabled := s.Catalog.store.policy.reference(); !enabled {
-		return catalogMark{}, false, nil, refuseNonBuiltin(pkg)
-	}
-	sel, err := s.Catalog.read(ctx, false)
+func (s *Service) catalogGate(ctx context.Context, pkg, digest string) (*catalogLinePlan, error) {
+	doc, err := s.currentDocument(ctx)
 	if err != nil {
-		return catalogMark{}, false, nil, err
+		return nil, err
 	}
-	// No verified catalog (unreachable with no last-good, off, refused): the
-	// v0.15.1 path — only the compiled-in packages are importable. A
-	// catalog-only package is refused like an unapproved one (nothing
-	// non-built-in may be imported without a verified catalog and an
-	// approval); a built-in package falls through to the legacy listing.
-	if sel.document == nil || sel.store.db == nil {
-		if _, builtin := builtinCatalogEntries()[pkg]; !builtin {
-			return catalogMark{}, true, nil, lcErr(http.StatusConflict, "catalog_entry_not_approved", "Review and approve this package in the VM catalog before importing it")
-		}
-		return catalogMark{}, false, nil, nil
+	if w, ok := docWithdrawn(doc, digest); ok {
+		return nil, digestWithdrawnUpstreamError(w)
 	}
-	items, active, err := sel.store.inventory(ctx, PortalVersion)
+	// No verified catalog: only the authenticated built-in listing remains.
+	if doc == nil || s.Catalog.store.db == nil {
+		return nil, refuseNonBuiltin(pkg)
+	}
+	items, active, err := s.Catalog.store.inventory(ctx, PortalVersion)
 	if err != nil {
-		return catalogMark{}, false, nil, err
+		return nil, err
+	}
+	// A refresh can land after currentDocument. Check withdrawals against the
+	// same verified snapshot as the approvals, without rejecting a harmless refresh.
+	if w, ok := docWithdrawn(active, digest); ok {
+		return nil, digestWithdrawnUpstreamError(w)
 	}
 	for _, item := range items {
 		if item.entry.Package != pkg {
 			continue
 		}
 		if item.state != stateBuiltin && item.state != stateApproved {
-			return active, true, nil, lcErr(http.StatusConflict, "catalog_entry_not_approved",
+			return nil, lcErr(http.StatusConflict, "catalog_entry_not_approved",
 				"Review and approve this package in the VM catalog before importing it")
 		}
-		e := item.entry
-		if item.state == stateBuiltin {
-			// The catalog may only add images to a built-in; the import keeps
-			// the legacy listing path exactly as before.
-			return active, true, nil, nil
-		}
-		return active, true, &e, nil
+		return &item.catalogLinePlan, nil
 	}
-	// Not in the verified catalog at all: only a compiled-in package may fall
-	// back to the legacy listing (a package that exists nowhere is refused,
-	// and an approved entry that left the catalog is gone, not importable).
-	if _, builtin := builtinCatalogEntries()[pkg]; !builtin {
-		return active, true, nil, lcErr(http.StatusConflict, "catalog_entry_not_approved",
-			"Review and approve this package in the VM catalog before importing it")
-	}
-	return active, true, nil, nil
+	return nil, refuseNonBuiltin(pkg)
 }
 
 // CatalogStatus is the read-only catalog state for the admin page
@@ -581,6 +591,109 @@ func (refusal) Is(target error) bool { return target == ErrRefused }
 // ErrDuplicate is an identical update already queued or running (or done) on that node.
 var ErrDuplicate = errors.New("this artifact is already being imported (or was imported) on that node")
 
+// CheckPublicVM is the read-only platform preflight. Check the exact BOM tag
+// and also open the disk by digest, without streaming it into Proxmox.
+func (s *Service) CheckPublicVM(ctx context.Context, pkg, digest, tag string) error {
+	_, _, err := s.verifyImport(ctx, pkg, digest, tag)
+	return err
+}
+
+// verifyImport applies the same catalog and publication gates to a platform
+// check and to enqueue. The second result supplies approved hardware minima.
+func (s *Service) verifyImport(ctx context.Context, pkg, digest, checkTag string) (*VerifiedVM, *catalogEntry, error) {
+	plan, err := s.catalogGate(ctx, pkg, digest)
+	if err != nil {
+		return nil, nil, err
+	}
+	var minimum *catalogEntry
+	var img *catalogImage
+	if plan != nil {
+		for i := range plan.entry.Images {
+			if plan.entry.Images[i].Digest == digest {
+				img = &plan.entry.Images[i]
+				break
+			}
+		}
+		if plan.state == stateApproved {
+			minimum = &plan.entry
+		}
+	}
+	// Catalog-only packages always need a listed digest, even with a token.
+	if minimum != nil && img == nil {
+		return nil, nil, lcErr(http.StatusConflict, "catalog_image_missing",
+			"This digest is not offered by the current catalog for this package; refresh the template list")
+	}
+	tok, _, err := s.vmToken(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if tok == "" {
+		if plan == nil {
+			return nil, nil, errPublicCatalog
+		}
+		if img == nil {
+			return nil, nil, lcErr(http.StatusConflict, "catalog_image_missing",
+				"This version is not in the signed catalog; save a classic GitHub token with read:packages under Integrations to import it.")
+		}
+		c := newRegistryClient("", s.Options)
+		v, err := c.verifyPublicVM(ctx, plan.entry, *img, checkTag)
+		return v, minimum, err
+	}
+	// Authenticated built-ins retain the legacy listing, including older
+	// versions that have left the catalog's five-image window.
+	reg, _, err := s.registryFor(tok)
+	if err != nil {
+		return nil, nil, err
+	}
+	versions, err := reg.ListVersions(ctx, pkg)
+	if err != nil {
+		return nil, nil, err
+	}
+	var cand *Candidate
+	for _, cs := range NewestPerLine(pkg, versions, 0) {
+		for i := range cs {
+			if cs[i].Digest == digest {
+				cand = &cs[i]
+			}
+		}
+	}
+	if cand == nil {
+		return nil, nil, refusal("that digest is not a published version of the package with a contract tag")
+	}
+	v, err := VerifyVM(ctx, reg, *cand)
+	if err != nil {
+		return nil, nil, fmt.Errorf("the artifact failed verification: %w", err)
+	}
+	return v, minimum, nil
+}
+
+func (c *Client) verifyPublicVM(ctx context.Context, entry catalogEntry, img catalogImage, checkTag string) (*VerifiedVM, error) {
+	info, ok := ParseTag(img.Tag)
+	if !ok || (checkTag != "" && checkTag != img.Tag) {
+		return nil, refusal("the catalog tag does not match the requested image")
+	}
+	// The Packages API used to prove this tag is still published for the
+	// digest. A signed but stale catalog alone cannot prove that.
+	if _, _, err := c.manifest(ctx, entry.Package, img.Tag, img.Digest); err != nil {
+		return nil, err
+	}
+	v, err := VerifyVM(ctx, c, Candidate{Package: entry.Package, Tag: img.Tag, Digest: img.Digest, Info: info})
+	if err != nil {
+		return nil, err
+	}
+	if !catalogImageMatches(entry, img, v) {
+		return nil, refusal("the artifact does not match the signed catalog")
+	}
+	if checkTag != "" {
+		body, err := c.OpenBlob(ctx, entry.Package, v.DiskDigest)
+		if err != nil {
+			return nil, err
+		}
+		body.Close()
+	}
+	return v, nil
+}
+
 // EnqueueVM re-verifies the artifact by digest (never trusts a client-supplied tag/size), then
 // commits the receipt and the durable job in one transaction.
 func (s *Service) EnqueueVM(ctx context.Context, req VMRequest, actor string) (*Receipt, error) {
@@ -598,54 +711,9 @@ func (s *Service) EnqueueVM(ctx context.Context, req VMRequest, actor string) (*
 	} else if b != nil {
 		return nil, ErrBlocklisted
 	}
-	// The upstream withdrawal check first (design 7, D5): a digest the current
-	// verified catalog lists in withdrawn is refused before any registry read.
-	if err := s.withdrawalGate(ctx, req.Digest); err != nil {
-		return nil, err
-	}
-	// The catalog gate next (design 7): a non-approved, non-built-in package
-	// is refused before any registry read.
-	_, _, entry, err := s.catalogGate(ctx, req.Package)
+	v, minimum, err := s.verifyImport(ctx, req.Package, req.Digest, "")
 	if err != nil {
 		return nil, err
-	}
-	var minimum *catalogEntry
-	if entry != nil {
-		found := false
-		for _, img := range entry.Images {
-			if img.Digest == req.Digest {
-				found = true
-			}
-		}
-		if !found {
-			return nil, lcErr(http.StatusConflict, "catalog_image_missing",
-				"This digest is not offered by the current catalog for this package; refresh the template list")
-		}
-		minimum = entry
-	}
-	reg, _, err := s.registry(ctx)
-	if err != nil {
-		return nil, err
-	}
-	versions, err := reg.ListVersions(ctx, req.Package)
-	if err != nil {
-		return nil, err
-	}
-	var cand *Candidate
-	for _, cs := range NewestPerLine(req.Package, versions, 0) {
-		for i := range cs {
-			if cs[i].Digest == req.Digest {
-				c := cs[i]
-				cand = &c
-			}
-		}
-	}
-	if cand == nil {
-		return nil, refusal("that digest is not a published version of the package with a contract tag")
-	}
-	v, err := VerifyVM(ctx, reg, *cand)
-	if err != nil {
-		return nil, fmt.Errorf("the artifact failed verification: %w", err)
 	}
 	p := VMPayload{Version: 1, Package: v.Package, Tag: v.Tag, Digest: v.Digest, DiskDigest: v.DiskDigest, DiskBytes: v.DiskBytes,
 		VirtualSizeBytes: v.Manifest.Disk.VirtualSizeBytes, OS: v.Manifest.OS, Variant: v.Manifest.Variant, KubernetesVersion: v.Manifest.KubernetesVersion,

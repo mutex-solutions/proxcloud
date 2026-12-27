@@ -182,6 +182,22 @@ func (r *Repo) upsert(ctx context.Context, res *CloudResource, merge func(cached
 		if replaces != nil {
 			doc["pendingMigration"] = res.PendingMigration
 		}
+		// A disk import already answered with a BUILD row. Promote only that
+		// project's pending row, under the same generation and external-ID locks.
+		if replaces != nil && res.ID != "" && !found {
+			var pending CloudResource
+			ok, err := r.resources.GetForUpdate(tc, res.ID, &pending)
+			if err != nil {
+				return err
+			}
+			if ok {
+				if !pending.PendingCreate() || pending.ServiceID != res.ServiceID || pending.ProjectID != res.ProjectID || pending.Type != res.Type {
+					return ErrRowGone
+				}
+				id, found = res.ID, true
+				doc["createdAt"], doc["externalIdSince"] = res.CreatedAt, time.Now().UTC()
+			}
+		}
 		if found {
 			if _, err := r.resources.SetByID(tc, id, doc, nil); err != nil {
 				return err

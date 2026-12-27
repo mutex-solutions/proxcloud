@@ -198,7 +198,8 @@ func TestResourcesWithoutIntervalsAreChargedAsBefore(t *testing.T) {
 				ct = ct.Truncate(24 * time.Hour)
 			}
 			i := rng.Intn(2)
-			res := &BillingResource{ResourceID: []string{"a", "b"}[i], ResourceType: "compute", CreatedAt: created[i], Values: map[string]any{"display_name": "n"}}
+			// The unmarked bill keeps the old cap even for a meter that can resize.
+			res := &BillingResource{ResourceID: []string{"a", "b"}[i], ResourceType: []string{"compute", "database_cluster"}[i], CreatedAt: created[i], Values: map[string]any{"display_name": "n"}}
 			if rng.Intn(5) == 0 {
 				d := base.Add(secs(5 * 3600))
 				res.DeletedAt = &d

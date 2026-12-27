@@ -218,22 +218,17 @@ func storeChartValues(b *BOM, in RenderInput, c Component) (map[string]any, erro
 
 // gatewayChartValues are the gateway chart's overrides when the run enables it: the enabled flag and the inputs
 // from spec.objectStore. The image is the one the pinned chart brings, so that its pods are replaced by a move of the
-// chart, which the plan names, and never by an update of the portal. The settings have one path-style host and
-// introduced address; storeGatewayValues holds the full preview checks and runs in the plan and Check stages.
+// chart, which the plan names, and never by an update of the portal.
 func gatewayChartValues(b *BOM, c Component, in RenderInput) (map[string]any, error) {
 	route, err := b.storeGateway()
 	if err != nil {
 		return nil, err
 	}
 	s := in.ObjectStore
-	if s == nil || !s.Enabled || !s.PathStyle || !storeSiteDomain.MatchString(s.Host) || !strings.HasPrefix(s.Host, "s3.") ||
-		!storeTLSSecretNameOK(s.storeTLSSecretName()) {
-		return nil, errors.New("platform: expected path-style S3 at the site hostname with a separate gateway TLS Secret name")
+	if err := s.validateGateway(in.SeedAPISources, nil); err != nil {
+		return nil, err
 	}
-	if why := objectStoreTLSProblem(s); why != "" {
-		return nil, errors.New(why)
-	}
-	// Validate covers the pool; check the address shape and the values the render input holds.
+	// Check the pool and assignments the render input holds.
 	inst := &Installation{Spec: Spec{
 		Network: Network{Prefix: in.NetworkPrefix}, Access: Access{ArgoCD: in.ArgoCD},
 		Clusters: []ClusterSpec{{MetalLBRange: in.Cluster.MetalLBRange}},
@@ -244,14 +239,10 @@ func gatewayChartValues(b *BOM, c Component, in RenderInput) (map[string]any, er
 	if err := storeGatewayAddressProblem(inst, s.GatewayIP); err != nil {
 		return nil, err
 	}
-	adminSources, err := storeAdminSources(s, in.SeedAPISources)
-	if err != nil {
-		return nil, err
-	}
 	return map[string]any{
 		"enabled": true, "address": s.GatewayIP, "tlsSecretName": s.storeTLSSecretName(),
 		"tls": storeGatewayTLSValues(s),
-		"s3":  storeGatewayS3Values(s, route, adminSources),
+		"s3":  storeGatewayS3Values(s, route, s.adminSources(in.SeedAPISources)),
 	}, nil
 }
 
@@ -265,11 +256,13 @@ func storeGatewayS3Values(s *ObjectStoreSpec, route storeGatewayRoute, adminSour
 	return out
 }
 
-// storeGatewayTLSValues is the gateway chart's tls block for spec.objectStore.tls: the mode and, for acme, the email.
+// storeGatewayTLSValues is the gateway chart's tls block for spec.objectStore.tls: only the fields the mode needs.
 func storeGatewayTLSValues(s *ObjectStoreSpec) map[string]any {
 	out := map[string]any{"mode": s.storeTLSMode()}
 	if s.storeTLSMode() == StoreTLSACMEDnsCF {
 		out["acmeEmail"] = s.TLS.acmeEmail()
+	} else if s.storeTLSMode() == StoreTLSIssuer {
+		out["issuerRef"] = s.TLS.IssuerRef.values()
 	}
 	return out
 }

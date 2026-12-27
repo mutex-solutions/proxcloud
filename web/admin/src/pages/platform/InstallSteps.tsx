@@ -21,7 +21,7 @@ import { cn } from "@/lib/utils"
 import { CheckRows, CopyBlock, ErrorNote, LINK, StepCard } from "@/pages/setup/common"
 import { errMsg, fetchText, readProvider, setupStatusQuery, useClusterInfo } from "@/pages/setup/shared"
 import {
-  AUTOSCALE_HINT, CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomAutoscales, bomBuildsThree, bomServesPages, bomOffersFunctions, bomOffersRegistry, bomOffersSandboxes, bomSellsMariaDB, checkAction, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, mariadbCeiling, mariadbNow, mariadbOwnRoom, mariadbRoomTooLarge, plannedMemory, sandboxRoom, sellMariaDB, sizeVaries, specToForm, switchAutoscale, validate,
+  AUTOSCALE_HINT, CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomAutoscales, bomBuildsThree, bomServesPages, bomOffersFunctions, bomOffersIssuer, bomOffersRegistry, bomOffersSandboxes, bomSellsMariaDB, checkAction, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, mariadbCeiling, mariadbNow, mariadbOwnRoom, mariadbRoomTooLarge, plannedMemory, sandboxRoom, sellMariaDB, sizeVaries, specToForm, switchAutoscale, validate,
   STORE_PRESERVED, bomOffersStore, type BOM, type Check, type Form, type GroupForm, type Installation, type MachineForm, type OperatorCertificate, type Plan, type Preset, type Problem, type SandboxForm, type SiteNode, type TenantProbe, type Upgrade, type UpgradePart,
 } from "./model"
 import { PeerFences } from "@/pages/system/PeerFences"
@@ -512,9 +512,11 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
   const regProblems: Problem[] = []
   if (reg.enabled) {
     // Whether a stored certificate serves the name is the API's to say (a wildcard does).
-    if (reg.tlsMode === "upload" ? !installation?.certificates?.registry : !installation?.registryAcme?.stored && !installation?.storeAcme?.stored) {
-      regProblems.push({ field: "registry-tls", message: reg.tlsMode === "upload" ? "Registry certificate: none is stored. Save the name with the registry off, upload the certificate, then switch the registry on."
-        : `Registry certificate: no Cloudflare token is stored. ${installation ? "Store one below first, or upload a certificate." : TOKEN_ORDER}` })
+    if (reg.tlsMode === "upload" && !installation?.certificates?.registry) {
+      regProblems.push({ field: "registry-tls", message: "Registry certificate: none is stored. Save the name with the registry off, upload the certificate, then switch the registry on." })
+    }
+    if (reg.tlsMode === "acme-dns-cloudflare" && !installation?.registryAcme?.stored && !installation?.storeAcme?.stored) {
+      regProblems.push({ field: "registry-tls", message: `Registry certificate: no Cloudflare token is stored. ${installation ? "Store one below first, or upload a certificate." : TOKEN_ORDER}` })
     }
     if (needsPrice && !priceInfo) regProblems.push({ field: "registry-price", message: "Registry price: the price plans were not read, so what customers pay is not known. Read them again, then save." })
     if (newPrice !== undefined && (newPrice === "" ? turnsOn : !priceOK(newPrice))) regProblems.push({ field: "registry-price", message: "Registry price: an amount per GB-month with at most four decimals. 0 gives the storage away." })
@@ -770,7 +772,7 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
       </div>
 
       <H3>Managed S3</H3>
-      <ManagedS3Settings value={form.s3} free={!heldBy} heldBy={heldBy} tooEarly={s3TooEarly} pagesOffered={bomServesPages(bom.data)} onChange={(s3) => setForm({ ...form, s3 })} site={siteDomain} problems={shown || s3Dirty ? [...s3Problems, ...refusedS3] : []} readOnly={!canManage}
+      <ManagedS3Settings value={form.s3} free={!heldBy} heldBy={heldBy} tooEarly={s3TooEarly} pagesOffered={bomServesPages(bom.data)} issuerOffered={bomOffersIssuer(bom.data, "services-gateway")} onChange={(s3) => setForm({ ...form, s3 })} site={siteDomain} problems={shown || s3Dirty ? [...s3Problems, ...refusedS3] : []} readOnly={!canManage}
         storedCert={installation?.certificates?.["s3-gateway"]} caSum={installation?.status.objectStore?.tlsCaSum} tokenStored={installation?.storeAcme?.stored}
         onToken={installation ? (token) => storeAcmeToken(token) : undefined}
         onCert={installation ? (certificate, key) => uploadCert("s3-gateway", certificate, key) : undefined}
@@ -782,7 +784,7 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
         </Alert>
       ) : null}
       <H3>Container registry</H3>
-      <RegistrySettings value={reg} onChange={(registry) => setForm({ ...form, registry })} installation={installation} unavailable={noRegistry} site={siteDomain} canManage={canManage}
+      <RegistrySettings value={reg} onChange={(registry) => setForm({ ...form, registry })} installation={installation} unavailable={noRegistry} issuerOffered={bomOffersIssuer(bom.data, "registry")} site={siteDomain} canManage={canManage}
         problems={[...problems, ...refusedRegistry]} price={{ info: priceInfo, loading: regPrice.isLoading || (!!regPrice.error && regPrice.isFetching), error: regPrice.error, onRetry: () => void regPrice.refetch() }}
         onToken={installation ? (token) => storeAcmeToken(token, "registry") : undefined} onCert={installation ? (certificate, key) => uploadCert("registry", certificate, key) : undefined} />
       {shown && all.length ? (

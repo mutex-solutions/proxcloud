@@ -80,11 +80,18 @@ func (n MigrationNetwork) valid() bool {
 // Pin the operator's choice at admission. Enabling repair does not change
 // jobs admitted by a previous version or already copying on another worker.
 func (m *Migration) planRepair(es *externalservice.ExternalService, network *MigrationNetwork) error {
+	if err := m.pinRepairCD(es); err != nil || m.Repair.ISO == "" {
+		return err
+	}
+	return m.setRepairNetwork(network)
+}
+
+func (m *Migration) pinRepairCD(es *externalservice.ExternalService) error {
 	cfg, _ := es.Config["migration"].(map[string]any)
 	name, _ := cfg["toolISO"].(string)
 	sum, _ := cfg["toolISOSHA256"].(string)
 	if (cfg["toolISO"] == nil || cfg["toolISO"] == "") && (cfg["toolISOSHA256"] == nil || cfg["toolISOSHA256"] == "") {
-		m.Repair.Status = "skipped"
+		m.Repair = migrationRepair{Status: "skipped"}
 		return nil
 	}
 	store := es.PVEBootISOStorage()
@@ -93,6 +100,11 @@ func (m *Migration) planRepair(es *externalservice.ExternalService, network *Mig
 		!toolName.MatchString(name) || err != nil || len(digest) != sha256.Size {
 		return httpx.BadRequest(errToolISO.Error())
 	}
+	m.Repair = migrationRepair{Status: "pending", ISO: store + ":iso/" + name, SHA256: strings.ToLower(sum)}
+	return nil
+}
+
+func (m *Migration) setRepairNetwork(network *MigrationNetwork) error {
 	if network == nil {
 		return httpx.BadRequest("Guest repair needs a fixed IPv4 network")
 	}
@@ -107,7 +119,7 @@ func (m *Migration) planRepair(es *externalservice.ExternalService, network *Mig
 		return httpx.BadRequest("Check the MAC, IPv4 address, prefix, gateway and DNS servers")
 	}
 	n.DNS = append([]string{}, n.DNS...) // Pin an array, never null.
-	m.Repair = migrationRepair{Status: "pending", ISO: store + ":iso/" + name, SHA256: strings.ToLower(sum), Network: &n}
+	m.Repair.Network = &n
 	return nil
 }
 

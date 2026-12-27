@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
@@ -18,15 +19,26 @@ const migrationLease = time.Minute
 // RunMigrations observes a running task once per turn. Even a long copy lets
 // another store make progress and a cancel reach the task that is in flight.
 func (h *Handler) RunMigrations(ctx context.Context) {
+	// A download can take an hour. It must not stop operator copies or the
+	// next poll of the repair CD on that provider.
+	var workers sync.WaitGroup
+	for range 2 {
+		workers.Go(func() { h.runMigrationQueue(ctx, durablejobs.ServerImport) })
+	}
+	h.runMigrationQueue(ctx, durablejobs.Migration)
+	workers.Wait()
+}
+
+func (h *Handler) runMigrationQueue(ctx context.Context, kind string) {
 	var sweep time.Time
 	for ctx.Err() == nil {
-		if time.Now().After(sweep) {
+		if kind == durablejobs.Migration && time.Now().After(sweep) {
 			if err := h.expireMigrations(ctx, time.Now().UTC()); err != nil {
 				slog.Warn("migration cleanup failed", "err", err)
 			}
 			sweep = time.Now().Add(time.Hour)
 		}
-		j, err := h.serverJobs.ClaimKinds(ctx, migrationLease, []string{durablejobs.Migration})
+		j, err := h.serverJobs.ClaimKinds(ctx, migrationLease, []string{kind})
 		if err == nil && j != nil {
 			err = durablejobs.WithLease(ctx, migrationLease, func(rc context.Context) error {
 				return h.serverJobs.Renew(rc, j, migrationLease)
@@ -93,7 +105,7 @@ func (h *Handler) migrationPending(ctx context.Context, self *Migration, pool, s
 			return 0, true, nil
 		}
 		for _, d := range m.Disks {
-			if m.ID == self.ID && d.Slot == self.VM.Task.Copy.Slot {
+			if (m.Customer != nil && d.Bytes == 0) || (m.ID == self.ID && d.Slot == self.VM.Task.Copy.Slot) {
 				continue
 			}
 			if d.Result == "ok" && time.Since(d.CopiedAt) >= time.Minute {
@@ -146,6 +158,11 @@ func (h *Handler) writeMigration(ctx context.Context, m *Migration) error {
 			m.Reason = "The server is off. Press Start on its page"
 		}
 	}
+	if m.Customer != nil && m.ServerID == "" && (m.State == "attention" || m.State == "cancelled") {
+		if err := h.failFileServer(ctx, m); err != nil {
+			return err
+		}
+	}
 	m.Revision++
 	m.UpdatedAt = time.Now().UTC()
 	_, err := h.migrations.Replace(ctx, m.ID, m)
@@ -185,10 +202,23 @@ func (h *Handler) runMigration(ctx context.Context, j *durablejobs.Job) error {
 	}, Pending: func(ctx context.Context, pool, store, node string) (int64, bool, error) {
 		return h.migrationPending(ctx, m, pool, store, node)
 	}}
-	if m.State == "going-live" {
+	// Never time out a start that may have succeeded. Only handover may follow.
+	expired := time.Since(m.CreatedAt) >= fileServerLimit || (before == "uploading" && time.Since(m.UpdatedAt) > pve.ImportTimeout)
+	if m.Customer != nil && expired && m.ServerID == "" && m.VM.Task.Action != "start" && before != "cancelling" {
+		m.State, m.Reason = "cancelling", errFileTimeout.Error()
+	} else if before == "uploading" && m.Customer != nil {
+		return h.serverJobs.Defer(ctx, j, 3*time.Second, "waiting_for_files")
+	} else if before == "going-live" {
 		err = h.goLiveStep(ctx, j, m, stage)
 	} else {
-		err = h.migrationStep(ctx, m, stage)
+		err = h.migrationStep(ctx, j, m, stage)
+		if m.Customer != nil && err == nil && m.State == "ready" {
+			if m.Repair.Status != "repaired" || m.Address == nil {
+				err = errMigrationChanged
+			} else {
+				m.State = "going-live"
+			}
+		}
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -200,48 +230,66 @@ func (h *Handler) runMigration(ctx context.Context, j *durablejobs.Job) error {
 		return saveErr
 	}
 	if m.State == "live" { // the handover checkpoint already committed the final state
+		h.auditFileServer(ctx, m)
 		return h.serverJobs.Complete(ctx, j, nil)
 	}
 	// Once the rows exist, only finish the pool move. A lost start reply is
 	// settled by Start observing the VM on the next run, never by starting again.
-	if err != nil && (m.ServerID != "" || (m.VM.Task.Action == "start" && m.unresolved() && errors.Is(err, pve.ErrStagingUnresolved))) {
+	startPending := m.VM.Task.Action == "start" && m.unresolved()
+	started := m.Customer != nil && m.VM.Task.Action == "start" && (m.VM.Task.Result == "ok" || m.VM.Task.Result == "off")
+	if err != nil && (started || m.ServerID != "" || startPending && (m.Customer != nil || errors.Is(err, pve.ErrStagingUnresolved))) {
 		return h.serverJobs.Defer(ctx, j, 5*time.Second, "waiting_for_handover")
 	}
 	if errors.Is(err, pve.ErrStagingRunning) || errors.Is(err, pve.ErrStagingBusy) {
 		return h.serverJobs.Defer(ctx, j, 2*time.Second, "waiting_for_task")
 	}
+	// Unlike an operator, a customer cannot retry Go live. Clean up even a
+	// repaired copy on failure, but never around an unresolved task or handover.
+	cancelOnFailure := m.Customer != nil && before != "cancelling" && m.ServerID == "" && !m.unresolved()
 	if err != nil {
 		m.State, m.Reason = "attention", "Check the provider, task and staged VM identity before continuing"
 		switch {
 		case m.VM.Task.Action == "start" && errors.Is(err, pve.ErrStagingStartFailed):
-			m.State, m.Reason = "ready", "The server did not start. Try Go live again or cancel"
-		case m.unresolved() && m.VM.Task.Action == "start":
+			if m.Customer == nil {
+				m.State, m.Reason = "ready", "The server did not start. Try Go live again or cancel"
+			} else {
+				m.Reason = "The server did not start. Delete it and create it again."
+			}
+		case startPending:
 			m.Reason = "The start request may still take effect. Check Proxmox. The VM stays in staging"
 		case m.unresolved() && m.VM.Task.UPID == "":
 			m.Reason = "The task ID is missing. Check Proxmox. No operation will be repeated"
 		case errors.Is(err, pve.ErrStorageFull):
 			m.Reason = "Not enough free space on the target store"
+		case errors.Is(err, errFileTransfer), errors.Is(err, errFileQuota), errors.Is(err, errImportSourceSlow):
+			m.Reason = err.Error()
 		case errors.Is(err, errMigrationSource):
 			m.Reason = errMigrationSource.Error()
 		case errors.Is(err, errToolTimeout):
 			m.Reason = errToolTimeout.Error()
 		case m.VM.Task.Result == "failed" || m.VM.Task.Result == "refused":
 			m.Reason = "Proxmox could not complete the task"
+		case cancelOnFailure:
+			m.Reason = serverCreateFailed
 		}
+	}
+	if cancelOnFailure && m.State == "attention" {
+		m.State = "cancelling"
 	}
 	if err := h.saveMigration(ctx, j, m, false); errors.Is(err, errMigrationChanged) {
 		return h.serverJobs.Defer(ctx, j, 0, "cancel_requested")
 	} else if err != nil {
 		return err
 	}
-	if m.State == "checking" || m.State == "copying" || m.State == "repairing" || m.State == "cancelling" {
+	if m.State == "checking" || m.State == "copying" || m.State == "repairing" || m.State == "cancelling" || m.State == "going-live" {
 		return h.serverJobs.Defer(ctx, j, 0, "next_step")
 	}
+	h.auditFileServer(ctx, m)
 	return h.serverJobs.Complete(ctx, j, nil)
 }
 
-func (h *Handler) migrationStep(ctx context.Context, m *Migration, stage *pve.Staging) error {
-	if m.State == "cancelling" && m.VM.VMID == 0 {
+func (h *Handler) migrationStep(ctx context.Context, j *durablejobs.Job, m *Migration, stage *pve.Staging) error {
+	if m.State == "cancelling" && m.VM.VMID == 0 && m.Customer == nil {
 		m.removed()
 		return nil
 	}
@@ -263,6 +311,15 @@ func (h *Handler) migrationStep(ctx context.Context, m *Migration, stage *pve.St
 			}
 			return nil
 		}
+		if m.Customer != nil {
+			if err := m.removeServerFiles(ctx, ps); err != nil {
+				return err
+			}
+			if m.VM.VMID == 0 {
+				m.removed()
+				return nil
+			}
+		}
 		if !m.WasReady && m.Repair.ISO != "" {
 			if err := stage.FinishTools(ctx, true); err != nil {
 				return err
@@ -283,7 +340,8 @@ func (h *Handler) migrationStep(ctx context.Context, m *Migration, stage *pve.St
 		m.removed()
 		return nil
 	}
-	if _, err := h.migrationProject(ctx, m); err != nil {
+	proj, err := h.migrationProject(ctx, m)
+	if err != nil {
 		return err
 	}
 	if m.State == "repairing" {
@@ -296,8 +354,20 @@ func (h *Handler) migrationStep(ctx context.Context, m *Migration, stage *pve.St
 				return nil
 			}
 		}
+		if m.Customer != nil {
+			for i, d := range m.Disks {
+				if d.Bytes == 0 {
+					return h.transferDisk(ctx, m, j, es, ps, i, nil, 0)
+				}
+			}
+		}
 		if err := stage.Create(ctx, m.Node, m.ID); err != nil {
 			return err
+		}
+		if m.Customer != nil && m.Address == nil && m.State != "cancelling" {
+			if err := h.reserveFileNetwork(ctx, j, m, stage, es, proj); err != nil {
+				return err
+			}
 		}
 		if m.State != "cancelling" {
 			m.State = "copying"

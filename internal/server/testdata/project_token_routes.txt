@@ -460,6 +460,7 @@
 /api/v1/project/{id}/cloud/{resourceId}/action POST:manage=attach_volume,create_backup,create_server_snapshot,delete_dns_record,delete_server_backup,delete_server_snapshot,detach_volume,disable_server_protection,enable_kubernetes_block_volumes,enable_kubernetes_ha,enable_server_protection,exec_in_sandbox,get_database_connection,get_kubeconfig,get_sandbox_access,get_sandbox_logs,get_server_protection,list_backups,list_server_snapshots,restore_server_backup,rollback_server_snapshot,server_action,set_database_access,set_database_parameters,set_dns_record,set_kubernetes_node_groups,set_sandbox_timeout,upgrade_kubernetes_cluster
 /api/v1/project/{id}/cloud/{resourceId}/records GET:read=list_dns_records
 /api/v1/project/{id}/cloud/{resourceId}/upload-bucket-file POST:manage
+/api/v1/project/{id}/cloud/{resourceId}/upload-server-disk/{slot} POST:manage
 /api/v1/project/{id}/cost-info GET=get_project_cost
 /api/v1/project/{id}/dns-credentials GET:read=list_dns_credentials POST:full
 /api/v1/project/{id}/dns-credentials/{credId} DELETE:full PUT:full

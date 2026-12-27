@@ -3,7 +3,7 @@
 // rates it, whether it fits the quota, and the request the Create button sends.
 // Body: name / imageId (project template) / flavorId / networkInterfaces:[{uuid, fixedIp?}] /
 // keyName / adminPass / userData / securityGroupNames / rootVolume:{sizeGiB,type} / dataVolumes:[{sizeGiB,type}].
-import { useId, useMemo, useRef, useState } from "react"
+import { useEffect, useId, useMemo, useRef, useState } from "react"
 import { isValidServerName, SERVER_NAME_RULE } from "@/lib/server-name"
 import { Link, useNavigate } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -124,6 +124,9 @@ type VolumeType = {
   id?: string; name: string; displayName?: string; default?: boolean
   extra_specs?: { bootDisk?: boolean; class?: string }
 }
+type DiskDraft = { id: number; format: string; link: string; upload: boolean; file?: File; checksum: string }
+const newDisk = (id: number): DiskDraft => ({ id, format: "qcow2", link: "", upload: false, checksum: "" })
+
 type DataVolumeDraft = { id: number; sizeGiB: number; type: string }
 
 function flavorBillingResource(f: Flavor): BillingResource {
@@ -209,6 +212,14 @@ export default function CreateServerPage() {
   // added after create (Volumes page).
   const init = useUIMenu(pid)
   const features = new Set(scope ? (init.data?.features?.[scope.serviceId] ?? []) : [])
+  const [fileLocation, setFileLocation] = useState<string>()
+  const fromFiles = features.has("serverImport") && !!selectedLoc && fileLocation === locOf(selectedLoc)
+  const [disks, setDisks] = useState([newDisk(0)])
+  const [firmware, setFirmware] = useState("bios")
+  const [start, setStart] = useState(true)
+  const filesReady = disks.every((d) =>
+    (d.upload ? !!d.file?.size && d.file.size <= 200 * 2 ** 30 : /^https?:\/\/\S+$/i.test(d.link.trim())) &&
+    (!d.checksum || /^(?:[a-f0-9]{64}|[a-f0-9]{128})$/i.test(d.checksum)))
   const userDataSupported = features.has("userData")
   // No public network for this project: nothing outside its networks can open SSH to the server, so a key pair
   // alone leaves no way in from the user's own machine. Unknown while loading: say nothing then.
@@ -231,8 +242,9 @@ export default function CreateServerPage() {
   // list keeps them for the RESIZE picker of pre-existing image-backed servers. A size whose GPUs only the nodes of
   // clusters get is hidden too.
   const bootableFlavors = useMemo(
-    () => (flavors.data ?? []).filter((f) => !(f.data?.ephemeral ?? 0) && !(f.data?.swap ?? 0) && flavorIsFor("server", f)),
-    [flavors.data],
+    () => (flavors.data ?? []).filter((f) => !(f.data?.ephemeral ?? 0) && !(f.data?.swap ?? 0) && flavorIsFor("server", f) &&
+      (!fromFiles || !gpuFromFlavor(f.data?.extra_specs))),
+    [flavors.data, fromFiles],
   )
   const flavorSections = useMemo(() => buildFlavorSections(bootableFlavors, flavorCats.data ?? []), [bootableFlavors, flavorCats.data])
   // The project's own images (made from a server) are cloned by their template id, a VM number of their own location.
@@ -257,7 +269,7 @@ export default function CreateServerPage() {
   const secgroups = useCloudList(pid, "SECURITY_GROUP")
   // publicNetworksVisible=false → offer only own private networks (no shared/external infra).
   const netsVisible = project?.publicNetworksVisible === true
-  const networkRows = (networks.data ?? []).filter((row) => sameService(row, { serviceId }) && (netsVisible || isPrivateNetwork(row)))
+  const networkRows = (networks.data ?? []).filter((row) => sameService(row, { serviceId }) && ((!fromFiles && netsVisible) || isPrivateNetwork(row)))
 
   const [pickedImageId, setImageId] = useState<string>()
   const [flavorId, setFlavorId] = useState<string>() // = flavor externalId
@@ -322,7 +334,7 @@ export default function CreateServerPage() {
     if (!pickedImageId) return wantsDriver(f) ? driverImages[0] : undefined
     return isDriverImage(pickedImageId) && refusedDrivers[gpuKey(f)] ? undefined : allImages.find((image) => String(image.id) === pickedImageId)
   }
-  const selectedImage = imageFor(selectedFlavor)
+  const selectedImage = fromFiles ? undefined : imageFor(selectedFlavor)
   const imageId = selectedImage && String(selectedImage.id)
   const rootSizeGiB = typedRootSizeGiB ?? rootDefaultDisk(selectedFlavor, selectedImage)
   const offersDriver = wantsDriver(selectedFlavor) && driverImages.length > 0
@@ -352,7 +364,7 @@ export default function CreateServerPage() {
   const defaultVolumeType = availableVolumeTypes.find((type) => type.default)?.name ?? ""
   const selectedRootVolumeType = resolveVolumeType(rootVolumeType || defaultVolumeType)
   // A provider without boot-time data volumes never receives (or quota-checks) stale drafts.
-  const resolvedDataVolumes = (features.has("createDataVolumes") ? dataVolumes : []).map((volume) => ({
+  const resolvedDataVolumes = (!fromFiles && features.has("createDataVolumes") ? dataVolumes : []).map((volume) => ({
     ...volume,
     type: resolveVolumeType(volume.type),
   }))
@@ -399,7 +411,7 @@ export default function CreateServerPage() {
   const keypairName = (r: CloudResource) => (r.data?.keypair?.name as string) ?? r.name ?? ""
   const sgName = (r: CloudResource) => (r.data?.securityGroup?.name as string) ?? r.name ?? ""
 
-  useLocationForm(!!(imageId || flavorId || rootVolumeType || dataVolumes.length || netIds.length ||
+  useLocationForm(!!(fromFiles || imageId || flavorId || rootVolumeType || dataVolumes.length || netIds.length ||
     networkName || spreadGroup || spreadStrict || gpuSameSocket || Object.keys(metadata).length || keyName ||
     loginMethod !== "key" || username || password || userData || sgNames.length || name))
 
@@ -408,7 +420,23 @@ export default function CreateServerPage() {
   // Password login with a username creates that user next to the image's default account. The API
   // hashes it, so the password itself never sits on the server's seed. root is accepted, with sshd
   // opened to root password login; the form warns about it.
-  const requestBody = (adminPass: string) => {
+  const requestBody = (adminPass: string, preview = false) => {
+    if (fromFiles) return {
+      type: "SERVER",
+      data: {
+        name: name.trim(), flavorId,
+        rootVolume: { type: selectedRootVolumeType },
+        networkInterfaces: netIds.map((uuid) => ({ uuid, ...(subnet ? { subnet } : {}) })),
+        import: {
+          firmware, start,
+          disks: disks.map((d) => ({
+            format: d.format,
+            ...(d.upload ? { uploadBytes: d.file?.size } : { url: preview ? "••••••••" : d.link.trim() }),
+            ...(d.checksum && { checksum: d.checksum }),
+          })),
+        },
+      },
+    }
     const finalUserData = userDataSupported ? userData : ""
     return {
       type: "SERVER",
@@ -438,7 +466,7 @@ export default function CreateServerPage() {
       },
     }
   }
-  const requestPreview = JSON.stringify(requestBody("••••••••"), null, 2)
+  const requestPreview = JSON.stringify(requestBody("••••••••", true), null, 2)
 
   // Prices, as the API rates them: every offered flavor in one call (the cards show them), and the
   // volumes of this selection in another, so typing a size does not re-rate the flavors.
@@ -446,7 +474,9 @@ export default function CreateServerPage() {
   const flavorPrices = usePricePreview(pid, scope, flavorResources)
   const typeOf = (name: string) => availableVolumeTypes.find((type) => type.name === name)
   const volumeResources: BillingResource[] =
-    selectedFlavor && selectedImage && rootSizeValid && dataVolumesValid && selectedRootVolumeType
+    fromFiles && selectedRootVolumeType
+      ? [volumeBillingResource("unit", 1, typeOf(selectedRootVolumeType), selectedRootVolumeType, true)]
+      : selectedFlavor && selectedImage && rootSizeValid && dataVolumesValid && selectedRootVolumeType
       ? [
           volumeBillingResource("root", rootSizeGiB, typeOf(selectedRootVolumeType), selectedRootVolumeType, true),
           ...resolvedDataVolumes.map((volume) =>
@@ -472,11 +502,11 @@ export default function CreateServerPage() {
     },
     {
       key: "root",
-      label: selectedFlavor && selectedImage
+      label: fromFiles ? `Storage per GiB, ${typeLabel(selectedRootVolumeType)}` : selectedFlavor && selectedImage
         ? `Boot volume, ${fmtGiB(rootSizeGiB)}${selectedRootVolumeType ? ` ${typeLabel(selectedRootVolumeType)}` : ""}`
         : "Boot volume",
-      price: volumePrice("root"),
-      set: !!selectedFlavor && !!selectedImage,
+      price: volumePrice(fromFiles ? "unit" : "root"),
+      set: fromFiles ? !!selectedRootVolumeType : !!selectedFlavor && !!selectedImage,
     },
     ...resolvedDataVolumes.map((volume, index) => ({
       key: `data:${volume.id}`,
@@ -492,7 +522,7 @@ export default function CreateServerPage() {
   const priceFailure = priceError(flavorPrices, flavorIds) ?? priceError(volumePrices, volumeIds)
   const pricePending = pricesPending(flavorPrices, flavorIds) || pricesPending(volumePrices, volumeIds)
   const monthlyTotal =
-    !priceFailure && !pricePending && flavorPrice(selectedFlavor) !== undefined
+    !fromFiles && !priceFailure && !pricePending && flavorPrice(selectedFlavor) !== undefined
       ? summaryLines.reduce((sum, line) => sum + (line.price ?? 0), 0)
       : undefined
   const coresLeft = quotaLeft(projectQuota.data?.compute?.cores)
@@ -502,6 +532,18 @@ export default function CreateServerPage() {
   // sends the same body with the same key, and the API answers with the server the first try builds instead of
   // building a second one. A changed form or a success starts a new key.
   const submission = useRef<{ key: string; body: string } | null>(null)
+  useEffect(() => () => { submission.current = null }, [pid])
+  // The server already holds quota. Retry only the unsent disk, never the create
+  // or a transfer that may have begun. Stop sending files on leaving this page.
+  const upload = useMutation({
+    mutationFn: ({ path, file, cloud }: { path: string; file: File; cloud?: CloudScope }) => {
+      if (!submission.current) throw new Error("Disk upload cancelled")
+      return apiFetch(path, { method: "POST", cloud, rawBody: file })
+    },
+    // Default backoff: 1, 2, 4, 8, 16, then 30 seconds, up to the one-hour upload wait.
+    retry: (n, e) => n < 124 && e instanceof ApiError && e.status === 409 &&
+      (e.details as { reason?: string } | undefined)?.reason === "upload_busy",
+  })
   const toServers = () => {
     void qc.invalidateQueries({ queryKey: ["cloud", pid, "SERVER"] })
     void qc.invalidateQueries({ queryKey: ["cloud", pid, "VOLUME"] })
@@ -527,12 +569,20 @@ export default function CreateServerPage() {
       const body = requestBody(password)
       const json = JSON.stringify(body)
       if (submission.current?.body !== json) submission.current = { key: newIdempotencyKey(), body: json }
-      return apiFetch<CloudResource>(`/project/${pid}/cloud`, {
+      const server = await apiFetch<CloudResource>(`/project/${pid}/cloud`, {
         method: "POST",
         cloud: scope,
         body,
         headers: { "Idempotency-Key": submission.current.key },
       })
+      if (fromFiles) {
+        for (const [i, disk] of disks.entries()) {
+          if (disk.upload && disk.file) await upload.mutateAsync({
+            path: `/project/${pid}/cloud/${server.id}/upload-server-disk/${i}`, cloud: scope, file: disk.file,
+          })
+        }
+      }
+      return server
     },
     // A replay (the first try finished) answers like a create: the server it built.
     onSuccess: () => {
@@ -564,18 +614,18 @@ export default function CreateServerPage() {
   }
 
   const ready =
-    !!scope && !!imageId && !!selectedFlavor && availableVolumeTypes.length > 0 &&
-    !!selectedRootVolumeType && rootSizeValid && dataVolumesValid &&
+    !!scope && (fromFiles ? filesReady : !!imageId) && !!selectedFlavor && availableVolumeTypes.length > 0 &&
+    !!selectedRootVolumeType && (fromFiles || (rootSizeValid && dataVolumesValid)) &&
     netIds.length > 0 && isValidServerName(name.trim())
 
   // What still blocks Create — shown next to the disabled button so nobody
   // has to scroll back up hunting for the unfinished step.
   const missing = [
-    !imageId && "an image",
+    fromFiles ? !filesReady && "valid disk files" : !imageId && "an image",
     !selectedFlavor && "a flavor",
     availableVolumeTypes.length === 0 && "an enabled storage type",
     !selectedRootVolumeType && "a boot storage type",
-    !rootSizeValid && `a root volume of at least ${minimumRootSizeGiB} GiB`,
+    !fromFiles && !rootSizeValid && `a root volume of at least ${minimumRootSizeGiB} GiB`,
     !dataVolumesValid && "valid data volume settings",
     netIds.length === 0 && "a network",
     !name.trim() && "a name",
@@ -638,6 +688,11 @@ export default function CreateServerPage() {
                       )}
                       onClick={() => {
                         setLocKey(locOf(l))
+                        setFileLocation(undefined)
+                        setDisks([newDisk(0)])
+                        setFirmware("bios")
+                        setStart(true)
+                        setSubnet("")
                         setImageId(undefined)
                         setFlavorId(undefined)
                         setTypedRootSizeGiB(undefined)
@@ -656,8 +711,69 @@ export default function CreateServerPage() {
               </div>
             </Section>}
 
-            <Section n={picker ? 2 : 1} title="Image" done={!!selectedImage}>
-              {imagesPending ? (
+            <Section n={picker ? 2 : 1} title="Image" done={fromFiles ? filesReady : !!selectedImage}>
+              {features.has("serverImport") && (
+                <div className="mb-4 flex flex-wrap gap-2">
+                  <Button variant={fromFiles ? "outline" : "default"} size="sm" aria-pressed={!fromFiles}
+                    disabled={create.isPending} onClick={() => { setFileLocation(undefined); setDisks([newDisk(0)]) }}>From an image</Button>
+                  <Button variant={fromFiles ? "default" : "outline"} size="sm" aria-pressed={fromFiles} disabled={create.isPending}
+                    onClick={() => {
+                      setFileLocation(selectedLocKey)
+                      if (selectedGpu) setFlavorId(undefined)
+                      if (!networkRows.some((n) => netIds.includes(n.externalId ?? "") && isPrivateNetwork(n))) setNetIds([])
+                    }}>From a disk file</Button>
+                </div>
+              )}
+              {fromFiles ? (
+                <div className="grid gap-4">
+                  <p className="text-sm text-muted-foreground">
+                    Linux only. Put the boot disk first. Use self-contained QCOW2 or VMDK files, up to 16 disks, 200 GiB and one hour each. Keep this page open while uploading.
+                  </p>
+                  {disks.map((d, i) => {
+                    const update = (patch: Partial<DiskDraft>) => {
+                      if ("file" in patch) submission.current = null
+                      setDisks(disks.map((v) => v.id === d.id ? { ...v, ...patch } : v))
+                    }
+                    return (
+                      <fieldset key={d.id} disabled={create.isPending} className="grid min-w-0 gap-2 border p-3">
+                        <legend className="px-1 text-sm font-medium">Disk {i + 1}{!i && " · Boot"}</legend>
+                        <div className="flex flex-wrap gap-2">
+                          <select aria-label={`Disk ${i + 1} source`} value={d.upload ? "file" : "link"}
+                            className="h-9 border bg-background px-2 text-sm" onChange={(e) => update({ upload: e.target.value === "file", file: undefined, link: "" })}>
+                            <option value="link">Link</option><option value="file">Upload</option>
+                          </select>
+                          <select aria-label={`Disk ${i + 1} format`} value={d.format} className="h-9 border bg-background px-2 text-sm"
+                            onChange={(e) => update({ format: e.target.value })}>
+                            <option value="qcow2">QCOW2</option><option value="vmdk">VMDK</option>
+                          </select>
+                          {disks.length > 1 && <Button size="sm" variant="ghost" aria-label={`Remove disk ${i + 1}`}
+                            onClick={() => setDisks(disks.filter((v) => v.id !== d.id))}><Trash2 className="size-4" /></Button>}
+                        </div>
+                        {d.upload ? (
+                          <Input key="file" type="file" accept=".qcow2,.vmdk" aria-label={`Disk ${i + 1} file`} onChange={(e) => {
+                            const file = e.target.files?.[0]
+                            update({ file, format: file?.name.toLowerCase().endsWith(".vmdk") ? "vmdk" : "qcow2" })
+                          }} />
+                        ) : (
+                          <Input key="link" type="url" autoComplete="off" placeholder="https://…" aria-label={`Disk ${i + 1} link`}
+                            value={d.link} onChange={(e) => update({ link: e.target.value })} />
+                        )}
+                        <Input aria-label={`Disk ${i + 1} checksum`} placeholder="SHA-256 or SHA-512 (optional)" value={d.checksum}
+                          onChange={(e) => update({ checksum: e.target.value.trim() })} />
+                      </fieldset>
+                    )
+                  })}
+                  <div className="flex flex-wrap items-center gap-3 text-sm">
+                    <Button variant="outline" size="sm" disabled={disks.length >= 16 || create.isPending}
+                      onClick={() => setDisks([...disks, newDisk(disks[disks.length - 1].id + 1)])}><Plus className="size-4" />Add disk</Button>
+                    <label>Firmware <select className="h-9 border bg-background px-2" value={firmware} onChange={(e) => setFirmware(e.target.value)}>
+                      <option value="bios">BIOS</option><option value="uefi">UEFI</option>
+                    </select></label>
+                  </div>
+                  <label className="flex items-center gap-2 text-sm"><Checkbox checked={start} onCheckedChange={(v) => setStart(v === true)} />Start when ready</label>
+                  <p className="text-xs text-muted-foreground">Not if the original still runs. Clear this to receive a stopped server.</p>
+                </div>
+              ) : imagesPending ? (
                 <Skeleton className="h-40" />
               ) : !allImages.length ? (
                 <p className="text-sm text-muted-foreground">No images available.</p>
@@ -828,7 +944,7 @@ export default function CreateServerPage() {
             <Section
               n={picker ? 4 : 3}
               title="Storage"
-              done={!!selectedFlavor && !!selectedImage && !!selectedRootVolumeType && rootSizeValid && dataVolumesValid && storageQuotaViolations.length === 0}
+              done={!!selectedFlavor && !!selectedRootVolumeType && (fromFiles || (!!selectedImage && rootSizeValid && dataVolumesValid && storageQuotaViolations.length === 0))}
             >
               {volumeTypes.isLoading ? (
                 <Skeleton className="h-32" />
@@ -863,7 +979,7 @@ export default function CreateServerPage() {
                       </p>
                     </div>
                     <div className="grid gap-3 sm:grid-cols-2">
-                      <div className="grid content-start gap-2">
+                      {fromFiles ? <p className="text-sm text-muted-foreground">All disks use this storage type. The quota is checked against their virtual sizes before copying.</p> : <div className="grid content-start gap-2">
                         <Label htmlFor="root-volume-size">Size (GiB)</Label>
                         <Input
                           id="root-volume-size"
@@ -877,7 +993,7 @@ export default function CreateServerPage() {
                         <p className={cn("text-xs text-muted-foreground", !rootSizeValid && "text-destructive-text")}>
                           Defaults from the flavor; minimum {minimumRootSizeGiB} GiB for the selected image.
                         </p>
-                      </div>
+                      </div>}
                       <div className="grid content-start gap-2">
                         <Label>Storage type</Label>
                         {soleVolumeType ? (
@@ -903,7 +1019,7 @@ export default function CreateServerPage() {
                     </div>
                   </div>
 
-                  {features.has("createDataVolumes") && (
+                  {!fromFiles && features.has("createDataVolumes") && (
                     <div className="grid gap-3 border-t border-border pt-5">
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div>
@@ -1085,7 +1201,9 @@ export default function CreateServerPage() {
               )}
             </Section>
 
-            <Section n={picker ? 6 : 5} title="Access" hint="Optional" done={loginMethod === "key" ? !!keyName : !!password}>
+            {fromFiles ? <Section n={picker ? 6 : 5} title="Access" done>
+              <p className="text-sm text-muted-foreground">Use your existing login. Repair disables cloud-init and sets one private address on a network without DHCP. The default security group applies. Use a load balancer for incoming public traffic.</p>
+            </Section> : <Section n={picker ? 6 : 5} title="Access" hint="Optional" done={loginMethod === "key" ? !!keyName : !!password}>
               <div className="grid gap-5">
                 <div className="grid max-w-md gap-2">
                   <Label>Login method</Label>
@@ -1332,7 +1450,7 @@ export default function CreateServerPage() {
                   </div>
                 )}
               </div>
-            </Section>
+            </Section>}
 
             <Section n={picker ? 7 : 6} title="Name" done={isValidServerName(name.trim())}>
               <div className="grid max-w-md gap-2">
@@ -1383,6 +1501,8 @@ export default function CreateServerPage() {
                       Try again
                     </Button>
                   </div>
+                ) : fromFiles ? (
+                  <p className="text-xs text-muted-foreground">Monthly rates shown above. The disk charge depends on the virtual sizes, not the download sizes. Billing starts at handover.</p>
                 ) : monthlyTotal !== undefined ? (
                   <>
                     <div className="flex items-end justify-between gap-3">
@@ -1423,7 +1543,7 @@ export default function CreateServerPage() {
                 ) : null}
                 <Button className="w-full" onClick={() => create.mutate(isDriverImage(imageId) ? gpuKey(selectedFlavor) : "")} disabled={blocked}>
                   <Server className="size-4" />
-                  {create.isPending ? "Creating…" : "Create server"}
+                  {upload.isPending && upload.failureCount > 0 ? "Waiting to upload…" : create.isPending ? "Creating…" : "Create server"}
                 </Button>
                 <Button variant="outline" className="w-full" asChild>
                   <Link to={`/p/${pid}/servers`}>Cancel</Link>

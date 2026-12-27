@@ -8,20 +8,21 @@ import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { fmtDate } from "@/lib/format"
 import { errMsg } from "@/pages/setup/shared"
-import { CertificateUpload, Field, WriteOnlyToken } from "./ManagedS3Settings"
+import { CertificateUpload, Field, IssuerFields, WriteOnlyToken } from "./ManagedS3Settings"
 import type { Installation, Problem } from "./model"
 import { TOKEN_ORDER, priceOK, perHour, priceShown, registryFixed, ruleText, type PlanRule, type RegistryForm, type RegistryPrice, type RegistryTLSMode } from "./registryForm"
 
 const PLANS = <Link to="/system/price-plans" className="underline underline-offset-4">Price plans</Link>
 const TLS: [RegistryTLSMode, string, string][] = [
   ["acme-dns-cloudflare", "Renewed by itself", "Let's Encrypt over a DNS zone at Cloudflare. It works for a private address too."],
+  ["issuer", "Existing issuer", "choose an issuer on the platform cluster that issues publicly trusted certificates."],
   ["upload", "Yours", "a publicly trusted certificate for the registry's name. You upload each renewal, and the next apply serves it; the Check warns 30 days before it ends."],
 ]
 
 // unavailable: why this release cannot build a registry, by what the API answered. Then there is the switch and nothing
 // else, also where a block that is off was saved: a save sends it back as it is.
-export function RegistrySettings({ value, onChange, installation, unavailable, site, problems, canManage, price, onToken, onCert }: {
-  value: RegistryForm; onChange: (v: RegistryForm) => void; installation?: Installation; unavailable?: string; site: string; problems: Problem[]; canManage: boolean
+export function RegistrySettings({ value, onChange, installation, unavailable, issuerOffered, site, problems, canManage, price, onToken, onCert }: {
+  value: RegistryForm; onChange: (v: RegistryForm) => void; installation?: Installation; unavailable?: string; issuerOffered: boolean; site: string; problems: Problem[]; canManage: boolean
   price: { info?: RegistryPrice; loading: boolean; error: unknown; onRetry: () => void }
   onToken?: (token: string) => Promise<void>; onCert?: (certificate: string, privateKey: string) => Promise<void>
 }) {
@@ -66,16 +67,18 @@ export function RegistrySettings({ value, onChange, installation, unavailable, s
             </div>
             <fieldset className="grid content-start gap-1.5" aria-describedby={tlsProblem ? "registry-tls-error" : undefined}>
               <legend className="mb-1.5 text-sm font-medium">Certificate of the registry</legend>
-              {TLS.map(([mode, title, body]) => (
+              {TLS.filter(([mode]) => mode !== "issuer" || issuerOffered || value.tlsMode === mode).map(([mode, title, body]) => (
                 <label key={mode} className="flex items-start gap-2 text-sm">
                   <input type="radio" name="pf-registry-tls" className="mt-1" checked={value.tlsMode === mode} disabled={!canManage} onChange={() => set({ tlsMode: mode })} />
                   <span><span className="font-medium">{title}:</span> {body}</span>
                 </label>
               ))}
-              <p className="text-xs text-muted-foreground">One of a private CA is not taken: every laptop, CI machine and cluster node that pulls would have to trust it.</p>
+              <p className="text-xs text-muted-foreground">Every client that pulls images must trust the certificate. The portal rejects uploads signed by a private CA.</p>
               {tlsProblem ? <p id="registry-tls-error" role="alert" className="text-xs text-destructive">{tlsProblem.message}</p> : null}
             </fieldset>
-            {value.tlsMode === "upload" ? (
+            {value.tlsMode === "issuer" ? (
+              <IssuerFields id="registry" issuer={value.issuerRef} onChange={(issuerRef) => set({ issuerRef })} readOnly={!canManage} problems={problems} />
+            ) : value.tlsMode === "upload" ? (
               <div className="grid gap-2 text-sm">
                 <p aria-label="Stored registry certificate">
                   {cert ? <>Stored: <span className="font-mono">{cert.dnsNames.join(", ")}</span>, issued by {cert.issuer}, valid until {fmtDate(cert.notAfter)}.</> : "No certificate for the registry is stored yet."}
