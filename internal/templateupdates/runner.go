@@ -215,7 +215,14 @@ func (r *Runner) perform(parent context.Context, j *durablejobs.Job) {
 			return
 		}
 		if j.Attempts >= j.MaxAttempts {
-			r.terminal(parent, j, fence, x, p, &Permanent{Code: "attempts_exhausted", Message: "the update failed on every attempt"})
+			message := "the update failed on every attempt"
+			var rate *RateLimitError
+			if errors.Is(err, errImageNotPublic) {
+				message = errImageNotPublic.Message
+			} else if errors.As(err, &rate) && rate.anonymous {
+				message = rate.Error()
+			}
+			r.terminal(parent, j, fence, x, p, &Permanent{Code: "attempts_exhausted", Message: message})
 			return
 		}
 		r.retry(parent, j, fence, p, "retryable")

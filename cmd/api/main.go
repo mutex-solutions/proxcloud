@@ -1475,7 +1475,7 @@ func run() error {
 				if err != nil {
 					return nil, err
 				}
-				gh, err := tuSvc.Client(ctx)
+				gh, err := tuSvc.VMClient(ctx)
 				if err != nil {
 					return nil, err
 				}

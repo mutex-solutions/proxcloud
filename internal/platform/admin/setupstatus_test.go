@@ -124,6 +124,8 @@ func TestSetupStatus(t *testing.T) {
 			map[string]string{stepStorage: stateUnknown, stepGoLive: stateUnknown}, map[string]string{"golive/attachPolicy": stateTodo}},
 		{"attached while a step could not be read", ready(setupOn),
 			map[string]string{stepTemplates: stateUnknown, stepGoLive: stateDone}, map[string]string{"golive/attachPolicy": stateDone}},
+		{"a GitHub token is optional for public images", withLive(ready(), &setupLive{TemplateFlag: true}),
+			map[string]string{stepTemplates: stateTodo}, map[string]string{"templates/githubToken": stateDone}},
 		{"no image yet: the sub-steps show", withLive(ready(), &setupLive{ImportNodes: []string{"pve1"}, Nodes: 1, GitHubToken: true, Imports: map[string]int{"ready_to_publish": 2, "importing": 1}}),
 			map[string]string{stepTemplates: stateTodo, stepGoLive: stateBlocked},
 			map[string]string{"templates/images": stateTodo, "templates/flag": stateTodo, "templates/githubToken": stateDone, "templates/smokeNetwork": stateTodo, "templates/imports": stateTodo}},

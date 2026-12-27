@@ -108,7 +108,9 @@ func templateUpdatesErr(w http.ResponseWriter, err error) {
 			details[k] = v
 		}
 		httpx.WriteError(w, e.WithDetails(details))
-	case errors.Is(err, templateupdates.ErrNotConfigured), errors.Is(err, templateupdates.ErrNoToken):
+	case errors.Is(err, templateupdates.ErrNotConfigured):
+		httpx.Err(w, http.StatusConflict, http.StatusConflict, err.Error())
+	case errors.Is(err, templateupdates.ErrNoToken):
 		httpx.Err(w, http.StatusConflict, http.StatusConflict, templateupdates.ErrNotConfigured.Error())
 	case errors.As(err, &rl):
 		httpx.Err(w, http.StatusTooManyRequests, http.StatusTooManyRequests, rl.Error())

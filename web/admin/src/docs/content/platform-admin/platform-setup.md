@@ -42,7 +42,7 @@ Servers on a network without DHCP always get an ISO. **Save server seeds** chang
 
 ## 5. OS templates
 
-Done as soon as the cluster has at least one published OS template, for example from `images/build.py`. Otherwise the step walks you through importing the published images: the template updates switch of the install (`./proxcloud-up.sh install --template-updates` on the one-host install), a GitHub token with `read:packages`, the smoke-test network, the OS and nodes to import, and **Publish all that passed**, which publishes every template whose smoke test passed. Nothing is published without that click.
+Done as soon as the cluster has at least one published OS template, for example from `images/build.py`. Otherwise the step walks you through importing the published images: the template updates switch of the install (`./proxcloud-up.sh install --template-updates` on the one-host install), an optional GitHub token (public images in the signed catalog need none), the smoke-test network, the OS and nodes to import, and **Publish all that passed**, which publishes every template whose smoke test passed. Nothing is published without that click.
 
 ## 6. Catalog and pricing
 

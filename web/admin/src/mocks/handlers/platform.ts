@@ -530,7 +530,7 @@ function checks(in_: Doc): Doc[] {
   const iso = in_.spec.storage.iso
   const row = (id: string, ok: boolean, done: string, todo: string) => ({ id, status: ok ? "ok" : "fail", message: ok ? done : todo })
   return [
-    row("flags", true, "Managed services and VM template updates are on, and a GitHub integration is saved.", ""),
+    row("flags", true, "Managed services and VM template updates are on. Public images need no GitHub token.", ""),
     { id: "scheduler", status: "warn", message: SCHEDULER_NOTE },
     row("spec", true, "The installation is complete and consistent.", ""),
     row("network", true, "The platform network is apart from every tenant, sandbox and public network, and tenants can reach the MetalLB range.", ""),
@@ -550,7 +550,7 @@ function checks(in_: Doc): Doc[] {
     row("placement", true, "Every node an image goes to has the import and the boot store.", ""),
     row("boot-store", true, `The boot store ${in_.spec.storage.boot} exists and takes disk images.${both ? " It holds no disk of a VM that is not the platform's." : " Whether it also holds other VMs' disks is read once the token csi@pve!csi is stored."}`, ""),
     row("pve-api-rule", true, in_.status.bom ? "The cluster firewall lets the seed and the node range reach the Proxmox API." : "Install writes the cluster firewall rule that lets the seed and the node range reach the Proxmox API, before the seed is made. Nothing to do by hand.", ""),
-    row("images", true, "Neither BOM image is on the blocklist.", ""),
+    row("images", true, "The required BOM images are not blocked and are installed or available without a GitHub token.", ""),
     blockVolumesCheck(in_),
     ...(in_.spec.objectStore?.enabled ? [{ id: "object-store-copy", status: "warn", message: "Both stores are kept on this platform's own storage. There is no copy outside the host: if that storage is lost, so are they. Keep a copy elsewhere if you need one." }] : []),
     ...(claimsUnsent(in_) ? [row("object-store-claims", !claimsInWay(in_), "No claim or volume in the platform cluster is in the way of the two stores' own.",

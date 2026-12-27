@@ -2210,8 +2210,8 @@ Errors, each with a `code` in `details`: `409` `busy` (another advance of that p
 POST without a `serviceId` or a package or with a `confirmDigest` that is not the digest; the GET without `serviceId`
 or `digest`, whose message names what is missing; a malformed digest); `502` `pve_unreadable` (the provider's nodes,
 VMs or storage could not be read; nothing was changed); `503` `pve_unwired`. An advance that has to start an import
-can also answer what the import does, without a `code`: `429` (GitHub rate limit), `502` (GitHub), `409` (the
-integration is not configured) or `400` (the artifact is refused).
+can also answer what the import does, without a `code`: `429` (GitHub rate limit), `502` (GitHub), `409` (no
+verified catalog or working integration) or `400` (the artifact is refused).
 
 When an advance has already published a node and then cannot start its next job, it answers `200` with the report,
 `actions`, and `"error": {"code", "message"}` (`rate_limited`, a lifecycle code, or `next_step_failed`), so what it
@@ -3149,7 +3149,10 @@ are several, `errors.details.problems`.
   and its durable job (`platform.run/v1`, key `platform-run-<runId>`) are
   written in one transaction; `409 run_active` while another run of the
   installation is not finished, `409 bom_unsupported` when the installed BOM is
-  not one this release carries. An apply on an installed platform runs with
+  not one this release carries. Without a GitHub integration, an apply checks the `images` row
+  against the requested BOM before it queues a run. A blocked image or a missing template whose
+  pinned image cannot be verified and read anonymously returns `409 preflight_failed`. The run
+  checks again in stage 1. An apply on an installed platform runs with
   the installed BOM (the run's `bom`), also when this release's own is another.
   `targetBom` makes an apply an upgrade. It is the sha256 of this release's own
   BOM (`400 invalid_target` for any other value, and on a remove; `409
