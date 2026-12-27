@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -110,12 +111,13 @@ func (h *Handler) newRegistryToken(ctx context.Context, t *registryToken) (strin
 		if err := refuseNewUsage(&p); err != nil {
 			return err
 		}
-		es, err := h.registryTakesTokens(ctx, &p)
+		es, err := h.registryTakesTokens(ctx, &p, t.RegistryID)
+		// A registry selected before the lock may no longer be attached.
+		if t.Kind != registry.KindBuild && (errors.Is(err, errNoRegistry) || err == nil && t.RegistryID != es.ID) {
+			return conflict("The project's registry changed. Try again")
+		}
 		if err != nil {
 			return err
-		}
-		if t.Kind != registry.KindBuild && t.RegistryID != es.ID {
-			return conflict("The project's registry changed. Try again")
 		}
 		if t.Kind == registry.KindCluster {
 			_, found, err := h.regTokens.DB().C("cloudResource").FindOneForUpdate(ctx, registryTokenCluster(t), &cloud.CloudResource{})
@@ -172,8 +174,8 @@ const registryDisabled = "the registry takes no images at the moment: it was dis
 
 // registryTakesTokens is the container registry a new token of the project is for. It refuses one when the project is
 // attached to none, or to a disabled one.
-func (h *Handler) registryTakesTokens(ctx context.Context, p *Project) (*externalservice.ExternalService, error) {
-	es, err := h.registryOf(ctx, p)
+func (h *Handler) registryTakesTokens(ctx context.Context, p *Project, named string) (*externalservice.ExternalService, error) {
+	es, err := h.registryOf(ctx, p, named, nil)
 	switch {
 	case err != nil:
 		return nil, err
@@ -185,13 +187,23 @@ func (h *Handler) registryTakesTokens(ctx context.Context, p *Project) (*externa
 	return es, nil
 }
 
-// customerRegistry checks the offer before locking the project or contacting a cluster.
-// Refuse only when both reads show no use. Older tokens did not name a registry.
-func (h *Handler) customerRegistry(ctx context.Context, p *Project) (*externalservice.ExternalService, error) {
-	es, err := h.registryTakesTokens(ctx, p)
+// customerRegistry checks the destination and offer before locking the project or contacting a cluster.
+func (h *Handler) customerRegistry(ctx context.Context, p *Project, named string) (*externalservice.ExternalService, error) {
+	es, err := h.registryTakesTokens(ctx, p, named)
+	if err == nil && named == "" {
+		// Even a disabled second registry counts: disabling one must not redirect a write to another.
+		other, err := h.registryOf(ctx, p, "", []string{es.ID})
+		if err != nil {
+			return nil, err
+		}
+		if other != nil {
+			return nil, httpx.BadRequest("This project has several registries. Choose one with x-service-id or ?serviceId=")
+		}
+	}
 	if err != nil || es.Offered("registry") {
 		return es, err
 	}
+	// Refuse only when both reads show no use. Older tokens did not name a registry.
 	used, err := h.regTokens.Exists(ctx, pgdoc.M{
 		"projectId": p.ID, "kind": pgdoc.M{"$in": []string{registry.KindUser, registry.KindCluster, "revoked"}},
 		"$or": []pgdoc.M{{"registryId": es.ID}, {"registryId": nil}},
@@ -230,8 +242,13 @@ func (h *Handler) registryTokenAudit(u *user.User, p *Project, action string, t 
 }
 
 // customerRegistryTokens leaves out the logins of builds, which are the platform's.
-func customerRegistryTokens(projectID string) pgdoc.M {
-	return pgdoc.M{"projectId": projectID, "kind": pgdoc.M{"$in": []string{registry.KindUser, registry.KindCluster}}}
+func customerRegistryTokens(projectID string, elsewhere ...string) pgdoc.M {
+	filter := pgdoc.M{"projectId": projectID, "kind": pgdoc.M{"$in": []string{registry.KindUser, registry.KindCluster}}}
+	if len(elsewhere) > 0 {
+		// serviceId on a cluster's token is the cluster provider, not its registry.
+		filter["registryId"] = pgdoc.M{"$nin": elsewhere}
+	}
+	return filter
 }
 
 func (h *Handler) registryTokenList(w http.ResponseWriter, r *http.Request) {
@@ -239,8 +256,31 @@ func (h *Handler) registryTokenList(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	_, elsewhere, err := h.listLocation(r, p)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	// The console has no page for a registry that is switched off: its tokens show in every location, to be revoked.
+	elsewhere = slices.DeleteFunc(elsewhere, func(id string) bool {
+		es, err := h.esSvc.Get(r.Context(), id)
+		return err == nil && es.IsRegistry() && !es.RegistryEnabled()
+	})
+	named, err := namedService(r, p)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	if named != "" {
+		for _, id := range p.ServiceIDs() {
+			if id != named {
+				elsewhere = append(elsewhere, id)
+			}
+		}
+	}
+	filter := customerRegistryTokens(p.ID, elsewhere...)
 	tokens := []registryToken{}
-	if err := h.regTokens.Find(r.Context(), customerRegistryTokens(p.ID), &tokens, pgdoc.Sort(pgdoc.DescK("createdAt", pgdoc.KTime))); err != nil {
+	if err := h.regTokens.Find(r.Context(), filter, &tokens, pgdoc.Sort(pgdoc.DescK("createdAt", pgdoc.KTime))); err != nil {
 		h.fail(w, err)
 		return
 	}
@@ -268,12 +308,17 @@ func (h *Handler) registryTokenCreate(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, httpx.BadRequest("name must be 1 to 100 characters"))
 		return
 	}
+	named, err := namedService(r, p)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
 	t := &registryToken{ProjectID: p.ID, Kind: registry.KindUser, Name: req.Name, Push: req.Push, Sub: u.Sub, ExpiresAt: req.ExpiresAt}
 	if t.expired(time.Now()) {
 		h.fail(w, httpx.BadRequest("expiresAt must be in the future"))
 		return
 	}
-	es, err := h.customerRegistry(r.Context(), p)
+	es, err := h.customerRegistry(r.Context(), p, named)
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -324,7 +369,7 @@ func (h *Handler) revokeCustomerRegistryTokens(ctx context.Context, p *Project, 
 	}
 	// A detached or unreadable provider must not prevent revoking older tokens.
 	if registries[""] {
-		if es, _ := h.registryOf(ctx, p); es != nil {
+		if es, _ := h.registryOf(ctx, p, "", nil); es != nil {
 			delete(registries, "")
 			registries[es.ID] = true
 		}
@@ -466,7 +511,7 @@ func (h *Handler) registryPassFor(r *http.Request, scopes []string) (string, tim
 	if err != nil {
 		return "", none, err
 	}
-	if !proj.HasService(es.ID) {
+	if !proj.HasService(es.ID) || (tok.RegistryID != "" && tok.RegistryID != es.ID) {
 		return "", none, registryDenied("this project has no container registry")
 	}
 	login := registry.Login{Project: proj.ID, Repository: tok.Repository}

@@ -648,13 +648,17 @@ func (r *Repo) CountByType(ctx context.Context, projectID string) (map[string]in
 	return counter, nil
 }
 
-// CountsByService reads the raw list sizes for all of a project's providers in one query, including rows without one.
+// CountsByService reads list sizes for all of a project's providers, including rows without one.
+// Like the sandbox list, skip ended sandboxes kept for billing and template builds.
 func (r *Repo) CountsByService(ctx context.Context, projectID string) (map[string]map[string]int64, error) {
 	if err := r.resources.Ensure(ctx); err != nil {
 		return nil, err
 	}
 	rows, err := r.db.Pool.Query(ctx,
-		`SELECT coalesce(doc->>'serviceId',''), coalesce(doc->>'type',''), count(*) FROM "cloudResource" WHERE doc->>'projectId' = $1 GROUP BY 1,2`, projectID)
+		`SELECT coalesce(doc->>'serviceId',''), coalesce(doc->>'type',''), count(*) FROM "cloudResource"
+		 WHERE doc->>'projectId' = $1 AND (doc->>'type' IS DISTINCT FROM $2 OR
+		   (doc->'data'->>'status' IS DISTINCT FROM 'DELETED' AND doc->'data'->>'kind' IS DISTINCT FROM 'build'))
+		 GROUP BY 1,2`, projectID, TypeSandbox)
 	if err != nil {
 		return nil, err
 	}

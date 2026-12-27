@@ -189,6 +189,8 @@ func (h *Handler) runMigration(ctx context.Context, j *durablejobs.Job) error {
 			m.Reason = "Not enough free space on the target store"
 		case errors.Is(err, errMigrationSource):
 			m.Reason = errMigrationSource.Error()
+		case errors.Is(err, errToolTimeout):
+			m.Reason = errToolTimeout.Error()
 		case m.VM.Task.Result == "failed" || m.VM.Task.Result == "refused":
 			m.Reason = "Proxmox could not complete the task"
 		}
@@ -198,7 +200,7 @@ func (h *Handler) runMigration(ctx context.Context, j *durablejobs.Job) error {
 	} else if err != nil {
 		return err
 	}
-	if m.State == "checking" || m.State == "copying" || m.State == "cancelling" {
+	if m.State == "checking" || m.State == "copying" || m.State == "repairing" || m.State == "cancelling" {
 		return h.serverJobs.Defer(ctx, j, 0, "next_step")
 	}
 	return h.serverJobs.Complete(ctx, j, nil)
@@ -227,6 +229,11 @@ func (h *Handler) migrationStep(ctx context.Context, m *Migration, stage *pve.St
 			}
 			return nil
 		}
+		if !m.WasReady && m.Repair.ISO != "" {
+			if err := stage.FinishTools(ctx, true); err != nil {
+				return err
+			}
+		}
 		if err := stage.Remove(ctx); err != nil {
 			return err
 		}
@@ -236,7 +243,16 @@ func (h *Handler) migrationStep(ctx context.Context, m *Migration, stage *pve.St
 	if _, err := h.migrationProject(ctx, m); err != nil {
 		return err
 	}
+	if m.State == "repairing" {
+		return m.repairGuest(ctx, stage)
+	}
 	if m.State == "checking" {
+		if m.VM.VMID == 0 && m.Repair.ISO != "" {
+			if err := m.verifyToolISO(ctx, ps.C); err != nil {
+				m.State, m.Repair.Status, m.Reason = "attention", "failed", err.Error()
+				return nil
+			}
+		}
 		if err := stage.Create(ctx, m.Node, m.ID); err != nil {
 			return err
 		}
@@ -268,6 +284,11 @@ func (h *Handler) migrationStep(ctx context.Context, m *Migration, stage *pve.St
 	if _, err := stage.CheckStopped(ctx); err != nil {
 		return err
 	}
+	if m.Repair.ISO != "" {
+		m.State = "repairing"
+		m.Repair.Deadline = time.Now().UTC().Add(5 * time.Minute)
+		return nil
+	}
 	m.State, m.WasReady = "ready", true
 	return nil
 }
@@ -278,6 +299,9 @@ func (m *Migration) removed() {
 		return
 	}
 	m.State, m.Retry, m.VM = "checking", false, pve.StagedVM{}
+	if r := &m.Repair; r.ISO != "" {
+		*r = migrationRepair{Status: "pending", ISO: r.ISO, SHA256: r.SHA256, Network: r.Network}
+	}
 	for i := range m.Disks {
 		d := &m.Disks[i]
 		d.UPID, d.Result, d.CopiedAt = "", "", time.Time{}

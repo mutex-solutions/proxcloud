@@ -27,7 +27,7 @@ import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { apiFetch } from "@/lib/api"
 import { fmtBytes, fmtDateTime } from "@/lib/format"
-import { useCloudResource, useCloudScope, useProjectId } from "@/lib/hooks"
+import { useCloudResource, useListLocation, useProjectId, useServiceScope } from "@/lib/hooks"
 
 type BucketObject = {
   name: string
@@ -63,9 +63,12 @@ const COLS = ["Name", "Size", "Type", "Last modified"] as const
 export default function BucketExplorePage() {
   const pid = useProjectId()
   const { resourceId = "" } = useParams()
-  const scope = useCloudScope(pid)
   const qc = useQueryClient()
   const { data: bucket } = useCloudResource(pid, resourceId)
+  const location = useListLocation("BUCKET")
+  const fallback = useServiceScope(pid, location ? bucket?.serviceId : undefined)
+  const scope = location && bucket?.serviceId && bucket.region
+    ? { serviceId: bucket.serviceId, region: bucket.region } : fallback
   const [prefix, setPrefix] = useState("") // "" = root; folders carry a trailing "/"
   const [folderOpen, setFolderOpen] = useState(false)
   const [folderName, setFolderName] = useState("")
@@ -369,7 +372,7 @@ export default function BucketExplorePage() {
         </div>
       )}
 
-      <Dialog open={folderOpen} onOpenChange={setFolderOpen}>
+      <Dialog open={folderOpen} onOpenChange={setFolderOpen} hasDraft={!!folderName}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>New folder</DialogTitle>

@@ -46,6 +46,13 @@ const LOCATION_PAGES: Record<string, string> = {
   SUBNET: "networks",
   IMAGE: "images",
 }
+const MANAGED_PAGES: Record<string, string> = {
+  BUCKET: "object-storage/:id",
+  SHARE: "file-shares",
+  SANDBOX: "sandboxes",
+  FUNCTION: "functions",
+  REGISTRY: "registry",
+}
 const PROJECT_PAGES: Record<string, string> = {
   VOLUME_SNAPSHOT: "snapshots",
   BUCKET: "object-storage",
@@ -128,7 +135,7 @@ export default function SearchModal({
   }, [filtered])
 
   const go = (type: string, id: string, place?: Place) => {
-    const page = LOCATION_PAGES[type] ?? PROJECT_PAGES[type] ?? "dashboard"
+    const page = (place && MANAGED_PAGES[type]) ?? LOCATION_PAGES[type] ?? PROJECT_PAGES[type] ?? "dashboard"
     const search = place ? `?location=${encodeURIComponent(place.location)}` : ""
     nav(type === "PROJECT" ? `/p/${id}/dashboard` : `/p/${pid}/${page.replace(":id", encodeURIComponent(id))}${search}`)
     onOpenChange(false)
@@ -171,7 +178,7 @@ export default function SearchModal({
                   {items.map((item, i) => {
                     const id = (item.data?.id as string) ?? ""
                     const name = (item.data?.name as string) || id || "—"
-                    const place = LOCATION_PAGES[type] ? places.get(item.data?.serviceId) : undefined
+                    const place = LOCATION_PAGES[type] || MANAGED_PAGES[type] ? places.get(item.data?.serviceId) : undefined
                     const sub = [humanStatus(item.data?.status), item.data?.ipv4, item.data?.flavor, place ? locationName(place) : item.data?.region]
                       .filter((v) => typeof v === "string" && v)
                       .join(" · ")
