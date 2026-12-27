@@ -39,7 +39,7 @@ import (
 // DNS server that Pebble and the engine both ask, and against a real PostgreSQL: TEMPLATEUPDATES_TEST_POSTGRES, the
 // loopback DSN the unit test job of CI sets for all such tests. A database of its own is made and dropped.
 
-func init() { txtWait = time.Second }
+const txtWait = time.Second
 
 func pgFixture(t *testing.T) (*pgdoc.DB, *durablejobs.Store) {
 	t.Helper()
@@ -80,7 +80,8 @@ func pgFixture(t *testing.T) (*pgdoc.DB, *durablejobs.Store) {
 
 // testDNS is a DNS server over TCP and the TXT writer of the tests.
 type testDNS struct {
-	addr string
+	addr   string
+	settle time.Duration
 
 	mu      sync.Mutex
 	txt     map[string][]string
@@ -164,8 +165,10 @@ func (d *testDNS) serve(c net.Conn) {
 	}
 }
 
-func (d *testDNS) Writer(_ context.Context, _, fqdn string) (string, error) {
-	return "who writes " + fqdn, nil
+func (d *testDNS) Settlement(string) time.Duration { return d.settle }
+
+func (d *testDNS) Writer(_ context.Context, _, fqdn string) (string, time.Duration, time.Duration, error) {
+	return "who writes " + fqdn, txtWait, txtWait / 10, nil
 }
 
 func (d *testDNS) AddTXT(_ context.Context, project, _, by, fqdn, value string) error {

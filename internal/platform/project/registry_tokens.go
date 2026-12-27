@@ -189,7 +189,7 @@ func (t *registryToken) validTemplateAttempt() bool {
 func (h *Handler) registryTemplates(ctx context.Context, p *Project, es *externalservice.ExternalService) error {
 	cfg, _ := es.Config["registry"].(map[string]any)
 	sandboxID, _ := cfg["templateSandboxId"].(string)
-	installation := es.PlatformInstallation()
+	installation := es.OwningInstallation()
 	denied := registryDenied("this project has no template registry here")
 	if installation == "" || !p.HasService(sandboxID) {
 		return denied
@@ -200,7 +200,7 @@ func (h *Handler) registryTemplates(ctx context.Context, p *Project, es *externa
 	})
 	if err == nil && ok {
 		ok, err = db.C("externalService").Exists(ctx, pgdoc.M{
-			"_id": sandboxID, "config.provider": "sandbox", "config.platformInstallationId": installation,
+			"_id": sandboxID, "config.provider": "sandbox", "config.platformInstallationId": installation, "config.platformReplaced": nil,
 		})
 	}
 	if err == nil && !ok {

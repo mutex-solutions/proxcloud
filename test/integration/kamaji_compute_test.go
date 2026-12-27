@@ -350,21 +350,33 @@ func TestKamajiComputeWritesCross(t *testing.T) {
 		}
 		r.names("after both", "k", "b")
 	})
-	t.Run("the installation lets go before the fill locks the row", func(t *testing.T) {
-		r := newComputeRig(t, append(proxmox, kamajiRow("k", "r1", at(addrB), pgdoc.M{"platformInstallationId": "pi-1"}))...)
-		mustInsert(t, r.db, "platformInstallation", pgdoc.M{"_id": "pi-1", "serviceId": "a"})
-		crossed(r, pgdoc.M{"config.platformReplaced": true}, func() int {
-			if err := r.fill(); err != nil {
-				t.Error(err)
+	for _, tc := range []struct {
+		name, address, want string
+		joining             bool
+	}{
+		{"by address", addrB, "b", false},
+		{"ambiguous", addrOther, "", false},
+		{"forwarded address before registration", addrOther, "a", true},
+		{"address of the new provider", addrB, "b", true},
+	} {
+		t.Run("handover before the fill locks the row/"+tc.name, func(t *testing.T) {
+			r := newComputeRig(t, proxmox[0], kamajiRow("k", "r1", at(addrOther), pgdoc.M{"platformInstallationId": "pi-1"}))
+			mustInsert(t, r.db, "platformInstallation", pgdoc.M{"_id": "pi-1", "serviceId": "a"})
+			var joining *externalservice.ExternalService
+			if tc.joining {
+				joining = &externalservice.ExternalService{ID: "b", Config: proxmox[1]["config"].(pgdoc.M)}
+			} else {
+				mustInsert(t, r.db, "externalService", proxmox[1])
 			}
-			return 0
-		}, nil)
-		r.names("after handover", "k", "")
-		if err := r.fill(); err != nil {
-			t.Fatal(err)
-		}
-		r.names("by address", "k", "b")
-	})
+			crossed(r, pgdoc.M{"config.platformReplaced": true, "config.cluster.pveApiUrl": tc.address}, func() int {
+				if _, _, err := r.svc.FillLocations(ctx, "r1", joining, r.audit.Log); err != nil {
+					t.Error(err)
+				}
+				return 0
+			}, nil)
+			r.names("after handover", "k", tc.want)
+		})
+	}
 	t.Run("a new name beside another address", func(t *testing.T) {
 		// The save writes the address it has read, so the name of that one goes with it.
 		r := newComputeRig(t, append(proxmox, kamajiRow("k", "r1", pgdoc.M{"pveApiUrl": addrA, "proxmoxServiceId": "a"}, nil))...)

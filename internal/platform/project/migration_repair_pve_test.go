@@ -128,6 +128,23 @@ func TestMigrationToolContract(t *testing.T) {
 			t.Fatal(reason, r)
 		}
 	}
+	for _, code := range []string{
+		"verify", "verify-os", "verify-boot", "verify-write", "verify-grub", "verify-default", "verify-menu",
+		"verify-initrd", "verify-list", "verify-kernel", "verify-blk", "verify-net", "verify-pci",
+	} {
+		r := migrationRepair{Status: "repair"}
+		out := `{"version":1,"error":"` + code + `"}`
+		if got := r.answer(4, out); got != "The repair CD reported an error: "+code || r.Status != "repair" {
+			t.Errorf("%s: %s", code, got)
+		}
+		if got := r.answer(3, out); got != "The repair CD returned an invalid answer" {
+			t.Errorf("wrong exit for %s: %s", code, got)
+		}
+	}
+	r := migrationRepair{Status: "repair"}
+	if got := r.answer(4, `{"version":1,"error":"verify-private"}`); got != "The repair CD returned an invalid answer" {
+		t.Fatal(got)
+	}
 	for _, code := range []int{0, 2, 3, 4, 5} {
 		r := migrationRepair{Status: "repair"}
 		if reason := r.answer(code, `{"version":1,"error":"dirty"}`); reason == "" || strings.Contains(reason, "dirty") != (code == 3) {

@@ -476,7 +476,7 @@ func TestRegistryTokenService(t *testing.T) {
 	refuse("a project without the registry", "x", "pcr_"+strings.Repeat("c", 40), regHost, "", http.StatusForbidden, "no container registry")
 }
 
-// Only this fixture marks the registry as ready for templates. Even then it cannot sign a template push.
+// Only this fixture marks the registry as ready for templates.
 func TestRegistryTemplateLogins(t *testing.T) {
 	f := newRegFixture(t)
 	ctx := t.Context()
@@ -550,12 +550,28 @@ func TestRegistryTemplateLogins(t *testing.T) {
 		return token
 	}
 	dest, src, base := issue(repo, tag), issue("pa/app", ""), issue(parent, "")
+	// An old installation can still name both rows. It must still own both.
+	for _, id := range []string{"reg", "sbx"} {
+		set("externalService", id, pgdoc.M{"config.platformReplaced": true})
+		if _, err := f.h.IssueTemplateRegistryToken(ctx, "pa", "reg", repo, tag, end, "other"); err == nil {
+			t.Errorf("issued a template login after handover of %s", id)
+		}
+		check(user, dest, repo, "pull", http.StatusForbidden)
+		check(user, member, "pa/app", "pull", http.StatusOK)
+		set("externalService", id, pgdoc.M{"config.platformReplaced": nil})
+	}
 	for token, name := range map[string]string{dest: repo, src: "pa/app", base: parent} {
 		c := check(user, token, name, "pull", http.StatusOK)
 		if c.Portal.Kind != registry.KindBuild || c.Expires != end.Unix() || (token == dest && c.Portal.Tag != tag) || (token != dest && c.Portal.Tag != "") {
 			t.Errorf("attempt pass: %+v", c)
 		}
-		check(user, token, name, "pull,push", http.StatusForbidden)
+		if token == dest {
+			if c := check(user, token, name, "pull,push", http.StatusOK); c.Portal.Tag != tag {
+				t.Errorf("destination pass: %+v", c)
+			}
+		} else {
+			check(user, token, name, "pull,push", http.StatusForbidden)
+		}
 		check(user, token, other, "pull", http.StatusForbidden)
 		check(user, token, "t/pa/11111111111111111111", "pull", http.StatusForbidden)
 	}

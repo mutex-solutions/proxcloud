@@ -146,6 +146,14 @@ func (s Spec) sandboxMode() string {
 	return s.Sandbox.Placement
 }
 
+// sandboxDNS is the resolver list rendered on the sandbox machines in either placement.
+func (s Spec) sandboxDNS() []string {
+	if s.Sandbox != nil && len(s.Sandbox.DNS) > 0 {
+		return s.Sandbox.DNS
+	}
+	return s.Network.DNS
+}
+
 // sandboxGroups are the machines spec.sandbox places, as node groups: sandbox, and with separate sandbox-system.
 func (s Spec) sandboxGroups() []NodeGroup {
 	group := func(name string, m SandboxMachines) NodeGroup {

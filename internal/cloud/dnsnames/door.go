@@ -54,6 +54,9 @@ type Door struct {
 	// Unserved is a zone of the project that holds the name and is no way: the domain names other servers (Shows) than those of the zone
 	// (Servers), so no authority would see what is written there.
 	Unserved, Servers, Shows string
+	// Another provider covers the name. Even a probe needs the public delegation.
+	NeedsDelegation         bool
+	TokenZone, TokenServers string // closest delegation at or above the challenge name
 }
 
 // Look is how closely Doors looks.
@@ -335,9 +338,16 @@ func (e *Engine) askPublic(ctx context.Context, projectID string, asks []questio
 			wg.Go(func() {
 				turn <- struct{}{}
 				defer func() { <-turn }()
-				found, _, err := ask(limited, r, q.name, q.typ)
+				typ := q.typ
+				if typ == tokenNS {
+					typ = "NS"
+				}
+				found, at, err := ask(limited, r, q.name, typ)
 				if err != nil {
 					return
+				}
+				if q.typ == tokenNS && at != q.name {
+					found = nil // a CNAME target's servers are not a delegation here
 				}
 				mu.Lock()
 				defer mu.Unlock()

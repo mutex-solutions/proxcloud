@@ -13,6 +13,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/registry"
 )
 
 const (
@@ -43,8 +45,9 @@ func makes(repository string) int64 {
 
 // usage is a project on the volume, as a walk found it.
 type usage struct {
-	bytes   int64
-	entries int64
+	bytes     int64
+	entries   int64
+	templates map[string]int64 // template id to its share of bytes
 }
 
 // write is a request of a customer that stores something, while it runs.
@@ -90,8 +93,7 @@ type project struct {
 	places        chan struct{}        // one for each write that may run at once
 }
 
-// ledger knows what each project has on the volume. The volume has one directory per project (the first part of a
-// repository's name is the project's id).
+// ledger knows what each project has on the volume, in both <project>/ and t/<project>/.
 type ledger struct {
 	root    string
 	uploads int
@@ -194,14 +196,26 @@ func measure(root string) (map[string]usage, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]usage{}
+	paths := map[string][]string{}
 	for _, dir := range dirs {
-		if !dir.IsDir() || !projectDirRe.MatchString(dir.Name()) {
-			continue
+		id := dir.Name()
+		if dir.IsDir() && id != "t" && projectDirRe.MatchString(id) {
+			paths[id] = []string{id}
 		}
+	}
+	for _, dir := range dirs {
+		if dir.IsDir() && dir.Name() == "t" {
+			if err := templatePaths(root, paths); err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
+	out := map[string]usage{}
+	for id, names := range paths {
 		var u usage
 		seen := map[uint64]bool{}
-		err := filepath.WalkDir(filepath.Join(root, dir.Name()), func(_ string, d fs.DirEntry, err error) error {
+		count := func(_ string, d fs.DirEntry, err error) error {
 			var info fs.FileInfo
 			if err == nil {
 				info, err = d.Info()
@@ -223,13 +237,48 @@ func measure(root string) (map[string]usage, error) {
 				u.bytes += info.Size()
 			}
 			return nil
-		})
-		if err != nil {
-			return nil, err
 		}
-		out[dir.Name()] = u
+		for _, name := range names {
+			before := u.bytes
+			if err := filepath.WalkDir(filepath.Join(root, name), count); err != nil {
+				return nil, err
+			}
+			if name != id {
+				if u.templates == nil {
+					u.entries++ // t/<project>, shared by the template repositories
+					u.templates = map[string]int64{}
+				}
+				u.templates[filepath.Base(name)] = u.bytes - before
+			}
+		}
+		out[id] = u
 	}
 	return out, nil
+}
+
+// templatePaths adds the reserved tree after ordinary repositories, so shared inodes at most count once per project.
+func templatePaths(root string, paths map[string][]string) error {
+	projects, err := os.ReadDir(filepath.Join(root, "t"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	for _, dir := range projects {
+		if !dir.IsDir() {
+			continue
+		}
+		id := dir.Name()
+		repos, err := os.ReadDir(filepath.Join(root, "t", id))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		for _, repo := range repos {
+			name := "t/" + id + "/" + repo.Name()
+			if repo.IsDir() && registry.TemplateRepo(id, name) {
+				paths[id] = append(paths[id], name)
+			}
+		}
+	}
+	return nil
 }
 
 // volumeSpace is the size of the volume, what is free of it for a process that is not root, and the free share: of the
@@ -345,12 +394,12 @@ func (l *ledger) place(ctx context.Context, id string) (free func(), err error) 
 	}
 }
 
-// Usage is the answer of /usage. Projects has the bytes of each project's files at the last walk, for the page and the
-// bill; a project that is not there has none. The quota counts more: 16 KiB for each file and directory, and what came in
-// since. So a push can be refused while this number is still below the quota; the refusal names the one that counts.
+// Usage is the answer of /usage. Projects has the bytes of both trees at the last walk. Templates breaks out the
+// template portion, keyed by project and template id. The quota also counts 16 KiB per entry and recent writes.
 type Usage struct {
-	MeasuredAt time.Time        `json:"measuredAt"`
-	Projects   map[string]int64 `json:"projects"`
+	MeasuredAt time.Time                   `json:"measuredAt"`
+	Projects   map[string]int64            `json:"projects"`
+	Templates  map[string]map[string]int64 `json:"templates,omitempty"`
 	Volume     struct {
 		SizeBytes int64 `json:"sizeBytes"`
 		FreeBytes int64 `json:"freeBytes"`
@@ -369,6 +418,12 @@ func (l *ledger) usage() (u Usage, ok bool) {
 	for id, p := range l.projects {
 		if p.stored.entries > 0 {
 			u.Projects[id] = p.stored.bytes
+		}
+		if len(p.stored.templates) > 0 {
+			if u.Templates == nil {
+				u.Templates = make(map[string]map[string]int64)
+			}
+			u.Templates[id] = p.stored.templates // immutable after a walk
 		}
 	}
 	return u, !l.at.IsZero()
