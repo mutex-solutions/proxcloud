@@ -766,6 +766,14 @@ func (c *Client) DeleteCR(ctx context.Context, group, version, plural, ns, name 
 	return c.delete(ctx, crPath(group, version, plural, ns), name)
 }
 
+// DeleteCRRevision removes only the custom resource version whose ownership the caller checked.
+func (c *Client) DeleteCRRevision(ctx context.Context, group, version, plural, ns, name, revision string) error {
+	if revision == "" {
+		return errors.New("delete custom resource requires resourceVersion")
+	}
+	return c.deleteIf(ctx, crPath(group, version, plural, ns), name, map[string]any{"resourceVersion": revision})
+}
+
 // MergePatchCR applies a JSON merge patch to a namespaced custom resource and returns it.
 func (c *Client) MergePatchCR(ctx context.Context, group, version, plural, ns, name string, patch map[string]any) (map[string]any, error) {
 	return c.do(ctx, http.MethodPatch, crPath(group, version, plural, ns)+"/"+name, nil, patch, "application/merge-patch+json")
@@ -952,7 +960,7 @@ func (c *Client) DeleteCoreUID(ctx context.Context, plural, ns, name, uid string
 	if uid == "" {
 		return errors.New("delete core requires UID")
 	}
-	return c.deleteCoreIf(ctx, plural, ns, name, map[string]any{"uid": uid})
+	return c.deleteIf(ctx, corePath(plural, ns), name, map[string]any{"uid": uid})
 }
 
 // DeleteCoreRevision deletes the object only as it was read: after any change since then the answer is a 409 (Conflict).
@@ -960,11 +968,11 @@ func (c *Client) DeleteCoreRevision(ctx context.Context, plural, ns, name, revis
 	if revision == "" {
 		return errors.New("delete core requires resourceVersion")
 	}
-	return c.deleteCoreIf(ctx, plural, ns, name, map[string]any{"resourceVersion": revision})
+	return c.deleteIf(ctx, corePath(plural, ns), name, map[string]any{"resourceVersion": revision})
 }
 
-func (c *Client) deleteCoreIf(ctx context.Context, plural, ns, name string, preconditions map[string]any) error {
-	_, err := c.do(ctx, http.MethodDelete, corePath(plural, ns)+"/"+url.PathEscape(name), nil, map[string]any{"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": preconditions}, "")
+func (c *Client) deleteIf(ctx context.Context, path, name string, preconditions map[string]any) error {
+	_, err := c.do(ctx, http.MethodDelete, path+"/"+url.PathEscape(name), nil, map[string]any{"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": preconditions}, "")
 	if NotFound(err) {
 		return nil
 	}

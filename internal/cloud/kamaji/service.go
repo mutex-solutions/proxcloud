@@ -73,6 +73,8 @@ type Service struct {
 	// ProjectEnabled says, on a fresh read, whether a project is enabled. Only then does settleAutoscale start an
 	// autoscaler again that a suspension paused (PauseAutoscalers). Nil: it never does.
 	ProjectEnabled func(ctx context.Context, projectID string) (bool, error)
+	// WorkerProxmox opens the recorded Proxmox provider to check a worker replacement. Nil: tools without Proxmox access.
+	WorkerProxmox func(ctx context.Context, computeID string) (*pve.Service, error)
 }
 
 const (

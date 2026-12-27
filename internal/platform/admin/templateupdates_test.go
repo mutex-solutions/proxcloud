@@ -12,8 +12,10 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 	"github.com/mutex-solutions/proxcloud/internal/templateupdates"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -152,12 +154,68 @@ func TestTemplateUpdatesRoleKeys(t *testing.T) {
 	}
 }
 
-// Without a GitHub integration the page says so (409) instead of listing anonymously.
-func TestTemplateUpdatesRequiresIntegration(t *testing.T) {
+func TestPGPlatformImagePreflight(t *testing.T) {
+	ctx := t.Context()
+	db := templateUpdatesDB(t)
+	in := &platformlife.Installation{ServiceID: "provider"}
+	in.Spec.Seed.Mode, in.Spec.Seed.Node = platformlife.SeedVM, "node1"
+	if err := db.C(externalServiceCollection).Upsert(ctx, in.ServiceID, &externalservice.ExternalService{}); err != nil {
+		t.Fatal(err)
+	}
+	unreadable := errors.New("cannot read integrations")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":[]}`)
+	}))
+	defer srv.Close()
+	h := &Handler{
+		esSvc:    externalservice.NewService(externalservice.NewRepo(db), nil),
+		platform: platformlife.NewStore(db, nil),
+		pveFor: func(*externalservice.ExternalService) (*pve.Service, error) {
+			return pve.NewService(pve.Config{APIURL: srv.URL, TokenID: "t", Secret: "s"}, in.ServiceID, "")
+		},
+		githubCountFn: func(context.Context) (int64, error) { return 0, unreadable },
+	}
+	h.SetTemplateUpdates(&templateupdates.Service{VMEnabled: true, Receipts: templateupdates.PGReceipts{DB: db},
+		Token: func(context.Context) (string, string, error) { return "", "", nil }})
+	h.SetPlatformRuns(durablejobs.New(db))
+	if err := h.platform.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.platformJobs.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.platform.Create(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.PlatformPreflight(ctx, in); !errors.Is(err, unreadable) {
+		t.Fatalf("an unreadable integration must not enable public mode: %v", err)
+	}
+
+	// POST runs can bypass the Check button. No catalog means no public seed.
+	r := chi.NewRouter()
+	r.Route("/admin", h.routePlatform)
+	start := func() *httptest.ResponseRecorder {
+		return tuDo(r, "POST", "/admin/platform/installations/"+in.ID+"/runs", `{"kind":"apply"}`, &httpx.RequestContext{SigV4KeyID: "pk"})
+	}
+	h.githubCountFn = func(context.Context) (int64, error) { return 0, nil }
+	if w := start(); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"code":"preflight_failed"`) || !strings.Contains(w.Body.String(), "verified catalog") {
+		t.Fatalf("missing seed: %d %s", w.Code, w.Body.String())
+	}
+	if run, err := h.platform.ActiveRun(ctx, in.ID); err != nil || run != nil {
+		t.Fatalf("queued without a seed: %+v, %v", run, err)
+	}
+	h.githubCountFn = func(context.Context) (int64, error) { return 1, nil }
+	if w := start(); w.Code != http.StatusAccepted {
+		t.Fatalf("saved integration should not need a catalog: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// No verified catalog and no integration: never fall back to unsigned tag discovery.
+func TestTemplateUpdatesRequiresCatalogOrIntegration(t *testing.T) {
 	h := &Handler{adminIssuer: "operator-realm"}
 	h.SetTemplateUpdates(&templateupdates.Service{Token: func(context.Context) (string, string, error) { return "", "", nil }})
 	w := tuDo(tuRouter(h), "GET", "/admin/template-updates", "", &httpx.RequestContext{SigV4KeyID: "pk"})
-	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "GitHub integration") {
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "GitHub integration") || !strings.Contains(w.Body.String(), "verified catalog") {
 		t.Fatalf("no integration: %d %s", w.Code, w.Body.String())
 	}
 }

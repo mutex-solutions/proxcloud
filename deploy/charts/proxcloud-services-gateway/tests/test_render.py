@@ -232,6 +232,25 @@ class GatewayTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, tls)
             self.assertIn("schema", result.stderr)
 
+    def test_existing_issuer(self):
+        for kind in ("Issuer", "ClusterIssuer"):
+            ref = {"name": "true", "kind": kind}
+            docs = render(dict(VALUES, tls={"mode": "issuer", "issuerRef": ref}))
+            cert, = [d for d in docs if d["kind"] in ("Certificate", "Issuer", "ClusterIssuer", "Secret")]
+            self.assertEqual(cert["metadata"]["name"], "s3-gateway")
+            self.assertEqual(cert["spec"]["secretName"], VALUES["tlsSecretName"])
+            self.assertEqual(cert["spec"]["dnsNames"], [VALUES["s3"]["hostname"]])
+            self.assertEqual(cert["spec"]["issuerRef"], {**ref, "group": "cert-manager.io"})
+        invalid = [None, {"name": "site"}, {"kind": "Issuer"}, {**ref, "name": "Not/Valid"}, {**ref, "name": "a" * 254},
+                   {**ref, "kind": "Other"}, {**ref, "namespace": "other"}, {"kind": "Issuer", "name": "s3-acme"}]
+        cases = [{"mode": "issuer", "issuerRef": bad} for bad in invalid]
+        cases.append({"mode": "issuer", "issuerRef": ref, "acmeEmail": "ops@example.invalid"})
+        cases.append({"mode": "upload", "issuerRef": ref})
+        for tls in cases:
+            result = helm("template", "sample", values=dict(VALUES, tls=tls))
+            self.assertNotEqual(result.returncode, 0, tls)
+            self.assertIn("schema", result.stderr)
+
     def test_reload_sidecar(self):
         pod = self.objects["Deployment"]["spec"]["template"]["spec"]
         self.assertTrue(pod["shareProcessNamespace"])

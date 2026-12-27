@@ -70,7 +70,8 @@
           "type": "string",
           "enum": [
             "acme-dns-cloudflare",
-            "upload"
+            "upload",
+            "issuer"
           ]
         },
         "secretName": {
@@ -86,6 +87,66 @@
           "type": "string",
           "maxLength": 253,
           "pattern": "^https://[^\\s\"]+$"
+        },
+        "issuerRef": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "Issuer",
+                "ClusterIssuer"
+              ]
+            },
+            "name": {
+              "type": "string",
+              "maxLength": 253,
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+            }
+          },
+          "not": {
+            "properties": {
+              "kind": {
+                "const": "Issuer"
+              },
+              "name": {
+                "enum": [
+                  "registry-acme"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "mode": {
+            "const": "issuer"
+          }
+        },
+        "required": [
+          "mode"
+        ]
+      },
+      "then": {
+        "required": [
+          "issuerRef"
+        ],
+        "properties": {
+          "acmeEmail": {
+            "const": ""
+          }
+        }
+      },
+      "else": {
+        "not": {
+          "required": [
+            "issuerRef"
+          ]
         }
       }
     },

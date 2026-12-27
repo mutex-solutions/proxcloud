@@ -32,8 +32,8 @@ func TestOffered(t *testing.T) {
 	if !es.Offered("compute") || es.ServiceEnabledInRegion("compute", "r") {
 		t.Fatal("reading and creation are independent")
 	}
-	if es.Offered("server-import") {
-		t.Fatal("customer disks on by default")
+	if es.Offered("server-import") || !es.CanSetOffer("server-import") || (&ExternalService{Config: map[string]any{"provider": "kamaji"}}).CanSetOffer("server-import") {
+		t.Fatal("customer disks must be opt-in on Proxmox only")
 	}
 	migration := map[string]any{"toolISO": "tools.iso"}
 	es.Config["migration"] = migration

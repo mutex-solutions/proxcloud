@@ -34,6 +34,7 @@ type Migration = {
       nics: { name: string; addresses: string[] }[]
     }
   }
+  customer?: { rowId: string }
   target?: { name: string; flavorId: string; networkId: string; start?: boolean }
   address?: { ip: string; prefix: number }
 }
@@ -66,7 +67,7 @@ function inactiveReason(m?: Migration) {
 }
 
 function canGoLive(m: Migration) {
-  return m.state === "ready" && !inactiveReason(m) && (!m.repair.network || inStaticPool(m.repair.network))
+  return !m.customer && m.state === "ready" && !inactiveReason(m) && (!m.repair.network || inStaticPool(m.repair.network))
 }
 
 // MigrationAction accepts an in-flight cancellation. Once idle, an unresolved task needs a known task ID.
@@ -95,6 +96,7 @@ function Details({ copy: m }: { copy: Migration }) {
         <Alert variant="destructive"><AlertDescription>
           {m.serverId || task.action === "start" ? "The VM may be running. Keep the original off. Check the VM, the start task and both pools in Proxmox before intervening."
             : !canCancel(m) ? "The task ID is missing. Check the task and VM in Proxmox. Do not remove the disks or start another copy."
+            : m.customer ? "Check the staged VM before cancelling. The customer can submit a new server request."
             : m.wasReady ? "Check the VM identity, disks and pool before cancelling. A copy that reached ready cannot be retried."
             : "Check the task, VM and source files. Retry makes a fresh copy with the original file fingerprints and repair CD digest. If you re-exported a disk or need different settings, cancel and start a new copy."}
         </AlertDescription></Alert>
@@ -356,7 +358,7 @@ export default function MigrationPage() {
             <Details copy={detail} />
             {write && <DialogFooter>
               {canCancel(detail) && <Button variant="destructive" disabled={busy} onClick={() => remove(detail, "cancel")}>Cancel</Button>}
-              {canCancel(detail) && detail.state === "attention" && !detail.wasReady && <Button disabled={busy} onClick={() => remove(detail, "retry")}>Retry</Button>}
+              {!detail.customer && canCancel(detail) && detail.state === "attention" && !detail.wasReady && <Button disabled={busy} onClick={() => remove(detail, "retry")}>Retry</Button>}
               {canGoLive(detail) && <Button disabled={busy || checking} onClick={() => show({ kind: "live", copies: [detail] })}>Go live</Button>}
             </DialogFooter>}
           </>}

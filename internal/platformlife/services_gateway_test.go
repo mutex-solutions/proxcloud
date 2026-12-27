@@ -151,7 +151,8 @@ func TestServicesGatewayMoveChangesOnlyTheConfig(t *testing.T) {
 			was, is := byKindName(t, helm, pinnedChart(t, o.Chart), c.Name, c.Namespace, values), byKindName(t, helm, local, c.Name, c.Namespace, values)
 			config, deployment := "ConfigMap/gateway-"+c.Name, "Deployment/gateway-"+c.Name
 			want := []string{config, deployment}
-			if strings.Contains(string(tree), "\nversion: "+o.Chart.Version+"\n") {
+			// 0.5.0 only adds tls.mode issuer to 0.4.2: with the settings here it renders the same.
+			if o.Chart.Version == "0.4.2" || strings.Contains(string(tree), "\nversion: "+o.Chart.Version+"\n") {
 				want = nil
 			}
 			if diff := differing(was, is); !slices.Equal(diff, want) || len(is) != len(was) {

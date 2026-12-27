@@ -1326,6 +1326,18 @@ func KamajiFactory(esSvc *externalservice.Service, shares shareRowFinder, pveFor
 			return nil, err
 		}
 		ks.AppLock = appLock
+		if pveFor != nil {
+			ks.WorkerProxmox = func(ctx context.Context, computeID string) (*pve.Service, error) {
+				compute, err := esSvc.Get(ctx, computeID)
+				if err != nil {
+					return nil, err
+				}
+				if !compute.IsProxmox() {
+					return nil, fmt.Errorf("the recorded worker provider is not Proxmox")
+				}
+				return pveFor(compute)
+			}
+		}
 		gone := KamajiReleaseCluster(esSvc, shares, pveFor, ips, cfg.Defaults.Shared != nil, release)
 		if lb != nil {
 			infra := gone

@@ -807,6 +807,24 @@ func (h *Handler) importedTemplates(ctx context.Context, serviceID string) (func
 	}, nil
 }
 
+func (h *Handler) setImageChecks(ctx context.Context, pf *platformlife.Preflight) error {
+	n, err := h.githubCount(ctx)
+	if err != nil {
+		return err
+	}
+	pf.GitHub = n > 0
+	if svc := h.templateUpdates; svc != nil {
+		pf.TemplateUpdatesVM = svc.VMEnabled
+		pf.Imports = platformlife.TemplateUpdates{Service: svc}
+		pf.CheckPublicVM = svc.CheckPublicVM
+		pf.Blocked = func(ctx context.Context, digest string) (bool, error) {
+			b, err := svc.Receipts.Blocked(ctx, digest)
+			return b != nil, err
+		}
+	}
+	return nil
+}
+
 // PlatformPreflight runs the read-only checks of an installation against its provider; a run's first stage calls it.
 func (h *Handler) PlatformPreflight(ctx context.Context, in *platformlife.Installation) ([]platformlife.Check, error) {
 	if h.esSvc == nil {
@@ -831,8 +849,7 @@ func (h *Handler) PlatformPreflight(ctx context.Context, in *platformlife.Instal
 		sec = &platformlife.Secrets{}
 	}
 	pf := platformlife.Preflight{Installation: in, Site: platformlife.SiteOf(es), Allow: es.PVESandboxEndpoints(), Certificates: sec.Certificates, StoreACME: sec.StoreACME, Registry: sec.Registry,
-		Portal: portal, ProviderDisabled: es.IsDisabled(),
-		TemplateUpdatesVM: h.templateUpdates != nil && h.templateUpdates.VMEnabled, SchedulerOff: !h.jobsScheduler}
+		Portal: portal, ProviderDisabled: es.IsDisabled(), SchedulerOff: !h.jobsScheduler}
 	pf.MintStores, pf.MintZones = platformlife.MintScopeOf(es)
 	if in.Status.Seed != nil && len(in.Status.Clusters) > 0 {
 		pf.Seed, pf.Workload = platformlife.RollClients(ctx, in, sec)
@@ -843,15 +860,8 @@ func (h *Handler) PlatformPreflight(ctx context.Context, in *platformlife.Instal
 	if pf.CSI, err = platformlife.TokenClient(es, sec.CSI); err != nil {
 		return nil, err
 	}
-	if n, err := h.githubCount(ctx); err == nil {
-		pf.GitHub = n > 0
-	}
-	if h.templateUpdates != nil {
-		rec := h.templateUpdates.Receipts
-		pf.Blocked = func(ctx context.Context, digest string) (bool, error) {
-			b, err := rec.Blocked(ctx, digest)
-			return b != nil, err
-		}
+	if err := h.setImageChecks(ctx, &pf); err != nil {
+		return nil, err
 	}
 	checks := pf.Run(ctx)
 	if in.ObjectStoreBlocked() {
@@ -1106,10 +1116,29 @@ func (h *Handler) platformRunStart(w http.ResponseWriter, r *http.Request) {
 	}
 	backup := platformlife.SeedBackup{Taken: req.SeedBackupTaken}
 	var roll platformlife.RollRead
-	// The read of Proxmox is here, the decision in StartRun: only for an apply that would start such an upgrade (a
-	// Retry names no target), and not when the operator already answers for the backup.
 	if req.Kind == platformlife.RunApply {
-		if in, err := h.platform.Get(r.Context(), chi.URLParam(r, "id")); err == nil && in.Installed() {
+		in, err := h.platform.Get(r.Context(), chi.URLParam(r, "id"))
+		if platformStoreErr(w, err) {
+			return
+		}
+		// A direct apply can skip Check, and only the apply names an upgrade
+		// target. Do not queue it if a required public image is unavailable.
+		pf := platformlife.Preflight{Installation: in}
+		if httpx.WriteError(w, h.setImageChecks(r.Context(), &pf)) {
+			return
+		}
+		if pf.TemplateUpdatesVM && !pf.GitHub {
+			pf.Portal = h.platformPortal(r.Context(), in)
+			problems, err := pf.ImageProblems(r.Context(), req.TargetBOM)
+			if platformStoreErr(w, err) {
+				return
+			}
+			if len(problems) > 0 {
+				platformErr(w, http.StatusConflict, platformlife.CodePreflightFailed, strings.Join(problems, "\n"), nil)
+				return
+			}
+		}
+		if in.Installed() {
 			plan, err := platformlife.PlanFor(in, req.TargetBOM)
 			if up := plan.Upgrade; err == nil && up != nil {
 				portal := h.platformPortal(r.Context(), in)
