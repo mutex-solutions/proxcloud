@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -55,7 +56,11 @@ type platform struct {
 	registers []map[string]any
 	offs      []string // the installations whose sandbox provider a run marked as having no placement
 	disabled  int
-	conflict  error
+	// disabledOnly are the kinds the last of those calls named, which it answers as the ids; none: all of them. gone are the
+	// ends of data a run told of, each the ids of the call (Runner.DataGone).
+	disabledOnly []string
+	gone         [][]string
+	conflict     error
 	// sbx is the API of the separate sandbox cluster pc-sandbox (sandboxPlatform); sites are the writes of the run to
 	// the Proxmox provider's sandbox settings, in order, and siteErr what the next one answers.
 	sbx     *fakeSeed
@@ -106,7 +111,19 @@ func newPlatform(t *testing.T, kind string) *platform {
 		p.registers = append(p.registers, body)
 		return "svc-" + str(body, "config", "provider"), nil
 	}
-	p.r.Disable = func(context.Context, string) error { p.disabled++; return nil }
+	p.r.Disable = func(_ context.Context, _ *Installation, _ *Secrets, only ...string) (map[string]string, error) {
+		p.disabled++
+		p.disabledOnly = only
+		took := map[string]string{}
+		for _, id := range only {
+			took[id] = "revision"
+		}
+		return took, nil
+	}
+	p.r.DataGone = func(_ context.Context, _ string, _ time.Time, took map[string]string) error {
+		p.gone = append(p.gone, slices.Sorted(maps.Keys(took)))
+		return nil
+	}
 	p.r.SandboxOff = func(_ context.Context, id string, _ time.Time) error { p.offs = append(p.offs, id); return nil }
 	p.r.SandboxSite = func(_ context.Context, _ *Installation, s *SandboxSite) error {
 		if p.siteErr != nil {
@@ -1440,8 +1457,7 @@ func TestAdoptProvider(t *testing.T) {
 		dig(row, "config", "namespacePlacement") == nil {
 		t.Fatalf("owned keys not rewritten: %v", row["config"])
 	}
-	// A Remove disables the row and notes the status it had; the next install's stage 10 gives that status back. The row
-	// above, disabled by the operator, stayed disabled.
+	// A Remove disables the row and notes the status it had; the next install's stage 10 gives that status back.
 	removed := map[string]any{"_id": "svc-5", "name": "lab Kubernetes", "status": "ACTIVE", "config": map[string]any{"provider": "kamaji", ProviderMarker: inID}}
 	if !DisableProvider(removed) || DisableProvider(removed) || str(removed, "status") != "DISABLED" {
 		t.Fatalf("disable: %v", removed)
@@ -1449,8 +1465,25 @@ func TestAdoptProvider(t *testing.T) {
 	if row, err := AdoptProvider([]map[string]any{removed}, body); err != nil || str(row, "status") != "ACTIVE" || dig(row, "config", providerStatusBefore) != nil {
 		t.Fatalf("a row disabled by a Remove: %v %v", row, err)
 	}
-	if DisableProvider(mine) {
-		t.Fatal("a row that is disabled already was marked as disabled by the Remove")
+	// The row above, disabled by the operator, is noted too, and the next install leaves it disabled.
+	if !DisableProvider(mine) || DisableProvider(mine) || str(mine, "config", providerStatusBefore) != "DISABLED" {
+		t.Fatalf("a row that was disabled before the Remove: %v", mine)
+	}
+	if row, err := AdoptProvider([]map[string]any{mine}, body); err != nil || str(row, "status") != "DISABLED" || dig(row, "config", providerStatusBefore) != nil {
+		t.Fatalf("a row that was disabled before the Remove: %v %v", row, err)
+	}
+	// One at which the operator's own cluster answers is not taken over: his connection would be lost. Under another name it
+	// stands beside the new one.
+	own := map[string]any{"_id": "svc-6", "name": "lab Kubernetes", "status": "PUBLIC", "config": map[string]any{"provider": "kamaji", ProviderMarker: inID, providerStatusBefore: "PUBLIC"}}
+	if ReplacedProvider(own); OwnsProvider(own, inID) || dig(own, "config", providerStatusBefore) != nil {
+		t.Fatalf("a row that the operator pointed at a cluster of his own: %v", own)
+	}
+	if _, err := AdoptProvider([]map[string]any{own}, body); !errors.Is(err, ErrProviderConflict) {
+		t.Fatalf("the operator's own cluster under the name: %v", err)
+	}
+	own["name"] = "mine"
+	if row, err := AdoptProvider([]map[string]any{own}, body); row != nil || err != nil {
+		t.Fatalf("the operator's own cluster: %v %v", row, err)
 	}
 	other["name"] = "lab Kubernetes"
 	if _, err := AdoptProvider([]map[string]any{other}, body); !errors.Is(err, ErrProviderConflict) {

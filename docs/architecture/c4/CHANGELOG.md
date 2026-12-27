@@ -4,6 +4,1227 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-12-27: PRs #1447 and #1457, the services gateway in v0.18.1
+
+**What changed**
+
+- The platform BOM pins `proxcloud-services-gateway` 0.4.2. Where object storage runs, the upgrade from 0.18.0
+  replaces the two gateway pods one at a time. Both stores keep running.
+
+**Why**
+
+- A store could leave a single-object GET or HEAD unanswered. The gateway now tries once more after 12 seconds
+  without a first byte. It never repeats a write.
+
+**Diagrams updated:** none (the description under C2d in [c2-containers.md](c2-containers.md) changed).
+
+## 2026-12-25: the bills end with what a Remove deleted
+
+**What changed**
+
+- Component "Platform runs": the write in which a Remove wipes its record, and the one that drops the records of switched-off object storage,
+  end the customers' rows of the providers that the run took (the ids and connection revisions returned by `Runner.Disable`) and mark each provider with the time
+  (`config.platformDataGoneAt`; `Runner.DataGone`, `admin.Handler.PlatformDataGone`). The next install takes the mark away.
+- Components "Teardown", "syncjob" and "Container registry": a provider with the mark is not asked (`ExternalService.DataGoneSince`).
+  Cleanup, registry metering, bucket sync and bucket creation check the mark and connection under the provider lock before writing billing rows.
+  A bucket refresh updates only the row it read, never another bucket of the same name.
+- Provider saves keep the current status and marks. They cannot reopen or repoint a store or registry during removal.
+  A save keeps backup settings changed by a concurrent run and refuses a conflicting edit.
+- A run takes only the providers that still have the connection stage register gave them (`Installation.GaveConnection`). Another one
+  is the operator's from then on (`config.platformReplaced`, `platformlife.OwnsProvider`): no run disables it, ends its rows or adopts it.
+  An address alone never identifies a store or registry. After an old Remove erased the keys, the operator can confirm the loss
+  or keep the provider and its charges (`POST …/removed-provider/{serviceId}`). A sandbox provider is disabled
+  on the first Remove, but not if the operator switched it on again after the seed credential was wiped.
+- An approved apply can identify a store by its root key after an earlier switch-off dropped its records without ending the bills.
+
+**Why**
+
+- Nothing told an outage from the end of a store. The jobs keep the last size when a registry or a store does not answer,
+  so projects went on paying for data that a Remove had deleted, and could not be deleted themselves. What a run deleted is known
+  to the run alone, and only at its end.
+
+**Diagrams updated:** none (docs/architecture/c4/c3-components.md, rows "Platform runs" and "Teardown")
+
+## 2026-12-26: The object stores of a platform have a place for temporary files
+
+**What changed**
+- Platform BOM: the two object stores can have `tmpDir` (`bom.go`), which their pods get as `TMPDIR`
+  (`objectstore_run.go`: `storeChartValues`). It is `/data/.rustfs.sys/tmp`, on the data volume. The plan has the row
+  `objectstore.tmpDir` (`plan.go`) where a run has begun to install the stores (`sandbox_functions.go`: `featureRows`).
+
+**Why**
+- RustFS reads its saved count of a large bucket through a temporary file. The pods have a read-only root and no
+  `/tmp`, so the sizes of all buckets stayed at an old count: too small after uploads, too large after deletions, and
+  bills with them.
+- The directory is one that RustFS makes at each start. An `emptyDir` would hold up a drain of the machine by hand,
+  and with a size limit it could have the pod evicted.
+- It comes with the BOM, because it restarts the stores: an update of the portal must not.
+
+**Diagrams updated:** none; no container, edge or protocol changes.
+
+## 2026-12-26: the portal deletes the operator's object of a deleted database
+
+**What changed:**
+
+- Component "DBaaS" (`dbaas/service.go`, `deleteEngineObject`): after the Application, a delete also deletes the object that the operator
+  runs the database from, `clusters.postgresql.cnpg.io` or `mariadbs.k8s.mariadb.com`. The orphan sweep does it again while the
+  Application is still being deleted, but only when the marker Secret, read again, says that the portal was asked, and only the object
+  that this Application made. A failure is a line in the log, and the delete goes on.
+- The orphan sweep (`podLeft`) keeps the marker, the backup credentials and the project's namespace while a pod of the database is left, and
+  counts it as pending, so the teardown of the project waits.
+- A new right for the Database provider: `delete` on these two objects (platform chart 0.1.9, `deploy/dbaas-cluster/rbac.yaml`). Until now
+  it only read them.
+
+**Why:** ArgoCD deletes the objects of the highest sync wave first and waits for them. Those are the customer's logical databases, users and
+grants, and their finalizers wait for a server that takes the change. A database that was not ready was therefore never removed, nor was a
+PostgreSQL database with a client connected to such a logical database. Both operators drop these finalizers once their own object is gone.
+Another order of the sync waves would not do: the operators' webhooks refuse a user of a database that does not exist yet.
+
+The Application can now be gone before the last pod. PostgreSQL still archives then, and a namespace that is deleted while a pod on a lost
+machine holds it takes no new database until that machine is back.
+
+**Diagrams updated:** none (docs/architecture/c4/c3-components.md, row "DBaaS")
+
+## 2026-12-26: a load balancer pair is looked at again after the start of its VM (no new element)
+
+**What changed**
+- `lbRetry`, the retries of a change that waits, also follow an apply that started the stopped VM of a tenant's pair or got no answer
+  from one of its guests, and an apply of the certificate loop that started such a VM (`Handler.lbApplyAgain`).
+  For a tenant's load balancer they end when it is `ACTIVE` with nothing waiting, or after six tries. A change that comes
+  meanwhile and has to wait begins the six tries anew.
+
+**Why**
+- The pair read `DEGRADED` until the services sync after the one that had started the VM, long after the VM was back.
+
+**Diagrams updated:** none; `c4-code.md`, the rows of `lbApplyPair` and `DeliverCertificates`.
+
+## 2026-12-26: a managed-services platform sells the engines its settings name
+
+**What changed**
+- Component "Platform installations": `spec.databases.offer` beside `engines`. Stage `register` writes the entry of each engine in
+  `engines` into the catalog of the databases provider when there is none, and its `closed` each time. The plan route reads that provider and the
+  price rules for the row `databases.<engine>`, and the Check the price rules for the row `database-price`.
+- An engine is on sale only while the BOM pins a database chart it is sold with (MariaDB: 0.7.0). The pin alone decides, so a BOM with
+  the operator and an older chart stays valid.
+- A save of a provider keeps the stored `closed` of an engine when it does not change it, because a run writes it too. On a platform's
+  provider it also keeps the entry of an engine whose operator a run installed (`status.databaseEngines`) and the chart when it does not change it, and it is refused when it would sell an engine on a
+  chart from before the one it is sold with.
+- A Remove closes the engines whose operator goes with the cluster.
+
+**Why**
+- To install an operator and to sell its engine are two decisions: an upgrade must not start to sell anything, and an engine must be able
+  to go off sale while its databases go on.
+
+**Diagrams updated:** none; `c3-components.md` (row "Platform installations")
+
+## 2026-12-26: the portal sets lifecycle rules on the backup buckets of the internal store
+
+**What changed**
+- Component "DBaaS" (`dbaas/backup_expiry.go`, `client/objectstore_rustfs_expiry.go`): the new maintenance job `backupExpiry` lists
+  the buckets of the platform's internal store at its admin address, with the root key, and gives every project's backup bucket a rule
+  that ends old versions after a day and one for the delete markers. It reads and writes the rules as text, because the S3
+  client drops what RustFS knows beyond S3, and rules set by hand must stay as they are. Where its own rule for old versions
+  belongs follows from those alone at every run, so it does not matter who was there first: of two rules the shorter wins.
+- The orphan sweep of deleted databases (`syncjob.SweepDatabases`) moved from the services sync to a maintenance job of its own,
+  `databaseSweep`. It adds a rule for the folder of a deleted database, with the day its retention is over. The marker
+  Secret notes that retention at the delete, is read again once the Application is gone, and is deleted only at the revision that was read.
+- S3 has no single step for reading and changing the rules, so every writer holds an advisory lock for the bucket
+  (`dbaascred.Repo.ExpireBackups`). Making a project's backup user sets no rule and does not wait for that lock.
+
+**Why**
+- The buckets are versioned and the backup tools delete without naming a version, so no backup that expired ever left the
+  store. The store's own rules need no job that remembers a date, and a rule that was set twice does no harm.
+- The job scheduler is off after an install, because it also charges. The upkeep of the store may not depend on it.
+
+**Diagrams updated:** none; `c2-containers.md` (row "Scheduler and durable workers"), `c3-components.md` (row "DBaaS")
+
+## 2026-12-26: registry tokens under the SSO guard, and shares of the DNS work
+
+**What changed**
+- The registry's token service asks the guard of organization SSO about the member of a token
+  (`sso.Service.GuardToken`). `registry_tokens` of a person are deleted with his `client_api_keys`, in the transaction
+  that turns enforcement on.
+- The DNS names engine has places for two groups, zones on PowerDNS servers and what is in the internet, and the last
+  free place of each is for a project that has none. A proof in the site's zone counts for its project, and work that
+  calls servers of both groups has three places. Up to eight lock connections per replica, before four.
+- A proof locks its owner and the zone of its own name, no longer every zone in which its certificate has a value.
+- The engine's sweep is two maintenance jobs, `dnsNames` and `dnsNamesPowerDNS`, each with a lock and 500 names of its own.
+- `POST /project/{id}/dns-lookup` calls the public resolvers only, no longer those of the DNS provider.
+- The provider's connection test calls its resolvers, TCP port 53.
+- `dns_lookup` has a second count per project, for checks of certificate names.
+
+**Why**
+- A registry token acts as its member, so what ends his API tokens has to end it.
+- One project with many changes, or one server that hangs, kept the others from their zones.
+- A resolver of the operator's network answers with names and addresses that no customer should read.
+
+**Diagrams updated:** c3-components.md (rows "DNS names" and "Container registry, token service")
+
+## 2026-12-26: the public image registries are drawn as implemented
+
+**What changed**
+- Public image registries (docker.io, ghcr.io, quay.io): Planned -> Implemented in the context diagram. The table said so already.
+
+**Why**
+- The job `functionFollow` reads the digests of followed tags there. The change that brought it left the box dashed.
+
+**Diagrams updated:** c1-context.md
+
+## 2026-12-25: a MariaDB replica is made again from the backup store
+
+**What changed**
+- Chart `database-cluster` 0.7.0: for a MariaDB with several instances and backups, mariadb-operator repairs a replica that
+  cannot follow the primary. It takes a backup of another instance into the project's bucket, empties the replica's volume and
+  restores that backup there. Until now nothing repaired it.
+- The jobs of a backup, a restore and such a repair have a limit on the system disk of the database machine
+  (`mariadb.stagingGi`, from `config.database.mariadbStagingGi`), and the scheduler lets one run after the other.
+- The job of a restore asks for the CPU and memory of the new database, because its volume stays on the machine where that job runs.
+- A platform run writes `config.database.mariadbStagingGi`, half of the disk of the `dbaas` machines, to the databases provider of
+  a platform that runs MariaDB, and `mariadbStagingGiByRun` beside it, by which the next run knows its own figure from one set by hand
+  (`adoptStaging` in `internal/platformlife/databases.go`). The run locks the row it adopts and reads it again (`PlatformRegister`), and a
+  save of the provider keeps what the row has then unless it is about the figure (`keepStaging`), so neither takes back what the other wrote.
+- The template for that backup is in the sync wave of the MariaDB (0), because a MariaDB with a broken replica is not ready
+  before the operator has it, and ArgoCD would wait for that.
+- The portal moves a MariaDB with several instances to 0.7.0 only from a fully applied 0.6.2 to 0.6.4: the new chart restarts it.
+  All instances must be ready and without a replication error, which it reads from the `MariaDB` object, also before backups are turned on there.
+- From the same object it reads the errors of the replicas, how old they are, and whether a repair has begun. In between it refuses every change that
+  restarts the database or grows its volumes (`holdForRepair` in `PatchDatabaseApp`, the one place all of them go through).
+
+**Why**
+- The primary's logs now expire where there are backups, so a replica that was away for long would never come back by itself.
+- The scheduler took a machine for the volume by a job that asked for nothing, and the database then had no room there.
+- A copy without a limit could fill the machine's disk and evict other customers' databases.
+
+**Diagrams updated:** none; `c3-components.md` (row "DBaaS")
+
+## 2026-12-25: certificates are proved through the names engine
+
+**What changed**
+- `dnsnames.Engine` got `Doors`, `Prove` and `Unprove` (`internal/cloud/dnsnames/door.go`): the ways of a certificate's proof to its name
+  that need no stored token. They are a zone of the project, a name the site gave to a server or a load balancer of the project, and a CNAME
+  record to the project's own label below the site zone.
+- `project.CertificateDNS` asks for a door before it takes a DNS token of the project, and `certDoor` says the same to the form. Both moved
+  to `internal/platform/project/cloud_cert_door.go`.
+- The site writes proofs in its own zone, as the project `site` with the owner `cert/<id>`.
+- A row of `dns_name` has `sentAt` and `sent`. One whose last write had no answer stays for five minutes although nobody wants it any more, and
+  on a server that takes whole sets (`dnsnames.WholeSets`) nothing else is written at its name meanwhile.
+- `acme.TXTWriter` got `Writer`: who writes a value is stored with the order (`txt.by`) before the write, and only that one takes it out.
+- `Doors` looks into the public DNS for the name servers of a zone too: a zone that its domain does not ask is no way.
+- Before an order the token of a zone at Cloudflare proves again that it may write (`certProveWriting`), unless it did minutes ago. A write that
+  Cloudflare refuses is noted on the token's row by whoever sent it (`Credentials.mayNotWrite`).
+- The save of a site zone looks under its lock whether proofs stand in the zone it gives up (`dnsnames.Proving`).
+- `acme.Engine.Site` gets the site's endings, so the weekly share of a project for names of the platform counts.
+
+**Why**
+- A customer's domain is often at a DNS host the portal cannot write to. One CNAME record, made once, covers all of them, and no
+  credential of the customer is stored.
+- The label is a digest of the project's id and the name instead of a random one in a table. A restored database cannot give it to somebody
+  else, and the record the customer made stays right.
+- Which way is open is asked again before each order and each value. An authority may skip its own look at a name that was proved lately, so
+  the portal's look alone keeps a certificate from a project that has the name no more.
+- An automatic name is a grant only by the row of the site and by who has that server now. A row that a project itself has at such a name says
+  only that it asked for it.
+- A process that is killed right after it sent a write leaves a value that arrives after the next one looked. The row was gone by then, and
+  nobody would have found the value. PowerDNS replaces whole sets, so there the late write also takes back an edit that was answered with yes.
+- One token of the site writes the proofs of all projects that use a CNAME record. The next order has to know that it lost the
+  right, whichever write found it out. Else each order asks the authority in vain, and the form says that nothing is to be done.
+- Without `txt.by` a token had to guess from missing rows whether a value was its own, and deleted a customer's record with the same text.
+
+**Diagrams updated:** c3-components.md (rows "DNS names" and "Certificate renewal"), c4-code.md
+
+## 2026-12-25: certificates can be revoked
+
+**What changed**
+- New component "Certificate revocation", `internal/platform/project/cloud_cert_revoke.go`, with `internal/acme/revoke.go`. No new table: the
+  receipt is `revocation` on the row of `certificateOrder`, and `revokeUpTo` and `revoked` are on the certificate.
+- The maintenance job `certificates` asks the authority to revoke, before it looks at what is due.
+- `POST .../certificates/{certId}/renew` takes `revokeOld`, `revokeNow` and `generation`.
+- `certContent` gives out no certificate that is known to be revoked. After a restore, or a stop of more than an hour, `certRenew` also holds
+  one that somebody asked to have revoked until its successor is there.
+- `acmeAccount` of a deleted project goes when none of its receipts is open (`certDropAccounts`), no longer always with the project.
+- ADR 0010 (`docs/adr/0010-one-certificate-store.md`) writes down the decision behind all of it: one certificate store.
+
+**Why**
+- The order's row has the certificate, which a revocation needs, and it stays when the certificate, its content or its project goes. A
+  receipt anywhere else would have to be carried over each of these.
+- The account that got a certificate signs the request to revoke it. Holding up the deletion of a project instead, until the authority
+  answers, would need an end to the wait, and with that end the revocation would be lost.
+- What still serves an old certificate is read from the hash each appliance runs, not from a list of old references: one more list is one
+  more thing that can be wrong. A load balancer that is not settled counts as serving anything.
+- Every certificate of before is revoked, not the last one alone. A place that is behind may have an older one, and a renewal that came a
+  moment before the click would else leave the leaked one valid.
+- The request names the generation it was made for, so one that comes twice orders and revokes no new certificate.
+- What is revoked is a field of the certificate too, and not read from the orders each time: the content is opened at every apply.
+
+**Diagrams updated:** c1-context.md (the authority), c3-components.md (rows "Certificate orders" and "Certificate revocation"), c4-code.md
+
+## 2026-12-25: the portal gets certificates and renews them
+
+**What changed**
+- New component "Certificate renewal", `internal/platform/project/cloud_cert_issue.go` and `cloud_cert_alarms.go`, with the
+  collections `certificateWatch` (one row) and `certificateAlarm`.
+- `cmd/api` runs the certificate orders (`acme.Engine.Run`) and drains them at a stop. New maintenance job `certificates`
+  (`RenewCertificates`, every minute), beside `certificatePlaces`, which delivers.
+- New external system: a certificate authority with ACME, Let's Encrypt or one the operator names. None after an install.
+- The Cloudflare DNS API is now also written to for the proofs of certificates, with a DNS token of the project.
+- `certContent` is the one way to a certificate's content for a load balancer and for any other place.
+- New calls `POST /project/{id}/certificates/check` and `POST .../certificates/{certId}/renew`; `acme` in the bodies of `POST` and
+  `PUT .../certificates`.
+
+**Why**
+- What is asked for and what the content was ordered as are two fields of the row, so a lost request, a stop and an order for names
+  nobody wants any more are all one comparison, and no state of "being converted" is needed for an upload.
+- An apply pushes the certificate of the database when an appliance serves another one. With a restored database that is an older
+  one, which may be revoked. A time in the database, written every minute, tells one that is more than an hour old without a
+  switch that somebody has to remember, and the authority knows what was revoked.
+- The hold sits where the content is opened, not in the loop: a listener that is saved is a second way to an appliance.
+- Whether a certificate may go out and whether another may be ordered are two questions. The authority is asked about the content of
+  now, whatever the row asks for next, and one it wants replaced at once stays held until its successor is there.
+- What the rows say of the places comes from the same old database, so an observation holds the time the portal was last away, and an
+  earlier one does not count.
+- An order ends in the transaction that deletes its certificate or changes what that asks for. The engine's lock comes first there, as
+  when it publishes (`certLocked`), and the lock of the project's certificates also covers the deletion of a DNS token they need.
+- How a name is proved is one function (`certDoor`) and one writer (`CertificateDNS`), so that further ways need no change of the
+  orders, the loop or the API.
+
+**Diagrams updated:** c1-context.md (the authority), c2-containers.md (maintenance jobs), c3-components.md (rows "Certificate
+orders" and "Certificate renewal"), c4-code.md
+
+## 2026-12-25: a clone goes past a volume that stands under a free VM ID (no new element)
+
+**What changed**
+- Proxmox client (`internal/cloud/pve/leftvolume.go`): `LeftVolume` knows a task that ended because a volume with the VM ID in
+  its name is on the storage already. `PassOver` proves that nothing of that try is under the ID any more and logs the volume;
+  `NextID` and the new `FreeVMID` then answer another number that Proxmox says is free, for an hour in this process.
+  `cloneRetry` (servers, load balancer appliances, rebuilds), images made from a server and imported ones go on under that
+  number, ten times at most (`PastLeftVolumes`).
+- A VM that a failed build, image, test or import made, and the holder VM of detached volumes, is removed with the disks its
+  config names only (`DeleteVMConfigDisks`), no longer with every volume of its ID. The delete of a server is as it was
+  (`DeleteVM`): it takes every volume of the server's ID along.
+- An image of a server looks before each clone whether the server is still the one it was asked for.
+- Managed platform (`internal/platformlife`): the seed records another VM ID for the same generation (`pastLeftVolume`), and the
+  tenant path test takes another one. The message of a machine that Cluster API's provider gave up on such a volume names it.
+- Template import and smoke test (`internal/templateupdates`): both take their VM ID from `FreeVMID`. The smoke test and the
+  tenant path test give a clone without a cloud-init drive one in a write of its own, before the rest of its settings.
+
+**Why**
+- `/cluster/nextid` reads the guests, not the storages. One cloud-init drive that a failed clone could not free ended every
+  create of the Proxmox cluster until somebody freed it. The volume can be somebody's disk, so it is reported, and a clone that meets it does not free it.
+
+**Diagrams updated:** `c4-code.md`, the sequence of a server create.
+
+## 2026-12-25: DNS zones that stay at Cloudflare
+
+**What changed**
+- New provider kind `dns-hosted` (`externalservice.IsHostedDNS`). A project connects a domain with its own DNS token: a `DNS_ZONE` row
+  with `data.zone.backend` `cloudflare` and the external id `<zone id>/<project id>`
+  (`internal/platform/project/cloud_zones_hosted.go`). Optional `config.siteZone` and `config.credentialId`: the site's own zone, opened
+  as the project id `site`.
+- `dnsnames.CloudflareZone` is the second backend of the names engine beside PowerDNS, for its own records and the customer's editor.
+- `Place.Reserved`: names at the site's zone are refused to every project, in `Ensure`, `AddTXT`, `PutBack` and `Edit`.
+- `Engine.Disconnect` takes the portal's values out one by one and lets the row go under the lock of the zone. The project's teardown
+  does the same, before its DNS tokens go.
+- The services sync refreshes the state of connected zones (`WithHostedZones`). It is no reconcile.
+
+**Why**
+- Most customers have their domain at a DNS host already. Moving it to write one record is a large step with its own risks, and a
+  site without a DNS server can offer names and certificates this way.
+- The zone rows belong to a provider, like every resource, so an operator switches the feature on, and attaching, regions and the menu
+  work as for PowerDNS. No provider, no change.
+- The id of the project is in the external id because two projects of one firm may connect one domain. The zone id is the key of the
+  lock and of the names, so a name still has one owner.
+- Cloudflare's API deletes by id and does a batch whole or not at all. A library that looks records up by name and type would take the
+  customer's own SRV values along.
+- Work under the lock of a zone looks the project's zones up again there. What found the zone before a disconnect, or before the site took a
+  name in it, does nothing by the old answer. For the second, all such work shares the lock `dns-site-names`, and the save of a site zone
+  takes it alone.
+- A row of `dns_name` keeps the ids of the records at Cloudflare. By its text alone a value that somebody deleted and added again would
+  count as the portal's, and go with the next release.
+
+**Diagrams updated:** c1-context.md (the Cloudflare row); c3-components.md (rows "DNS tokens" and "DNS names")
+
+## 2026-12-25: The Cluster API provider for Proxmox asks a machine's pool when it may not read the VM, and steps over a disk that a clone left
+
+**What changed**
+- `proxcloud-capmox` `v0.9.2-pc.4` (`deploy/capmox/patches/capmox-v0.9.2-delete-outside-pool.patch`) makes one more read when it deletes a
+  machine and Proxmox refuses the read of the VM (403): the members of the machine's pool, `GET /pools`, with the same token. The
+  pool answers and does not list the VM number: the machine is finished and no VM is touched. An answer that is not whole, or about
+  another pool, counts as none. A machine deleted before the provider had looked at its new VM waits a minute first; an annotation
+  on the ProxmoxMachine keeps the time. No new right: `ProxCloudCAPI` holds `Pool.Audit` on that pool already.
+- The same build (`deploy/capmox/patches/capmox-v0.9.2-clone-left-disk.patch`) clones a machine again when Proxmox ended the
+  clone because the cloud-init drive of its VM number was on the storage already, or because another VM got the number at the same
+  moment. Each clone that is made again takes a free number the machine has not failed with, and none takes 9999, the number of the CSI
+  volumes. One annotation on the ProxmoxMachine (`vm.capmox.cluster.x-k8s.io/clones`) keeps the failed numbers, the last text and the
+  time of the next clone, and the number of a clone before Proxmox is asked for it: one more write to the Kubernetes API for each
+  clone, two for one that Proxmox refuses. The controller makes no look for these writes alone, so it still asks less and less often
+  for a clone that is refused. One more read, `GET /cluster/nextid?vmid=`, which every token may do. The drive that was left is never
+  deleted.
+- The status sync calls a machine that had its node `node_not_ready`, not `vm_create_failed`, when the provider has given it up
+  (`internal/cloud/kamaji/progress.go`).
+
+**Why**
+- A customer's cluster has a token with rights on its project's pool only. When a worker's VM was deleted outside Cluster API and its
+  number went to a VM elsewhere, the provider could not tell the two apart, and the machine and its cluster stayed in
+  `Deleting` for ever. Membership of the pool is what makes a VM the project's everywhere else in the product.
+- A clone that times out on the lock of its storage can leave its cloud-init drive, whose name is made of the VM number alone.
+  Proxmox gives the lowest free number to the next VM, so another machine was given up for it hours later.
+- The provider stores a machine in three requests. When the one with the VM number was lost, it made a second clone under the same
+  number and lost count.
+
+**Diagrams updated:** none; `c2-containers.md` (text on `capmox.yml`).
+
+## 2026-12-25: MariaDB's operator on two machines, a new password that is checked
+
+**What changed:**
+
+- Component "Platform installations": with more than one `dbaas` machine the run renders mariadb-operator's controller and
+  webhook with two pods each, on different machines, with an election, a disruption budget and short tolerations
+  (`operatorPair` in `internal/platformlife/databases.go`). With one machine the render is what it was.
+- Component "Platform runs": between waves and machines an upgrade waits until each Deployment of MariaDB's operator has a pod that works, not all of them.
+- Component "DBaaS": `RESET_PASSWORD` and `RESET_USER_PASSWORD` of a MariaDB database make a `Connection` of mariadb-operator and
+  wait until its login with the new password worked (`dbaas/mariadb_password.go`); otherwise the old password is put back and
+  checked the same way. While a reset is open, the account's Secret carries the old password and the annotation `proxcloud.io/password-reset`
+  (which request has it, until when): another reset and `GET_CONNECTION_INFO` are refused, and the orphan sweep of the sync finishes one that was left. The
+  Secrets with passwords carry `k8s.mariadb.com/watch`. The provider's ClusterRole gets `list`, `create` and `patch` on
+  `connections` (platform chart 0.1.8).
+
+**Why:** the operator and its webhook ran once, beside the databases. A lost machine that held a primary and one of them left
+the database without a primary until it came back. A new password was handed out although the operator looked at the Secret
+again only after 10 hours; it reports no change of a password, and the portal cannot reach the database behind its address filter,
+so a login by the operator is the proof.
+
+**Diagrams updated:** none (docs/architecture/c4/c3-components.md, rows "DBaaS" and "Platform installations")
+
+## 2026-12-25: the platform BOM pins the charts of 0.18.0
+
+**What changed**
+- `deploy/platform/platform-bom.yaml`: `proxmox-kamaji-cluster` 0.3.2 for customer clusters, `database-cluster` 0.7.3, `proxcloud-platform` 0.1.9 and
+  `proxcloud-services-gateway` 0.4.0. The platform cluster stays on `proxmox-kamaji-cluster` 0.2.1.
+- `images.capmox` moves to `v0.9.2-pc.4`, also in `deploy/clusterctl` (image `v1.14.4-4`) and in the installer's `versions.yml`.
+- New optional component `registry` on the platform cluster (chart `proxcloud-registry` 0.1.0, feature `registry`, wave 4, group `system`, stateful), rendered only for an
+  installation with `spec.registry` enabled. The container registry is no longer planned: it can be switched on.
+- The customers' etcd requests CPU from this BOM on, so the upgrade from 0.17.x replaces its members (`etcd.cpu` in the plan).
+- The plan, stage 1 and stage 9 look for a machine with room for that request before a member joins or is replaced (`etcdRoom` in `internal/platformlife`).
+- `internal/cloud/kamajik8s` reads a list page by page. `NewPlatform`, the client of a platform run and its plan, takes up to 128 MiB of one, because that look reads the pods of
+  all namespaces. Every other client, those of customers' clusters among them, stops at 8 MiB: who administers a cluster decides how long its lists are.
+- **Bump all** moves no cluster with several API servers after one with a single API server that could not be moved.
+- The plan's effects and the page of the Kubernetes provider ask for a bump of all clusters afterwards.
+
+**Why**
+- New clusters request CPU and running ones do not until their platform update. Every API server that starts then takes the CPU from those without.
+
+**Diagrams updated:** `c2-containers.md`: section C2e (its boxes and edges are implemented), section C2d (the object storage gateway, which a platform run has installed since 0.16.0), the rows of the charts `proxcloud-platform`, `proxmox-kamaji-cluster` and `proxcloud-registry`.
+`c3-components.md`: the rows of the container registry and of the Kubernetes API client.
+
+## 2026-12-25: CI compares what the platform installs with upstream
+
+**What changed**
+- A new workflow, `bom-upstream.yml`, runs `.github/scripts/bom_upstream.py` every day on `main` and on the newest
+  release branch: the newest version of every third-party component of the platform BOM, the installer, our charts and
+  the Compose file, and a scan of their images. One job may write, and only one issue.
+- A release pull request runs the same steps in `test.yml` (job `bom-upstream`, in `test-gate`). A `v*` tag is refused
+  without a green run at its commit of the last 48 hours (`release_policy.py upstream`, in `docker.yml` and `helm.yml`).
+- `deploy/platform/upstream-holds.json` holds the dated reasons for what stays behind. It is not in any image.
+- CI now also reads GitHub's release lists and the upstream registries' tag lists, without a login. No container,
+  external system or trust boundary of an installed site changes.
+
+**Why**
+- `bom-verify.yml` proves that a pin is still served, not that it is current, and Dependabot does not read the BOM: a
+  fix that upstream had published could stay unseen through a release.
+
+**Diagrams updated:** c2-containers.md (CI row).
+
+## 2026-12-25: a restored MariaDB database starts, and a deleted one leaves no volumes
+
+**What changed:**
+
+- Component "DBaaS" (`dbaas/service.go`): the portal writes the root password of a new MariaDB database (`<id>-root`) before its
+  Application, for a restore the one of its source, read in the project's own namespace. The password secrets that can change
+  carry the label by which mariadb-operator follows a Secret.
+- `DeleteDatabase` notes the wish on the marker Secret before it deletes the Application. The orphan sweep deletes the volume claims of a
+  MariaDB database for that note alone; without it the claims, the secrets and the namespace stay. The marker also has the engine, and from the
+  delete on the Application of a MariaDB database, so that its backups can be restored until the sweep has removed the password.
+- ArgoCD deletes a MariaDB database in the background (the finalizer `…/background`, set at the delete), because the operator's
+  ClusterRoleBinding for several instances holds a foreground delete for ever.
+- The Application of a new MariaDB database notes with how many instances it was made. For older ones ArgoCD's history
+  and what is asked for now say whether a backup can start several.
+- No new right: `get` and `delete` on volume claims came with the rebuild of an instance (platform chart 0.1.6).
+
+**Why:** a physical backup brings the accounts of its source along, so a copy with a root password of its own never started.
+The operator keeps volumes for good, and a sweep that cannot tell a delete from a lost Application must not remove data.
+
+**Diagrams updated:** none (docs/architecture/c4/c3-components.md, row "DBaaS")
+
+## 2026-12-25: functions pull from the container registry of their project
+
+**What changed**
+- Component "Functions, portal side", new file `internal/platform/project/cloud_function_registry.go`: an image of the
+  project's own registry is deployed by the digest its tag names, pulled with a login derived for that one function, and
+  kept by a tag of the deployment's own.
+- New use of the relation from the portal to the container registry: it writes. A pass of the kind `portal` with `push`
+  puts the tag `proxcloud-<deployment id>` on an image that is there. No layer is sent.
+- The sandbox machines hold one more Secret for such a function, `<id>-platform-registry`. It pulls the images of its
+  project and ends with the function's record.
+- The job `registryUsage` also takes the tags of deployments away that failed or are no longer listed.
+- A settled deployment is brought in line with its function by one caller at a time, by a mark with an
+  expiry on the function's record (`finishingUntil`).
+
+**Why**
+- The registry deletes an image without a tag, and a customer's tag moves with the next push. Without a tag of its own a
+  rollback or a cold start could find its image gone.
+- The customer's credentials stay in a Secret of their own, so that the deployment that serves can start again while the
+  other one rolls out.
+
+**Diagrams updated:** none. c2-containers.md (trust boundaries), c3-components.md (row "Functions, portal side").
+
+## 2026-12-25: Release images get their tag last, once, and are attested
+
+**What changed**
+- `docker.yml` on a `v*` tag pushes each image under a tag of the run, signs all digests in the job `attest`, and sets
+  the release's tag in the job `tag-images` (`.github/scripts/release_images.py`), only on an attested image and never over
+  another one.
+- `helm.yml` attests the app chart. Every chart job checks the tagged commit, one pinned Helm release and, for the app
+  chart, the sha256 of the bundled charts before the registry login.
+- `sandbox-templates.yml` publishes from `main` or a release branch only, and its job `pin` holds the right to write to
+  the repository apart from the build.
+- The Proxmox token of the two template workflows is in the two steps that use it, and both run on `main` only.
+
+**Why**
+- A moved or replaced release image left no trace, and running the job of an old tag again replaced the images of that
+  release. A release that stopped half way must stay repairable by running its failed jobs again.
+
+**Diagrams updated:** `c2-containers.md` (C2c, the edges of `docker.yml`, `sandbox-templates.yml` and `helm.yml` to the
+registry).
+
+**Files:** `.github/workflows/{docker,helm,charts-mirror,capmox,sandbox-templates,vm-templates,k8s-node-templates}.yml`,
+`.github/scripts/{release_images.py,release_policy.py,install_helm.sh,publish_chart.sh}`,
+`deploy/charts/proxcloud/charts.sha256`.
+
+## 2026-12-25: one loop brings certificates to where they are used, until they were seen there
+
+**What changed**
+- New component "Certificate places", `internal/platform/project/cloud_cert_places.go`, and collection `certificatePlace`: one
+  row per use of a certificate outside the project's load balancers, with the version the place was last seen to run.
+- New maintenance job `certificatePlaces` (`DeliverCertificates`, every minute, registered in `maintenanceJobs` in
+  `cmd/api/main.go`): asks every place again whose version is not the certificate's of now. Load balancers are in it, by the
+  generations in their own row; they get no second record.
+- A writer per kind of place (`SetCertificateWriter`) and four calls for other parts of the portal: `CertificateCheck`,
+  `CertificateEnsure`, `CertificateMaterial`, `CertificateRelease`. No kind but the load balancer has a writer yet.
+- The project's teardown clears the places before the project is `DELETED`, and is tried again when it cannot.
+- `acme.Engine.Look` says what an order would wait for. The API now links `internal/acme`; it still orders nothing.
+
+**Why**
+- The tries after a new content lived in the process that stored it. A stop of the portal ended them, and on a site without
+  the scheduled services sync, which is every new one, nothing looked again.
+- "Delivered" has to mean "seen there". A loop that compares versions needs no memory of what was sent, so a lost call, a
+  busy app and a server that is off are one case.
+- A removal must win over a write that was queued before it. Both take the place's lock, the write reads the row after it has
+  the lock, and the mark is stored before anything is taken away.
+- The loop decides before it has a balancer's lock and may wait for it, so it asks again under the lock (`lbApplyWhen`), and
+  the job waits for the applies it began: a stop of the portal ends them with it.
+- What was seen at a place is worth nothing once its owner had another certificate, even after a change back. `revision`
+  counts those changes, and a writer records what it saw only at the one it began with.
+- Versions are compared for being the same, never for which is higher. After a restore of an older database the count starts
+  again below what a place runs, so a place with the higher number would get nothing until the count had passed it.
+- A certificate from before generations had one content, so its balancer is left alone: an update alone causes no push.
+
+**Diagrams updated:** c3-components.md (component table), c4-code.md
+
+## 2026-12-25: The Cluster API provider for Proxmox makes a clone again that found its storage locked
+
+**What changed**
+- `proxcloud-capmox` `v0.9.2-pc.3` (`deploy/capmox/patches/capmox-v0.9.2-clone-retry.patch`) clones a machine again, a minute
+  later and up to ten times, when Proxmox ended the clone with the timeout of the storage's lock. It gives up the VM number at
+  once and deletes nothing. Every other failed task is final, and the delete never takes a VM without a name for the machine's.
+- The run's message for a machine given up names this cause and a way without `kubectl` (`internal/platformlife/cluster.go`,
+  `machines.go`, `roll.go`). No new container, call or right.
+
+**Why**
+- Proxmox has one lock per shared storage for the whole cluster. Several clones at once on NFS reached its 10 seconds, and the provider
+  gave those machines up for good, in a platform run and in customers' clusters alike. The provider is the one place that
+  both go through.
+
+**Diagrams updated:** none; `c2-containers.md` (text on `capmox.yml`).
+
+## 2026-12-25: how full the disk of a managed database is
+
+**What changed:**
+
+- Component "syncjob": the new job `databaseDisks` reads every five minutes how full the volumes of postgresql, ferretdb and
+  mariadb databases are, and writes it on their rows in a field of its own, `databaseDisk` (`syncjob/databasedisks.go`, `dbaas/diskuse.go`), which
+  no refresh of the list touches. The answers show it as `data.database.disk` while it is young and of the size the row has
+  (`cloud/databasedisk.go`).
+- New read from the portal to the platform cluster: `stats/summary` of the kubelets of the `dbaas` machines through its API
+  server, with the admin credential the runs and the plan use (`platformlife/databasevolumes.go`). On any other
+  cluster the provider's Prometheus is asked. No role changes.
+- The job reads the log of a PostgreSQL primary that is nearly full, or whose disk nothing measures, for SQLSTATE `53100`.
+
+**Why:** a PostgreSQL whose tables cannot grow goes on running, and CloudNativePG calls it healthy. CloudNativePG reports the size of
+no disk, neither on the `Cluster` nor from its instance manager, and SQL cannot tell the free space either. The provider's credential is not
+widened: `nodes/proxy` or `pods/proxy` on that cluster reaches every tenant's control plane.
+
+**Diagrams updated:** none (docs/architecture/c4/c3-components.md, row "DBaaS")
+
+## 2026-12-25: customer clusters get a storage driver that formats no disk it cannot read
+
+**What changed**
+- The cluster chart 0.3.2 installs proxmox-csi v0.22.1 (was v0.22.0), in the customer's cluster and as the controller on the services cluster. The calls
+  that the CSI gateway allows stay the same.
+- The operator's cluster list names the clusters with block volumes on an older chart (`kamaji.ClusterPin.DiskFormatRisk`).
+- A chart that a cluster cannot move to is refused when it takes its turn (`kamaji.Service.TakeChartTurn`), before a credential is replaced. New among
+  the reasons: a cluster with block volumes does not go from 0.3.2 or later back to an older chart.
+
+**Why**
+- The node plugin of v0.22.0 can take a disk with data for an empty one, when it was just attached and does not answer yet, and formats it. v0.23.0 has the fix
+  too, but reads a store from `GET /storage`, which the gateway does not serve.
+- A platform run writes the chart version of its BOM to the provider, also an older one, and a bump would then have brought the old driver back.
+
+**Diagrams updated:** none, as no container and no edge changes. `c2-containers.md`: the row of the chart `proxmox-kamaji-cluster`. `c3-components.md`: the
+row "CSI gateway".
+
+## 2026-12-25: one writer for customers' DNS zones
+
+**What changed**
+- New component "DNS names", `internal/cloud/dnsnames/{engine,rules,lookup}.go`: collection `dns_name`, one row per record and
+  owner. `Check`, `Ensure`, `Release`, `AddTXT`, `RemoveTXT`, `PutBack` and `Disconnect` for what the portal writes itself.
+- The customer's editor (`SET_RECORD`, `DELETE_RECORD`) and the delete of a zone run under the engine's lock of the zone and
+  keep what the portal wrote (`Engine.Edit`).
+- `powerdns.Service.Change` writes several changes of a zone in one request, from the sets as they were read.
+- New calls from the API to the operator's DNS resolvers, TCP port 53: NS, SOA, DS, A and others, for `POST
+  /project/{id}/dns-lookup` and for records that a person adds elsewhere.
+- Collections `dns_server`, which gives a PowerDNS server one name for the keys of locks and rows whichever provider shows it, and
+  `dns_lookup`, the count of lookups per project and minute over all replicas.
+- Maintenance jobs `dnsNames` and `dnsNamesPowerDNS`.
+
+**Why**
+- PowerDNS takes whole sets only. Certificates, apps and the customer write at the same names, and without one lock and a record
+  of who wrote what each of them takes values of the others along.
+- What is about to be written is stored first, so a crash or a lost answer leaves nothing in a zone that nobody knows. No row of
+  the portal means that the portal does not touch a record.
+- The locks have up to eight connections of their own per replica: the eight that all other advisory locks share can be held for as
+  long as a command in a sandbox runs. A waiter holds none.
+
+**Diagrams updated:** c3-components.md (row "DNS names"); c1-context.md (the PowerDNS row)
+
+## 2026-12-25: one decision about access to an organization or a project
+
+**What changed:**
+
+- Component "RBAC": `rbac.Decide` (`internal/platform/rbac/decide.go`) answers whether a person sees an organization or a
+  project and whether they may do something there. `org.Policy`, `project.Policy` and `project.Service.CanAccess` only read
+  the facts and ask it. `rbac.Refusal` is the `errors.details` of the 403.
+- The checks return an error next to their yes or no. A membership, role, account or project that cannot be read is a 503
+  (`httpx.AccessUnchecked`) in the customer API, the E2B API, the token service of the container registry, the event
+  stream and the operator console's gate, and `sso_unavailable` in the SSO rules.
+
+**Why:** the rules stood in three functions, and each took a failed read for "no", so an answer to "why was I refused"
+could be wrong and a member could look like somebody who left. With one pure function every rule is tested on every role
+and every permission, against the code it replaces.
+
+**Diagrams updated:** none (docs/architecture/c4/c3-components.md, row "RBAC")
+
+## 2026-12-25: sandbox keys and templates name their sandbox provider
+
+**What changed**
+- Components "E2B-compatible API" and "Custom templates": rows of `sandbox_api_keys` and `sandbox_templates` carry
+  `serviceId`. The API key decides on which sandbox provider a call runs; before, each call took the project's first
+  provider that was not `DISABLED`. Uploads, builds, the job `sandboxBuildSync`, the wake of a paused sandbox and the
+  teardown of a project use the provider of the record (`internal/platform/project/sandbox_location.go`).
+- Component "Project provisioning": `BootstrapOnto` writes the field into the older rows of a project before it attaches
+  the project to a further sandbox provider, and refuses the attach when that fails. The API does the same at its start,
+  and the job every minute.
+- A create of a sandbox, a key or a function on a project with several sandbox providers has to name one.
+
+**Why**
+- With sandboxes in two locations, switching the first off moved every key to the second without a word, and the first
+  provider whose teardown ran deleted the template records of all of them.
+- On a project with one sandbox provider a row without the field is read as before, because an API replica of the release
+  before it still writes such rows, and drops the field from a template it saves, while an upgrade is rolled out. With
+  several providers whoever is about to use such a row writes the field first: read as before, it would be every
+  provider's, and a teardown of one would delete it.
+
+**Diagrams updated:** none; `c3-components.md` (rows "E2B-compatible API" and "Custom templates").
+
+## 2026-12-25: guards for customers' content below the site's domain
+
+**What changed**
+- Container "services gateway": with `spec.objectStore.pagesWithoutCookies` (chart value `s3.pagesWithoutCookies`, from chart
+  0.4.0) its tenant backend answers with `Content-Security-Policy: sandbox ...`, but for a plain `application/pdf` and a 304
+  without a type. The admin ports do not. `StorePagesProblems` refuses the setting on a BOM with an older chart or none. A run
+  records the setting with the gateway's own wave (`status.objectStore.pagesWithoutCookies`, and `pagesChanging` until then).
+- Both consoles: `AccountCheck` stands before everything that calls the API. It asks when the account is not the one that
+  signed in last in this browser; `proxcloud.lastAccount` in local storage holds that account's id and name.
+- A rule with tests: no Go code reads or sets a cookie (`internal/server/cookies_test.go`), and the consoles set two display
+  cookies for their own host and keep the session in the tab (`web/*/e2e-smoke/signin-account.spec.ts`).
+
+**Why**
+- S3, functions and sandboxes can lie below the site's own domain, which a browser takes for one site with the consoles and
+  the sign-in service. A customer's page can plant a cookie for the whole domain and is sent every cookie set for it.
+- The header does not go by the type of a file: the uploader and a signed link choose the type, and browsers read some
+  unknown types as HTML.
+- The switch is off for stores that run, because a website served from a bucket loses its cookies and local storage.
+
+**Diagrams updated:** c2-containers.md (row "Helm chart `proxcloud-services-gateway`")
+
+## 2026-12-25: the API asks the name servers of a PowerDNS provider
+
+**What changed**
+- New call from the API to the provider's name servers, TCP port 53: *Test connection* of a PowerDNS provider
+  (`internal/cloud/powerdns/connection.go`, `POST /api/v1/admin/service/{id}/test-dns`) asks each of them for the SOA of one
+  customer zone and compares the serial with the server's. Only an operator starts it, and only the names stored on the provider
+  are asked.
+- Component "Sync job": one list of a PowerDNS server's zones serves all projects of a run (`syncjob/inventory.go`, `zonesOf`).
+- A zone create reads the server's setting `default-soa-content` before the ownership proof is spent, and sends an SOA with
+  the zone when the setting is PowerDNS's placeholder.
+- A zone create marks its ownership proof as unconfirmed (`dns_ownership`, `unconfirmedAt`) until the outcome is known, so that a
+  zone whose answer was lost counts against the project's 50.
+- `GET /project/{id}/cloud/{resourceId}/records` reads a zone's records with the read permission of cloud resources.
+
+**Why**
+- PowerDNS had no connection test, a zone got the SOA of a server that does not exist, and every project's sync loaded all zones
+  of the server.
+
+**Diagrams updated:** c1-context.md (the PowerDNS arrow and row); the text on DNS ownership in c3-components.md.
+
+## 2026-12-25: The portal tells Kubernetes when a platform machine is off
+
+**What changed**
+- New component "Lost machines of a platform", `internal/platformlife/lostmachine.go`: a maintenance job that sets and takes away the
+  taint `node.kubernetes.io/out-of-service` on `system` machines of the platform cluster. Until now only a run wrote there. It sets one only
+  on a platform whose installed BOM has `evictAfterSeconds` on `proxmox-csi` (0.18.0 and later) and whose upgrade has finished.
+- Platform BOM: a component can have `evictAfterSeconds` (`bom.go`, `render.go`: `evictAfter`). `cnpg`, `barman-cloud`,
+  `proxmox-csi` and `mariadb-operator` have 30. The plan has a row of that name (`plan.go`).
+
+**Why**
+- Kubernetes leaves a volume with a lost machine until that is back, because it cannot tell off from cut off. Proxmox can. A shorter
+  wait for the pod alone does not free its volume.
+- The toleration is in the pods because the namespace's default cannot shorten it: `DefaultTolerationSeconds` runs before
+  `PodTolerationRestriction`, which keeps the longer one.
+
+**Diagrams updated:** c2-containers.md (row "Scheduler and durable workers"), c3-components.md (row "Lost machines of a platform").
+
+## 2026-12-25: The system image of a PostgreSQL database is updated in place
+
+**What changed**
+- Component DBaaS: new action `UPDATE_SYSTEM_IMAGE` (`internal/cloud/dbaas/systemimage.go`, with its two queries and the list of old time zone names beside it).
+  New relation: the API connects to a customer's PostgreSQL database, on the load balancer address of the database cluster,
+  port 5432, TLS checked against the CA CloudNativePG made for that database, read only.
+- The Application of an updated database has the annotation `proxcloud.io/os-base-since`. A restore to a time before it takes
+  the Debian 11 image. The sync compares the pods with it for `system_image_updating`, and `UPGRADE` waits for its end.
+- Before the look and after it the action reads the `Cluster` too: not ready or a full disk is a refusal. With several instances
+  the provider's chart comes along only when the `Cluster` has its PostgreSQL parameters already (`parametersArrive` in `holds.go`).
+
+**Why**
+- The images on Debian 11 get no more fixes, and a customer could only copy the data into a new database. Collation `C`, the
+  default of every database here, sorts by byte on every Debian release. What a customer stored in another way can give wrong
+  answers without an error, and only a query inside the database can tell. That query has lists of what is proven and refuses the rest.
+- The query needs no new right in Kubernetes: the API already reads the account and the address for the connection info.
+  `pods/exec` stays ruled out, and a Job would need a new chart.
+
+**Diagrams updated:** none; the component table of c3-components.md.
+
+## 2026-12-25: the update check asks at the first start
+
+**What changed**
+- The daily request to the update receiver leaves for the first time when the API first starts, not 24 hours later
+  (`internal/updatecheck`). A row of `v0.17.1` keeps its hour. The request, the receiver and the ways to turn it off are the same.
+- The API sends the request while it holds the row of `updateCheck`, so the operator's switch, which writes that row, cannot
+  cross a request of any replica. Its table is made beside the start of the API, not in it.
+- The operator console informs after that request. Before it, the Compose script, the installer and the install guides do.
+
+**Why**
+- The project wants to know of an installation on its first day. An operator who wants no request sets it off before the first
+  start ([docs/update-check.md](../../update-check.md#before-the-first-start)).
+
+**Diagrams updated:** c1-context.md (Update receiver row).
+
+## 2026-12-25: A certificate has an id that stays and content that changes
+
+**What changed**
+- `lb_certificates` rows get `generation`, `updatedAt` and `status`, all optional. New route `PUT
+  /api/v1/project/{id}/certificates/{certId}` (`lbCertNewContent`); `lbCertDeliver` starts an apply of each load
+  balancer that names the id, and repeats it until every appliance is in order (`lbCertsSeen`, which `places` goes by as
+  well). A saved change (`UPDATE_CONFIG`) starts the same when a certificate is not in service everywhere.
+- The answers of the certificate routes hold `places`: what each appliance was seen to serve, compared by the hash of
+  its own config (`lbCertPlaces`), not by the balancer's `appliedHash`, and by the generation of each certificate it was
+  seen with (`certGenerations`, new and optional in the balancer's row).
+- The apply of a load balancer asks for the project's state itself (`lbEnabledProject`), and its callers no longer do. It
+  asks again before each start and each push, and a suspension takes each balancer's lock once before it lists the VMs to
+  pause (`WaitForLoadBalancers`, called by `pauseProjectServers` in `cmd/api/main.go`).
+- A save of listeners that name certificates and the delete of a certificate take one advisory lock per project.
+
+**Why**
+- A renewal must not need an edit of every listener, and "renewed" may be said only when it was seen: the hash of a
+  pair says that one of its appliances serves the config, which may be the standby.
+- A certificate that is still being issued can be named already, so that its first content is a push as any other. It
+  has no other record that could disagree with the listener.
+- An apply starts a stopped appliance, so a caller that forgot to ask would start one of a suspended project. A check at
+  the start alone leaves the time of the reads after it, and a walk that does not wait can list the VMs before the start
+  of an apply at work is done.
+- Content that comes back (A, B, A again) has the hash of the read before B: the hash alone is no proof.
+
+**Diagrams updated:** `c4-code.md` (rows `Handler.lbCertCreate` and `Handler.pveLBApply`)
+
+**Files:** `internal/platform/project/cloud_lb_{certs,pve,pair_pve,cluster_pve}.go`, `internal/cloud/pve/lbtls.go`,
+`internal/platformlife/certificate.go`, `cmd/api/main.go`, `web/client/src/pages/network/CertificatesPage.tsx`.
+
+## 2026-12-25: an engine that orders certificates from an ACME authority
+
+**What changed**
+- New component "Certificate orders", `internal/acme/`: tables `certificateOrder` (one row per try) and `acmeAccount` (one
+  account per project and authority), and the durable job kind `certificate.issue/v1` (`internal/durablejobs/store.go`,
+  external). No route calls it and `cmd/api` does not start its runner.
+- `durablejobs.WithLease` (`internal/durablejobs/lease.go`) is the lease of a running job, taken out of the server create
+  runner without a change, since both use it now.
+- `powerdns.Query` (`internal/cloud/powerdns/proof_resolver.go`) asks the operator's fixed resolvers for any type of record.
+  The proof of ownership uses the same transport and checks as before.
+
+**Why**
+- An authority limits how many certificates it makes for a domain in a week, whoever asks. A process that stops in the middle
+  of an order must not ask for one more each time, so what counts is stored before it is done.
+- A crashed order is started again instead of continued: only the seconds between finalize and store can cost a certificate,
+  it is counted, and no private key has to be stored for an order that may never end.
+- One account per project: the authority may skip the proof for a name that the same account proved in the last weeks, and
+  would give one project a certificate for another one's name.
+
+**Diagrams updated:** c3-components.md (component table). The certificate authority is not drawn in c1-context.md before
+something calls it.
+
+## 2026-12-25: a platform run builds the container registry
+
+**What changed**
+- New component "Container registry, platform run": `internal/platformlife/registry.go` and `registry_run.go`. `spec.registry`
+  selects the BOM feature `registry`, which the BOM of 0.18.0 is the first to name. A platform whose settings do not ask for it is given none.
+- Two keys in the installation's sealed secrets: the signing key of the passes, whose public half goes into the chart, and the
+  pull key. Both are written to the provider row of the kind `registry`, which the run registers.
+- New calls: the portal asks the registry over HTTPS before it registers the provider and in the Check, and a run calls the
+  fence pass of the provider sync itself (`syncjob.FenceSandbox`, under the sync's lock).
+- The fence gate of sandboxes takes, beside the current firewall group, the group of the same rules without the registry. A
+  check that does not hold is made once more from the provider's settings on.
+- A registry provider is registered under a lock on its host: one provider per host over all installations.
+
+**Why**
+- ArgoCD never prunes a component with a volume. On a change from the renewed certificate to an uploaded one the run deletes
+  the Certificate and the Issuer, or cert-manager would write over the upload.
+- The token service finds a registry by its host alone and signs for none when two providers have it.
+- The registry's volume is recorded only when the chart's claim is bound to it in a namespace a run made: a Remove deletes
+  what is recorded.
+- The firewall group is named by its rules. Without the exception in the gate every cold start and every new sandbox would be
+  refused from the new setting until the last machine had the new group.
+- The registry's address is not in the cluster-wide isolation rules: it lies in the platform's load balancer range, which no
+  blocked network may overlap, and a rewrite of those rules would refuse sandboxes meanwhile.
+
+**Diagrams updated:** c2-containers.md (C2e, container table, trust boundaries), c3-components.md (component table).
+
+## 2026-12-25: hosted control planes take their CPU request one cluster at a time
+
+**What changed**
+- The cluster chart 0.3.1 writes its version on the Deployment of a hosted control plane, and lets the scheduler prefer another machine for the new
+  API server of a cluster that has one.
+- Component "Managed Kubernetes": one cluster of a provider at a time moves to another chart whose control planes request CPU
+  (`internal/cloud/kamaji/chartturn.go`). `HoldChart` stands where `HoldApp` stood for the actions that pin the provider's chart, and the CSI gateway
+  switch asks for the turn (`TakeChartTurn`) just before its first write. The state is the annotation `proxcloud.io/chart-turn` on the cluster's Application.
+  A turn ends when Kamaji has gone through the generation of the TenantControlPlane that carries the new chart's version and says Ready, or after 15
+  minutes. A second lock, one for each provider, covers the look at the others and the write; work under it ends when the lock is lost
+  (`ShedLock.HoldWork`).
+
+**Why**
+- A pod with a CPU request gets many times the CPU of one without. API servers that started with one took it from those that served
+  without: on three of seven test sites customer APIs were away for 10 to 56 seconds.
+
+**Diagrams updated:** none, as no container and no edge changes. `c2-containers.md`: the row of the chart `proxmox-kamaji-cluster` (0.3.0 to 0.3.2). `c3-components.md`: the row "Managed Kubernetes".
+
+## 2026-12-25: the portal reads, empties and bills the container registry
+
+**What changed**
+- New component "Container registry, repositories and usage": `internal/platform/project/registry.go` (the project's routes,
+  the usage, the project's deletion) and the job `registryUsage`.
+- New relation from the portal to the container registry, over its public host, with passes that the portal signs for itself.
+- New row type `REGISTRY` in `cloudResource`: what a project has stored, for the page and the bill, with the changes of the
+  last 7 days for the hours a charge runs late for or missed (`past`).
+- A billing resource that is eligible and sets `skipInterval` has the time that rates to nothing written off
+  (`pricing.updateBillItems`). The registry's row is the one that does.
+- New table `registry_cleanups`: deletes that the registry failed on, which the job finishes.
+
+**Why**
+- The registry counts bytes per project and knows nothing of members, functions or prices. The portal does, so it decides who
+  may read or delete, keeps what a function needs, and makes the bill from one measured number.
+
+**Diagrams updated:** c2-containers.md (section C2e, trust boundaries), c3-components.md (component table), c4-code.md (`Engine.At`,
+`ChargeResource`).
+
+## 2026-12-25: a full database disk
+
+**What changed:**
+
+- Component "DBaaS": the sync puts `disk_full` on the row of a CloudNativePG database that waits for disk space.
+  `RESIZE_STORAGE` and the autoscale tick then patch the volume claims of its instances (`dbaas/diskfull.go`): a dry run of
+  each, the size into the values, then the patches, over the revision they read. The provider's ClusterRole gets `patch` on volume claims (platform chart 0.1.7).
+- The database chart limits the log kept for a replica (`max_slot_wal_keep_size`, a quarter of the disk) on a database with
+  backups. The sync reads the log of every replica, to name one that lost its place at the primary.
+- Where that limit moves (the storage, the second instance, backups turned on), `RESIZE_STORAGE`, `SCALE_REPLICAS`,
+  `SET_BACKUP` and the tick wait until the `Cluster` has a new image (`dbaas/holds.go`). `SCALE_REPLICAS` moves a database
+  with backups on a chart without the limit to the provider's.
+- Component "Platform runs": `shortDatabaseStops` also writes that parameter on running Clusters with several instances and backups.
+- The chart lets Percona's operator enlarge the volumes of a MySQL database (`enableVolumeExpansion`). On an older chart
+  `RESIZE_STORAGE` is refused and the tick leaves the disk alone.
+
+**Why:** an instance that did not follow filled the primary's disk. CloudNativePG then stops before it looks at the volumes, so
+a new size in the values never reached them and the owner had no way back. Without backups there is no limit: an instance that
+lost its place could not catch up, and a failover to it could lose every write since. A MySQL database was billed for a
+size that its volumes never got.
+
+**Diagrams updated:** none (docs/architecture/c4/c3-components.md, row "DBaaS")
+
+## 2026-12-25: the portal writes a registry login into a customer's cluster
+
+**What changed**
+- Component "Container registry, token service", new file `internal/platform/project/registry_cluster.go`: on a member's request
+  the portal makes a pull-only registry token and writes it as the Secret `proxcloud-registry` into one namespace of the
+  project's Kubernetes cluster. It uses the cluster's admin kubeconfig and the path it reads StorageClasses on; no new
+  connection and no new credential of the platform.
+- One request per cluster runs at a time, on all API replicas (a PostgreSQL advisory lock).
+- The token service refuses such a token once the project has no cluster of that id, however the cluster went away.
+
+**Why**
+- A cluster needs a login of its own that hangs on no member, and that ends with the cluster.
+
+**Diagrams updated:** c3-components.md (component table). No new container or external system.
+
+## 2026-12-25: a Kubernetes cluster keeps the Proxmox it was made on
+
+**What changed**
+- Component "Project cloud handlers": `kamajiCompute` answers the Proxmox provider that the Kubernetes provider names
+  (`config.cluster.proxmoxServiceId`), or the project's only one, or of several the one that lists the Kubernetes
+  provider's Proxmox address; a provider with an address that none lists is refused. An address that a Proxmox provider
+  lists goes before the name: the project's provider that lists it holds the workers, and a create is refused when only
+  one outside the project does (`externalservice.Service.KamajiAddressElsewhere`). `kamajiHoldCompute` takes the
+  place lock of that provider and refuses the request when it is another one by then. Every change of an existing
+  cluster goes through `kamajiComputeOf`, by the provider recorded on the cluster's cloud secret and marker
+  (`kamaji.Service.ClusterCSI`, and now `ClusterNetwork` too), each read by its name.
+- `externalservice.Service.FillLocations` fills the empty key of a Kubernetes provider by its installation and the
+  address (`kamajiComputeFor`): at the start of the API and when a further Proxmox provider is stored, in one
+  transaction with its audit event. A save that changes the address decides the key again in the same way
+  (`admin.Handler.writeProvider`). Every write of the key and every delete of a provider take the lock of the Proxmox
+  provider saves (`externalservice.PVEProvidersLock`). Stage 10 of a platform run and the installer write the key
+  themselves.
+- The room of autoscaled clusters, the pending workers, the block volume state, the spread notice and the users of a node
+  image take a Proxmox provider for a possible host also when it lists the address
+  (`externalservice.ExternalService.MayHoldWorkers`).
+
+**Why:** the first Proxmox provider of a project is an accident of the order it was attached in. With two of them a
+cluster got the tokens of one and the API address of the other, and a later change could go to the wrong one.
+
+**Diagrams updated:** none (no container, relation or credential changed)
+
+## 2026-12-25: a clone whose task lost its vmid is made again (#1135, no new element)
+
+**What changed**
+- Proxmox servers (`internal/cloud/pve`): `cloneRetry` is the one clone loop of `CreateServer` and `RebuildServer`. It takes a
+  vmid in turn (`takeVMID`), asks right before each clone whether the source is still the image's template (`SourceOK`), and
+  clones again under a fresh vmid when the clone is refused for a taken one or when its task ends because another VM has it
+  (`vmidTaken`).
+- Server create job: the record also keeps the VM's SMBIOS uuid, written once the clone's task is done, and the build name
+  it was written for. `ResumedServer` takes the VM of that uuid only. A build an earlier release ran has none: a server of its
+  name under its vmid is left alone and the create ends in ERROR (`build_unproven`). `pveQueuedServers` takes a listed VM
+  off what a create counts for only when that VM is the create's own.
+- The undo of a build (`undoBuild`, now the only one) destroys the VM only while it has the build's uuid, or its build name
+  before the uuid is known, and leaves it to the job's next run when the lease is lost (`durablejobs.LeaseContext` marks
+  that, and `LeaseLost` still answers it after the build ended for another reason, such as a stop of the process). It asks
+  before the VM's stop and again before the destroy. A rebuild's clone that was lost track of goes the same way
+  (`undoClone`; `dropLostClone` is gone).
+- The seed step gets the uuid too: the write that had to wait for the seed lock compares it (`VMConfigOf`), and none starts
+  once the build is over: that is asked with the lock held, after the wait.
+- What a failed build held (`releaseBuild`), and what a deleted server or load balancer held, is given back only when it is
+  older than the VM's destroy, and `lbDropAddressRows` keeps the row of an address that is still allocated. A pair's
+  build removes a VM a failed build left only when it has the balancer's tag, read once Proxmox lists the VM
+  (`lbAwaitListed`).
+
+**Why:** `/cluster/nextid` reserves nothing. The turn that creates take covers the portal's own, not Cluster API's provider or
+a person in Proxmox. The record named the vmid from the moment the clone was accepted, so a run stopped before its task
+ended could later take, or undo, another create's VM.
+
+**Diagrams updated:** `c4-code.md`, the sequence of a server create and the rows of `lbPlugPublic` and `undoBuild`.
+
+## 2026-12-25: The size of a bucket is read on every store and billed for the hours it had it
+
+**What changed**
+- The services sync (`internal/cloud/syncjob/job.go`) reads a store registered by a managed-services run: the switch
+  `object-store` counts in any region of the provider's row, not only under the signing region (`ObjectStoreEnabled`).
+- The sync only reads the store. It no longer writes the project's policy when a bucket is gone
+  (`internal/cloud/client/objectstore_rustfs.go`).
+- `providers.Reconcile` archives only rows that were there before it read the cloud's list, for every type without an
+  inventory proof of its own.
+- The billing resource (`pkg/billingapi`) has the optional field `past`, the values from before each of its last changes.
+  `pricing.ChargeResource` bills the units before a change at them. The bucket sets it, and `variableRate`.
+- The external charge path posts a resource with `variableRate` alone.
+
+**Why**
+- The sizes of the buckets of such a store stayed old and its storage was billed too low. Reading them must not bill the
+  hours before at the new size, nor take away a bucket that is created while the sync runs.
+
+**Diagrams updated:** `c3-components.md` (row Billing resources), `c4-code.md` (row `ChargeResource`).
+
+**Files:** `internal/cloud/syncjob/job.go`, `internal/cloud/providers/providers.go`,
+`internal/cloud/client/objectstore{,_ceph,_rustfs}.go`, `internal/cloud/billingresource/bucket.go`,
+`internal/platform/externalservice/externalservice.go`, `internal/platform/pricing/{charge,resource,apiadapter}.go`,
+`internal/platform/billingjob/{forecast,remote}.go`, `pkg/billingapi/resource.go`.
+
+## 2026-12-25: Proxmox providers are compared, and a dead one is asked once
+
+**What changed**
+- Component "Admin provider tools": a save of a Proxmox provider takes one lock for all of them
+  (`externalservice.PVEProvidersLock`) and is checked against the others (`admin/proxmoxproviders.go`,
+  `externalservice/clusters.go`). New call: when a provider is added beside another, or its address changes, the API reads
+  `/cluster/status` of every registered cluster, each with that cluster's own token, and of every new address by itself.
+  Test connection also reads the SDN controllers of the other clusters. The operator's answers are in the audit log in
+  the same transaction.
+- Component "External services": `externalservice/location.go` answers which Proxmox provider a provider belongs to, and
+  writes the missing links and regions at the start of the API, each with its audit event in one transaction.
+- Component "Sync job": one read of `/version` for each Proxmox provider and run decides whether the run uses it
+  (`syncjob/inventory.go`). The state sampler makes the same read first.
+- Component "Project provisioning": `BootstrapOnto` refuses a file server together with two clusters of one tenant range.
+  A public address is allocated with the provider's row locked and only if the provider still offers it, so that a
+  range which moves to another cluster cannot leave an address behind.
+
+**Why**
+- Every row, volume handle and Kubernetes label carries the region, so a key that moves, or that two clusters share, is
+  damage. Two clusters choose VLAN tags, the EVPN ASN and tenant ranges from the same defaults, which can join networks of
+  two customers. The portal cannot see how the clusters are wired, so it refuses what no site needs and asks the rest.
+- One cluster that is down used up the sync run for the projects of the others.
+
+**Diagrams updated:** none; `c3-components.md` (rows "Sync job", "Admin provider tools" and "External services").
+
+## 2026-12-25: DNS tokens, and a scheduler for upkeep that does not bill
+
+**What changed**
+- New external system "Cloudflare DNS API" (c1-context.md). The API calls it at one fixed address with a token a project or
+  the site stored; no provider with an address of the customer's choice is offered.
+- New component "DNS tokens", `internal/cloud/dnsnames/{credentials,cloudflare,routes}.go`: collection `dnsCredential`, the
+  token sealed with the portal's key and bound to owner and row. The gates are `internal/platform/project/cloud_dns_credentials.go`
+  (`api_access` for everything but the list) and `internal/platform/admin/dnscredentials.go` (owner `site`).
+- "Scheduler and durable workers": a second scheduler (`registerMaintenance`, `startTimers`, `drainTimers` in `cmd/api/main.go`)
+  with a switch of its own, on by default. First job: `dnsTokenCleanup`.
+
+**Why**
+- The scheduler is off after an install because it starts billing, so nothing that every site needs could be a scheduled job.
+- A test record is stored before it is written and removed by its exact value, so that a crash in a check leaves nothing
+  unknown in somebody's domain. No database lock or connection is held while Cloudflare is asked; a claim in the row, which ends
+  by itself after two minutes of database time, keeps two checks apart; every write names its claim, so a run that was
+  stopped for longer cannot undo what came after it.
+- The row is all that names a test record at the provider, so a project's teardown removes the record and then the row
+  before the project is `DELETED`, and is tried again when either fails (a record that cannot be removed: a day at most).
+
+**Diagrams updated:** c1-context.md; c2-containers.md (row "Scheduler and durable workers"); c3-components.md (row "DNS tokens")
+
+## 2026-12-25: a front for the platform's container registry that holds quotas
+
+**What changed**
+- New component "Container registry, front": `internal/registryfront`, started as `sandbox-proxy registry-front`. It runs in the
+  pod of the registry (Zot), which is reached through it alone.
+- New trust boundary: a registry client to the front. The front takes nothing but a pass the portal signed (Ed25519, 5
+  minutes, for this registry), and hands a login on to the portal's token service without judging it.
+- New relation, the front's side only: the front to the portal, `GET /api/v1/internal/registry/token`.
+- The registry's chart runs the front, and no other mode of `sandbox-proxy` changed.
+
+**Why**
+- Zot looks at a size limit when an upload is finished. Unfinished uploads take space at once and stay for an hour, so one
+  project could fill the volume of all.
+- Several of Zot's advisories concern who may read what with a pass. The front decides that a second time, from the path and
+  the pass alone.
+- It is a mode of `sandbox-proxy` because that image is built, scanned and signed already.
+
+**Diagrams updated:** c3-components.md, row "Container registry, front". The container is drawn in c2-containers.md, section C2e.
+
+## 2026-12-25: a chart for the platform's container registry
+
+**What changed**
+- New chart `deploy/charts/proxcloud-registry`: one pod with Zot and ProxCloud's front in the namespace `registry`, a load
+  balancer address of its own, the storage class `std-registry` with a speed limit, a volume that no sync deletes, and a
+  network policy. It is off by default, published by the tag `proxcloud-registry-v*`, and installed by a platform run alone.
+- New trust boundary inside the pod: Zot takes nothing but passes signed by the portal's key for this host, and listens on
+  127.0.0.1 only.
+
+**Why**
+- The images are on a volume of their own and not on the internal object storage, because that holds the backups and the
+  write-ahead log of the databases: customers who fill it would stop them.
+- Only a publicly trusted certificate is offered. Laptops, CI machines and the nodes of every cluster pull from the registry
+  and would each need the CA otherwise.
+
+**Diagrams updated:** c2-containers.md (new section C2e, container table).
+
+## 2026-12-24: the portal reads the backups of a MariaDB database from the store
+
+**What changed**
+- Component "DBaaS" (`dbaas/backups.go`): `LIST_BACKUPS`, a restore and the sync list the folder of one database with
+  `ListObjectsV2`. The platform's internal store is asked at its admin address with the root key, over the path that the
+  per-project backup users are made on. An operator-configured store (`config.database.backup`) is asked at its endpoint
+  with the provider's keys, which is a new connection from the portal. A database that still has a store the provider was moved from is asked for
+  there, with the keys in its own backup Secret.
+- Chart `database-cluster` 0.6.4: the `PhysicalBackup` of a MariaDB has its schedule and its store in its name.
+
+**Why**
+- mariadb-operator has no object for a run, so the objects in the cluster cannot say which backups exist, and a restore
+  without one waits for ever. Its webhook refuses another schedule on an existing object, and ArgoCD never got past that.
+
+**Diagrams updated:** none; `c3-components.md` (row "DBaaS")
+
+## 2026-12-24: the portal is the token service of a container registry
+
+**What changed**
+- New component "Container registry, token service": `internal/cloud/registry` (what a login may do, the signed pass) and
+  `internal/platform/project/registry_tokens.go` (a project's tokens, table `registry_tokens`, and `GET
+  /api/v1/internal/registry/token`).
+- New trust boundary: a registry client proves itself to the portal with a registry token or a function's derived pull
+  login, in the Basic header, on one more public path of `pkg/auth`. No session and no shared secret with the registry.
+- New provider kind `registry` (`internal/platform/externalservice/registry.go`) with the signing key and the pull key.
+  Projects are attached to it like to every other provider. A platform run makes it; without one the token service
+  refuses every login.
+
+**Why**
+- The registry's own password file would have to be written again for each token and each project, and be read again
+  before a new token works. Passes signed for each pull and push decide rights and ends in one place, at once.
+
+**Diagrams updated:** c2-containers.md (HTTP surface, trust boundaries), c3-components.md (component table). The registry
+itself is drawn in section C2e.
+
+## 2026-12-24: rules of MariaDB databases, an engine off sale, the engine tick of the operator console
+
+**What changed:**
+
+- Component "DBaaS": a `CREATE_BACKUP` of a MariaDB database on the platform's store lists the database's folder there
+  first (`client.ListProjectBackupFiles`, `dbaas.Config.BackupFiles`), with the store's root key at its admin address. It is a
+  new call from the API to the internal store; the route and the credential are the ones that create a project's backup user.
+- The sync reads the project's `MariaDB` objects for `replicas_ready` and the operator's own sentence.
+- `config.database.engines.<engine>.closed` and `config.database.mariadbStagingGi` on the provider.
+- The operator console's settings have the tick **Sell MariaDB**, which writes `spec.databases.engines` and `offer`. Beside it
+  stand the offer of the databases provider as it is now, and whether a price rule covers the engine
+  (`unpricedDatabaseEngines` of `GET /admin/setup/status`).
+- Every write of a database's Application names the uid and resourceVersion it was read with, on every provider. Before, only
+  providers with the platform's backup store did.
+
+**Why:** a MariaDB backup is a full copy in the store that also takes PostgreSQL's log archive, so what may be added in a day
+has to be counted, and only the store knows what is there. Taking an engine out of the catalog would end the backups of its
+databases, so an engine off sale stays in it, marked.
+
+**Diagrams updated:** none (docs/architecture/c4/c3-components.md, row "DBaaS")
+
+## 2026-12-24: functions: a member can let a function follow a tag
+
+**What changed**
+- `PATCH /api/v1/project/{id}/functions/{fn}` takes `imageFollow` (`internal/platform/project/cloud_function_follow.go`),
+  and the customer console has the switch. The job `functionFollow` and its relation to the public registries exist since
+  v0.17.0; until now nothing could put them to use.
+- The choice is made for the image that serves and is checked again under the record's lock. An update cannot bring another
+  image or registry credentials while a tag is followed, unless it pauses or ends the following.
+- The planner (`TagSync`) compares only with a pinned image. A function deployed by tag is deployed by digest once, also when
+  the followed tag names the image it already runs.
+
+**Why**
+- A deployment that fails leaves the old image. A tag chosen together with a new repository would then be read in the old
+  one, so the two do not go in one request. Nor does any other change that deploys: the choice is stored with the claim, and
+  would outlive an update that is answered with an error.
+- An image by tag is pulled again at each start. Until it is pinned, the tag of the deployment decides what a cold start
+  runs, not the followed one.
+
+**Diagrams updated:** c1-context.md (the relation to the public registries is in use), c3-components.md (the row "Functions,
+portal side")
+
+## 2026-12-24: the tenants' path is looked at after each network apply (#1167)
+
+**What changed**
+- `pve.Service.Applying`, set where `cmd/api` builds the service and for a platform run (`Runner.SDNApplying`), writes
+  `config.networkApplied` on the provider right before `PUT /cluster/sdn`.
+- `Job.checkTenantPath` (`internal/cloud/syncjob/tenantpath.go`), in the minutely state sync before each provider's sample:
+  for 12 minutes after an apply and while the path is lost it reads `/cluster/resources` and the worker Machines of every
+  Kubernetes provider's management cluster (`kamaji.Service.Workers`, a list the service account may read already), and
+  stores the Proxmox nodes on which no worker reports any more as `config.tenantPath`: alert, audit rows, a red row on the
+  provider's page, an item in the setup status. The machines of the separate sandbox cluster (`kamaji.SandboxNamespace`) are
+  left out: they are on the platform network. A save of the provider keeps both keys (`runOwnedConfig`).
+
+**Why**
+- The guard before an apply cannot see every leg of a node, and none on a site whose services cluster the installer built.
+  The workers' own reports cross the path that a lost leg closes, whatever the node's network looks like.
+
+**Diagrams updated:** `docs/architecture/c4/c3-components.md` (Proxmox state sampler) and the tables of C4.1 in
+`docs/architecture/c4/c4-code.md`. No new container, edge or credential.
+
+## 2026-12-24: customer tokens are bound to `/mcp` by an audience, and the account console links nothing
+
+**What changed**
+- The realm import gives the client `proxcloud-mcp` an audience mapper, and the `/mcp` gate reads the token's audience. A customer's token of another client is named in the log, or refused with `PROXCLOUD_AUTH_MCP_REQUIRE_AUDIENCE=true`.
+- The realm import disables Keycloak's required action `idp_link`, and the API sets "Show in Account console" to "When linked" on the identity providers it manages.
+
+**Why**
+- Any application of the customer realm could use its customers' tokens on `/mcp` (#597). Clients the platform does not know work today, so the refusal is a switch.
+- A signed-in customer could link a provider with another address to the account, outside the product's sign-in flow (#923).
+
+**Diagrams updated:** none; the `/mcp` row of c2-containers.md.
+
+## 2026-12-24: The scheduler places GPUs by where they sit
+
+**What changed**
+- New `internal/cloud/pve/gputopology.go`: the cards of a provider with their CPU socket, PCIe path, IOMMU group and holder
+  (`GPUCards`), and the choice of the closest free set per node (`GPUCards.Sets`). `PickNode` takes these sets
+  (`SchedReq.GPUSets`) and ranks them before free memory.
+- The node and the cards of a server create are one decision under the provider's place lock, written to the reservation in
+  one update (`pvePlaced`). The second lock (`pve-gpu-slots`) and `reservePVEGPUSlots` are gone. The work under the place
+  lock ends when the lock is lost (`ShedLock.HoldWork`).
+- A restore or a rollback holds the cards it brings back in the same collection (`pveQuotaReservation`, a row with `vmid`),
+  one per request, written under the place lock and removed once the VM's config names them (`holdGPUsBack`, `settleGPUHold`).
+- New operator script `installer/playbooks/files/gpu-scan.py`. It runs as root on a GPU node and writes the place of each
+  card into the description of its PCI mapping, where the portal's token reads it.
+- New route `POST /admin/service/{id}/server/{vmid}/sort-gpus`; `gpu-info` lists the cards.
+
+**Why**
+- The order of a server's GPUs was random, and cards of two sockets in a mixed order slow the traffic between them. The
+  place of a card is not in the Proxmox API, and a mapping's description needs no new right, agent or table.
+- While a restore runs, and for good after a failed one, the VM's config names no card. Another create got it, and the next
+  restore, the only way back, was then refused.
+
+**Diagrams updated:** `c3-components.md` (GPU, Scheduler and PVE service rows), `c4-code.md` (server create sequence).
+
+**Not verified:** on a Proxmox node with GPUs.
+
+## 2026-12-24: who announces the MetalLB addresses of a customer cluster, and clusters on nodes that are not connected (#1206, #1215)
+
+**What changed**
+- Component "Managed Kubernetes": the cluster action `SET_FIXED_NODES_ANNOUNCE`. The portal stores the choice in the cluster's
+  values and names the fixed node groups in `proxmox.metallb.nodeSelectors` (`kamaji.Announcers`), which the cluster chart
+  0.3.0 renders into the `L2Advertisement` `tenant`. The pass that settles the autoscaling shares adds a group once its
+  nodes are Ready; an edit of the node groups only takes groups off.
+- `kamajiApplyPlacement` reads the zone of the cluster's network whenever something needs a place, also for an upgrade and a
+  larger flavor. In a `simple` zone all of it goes to the cluster's node or is refused.
+- The operator's cluster list calls `Handler.SpreadClusters`, which reads the VMs, vnets and zones of the Proxmox providers.
+
+**Why**
+- A MetalLB speaker that starts answers for every address until it has found the others, and an autoscaler starts one at any
+  time. It is a choice because a Service with `externalTrafficPolicy: Local` can go unanswered by it, and so can
+  every address while all fixed nodes are down.
+- An upgrade and a larger flavor could still take a cluster to nodes that do not reach each other, and nothing named the
+  clusters that are there already.
+
+**Diagrams updated:** none (no container and no edge changes).
+
+## 2026-12-24: rebuild a database instance, pull images before a drain, TCP keepalive
+
+**What changed:**
+
+- Component "DBaaS": the sync reads the log of an instance that is behind its primary and puts it on the row
+  (`stuck_instances`, `dbaas/instances.go`). `REBUILD_INSTANCE` deletes one volume claim and one pod on the database
+  cluster, by uid. The provider's ClusterRole gets `delete` on pods and `get`, `delete` on volume claims.
+- Component "Platform runs": stage `cluster` sets a Cluster API pre-drain hook on the machines of the group `dbaas`
+  (`platformlife/databaseimages.go`), runs a pull pod in `kube-system` of the platform cluster and takes the hook off when the
+  images are there, after 10 minutes, or when the run ends. `shortDatabaseStops` also writes three TCP keepalive parameters.
+- The HAProxy of the load balancer appliances and of MariaDB databases probes silent connections.
+
+**Why:** CloudNativePG never repairs an instance whose history differs, and only a deleted volume makes it build a new one.
+Cluster API drains as soon as the new Node is Ready, and its hook is the one way to wait that needs no change of the cluster
+chart. The keepalive parameters go on running Clusters before a chart names them, because with a switchover CloudNativePG
+refuses an image and a parameter in one change.
+
+**Diagrams updated:** none (docs/architecture/c4/c3-components.md, rows "DBaaS" and "Platform runs")
+
 ## 2026-12-24: a platform run raises the memory limit of two Cluster API providers
 
 **What changed**

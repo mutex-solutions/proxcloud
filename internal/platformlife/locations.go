@@ -135,12 +135,14 @@ func (in *Installation) LocationProblems(old *Installation, all []Installation, 
 	for i := range rows {
 		es := &rows[i]
 		cfg := es.Config
-		owner := cmp.Or(owners[es.PlatformInstallation()], str(cfg, externalservice.ProxmoxServiceIDKey),
+		owner := cmp.Or(owners[es.OwningInstallation()], str(cfg, externalservice.ProxmoxServiceIDKey),
 			es.SandboxProxmoxServiceID(), str(cfg, "cluster", "proxmoxServiceId"))
 		if es.IsProxmox() {
 			owner = es.ID
 		}
-		if owner == in.ServiceID || in.ID != "" && es.PlatformInstallation() == in.ID {
+		// A row the operator kept at a Remove is not the installation's (OwnsProvider): a registry of the host
+		// that is asked for would end the next run with a provider conflict (RegistryHostTaken).
+		if owner == in.ServiceID || in.ID != "" && es.OwningInstallation() == in.ID {
 			continue
 		}
 		where := location(owner, es.Name)

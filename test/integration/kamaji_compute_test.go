@@ -140,6 +140,8 @@ func TestKamajiComputeIsNamed(t *testing.T) {
 		"no Proxmox": {[]pgdoc.M{kamajiRow("k", "r1", at(addrA), nil)}, map[string]string{"k": ""}, 0},
 		"the installation": {[]pgdoc.M{proxmoxRow("a", "r1", addrA), proxmoxRow("b", "r2", addrB), kamajiRow("k", "r1", at(addrOther), pgdoc.M{"platformInstallationId": "pi-1"})},
 			map[string]string{"k": "b"}, 0},
+		"an installation that let go of it": {[]pgdoc.M{proxmoxRow("a", "r1", addrA), proxmoxRow("b", "r2", addrB), kamajiRow("k", "r1", at(addrA), pgdoc.M{"platformInstallationId": "pi-1", "platformReplaced": true})},
+			map[string]string{"k": "a"}, 0},
 		"two of one region, the address of one": {[]pgdoc.M{proxmoxRow("a", "r1", addrA), proxmoxRow("b", "r1", addrB), kamajiRow("k", "r1", at(addrA), nil)}, map[string]string{"k": "a"}, 0},
 		"the region of one, the address of the other": {[]pgdoc.M{proxmoxRow("a", "r1", addrA), proxmoxRow("b", "r2", addrB), kamajiRow("k", "r1", at(addrB), nil)},
 			map[string]string{"k": "b"}, 0},
