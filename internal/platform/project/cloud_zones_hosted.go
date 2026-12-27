@@ -182,7 +182,7 @@ func (h *Handler) zoneConnect(w http.ResponseWriter, r *http.Request, u *user.Us
 		h.fail(w, err)
 		return
 	}
-	cred, check, err := h.dnsCreds.CheckZone(ctx, proj.ID, credentialID, name)
+	cred, check, err := h.dnsCreds.CheckZone(ctx, proj.ID, credentialID, name, "")
 	if err == nil && !check.OK {
 		err = dnsConflict(check.Message)
 	}
