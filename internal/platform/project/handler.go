@@ -121,6 +121,7 @@ type Handler struct {
 	// nil: a create builds its server inside the request.
 	serverJobs   *durablejobs.Store
 	serverBuilds *pgdoc.Store
+	migrations   *pgdoc.Store
 	// powerJobs follows accepted Proxmox power tasks (SetServerPowerJobs, cloud_server_power_job.go). nil: the request
 	// waits for the task.
 	powerJobs powerJobs

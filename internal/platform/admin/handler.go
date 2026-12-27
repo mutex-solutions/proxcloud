@@ -26,6 +26,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/paging"
 	"github.com/mutex-solutions/proxcloud/internal/platform/platformconfig"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pveflavor"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platform/sso"
@@ -155,6 +156,7 @@ type Handler struct {
 	// providerAttach is the bulk attach of a provider to existing projects (SetProviderAttach; nil → 503); canAttach
 	// refuses a provider this API cannot attach projects to (nil = no check).
 	providerAttach *providerattach.Service
+	migrations     *project.Handler
 	canAttach      func(*externalservice.ExternalService) error
 	// githubOptions overrides the GitHub endpoints for the integration token check (tests only).
 	githubOptions templateupdates.Options
@@ -499,6 +501,7 @@ func (h *Handler) Routes(r chi.Router) {
 		h.routeProjectManager(r)
 		h.routeExternalServiceMut(r)
 		h.routeProviderAttach(r)
+		h.routeMigrations(r)
 		// Platform setup: the defaults of a new install (setupdefaults.go).
 		h.routeSetup(r)
 		// The managed-services platform (platform.go).

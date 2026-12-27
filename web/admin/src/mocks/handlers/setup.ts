@@ -5,6 +5,7 @@
 import { ApiError } from "@/lib/api"
 import { on } from "../router"
 import { db } from "../db"
+import { attachedTo } from "./system"
 import { mockPlatform, publishAllState } from "./platform"
 import { oneShot } from "../oneshot"
 import {
@@ -75,14 +76,19 @@ function templatesStep(p: Doc, live: boolean) {
 function goLiveStep(p: Doc, steps: Doc[]) {
   const open = steps.filter((s) => s.id !== "catalog" && (s.state === "todo" || s.state === "blocked")).map((s) => s.id)
   const unread = steps.filter((s) => s.id !== "catalog" && s.state === "unknown").map((s) => s.id)
-  const on = p.config?.attachToNewProjects !== false
-  let attach = { id: "attachPolicy", state: "todo", message: "New projects are not attached to the provider yet (attach policy off)" }
-  if (on) attach = open.length
-    ? { id: "attachPolicy", state: "attention", message: `New projects are attached to the provider although these steps are open: ${open.join(", ")}` }
-    : { id: "attachPolicy", state: "done", message: "New projects are attached to the provider" }
-  else if (open.length) return { id: "golive", state: "blocked", summary: `Finish these steps first: ${open.join(", ")}`, items: [attach] }
-  else if (unread.length) return { id: "golive", state: "unknown", summary: `These steps could not be checked: ${unread.join(", ")}`, items: [attach] }
+  const additional = p.additionalCluster ?? db.services.some((s) => isPve(s) && s.id !== p.id && !s.additionalCluster)
+  const attach = additional
+    ? item("projects", db.projects.some((project) => attachedTo(project, p.id)), "Projects are attached to this cluster", "No project is attached to this cluster yet")
+    : item("attachPolicy", p.config?.attachToNewProjects !== false, "New projects are attached to the provider", "New projects are not attached to the provider yet (attach policy off)")
+  if (attach.state === "done" && open.length) {
+    attach.state = "attention"
+    attach.message += ` although these steps are open: ${open.join(", ")}`
+  }
   const items: Doc[] = [attach]
+  if (attach.state === "todo") {
+    if (open.length) return { id: "golive", state: "blocked", summary: `Finish these steps first: ${open.join(", ")}`, items }
+    if (unread.length) return { id: "golive", state: "unknown", summary: `These steps could not be checked: ${unread.join(", ")}`, items }
+  }
   if (steps.find((s) => s.id === "catalog")?.state === "todo") {
     items.push({ id: "catalog", state: "attention", message: "Catalog and pricing is not complete: usage that matches no rule is billed as zero" })
   }
@@ -551,8 +557,10 @@ on("POST /admin/setup/defaults", ({ opts }) => {
   return { data: { items } }
 })
 
-// The operator job trigger answers 202 with no body.
-on("POST /admin/job/external-service/sync", () => {
+on("POST /admin/job/external-service/sync", ({ query }) => {
   mockPlatform.synced = true
-  return { data: undefined }
+  const serviceId = query.get("serviceId")
+  if (!serviceId) return { data: undefined }
+  const p = db.services.find((s) => s.id === serviceId && isPve(s))
+  return { data: { serviceId, ready: !!p && p.status !== "DISABLED" } }
 })

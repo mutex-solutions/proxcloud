@@ -96,6 +96,16 @@ func TestSetupStatus(t *testing.T) {
 		{"gone live", withLive(ready(setupOn), liveOK()),
 			map[string]string{stepConnect: stateDone, stepNetwork: stateDone, stepStorage: stateDone, stepTemplates: stateDone, stepCatalog: stateDone, stepGoLive: stateDone},
 			map[string]string{"golive/scheduler": stateDone}},
+		{"automatic attachment does not complete another cluster's setup", func() setupSnapshot {
+			s := withLive(ready(setupOn), liveOK())
+			s.AdditionalCluster = true
+			return s
+		}(), map[string]string{stepGoLive: stateTodo}, map[string]string{"golive/projects": stateTodo}},
+		{"a project completes another cluster's setup with automatic attachment off", func() setupSnapshot {
+			s := withLive(ready(), liveOK())
+			s.AdditionalCluster, s.HasProjects = true, true
+			return s
+		}(), map[string]string{stepGoLive: stateDone}, map[string]string{"golive/projects": stateDone}},
 		// The owner's call: without the scheduler nothing syncs or charges on a timer, which go live says and allows.
 		{"scheduler off warns and blocks nothing", func() setupSnapshot {
 			s := withLive(ready(setupOn), liveOK())

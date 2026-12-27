@@ -9,6 +9,7 @@ package project
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 
@@ -36,7 +37,7 @@ func (h *Handler) publicNetworks(w http.ResponseWriter, r *http.Request) {
 	}
 	if es, eerr := h.esSvc.Get(r.Context(), svcID); eerr == nil && es != nil && es.IsProxmox() {
 		for _, pn := range es.PVENetworkConfig().PublicNetworks {
-			if publicNetworkAllowed(proj, pn.ID) {
+			if publicNetworkAllowed(proj, es.ID, pn.ID) {
 				out = append(out, map[string]any{"id": pn.ID, "name": pn.Name})
 			}
 		}
@@ -44,14 +45,15 @@ func (h *Handler) publicNetworks(w http.ResponseWriter, r *http.Request) {
 	httpx.List(w, r, out)
 }
 
-// publicNetworkAllowed reports whether a public network id is enabled for the project:
-// nil PublicNetworkIds = all allowed (the default), empty slice = none.
-func publicNetworkAllowed(proj *Project, netID string) bool {
+// publicNetworkAllowed accepts a bare network ID on every provider, or serviceId/networkId
+// on that provider only. A nil list allows all networks; an empty list allows none.
+func publicNetworkAllowed(proj *Project, serviceID, netID string) bool {
 	if proj.PublicNetworkIds == nil {
 		return true
 	}
 	for _, id := range proj.PublicNetworkIds {
-		if id == netID {
+		provider, network, scoped := strings.Cut(id, "/")
+		if (!scoped && id == netID) || (scoped && provider == serviceID && network == netID) {
 			return true
 		}
 	}

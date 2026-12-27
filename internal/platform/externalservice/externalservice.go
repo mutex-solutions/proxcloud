@@ -53,6 +53,8 @@ type ExternalService struct {
 	// ProvisionError is the last failed attempt to provision a project on this provider, for the operator; a success
 	// clears it. Set through Service.SetProvisionError only.
 	ProvisionError *ProvisionError `json:"provisionError,omitempty"`
+	// Set when a Proxmox provider is created. Older rows have no recorded setup role.
+	AdditionalCluster *bool `json:"additionalCluster,omitempty"`
 }
 
 // ProvisionError says which project could not be provisioned on a provider, and why.

@@ -85,6 +85,15 @@ def registered_pve_provider(providers, name, required=False):
     return row
 
 
+def same_pve_endpoint(config, primary, failover):
+    """Compare the inventory, not the overlay: that may already contain the stored failover list."""
+    def endpoints(first, others):
+        urls = [first] + (others if isinstance(others, list) else [])
+        return {u.strip().lower().rstrip("/").removesuffix("/api2/json") for u in urls if isinstance(u, str)} - {""}
+
+    return not endpoints(primary, failover).isdisjoint(endpoints(config.get("apiUrl"), config.get("apiUrls")))
+
+
 def pve_connection(site, api_url, existing=None, fingerprint=""):
     """Stage 60's connection overlay, not a replacement provider document. Null optional site values keep
     the console's endpoints/trust. A new CA explicitly selects verification, never the insecure bypass.
@@ -757,6 +766,7 @@ class FilterModule:
             "pc_storage_classes": storage_classes,
             "pc_pve_connection": pve_connection,
             "pc_registered_pve_provider": registered_pve_provider,
+            "pc_same_pve_endpoint": same_pve_endpoint,
             "pc_fio_class": fio_class,
             "pc_template_nodes": template_nodes,
             "pc_node_stock": node_stock,

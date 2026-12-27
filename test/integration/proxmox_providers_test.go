@@ -211,6 +211,26 @@ func TestProxmoxRegionIsSetOnce(t *testing.T) {
 	}
 }
 
+func TestSetupAdditionalClusterSurvivesRemovalOfFirst(t *testing.T) {
+	rig := newAttachRig(t)
+	a := rig.mustAddPVE(t, pveBody("A", "first", deadPVE, pgdoc.M{"attachToNewProjects": false}, nil))
+	b := rig.mustAddPVE(t, pveBody("B", "second", deadPVE, nil, pgdoc.M{"differentCluster": true, "additionalCluster": false}))
+	if rig.stored(t, a)["additionalCluster"] != false {
+		t.Fatal("the first provider lost its initial setup")
+	}
+	if code, out := rig.do(t, http.MethodDelete, "/admin/service/"+a, ""); code != http.StatusOK {
+		t.Fatalf("delete first: %d %v", code, out)
+	}
+	if code, out := rig.do(t, http.MethodPut, "/admin/service/"+b, `{"name":"Renamed","additionalCluster":false}`); code != http.StatusOK {
+		t.Fatalf("rename second: %d %v", code, out)
+	}
+	row := rig.stored(t, b)
+	cfg := row["config"].(pgdoc.M)
+	if row["additionalCluster"] != true || cfg["attachToNewProjects"] != false {
+		t.Fatal("the remaining provider must still require project selection")
+	}
+}
+
 // A cluster is one provider. The nodes say so, by name and address; a machine that stands alone is a cluster of one.
 func TestOneProxmoxProviderPerCluster(t *testing.T) {
 	rig := newAttachRig(t)

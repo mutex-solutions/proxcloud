@@ -47,6 +47,23 @@ envelope (`pkg/httpx/response.go`):
 - A few endpoints return a bare object/list with no envelope (e.g.
   `account/details`, some affiliate reads) via `Raw`.
 
+### Operator disk migrations
+
+The `x-admin-paths` extension in `/openapi.json` lists these operator routes separately from customer `paths`.
+`GET /api/v1/admin/migrations` lists copies, newest first. `GET /api/v1/admin/migrations/{id}` reads one. Both require `admin:service:read`.
+All writes require `admin:service:manage` and `admin:project:update`. A successful write returns 202 with the record in `data`.
+
+`POST /api/v1/admin/migrations` takes `serviceId`, `projectId`, `node`, `storage` (target) and `disks`, an ordered array of 1–16 distinct volume IDs such as `files:import/system.qcow2`.
+Use raw, qcow2 or vmdk files already on an import store. Each virtual disk may be up to 200 GiB. Do not change the files during the copy.
+The project must be active and attached to an enabled provider. The record holds one server and its disk quota until cancellation. Copies run one at a time per store, across the cluster for shared storage and per node for local storage.
+
+`checking` and `copying` lead to `ready`: a stopped VM in the migration pool, not a running project server. Check `vm.disks` for the target volumes and `disks` for each task ID and result.
+`POST /api/v1/admin/migrations/{id}/cancel` takes `{"revision": 5}` with the current revision. `cancelling` waits for the task to end before removing the verified copy. `cancelled` releases the hold. Source files stay in place.
+`POST /api/v1/admin/migrations/{id}/retry` takes the same body. It removes a failed copy that never reached `ready` and starts again. A disabled provider still allows cleanup, but must be enabled to start another copy. A stale revision or unavailable action returns 409.
+
+In `attention`, read `reason`. A missing task ID after dispatch blocks another copy and removal. Check the task and VM in Proxmox. A changed identity or disk also stops removal.
+After seven days in `attention`, cleanup cancels only unfinished copies with no unresolved task. A copy that reached `ready` never expires. Cancel open migrations before deleting the project or downgrading.
+
 ### Project cost overview
 
 `GET /api/v1/project/{id}/cost-info` returns the costs of the project and the
@@ -355,8 +372,13 @@ The second has its reason on the provider (`config.networkChanges`, below). A
 Project public-network policy: `GET /api/v1/project/{id}/public-networks` lists
 the external (public) networks the project is allowed to use, and
 `PUT /api/v1/admin/project/{id}/public-networks` (operator console surface) sets
-the per-project allow-list — a `null`/absent `publicNetworkIds` means all
-public networks. There are no floating IPs on Proxmox: public reachability is the
+the project's `publicNetworkIds` allow-list. `null` or an omitted field allows
+all public networks; `[]` allows none. A bare `networkId` allows that network
+on every attached provider that has it. `serviceId/networkId` allows it only
+on the named provider. Both forms can appear in the same list. The GET response
+and the `networkId` in a server action still use bare network IDs.
+
+There are no floating IPs on Proxmox: public reachability is the
 server action `ATTACH_PUBLIC_NETWORK` / `DETACH_PUBLIC_NETWORK` on
 `POST /api/v1/project/{id}/cloud/{resourceId}/action` (body data `networkId`). It
 adds (or removes) a second NIC (`net1`) on the admin-designated bridge with one
@@ -2260,7 +2282,8 @@ change from or to this kind.
 
 The two answers stand beside `config` in the body. They are not stored, and each is an `UPDATE` event of the provider in
 the audit log with `resourceMetadata.operation`. A Proxmox provider stored while another exists gets
-`config.attachToNewProjects: false` when the body does not say.
+`config.attachToNewProjects: false` when the body does not say. The server records `additionalCluster` beside `config`
+at creation. It stays `true` for a further cluster even after the original cluster is removed. Older rows may omit it.
 
 **Peer fence** (`/api/v1/admin/service/{id}/peer-fence`, Proxmox only):
 
@@ -2407,7 +2430,7 @@ does not block go-live.
   that apply to the provider and their `instance` rules, the default quota
   (`done` only when it sets every limit the defaults item would add, so a quota
   with only per-model `gpu` limits is `todo`), the region row, the business name, address and country of the billing
-  configuration, and the attach policy. Rows are not counted: the Compose seed
+  configuration, and the attach policy or project bindings. Rows are not counted: the Compose seed
   writes the billing and platform configuration, and a fresh install shows no
   step done. `templates` is `unknown` unless the provider configuration pins a
   template.
@@ -2430,6 +2453,11 @@ does not block go-live.
   runs the connection checks. An open catalog and a job scheduler that is
   off (`PROXCLOUD_JOBS_SCHEDULER_ENABLED`) are `attention` items: they block
   nothing. An attach policy that is on while steps are open is `attention`.
+  For an additional cluster, `golive` reports `projects` instead of `attachPolicy`. This item is done once a project
+  is attached. Setup runs `POST /api/v1/admin/job/external-service/sync?serviceId=...` before offering projects.
+  The full sync returns `202` with `data: {serviceId, ready}` for the requested provider. Only this run's storage,
+  firewall, network and inventory checks count. A skipped provider or one with Compute off is not ready.
+  Without `serviceId` the response is still an empty `202`. Setup leaves automatic attachment unchanged.
 - **Server seeds.** `network` has the item `seeds`: `done` once the operator
   chose how servers get their seed, that is `config.metadata.forceIso` is
   `true`, or is `false` with a seed URL, or `config.metadata.url` is set;

@@ -905,7 +905,16 @@ func (s *Service) MigrateServer(ctx context.Context, vmid int, target string) er
 				if len(cfg) == 0 {
 					return conflictf("Cannot verify the server's tags")
 				}
-				if hasStagingTag(cfg.Str("tags")) {
+				staged := hasStagingTag(cfg.Str("tags"))
+				if r.Pool == stagingPool && cfg.Str("tags") == "" {
+					// A new VM joins the pool before it can be tagged.
+					pool, err := s.holderPool(ctx, r.Pool)
+					if err != nil {
+						return err
+					}
+					staged = pool.stagingID() != ""
+				}
+				if staged {
 					return conflictf("A server being imported cannot be moved")
 				}
 			}

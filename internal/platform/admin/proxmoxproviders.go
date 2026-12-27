@@ -166,11 +166,13 @@ func (h *Handler) newProxmox(ctx context.Context, doc pgdoc.M, a providerAnswers
 			if err != nil {
 				return err
 			}
+			// Keep the setup flow chosen at creation, even if the original provider is removed later.
+			additional := len(others) > 0
+			doc["additionalCluster"] = additional
+			if additional && es.Config[externalservice.AttachPolicyKey] == nil {
+				es.Config[externalservice.AttachPolicyKey] = false
+			}
 			if len(now) > 0 {
-				// Projects come to a further cluster by the operator's hand: a create that says nothing does not open it.
-				if es.Config[externalservice.AttachPolicyKey] == nil {
-					es.Config[externalservice.AttachPolicyKey] = false
-				}
 				// The last moment at which a row that names no location can only mean the one there is, but for a Kubernetes
 				// provider that holds an address of the new one.
 				es.ID, es.Status = str(doc["_id"]), str(doc["status"])

@@ -62,6 +62,8 @@ export function setupStatusQuery(serviceId: string, live: boolean) {
   const qs = q.toString()
   return {
     queryKey: ["setup-status", live, serviceId],
+    // A project can finish attaching in the background while the operator is away.
+    refetchOnMount: serviceId ? "always" as const : true,
     queryFn: () => apiFetch<SetupStatus>(`/admin/setup/status${qs ? `?${qs}` : ""}`),
     retry: false,
   }
@@ -97,6 +99,7 @@ export function useInvalidateSetup() {
   const qc = useQueryClient()
   return (serviceId?: string) => {
     void qc.invalidateQueries({ queryKey: ["setup-status"] })
+    void qc.invalidateQueries({ queryKey: ["admin-list", "/admin/service"] })
     if (serviceId) void qc.invalidateQueries({ queryKey: ["admin-get", `/admin/service/${serviceId}`] })
   }
 }

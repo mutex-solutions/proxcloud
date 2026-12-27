@@ -1147,6 +1147,11 @@ func run() error {
 	if err := projectH.SetServerJobs(ctx, jobStore, pg); err != nil {
 		return fmt.Errorf("server create jobs: %w", err)
 	}
+	adminH.SetMigrations(projectH)
+	migrationCtx, stopMigrations := context.WithCancel(ctx)
+	migrationDone := make(chan struct{})
+	go func() { defer close(migrationDone); projectH.RunMigrations(migrationCtx) }()
+	defer func() { stopMigrations(); <-migrationDone }()
 	// ponytail: 8 builds at a time per process, fixed; make it a setting if one process ever has to build more.
 	scRunner := &project.ServerJobRunner{Jobs: jobStore, Handler: projectH, Workers: 8, Poll: cfg.Jobs.PollInterval, Lease: cfg.Jobs.LeaseDuration, Log: log}
 	scCtx, stopSC := context.WithCancel(ctx)
@@ -1756,7 +1761,7 @@ func run() error {
 	jobH := job.NewHandler(job.Runners{
 		Charge:           chargeDispatch,
 		Metrics:          metricsJob.Run,
-		ServicesSync:     func(ctx context.Context) error { _, err := syncJob.Run(ctx); return err },
+		ServicesSync:     syncJob.RunWithResult,
 		Collect:          func(ctx context.Context) error { _, err := collectSvc.CollectAll(ctx); return err },
 		SavingsExpire:    func(ctx context.Context) error { _, err := savingsSvc.ExpireContracts(ctx); return err },
 		ReminderSchedule: func(ctx context.Context) error { _, err := savingsSvc.SendExpiryReminders(ctx); return err },
