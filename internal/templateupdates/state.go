@@ -202,10 +202,28 @@ type TemplateActions struct {
 	NodesLosingLast []string `json:"nodesLosingLast,omitempty"`
 }
 
-// ProviderRows is what States needs per provider: its cluster's qemu rows (nil when unreadable).
+// ProviderRows is a provider's VM list (nil when unreadable).
 type ProviderRows struct {
-	Rows  []pve.ClusterResource
-	Error string
+	Rows   []pve.ClusterResource
+	Error  string
+	readAt time.Time
+}
+
+// pveListLag is how long the cluster's VM list may still show a VM as it was: each node sends the names and states of its
+// guests about every 10 seconds.
+var pveListLag = 30 * time.Second
+
+// showsSince reports whether the list is new enough to say that something made at that time is missing.
+func (pr ProviderRows) showsSince(at time.Time) bool { return pr.readAt.After(at.Add(pveListLag)) }
+
+// ReadProviderRows dates the list before the request: a job can finish while the response is in flight.
+func ReadProviderRows(ctx context.Context, pv LifecyclePVE) (ProviderRows, error) {
+	readAt := time.Now()
+	rows, err := pv.ClusterResources(ctx, "vm")
+	if err != nil {
+		return ProviderRows{}, err
+	}
+	return ProviderRows{Rows: rows, readAt: readAt}, nil
 }
 
 // States lists the newest imports with their lifecycle state. rows maps serviceId → that
@@ -277,7 +295,11 @@ func (s *Service) stateOf(ctx context.Context, rec Receipt, rows map[string]Prov
 		}
 	}
 	if row == nil {
-		return missing()
+		if pr.showsSince(rec.UpdatedAt) {
+			return missing()
+		}
+		st.State = StateImporting
+		return st
 	}
 	if row.NodeDown {
 		st.State = StateProviderUnreadable
