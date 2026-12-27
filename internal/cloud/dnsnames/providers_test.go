@@ -1,0 +1,343 @@
+package dnsnames
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
+	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
+)
+
+const proofName = "_acme-challenge.example.org"
+
+// Each fake starts with a foreign value at proofName in the first zone.
+type providerFake struct {
+	server *httptest.Server
+	zones  int
+	short  func(bool) // cut the zone list short
+	lose   func(bool) // lose the answer after writing
+	values func() []string
+}
+
+// The test-only provider speaks the fake's protocol, but has no record ids
+// or editor. Even a successful check has to remove its probe by value.
+type noIDs struct{ Driver }
+
+func (d noIDs) AddTXT(ctx context.Context, zoneID, name, value string) (string, error) {
+	_, err := d.Driver.AddTXT(ctx, zoneID, name, value)
+	return "", err
+}
+
+func TestProviders(t *testing.T) {
+	original := Providers
+	t.Cleanup(func() { Providers = original })
+	other := Providers[0]
+	other.ID, other.Levels = "test-only", []string{"certificates"}
+	other.open = func(fields map[string]string, base string) (Driver, error) {
+		d, err := original[0].open(fields, base)
+		return noIDs{d}, err
+	}
+	Providers = append(slices.Clone(Providers), other)
+	fakes := map[string]func(*testing.T, map[string]string) providerFake{"cloudflare": cloudflareFake, "test-only": cloudflareFake}
+	for i, p := range Providers {
+		t.Run(p.ID, func(t *testing.T) {
+			if p.ID == "" || providerByID(p.ID) != &Providers[i] || p.open == nil || fakes[p.ID] == nil {
+				t.Fatal("missing or duplicate provider, driver or fake")
+			}
+			if !slices.Contains([]string{"values", "guarded-set", "set"}, p.Writes) || p.Wait <= 0 || p.Wait > 10*time.Minute {
+				t.Fatalf("unsupported writes %q or wait %s", p.Writes, p.Wait)
+			}
+			fields := map[string]string{}
+			for _, f := range p.Fields {
+				if !slices.Contains([]string{"line", "text", "choice"}, f.Kind) || strings.ContainsAny(f.Name, ":/") ||
+					slices.Contains([]string{"address", "endpoint", "host", "url", "base_url", "api_url"}, strings.ToLower(f.Name)) {
+					t.Fatalf("provider must have a fixed address, got %q %q", f.Name, f.Kind)
+				}
+				fields[f.Name] = "marked-" + f.Name + "-" + strings.Repeat("x", 32)
+			}
+			var logs bytes.Buffer
+			before := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+			t.Cleanup(func() {
+				slog.SetDefault(before)
+				checkPrivate(t, fields, logs.String())
+			})
+			fake := fakes[p.ID](t, fields)
+			d, err := p.open(fields, fake.server.URL)
+			if err != nil {
+				t.Fatal("could not open test credential")
+			}
+			if _, ok := d.(Zoner); ok != slices.Contains(p.Levels, "records") {
+				t.Fatal("record editing does not match provider levels")
+			}
+			t.Run("values", func(t *testing.T) { testValues(t, d, fake) })
+			t.Run("errors", func(t *testing.T) {
+				testProviderErrors(t, p, fields, fake)
+				if logs.Len() == 0 {
+					t.Fatal("no causes logged")
+				}
+			})
+			t.Run("routes", func(t *testing.T) { testProviderRoutes(t, p, fields, fake) })
+		})
+	}
+}
+
+func testValues(t *testing.T, d Driver, fake providerFake) {
+	ctx := t.Context()
+	zones, err := d.Zones(ctx)
+	if err != nil || len(zones) != fake.zones || zones[0].Name != "example.org" {
+		t.Fatalf("zones: %d, %v", len(zones), err)
+	}
+	fake.short(true)
+	if partial, err := d.Zones(ctx); len(partial) != 0 || !errors.Is(err, ErrUnavailable) && !errors.Is(err, errTooMany) {
+		t.Fatalf("short list: %d, %v", len(partial), err)
+	}
+	fake.short(false)
+	zone := zones[0].ZoneID
+	want := func(values ...string) {
+		t.Helper()
+		got := fake.values()
+		slices.Sort(got)
+		if !slices.Equal(got, values) {
+			t.Fatalf("values: %v, want %v", got, values)
+		}
+	}
+	for _, v := range []string{"one", "one", "two"} {
+		if _, err := d.AddTXT(ctx, zone, proofName, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want("foreign", "one", "two")
+	for _, expected := range []bool{true, false} {
+		if found, err := d.RemoveTXT(ctx, zone, proofName, "one", ""); err != nil || found != expected {
+			t.Fatalf("remove: %v, %v, want found=%v", found, err, expected)
+		}
+		want("foreign", "two")
+	}
+	fake.lose(true)
+	if _, err := d.AddTXT(ctx, zone, proofName, "lost"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("lost answer: %v", err)
+	}
+	fake.lose(false)
+	want("foreign", "lost", "two")
+	for _, v := range []string{"lost", "two"} {
+		if found, err := d.RemoveTXT(ctx, zone, proofName, v, ""); err != nil || !found {
+			t.Fatalf("cleanup: %v, %v", found, err)
+		}
+	}
+	want("foreign")
+}
+
+func checkPrivate(t *testing.T, fields map[string]string, text string) {
+	t.Helper()
+	if strings.Contains(text, "http://") || strings.Contains(text, "https://") {
+		t.Error("provider URL escaped")
+	}
+	for name, value := range fields {
+		if strings.Contains(text, value) {
+			t.Errorf("provider field %q escaped", name)
+		}
+	}
+}
+
+// Fail only the requested method so a lookup cannot mask a write failure.
+func (fake providerFake) fault(t *testing.T, fields map[string]string, method string, status int) string {
+	var hit atomic.Bool
+	var location string
+	if status == http.StatusTemporaryRedirect {
+		target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("followed redirect") }))
+		t.Cleanup(target.Close)
+		location = target.URL
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != method {
+			fake.server.Config.Handler.ServeHTTP(w, r)
+			return
+		}
+		hit.Store(true)
+		if status == 0 {
+			panic(http.ErrAbortHandler)
+		}
+		w.Header().Set("Location", location)
+		w.WriteHeader(status)
+		fmt.Fprintf(w, `{"success":false,"errors":[{"code":9109,"message":%q}]}`, fmt.Sprint(fields))
+	}))
+	t.Cleanup(func() {
+		srv.Close()
+		if !hit.Load() {
+			t.Errorf("never reached %s for status %d", method, status)
+		}
+	})
+	return srv.URL
+}
+
+func testProviderErrors(t *testing.T, p Provider, fields map[string]string, fake providerFake) {
+	ctx := t.Context()
+	for _, status := range []int{401, 403, 429, 500, 0, 307} {
+		open := func(method string) Driver {
+			d, err := p.open(fields, fake.fault(t, fields, method, status))
+			if err != nil {
+				t.Fatal("could not open test credential")
+			}
+			return d
+		}
+		d := open(http.MethodGet)
+		_, list := d.Zones(ctx)
+		_, addRead := d.AddTXT(ctx, "z1", proofName, "one")
+		_, removeRead := d.RemoveTXT(ctx, "z1", proofName, "one", "")
+		_, add := open(http.MethodPost).AddTXT(ctx, "z1", proofName, "one")
+		_, remove := open(http.MethodDelete).RemoveTXT(ctx, "z1", proofName, "foreign", "")
+		for _, err := range []error{list, addRead, removeRead, add, remove} {
+			var no *refusal
+			if status == 401 || status == 403 {
+				if !errors.As(err, &no) || !no.token() || no.status != status {
+					t.Fatalf("status %d did not refuse the key", status)
+				}
+			} else if !errors.Is(err, ErrUnavailable) || errors.As(err, &no) {
+				t.Fatalf("status %d must be an outage, not a refusal", status)
+			}
+			var u *url.Error
+			if errors.As(err, &u) {
+				t.Error("error retained the request URL")
+			}
+			w := httptest.NewRecorder()
+			httpx.WriteError(w, listErr(err)) // also logs the cause
+			checkPrivate(t, fields, err.Error()+w.Body.String())
+		}
+	}
+}
+
+func testProviderRoutes(t *testing.T, p Provider, fields map[string]string, fake providerFake) {
+	ctx := t.Context()
+	keys, err := textcrypt.NewBlobKeys("v1", map[string]string{"v1": strings.Repeat("k", 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewCredentials(pgFixture(t).C("dnsCredential"), keys)
+	s.Endpoint = fake.server.URL
+	if err := s.Store.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var audit bytes.Buffer
+	access := &Access{Credentials: s, Owner: "owner", Allowed: func(context.Context) error { return nil },
+		Audit: func(action string, c *Credential, check *CheckResult) {
+			// Check all the inputs to the audit event, not just its metadata.
+			if err := json.NewEncoder(&audit).Encode([]any{action, c, check}); err != nil {
+				t.Fatal(err)
+			}
+		}}
+	r := chi.NewRouter()
+	Routes(r, "", func(http.ResponseWriter, *http.Request, bool) (*Access, bool) { return access, true })
+	post := func(path, body string, status int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))
+		checkPrivate(t, fields, w.Body.String()+audit.String())
+		if w.Code != status {
+			t.Fatalf("%s: status %d, want %d", path, w.Code, status)
+		}
+	}
+	post("/dns-credentials", fmt.Sprintf(`{"name":"main","provider":%q,"token":%q}`, p.ID, fields["token"]), 200)
+	rows, err := s.List(ctx, "owner")
+	if err != nil || len(rows) != 1 || rows[0].Provider != p.ID {
+		t.Fatal("missing credential")
+	}
+	id := rows[0].ID
+	_, err = s.Zone(ctx, "owner", id, "z1", "example.org")
+	if (err == nil) != slices.Contains(p.Levels, "records") {
+		t.Fatal("stored token opened the wrong kind of driver")
+	}
+	path := "/dns-credentials/" + id + "/check"
+	const probeBody = `{"name":"example.org"}`
+	post(path, probeBody, 200)
+	if !slices.Equal(fake.values(), []string{"foreign"}) {
+		t.Fatal("probe changed existing records")
+	}
+	for _, status := range []int{429, 500, 0, 307} {
+		s.Endpoint = fake.fault(t, fields, http.MethodGet, status)
+		post(path, `{}`, 502)
+		for _, method := range []string{http.MethodGet, http.MethodPost} {
+			s.Endpoint = fake.fault(t, fields, method, status)
+			err := s.AddTXT(ctx, "owner", id, proofName, "one")
+			if !errors.Is(err, ErrUnavailable) {
+				t.Fatalf("%s status %d did not leave the token usable", method, status)
+			}
+			checkPrivate(t, fields, err.Error())
+		}
+		rows, err := s.List(ctx, "owner")
+		if err != nil || len(rows) != 1 || rows[0].Problem != "" || !rows[0].Zones[0].Editable {
+			t.Fatalf("status %d marked the token", status)
+		}
+		view, err := json.Marshal(rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkPrivate(t, fields, string(view))
+	}
+	// The probe and the sweep log failed deletes separately. The next probe
+	// clears the old value, then reports a failed write through the route.
+	s.Endpoint = fake.fault(t, fields, http.MethodDelete, 500)
+	post(path, probeBody, 200)
+	s.Endpoint = fake.fault(t, fields, http.MethodDelete, 403)
+	s.Sweep(ctx)
+	s.Endpoint = fake.fault(t, fields, http.MethodPost, 500)
+	post(path, probeBody, 502)
+	s.Endpoint = fake.fault(t, fields, http.MethodGet, http.StatusForbidden)
+	post(path, `{}`, 200)
+	if !strings.Contains(audit.String(), refusedMsg) {
+		t.Fatal("refusal not audited")
+	}
+}
+
+func TestProviderHTTP(t *testing.T) {
+	if providerClient.Timeout != 10*time.Second {
+		t.Fatalf("timeout: %s", providerClient.Timeout)
+	}
+	for _, tc := range []struct {
+		err  error
+		kind string
+	}{{context.DeadlineExceeded, "deadline"}, {context.Canceled, "canceled"}, {syscall.ECONNREFUSED, "refused"}, {tls.RecordHeaderError{}, "TLS"}} {
+		err := networkError(&url.Error{URL: "https://example.org", Err: tc.err})
+		if !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), tc.kind) || strings.Contains(err.Error(), "example.org") {
+			t.Errorf("lost network error kind %q or kept URL", tc.kind)
+		}
+	}
+	if _, err := providerRequest(t.Context(), http.MethodGet, "https://example.org/%zz", nil, nil); err != ErrUnavailable {
+		t.Error("invalid request URL was not discarded")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/date" {
+			w.Header().Set("Retry-After", time.Now().UTC().Add(time.Minute).Format(http.TimeFormat))
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Retry-After", "12")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write(make([]byte, (8<<20)+1))
+	}))
+	defer srv.Close()
+	r, err := providerRequest(t.Context(), http.MethodGet, srv.URL, nil, nil)
+	if !errors.Is(err, ErrUnavailable) || r.retryAfter != 12*time.Second || len(r.body) != 8<<20 {
+		t.Fatalf("provider limit: %s, %d bytes, %v", r.retryAfter, len(r.body), err)
+	}
+	r, err = providerRequest(t.Context(), http.MethodGet, srv.URL+"/date", nil, nil)
+	if !errors.Is(err, ErrUnavailable) || r.retryAfter <= 0 || r.retryAfter > time.Minute {
+		t.Fatalf("retry date: %s, %v", r.retryAfter, err)
+	}
+}

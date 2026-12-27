@@ -44,12 +44,7 @@ const (
 	busyMsg        = "This token is being checked or changed right now. Try again in a moment"
 )
 
-var (
-	credentialName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
-	cfToken        = regexp.MustCompile(`^[A-Za-z0-9_-]{40,128}$`)
-	// cfGlobalKey is the key of a whole Cloudflare account, in the form with a prefix and in the older one.
-	cfGlobalKey = regexp.MustCompile(`^(cfk_.*|[0-9a-f]{37,45})$`)
-)
+var credentialName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
 
 // Zone is a domain a token can see. Editable says that a record was written there and removed again with this token, at
 // the last check that got an answer to both; the list of a provider proves no right to write.
@@ -148,38 +143,16 @@ func (c *Credential) records() []Record {
 	return out
 }
 
-// Field is one input of a provider's form.
-type Field struct {
-	Name   string `json:"name"`
-	Label  string `json:"label"`
-	Secret bool   `json:"secret"`
-	Help   string `json:"help"`
-}
-
-// Provider is a DNS provider whose token the portal takes. None has a field for an address of its API: the portal would
-// send requests wherever a customer points it.
-type Provider struct {
-	ID     string  `json:"id"`
-	Name   string  `json:"name"`
-	Fields []Field `json:"fields"`
-}
-
-// Providers are the providers a credential can name.
-var Providers = []Provider{{ID: "cloudflare", Name: "Cloudflare", Fields: []Field{{
-	Name: "token", Label: "API token", Secret: true,
-	Help: rightsMsg + ". Make it for one domain alone. The Global API Key is not taken: it opens the whole account",
-}}}}
-
 // Credentials keeps the DNS tokens. Keys nil: no token is taken or used.
 type Credentials struct {
 	Store    *pgdoc.Store
 	Keys     *textcrypt.BlobKeys
-	Endpoint string // Cloudflare's API; tests set it
+	Endpoint string // test override for the driver's fixed API address
 }
 
 // NewCredentials keeps the rows in s, each token sealed with keys.
 func NewCredentials(s *pgdoc.Store, keys *textcrypt.BlobKeys) *Credentials {
-	return &Credentials{Store: s, Keys: keys, Endpoint: cloudflareAPI}
+	return &Credentials{Store: s, Keys: keys}
 }
 
 func conflict(msg string) error { return httpx.NewError(http.StatusConflict, http.StatusConflict, msg) }
@@ -206,31 +179,43 @@ func (s *Credentials) seal(c *Credential, token string) error {
 }
 
 // client opens the token of a row. It fails closed: a blob that is not this owner's and this id's does not open.
-func (s *Credentials) client(c *Credential) (cloudflare, error) {
+func (s *Credentials) client(c *Credential) (Driver, error) {
 	unreadable := httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "This token cannot be read: the portal's encryption key is missing or is not the one it was stored with. Enter the token again")
 	blob, err := base64.StdEncoding.DecodeString(c.Sealed)
 	if err != nil || s.Keys == nil {
-		return cloudflare{}, unreadable
+		return nil, unreadable
 	}
 	token, err := s.Keys.Open(c.KeyID, blob, credentialAAD(c.ProjectID, c.ID))
 	if err != nil {
-		return cloudflare{}, unreadable
+		return nil, unreadable
 	}
-	return cloudflare{endpoint: s.Endpoint, token: string(token)}, nil
+	p := providerByID(c.Provider)
+	if p == nil {
+		return nil, unreadable
+	}
+	return p.open(map[string]string{"token": string(token)}, s.Endpoint)
 }
 
 // tokenZones checks a token that was just entered: its form, that the provider takes it, and that it sees a domain.
-func (s *Credentials) tokenZones(ctx context.Context, token string) ([]Zone, error) {
-	switch {
-	case cfGlobalKey.MatchString(token):
-		return nil, httpx.BadRequest("This is the Global API Key, which opens the whole Cloudflare account. Make an API token instead. " + rightsMsg)
-	case !cfToken.MatchString(token):
-		return nil, httpx.BadRequest("This is not a Cloudflare API token: one has at least 40 letters, digits, dashes and underscores, without spaces")
+func (s *Credentials) tokenZones(ctx context.Context, provider, token string) ([]Zone, error) {
+	p := providerByID(provider)
+	if p == nil {
+		return nil, httpx.BadRequest("Unknown DNS provider. This portal takes tokens of: cloudflare")
+	}
+	fields := map[string]string{"token": token}
+	if p.refuse != nil {
+		if msg := p.refuse(fields); msg != "" {
+			return nil, httpx.BadRequest(msg)
+		}
 	}
 	if s.Keys == nil { // before the token travels
 		return nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, noKeyMsg)
 	}
-	zones, err := listZones(ctx, cloudflare{endpoint: s.Endpoint, token: token}, nil)
+	driver, err := p.open(fields, s.Endpoint)
+	if err != nil {
+		return nil, err
+	}
+	zones, err := driver.Zones(ctx)
 	if err != nil {
 		return nil, listErr(err)
 	}
@@ -253,15 +238,13 @@ func listErr(err error) error {
 }
 
 // listZones reads the domains the token sees; what was proved about a domain in known is kept.
-func listZones(ctx context.Context, cf cloudflare, known []Zone) ([]Zone, error) {
-	list, err := cf.zones(ctx)
+func listZones(ctx context.Context, driver Driver, known []Zone) ([]Zone, error) {
+	zones, err := driver.Zones(ctx)
 	if err != nil {
 		return nil, err
 	}
-	zones := make([]Zone, len(list))
-	for i, z := range list {
-		zones[i] = Zone{Name: strings.ToLower(z.Name), ZoneID: z.ID, Active: z.Status == "active", NameServers: z.NameServers}
-		if at := slices.IndexFunc(known, func(k Zone) bool { return k.ZoneID == z.ID }); at >= 0 {
+	for i, z := range zones {
+		if at := slices.IndexFunc(known, func(k Zone) bool { return k.ZoneID == z.ZoneID }); at >= 0 {
 			zones[i].Editable, zones[i].CheckedAt = known[at].Editable, known[at].CheckedAt
 		}
 	}
@@ -270,16 +253,16 @@ func listZones(ctx context.Context, cf cloudflare, known []Zone) ([]Zone, error)
 
 // open reads a row of the owner and opens its token. ErrToken: there is no such row. One that this portal cannot read, for want of its
 // key, is another error: the token is as good as before.
-func (s *Credentials) open(ctx context.Context, owner, id string) (c Credential, cf cloudflare, err error) {
+func (s *Credentials) open(ctx context.Context, owner, id string) (c Credential, driver Driver, err error) {
 	found, err := s.Store.Get(ctx, id, &c)
 	if err != nil {
-		return c, cf, err
+		return c, driver, err
 	}
 	if !found || c.ProjectID != owner {
-		return c, cf, fmt.Errorf("%w (no such token)", ErrToken)
+		return c, driver, fmt.Errorf("%w (no such token)", ErrToken)
 	}
-	cf, err = s.client(&c)
-	return c, cf, err
+	driver, err = s.client(&c)
+	return c, driver, err
 }
 
 // HostedKey is the Place.Key of a zone at Cloudflare.
@@ -289,11 +272,15 @@ func HostedKey(zoneID string) string { return "cloudflare/" + zoneID }
 // when it is gone.
 func (s *Credentials) Zone(ctx context.Context, owner, id, zoneID, name string) (Place, error) {
 	p := Place{Key: HostedKey(zoneID), Name: powerdns.NormalizeZone(name), Token: id}
-	c, cf, err := s.open(ctx, owner, id)
+	c, driver, err := s.open(ctx, owner, id)
 	if err != nil {
 		return p, err
 	}
-	p.Backend = CloudflareZone{api: cf, id: zoneID, name: p.Name, refused: func(ctx context.Context) { s.mayNotWrite(ctx, c, zoneID) }}
+	zoner, ok := driver.(Zoner)
+	if !ok {
+		return p, ErrToken
+	}
+	p.Backend = zoner.Zone(zoneID, p.Name, func(ctx context.Context) { s.mayNotWrite(ctx, c, zoneID) })
 	checked := c.CheckedAt
 	if i := slices.IndexFunc(c.Zones, func(z Zone) bool { return z.ZoneID == zoneID }); c.Problem != "" {
 		p.NoWrite = "DNS token " + c.Name + ": " + c.Problem
@@ -332,11 +319,11 @@ func (s *Credentials) mayNotWrite(ctx context.Context, c Credential, zoneID stri
 // Domains asks Cloudflare which domains a token of the owner sees now, and stores nothing. ErrToken: Cloudflare refuses it, or it is
 // gone. After any other error nothing is known.
 func (s *Credentials) Domains(ctx context.Context, owner, id string) ([]Zone, error) {
-	_, cf, err := s.open(ctx, owner, id)
+	_, driver, err := s.open(ctx, owner, id)
 	if err != nil {
 		return nil, err
 	}
-	zones, err := listZones(ctx, cf, nil)
+	zones, err := driver.Zones(ctx)
 	if no := (*refusal)(nil); errors.As(err, &no) && no.lost() {
 		err = fmt.Errorf("%w (%w)", ErrToken, err)
 	}
@@ -393,12 +380,9 @@ func (s *Credentials) Create(ctx context.Context, owner, sub, name, provider, to
 	if err := checkName(name); err != nil {
 		return nil, err
 	}
-	if !slices.ContainsFunc(Providers, func(p Provider) bool { return p.ID == provider }) {
-		return nil, httpx.BadRequest("Unknown DNS provider. This portal takes tokens of: cloudflare")
-	}
 	asked, cancel := context.WithTimeout(ctx, checkLimit)
 	defer cancel()
-	zones, err := s.tokenZones(asked, token)
+	zones, err := s.tokenZones(asked, provider, token)
 	if err != nil {
 		return nil, err
 	}
@@ -533,7 +517,7 @@ func (s *Credentials) Update(ctx context.Context, owner, id, name, token string,
 	if token != "" {
 		now := time.Now().UTC()
 		c.CheckedAt, c.Problem = &now, ""
-		if c.Zones, err = s.tokenZones(ctx, token); err == nil {
+		if c.Zones, err = s.tokenZones(ctx, c.Provider, token); err == nil {
 			s.clean(ctx, old, true) // the new token may not reach what the old one wrote
 			c.Probes = slices.Clone(old.Probes)
 			for i := range c.Probes {
@@ -703,12 +687,12 @@ func (s *Credentials) Check(ctx context.Context, owner, id, name string) (*Crede
 }
 
 func (s *Credentials) check(ctx context.Context, c *Credential, bare, record string) (*CheckResult, error) {
-	cf, err := s.client(c)
+	driver, err := s.client(c)
 	if err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC()
-	zones, err := listZones(ctx, cf, c.Zones)
+	zones, err := listZones(ctx, driver, c.Zones)
 	if no := (*refusal)(nil); errors.As(err, &no) {
 		c.Problem, c.CheckedAt = refusedMsg, &now
 		for i := range c.Zones {
@@ -740,7 +724,15 @@ func (s *Credentials) check(ctx context.Context, c *Credential, bare, record str
 	}); err != nil {
 		return nil, err // also when it was deleted, or claimed by another since: nothing is written then
 	}
-	recID, err := cf.addTXT(ctx, p.ZoneID, p.Name, p.Value)
+	// A fresh random probe needs no duplicate lookup. Keep the single POST
+	// for drivers that can add a value directly.
+	add := driver.AddTXT
+	if direct, ok := driver.(interface {
+		addTXT(context.Context, string, string, string) (string, error)
+	}); ok {
+		add = direct.addTXT
+	}
+	recID, err := add(ctx, p.ZoneID, p.Name, p.Value)
 	var no *refusal
 	if errors.As(err, &no) {
 		c.Probes = c.Probes[:len(c.Probes)-1] // a clear no: nothing was written
@@ -752,7 +744,7 @@ func (s *Credentials) check(ctx context.Context, c *Credential, bare, record str
 	} else if err != nil { // written or not: the probe stays until that is known
 		return nil, httpx.NewError(http.StatusBadGateway, http.StatusBadGateway, fmt.Sprintf(unknownMsg, record)).WithCause(err)
 	}
-	if err := cf.deleteRecord(ctx, p.ZoneID, recID); err != nil { // proved is writing and removing; an outage disproves nothing
+	if _, err := driver.RemoveTXT(ctx, p.ZoneID, p.Name, p.Value, recID); err != nil { // proved is writing and removing; an outage disproves nothing
 		if errors.As(err, &no) {
 			z.Editable, z.CheckedAt = false, &now
 		}
@@ -775,7 +767,7 @@ func (s *Credentials) clean(ctx context.Context, c *Credential, all bool) {
 	if len(c.Probes) == 0 {
 		return
 	}
-	cf, err := s.client(c)
+	driver, err := s.client(c)
 	if err != nil {
 		slog.Warn("DNS token: test records wait, the token cannot be read", "credential", c.ID, "records", len(c.Probes))
 		return
@@ -785,7 +777,7 @@ func (s *Credentials) clean(ctx context.Context, c *Credential, all bool) {
 	var left []probe
 	for _, p := range c.Probes {
 		if all || p.Tries < cleanTries {
-			found, err := cf.removeTXT(ctx, p.ZoneID, p.Name, p.Value)
+			found, err := driver.RemoveTXT(ctx, p.ZoneID, p.Name, p.Value, "")
 			if err == nil && (found || c.claimedAt.Sub(p.At) >= settleFor) {
 				continue
 			}

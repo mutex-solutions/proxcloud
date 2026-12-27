@@ -48,8 +48,8 @@ type Server struct {
 	Tokens  map[string]Token
 	Down    bool          // every request is answered 503
 	Fault   *Fault        // every request is refused with it; without a code in no words of the API
-	Lose    bool          // a batch is done and its answer never comes
-	Short   bool          // a list of records leaves the last one out, and its total does not
+	Lose    bool          // a write is done and its answer never comes
+	Short   bool          // a list leaves the last item out, and its total does not
 	OnBatch func(*Server) // runs before a batch is done
 	OnList  func(*Server) // runs before records are listed
 	// OnRecord runs before a single record is added.
@@ -77,6 +77,9 @@ func New(t testing.TB) *Server {
 			}
 		}
 		out, in := page(r, seen, 50)
+		if s.Short && in.Page == in.TotalPages && len(out) > 0 {
+			out = out[:len(out)-1]
+		}
 		return out, in, nil
 	}))
 	r.Route("/zones/{zone}/dns_records", func(r chi.Router) {
@@ -106,6 +109,9 @@ func New(t testing.TB) *Server {
 				return nil, nil, &Fault{400, 9207}
 			}
 			added, f := s.add(zone, rec)
+			if s.Lose && f == nil {
+				panic(http.ErrAbortHandler)
+			}
 			return added, nil, f
 		}))
 		r.Delete("/{id}", s.records(true, func(zone string, r *http.Request) (any, *info, *Fault) {
