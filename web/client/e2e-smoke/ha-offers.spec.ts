@@ -343,11 +343,14 @@ test("an instance that does not follow is named with the reason, and rebuilt onl
 
 test("a full disk is said on the page with the growth beside it, and the size it has can be sent again", async ({ page }) => {
   const [service, row] = grown({ storage_gib: 20, status: "PROGRESSING", disk_full: true, status_message: "The disk is full. Grow the storage, and the database goes on by itself, usually within a few minutes." })
+  const message = "The smallest volume is 10 GiB. Billing uses 20 GiB per instance."
+  row.data.database.storage_shortfall = { actual_gib: 10, message }
   const why = "Choose a larger size. The volumes of this database have 20 GiB already, or are being enlarged to it"
   const { sent } = await serve(page, service, row, ({ data }) => (data as { storageGiB: number }).storageGiB === 20 ? { status: 409, message: why } : {})
   await page.goto("/p/p1/databases/x1")
   const full = page.getByRole("status").filter({ hasText: "The disk is full. Grow the storage" })
   await expect(page.getByText("Working on it")).toHaveCount(0) // nothing works on it until somebody grows the storage
+  await expect(page.getByRole("status").filter({ hasText: message })).toBeVisible()
   await full.getByRole("button", { name: "Grow storage" }).click()
   const dialog = page.getByRole("dialog", { name: "Resize storage" }), send = dialog.getByRole("button", { name: "Resize storage" })
   await expect(dialog).toContainText("The disk is full: enter a larger size. If you grew it to 20 GiB just now, wait a few minutes first.")
@@ -361,6 +364,7 @@ test("a full disk is said on the page with the growth beside it, and the size it
   await dialog.getByRole("spinbutton").fill("40")
   await send.click()
   await expect(dialog).toHaveCount(0)
+  await expect(page.getByText(message)).toHaveCount(0)
   expect(sent).toEqual([20, 40].map((storageGiB) => ({ action: "RESIZE_STORAGE", data: { storageGiB } })))
 })
 
@@ -409,12 +413,10 @@ test("a page that stays open shows a disk that fills, while the database stays R
   await expect(page.getByRole("status").filter({ hasText: said }).getByRole("button", { name: "Grow storage" })).toBeVisible()
 })
 
-test("a page that is open before the first reading of a new database's disk shows it, and one of an engine without a reading is not read again", async ({ page }) => {
+test("a page that is open before the first reading of a new database's disk shows it", async ({ page }) => {
   await page.clock.install()
   const [service, row] = grown({ storage_gib: 20, status: "PROGRESSING" })
-  let lists = 0
   await serve(page, service, row)
-  await page.route(`${API}/project/p1/resource?type=DATABASE_CLUSTER`, (route) => { if (route.request().method() === "POST") lists++; return route.fallback() })
   await page.goto("/p/p1/databases/x1")
   await expect(page.getByText("Working on it")).toBeVisible()
   row.data.database.status = "READY"
@@ -424,15 +426,24 @@ test("a page that is open before the first reading of a new database's disk show
   row.data.database.disk = { state: "full", used_percent: 100, message: said, instances: [{ name: "pc-x-1-1", used_percent: 100 }] }
   await page.clock.runFor(301_000)
   await expect(page.getByRole("status").filter({ hasText: said })).toBeVisible()
+})
 
-  delete row.data.database.disk
-  row.data.database.engine = "valkey"
-  await page.reload()
+test("a storage shortfall appears and clears on an open page even without disk use readings", async ({ page }) => {
+  await page.clock.install()
+  const [service, row] = grown({ engine: "mysql", storage_gib: 40 })
+  await serve(page, service, row)
+  await page.goto("/p/p1/databases/x1")
   await expect(instances(page)).toHaveText("1")
-  const before = lists
-  expect(before).toBeGreaterThan(0)
+  const message = "The smallest volume is 20 GiB. Billing uses 40 GiB per instance."
+  row.data.database.storage_shortfall = { actual_gib: 20, message }
   await page.clock.runFor(301_000)
-  expect(lists).toBe(before)
+  await expect(page.getByRole("status").filter({ hasText: message })).toBeVisible()
+  await expect(page.getByText("Disk in use")).toHaveCount(0)
+  await page.goto("/p/p1/databases")
+  await expect(page.getByText("Storage shortfall")).toBeVisible()
+  delete row.data.database.storage_shortfall
+  await page.clock.runFor(301_000)
+  await expect(page.getByText("Storage shortfall")).toHaveCount(0)
 })
 
 test("a database that has stopped with a full disk shows one message, and one whose row says nothing of the disk shows no use", async ({ page }) => {

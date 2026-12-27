@@ -389,6 +389,13 @@ func (r *Repo) SetHostedZoneState(ctx context.Context, id, credentialID, status 
 // SetDatabaseDisk writes what a reading says about the disk of a database on its row (CloudResource.DatabaseDisk), by its
 // id, and touches nothing else of it. The reading names the size it is of, so one that a growth overtook is not shown.
 func (r *Repo) SetDatabaseDisk(ctx context.Context, res *CloudResource, disk map[string]any) error {
+	if disk["state"] == nil && disk["capacity"] == nil {
+		// No disk use on this engine and no readable claims. Clear a previous reading, otherwise leave the row alone.
+		if res.DatabaseDisk == nil {
+			return nil
+		}
+		disk = nil
+	}
 	_, err := r.resources.SetFieldsOne(ctx, pgdoc.M{"_id": res.ID, "externalId": res.ExternalID}, pgdoc.M{"databaseDisk": disk}, nil)
 	return err
 }

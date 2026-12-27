@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 )
 
 const gib = 1 << 30
@@ -272,5 +274,153 @@ func TestVolumesAdd(t *testing.T) {
 	}
 	if p := (VolumeUse{Used: 95, Free: 0}).percent(); p != 100 {
 		t.Errorf("95 of 100 used and 5 reserved: %d %%", p)
+	}
+}
+
+// A claim asks for the new size before the volume has it. Only the latter counts, even if the database is READY.
+func TestStorageShortfall(t *testing.T) {
+	type M = map[string]any
+	const ns, id = "pc-db-p1", "pc-d-test"
+	for _, engine := range []string{EnginePostgreSQL, EngineFerretDB, EngineMariaDB, EngineMySQL, EngineOpenSearch, EngineValkey, EngineKafka} {
+		t.Run(engine, func(t *testing.T) {
+			api := newFakeAPI()
+			api.pvcs = map[string]M{}
+			s := NewWithAPI(api, testConfig(), "svc-dbaas")
+			cluster := cnpgClusterName(engine, id)
+			names := []any{cluster + "-1", cluster + "-2", cluster + "-3"}
+			api.crs["clusters"] = map[string]M{key(ns, cluster): {"metadata": M{"name": cluster}, "status": M{"instanceNames": names, "phase": phaseDiskFull}}}
+			api.crs["mariadbs"] = map[string]M{key(ns, id): {"metadata": M{"name": id}, "spec": M{"replicas": 3.0}}}
+			var middle M
+			for i, size := range []string{"20Gi", "10240Mi", "21474836480"} {
+				claim := names[i].(string)
+				switch engine {
+				case EnginePostgreSQL, EngineFerretDB:
+				case EngineMariaDB:
+					claim = fmt.Sprintf("storage-%s-%d", id, i)
+				default:
+					prefix := map[string]string{EngineMySQL: id + "-mysql", EngineValkey: "valkey-" + id + "-0-0", EngineKafka: id + "-" + id + "-pool", EngineOpenSearch: id + "-nodes"}[engine]
+					pod := fmt.Sprintf("%s-%d", prefix, i)
+					claim = "data-" + pod
+					label, _, _ := strings.Cut(PodSelectorFor(engine, id), "=")
+					api.pods[key(ns, pod)] = M{"metadata": M{"name": pod, "labels": M{label: id, "opensearch.org/opensearch-nodepool": "nodes"}},
+						"spec": M{"containers": []any{M{"name": LogContainerFor(engine)}}, "volumes": []any{M{"emptyDir": M{}}, M{"persistentVolumeClaim": M{"claimName": claim}}}}}
+				}
+				pvc := sizedClaim(claim, cluster, "20Gi", "1")
+				pvc["status"] = M{"phase": "Bound", "capacity": M{"storage": size}}
+				api.pvcs[key(ns, claim)] = pvc
+				if i == 1 {
+					middle = pvc
+				}
+			}
+			now := time.Now().Truncate(time.Second)
+			var was M
+			read := func(minute int, want any, warn bool) {
+				t.Helper()
+				row := diskRow(id, engine, 3, was)
+				at := now.Add(time.Duration(minute) * time.Minute)
+				was = s.DiskUse(t.Context(), "p1", []DiskDatabase{row}, nil, at)[0]
+				cloud.ShowDatabaseDisk(row.Data, was, at)
+				db := row.Data["database"].(M)
+				short, _ := db["storage_shortfall"].(M)
+				if dig(was, "capacity", "actual_gib") != want || (short != nil) != warn || db["storage_gib"] != 20.0 ||
+					(db["disk"] != nil) != MeasuresDisk(engine) || dig(db, "disk", "capacity") != nil {
+					t.Fatalf("minute %d: reading %v, response %v", minute, was, db)
+				}
+				if warn && (short["actual_gib"] != want || short["since"] != stamp(now) || !strings.Contains(digStr(short, "message"), "10 GiB") || !strings.Contains(digStr(short, "message"), "20 GiB")) {
+					t.Fatalf("warning: %v", short)
+				}
+			}
+			read(0, 10.0, false)
+			read(5, 10.0, false)
+			read(10, 10.0, true)
+			for field, old := range map[string]any{"read_at": stamp(now.Add(-time.Hour)), "storage_gib": 15.0, "replicas": 1.0} {
+				stale := maps.Clone(was)
+				stale[field] = old
+				row := diskRow(id, engine, 3, stale)
+				cloud.ShowDatabaseDisk(row.Data, stale, now.Add(10*time.Minute))
+				if dig(row.Data, "database", "storage_shortfall") != nil || !MeasuresDisk(engine) && dig(row.Data, "database", "disk") != nil {
+					t.Errorf("obsolete %s: %v", field, row.Data)
+				}
+				if next := s.DiskUse(t.Context(), "p1", []DiskDatabase{row}, nil, now.Add(15*time.Minute))[0]; dig(next, "capacity", "message") != nil {
+					t.Errorf("reused obsolete %s: %v", field, next)
+				}
+			}
+			api.refuseRead = context.DeadlineExceeded
+			read(15, nil, false)
+			api.refuseRead = nil
+			read(20, 10.0, false)
+			middle["status"] = M{"phase": "Bound", "capacity": M{"storage": "20Gi"}}
+			read(25, 20.0, false)
+			middle["status"] = M{"phase": "Bound", "capacity": M{"storage": "19968Mi"}}
+			read(30, 19.5, false)
+			read(70, 19.5, false) // no continuous readings
+		})
+	}
+}
+
+func TestStorageShortfallNeedsEveryClaim(t *testing.T) {
+	type M = map[string]any
+	api, s, spec, c, cluster := fullDatabase(t, EnginePostgreSQL)
+	for _, claim := range api.pvcs {
+		claim["status"] = M{"phase": "Bound", "capacity": M{"storage": "10Gi"}}
+	}
+	row := diskRow(spec.ID, EnginePostgreSQL, 3, nil)
+	now := time.Now()
+	read := func() M { return s.DiskUse(t.Context(), "p1", []DiskDatabase{row}, nil, now)[0] }
+	row.Was = read()
+	now = now.Add(10 * time.Minute)
+	if dig(read(), "capacity", "message") == nil {
+		t.Fatal("missing control warning")
+	}
+	bad := api.pvcs[key("pc-db-p1", cluster+"-2")]
+	for _, status := range []M{
+		nil,
+		{"phase": "Pending", "capacity": M{"storage": "10Gi"}},
+		{"phase": "Bound", "capacity": M{"storage": "bad"}},
+		{"phase": "Bound", "capacity": M{"storage": "0Gi"}},
+	} {
+		bad["status"] = status
+		if got := read(); got["capacity"] != nil {
+			t.Errorf("%v: %v", status, got)
+		}
+	}
+	bad["status"] = M{"phase": "Bound", "capacity": M{"storage": "10Gi"}}
+	meta := bad["metadata"].(M)
+	meta["deletionTimestamp"] = stamp(now)
+	if got := read(); got["capacity"] != nil {
+		t.Errorf("claim being removed: %v", got)
+	}
+	delete(meta, "deletionTimestamp")
+	meta["labels"] = M{"cnpg.io/cluster": "another"}
+	if got := read(); got["capacity"] != nil {
+		t.Errorf("another cluster: %v", got)
+	}
+	c["status"].(M)["instanceNames"] = []any{cluster + "-1", cluster + "-3"}
+	if got := read(); got["capacity"] != nil {
+		t.Errorf("an instance missing: %v", got)
+	}
+}
+
+// Neither a sibling nor an auxiliary pod can stand in for an absent database instance.
+func TestStorageShortfallOnlyDataClaims(t *testing.T) {
+	type M = map[string]any
+	pod := func(name, db, container string) M {
+		return M{"metadata": M{"name": name, "labels": M{"app.kubernetes.io/instance": db}},
+			"spec": M{"containers": []any{M{"name": container}}, "volumes": []any{M{"persistentVolumeClaim": M{"claimName": "data-" + name}}}}}
+	}
+	one := pod("db-mysql-0", "db", "mysql")
+	pods := []M{one, pod("db-proxy", "db", "haproxy"), pod("db-other-0", "db-other", "mysql"), pod("other-0", "db", "mysql")}
+	if got := podClaims(pods, EngineMySQL, "db"); len(got) != 1 || got["db-mysql-0"] != "data-db-mysql-0" {
+		t.Fatalf("wrong instance: %v", got)
+	}
+	bootstrap := pod("db-bootstrap", "db", "opensearch")
+	bootstrap["metadata"].(M)["labels"] = M{"opensearch.org/opensearch-cluster": "db"}
+	if got := podClaims([]M{bootstrap}, EngineOpenSearch, "db"); len(got) != 0 {
+		t.Errorf("bootstrap volume: %v", got)
+	}
+	spec := one["spec"].(M)
+	spec["volumes"] = append(spec["volumes"].([]any), M{"persistentVolumeClaim": M{"claimName": "second"}})
+	if got := podClaims(pods, EngineMySQL, "db"); len(got) != 0 {
+		t.Errorf("ambiguous data claim: %v", got)
 	}
 }
