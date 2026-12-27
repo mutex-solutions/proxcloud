@@ -117,6 +117,34 @@ func TestPlatformRegistry(t *testing.T) {
 		t.Errorf("this release: %s", raw)
 	}
 
+	// The same settings route accepts references for both services, but only with charts that can render them.
+	const issuer = `"tls":{"mode":"issuer","issuerRef":{"kind":"ClusterIssuer","name":"site"}}`
+	both := strings.Replace(block, `"tls":{"mode":"acme-dns-cloudflare","acmeEmail":"ops@example.org"}`, issuer, 1) +
+		`"objectStore":{"enabled":true,"tenantSizeGiB":100,"internalCapacityGiB":50,"storageProfile":"std","gatewayIP":"10.200.200.205","host":"s3.example.invalid","pathStyle":true,` + issuer + `},`
+	bom.Components = slices.Clone(cur.Components)
+	platformlife.Current = func() (platformlife.Embedded, error) {
+		return platformlife.Embedded{SHA256: cur.SHA256, BOM: &bom}, nil
+	}
+	charts := func(gateway, registry string) {
+		for i, c := range bom.Components {
+			switch c.Name {
+			case "services-gateway":
+				bom.Components[i].Chart.Version = gateway
+			case platformlife.FeatureRegistry:
+				bom.Components[i].Chart.Version = registry
+			}
+		}
+	}
+	charts("0.4.2", "0.1.0")
+	call(http.MethodPut, path, save(both), http.StatusBadRequest, "spec.objectStore.tls.mode issuer", "spec.registry.tls.mode issuer")
+	charts("0.5.0", "0.2.0")
+	call(http.MethodPut, path, save(both), http.StatusOK)
+	if got, err := store.Get(ctx, created.Data.ID); err != nil || got.Spec.Registry.TLS.IssuerRef.Name != "site" || got.Spec.ObjectStore.TLS.IssuerRef.Kind != "ClusterIssuer" {
+		t.Fatalf("issuer references did not round trip: %v", err)
+	}
+	call(http.MethodPut, path, save(""), http.StatusOK)
+	platformlife.Current = saved
+
 	// Without any Cloudflare token: the block is saved switched off, the certificate checked against its host, and then the
 	// registry turned on with it. Nothing asks for the other first.
 	upload := func(names ...string) string {

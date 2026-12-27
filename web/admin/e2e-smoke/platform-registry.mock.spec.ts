@@ -112,6 +112,53 @@ test("a block that was saved switched off shows no more than the switch while th
   expect((await saves(page))[0].spec.registry).toEqual(block(false).registry)
 })
 
+test("a release with older charts offers neither issuer option", async ({ page }) => {
+  await open(page, "registry")
+  await expect(box(page)).toBeEnabled()
+  const old = (await calls(page, "GET", /platform\/bom/))[0].response
+  for (const c of old.components) {
+    if (c.name === "registry") c.chart.version = "0.1.0"
+    if (c.name === "services-gateway") c.chart.version = "0.4.2"
+  }
+  await open(page, "registry", {}, { "GET /admin/platform/bom": old })
+  await expect(box(page)).toBeEnabled()
+  await fill(page)
+  await expect(form(page).getByRole("radio", { name: /Existing issuer/ })).toHaveCount(0)
+  const s3 = page.getByRole("form", { name: "Managed S3 settings" })
+  await s3.getByRole("checkbox", { name: "Enable the tenant and internal stores together" }).check()
+  await s3.getByRole("combobox", { name: "Certificate source" }).click()
+  await expect(page.getByRole("option", { name: "internal", exact: true })).toBeVisible()
+  await expect(page.getByRole("option", { name: "issuer", exact: true })).toHaveCount(0)
+})
+
+test("existing issuers: both forms save and restore the reference without a token or upload", async ({ page }) => {
+  await open(page, "registry")
+  await fill(page)
+  await form(page).getByRole("radio", { name: /Existing issuer/ }).check()
+  await expect(input(page, "Contact email of the registry")).toHaveCount(0)
+  await input(page, "Issuer name").fill("bad/name")
+  await button(page, "Save settings").click()
+  await expect(input(page, "Issuer name")).toHaveAttribute("aria-invalid", "true")
+  await input(page, "Issuer name").fill("public-ca")
+  const s3 = page.getByRole("form", { name: "Managed S3 settings" })
+  await s3.getByRole("checkbox", { name: "Enable the tenant and internal stores together" }).check()
+  await s3.getByLabel("Capacity (GiB)", { exact: true }).fill("50")
+  await s3.getByLabel("Gateway address (IPv4)").fill("10.90.0.144")
+  await s3.getByRole("combobox", { name: "Certificate source" }).click()
+  await page.getByRole("option", { name: "issuer", exact: true }).click()
+  await s3.getByLabel("Issuer kind").selectOption("Issuer")
+  await expect(s3.getByLabel("Issuer name")).toHaveAttribute("aria-invalid", "true")
+  await s3.getByLabel("Issuer name").fill("site")
+  await expect(input(page, PRICE)).toHaveValue("0.10")
+  await save(page)
+  const [body] = await saves(page)
+  expect(body.spec.registry.tls).toEqual({ mode: "issuer", issuerRef: { kind: "ClusterIssuer", name: "public-ca" } })
+  expect(body.spec.objectStore.tls).toEqual({ mode: "issuer", issuerRef: { kind: "Issuer", name: "site" } })
+  await expect(input(page, "Issuer name")).toHaveValue("public-ca")
+  await expect(s3.getByLabel("Issuer kind")).toHaveValue("Issuer")
+  await expect(s3.getByLabel("Issuer name")).toHaveValue("site")
+})
+
 test("switched on with the gateway's Cloudflare token: what is sent, the price beside it, the Check rows, and what is fixed after the apply", async ({ page }) => {
   await open(page, "registry", { secrets: { storeAcme: true } })
   await expect(box(page)).toBeEnabled()

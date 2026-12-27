@@ -28,6 +28,7 @@ required with `enabled: true`:
 | `passPublicKey` | The public half of the portal's Ed25519 signing key, PEM. The private half never comes here |
 | `images.front` | The `proxcloud-sandbox-proxy` image, by digest |
 | `tls.acmeEmail` | Contact of the ACME account, with `tls.mode: acme-dns-cloudflare` |
+| `tls.issuerRef` | Existing cert-manager issuer, with `tls.mode: issuer`. Give both `kind` and `name` |
 | `storage.proxmoxStorage`, `storage.sizeGiB` | The Proxmox storage of the volume and its size |
 | `storage.diskMBps`, `storage.diskIOPS` | The speed limit of the volume ([Volume](#volume)) |
 
@@ -37,16 +38,25 @@ The release runs in the namespace `registry`; another one fails the render. That
 ## Certificate
 
 It has to be publicly trusted: laptops, CI machines and the nodes of every cluster pull here. There is no mode with a CA of
-the platform. One of two ways writes the Secret `tls.secretName`, never both:
+the platform. Either cert-manager or the platform writes the Secret `tls.secretName`, never both:
 
 - `acme-dns-cloudflare` (default): cert-manager gets the certificate over DNS-01 and renews it 30 days before its end. This
   works for a private address too. The platform writes the Cloudflare token into the Secret `registry-acme-cloudflare`, key
   `api-token`; it is never a value.
+- `issuer` (from 0.2.0): set `tls.issuerRef: {kind: ClusterIssuer, name: site}` or use `kind: Issuer` for an Issuer
+  in `registry`. The name `registry-acme` is reserved for the chart's Issuer. The chart renders `Certificate registry`
+  for `host` but no Issuer. Supply no `acmeEmail`. Manage the issuer and its credentials separately.
 - `upload`: the platform writes the operator's own certificate, and the operator uploads each renewal.
 
 Until the Secret exists the pod waits. The front takes a renewed certificate without a restart.
 
-**From `acme-dns-cloudflare` to `upload`** the Certificate `registry` and the Issuer `registry-acme` have to be deleted.
+**From `acme-dns-cloudflare` to `issuer`** the Certificate stays. The platform waits for its new generation to be
+Ready before removing the old Issuer and solver token. An operator's Issuer is not part of the release.
+
+**From `upload` to `issuer`** the platform requests issuance even if cert-manager marks the upload Ready. It waits
+for the first issued revision without removing the serving Secret.
+
+**From `acme-dns-cloudflare` to `upload`** the Certificate `registry` and the chart's Issuer `registry-acme` have to be deleted.
 Helm does that. The platform's Argo CD never prunes a component with a volume: there both would stay, cert-manager would
 write over the uploaded certificate, and the component would not become `Synced`. The platform run deletes the two itself, once
 the Application no longer renders them, and writes the uploaded certificate after that.

@@ -62,6 +62,8 @@ test("a release whose contents cannot be read does not switch the setting for pa
   await expect(pages).toHaveAccessibleDescription(/^The contents of the release were not read, .* the save checks it\./)
   await page.getByRole("button", { name: "Save settings" }).click()
   await expect(page.getByText("Settings saved")).toBeVisible()
+  // The toast precedes the refetch that remounts the form. Edit the saved copy.
+  await expect(page.getByRole("button", { name: "Save settings" })).toBeEnabled()
   await expect(pages).toBeChecked()
   await pages.uncheck() // the way on where the save is refused, because the release cannot do it
   await page.getByRole("button", { name: "Save settings" }).click()

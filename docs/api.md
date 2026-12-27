@@ -2678,12 +2678,14 @@ are several, `errors.details.problems`.
   `offer` nothing but PostgreSQL is on sale after the next apply, and `{}` empties it. `status.databaseEngines` lists the engines a
   run took on; a save that drops one of them from `engines` is `409 fixed_fields`. A change of `offer` hurts no database
   ([managed-services.md](managed-services.md#database-engines-beyond-postgresql)).
-- `spec.registry {enabled, host, address, sizeGiB, defaultQuotaGiB, portalURL, portalCA, tls {mode, acmeEmail}}` asks for the
+- `spec.registry {enabled, host, address, sizeGiB, defaultQuotaGiB, portalURL, portalCA, tls {mode, acmeEmail, issuerRef}}` asks for the
   platform's container registry ([managed-services.md](managed-services.md#container-registry)). It is `400
   invalid_installation` while the installed release's BOM has no registry: every release before 0.18.0. `tls.mode` is
-  `acme-dns-cloudflare` (also when absent) or `upload`; an empty `portalURL` is filled in with `PROXCLOUD_SELF_API_BASE_URL`.
+  `acme-dns-cloudflare` (also when absent), `upload` or `issuer` (registry chart 0.2.0 or newer). For `issuer`, set
+  `tls.issuerRef` as below. An Issuer must be in `registry` and cannot be named `registry-acme`. Use a publicly trusted
+  certificate. An empty `portalURL` is filled in with `PROXCLOUD_SELF_API_BASE_URL`.
   A PUT of an installed platform without the block keeps the stored one. `status.registry {host, address, sizeGiB, storage,
-  diskMBps, diskIOPS, tlsMode, defaultQuotaGiB, portalURL, portalCA, applied, sandboxes}` is what a run built or began to
+  diskMBps, diskIOPS, tlsMode, tlsIssuerRef, defaultQuotaGiB, portalURL, portalCA, applied, sandboxes}` is what a run built or began to
   (`portalCA` as its sha256; `sandboxes`: the firewall of every sandbox machine opens it; `defaultQuotaGiB`: what its provider
   was given, 0 before it is registered). While it is there a save that switches the registry off is `409 fixed_fields`. So is
   another `sizeGiB` once the volume is recorded, and another `host` or `address` once the provider is registered. A `host`
@@ -2707,10 +2709,16 @@ are several, `errors.details.problems`.
   - `{"mode": "acme-dns-cloudflare", "acmeEmail": "ops@example.org"}`: Let's Encrypt by DNS-01 with the Cloudflare
     API token stored through `PUT …/store-acme-token`; the save and preflight refuse it while no token is stored or
     the email is not valid.
+  - `{"mode": "issuer", "issuerRef": {"kind": "ClusterIssuer", "name": "site"}}` (gateway chart 0.5.0 or newer):
+    reference an existing cert-manager `ClusterIssuer` or an `Issuer` in the gateway namespace. Both fields are
+    required. `name` is a DNS subdomain of at most 253 characters. The chart reserves Issuers `s3-acme`, `s3-ca-issuer`
+    and `s3-selfsigned`. No upload, token or `acmeEmail` is needed. Both services reject `issuerRef` in other modes
+    and reject `issuer` on an older chart (`400 invalid_installation`). A running gateway also rejects a direct
+    switch between `internal` and `issuer` with this error. The applied reference is `tlsIssuerRef` in
+    `status.objectStore` or `status.registry`. Wait until all API replicas and workers support this mode before using it.
   - `acme-http` is refused (`400 invalid_installation`): the gateway address is inside the site's private load
     balancer pool, the chart has no port 80 listener and a LAN site has no public route. Other modes and an email
-    outside `acme-dns-cloudflare` are refused. No other DNS provider exists yet: a future one adds an
-    `acme-dns-<provider>` mode and one chart branch.
+    outside `acme-dns-cloudflare` are refused.
 
   `pagesWithoutCookies` (boolean, absent is `false`) makes a web page that is opened from a bucket run without cookies
   and local storage ([managed-object-storage.md](managed-object-storage.md#pages-from-buckets)). `true` is `400
@@ -2843,7 +2851,8 @@ are several, `errors.details.problems`.
   node's boot store with headroom; `fail` when not; omitted once the run recorded store inventory),
   `object-store-tls` (the certificate source and its state: `internal` reads the gateway `Certificate s3-gateway`
   and the CA secret `s3-ca` and prints the CA sha256 short sum; `upload` reads the stored `s3-gateway` certificate
-  and warns within 30 days of expiry or once expired; `acme-dns-cloudflare` prints the certificate's state; a read
+  and warns within 30 days of expiry or once expired; `issuer` checks the reference, readiness and expiry of
+  `s3-gateway`; `acme-dns-cloudflare` prints the certificate's state; a read
   failure warns, never fails), and in `acme-dns-cloudflare` mode `object-store-tls-acme` (`warn` with the
   Certificate's Ready reason and message verbatim, pointing at `kubectl describe challenge` when empty). While
   `spec.registry` is enabled: `registry-copy`, `registry-namespace`, `registry-address`, `registry-dns`,

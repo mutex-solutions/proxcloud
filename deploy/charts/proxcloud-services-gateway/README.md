@@ -1,6 +1,6 @@
 # Managed-services gateway: S3
 
-Chart 0.4.1 is **off by default**. `enabled: false` renders no objects. A tag `proxcloud-services-gateway-v<version>`
+Chart 0.5.0 is **off by default**. `enabled: false` renders no objects. A tag `proxcloud-services-gateway-v<version>`
 publishes it via `.github/workflows/helm.yml` to the same OCI repository as the other charts. The platform BOM pins one
 published version, and a run enables it with `spec.objectStore`. Installing the chart by hand is not supported.
 
@@ -33,8 +33,8 @@ provenance or availability:
   at startup; the `cert-reload` sidecar reloads it in place when the Secret changes (renewal or an operator upload),
   so no pod restart is needed (a change to `s3.hostname` or the config still rolls the pods through the existing
   `checksum/config` annotation). Clients must trust the issuer.
-- `tls.mode` (`internal` by default, `upload`, `acme-dns-cloudflare`): the certificate source. The chart renders
-  cert-manager `cert-manager.io/v1` objects for `internal` and `acme-dns-cloudflare`; `upload` renders none and the
+- `tls.mode` (`internal` by default, `upload`, `acme-dns-cloudflare`, `issuer`): the certificate source. The chart renders
+  cert-manager `cert-manager.io/v1` objects for `internal`, `issuer` and `acme-dns-cloudflare`; `upload` renders none and the
   platform writes the `tlsSecretName` Secret from the operator's stored certificate after the sync.
   - `internal`: `SelfSigned Issuer s3-selfsigned` → CA `Certificate s3-ca` (`isCA`, Secret `s3-ca`, 10 years, key
     rotation never) → CA `Issuer s3-ca-issuer` → serving `Certificate s3-gateway` (`secretName: tlsSecretName`,
@@ -47,6 +47,12 @@ provenance or availability:
     rendered from Helm values. `acme-http` is not offered: the gateway address sits in the site's private load balancer
     pool, the chart has no port 80 listener and a LAN site has no public route; DNS-01 is the only ACME path that works
     for a private address.
+  - `issuer` (from 0.5.0): set `tls.issuerRef: {kind: ClusterIssuer, name: site}` or use `kind: Issuer` for an
+    Issuer in the release namespace. The chart renders just `Certificate s3-gateway` among cert-manager objects,
+    with the same `tlsSecretName` and `s3.hostname`. Supply no `acmeEmail`. Manage the issuer and its credentials
+    separately. The names `s3-acme`, `s3-ca-issuer` and `s3-selfsigned` are reserved for the chart's own Issuers.
+    When switching from `upload`, the platform waits for the first issued revision even if the upload is still valid.
+    The platform refuses a direct switch between `internal` and `issuer` on a running gateway.
   - `upload`: the operator's certificate and key, already validated for the exact `s3.hostname`, written into
     `tlsSecretName` by the platform on every apply.
 - The `cert-reload` sidecar runs the same digest-pinned HAProxy image (it has `/bin/sh`, `sha256sum`, `sleep`, `pidof`

@@ -66,8 +66,8 @@ not a bare site domain. `spec.objectStore.tls.mode` picks where it comes from:
   to `internal` after another mode mints a new CA, and clients that pinned the old one must import the new one.
 - **`upload`**: the operator uploads a certificate and key under Certificates (`PUT
   …/installations/{id}/certificates/s3-gateway`). The first certificate must name `s3.<site>` itself (or a
-  wildcard `*.<site>` that covers it), be in date, and not be a CA. Leaving `upload` keeps the stored certificate;
-  it is re-checked at every apply and an expired one stops the run. A trusted certificate needs a chain a client
+  wildcard `*.<site>` that covers it), be in date, and not be a CA. Leaving `upload` keeps the stored certificate.
+  Only an apply in `upload` mode needs it to be in date. A trusted certificate needs a chain a client
   verifies against its own roots (or an explicitly trusted intermediate); the gateway does not serve a root of
   its own in this mode.
 - **`acme-dns-cloudflare`**: Let's Encrypt by DNS-01 through the platform's cert-manager. The operator gives the
@@ -76,9 +76,22 @@ not a bare site domain. `spec.objectStore.tls.mode` picks where it comes from:
   `gatewayIP`; DNS-01 works on a private address with no port 80, because Let's Encrypt only reads the TXT record
   through the token. A trusted certificate here needs a public DNS name inside a Cloudflare zone the token may
   edit; `acme-http` is refused.
+- **`issuer`** (gateway chart 0.5.0 or newer): select an existing cert-manager `ClusterIssuer` on the platform cluster
+  or an `Issuer` in `platform-edge`. For example, set `tls` to `{"mode":"issuer","issuerRef":{"kind":"ClusterIssuer","name":"site"}}`.
+  cert-manager handles issuance and renewal. Keep its credentials in the cluster, separate from the gateway's
+  Secrets. The chart creates `Certificate s3-gateway`, not an Issuer. Choose a chain the portal and clients already
+  trust: after the stores are built you cannot change `spec.objectStore.caCert`.
 
-Changing only `tls` on an enabled block is allowed; the run reloads the gateway's certificate in place. Two Check
-rows report it, warn-only: `object-store-tls` (mode and state) and `object-store-tls-acme` (a DNS-01 failure's
+A switch from Cloudflare to `issuer` changes the Certificate's reference in place. From `upload`, cert-manager
+can report Ready for the uploaded certificate. The run requests issuance in that case and waits for the first
+issued revision. In both cases the run leaves the serving Secret in place and waits for the current Certificate
+generation to be Ready. Check the chain at the endpoint before retiring the old credentials. Before going back
+to a release without `issuer`, switch to a mode it supports, apply and check the endpoint first.
+
+The platform refuses a direct switch between `internal` and `issuer` on a running gateway. The gateway could
+reload its certificate before the portal trusts the new CA, interrupting S3 requests. For other changes to `tls`,
+the gateway reloads its certificate in place. The Check
+reports `object-store-tls` (mode and state) and, only for Cloudflare, `object-store-tls-acme` (a DNS-01 failure's
 reason) ([managed-services.md](managed-services.md#optional-stateful-components-feature-selection-and-the-delete-data-approval)).
 
 ## Pages from buckets
@@ -298,7 +311,8 @@ missing path does not fail a check, and none of the object-store rows opens a co
 - `object-store-tls` is warn-only, like `certificates`, and reads the gateway's certificate state in the
   platform cluster: in `internal` mode the `Certificate s3-gateway` and CA Secret `s3-ca` in the gateway
   namespace, with the CA sha256 sum and a warning within 30 days of the serving certificate's expiry; in
-  `upload` mode the stored uploaded certificate (none stored, expiring or expired); in `acme-dns-cloudflare`
+  `upload` mode the stored uploaded certificate (none stored, expiring or expired); in `issuer` mode the reference,
+  readiness and expiry of `Certificate s3-gateway`; in `acme-dns-cloudflare`
   mode it states the mode, while `object-store-tls-acme` reads the ACME `Certificate s3-gateway` and prints a
   solver failure's reason verbatim (pointing at `kubectl describe challenge -n <gateway namespace>` when
   empty). That solver failure is about the DNS-01 challenge and the Cloudflare token, not the `s3.<site>` `A`

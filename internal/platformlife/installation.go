@@ -237,7 +237,8 @@ type Status struct {
 // ObjectStoreStatus is what a run built for spec.objectStore.tls. TLSCA is the public CA certificate only (PEM), the
 // same split as SeedStatus.CACert: never the key.
 type ObjectStoreStatus struct {
-	TLSMode string `json:"tlsMode,omitempty"`
+	TLSMode      string    `json:"tlsMode,omitempty"`
+	TLSIssuerRef IssuerRef `json:"tlsIssuerRef,omitzero"`
 	// TLSCA and TLSCASum are the internal CA's certificate and the sha256 of that PEM ("" outside internal mode or
 	// before the first apply that got it).
 	TLSCA    string `json:"tlsCa,omitempty"`

@@ -6,10 +6,9 @@ package platformlife
 // its certificate needs; after them the record of what runs. Stage register: once the registry answers the portal, its
 // provider, the attach choice, and only where functions are on the opening in the firewall of the sandbox machines.
 //
-// The certificate is cert-manager's (the chart renders Issuer and Certificate, the run writes the solver's token) or the
-// operator's (the run writes the Secret). ArgoCD never prunes a component with a volume, so on a change to the operator's
-// the two objects stay, cert-manager writes over the uploaded certificate and the Application does not become Synced: the
-// run deletes them itself, once the Application no longer renders them.
+// In upload mode the run writes the serving Secret. Otherwise cert-manager writes it, using the operator's issuer
+// or one the chart creates for Cloudflare. ArgoCD never prunes a component with a volume, so the run removes the
+// chart objects that are no longer needed once the Application stops rendering them.
 
 import (
 	"cmp"
@@ -140,22 +139,38 @@ func (x *acq) registryCertificate(ctx context.Context, seed, wl *kamajik8s.Clien
 	if why := x.in.RegistryTLSProblems(x.sec, time.Now()); len(why) > 0 {
 		return permanent(CodeComponentUnhealthy, "%s.", why[0])
 	}
-	if x.in.Spec.Registry.tlsMode() == StoreTLSACMEDnsCF {
+	mode := x.in.Spec.Registry.tlsMode()
+	var own map[string]any
+	var remove [][2]string
+	switch mode {
+	case StoreTLSACMEDnsCF:
 		return x.registrySecret(ctx, wl, registryACMESecret, "Opaque", map[string]any{storeACMETokenKey: x.sec.registryToken()})
+	case StoreTLSIssuer:
+		remove = [][2]string{{"issuers", "registry-acme"}} // The same Certificate still owns the serving Secret.
+	case StoreTLSUpload:
+		var err error
+		own, err = x.registryOwn() // before anything goes: one that does not open must not end the renewal
+		if err != nil {
+			return err
+		}
+		// The Certificate first, or cert-manager would ask for another one.
+		remove = [][2]string{{"certificates", "registry"}, {"issuers", "registry-acme"}}
+	default:
+		return permanent(CodeComponentUnhealthy, "Unsupported registry certificate mode %q", mode)
 	}
-	own, err := x.registryOwn() // before anything goes: one that does not open must not end the renewal
-	if err != nil {
-		return err
-	}
-	// Two objects that renew the certificate: the Certificate first, or cert-manager would ask for another one.
-	var left [][2]string
-	for _, o := range [][2]string{{"certificates", "registry"}, {"issuers", "registry-acme"}} {
+	var left [][3]string // resource, name, resourceVersion
+	for _, o := range remove {
 		obj, err := wl.GetCR(ctx, "cert-manager.io", "v1", o[0], FeatureRegistry, o[1])
 		if err != nil {
 			return classify(CodeWorkloadUnreachable, err)
 		}
+		// The name and even the account key can be the operator's. Only remove an Issuer tracked
+		// by this Application, and only the version we read before checking the Application.
+		if o[0] == "issuers" && str(obj, "metadata", "annotations", "argocd.argoproj.io/tracking-id") != registryApp+":cert-manager.io/Issuer:registry/registry-acme" {
+			continue
+		}
 		if obj != nil {
-			left = append(left, o)
+			left = append(left, [3]string{o[0], o[1], str(obj, "metadata", "resourceVersion")})
 		}
 	}
 	if len(left) > 0 {
@@ -163,17 +178,31 @@ func (x *acq) registryCertificate(ctx context.Context, seed, wl *kamajik8s.Clien
 		if err != nil {
 			return classify(CodeSeedAPIUnreachable, err)
 		}
-		if str(app, "spec", "source", "helm", "valuesObject", "tls", "mode") != StoreTLSUpload {
+		if str(app, "spec", "source", "helm", "valuesObject", "tls", "mode") != mode {
 			return nil // ArgoCD would make them again: the registry's wave changes the Application, and the next look comes back here
+		}
+		if mode == StoreTLSIssuer {
+			// This stateful Application cannot settle while the old Issuer is left. Let the waves
+			// continue applying the Certificate until cert-manager reports the new generation Ready.
+			if err := x.in.Spec.Registry.TLS.IssuerRef.waitCertificate(ctx, wl, FeatureRegistry, "registry", registryTLSSecret); err != nil {
+				var se *stageErr
+				if errors.As(err, &se) && se.kind == kindWait {
+					return nil
+				}
+				return err
+			}
 		}
 		if err := x.check(ctx); err != nil {
 			return err
 		}
 		for _, o := range left {
-			if err := wl.DeleteCR(ctx, "cert-manager.io", "v1", o[0], FeatureRegistry, o[1]); err != nil {
+			if err := wl.DeleteCRRevision(ctx, "cert-manager.io", "v1", o[0], FeatureRegistry, o[1], o[2]); err != nil {
 				return classify(CodeWorkloadUnreachable, err)
 			}
 		}
+	}
+	if mode == StoreTLSIssuer {
+		return nil
 	}
 	if err := wl.DeleteSecret(ctx, FeatureRegistry, registryACMESecret); err != nil {
 		return classify(CodeWorkloadUnreachable, err)
@@ -205,6 +234,16 @@ func (x *acq) registryApplied(ctx context.Context, wl *kamajik8s.Client) error {
 	if !x.registryOn() {
 		return nil
 	}
+	if x.in.Spec.Registry.tlsMode() == StoreTLSIssuer {
+		if err := x.in.Spec.Registry.TLS.IssuerRef.waitCertificate(ctx, wl, FeatureRegistry, "registry", registryTLSSecret); err != nil {
+			return err
+		}
+		if st := x.in.Status.Registry; st != nil && st.TLSMode == StoreTLSACMEDnsCF {
+			if err := wl.DeleteSecret(ctx, FeatureRegistry, registryACMESecret); err != nil {
+				return classify(CodeWorkloadUnreachable, err)
+			}
+		}
+	}
 	if x.in.Spec.Registry.tlsMode() == StoreTLSUpload {
 		own, err := x.registryOwn()
 		if err != nil {
@@ -227,17 +266,20 @@ func (x *acq) registryApplied(ctx context.Context, wl *kamajik8s.Client) error {
 // a token that does not reach the zone is seen nowhere else. Every other error is answered as it is.
 func (x *acq) registryWait(ctx context.Context, wl *kamajik8s.Client, err error) error {
 	var se *stageErr
-	if !x.registryOn() || x.in.Spec.Registry.tlsMode() != StoreTLSACMEDnsCF || !errors.As(err, &se) || se.kind != kindWait || !strings.Contains(se.msg, registryApp+" (") {
+	mode := x.in.Spec.Registry.tlsMode()
+	if !x.registryOn() || mode == StoreTLSUpload || !errors.As(err, &se) || se.kind != kindWait || !strings.Contains(se.msg, registryApp+" (") {
 		return err
 	}
 	why := ""
 	if cert, cerr := wl.GetCR(ctx, "cert-manager.io", "v1", "certificates", FeatureRegistry, "registry"); cerr == nil && cert != nil && condition(cert, "Ready") != "True" {
 		why = str(cond(cert, "Ready"), "message")
 	}
-	if list, cerr := wl.ListCRs(ctx, "acme.cert-manager.io", "v1", "challenges", FeatureRegistry, ""); cerr == nil {
-		for _, c := range list {
-			if reason := str(c, "status", "reason"); reason != "" {
-				why = reason
+	if mode == StoreTLSACMEDnsCF {
+		if list, cerr := wl.ListCRs(ctx, "acme.cert-manager.io", "v1", "challenges", FeatureRegistry, ""); cerr == nil {
+			for _, c := range list {
+				if reason := str(c, "status", "reason"); reason != "" {
+					why = reason
+				}
 			}
 		}
 	}
