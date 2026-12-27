@@ -175,6 +175,26 @@ class RegistryChart(unittest.TestCase):
         # Uploaded: the platform writes the Secret, so nothing of cert-manager may.
         self.assertEqual({"Issuer", "Certificate", "Secret"} & set(render(tls__mode="upload")), set())
 
+    def test_existing_issuer(self):
+        for kind in ("Issuer", "ClusterIssuer"):
+            ref = {"name": "true", "kind": kind}
+            docs = render(tls={"mode": "issuer", "issuerRef": ref})
+            self.assertFalse({"Issuer", "ClusterIssuer", "Secret"} & set(docs))
+            cert = docs["Certificate"]
+            self.assertEqual(cert["metadata"]["name"], "registry")
+            self.assertEqual(cert["spec"]["secretName"], DEFAULTS["tls"]["secretName"])
+            self.assertEqual(cert["spec"]["dnsNames"], [EXAMPLE["host"]])
+            self.assertEqual(cert["spec"]["issuerRef"], {**ref, "group": "cert-manager.io"})
+        invalid = [None, {"name": "site"}, {"kind": "Issuer"}, {**ref, "name": "Not/Valid"}, {**ref, "name": "a" * 254},
+                   {**ref, "kind": "Other"}, {**ref, "namespace": "other"}, {"kind": "Issuer", "name": "registry-acme"}]
+        cases = [{"mode": "issuer", "issuerRef": bad} for bad in invalid]
+        cases.append({"mode": "issuer", "issuerRef": ref, "acmeEmail": "ops@example.invalid"})
+        cases.append({"mode": "upload", "issuerRef": ref})
+        for tls in cases:
+            result = helm(values(tls=tls))
+            self.assertNotEqual(result.returncode, 0, tls)
+            self.assertIn("schema", result.stderr)
+
     def test_the_pod_serves_the_secret_that_is_named(self):
         for mode in ("acme-dns-cloudflare", "upload"):
             for name in ("site-cert", "1234", "true", "null"):  # names of Secrets, and numbers and words of YAML

@@ -52,6 +52,7 @@ func TestBodyLimit(t *testing.T) {
 		{"over the cap, no length announced", "POST", "/api/v1/project/p1/cloud", cap + 1, true, 400, ""},
 		{"under the cap, no length announced", "POST", "/api/v1/project/p1/cloud", cap - 1, true, 200, "1023"},
 		{"any other route, any method", "PUT", "/e2b/sandboxes/s1/network", cap + 1, false, 413, ""},
+		{"a server disk is streamed", "POST", "/api/v1/project/p1/cloud/r1/upload-server-disk/0", 64 * cap, false, 200, "65536"},
 		{"a bucket object is streamed", "POST", "/api/v1/project/p1/cloud/r1/upload-bucket-file", 64 * cap, false, 200, "65536"},
 		{"a bucket object without a length reaches its handler", "POST", "/api/v1/project/p1/cloud/r1/upload-bucket-file", 64 * cap, true, 200, "65536"},
 		{"a template build context", "PUT", "/e2b/templates/t1/files/abc/upload", 64 * cap, false, 200, "65536"},
@@ -69,6 +70,15 @@ func TestBodyLimit(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a signed request cannot buffer the disk", func(t *testing.T) {
+		r := httptest.NewRequest("POST", "/api/v1/project/p1/cloud/r1/upload-server-disk/0", strings.NewReader(strings.Repeat("x", cap+1)))
+		r.Header.Set("Authorization", "AWS4-HMAC-SHA256")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 413 {
+			t.Fatal(w.Code)
+		}
+	})
 	t.Run("no cap configured", func(t *testing.T) {
 		if w := send(bodyLimit(0)(echo), "POST", "/api/v1/project/p1/cloud", 64*cap, false); w.Code != 200 {
 			t.Fatalf("status %d", w.Code)

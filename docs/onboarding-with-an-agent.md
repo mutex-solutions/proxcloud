@@ -33,9 +33,8 @@ refusal, read it and stop, do not work around it. Names and addresses below are 
 
 - What [onboarding.md, Starting point](onboarding.md#starting-point) lists: one Proxmox VE 9.2 or later node with the
   datacenter firewall and the nftables firewall on, an import store that takes `import` content (ours: `local`; on a
-  fresh node you add it in 5.4), a Linux host with Docker for the portal, four DNS names, a platform network, a GitHub
-  token (classic) with `read:packages`, room for the Homelab preset, and DNS servers on the nodes that customer servers
-  can reach.
+  fresh node you add it in 5.4), a Linux host with Docker for the portal, four DNS names, a platform network,
+  room for the Homelab preset, and DNS servers on the nodes that customer servers can reach.
 - An agent with a shell on your workstation, and `ssh`, `curl` 7.76.0 or later (`--aws-sigv4`, and the
   `--fail-with-body` of the `pc` helper in section 4), `kubectl` (5.12), `python3` and `openssl` there. An MCP client
   for the customer steps. Every signed call below writes its query parameters in sorted order
@@ -61,7 +60,7 @@ umask 077; mkdir -p ~/proxcloud-setup
 | `admin-key.json`, `curl-admin.cfg` | The Admin API key | The agent, from the portal host's output, without printing it |
 | `pve-token-secret` | The portal token secret the first root script prints | You |
 | `enroll.txt` | The `PC-ENROLL:…` line of the second root command | You |
-| `github-token` | The GitHub token | You |
+| `github-token` | Optional classic GitHub token with `read:packages` for private images, pinned versions outside the signed catalog or higher rate limits | You |
 | `customer-token` | The customer's personal access token | You |
 | `e2b.key` | The customer's sandbox API key | You |
 | `kubeconfig` | The tenant cluster's kubeconfig, downloaded in the console | You |
@@ -251,7 +250,7 @@ back whole, as `web/admin/src/pages/setup/NetworkStorage.tsx` and `TemplatesStep
 | Server seeds on an ISO, and their store | `PUT $API/admin/service/<id>` `{"config": {"metadata": {…, "forceIso": true, "isoStorage": "local"}}}` |
 | Detect the stores | `POST $API/admin/service/<id>/storage/detect` |
 | Profiles, default profile, import and backup stores | `PUT $API/admin/service/<id>` `{"config": {"storageProfiles": {…}, "defaultStorageProfile": "…", "importStorage": "…", "backupStorage": "…"}}` |
-| GitHub token | `POST $API/admin/integrations` `{"thirdParty": "GitHub", "name": "GitHub", "config": {}, "secret": {"token": "…"}}` (body file from `github-token`) |
+| GitHub token (skip for public images in the signed catalog) | `POST $API/admin/integrations` `{"thirdParty": "GitHub", "name": "GitHub", "config": {}, "secret": {"token": "…"}}` (body file from `github-token`) |
 | Smoke-test network | `PUT $API/admin/service/<id>/update` `{"config": {"templateSmoke": {"bridge", "vlan", "ip", "gateway", "nameserver"}}}` |
 | The images and where they go | `GET $API/admin/template-updates`, `GET $API/admin/template-updates/placement/<id>` |
 | Import, one per image and node | `POST $API/admin/template-updates/vm` `{"package", "digest", "confirmDigest", "serviceId", "node", "importStorage", "diskStorage"}` |

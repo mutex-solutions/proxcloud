@@ -235,7 +235,7 @@ func TestRegistryRender(t *testing.T) {
 	}
 }
 
-// The chart of this tree renders with the values a run gives it, in both ways to a certificate, and takes the key the run
+// The chart of this tree renders with the values a run gives it, in all three ways to a certificate, and takes the key the run
 // makes. Its image of the front is pinned with its first tag.
 func TestRegistryChartTakesTheValues(t *testing.T) {
 	helm, err := exec.LookPath("helm")
@@ -250,12 +250,14 @@ func TestRegistryChartTakesTheValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{StoreTLSACMEDnsCF, StoreTLSUpload} {
+	for _, mode := range []string{StoreTLSACMEDnsCF, StoreTLSUpload, StoreTLSIssuer} {
 		in := validInstallation(t)
 		in.Spec.Registry = withRegistry()
 		in.Spec.Registry.PortalURL += ":8443/"
 		in.Spec.Registry.PortalCA = "a note before it\n" + string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: is.cert.Raw}))
-		if mode == StoreTLSUpload {
+		if mode == StoreTLSIssuer {
+			in.Spec.Registry.TLS = &StoreTLS{Mode: mode, IssuerRef: IssuerRef{Kind: "ClusterIssuer", Name: "site"}}
+		} else if mode == StoreTLSUpload {
 			in.Spec.Registry.TLS = &StoreTLS{Mode: mode}
 		}
 		if err := in.Validate(); err != nil {
@@ -277,8 +279,11 @@ func TestRegistryChartTakesTheValues(t *testing.T) {
 		if kinds["StorageClass"] == nil || str(kinds["StorageClass"], "metadata", "name") != registryClass || kinds["Deployment"] == nil {
 			t.Errorf("%s: objects %v", mode, keysOf(kinds))
 		}
-		if (kinds["Certificate"] != nil) != (mode == StoreTLSACMEDnsCF) || (kinds["Issuer"] != nil) != (mode == StoreTLSACMEDnsCF) {
+		if (kinds["Certificate"] != nil) != (mode != StoreTLSUpload) || (kinds["Issuer"] != nil) != (mode == StoreTLSACMEDnsCF) {
 			t.Errorf("%s: a certificate of cert-manager's: %v", mode, kinds["Certificate"])
+		}
+		if mode == StoreTLSIssuer && str(kinds["Certificate"], "spec", "issuerRef", "name") != "site" {
+			t.Errorf("wrong issuer: %v", kinds["Certificate"])
 		}
 		if mode == StoreTLSACMEDnsCF { // what the run writes and deletes by name is what the chart calls it
 			ref := dig(kinds["Issuer"], "spec", "acme", "solvers").([]any)[0]
@@ -512,16 +517,24 @@ func registryPlatform(t *testing.T) *platform {
 	return p
 }
 
+func registryChartIssuer() map[string]any {
+	return map[string]any{
+		"metadata": map[string]any{"name": "registry-acme", "resourceVersion": "1", "annotations": map[string]any{
+			"argocd.argoproj.io/tracking-id": "pc-platform-registry:cert-manager.io/Issuer:registry/registry-acme",
+		}},
+		"spec": map[string]any{"acme": map[string]any{"privateKeySecretRef": map[string]any{"name": "registry-acme-account-key"}}},
+	}
+}
+
 // registryArgo renders the chart's two cert-manager objects as ArgoCD puts them on the platform cluster, without a prune.
 func (p *platform) registryArgo() {
 	p.seed.argo = func(app map[string]any) map[string]map[string]any {
 		if str(app, "metadata", "name") != ClusterName+"-registry" {
 			return nil
 		}
-		for path, name := range map[string]string{registryCert: "registry", registryIssuer: "registry-acme"} {
-			if str(app, "spec", "source", "helm", "valuesObject", "tls", "mode") == StoreTLSACMEDnsCF {
-				p.wl.put(path, meta(name, nil))
-			}
+		if str(app, "spec", "source", "helm", "valuesObject", "tls", "mode") == StoreTLSACMEDnsCF {
+			p.wl.put(registryCert, map[string]any{"metadata": map[string]any{"name": "registry", "resourceVersion": "1"}})
+			p.wl.put(registryIssuer, registryChartIssuer())
 		}
 		return nil
 	}
@@ -535,6 +548,47 @@ func (p *platform) registryApplyEnds(t *testing.T, want string) (*Installation, 
 	}
 	_, in, sec := p.state.snapshot()
 	return in, sec
+}
+
+// A fresh registry needs neither of the portal's Cloudflare tokens nor an uploaded certificate. It waits
+// for its own Certificate and leaves other resources of cert-manager alone.
+func TestRegistryExistingIssuer(t *testing.T) {
+	withCurrentBOM(t, func(b *BOM) { b.Feature(FeatureRegistry).Chart.Version = "0.2.0" })
+	p := registryPlatform(t)
+	registryAnswers(t, time.Now().AddDate(0, 2, 0), nil)
+	ref := IssuerRef{Kind: "Issuer", Name: "site"}
+	p.mutate(func(_ *Run, in *Installation, sec *Secrets) {
+		in.Spec.Registry.TLS = &StoreTLS{Mode: StoreTLSIssuer, IssuerRef: ref}
+		sec.StoreACME, sec.Registry = nil, nil
+	})
+	p.seed.unsynced[registryApp] = true
+	p.wl.put(registryCert, map[string]any{"status": map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "False", "message": "Waiting for Issuer site"}}}})
+	p.start(t, "", "")
+	for range 4 {
+		p.once()
+	}
+	if s := p.stage(stageWorkloadPlatform); !strings.Contains(s.Message, "Waiting for Issuer site") {
+		t.Errorf("the issuer's progress: %+v", s)
+	}
+	p.seed.unsynced[registryApp] = false
+	other := registryChartIssuer() // Even an identical ACME spec does not make this the chart's Issuer.
+	delete(other["metadata"].(map[string]any), "annotations")
+	p.wl.put(registryIssuer, other)
+	p.wl.put(registryCert, map[string]any{"metadata": map[string]any{"generation": 1, "resourceVersion": "1"},
+		"spec":   map[string]any{"issuerRef": ref.values(), "secretName": registryTLSSecret},
+		"status": map[string]any{"revision": 1, "conditions": []any{map[string]any{"type": "Ready", "status": "True", "observedGeneration": 1}}}})
+	if end := p.until(30); end != "complete" {
+		t.Fatalf("apply: %s: %+v", end, p.stage(stageWorkloadPlatform))
+	}
+	_, in, _ := p.state.snapshot()
+	if !in.Status.Registry.registered() || in.Status.Registry.TLSIssuerRef != ref || p.wl.obj(registryIssuer) == nil || p.wl.obj(registryNS+"/secrets/"+registryACMESecret) != nil {
+		t.Fatalf("unexpected registry objects or status: %+v", in.Status.Registry)
+	}
+	p.registryUpload(t)
+	in, _ = p.registryApplyEnds(t, "complete")
+	if in.Status.Registry.TLSMode != StoreTLSUpload || p.wl.obj(registryCert) != nil || p.wl.obj(registryIssuer) == nil {
+		t.Fatal("switching to upload must delete the Certificate but not the operator's Issuer")
+	}
 }
 
 // A registry added to a platform that runs: the plan names it, the apply makes the keys, the solver's token and the
@@ -929,6 +983,25 @@ func TestForeignRegistryClaimSurvivesARemove(t *testing.T) {
 	}
 }
 
+func (p *platform) registryUpload(t *testing.T) (*OperatorCertificate, string, string) {
+	t.Helper()
+	is := newTestIssuer(t)
+	publicRoots = x509.NewCertPool()
+	publicRoots.AddCert(is.cert)
+	t.Cleanup(func() { publicRoots = nil })
+	now := time.Now()
+	chain, key := is.issue(t, []string{registryHost}, now.Add(-time.Hour), now.AddDate(0, 6, 0), false)
+	_, in, _ := p.state.snapshot()
+	cert, err := SealCertificate(p.r.CertificateKeys, in.ID, CertRegistry, registryHost, chain, key, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.mutate(func(_ *Run, in *Installation, sec *Secrets) {
+		in.Spec.Registry.TLS, sec.Certificates = &StoreTLS{Mode: StoreTLSUpload}, map[string]*OperatorCertificate{CertRegistry: cert}
+	})
+	return cert, chain, key
+}
+
 // From ACME to the operator's certificate: ArgoCD never prunes the registry, so the run itself deletes the Certificate and
 // the Issuer once the Application no longer renders them, writes the uploaded certificate, and only then does the
 // Application read Synced. Back to ACME the token comes again.
@@ -949,21 +1022,8 @@ func TestRegistryLeavesACME(t *testing.T) {
 		left := str(app, "spec", "source", "helm", "valuesObject", "tls", "mode") == StoreTLSUpload && (p.wl.obj(registryCert) != nil || p.wl.obj(registryIssuer) != nil)
 		app["status"].(map[string]any)["sync"].(map[string]any)["status"] = map[bool]string{true: "OutOfSync", false: "Synced"}[left]
 	}
-	is := newTestIssuer(t)
-	publicRoots = x509.NewCertPool()
-	publicRoots.AddCert(is.cert)
-	t.Cleanup(func() { publicRoots = nil })
-	now := time.Now()
-	chain, key := is.issue(t, []string{registryHost}, now.Add(-time.Hour), now.AddDate(0, 6, 0), false)
+	cert, chain, key := p.registryUpload(t)
 	_, in, _ := p.state.snapshot()
-	cert, err := SealCertificate(p.r.CertificateKeys, in.ID, CertRegistry, registryHost, chain, key, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.mutate(func(_ *Run, in *Installation, sec *Secrets) {
-		in.Spec.Registry.TLS, sec.Certificates = &StoreTLS{Mode: StoreTLSUpload}, map[string]*OperatorCertificate{CertRegistry: cert}
-	})
-	_, in, _ = p.state.snapshot()
 	if plan, err := PlanFor(in, ""); err != nil || len(plan.Changes) != 1 || plan.Changes[0].To != "certificate upload" || !strings.Contains(plan.Changes[0].Impact, "deletes the objects that renew the certificate") {
 		t.Errorf("the plan: %+v %v", plan.Changes, err)
 	}

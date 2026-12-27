@@ -13,6 +13,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/templateupdates"
 )
 
 // preflightPVE is a one-node PVE that answers each token's effective permissions from perms (token id → path → privs)
@@ -177,6 +178,52 @@ func TestPreflight(t *testing.T) {
 			t.Errorf("a set-up site: row %s is %s: %s", c.ID, c.Status, c.Message)
 		}
 	}
+	t.Run("public images", func(t *testing.T) {
+		p := pf
+		p.GitHub = false
+		imports := &fakeImports{}
+		p.Imports = imports
+		bom, err := bomOf(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var asked []VMImage
+		p.CheckPublicVM = func(_ context.Context, pkg, digest, tag string) error {
+			asked = append(asked, VMImage{Package: pkg, Digest: digest, Tag: tag})
+			return nil
+		}
+		if checks := p.Run(ctx); !OK(checks) || !slices.Equal(asked, []VMImage{bom.Seed.Image, bom.Kubernetes.NodeImage}) {
+			t.Fatalf("checked %v: %+v", asked, checkMap(checks)["flags"])
+		}
+		p.CheckPublicVM = func(_ context.Context, pkg, digest, tag string) error {
+			if digest == bom.Seed.Image.Digest {
+				return fmt.Errorf("image is private")
+			}
+			return nil
+		}
+		if row := checkMap(p.Run(ctx))["images"]; row.Status != CheckFail || !strings.Contains(row.Message, "seed image") || !strings.Contains(row.Message, "private") {
+			t.Fatalf("missing public seed did not stop preflight: %+v", row)
+		}
+		p.GitHub = true
+		if !OK(p.Run(ctx)) {
+			t.Fatal("a saved integration must not require public access")
+		}
+		p.GitHub = false
+		imports.recs = []templateupdates.Receipt{{VMID: 9200, Step: templateupdates.StepSucceeded, Payload: templateupdates.VMPayload{ServiceID: in.ServiceID, Node: in.Spec.Seed.Node, Digest: bom.Seed.Image.Digest}}}
+		f.extra = map[string]string{"/cluster/resources": `[{"type":"storage","storage":"local","node":"pve1","status":"available"},{"type":"storage","storage":"local-lvm","node":"pve1","status":"available"},{"type":"qemu","node":"pve1","pool":"pc-templates","vmid":9200,"template":1}]`}
+		defer func() { f.extra = nil }()
+		if row := checkMap(p.Run(ctx))["images"]; row.Status != CheckOK {
+			t.Fatalf("seed template already present: %+v", row)
+		}
+		imports.recs[0].TemplateGone = true
+		if row := checkMap(p.Run(ctx))["images"]; row.Status != CheckFail {
+			t.Fatal("a deleted seed template hid a missing image")
+		}
+		p.Portal = nil
+		if problems, err := p.ImageProblems(ctx, ""); err != nil || len(problems) == 0 || !strings.Contains(problems[0], "Proxmox provider") {
+			t.Fatalf("missing provider before apply: %v, %v", problems, err)
+		}
+	})
 	// The scheduler is the operator's call: a warning with the command while it is off, and the row is there while it
 	// runs too (the lab's Check had none then, and the guide said it adds one: v0120-reports/drill-D4.md Z4-c).
 	if c, ok := checkMap(checks)["scheduler"]; !ok || c.Status != CheckOK || c.Message != SchedulerOnNote {
@@ -332,6 +379,30 @@ func TestPreflight(t *testing.T) {
 	if !slices.Equal(asked, []string{old.Seed.Image.Digest, old.Kubernetes.NodeImage.Digest}) {
 		t.Errorf("blocklist asked about %v", asked)
 	}
+	t.Run("anonymous upgrade checks target pins", func(t *testing.T) {
+		cur, err := Current()
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, upgrading, target := pf, *in, refOf(cur)
+		upgrading.Status.TargetBOM = &target
+		p.Installation, p.GitHub, p.Imports = &upgrading, false, &fakeImports{}
+		var pins []string
+		p.CheckPublicVM = func(_ context.Context, pkg, digest, tag string) error {
+			pins = append(pins, digest)
+			return nil
+		}
+		want := []string{cur.Seed.Image.Digest, cur.Kubernetes.NodeImage.Digest}
+		row := checkMap(p.Run(ctx))["images"]
+		if row.Status != CheckOK || !slices.Equal(pins, want) || upgrading.Status.BOM.SHA256 != old.SHA256 {
+			t.Fatalf("upgrade checked %v: %+v", pins, row)
+		}
+		// Before StartRun the target comes from the request, not the installation.
+		upgrading.Status.TargetBOM, pins = nil, nil
+		if problems, err := p.ImageProblems(ctx, cur.SHA256); err != nil || len(problems) != 0 || !slices.Equal(pins, want) {
+			t.Fatalf("before start checked %v: %v, %v", pins, problems, err)
+		}
+	})
 	// A blocked image of an installed platform: no release changes its images, and the message says so.
 	pf.Blocked = func(context.Context, string) (bool, error) { return true, nil }
 	if c := checkMap(pf.Run(ctx))["images"]; !strings.Contains(c.Message, "stays on release "+old.Release) || strings.Contains(c.Message, "install a newer") {
