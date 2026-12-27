@@ -475,7 +475,7 @@ func TestRegistryTokenService(t *testing.T) {
 	refuse("a project without the registry", "x", "pcr_"+strings.Repeat("c", 40), regHost, "", http.StatusForbidden, "no container registry")
 }
 
-// Only this fixture marks the registry as ready for templates. Even then it cannot sign a template push.
+// Only this fixture marks the registry as ready for templates.
 func TestRegistryTemplateLogins(t *testing.T) {
 	f := newRegFixture(t)
 	ctx := t.Context()
@@ -554,7 +554,13 @@ func TestRegistryTemplateLogins(t *testing.T) {
 		if c.Portal.Kind != registry.KindBuild || c.Expires != end.Unix() || (token == dest && c.Portal.Tag != tag) || (token != dest && c.Portal.Tag != "") {
 			t.Errorf("attempt pass: %+v", c)
 		}
-		check(user, token, name, "pull,push", http.StatusForbidden)
+		if token == dest {
+			if c := check(user, token, name, "pull,push", http.StatusOK); c.Portal.Tag != tag {
+				t.Errorf("destination pass: %+v", c)
+			}
+		} else {
+			check(user, token, name, "pull,push", http.StatusForbidden)
+		}
 		check(user, token, other, "pull", http.StatusForbidden)
 		check(user, token, "t/pa/11111111111111111111", "pull", http.StatusForbidden)
 	}
