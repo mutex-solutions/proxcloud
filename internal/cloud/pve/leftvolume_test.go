@@ -76,6 +76,7 @@ type leftSite struct {
 	vms     map[int]string // number → name
 	left    map[int]bool   // numbers whose cloud-init drive is on the storage without a VM
 	text    string         // what the storage says of it
+	taken   int            // another VM wins this number just before the clone
 	seeded  bool           // the source has no cloud-init drive, so only the config write after the clone makes one
 	cloning time.Duration  // how long the task of a clone runs, its number held
 	running map[int]bool   // the clones at work
@@ -181,6 +182,11 @@ func (f *leftSite) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(path, "/clone"):
 		id, _ := strconv.Atoi(r.PostForm.Get("newid"))
 		f.clones, f.vms[id] = append(f.clones, id), r.PostForm.Get("name")
+		if id == f.taken {
+			f.vms[id] = "someone's"
+			up(fmt.Sprintf("VM %d already exists", id))
+			return
+		}
 		exit := "OK"
 		if f.left[id] && !f.seeded {
 			exit = "clone failed: " + drive(id)
@@ -520,6 +526,16 @@ func TestNextIDPastTakenNumbers(t *testing.T) {
 				t.Errorf("%d, %v after %d questions, want %d", id, err, f.asked, c.want)
 			}
 		})
+	}
+}
+
+func TestAnImageTakesAFreshVMID(t *testing.T) {
+	f := newLeftSite()
+	f.taken = 118
+	s := &Service{C: f.client(t), PoolPrefix: "tp-"}
+	id, err := s.CreateImage(t.Context(), "p1", "200", "golden")
+	if err != nil || id != 119 || !slices.Equal(f.clones, []int{118, 119}) || len(f.deletes) != 0 || f.vms[118] != "someone's" {
+		t.Fatalf("image %d: %v, clones %v, deletes %v, VM 118 %q", id, err, f.clones, f.deletes, f.vms[118])
 	}
 }
 

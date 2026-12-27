@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"log/slog"
 	"mime/multipart"
+	"net/http"
 	"net/textproto"
 	"net/url"
 	"regexp"
@@ -30,6 +31,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
 // SeedISOPrefix names a platform-written seed CD on storage.
@@ -396,21 +399,33 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 		}
 		return cfg, slot, err
 	}
-	if _, _, err := current(""); err != nil {
+	cfg, _, err := current("")
+	if err != nil {
 		return err
 	}
+	artifact.VMUUID = vmConfigUUID(cfg)
 	_, name, _, _, _ := ownedSeedVolume(artifact.Volume)
 	if err := s.SeedArtifacts.mutation(ctx, artifact, true); err != nil {
 		return err
 	}
 	up, err := s.C.UploadISO(ctx, node, storage, name, iso)
+	if err != nil {
+		// Only a refusal of the POST proves no upload worker was started.
+		var ae *APIError
+		if errors.As(err, &ae) && (ae.Status == http.StatusUnauthorized || ae.Status == http.StatusForbidden ||
+			ae.Status == http.StatusBadRequest && len(ae.Errors) > 0) {
+			err = errors.Join(err, s.SeedArtifacts.mutation(ctx, artifact, false))
+		}
+		return fmt.Errorf("pve seed: upload: %w", err)
+	}
+	err = s.SeedArtifacts.uploadStarted(ctx, artifact, up)
 	if err == nil {
 		err = s.C.WaitTask(ctx, up)
 	}
 	if err != nil {
 		return fmt.Errorf("pve seed: upload: %w", err)
 	}
-	if err := s.SeedArtifacts.status(ctx, artifact, "uploaded", "", nil); err != nil {
+	if err := s.SeedArtifacts.uploadFinished(ctx, artifact); err != nil {
 		return err
 	}
 	cfg, slot, err := current("")
@@ -502,6 +517,88 @@ func (s *Service) SetSeedURL(ctx context.Context, node string, vmid int, uuid, s
 		return err
 	}
 	return s.C.WaitTask(ctx, up)
+}
+
+// ReconcileSeedUploads lifts upload fences without changing any VM or stored CD.
+// Without a recorded task (including older journal entries), there is no proof
+// the upload stopped. The regular cleanup proof and grace still apply.
+func (s *Service) ReconcileSeedUploads(ctx context.Context) error {
+	if s.SeedArtifacts == nil {
+		return nil
+	}
+	var rows []SeedArtifact
+	filter := pgdoc.M{"serviceId": s.ServiceID, "mutationPending": true, "uploadTask": pgdoc.M{"$exists": true}}
+	if err := s.SeedArtifacts.col.Find(ctx, filter, &rows); err != nil || len(rows) == 0 {
+		return err
+	}
+	return s.SeedArtifacts.Locked(ctx, s.ServiceID, func(ctx context.Context) error {
+		var result error
+		for _, row := range rows {
+			if err := s.reconcileSeedUpload(ctx, row.Volume); err != nil {
+				result = errors.Join(result, fmt.Errorf("artifact %s: %w", row.ID, err))
+			}
+		}
+		return result
+	})
+}
+
+func (s *Service) reconcileSeedUpload(ctx context.Context, volume string) error {
+	a, err := s.SeedArtifacts.artifact(ctx, s.ServiceID, volume)
+	if err != nil || !a.MutationPending || seedUploadTaskID(a.UploadTask) != nil {
+		return err
+	}
+	cluster, err := s.C.seedClusterIdentity(ctx)
+	if err != nil || cluster != a.Cluster {
+		return err
+	}
+	st, err := s.C.TaskStatus(ctx, a.UploadTask)
+	if err != nil || st.Status != "stopped" || st.ExitStatus == "" {
+		return err
+	}
+	vmid, err := strconv.Atoi(a.ServerID)
+	if err != nil || vmid <= 0 {
+		return err
+	}
+	gone, err := s.seedUploadVMGone(ctx, a, vmid)
+	if err != nil || !gone {
+		return err
+	}
+	_, err = s.SeedArtifacts.col.SetByID(ctx, a.ID, pgdoc.M{"mutationPending": false}, []string{"uploadTask", "noRefsAt", "lastReason"})
+	return err
+}
+
+func (s *Service) seedUploadVMGone(ctx context.Context, a *SeedArtifact, vmid int) (bool, error) {
+	// Unlike a filtered inventory, nextid checks the cluster-wide guest list.
+	if free, err := s.C.VMIDFree(ctx, vmid); err != nil || free {
+		return free, err
+	}
+	if a.VMUUID == "" {
+		return false, nil
+	}
+	c := s.C
+	if s.SeedReader != nil {
+		cluster, err := s.SeedReader.seedClusterIdentity(ctx)
+		if err != nil || cluster != a.Cluster {
+			return false, err
+		}
+		c = s.SeedReader
+	}
+	rows, err := c.ClusterResources(ctx, "vm")
+	if err != nil {
+		return false, err
+	}
+	for _, r := range rows {
+		if r.VMID != vmid || r.Type != "qemu" || r.NodeDown || r.Lock != "" {
+			continue
+		}
+		cfg, err := c.GetVMConfig(ctx, r.Node, vmid)
+		if err != nil {
+			return false, err
+		}
+		uuid := vmConfigUUID(cfg)
+		return cfg.Str("lock") == "" && uuid != "" && !strings.EqualFold(uuid, a.VMUUID), nil
+	}
+	return false, nil
 }
 
 // DeleteSeedVolume is the ONLY seed-file destructive entry point. Neither an

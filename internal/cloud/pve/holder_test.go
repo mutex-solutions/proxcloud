@@ -2,11 +2,13 @@ package pve
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,7 +113,11 @@ func TestHolderOnSkipsCarrier(t *testing.T) {
 // Untagged it would count as a server: a bill and a row the customer never asked for.
 func TestNewHolderRemovesTheVMOnFailure(t *testing.T) {
 	var deletes int
-	s := volCluster(t, cfgSharedUnused, map[string][]url.Values{}, fakeRoutes{
+	writes := map[string][]url.Values{}
+	s := volCluster(t, cfgSharedUnused, writes, fakeRoutes{
+		"GET " + carrierPath + "/config": func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprintf(w, `{"data":{"smbios1":%q}}`, writes["create"][0].Get("smbios1"))
+		},
 		"POST " + carrierPath + "/config": refuse,
 		"DELETE " + carrierPath: func(w http.ResponseWriter, _ *http.Request) {
 			deletes++
@@ -149,14 +155,21 @@ func TestNewHolderLostCreateAnswer(t *testing.T) {
 		{"no answer, the vmid went to a tagged VM", refuse, `{"data":{"tags":"proxcloud"}}`, 0},
 		{"no answer, the vmid went to a VM with a disk", refuse, `{"data":{"scsi0":"local-zfs:vm-900-disk-0,size=1G"}}`, 0},
 		{"refused: nothing was created", answer(http.StatusForbidden, `{"errors":{"x":"denied"}}`), blank, 0},
-		{"vmid taken by a racing create", answer(http.StatusInternalServerError, `{"errors":{"x":"VM 900 already exists on node pve2"}}`), blank, 0},
+		{"unrelated API failure with a foreign blank VM", answer(http.StatusInternalServerError, `{"errors":{"x":"failed"}}`), strings.ReplaceAll(blank, "uuid=x", "uuid=foreign"), 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var deletes int
+			var identity string
 			s := volCluster(t, cfgLocalUnused, map[string][]url.Values{}, fakeRoutes{
-				createPath:                       tt.create,
-				"GET " + carrierPath + "/config": say(tt.cfg),
+				createPath: func(w http.ResponseWriter, r *http.Request) {
+					_ = r.ParseForm()
+					identity = r.PostForm.Get("smbios1")
+					tt.create(w, r)
+				},
+				"GET " + carrierPath + "/config": func(w http.ResponseWriter, _ *http.Request) {
+					fmt.Fprint(w, strings.ReplaceAll(tt.cfg, "uuid=x", identity))
+				},
 				"DELETE " + carrierPath: func(w http.ResponseWriter, _ *http.Request) {
 					deletes++
 					fmt.Fprintf(w, `{"data":%q}`, volUPID)
@@ -169,6 +182,81 @@ func TestNewHolderLostCreateAnswer(t *testing.T) {
 				t.Fatalf("deletes = %d, want %d", deletes, tt.wantDrop)
 			}
 		})
+	}
+}
+
+func TestHolderTakesAFreshVMID(t *testing.T) {
+	for _, fenced := range []bool{false, true} {
+		for name, refusal := range map[string]string{
+			"task collision":   "",
+			"held ID":          "VM 900 already exists on node 'pve1'",
+			"create race":      "unable to create VM 900 - VM 900 already exists",
+			"create lock race": "unable to create VM 900 - can't lock file '/var/lock/qemu-server/lock-900.conf' - got timeout",
+		} {
+			t.Run(fmt.Sprintf("fenced=%t/%s", fenced, name), func(t *testing.T) {
+				const first = "UPID:pve1:0:0:0:qmcreate:900:u:"
+				const second = "UPID:pve1:0:0:0:qmcreate:901:u:"
+				const config = "UPID:pve1:0:0:0:qmconfig:901:u:"
+				const vm = "/api2/json/nodes/pve1/qemu/901"
+				var tried []string
+				cfg := VMConfig{}
+				rows := `{"data":[{"id":"qemu/901","type":"qemu","node":"pve1","vmid":901,"pool":"tp-p1"}]}`
+				_, c := fakePVE(t, fakeRoutes{
+					"GET /api2/json/cluster/nextid": func(w http.ResponseWriter, _ *http.Request) {
+						fmt.Fprintf(w, `{"data":"%d"}`, 900+len(tried))
+					},
+					"GET /api2/json/cluster/resources": say(rows),
+					"GET /api2/json/pools/tp-p1":       say(`{"data":{"poolid":"tp-p1","members":[{"id":"qemu/901","type":"qemu","node":"pve1","vmid":901}]}}`),
+					"POST /api2/json/nodes/pve1/qemu": func(w http.ResponseWriter, r *http.Request) {
+						_ = r.ParseForm()
+						id := r.PostForm.Get("vmid")
+						tried = append(tried, id)
+						if id == "900" {
+							if refusal != "" {
+								conn, buf, err := w.(http.Hijacker).Hijack()
+								if err != nil {
+									t.Error(err)
+									return
+								}
+								defer conn.Close()
+								fmt.Fprintf(buf, "HTTP/1.1 500 %s\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{\"data\":null}", refusal)
+								_ = buf.Flush()
+							} else {
+								fmt.Fprintf(w, `{"data":%q}`, first)
+							}
+							return
+						}
+						cfg["smbios1"] = r.PostForm.Get("smbios1")
+						fmt.Fprintf(w, `{"data":%q}`, second)
+					},
+					"GET /api2/json/nodes/pve1/tasks/" + first + "/status":  say(`{"data":{"status":"stopped","exitstatus":"VM 900 already exists"}}`),
+					"GET /api2/json/nodes/pve1/tasks/" + second + "/status": say(`{"data":{"status":"stopped","exitstatus":"OK"}}`),
+					"GET /api2/json/nodes/pve1/tasks/" + config + "/status": say(`{"data":{"status":"stopped","exitstatus":"OK"}}`),
+					"GET " + vm + "/pending":                                say(`{"data":[]}`),
+					"GET " + vm + "/config": func(w http.ResponseWriter, _ *http.Request) {
+						_ = json.NewEncoder(w).Encode(map[string]any{"data": cfg})
+					},
+					"POST " + vm + "/config": func(w http.ResponseWriter, r *http.Request) {
+						_ = r.ParseForm()
+						for k, v := range r.PostForm {
+							cfg[k] = v[0]
+						}
+						fmt.Fprintf(w, `{"data":%q}`, config)
+					},
+					"DELETE " + carrierPath:           func(w http.ResponseWriter, _ *http.Request) { t.Error("deleted the foreign VM") },
+					"POST " + carrierPath + "/config": func(w http.ResponseWriter, _ *http.Request) { t.Error("configured the foreign VM") },
+				})
+				s := &Service{C: c, PoolPrefix: "tp-"}
+				m := newMemHolder()
+				if fenced {
+					s.HolderOperations, s.HolderBudgets = m, smallHolderBudgets()
+				}
+				holder, err := s.newHolder(t.Context(), "p1", "pve1", tagHolder)
+				if err != nil || holder.VMID != 901 || !slices.Equal(tried, []string{"900", "901"}) || m.pending != nil {
+					t.Fatalf("holder %+v: %v, attempts %v, pending: %+v", holder, err, tried, m.pending)
+				}
+			})
+		}
 	}
 }
 

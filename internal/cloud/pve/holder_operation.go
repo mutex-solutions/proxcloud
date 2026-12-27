@@ -325,7 +325,7 @@ func (s *Service) holderTask(ctx context.Context, p holderProof, budget time.Dur
 	up, err := dispatch(d)
 	c()
 	if err != nil {
-		if holderRefused(err) {
+		if holderRefused(err) || p.Kind == "create" && vmidCreateRefused(err, p.Source.VMID) {
 			q, c := context.WithTimeout(ctx, h.budgets.DB)
 			e := h.store.Settle(q, h.lease, op, "REFUSED")
 			c()
@@ -387,7 +387,12 @@ func (s *Service) observeHolder(ctx context.Context, op *HolderOperation, recove
 	settle, c := context.WithTimeout(ctx, h.budgets.Settlement)
 	defer c()
 	for {
-		ok, err := s.holderEffect(settle, op.Proof, r.Outcome == TaskFailed)
+		// A create rejected before writing the destination cannot have an effect to read back.
+		ok := op.Proof.Kind == "create" && vmidTaken(r.Err, op.Proof.Source.VMID)
+		var err error
+		if !ok {
+			ok, err = s.holderEffect(settle, op.Proof, r.Outcome == TaskFailed)
+		}
 		if !ok && r.Outcome == TaskSucceeded && op.Proof.Kind == "delete" {
 			ok, err = s.holderDeleteEffect(settle, op)
 		}

@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 const (
@@ -77,30 +79,26 @@ func (s *Service) newHolder(ctx context.Context, projectID, node, tags string) (
 	if s.HolderOperations != nil {
 		return s.newFencedHolder(ctx, projectID, node, tags)
 	}
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
 	pool := s.PoolFor(projectID)
-	vmid, err := s.C.NextID(ctx)
+	identity := uuid.NewString()
+	// The token holds VM.Config.* only on VMs in the pool; set just the identity at create time.
+	vmid, up, err := s.takeVMIDRetry(ctx, CloneOpts{Pool: pool}, func(id int) (UPID, error) {
+		return s.C.CreateVM(ctx, node, map[string]string{"vmid": strconv.Itoa(id), "pool": pool, "smbios1": "uuid=" + identity})
+	})
 	if err != nil {
-		return nil, err
-	}
-	// The token holds VM.Config.* only on VMs in the pool, so: created empty, configured once it is in there.
-	up, err := s.C.CreateVM(ctx, node, map[string]string{"vmid": strconv.Itoa(vmid), "pool": pool})
-	if err != nil {
-		if !taskRefused(err) && !strings.Contains(err.Error(), "already exist") {
-			s.dropLostCreate(ctx, projectID, vmid)
+		if vmid != 0 && up == "" && !taskRefused(err) && !vmidCreateRefused(err, vmid) {
+			s.dropLostCreate(ctx, projectID, vmid, identity)
 		}
 		return nil, err
 	}
-	// From here the VM may exist. It holds no disk yet, so a failure removes it, and if that fails too the sync keeps it
-	// out of the servers and retries (RemoveBlankVMs).
 	ready := false
 	defer func() {
 		if !ready {
-			s.destroyBestEffort(context.WithoutCancel(ctx), node, vmid)
+			_ = s.undoBuild(ctx, node, vmid, "", identity, nil)
 		}
 	}()
-	if err := s.C.WaitTask(ctx, up); err != nil {
-		return nil, err
-	}
 	up, err = s.C.SetVMConfig(ctx, node, vmid, map[string]string{
 		"name": "pc-holder-" + node, "memory": "16", "cores": "1", "onboot": "0", "tags": tags,
 	})
@@ -127,17 +125,16 @@ func (s *Service) newHolder(ctx context.Context, projectID, node, tags string) (
 }
 
 // dropLostCreate removes the VM a create POST with no answer may have made. NextID is racy, so the vmid alone proves nothing:
-// only a VM in this pool and as blank as a create leaves it goes, by the same test the sync uses. PVE unreachable for the whole
-// wait leaves the VM to the sync's RemoveBlankVMs.
-func (s *Service) dropLostCreate(ctx context.Context, projectID string, vmid int) {
+// only the blank VM in this pool with the preselected identity can go.
+func (s *Service) dropLostCreate(ctx context.Context, projectID string, vmid int, identity string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lostTaskWait)
 	defer cancel()
 	for {
 		// cluster/resources lags, and the task may still be running.
 		if vm, err := s.ResolveVM(ctx, projectID, strconv.Itoa(vmid)); err == nil && vm != nil {
 			if cfg, err := s.C.GetVMConfig(ctx, vm.Node, vmid); err == nil {
-				if blankConfig(cfg) {
-					s.destroyBestEffort(ctx, vm.Node, vmid)
+				if vmConfigUUID(cfg) == identity && blankConfig(cfg) {
+					_ = s.undoBuild(ctx, vm.Node, vmid, "", identity, nil)
 				}
 				return
 			}

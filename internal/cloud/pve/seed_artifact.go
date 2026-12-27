@@ -36,11 +36,11 @@ type SeedArtifact struct {
 	State          string     `json:"state"`
 	NoRefsAt       *time.Time `json:"noRefsAt,omitempty"`
 	LastReason     string     `json:"lastReason,omitempty"`
-	// Unknown mutation outcomes cannot be reclaimed automatically: a delayed
-	// PVE worker might still attach/upload after an absence scan.
-	MutationPending bool `json:"mutationPending,omitempty"`
-	// VMUUID is the SMBIOS uuid of the VM the CD is for ("" = not checked): the attach refuses any other one.
-	VMUUID string `json:"-"`
+	// A delayed PVE worker might still mutate the VM or file after an absence scan.
+	MutationPending bool   `json:"mutationPending,omitempty"`
+	VMUUID          string `json:"vmUuid,omitempty"`
+	// Only set while waiting for the original upload, never during attach or cleanup.
+	UploadTask UPID `json:"uploadTask,omitempty"`
 }
 
 // SeedArtifactRepo is services-side only. DB ownership plus an exact 128-bit
@@ -230,6 +230,14 @@ func (r *SeedArtifactRepo) mutation(ctx context.Context, a *SeedArtifact, pendin
 	_, err := r.col.SetByID(ctx, a.ID, pgdoc.M{"mutationPending": pending}, nil)
 	return err
 }
+func (r *SeedArtifactRepo) uploadStarted(ctx context.Context, a *SeedArtifact, up UPID) error {
+	_, err := r.col.SetByID(ctx, a.ID, pgdoc.M{"uploadTask": up, "vmUuid": a.VMUUID}, nil)
+	return err
+}
+func (r *SeedArtifactRepo) uploadFinished(ctx context.Context, a *SeedArtifact) error {
+	_, err := r.col.SetByID(ctx, a.ID, pgdoc.M{"state": "uploaded"}, []string{"uploadTask"})
+	return err
+}
 func (r *SeedArtifactRepo) Attached(ctx context.Context, a *SeedArtifact) error {
 	if err := r.mutation(ctx, a, false); err != nil {
 		return err
@@ -289,6 +297,7 @@ func (r *SeedArtifactRepo) Report(ctx context.Context, service string) (map[stri
 		case "emptied":
 			emptied++
 		default:
+			a.VMUUID, a.UploadTask = "", ""
 			pending = append(pending, a)
 		}
 	}
