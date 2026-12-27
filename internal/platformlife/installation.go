@@ -237,7 +237,8 @@ type Status struct {
 // ObjectStoreStatus is what a run built for spec.objectStore.tls. TLSCA is the public CA certificate only (PEM), the
 // same split as SeedStatus.CACert: never the key.
 type ObjectStoreStatus struct {
-	TLSMode string `json:"tlsMode,omitempty"`
+	TLSMode      string    `json:"tlsMode,omitempty"`
+	TLSIssuerRef IssuerRef `json:"tlsIssuerRef,omitzero"`
 	// TLSCA and TLSCASum are the internal CA's certificate and the sha256 of that PEM ("" outside internal mode or
 	// before the first apply that got it).
 	TLSCA    string `json:"tlsCa,omitempty"`
@@ -494,8 +495,8 @@ func (in *Installation) Validate() error {
 	return in.validate(nil)
 }
 
-// ValidateForSave permits the claim settings of a preserved enabled object store to stay as stored, even if invalid.
-// Call it after PreserveObjectStore, which still refuses edits to those settings. All other validation still applies.
+// ValidateForSave permits legacy claim and gateway settings of an enabled object store to stay unchanged.
+// Call it after PreserveObjectStore, which still fences edits to a built store.
 func (in *Installation) ValidateForSave(stored *Spec) error {
 	return in.validate(stored)
 }
@@ -524,9 +525,14 @@ func (in *Installation) validate(stored *Spec) error {
 		bad("layout %q is not shared", in.Layout)
 	}
 	s := in.Spec
-	if store := s.ObjectStore; store.enabled() && (stored == nil || !store.sameStores(stored.ObjectStore)) {
-		for _, p := range store.storeClaimProblems() {
-			bad("%s", p)
+	if store := s.ObjectStore; store.enabled() {
+		if stored == nil || !store.sameStores(stored.ObjectStore) {
+			for _, p := range store.storeClaimProblems() {
+				bad("%s", p)
+			}
+		}
+		if err := store.validateGateway(s.Seed.APISources, stored); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	if u, err := url.Parse(s.PVEAPIURL); err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {

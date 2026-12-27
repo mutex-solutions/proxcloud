@@ -206,6 +206,12 @@ func (h *Handler) pveQueuedServers(ctx context.Context, es *externalservice.Exte
 			return nil, fmt.Errorf("the queued server creates: %w", err)
 		}
 	}
+	var files []Migration
+	if h.migrations != nil {
+		if err := h.migrations.Find(ctx, pgdoc.M{"serviceId": es.ID, "customer.rowId": pgdoc.M{"$ne": nil}, "serverId": nil, "state": pgdoc.M{"$ne": "cancelled"}}, &files); err != nil {
+			return nil, err
+		}
+	}
 	var held []PVEReservation
 	if h.pveReservations != nil {
 		var err error
@@ -217,6 +223,13 @@ func (h *Handler) pveQueuedServers(ctx context.Context, es *externalservice.Exte
 		listed := map[int]pve.ClusterResource{}
 		for _, vm := range vms {
 			listed[vm.VMID] = vm
+		}
+		for _, m := range files {
+			vm := pve.ClusterResource{Type: "qemu", Node: m.Node, MaxCPU: float64(max(m.VCPUs, 2)), MaxMem: int64(max(m.RAMMb, 4096)) << 20}
+			if actual, ok := listed[m.VM.VMID]; ok && m.VM.Tag != "" && pve.HasTag(actual.Tags, m.VM.Tag) {
+				vm.MaxCPU, vm.MaxMem = max(0, vm.MaxCPU-actual.MaxCPU), max(0, vm.MaxMem-actual.MaxMem)
+			}
+			out = append(out, vm)
 		}
 		queued := map[string]bool{} // the reservations of the jobs
 		for _, b := range builds {

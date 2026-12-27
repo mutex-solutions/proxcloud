@@ -21,10 +21,8 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
-// Opt-in (TEMPLATEUPDATES_TEST_POSTGRES, a disposable loopback DSN): replaying a dead template
-// update needs admin:service:manage, and a failed one is refused with 409 (re-enqueue instead),
-// while a job that died mid-flight is replayed.
-func TestPGTemplateUpdateReplay(t *testing.T) {
+func templateUpdatesDB(t *testing.T) *pgdoc.DB {
+	t.Helper()
 	dsn := os.Getenv("TEMPLATEUPDATES_TEST_POSTGRES")
 	if dsn == "" {
 		t.Skip("set TEMPLATEUPDATES_TEST_POSTGRES to a disposable loopback PostgreSQL DSN")
@@ -52,6 +50,15 @@ func TestPGTemplateUpdateReplay(t *testing.T) {
 		_, _ = adminPool.Exec(ctx, "DROP DATABASE "+pgx.Identifier{name}.Sanitize()+" WITH (FORCE)")
 		adminPool.Close()
 	})
+	return db
+}
+
+// Opt-in (TEMPLATEUPDATES_TEST_POSTGRES, a disposable loopback DSN): replaying a dead template
+// update needs admin:service:manage, and a failed one is refused with 409 (re-enqueue instead),
+// while a job that died mid-flight is replayed.
+func TestPGTemplateUpdateReplay(t *testing.T) {
+	ctx := t.Context()
+	db := templateUpdatesDB(t)
 	jobs := durablejobs.New(db)
 	if err := jobs.Ensure(ctx); err != nil {
 		t.Fatal(err)

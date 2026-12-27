@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { fmtDate } from "@/lib/format"
-import { INTERNAL_STORE_NOTE, NO_OFF_HOST_COPY, SWITCH_OFF_LOCKED, TENANT_STORE_NOTE, TLS_MODES, TLS_MODE_LABEL, s3Host, type ManagedS3Form, type OperatorCertView, type S3Problem, type S3TLSMode } from "./managedS3Form"
+import { INTERNAL_STORE_NOTE, NO_OFF_HOST_COPY, SWITCH_OFF_LOCKED, TENANT_STORE_NOTE, TLS_MODES, TLS_MODE_LABEL, s3Host, type IssuerRef, type ManagedS3Form, type OperatorCertView, type S3Problem, type S3TLSMode } from "./managedS3Form"
 
 export function Field({ id, label, hint, problems, value, onChange, readOnly, inputMode, placeholder }: {
   id: string; label: string; hint?: string; problems: S3Problem[]; value: string; onChange: (v: string) => void
@@ -28,11 +28,32 @@ export function Field({ id, label, hint, problems, value, onChange, readOnly, in
   )
 }
 
-export function ManagedS3Settings({ value, onChange, site, free = false, heldBy, tooEarly, pagesOffered, problems = [], readOnly = false, storedCert, caSum, tokenStored, onToken, onCert, onDownloadCA }: {
+export function IssuerFields({ id, issuer, onChange, readOnly, problems }: {
+  id: "registry" | "s3"; issuer: IssuerRef; onChange: (ref: IssuerRef) => void; readOnly: boolean; problems: S3Problem[]
+}) {
+  return (
+    <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid content-start gap-1.5">
+        <Label htmlFor={`${id}-issuer-kind`}>Issuer kind</Label>
+        <select id={`${id}-issuer-kind`} className="h-9 rounded-md border bg-background px-3 text-sm" value={issuer.kind} disabled={readOnly}
+          onChange={(e) => onChange({ ...issuer, kind: e.target.value as IssuerRef["kind"] })}>
+          <option>ClusterIssuer</option><option>Issuer</option>
+        </select>
+      </div>
+      <Field id={`${id}-issuer`} label="Issuer name" value={issuer.name} problems={problems} readOnly={readOnly} onChange={(name) => onChange({ ...issuer, name })}
+        hint={issuer.kind === "ClusterIssuer" ? "An existing cert-manager ClusterIssuer on the platform cluster."
+          : id === "registry" ? "Use an Issuer in the registry namespace. On first install, wait for the platform to create that namespace before adding the Issuer."
+            : "Use an Issuer in the gateway namespace (platform-edge)."} />
+    </div>
+  )
+}
+
+export function ManagedS3Settings({ value, onChange, site, free = false, heldBy, tooEarly, pagesOffered, issuerOffered = false, problems = [], readOnly = false, storedCert, caSum, tokenStored, onToken, onCert, onDownloadCA }: {
   value: ManagedS3Form; onChange: (v: ManagedS3Form) => void; site: string; problems?: S3Problem[]; readOnly?: boolean
   // free: no run built the stored pair, so it can be switched off and changed; else heldBy is what the server says holds it.
   free?: boolean; heldBy?: string[]
   tooEarly?: string // why the stores cannot be switched on yet: the installed release has none
+  issuerOffered?: boolean
   pagesOffered?: boolean // whether the release can serve pages from buckets without cookies; undefined: not read
   // The stored certificate for s3-gateway (what it says, never its key), the recorded internal CA sum and whether a
   // Cloudflare token is stored. None of them are form state: token and certificate upload are separate write-only
@@ -120,7 +141,7 @@ export function ManagedS3Settings({ value, onChange, site, free = false, heldBy,
 
       <fieldset className="grid min-w-0 gap-3" disabled={!value.enabled}>
         <legend className="border-b pb-1 text-sm font-semibold wrap-anywhere">Gateway certificate</legend>
-        <CertificateSource value={value} set={set} host={host} readOnly={readOnly} problems={problems}
+        <CertificateSource issuerOffered={issuerOffered} value={value} set={set} host={host} readOnly={readOnly} problems={problems}
           storedCert={storedCert} caSum={caSum} tokenStored={tokenStored} onToken={onToken} onCert={onCert} onDownloadCA={onDownloadCA} />
       </fieldset>
     </form>
@@ -130,8 +151,8 @@ export function ManagedS3Settings({ value, onChange, site, free = false, heldBy,
 // CertificateSource is the certificate source of the gateway: the mode select and what it needs. The Cloudflare
 // token and the certificate upload are separate write-only actions against their own endpoints: they go through the
 // parent's actions (never the form state or the settings save).
-function CertificateSource({ value, set, host, readOnly, problems, storedCert, caSum, tokenStored, onToken, onCert, onDownloadCA }: {
-  value: ManagedS3Form; set: (p: Partial<ManagedS3Form>) => void; host: string; readOnly: boolean; problems: S3Problem[]
+function CertificateSource({ issuerOffered, value, set, host, readOnly, problems, storedCert, caSum, tokenStored, onToken, onCert, onDownloadCA }: {
+  issuerOffered: boolean; value: ManagedS3Form; set: (p: Partial<ManagedS3Form>) => void; host: string; readOnly: boolean; problems: S3Problem[]
   storedCert?: OperatorCertView; caSum?: string; tokenStored?: boolean
   onToken?: (token: string) => Promise<void>; onCert?: (certificate: string, privateKey: string) => Promise<void>; onDownloadCA?: () => void
 }) {
@@ -147,15 +168,16 @@ function CertificateSource({ value, set, host, readOnly, problems, storedCert, c
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {TLS_MODES.map((m) => <SelectItem key={m} value={m}>{TLS_MODE_LABEL[m]}</SelectItem>)}
+            {TLS_MODES.filter((m) => m !== "issuer" || issuerOffered || value.tlsMode === m).map((m) => <SelectItem key={m} value={m}>{TLS_MODE_LABEL[m]}</SelectItem>)}
           </SelectContent>
         </Select>
         <p id="s3-tls-mode-hint" className="text-xs wrap-anywhere text-muted-foreground">
           internal: the platform mints its own CA and serving certificate. upload: your own certificate for {host}. acme-dns-cloudflare: Let&apos;s Encrypt
-          by DNS-01 (Cloudflare). acme-http is not offered: the gateway address is a private pool address and the gateway has no port 80, so only DNS-01 works for ACME.
+          by DNS-01 (Cloudflare). {issuerOffered ? "issuer: cert-manager uses your existing issuer. A running gateway cannot switch directly between internal and issuer. " : ""}acme-http is not offered: the gateway address is a private pool address and the gateway has no port 80, so only DNS-01 works for ACME.
         </p>
         {modeProblem ? <p id="s3-tls-mode-error" role="alert" className="text-xs text-destructive">{modeProblem.message}</p> : null}
       </div>
+      {value.tlsMode === "issuer" ? <IssuerFields id="s3" issuer={value.issuerRef} onChange={(issuerRef) => set({ issuerRef })} readOnly={readOnly} problems={problems} /> : null}
       {value.tlsMode === "acme-dns-cloudflare" ? (
         <>
           <div className="grid content-start gap-1.5">

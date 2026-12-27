@@ -47,12 +47,30 @@ func (r *Repo) IssuedBill(ctx context.Context, billingProfileID string, cycleSta
 	return &b, nil
 }
 
+// Older portals replace the entire JSON document and drop fields they don't
+// know. Keep the rule chosen at INSERT, including its absence on older bills.
+const keepBillResizeRates = `
+DO $$ BEGIN
+ PERFORM pg_advisory_xact_lock(hashtext('bill-keep-resize-rates'));
+ IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'bill'::regclass AND tgname = 'bill_keep_resize_rates') THEN
+  CREATE OR REPLACE FUNCTION bill_keep_resize_rates() RETURNS trigger LANGUAGE plpgsql AS $fn$
+  BEGIN
+   NEW.doc := jsonb_set_lax(NEW.doc, '{resizeRates}', OLD.doc->'resizeRates', true, 'delete_key');
+   RETURN NEW;
+  END $fn$;
+  CREATE TRIGGER bill_keep_resize_rates BEFORE UPDATE OF doc ON bill FOR EACH ROW
+   WHEN ((OLD.doc->'resizeRates') IS DISTINCT FROM (NEW.doc->'resizeRates'))
+   EXECUTE FUNCTION bill_keep_resize_rates();
+ END IF;
+END $$;`
+
 // createBill inserts a fresh OPEN bill for the cycle. invoiceCurrency = the billing profile's
 // currency; without it the client Bill History renders the net amount as "<n> undefined".
 func (r *Repo) createBill(ctx context.Context, billingProfileID string, cycleStart, cycleEnd time.Time, currency string) (*Bill, error) {
 	cs, ce, now := cycleStart, cycleEnd, time.Now().UTC()
 	bill := &Bill{
 		Status:           BillStatusOpen,
+		ResizeRates:      true,
 		BillingProfileID: billingProfileID,
 		InvoiceCurrency:  currency,
 		BillingCycle:     &BillBillingCycle{StartDate: &cs, EndDate: &ce},

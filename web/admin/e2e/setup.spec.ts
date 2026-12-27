@@ -429,8 +429,34 @@ test("Templates with the flag off show the installer command", async ({ page }) 
     "GET /admin/template-updates/status": { configured: false, vmUpdatesEnabled: false, sandboxMirrorEnabled: false },
   })
   await expect(page.getByLabel("installer command", { exact: true })).toHaveText("./proxcloud-up.sh install --template-updates")
-  await expect(page.getByText("Needs template updates turned on and a GitHub token.")).toBeVisible()
+  await expect(page.getByText("Turn on template updates to import images.")).toBeVisible()
   await expect(page.getByLabel("Personal access token (classic)")).toBeVisible()
+})
+
+test("Templates explains why a catalog image was skipped", async ({ page }) => {
+  await openStep(page, "templates", {
+    "GET /admin/setup/status": templatesTodo,
+    "GET /admin/template-updates/status": { configured: false, vmUpdatesEnabled: true },
+    "GET /admin/template-updates": { vm: [{ variant: "os", skipped: [{ reason: "catalog_mismatch" }] }] },
+  })
+  await expect(page.getByText("The image does not match the signed catalog.")).toBeVisible()
+})
+
+test("Templates can import public images without saving a GitHub token", async ({ page }) => {
+  await openStep(page, "templates", {
+    "GET /admin/setup/status": templatesTodo,
+    "GET /admin/template-updates/status": { configured: false, vmUpdatesEnabled: true },
+  })
+  await expect(page.getByRole("heading", { name: /GitHub token \(optional\)/ })).toBeVisible()
+  await page.getByRole("checkbox", { name: /Ubuntu 24\.04/ }).click()
+  await page.getByRole("checkbox", { name: "pve1" }).click()
+  await page.getByRole("combobox", { name: "Template disk storage" }).click()
+  await page.getByRole("option", { name: "local-zfs" }).click()
+  await page.getByRole("button", { name: /Import 1 template/ }).click()
+  await expect.poll(() => calls(page, "POST", "/admin/template-updates/vm")).toHaveLength(1)
+  const [request] = await calls(page, "POST", "/admin/template-updates/vm")
+  expect(request.body.confirmDigest).toBe(request.body.digest)
+  expect(await calls(page, "POST", "/admin/integrations")).toHaveLength(0)
 })
 
 test("Templates import every picked image on every picked node, then publish all that passed once each", async ({ page }) => {

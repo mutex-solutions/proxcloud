@@ -1,7 +1,9 @@
 package project
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -506,6 +508,215 @@ func TestKamajiValuePatches(t *testing.T) {
 	tight.snapshot = func(string) (*kamajiCapacity, *httpx.HTTPError) { return placeSite(4, 4, 4), nil }
 	if err := kamajiSetGroupsValues(values, "0.1.13", want(5), d, tight); err == nil || group(values).Count != 3 {
 		t.Errorf("no room: err %v, values %+v", err, group(values))
+	}
+}
+
+func TestKamajiPinnedCloneTemplate(t *testing.T) {
+	const current, target = "1.35.10", "1.36.1"
+	const oldImage, newImage = "pve1=9201,pve2=9202", "pve1=9301,pve2=9302"
+	for _, tc := range []struct {
+		name, edit, targetImage string
+		present, connected      bool
+		spread, nodeDown        bool
+		inventoryErr, zoneErr   bool
+		override                bool
+		max, live               int
+		status, reads           int
+		recovery                string
+	}{
+		{name: "upgrade missing pinned template", edit: "upgrade", status: 409, reads: 1},
+		{name: "upgrade missing pin in matrix", edit: "upgrade", targetImage: "pve2=9302", status: 409},
+		{name: "upgrade cannot move even if addresses are short", edit: "upgrade", targetImage: "pve2=9302", max: 9, status: 409},
+		{name: "variant cannot move even if addresses are short", edit: "variant", targetImage: "pve2=9302", max: 9, status: 409},
+		{name: "connected zone still checks addresses", edit: "upgrade", targetImage: "pve2=9302", max: 9, connected: true, status: 409, recovery: "9 free worker addresses and the cluster has 7"},
+		{name: "spread cluster still checks addresses", edit: "upgrade", targetImage: "pve2=9302", max: 10, spread: true, status: 409, recovery: "free worker addresses"},
+		{name: "node down with stale template flag", edit: "upgrade", nodeDown: true, present: true, status: 503, reads: 1},
+		{name: "node down without template flag", edit: "upgrade", nodeDown: true, status: 503, reads: 1},
+		{name: "node down at capacity check", edit: "add", nodeDown: true, status: 503, reads: 1},
+		{name: "upgrade reuses the same missing template", edit: "upgrade", targetImage: oldImage, status: 409, reads: 1},
+		{name: "upgrade reuses an existing untagged template", edit: "upgrade", targetImage: oldImage, present: true, reads: 1},
+		{name: "upgrade target present", edit: "upgrade", present: true, reads: 1},
+		{name: "target present even though the zone cannot be read", edit: "upgrade", present: true, zoneErr: true, reads: 1},
+		{name: "cannot read the zone and the candidate template is absent", edit: "upgrade", zoneErr: true, status: 503, reads: 1},
+		{name: "cannot read template inventory", edit: "upgrade", inventoryErr: true, status: 503, reads: 1},
+		{name: "control-plane-only upgrade with a worker version override", edit: "upgrade", targetImage: oldImage, override: true},
+		{name: "connected zone", edit: "upgrade", connected: true},
+		{name: "already spread", edit: "upgrade", spread: true},
+		{name: "same count variant change", edit: "variant", status: 409, reads: 1},
+		{name: "add group", edit: "add", status: 409, reads: 1},
+		{name: "rename group", edit: "rename", status: 409, reads: 1},
+		{name: "renamed group with template but no storage", edit: "rename", present: true, status: 409, reads: 1, recovery: "storage is not available"},
+		{name: "fixed flavor change keeps the original image despite a new matrix entry", edit: "size", status: 409, reads: 1, recovery: "restore the original template at its original VM ID"},
+		{name: "worker bootstrap change", edit: "label", status: 409, reads: 1, recovery: "restore the original template"},
+		{name: "raise minimum within reserved maximum", edit: "min", max: 4, status: 409, reads: 1, recovery: "restore the original template"},
+		{name: "raise minimum to current replicas", edit: "min", max: 4, live: 3},
+		{name: "fix size at unmet minimum", edit: "fixed", max: 4, live: 1, status: 409, reads: 1, recovery: "restore the original template"},
+		{name: "fix size at live replicas", edit: "fixed", max: 4, live: 2},
+		{name: "fix size below live replicas", edit: "fixed", max: 4, live: 3},
+		{name: "scale down during a rollout", edit: "down"},
+		{name: "unchanged group during a rollout", edit: "unchanged"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			image := cmp.Or(tc.targetImage, newImage)
+			d := kamaji.ClusterDefaults{RootVolumeGiB: 40, Versions: map[string]string{current: oldImage, target: image},
+				ImageVariants: map[string]map[string]string{"other": {current: image}}}
+			g := kamaji.NodeGroup{Name: "workers", FlavorID: "small", Count: 2, Cores: 2, MemoryMiB: 8192}
+			stored := g
+			stored.Placement = map[string]int{"pve1": 2}
+			if tc.spread {
+				stored.Placement = map[string]int{"pve1": 1, "pve2": 1}
+			}
+			if tc.max > 0 {
+				stored.Autoscale, stored.Min, stored.Max = true, 2, tc.max
+				stored.PlacementMax = maps.Clone(stored.Placement)
+				stored.PlacementMax["pve1"] += tc.max - stored.Min
+				if tc.edit != "fixed" {
+					g.Autoscale, g.Min, g.Max = true, 2, tc.max
+				}
+			}
+			version := current
+			if tc.edit == "down" || tc.edit == "unchanged" {
+				version = target // the accepted upgrade is already in the Application
+			}
+			rendered := kamaji.NodeGroupValues(d, version, []kamaji.NodeGroup{stored})
+			if tc.override {
+				rendered[0].(map[string]any)["kubernetesVersions"] = map[string]any{"pve1": current}
+			}
+			values := map[string]any{"kubernetesVersion": version, "nodeGroups": rendered}
+			oldPin := d.Versions[version]
+			if tc.edit == "add" || tc.edit == "rename" || tc.edit == "size" {
+				d.Versions[current] = newImage
+			}
+			site := placeSite(64, 64)
+			if tc.nodeDown {
+				for i := range site.vms {
+					if site.vms[i].Node == "pve1" {
+						site.vms[i].NodeDown = true
+						if !tc.present {
+							site.vms[i].Template = 0
+						}
+					}
+				}
+			} else if !tc.present {
+				missing := 9201
+				switch tc.edit {
+				case "upgrade", "variant", "add", "rename", "down", "unchanged":
+					missing = kamaji.ImageTemplates(image)["pve1"]
+				}
+				// The same VMID on another node, or a regular VM with that ID, cannot be cloned here.
+				for i := range site.vms {
+					if site.vms[i].VMID == missing {
+						site.vms[i].Node = "pve2"
+					}
+				}
+				site.vms = append(site.vms, pve.ClusterResource{Type: "qemu", Node: "pve1", VMID: missing})
+			}
+			reads := 0
+			p := kamajiPlacer{
+				unready: func() map[string]map[string]int { return nil },
+				oneNode: func(string) (bool, error) {
+					if tc.zoneErr {
+						return false, errors.New("cannot read the zone")
+					}
+					return !tc.connected, nil
+				},
+				snapshot: func(string) (*kamajiCapacity, *httpx.HTTPError) {
+					if tc.edit == "add" || tc.edit == "rename" {
+						if tc.present {
+							delete(site.storage, "pve1")
+						}
+						return site, nil
+					}
+					t.Fatal("no new capacity should be needed")
+					return nil, nil
+				},
+				live: func() (map[string]map[string]int, map[string]map[string]int, map[string]map[string]int, error) {
+					running := maps.Clone(stored.Placement)
+					if tc.live > 0 {
+						running["pve1"] = tc.live
+					}
+					return map[string]map[string]int{"workers": running}, map[string]map[string]int{"workers": stored.PlacementMax}, nil, nil
+				},
+				vms: func() ([]pve.ClusterResource, error) {
+					reads++
+					if tc.inventoryErr {
+						return nil, errors.New("cannot read VMs")
+					}
+					if tc.nodeDown && tc.edit == "add" {
+						return placeSite(64, 64).vms, nil // the node goes down after this first read
+					}
+					return site.vms, nil
+				},
+			}
+			var err error
+			if tc.edit == "upgrade" {
+				err = kamajiUpgradeValues(values, kamaji.AutoscaleChartVersion, target, d, p)
+			} else {
+				groups := []kamaji.NodeGroup{g}
+				switch tc.edit {
+				case "variant":
+					g.ImageVariant = "other"
+				case "size":
+					g.MemoryMiB *= 2
+				case "label":
+					g.Labels = map[string]string{"tier": "web"}
+				case "min":
+					g.Min++
+				case "down":
+					g.Count--
+				case "add", "rename":
+					g.Name = "other"
+				}
+				if tc.edit == "add" {
+					groups = append(groups, g)
+				} else {
+					groups[0] = g
+				}
+				err = kamajiSetGroupsValues(values, kamaji.AutoscaleChartVersion, groups, d, p)
+			}
+			if tc.status == 0 {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.edit == "upgrade" && values["kubernetesVersion"] != target {
+					t.Fatal("upgrade did not set the target version")
+				}
+				if after := kamaji.GroupPlacements(values)[0]; tc.edit == "fixed" && (after.Autoscale || after.Placement["pve1"] != g.Count) {
+					t.Fatalf("did not set the fixed count: %+v", after)
+				}
+			} else {
+				var herr *httpx.HTTPError
+				if !errors.As(err, &herr) || herr.Status != tc.status {
+					t.Fatalf("got %v, want HTTP %d", err, tc.status)
+				}
+				if tc.nodeDown && (!strings.Contains(herr.Msg, "does not answer") || strings.Contains(herr.Msg, "has no template")) {
+					t.Fatalf("wanted an unavailable node, got %q", herr.Msg)
+				}
+				if tc.status == 409 {
+					wantVersion := version
+					if tc.edit == "upgrade" {
+						wantVersion = target
+					}
+					if tc.connected || tc.spread || (tc.edit == "rename" && tc.present) {
+						wantVersion = "" // address and storage failures are not missing-template failures
+						if strings.Contains(herr.Msg, "has no template") {
+							t.Fatalf("unexpected missing template: %q", herr.Msg)
+						}
+					}
+					if !strings.Contains(herr.Msg, wantVersion) || !strings.Contains(herr.Msg, cmp.Or(tc.recovery, "publish the template")) || strings.Contains(herr.Msg, "pve1") {
+						t.Fatalf("refusal lacks the version or operator action, or exposes a host: %q", herr.Msg)
+					}
+				}
+				after := kamaji.GroupPlacements(values)[0]
+				if values["kubernetesVersion"] != version || after.Image != oldPin || after.Count != stored.Count || after.MemoryMiB != stored.MemoryMiB ||
+					after.Autoscale != stored.Autoscale || !maps.Equal(after.Placement, stored.Placement) || !maps.Equal(after.PlacementMax, stored.PlacementMax) {
+					t.Fatalf("refusal changed the values: %+v", values)
+				}
+			}
+			if reads != tc.reads {
+				t.Errorf("read live VMs %d times, want %d", reads, tc.reads)
+			}
+		})
 	}
 }
 

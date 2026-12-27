@@ -299,7 +299,7 @@ func (h *Handler) externalServiceCreate(w http.ResponseWriter, r *http.Request) 
 	if raw := cfg["notOffered"]; raw != nil {
 		es := externalservice.ExternalService{Config: cfg}
 		names, ok := raw.([]any)
-		if !ok || slices.ContainsFunc(names, func(name any) bool { return !es.CanSetOffer(str(name)) }) {
+		if !ok || slices.ContainsFunc(names, func(name any) bool { return str(name) == "server-import" || !es.CanSetOffer(str(name)) }) {
 			httpx.WriteError(w, httpx.BadRequest("config.notOffered must list services of this provider"))
 			return
 		}
@@ -866,6 +866,14 @@ func (h *Handler) externalServiceOffer(w http.ResponseWriter, r *http.Request) {
 			audit.NoEvent(ctx)
 			return nil
 		}
+		field := "offered." + body.Service
+		audit.RecordSnapshots(ctx, pgdoc.M{field: !*body.Offered}, pgdoc.M{field: *body.Offered})
+		if body.Service == "server-import" {
+			cfg := ensureMap(es.Config, "migration")
+			cfg["customerFiles"] = *body.Offered
+			_, err = store.SetByID(ctx, id, pgdoc.M{"config.migration": cfg}, nil)
+			return err
+		}
 		names := es.NotOffered()
 		if *body.Offered {
 			names = slices.DeleteFunc(names, func(name string) bool { return name == body.Service })
@@ -873,8 +881,6 @@ func (h *Handler) externalServiceOffer(w http.ResponseWriter, r *http.Request) {
 			names = append(names, body.Service)
 		}
 		es.Config["notOffered"] = names
-		field := "offered." + body.Service
-		audit.RecordSnapshots(ctx, pgdoc.M{field: !*body.Offered}, pgdoc.M{field: *body.Offered})
 		_, err = store.SetByID(ctx, id, pgdoc.M{"config.notOffered": names}, nil)
 		return err
 	})
@@ -1306,7 +1312,7 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 // tenants' path any more. And for the room for a MariaDB backup that a run wrote, by which the next one knows its own figure
 // (keepStaging). Only a confirmed peer fence can change peerBlockedCidrs, and only the offer route notOffered. A form can carry an old copy.
 // The last three keys record what a run removed and what it does not own.
-var runOwnedConfig = [][]string{{"notOffered"}, {"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}, {"networkApplied"}, {"tenantPath"},
+var runOwnedConfig = [][]string{{"migration", "customerFiles"}, {"notOffered"}, {"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}, {"networkApplied"}, {"tenantPath"},
 	{"database", platformlife.StagingRunKey}, {"network", "peerBlockedCidrs"}, {"sandbox", externalservice.SandboxOffSinceKey},
 	{statusBeforeRemove}, {externalservice.DataGoneKey}, {platformlife.ProviderReplaced}}
 

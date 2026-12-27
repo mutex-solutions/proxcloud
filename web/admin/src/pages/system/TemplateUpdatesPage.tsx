@@ -1,6 +1,5 @@
 // TemplateUpdatesPage — newer VM and sandbox templates published on GitHub Packages (ghcr.io).
-// Backed by /admin/template-updates (docs/template-updates.md). Every GitHub call uses the token of
-// the GitHub integration; without it the page asks for one instead of listing anonymously.
+// Without a GitHub integration, discovery covers public VM images in the signed catalog only.
 
 import { Fragment, useEffect, useMemo, useRef, useState } from "react"
 import { Link } from "react-router-dom"
@@ -28,7 +27,7 @@ import { useTemplateCatalog, type CatalogStatus } from "@/lib/useTemplateCatalog
 import { hasPermission, useAdminMe } from "@/lib/auth"
 import { fmtDateTime, timeAgo } from "@/lib/format"
 import { useTabParam } from "@/lib/hooks"
-import { NODE_STATE, STATE } from "./templateStates"
+import { NODE_STATE, skippedReason, STATE } from "./templateStates"
 
 type RateLimit = { limit: number; remaining: number; used: number; reset: string; resource?: string }
 export type Status = {
@@ -196,10 +195,11 @@ export default function TemplateUpdatesPage() {
 
   const status = useQuery({ queryKey: ["tu-status"], queryFn: () => apiFetch<Status>(`${BASE}/status`) })
   const configured = status.data?.configured && !status.data?.error
+  const vmReady = !!status.data && !status.data.error && (status.data.configured || !status.data.integrationId)
   const disc = useQuery({
     queryKey: ["tu-discovery", refresh],
     queryFn: () => apiFetch<Discovery>(refresh ? `${BASE}?refresh=1` : BASE),
-    enabled: !!configured,
+    enabled: vmReady,
     retry: false,
   })
   // The signed catalog reader works without the GitHub integration.
@@ -238,7 +238,7 @@ export default function TemplateUpdatesPage() {
         title="Template updates"
         description="Newer VM templates and sandbox images published on GitHub Packages, compared with what this site runs."
         actions={
-          <Button variant="outline" disabled={!configured || disc.isFetching} onClick={() => setRefresh((n) => n + 1)}>
+          <Button variant="outline" disabled={!vmReady || disc.isFetching} onClick={() => setRefresh((n) => n + 1)}>
             {disc.isFetching ? "Checking…" : "Check now"}
           </Button>
         }
@@ -250,12 +250,12 @@ export default function TemplateUpdatesPage() {
 
       <NvidiaImagesCard canManage={canManage} />
 
-      {configured && (
-        <Tabs value={tab} onValueChange={setTab} className="mt-4">
+      {vmReady && (
+        <Tabs value={!configured && tab === "sandbox" ? "vm" : tab} onValueChange={setTab} className="mt-4">
           <TabsList>
             <TabsTrigger value="vm">VM templates</TabsTrigger>
             <TabsTrigger value="imported">Imported templates</TabsTrigger>
-            <TabsTrigger value="sandbox">Sandbox templates</TabsTrigger>
+            <TabsTrigger value="sandbox" disabled={!configured}>Sandbox templates</TabsTrigger>
             <TabsTrigger value="history">Jobs</TabsTrigger>
           </TabsList>
           {disc.error && (
@@ -348,20 +348,19 @@ function GitHubCard({ status, loading }: { status?: Status; loading: boolean }) 
       <CardContent className="space-y-2 text-sm">
         {loading ? (
           <span className="text-muted-foreground">Checking…</span>
-        ) : !status?.configured ? (
+        ) : !status?.configured && !status?.error && !status?.integrationId ? (
           <Alert>
-            <AlertTitle>Configure the GitHub integration</AlertTitle>
+            <AlertTitle>Public VM images need no GitHub token</AlertTitle>
             <AlertDescription>
-              Add a personal access token (classic) with <code>read:packages</code> under{" "}
-              <Link to="/system/integrations" className="underline">System → Integrations → GitHub</Link>. Every GitHub
-              call uses it, so checks are not rate-limited as anonymous; nothing is listed without it.
+              For private images, built-in versions outside the signed catalog, higher rate limits or sandbox templates, add a classic token with <code>read:packages</code> under{" "}
+              <Link to="/system/integrations" className="underline">System → Integrations → GitHub</Link>.
             </AlertDescription>
           </Alert>
-        ) : status.error ? (
+        ) : status.error || !status.configured ? (
           <Alert variant="destructive">
             <AlertTitle>The GitHub token does not work</AlertTitle>
             <AlertDescription>
-              {status.error}. Replace it under <Link to="/system/integrations" className="underline">Integrations</Link>.
+              {status.error || "The saved token could not be read"}. Replace it under <Link to="/system/integrations" className="underline">Integrations</Link>.
             </AlertDescription>
           </Alert>
         ) : (
@@ -429,8 +428,8 @@ function VMTab({ rows, loading, canManage, enabled, onUpdate, onPublishAll }: {
                       </div>
                     )}
                     {!!r.skipped?.length && (
-                      <div className="text-xs text-warning-text" title={r.skipped.map((s) => `${s.tag}: ${s.reason}`).join("\n")}>
-                        {r.skipped.length} newer tag(s) refused by contract checks
+                      <div className="text-xs text-warning-text" title={r.skipped.map((s) => `${s.tag}: ${skippedReason(s.reason)}`).join("\n")}>
+                        {r.latest ? `${r.skipped.length} newer tag(s) refused by contract checks` : skippedReason(r.skipped[0].reason)}
                       </div>
                     )}
                   </TableCell>

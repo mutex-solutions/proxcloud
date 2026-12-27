@@ -707,7 +707,8 @@ Invariants:
 | `Handler.gpusUsed` / `kamajiHoldGPUs` | `internal/platform/project/cloud_kamaji_gpu.go` | GPUs of a project over all locations: rows, reservations, node groups at their maximum; the check and the hold of a node group, under `gpuQuotaLock`. A restore and a rollback take the same lock (`holdGPUsBack`) |
 | `kamajiPendingGPUs` / `Service.GPUPools` | `internal/platform/project/cloud_kamaji_placement.go`, `internal/cloud/pve/gpu_kubernetes.go` | The cards promised to workers that have none yet, counted against the same read of the VMs as the cards in use |
 | `platformlife.Store.NodesGetGPUs` | `internal/platformlife/capmox.go` | Whether the CAPMOX build that a Kubernetes provider's nodes are made with attaches cards: by the platform's installed BOM, else by this release's |
-| `kamajiApplyPlacement` / `kamajiOneNode` | `internal/platform/project/cloud_kamaji_placement.go` | Where a cluster's workers go: spread over the nodes with room, or all on one node when the zone of its network is `simple` |
+| `kamajiApplyPlacement` / `kamajiOneNode` | `internal/platform/project/cloud_kamaji_placement.go` | Places workers across nodes with room, or pins them to one node in a `simple` zone. Checks that a new clone can find its template on that node even when replica counts stay the same. |
+| `Service.ReplaceMachine` / `checkReplacementTemplate` | `internal/cloud/kamaji/progress.go`, `node_images.go` | Before deleting a worker on a pinned node, checks the clone source of its live MachineSet. An older revision that is already scaling down needs no clone. |
 | `Handler.SpreadClusters` | `internal/platform/project/cloud_kamaji_placement.go` | The clusters whose workers are on several nodes of a `simple` zone, for the operator's cluster list |
 | `kamaji.Announcers` / `Service.SetFixedNodesAnnounce` | `internal/cloud/kamaji/values.go`, `service.go` | The node groups that answer for a customer cluster's own MetalLB addresses, when its owner chose the fixed ones |
 | `BootstrapProxmoxOnto` | `internal/platform/project/bootstrap.go` | Pool, default security group, binding; writes no quota (`pveQuotaLimits` applies the provider default live to a project without its own) |
@@ -992,6 +993,12 @@ sequenceDiagram
   BJ->>R: every minute, GetBillingResources, and the rows archived this month
   BJ->>BJ: instance and traffic units, rate, bill item
 ```
+
+### Servers from customer disks
+
+`queueFileServer` checks the location’s `server-import` switch, selects a node and commits a `BUILD` row, quota hold and `pve.server.import/v1` job together. Older copy workers do not claim this kind. The request supplies links or file lengths, never storage paths. Links are sealed for the project, provider and migration. The worker applies the image URL checks, including each redirect and dial. Uploads match the pending row and project. Both paths stream to generated import names under the provider upload lock and check virtual sizes before copying.
+
+The same staging worker as below reserves an address before repair, removes temporary files, and hands a repaired guest to its project without an operator action. It promotes the pending row instead of adding a second server. A failed repair records the reason on that row without handing over or billing the VM.
 
 ### Operator disk copies
 
