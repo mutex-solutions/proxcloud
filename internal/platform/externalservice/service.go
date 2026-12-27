@@ -2,6 +2,9 @@ package externalservice
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -51,10 +54,38 @@ func (s *Service) Get(ctx context.Context, id string) (*ExternalService, error) 
 	return s.decrypt(es), nil
 }
 
+// ConnectionRevision identifies a connection by address and stored (still encrypted) credentials.
+// A registration may reuse the provider id and host, but replaces the credentials.
+func ConnectionRevision(cfg map[string]any, secret any) string {
+	reg, _ := cfg["registry"].(map[string]any)
+	b, err := json.Marshal([]any{cfg["provider"], cfg["s3Endpoint"], cfg["adminApiUrl"], cfg["region"], reg["host"], secret})
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// LockBillingProvider checks a removal mark, bucket write or registry sample under the provider lock.
+// The caller writes the billing rows in the same transaction, before another install can reuse the id.
+func (s *Service) LockBillingProvider(ctx context.Context, es *ExternalService) (bool, error) {
+	var now ExternalService
+	if found, err := s.repo.col.GetForUpdate(ctx, es.ID, &now); err != nil || !found {
+		return false, err
+	}
+	if now.Provider() != es.Provider() || now.PlatformInstallation() != es.PlatformInstallation() || str(now.Config[DataGoneKey]) != str(es.Config[DataGoneKey]) {
+		return false, nil
+	}
+	if _, gone := es.DataGoneSince(); gone {
+		return true, nil
+	}
+	return (es.IsRegistry() || es.IsObjectStore()) && es.ObservationGeneration != "" && es.ObservationGeneration == ConnectionRevision(now.Config, now.Secret), nil
+}
+
 // SharedEtcd is what runs recorded of the etcd that the Kubernetes clusters of provider es share. Zero = not known: a
-// provider no managed-services installation registered, or one whose runs have not recorded it.
+// provider no managed-services installation owns, or one whose runs have not recorded it.
 func (s *Service) SharedEtcd(ctx context.Context, es *ExternalService) (SharedEtcd, error) {
-	return s.repo.PlatformEtcd(ctx, str(es.Config["platformInstallationId"]))
+	return s.repo.PlatformEtcd(ctx, es.OwningInstallation())
 }
 
 // SetTemplateImage is Repo.SetTemplateImage (image adoption of a sandbox provider's built-in template).
@@ -127,7 +158,9 @@ func (s *Service) Decrypt(es *ExternalService) *ExternalService { return s.decry
 func (s *Service) decrypt(es *ExternalService) *ExternalService {
 	if es.ObservationGeneration == "" {
 		es.ObservationGeneration = RawPVEObservationGeneration(es)
-		if es.IsSandbox() {
+		if es.IsRegistry() || es.IsObjectStore() {
+			es.ObservationGeneration = ConnectionRevision(es.Config, es.Secret)
+		} else if es.IsSandbox() {
 			es.ObservationGeneration = RawSandboxObservationGeneration(es)
 		}
 	}

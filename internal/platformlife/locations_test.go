@@ -103,6 +103,59 @@ func TestInstallationNewConflictOnly(t *testing.T) {
 	}
 }
 
+// A registry that a Remove left to the operator keeps the marker and is not the installation's (OwnsProvider): its host
+// cannot be asked for again, under whatever name the row has since. A save that leaves the host alone passes, as with any
+// conflict that is stored already, and so does the installation's own row.
+func TestInstallationKeptRegistryHost(t *testing.T) {
+	type doc = map[string]any
+	old := Installation{ID: "pi-1", Name: "east", ServiceID: "a"}
+	next := old
+	next.Spec.Registry = &RegistrySpec{Enabled: true, Host: "registry.test"}
+	for _, tc := range []struct {
+		name   string
+		config doc
+		block  bool
+	}{
+		{"kept", doc{ProviderMarker: "pi-1", ProviderReplaced: true}, true},
+		{"kept at this site", doc{ProviderMarker: "pi-1", ProviderReplaced: true, "proxmoxServiceId": "a"}, true},
+		{"own", doc{ProviderMarker: "pi-1"}, false},
+		{"by hand", doc{}, true},
+	} {
+		tc.config["provider"], tc.config["registry"] = "registry", doc{"host": "registry.test"}
+		rows := []externalservice.ExternalService{{ID: "a", Config: doc{"provider": "proxmox"}}, {ID: "b", Name: "West", Config: doc{"provider": "proxmox"}},
+			{ID: "reg", Name: "Renamed", Status: "DISABLED", Config: tc.config}}
+		got := next.LocationProblems(&old, []Installation{old}, rows)
+		if tc.block != (len(got) == 1 && strings.Contains(got[0], "spec.registry.host") && strings.Contains(got[0], "Renamed")) {
+			t.Errorf("%s: %v, want block %t", tc.name, got, tc.block)
+		}
+		if got := next.LocationProblems(&next, []Installation{next}, rows); len(got) != 0 {
+			t.Errorf("%s blocked an unchanged host: %v", tc.name, got)
+		}
+		raw := []map[string]any{{"name": "Renamed", "status": "DISABLED", "config": tc.config}}
+		if taken := RegistryHostTaken(raw, "pi-1", "registry.test") != ""; taken != tc.block {
+			t.Errorf("%s: a site of one Proxmox provider says %t, want %t", tc.name, taken, tc.block)
+		}
+	}
+}
+
+func TestInstallationRegistryHostScope(t *testing.T) {
+	type doc = map[string]any
+	old := Installation{ID: "pi-east", ServiceID: "east", Name: "East"}
+	next := old
+	next.Spec.Sandbox = &SandboxSpec{Placement: SandboxShared, Domain: "apps.test"}
+	cfg := doc{"provider": "registry", "registry": doc{"host": "apps.test"}, "proxmoxServiceId": "east"}
+	rows := []externalservice.ExternalService{{Name: "Images", Config: cfg}}
+	if got := next.LocationProblems(&old, nil, rows); len(got) != 0 {
+		t.Errorf("the local registry does not reserve the sandbox wildcard: %v", got)
+	}
+	next.Spec.Sandbox = nil
+	next.Spec.Registry = &RegistrySpec{Enabled: true, Host: "apps.test"}
+	cfg["provider"] = "dbaas"
+	if got := next.LocationProblems(&old, nil, rows); len(got) != 0 {
+		t.Errorf("a leftover registry block does not reserve the host: %v", got)
+	}
+}
+
 func TestInstallationLegacySplitSite(t *testing.T) {
 	type doc = map[string]any
 	in := Installation{Name: "east", ServiceID: "a", Spec: Spec{Network: Network{Prefix: "192.0.2.0/24"}}}

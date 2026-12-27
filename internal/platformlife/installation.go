@@ -794,6 +794,8 @@ type Site struct {
 	// SandboxPool and SandboxOwner are the pool of the provider's config.sandbox ("" = none) and the installation
 	// that block belongs to ("" = the installer's sandbox cluster).
 	SandboxPool, SandboxOwner string
+	// SandboxRegistered: stage register gave the provider the sandbox firewall identity. Switching off removes it.
+	SandboxRegistered bool
 	// PoolPrefix is the start of every project pool's name (config.poolPrefix).
 	PoolPrefix string
 	Public     []string // the public networks' CIDRs

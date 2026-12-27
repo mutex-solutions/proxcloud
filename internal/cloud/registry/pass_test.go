@@ -114,7 +114,7 @@ func TestGrantRepositoryKinds(t *testing.T) {
 		{Login{Kind: KindBuild, Project: "pa", Repository: fn}, []string{fn}, []string{fn}},
 		{Login{Kind: KindBuild, Project: "pa", Repository: app, NoPush: RefusedPush}, []string{app}, nil},
 		{Login{Kind: KindBuild, Project: "pa", Repository: one, NoPush: RefusedPush}, []string{one}, nil},
-		{Login{Kind: KindBuild, Project: "pa", Repository: one}, []string{one}, nil}, // no template pushes yet
+		{Login{Kind: KindBuild, Project: "pa", Repository: one}, []string{one}, []string{one}},
 		{Login{Kind: KindBuild, Project: "pa", Repository: other}, nil, nil},
 		{Login{Kind: KindBuild, Project: "pa"}, nil, nil},
 		{Login{Kind: KindUser, Project: "pa", Repository: one}, nil, nil},
@@ -127,7 +127,11 @@ func TestGrantRepositoryKinds(t *testing.T) {
 				scope := "repository:" + name + ":" + action
 				access, why := c.login.Grant([]string{scope})
 				if slices.Contains(names, name) {
-					if why != "" || len(access) != 1 || access[0].Name != name || !slices.Equal(access[0].Actions, []string{action}) {
+					actions := []string{action}
+					if action == "push" && name == one {
+						actions = []string{"pull", "push"} // the front checks whether the tag exists
+					}
+					if why != "" || len(access) != 1 || access[0].Name != name || !slices.Equal(access[0].Actions, actions) {
 						t.Errorf("%+v: want %s, got %v %q", c.login, scope, access, why)
 					}
 				} else if len(access) != 0 || why == "" {

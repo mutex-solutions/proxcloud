@@ -39,7 +39,7 @@ package externalservice
 //	        "region":       "us-east-1",
 //	        "pathStyle":    true,            // default true
 //	        "caCertSecret": "",              // optional Secret (key ca.crt) on the DB cluster
-//	        "platformManaged": true          // the platform's internal store; honored only with config.platformInstallationId
+//	        "platformManaged": true          // the internal store; only while the installation owns this provider
 //	      },                                 // credentials: secret.backupAccessKey / backupSecretKey
 //	      "engines": {                       // curated engine catalog (the ONLY engines offered).
 //	        "postgresql": {"versions": ["16","17","18"], "default": "17", "replicas": [1,2,3]},
@@ -91,12 +91,28 @@ func (e *ExternalService) PlatformInstallation() string {
 	return str(e.Config["platformInstallationId"])
 }
 
+// DataGoneKey is the config key a managed-services run writes on a provider whose data it has deleted for good, with the
+// time (RFC 3339), and takes away when it builds the service again (DataGoneSince).
+const DataGoneKey = "platformDataGoneAt"
+
+// DataGoneSince reports a provider of a managed-services installation whose data is gone for good, and since when: a Remove
+// that succeeded, or an apply that switched object storage off with the approval, has deleted it. Its rows ended then,
+// nothing is asked of it, and a project attached to it can be deleted. Nothing else reads so: an outage writes nothing, and
+// neither does a run that stopped half way. A sandbox provider has a mark of its own (SandboxOffSince).
+func (e *ExternalService) DataGoneSince() (time.Time, bool) {
+	if e.PlatformInstallation() == "" {
+		return time.Time{}, false
+	}
+	since, err := time.Parse(time.RFC3339, str(e.Config[DataGoneKey]))
+	return since, err == nil
+}
+
 // DbaasAutoscaleRefusal is why autoscale cannot be turned on for a database of this provider, as one sentence for the
 // customer; "" when it can. A platform run installs no VerticalPodAutoscaler: the chart then renders an object the cluster
 // does not know, its sync fails, and every later change of the database waits behind it. For a cluster an operator set
 // up it stays a prerequisite (deploy/dbaas-cluster/README.md).
 func (e *ExternalService) DbaasAutoscaleRefusal() string {
-	if e.PlatformInstallation() == "" {
+	if e.OwningInstallation() == "" {
 		return ""
 	}
 	return "Autoscale is not offered at this location: the platform there does not come with the part that measures how much CPU and memory a database needs. Resize the database instead."
@@ -105,8 +121,8 @@ func (e *ExternalService) DbaasAutoscaleRefusal() string {
 // dbaasBackupConfig assembles the operator-configured object store. The credentials come from
 // the provider SECRET, never from config: they are as sensitive as the kubeconfig and must be
 // stripped from admin reads by the same machinery. PlatformManaged is set only for a provider row
-// registered by a platform installation (config.platformInstallationId) whose backup block asks
-// for it (database.backup.platformManaged): raw JSON on an operator store never opts in.
+// still owned by a platform installation whose backup block asks for it (database.backup.platformManaged):
+// raw JSON on an operator store never opts in.
 func dbaasBackupConfig(db, cfg, secret map[string]any) dbaas.BackupConfig {
 	b, _ := db["backup"].(map[string]any)
 	if b == nil {
@@ -118,7 +134,7 @@ func dbaasBackupConfig(db, cfg, secret map[string]any) dbaas.BackupConfig {
 		pathStyle = v
 	}
 	return dbaas.BackupConfig{
-		PlatformManaged:        b["platformManaged"] == true && str(cfg["platformInstallationId"]) != "",
+		PlatformManaged:        b["platformManaged"] == true && (&ExternalService{Config: cfg}).OwningInstallation() != "",
 		Endpoint:               str(b["endpoint"]),
 		Bucket:                 str(b["bucket"]),
 		Region:                 str(b["region"]),

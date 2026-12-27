@@ -196,10 +196,16 @@ Both are left out when the provider lists several regions and this location is n
 
 ### Bucket usage
 
+A `BUCKET` create on a provider that is `DISABLED` answers `409`; what is there can be read and deleted.
+If the store changes during creation, the portal also returns `409` and does not record the bucket on the new store.
+Check the bucket list before trying again.
+
 The `data` of a `BUCKET` resource holds the last usage that was read (`sizeInBytes`, `sizeInGb`, `objectCount`, and
 `quotaBytes` with a quota) and, once one of them changed, `pastUsage`: up to 96 entries, oldest first and at most one a
 minute, each with the numbers before a change and `until`, the time the portal saw it. The charge uses it for minutes or
-hours it has not billed yet.
+hours it has not billed yet. For RustFS, `usageCountedAt` is the last `certified_at` the store reported for this bucket,
+in seconds since 1970 by the store's clock. The field is absent until the portal sees a count. Neither bucket creation nor
+a sync sets an estimated time. See [sizes after a restart](cloud-integration.md#sizes-after-a-restart-of-a-rustfs-store).
 
 ### Billing profile summary
 
@@ -1873,6 +1879,9 @@ provider has no such key, or no longer, the same requests take the figure out of
 holds. From chart 0.7.0 on a changed figure makes a new backup object, which takes one full backup
 ([managed-dbaas.md](managed-dbaas.md#a-mariadb-database-from-chart-070)).
 
+If a run changes the backup settings while `PUT /api/v1/admin/service/{id}` saves a database provider, an unrelated
+edit keeps the run's settings. A conflicting backup edit returns `409`. Read the provider again before saving.
+
 From v0.18.0 `{"action": "UPDATE_SYSTEM_IMAGE"}` moves a PostgreSQL database made on Debian 11 to the image on Debian 13, same
 major version, in place. It takes no `data` and answers `{"result": "UPDATING"}`. It first looks into every logical database,
 which can take 30 seconds. The row has `database.system_image_update: true` while the action is for this database, and
@@ -2317,7 +2326,8 @@ service. If none qualifies, the provider uses the first region by name.
 the services cluster runs CAPMOX `v0.9.2-pc.5` or later; the installer does ([GPU node groups](managed-k8s.md#gpu-node-groups)). The body is `{}`, or
 `{"proxmoxServiceId": "<id>"}` for a provider that has to have its nodes on that Proxmox provider. The answer is `{"id": …, "gpuNodeGroups": true}`, or
 `false` where an operator saved that before: it stays. `400` for another kind of provider and for one without a `cluster` block, `409` for
-the provider of a managed-services installation, whose runs write the key, and for one on another Proxmox provider.
+the provider of a managed-services installation, whose runs write the key, and for one on another Proxmox provider. A provider marked
+`config.platformReplaced` is not the installation's any more: the call writes the key there as on a provider made by hand.
 
 `PUT /api/v1/admin/service/{id}` always keeps `config.notOffered`, even if the request sends an old list. Use [New resources](#new-resources) to change it.
 Omitting `config.nvidiaDriver` or `config.cluster.gpuNodeGroups` keeps the latest value, including concurrent changes. `400` for a `config.nvidiaDriver.geforce` that is neither `true` nor `false`.
@@ -2846,7 +2856,7 @@ are several, `errors.details.problems`.
   `404` until a run recorded it.
 - `POST /installations/{id}/preflight`: read-only, not audited; `{ok, checks}`
   with rows `flags`, `scheduler` (a `warn` that says what tenants miss and the command that turns the job scheduler
-  on; `ok` while it runs), `spec`, `network`, `bridge`, `isolation`, `tenant-network`, `tenant-path`, `csi-vmid`, `sandbox` (present while `spec.sandbox` asks for sandboxes: whether the portal token can make pool `proxcloud-sbx` and open it for the sandbox machines, and whether the pool is free; a warning when the ACL row of a built shared group is gone), `functions-portal` (present while `spec.sandbox.functions` is enabled: `fail` while the certificate the portal serves at `portalURL` does not verify for the URL's host with the system's roots and `portalCA`, as sandbox-proxy would verify it, as on a compose portal in TLS mode `internal` that still serves Traefik's default certificate; `warn` when the API got no certificate from there; the route opens that one TLS connection), `credentials`, `machines`, `kamaji-cpu`, `nodes`, `certificates`, `capacity`,
+  on; `ok` while it runs), `spec`, `network`, `bridge`, `isolation`, `sandbox-dns` (when sandboxes are enabled and the node networks are known: `fail` if isolation blocks every resolver in `spec.sandbox.dns` or its default `spec.network.dns`, `warn` if only some are blocked or the installed platform has already registered this sandbox deployment), `tenant-network`, `tenant-path`, `csi-vmid`, `sandbox` (present while `spec.sandbox` asks for sandboxes: whether the portal token can make pool `proxcloud-sbx` and open it for the sandbox machines, and whether the pool is free; a warning when the ACL row of a built shared group is gone), `functions-portal` (present while `spec.sandbox.functions` is enabled: `fail` while the certificate the portal serves at `portalURL` does not verify for the URL's host with the system's roots and `portalCA`, as sandbox-proxy would verify it, as on a compose portal in TLS mode `internal` that still serves Traefik's default certificate; `warn` when the API got no certificate from there; the route opens that one TLS connection), `credentials`, `machines`, `kamaji-cpu`, `nodes`, `certificates`, `capacity`,
   `privileges:capi`, `privileges:csi`, `privileges:kubemint`, `mint-scope`, `pool-fence`,
   `token-scope`, `iso-store-visibility`, `boot-iso-grant`, `boot-iso`, `placement`, `boot-store`,
   `pve-api-rule`, `seed-backup`, `argocd-access`, `images`, `database-price` (from v0.18.0, present while `spec.databases.offer` names an engine: a `warn` when no price
@@ -3181,7 +3191,15 @@ are several, `errors.details.problems`.
   store, and an apply whose settings no longer enable a recorded pair; `409 registry_preserved`, with the names of the
   functions that run its images, a Remove while a container registry is recorded);
   recorded on the run (`deleteData`) and as a change line in the audit entry. It changes nothing for an apply whose
-  settings keep the store pair enabled; a Remove with the approval deletes the data.
+  settings keep the store pair enabled; a Remove with the approval deletes the data. An apply that switches the stores
+  off sets their provider `DISABLED` first. What was deleted is no longer billed
+  ([managed-services.md](managed-services.md#what-a-remove-ends)). While a run holds the provider disabled,
+  `PUT /api/v1/admin/service/{id}` refuses a change to the connection (endpoint, registry host, region or secret).
+  A store or registry cannot be switched back on (`409`). Once `config.platformDataGoneAt` is set, only a new install
+  can bring that provider back. A provider marked `config.platformReplaced` belongs to the operator: runs leave it alone,
+  it is at the Proxmox provider that its own `proxmoxServiceId` names, and `config.cluster.gpuNodeGroups` is what the operator saves.
+  Both marks are read only. The first Remove disables the sandbox provider wherever it points. If you switch it on
+  afterwards, repeating the Remove leaves it on.
   `part: "seed"` makes the apply the first of the two actions of an upgrade that replaces machines (the plan's
   `parts`): its run has the stages `validate` to `seed-platform` only, ends succeeded with `status.targetBom` still
   set, and has `part: "seed"`. Any other value, and `seed` on an apply that is no such upgrade, is `400 bad_part`.
@@ -3211,6 +3229,12 @@ are several, `errors.details.problems`.
   then fails `workload_api_unreachable`. A remove started again after an
   earlier one finished the cluster part and deleted the seed VM needs no
   confirmation.
+- `POST /installations/{id}/removed-provider/{serviceId}` (`service:manage`): resolve a disabled managed store or registry
+  after an earlier Remove erased its keys. `{"confirm":"end billing for {serviceId}"}` confirms the data is gone,
+  archives that provider's rows and ends charges now. `{"confirm":"keep {serviceId}"}` keeps its data billed and marks
+  it as the operator's. Substitute the provider id in both places. Returns `200` with `serviceId`; `400` for another
+  phrase, `404` for an unknown installation or a provider it does not own, `409` unless the installation is `removed`
+  and the provider is a disabled store or registry not yet marked gone. This does not contact or delete a store.
 - `GET /installations/{id}/runs[/{runId}]`: the newest runs, or one, with
   their stages (`state`, `retries`, `refused`, `deadline`, `items`, `code`,
   `message`, `receipt`). A run whose job ran out of attempts reads `failed` with code

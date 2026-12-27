@@ -155,6 +155,10 @@ func newCephBackend(cfg ObjectStoreConfig) (*cephBackend, error) {
 // (we deliberately do not use RGW tenants — see ObjectStoreConfig), so a name can be taken by another project.
 var ErrBucketNameTaken = errors.New("cloud: bucket name is already taken")
 
+// ErrStoreUserMissing is returned when the store says the project's S3 user does not exist, for example because
+// the store was installed again after a Remove. Rotating the project's S3 credentials makes the user again.
+var ErrStoreUserMissing = errors.New("cloud: the object store does not know this project's S3 user")
+
 // ErrBucketNotOwned is returned when an admin-by-name Ceph operation targets a bucket this project's RGW
 // user does not own. Because the namespace is global and the admin key can touch any bucket by name, a
 // recycled name on a stale cache row could otherwise let one project read, requota, or purge another

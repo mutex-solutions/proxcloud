@@ -59,6 +59,8 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: true
+      - name: Go modules
+        run: bash .github/scripts/retry.sh go mod download
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v3.21.4

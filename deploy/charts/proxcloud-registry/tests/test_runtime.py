@@ -527,6 +527,20 @@ class Activity(RegistryTest):
         self.assertEqual(self.head("x"), image)  # the portal's read does not count
         self.assertEqual(self.delete("x", image, seen, **{"Not-Pulled": "1"}), 202)
 
+    def test_template_tag(self):
+        repo = Repository(f"t/{A}/{'a' * 20}")
+        layer = repo.blob(b"template")
+        first, second = (repo.manifest(layer, i) for i in (1, 2))
+        tag = repo.path + "/manifests/build-1"
+        build = sign(repo.name + ":pull,push", proxcloud={"kind": "build", "project": A, "tag": "build-1", "quotaBytes": 4 << 30})
+        for body, want in ((first, 201), (second, 409), (first, 201)):
+            status, _, answer = call("PUT", tag, build, body, MANIFEST, port=self.port)
+            self.assertEqual(status, want, answer)
+        sandbox = sign(repo.name + ":pull", proxcloud={"kind": "sandbox", "project": A})
+        status, headers, _ = call("HEAD", tag, sandbox, port=self.port)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Docker-Content-Digest"], digest(first))
+
     def test_index_pull_since_poll(self):
         layer = self.repo.blob(b"platforms")
         parts = [self.repo.manifest(layer, i) for i in (1, 2)]

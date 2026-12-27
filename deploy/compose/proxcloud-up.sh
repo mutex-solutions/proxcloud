@@ -9,7 +9,7 @@ export LC_ALL=C
 
 # Release pin of the proxcloud-{api,web,admin} images. Kept equal to the chart appVersion by
 # .github/scripts/tests/test_release_policy.py.
-DEFAULT_VERSION="v0.17.1"
+DEFAULT_VERSION="v0.18.1"
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 cd "$DIR"
@@ -540,7 +540,7 @@ say_update_check() {
   case "$value" in ""|0|false|*[!a-z0-9_-]*) ;; *) return 0 ;; esac
   ! is_dev_version "$VERSION" && [ "$(printf '%s\n' v0.17.1 "${VERSION%%-*}" | sort -V | head -n 1)" = v0.17.1 ] || return 0
   [ "$(printf '%s\n' v0.18.0 "${VERSION%%-*}" | sort -V | head -n 1)" = v0.18.0 ] || when="24 hours after its first start"
-  echo "Update check: the portal asks the ProxCloud project for the newest version $when and then once a day, and the project counts installations by it. To turn it off before the first request, press Ctrl-C now, add the line UPDATE_CHECK=off to $DIR/.env and run install again; later, use the operator console (System, Platform)."
+  echo "Update check: the portal asks the ProxCloud project for the newest version $when and then once a day, and the project counts installations by it. It sends one GET request to https://updates.mutex.solutions/v1/proxcloud/check?method=compose, whose only query field is method (compose here), and the headers X-Client-Session, X-Client-Version, X-Request-Time, X-Request-Id, X-Request-Token, User-Agent and Accept; every field, and what the project keeps, are written at https://github.com/mutex-solutions/proxcloud/blob/$VERSION/docs/update-check.md. To turn it off before the first request, press Ctrl-C now, add the line UPDATE_CHECK=off to $DIR/.env and run install again; later, use the operator console (System, Platform)."
 }
 
 cmd_install() {

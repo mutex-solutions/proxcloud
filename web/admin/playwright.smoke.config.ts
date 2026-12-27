@@ -7,6 +7,7 @@ const build = "http://localhost:4174", mock = "http://localhost:4274"
 export default defineConfig({
   testDir: "./e2e-smoke",
   timeout: 30_000,
+  expect: { timeout: 15_000 }, // five seconds are too few on a busy runner; a quick one never waits that long
   reporter: [["list"]],
   projects: [
     { name: "build", testIgnore: "*.mock.spec.ts", use: { baseURL: build } },

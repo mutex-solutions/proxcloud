@@ -113,7 +113,7 @@ func (j *Job) databaseDisks(ctx context.Context, es *externalservice.ExternalSer
 func (j *Job) databaseVolumes(ctx context.Context, es *externalservice.ExternalService) (dbaas.Volumes, error) {
 	ctx, cancel := context.WithTimeout(ctx, databaseVolumesFor)
 	defer cancel()
-	if id := es.PlatformInstallation(); id != "" && j.platformVolumes != nil {
+	if id := es.OwningInstallation(); id != "" && j.platformVolumes != nil {
 		return j.platformVolumes(ctx, id)
 	}
 	if es.MetricsSource() != externalservice.MetricsSourcePrometheus {

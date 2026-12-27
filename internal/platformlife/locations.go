@@ -135,15 +135,28 @@ func (in *Installation) LocationProblems(old *Installation, all []Installation, 
 	for i := range rows {
 		es := &rows[i]
 		cfg := es.Config
-		owner := cmp.Or(owners[es.PlatformInstallation()], str(cfg, externalservice.ProxmoxServiceIDKey),
+		owner := cmp.Or(owners[es.OwningInstallation()], str(cfg, externalservice.ProxmoxServiceIDKey),
 			es.SandboxProxmoxServiceID(), str(cfg, "cluster", "proxmoxServiceId"))
 		if es.IsProxmox() {
 			owner = es.ID
 		}
-		if owner == in.ServiceID || in.ID != "" && es.PlatformInstallation() == in.ID {
+		// A row the operator kept at a Remove is not the installation's (OwnsProvider): a registry of the host
+		// that is asked for would end the next run with a provider conflict (RegistryHostTaken).
+		if in.ID != "" && es.OwningInstallation() == in.ID {
 			continue
 		}
 		where := location(owner, es.Name)
+		if es.IsRegistry() {
+			host := locationHost(str(cfg, "registry", "host"))
+			if owner != in.ServiceID {
+				check(where, locationName{kind: "host", value: host})
+			} else if host != "" && slices.Contains(mine, locationName{"host", "spec.registry.host", host}) {
+				problems = append(problems, fmt.Sprintf("spec.registry.host %q is already in use at location %q", host, where))
+			}
+		}
+		if owner == in.ServiceID {
+			continue
+		}
 		check(where, locationName{kind: "provider", value: es.Name})
 		var missingPrefix bool
 		if es.IsProxmox() {
@@ -166,7 +179,7 @@ func (in *Installation) LocationProblems(old *Installation, all []Installation, 
 		if addsNetwork && missingPrefix {
 			problems = append(problems, fmt.Sprintf("run installer stage 60 (make upgrade) once at location %q to record its platform subnet before saving a new network", where))
 		}
-		for _, raw := range []string{es.S3Endpoint(), es.S3WebsiteEndpoint(), es.AdminAPIURL(), str(cfg, "sandbox", "domain"), str(cfg, "sandbox", "templateRegistry"), str(cfg, "registry", "host")} {
+		for _, raw := range []string{es.S3Endpoint(), es.S3WebsiteEndpoint(), es.AdminAPIURL(), str(cfg, "sandbox", "domain"), str(cfg, "sandbox", "templateRegistry")} {
 			if raw != "" {
 				check(where, locationName{kind: "host", value: locationHost(raw)})
 			}

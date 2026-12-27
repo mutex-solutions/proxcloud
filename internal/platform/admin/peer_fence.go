@@ -118,7 +118,7 @@ func (h *Handler) readPeers(ctx context.Context, all []externalservice.ExternalS
 			if host := str(reg["host"]); host != "" {
 				endpoints = []string{"https://" + host}
 			}
-		case svc.IsKamaji() && str(svc.Config[platformlife.ProviderMarker]) == "":
+		case svc.IsKamaji() && svc.OwningInstallation() == "":
 			r.unmanaged[kamajiCompute(svc.Config)] = svc.Name
 		}
 		for _, raw := range endpoints {

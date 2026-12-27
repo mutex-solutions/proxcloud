@@ -53,7 +53,7 @@ runs:
         set -euo pipefail
         export TRIVY_CACHE_DIR="$RUNNER_TEMP/bom-upstream/cache"
         trivy="$RUNNER_TEMP/bom-upstream/trivy"
-        "$trivy" image --config '' --ignorefile '' --disable-telemetry --skip-version-check --download-db-only
+        bash .github/scripts/retry.sh "$trivy" image --config '' --ignorefile '' --disable-telemetry --skip-version-check --download-db-only
         script="$TREE/.github/scripts/bom_upstream.py"
         older=()
         if [ ! -f "$script" ]; then

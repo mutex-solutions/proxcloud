@@ -6,7 +6,7 @@ the `v0.4.0-rc.1` prerelease (tag 2026-11-11, images and app chart `0.4.0-rc.1`)
 and the first stable release `v0.4.0` (tag 2026-11-12, images and app chart
 `0.4.0`), then the stable `v0.5.0` (tag 2026-11-13), the patches `v0.5.1` and `v0.5.2` and the stable `v0.6.0` (tags 2026-11-14),
 the `v0.7.0-rc.1` prerelease and the stable `v0.7.0` (tags 2026-11-15), the stable `v0.8.0` (tag 2026-11-17) and the patches `v0.8.1` and `v0.8.2` (tags 2026-11-18), and the release candidates
-`v0.9.0-rc.1` and `v0.9.0-rc.2`, prereleases, the stable `v0.9.0` and the patch `v0.9.1` (tags 2026-11-19; [Release candidates](#release-candidates)), and the first candidate of `v0.10.0`, `v0.10.0-rc.1`, a prerelease, the stable `v0.10.0` and the two candidates of `v0.10.1`, `v0.10.1-rc.1` and `v0.10.1-rc.2`, prereleases (tags 2026-11-20), and the stable `v0.10.1`, the first candidate of `v0.10.2`, `v0.10.2-rc.1`, a prerelease, the stable `v0.10.2` and the first candidate of `v0.11.0`, `v0.11.0-rc.1`, a prerelease (tags 2026-11-21), and its second candidate, `v0.11.0-rc.2`, a prerelease, and the stable `v0.11.0` (tags 2026-11-22), and the first candidate of `v0.11.1`, `v0.11.1-rc.1`, a prerelease (tag 2026-11-23), and its second and third candidates, `v0.11.1-rc.2` and `v0.11.1-rc.3`, prereleases (tags 2026-11-24), and its fourth and fifth candidates, `v0.11.1-rc.4` and `v0.11.1-rc.5`, prereleases (tags 2026-11-25), and the stable `v0.11.1` and the first candidate of `v0.12.0`, `v0.12.0-rc.1`, a prerelease (tags 2026-11-26), and its second candidate, `v0.12.0-rc.2`, a prerelease (tag 2026-11-27), and its third candidate, `v0.12.0-rc.3`, a prerelease, and the stable `v0.12.0` (tags 2026-11-29), and the first candidate of `v0.13.0`, `v0.13.0-rc.1`, a prerelease (tag 2026-11-30), and its second candidate, `v0.13.0-rc.2`, a prerelease (tag 2026-12-02), and the stable `v0.13.0` (tag 2026-12-03), and the first candidate of `v0.14.0`, `v0.14.0-rc.1`, a prerelease, and the stable `v0.14.0` (tags 2026-12-04), and the first candidate of `v0.14.1`, `v0.14.1-rc.1`, a prerelease, on the release branch `release/v0.14` (tag 2026-12-05), and the stable `v0.14.1`, on that branch (tag 2026-12-06), and the stable `v0.14.2`, on that branch (tag 2026-12-07), and the stable `v0.14.3`, on that branch (tag 2026-12-10), and the first candidate of `v0.15.0`, `v0.15.0-rc.1`, a prerelease, on the release branch `release/v0.15` (tag 2026-12-10), and its second candidate, `v0.15.0-rc.2`, a prerelease, on that branch (tag 2026-12-11), and the stable `v0.15.0`, on that branch (tag 2026-12-12), and the patch `v0.15.1`, on that branch (tag 2026-12-12), and the first candidate of `v0.15.2`, `v0.15.2-rc.1`, a prerelease, on that branch (tag 2026-12-16), and the patch `v0.15.2`, on that branch (tag 2026-12-16). The first candidate of `v0.15.3`, `v0.15.3-rc.1`, a prerelease, on that branch (tag 2026-12-17), and the patch `v0.15.3`, on that branch (tag 2026-12-18). The release branch `release/v0.16` was cut from `main` at `37d2f5ec`; the first candidate of `v0.16.0`, `v0.16.0-rc.1`, a prerelease, on that branch (tag 2026-12-21). The stable `v0.16.0`, on that branch (tag 2026-12-22), without a second candidate: the owner waived it for this release ([Release candidates](#release-candidates)). The branch then moved to `0.16.1-dev`. The patch `v0.16.1`, on that branch (tag 2026-12-22), without a candidate ([Release candidates](#release-candidates)). The branch then moved to `0.16.2-dev`. The release branch `release/v0.17` is cut from `main` at `f664a70b`, and the first candidate of `v0.17.0`, `v0.17.0-rc.1`, a prerelease, is its first pull request (tag 2026-12-24). The stable `v0.17.0`, on that branch (tag 2026-12-24), from the unchanged candidate ([Release candidates](#release-candidates)). The branch then moved to `0.17.1-dev`. The patch `v0.17.1`, on that branch (tag 2026-12-24), without a candidate ([Release candidates](#release-candidates)). The branch then moved to `0.17.2-dev`. The branch `release/v0.15` is ended with `v0.15.3` and `release/v0.16` with `v0.17.0`; both take no more fixes. Pushing a tag runs the app image/chart publication and GitHub Release
+`v0.9.0-rc.1` and `v0.9.0-rc.2`, prereleases, the stable `v0.9.0` and the patch `v0.9.1` (tags 2026-11-19; [Release candidates](#release-candidates)), and the first candidate of `v0.10.0`, `v0.10.0-rc.1`, a prerelease, the stable `v0.10.0` and the two candidates of `v0.10.1`, `v0.10.1-rc.1` and `v0.10.1-rc.2`, prereleases (tags 2026-11-20), and the stable `v0.10.1`, the first candidate of `v0.10.2`, `v0.10.2-rc.1`, a prerelease, the stable `v0.10.2` and the first candidate of `v0.11.0`, `v0.11.0-rc.1`, a prerelease (tags 2026-11-21), and its second candidate, `v0.11.0-rc.2`, a prerelease, and the stable `v0.11.0` (tags 2026-11-22), and the first candidate of `v0.11.1`, `v0.11.1-rc.1`, a prerelease (tag 2026-11-23), and its second and third candidates, `v0.11.1-rc.2` and `v0.11.1-rc.3`, prereleases (tags 2026-11-24), and its fourth and fifth candidates, `v0.11.1-rc.4` and `v0.11.1-rc.5`, prereleases (tags 2026-11-25), and the stable `v0.11.1` and the first candidate of `v0.12.0`, `v0.12.0-rc.1`, a prerelease (tags 2026-11-26), and its second candidate, `v0.12.0-rc.2`, a prerelease (tag 2026-11-27), and its third candidate, `v0.12.0-rc.3`, a prerelease, and the stable `v0.12.0` (tags 2026-11-29), and the first candidate of `v0.13.0`, `v0.13.0-rc.1`, a prerelease (tag 2026-11-30), and its second candidate, `v0.13.0-rc.2`, a prerelease (tag 2026-12-02), and the stable `v0.13.0` (tag 2026-12-03), and the first candidate of `v0.14.0`, `v0.14.0-rc.1`, a prerelease, and the stable `v0.14.0` (tags 2026-12-04), and the first candidate of `v0.14.1`, `v0.14.1-rc.1`, a prerelease, on the release branch `release/v0.14` (tag 2026-12-05), and the stable `v0.14.1`, on that branch (tag 2026-12-06), and the stable `v0.14.2`, on that branch (tag 2026-12-07), and the stable `v0.14.3`, on that branch (tag 2026-12-10), and the first candidate of `v0.15.0`, `v0.15.0-rc.1`, a prerelease, on the release branch `release/v0.15` (tag 2026-12-10), and its second candidate, `v0.15.0-rc.2`, a prerelease, on that branch (tag 2026-12-11), and the stable `v0.15.0`, on that branch (tag 2026-12-12), and the patch `v0.15.1`, on that branch (tag 2026-12-12), and the first candidate of `v0.15.2`, `v0.15.2-rc.1`, a prerelease, on that branch (tag 2026-12-16), and the patch `v0.15.2`, on that branch (tag 2026-12-16). The first candidate of `v0.15.3`, `v0.15.3-rc.1`, a prerelease, on that branch (tag 2026-12-17), and the patch `v0.15.3`, on that branch (tag 2026-12-18). The release branch `release/v0.16` was cut from `main` at `37d2f5ec`; the first candidate of `v0.16.0`, `v0.16.0-rc.1`, a prerelease, on that branch (tag 2026-12-21). The stable `v0.16.0`, on that branch (tag 2026-12-22), without a second candidate: the owner waived it for this release ([Release candidates](#release-candidates)). The branch then moved to `0.16.1-dev`. The patch `v0.16.1`, on that branch (tag 2026-12-22), without a candidate ([Release candidates](#release-candidates)). The branch then moved to `0.16.2-dev`. The release branch `release/v0.17` is cut from `main` at `f664a70b`, and the first candidate of `v0.17.0`, `v0.17.0-rc.1`, a prerelease, is its first pull request (tag 2026-12-24). The stable `v0.17.0`, on that branch (tag 2026-12-24), from the unchanged candidate ([Release candidates](#release-candidates)). The branch then moved to `0.17.1-dev`. The patch `v0.17.1`, on that branch (tag 2026-12-24), without a candidate ([Release candidates](#release-candidates)). The branch then moved to `0.17.2-dev`. The first pull request on `release/v0.18`, cut from `main`, was the candidate `v0.18.0-rc.1` (tag 2026-12-26). The branch then returned to `0.18.0-dev`. The stable `v0.18.0` (tag 2026-12-27) took the unchanged candidate and ended `release/v0.17`. The first patch, `v0.18.1` (`cf407cadb`), had no candidate. After the tag, `release/v0.18` moves to `0.18.2-dev`. The branch `release/v0.15` is ended with `v0.15.3` and `release/v0.16` with `v0.17.0`; both take no more fixes. Pushing a tag runs the app image/chart publication and GitHub Release
 creation.
 This source change does none of those operations, and installation from released
 artifacts and later controlled PVE template canaries remain separate steps. Read
@@ -331,7 +331,7 @@ about 41 minutes, 30 of them the nine real-guest load balancer tests):
 | Job | What it runs |
 |---|---|
 | `go-test` | `gofmt`, `govulncheck` (with the release toolchain), the unit tests (`go test ./...`), the Compose install test and the prepull policy module |
-| `go-integration` | the integration tests of `test/integration` that start no load balancer guest, with `cmd/api`. One of them, `TestNodeLeg` (`node_leg_test.go`), runs the node leg command in a privileged container and builds its image, `test/integration/images/node-leg.Dockerfile`, in every run: it needs the Debian mirror and `download.proxmox.com`. When one of them does not answer in three tries the job is red and the build says `mirror:`. The test takes about 1 to 2 minutes |
+| `go-integration` | the integration tests of `test/integration` that start no load balancer guest, with `cmd/api`. One of them, `TestNodeLeg` (`node_leg_test.go`), runs the node leg command in a privileged container and builds its image, `test/integration/images/node-leg.Dockerfile`, in every run: it needs the Debian mirror and `download.proxmox.com`, which it reaches over the network of the machine itself (a Docker host may have no NAT for its containers). When one of them does not answer in three tries the job is red and the build says `mirror:`. The test takes about 1 to 2 minutes. To run it many times at once, give each copy a virtual machine: all its nodes change networks under one lock of the kernel, which every other container of a shared machine needs too |
 | `go-guest (udp-stop-start)`, `go-guest (udp-a)`, `go-guest (udp-b)`, `go-guest (other-a)`, `go-guest (other-b)` | the nine real-guest load balancer tests (build tags `integration && guest`), each shard on its own runner, with the four guest images (below) |
 | `go-platform` | integration tests of `internal/platform/project` (function and certificate tests under `-race`), `internal/platform/admin`, `internal/cloud/syncjob` and `internal/cloud/dbaascred` (including backup credential repair and concurrent creation); one PostgreSQL per test |
 
@@ -344,7 +344,7 @@ about 41 minutes, 30 of them the nine real-guest load balancer tests):
   | `udp-a` | `^TestLBApplianceUDP$` | | `TestLBApplianceUDP` (285) |
   | `udp-b` | `^TestLB.*UDP` | `UDPStopStart\|^TestLBApplianceUDP$` | `TestLBApplianceUDPChanges` (269), `TestLBApplianceUDPClientBeforeListener` (125) |
   | `other-a` | `^TestLBApplianceServesWhatIsRecorded$` | | `TestLBApplianceServesWhatIsRecorded` (301) |
-  | `other-b` | `^TestLB` | `UDP\|^TestLBApplianceServesWhatIsRecorded$` | `TestLBFirstApplianceServesAlone` (145), `TestLBApplianceTLS` (138), `TestLBPairConfigsPassTheirChecks` (25), `TestLBSingleApplianceInstalls` (21) |
+  | `other-b` | `^TestLB` | `UDP\|^TestLBApplianceServesWhatIsRecorded$` | `TestLBFirstApplianceServesAlone` (145), `TestLBApplianceTLS` (138), `TestLBPairConfigsPassTheirChecks` (25), `TestLBSingleApplianceInstalls` (21), `TestLBStepsEndTheirLoops` (0, it starts no guest) |
 
   A shard of one test names it anchored at both ends, and the shard of the rest skips it by the
   same anchored name, so a new guest test lands in exactly one shard whatever its name: one with
@@ -379,6 +379,16 @@ about 41 minutes, 30 of them the nine real-guest load balancer tests):
   guests (about 10 minutes), and those cycles are the evidence for the fix of the stop/start race
   (#477); a pull request that lowers such a count must carry the detection arithmetic, as #477's
   tables did.
+- **Downloads.** `go`, `docker pull`, `helm`, `packer init` and Trivy's database download have no second try of their
+  own, so one lost answer of a mirror fails a job. The workflows run them through `.github/scripts/retry.sh`: three
+  tries, ten seconds apart, five minutes each. The Go jobs fetch the modules and the PostgreSQL image of the
+  integration tests that way before a test starts, the image only where the runner lacks it. A test that starts
+  another image from a registry calls `pullImage` first (`test/integration/registry_tokens_test.go`): Testcontainers
+  hides why a pull broke off, and the test then says `No such image`. A test with a time budget of its own takes it from
+  `budgetAfterPull`, which starts it when the image is there. The charts that the Go tests render have three
+  tries in `internal/platformlife/chartcache_test.go`. Pins and checksums are checked after the download as before.
+  The helper is for downloads only, never for a test. `npm`, `pip`, `curl --retry`, the Playwright download and the
+  package steps of the test images have tries of their own.
 - **Superseded runs are cancelled on pull requests only.** `test.yml` and `docker.yml` have a
   `concurrency` group per pull request with `cancel-in-progress`; a run of `main`, of a tag or of
   a manual dispatch has a group of its own and is never cancelled or queued behind another.
@@ -588,6 +598,16 @@ so that no test installs from a distribution mirror while it runs:
   same, the failure says `package mirror` if the mirror does not answer the guest.
   Without the variables (a local run) both tests run on the plain image and need the
   mirror.
+- **Each step has its own bound.** `TestLBApplianceServesWhatIsRecorded` and
+  `TestLBApplianceUDP` give every numbered step a deadline (`guestAgent.steps`), and the
+  installation has one of its own. Each step that ends is a line with the seconds it took
+  and its bound, and a failure adds the processes of the guest at that moment. A step at its
+  bound is a hang or a loop until those lines show otherwise: do not raise the bound first.
+  All the bounds of a test together are longer than the 35 minutes `go test` has in a pull
+  request: a guest that is slow in every step ends there, with the lines of the steps before
+  it. Until v0.18.0
+  one deadline covered the whole test, and an install that took ten minutes instead of
+  twenty seconds was reported as whatever step the time ran out in.
 - **A package a test needs and the images lack fails that test**, with the files to add
   it to. Without that, the test would install it from the mirror in every run, unseen.
 
@@ -758,7 +778,7 @@ The configured destination for app Helm publication is
 `0.4.0` stable charts).
 On an app release tag, the workflow sets chart version to the tag without `v` and
 appVersion to the full tag, matching the image tags. The release contract is app
-chart `0.17.1`, appVersion/image tag and installer BOM `v0.17.1`, platform BOM `release: 0.17.1`, and the same tag as
+chart `0.18.1`, appVersion/image tag and installer BOM `v0.18.1`, platform BOM `release: 0.18.1`, and the same tag as
 `DEFAULT_VERSION` of the Docker Compose install (`deploy/compose/proxcloud-up.sh`).
 Keep `images.build: true` until the exact chart and images are published and
 verified; use `false` explicitly for released-artifact evaluation after that.
@@ -769,7 +789,7 @@ images use the raw tag and Docker tags cannot contain `+`.
 
 Managed charts use their own metadata versions and reject a mismatching tag.
 `database-cluster`, `proxmox-kamaji-cluster` (new tenant clusters, the sandbox cluster and the platform cluster),
-`proxcloud-platform`, `proxcloud-services-gateway` and `proxcloud-sandbox`,
+`proxcloud-platform`, `proxcloud-services-gateway`, `proxcloud-registry` and `proxcloud-sandbox`,
 all published from their own tags and pinned by version and digest in the platform BOM
 (`deploy/platform/platform-bom.yaml`), need separate
 publication checks/tags; the app tag does not publish them or move existing
@@ -811,10 +831,14 @@ above `0.2.2`. On `main` the chart keeps the request: in `0.3.0` and in `0.3.1`,
 tags and pinned by no release, and in `0.3.2`, whose storage driver formats no disk it cannot read
 ([why](managed-k8s.md#a-storage-driver-that-can-format-a-disk)).
 
-Five versions were published for the BOM of `0.18.0`, each by its own tag: `proxmox-kamaji-cluster` `0.3.2`, pinned after test sites had shown
+Five versions pinned by both `0.18.0-rc.1` and `0.18.0` were published, each by its own tag: `proxmox-kamaji-cluster` `0.3.2`, pinned after test sites had shown
 the move to `0.3.1`, which replaces the same pods of the control planes ([what they measured](managed-k8s.md#cpu-of-a-hosted-control-plane)), `database-cluster` `0.7.3`,
 `proxcloud-platform` `0.1.9` (`upgradeFrom` `0.1.2` to `0.1.5`), `proxcloud-services-gateway` `0.4.0` (`upgradeFrom` `0.3.1` to `0.3.3`) and `proxcloud-registry` `0.1.0`,
 a component of its own that is only added. The platform cluster stays on `proxmox-kamaji-cluster` `0.2.1`: a later version would only add a move that changes nothing there.
+
+The `0.18.1` BOM moves only `proxcloud-services-gateway`, to `0.4.2` (`upgradeFrom` `0.3.1`, `0.3.2`, `0.3.3` and `0.4.0`).
+The tag `proxcloud-services-gateway-v0.4.2` at `6fa5adee` published it. It retries an unanswered object read once and takes
+the newer build of HAProxy 3.2.29, so `deploy/platform/upstream-holds.json` no longer needs the hold for that image.
 
 On `main` (`0.19.0-dev`), `tenantCharts.kubernetes` pins `proxmox-kamaji-cluster` `0.3.3` for new customer clusters and a new
 `pc-sandbox`. `pc-platform` stays on `0.2.1`. `capi`, `capi-tenant` and `platform` pin `proxcloud-platform` `0.1.10`
@@ -1513,7 +1537,7 @@ BOMs; on its commit, before the tag, `--release` prints `all pins match`), and i
 BOMs; on its commit, before the tag, `--release` prints `all pins match`), and its commit also raises the compiled catalog serial floor
 (`internal/templateupdates/catalog_floor.go`) from `20261215154507` to `20261216020216`, the serial of the current published,
 attestation-verified catalog v1 (`python3 images/vm_catalog.py floor` on `main`):
-`release_policy.py line` refuses a tag whose floor is still the placeholder. The release branch `release/v0.16`, cut from `main` at `37d2f5ec`, holds `main`'s `0.16.0-dev`, so it could not be tagged either: the commit of the candidate `v0.16.0-rc.1` sets its release to `0.16.0-rc.1` (`bom-verify.yml` compares it with `--release` on its pull request, and the forty-four previous BOMs). The release pull request of `v0.16.0` sets it to `0.16.0` in the same way (forty-five previous BOMs), and the pull request after that tag (#1100) sets the branch to `0.16.1-dev` and adds `deploy/platform/previous/0.16.0.yaml`. The release pull request of `v0.16.1` sets it to `0.16.1` in the same way (forty-six previous BOMs), and the pull request after that tag (#1165) sets the branch to `0.16.2-dev` and adds `deploy/platform/previous/0.16.1.yaml`, so the branch cannot be tagged until the next release commit drops `-dev`. The release branch `release/v0.17`, cut from `main` at `f664a70b`, held what `main` had at the cut, `0.17.0-dev`, so it could not be tagged either: the commit of the candidate `v0.17.0-rc.1` sets its release to `0.17.0-rc.1` (`bom-verify.yml` compares it with `--release` on its pull request, and the forty-seven previous BOMs), and the pull request after that tag (#1241) sets the branch back to `0.17.0-dev` and adds `deploy/platform/previous/0.17.0-rc.1.yaml`. The release pull request of `v0.17.0` sets it to `0.17.0` in the same way (forty-eight previous BOMs), and the pull request after that tag (#1253) sets the branch to `0.17.1-dev` and adds `deploy/platform/previous/0.17.0.yaml`. The release pull request of `v0.17.1` sets it to `0.17.1` in the same way (forty-nine previous BOMs), and the pull request after that tag (#1321) sets the branch to `0.17.2-dev` and adds `deploy/platform/previous/0.17.1.yaml`, so the branch cannot be tagged until the next release commit drops `-dev`. The gate does not compare the BOM's release with the tag
+`release_policy.py line` refuses a tag whose floor is still the placeholder. The release branch `release/v0.16`, cut from `main` at `37d2f5ec`, holds `main`'s `0.16.0-dev`, so it could not be tagged either: the commit of the candidate `v0.16.0-rc.1` sets its release to `0.16.0-rc.1` (`bom-verify.yml` compares it with `--release` on its pull request, and the forty-four previous BOMs). The release pull request of `v0.16.0` sets it to `0.16.0` in the same way (forty-five previous BOMs), and the pull request after that tag (#1100) sets the branch to `0.16.1-dev` and adds `deploy/platform/previous/0.16.0.yaml`. The release pull request of `v0.16.1` sets it to `0.16.1` in the same way (forty-six previous BOMs), and the pull request after that tag (#1165) sets the branch to `0.16.2-dev` and adds `deploy/platform/previous/0.16.1.yaml`, so the branch cannot be tagged until the next release commit drops `-dev`. The release branch `release/v0.17`, cut from `main` at `f664a70b`, held what `main` had at the cut, `0.17.0-dev`, so it could not be tagged either: the commit of the candidate `v0.17.0-rc.1` sets its release to `0.17.0-rc.1` (`bom-verify.yml` compares it with `--release` on its pull request, and the forty-seven previous BOMs), and the pull request after that tag (#1241) sets the branch back to `0.17.0-dev` and adds `deploy/platform/previous/0.17.0-rc.1.yaml`. The release pull request of `v0.17.0` sets it to `0.17.0` in the same way (forty-eight previous BOMs), and the pull request after that tag (#1253) sets the branch to `0.17.1-dev` and adds `deploy/platform/previous/0.17.0.yaml`. The release pull request of `v0.17.1` sets it to `0.17.1` in the same way (forty-nine previous BOMs), and the pull request after that tag (#1321) sets the branch to `0.17.2-dev` and adds `deploy/platform/previous/0.17.1.yaml`, so the branch cannot be tagged until the next release commit drops `-dev`. The branch `release/v0.18` started with `0.18.0-dev` from `main`. The candidate commit set the release to `0.18.0-rc.1` (`bom-verify.yml` checks it and the fifty previous BOMs with `--release`) and raised the compiled catalog serial floor from `20261216020216` to `20261225060900`. After the tag, #1419 added `deploy/platform/previous/0.18.0-rc.1.yaml` and set the branch back to `0.18.0-dev`. The final release pull request set it to `0.18.0` alongside the 51 previous BOMs. After the tag, #1450 kept `deploy/platform/previous/0.18.0.yaml` and set `0.18.1-dev`. The patch release set `0.18.1` alongside the 52 previous BOMs. After the tag, the branch keeps `deploy/platform/previous/0.18.1.yaml` and sets `0.18.2-dev`. The gate does not compare the BOM's release with the tag
 (below): a commit whose BOM has no `-dev` passes this part for any tag.
 
 Not verified:
@@ -2833,6 +2857,73 @@ The tag `v0.17.1` is on that commit and was pushed on 2026-12-24. Its Docker run
 after them (51677452680) was green; after `v0.17.0` it had failed. The pull request after the tag (#1321) adds
 `deploy/platform/previous/0.17.1.yaml` and sets the branch and `PortalVersion` to `0.17.2-dev`.
 
+`v0.18.0-rc.1` is the first candidate of `v0.18.0`. Its commit is the first pull request into the release branch
+`release/v0.18`, cut from `main`, which holds every commit of `release/v0.17`. It takes the BOM of the branch from
+`0.18.0-dev` to `0.18.0-rc.1`, and the five goldens that carry the release label follow (`render-secrets`,
+`render-seed-argocd`, `render-databases-mariadb`, `render-registry-upload` and `render-registry-acme-dns-cloudflare`).
+Against `0.17.1` the BOM moves the product's own charts `proxmox-kamaji-cluster` 0.2.1 to 0.3.2 for tenant clusters
+(`pc-platform` stays on 0.2.1), `database-cluster` 0.6.2 to 0.7.3, `proxcloud-platform` 0.1.5 to 0.1.9 and
+`proxcloud-services-gateway` 0.3.3 to 0.4.0, `images.clusterctl` to `v1.14.4-4` and `images.capmox` to `v0.9.2-pc.4`; it
+adds `registry` (`proxcloud-registry` 0.1.0), `evictAfterSeconds` for the operators of databases and the volume
+controller, and `tmpDir` for both object stores. Kubernetes, k3s, the node image, `proxcloud-sandbox` 0.2.7 and every
+third-party chart do not move. No chart tag is owed: `git diff` against `proxmox-kamaji-cluster-v0.3.2`,
+`database-cluster-v0.7.3` and `proxcloud-platform-v0.1.9` prints nothing, and against `proxcloud-registry-v0.1.0` its
+README alone. At the cut the sources of two charts were ahead of what the BOM pinned, `proxcloud-services-gateway` 0.4.1 and
+`proxcloud-sandbox` 0.2.8: neither was published, and `deploy/platform/upstream-holds.json` had the reasons. Its
+`## [0.18.0-rc.1]` section of `CHANGELOG.md` and `docs/releases/v0.18.0-rc.1.md` are written from the fragments, and the
+fragments stay for the final. The compiled catalog serial floor rises from `20261216020216` to `20261225060900`, the
+serial of the current published, attestation-verified catalog v1 (read on 2026-12-26). `PortalVersion` stays
+`0.18.0-dev` (the tag gate checks its `0.18.0` core). The app chart, the installer's ProxCloud pin and `DEFAULT_VERSION`
+stay on `v0.17.1`. The first tests used builds of `main` from shortly before the cut. With `c20ef4ef` ten sites upgraded under load, nine from 0.17.x and
+two runs from `0.16.1`, with none of the records of 70 targets missing or changed. With `fd86d215`, which lacked only
+database chart 0.7.3, six sites upgraded from 0.17.x
+([figures](releases/v0.18.0-rc.1.md#verified-on-test-sites)).
+
+On the candidate commit `f0ea91cf`, the push runs of `test.yml`, `docker.yml`, `security-scan.yml` and `bom-upstream.yml`
+passed. The hand-started nightly run of `test.yml` (51950715216) passed on its first attempt. Before the tag, ten test
+sites upgraded their platforms from `0.17.0` or `0.17.1` under load on CI's images of that commit (`dev-f0ea91c`). The
+upgrades took four to five minutes, nine where API processes were killed repeatedly and fifteen where a `system` machine
+and a `kamaji` machine lost power. On each site the three etcd members were replaced one at a time. All records checked
+so far were present. Six sites had a full comparison. After an object store read hung during comparison, the object
+lists on three more sites were read back by hand.
+
+On seven sites running database chart 0.7.3, the MariaDB primary lost power three times in a row. No confirmed row was
+missing. In 19 of the 21 cuts a new primary took writes after 70 to 156 seconds. In the other two, writes resumed only
+when the machine came back, after 584 and 593 seconds. The tag was pushed on 2026-12-26 (Docker run 51965384527, Helm
+run 51965384525). After the tag, #1419 keeps the candidate BOM in
+`deploy/platform/previous/0.18.0-rc.1.yaml` and sets the branch BOM back to `0.18.0-dev`; `PortalVersion` stays there.
+
+`v0.18.0` was released on 2026-12-27 at `c841e62b`. Only #1419 came between the candidate and the final on
+`release/v0.18`, so the [rule for a final](#a-patch-a-later-candidate-or-the-final) required no second candidate.
+The product code and every BOM pin stayed the same. The release line and its five goldens moved to `0.18.0`.
+The release pull request joined both change logs and moved the app chart, the installer pin and `DEFAULT_VERSION`
+to `0.18.0` / `v0.18.0`.
+`PortalVersion` stays `0.18.0-dev` and the catalog serial floor stays `20261225060900`.
+
+On the published candidate images, eleven platforms moved from `0.17.0` or `0.17.1` under load. All finished ready.
+All 1,462,529 acknowledged records in the first round matched. The [release notes](releases/v0.18.0.md#verified-on-test-sites)
+list the interruptions and distinguish these runs from the earlier builds. The [checks before the tag](#before-every-tag-candidate-final-or-patch)
+apply to the final commit too, including the push checks, the upstream comparison and the hand-started nightly run.
+
+After the tag, `release/v0.18` keeps the [previous BOM](#previous-boms) of `0.18.0` and sets the branch BOM to
+`0.18.1-dev`. `PortalVersion` moves to `0.18.1-dev` too: the tag gate requires its core to be `0.18.1` for `v0.18.1`.
+
+`v0.18.1` (`cf407cadb`) was the [first patch without a candidate](#a-patch-a-later-candidate-or-the-final) of `v0.18`.
+The release pull request joined both change logs and moved the app chart, installer pin, Compose default, BOM release
+and five render goldens to `0.18.1` / `v0.18.1`. `PortalVersion` stayed at `0.18.1-dev`.
+Only the services gateway pin changed since `0.18.0` (#1447, #1457). The [release notes](releases/v0.18.1.md)
+cover billing after removal (#1444) and store restarts (#1445), a missing store user (#1443), concurrent DNS zone
+creation (#1446), node network reloads (#1439), load balancer installs (#1440), the settings form (#1441) and the
+MCP gateway template (#1442). CI retries downloads (#1441) and waits longer for busy registries (#1455).
+
+On a test build of these changes, seven sites upgraded under customer load: two from `v0.18.0`, five from `v0.17.x`.
+Three of them lost the power of platform machines meanwhile.
+All 984,463 acknowledged records matched. The [checks before the tag](#before-every-tag-candidate-final-or-patch)
+apply to the release commit, including the run on its images.
+
+After the tag, `release/v0.18` keeps the [previous BOM](#previous-boms) of `0.18.1` and sets the branch BOM and
+`PortalVersion` to `0.18.2-dev`. The chart pins and their `upgradeFrom` lists stay the same.
+
 Not verified on a lab: anything on the published images of `v0.9.0` or `v0.9.1`, the move
 of a platform from a candidate's BOM to that of `0.9.0`, and any move to that of `0.9.1`.
 One production site moved its platform from the BOM of 0.8.0 to that of `0.9.0` on the
@@ -2855,7 +2946,7 @@ which has its pins); anything on the published images of `v0.14.1`, and any move
 from `0.14.0` to `0.14.1-rc.1`, which has its pins); anything on the published images of `v0.14.2`, and any move to
 the BOM `0.14.2` when its pull request was opened; anything on the published images of `v0.14.3`, any move to the BOM
 `0.14.3`, and image adoption on a platform with placement `shared` under sandbox chart 0.2.3, when its release commit
-was prepared; anything of `v0.15.0-rc.1` and any move to the BOM `0.15.0-rc.1` when its pull request was opened; anything of `v0.16.0-rc.1` and any move to the BOM `0.16.0-rc.1` when its pull request was opened; anything of `v0.17.0-rc.1` and any move to the BOM `0.17.0-rc.1` when its pull request was opened (nine sites moved to it before its tag); anything on the images of `v0.17.0` and any move to the BOM `0.17.0` when its pull request was opened (six platforms moved to it before its tag, on CI's images of its commit); anything on the images of `v0.17.1` when its pull request was opened (one site moved its portal and its platform to it before its tag, on CI's images of its commit);
+was prepared; anything of `v0.15.0-rc.1` and any move to the BOM `0.15.0-rc.1` when its pull request was opened; anything of `v0.16.0-rc.1` and any move to the BOM `0.16.0-rc.1` when its pull request was opened; anything of `v0.17.0-rc.1` and any move to the BOM `0.17.0-rc.1` when its pull request was opened (nine sites moved to it before its tag); anything on the images of `v0.17.0` and any move to the BOM `0.17.0` when its pull request was opened (six platforms moved to it before its tag, on CI's images of its commit); anything on the images of `v0.17.1` when its pull request was opened (one site moved its portal and its platform to it before its tag, on CI's images of its commit); anything on the final images of `v0.18.0` and the move from `0.18.0-rc.1` to `0.18.0` when the release was prepared; the images of `v0.18.1` at preparation time;
 anything of `v0.15.0-rc.2` and any move to the BOM `0.15.0-rc.2` when its pull request was opened (the lab moved from
 `0.14.3` to `0.15.0-rc.1`, which has its pins but the sandbox chart 0.2.4), a running sandbox through the move of the
 sandbox chart to 0.2.4, and sandbox chart 0.2.5 on a cluster at that time; anything on the published images of
@@ -2922,7 +3013,7 @@ that no later build carries, so its platform is refused after an upgrade
 been removed yet; when one is, the platforms of that release are refused again,
 so it needs a release note.
 
-The previous BOMs are `0.8.0`, `0.8.1`, `0.8.2`, `0.9.0-rc.1`, `0.9.0-rc.2`, `0.9.0`, `0.9.1`, `0.10.0-rc.1`, `0.10.0`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.1`, `0.10.2-rc.1`, `0.10.2`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.0`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.11.1`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.12.0`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.13.0`, `0.14.0-rc.1`, `0.14.0`, `0.14.1-rc.1`, `0.14.1`, `0.14.2`, `0.14.3`, `0.15.0-rc.1`, `0.15.0-rc.2`, `0.15.0`, `0.15.1`, `0.15.2-rc.1`, `0.15.2`, `0.15.3-rc.1`, `0.15.3`, `0.16.0-rc.1`, `0.16.0`, `0.16.1`, `0.17.0-rc.1`, `0.17.0` and `0.17.1`. `0.8.0` was added by hand from its tag
+The previous BOMs are `0.8.0`, `0.8.1`, `0.8.2`, `0.9.0-rc.1`, `0.9.0-rc.2`, `0.9.0`, `0.9.1`, `0.10.0-rc.1`, `0.10.0`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.1`, `0.10.2-rc.1`, `0.10.2`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.0`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.11.1`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.12.0`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.13.0`, `0.14.0-rc.1`, `0.14.0`, `0.14.1-rc.1`, `0.14.1`, `0.14.2`, `0.14.3`, `0.15.0-rc.1`, `0.15.0-rc.2`, `0.15.0`, `0.15.1`, `0.15.2-rc.1`, `0.15.2`, `0.15.3-rc.1`, `0.15.3`, `0.16.0-rc.1`, `0.16.0`, `0.16.1`, `0.17.0-rc.1`, `0.17.0`, `0.17.1`, `0.18.0-rc.1`, `0.18.0` and `0.18.1`. `0.8.0` was added by hand from its tag
 (sha256 `8eb874987d3bbaf55f309295ee241ec320c0cf9e0805b3bd1812ef908b6600c6`, the
 value a platform installed by v0.8.0 records). `0.8.1` is the first one the
 procedure above added (sha256
@@ -3516,6 +3607,25 @@ number of kept BOMs that take functions to twenty-three. `bom_verify.py --releas
 the forty-nine other previous BOMs on 2026-12-24. A platform installed by `v0.17.1` or moved to its BOM records it, so a
 later build needs this file to go on with that platform (#1321).
 
+`0.18.0-rc.1` is the BOM of `f0ea91cf` on `release/v0.18`, byte for byte (#1419).
+`git show v0.18.0-rc.1:deploy/platform/platform-bom.yaml | sha256sum` gives
+`f6e3c0de29bb905ba5176bf2fdfcca58016e49ba52f160c63425583c28321871`. Platforms installed by the candidate or upgraded
+to it record this hash. All eight goldens match the files at the tag. Only the release name differs in the branch BOM
+and its five changed goldens. The candidate supports both placements of `spec.sandbox` and `spec.sandbox.functions`
+with placement `shared`, bringing the number of kept BOMs that support functions to twenty-four. On 2026-12-26
+`bom_verify.py --release` reported `all pins match` for the candidate file.
+
+`0.18.0` is the BOM of `c841e62b` on `release/v0.18`, byte for byte.
+`git show v0.18.0:deploy/platform/platform-bom.yaml | sha256sum` gives
+`6a04c6bcba7e0c1b9ea33cffded66d164134374f10b51a54892112a9c1314ec4`. Platforms installed by `v0.18.0` or upgraded
+to it record this hash. All eight goldens match the files at the tag. Only the release name differs from `0.18.0-rc.1`.
+Both sandbox placements work, and functions require `shared`. That brought the number of kept BOMs with functions to twenty-five.
+
+`0.18.1` is the BOM of `cf407cadb` on `release/v0.18`, byte for byte. Platforms installed by `v0.18.1` or upgraded
+to it record the sha256 `d251bb118503bc916d7050b47ab52ad17f2a456dded43d54823b599ef3a5a04d`.
+All eight goldens match the files at that commit. Both sandbox placements work, and functions require `shared`.
+Twenty-six kept BOMs now support functions.
+
 Not verified: an apply on a platform that `v0.8.1` or `v0.8.2`
 installed, an install by `v0.8.1` or `v0.8.2`, and an apply on a platform that
 is on the BOM `0.9.0-rc.1`, `0.9.0-rc.2`, `0.9.0`, `0.9.1`, `0.10.0-rc.1`, `0.10.0`, `0.10.1-rc.2`, `0.10.1`, `0.10.2-rc.1`, `0.10.2`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.0`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.11.1`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.12.0`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.13.0`, `0.14.0-rc.1`, `0.14.0`, `0.14.1-rc.1`, `0.14.1`, `0.14.2` or `0.14.3`, installed by that build or moved to it, and a whole move to `0.10.1-rc.1` (its drill on one lab, 2026-11-20, did part "seed" and stopped in part "platform").
@@ -3600,10 +3710,10 @@ image. `go test
   cluster chart then only in the add-on's HelmChartProxy. List a version in
   `upgradeFrom` of `sandbox` only for a pair this test compared: a new sandbox
   chart version needs the comparison from every version it lists.
-- **A services gateway move changes the image alone, and from an older chart the config
+- **A services gateway move changes the image and the config, and from an older chart how a pod stops
   (`TestServicesGatewayMoveChangesOnlyTheConfig`, `services_gateway_test.go`).** The test renders the gateway chart of
-  every previous BOM and of this one, as published, and the chart in the tree with the values a run writes. Only the pods' image may
-  differ and, from a chart before 0.3.3, the ConfigMap with its `checksum/config` annotation and how a pod stops: the Services with the
+  every previous BOM and of this one, as published, and the chart in the tree with the values a run writes. Only the pods' image,
+  the ConfigMap and its `checksum/config` annotation may differ, and from a chart before 0.3.3 also how a pod stops. The Services with the
   site's address, the certificates and the issuers stay. List a version in `upgradeFrom` of `services-gateway` only while this holds for it. Without the entry every
   platform of a release with that version is refused the move, also one without object storage.
 - **A third-party chart move was read (`TestThirdPartyMoveRenders`).** Every
@@ -3693,6 +3803,36 @@ On `release/v0.15` the `0.15.1` BOM has the same 39 pairs as `0.15.1-dev` after 
 only the release record changes. The other 38 plans are the ones below, with `0.15.1` in place of `0.15.0`. The lab move from
 `0.15.0-rc.2` to `0.15.0` on 2026-12-12 changed just that record, with sandboxes off. This was on CI's images of
 `a781b1f7`, not the published images.
+
+After the forward merge, `main` keeps 53 previous BOMs. From all three `0.18` BOMs, the plan for `0.19.0-dev`
+changes the release, `images.clusterctl`, `images.capmox`, `tenantCharts.kubernetes` and the three `proxcloud-platform`
+rows. From `0.18.0-rc.1` and `0.18.0` it also moves the services gateway to `0.4.2`. No machine is replaced.
+A development BOM is not an upgrade target.
+
+After the `v0.18.1` tag, `release/v0.18` keeps 53 previous BOMs. From `0.18.1` to a release with the same pins,
+`Classify` lists only the release record. The stores and gateway keep running. `0.18.2-dev` is not an
+upgrade target. `TestUpgradeRollsNoMachine` compared all nine allowed pairs without a machine roll.
+
+The patch `v0.18.1` keeps 52 previous BOMs. From `0.18.0` or `0.18.0-rc.1` to `0.18.1`, `Classify` lists
+the release, record only, and `workload/services-gateway` 0.4.0 to 0.4.2.
+The plan keeps the gateway row only where a run has begun to install object storage. The stores keep running; the two
+[gateway pods are replaced](managed-services.md#what-stops-and-for-how-long). There is no seed step or machine replacement.
+The phrase is `upgrade <name> to 0.18.1`. On 2026-12-27 `TestUpgradeRollsNoMachine` compared all eight allowed
+pairs without a machine roll. `TestPreviousBOMsMoveAsTheirPinsDiffer` and `TestPreviousBOMsMoveWithTheKubernetesBump`
+passed too.
+
+The final `v0.18.0` keeps 51 previous BOMs (#1419). From `0.18.0-rc.1` to `0.18.0`, `Classify` gives one change:
+the release, record only. There is no seed step or machine replacement. The other 50 pairs have the rows below.
+The phrase is `upgrade <name> to 0.18.0`. On the branch before the final, `TestUpgradeRollsNoMachine`
+compared seven pairs, none with a machine roll. It passed, as did `TestPreviousBOMsMoveAsTheirPinsDiffer` and
+`TestPreviousBOMsMoveWithTheKubernetesBump` (2026-12-26).
+
+The pairs of the BOM of the candidate `v0.18.0-rc.1`, on `release/v0.18` (50 kept BOMs, `0.8.0` to `0.17.1`). Six are
+allowed, with no seed part and no machine replaced. From 0.17.0-rc.1, 0.17.0 and 0.17.1 `Classify` gives eleven changes,
+and from 0.16.0-rc.1, 0.16.0 and 0.16.1 those of the 0.17 BOM with the versions of this one; with object storage the rows
+of the gateway and of `objectstore.tmpDir` come on top ([the rows](managed-services.md#upgrade-between-boms)). The other
+44 are refused, and go through 0.16.0 or 0.16.1. The phrase is `upgrade <name> to 0.18.0-rc.1`. Before the tag, ten platforms
+moved from 0.17.0 or 0.17.1 to the candidate on CI's images of `f0ea91cf` ([results](#release-candidates)).
 
 The pairs of the BOM on `release/v0.17` after the release `v0.17.1` (the forty-nine below and 0.17.1 to it). The branch
 has the pins of the release, so the pairs from 0.17.0-rc.1, 0.17.0 and 0.17.1 differ in the release line alone: `Classify`
@@ -5115,7 +5255,7 @@ file (`docker.yml`, job `release`, step "Assemble release notes"). Without the
 file the step prints a warning and falls back to the `## [X.Y.Z]` section of
 `CHANGELOG.md`, as every release up to `v0.8.2` did; the script test below fails
 when a changelog section of a release from `0.8.0` on has no file, so only an rc tag
-without a file takes that path (`v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2`, `v0.14.0-rc.1`, `v0.14.1-rc.1`, `v0.15.0-rc.1`, `v0.15.0-rc.2`, `v0.15.2-rc.1`, `v0.15.3-rc.1`, `v0.16.0-rc.1` and `v0.17.0-rc.1` have one). An empty file, or one over 120000 characters, fails
+without a file takes that path (`v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2`, `v0.14.0-rc.1`, `v0.14.1-rc.1`, `v0.15.0-rc.1`, `v0.15.0-rc.2`, `v0.15.2-rc.1`, `v0.15.3-rc.1`, `v0.16.0-rc.1`, `v0.17.0-rc.1` and `v0.18.0-rc.1` have one). An empty file, or one over 120000 characters, fails
 the step, and no Release is created. GitHub's generated commit and pull request
 list (`--generate-notes`) follows the body either way. Before it the workflow adds the section "Image digests"
 ([The images of a release](#the-images-of-a-release)).
