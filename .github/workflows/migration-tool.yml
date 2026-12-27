@@ -69,7 +69,7 @@ jobs:
           printf '%s  %s\n' "$TRIVY_SHA256" tools/trivy.tar.gz | sha256sum --check --strict
           tar xzf tools/trivy.tar.gz -C tools trivy
           scan=(tools/trivy image --config '' --ignorefile '' --disable-telemetry --skip-version-check)
-          "${scan[@]}" --download-db-only
+          bash .github/scripts/retry.sh "${scan[@]}" --download-db-only
           db="$TRIVY_CACHE_DIR/db/metadata.json"
           python3 .github/scripts/check_scan_report.py --db-metadata "$db"
           scan+=(--image-src docker --platform linux/amd64 --skip-db-update)

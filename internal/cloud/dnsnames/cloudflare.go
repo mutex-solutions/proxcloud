@@ -71,7 +71,8 @@ type cfInfo struct {
 }
 
 func (c cloudflare) do(ctx context.Context, method, path string, query url.Values, in, out any) (cfInfo, error) {
-	reply, err := providerRequest(ctx, method, c.endpoint+path+"?"+query.Encode(), map[string]string{"Authorization": "Bearer " + c.token}, in)
+	// Keep a single request: an order can try another Cloudflare token after a failed read.
+	reply, err := sendProviderRequest(ctx, method, c.endpoint+path+"?"+query.Encode(), map[string]string{"Authorization": "Bearer " + c.token}, in)
 	var no *refusal
 	if err != nil && !errors.As(err, &no) {
 		return cfInfo{}, err

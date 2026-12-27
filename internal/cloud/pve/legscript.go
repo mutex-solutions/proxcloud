@@ -49,6 +49,9 @@ bare() { sed 's,/.*,,' | sort -u; }
 rule() { ip -N rule show pref "$1" | sed 's/^[0-9]*:[[:space:]]*//; s/[[:space:]]*$//'; }
 num() { local IFS=.; set -- $1; echo $(((10#$1 << 24) + (10#$2 << 16) + (10#$3 << 8) + 10#$4)); }
 host() { local n=$(($(num "$1") - $(num "${2%/*}"))); [ $n -gt 0 ] && [ $n -lt $(((1 << (32 - ${2#*/})) - 1)) ]; }
+# the line of the leg file for the leg $1 that translates before every rule of iptables does: the kernel asks the NAT chains in the order of
+# their priority, and the first that translates decides. The table "nat" of iptables has 100. In one step, so there is no moment without it
+chain() { echo "echo 'add table ip proxcloud_leg; delete table ip proxcloud_leg; table ip proxcloud_leg { chain postrouting { type nat hook postrouting priority 90; ip saddr $PC_POOL ip daddr $PC_NET oifname \"$PC_BR\" snat to $1; }; }' | nft -f - 2>/dev/null || true"; }
 # all that must hold before a change, from what the node says now. PC_WAS: the addresses of the bridge; PC_HAS: the leg this node has or had
 look() {
   local says f a c d x
@@ -76,7 +79,7 @@ look() {
     x="-s $PC_POOL -d $PC_NET -o $PC_BR -j SNAT --to-source $a"
     c="($c|iptables( -w)? -t nat -[CIA] POSTROUTING( 1)? $x|grep -q [.]|true)( 2>/dev/null)?"
     c="($c|[{] echo '[*]nat'; echo '-D POSTROUTING $x'; echo '-I POSTROUTING 1 $x'; echo COMMIT; [}] [|] iptables-restore -w -n)"
-    x=$(echo "$d" | grep -vxE "auto $PC_BR|iface $PC_BR( inet (manual|static))?|address $a(/32)?|post-up $c( ?(;|&&|[|][|]?) ?$c)*" || true)
+    x=$(echo "$d" | grep -vxF -e "post-up $(chain "$a")" | grep -vxE "auto $PC_BR|iface $PC_BR( inet (manual|static))?|address $a(/32)?|post-up $c( ?(;|&&|[|][|]?) ?$c)*" || true)
     [ -n "$a" ] && [ -z "$x" ] && echo "$d" | grep -q '^iface ' && echo "$d" | grep -qE '^(address|post-up ip addr) ' ||
       stop "$f is not one leg on $PC_BR for $PC_POOL to $PC_NET${x:+. Not a part of it: $(echo "$x" | sed 's/.*/"&"/' | paste -sd ' ' -)}. This command replaces the file. If those lines are something else, move them to a file of another name there, below a line \"iface $PC_BR\" of their own: without that line every reload fails and drops them. If they are the leg in other words, or if the file is not for this platform, move the whole file out of /etc/network/interfaces.d. Then reload nothing and run this again"
     says="$says $a"
@@ -128,8 +131,10 @@ exec 9>>/run/network/.lock
 flock -w 120 9 || stop "a network reload, or another run of this command, has not ended"
 look; free -c 1 -w 1
 PC_ROUTE="$PC_NET dev $PC_BR( proto [a-z]+)?( scope link)? src $PC_LEG( linkdown)?[[:space:]]*"
-# the SNAT rule goes to the first place at every reload, in one step: the hook of another interface may have put a wider
-# rule before it. No backslash in the file: ifupdown2 makes a space of it
+# the hook of another interface may put a wider SNAT rule first at every reload. A connection that a tenant opens before the
+# leg's rule is first again would get that rule's source and keep it for every further try. So the leg has a NAT chain of its
+# own, which comes before all of them and which no reload takes away. The rule of iptables is for a node without nft, and goes
+# to the first place in one step. No backslash in the file: ifupdown2 makes a space of it
 cat > /etc/network/.proxcloud-tenant-leg.new <<LEG
 # Written by the ProxCloud node leg command. The address is a /32 of its own stanza: a reload keeps it.
 iface $PC_BR
@@ -138,6 +143,7 @@ iface $PC_BR
     post-up ip rule add pref 1400 $PC_R0 2>/dev/null || true
     post-up ip rule add pref 1401 $PC_R1 2>/dev/null || true
     post-up iptables -w -t nat -C POSTROUTING $PC_SNAT 2>/dev/null && { echo '*nat'; echo '-D POSTROUTING $PC_SNAT'; echo '-I POSTROUTING 1 $PC_SNAT'; echo COMMIT; } | iptables-restore -w -n || iptables -w -t nat -I POSTROUTING 1 $PC_SNAT
+    post-up $(chain "$PC_LEG")
 LEG
 mv /etc/network/.proxcloud-tenant-leg.new "$PC_F"
 # only now: one of the two files is there at every moment. The old one is kept, where no reload reads it
@@ -151,8 +157,9 @@ sed -n 's/^ *post-up //p' "$PC_F" | bash || true # what a reload runs
 ip -4 route show table 140 | xargs | grep -qxE "$PC_ROUTE" || fail "the route"
 [ "$(rule 1400)" = "$PC_R0" ] && [ "$(rule 1401)" = "$PC_R1" ] || fail "the two rules"
 [ "$(iptables -w -t nat -S POSTROUTING 1)" = "-A POSTROUTING $PC_SNAT" ] || fail "the SNAT rule, as the first one of POSTROUTING"
+nft list chain ip proxcloud_leg postrouting 2>/dev/null | grep -q " snat to $PC_LEG$" || echo "NOTE: the leg has no NAT chain of its own, because this node has no working nft (package nftables). A NAT rule that anything puts before the leg's, if only for a moment of a network reload, then gives connections of tenants another source, and they fail. Install the package and run this command again."
 [ -n "$PC_HAS" ] || echo "New: the platform sees $PC_LEG as the source of all tenant traffic that takes this leg, also from subnets with SNAT off. The allowedCidrs of the databases must hold it."
-echo "The leg $PC_LEG on $PC_BR is set up and stays over network reloads and reboots. This command opens no connection: now test the path from a tenant (docs/managed-services.md, \"Test the tenant path\"). A rule of this node with a priority below 1400 (ip rule) can still send tenants another way, and so can a NAT rule that is put before the leg's later. If this node has such rules of its own, test again after the next network reload."
+echo "The leg $PC_LEG on $PC_BR is set up and stays over network reloads and reboots. This command opens no connection: now test the path from a tenant (docs/managed-services.md, \"Test the tenant path\"). A rule of this node with a priority below 1400 (ip rule) can still send tenants another way. If this node has such rules of its own, test again after the next network reload."
 NODE_LEG
 )"
 `

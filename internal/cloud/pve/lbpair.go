@@ -206,10 +206,8 @@ const lbWorkerTries = 4
 const lbWorkerFn = "worker() ( out=$(echo 'show proc' | socat -t1 - UNIX-CONNECT:/run/haproxy-master.sock 2>/dev/null) && echo \"$out\" | grep -qw worker )\n"
 
 const (
-	// lbPairInstall is the pair's own install line; a single appliance keeps haproxyInstall (C13).
-	lbPairInstall = lbNoSSH + "pgrep -x apt-get >/dev/null || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq haproxy socat keepalived iproute2; }"
-	lbSysctlFile  = "/etc/sysctl.d/90-proxcloud-lb.conf"
-	lbDropIn      = "/etc/systemd/system/keepalived.service.d/proxcloud.conf"
+	lbSysctlFile = "/etc/sysctl.d/90-proxcloud-lb.conf"
+	lbDropIn     = "/etc/systemd/system/keepalived.service.d/proxcloud.conf"
 	// lbKeepalivedApply runs after the files are written: keepalived checks the new config before it is moved in, and
 	// a running keepalived reloads, which keeps its state; a stopped one is started. It answers 0 only when
 	// keepalived runs after the change: only then is the config's hash recorded.
@@ -243,6 +241,9 @@ until systemctl is-active -q keepalived; do
 done
 [ "$(stat -c %a:%U:%G $F)" = 644:root:root ]`
 )
+
+// lbPairInstall is the pair's own install line; a single appliance keeps haproxyInstall (C13).
+var lbPairInstall = lbInstallScript("haproxy socat keepalived iproute2")
 
 // lbPairReady: the pair's packages, as lbReadyScript has it.
 var lbPairReady = lbReadyScript("haproxy socat keepalived", "haproxy.service keepalived.service")

@@ -80,9 +80,12 @@ var LetsEncrypt = Authority{ID: "letsencrypt", Name: "Let's Encrypt", Directory:
 // Both calls may come again with the same value. Removing a value that is not there is no error. Neither sends anything any
 // more once ctx has ended; what was sent before may still take effect for a moment (landsFor, removesFor).
 type TXTWriter interface {
-	// Writer is asked once for each value who is to write it at fqdn. The answer is stored with the value before it is written, and both
-	// calls get it as by: only who wrote a value takes it out.
-	Writer(ctx context.Context, projectID, fqdn string) (by string, err error)
+	// Writer names the writer and its propagation times. A zero wait means 90 seconds
+	// from the last write of the order. A positive wait starts at this proof's write.
+	// Only by is stored with the value, before either call.
+	Writer(ctx context.Context, projectID, fqdn string) (by string, wait, poll time.Duration, err error)
+	// Settlement is how long a request can still land after its last possible send. Zero keeps the original retry rules.
+	Settlement(by string) time.Duration
 	AddTXT(ctx context.Context, projectID, owner, by, fqdn, value string) error
 	RemoveTXT(ctx context.Context, projectID, owner, by, fqdn, value string) error
 }

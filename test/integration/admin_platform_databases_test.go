@@ -378,7 +378,7 @@ func TestSellMariaDBFromTheConsoleToTheCustomer(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, body := platformlife.ProviderBodies(b.BOM.For(in.Spec), platformlife.RenderInput{ID: in.ID, ServiceID: "svc-pve", Name: in.Name, Region: "r1", RegionName: "r1", Databases: in.Spec.Databases,
-			Cluster: platformlife.RenderCluster{NodeGroups: []platformlife.RenderNodeGroup{{Name: platformlife.GroupDBaaS, Nodes: []string{"pve1"}, Count: 1, DiskGiB: 40}}}}, "kubeconfig-0123456789")
+			Cluster: platformlife.RenderCluster{NodeGroups: []platformlife.RenderNodeGroup{{Name: platformlife.GroupDBaaS, Nodes: []string{"pve1"}, Count: 1, DiskGiB: 40}}}}, clusterAt(platformlife.WorkloadServer(in.Spec.Clusters[0].Endpoint)))
 		if id, err := h.PlatformRegister(ctx, body); err != nil || id != "db" {
 			t.Fatal(id, err)
 		}
@@ -623,7 +623,7 @@ func TestSellMariaDBFromTheConsoleToTheCustomer(t *testing.T) {
 	pin("0.7.0")
 	apply(now)
 	create("before the Remove", http.StatusOK, "")
-	if err := h.PlatformDisable(ctx, in.ID); err != nil {
+	if _, err := h.PlatformDisable(ctx, &in, &platformlife.Secrets{SeedKubeconfig: &platformlife.SeedKubeconfig{}}); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := db.C(platformlife.InstallationCollection).SetByID(ctx, in.ID, pgdoc.M{"status": pgdoc.M{"phase": "removed", "providers": pgdoc.M{"database": "db"}}}, nil); err != nil || !ok {

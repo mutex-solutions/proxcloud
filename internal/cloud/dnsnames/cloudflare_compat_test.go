@@ -121,7 +121,7 @@ func TestCloudflareStoredToken(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.RemoveTXT(ctx, "owner", name, "proof"); err != nil {
+	if err := s.RemoveTXT(ctx, "owner", row.ID, name, "proof"); err != nil {
 		t.Fatal(err)
 	}
 	c, err = s.Update(ctx, "owner", row.ID, "", next, func(context.Context) error { return nil })

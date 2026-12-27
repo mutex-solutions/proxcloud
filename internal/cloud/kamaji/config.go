@@ -338,7 +338,8 @@ type ClusterDefaults struct {
 	// ProxmoxServiceID names the compute provider whose PVE cluster hosts the workers of new clusters. Empty: the
 	// project's only proxmox service, or see project.Handler.kamajiCompute. An existing cluster goes by its own record.
 	ProxmoxServiceID string
-	// PlatformInstallationID is the managed-services installation that registered the provider, "" for none.
+	// PlatformInstallationID is the managed-services installation that registered the provider and still owns it, "" for
+	// none: also for one the operator pointed at a cluster of his own (externalservice.OwningInstallation).
 	PlatformInstallationID string
 	// NodeStartupTimeoutSeconds is how long a worker may run without registering a Node before Cluster API replaces
 	// it (chart machineHealthCheck, from MachineHealthCheckChartVersion). 0: no automatic replacement. The provider

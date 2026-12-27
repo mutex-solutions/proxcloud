@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"regexp"
@@ -23,6 +24,9 @@ import (
 
 // Driver is one provider's API with one credential. Errors are a refusal,
 // ErrUnavailable or errTooMany, never the provider's text or a request URL.
+// Guarded sets can signal errSetChanged. Unguarded sets must provide a
+// current, uncached hasTXT read and send nothing after ctx ends. Each write
+// must land or be dropped within the late-write window (arrives) from send.
 type Driver interface {
 	// Zones reads the single named zone, or all pages for a listing provider.
 	// A partial list is an error, not proof of which domains the key sees.
@@ -92,7 +96,7 @@ var Providers = []Provider{{
 		Help: rightsMsg + ". Make it for one domain alone. The Global API Key is not taken: it opens the whole account",
 	}},
 	Levels: []string{"certificates", "records"}, Zones: "list", Writes: "values",
-	Reach: "The token can change all DNS records of the domains it opens.",
+	Reach: "The token can change all DNS records in zones where it has DNS Edit permission.",
 	Proof: "fake", Wait: 90 * time.Second, Poll: 5 * time.Second, TTL: cfProofTTL, Guide: "#cloudflare",
 	open: func(fields map[string]string, base string) (Driver, error) {
 		return cloudflare{endpoint: cmp.Or(base, cloudflareAPI), token: fields["token"]}, nil
@@ -194,9 +198,28 @@ type providerReply struct {
 	retryAfter time.Duration
 }
 
-// providerRequest sends a single request. A driver may read the numeric code
-// from a refusal's body. Do not wrap transport errors: they contain the URL.
+// Retry only reads. After a lost write the caller must look up the value first.
 func providerRequest(ctx context.Context, method, target string, headers map[string]string, in any) (providerReply, error) {
+	for tries := 1; ; tries++ {
+		reply, err := sendProviderRequest(ctx, method, target, headers, in)
+		if method != http.MethodGet || tries == 3 || !errors.Is(err, ErrUnavailable) || reply.status/100 == 3 || reply.retryAfter > 10*time.Second {
+			return reply, err
+		}
+		pause := reply.retryAfter
+		if pause == 0 {
+			pause = 50*time.Millisecond + rand.N(100*time.Millisecond)
+		}
+		select {
+		case <-ctx.Done():
+			return reply, networkError(ctx.Err())
+		case <-time.After(pause):
+		}
+	}
+}
+
+// A driver may read the numeric code from a refusal's body. Do not wrap
+// transport errors: they contain the URL.
+func sendProviderRequest(ctx context.Context, method, target string, headers map[string]string, in any) (providerReply, error) {
 	var reply providerReply
 	var body io.Reader
 	if in != nil {
@@ -227,7 +250,7 @@ func providerRequest(ctx context.Context, method, target string, headers map[str
 	switch {
 	case reply.status >= 500 || reply.status == http.StatusTooManyRequests || reply.status/100 == 3:
 		after := res.Header.Get("Retry-After")
-		if secs, e := strconv.ParseUint(after, 10, 32); e == nil {
+		if secs, e := strconv.ParseUint(after, 10, 32); e == nil || errors.Is(e, strconv.ErrRange) {
 			reply.retryAfter = time.Duration(secs) * time.Second
 		} else if at, e := http.ParseTime(after); e == nil {
 			reply.retryAfter = max(time.Until(at), 0)

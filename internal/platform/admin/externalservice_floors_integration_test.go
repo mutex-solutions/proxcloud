@@ -468,13 +468,21 @@ func TestGPUSwitchesStayBesideAnotherSave(t *testing.T) {
 	managed[platformlife.ProviderMarker] = "pi-1"
 	row("run", managed)
 	row("bare", map[string]any{"provider": "kamaji"})
-	for path, want := range map[string]int{"run": 409, "bare": 400, "pve": 400, "gone": 404} {
+	// It keeps the marker of the installation that registered it, and is on the operator's cluster since: no run writes the key.
+	kept := kamaji(map[string]any{})
+	kept[platformlife.ProviderMarker], kept[platformlife.ProviderReplaced] = "pi-1", true
+	row("kept", kept)
+	for path, want := range map[string]int{"run": 409, "kept": 200, "bare": 400, "pve": 400, "gone": 404} {
 		if code, answer := send(path+"/gpu-node-groups", strings.NewReader(`{}`)); code != want {
 			t.Errorf("%s: %d %s, want %d", path, code, answer, want)
 		}
 	}
 	if _, cfg := stored("run"); len(cfg["cluster"].(map[string]any)) != 0 {
 		t.Errorf("the row of an installation: %v", cfg)
+	}
+	put("kept", `{"name":"new"}`) // a save keeps what he said, and that the row is his
+	if name, cfg := stored("kept"); name != "new" || cfg["cluster"].(map[string]any)["gpuNodeGroups"] != true || cfg[platformlife.ProviderReplaced] != true {
+		t.Errorf("the row an installation let go of: %s, %v", name, cfg)
 	}
 }
 
