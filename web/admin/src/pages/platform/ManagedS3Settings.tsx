@@ -215,7 +215,7 @@ export function WriteOnlyToken({ id = "s3", note, stored, readOnly, onToken }: {
     <div className="grid gap-1.5">
       <Label htmlFor={`${id}-acme-token`}>Cloudflare API token (write-only)</Label>
       <div className="flex flex-wrap gap-2">
-        <Input id={`${id}-acme-token`} className="min-w-0 flex-1 font-mono" type="password" autoComplete="off" spellCheck={false} readOnly={readOnly}
+        <Input id={`${id}-acme-token`} data-unsaved={!!token || undefined} className="min-w-0 flex-1 font-mono" type="password" autoComplete="off" spellCheck={false} readOnly={readOnly}
           placeholder={stored ? "Stored: enter a new token to replace it" : "Cloudflare API token with DNS edit"} value={token}
           onChange={(e) => setToken(e.target.value)} aria-describedby={`${id}-acme-token-hint`} />
         <Button type="button" variant="outline" disabled={readOnly || sending || !onToken || !token.trim()} onClick={() => void send()}>Save token</Button>
@@ -247,7 +247,7 @@ export function CertificateUpload({ id = "s3", title = "Upload a gateway certifi
     }
   }
   return (
-    <details className="text-sm">
+    <details className="text-sm" data-unsaved={!!(certificate || privateKey) || undefined}>
       <summary className="cursor-pointer">{title}</summary>
       <div className="mt-2 grid gap-3">
         <div className="grid content-start gap-1.5">

@@ -136,7 +136,7 @@ export function AdminShell() {
         if (![it.permission].flat().every((p) => hasPermission(me?.permissions, p))) return false
         if (it.special === "validations" && !validationsVisible) return false
         return true
-      }),
+      }).map((it) => it.to === "/platform" && location.pathname === it.to ? { ...it, to: it.to + location.search } : it),
     }))
     .filter((g) => g.items.length > 0)
 
@@ -186,7 +186,7 @@ export function AdminShell() {
                       <SidebarMenuButton
                         asChild
                         tooltip={it.label}
-                        isActive={location.pathname.startsWith(it.to)}
+                        isActive={location.pathname.startsWith(it.to.split("?")[0])}
                       >
                         <NavLink to={it.to}>
                           <it.icon className="size-4" />
