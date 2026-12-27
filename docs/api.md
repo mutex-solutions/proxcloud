@@ -1054,11 +1054,12 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
          token of the project that reaches the domain takes its place.
       3. The name that the site gave to a server or a load balancer of the project (`config.siteZone`): for exactly this name, and for no
          wildcard below it. Any other name below that ending is a `400` in an order, in the same words whether somebody has it or not.
-      4. A DNS token of the project (below) that reaches the domain, also where a zone on the site's DNS server holds the name while
-         Cloudflare says that it serves the domain itself.
+      4. A DNS token of the project (below) that reaches the domain, even if the site also hosts a zone for the name.
+         When a token from a provider other than Cloudflare covers the name, the portal uses a token only if exactly one
+         provider matches the name servers in public DNS.
 
       With none of them the item is `cname`, with the record to add, or `dns-credential`: it asks for a token. That is so on a site without a
-      site zone, and where Cloudflare refused the token that reached the domain; in the second case `values` has the CNAME record too.
+      site zone, and where the provider refused the token that reached the domain; in the second case `values` has the CNAME record too.
       A zone or a name of another project is answered as one that nobody has.
     - `GET` then also has `acme` (what was asked for), `reason`, `nextTryAt` (an estimate where a limit is the reason), `renewAt`,
       `items` that are still to be done, and `status`: `ISSUING`; `WAITING` for a limit or for somebody; `ACTIVE`; `RENEW_FAILED`: the
@@ -1104,7 +1105,7 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     shorter than 32 characters, and nothing is stored. A project's certificates are deleted with the project.
 - <a id="dns-tokens-of-a-project"></a>**DNS credentials** of a project. Reading needs `project:cloud_resource:read`.
   Storing, changing, checking and deleting one needs `project:cloud_resource:api_access`, not `manage`.
-  **No route returns credential values.** Cloudflare is the only [DNS provider](dns-providers.md) offered today.
+  **No route returns credential values.** See [DNS providers](dns-providers.md) for permissions and supported uses.
   - `GET /api/v1/project/{id}/certificate-options` returns `providers` and, if the site can get certificates,
     `authorities` (`id`, `name`, `public`). Each provider has `id`, `name`, `levels` (`certificates` for TXT proofs,
     `records` to connect a zone), `zones` (`list` or `named`), `writes`, `reach`, `proof`, `guide` (a link within the
@@ -1123,17 +1124,20 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     `400` for missing, unknown or invalid fields, a refused key or no domain; `409` for a name already taken, past 10
     credentials or in a suspended project; `502` for a failed read; `503` without a portal encryption key.
     For Cloudflare use *Zone Read* and *DNS Edit* on one domain. The Global API Key is refused.
+    For [DigitalOcean](dns-providers.md#digitalocean) use `provider: "digitalocean"` and put a personal access token in
+    `fields.token`. The portal uses it for certificates only. The `domain:read` and `domain:update` scopes let the token
+    change DNS records on every domain in the team. Use the CNAME instead if offered. Tested against a fake API only.
   - `PUT .../dns-credentials/{credId}` with `name`, `fields` or both. A rename alone keeps the key. Send the full set
     of fields to replace it. This repeats the read and clears old write checks. The provider cannot change.
     Both POST and PUT still take a top-level `token` instead of `fields` for Cloudflare. Sending both is a `400`.
-    While portals of v0.18 still run beside new ones, send `token`: an older one ignores `fields`.
+    While v0.18 portals still run, send `token` for Cloudflare and wait to add other providers. Older portals ignore `fields`.
     The request body limit is 8 KiB.
   - `POST .../dns-credentials/{credId}/check`: reads the domains again. With `{"name": "shop.example.org"}` (or
     `*.example.org`) it also writes a random TXT value at `_acme-challenge.<name>` and removes it; other values at that
     name stay. The answer is the token as in the list, with `check`: `{ok, zone, record, message}`. `ok` is `true` only
     when the value was written **and** removed. A token that may not is a `200` with `ok: false`, and so is a value that
     was written and is not removed yet (then it is in `pending`, and an outage leaves `editable` as it was). `409` while
-    another check or change of the same token runs. `502` when Cloudflare does not answer; when that was the write itself,
+    another check or change of the same token runs. `502` when the DNS provider does not answer; when that was the write itself,
     the message says that it is not known whether the value was written, and it is in `pending`.
   - `DELETE .../dns-credentials/{credId}` answers `409` while a connected zone is opened with the token (for the site: while a
     provider's `siteZone` is). Otherwise it tries to remove what is pending and answers as `leftover` what may be left. `409` while a
@@ -1142,7 +1146,7 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   - `pending` names test records (`name`, `value`) the portal wrote, or may have written, and still tries to remove: a
     [maintenance job](jobs-scheduling.md#maintenance-jobs) does so every minute. A write whose answer was lost is looked
     for during five minutes. After five refusals, for example of a withdrawn token, the record moves to `leftover`. Such a
-    record does no harm; delete it at Cloudflare.
+    record does no harm; delete it at your DNS provider.
   - The portal encrypts credentials and binds them to the project and the row. Cloudflare keeps its original token format.
     For other providers the encrypted fields are also bound to the provider. Deleting a project removes its credentials
     after cleaning up `pending` records. Cleanup waits at most a day and logs any records left behind.
