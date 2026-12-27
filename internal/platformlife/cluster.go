@@ -235,10 +235,7 @@ func (x *acq) renderInput() RenderInput {
 		}
 	}
 	if sb := sp.Sandbox; sp.sandboxMode() != "" {
-		rs := &RenderSandbox{Mode: sb.Placement, NodeRange: sb.NodeRange, PlatformPrefix: prefix.String(), DNS: sb.DNS, ProxyAddress: sb.ProxyAddress, Domain: sb.Domain, Registry: x.in.registryOpening()}
-		if len(rs.DNS) == 0 {
-			rs.DNS = sp.Network.DNS
-		}
+		rs := &RenderSandbox{Mode: sb.Placement, NodeRange: sb.NodeRange, PlatformPrefix: prefix.String(), DNS: sp.sandboxDNS(), ProxyAddress: sb.ProxyAddress, Domain: sb.Domain, Registry: x.in.registryOpening()}
 		if st := x.in.Status.Sandbox; st != nil {
 			rs.ChartVersion, rs.Autoscaler = st.ChartVersion, st.Autoscaler
 		}
@@ -644,6 +641,10 @@ func (x *acq) waves(ctx context.Context, seed, target *kamajik8s.Client, apps []
 				}
 				if msg != "" {
 					detail = strings.TrimSuffix(msg+"; "+detail, "; ")
+				}
+				// Cilium can hold the first wave before the run even checks node readiness.
+				if a.c.Cluster == ClusterWorkload && a.c.Name == "cilium" {
+					detail = strings.TrimSpace(ciliumPullHint(ctx, target) + " " + detail)
 				}
 				if why == "" && detail != "" {
 					why = " " + a.name() + ": " + detail
@@ -1309,9 +1310,7 @@ func unapplied(ctx context.Context, seed *kamajik8s.Client, in *Installation, im
 				if nics, _ := dig(t, "network", "networkDevices").([]any); len(nics) > 0 {
 					hasDNS = dig(nics[0], "dnsServers")
 				}
-				if wantDNS = in.Spec.Network.DNS; len(in.Spec.Sandbox.DNS) > 0 {
-					wantDNS = in.Spec.Sandbox.DNS
-				}
+				wantDNS = in.Spec.sandboxDNS()
 			}
 			has := size(num("numCores"), num("memoryMiB"), num("disks", "bootVolume", "sizeGb"), str(t, "storage"), num("templateID"), hasDNS)
 			if want := size(g.Cores, g.MemoryMiB, g.DiskGiB, in.Spec.Storage.Boot, images[node], wantDNS); has != want {
@@ -2633,6 +2632,21 @@ func CertificatesCheck(ctx context.Context, seed, wl *kamajik8s.Client) *Check {
 		"holds until a new one is issued: read why with kubectl describe certificate, and fix it before an upgrade that moves cert-manager. No run waits on this row."}
 }
 
+// ciliumPullHint reports the first agent pull error, never the kubelet's raw message. An unavailable
+// pod list leaves the original wait unchanged.
+func ciliumPullHint(ctx context.Context, wl *kamajik8s.Client) string {
+	short, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	pods, _ := wl.ListPods(short, "kube-system", "k8s-app=cilium")
+	for _, pod := range pods {
+		node, why := str(pod, "spec", "nodeName"), podReason(pod)
+		if node != "" && (why == "ErrImagePull" || why == "ImagePullBackOff") {
+			return fmt.Sprintf(" Node %s cannot pull a Cilium image (%s).", node, why)
+		}
+	}
+	return ""
+}
+
 // nodeNames lists nodes by name, each with what its Ready condition says.
 func nodeNames(nodes []map[string]any) string {
 	out := make([]string, 0, len(nodes))
@@ -2662,7 +2676,7 @@ func (x *acq) nodes(ctx context.Context, seed, wl *kamajik8s.Client) error {
 			unready = append(unready, n)
 		}
 	}
-	ownerless := ""
+	nodeNote := ""
 	if len(unready) > 0 { // the seed is read only when a node is not Ready
 		machines, _, infra, err := x.machines(ctx, seed)
 		if err != nil {
@@ -2706,8 +2720,9 @@ func (x *acq) nodes(ctx context.Context, seed, wl *kamajik8s.Client) error {
 				names = append(names, name)
 			}
 		}
+		nodeNote = ciliumPullHint(ctx, wl)
 		if len(names) > 0 {
-			ownerless = " No Machine names " + strings.Join(names, ", ") + " as its node yet."
+			nodeNote += " No Machine names " + strings.Join(names, ", ") + " as its node yet."
 		}
 	}
 	ready, total := map[string]int{}, x.in.Spec.platformCluster().ControlPlane.Count()
@@ -2730,7 +2745,7 @@ func (x *acq) nodes(ctx context.Context, seed, wl *kamajik8s.Client) error {
 			}
 			if ready[g.Name] < need {
 				return waiting(CodeNodesTimeout, "%d nodes of group %s are Ready with the label %s, and it needs %d. Not Ready: %s.%s", ready[g.Name], g.Name, GroupLabel, need,
-					cmp.Or(nodeNames(unready), "none"), ownerless)
+					cmp.Or(nodeNames(unready), "none"), nodeNote)
 			}
 			total += ready[g.Name]
 			continue
@@ -2738,12 +2753,12 @@ func (x *acq) nodes(ctx context.Context, seed, wl *kamajik8s.Client) error {
 		total += g.Count
 		if ready[g.Name] != g.Count {
 			return waiting(CodeNodesTimeout, "%d of %d nodes of group %s are Ready with the label %s. Not Ready: %s.%s", ready[g.Name], g.Count, g.Name, GroupLabel,
-				cmp.Or(nodeNames(unready), "none"), ownerless)
+				cmp.Or(nodeNames(unready), "none"), nodeNote)
 		}
 	}
 	switch {
 	case len(unready) > 0:
-		return waiting(CodeNodesTimeout, "%d nodes exist, %d of them not Ready: %s; the cluster has %d.%s", len(nodes), len(unready), nodeNames(unready), total, ownerless)
+		return waiting(CodeNodesTimeout, "%d nodes exist, %d of them not Ready: %s; the cluster has %d.%s", len(nodes), len(unready), nodeNames(unready), total, nodeNote)
 	case len(nodes) != total:
 		return waiting(CodeNodesTimeout, "%d nodes exist and the cluster has %d machines: %s.", len(nodes), total, nodeNames(nodes))
 	}

@@ -306,6 +306,11 @@ func TestWaveGating(t *testing.T) {
 	p.only(stageWorkloadPlatform)
 	p.seed.unsynced["pc-platform-cilium"] = true
 	p.wl.objs["/api/v1/nodes/pc-platform-dbaas-pve3"]["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "False"}}}
+	pod := meta("cilium-abcde", map[string]any{"k8s-app": "cilium"})
+	pod["spec"] = map[string]any{"nodeName": "pc-platform-dbaas-pve3"}
+	pull := map[string]any{"reason": "ErrImagePull", "message": "raw kubelet message"}
+	pod["status"] = map[string]any{"initContainerStatuses": []any{map[string]any{"state": map[string]any{"waiting": pull}}}}
+	p.wl.put(seedNS+"kube-system/pods/cilium-abcde", pod)
 	if end := p.once(); end != "defer:waiting_workload_platform" {
 		t.Fatalf("end %s", end)
 	}
@@ -317,6 +322,9 @@ func TestWaveGating(t *testing.T) {
 	if s.Code != CodeComponentUnhealthy || s.Progress != "step 1 of 4, wave 0" || len(s.Items) != 1 || s.Items[0].ID != "pc-platform-cilium" ||
 		p.seed.obj(appsPath+"pc-platform-cilium") == nil || p.seed.obj(appsPath+"pc-platform-cert-manager") != nil {
 		t.Fatalf("wave 1 not Synced: %+v", s)
+	}
+	if !strings.Contains(s.Message, "pc-platform-dbaas-pve3") || !strings.Contains(s.Message, "ErrImagePull") || strings.Contains(s.Message, "raw kubelet message") {
+		t.Errorf("Cilium wait: %s", s.Message)
 	}
 	// Synced and Healthy, but compared against another version: still not this wave's.
 	old := map[string]any{"health": map[string]any{"status": "Healthy"},
@@ -334,9 +342,14 @@ func TestWaveGating(t *testing.T) {
 		t.Fatalf("a status of other values passed: %s %+v", end, p.stage(stageWorkloadPlatform))
 	}
 	delete(p.seed.unsynced, "pc-platform-cilium")
+	pull["reason"] = "ImagePullBackOff"
+	p.wl.put(seedNS+"kube-system/pods/cilium-abcde", pod)
 	if end := p.once(); end != "defer:waiting_workload_platform" || p.stage(stageWorkloadPlatform).Code != CodeNodesTimeout ||
 		p.seed.obj(appsPath+"pc-platform-cert-manager") != nil {
 		t.Fatalf("a node is not Ready: %s %+v", end, p.stage(stageWorkloadPlatform))
+	}
+	if msg := p.stage(stageWorkloadPlatform).Message; !strings.Contains(msg, "ImagePullBackOff") {
+		t.Errorf("node wait: %s", msg)
 	}
 	p.wl.objs["/api/v1/nodes/pc-platform-dbaas-pve3"]["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
 	first := *p.stage(stageWorkloadPlatform).Deadline

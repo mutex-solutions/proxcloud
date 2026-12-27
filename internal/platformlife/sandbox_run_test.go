@@ -554,15 +554,12 @@ func TestSeparateSandboxWaitStartsAgainWhenItsMachinesRun(t *testing.T) {
 			}
 		})
 	}
-	run := func(p *platform) {
-		for _, name := range []string{"pc-sandbox-sandbox-pve1-x", "pc-sandbox-sandbox-system-pve1-x"} {
-			m := meta(name, map[string]any{"cluster.x-k8s.io/cluster-name": SandboxClusterName})
-			m["status"] = map[string]any{"phase": "Running"}
-			p.wl.put("/apis/cluster.x-k8s.io/v1beta2/namespaces/pc-sandbox/machines/"+name, m)
-		}
-	}
-
 	p, look := build(t)
+	run := func(name string) {
+		m := meta(name, map[string]any{"cluster.x-k8s.io/cluster-name": SandboxClusterName})
+		m["status"] = map[string]any{"phase": "Running"}
+		p.wl.put("/apis/cluster.x-k8s.io/v1beta2/namespaces/pc-sandbox/machines/"+name, m)
+	}
 	cloning := look("0 of 2 machines are Running")
 	if _, in, _ := p.state.snapshot(); in.Status.Sandbox == nil || in.Status.Sandbox.BuiltAt != nil {
 		t.Fatalf("before a machine runs: %+v", in.Status.Sandbox)
@@ -583,8 +580,21 @@ func TestSeparateSandboxWaitStartsAgainWhenItsMachinesRun(t *testing.T) {
 	if slow := look("0 of 2 machines are Running"); slow.State != StageWaiting || time.Since(*slow.StartedAt) < 2*waveStall || !slow.Deadline.After(time.Now()) {
 		t.Fatalf("45 minutes into the clones: %+v", slow)
 	}
-	run(p)
+	const node = "pc-sandbox-sandbox-pve1-x"
+	run(node)
+	pod := meta("cilium-abcde", map[string]any{"k8s-app": "cilium"})
+	pod["spec"] = map[string]any{"nodeName": node}
+	pull := map[string]any{"reason": "ImagePullBackOff"}
+	pod["status"] = map[string]any{"containerStatuses": []any{map[string]any{"state": map[string]any{"waiting": pull}}}}
+	p.sbx.put(seedNS+"kube-system/pods/cilium-abcde", pod)
+	joining := look("1 of 2 machines are Running")
+	run("pc-sandbox-sandbox-system-pve1-x")
 	waiting := look("has not filled")
+	for _, s := range []Stage{joining, waiting} {
+		if !strings.Contains(s.Message, node) || !strings.Contains(s.Message, "ImagePullBackOff") {
+			t.Errorf("separate sandbox Cilium wait: %s", s.Message)
+		}
+	}
 	_, in, _ := p.state.snapshot()
 	built := in.Status.Sandbox.BuiltAt
 	if built == nil || waiting.Deadline == nil || !waiting.Deadline.Equal(built.Add(waveStall)) {

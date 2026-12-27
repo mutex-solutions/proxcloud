@@ -279,7 +279,7 @@ function SandboxSettings({ value, onChange, nodes, problems, canManage, built, s
             <Field id="sbxDomain" label="Sandbox domain" value={value.domain} onChange={text("domain")} disabled={!canManage} problems={problems} placeholder="sbx.example.org"
               hint="A sandbox answers at https://<port>-<id>.<domain>: point *.<domain> at the proxy address in your DNS." />
             <Field id="sbxDns" label="DNS servers of the sandbox machines (optional)" value={value.dns} onChange={text("dns")} disabled={!canManage} problems={problems}
-              hint="Empty: the platform network's. Up to three." />
+              hint="Use up to three DNS servers outside the Proxmox management networks, tenant pool and blocked networks. Leave empty to use the platform DNS servers." />
           </div>
           <fieldset className="grid content-start gap-1.5">
             <legend className="mb-1.5 text-sm font-medium">Certificate of sandbox-proxy</legend>
@@ -696,7 +696,8 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
         )}
         <Field id="prefix" label="Network" value={form.prefix} onChange={set("prefix")} disabled={fixed} problems={problems} placeholder="10.90.0.0/24" />
         <Field id="gateway" label="Gateway" value={form.gateway} onChange={set("gateway")} disabled={fixed} problems={problems} placeholder="10.90.0.1" />
-        <Field id="dns" label="DNS servers" value={form.dns} onChange={set("dns")} disabled={fixed} problems={problems} placeholder="10.90.0.1" hint="One to three, separated by commas." />
+        <Field id="dns" label="DNS servers" value={form.dns} onChange={set("dns")} disabled={fixed} problems={problems} placeholder="10.90.0.1"
+          hint="One to three, separated by commas. If isolation blocks these servers, set separate DNS servers for the sandbox machines." />
         <Field id="mtu" label="MTU (optional)" inputMode="numeric" value={form.mtu} onChange={set("mtu")} disabled={fixed} problems={problems} placeholder="1500" />
         <Field id="endpoint" label="API address" value={form.endpoint} onChange={set("endpoint")} disabled={fixed} problems={problems} placeholder="10.90.0.10"
           hint="A free address the platform cluster's API answers on." />
