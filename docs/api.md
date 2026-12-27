@@ -1109,7 +1109,8 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   - `GET /api/v1/project/{id}/certificate-options` returns `providers` and, if the site can get certificates,
     `authorities` (`id`, `name`, `public`). Each provider has `id`, `name`, `levels` (`certificates` for TXT proofs,
     `records` to connect a zone), `zones` (`list` or `named`), `writes`, `reach`, `proof`, `guide` (a link within the
-    provider guide), `wait`, `poll` and `ttl` in seconds, and `fields` describing the form. Each field has `name`,
+    provider guide), `wait`, `poll` and `ttl` in seconds, and `fields` describing the form. `ttl: 0` means the domain
+    supplies the TTL for a new TXT record set. Each field has `name`,
     `label`, `help`, `secret`, `optional`, `kind` (`line`, `text` or `choice`) and, where applicable, `choices`,
     `max` (bytes) and `pattern`. Where available, `clusterAnnotation` is `proxcloud.io/lb-certificate` and
     `clustersToUpdate` lists this project's cluster ids still on protocol 1. Those controllers do not forward the annotation.
@@ -1141,12 +1142,13 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     the message says that it is not known whether the value was written, and it is in `pending`.
   - `DELETE .../dns-credentials/{credId}` answers `409` while a connected zone is opened with the token (for the site: while a
     provider's `siteZone` is). Otherwise it tries to remove what is pending and answers as `leftover` what may be left. `409` while a
-    certificate is renewed with the token and neither another token nor another way proves its domain. The message names the CNAME record
-    that would, where the site has a site zone.
+    certificate is renewed with the token and neither another token nor another way proves its domain. A replacement deSEC token must
+    pass a write check for the exact challenge name. The portal remembers the last 64 names proved per deSEC token and forgets a name
+    if deSEC refuses its TXT write. The message names the CNAME record that would work, where the site has a site zone.
   - `pending` names test records (`name`, `value`) the portal wrote, or may have written, and still tries to remove: a
     [maintenance job](jobs-scheduling.md#maintenance-jobs) does so every minute. A write whose answer was lost is looked
     for during five minutes. After five refusals, for example of a withdrawn token, the record moves to `leftover`. Such a
-    record does no harm; delete it at your DNS provider.
+    record does no harm; delete only that TXT value at your DNS provider.
   - The portal encrypts credentials and binds them to the project and the row. Cloudflare keeps its original token format.
     For other providers the encrypted fields are also bound to the provider. Deleting a project removes its credentials
     after cleaning up `pending` records. Cleanup waits at most a day and logs any records left behind.

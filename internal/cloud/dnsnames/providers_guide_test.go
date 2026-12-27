@@ -78,6 +78,36 @@ The portal adds a random TXT value at the challenge name and removes it. That pr
 			}
 			fmt.Fprintf(&b, "- **%s** (`%s`, %s): %s.\n", f.Label, f.Name, strings.Join(rules, ", "), strings.TrimSuffix(f.Help, "."))
 		}
+		if p.ID == "desec" {
+			b.WriteString(`
+In deSEC, create a dedicated API token with domain creation, domain deletion,
+and token management turned off. Leave automatic policy creation off. Use the
+shield icon next to the token to manage its [write policies](https://desec.readthedocs.io/en/latest/auth/tokens.html#token-scoping-policies).
+
+1. Add the default deny policy first:
+
+   ` + "```json" + `
+   {"domain": null, "subname": null, "type": null, "perm_write": false}
+   ` + "```" + `
+
+2. Allow TXT writes at the exact challenge name. For a certificate for
+   ` + "`example.org`" + ` or ` + "`*.example.org`" + `, use:
+
+   ` + "```json" + `
+   {"domain": "example.org", "subname": "_acme-challenge", "type": "TXT", "perm_write": true}
+   ` + "```" + `
+
+   Replace the domain with your deSEC zone. For ` + "`shop.example.org`" + ` in this zone,
+   use ` + "`_acme-challenge.shop`" + `. Add an exact rule for every other challenge name
+   the project needs. A wildcard in the subname does not expand.
+3. Add the token in the certificate form to check the certificate name. If the
+   token is already saved, use the [check API](api.md#dns-tokens-of-a-project)
+   with the certificate name. **Prove writing** on the saved-token page checks
+   only the zone apex. Listing a domain does not prove write access.
+
+New TXT sets use the domain's minimum TTL. Existing sets keep their TTL.
+`)
+		}
 	}
 	if *updateGuide {
 		if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {

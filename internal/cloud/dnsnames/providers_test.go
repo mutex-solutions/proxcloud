@@ -2,6 +2,7 @@ package dnsnames
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
@@ -29,11 +31,12 @@ const proofName = "_acme-challenge.example.org"
 
 // Each fake starts with a foreign value at proofName in the first zone.
 type providerFake struct {
-	server *httptest.Server
-	zones  int
-	short  func(bool) // cut the zone list short
-	lose   func(bool) // lose the answer after writing
-	values func() []string
+	server                  *httptest.Server
+	zones                   int
+	short                   func(bool) // cut the zone list short
+	lose                    func(bool) // lose the answer after writing
+	values                  func() []string
+	addMethod, removeMethod string // writes to the existing set at proofName; defaults are POST and DELETE
 }
 
 // The test-only provider speaks the fake's protocol, but has no record ids
@@ -56,7 +59,7 @@ func TestProviders(t *testing.T) {
 	}
 	Providers = append(slices.Clone(Providers), other)
 	fakes := map[string]func(*testing.T, map[string]string) providerFake{
-		"cloudflare": cloudflareFake, "test-only": cloudflareFake, "digitalocean": digitalOceanFake,
+		"cloudflare": cloudflareFake, "desec": desecFake, "test-only": cloudflareFake, "digitalocean": digitalOceanFake,
 	}
 	for i, p := range Providers {
 		t.Run(p.ID, func(t *testing.T) {
@@ -165,7 +168,11 @@ func checkPrivate(t *testing.T, fields map[string]string, text string) {
 
 // Fail only the requested method so a lookup cannot mask a write failure.
 func (fake providerFake) fault(t *testing.T, fields map[string]string, method string, status int) string {
-	var hit atomic.Bool
+	return fake.faultAfter(t, fields, method, status, 0)
+}
+
+func (fake providerFake) faultAfter(t *testing.T, fields map[string]string, method string, status int, pass int32) string {
+	var hits atomic.Int32
 	var location string
 	if status == http.StatusTemporaryRedirect {
 		target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("followed redirect") }))
@@ -173,11 +180,10 @@ func (fake providerFake) fault(t *testing.T, fields map[string]string, method st
 		location = target.URL
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != method {
+		if r.Method != method || hits.Add(1) <= pass {
 			fake.server.Config.Handler.ServeHTTP(w, r)
 			return
 		}
-		hit.Store(true)
 		if status == 0 {
 			panic(http.ErrAbortHandler)
 		}
@@ -187,8 +193,8 @@ func (fake providerFake) fault(t *testing.T, fields map[string]string, method st
 	}))
 	t.Cleanup(func() {
 		srv.Close()
-		if !hit.Load() {
-			t.Errorf("never reached %s for status %d", method, status)
+		if hits.Load() <= pass {
+			t.Errorf("never returned status %d for %s", status, method)
 		}
 	})
 	return srv.URL
@@ -196,6 +202,8 @@ func (fake providerFake) fault(t *testing.T, fields map[string]string, method st
 
 func testProviderErrors(t *testing.T, p Provider, fields map[string]string, fake providerFake, zone string) {
 	ctx := t.Context()
+	addMethod := cmp.Or(fake.addMethod, http.MethodPost)
+	removeMethod := cmp.Or(fake.removeMethod, http.MethodDelete)
 	for _, status := range []int{401, 403, 429, 500, 0, 307} {
 		open := func(method string) Driver {
 			d, err := p.open(fields, fake.fault(t, fields, method, status))
@@ -208,8 +216,8 @@ func testProviderErrors(t *testing.T, p Provider, fields map[string]string, fake
 		_, list := d.Zones(ctx)
 		_, addRead := d.AddTXT(ctx, zone, proofName, "one")
 		_, removeRead := d.RemoveTXT(ctx, zone, proofName, "one", "")
-		_, add := open(http.MethodPost).AddTXT(ctx, zone, proofName, "one")
-		_, remove := open(http.MethodDelete).RemoveTXT(ctx, zone, proofName, "foreign", "")
+		_, add := open(addMethod).AddTXT(ctx, zone, proofName, "one")
+		_, remove := open(removeMethod).RemoveTXT(ctx, zone, proofName, "foreign", "")
 		for _, err := range []error{list, addRead, removeRead, add, remove} {
 			var no *refusal
 			if status == 401 || status == 403 {
@@ -276,7 +284,20 @@ func testProviderRoutes(t *testing.T, p Provider, fields map[string]string, fake
 	if err != nil || len(rows) != 1 || rows[0].Provider != p.ID {
 		t.Fatal("missing credential")
 	}
-	id := rows[0].ID
+	id, zone := rows[0].ID, rows[0].Zones[0].ZoneID
+	addMethod := cmp.Or(fake.addMethod, http.MethodPost)
+	removeMethod := cmp.Or(fake.removeMethod, http.MethodDelete)
+	settle := func() {
+		t.Helper()
+		if p.Writes == "set" || p.Writes == "guarded-set" {
+			// The fake cannot have a pending write. Advance the persisted
+			// deadline to exercise retries without waiting out the window.
+			key := "dns-txt:" + p.ID + "/" + zone + "/" + proofName
+			if _, err := s.Store.DB().C("dnsTXTChange").SetByID(ctx, key, pgdoc.M{"until": time.Now().Add(-time.Minute)}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	if p.ID == "cloudflare" {
 		for _, replace := range []bool{false, true} {
 			if replace {
@@ -300,7 +321,6 @@ func testProviderRoutes(t *testing.T, p Provider, fields map[string]string, fake
 		post("/dns-credentials", legacy, 400)
 		request(http.MethodPut, "/dns-credentials/"+id, fmt.Sprintf(`{"token":%q}`, fields["token"]), 400)
 	}
-	zone := rows[0].Zones[0].ZoneID
 	_, err = s.Zone(ctx, "owner", id, zone, "example.org")
 	if (err == nil) != slices.Contains(p.Levels, "records") {
 		t.Fatal("stored token opened the wrong kind of driver")
@@ -321,13 +341,14 @@ func testProviderRoutes(t *testing.T, p Provider, fields map[string]string, fake
 	for _, status := range []int{429, 500, 0, 307} {
 		s.Endpoint = fake.fault(t, fields, http.MethodGet, status)
 		post(path, `{}`, 502)
-		for _, method := range []string{http.MethodGet, http.MethodPost} {
+		for _, method := range []string{http.MethodGet, addMethod} {
 			s.Endpoint = fake.fault(t, fields, method, status)
 			err := s.AddTXT(ctx, "owner", id, proofName, "one")
 			if !errors.Is(err, ErrUnavailable) {
 				t.Fatalf("%s status %d did not leave the token usable", method, status)
 			}
 			checkPrivate(t, fields, err.Error())
+			settle()
 		}
 		rows, err := s.List(ctx, "owner")
 		if err != nil || len(rows) != 1 || rows[0].Problem != "" || !rows[0].Zones[0].Editable {
@@ -341,13 +362,23 @@ func testProviderRoutes(t *testing.T, p Provider, fields map[string]string, fake
 	}
 	// The probe and the sweep log failed deletes separately. The next probe
 	// clears the old value, then reports a failed write through the route.
-	s.Endpoint = fake.fault(t, fields, http.MethodDelete, 500)
+	var pass int32
+	if addMethod == removeMethod {
+		pass = 1 // let the add through before failing the removal
+	}
+	s.Endpoint = fake.faultAfter(t, fields, removeMethod, 500, pass)
 	post(path, probeBody, 200)
-	s.Endpoint = fake.fault(t, fields, http.MethodDelete, 403)
+	settle()
+	s.Endpoint = fake.fault(t, fields, removeMethod, 403)
 	s.Sweep(ctx)
-	s.Endpoint = fake.fault(t, fields, http.MethodPost, 500)
+	s.Endpoint = fake.faultAfter(t, fields, addMethod, 500, pass)
 	post(path, probeBody, 502)
-	s.Endpoint = fake.fault(t, fields, http.MethodPost, http.StatusForbidden)
+	settle()
+	refused := http.StatusForbidden
+	if p.ID == "desec" {
+		refused = http.StatusUnauthorized // a deSEC write policy may return 403 for just one record
+	}
+	s.Endpoint = fake.fault(t, fields, addMethod, refused)
 	if err := s.AddTXT(ctx, "owner", id, proofName, "one"); err == nil {
 		t.Fatal("refused write succeeded")
 	}
