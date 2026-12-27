@@ -28,12 +28,13 @@ const clockSkew = time.Minute
 
 // Kinds of login, the claim proxcloud.kind.
 const (
-	KindUser     = "user"     // a token a member made
-	KindCluster  = "cluster"  // the pull token of a customer's cluster
-	KindBuild    = "build"    // one build attempt: one repository, one tag
-	KindFunction = "function" // a function's instances: pull
-	KindSandbox  = "sandbox"  // a project's sandboxes: pull templates only
-	KindPortal   = "portal"   // the portal itself: reads, deletes, the list of all repositories, the usage. Never a login
+	KindServiceAccount = "service_account" // a project service account login
+	KindUser           = "user"            // a token a member made
+	KindCluster        = "cluster"         // the pull token of a customer's cluster
+	KindBuild          = "build"           // one build attempt: one repository, one tag
+	KindFunction       = "function"        // a function's instances: pull
+	KindSandbox        = "sandbox"         // a project's sandboxes: pull templates only
+	KindPortal         = "portal"          // the portal itself: reads, deletes, the list of all repositories, the usage. Never a login
 )
 
 // FunctionsPath is the part of a project's repositories that function builds write and no customer does, the repository
@@ -137,7 +138,7 @@ func (l Login) allowsRepository(name string) bool {
 		return false
 	}
 	switch l.Kind {
-	case KindUser, KindCluster, KindFunction:
+	case KindUser, KindServiceAccount, KindCluster, KindFunction:
 		return InProject(l.Project, name)
 	case KindSandbox:
 		return TemplateRepo(l.Project, name)
@@ -165,7 +166,7 @@ func (l Login) Grant(scopes []string) (access []Access, refused string) {
 			why = refusedRepository
 		case push && l.NoPush != "":
 			why = l.NoPush
-		case push && l.Kind != KindUser && l.Kind != KindBuild:
+		case push && l.Kind != KindUser && l.Kind != KindServiceAccount && l.Kind != KindBuild:
 			why = RefusedPush
 		case push && l.Kind != KindBuild && strings.HasPrefix(name+"/", l.Project+"/"+FunctionsPath):
 			why = refusedFunctions

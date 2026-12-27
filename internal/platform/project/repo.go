@@ -395,8 +395,12 @@ func (r *Repo) Delete(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
+		logins, err := revokeServiceLogins(ctx, db, id, "", false)
+		if err != nil {
+			return err
+		}
 		ev := audit.SystemEvent()
 		ev.Action = audit.ActionDelete
-		return auditProjectCredentials(ctx, db, ev, id, p.OrganizationID, "project_deleted", removed, revoked)
+		return auditProjectCredentials(ctx, db, ev, id, p.OrganizationID, "project_deleted", removed, revoked+logins)
 	})
 }

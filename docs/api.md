@@ -80,13 +80,33 @@ Use a signed-in session with `iam:manage` in the project. Under `/api/v1/project
 | Method and suffix | Result in `data` |
 |---|---|
 | `POST` | Create an account with `name` and `level` as above. You must hold that level. No secret is issued. |
-| `GET` | List accounts. Before removing a member, use `?tokenMadeBy={sub}` to find accounts with unexpired tokens that member issued. |
-| `PATCH /{accountId}` | Set `disabled` to `true` or `false`. Disabling revokes all tokens. Enabling requires the account's level and does not restore tokens. |
-| `DELETE /{accountId}` | Delete the account and revoke all its tokens. |
+| `GET` | List accounts. Before removing a member, use `?tokenMadeBy={sub}` to find accounts with unexpired access tokens, unexpired registry tokens, or sandbox keys that member issued. |
+| `PATCH /{accountId}` | Set `disabled` to `true` or `false`. Disabling revokes all credentials. Enabling requires the account's level and does not restore credentials. |
+| `DELETE /{accountId}` | Delete the account and revoke all its credentials. |
 
 Use the three [project token](#project-tokens) operations under `/{accountId}/access-tokens` instead of your own list.
 Both you and the account must hold the requested level. The principal is `service_account` with the account ID.
 `madeBy` names the person who saw the secret. To replace a token, issue a new one, switch the job over and revoke the old one.
+
+Service accounts can also own registry logins and sandbox API keys. To issue one, you must also hold the cloud
+resource permissions it grants. Under `/{accountId}`:
+
+| Method and suffix | Result in `data` |
+|---|---|
+| `GET /registry/tokens` | List the account's registry tokens without secrets. |
+| `POST /registry/tokens` | Issue `{name, push, expiresAt?}` as for a [member's registry token](#container-registry-tokens). A `read` account can pull only; pushing requires `manage` or `full`. |
+| `DELETE /registry/tokens/{tokenId}` | Revoke a registry login by ID. |
+| `GET /sandbox-api-keys` | List the account's sandbox API keys without secrets. |
+| `POST /sandbox-api-keys` | Issue a key with an optional `name`. The project must have a sandbox provider. Use the key as `E2B_API_KEY`. A `read` account can list sandboxes but cannot start or change them, or get credentials for running commands or uploading template files. |
+| `DELETE /sandbox-api-keys/{keyId}` | Revoke a sandbox API key by ID. |
+
+The responses identify the owner with `kind: service_account` and `serviceAccountId`, and the issuer with `madeBy`.
+Use `x-service-id` or `?serviceId=` to select a provider when there are multiple choices. The secret is returned once.
+These credentials keep working when the issuer leaves, and do not use member sign-in rules. Turning off new project tokens
+also stops new service account logins from being issued; existing ones can still be used and revoked.
+Disabling or deleting the account, moving its project to another organization, or deleting the project revokes them.
+They cannot be used while project deletion is scheduled. A registry pass already issued can last up to five minutes.
+Wait until every API replica is upgraded before using these logins. Older replicas do not accept them.
 
 ### Operator disk migrations
 
@@ -1594,6 +1614,8 @@ also for a report that names another function). A provider save with a `config.s
 that names `*`, `all` or a blank project, or a negative rate limit or one above 100000 (0 is the default), answers
 `400`, with the block on or off; a save that takes a public endpoint away strips the mark of the functions concerned
 at once.
+
+<a id="container-registry-tokens"></a>
 
 Container registry tokens: `GET` and `POST {name, push, expiresAt?}` on `/api/v1/project/{id}/registry/tokens`, and
 `DELETE /api/v1/project/{id}/registry/tokens/{tokenId}`, all with `project:cloud_resource:api_access`. A token is the
