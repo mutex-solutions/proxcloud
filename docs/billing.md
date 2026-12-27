@@ -61,9 +61,12 @@ single contact.
 A **price plan** (`pricing.PricePlan`, table **`pricePlan`**) is a named,
 enabled bundle of pricing. Its `accessMode` is one of:
 
-- **`PUBLIC`** — applies to every profile that opts into public plans.
-- **`SCOPED`** — applies only to profiles that reference it by id in
-  `pricePlanConfig.pricePlanIds`.
+- **`PUBLIC`** — enabled public plans apply when `pricePlanConfig.pricePlanIds`
+  is empty or `includePublicPricePlans` is true.
+- **`SCOPED`** — enabled scoped plans apply only to profiles that reference them
+  in `pricePlanConfig.pricePlanIds`. Their charges add to public charges when
+  both apply. With a nonempty list and the switch off, there is no public
+  fallback, even if all assigned plans are missing, disabled or now public.
 
 A plan may be narrowed to specific external services via `serviceProviders`
 (match by `serviceId`); an empty list means "all services"

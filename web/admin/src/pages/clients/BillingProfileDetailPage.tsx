@@ -1307,35 +1307,42 @@ function PricePlansTab({ bpId, bp }: { bpId: string; bp: Summary }) {
   const plans = plansQ.data?.data ?? []
   const planId = (p: Doc) => p.id ?? p._id
   const byId = new Map(plans.map((p) => [planId(p), p]))
-  const unassigned = plans.filter((p) => !assigned.includes(planId(p)))
-  // Public plans apply to every profile (they're what an un-scoped profile bills under), so surface
-  // them read-only when included — otherwise the tab looks empty even though pricing is active.
-  const publicPlans = plans.filter((p) => (p.accessMode as string) === "PUBLIC" && p.enabled !== false)
+  const unassigned = plans.filter((p) => p.accessMode === "SCOPED" && p.enabled && !assigned.includes(planId(p)))
+  const publicPlans = plans.filter((p) => p.accessMode === "PUBLIC" && p.enabled)
 
   const savePlans = useMutation({
-    mutationFn: (pricePlanIds: string[]) =>
-      apiFetch(`/admin/billing-profile/${bpId}`, {
-        method: "PUT",
-        body: { pricePlanConfig: { pricePlanIds, includePublicPricePlans: includePublic } },
-      }),
+    mutationFn: (pricePlanConfig: { pricePlanIds: string[]; includePublicPricePlans: boolean }) =>
+      apiFetch(`/admin/billing-profile/${bpId}`, { method: "PUT", body: { pricePlanConfig } }),
     onSuccess: () => {
       toast.success("Price plans updated")
       setAssignOpen(false)
       setPick("")
       setRemoveId(null)
-      void qc.invalidateQueries({ queryKey: ["admin-bp", bpId] })
       void qc.invalidateQueries({ queryKey: ["admin-bp-raw", bpId] })
+      return qc.invalidateQueries({ queryKey: ["admin-bp", bpId] })
     },
     onError: (e: Error) => toast.error(e.message),
   })
 
   return (
     <>
-      <div className="mb-3 flex items-center justify-between">
-        <p className="text-sm text-muted-foreground">
-          {includePublic ? "Public price plans are included for this profile." : "Only the assigned plans apply."}
-        </p>
-        <Button size="sm" onClick={() => setAssignOpen(true)}>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="space-y-1">
+          <Label htmlFor="include-public-plans">
+            <Switch
+              id="include-public-plans"
+              checked={includePublic}
+              disabled={savePlans.isPending}
+              aria-describedby="public-plan-help"
+              onCheckedChange={(checked) => savePlans.mutate({ pricePlanIds: assigned, includePublicPricePlans: checked })}
+            />
+            Include public price plans
+          </Label>
+          <p id="public-plan-help" className="text-sm text-muted-foreground">
+            With assigned plans, turn this on to charge both public and scoped rates or off to charge only scoped rates.
+          </p>
+        </div>
+        <Button size="sm" disabled={savePlans.isPending} onClick={() => setAssignOpen(true)}>
           <Plus className="size-4" /> Assign price plan
         </Button>
       </div>
@@ -1346,10 +1353,10 @@ function PricePlansTab({ bpId, bp }: { bpId: string; bp: Summary }) {
         <ErrorPanel error={plansQ.error} />
       ) : (
         <div className="space-y-6">
-          {includePublic && publicPlans.length > 0 ? (
+          {(!assigned.length || includePublic) && publicPlans.length > 0 ? (
             <div>
               <p className="text-eyebrow mb-2">
-                Included public plans (apply to every profile)
+                Included public plans
               </p>
               <Card className="overflow-hidden py-0">
                 <Table>
@@ -1378,13 +1385,13 @@ function PricePlansTab({ bpId, bp }: { bpId: string; bp: Summary }) {
 
           <div>
             <p className="text-eyebrow mb-2">
-              Scoped plans (this profile only)
+              Assigned plans
             </p>
             {!assigned.length ? (
               <EmptyState
                 icon={Layers}
                 title="No scoped price plans"
-                hint="Assign a plan to scope this profile's pricing beyond the public plans."
+                hint="Without assigned plans, enabled public plans always apply."
               />
             ) : (
               <Card className="overflow-hidden py-0">
@@ -1410,7 +1417,7 @@ function PricePlansTab({ bpId, bp }: { bpId: string; bp: Summary }) {
                             {p ? (p.enabled ? "Yes" : "No") : "—"}
                           </TableCell>
                           <TableCell className="text-right">
-                            <Button variant="outline" size="sm" onClick={() => setRemoveId(pid)}>
+                            <Button variant="outline" size="sm" disabled={savePlans.isPending} onClick={() => setRemoveId(pid)}>
                               <Trash2 className="size-4" /> Remove
                             </Button>
                           </TableCell>
@@ -1429,13 +1436,13 @@ function PricePlansTab({ bpId, bp }: { bpId: string; bp: Summary }) {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Assign price plan</DialogTitle>
-            <DialogDescription>Scope an additional price plan to this billing profile.</DialogDescription>
+            <DialogDescription>Choose an enabled scoped plan for this billing profile.</DialogDescription>
           </DialogHeader>
           <div className="grid gap-2 py-2">
             <Label>Price plan</Label>
             <Select value={pick} onValueChange={setPick}>
               <SelectTrigger aria-label="Price plan">
-                <SelectValue placeholder={unassigned.length ? "Pick a plan" : "No unassigned plans"} />
+                <SelectValue placeholder={unassigned.length ? "Pick a plan" : "No scoped plans available"} />
               </SelectTrigger>
               <SelectContent>
                 {unassigned.map((p) => (
@@ -1452,7 +1459,7 @@ function PricePlansTab({ bpId, bp }: { bpId: string; bp: Summary }) {
             </Button>
             <Button
               disabled={!pick || savePlans.isPending}
-              onClick={() => savePlans.mutate([...assigned, pick])}
+              onClick={() => savePlans.mutate({ pricePlanIds: [...assigned, pick], includePublicPricePlans: includePublic })}
             >
               {savePlans.isPending ? "Assigning…" : "Assign"}
             </Button>
@@ -1465,7 +1472,7 @@ function PricePlansTab({ bpId, bp }: { bpId: string; bp: Summary }) {
           <DialogHeader>
             <DialogTitle>Remove price plan</DialogTitle>
             <DialogDescription>
-              The plan stops applying to this profile's future charges. The plan itself is not deleted.
+              This removes the assignment, not the plan. Without assignments, public plans always apply.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -1475,7 +1482,10 @@ function PricePlansTab({ bpId, bp }: { bpId: string; bp: Summary }) {
             <Button
               variant="destructive"
               disabled={savePlans.isPending}
-              onClick={() => removeId && savePlans.mutate(assigned.filter((x) => x !== removeId))}
+              onClick={() => removeId && savePlans.mutate({
+                pricePlanIds: assigned.filter((x) => x !== removeId),
+                includePublicPricePlans: includePublic,
+              })}
             >
               {savePlans.isPending ? "Removing…" : "Remove"}
             </Button>

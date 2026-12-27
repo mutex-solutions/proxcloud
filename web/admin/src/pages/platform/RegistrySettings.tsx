@@ -141,7 +141,7 @@ function Price({ value, onChange, turnsOn, info, loading, error, onRetry, proble
           There is no public rate: no enabled public price plan covers the registry. To set one here, first add a public plan under {PLANS}; a new one covers every provider.
         </p>
       )}
-      {info.own.length ? <div className="grid gap-1 text-sm" role="group" aria-label="Prices of single customers"><p>Billing profiles with a plan of their own pay by its rules:</p>{list(info.own)}</div> : null}
+      {info.own.length ? <div className="grid gap-1 text-sm" role="group" aria-label="Prices of single customers"><p>Assigned rates add to public rates unless the billing profile excludes public plans:</p>{list(info.own)}</div> : null}
     </div>
   )
 }

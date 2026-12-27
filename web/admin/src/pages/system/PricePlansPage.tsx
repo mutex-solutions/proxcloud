@@ -28,7 +28,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
-import { apiFetch } from "@/lib/api"
+import { ApiError, apiFetch } from "@/lib/api"
 import { fmtDate } from "@/lib/format"
 import { useAdminList } from "@/lib/hooks"
 
@@ -74,14 +74,32 @@ export default function PricePlansPage() {
     onError: (e: Error) => toast.error(e.message),
   })
 
-  // Enabled toggle — PUT overwrites name/enabled/serviceProviders, so send them all back.
-  const togglePlan = useMutation({
-    mutationFn: (p: PricePlan) =>
-      apiFetch(`${LIST_PATH}/${p.id}`, {
-        method: "PUT",
-        body: { name: p.name, enabled: !p.enabled, accessMode: p.accessMode, serviceProviders: p.serviceProviders },
-      }),
-    onSuccess: () => void invalidate(),
+  const [toDelete, setToDelete] = useState<PricePlan | null>(null)
+  const changePlan = useMutation({
+    mutationFn: async ({ plan: p, method }: { plan: PricePlan; method: "PUT" | "DELETE" }) => {
+      const path = `${LIST_PATH}/${p.id}`
+      // PUT replaces these fields. Keep the exact request for a confirmed retry.
+      const body = method === "PUT"
+        ? { name: p.name, enabled: !p.enabled, accessMode: p.accessMode, serviceProviders: p.serviceProviders }
+        : undefined
+      try {
+        await apiFetch(path, { method, body })
+      } catch (e) {
+        if (!(e instanceof ApiError) || e.status !== 409 || e.details?.reason !== "plan_assigned") throw e
+        const action = method === "DELETE" ? "Delete" : p.enabled ? "Disable" : "Enable"
+        if (!window.confirm(`${e.message}\n\n${action} "${p.name ?? p.id}" anyway?`)) return
+        await apiFetch(path, { method, body: { ...body, confirm: true } })
+      }
+      return method
+    },
+    onSuccess: (method) => {
+      if (!method) return
+      if (method === "DELETE") {
+        toast.success("Price plan deleted")
+        setToDelete(null)
+      }
+      void invalidate()
+    },
     onError: (e: Error) => toast.error(e.message),
   })
 
@@ -101,18 +119,6 @@ export default function PricePlansPage() {
       setCloneName("")
       void invalidate()
       if (cloned?.newPricePlanId) navigate(`/system/price-plans/${cloned.newPricePlanId}`)
-    },
-    onError: (e: Error) => toast.error(e.message),
-  })
-
-  // Delete confirm state
-  const [toDelete, setToDelete] = useState<PricePlan | null>(null)
-  const deletePlan = useMutation({
-    mutationFn: (id: string) => apiFetch(`${LIST_PATH}/${id}`, { method: "DELETE" }),
-    onSuccess: () => {
-      toast.success("Price plan deleted")
-      setToDelete(null)
-      void invalidate()
     },
     onError: (e: Error) => toast.error(e.message),
   })
@@ -149,8 +155,8 @@ export default function PricePlansPage() {
           return (
             <Switch
               checked={!!p.enabled}
-              disabled={togglePlan.isPending}
-              onCheckedChange={() => togglePlan.mutate(p)}
+              disabled={changePlan.isPending}
+              onCheckedChange={() => changePlan.mutate({ plan: p, method: "PUT" })}
               aria-label={`Enable ${p.name ?? p.id}`}
             />
           )
@@ -195,9 +201,9 @@ export default function PricePlansPage() {
         },
       },
     ],
-    // useState setters are stable; togglePlan.mutate is stable, isPending drives the disabled state.
+    // useState setters are stable; changePlan.mutate is stable, isPending drives the disabled state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [togglePlan.isPending],
+    [changePlan.isPending],
   )
 
   return (
@@ -264,7 +270,7 @@ export default function PricePlansPage() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="PUBLIC">PUBLIC — applies to everyone</SelectItem>
+                  <SelectItem value="PUBLIC">PUBLIC — applies by default</SelectItem>
                   <SelectItem value="SCOPED">SCOPED — assigned per profile</SelectItem>
                 </SelectContent>
               </Select>
@@ -323,8 +329,8 @@ export default function PricePlansPage() {
             </Button>
             <Button
               variant="destructive"
-              onClick={() => toDelete && deletePlan.mutate(toDelete.id)}
-              disabled={deletePlan.isPending}
+              onClick={() => toDelete && changePlan.mutate({ plan: toDelete, method: "DELETE" })}
+              disabled={changePlan.isPending}
             >
               Delete price plan
             </Button>
