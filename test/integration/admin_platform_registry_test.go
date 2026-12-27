@@ -180,6 +180,19 @@ func TestPlatformRegistry(t *testing.T) {
 	// The save takes the block and fills in the portal's own address.
 	call(http.MethodPut, path, save(block), http.StatusOK, `"portalURL":"https://portal.example.org"`)
 
+	// Remove left the operator a registry at the saved host. A rename does not claim it again.
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "svc-kept", "name": "Kept Registry", "type": "CLOUD", "status": "PUBLIC", "config": pgdoc.M{
+		"provider": "registry", platformlife.ProviderMarker: created.Data.ID, platformlife.ProviderReplaced: true, "registry": pgdoc.M{"host": "registry.example.org"}}})
+	call(http.MethodPut, path, strings.Replace(save(block), `"name":"lab"`, `"name":"renamed"`, 1), http.StatusOK, `"name":"renamed"`)
+	call(http.MethodPut, path, save(strings.Replace(block, "registry.example.org", "images.example.org", 1)), http.StatusOK)
+	call(http.MethodPut, path, save(block), http.StatusBadRequest, "spec.registry.host: the provider", "Kept Registry")
+	call(http.MethodPut, path, save(draft), http.StatusOK)
+	call(http.MethodPut, path, save(block), http.StatusBadRequest, "spec.registry.host: the provider", "Kept Registry")
+	if _, err := db.C("externalService").DeleteByID(ctx, "svc-kept"); err != nil {
+		t.Fatal(err)
+	}
+	call(http.MethodPut, path, save(block), http.StatusOK)
+
 	// Its price goes with the save, in one transaction: what is refused writes neither, and a plan never gets a second one.
 	mustInsert(t, db, "pricePlan", pgdoc.M{"_id": "pp-1", "name": "Standard", "enabled": true, "accessMode": "PUBLIC"})
 	priced := func(body, plan, typ string) string {

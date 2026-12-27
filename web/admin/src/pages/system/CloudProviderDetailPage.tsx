@@ -211,7 +211,7 @@ function KamajiConnectionTab({ id, provider }: TabProps) {
 // blank-kubeconfig-keeps semantics as the kamaji tab above.
 function DbaasConnectionTab({ id, provider }: TabProps) {
   const [form, setForm] = useState<DbaasFormState>(() => dbaasFormFromService(provider))
-  const platform = !!provider.config?.platformInstallationId
+  const platform = !!provider.config?.platformInstallationId && provider.config.platformReplaced == null
   const save = useEsSave(id)
   const submit = () => {
     save.mutate({

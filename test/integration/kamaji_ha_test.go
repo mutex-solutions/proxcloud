@@ -106,6 +106,14 @@ func TestKubernetesHighAvailability(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
+	// The original installation now has one member, on a different cluster.
+	set("platformInstallation", "pi-1", pgdoc.M{"status.etcd": pgdoc.M{"members": 1}})
+	set("externalService", "k8s", pgdoc.M{"config.platformReplaced": true})
+	if body := services(); !strings.Contains(body, `"kubernetesHA":{"available":true,"message":"`+unknown) {
+		t.Errorf("HA after handover: %s", body)
+	}
+	set("externalService", "k8s", pgdoc.M{"config.platformReplaced": nil})
+
 	// An installation whose runs recorded nothing, and a provider no installation registered: taken, and said.
 	for name, owner := range map[string]string{"nothing recorded": "pi-1", "no installation": ""} {
 		set("externalService", "k8s", pgdoc.M{"config.platformInstallationId": owner})

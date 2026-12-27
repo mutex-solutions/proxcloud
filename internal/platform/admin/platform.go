@@ -435,12 +435,13 @@ func (h *Handler) checked(ctx context.Context, in *platformlife.Installation, pr
 		if conflicts := in.LocationProblems(old, all, rows); len(conflicts) != 0 {
 			return &invalidInstallation{status: http.StatusConflict, code: "location_conflict", msg: conflicts[0], problems: conflicts}
 		}
-	} else if in.Spec.Registry != nil && in.Spec.Registry.Enabled {
+	} else if reg := in.Spec.Registry; reg != nil && reg.Enabled &&
+		(stored == nil || stored.Registry == nil || !stored.Registry.Enabled || stored.Registry.Host != reg.Host) {
 		rows, err := h.repo.ListRaw(ctx, externalServiceCollection)
 		if err != nil {
 			return err
 		}
-		if why := platformlife.RegistryHostTaken(rows, in.ID, in.Spec.Registry.Host); why != "" {
+		if why := platformlife.RegistryHostTaken(rows, in.ID, reg.Host); why != "" {
 			problems = append(problems, "spec.registry.host: "+why)
 		}
 	}

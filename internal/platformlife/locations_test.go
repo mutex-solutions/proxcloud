@@ -138,6 +138,24 @@ func TestInstallationKeptRegistryHost(t *testing.T) {
 	}
 }
 
+func TestInstallationRegistryHostScope(t *testing.T) {
+	type doc = map[string]any
+	old := Installation{ID: "pi-east", ServiceID: "east", Name: "East"}
+	next := old
+	next.Spec.Sandbox = &SandboxSpec{Placement: SandboxShared, Domain: "apps.test"}
+	cfg := doc{"provider": "registry", "registry": doc{"host": "apps.test"}, "proxmoxServiceId": "east"}
+	rows := []externalservice.ExternalService{{Name: "Images", Config: cfg}}
+	if got := next.LocationProblems(&old, nil, rows); len(got) != 0 {
+		t.Errorf("the local registry does not reserve the sandbox wildcard: %v", got)
+	}
+	next.Spec.Sandbox = nil
+	next.Spec.Registry = &RegistrySpec{Enabled: true, Host: "apps.test"}
+	cfg["provider"] = "dbaas"
+	if got := next.LocationProblems(&old, nil, rows); len(got) != 0 {
+		t.Errorf("a leftover registry block does not reserve the host: %v", got)
+	}
+}
+
 func TestInstallationLegacySplitSite(t *testing.T) {
 	type doc = map[string]any
 	in := Installation{Name: "east", ServiceID: "a", Spec: Spec{Network: Network{Prefix: "192.0.2.0/24"}}}

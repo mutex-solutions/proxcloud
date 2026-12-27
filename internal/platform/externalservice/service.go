@@ -83,9 +83,9 @@ func (s *Service) LockBillingProvider(ctx context.Context, es *ExternalService) 
 }
 
 // SharedEtcd is what runs recorded of the etcd that the Kubernetes clusters of provider es share. Zero = not known: a
-// provider no managed-services installation registered, or one whose runs have not recorded it.
+// provider no managed-services installation owns, or one whose runs have not recorded it.
 func (s *Service) SharedEtcd(ctx context.Context, es *ExternalService) (SharedEtcd, error) {
-	return s.repo.PlatformEtcd(ctx, str(es.Config["platformInstallationId"]))
+	return s.repo.PlatformEtcd(ctx, es.OwningInstallation())
 }
 
 // SetTemplateImage is Repo.SetTemplateImage (image adoption of a sandbox provider's built-in template).

@@ -405,8 +405,8 @@ type BackupConfig struct {
 	// PlatformManaged is reserved for the platform's own database backup
 	// store (the internal store; one bucket per project, "cnpg-backups-<projectId>"
 	// by default). Neither a customer request nor a raw provider JSON enables it:
-	// DbaasConfig reads it from a provider registered by a platform installation
-	// (config.platformInstallationId) whose backup block asks for it.
+	// DbaasConfig requires both a provider still owned by the installation
+	// and a backup block that asks for it.
 	PlatformManaged bool `json:"-"`
 	// Endpoint is the S3 endpoint. Stored WITH a scheme (https://s3.example.com, or a plain
 	// http:// lab endpoint) — the
