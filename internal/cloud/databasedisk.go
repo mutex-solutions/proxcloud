@@ -9,7 +9,7 @@ import (
 const databaseDiskFor = 20 * time.Minute
 
 // ShowDatabaseDisk puts the last reading of a database's disk (DatabaseDisk) on the row a client gets, as
-// data.database.disk. Every answer with rows of databases calls it, so a reading ends by its age also while nothing
+// data.database.disk and data.database.storage_shortfall. A reading ends by its age also while nothing
 // refreshes the row. It is for the answer alone: a row that is stored again must not have been through here.
 func (r *CloudResource) ShowDatabaseDisk(now time.Time) {
 	ShowDatabaseDisk(r.Data, r.DatabaseDisk, now)
@@ -26,11 +26,19 @@ func ShowDatabaseDisk(data, reading map[string]any, now time.Time) {
 	stamp, _ := reading["read_at"].(string)
 	at, err := time.Parse(time.RFC3339, stamp)
 	if err != nil || now.Sub(at) > databaseDiskFor || reading["storage_gib"] != db["storage_gib"] || reading["replicas"] != db["replicas"] {
-		db["disk"] = map[string]any{"state": "unknown", "read_at": stamp}
+		if reading["state"] != nil {
+			db["disk"] = map[string]any{"state": "unknown", "read_at": stamp}
+		}
+		return
+	}
+	if capacity, _ := reading["capacity"].(map[string]any); capacity["message"] != nil {
+		db["storage_shortfall"] = capacity
+	}
+	if reading["state"] == nil { // engines with capacity only
 		return
 	}
 	disk := maps.Clone(reading)
-	for _, own := range []string{"storage_gib", "replicas", "warned"} {
+	for _, own := range []string{"storage_gib", "replicas", "warned", "capacity"} {
 		delete(disk, own)
 	}
 	db["disk"] = disk

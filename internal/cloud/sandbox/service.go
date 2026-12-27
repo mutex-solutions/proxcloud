@@ -100,10 +100,10 @@ func (s *Service) ownerSelector(projectID string) string {
 	return LabelProject + "=" + projectID + "," + LabelManagedBy + "=" + ManagedByValue + "," + LabelService + "=" + s.serviceID
 }
 
-// ensureTenantNamespace creates/labels sb-<projectId> and leaves its quota alone. On a shared cluster it then binds
+// ensureTenantNamespace creates/labels sb-<projectId> and leaves its quota alone. With scoped RBAC it then binds
 // SharedRole to the portal's identity there (EnsureTenantNamespace).
 func (s *Service) ensureTenantNamespace(ctx context.Context, projectID string) error {
-	return EnsureTenantNamespace(ctx, s.api, s.cfg.Shared, s.serviceID, projectID, NamespaceFor(projectID), SharedRole, nil)
+	return EnsureTenantNamespace(ctx, s.api, s.cfg.UsesTenantRoleBindings(), s.serviceID, projectID, NamespaceFor(projectID), SharedRole, nil)
 }
 
 // TenantNamespaceAPI is what EnsureTenantNamespace writes with.
@@ -115,7 +115,7 @@ type TenantNamespaceAPI interface {
 // EnsureTenantNamespace creates/labels a project's namespace ns for one kind of tenant workload: sb-<projectId> with
 // SharedRole for sandboxes, fn-<projectId> with FunctionRole for functions. The namespace always carries the owner
 // labels and LabelTenant, which is what puts it under the pod policy and the egress guardrail; extra adds labels and
-// cannot change those. On a shared cluster it then binds role to the portal's identity in ns: until that RoleBinding
+// cannot change those. With scoped RBAC it then binds role to the portal's identity in ns: until that RoleBinding
 // exists the identity can do nothing in the namespace, and the cluster's admission policies let it bind only the role
 // that fits the namespace's prefix, and nowhere else. The first call that rests on the binding goes through
 // AfterBinding.
@@ -168,12 +168,10 @@ func TenantNamespaces(ctx context.Context, api NamespaceLister, serviceID, prefi
 	return out, nil
 }
 
-// listCRsAll and listPodsAll list across every project. A sandbox cluster of its own answers that in one call; on a
-// shared cluster the identity has no cluster-wide read (it would see every platform pod), so the list is made
-// namespace by namespace over this service's sb-* namespaces.
+// listCRsAll lists every project, one namespace at a time when the portal uses tenant RoleBindings.
 // ponytail: one call per project namespace; a paged fan-out if a shared cluster ever holds hundreds of projects.
 func (s *Service) listCRsAll(ctx context.Context, group, version, plural, labelSelector string) ([]map[string]any, error) {
-	if !s.cfg.Shared {
+	if !s.cfg.UsesTenantRoleBindings() {
 		return s.api.ListCRsAllNamespaces(ctx, group, version, plural, labelSelector)
 	}
 	return s.perNamespace(ctx, func(ns string) ([]map[string]any, error) {
@@ -230,10 +228,10 @@ var sharedBindingWait = 3 * time.Second
 
 // afterBinding runs the first namespaced call after ensureTenantNamespace (AfterBinding).
 func (s *Service) afterBinding(ctx context.Context, call func() error) error {
-	return AfterBinding(ctx, s.cfg.Shared, call)
+	return AfterBinding(ctx, s.cfg.UsesTenantRoleBindings(), call)
 }
 
-// AfterBinding runs the first namespaced call after EnsureTenantNamespace. On a shared cluster that call rests on a
+// AfterBinding runs the first namespaced call after EnsureTenantNamespace. With scoped RBAC that call rests on a
 // RoleBinding written a moment ago, and the API server authorizes from a cache that follows its writes: a 403 right
 // after the write is the cache, so the call is tried again for a few seconds. A 403 that stays is returned.
 // ponytail: a fixed wait; watch the RoleBinding's resourceVersion in a SubjectAccessReview if a busy API server needs longer.

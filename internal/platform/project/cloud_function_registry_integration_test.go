@@ -117,6 +117,9 @@ func (r *fnRegistry) RoundTrip(q *http.Request) (*http.Response, error) {
 	answer := func(code int) (*http.Response, error) {
 		return &http.Response{StatusCode: code, Header: http.Header{}, Body: http.NoBody, Request: q}, nil
 	}
+	if q.URL.Path == "/activity" {
+		return answer(http.StatusNotFound)
+	}
 	if r.refuse != "" && strings.HasPrefix(q.Method+" "+q.URL.Path, r.refuse) || q.URL.Path == "/usage" {
 		return answer(http.StatusServiceUnavailable)
 	}

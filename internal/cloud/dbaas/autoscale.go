@@ -5,7 +5,7 @@ package dbaas
 // that evicts database pods on its own schedule is a data-safety hazard), proxcloud is the HAND —
 // each sync cycle reads the recommendation, clamps it into the customer's bounds and applies it
 // through the SAME values patch RESIZE uses, so the operator performs its own safe rolling
-// change and billing follows the declared size automatically (no declared-vs-actual drift).
+// change. Billing follows the declared size even if a volume fails to grow (diskuse.go).
 // Disk rides the same tick off kubelet volume-stats ratios (Prometheus on the DB cluster):
 // ≥80% full grows the volume by 20% (grow-only — PVC expansion cannot shrink). SCALE-UP ONLY
 // by design: automatic shrink flaps and is where databases lose caches/data; scaling down
@@ -230,6 +230,12 @@ func parseCPUQty(q string) (int, error) {
 // parseMemGiQty parses a Kubernetes memory quantity into whole Gi, rounded up ("1500Mi" → 2,
 // "2Gi" → 2, plain bytes too).
 func parseMemGiQty(q string) (int, error) {
+	gi, err := parseGiQty(q)
+	return int(math.Ceil(gi)), err
+}
+
+// parseGiQty keeps fractions: a volume of 19.5 GiB is still short of 20 GiB.
+func parseGiQty(q string) (float64, error) {
 	if q == "" {
 		return 0, fmt.Errorf("empty quantity")
 	}
@@ -247,7 +253,7 @@ func parseMemGiQty(q string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return int(math.Ceil(n * mult / float64(1<<30))), nil
+	return n * mult / (1 << 30), nil
 }
 
 // intAt reads an int-ish value out of a values map (JSON round-trips numbers as float64).

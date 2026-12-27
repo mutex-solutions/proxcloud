@@ -215,6 +215,7 @@ func (h *Handler) SyncRegistryUsage(ctx context.Context) {
 		}
 	}
 	h.releasePins(ctx) // also those of a registry whose provider is gone
+	h.syncRegistryActivity(ctx, services)
 }
 
 func (h *Handler) syncRegistryUsage(ctx context.Context, es *externalservice.ExternalService) error {
@@ -350,41 +351,50 @@ type registryTag struct{ name, digest string }
 
 // tagged reads which digest each tag of a repository names. A tag that goes meanwhile is left out.
 func (o *ociRegistry) tagged(ctx context.Context, repo string) ([]registryTag, error) {
-	var list struct {
-		Tags []string `json:"tags"`
-	}
-	if _, err := o.getJSON(ctx, "/v2/"+repo+"/tags/list", "", &list); err != nil {
+	names, err := o.tagNames(ctx, repo)
+	if err != nil {
 		return nil, err
 	}
-	digests := make([]string, len(list.Tags))
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(registryAtOnce)
-	for i, tag := range list.Tags {
-		if !registry.ValidTag(tag) {
-			continue
-		}
-		g.Go(func() error {
-			hdr, err := o.head(gctx, http.MethodHead, "/v2/"+repo+"/manifests/"+tag)
-			if isOCIStatus(err, http.StatusNotFound) {
-				return nil
-			}
-			if err == nil && !registryDigestRe.MatchString(hdr.Get("Docker-Content-Digest")) {
-				err = fmt.Errorf("registry: no digest for %s:%s", repo, tag)
-			}
-			digests[i] = hdr.Get("Docker-Content-Digest")
-			return err
-		})
-	}
-	if err := g.Wait(); err != nil {
+	digests, err := o.manifestDigests(ctx, repo, names)
+	if err != nil {
 		return nil, err
 	}
-	out := make([]registryTag, 0, len(list.Tags))
-	for i, tag := range list.Tags {
+	out := make([]registryTag, 0, len(names))
+	for i, tag := range names {
 		if digests[i] != "" {
 			out = append(out, registryTag{tag, digests[i]})
 		}
 	}
 	return out, nil
+}
+
+func (o *ociRegistry) tagNames(ctx context.Context, repo string) ([]string, error) {
+	var list struct {
+		Tags []string `json:"tags"`
+	}
+	_, err := o.getJSON(ctx, "/v2/"+repo+"/tags/list", "", &list)
+	return slices.DeleteFunc(list.Tags, func(tag string) bool { return !registry.ValidTag(tag) }), err
+}
+
+// manifestDigests returns one digest per validated tag or digest, empty for a 404.
+func (o *ociRegistry) manifestDigests(ctx context.Context, repo string, refs []string) ([]string, error) {
+	digests := make([]string, len(refs))
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(registryAtOnce)
+	for i, ref := range refs {
+		g.Go(func() error {
+			hdr, err := o.head(gctx, http.MethodHead, "/v2/"+repo+"/manifests/"+ref)
+			if isOCIStatus(err, http.StatusNotFound) {
+				return nil
+			}
+			if err == nil && !registryDigestRe.MatchString(hdr.Get("Docker-Content-Digest")) {
+				err = fmt.Errorf("registry: no digest for %s:%s", repo, ref)
+			}
+			digests[i] = hdr.Get("Docker-Content-Digest")
+			return err
+		})
+	}
+	return digests, g.Wait()
 }
 
 // registryDigestRe is a digest that can stand in a path: what an image index names comes from whoever pushed it.
@@ -572,7 +582,7 @@ func registryReference(host, image string) (n registryNeed, ok bool) {
 	return n, n.repository != ""
 }
 
-// registryTags: a tag's size and date come from the image; usedBy names the functions that need it.
+// registryTags: size and creation time come from the image; pushes and pulls from the front.
 func (h *Handler) registryTags(w http.ResponseWriter, r *http.Request) {
 	_, p, es, ok := h.projectRegistry(w, r, rbac.ProjectCloudResourceRead)
 	if !ok {
@@ -596,6 +606,8 @@ func (h *Handler) registryTags(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type view struct {
+		registryTagDates
+		image     registryImage
 		Name      string     `json:"name"`
 		Digest    string     `json:"digest"`
 		SizeBytes *int64     `json:"sizeBytes"`
@@ -617,7 +629,7 @@ func (h *Handler) registryTags(w http.ResponseWriter, r *http.Request) {
 				if err != nil && !isOCIStatus(err, http.StatusNotFound) {
 					return err
 				}
-				v := view{Name: tag.name, Digest: tag.digest, SizeBytes: im.size, CreatedAt: im.created}
+				v := view{Name: tag.name, Digest: tag.digest, SizeBytes: im.size, CreatedAt: im.created, image: im}
 				for _, n := range needs {
 					if n.of(repo, tag, im) {
 						v.UsedBy = append(v.UsedBy, n.function)
@@ -634,6 +646,16 @@ func (h *Handler) registryTags(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.fail(w, registryDown(err))
 		return
+	}
+	// Live images come first. Only spend spare request time on optional dates.
+	if end, _ := ctx.Deadline(); len(out) > 0 && time.Until(end) > registryPingTimeout {
+		if dates, err := h.registryDates(ctx, es.ID, repo); err != nil {
+			slog.Warn("registry activity: read tag dates", "serviceId", es.ID, "err", err)
+		} else if dates.since != nil {
+			for i, tag := range tags {
+				out[i].registryTagDates = dates.of(tag, out[i].image)
+			}
+		}
 	}
 	httpx.OK(w, out)
 }

@@ -106,6 +106,7 @@ func TestStatusChangeKeepsWhatAnOperatorSaved(t *testing.T) {
 				t.Fatal(err)
 			}
 			read := r.customer()
+			mustInsert(t, r.db, "pricePlan", pgdoc.M{"_id": "p", "enabled": true, "accessMode": "SCOPED"})
 			r.operator(http.MethodPut, taxTab+taxCustomer, `{"disableAutomaticTaxCalculation":true}`, 200)
 			r.operator(http.MethodPut, "/admin/billing-profile/"+taxCustomer, `{"bank":"Example Bank","paymentMode":"POSTPAID","pricePlanConfig":{"pricePlanIds":["p"],"includePublicPricePlans":false}}`, 200)
 			if err := tc.change(billing.NewActivationService(r.billing, nil, nil), billing.NewSuspensionJob(r.billing, nil), read); err != nil {
