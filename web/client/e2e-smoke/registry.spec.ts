@@ -245,10 +245,49 @@ test("the registry failed after a tag was deleted: the page says that the image 
   await page.route(`${API}/project/p1/registry/repositories?**`, (route) => route.fulfill({ headers: CORS, json: { data: ["apps/api"] } }))
   await page.getByRole("button", { name: "Refresh registry" }).click()
   await page.getByRole("button", { name: "apps/api", exact: true }).click()
+  await expect(page.getByText("Created", { exact: true })).toBeVisible()
+  await expect(page.getByText(/Last pulled|Pull history since/)).toHaveCount(0)
   await page.getByRole("button", { name: "Delete tag 1.0" }).click()
   await page.getByRole("dialog").getByRole("button", { name: "Delete tag" }).click()
   await expect(page.getByText("Tag deleted, its image is not yet", { exact: true })).toBeVisible()
   // Nothing tries again while the site's job scheduler is off, and the registry's own clean-up goes on all the same.
   await expect(page.getByText(/tries again within minutes where your operator runs its scheduled jobs\. In any case .* 7 days ago\. Until then the image can still be pulled by its digest/)).toBeVisible()
   await expect(page.getByText(/goes on by itself/)).toHaveCount(0)
+})
+
+test("tag dates distinguish a push from first sight and leave deletion unchanged", async ({ page }) => {
+  const digest = `sha256:${"a".repeat(64)}`
+  const pullsSince = "2026-02-03T12:00:00Z"
+  await open(page, { enabled: true }, undefined, undefined, {
+    "GET /project/p1/registry/repositories": ["apps/api"],
+    "GET /project/p1/registry/tags": [
+      { name: "old", digest, pullsSince, firstSeen: true, pushedAt: pullsSince, lastPulledAt: "2026-02-05T12:00:00Z" },
+      { name: "new", digest, pullsSince, pushedAt: "2026-02-04T12:00:00Z", lastPulledAt: "2026-02-05T12:00:00Z" },
+      { name: "moved", digest: `sha256:${"b".repeat(64)}`, pullsSince },
+    ],
+  })
+  await page.getByRole("button", { name: "apps/api", exact: true }).click()
+  await expect(page.getByText(/Pull history since 03 Feb 2026/)).toBeVisible()
+  await expect(page.getByText(/checks for activity every five minutes\. Refresh the registry to see updates\./)).toBeVisible()
+  await expect(page.getByText(/at most once an hour per manifest digest/)).toBeVisible()
+  await expect(page.getByText("First seen", { exact: true })).toBeVisible()
+  await expect(page.getByText("Pushed", { exact: true })).toHaveCount(2)
+  await expect(page.getByText("Last pulled", { exact: true })).toHaveCount(3)
+  await expect(page.getByText("Not known yet", { exact: true })).toHaveCount(2)
+  await expect(page.getByText(/04 Feb 2026/)).toBeVisible()
+  await expect(page.getByText(/05 Feb 2026/)).toHaveCount(2)
+  await expect(page.getByText("Created", { exact: true })).toHaveCount(0)
+  await page.getByRole("button", { name: "Delete tag new" }).click()
+  const request = page.waitForRequest((r) => r.method() === "DELETE" && r.url().includes("/registry/tags"))
+  await page.getByRole("dialog").getByRole("button", { name: "Delete tag" }).click()
+  const deletion = await request
+  expect(deletion.headers()).not.toHaveProperty("if-match")
+  expect(deletion.headers()).not.toHaveProperty("seen")
+  expect(new URL(deletion.url()).searchParams.has("revision")).toBe(false)
+
+  await expect(page.getByText("Tag deleted, its image is not yet", { exact: true })).toBeVisible()
+  await page.route(`${API}/project/p1/registry/tags?**`, (route) => route.fulfill({ headers: CORS, json: { data: [{ name: "old", digest }] } }))
+  await page.getByRole("button", { name: "Refresh registry" }).click()
+  await expect(page.getByText("Created", { exact: true })).toBeVisible()
+  await expect(page.getByText(/Last pulled|Pull history since/)).toHaveCount(0)
 })

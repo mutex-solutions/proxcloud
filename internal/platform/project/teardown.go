@@ -614,6 +614,8 @@ func (h *Handler) dropProjectRows(ctx context.Context, projectID string) {
 		{"DNS names", h.dnsNamesStore(), of}, // the zones, and the portal's records in them, are gone by now (teardownZones)
 		{"DNS lookup counts", h.dnsLookups, of},
 		{"remembered creates", h.idempotency, of},
+		{"registry tag dates", h.cloud.DB().C("registry_tags"), of},
+		{"registry pull dates", h.cloud.DB().C("registry_pulls"), of},
 	} {
 		if x.store == nil {
 			continue
