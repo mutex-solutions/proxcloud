@@ -207,7 +207,7 @@ func TestStoreTmpDirComesWithTheBOM(t *testing.T) {
 			}
 		}
 	}
-	if kept < 18 { // two of this BOM and of each since 0.16.0-rc.1
+	if kept < 20 { // two of this BOM and of each since 0.16.0-rc.1
 		t.Fatalf("%d store components", kept)
 	}
 }
@@ -223,7 +223,7 @@ func TestStoreTmpDirMoveInThePlan(t *testing.T) {
 		"first enable": func(*Installation) {},
 		"off":          func(in *Installation) { in.Spec.ObjectStore = nil },
 	}
-	for _, release := range []string{"0.16.1", "0.17.1", "0.18.0-rc.1", "0.18.0"} {
+	for _, release := range []string{"0.16.1", "0.17.1", "0.18.0-rc.1", "0.18.0", "0.18.1"} {
 		for name, record := range records {
 			in := storeRunInstallation(t)
 			record(in)
@@ -234,13 +234,13 @@ func TestStoreTmpDirMoveInThePlan(t *testing.T) {
 			}
 			i := slices.IndexFunc(up.Changes, func(c PlanChange) bool { return c.Name == storeTmpRow })
 			e := slices.IndexFunc(up.Effects, func(e Effect) bool { return e.Service == "Object storage" })
-			if name == "first enable" || name == "off" { // no store that restarts, and no gateway either
+			if name == "first enable" || name == "off" || release == "0.18.1" { // neither store nor gateway restarts
 				if i >= 0 || e >= 0 || slices.ContainsFunc(up.Changes, func(c PlanChange) bool { return c.Name == servicesGateway }) {
 					t.Errorf("from %s, %s: %+v %+v", release, name, up.Changes, up.Effects)
 				}
 				continue
 			}
-			// All four gateways roll. Only the stores before 0.18.0-rc.1 need the temporary directory.
+			// The four earlier gateways roll. Only the stores before 0.18.0-rc.1 need the temporary directory.
 			drain := "295 seconds"
 			if release == "0.16.1" {
 				drain = "30 seconds"

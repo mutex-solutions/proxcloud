@@ -121,7 +121,8 @@ func TestUpgradeRollsNoMachine(t *testing.T) {
 				"%s: %v\n%s: %v", b.Release, cur.Release, b.Release, got, cur.Release, want)
 		}
 	}
-	// From 0.18.0-rc.1 and 0.18.0 only the release line and the services gateway move. These pairs count too.
+	// From 0.18.0-rc.1 and 0.18.0 only the release line and the services gateway move.
+	// From 0.18.1 only the release line changes. This pair counts too.
 	t.Logf("%d of %d previous BOMs compared, %d of them at step 0 of a roll", checked, len(prev), rolled)
 }
 

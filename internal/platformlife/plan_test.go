@@ -136,6 +136,7 @@ func thirdPartyRefused(c PlanChange) bool {
 // this build's third-party charts and platform cluster already. From them the plan moves the release, the two provider
 // images, the two tenant charts, the platform chart's three rows and the services gateway. It adds workload/registry,
 // pc-platform/etcd.cpu, evictAfterSeconds and objectstore.tmpDir. From 0.18.0-rc.1 and 0.18.0 only the release record and the gateway change.
+// From 0.18.1 only the release record changes.
 // The plan of the three before 0.17.0-rc.1 is
 // the release, images.clusterctl and images.capmox (from -pc.1), the rows of the cluster and database charts, the eight rows as class chart, the platform chart's three, the services gateway, the sandbox chart, workload/registry and workload/mariadb-operator, which 0.17.0 added (class added from every
 // earlier BOM, rendered only with mariadb in spec.databases.engines; the pair gate holds back moves, not additions). Every
@@ -180,9 +181,11 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 		"0.12.0-rc.1", "0.12.0-rc.2", "0.12.0-rc.3", "0.12.0", "0.13.0-rc.1", "0.13.0-rc.2", "0.13.0", "0.14.0-rc.1", "0.14.0",
 		"0.14.1-rc.1", "0.14.1", "0.14.2", "0.14.3",
 		"0.15.0-rc.1", "0.15.0-rc.2", "0.15.0", "0.15.1", "0.15.2-rc.1", "0.15.2", "0.15.3-rc.1", "0.15.3",
-		"0.16.0-rc.1", "0.16.0", "0.16.1", "0.17.0-rc.1", "0.17.0", "0.17.1", "0.18.0-rc.1", "0.18.0",
+		"0.16.0-rc.1", "0.16.0", "0.16.1", "0.17.0-rc.1", "0.17.0", "0.17.1", "0.18.0-rc.1", "0.18.0", "0.18.1",
 	} {
 		switch {
+		case release == "0.18.1":
+			rows[release] = []string{"/release"}
 		case strings.HasPrefix(release, "0.18."):
 			rows[release] = []string{"/release", gateway}
 		case strings.HasPrefix(release, "0.17."):
