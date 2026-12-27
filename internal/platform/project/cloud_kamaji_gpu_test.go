@@ -133,7 +133,7 @@ func TestKamajiGPUGroupWithALargerDiskKeepsItsCards(t *testing.T) {
 		c.cards = map[string]map[string]int{"k8s-a": {"pve1": 0, "pve2": 0}}
 		return c, nil
 	}
-	if err := kamajiApplyPlacement([]kamaji.GroupPlacement{auto(40)}, rendered, full, nil, nil, live, nil); err != nil {
+	if err := kamajiApplyPlacement([]kamaji.GroupPlacement{auto(40)}, rendered, full, nil, nil, live, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if g := kamaji.GroupPlacements(map[string]any{"nodeGroups": rendered})[0]; !maps.Equal(g.PlacementMax, map[string]int{"pve1": 2, "pve2": 1}) {
