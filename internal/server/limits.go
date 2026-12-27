@@ -41,6 +41,9 @@ var bodyLimits = []struct {
 }{
 	// A bucket object is streamed to the object store with its Content-Length; the bucket's quota is its bound.
 	{http.MethodPost, regexp.MustCompile(`^/api/v1/project/[^/]+/cloud/[^/]+/upload-bucket-file$`), 0},
+	// The disk handler streams one declared file. Signed requests buffer their
+	// entire body for verification and do not get this exception (below).
+	{http.MethodPost, regexp.MustCompile(`^/api/v1/project/[^/]+/cloud/[^/]+/upload-server-disk/[0-9]+$`), 0},
 	// A template build context: the handler's own cap (2 GiB) and the project's context budget.
 	{http.MethodPut, regexp.MustCompile(`^/e2b/templates/[^/]+/files/[^/]+/upload$`), 0},
 	// A bank transfer's proof file, base64 in JSON: the handler caps it at 3 MiB and answers 413 itself.
@@ -91,6 +94,12 @@ func bodyLimit(def int64) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			limit := bodyLimitFor(r.Method, r.URL.Path, def)
+			if strings.Contains(r.URL.Path, "/upload-server-disk/") && strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256") {
+				limit = def
+				if limit <= 0 {
+					limit = 1 << 20
+				}
+			}
 			if limit < 0 || r.Body == nil || r.Body == http.NoBody {
 				next.ServeHTTP(w, r)
 				return

@@ -80,6 +80,20 @@ func TestProviderOffer(t *testing.T) {
 		}
 	}
 	check("load-balancer")
+	for _, on := range []bool{true, false} {
+		if code, out := r.do(t, "PUT", path, fmt.Sprintf(`{"service":"server-import","offered":%t}`, on)); code != 200 {
+			t.Fatal(code, out)
+		}
+		// An old copy of the CD form cannot set or clear the location switch.
+		if code, out := r.do(t, "PUT", "/admin/service/compute?provisioning=false", fmt.Sprintf(`{"config":{"migration":{"toolISO":"repair.iso","customerFiles":%t}}}`, !on)); code != 200 {
+			t.Fatal(code, out)
+		}
+		es, err := r.esSvc.Get(t.Context(), "compute")
+		if err != nil || es.Offered("server-import") != on || es.Config["migration"].(map[string]any)["toolISO"] != "repair.iso" {
+			t.Fatal("offer or CD lost", err)
+		}
+		check("load-balancer")
+	}
 	waitAudit(t, r.db, func(events []pgdoc.M) bool {
 		for _, ev := range events {
 			if ev["resourceId"] == "compute" && strings.Contains(fmt.Sprint(ev["changes"]), "load-balancer") {
@@ -92,6 +106,13 @@ func TestProviderOffer(t *testing.T) {
 
 func TestProviderOfferCloud(t *testing.T) {
 	f := newSbxFixture(t, gatesHold)
+	mustInsert(t, f.db, "externalService", pgdoc.M{"_id": "files", "name": "Files", "type": "CLOUD", "config": pgdoc.M{"provider": "proxmox", "importStorage": "files", "migration": pgdoc.M{"toolISO": "repair.iso", "toolISOSHA256": strings.Repeat("a", 64)}}})
+	if ok, err := f.db.C("project").SetByID(t.Context(), "pa", pgdoc.M{"services": []pgdoc.M{{"serviceId": "files", "provider": "proxmox"}}}, nil); err != nil || !ok {
+		t.Fatal(err)
+	}
+	if code, out := f.do(sbxA, "POST", "/project/pa/cloud?serviceId=files", `{"type":"SERVER","data":{"import":{"disks":[{"format":"qcow2","uploadBytes":4}]}}}`); code != 403 || !strings.Contains(out, "disk files") {
+		t.Fatal(code, out)
+	}
 	for _, c := range []struct{ provider, kind, service string }{
 		{"proxmox", "SERVER", "compute"}, {"proxmox", "VOLUME", "volume"}, {"proxmox", "LOAD_BALANCER", "load-balancer"},
 		{"kamaji", "KUBERNETES_CLUSTER", "kubernetes"}, {"dbaas", "DATABASE_CLUSTER", "database"},

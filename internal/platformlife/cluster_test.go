@@ -300,6 +300,85 @@ func TestApplyBuildsThePlatform(t *testing.T) {
 	p.leaks(t)
 }
 
+func blockedPull(name string, labels map[string]any, image, reason string) map[string]any {
+	pod := meta(name, labels)
+	pod["spec"] = map[string]any{"nodeName": "node-one"}
+	pod["status"] = map[string]any{"phase": "Pending", "containerStatuses": []any{
+		map[string]any{"name": "other", "state": map[string]any{"waiting": map[string]any{"reason": "ContainerCreating"}}},
+		map[string]any{"name": "controller", "image": image, "state": map[string]any{"waiting": map[string]any{"reason": reason, "message": "raw kubelet message"}}},
+	}}
+	return pod
+}
+
+func TestPodPullReason(t *testing.T) {
+	pod := blockedPull("etcd-0", nil, "example/etcd:v1", "ErrImagePull")
+	if got := podReason(pod); !strings.Contains(got, "example/etcd:v1") || !strings.Contains(got, "ErrImagePull") {
+		t.Errorf("waiting for a member: %s", got)
+	}
+	if got := podReason(blockedPull("etcd-0", nil, "not an image", "ErrImagePull")); got != "ErrImagePull" {
+		t.Errorf("invalid image reference in diagnostic: %s", got)
+	}
+}
+
+func TestWavePullHint(t *testing.T) {
+	p := newPlatform(t, RunApply)
+	p.only(stageWorkloadPlatform)
+	p.seed.unsynced[kamajiApp] = true
+	const image = "clastix/kamaji:26.12.4-edge"
+	pod := blockedPull("kamaji-abc", map[string]any{"app.kubernetes.io/instance": "kamaji"}, image, "ImagePullBackOff")
+	p.wl.put(etcdPods+"kamaji-abc", pod)
+	p.wl.put(etcdPods+"other", blockedPull("other", map[string]any{"app.kubernetes.io/instance": "another"}, "other:v1", "ErrImagePull"))
+	if end := p.until(6); end != "defer:waiting_workload_platform" {
+		t.Fatalf("end %s", end)
+	}
+	s := p.stage(stageWorkloadPlatform)
+	it := item(s, kamajiApp)
+	if it == nil || s.Code != CodeComponentUnhealthy || s.Retries != 0 {
+		t.Fatalf("unexpected wait: %+v", s)
+	}
+	for _, msg := range []string{s.Message, it.Message} {
+		if !strings.Contains(msg, image) || !strings.Contains(msg, "ImagePullBackOff") || !strings.Contains(msg, "kamaji-abc") {
+			t.Errorf("missing pull hint: %q", msg)
+		}
+	}
+	p.leaks(t, "raw kubelet message", "other:v1")
+	wl := tlsTestClient(t, p.wl)
+	p.wl.deny = []denial{{403, "forbidden"}}
+	if got := componentPullHint(t.Context(), wl, *comp(t, embedded(t), ClusterWorkload, "kamaji")); got != "" {
+		t.Errorf("optional read failure changed the wait: %s", got)
+	}
+	pod["metadata"].(map[string]any)["deletionTimestamp"] = "now"
+	p.wl.put(etcdPods+"kamaji-abc", pod)
+	if end, next := p.once(), p.stage(stageWorkloadPlatform); end != "defer:waiting_workload_platform" || strings.Contains(next.Message, "ImagePull") || !next.Deadline.Equal(*s.Deadline) {
+		t.Fatalf("unrelated or deleting pod changed the wait: %s %+v", end, next)
+	}
+	delete(p.seed.unsynced, kamajiApp)
+	if end := p.until(5); end != "complete" {
+		t.Fatalf("end %s", end)
+	}
+}
+
+func TestEtcdSetupPullHint(t *testing.T) {
+	p := newPlatform(t, RunApply)
+	p.only(stageWorkloadPlatform)
+	p.seed.unsynced["pc-platform-kamaji-etcd"] = true
+	pod := blockedPull("setup-abc", map[string]any{"job-name": "kamaji-etcd-etcd-setup-1"}, "clastix/kubectl:v1.36", "ErrImagePull")
+	p.wl.put(etcdPods+"setup-abc", pod)
+	if end, s := p.until(3), p.stage(stageWorkloadPlatform); end != "defer:waiting_workload_platform" || !strings.Contains(s.Message, "clastix/kubectl:v1.36") || !strings.Contains(s.Message, "ErrImagePull") {
+		t.Fatalf("%s: %s", end, s.Message)
+	}
+}
+
+func TestSeedPullHint(t *testing.T) {
+	p := newPlatform(t, RunApply)
+	p.only(stageSeedPlatform)
+	p.seed.put("/apis/apps/v1/namespaces/argocd/deployments/argocd-repo-server", meta("argocd-repo-server", nil))
+	p.seed.put(seedNS+"argocd/pods/argocd-abc", blockedPull("argocd-abc", map[string]any{"app.kubernetes.io/instance": "argocd"}, "example/argo:v1", "ErrImagePull"))
+	if end, s := p.once(), p.stage(stageSeedPlatform); end != "defer:waiting_seed_platform" || !strings.Contains(s.Message, "example/argo:v1") || !strings.Contains(s.Message, "ErrImagePull") {
+		t.Fatalf("%s: %s", end, s.Message)
+	}
+}
+
 // A wave is applied only when the one before is Synced and Healthy; the nodes are waited for after the first.
 func TestWaveGating(t *testing.T) {
 	p := newPlatform(t, RunApply)
@@ -307,9 +386,9 @@ func TestWaveGating(t *testing.T) {
 	p.seed.unsynced["pc-platform-cilium"] = true
 	p.wl.objs["/api/v1/nodes/pc-platform-dbaas-pve3"]["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "False"}}}
 	pod := meta("cilium-abcde", map[string]any{"k8s-app": "cilium"})
-	pod["spec"] = map[string]any{"nodeName": "pc-platform-dbaas-pve3"}
+	pod["spec"] = map[string]any{"nodeName": "pc-platform-dbaas-pve3", "initContainers": []any{map[string]any{"name": "init", "image": "example/cilium:v1"}}}
 	pull := map[string]any{"reason": "ErrImagePull", "message": "raw kubelet message"}
-	pod["status"] = map[string]any{"initContainerStatuses": []any{map[string]any{"state": map[string]any{"waiting": pull}}}}
+	pod["status"] = map[string]any{"initContainerStatuses": []any{map[string]any{"name": "init", "state": map[string]any{"waiting": pull}}}}
 	p.wl.put(seedNS+"kube-system/pods/cilium-abcde", pod)
 	if end := p.once(); end != "defer:waiting_workload_platform" {
 		t.Fatalf("end %s", end)
@@ -323,7 +402,7 @@ func TestWaveGating(t *testing.T) {
 		p.seed.obj(appsPath+"pc-platform-cilium") == nil || p.seed.obj(appsPath+"pc-platform-cert-manager") != nil {
 		t.Fatalf("wave 1 not Synced: %+v", s)
 	}
-	if !strings.Contains(s.Message, "pc-platform-dbaas-pve3") || !strings.Contains(s.Message, "ErrImagePull") || strings.Contains(s.Message, "raw kubelet message") {
+	if !strings.Contains(s.Message, "pc-platform-dbaas-pve3") || !strings.Contains(s.Message, "example/cilium:v1") || !strings.Contains(s.Message, "ErrImagePull") || strings.Contains(s.Message, "raw kubelet message") {
 		t.Errorf("Cilium wait: %s", s.Message)
 	}
 	// Synced and Healthy, but compared against another version: still not this wave's.
@@ -348,7 +427,7 @@ func TestWaveGating(t *testing.T) {
 		p.seed.obj(appsPath+"pc-platform-cert-manager") != nil {
 		t.Fatalf("a node is not Ready: %s %+v", end, p.stage(stageWorkloadPlatform))
 	}
-	if msg := p.stage(stageWorkloadPlatform).Message; !strings.Contains(msg, "ImagePullBackOff") {
+	if msg := p.stage(stageWorkloadPlatform).Message; !strings.Contains(msg, "ImagePullBackOff") || !strings.Contains(msg, "example/cilium:v1") {
 		t.Errorf("node wait: %s", msg)
 	}
 	p.wl.objs["/api/v1/nodes/pc-platform-dbaas-pve3"]["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}

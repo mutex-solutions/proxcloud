@@ -90,6 +90,7 @@ test("the nav links to the page for an admin who reads providers", async ({ page
   await page.getByRole("link", { name: "Managed services", exact: true }).click()
   await expect(page).toHaveURL(/\/platform$/)
   await expect(page.getByRole("list", { name: "Prerequisites" })).toContainText("Managed services are on.")
+  await expect(page.getByRole("list", { name: "Prerequisites" })).toContainText("Public VM images need no GitHub token")
   await expect(page.getByRole("list", { name: "Prerequisites" })).toContainText("The job scheduler is off")
 })
 
@@ -757,6 +758,20 @@ test("without the runner Install is refused and the forms stay", async ({ page }
   await page.getByRole("button", { name: "Install", exact: true }).click()
   await expect(page.getByRole("alert").filter({ hasText: "The run did not start" })).toContainText("Runs need the platform runner")
   await expect(page.getByRole("button", { name: "Save settings" })).toBeEnabled()
+})
+
+test("the images check distinguishes blocked images from versions outside the catalog", async ({ page }) => {
+  await open(page, "draft")
+  await recordCalls(page, {
+    "POST /admin/platform/installations/pi-00000001/preflight": {
+      ok: false, checks: [{ id: "images", status: "fail", message: "Could not read the seed image." }],
+    },
+  })
+  await page.getByRole("button", { name: "Check", exact: true }).click()
+  const todo = page.getByRole("list", { name: "What to do", exact: true })
+  await expect(todo).toContainText("a token cannot override the block")
+  await expect(todo).toContainText("a version missing from the signed catalog")
+  await expect(todo).toContainText("classic GitHub token with read:packages under Integrations")
 })
 
 test("a failed isolation check names the field, links to the provider and runs the sync", async ({ page }) => {

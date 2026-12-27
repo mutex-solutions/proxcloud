@@ -5,9 +5,10 @@ and the Kubernetes node image) and its sandbox images on GitHub Packages. **Syst
 the newest published version of each, next to what your site runs, lets you import a newer VM template, and
 update a sandbox image. Which VM template lines it lists depends on your ProxCloud release.
 
-## Connect GitHub first
+## Connect GitHub (optional)
 
-GitHub limits anonymous API use, so the page works only with your own token.
+Public VM images in the signed catalog need no GitHub token. For private images, built-in versions
+outside the catalog, higher rate limits or sandbox templates, connect GitHub:
 
 1. On GitHub, create a **personal access token (classic)** with just the `read:packages` scope.
    Fine-grained tokens do not work with GitHub Packages.

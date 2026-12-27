@@ -59,12 +59,15 @@ func repoForPackage(pkg string) (string, error) {
 	return Owner + "/" + pkg, nil
 }
 
-// registryToken exchanges the PAT for a pull-scoped registry bearer token (distribution token
-// auth). The realm must be on the registry's own host: the PAT is never sent elsewhere.
-func (c *Client) registryToken(ctx context.Context, challenge string) (string, error) {
+// registryToken requests pull access. For an anonymous read, build the entire
+// request locally; with a PAT, accept only the registry's own challenge realm.
+func (c *Client) registryToken(ctx context.Context, challenge, repo string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.requestTimeout)
 	defer cancel()
 	params := parseChallenge(challenge)
+	if c.token == "" {
+		params = map[string]string{"realm": c.scheme + "://" + c.registry + "/token", "service": DefaultRegistry, "scope": "repository:" + repo + ":pull"}
+	}
 	realm := params["realm"]
 	ru, err := url.Parse(realm)
 	if err != nil || ru.Host != c.registry || (ru.Scheme != c.scheme) {
@@ -85,7 +88,9 @@ func (c *Client) registryToken(ctx context.Context, challenge string) (string, e
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("proxcloud:"+c.token)))
+	if c.token != "" {
+		req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("proxcloud:"+c.token)))
+	}
 	res, err := c.http.Do(req)
 	if err != nil {
 		return "", scrub(err)
@@ -93,7 +98,7 @@ func (c *Client) registryToken(ctx context.Context, challenge string) (string, e
 	defer res.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if res.StatusCode != http.StatusOK {
-		return "", classify(res, body)
+		return "", c.registryError(res, body)
 	}
 	var tok struct {
 		Token       string `json:"token"`
@@ -108,7 +113,28 @@ func (c *Client) registryToken(ctx context.Context, challenge string) (string, e
 	if tok.Token == "" {
 		return "", errors.New("ghcr: empty registry token")
 	}
+	if c.token == "" {
+		if err := CheckPullToken(tok.Token, ""); err != nil {
+			return "", err
+		}
+	}
 	return tok.Token, nil
+}
+
+var errImageNotPublic = lcErr(http.StatusConflict, "image_not_public", "This image is missing or private; for a private image, save a classic GitHub token with read:packages under Integrations.")
+
+func (c *Client) registryError(res *http.Response, body []byte) error {
+	if c.token != "" {
+		return classify(res, body)
+	}
+	err := classify(res, nil)
+	if rate, ok := err.(*RateLimitError); ok {
+		rate.anonymous = true
+		rate.Resource = "" // only fixed text and parsed retry times may reach a job receipt
+	} else if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusNotFound {
+		return errImageNotPublic
+	}
+	return err
 }
 
 // Fixed refusal codes of PullToken (Permanent errors; their messages never carry a token or the PAT).
@@ -344,8 +370,8 @@ func splitParams(s string) []string {
 	return out
 }
 
-// registryDo performs a registry GET with token auth: an unauthenticated try, then (on a 401
-// Bearer challenge) the PAT-backed token exchange. Registry tokens are cached per scope. hc is
+// registryDo performs a registry GET with either an anonymous pull token or
+// the PAT-backed challenge exchange. Registry tokens are cached per scope. hc is
 // c.http (bounded calls) or c.blob (streams).
 func (c *Client) registryDo(ctx context.Context, hc *http.Client, path, accept string) (*http.Response, error) {
 	u := c.scheme + "://" + c.registry + path
@@ -375,13 +401,16 @@ func (c *Client) registryDo(ctx context.Context, hc *http.Client, path, accept s
 		}
 		res.Body.Close()
 	}
-	res, err := send("")
-	if err != nil || res.StatusCode != http.StatusUnauthorized {
-		return res, err
+	var challenge string
+	if c.token != "" {
+		res, err := send("")
+		if err != nil || res.StatusCode != http.StatusUnauthorized {
+			return res, err
+		}
+		challenge = res.Header.Get("WWW-Authenticate")
+		res.Body.Close()
 	}
-	challenge := res.Header.Get("WWW-Authenticate")
-	res.Body.Close()
-	tok, err := c.registryToken(ctx, challenge)
+	tok, err := c.registryToken(ctx, challenge, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -406,6 +435,11 @@ func registryScope(path string) string {
 // GetManifest fetches a manifest BY DIGEST and verifies the bytes hash to that digest (a
 // registry cannot substitute content for an immutable reference).
 func (c *Client) GetManifest(ctx context.Context, pkg, digest string) (*Manifest, []byte, error) {
+	return c.manifest(ctx, pkg, digest, digest)
+}
+
+// A catalog tag proves publication only when it still serves the pinned bytes.
+func (c *Client) manifest(ctx context.Context, pkg, ref, digest string) (*Manifest, []byte, error) {
 	repo, err := repoForPackage(pkg)
 	if err != nil {
 		return nil, nil, err
@@ -416,7 +450,7 @@ func (c *Client) GetManifest(ctx context.Context, pkg, digest string) (*Manifest
 	ctx, cancel := context.WithTimeout(ctx, c.requestTimeout)
 	defer cancel()
 	accept := strings.Join([]string{MediaOCIManifest, MediaOCIIndex, MediaDockerManifest, MediaDockerList}, ", ")
-	res, err := c.registryDo(ctx, c.http, "/v2/"+repo+"/manifests/"+digest, accept)
+	res, err := c.registryDo(ctx, c.http, "/v2/"+repo+"/manifests/"+ref, accept)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -426,10 +460,13 @@ func (c *Client) GetManifest(ctx context.Context, pkg, digest string) (*Manifest
 		return nil, nil, scrub(err)
 	}
 	if res.StatusCode != http.StatusOK {
-		return nil, nil, classify(res, body)
+		return nil, nil, c.registryError(res, body)
 	}
 	if len(body) > maxManifestBytes {
 		return nil, nil, errors.New("ghcr: manifest too large")
+	}
+	if served := res.Header.Get("Docker-Content-Digest"); ref != digest && served != "" && served != digest {
+		return nil, nil, refusal("the published tag no longer points to the requested digest")
 	}
 	sum := sha256.Sum256(body)
 	if "sha256:"+hex.EncodeToString(sum[:]) != digest {
@@ -496,7 +533,7 @@ func (c *Client) OpenBlob(ctx context.Context, pkg, digest string) (io.ReadClose
 		res.Body.Close()
 		timer.Stop()
 		cancel(nil)
-		return nil, classify(res, body)
+		return nil, c.registryError(res, body)
 	}
 	return &stallReader{rc: res.Body, ctx: sctx, cancel: cancel, timer: timer, idle: c.blobIdle}, nil
 }

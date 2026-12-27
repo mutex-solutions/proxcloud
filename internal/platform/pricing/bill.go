@@ -42,6 +42,8 @@ type Bill struct {
 	InvoiceCurrency  string            `json:"invoiceCurrency,omitempty"`
 	BillingProfileID string            `json:"billingProfileId,omitempty"`
 	BillingCycle     *BillBillingCycle `json:"billingCycle,omitempty"`
+	// ResizeRates is set only when opening a bill. An older bill keeps its original caps.
+	ResizeRates bool `json:"resizeRates,omitempty"`
 	// InvoiceNumber is the sequential document number (INV-<YYYY>-<seq>), stamped exactly once
 	// when the bill leaves OPEN; never renumbered.
 	InvoiceNumber string `json:"invoiceNumber,omitempty"`

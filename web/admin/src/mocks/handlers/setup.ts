@@ -68,7 +68,7 @@ function templatesStep(p: Doc, live: boolean) {
   return step("templates", "", [
     { id: "images", state: "todo", message: "No OS image is published: tenants cannot create a server" },
     item("flag", mockSetup.templateFlag, "Template updates are on", "Template updates are off: set PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED=true and restart the API"),
-    item("githubToken", db.integrations.some((i) => i.thirdParty === "GitHub"), "A GitHub token is saved", "No GitHub token is saved (System → Integrations → GitHub): image versions cannot be listed"),
+    { id: "githubToken", state: "done", message: github() ? "A GitHub token is saved" : "Public VM images need no GitHub token" },
     item("smokeNetwork", !!c.templateSmoke?.bridge, "The smoke-test network is set", "No smoke-test network (config.templateSmoke): imported templates cannot be tested"),
   ])
 }

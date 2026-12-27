@@ -53,14 +53,27 @@ test("removing the GitHub integration clears the stale Connected banner inside s
   await warm(page)
   await remove(page, "GitHub", GH_ID)
   await navigate(page, "/system/template-updates")
-  await expect(page.getByText("Configure the GitHub integration")).toBeVisible()
+  await expect(page.getByText("Public VM images need no GitHub token")).toBeVisible()
   await expect(page.getByText(/Connected as/)).toHaveCount(0)
-  await expect(vmTemplatesPanel(page)).toHaveCount(0)
+  await expect(discoveredUbuntu(page)).toBeVisible()
+  await expect(page.getByRole("tab", { name: "Sandbox templates" })).toBeDisabled()
   // The signed catalog can still list the package without the GitHub integration.
   const catalog = page.locator("[data-slot=card]").filter({ hasText: "VM catalog (" })
   await expect(catalog.getByText(`(${UBUNTU_PKG})`, { exact: true })).toBeVisible()
   expect(await calls(page, "GET", STATUS)).toHaveLength(2)
-  expect(await calls(page, "GET", DISCOVERY)).toHaveLength(1)
+  expect(await calls(page, "GET", DISCOVERY)).toHaveLength(2)
+})
+
+test("Template updates explains an upstream withdrawal", async ({ page }) => {
+  await start(page)
+  await recordCalls(page, {
+    [`GET ${DISCOVERY}`]: {
+      providers: [], checkedAt: new Date().toISOString(),
+      vm: [{ line: "os", package: UBUNTU_PKG, variant: "os", installed: [], skipped: [{ tag: "old", reason: "digest_withdrawn_upstream" }] }],
+    },
+  })
+  await navigate(page, "/system/template-updates")
+  await expect(vmTemplatesPanel(page).getByText("The publisher withdrew this image.")).toBeVisible()
 })
 
 test("removing another vendor does not spend a GitHub lookup", async ({ page }) => {

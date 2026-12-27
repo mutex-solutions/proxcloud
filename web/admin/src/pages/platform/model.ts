@@ -905,7 +905,7 @@ const ISOLATION = `${BLOCKED}. Then press Check in step 3: its isolation row run
 // One row of the preflight (POST …/preflight) → what fixes it.
 const CHECK_ACTION: Record<string, string> = {
   object_store_preserved: STORE_ACTION,
-  flags: "Turn the switches on with ./proxcloud-up.sh install --managed-services, and save a GitHub token under Integrations.",
+  flags: "Turn the switches on with ./proxcloud-up.sh install --managed-services.",
   spec: "Correct the settings in step 1 and save.",
   "control-plane-memory": "Set the control plane's memory to 6 GiB or more in step 1 and save. On an installed platform, press Apply this release too, before the upgrade.",
   "kamaji-cpu": "Nothing stops the install or an apply. Before an upgrade, give the group kamaji more machines or more cores in step 1, save, and press Apply this release. More cores replace the machines that run.",
@@ -931,7 +931,7 @@ const CHECK_ACTION: Record<string, string> = {
   "registry-space": "Before the registry is built: choose a smaller size in step 1 and save, or make room on the boot store.",
   "object-store-claims": "The message names a claim or volume in the platform cluster that a store left or that a store's disk could take, or says that the volumes could not be read. Delete one only when nothing needs its data, then press Check. Or switch the stores off in step 1 and save: no run built them yet.",
   "block-volumes": "Nothing stops the install. Do what the message says; the button is on the Proxmox provider's page under Cloud providers. New clusters then get block volumes, and an existing one gets them with Enable block volumes on the Kubernetes provider's page.",
-  images: "A platform image is blocked. For a new installation, install a newer ProxCloud release. An installed platform stays on its release's images: no release changes them yet.",
+  images: "For a blocked image, follow the release advice above; a token cannot override the block. For a private image, a version missing from the signed catalog or a rate limit, save a classic GitHub token with read:packages under Integrations.",
 }
 export const checkAction = (id: string) => CHECK_ACTION[id.split(":")[0]] ?? "Read the message, correct it, then press Check."
 

@@ -237,8 +237,8 @@ feature off. The last lines of `install` (also with `--dry-run`) say what is on.
 - **`--template-updates`** starts the VM template update runner: import of a published OS image as
   a new staged template, smoke test, publish and withdraw, in the operator console under System,
   Template updates. Without it the page lists versions and states, and every action that changes
-  Proxmox answers `409 vm_updates_disabled`. It also needs a GitHub token integration and a Proxmox
-  store with `import` content: [template updates](../../docs/template-updates.md).
+  Proxmox answers `409 vm_updates_disabled`. You need a Proxmox store with `import` content.
+  Public VM images in the signed catalog need no GitHub token: [template updates](../../docs/template-updates.md).
 - **`--scheduler`** starts the timed jobs ([jobs and scheduling](../../docs/jobs-scheduling.md)).
   Without it nothing runs on a timer: resources are synchronised only when an operator starts a
   sync, and no new charge is started. **No project can be deleted without it**: the job that

@@ -93,6 +93,11 @@ func TestCAPMOXImageIsSetBeforeAMachineIsDeleted(t *testing.T) {
 		want := "restarts with this release's image (" + capmoxPin + ", was " + capmoxUpstream + ")"
 		if look > 0 {
 			want = "has not finished its restart (image " + capmoxPin + "): 1 of 1 pods are new"
+		} else {
+			p.seed.put(seedNS+capmoxNamespace+"/pods/"+capmoxDeploy+"-abc", blockedPull(capmoxDeploy+"-abc", nil, capmoxPin, "ImagePullBackOff"))
+		}
+		if look > 0 && !strings.Contains(p.stage(stageCluster).Message, "ImagePullBackOff") {
+			t.Errorf("no pull error: %s", p.stage(stageCluster).Message)
 		}
 		if msg := p.stage(stageCluster).Message; !strings.Contains(msg, "on the seed") || !strings.Contains(msg, want) {
 			t.Fatalf("look %d: %q", look, msg)

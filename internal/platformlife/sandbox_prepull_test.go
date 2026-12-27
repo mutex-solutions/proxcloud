@@ -73,6 +73,15 @@ func blockedSandboxWave(t *testing.T) *platform {
 	return nil
 }
 
+func TestSandboxControllerPullHint(t *testing.T) {
+	p := blockedSandboxWave(t)
+	pod := blockedPull("agent-abc", map[string]any{"app": "agent-sandbox-controller"}, "example/agent:v1", "ImagePullBackOff")
+	p.wl.put(seedNS+"agent-sandbox-system/pods/agent-abc", pod)
+	if end, s := p.once(), p.stage(stageWorkloadPlatform); end != "defer:waiting_workload_platform" || !strings.Contains(s.Message, "example/agent:v1") || !strings.Contains(s.Message, "ImagePullBackOff") {
+		t.Fatalf("%s: %s", end, s.Message)
+	}
+}
+
 func TestSharedSandboxPrepullWait(t *testing.T) {
 	p := blockedSandboxWave(t)
 	ds, pod := pendingPrepull(t, "PodInitializing")

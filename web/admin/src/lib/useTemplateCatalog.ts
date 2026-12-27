@@ -68,8 +68,6 @@ export type CatalogStatus = {
 
 const BASE = "/admin/template-updates"
 
-// The catalog endpoint works without the GitHub integration, so unlike the
-// discovery query it is not gated on the integration being configured.
 export function useTemplateCatalog(refresh: number) {
   return useQuery({
     queryKey: ["tu-catalog", refresh],

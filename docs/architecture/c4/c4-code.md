@@ -993,6 +993,12 @@ sequenceDiagram
   BJ->>BJ: instance and traffic units, rate, bill item
 ```
 
+### Servers from customer disks
+
+`queueFileServer` checks the location’s `server-import` switch, selects a node and commits a `BUILD` row, quota hold and `pve.server.import/v1` job together. Older copy workers do not claim this kind. The request supplies links or file lengths, never storage paths. Links are sealed for the project, provider and migration. The worker applies the image URL checks, including each redirect and dial. Uploads match the pending row and project. Both paths stream to generated import names under the provider upload lock and check virtual sizes before copying.
+
+The same staging worker as below reserves an address before repair, removes temporary files, and hands a repaired guest to its project without an operator action. It promotes the pending row instead of adding a second server. A failed repair records the reason on that row without handing over or billing the VM.
+
 ### Operator disk copies
 
 `project.RunMigrations` claims `pve.migration/v1`. The `pveMigration` record holds the revision, staging identity, source metadata and task receipts. `pve.Staging` checks the pool, VM and disks before each change. `migrationPending` counts the store's remaining bytes and recent copies under the pool and store lock. For UEFI, the first copy task creates the variables disk and records it with the guest disks. When the provider names a repair CD and its SHA-256, `migration_repair_pve.go` verifies it before staging and again before boot. It runs `inspect` and `repair` through the guest agent. The record holds the command intent, process ID and result. `pve.Staging` shuts down the isolated VM and verifies that the CD and its boot settings are gone.
