@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,9 +15,9 @@ import (
 func TestGrant(t *testing.T) {
 	const a = "aaaaaaaaaaaaaaaaaaaaaaaa"
 	const b = "bbbbbbbbbbbbbbbbbbbbbbbb"
-	push := Login{Project: a}
-	pull := Login{Project: a, NoPush: RefusedPush}
-	build := Login{Project: a, Repository: a + "/functions/fn-1"}
+	push := Login{Kind: KindUser, Project: a}
+	pull := Login{Kind: KindUser, Project: a, NoPush: RefusedPush}
+	build := Login{Kind: KindBuild, Project: a, Repository: a + "/functions/fn-1"}
 	for _, c := range []struct {
 		name    string
 		login   Login
@@ -54,7 +55,9 @@ func TestGrant(t *testing.T) {
 		{"a build", build, []string{"repository:" + a + "/functions/fn-1:pull,push"}, a + "/functions/fn-1:pull,push", ""},
 		{"a build elsewhere", build, []string{"repository:" + a + "/functions/fn-2:pull,push"}, "", refusedRepository},
 		{"a build reads elsewhere", build, []string{"repository:" + a + "/app:pull"}, "", refusedRepository},
-		{"a login without a project", Login{}, []string{"repository:/app:pull"}, "", refusedRepository},
+		{"a login without a project", Login{Kind: KindUser}, []string{"repository:/app:pull"}, "", refusedRepository},
+		{"mount from a template", push, []string{"repository:t/" + a + "/abcdef0123456789abcd:pull", "repository:" + a + "/app:push"}, a + "/app:push", ""},
+		{"template push beside a pull", push, []string{"repository:" + a + "/app:pull", "repository:t/" + a + "/abcdef0123456789abcd:push"}, "", refusedRepository},
 		{"a name too long", push, []string{"repository:" + a + "/" + strings.Repeat("x", 231) + ":pull"}, "", refusedRepository},
 	} {
 		access, refused := c.login.Grant(c.scopes)
@@ -67,6 +70,70 @@ func TestGrant(t *testing.T) {
 		}
 		if got = strings.TrimSpace(got); got != c.want || refused != c.refused {
 			t.Errorf("%s: %q refused %q, want %q refused %q", c.name, got, refused, c.want, c.refused)
+		}
+	}
+}
+
+func TestTemplateRepo(t *testing.T) {
+	const id = "abcdef0123456789abcd"
+	long := strings.Repeat("a", 40)
+	for _, c := range []struct {
+		project, name string
+		want          bool
+	}{
+		{"pa", "t/pa/" + id, true}, {"t", "t/t/" + id, true}, {long, "t/" + long + "/" + id, true},
+		{"pa", "t/pab/" + id, false}, {"", "t//" + id, false}, {"pa/pb", "t/pa/pb/" + id, false},
+		{"p-a", "t/p-a/" + id, false}, {long + "a", "t/" + long + "a/" + id, false},
+		{"pa", "pa/t/" + id, false}, {"pa", "t/pa", false}, {"pa", "t/pa/" + id + "/x", false},
+		{"pa", "t/pa/" + id[:19], false}, {"pa", "t/pa/" + id + "0", false},
+		{"pa", "t/pa/" + strings.ToUpper(id), false}, {"pa", "t/pa/" + id[:19] + "g", false},
+		{"pa", "t/pa/" + id + ":tag", false}, {"pa", "t/pa/" + id + "@sha256:x", false},
+	} {
+		if TemplateRepo(c.project, c.name) != c.want {
+			t.Errorf("TemplateRepo(%q, %q): want %v", c.project, c.name, c.want)
+		}
+		if InProject("t", c.name) || InProject("t/"+c.project, c.name) {
+			t.Errorf("%q also passed as an ordinary repository", c.name)
+		}
+	}
+}
+
+func TestGrantRepositoryKinds(t *testing.T) {
+	const app, nested, fn = "pa/app", "pa/t/pb/abcdef0123456789abcd", "pa/functions/fn-1"
+	const one, two, other = "t/pa/abcdef0123456789abcd", "t/pa/00000000000000000000", "t/pb/abcdef0123456789abcd"
+	ordinary := []string{app, nested, fn}
+	for _, c := range []struct {
+		login      Login
+		pull, push []string
+	}{
+		{Login{Kind: KindUser, Project: "pa"}, ordinary, []string{app, nested}},
+		{Login{Kind: KindUser, Project: "pa", NoPush: RefusedPush}, ordinary, nil},
+		{Login{Kind: KindCluster, Project: "pa"}, ordinary, nil},
+		{Login{Kind: KindFunction, Project: "pa"}, ordinary, nil},
+		{Login{Kind: KindSandbox, Project: "pa"}, []string{one, two}, nil},
+		{Login{Kind: KindBuild, Project: "pa", Repository: fn}, []string{fn}, []string{fn}},
+		{Login{Kind: KindBuild, Project: "pa", Repository: app, NoPush: RefusedPush}, []string{app}, nil},
+		{Login{Kind: KindBuild, Project: "pa", Repository: one, NoPush: RefusedPush}, []string{one}, nil},
+		{Login{Kind: KindBuild, Project: "pa", Repository: one}, []string{one}, nil}, // no template pushes yet
+		{Login{Kind: KindBuild, Project: "pa", Repository: other}, nil, nil},
+		{Login{Kind: KindBuild, Project: "pa"}, nil, nil},
+		{Login{Kind: KindUser, Project: "pa", Repository: one}, nil, nil},
+		{Login{Kind: KindUser, Project: "t"}, nil, nil},
+		{Login{Kind: KindPortal, Project: "pa"}, nil, nil}, // the portal is never a login
+		{Login{Kind: "unknown", Project: "pa"}, nil, nil},
+	} {
+		for _, name := range []string{app, nested, fn, "pb/app", one, two, other, one + "/x", "t/pa", "t/pa/app"} {
+			for action, names := range map[string][]string{"pull": c.pull, "push": c.push} {
+				scope := "repository:" + name + ":" + action
+				access, why := c.login.Grant([]string{scope})
+				if slices.Contains(names, name) {
+					if why != "" || len(access) != 1 || access[0].Name != name || !slices.Equal(access[0].Actions, []string{action}) {
+						t.Errorf("%+v: want %s, got %v %q", c.login, scope, access, why)
+					}
+				} else if len(access) != 0 || why == "" {
+					t.Errorf("%+v: want refusal for %s, got %v %q", c.login, scope, access, why)
+				}
+			}
 		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -49,6 +50,10 @@ type Migration struct {
 	ServerID  string          `json:"serverId,omitempty"`
 	CreatedAt time.Time       `json:"createdAt"`
 	UpdatedAt time.Time       `json:"updatedAt"`
+
+	// List only: project and provider status do not change the copy or its revision.
+	ProjectInactive  bool `json:"projectInactive,omitempty"`
+	ProviderDisabled bool `json:"providerDisabled,omitempty"`
 }
 
 type migrationDisk struct {
@@ -243,10 +248,39 @@ func (m *Migration) defaults() {
 func (h *Handler) Migrations(ctx context.Context) ([]Migration, error) {
 	rows := []Migration{}
 	err := h.migrations.Find(ctx, nil, &rows, pgdoc.Sort(pgdoc.Desc("createdAt")))
+	projectEnabled, providerDisabled := map[string]bool{}, map[string]bool{}
 	for i := range rows {
 		rows[i].defaults()
+		if rows[i].State == "ready" {
+			projectEnabled[rows[i].ProjectID] = false
+			providerDisabled[rows[i].ServiceID] = false
+		}
 	}
-	return rows, err
+	if err != nil || len(projectEnabled) == 0 {
+		return rows, err
+	}
+	// Migration operators need not have permission to list projects.
+	var projects []Project
+	filter := pgdoc.M{"_id": pgdoc.M{"$in": slices.Collect(maps.Keys(projectEnabled))}}
+	if err := h.svc.repo.col.Find(ctx, filter, &projects); err != nil {
+		return nil, err
+	}
+	for i := range projects {
+		projectEnabled[projects[i].ID] = projects[i].IsEnabled()
+	}
+	var providers []externalservice.ExternalService
+	filter = pgdoc.M{"_id": pgdoc.M{"$in": slices.Collect(maps.Keys(providerDisabled))}, "status": externalservice.StatusDisabled}
+	if err := h.migrations.DB().C("externalService").Find(ctx, filter, &providers); err != nil {
+		return nil, err
+	}
+	for i := range providers {
+		providerDisabled[providers[i].ID] = true
+	}
+	for i := range rows {
+		rows[i].ProjectInactive = rows[i].State == "ready" && !projectEnabled[rows[i].ProjectID]
+		rows[i].ProviderDisabled = rows[i].State == "ready" && providerDisabled[rows[i].ServiceID]
+	}
+	return rows, nil
 }
 
 func (h *Handler) Migration(ctx context.Context, id string) (*Migration, error) {

@@ -220,7 +220,7 @@ func TestCustomerConsoleAcceptanceDefects(t *testing.T) {
 		repo, _, call := consoleSite(t, f, pgdoc.M{"network": pgdoc.M{
 			"defaultZone": "pc", "cidrPool": "10.100.0.0/16", "zones": pgdoc.M{"pc": pgdoc.M{"kind": "simple"}},
 		}})
-		code, data := call("/cloud", `{"type":"NETWORK","data":{"name":"demo-net"}}`)
+		code, data := call("/cloud", `{"type":"NETWORK","data":{"name":"demo-net","enableDhcp":false}}`)
 		if code != http.StatusOK {
 			t.Fatalf("create network: %d %v (writes %v)", code, data, f.writes)
 		}
@@ -229,11 +229,15 @@ func TestCustomerConsoleAcceptanceDefects(t *testing.T) {
 			t.Fatalf("the network's row: %v, %v", row, err)
 		}
 		net, _ := row.Data["network"].(map[string]any)
+		// Omitting the subnet range does not turn off the zone's DHCP server.
+		if net["dhcp"] != false || net["staticPool"] != false {
+			t.Fatalf("network in a DHCP zone: %v", net)
+		}
 		details, _ := net["subnetDetails"].([]any)
 		if len(details) != 1 {
 			t.Fatalf("subnetDetails: %v", net)
 		}
-		if d, _ := details[0].(map[string]any); d["cidr"] != "10.100.0.0/24" || d["gateway"] != "10.100.0.1" || d["snat"] != true || d["cidr"] != net["cidr"] {
+		if d, _ := details[0].(map[string]any); d["cidr"] != "10.100.0.0/24" || d["gateway"] != "10.100.0.1" || d["snat"] != true || d["cidr"] != net["cidr"] || d["staticPool"] != net["staticPool"] {
 			t.Fatalf("subnet detail %v of network %v", details[0], net)
 		}
 	})

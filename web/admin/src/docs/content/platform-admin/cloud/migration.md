@@ -1,0 +1,44 @@
+# Migration
+
+Use **System > Migration** to copy disks already on a Proxmox import store into a project. Each copy makes one stopped VM. **Go live** hands it to the project. The original files stay on the import store.
+
+You need `admin:service:read` to see the page. To change a copy you also need `admin:service:manage` and `admin:project:update`. The project and network lists use `admin:project:read` and `admin:cloud_resource:read`. If you lack either read permission, enter the corresponding ID instead.
+
+## Before copying
+
+- Keep the original server off. Disable automatic restarts. ProxCloud cannot check the power state of a disk file.
+- Check the disk order and firmware. Put all the files on active import storage that the target node can read. Do not change the files while copying.
+- Plan for **one private network card** on a network without DHCP. The server cannot have a second card or a public address yet. For incoming traffic, check that the site can provide a public load balancer. Outgoing traffic uses the private network's SNAT or the site's router on a VLAN.
+
+### Optional Linux repair
+
+On **System > Cloud providers**, open the Proxmox provider. On **Connection**, find **Migration repair CD** under **Proxmox resources**. Put the CD on the provider's ISO store (`config.isoStorage`, default `local`). In `config.migration`, set `toolISO` to the file name and `toolISOSHA256` to its 64-digit SHA-256 in hex. Save the block. Save `{}` to skip repair for new copies. Existing copies keep their settings. Do not replace the CD while a copy uses it.
+
+If Proxmox does not list the digest, mount the ISO directory read-only on every API worker at `/var/lib/proxcloud/migration/<serviceId>/<node>/<store>`. For shared storage use `shared` in place of the node.
+
+Repair needs Linux, a clean file system, the first disk as boot disk and one network card. It does not support Windows. The CD boots without a network card, inspects the guest, sets the disk driver and network, and disables cloud-init. It does not boot the copied system.
+
+## Make a copy
+
+1. Choose **New copy**, an enabled Proxmox provider and an active project attached to it. Enter the node and target VM disk store.
+2. Choose **BIOS** or **UEFI**. Enter one volume ID per line, such as `files:import/system.qcow2`. Put the boot disk first. Use 1–16 distinct raw, qcow2 or vmdk files, up to 200 GiB each. Do not list an EFI variables disk. UEFI creates one and holds another 1 GiB of quota.
+3. With repair enabled, enter a free IPv4 address in the intended network's static pool, prefix length and gateway. On /28 or larger subnets, the first nine host addresses are reserved. On /29 and /30, any free host address except the gateway works. You may add up to three DNS servers and a lowercase unicast MAC. Leave the MAC blank to generate one. Repair writes the address to the guest but **does not reserve it until Go live**. Changing it requires a new copy.
+4. Choose **Start copy**. The copy holds one server and its disk quota. Open the copy to see completed disks, tasks, guest inspection and the repair result. A guest agent marked `firstBoot` needs access to the guest's package sources on first boot.
+
+## Hand over to the project
+
+Open a `ready` copy and choose **Go live**, or select up to 32 ready copies in the list. If the project is suspended or the provider is disabled, re-enable it and choose **Refresh** first. You can still **Cancel** the copy. Give each server an unused name, an active CPU flavor and a private network on that provider in that project. The flavor sets CPU and memory, not disk size.
+
+The picker checks for a static pool on the subnet that matches the repaired guest's address, prefix and gateway. The address must still be free. Without repair, the default subnet needs a static pool. Configure the assigned address in the guest yourself. A zone with DHCP does not qualify, even if the subnet has no DHCP range. After an upgrade, sync the network inventory if a network is missing.
+
+Clear **Start server** to hand over stopped. Choose **Go live**. Each copy has its own result. A conflict reloads the list: review the latest state and reason before trying again. After a refused start the copy returns to `ready` with the name, flavor and network fixed.
+
+The VM may already be running in `going-live`. Keep the original off. Once `live`, manage the server in its project. You can no longer cancel. To go back, first stop the new server and verify it is off. The original does not contain any writes made on the new server.
+
+## When a copy needs attention
+
+Read the reason and check the task, VM identity, disks and pool in Proxmox. If a start or handover is uncertain, check both pools and keep the original off. A missing task ID can block removal. Do not start another copy while the outcome is unknown.
+
+- **Retry** removes the failed copy and starts a fresh copy. It checks the original file sizes and timestamps and uses the same repair CD digest and network settings. If you re-exported a disk or need different settings, cancel and start a new copy. Retry is only available before a copy has reached `ready`.
+- **Cancel** requests removal of the staged VM, not the source files. Check that another copy exists first. Wait for `cancelled` before reusing the quota or starting over with different settings.
+- After seven days in `attention`, cleanup can cancel unfinished copies without an unresolved task. A copy that reached `ready` does not expire.

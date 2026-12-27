@@ -70,6 +70,8 @@ on("PUT /admin/service/:id", ({ params, opts }) => {
   const body = (opts.body ?? {}) as Doc
   if (body.name != null) svc.name = body.name
   if (body.config) deepMerge((svc.config ??= {}), body.config as Doc)
+  // The API replaces the block. An empty object switches repair off.
+  if (body.config?.migration) svc.config.migration = body.config.migration
   return { data: svc }
 })
 

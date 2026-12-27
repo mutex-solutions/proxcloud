@@ -48,7 +48,11 @@ const (
 	registryFunctionUser = "fn."
 )
 
-var registryTokenRe = regexp.MustCompile(`^` + registryTokenPrefix + `[0-9a-f]{40}$`)
+var (
+	registryTokenRe       = regexp.MustCompile(`^` + registryTokenPrefix + `[0-9a-f]{40}$`)
+	registrySandboxUserRe = regexp.MustCompile(`^sbx-([a-z0-9]{1,40})$`)
+	registryPasswordLen   = len(sandboxproxy.RegistryPassword(nil, ""))
+)
 
 // SetTokenGuard wires the sign-in rules of the organizations (sso.Service.GuardToken) for tokens that act as a member: "" lets him in,
 // else it is why not. nil: the site has no such rules.
@@ -66,8 +70,8 @@ type registryToken struct {
 	Name      string `json:"name"`
 	Hint      string `json:"hint"` // pcr_1234…abcd
 	Push      bool   `json:"push"`
-	// RegistryID is the registry at issue, absent on older tokens and build logins.
-	// Repository, Tag and RefID are a build's: the one repository it may use, the one tag, and the attempt it belongs to.
+	// RegistryID is the registry at issue, absent on older tokens and function builds.
+	// Repository, Tag and RefID are a build's: one repository, one tag (none for a source) and the attempt.
 	// ServiceID, RefID and Namespace are a cluster's: its provider, its external id there, and the namespace that has the
 	// token (registry_cluster.go).
 	RegistryID string     `json:"registryId,omitempty"`
@@ -119,6 +123,11 @@ func (h *Handler) newRegistryToken(ctx context.Context, t *registryToken) (strin
 		if err != nil {
 			return err
 		}
+		if t.templateAttempt() {
+			if err := h.registryTemplates(ctx, &p, es); err != nil {
+				return err
+			}
+		}
 		if t.Kind == registry.KindCluster {
 			_, found, err := h.regTokens.DB().C("cloudResource").FindOneForUpdate(ctx, registryTokenCluster(t), &cloud.CloudResource{})
 			if err != nil {
@@ -147,6 +156,57 @@ func (h *Handler) IssueRegistryToken(ctx context.Context, projectID, repository,
 	}
 	return h.newRegistryToken(ctx, &registryToken{ProjectID: projectID, Kind: registry.KindBuild, Name: attemptID, Push: true,
 		Repository: repository, Tag: tag, RefID: attemptID, ExpiresAt: &expiresAt})
+}
+
+// IssueTemplateRegistryToken is for one source (empty tag, pull only) or the destination of one template attempt.
+// Unlike a function build, both logins must name the registry. No worker requests them yet.
+func (h *Handler) IssueTemplateRegistryToken(ctx context.Context, projectID, registryID, repository, tag string, expiresAt time.Time, attemptID string) (string, error) {
+	t := &registryToken{ProjectID: projectID, RegistryID: registryID, Kind: registry.KindBuild, Name: attemptID, Push: tag != "",
+		Repository: repository, Tag: tag, RefID: attemptID, ExpiresAt: &expiresAt}
+	if !t.validTemplateAttempt() || t.expired(time.Now()) {
+		return "", fmt.Errorf("invalid registry login for template attempt %q", attemptID)
+	}
+	return h.newRegistryToken(ctx, t)
+}
+
+func (t *registryToken) templateAttempt() bool {
+	return t.Kind == registry.KindBuild && (!t.Push || strings.HasPrefix(t.Repository, "t/"))
+}
+
+func (t *registryToken) validTemplateAttempt() bool {
+	if t.RegistryID == "" || t.RefID == "" || t.ExpiresAt == nil {
+		return false
+	}
+	template := registry.TemplateRepo(t.ProjectID, t.Repository)
+	if t.Push {
+		return template && registry.ValidTag(t.Tag)
+	}
+	return t.Tag == "" && (template || registry.InProject(t.ProjectID, t.Repository))
+}
+
+// registryTemplates checks the pair at issue and again for each pass. The registry names the sandbox provider
+// only once its front and meter support templates. A host name or another sandbox at the site is not enough.
+func (h *Handler) registryTemplates(ctx context.Context, p *Project, es *externalservice.ExternalService) error {
+	cfg, _ := es.Config["registry"].(map[string]any)
+	sandboxID, _ := cfg["templateSandboxId"].(string)
+	installation := es.PlatformInstallation()
+	denied := registryDenied("this project has no template registry here")
+	if installation == "" || !p.HasService(sandboxID) {
+		return denied
+	}
+	db := h.regTokens.DB()
+	ok, err := db.C("platformInstallation").Exists(ctx, pgdoc.M{
+		"_id": installation, "status.providers.registry": es.ID, "status.providers.sandbox": sandboxID,
+	})
+	if err == nil && ok {
+		ok, err = db.C("externalService").Exists(ctx, pgdoc.M{
+			"_id": sandboxID, "config.provider": "sandbox", "config.platformInstallationId": installation,
+		})
+	}
+	if err == nil && !ok {
+		return denied
+	}
+	return err
 }
 
 // RevokeRegistryTokens deletes the logins issued for a build attempt.
@@ -462,21 +522,30 @@ func (h *Handler) registryPassFor(r *http.Request, scopes []string) (string, tim
 	begun := time.Now()
 	name, secret, _ := r.BasicAuth()
 	fnID, isFn := strings.CutPrefix(name, registryFunctionUser)
-	isFn = isFn && function.ValidID(fnID)
 	host := r.URL.Query().Get("service")
 
 	var tok registryToken
+	stored := registryTokenRe.MatchString(secret) // any user name goes with a token
 	switch {
-	case registryTokenRe.MatchString(secret) && h.regTokens != nil:
-		isFn = false // any user name goes with a token
+	case stored && h.regTokens != nil:
 		found, err := h.regTokens.Get(ctx, hashSandboxKey(secret), &tok)
 		if err != nil {
 			return "", none, err
 		}
-		if !found || tok.expired(time.Now()) {
+		if !found || tok.expired(time.Now()) || tok.templateAttempt() && !tok.validTemplateAttempt() {
 			return "", none, errRegistryLogin
 		}
-	case isFn && len(secret) == len(sandboxproxy.RegistryPassword(nil, name)) && h.fns != nil:
+		if tok.Kind != registry.KindUser && tok.Kind != registry.KindCluster && tok.Kind != registry.KindBuild {
+			return "", none, errRegistryLogin
+		}
+	case len(secret) == registryPasswordLen:
+		if isFn && function.ValidID(fnID) && h.fns != nil {
+			tok.Kind = registry.KindFunction
+		} else if sb := registrySandboxUserRe.FindStringSubmatch(name); sb != nil && h.regTokens != nil {
+			tok = registryToken{Kind: registry.KindSandbox, ProjectID: sb[1]}
+		} else {
+			return "", none, errRegistryLogin
+		}
 	default:
 		return "", none, errRegistryLogin
 	}
@@ -491,10 +560,10 @@ func (h *Handler) registryPassFor(r *http.Request, scopes []string) (string, tim
 	if err != nil {
 		return "", none, fmt.Errorf("provider %s: %w", es.ID, err)
 	}
-	if isFn {
-		if subtle.ConstantTimeCompare([]byte(secret), []byte(sandboxproxy.RegistryPassword(cfg.PullKey, name))) != 1 {
-			return "", none, errRegistryLogin
-		}
+	if !stored && subtle.ConstantTimeCompare([]byte(secret), []byte(sandboxproxy.RegistryPassword(cfg.PullKey, name))) != 1 {
+		return "", none, errRegistryLogin
+	}
+	if tok.Kind == registry.KindFunction {
 		// The password outlives the function; the record is what says that it is still there.
 		var fn functionDoc
 		found, err := h.fns.Get(ctx, fnID, &fn)
@@ -514,7 +583,12 @@ func (h *Handler) registryPassFor(r *http.Request, scopes []string) (string, tim
 	if !proj.HasService(es.ID) || (tok.RegistryID != "" && tok.RegistryID != es.ID) {
 		return "", none, registryDenied("this project has no container registry")
 	}
-	login := registry.Login{Project: proj.ID, Repository: tok.Repository}
+	if tok.Kind == registry.KindSandbox || tok.templateAttempt() {
+		if err := h.registryTemplates(ctx, proj, es); err != nil {
+			return "", none, err
+		}
+	}
+	login := registry.Login{Kind: tok.Kind, Project: proj.ID, Repository: tok.Repository}
 	switch {
 	case !tok.Push:
 		login.NoPush = registry.RefusedPush
@@ -528,12 +602,12 @@ func (h *Handler) registryPassFor(r *http.Request, scopes []string) (string, tim
 		return "", none, registryDenied(refused)
 	}
 	subject := name
-	if !isFn {
+	if stored {
 		subject = tok.Kind + "." + tok.ID[:12]
 	}
 	pass, expires, err := registry.Sign(cfg.SigningKey, registry.Claims{Subject: subject, Audience: cfg.Host, Access: access,
 		Portal: registry.PortalClaim{Project: proj.ID, Kind: tok.Kind, QuotaBytes: cfg.QuotaBytes, Tag: tok.Tag}}, begun, tok.ExpiresAt)
-	if err == nil && !isFn {
+	if err == nil && stored {
 		touchLastUsed(h.regTokens, tok.ID, tok.LastUsedAt)
 	}
 	return pass, expires, err

@@ -2,6 +2,7 @@ package sandboximport
 
 import (
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -11,8 +12,13 @@ var uploadIDRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,256}$`)
 // authorizedRegistryPath matches registry endpoint suffix grammar after extracting
 // the FULL repository. A nested repository is not a child permission of its prefix.
 func (t GuardTransport) authorizedRegistryPath(r *http.Request) bool {
-	q := r.URL.Query()
-	if r.URL.Path == "/service/token" {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if r.URL.Path == "/service/token" || r.URL.Path == "/token" {
+		// The platform front only takes GET for one repository on its own service.
+		if r.URL.Path == "/token" && (err != nil || r.URL.Host != t.projectRegistryHost || r.Method != http.MethodGet ||
+			len(q["scope"]) != 1 || len(q["service"]) != 1 || q.Get("service") != r.URL.Host) {
+			return false
+		}
 		for k := range q {
 			if k != "scope" && k != "service" && k != "account" && k != "client_id" && k != "offline_token" {
 				return false

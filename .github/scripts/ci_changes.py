@@ -33,7 +33,7 @@ IMAGES = {
     "web-admin": ("web/Dockerfile", "web", "admin", "proxcloud-admin"),
     "sandbox-proxy": ("deploy/sandbox-proxy.Dockerfile", ".", "", "proxcloud-sandbox-proxy"),
     "sandbox-runtime": ("deploy/sandbox-runtime.Dockerfile", ".", "", "proxcloud-sandbox-runtime"),
-    "sandbox-import": ("deploy/sandbox-import.Dockerfile", ".", "", None),
+    "sandbox-import": ("deploy/sandbox-import.Dockerfile", ".", "", "proxcloud-sandbox-import"),
     # Evaluation only: never selected by build.sh/base or published.
     "controlled-base-prototype": ("deploy/templates/base/Dockerfile.controlled", "deploy/templates", "", None),
 }
@@ -75,7 +75,7 @@ RULES = (
     ("docs", r"docs/releases/", ("go_guest",)),
     # Go. The installer job runs too: its script tests read Go sources (images/tests, release policy).
     ("go", r"(cmd|internal|pkg)/|go\.(mod|sum)$", TESTS + GO_IMAGES),
-    ("go", r"cmd/sandbox-import/|internal/sandboximport/|go\.(mod|sum)$", ("sandbox-import",)),
+    ("go", r"cmd/sandbox-import/|internal/sandboximport/|internal/cloud/registry/|go\.(mod|sum)$", ("sandbox-import",)),
     ("go", r"test/", TESTS),
     # deploy/: Go embeds (deploy/embed.go), charts rendered by Go tests, files read by the script tests.
     # The image rows are the COPY sources of each Dockerfile (test_dockerfile_copy_sources_select_their_image
