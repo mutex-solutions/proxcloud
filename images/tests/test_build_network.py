@@ -221,10 +221,10 @@ class BuildTests(unittest.TestCase):
         base = (ROOT / "images/packer/scripts/base.sh").read_text()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for command in ("cloud-init", "apt-get", "df", "rm"):
-                (root / command).symlink_to("/bin/true")
-            (root / "systemctl").symlink_to("/bin/echo")
-            (root / "mkdir").symlink_to("/bin/mkdir")
+            # Scripts, not links: the coreutils of newer Ubuntu are one program that goes by the name it is called with.
+            for command, does in {"cloud-init": ":", "apt-get": ":", "df": ":", "rm": ":", "systemctl": 'echo "$@"', "mkdir": 'exec /bin/mkdir "$@"'}.items():
+                (root / command).write_text("#!/bin/sh\n" + does + "\n")
+                (root / command).chmod(0o755)
             run = subprocess.run(["/bin/sh", "-eu", "-c", base.replace("/etc/", "etc/")],
                                  cwd=root, env={"PATH": tmp}, check=True, capture_output=True, text=True)
             self.assertNotIn("apt-daily", run.stdout)  # No systemctl mask or disable.
