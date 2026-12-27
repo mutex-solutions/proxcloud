@@ -154,6 +154,7 @@
 /api/v1/admin/message-templates/placeholders GET
 /api/v1/admin/message-templates/{id} DELETE GET=get_message_template PUT=update_message_template
 /api/v1/admin/migrations GET POST
+/api/v1/admin/migrations/go-live POST
 /api/v1/admin/migrations/{id} GET
 /api/v1/admin/migrations/{id}/cancel POST
 /api/v1/admin/migrations/{id}/retry POST
