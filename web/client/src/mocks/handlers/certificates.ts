@@ -4,16 +4,17 @@
 //   __mockRecordsRight  the records the customer has to add are there now
 //   __mockCertificates  laid over the certificates in the list, by name
 //   __mockDnsTokens     the tokens that are stored already
+//   __mockDnsProviders  "legacy" has no field rules; "multiple" adds a made-up provider
 //   __mockRenewed       what the page sent with each renewal
 // idle.example.info is in a zone of this project that the domain does not use. Names below example.org need nothing (of quiet.example.org nothing is said), except busy.example.org, whose weekly limit at Let's Encrypt is used; example.net is at Cloudflare;
 // shop-3f9a1c.az1.apps.example.com is the automatic name of a server of the project, and no other name below apps.example.com is; any other domain needs a CNAME. A token with "refused" in it is not taken, one with "readonly" may not write,
 // "wide" sees example.edu as well and "elsewhere" that one alone.
 import { ApiError } from "@/lib/api"
-import { type CertificatePlace, type DnsToken, type LBCertificate, type TodoItem, certificateHosts } from "@/pages/network/certificates"
+import { type CertificatePlace, type DnsProvider, type DnsToken, type LBCertificate, type TodoItem, certificateHosts } from "@/pages/network/certificates"
 import { on } from "../router"
 import { db } from "../db"
 
-const hooks = () => globalThis as { __mockIssuing?: boolean; __mockRecordsRight?: boolean; __mockCertificates?: Record<string, Partial<LBCertificate>>; __mockDnsTokens?: DnsToken[]; __mockRenewed?: object[] }
+const hooks = () => globalThis as { __mockIssuing?: boolean; __mockRecordsRight?: boolean; __mockCertificates?: Record<string, Partial<LBCertificate>>; __mockDnsTokens?: DnsToken[]; __mockDnsProviders?: "multiple" | "guarded" | "legacy"; __mockRenewed?: object[] }
 
 // What each certificate says, and never its key. prj-aurora holds one with months left and one that expires in days.
 type MockCert = Omit<LBCertificate, "usedBy" | "places" | "items" | "generation"> & { reads?: number; woken?: boolean }
@@ -145,10 +146,33 @@ on("POST /project/:pid/certificates/:certId/renew", ({ params, opts }) => {
 })
 
 // --- What the site offers, and how a name is proved ---------------------------
+const cfField = { name: "token", label: "API token", secret: true,
+  help: "A token needs two rights at Cloudflare, for the domain it is for: Zone, DNS, Edit and Zone, Zone, Read. Make it for one domain alone. The Global API Key is not taken: it opens the whole account" }
+const cloudflare: DnsProvider = {
+  id: "cloudflare", name: "Cloudflare", zones: "list", writes: "values", levels: ["certificates", "records"],
+  reach: "The token can change all DNS records in zones where it has DNS Edit permission.", proof: "fake", guide: "#cloudflare",
+  fields: [{ ...cfField, kind: "line", max: 128, pattern: "^[A-Za-z0-9_-]{40,128}$" }],
+}
+const example: DnsProvider = {
+  id: "example", name: "Example DNS", zones: "named", writes: "set", levels: ["certificates"],
+  reach: "This key can delete every domain in the account.", proof: "live 2026-01-02", guide: "#example",
+  fields: [
+    { name: "zone", label: "Zone ID", secret: false, kind: "line", max: 8, pattern: "^[[:lower:]]+$", help: "Use the ID of one zone." },
+    { name: "key", label: "Private key", secret: true, kind: "text", max: 32, help: "Paste both lines of the key." },
+    { name: "region", label: "Region", secret: false, kind: "choice", optional: true, choices: ["east", "west"], help: "" },
+  ],
+}
+function dnsProviders(): DnsProvider[] {
+  switch (hooks().__mockDnsProviders) {
+    case "legacy": return [{ id: "cloudflare", name: "Cloudflare", fields: [cfField] }]
+    case "multiple": return [cloudflare, example]
+    case "guarded": return [cloudflare, { ...example, writes: "guarded-set" }]
+    default: return [cloudflare]
+  }
+}
 on("GET /project/:pid/certificate-options", () => ({
   data: {
-    providers: [{ id: "cloudflare", name: "Cloudflare", fields: [{ name: "token", label: "API token", secret: true,
-      help: "A token needs two rights at Cloudflare, for the domain it is for: Zone, DNS, Edit and Zone, Zone, Read. Make it for one domain alone. The Global API Key is not taken: it opens the whole account" }] }],
+    providers: dnsProviders(),
     ...(hooks().__mockIssuing ? {
       authorities: [{ id: "letsencrypt", name: "Let's Encrypt", public: true }, { id: "test", name: "Test authority", public: false }],
       clusterAnnotation: "proxcloud.io/lb-certificate",
@@ -168,10 +192,13 @@ function certItems(pid: string, names: string[], authority = "letsencrypt"): Tod
     if (host === GIVEN) return names.includes(`*.${host}`) ? { ...item, kind: "dns", state: "CONFLICT", title: `A name this cloud gives is good for itself alone, so there is no certificate for *.${host}. Take that one out` }
       : { ...item, kind: "dns", state: "READY", title: `${host}: nothing to do`, message: "This cloud gave the name to this project, and writes the record itself" }
     if (host.endsWith("example.net") && !hooks().__mockRecordsRight) {
-      return tokensOf(pid).some((t) => t.zones.some((z) => z.name === "example.net" && z.editable))
-        ? { ...item, kind: "dns-token", state: "READY", title: `${host}: nothing to do`, values: alias(host),
-          message: "The portal writes the record with a DNS token. To do without the token, add the CNAME record shown here once. From then on the portal uses the record, and the token can be deleted" }
-        : { ...item, kind: "dns-credential", state: "WAITING", title: `DNS of ${host} is at Cloudflare`, message: "Paste a token once, and the portal proves the name itself" }
+      const token = tokensOf(pid).find((t) => !t.readonly && t.zones.some((z) => z.name === "example.net"))
+      if (!token) return { ...item, kind: "dns-credential", state: "WAITING", title: `No DNS token of this project reaches the domain of ${host}`, message: `Connect it with a token from ${dnsProviders().map((p) => p.name).join(" or ")}.` }
+      const withoutToken = ". To do without the token, add the CNAME record shown here. Once the portal verifies the CNAME, this name no longer needs the token. Delete the token only if no other name or connected zone uses it"
+      if (!token.zones.some((z) => z.editable && z.provedFor === item.id)) return { ...item, kind: "dns-token", state: "WAITING", required: false, values: alias(host),
+        title: `No saved proof that DNS token ${token.name} can write to ${item.id}`, message: "The token sees example.net. The order will try to write this record" + withoutToken }
+      return { ...item, kind: "dns-token", state: "READY", title: `${host}: nothing to do`, values: alias(host),
+        message: "The portal writes the record with a DNS token" + withoutToken }
     }
     if (host === "idle.example.info" && !hooks().__mockRecordsRight) return { ...item, kind: "cname", state: "WAITING", title: "example.info is a DNS zone of this project, but the domain does not use its name servers", values: alias(host),
       message: "Where the domain is registered, set the name servers ns1.example.com in place of ns.example.net. The portal then goes on by itself. Or leave them, and add the record shown here once, where the DNS of the domain is now" }
@@ -190,8 +217,8 @@ on("POST /project/:pid/certificates/check", ({ params, opts }) => {
 // --- DNS tokens ---------------------------------------------------------------
 const dnsTokens: Record<string, (DnsToken & { readonly?: boolean })[]> = {}
 const tokensOf = (pid: string) => (dnsTokens[pid] ??= structuredClone(hooks().__mockDnsTokens ?? []))
-const tokenZones = (token = ""): DnsToken["zones"] => {
-  if (token.includes("refused")) throw new ApiError(400, 400, "Cloudflare refuses this token. A token needs two rights at Cloudflare, for the domain it is for: Zone, DNS, Edit and Zone, Zone, Read")
+const tokenZones = (token: string, provider: string): DnsToken["zones"] => {
+  if (token.includes("refused")) throw new ApiError(400, 400, `${provider} refuses this token`)
   return [...(token.includes("elsewhere") ? [] : ["example.net"]), ...(/wide|elsewhere/.test(token) ? ["example.edu"] : [])].map((name) => ({ name, zoneId: `zone-${name}`, active: true, editable: false }))
 }
 const tokenOf = (pid: string, id: string) => {
@@ -201,24 +228,47 @@ const tokenOf = (pid: string, id: string) => {
 }
 // A copy: the page would take an object it has already for unchanged.
 on("GET /project/:pid/dns-credentials", ({ params }) => ({ data: structuredClone(tokensOf(params.pid)) }))
+// Check the request shape without retaining the credential or returning a field.
+type TokenBody = { provider?: string; fields?: Record<string, string>; token?: string }
+function tokenData(id: string, { fields, token }: TokenBody) {
+  const provider = dnsProviders().find((p) => p.id === id)
+  if (!provider) throw new ApiError(400, 400, "Unknown DNS provider")
+  if (provider.levels) {
+    if (token !== undefined || !fields || Object.keys(fields).some((k) => !provider.fields.some((f) => f.name === k)))
+      throw new ApiError(400, 400, "Invalid DNS credential fields")
+    for (const f of provider.fields) {
+      if (f.optional && !(f.name in fields)) continue
+      if (!fields[f.name] || (f.choices && !f.choices.includes(fields[f.name]))) throw new ApiError(400, 400, `Invalid ${f.label}`)
+    }
+    // The API evaluates Go patterns, including the POSIX class in the example zone ID.
+    if (id === "example" && !/^[a-z]+$/.test(fields.zone)) throw new ApiError(400, 400, "Missing or invalid field: zone")
+    if (id === "cloudflare" && !/^[A-Za-z0-9_-]{40,128}$/.test(fields.token)) throw new ApiError(400, 400, "Invalid field token. This is not a Cloudflare API token")
+    token = id === "example" ? fields.key : fields.token
+  }
+  if (!token || (id === "example" && !token.includes("\n"))) throw new ApiError(400, 400, "Invalid token")
+  return { levels: provider.levels, zones: tokenZones(token, provider.name), readonly: token.includes("readonly") }
+}
 on("POST /project/:pid/dns-credentials", ({ params, opts }) => {
-  const body = opts.body as { name: string; provider: string; token: string }
-  const made = { id: db.nextId("dns"), name: body.name, provider: body.provider, createdAt: inDays(0), checkedAt: inDays(0), zones: tokenZones(body.token), readonly: body.token.includes("readonly") }
+  const body = opts.body as TokenBody & { name: string; provider: string }
+  const made = { id: db.nextId("dns"), name: body.name, provider: body.provider, createdAt: inDays(0), checkedAt: inDays(0), ...tokenData(body.provider, body) }
   tokensOf(params.pid).unshift(made)
   return { data: made }
 })
 on("PUT /project/:pid/dns-credentials/:id", ({ params, opts }) => {
-  const { token } = opts.body as { token: string }
-  return { data: Object.assign(tokenOf(params.pid, params.id), { zones: tokenZones(token), readonly: token.includes("readonly") }) }
+  const t = tokenOf(params.pid, params.id)
+  const body = opts.body as TokenBody
+  if (body.provider) throw new ApiError(400, 400, "Replacement cannot set a provider")
+  return { data: Object.assign(t, tokenData(t.provider, body)) }
 })
 on("POST /project/:pid/dns-credentials/:id/check", ({ params, opts }) => {
   const t = tokenOf(params.pid, params.id)
   const { name } = (opts.body ?? {}) as { name?: string }
-  if (!name) return { data: { ...t, check: { ok: true, message: "Cloudflare accepts this token. Whether it may write is proved for one name at a time" } } }
+  if (!name) return { data: { ...t, check: { ok: true, message: `${dnsProviders().find((p) => p.id === t.provider)?.name ?? t.provider} accepts this token. Whether it may write is proved for one name at a time` } } }
   const zone = t.zones.find((z) => name === z.name || name.endsWith(`.${z.name}`))
   if (!zone || t.readonly) return { data: { ...t, check: { ok: false, zone: zone?.name, message: `This token may not change records of ${zone?.name ?? name}` } } }
   zone.editable = true
-  return { data: { ...t, check: { ok: true, zone: zone.name, record: `_acme-challenge.${name}`, message: `This token may change the records of ${zone.name}` } } }
+  zone.provedFor = `_acme-challenge.${name}`
+  return { data: { ...t, check: { ok: true, zone: zone.name, record: zone.provedFor, message: `Writing proved for ${zone.provedFor}` } } }
 })
 on("DELETE /project/:pid/dns-credentials/:id", ({ params }) => {
   const gone = tokenOf(params.pid, params.id)

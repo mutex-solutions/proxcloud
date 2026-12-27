@@ -1001,8 +1001,9 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
       and beside the count of `dns-lookup`. The console asks every ten seconds while a form is open and something is left to do.
     - An **item** is `id`, `kind` (`dns`, `cname`, `dns-credential`, `dns-token`, `certificate`), `title`, `message`, `values` (`{label, value}`, a
       record to copy), `state` (`READY`, `WAITING` for something, or `CONFLICT`: no waiting helps, take the name out) and `required` (`false`:
-      nothing waits for it). `dns-token`: a DNS token of the project proves the name, and `values`, where the site has a site zone, is the
-      CNAME record that would do it without the token. It is optional, also while `state` is `READY`.
+      nothing waits for it). `dns-token`: the order will use a DNS token of the project. Unless the last write check proved this exact
+      TXT name, the item is `WAITING` with `required: false` and the order can still try. Where the site has a site zone, `values` is
+      the optional CNAME record that would do it without the token, even when `state` is `READY`.
     - **A name is proved** in the first of these ways that is open. All of them are looked at again before each order, renewals too:
       1. A CNAME record at `_acme-challenge.<name>` that leads to the target in `values`. The target is the same at every call, and only for
          this project and this name. A record that leads anywhere else is named in `message` and not followed.
@@ -1074,7 +1075,8 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   - `GET /api/v1/project/{id}/dns-credentials`: a list of `id`, `name`, `provider`, `levels`, `createdAt`, `checkedAt`,
     `problem` (a refused credential is not used until replaced or checked again), `pending`, `leftover` (below) and
     `zones`. Each domain the key **sees** has `name`, `zoneId`, `nameServers`, `active` (the provider serves it) and
-    `editable` with `checkedAt`. The latter records a write check, not permission to edit the whole zone.
+    `editable` with `checkedAt`. When known, `provedFor` names the last TXT record where writing and removal succeeded.
+    This check does not prove permission to edit the whole zone.
   - `POST .../dns-credentials` with `name` (lowercase letters, digits, dashes, at most 32), `provider` and `fields`,
     an object of text values keyed by field name. For example, `{"name":"main","provider":"cloudflare","fields":{"token":"<API token>"}}`.
     Saving reads all visible domains (`list`) or the one zone specified in the fields (`named`). It writes no test record.

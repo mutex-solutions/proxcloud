@@ -233,7 +233,7 @@ export default function CertificatesPage() {
               : `${hasContent(c) ? `The certificate in use of ${c.name} still serves. The next one waits for this.` : `Certificate ${c.name} is not ready.`} The portal looks again by itself, also when this page is closed.`}
           </p>
           <TodoItems items={openItems(c.items)} extra={(item) => issues && (
-            <TokenWay item={item} provider={options?.providers?.[0]} hosts={certificateHosts(askedNames(c) ?? [])} onDone={invalidate} />
+            <TokenWay item={item} providers={options?.providers} hosts={certificateHosts(askedNames(c) ?? [])} onDone={invalidate} />
           )} />
         </section>
       ))}
