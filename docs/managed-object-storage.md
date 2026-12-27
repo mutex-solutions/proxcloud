@@ -387,6 +387,8 @@ host storage.
   slashes are normalised by the store. A chunked upload is taken only with a declared size, which the store
   enforces ([the chart's README](../deploy/charts/proxcloud-services-gateway/README.md#chunked-uploads)). From chart
   0.3.2 a refusal is an S3 error with a message; before, it was an HTML page.
+  From chart 0.4.2, if the store sends no bytes for 12 s on a single-object GET or HEAD, the gateway tries once more
+  with the usual 60 s timeout, without shortening the time allowed for pauses in a download.
 - **Quota is fail-open** for a short window after a bucket is created and is not a billing guarantee.
 - **Settings cannot change on a built pair** except the certificate source and `pagesWithoutCookies`; the two claims cannot be enlarged.
   Invalid claim settings an earlier release stored stop new applies at validation ([Upgrade](#upgrade)).
@@ -420,11 +422,12 @@ none.
   and apply. In `v0.16.0` this could not be undone.
 - **Upgrades with the store on**: the BOM moves the RustFS chart/image and the gateway chart like any other
   pinned chart; the store rolls in place, one deployment per store, its data claim kept (`helm.sh/resource-policy:
-  keep`). Most moves of the gateway chart replace its two pods one after the other, with the address, the
-  certificate and the stores unchanged. New requests go to the pod that serves. A pod of gateway chart 0.3.3 or later finishes
-  the transfers it holds for up to 295 seconds, one of an older chart for 30; what runs longer is cut, and the client repeats
-  it. From 0.3.3 to 0.4.0 no pod is replaced: the two render the same. 0.4.1, which no BOM pins yet, has a newer image and will
-  replace them. The image comes with the chart, so an update of the portal alone replaces no pod.
+  keep`). From gateway chart 0.3.3 to 0.4.0 no gateway pod is replaced: the two render the same. The BOM now pins
+  0.4.2, with a newer image and the second try on an unanswered read. From either chart it replaces the two gateway
+  pods one after the other. New requests can fail for some seconds. A pod of chart 0.3.3 or later finishes the transfers
+  it holds for up to 295 seconds, one of an older chart for 30; what runs longer is cut, and the client repeats it.
+  From 0.18.0-rc.1 or 0.18.0 the stores keep running. From 0.17.1 both [restart first](managed-services.md#what-stops-and-for-how-long)
+  for their temporary files. An update of the portal alone replaces no pod.
   An upgrade never moves the certificates or re-creates the claims; a mode change is its own apply. A
   second-major RustFS on-disk change would need a step down path its release notes state; read them before moving
   the pin.
@@ -450,12 +453,22 @@ none.
   Without it the server refuses the Remove. **`v0.16.0` does not refuse a Remove of a completed pair**: it deletes both
   stores' disks without asking. Upgrade the portal before you use Remove on such a site. A Remove that `v0.16.0`
   started and the new portal resumes stops with `object_store_preserved`; what it already deleted is gone.
+  After a Remove and a new install, the store does not know the S3 users of projects from before: a bucket create
+  answers `409` and asks you to rotate the project's S3 credentials, which makes the user again.
 - **Switching off** without a Remove is an API step: a save with `deleteData: "delete the data"` turns the block to
-  `{"enabled": false}`, and an apply with the same approval deletes the store Applications and the recorded volumes.
+  `{"enabled": false}`, and an apply with the same approval disables the object storage provider and deletes the store
+  Applications and the recorded volumes. From then on the portal makes no bucket there (`409`); a program that has a
+  project's S3 keys can write until the store itself is gone.
   Object storage cannot be enabled again on that platform.
-- **Buckets stay on the bills after a switch-off or a Remove**, with the last size that was read, because the portal cannot tell a store that
-  is gone from one that does not answer. Let the customers delete their buckets before, or set the price of the rule for object storage to
-  `0` right after. After a Remove the same holds for the images of the [container registry](managed-services.md#container-registry).
+- **From v0.18.1 the bills end with the data.** When the Remove succeeds or the apply deletes the volumes, every project stops
+  paying for its buckets. The hour in which that happens is the last one billed, and a project that is attached to the
+  provider can be deleted. A run that failed or was cancelled before that ends nothing, although the console no longer offers
+  the store to the customers: start it again. A store that does not answer is billed on, at the sizes read last
+  ([What a Remove ends](managed-services.md#what-a-remove-ends)).
+- **Earlier releases kept billing for deleted buckets and registry images** at the last size read. If you switched off the stores
+  and the platform still runs, leave them off. Start another apply over the API with `{"kind":"apply","deleteData":"delete the data"}`.
+  If you removed the platform, the old keys are gone. Confirm which disabled providers lost their data before installing
+  again ([steps for a removed platform](managed-services.md#what-a-remove-ends)).
 - **Sites that used the installer's object store** are a different path: the installer pins its own RustFS VM
   (`45-object-store.yml`, 1.0.4); the platform's store is a separate instance and does not adopt it.
 

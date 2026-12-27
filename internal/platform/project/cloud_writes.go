@@ -106,7 +106,7 @@ func errNotAttached(id string) error {
 // tenantWriteService builds the bucket WriteService for a ceph-s3 provider — the
 // only kind that still writes through this seam (proxmox/kamaji/dbaas fork before
 // reaching it).
-func (h *Handler) tenantWriteService(ctx context.Context, w http.ResponseWriter, p *Project, svcID string) (*providers.WriteService, string, bool) {
+func (h *Handler) tenantWriteService(ctx context.Context, w http.ResponseWriter, p *Project, svcID string, create bool) (*providers.WriteService, string, bool) {
 	es, err := h.esSvc.Get(ctx, svcID)
 	if err != nil || es == nil {
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "cloud service not available")
@@ -120,12 +120,28 @@ func (h *Handler) tenantWriteService(ctx context.Context, w http.ResponseWriter,
 		h.fail(w, httpx.BadRequest("Resource writes are not supported on this provider"))
 		return nil, "", false
 	}
+	// The provider is off, or a run is about to delete the store: what is there can be read and deleted, and nothing is added.
+	if create && es.IsDisabled() {
+		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "Object storage is switched off at this location, so no bucket can be created there"))
+		return nil, "", false
+	}
 	cc, err := h.cephClientForProject(ctx, es, p, region)
 	if err != nil {
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "cloud client not ready")
 		return nil, "", false
 	}
-	return providers.NewWriteService(cc, h.cloud), region, true
+	ws := providers.NewWriteService(cc, h.cloud)
+	ws.LockProvider = func(ctx context.Context) error {
+		current, err := h.esSvc.LockBillingProvider(ctx, es)
+		if err != nil {
+			return err
+		}
+		if !current {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, "Object storage changed during bucket creation. Check the bucket list before trying again")
+		}
+		return nil
+	}
+	return ws, region, true
 }
 
 // failWebsite maps the static-website surface's errors: asking a non-S3 bucket for a website is a
@@ -449,6 +465,23 @@ func (c *createRecorder) Failed(err error) { c.err = err }
 // it only a create that worked leaves a trace, and an operator cannot see that a tenant was turned away, nor why. body
 // is the request, read for the type and the name alone (the rest may hold secrets). errorMessage is what the tenant
 // was answered; internalReason is the backend's own error, which only an operator's query returns (audit.Filter).
+// bucketCreateConflict is the 409 answer for the object-store errors a bucket create can hand back to the caller.
+// ErrStoreUserMissing means the store was installed again and does not know the project's S3 user until its
+// credentials are rotated.
+func bucketCreateConflict(err error) *httpx.HTTPError {
+	switch {
+	case errors.Is(err, client.ErrBucketNameTaken):
+		return httpx.NewError(http.StatusConflict, http.StatusConflict,
+			"Bucket name is already taken — S3 bucket names are globally unique")
+	case errors.Is(err, client.ErrStoreUserMissing):
+		return httpx.NewError(http.StatusConflict, http.StatusConflict,
+			"The object store does not know this project's S3 user, for example because it was installed again. Rotate the S3 credentials of this project, then try again")
+	case errors.Is(err, client.ErrProjectQuotaExceeded):
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, err.Error())
+	}
+	return nil
+}
+
 func (h *Handler) cloudCreateFailed(u *user.User, p *Project, rec *createRecorder, body []byte) {
 	status := rec.Status()
 	if status < http.StatusBadRequest {
@@ -652,7 +685,7 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 		h.pveCreate(w, r, u, proj, es, req.Type, req.Data)
 		return
 	}
-	ws, region, ok := h.tenantWriteService(r.Context(), w, proj, svcID)
+	ws, region, ok := h.tenantWriteService(r.Context(), w, proj, svcID, true)
 	if !ok {
 		return
 	}
@@ -678,13 +711,8 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// The ceph-s3 bucket namespace is GLOBAL (no RGW tenants — see client.ObjectStoreConfig), so a name may
 		// already be owned by this or another project. That is a client-correctable conflict, not a 500.
-		if errors.Is(err, client.ErrBucketNameTaken) {
-			h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict,
-				"Bucket name is already taken — S3 bucket names are globally unique"))
-			return
-		}
-		if errors.Is(err, client.ErrProjectQuotaExceeded) {
-			h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, err.Error()))
+		if herr := bucketCreateConflict(err); herr != nil {
+			h.fail(w, herr)
 			return
 		}
 		if errors.Is(err, client.ErrObjectStoreBusy) {
@@ -891,7 +919,7 @@ func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 			httpx.Accepted(w)
 			return
 		}
-		ws, _, ok := h.tenantWriteService(r.Context(), w, proj, svcID)
+		ws, _, ok := h.tenantWriteService(r.Context(), w, proj, svcID, false)
 		if !ok {
 			return
 		}
@@ -1561,19 +1589,23 @@ func (h *Handler) refreshBucketCache(ctx context.Context, cc *client.Client, cr 
 	if cr == nil {
 		return
 	}
+	// An upload may have taken a long time. Keep changes made during it, but never
+	// let a count saved after this read began certify an earlier size.
+	before, err := h.cloud.FindByID(ctx, cr.ID)
+	if err != nil || before == nil || before.ProjectID != cr.ProjectID || before.ServiceID != cr.ServiceID || before.ExternalID != cr.ExternalID {
+		return
+	}
 	b, err := cc.GetBucket(ctx, cr.ExternalID)
 	if err != nil || b == nil {
 		return
 	}
-	h.storeBucket(ctx, cr, b)
-}
-
-// storeBucket writes the bucket as read just now over its row as it is now, and not over the one the caller read: an
-// upload can last long, and a sync or another request may have recorded a size since.
-func (h *Handler) storeBucket(ctx context.Context, cr *cloud.CloudResource, fresh map[string]any) {
-	cr.Data = fresh
-	if saved, err := h.cloud.Upsert(ctx, cr, client.KeepLastUsage); err == nil {
-		*cr = *saved
+	client.KeepLastUsage(before.Data, b)
+	next := *before
+	next.Data = b
+	if saved, err := h.cloud.UpdateIfUnchanged(ctx, before, &next); err == nil && saved {
+		*cr = next
+	} else if latest, err := h.cloud.FindByID(ctx, cr.ID); err == nil && latest != nil && latest.ProjectID == cr.ProjectID {
+		*cr = *latest
 	}
 }
 

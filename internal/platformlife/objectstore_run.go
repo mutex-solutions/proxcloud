@@ -375,6 +375,11 @@ func StoreFencePolicy(namespace, storeComponent, gatewayNamespace string, adminS
 	}
 }
 
+// storeAddresses are where the provider of the tenant store finds it: the S3 path of the gateway and its admin port.
+func storeAddresses(host string) (s3, admin string) {
+	return "https://" + host, fmt.Sprintf("https://%s:%d", host, storeAdminTenantPort)
+}
+
 // ObjectStoreProviderBody is the POST /admin/service body the register stage creates or adopts for a managed store:
 // a rustfs object-store provider named "<Name> Object Storage", pointing at the gateway's published endpoint for the
 // tenant store and at the internal store's Service for the admin API, with the root credential of the tenant store in
@@ -388,8 +393,7 @@ func ObjectStoreProviderBody(b *BOM, in RenderInput, store *ObjectStoreSpec, adm
 	// Both endpoints are the gateway over TLS: the S3 path on port 443 and the admin API on the tenant admin port
 	// 9443, reached with the tenant root key from the admin sources only. The portal verifies the gateway certificate;
 	// a non-public CA goes in config.caCert.
-	endpoint := "https://" + store.Host
-	adminURL := fmt.Sprintf("https://%s:%d", store.Host, storeAdminTenantPort)
+	endpoint, adminURL := storeAddresses(store.Host)
 	cfg := map[string]any{
 		"provider": "rustfs", "region": storeRegion, "regions": map[string]any{region: map[string]any{}},
 		"services":   map[string]any{"object-store": map[string]any{region: true}},

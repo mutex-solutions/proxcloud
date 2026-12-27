@@ -905,6 +905,93 @@ func TestBothKindsOfZonesAreCountedUnderOneLock(t *testing.T) {
 	}
 }
 
+// Start a quota check after the proof is consumed but before PowerDNS answers.
+func createWhileCounting(t *testing.T, f *dnsFixture, id string, refuse bool) (func(), <-chan int) {
+	t.Helper()
+	reached, release := make(chan struct{}), make(chan struct{})
+	original := f.server.Config.Handler
+	f.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			close(reached)
+			<-release
+			if refuse {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				return
+			}
+		}
+		original.ServeHTTP(w, r)
+	})
+	done := make(chan int, 1)
+	go func() { code, _ := f.create("p1", "dns", "late.example.com", id); done <- code }()
+	defer close(release)
+	select {
+	case <-reached:
+	case code := <-done:
+		t.Fatalf("create returned %d before the PowerDNS request", code)
+	}
+	return holdLock(t, f.db, "dns-zones:p1"), done
+}
+
+// A quota check that read the rows before the insert must still see the open proof.
+func TestACreatedZoneIsCountedWhileItGetsItsRow(t *testing.T) {
+	f, id, _ := nearlyFull(t)
+	free, done := createWhileCounting(t, f, id, false)
+	lockWaits(t, f.db, "proof cleanup waits for the zones lock", 1)
+	if n, err := f.db.C("cloudResource").Count(t.Context(), pgdoc.M{"projectId": "p1", "externalId": "late.example.com."}); err != nil || n != 1 {
+		t.Errorf("expected the committed row while the lock was held: %d, %v", n, err)
+	}
+	if n, err := f.db.C("dns_ownership").Count(t.Context(), pgdoc.M{"_id": id, "unconfirmedAt": pgdoc.M{"$exists": true}}); err != nil || n != 1 {
+		t.Errorf("the reservation ended while the lock was held: %d, %v", n, err)
+	}
+	free()
+	if code := <-done; code != http.StatusOK {
+		t.Errorf("create: %d", code)
+	}
+	if n, err := f.db.C("dns_ownership").Count(t.Context(), pgdoc.M{"_id": id, "unconfirmedAt": pgdoc.M{"$exists": true}}); err != nil || n != 0 {
+		t.Errorf("the reservation stayed open: %d, %v", n, err)
+	}
+}
+
+func TestARefusedCreateSettlesUnderTheZonesLock(t *testing.T) {
+	f, id, _ := nearlyFull(t)
+	free, done := createWhileCounting(t, f, id, true)
+	lockWaits(t, f.db, "a refused create waits for the zones lock", 1)
+	if n, err := f.db.C("dns_ownership").Count(t.Context(), pgdoc.M{"_id": id, "unconfirmedAt": pgdoc.M{"$exists": true}}); err != nil || n != 1 {
+		t.Errorf("the reservation ended while the lock was held: %d, %v", n, err)
+	}
+	free()
+	if code := <-done; code != http.StatusConflict {
+		t.Errorf("create: %d, want 409", code)
+	}
+	if n, err := f.db.C("dns_ownership").Count(t.Context(), pgdoc.M{"_id": id, "unconfirmedAt": pgdoc.M{"$exists": true}}); err != nil || n != 0 {
+		t.Errorf("the reservation stayed open: %d, %v", n, err)
+	}
+}
+
+// Never release the lock to the create. Only proof cleanup may time out, not the row insert.
+func TestACreatedZoneStaysWhenItsProofCannotBeSettled(t *testing.T) {
+	f, id, connect := nearlyFull(t)
+	free, done := createWhileCounting(t, f, id, false)
+	code := <-done
+	free()
+	n, err := f.db.C("cloudResource").Count(t.Context(), pgdoc.M{"projectId": "p1", "externalId": "late.example.com."})
+	if code != http.StatusOK || err != nil || n != 1 {
+		t.Fatalf("create: %d; %d rows, %v", code, n, err)
+	}
+	if n, err := f.db.C("dns_ownership").Count(t.Context(), pgdoc.M{"_id": id, "unconfirmedAt": pgdoc.M{"$exists": true}}); err != nil || n != 1 {
+		t.Fatalf("the open reservation: %d, %v", n, err)
+	}
+	if code := connect(); code != http.StatusConflict {
+		t.Errorf("zone 51: %d", code)
+	}
+	if _, err := f.db.C("cloudResource").DeleteByID(t.Context(), "z0"); err != nil {
+		t.Fatal(err)
+	}
+	if code := connect(); code != http.StatusOK {
+		t.Errorf("zone 50 with both a row and an open proof for the same zone: %d", code)
+	}
+}
+
 // The last place of the limit goes to one of two, a zone on PowerDNS or one at Cloudflare, whoever stores first.
 func TestTheLastZoneGoesToOneOfTwo(t *testing.T) {
 	for _, first := range []string{"Cloudflare", "PowerDNS"} {

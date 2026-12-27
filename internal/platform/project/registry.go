@@ -180,7 +180,8 @@ func (h *Handler) registryGet(w http.ResponseWriter, r *http.Request) {
 // SyncRegistryUsage reads from each container registry what every project has stored there into the projects' REGISTRY
 // rows (scheduled every 5 minutes, as often as the registry measures itself). A read that fails changes nothing: the page
 // and the bill go on with the last value. The same run finishes the deletes that the registry failed on (registryCleanup),
-// and takes the tags of failed and forgotten deployments away (releasePins).
+// and takes the tags of failed and forgotten deployments away (releasePins). A registry whose images a Remove deleted is
+// not asked: its rows, and the deletes that were left, ended with the Remove.
 func (h *Handler) SyncRegistryUsage(ctx context.Context) {
 	services, err := h.esSvc.ListByType(ctx, externalservice.TypeCloud)
 	if err != nil {
@@ -189,6 +190,9 @@ func (h *Handler) SyncRegistryUsage(ctx context.Context) {
 	}
 	for i := range services {
 		if es := &services[i]; es.IsRegistry() { // a disabled one too: what is stored stays stored
+			if _, gone := es.DataGoneSince(); gone {
+				continue
+			}
 			if err := h.syncRegistryUsage(ctx, es); err != nil {
 				slog.Error("registry usage: the last values stay", "serviceId", es.ID, "err", err)
 			}
@@ -237,6 +241,9 @@ func (h *Handler) syncRegistryUsage(ctx context.Context, es *externalservice.Ext
 	for i := range rows { // a project that the answer leaves out has nothing stored any more
 		known[rows[i].ProjectID] = true
 		errs = append(errs, db.WithTx(ctx, func(ctx context.Context) error {
+			if current, err := h.esSvc.LockBillingProvider(ctx, es); err != nil || !current {
+				return err
+			}
 			var row cloud.CloudResource
 			if found, err := db.C("cloudResource").GetForUpdate(ctx, rows[i].ID, &row); err != nil || !found {
 				return err
@@ -267,6 +274,9 @@ func (h *Handler) newRegistryRow(ctx context.Context, es *externalservice.Extern
 		var p Project
 		found, err := db.C("project").GetForUpdate(ctx, projectID, &p)
 		if err != nil || !found || !p.HasService(es.ID) || p.Status == StatusDeleteInProgress || p.Status == StatusDeleted {
+			return err
+		}
+		if current, err := h.esSvc.LockBillingProvider(ctx, es); err != nil || !current {
 			return err
 		}
 		data, at := first()

@@ -204,7 +204,7 @@ func TestPlatformSandboxProviderRows(t *testing.T) {
 	if err := repo.ReplaceDoc(ctx, "externalService", id, row); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.PlatformDisable(ctx, "pi-1"); err != nil {
+	if _, err := h.PlatformDisable(ctx, &platformlife.Installation{ID: "pi-1"}, &platformlife.Secrets{SeedKubeconfig: &platformlife.SeedKubeconfig{}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.PlatformRegister(ctx, body("portal-kubeconfig-three-0123456789")); err != nil {

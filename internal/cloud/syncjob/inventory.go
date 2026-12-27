@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/providers"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
@@ -48,6 +49,7 @@ func inventoryFailed(ctx context.Context, serviceID, projectID string) bool {
 type runAnswersKey struct{}
 
 func withRunAnswers(ctx context.Context) context.Context {
+	ctx = providers.WithBucketSync(ctx)
 	ctx = context.WithValue(ctx, runZonesKey{}, map[string]*zoneList{})
 	return context.WithValue(ctx, runAnswersKey{}, map[string]bool{})
 }

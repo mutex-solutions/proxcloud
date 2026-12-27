@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -32,18 +33,24 @@ import (
 
 // The services sync reads the store a managed-services run registers: its signing region is us-east-1 and its switch sits
 // under the site's region key. Nobody opens the bucket in the portal here. A store that is switched off is not read, and a
-// Ceph-like row with one key for both is read as before.
+// Ceph-like row with one key for both is read as before. After a restart of the store its last count from before is no size.
 func TestServicesSyncReadsManagedObjectStore(t *testing.T) {
 	const gib = 1 << 30
 	ctx := t.Context()
-	var size atomic.Int64
+	var size, started, counted atomic.Int64 // started: the store says since when it runs, and when it counted the size
 	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch strings.TrimPrefix(r.URL.Path, "/rustfs/admin/v3/") {
 		case "info-canned-policy":
 			// "gone" was deleted past the portal: its name stays in the policy, and the sync does not write it.
 			fmt.Fprint(w, `{"policy":{"Statement":[{"Effect":"Allow","Action":["s3:*"],"Resource":["arn:aws:s3:::gone","arn:aws:s3:::photos","arn:aws:s3:::photos/*"]}]}}`)
 		case "datausageinfo":
-			fmt.Fprintf(w, `{"buckets_usage":{"photos":{"size":%d,"objects_count":7}}}`, size.Load())
+			from := ""
+			if at := counted.Load(); at > 0 {
+				from = fmt.Sprintf(`,"usage_value_state":"certified","usage_certification":{"certified_at":{"secs_since_epoch":%d}}`, at)
+			}
+			fmt.Fprintf(w, `{"buckets_usage":{"photos":{"size":%d,"objects_count":7%s}}}`, size.Load(), from)
+		case "info":
+			fmt.Fprintf(w, `{"info":{"servers":[{"state":"online","uptime":%d}]}}`, time.Now().Unix()-started.Load())
 		case "quota/photos":
 			fmt.Fprint(w, `{"quota":null}`)
 		case "quota/gone":
@@ -89,6 +96,9 @@ func TestServicesSyncReadsManagedObjectStore(t *testing.T) {
 		if err != nil || row == nil {
 			t.Fatalf("%s: read the bucket's row: %v", what, err)
 		}
+		if row.CreatedAt == nil {
+			t.Errorf("%s: sync did not repair the old row's missing creation date", what)
+		}
 		if got, _ := row.Data["sizeInBytes"].(float64); got != float64(want) || row.Region != "us-east-1" {
 			t.Errorf("%s: %v bytes in region %q, want %d in us-east-1", what, row.Data["sizeInBytes"], row.Region, want)
 		}
@@ -120,6 +130,13 @@ func TestServicesSyncReadsManagedObjectStore(t *testing.T) {
 	if got := firstPast(); !reflect.DeepEqual(got, since) {
 		t.Errorf("pastUsage starts with %v, want %v", got, since)
 	}
+	now := time.Now().Unix()
+	started.Store(now - 600)
+	counted.Store(now - 3600)
+	syncTo("the store restarted and has not counted again", 20*gib, 9*gib)
+	counted.Store(now - 60)
+	syncTo("counted again", 10*gib, 10*gib)
+	syncTo("counted after a delete", 9*gib, 9*gib)
 
 	h := project.NewHandler(project.NewService(project.NewRepo(db), org.NewRepo(db), billing.NewRepo(db), user.NewRepo(db), nil),
 		project.NewPolicy(org.NewPolicy(org.NewRepo(db))), org.NewService(org.NewRepo(db), billing.NewRepo(db), nil), user.NewRepo(db),
@@ -152,4 +169,86 @@ func TestServicesSyncReadsManagedObjectStore(t *testing.T) {
 	configure(pgdoc.M{"status": body["status"]})
 	configure(pgdoc.M{"config.services": pgdoc.M{"object-store": pgdoc.M{"us-east-1": false}}})
 	syncTo("one key for both, switched off", 20*gib, 12*gib)
+}
+
+// /datausageinfo is store-wide. Never pair a later project's new read with an old start time,
+// or use a count recorded after the shared read to approve it.
+func TestRustFSOneSnapshotPerSync(t *testing.T) {
+	ctx, db := t.Context(), freshPG(t)
+	repo := cloud.NewRepo(db)
+	now := time.Now().UTC()
+	// Two projects share a provider. A third reaches the same store through another provider.
+	names := []string{"first", "second", "third"}
+	for _, name := range names {
+		serviceID := "s3"
+		if name == "third" {
+			serviceID = "alias"
+		}
+		mustInsert(t, db, "project", pgdoc.M{"_id": name, "status": project.StatusEnabled,
+			"services": []pgdoc.M{{"serviceId": serviceID, "provider": "rustfs", "region": "us-east-1"}}})
+		mustInsert(t, db, "cloudResource", pgdoc.M{"_id": name, "projectId": name, "serviceId": serviceID, "type": cloud.TypeBucket, "externalId": name,
+			"createdAt": now, "data": pgdoc.M{"bucketName": name, "sizeInBytes": 0, "usageCountedAt": now.Unix() - 3600}})
+	}
+	var pass, snapshots, starts, quotas atomic.Int32
+	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Date", now.Format(http.TimeFormat))
+		switch strings.TrimPrefix(r.URL.Path, "/rustfs/admin/v3/") {
+		case "info-canned-policy":
+			for _, name := range names {
+				if strings.HasSuffix(r.URL.Query().Get("name"), name) {
+					fmt.Fprintf(w, `{"policy":{"Statement":[{"Effect":"Allow","Action":["s3:*"],"Resource":["arn:aws:s3:::%s"]}]}}`, name)
+					return
+				}
+			}
+			t.Error("unknown project")
+		case "datausageinfo":
+			snapshots.Add(1)
+			fmt.Fprint(w, `{"buckets_usage":{"first":{"size":30,"usage_value_state":"observed"},"second":{"size":40,"usage_value_state":"observed"},"third":{"size":50,"usage_value_state":"observed"}}}`)
+		case "info":
+			if starts.Add(1) == 1 && pass.Load() == 1 {
+				for _, name := range names {
+					// A concurrent refresh, without changing updatedAt, for all three projects.
+					if _, err := db.C("cloudResource").SetByID(ctx, name, pgdoc.M{"data.sizeInBytes": 10, "data.usageCountedAt": now.Unix() - 60}, nil); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			if pass.Load() == 2 {
+				<-r.Context().Done()
+				return
+			}
+			fmt.Fprint(w, `{"info":{"servers":[{"state":"online","uptime":600}]}}`)
+		case "quota/first", "quota/second", "quota/third":
+			quotas.Add(1)
+			fmt.Fprint(w, `{"quota":null}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	}))
+	t.Cleanup(store.Close)
+	enc := textcrypt.New("test-key")
+	body := platformlife.ObjectStoreProviderBody(nil, platformlife.RenderInput{ID: "pi-1", Name: "Store", Region: "sg1"},
+		&platformlife.ObjectStoreSpec{Host: "s3.example.test"}, "root", "root-secret")
+	cfg := body["config"].(map[string]any)
+	cfg["adminApiUrl"] = store.URL
+	for _, id := range []string{"s3", "alias"} {
+		mustInsert(t, db, "externalService", pgdoc.M{"_id": id, "name": id, "type": body["type"], "status": body["status"], "config": cfg,
+			"secret": pgdoc.M{"adminAccessKey": enc.Encrypt("root"), "adminSecretKey": enc.Encrypt("root-secret")}})
+	}
+	job := syncjob.New(project.NewRepo(db), externalservice.NewService(externalservice.NewRepo(db), enc), repo, nil)
+	for i, want := range [][3]float64{{10, 10, 10}, {10, 10, 10}, {30, 40, 50}} {
+		pass.Store(int32(i + 1))
+		run, cancel := context.WithTimeout(ctx, 5*time.Second)
+		_, err := job.Run(run)
+		cancel()
+		if data, info, q := snapshots.Swap(0), starts.Swap(0), quotas.Swap(0); err != nil || data != 1 || info != 1 || q != 3 {
+			t.Errorf("pass %d: %v, data reads %d, info reads %d, quota reads %d", i+1, err, data, info, q)
+		}
+		for j, name := range names {
+			row, err := repo.FindByID(ctx, name)
+			if err != nil || row == nil || row.Data["sizeInBytes"] != want[j] {
+				t.Errorf("pass %d: %s got %v, %v, want %v bytes", i+1, name, row, err, want[j])
+			}
+		}
+	}
 }

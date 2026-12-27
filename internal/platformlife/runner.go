@@ -91,9 +91,16 @@ type Runner struct {
 	// Register creates or adopts one provider row of the installation from a stage 10 body and answers its id
 	// (ErrProviderConflict when a row that is not the installation's is in the way; ErrObjectStoreUnavailable when an
 	// object-store row was refused by its live connection check). Disable sets the installation's provider rows
-	// DISABLED (Remove). The admin handler implements both.
+	// DISABLED: all of them (Remove), or only those of the given kinds, config.provider (object storage switched off), and
+	// answers their ids and connection revisions. One with another connection than the installation gave it is not among them (GaveConnection).
+	// The admin handler implements both.
 	Register func(ctx context.Context, body map[string]any) (string, error)
-	Disable  func(ctx context.Context, installationID string) error
+	Disable  func(ctx context.Context, in *Installation, sec *Secrets, kinds ...string) (took map[string]string, err error)
+	// DataGone says that what those providers served that Disable took was deleted for good at that time (EndProvider): the
+	// customers' rows end then, and with them the bills. It runs in the transaction in which a Remove wipes its record, or
+	// that records that the stores are gone, so both are written or neither. The admin handler implements it. Nil in tests:
+	// no row is written.
+	DataGone func(ctx context.Context, installationID string, at time.Time, took map[string]string) error
 	// SandboxSite writes on the installation's Proxmox provider what makes its sync fence the sandbox machines
 	// (SandboxSite), or takes it away (a nil Config). ErrProviderConflict when the provider holds a sandbox pool or a
 	// sandbox network that is not this installation's. The same hook writes the memory held for autoscaled groups
@@ -641,12 +648,23 @@ func (x *acq) record(ctx context.Context, fn func(*Run, *Installation, *Secrets)
 	return x.write(ctx, false, fn)
 }
 
-func (x *acq) write(ctx context.Context, honourCancel bool, fn func(*Run, *Installation, *Secrets)) error {
+// dataGone goes with the write after which nothing is left of what the providers served that the run took (Runner.DataGone).
+func (x *acq) dataGone(took map[string]string) func(context.Context) error {
+	return func(tc context.Context) error {
+		if x.r.DataGone == nil {
+			return nil
+		}
+		return x.r.DataGone(tc, x.in.ID, time.Now().UTC(), took)
+	}
+}
+
+// write runs also in the same transaction, after fn's changes are stored.
+func (x *acq) write(ctx context.Context, honourCancel bool, fn func(*Run, *Installation, *Secrets), also ...func(context.Context) error) error {
 	if x.lost() {
 		return errStop
 	}
 	err := x.r.Jobs.Checkpoint(context.WithoutCancel(ctx), x.j, func(tc context.Context) error {
-		return x.r.State.Mutate(tc, x.runID, func(run *Run, in *Installation, sec *Secrets) error {
+		if err := x.r.State.Mutate(tc, x.runID, func(run *Run, in *Installation, sec *Secrets) error {
 			if run.CancelRequested && honourCancel && !holdsCancel(run, in, x.si) {
 				return errCancelled
 			}
@@ -654,7 +672,15 @@ func (x *acq) write(ctx context.Context, honourCancel bool, fn func(*Run, *Insta
 			x.run, x.in, x.sec = run, in, sec
 			x.scrub(run)
 			return nil
-		})
+		}); err != nil {
+			return err
+		}
+		for _, f := range also {
+			if err := f(tc); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if errors.Is(err, durablejobs.ErrLeaseLost) {
 		return errStop

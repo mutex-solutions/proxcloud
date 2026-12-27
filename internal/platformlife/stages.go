@@ -935,12 +935,19 @@ func (x *acq) removeSeed(ctx context.Context) error {
 
 // removeSecrets wipes platformSecret and what the status says was built.
 func (x *acq) removeSecrets(ctx context.Context) error {
-	return x.save(ctx, func(run *Run, in *Installation, sec *Secrets) {
+	// With the record end the rows at the providers that the run takes: not earlier, as a Remove that is stopped ends no bill. One
+	// that found nothing left to delete has not come to them yet, and one that stopped may have left the operator time to
+	// change them.
+	took, err := x.disableProviders(ctx)
+	if err != nil {
+		return err
+	}
+	return x.write(ctx, true, func(run *Run, in *Installation, sec *Secrets) {
 		*sec = Secrets{ID: sec.ID}
 		in.Status = Status{Phase: in.Status.Phase, Providers: in.Status.Providers} // the rows stay, DISABLED
 		run.Stages[x.si].Items = []StageItem{{ID: "secrets", State: "deleted", Message: "The stored secrets of both tokens, the seed's credential and tokens, the recorded status and the last tenant path test. " +
-			"The provider rows stay, disabled."}}
-	})
+			"The provider rows stay. Those taken by this run are disabled."}}
+	}, x.dataGone(took))
 }
 
 // deleteSeed deletes the seed VM at vmid if it is ours (vmid, pool, exact name of gen) and no tag names another

@@ -207,7 +207,7 @@ func TestStoreTmpDirComesWithTheBOM(t *testing.T) {
 			}
 		}
 	}
-	if kept < 16 { // two of this BOM and of each since 0.16.0-rc.1
+	if kept < 18 { // two of this BOM and of each since 0.16.0-rc.1
 		t.Fatalf("%d store components", kept)
 	}
 }
@@ -223,7 +223,7 @@ func TestStoreTmpDirMoveInThePlan(t *testing.T) {
 		"first enable": func(*Installation) {},
 		"off":          func(in *Installation) { in.Spec.ObjectStore = nil },
 	}
-	for _, release := range []string{"0.16.1", "0.17.1"} {
+	for _, release := range []string{"0.16.1", "0.17.1", "0.18.0-rc.1", "0.18.0"} {
 		for name, record := range records {
 			in := storeRunInstallation(t)
 			record(in)
@@ -240,17 +240,28 @@ func TestStoreTmpDirMoveInThePlan(t *testing.T) {
 				}
 				continue
 			}
-			if i < 0 || e < 0 {
-				t.Fatalf("from %s, %s: %+v %+v", release, name, up.Changes, up.Effects)
+			// All four gateways roll. Only the stores before 0.18.0-rc.1 need the temporary directory.
+			drain := "295 seconds"
+			if release == "0.16.1" {
+				drain = "30 seconds"
+			}
+			if e < 0 || !up.Effects[e].Interrupts || !strings.Contains(up.Effects[e].What, "still open "+drain+" later is cut") || !strings.Contains(up.Effects[e].What, "new requests can fail") {
+				t.Fatalf("from %s, %s: %+v", release, name, up.Effects)
+			}
+			what := up.Effects[e].What
+			if strings.HasPrefix(release, "0.18.") {
+				if i >= 0 || !strings.HasPrefix(what, "The stores keep running.") {
+					t.Errorf("from %s, %s: unexpected store restart: %s", release, name, what)
+				}
+				continue
+			}
+			if i < 0 || !strings.HasPrefix(what, storeRestart) || !strings.Contains(what, "54 seconds") {
+				t.Fatalf("from %s, %s: missing store restart or duration: %s", release, name, what)
 			}
 			if c := up.Changes[i]; c.Class != ClassChart || c.Stage != stageWorkloadPlatform || c.Blocking != "" || c.To != storeTmpDir || !strings.Contains(c.Impact, storeRestart) ||
 				!strings.Contains(c.Impact, "a bucket that was emptied since can be charged at its old size") ||
 				!strings.Contains(c.Impact, "A bucket that is written to all the time can keep a wrong size after the count too") || !strings.Contains(c.Impact, "no hour before that is billed at them") {
 				t.Errorf("from %s: %+v", release, c)
-			}
-			// From 0.16.1 the gateway's pods are replaced as well.
-			if what := up.Effects[e]; !what.Interrupts || !strings.HasPrefix(what.What, storeRestart) || strings.Contains(what.What, "The two pods of the gateway") != (release == "0.16.1") {
-				t.Errorf("from %s customers are told: %+v", release, what)
 			}
 		}
 	}

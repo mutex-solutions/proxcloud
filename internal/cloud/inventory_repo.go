@@ -41,7 +41,11 @@ func (r *Repo) UpdateIfUnchanged(ctx context.Context, expected, fresh *CloudReso
 		if err := r.settleAddons(tc, &cur, fresh.Data); err != nil {
 			return err
 		}
-		changed, err = r.resources.SetByID(tc, cur.ID, toDbRecord(fresh), nil)
+		record := toDbRecord(fresh)
+		if cur.Type == TypeBucket && cur.CreatedAt == nil && fresh.CreatedAt != nil {
+			record["createdAt"] = fresh.CreatedAt
+		}
+		changed, err = r.resources.SetByID(tc, cur.ID, record, nil)
 		return err
 	})
 	return changed, err

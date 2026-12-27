@@ -519,7 +519,7 @@ stops and changes nothing when:
 - the rule priorities 1400 and 1401 or the routing table 140 hold anything but the leg's own rules and route, or any
   other policy rule uses table 140, also while that table is empty: the leg's route would take that rule's traffic.
 
-It adds the leg's own address, route, rules and SNAT rule and configures nothing anew, so what else is on
+It adds the leg's own address, route, rules, SNAT rule and NAT chain and configures nothing anew, so what else is on
 the bridge or on the port under it stays as it is. Two runs at once wait for each other, and the second
 finds the leg of the first.
 
@@ -543,6 +543,9 @@ bare() { sed 's,/.*,,' | sort -u; }
 rule() { ip -N rule show pref "$1" | sed 's/^[0-9]*:[[:space:]]*//; s/[[:space:]]*$//'; }
 num() { local IFS=.; set -- $1; echo $(((10#$1 << 24) + (10#$2 << 16) + (10#$3 << 8) + 10#$4)); }
 host() { local n=$(($(num "$1") - $(num "${2%/*}"))); [ $n -gt 0 ] && [ $n -lt $(((1 << (32 - ${2#*/})) - 1)) ]; }
+# the line of the leg file for the leg $1 that translates before every rule of iptables does: the kernel asks the NAT chains in the order of
+# their priority, and the first that translates decides. The table "nat" of iptables has 100. In one step, so there is no moment without it
+chain() { echo "echo 'add table ip proxcloud_leg; delete table ip proxcloud_leg; table ip proxcloud_leg { chain postrouting { type nat hook postrouting priority 90; ip saddr $PC_POOL ip daddr $PC_NET oifname \"$PC_BR\" snat to $1; }; }' | nft -f - 2>/dev/null || true"; }
 # all that must hold before a change, from what the node says now. PC_WAS: the addresses of the bridge; PC_HAS: the leg this node has or had
 look() {
   local says f a c d x
@@ -570,7 +573,7 @@ look() {
     x="-s $PC_POOL -d $PC_NET -o $PC_BR -j SNAT --to-source $a"
     c="($c|iptables( -w)? -t nat -[CIA] POSTROUTING( 1)? $x|grep -q [.]|true)( 2>/dev/null)?"
     c="($c|[{] echo '[*]nat'; echo '-D POSTROUTING $x'; echo '-I POSTROUTING 1 $x'; echo COMMIT; [}] [|] iptables-restore -w -n)"
-    x=$(echo "$d" | grep -vxE "auto $PC_BR|iface $PC_BR( inet (manual|static))?|address $a(/32)?|post-up $c( ?(;|&&|[|][|]?) ?$c)*" || true)
+    x=$(echo "$d" | grep -vxF -e "post-up $(chain "$a")" | grep -vxE "auto $PC_BR|iface $PC_BR( inet (manual|static))?|address $a(/32)?|post-up $c( ?(;|&&|[|][|]?) ?$c)*" || true)
     [ -n "$a" ] && [ -z "$x" ] && echo "$d" | grep -q '^iface ' && echo "$d" | grep -qE '^(address|post-up ip addr) ' ||
       stop "$f is not one leg on $PC_BR for $PC_POOL to $PC_NET${x:+. Not a part of it: $(echo "$x" | sed 's/.*/"&"/' | paste -sd ' ' -)}. This command replaces the file. If those lines are something else, move them to a file of another name there, below a line \"iface $PC_BR\" of their own: without that line every reload fails and drops them. If they are the leg in other words, or if the file is not for this platform, move the whole file out of /etc/network/interfaces.d. Then reload nothing and run this again"
     says="$says $a"
@@ -622,8 +625,10 @@ exec 9>>/run/network/.lock
 flock -w 120 9 || stop "a network reload, or another run of this command, has not ended"
 look; free -c 1 -w 1
 PC_ROUTE="$PC_NET dev $PC_BR( proto [a-z]+)?( scope link)? src $PC_LEG( linkdown)?[[:space:]]*"
-# the SNAT rule goes to the first place at every reload, in one step: the hook of another interface may have put a wider
-# rule before it. No backslash in the file: ifupdown2 makes a space of it
+# the hook of another interface may put a wider SNAT rule first at every reload. A connection that a tenant opens before the
+# leg's rule is first again would get that rule's source and keep it for every further try. So the leg has a NAT chain of its
+# own, which comes before all of them and which no reload takes away. The rule of iptables is for a node without nft, and goes
+# to the first place in one step. No backslash in the file: ifupdown2 makes a space of it
 cat > /etc/network/.proxcloud-tenant-leg.new <<LEG
 # Written by the ProxCloud node leg command. The address is a /32 of its own stanza: a reload keeps it.
 iface $PC_BR
@@ -632,6 +637,7 @@ iface $PC_BR
     post-up ip rule add pref 1400 $PC_R0 2>/dev/null || true
     post-up ip rule add pref 1401 $PC_R1 2>/dev/null || true
     post-up iptables -w -t nat -C POSTROUTING $PC_SNAT 2>/dev/null && { echo '*nat'; echo '-D POSTROUTING $PC_SNAT'; echo '-I POSTROUTING 1 $PC_SNAT'; echo COMMIT; } | iptables-restore -w -n || iptables -w -t nat -I POSTROUTING 1 $PC_SNAT
+    post-up $(chain "$PC_LEG")
 LEG
 mv /etc/network/.proxcloud-tenant-leg.new "$PC_F"
 # only now: one of the two files is there at every moment. The old one is kept, where no reload reads it
@@ -645,8 +651,9 @@ sed -n 's/^ *post-up //p' "$PC_F" | bash || true # what a reload runs
 ip -4 route show table 140 | xargs | grep -qxE "$PC_ROUTE" || fail "the route"
 [ "$(rule 1400)" = "$PC_R0" ] && [ "$(rule 1401)" = "$PC_R1" ] || fail "the two rules"
 [ "$(iptables -w -t nat -S POSTROUTING 1)" = "-A POSTROUTING $PC_SNAT" ] || fail "the SNAT rule, as the first one of POSTROUTING"
+nft list chain ip proxcloud_leg postrouting 2>/dev/null | grep -q " snat to $PC_LEG$" || echo "NOTE: the leg has no NAT chain of its own, because this node has no working nft (package nftables). A NAT rule that anything puts before the leg's, if only for a moment of a network reload, then gives connections of tenants another source, and they fail. Install the package and run this command again."
 [ -n "$PC_HAS" ] || echo "New: the platform sees $PC_LEG as the source of all tenant traffic that takes this leg, also from subnets with SNAT off. The allowedCidrs of the databases must hold it."
-echo "The leg $PC_LEG on $PC_BR is set up and stays over network reloads and reboots. This command opens no connection: now test the path from a tenant (docs/managed-services.md, \"Test the tenant path\"). A rule of this node with a priority below 1400 (ip rule) can still send tenants another way, and so can a NAT rule that is put before the leg's later. If this node has such rules of its own, test again after the next network reload."
+echo "The leg $PC_LEG on $PC_BR is set up and stays over network reloads and reboots. This command opens no connection: now test the path from a tenant (docs/managed-services.md, \"Test the tenant path\"). A rule of this node with a priority below 1400 (ip rule) can still send tenants another way. If this node has such rules of its own, test again after the next network reload."
 NODE_LEG
 )"
 ```
@@ -759,6 +766,8 @@ connection tracking on, not on a Proxmox node:
 | made with `ip addr add` | lost at every reload; without it 0 of 3 connections opened |
 | the file `pc-tenant-leg` of the earlier docs | 3 of 6,075 new connections failed in 8 reloads, the slowest took 4.0 s |
 | the command's file (in a container) | 0 of 5,630 failed in 8 reloads, the slowest took 0.019 s |
+| the command's file before v0.18, and a hook that puts a wider NAT rule first at every reload (in a container) | 93 of 2,169 failed in 40 reloads: they did not open in the 8 seconds they were given |
+| the same with the file of v0.18 | 0 of 2,259 failed in 40 reloads, the slowest took 0.003 s |
 
 Taking over a leg made by hand failed no connection in 6 runs. CI runs the command against that
 ifupdown2 (`TestNodeLeg`). Not run: a real SDN Apply and a real reboot of a Proxmox node with the
@@ -775,15 +784,24 @@ database sees before and after).
 - The platform sees the leg's address as the source of every tenant that comes over it, also of subnets with SNAT off: a
   database's `allowedCidrs` must hold it (`192.0.2.2/32`), where they held the node's address or
   the tenant's subnet before.
-- That holds while no wider SNAT rule comes before the leg's. The command puts the leg's rule first, and every network
-  reload puts it first again, also when the hook of the port under the bridge has just inserted a wider one. (A
-  connection that a tenant opens between the two hooks can fail.) A rule that is inserted **later** still wins: by a
-  service, or at every reload by the hook of an interface that comes up after the bridge. Tenants are then cut off, or
-  the platform sees another address. On a node with NAT rules of your own look after a network reload:
-  `iptables -w -t nat -S POSTROUTING 1` must end with `--to-source <leg>`. Then test the tenant path once more.
-- A NAT rule of your own that lets some tenant traffic on this bridge pass without NAT, or with another source, would no
-  longer apply. The command stops and names such rules when they stand in `POSTROUTING`. It does not look into chains that
-  `POSTROUTING` jumps to, and a rule you add later loses its place at the next network reload.
+- No NAT rule in the `nat` table of iptables comes before the leg's, wherever it stands: not one that the hook of another
+  interface puts first in the middle of a network reload, and not one that a service adds later. The leg has a NAT chain of
+  its own in the nftables table `ip proxcloud_leg`, which the kernel asks first (priority 90, iptables has 100) and which
+  a reload does not take away. The same rule stands in `POSTROUTING` too, for a node without `nft`. The chain needs:
+  - a leg file written by the command of v0.18 or later. The update changes nothing on a node: run the command there again,
+    with the address empty (`grep -c proxcloud_leg /etc/network/interfaces.d/zz-proxcloud-tenant-leg` prints 1 when it is new);
+  - the tool `nft`, package `nftables`. Debian installs it by default and Proxmox's own firewall package needs it. Where it
+    is missing the command says so.
+
+  Without the chain a wider rule that a reload puts first, if only for a moment, gives the connections that tenants open in
+  that moment another source, and they never open. One that something puts first after the leg's hook has run cuts tenants off.
+- A connection that a tenant began while a wider rule came first, before the command ran, keeps the source it got for all
+  its tries. It ends at its client's deadline, and the next one opens, unless it comes from the same source port within two
+  minutes.
+- A NAT rule of your own that lets some tenant traffic on this bridge pass without NAT, or with another source, does not
+  apply any longer, also when you add it later. The command stops and names such rules when they stand in `POSTROUTING`. It does not
+  look into chains that `POSTROUTING` jumps to, nor into nftables tables of your own. A NAT chain there with a priority
+  below 90 comes before the leg's.
 - One platform bridge per node: the file's name, the routing table 140 and the rule priorities 1400 and
   1401 are fixed, so a second installation with another platform bridge gets no leg on the same node.
 - Another address: undo the leg first, then run the command with the new one. Databases whose
@@ -793,8 +811,8 @@ database sees before and after).
   own and passes the leg by. ProxCloud makes no such zone.
 - The path may be closed when the command ends with `NOT IN PLACE`: run it again.
 
-Undo, as root on the node. It reads its values from the command's file, removes the leg's own address,
-route, rules and SNAT rule (every copy of it) and nothing else, needs no reload, and closes the path of the tenants on that
+Undo, as root on the node. It reads its values from the command's file, also from one of before v0.18, removes the leg's own address,
+route, rules, NAT chain and SNAT rule (every copy of it) and nothing else, needs no reload, and closes the path of the tenants on that
 node. It removes the file first. When it would take somebody else's rule or route along, when the file is not
 exactly as the command wrote it or cannot be removed, or when the node's addresses, rules or routes cannot be read, it
 stops, says why and changes nothing. When a part of the leg cannot be removed after that, it ends with `NOT COMPLETE`
@@ -814,13 +832,15 @@ flock -w 120 9 || stop "the command or a network reload has not ended"
 TEXT=$(sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//; /^(#|$)/d' "$F")
 set -- $(echo "$TEXT" | sed -n 's/^iface //p; s,^address \(.*\)/32$,\1,p; s/.* pref 1400 from \(.*\) to \(.*\) lookup 140 .*/\1 \2/p')
 SNAT="-s $3 -d $4 -o $1 -j SNAT --to-source $2"
-# every line, or the file is not this command's to remove
-[ "$TEXT" = "iface $1
+# every line in its place, or the file is not this command's to remove. One from before v0.18 has all but the last
+V017="iface $1
 address $2/32
 post-up ip route replace $4 dev $1 src $2 table 140
 post-up ip rule add pref 1400 from $3 to $4 lookup 140 2>/dev/null || true
 post-up ip rule add pref 1401 from $2 to $4 lookup 140 2>/dev/null || true
-post-up iptables -w -t nat -C POSTROUTING $SNAT 2>/dev/null && { echo '*nat'; echo '-D POSTROUTING $SNAT'; echo '-I POSTROUTING 1 $SNAT'; echo COMMIT; } | iptables-restore -w -n || iptables -w -t nat -I POSTROUTING 1 $SNAT" ] ||
+post-up iptables -w -t nat -C POSTROUTING $SNAT 2>/dev/null && { echo '*nat'; echo '-D POSTROUTING $SNAT'; echo '-I POSTROUTING 1 $SNAT'; echo COMMIT; } | iptables-restore -w -n || iptables -w -t nat -I POSTROUTING 1 $SNAT"
+[ "$TEXT" = "$V017" ] || [ "$TEXT" = "$V017
+post-up echo 'add table ip proxcloud_leg; delete table ip proxcloud_leg; table ip proxcloud_leg { chain postrouting { type nat hook postrouting priority 90; ip saddr $3 ip daddr $4 oifname \"$1\" snat to $2; }; }' | nft -f - 2>/dev/null || true" ] ||
   stop "$F is not as the command wrote it. Move the lines that are yours to a file of another name there, below a line \"iface $1\" of their own. If a line of the leg is missing or changed, move the whole file out of there. Then run the node leg command, which writes its file anew, and this again"
 # before any filter: a read that failed is not an empty one
 RULES=$(ip -N rule show) && ADDRS=$(ip -4 -o addr show) && ROUTES=$(ip -N -4 -o route show table all) || stop "the rules, addresses or routes of this node could not be read"
@@ -845,6 +865,8 @@ while [ -z "$LEFT" ]; do
   echo "$NAT" | grep -qxF -e "-A POSTROUTING $SNAT" || break
   try iptables -w -t nat -D POSTROUTING $SNAT
 done
+# "add" of a table that is there changes nothing, so the delete fails only when the table stays
+if command -v nft >/dev/null; then try nft add table ip proxcloud_leg; try nft delete table ip proxcloud_leg; fi
 try ip rule del pref 1400 from "$3" to "$4" lookup 140
 try ip rule del pref 1401 from "$2" to "$4" lookup 140
 # the address and the route went with the bridge, if it is gone
@@ -2538,7 +2560,9 @@ Three pieces are in this build:
   - an apply deletes the store Applications on the seed (`pc-platform-objectstore`,
     `pc-platform-objectstore-internal`, `pc-platform-services-gateway`) with ArgoCD's resources finalizer, deletes
     the recorded store volumes with the CSI token, and drops the store records (its component rows, volumes and
-    claim journal) at stage `cluster`, before the rest of the reconcile;
+    claim journal) at stage `cluster`, before the rest of the reconcile. Before the first delete it sets the object
+    storage provider `DISABLED`, as a Remove does. The customers' buckets end with the records
+    ([What a Remove ends](#what-a-remove-ends));
   - for an apply whose settings keep the store pair enabled the approval changes nothing: a completed pair needs
     none, and an incomplete claim journal is refused with it too. `part: "seed"` does not take the approval.
   The runner asks again at every start and resume, so a Remove that an earlier portal started without the approval
@@ -2559,7 +2583,7 @@ waits instead of failing; generated root credentials (both stores) are sealed in
 as Kubernetes Secrets (`<component>-root`). There is no shared backup user: the portal creates one limited user per
 project on the internal store when that project's first database needs a backup (see "Database backups only with
 object storage" below), and its secret key is sealed in `dbaasBackupCredential`, never in a project namespace other
-than the project's own per-database backup Secrets. The gateway chart (0.2.0) serves TLS on the gateway
+than the project's own per-database backup Secrets. The gateway chart serves TLS on the gateway
 address for tenants on 443 and for the portal's admin API on 9443 (tenant store) and 9444 (internal store); its
 second Service `gateway-<release>-admin` shares the gateway address through `metallb.io/allow-shared-ip`, admits only
 `s3.adminSources` in `loadBalancerSourceRanges`, and HAProxy denies other sources again with a `src` ACL. Two Cilium
@@ -3475,7 +3499,9 @@ The run:
    as soon as its row exists;
 2. sets the installation's providers `DISABLED` (the rows stay) and notes on each row the status it
    had (`config.platformStatusBeforeRemove`). The next install gives a row with that note its
-   status back in stage 10. A provider you disabled yourself has no note and stays disabled;
+   status back in stage 10, so a provider you had disabled yourself stays disabled. A provider that you
+   pointed at a cluster or store of your own is left as it is, except for the sandbox provider
+   ([What a Remove ends](#a-provider-that-you-pointed-at-your-own-cluster-or-store));
 3. deletes the Application `pc-platform` on the seed without a cascade, then the Cluster API
    Cluster, and waits until Cluster API has deleted every machine. When the seed showed no Cluster
    before the Application was deleted, the run looks once more before it goes on: a sync that was
@@ -3500,7 +3526,8 @@ The run:
    keeps using it: to delete it, clear it on the provider
    (`PUT /api/v1/admin/service/{id}` with `{"config": {"csiGatewayTokenId": ""}}`) and run
    `pveum user token remove csi@pve gateway-<8 hex>` as root on a node;
-6. wipes the stored secrets, the recorded status and the last tenant path test.
+6. wipes the stored secrets, the recorded status and the last tenant path test, and in the same write ends what the
+   projects had there ([What a Remove ends](#what-a-remove-ends)).
 
 Because the two tokens the install's root command made are gone, a new install on the same Proxmox
 cluster runs its own root command and enrolls: that command stops only on a token of the fixed id
@@ -3560,6 +3587,86 @@ refused with `400 invalid_confirmation`). It changes two cases:
 In both cases ProxCloud cannot see tenant clusters or databases on the platform: any that exist lose
 their control planes and volumes with the machines. Tenant worker VMs live in the projects' pools
 and are not deleted by this; delete those clusters from the projects first where you can.
+
+#### What a Remove ends
+
+What a Remove deleted is neither shown nor billed any more, in any project, from the moment the run succeeds. The hour in
+which it ends is the last one billed.
+
+| What a project had | After a finished Remove |
+|---|---|
+| Images in the container registry | The row and the bill end. The deletes and the pins of functions that waited for the registry are forgotten |
+| Buckets of the managed store | The rows and the bill end |
+| Kubernetes clusters and databases | A Remove refuses while the platform has any. With the option for a missing seed or a cluster that does not answer it cannot see them: they are lost with the platform, and their rows and bills end |
+| Kubernetes, databases, buckets or registry images at a provider you pointed at your own cluster or store | It was never the platform's: it stays, and is billed ([below](#a-provider-that-you-pointed-at-your-own-cluster-or-store)) |
+| Sandboxes, functions | They ended earlier: the instances of functions before the platform cluster was deleted, sandboxes when their machines were gone. A function stays listed, at zero instances |
+| Servers, volumes, load balancers, file shares, addresses | They are on Proxmox or on the file server, which a Remove leaves alone: they stay, and are billed |
+
+- **Only the last step of a Remove ends the first three**, the one that wipes its records. A Remove that failed or was cancelled
+  before it ends none of them, whatever it has deleted: start it again. While a run deletes, the providers are `DISABLED` and the customers' consoles no longer offer the
+  services, but what was there is billed until the run has succeeded, so finish a Remove that stopped. A cancel that comes
+  after the run has wiped its records stops nothing any more. A platform, a store or a registry that does not
+  answer is an outage: everything stays and is billed on, at the size that was read last.
+- **A project can be deleted.** Its deletion asks nothing of a provider whose data is gone. While the platform is only away
+  it waits, as before.
+- **The providers stay disabled.** The time the data was deleted is in `config.platformDataGoneAt`. While the run holds a
+  provider you cannot change its connection or turn a store or registry back on. Once the data is gone, only the next
+  install can bring that provider back. For a cluster or store of your own add a new provider.
+- **The machines of a lost Kubernetes cluster stay** in the project and are billed as servers. Once the cluster has left the
+  console, the project can delete them there. Its load balancer and its volumes it cannot delete: they are billed until the
+  project is deleted.
+- **Snapshots and paused sandboxes** are images in the template registry, which a Remove does not touch. They are billed until
+  the project is deleted.
+- **The next install** starts empty. When it registers a service again (stage `register`), that provider is asked again. What ended
+  does not come back, also when that install fails.
+
+The same holds for the buckets alone when [object storage is switched off](managed-object-storage.md) with its data: they
+end when the apply has deleted the volumes, at stage `cluster`, whatever becomes of the rest of the apply. The databases'
+backup settings and the users that projects had on the internal store go with it.
+
+**A Remove or a switch-off by a release before v0.18.1** left the charges running. Upgrading the portal does not change them.
+
+- **You switched off object storage and the platform still runs.** Leave storage off. Send
+  `{"kind":"apply","deleteData":"delete the data"}` to `POST /api/v1/admin/platform/installations/{id}/runs`.
+  The old switch-off kept the store's root keys. They prevent you from enabling storage again, but let the apply identify
+  the provider and end the bucket charges. An ordinary apply does not.
+- **You removed the platform.** Before installing again, check each disabled store and registry. The old Remove erased
+  the keys. Another Remove cannot tell a deleted store from a replacement at the same addresses, even if the provider
+  has a previous status on record. This also applies if you switched off storage or disabled the provider first.
+  For each provider use `POST /api/v1/admin/platform/installations/{id}/removed-provider/{serviceId}`. Replace
+  `{serviceId}` in the path and body with the original provider id:
+  - **You verified the data is gone:** `{"confirm":"end billing for {serviceId}"}` ends charges now, on that id.
+    It does not delete any data at the store. You do not need to build and delete new stores.
+  - **The provider serves a replacement:** `{"confirm":"keep {serviceId}"}` leaves the bills running and the provider
+    under your control. A later install cannot take it over. If unsure, do neither: the charges continue.
+  - For clusters and databases lost with the platform, repeat `{"kind":"remove"}` over the runs API while the
+    original cluster API address is still in the settings. The page does not offer Remove for a removed installation.
+
+There is no automatic refund for earlier charges.
+
+##### A provider that you pointed at your own cluster or store
+
+**The first Remove disables the sandbox provider wherever it points.** If you give it another kubeconfig and switch it on
+when the platform is gone, repeating that Remove leaves it on. This does not make the row yours: a new install can take it over.
+
+For the other providers the run checks the connection an apply gave them: for Kubernetes and databases the address in the
+kubeconfig (`https://<API VIP>:6443`), for object storage both addresses at the gateway and the store's own admin key, for the
+registry its host and its signing key. You may have given a provider another one, before the Remove or after an earlier one. What
+customers have there is yours:
+
+- The provider keeps its status, its resources and their bills, and the deletion of a project asks it. The run writes
+  `config.platformReplaced` on it and a line in the log (`platform: a provider has another connection than managed services gave it`).
+  From then on no run disables it, ends anything there or takes it over.
+- A database provider loses the backup settings of the platform's internal store, which goes with the platform.
+- An install that registers the same service stops with `provider_conflict` while your provider has the name it wants: rename yours, then
+  apply again.
+- Resources that were still on the platform's own cluster or store when you changed the connection stay at the provider too, until the
+  provider sync finds that yours does not have them.
+
+A **disabled** store or registry whose keys no longer match stays disabled and billed until you confirm what happened
+as described above. If a new install would give that provider's billed rows to another connection, registration stops
+with `provider_conflict`. Check the old providers before installing again. For a cluster or store of your own,
+use a separate provider from the start.
 
 ## 8. Credentials and the seed backup
 
@@ -4410,13 +4517,18 @@ The plan also lists the [container registry](#container-registry) as `added`. No
 |---|---|
 | Three members of etcd | No interruption expected. In the upgrades to 0.17.0 the members were replaced in the same way, and no request on a new connection failed where the `kamaji` machines had processor time to spare |
 | One member of etcd (`etcdMembers: 1`) | The one member restarts: the API of every cluster stops for about 10 to 16 seconds, that of some for minutes, and in a separate sandbox cluster no sandbox starts or stops meanwhile. Tell the customers first. The plan says it in **What customers notice**, and refuses the upgrade while a cluster has several control planes |
-| Object storage runs | Each of the two stores restarts once, not always at the same moment, and does not answer meanwhile: 28 to 37 seconds on quiet test sites on the published candidate. With power cuts, the store had to wait for its machine, restart and then be replaced: 492 to 509 seconds on three sites. A transfer that is open is cut. A database backup that runs meanwhile can fail: start it again. Then each store counts its buckets again, for minutes, and for hours with several hundred thousand objects. Until that is through [the sizes of buckets](managed-object-storage.md#the-size-of-a-large-bucket) go on from its last count, and afterwards they are the real ones, mostly larger. A bucket that is written to all the time can stay wrong for longer. Bills follow the sizes all the time |
+| Object storage runs | Each of the two stores restarts once, not always at the same moment, and does not answer meanwhile: 28 to 37 seconds on quiet test sites on the published candidate. On one site it took 54 seconds: the pod came back on another machine, so the disk had to move there (19 seconds) and the machine had to download the image (20 seconds). With power cuts, the store had to wait for its machine, restart and then be replaced: 492 to 509 seconds on three sites. A transfer that is open is cut. A database backup that runs meanwhile can fail: start it again. Then each store counts its buckets again, for minutes, and for hours with several hundred thousand objects. Until that is through [the sizes of buckets](managed-object-storage.md#the-size-of-a-large-bucket) go on from its last count, and afterwards they are the real ones, mostly larger. A bucket that is written to all the time can stay wrong for longer. Bills follow the sizes all the time |
 
 **Afterwards press Bump all soon**, on the page of the Kubernetes provider, at a quiet hour, best in the same maintenance window. Tell the owners first: it is each
 cluster's platform update. New clusters request CPU, and the existing ones do not
 until their platform update: until then each start of an API server with a request can take the API of one without away, on test sites for up to 79 seconds
 ([why, and what was measured](managed-k8s.md#cpu-of-a-hosted-control-plane)). The plan and the provider's page say so too. The same update replaces
 [a storage driver that can format a disk with data](managed-k8s.md#a-storage-driver-that-can-format-a-disk) in clusters with block volumes.
+
+**With services gateway 0.4.2.** From 0.18.0-rc.1 or 0.18.0 both stores keep running. From 0.17.0 or 0.17.1 the stores
+restart in wave 2 as above. In either case, where object storage runs, wave 3 replaces the two gateway pods one after the other.
+New requests can fail for some seconds (1.8 to 17 seconds in earlier upgrades). The old pod has 295 seconds to finish its
+uploads and downloads after it stops taking new connections. The client must repeat any transfer still open then.
 
 **A release with a newer Kubernetes or node image** replaces every machine. This one does not; an upgrade to 0.10.1 did:
 
@@ -4591,6 +4703,7 @@ lists every difference. The upgrade is allowed when every difference is one of t
 | seed `capi`, platform cluster `capi-tenant` (chart `proxcloud-platform`) | chart | The Application moves to the new chart version. ArgoCD syncs, and runs the clusterctl hook again, only when the new chart renders an object differently; the hook then finds every provider at its version and changes nothing |
 | platform cluster `platform` (chart `proxcloud-platform`) | chart | The Application moves to the new chart version. ArgoCD syncs what the new chart renders differently of provider RBAC, tenant AppProjects and the MetalLB pool. To 0.1.5 (the 0.17.0 BOM) it renders the same objects: the machines that answer for the load balancer addresses are named by a later run ([Which machines answer for the addresses](#which-machines-answer-for-the-addresses)). To 0.1.9 (the 0.18.0 BOM) it gives the Databases provider rights to delete pods, change or delete volume claims, create MariaDB connections and delete the operator object of a PostgreSQL or MariaDB database |
 | platform cluster `etcd.cpu` | chart | No component moves: from the BOM that first names a cluster chart whose control planes request CPU (that of 0.18.0) the customers' etcd requests it too, and its members are replaced for it ([Three members of etcd](#three-members-of-etcd)). A BOM that moves the chart of `kamaji-etcd` as well has only that row |
+| platform cluster `services-gateway` | chart | Only where a run has begun to install object storage. To 0.4.2 the gateway replaces its two pods one at a time ([what stops](#what-stops-and-for-how-long)). The address and certificate stay |
 | platform cluster `objectstore.tmpDir` | chart | No component moves: from the BOM that first gives the two object stores a place for temporary files (that of 0.18.0) their pods have the variable `TMPDIR`, and both are replaced once for it ([The size of a large bucket](managed-object-storage.md#the-size-of-a-large-bucket)). In the plan only where a run has begun to install the stores, not where this apply is the first to ask for them |
 | seed `pc-platform` (chart `proxmox-kamaji-cluster`) | chart | The Application moves to the new chart version. ArgoCD syncs the Cluster API objects of the platform cluster that the new chart renders differently, after the check that no machine is replaced (below). On a move that replaces machines it moves with the first step of the roll. The 0.12.0 BOM moves it from 0.1.16 to 0.1.19, which renders the same objects for a platform without a sandbox group; the 0.17.0 BOM to 0.2.1, which renders the same objects for a platform without a group that [autoscales](#node-autoscaling) |
 | platform cluster `barman-cloud` (chart `plugin-barman-cloud`, in `cnpg`'s namespace), new in the 0.16.0 BOM | added | The CloudNativePG backup plugin joins `cnpg`'s namespace with its `barmancloud.cnpg.io` CRDs and its controller. It starts no engine pod and no database restarts; no machine is replaced ([Optional stateful components](#optional-stateful-components-feature-selection-and-the-delete-data-approval) and [managed-object-storage.md](managed-object-storage.md)) |
@@ -5142,6 +5255,12 @@ that BOM. Both sandbox placements work with it, and functions require `shared`. 
 portal and run the platform upgrade once. The phrase is `upgrade <name> to 0.18.0`. The only BOM change is the release,
 record only: no customer workload restarts for it. Pending settings still have their own rows, such as `object-store`
 when object storage is enabled but no apply has finished with it yet.
+
+After the stable `v0.18.0` release on 2026-12-27, `release/v0.18` keeps its BOM. A platform installed by `v0.18.0` or
+upgraded to it can still apply settings with its own BOM. Both sandbox placements work, and functions require `shared`.
+The `0.18.1-dev` BOM moves only `proxcloud-services-gateway`, to 0.4.2. From 0.18.0-rc.1 or 0.18.0 the plan to a release
+with these pins has the release record and, where object storage runs, [the gateway](#what-stops-and-for-how-long).
+No machine is replaced. `0.18.1-dev` itself is not an upgrade target.
 
 "Moves" means that the Application's target is the new chart version and ArgoCD has compared the
 cluster with it. ArgoCD starts a sync only for an Application that is out of sync, and a hook is
@@ -6797,7 +6916,7 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
 
 ## Not implemented yet
 
-- **No release before v0.8.0.** The BOM of v0.8.0 is `0.8.0`, that of v0.8.1 is `0.8.1`, that of v0.8.2 is `0.8.2`, that of v0.9.0 is `0.9.0`, that of v0.9.1 is `0.9.1`, that of v0.10.0 is `0.10.0`, that of v0.10.1 is `0.10.1`, that of v0.10.2 is `0.10.2`, that of v0.11.0 is `0.11.0`, that of v0.11.1 is `0.11.1`, that of v0.12.0 is `0.12.0`, that of v0.13.0 is `0.13.0`, that of v0.14.0 is `0.14.0`, that of v0.14.1 is `0.14.1`, that of v0.14.2 is `0.14.2`, that of v0.14.3 is `0.14.3`, that of v0.15.0 is `0.15.0`, that of v0.15.1 is `0.15.1`, that of v0.15.2 is `0.15.2`, that of v0.15.3 is `0.15.3`, that of v0.16.0 is `0.16.0`, that of v0.16.1 is `0.16.1`, that of v0.17.0 is `0.17.0`, that of v0.17.1 is `0.17.1` and that of v0.18.0 is `0.18.0` (`main` carries a `-dev` one between releases, `0.17.0-dev` up to the cut of `release/v0.17` and `0.18.0-dev` up to that of `release/v0.18`; the candidates `v0.9.0-rc.1` and `v0.9.0-rc.2` carry `0.9.0-rc.1` and `0.9.0-rc.2`, release BOMs for a lab, and the candidates `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2`, `v0.14.0-rc.1`, `v0.14.1-rc.1`, `v0.15.0-rc.1`, `v0.15.0-rc.2`, `v0.15.2-rc.1`, `v0.15.3-rc.1`, `v0.16.0-rc.1`, `v0.17.0-rc.1` and `v0.18.0-rc.1` carry `0.10.0-rc.1`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.2-rc.1`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.14.0-rc.1`, `0.14.1-rc.1`, `0.15.0-rc.1`, `0.15.0-rc.2`, `0.15.2-rc.1`, `0.15.3-rc.1`, `0.16.0-rc.1`, `0.17.0-rc.1` and `0.18.0-rc.1`; v0.9.0 keeps both as previous BOMs, v0.9.1 keeps those and that of v0.9.0, v0.10.0 keeps that of v0.9.1 and that of the candidate `v0.10.0-rc.1` too, v0.10.1 keeps that of v0.10.0 and those of the candidates `v0.10.1-rc.1` and `v0.10.1-rc.2` as well, v0.10.2 keeps that of v0.10.1 and that of the candidate `v0.10.2-rc.1` too, v0.11.0 keeps that of v0.10.2 and those of the candidates `v0.11.0-rc.1` and `v0.11.0-rc.2` as well, v0.11.1 keeps that of v0.11.0 and those of the candidates `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4` and `v0.11.1-rc.5` too, v0.12.0 keeps that of v0.11.1 and those of the candidates `v0.12.0-rc.1`, `v0.12.0-rc.2` and `v0.12.0-rc.3` as well, v0.13.0 keeps that of v0.12.0 and those of the candidates `v0.13.0-rc.1` and `v0.13.0-rc.2` as well, v0.14.0 keeps that of v0.13.0 and that of the candidate `v0.14.0-rc.1` too, and v0.14.1, and `main` after the merge of `release/v0.14`, keep that of v0.14.0 and that of the candidate `v0.14.1-rc.1` as well, and `release/v0.14` after that tag, and `main` after its merge, keep that of v0.14.1 too, as does v0.14.2, and `release/v0.14` after the tag v0.14.2, and `main` after its merge, keep that of v0.14.2 as well, as does v0.14.3, and `release/v0.14` after the tag v0.14.3, and `main` after its merge, keep that of v0.14.3 as well, and v0.15.0-rc.2 keeps that of the candidate `v0.15.0-rc.1`, and v0.15.0 keeps that of the candidate `v0.15.0-rc.2` too. After the v0.15.0 tag, `release/v0.15` keeps the BOM of v0.15.0 as well, and after the v0.15.1 tag it keeps that of v0.15.1 too, and the release pull request of the candidate `v0.15.2-rc.1` keeps that of v0.15.1 under the candidate's own name after its tag, and the release pull request of the candidate `v0.15.3-rc.1` keeps that of v0.15.2 under the candidate's own name after its tag, and after the v0.15.3-rc.1 tag `release/v0.15` keeps that of the candidate too; the release pull request of the candidate `v0.16.0-rc.1` keeps that of v0.15.3 under the candidate's own name after its tag, and after the v0.16.0-rc.1 tag `release/v0.16` keeps that of the candidate too, and v0.16.0 keeps that of the candidate `v0.16.0-rc.1` too, and after the v0.16.0 tag `release/v0.16` keeps that of v0.16.0 as well, as does v0.16.1, and after the v0.16.1 tag `release/v0.16` keeps that of v0.16.1 too, as does the candidate `v0.17.0-rc.1`, and after the v0.17.0-rc.1 tag `release/v0.17` keeps that of the candidate too, as does v0.17.0, and after the v0.17.0 tag `release/v0.17` keeps that of v0.17.0 too, as does v0.17.1, and after the v0.17.1 tag `release/v0.17` keeps that of v0.17.1 too, as does the candidate `v0.18.0-rc.1`. After its tag, `release/v0.18` also keeps the BOM of `v0.18.0-rc.1`, as does `v0.18.0`). `--managed-services` needs v0.8.0 or later: no
+- **No release before v0.8.0.** The BOM of v0.8.0 is `0.8.0`, that of v0.8.1 is `0.8.1`, that of v0.8.2 is `0.8.2`, that of v0.9.0 is `0.9.0`, that of v0.9.1 is `0.9.1`, that of v0.10.0 is `0.10.0`, that of v0.10.1 is `0.10.1`, that of v0.10.2 is `0.10.2`, that of v0.11.0 is `0.11.0`, that of v0.11.1 is `0.11.1`, that of v0.12.0 is `0.12.0`, that of v0.13.0 is `0.13.0`, that of v0.14.0 is `0.14.0`, that of v0.14.1 is `0.14.1`, that of v0.14.2 is `0.14.2`, that of v0.14.3 is `0.14.3`, that of v0.15.0 is `0.15.0`, that of v0.15.1 is `0.15.1`, that of v0.15.2 is `0.15.2`, that of v0.15.3 is `0.15.3`, that of v0.16.0 is `0.16.0`, that of v0.16.1 is `0.16.1`, that of v0.17.0 is `0.17.0`, that of v0.17.1 is `0.17.1` and that of v0.18.0 is `0.18.0` (`main` carries a `-dev` one between releases, `0.17.0-dev` up to the cut of `release/v0.17` and `0.18.0-dev` up to that of `release/v0.18`; the candidates `v0.9.0-rc.1` and `v0.9.0-rc.2` carry `0.9.0-rc.1` and `0.9.0-rc.2`, release BOMs for a lab, and the candidates `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2`, `v0.14.0-rc.1`, `v0.14.1-rc.1`, `v0.15.0-rc.1`, `v0.15.0-rc.2`, `v0.15.2-rc.1`, `v0.15.3-rc.1`, `v0.16.0-rc.1`, `v0.17.0-rc.1` and `v0.18.0-rc.1` carry `0.10.0-rc.1`, `0.10.1-rc.1`, `0.10.1-rc.2`, `0.10.2-rc.1`, `0.11.0-rc.1`, `0.11.0-rc.2`, `0.11.1-rc.1`, `0.11.1-rc.2`, `0.11.1-rc.3`, `0.11.1-rc.4`, `0.11.1-rc.5`, `0.12.0-rc.1`, `0.12.0-rc.2`, `0.12.0-rc.3`, `0.13.0-rc.1`, `0.13.0-rc.2`, `0.14.0-rc.1`, `0.14.1-rc.1`, `0.15.0-rc.1`, `0.15.0-rc.2`, `0.15.2-rc.1`, `0.15.3-rc.1`, `0.16.0-rc.1`, `0.17.0-rc.1` and `0.18.0-rc.1`; v0.9.0 keeps both as previous BOMs, v0.9.1 keeps those and that of v0.9.0, v0.10.0 keeps that of v0.9.1 and that of the candidate `v0.10.0-rc.1` too, v0.10.1 keeps that of v0.10.0 and those of the candidates `v0.10.1-rc.1` and `v0.10.1-rc.2` as well, v0.10.2 keeps that of v0.10.1 and that of the candidate `v0.10.2-rc.1` too, v0.11.0 keeps that of v0.10.2 and those of the candidates `v0.11.0-rc.1` and `v0.11.0-rc.2` as well, v0.11.1 keeps that of v0.11.0 and those of the candidates `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4` and `v0.11.1-rc.5` too, v0.12.0 keeps that of v0.11.1 and those of the candidates `v0.12.0-rc.1`, `v0.12.0-rc.2` and `v0.12.0-rc.3` as well, v0.13.0 keeps that of v0.12.0 and those of the candidates `v0.13.0-rc.1` and `v0.13.0-rc.2` as well, v0.14.0 keeps that of v0.13.0 and that of the candidate `v0.14.0-rc.1` too, and v0.14.1, and `main` after the merge of `release/v0.14`, keep that of v0.14.0 and that of the candidate `v0.14.1-rc.1` as well, and `release/v0.14` after that tag, and `main` after its merge, keep that of v0.14.1 too, as does v0.14.2, and `release/v0.14` after the tag v0.14.2, and `main` after its merge, keep that of v0.14.2 as well, as does v0.14.3, and `release/v0.14` after the tag v0.14.3, and `main` after its merge, keep that of v0.14.3 as well, and v0.15.0-rc.2 keeps that of the candidate `v0.15.0-rc.1`, and v0.15.0 keeps that of the candidate `v0.15.0-rc.2` too. After the v0.15.0 tag, `release/v0.15` keeps the BOM of v0.15.0 as well, and after the v0.15.1 tag it keeps that of v0.15.1 too, and the release pull request of the candidate `v0.15.2-rc.1` keeps that of v0.15.1 under the candidate's own name after its tag, and the release pull request of the candidate `v0.15.3-rc.1` keeps that of v0.15.2 under the candidate's own name after its tag, and after the v0.15.3-rc.1 tag `release/v0.15` keeps that of the candidate too; the release pull request of the candidate `v0.16.0-rc.1` keeps that of v0.15.3 under the candidate's own name after its tag, and after the v0.16.0-rc.1 tag `release/v0.16` keeps that of the candidate too, and v0.16.0 keeps that of the candidate `v0.16.0-rc.1` too, and after the v0.16.0 tag `release/v0.16` keeps that of v0.16.0 as well, as does v0.16.1, and after the v0.16.1 tag `release/v0.16` keeps that of v0.16.1 too, as does the candidate `v0.17.0-rc.1`, and after the v0.17.0-rc.1 tag `release/v0.17` keeps that of the candidate too, as does v0.17.0, and after the v0.17.0 tag `release/v0.17` keeps that of v0.17.0 too, as does v0.17.1, and after the v0.17.1 tag `release/v0.17` keeps that of v0.17.1 too, as does the candidate `v0.18.0-rc.1`. After its tag, `release/v0.18` also keeps the BOM of `v0.18.0-rc.1`, as does `v0.18.0`. After the stable tag the branch keeps the BOM of `v0.18.0` too). `--managed-services` needs v0.8.0 or later: no
   earlier released image reads `PROXCLOUD_PLATFORM_ENABLED`, and the images of v0.8.0 exist once
   its tag's workflows have succeeded. For a test ahead of a release,
   `proxcloud-up.sh` takes a build of main as its version (`--version dev-<sha>`, `upgrade dev-<sha>`;
@@ -6855,7 +6974,7 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
     stage 11 only. Any later change of the file, a digest filled in for an entry that said
     `pending` or a comment, is another BOM. Only the BOMs of releases are kept as previous ones. A
     platform installed on a `-dev` build (a `dev-<sha>` build, or any version that ends in `-dev`, such as
-    `0.18.0-dev`) is therefore refused (`bom_unsupported`) by every later build whose BOM file
+    `0.18.1-dev`) is therefore refused (`bom_unsupported`) by every later build whose BOM file
     differs, a release included: keep the build that installed it, or Remove and install again.
     Finish an install you want to keep only on a release.
   - An installation that never finished has no recorded BOM. **Retry** after a ProxCloud upgrade

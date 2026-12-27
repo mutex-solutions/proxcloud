@@ -186,6 +186,9 @@ func TestGatewayChartValuesRenderAgainstStores(t *testing.T) {
 	}
 	want := []string{
 		"server objectstore objectstore-svc.store-green.svc.cluster.local:9000 check",
+		"server first abns@first-read weight 0 track tenant_s3/objectstore",
+		"server objectstore objectstore-svc.store-green.svc.cluster.local:9000 track tenant_s3/objectstore",
+		"server objectstore objectstore-svc.store-green.svc.cluster.local:9000 track tenant_s3/objectstore",
 		"server objectstore objectstore-svc.store-green.svc.cluster.local:9000 check",
 		"server objectstore-internal objectstore-internal-svc.store-blue.svc.cluster.local:9000 check",
 	}
