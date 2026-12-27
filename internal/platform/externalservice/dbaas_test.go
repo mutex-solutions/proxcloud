@@ -188,6 +188,21 @@ func TestDbaasPlatformManagedBackupNeedsPlatformOwner(t *testing.T) {
 	if notes := DbaasConfigNotes(es.Config); len(notes) != 0 {
 		t.Fatalf("notes of the platform-owned provider: %v", notes)
 	}
+	es.Config["platformReplaced"] = true
+	if es.DbaasConfig().Backup.PlatformManaged || len(DbaasConfigNotes(es.Config)) != 1 {
+		t.Fatal("the old marker opted the operator's store into platform backups")
+	}
+}
+
+func TestDbaasAutoscaleAfterHandover(t *testing.T) {
+	es := &ExternalService{Config: map[string]any{"provider": "dbaas", "platformInstallationId": "pi-1"}}
+	if es.DbaasAutoscaleRefusal() == "" {
+		t.Fatal("the platform does not install VPA")
+	}
+	es.Config["platformReplaced"] = true
+	if why := es.DbaasAutoscaleRefusal(); why != "" {
+		t.Fatalf("operator cluster: %s", why)
+	}
 }
 
 // config.namespacePlacement reads the same for both providers, and config.database.egressFence only as a JSON bool.

@@ -115,12 +115,17 @@ func TestDatabaseDisks(t *testing.T) {
 		t.Fatalf("the rest of the row: %+v, %v", row, err)
 	}
 
+	// After handover the operator's provider still uses its own Prometheus, not the old installation.
+	set("own", `{"platformInstallationId":"i-1","platformReplaced":true}`)
 	broken = true
 	if err := job.RunDatabaseDisks(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := states(), "none-a=unknown none-b=unknown off-a=<nil> off-b=<nil> own-a=almost_full own-b=unknown platform-a=unknown platform-b=unknown"; got != want {
 		t.Errorf("a read that fails: %s, want %s", got, want)
+	}
+	if reads != 2 || len(asked) != 4 {
+		t.Errorf("after handover: %d reads of the platform, %d of Prometheus", reads, len(asked))
 	}
 }
 

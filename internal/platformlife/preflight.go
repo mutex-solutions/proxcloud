@@ -30,7 +30,7 @@ const (
 
 // Check is one row of the preflight. The ids are part of the API (docs/api.md): flags, scheduler (a warning, present only while the job scheduler is off), spec, network, bridge (a failure before the
 // first install, a warning after it), isolation (a warning when the rules in place differ from the provider's settings only in what names the installation's own sandbox range, which a run writes itself),
-// tenant-network and tenant-path (a warning or ok, never a failure; absent when the provider names no zone), sandbox (present while spec.sandbox asks for sandboxes), csi-vmid (a warning or ok, never a failure), credentials,
+// tenant-network and tenant-path (a warning or ok, never a failure; absent when the provider names no zone), sandbox and sandbox-dns (present while spec.sandbox asks for sandboxes), csi-vmid (a warning or ok, never a failure), credentials,
 // machines (a warning or ok, never a failure; absent while the installation has no VM), kamaji-cpu (a warning or ok, never a failure; absent until a machine of the group kamaji has run for half an hour), nodes (a warning or ok, never a failure; absent while the platform cluster cannot be read), certificates (a warning or ok, never a failure; absent while the seed or the platform cluster cannot be read), capacity (a failure before the first install; after it a warning, and a failure only where the settings make a control plane larger than the one a run built and it does not fit; a warning when it cannot be read; absent while the CAPI token is not stored), privileges:capi, privileges:csi, privileges:kubemint, mint-scope, pool-fence, token-scope, iso-store-visibility,
 // boot-iso-grant, boot-iso, placement, argocd-access (present while spec.access.argocd is set: a failure on an address or networks Validate refuses, a warning when the operator networks contain a Proxmox node's address), boot-store (a failure when the store is missing or takes no disk image, a warning
 // when it holds other VMs' disks), pve-api-rule (a warning or ok, never a failure), seed-backup (a warning or ok, never a failure; present once the installation has a seed VM), images, registry-* (present while spec.registry is enabled: registryChecks), block-volumes (a warning or ok, never a failure; the admin handler adds it, last). A run's first stage fails preflight_failed with the failed rows as its items, or
@@ -77,6 +77,7 @@ func SiteOf(es *externalservice.ExternalService) Site {
 	site := Site{CIDRPool: n.CIDRPool, Blocked: n.BlockedCIDRs, Sandbox: n.SandboxCIDRs, PoolPrefix: es.PVEPoolPrefix()}
 	if sb, ok := es.PVESandboxConfig(); ok {
 		site.SandboxPool, site.SandboxOwner = sb.Pool, sb.Owner
+		site.SandboxRegistered = sb.Owner != "" && sb.Kubeconfig != ""
 	}
 	for _, p := range n.PublicNetworks {
 		site.Public = append(site.Public, p.CIDR)
@@ -127,7 +128,7 @@ func (p Preflight) isolationRow(ctx context.Context, site Site, mgmt []string) C
 	fail := func(msg string) Check { return Check{ID: "isolation", Status: CheckFail, Message: msg} }
 	ok := func(msg string) Check { return Check{ID: "isolation", Status: CheckOK, Message: msg} }
 	// Layer 0 drops tenant traffic to the management and blocked networks only.
-	if unf := in.Unfenced(append(slices.Clone(site.Blocked), mgmt...)); len(unf) > 0 {
+	if unf := in.Unfenced(pve.IsolationBlocked(mgmt, site.Blocked)); len(unf) > 0 {
 		return fail("Tenants could reach the seed, the API VIP or the node range: " + strings.Join(unf, ", ") +
 			" are not in the provider's blockedCidrs. Saving the settings adds them (step 1, Save settings; or by hand under Cloud providers, config.network.blockedCidrs); then run a provider sync so the cluster firewall drops them (with this installation saved it needs no project).")
 	}
@@ -151,6 +152,38 @@ func (p Preflight) isolationRow(ctx context.Context, site Site, mgmt []string) C
 		return fail(err.Error())
 	}
 	return ok("The cluster firewall drops tenant traffic to the seed, the API VIP and the node range.")
+}
+
+// sandboxDNSCheck checks the rules a run will write, even before the provider knows the sandbox range.
+func (in *Installation) sandboxDNSCheck(site Site) Check {
+	dns := in.Spec.sandboxDNS()
+	var drops []netip.Prefix
+	for _, raw := range pve.SandboxDropCIDRs(site.CIDRPool, pve.IsolationBlocked(site.Mgmt, site.Blocked)) {
+		// Parse each entry separately so an invalid one cannot hide another drop.
+		prefixes, _ := pve.IPv4Prefixes([]string{raw})
+		drops = append(drops, prefixes...)
+	}
+	var blocked []string
+	for _, resolver := range dns {
+		a, _ := netip.ParseAddr(resolver) // the spec row checks the address
+		for _, p := range drops {
+			if p.Contains(a) {
+				blocked = append(blocked, fmt.Sprintf("%s in %s", a, p))
+				break // overlapping networks still block just one resolver
+			}
+		}
+	}
+	if len(blocked) == 0 {
+		return Check{ID: "sandbox-dns", Status: CheckOK, Message: "The isolation rules do not block the sandbox machines' DNS servers."}
+	}
+	status := CheckFail
+	// BuiltAt precedes Cilium in both placements. Only registration follows the workload checks,
+	// and unlike the sandbox provider ID, the firewall identity does not survive switching off.
+	if len(blocked) < len(dns) || in.Installed() && site.SandboxRegistered && site.SandboxOwner == in.ID {
+		status = CheckWarn
+	}
+	return Check{ID: "sandbox-dns", Status: status, Message: "The isolation rules block DNS from sandbox machines to " + strings.Join(blocked, ", ") +
+		". Set spec.sandbox.dns to a resolver outside the Proxmox management networks, tenant pool and blocked networks so the machines can pull images."}
 }
 
 // ownSandboxOnly reports that the isolation rules in place differ from the provider's settings in nothing but what
@@ -261,6 +294,9 @@ func (p Preflight) Run(ctx context.Context) []Check {
 		}
 		row("network", in.SiteProblems(site), passed)
 		out = append(out, p.isolationRow(ctx, site, mgmt))
+		if s.sandboxMode() != "" {
+			out = append(out, in.sandboxDNSCheck(site))
+		}
 	}
 
 	out = append(out, p.bridge(ctx))

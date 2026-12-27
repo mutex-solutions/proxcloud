@@ -293,12 +293,29 @@ sys.exit("firmware error")
                 self.assertEqual(mock['run'].call_args.args[0], [
                     'efibootmgr', '--create', '--disk', '/dev/vda', '--part', '2',
                     '--label', 'Migrated OS', '--loader', r'\EFI\debian\grubx64.efi'])
+            for field, result, code in (('mount', ('/dev/sda1', 'windows'), 'verify-os'), ('boot', (None, None), 'verify-boot')):
+                with patch.dict(m['repair'].__globals__, {field: Mock(return_value=result)}), self.assertRaisesRegex(m['Failure'], code):
+                    m['repair'](req, disks, facts, False)
             mock['run'].side_effect = subprocess.CalledProcessError(1, ['converter'])
             with self.assertRaisesRegex(m['Failure'], 'convert'):
                 m['repair'](req, disks, facts, False)
 
+    def test_verification_errors(self):
+        disk = Disk({'/boot/initrd.img-1': b'x'})
+        with self.assertRaisesRegex(m['Failure'], 'verify-grub'):
+            m['initrd'](disk)
+        disk.files['/boot/grub/grub.cfg'] = b'set default="0"\nmenuentry linux {\n initrd /initrd.img-1\n}\n'
+        disk.download = Mock()
+        with patch.dict(m['check_linux'].__globals__, run=Mock(side_effect=subprocess.CalledProcessError(1, ['lsinitramfs']))), \
+                self.assertRaisesRegex(m['Failure'], 'verify-list'):
+            m['check_linux'](disk, Path('/tmp'))
+        disk.read_file = Mock(return_value=b'wrong')
+        with self.assertRaisesRegex(m['Failure'], 'verify-write'):
+            m['write'](disk, NETPLAN, b'new')
+
     def test_no_unbounded_or_internal_error_output(self):
-        for failure, code, error in ((m['Failure']('boot'), 3, sample('error')),
+        for failure, code, error in ((m['Failure']('boot'), 3, {'version': 1, 'error': 'boot'}),
+                                     (m['Failure']('verify-blk'), 4, sample('error')),
                                      (RuntimeError('private details'), 4, {'version': 1, 'error': 'inspect'}),
                                      (None, 3, {'version': 1, 'error': 'unsafe'})):
             fake = Mock(side_effect=failure, return_value={'tooBig': 'x' * 65536})
@@ -367,14 +384,65 @@ sys.exit("firmware error")
 
     def test_initrd_and_default(self):
         good = b'lib/modules/1/virtio_blk.ko.xz\nlib/modules/1/virtio_net.ko.zst\n'
-        self.assertTrue(m['modules'](good))
-        self.assertFalse(m['modules'](good.replace(b'_net.', b'_net_extra.')))
+        self.assertEqual(m['modules'](good), {b'blk', b'net'})
+        self.assertEqual(m['modules'](good.replace(b'_net.', b'_net_extra.')), {b'blk'})
         disk = Disk({'/boot/initrd.img-1': b'x', '/boot/initrd.img-2': b'y',
                      '/boot/grub/grub.cfg': b'set default="0"\nmenuentry first {\n initrd /boot/initrd.img-2\n}\n'})
-        self.assertEqual(m['initrd'](disk), '/boot/initrd.img-2')
+        self.assertEqual(m['initrd'](disk)[0], '/boot/initrd.img-2')
         disk.files['/boot/grub/grub.cfg'] = b'set default="saved"\n'
         with self.assertRaises(m['Failure']):
             m['initrd'](disk)
+
+    def test_noble_builtin_virtio(self):
+        # Ubuntu 24.04 cloud, with /boot on its own filesystem. Only the default counts.
+        grub = b'''   set default="${next_entry}"
+   set default="0"
+menuentry 'Ubuntu' {
+    linux /vmlinuz-6.8.0-155-generic root=LABEL=cloudimg-rootfs ro  console=tty1 console=ttyS0
+    initrd /initrd.img-6.8.0-155-generic
+}
+submenu 'Advanced options for Ubuntu' {
+    menuentry 'Old' {
+        linux /vmlinuz-old
+        initrd /initrd.img-old
+    }
+}
+'''
+        image = '/boot/initrd.img-6.8.0-155-generic'
+        kernel = '/boot/vmlinuz-6.8.0-155-generic'
+        cfg = '/boot/config-6.8.0-155-generic'
+        config = b'CONFIG_VIRTIO_PCI=y\nCONFIG_VIRTIO_BLK=y\nCONFIG_VIRTIO_NET=y\n'
+        files = {'/boot/grub/grub.cfg': grub, image: b'initrd', kernel: b'kernel', cfg: config,
+                 '/boot/config-old': config, '/boot/initrd.img-old': b'old', image + '.pre-v2v': b'old'}
+
+        def check(changes, listing=b'init\nusr/lib/modules/virtio-rng.ko.zst\n', boot='/boot'):
+            disk = Disk(files | changes)
+            disk.mountpoints = lambda: {'/dev/sda16': boot}
+            disk.download = Mock()
+            with patch.dict(m['check_linux'].__globals__, run=lambda args, stdout: stdout.write(listing)):
+                m['check_linux'](disk, Path('/tmp'))
+            disk.download.assert_called_once_with(image, '/tmp/initrd')
+
+        check({})
+        modular = config.replace(b'NET=y', b'NET=m')
+        mixed = b'init\nusr/lib/modules/6.8.0-155-generic/kernel/drivers/net/virtio_net.ko.zst\n'
+        check({cfg: modular}, mixed)
+        with self.assertRaisesRegex(m['Failure'], 'verify-net'):
+            check({cfg: modular}, mixed.replace(b'6.8.0-155-generic', b'old'))
+        with self.assertRaisesRegex(m['Failure'], 'verify-initrd'):
+            check({}, b'')
+        for changes, code in (({cfg: modular}, 'verify-net'), ({cfg: config.replace(b'BLK=y', b'BLK=m')}, 'verify-blk'),
+                              ({cfg: config.replace(b'PCI=y', b'PCI=m')}, 'verify-pci'),
+                              ({cfg: b''}, 'verify-blk'), ({kernel: b''}, 'verify-kernel'),
+                              ({'/boot/grub/grub.cfg': grub.replace(b'vmlinuz-6.8.0-155-generic', b'vmlinuz-old')}, 'verify-kernel'),
+                              ({image: b''}, 'verify-initrd'), ({'/boot/grub/grubenv': b'next_entry=1\n'}, 'verify-default'),
+                              ({'/boot/grub/grub.cfg': grub.replace(b'"0"', b'"1"')}, 'verify-menu')):
+            with self.subTest(code=code), self.assertRaisesRegex(m['Failure'], '^' + code + '$'):
+                check(changes)
+        with self.assertRaisesRegex(m['Failure'], 'verify-kernel'):
+            check({}, boot='/')
+        with self.assertRaisesRegex(m['Failure'], 'unsafe'):
+            check({cfg: b'x' * ((1 << 20) + 1)})
 
     def test_grub_default_with_one_initramfs(self):
         cfg = '/boot/grub/grub.cfg'
@@ -383,7 +451,7 @@ sys.exit("firmware error")
         other = b'menuentry other {\n chainloader +1\n}\n'
         disk = Disk({'/boot/initrd.img-1': b'x', cfg: default + other + linux})
         with self.subTest(body=disk.files[cfg]):
-            self.assertEqual(m['initrd'](disk), '/boot/initrd.img-1')
+            self.assertEqual(m['initrd'](disk)[0], '/boot/initrd.img-1')
         for body in (default + linux + other, default + linux, default, default + other + linux.rstrip(b'}\n'),
                      default + linux + other + b'function fallback {\n initrd /initrd.img-1\n}\n',
                      b'set default="${saved_entry}"\n' + linux,
@@ -398,7 +466,7 @@ sys.exit("firmware error")
     def test_grub_pending_boot_override(self):
         disk = Disk({'/boot/initrd.img-1': b'x', '/boot/grub/grub.cfg':
                      b'set default="${next_entry}"\nset default="0"\nmenuentry linux {\n initrd /initrd.img-1\n}\n'})
-        self.assertEqual(m['initrd'](disk), '/boot/initrd.img-1')
+        self.assertEqual(m['initrd'](disk)[0], '/boot/initrd.img-1')
         disk.files['/boot/grub/grubenv'] = b'next_entry=1\n'
         with self.assertRaisesRegex(m['Failure'], 'verify'):
             m['initrd'](disk)
@@ -409,7 +477,7 @@ sys.exit("firmware error")
                      '/boot/grub2/grub.cfg': b'set default="${saved_entry}"\nblscfg\n',
                      '/boot/grub2/grubenv': b'# GRUB Environment Block\nsaved_entry=system-2\n',
                      '/boot/loader/entries/system-2.conf': b'linux /vmlinuz-2\ninitrd /initramfs-2.img\n'})
-        self.assertEqual(m['initrd'](disk), '/boot/initramfs-2.img')
+        self.assertEqual(m['initrd'](disk)[0], '/boot/initramfs-2.img')
         for value in (b'../other', b'absent', b'$(false)'):
             disk.files['/boot/grub2/grubenv'] = b'saved_entry=' + value + b'\n'
             with self.assertRaises(m['Failure']):

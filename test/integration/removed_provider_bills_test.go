@@ -780,25 +780,37 @@ func TestReplacedDatabaseCanDropAnInstalledEngine(t *testing.T) {
 	s := newRemovedSite(t)
 	s.record(func(st *platformlife.Status) { st.DatabaseEngines = []string{"mariadb"} })
 	engines := pgdoc.M{"mariadb": pgdoc.M{"versions": []string{"11.8"}, "closed": false}}
-	if _, err := s.db.C("externalService").SetByID(t.Context(), "db", pgdoc.M{"config.database": pgdoc.M{"engines": engines}}, nil); err != nil {
+	if _, err := s.db.C("externalService").SetByID(t.Context(), "db", pgdoc.M{
+		"config.database": pgdoc.M{"engines": engines}, "config.argocd": pgdoc.M{"chartVersion": "0.7.0"},
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
-	drop := func() bool {
+	const drop = `{"config":{"database":{"engines":{}}}}`
+	const chart = `{"config":{"argocd":{"chartVersion":"0.6.4"}}}`
+	save := func(body string, want int, meanwhile func()) {
 		t.Helper()
-		if code, out := s.call(http.MethodPut, "/admin/service/db", `{"config":{"database":{"engines":{}}}}`, nil); code != http.StatusOK {
-			t.Fatalf("drop engine: %d %s", code, out)
+		if code, out := s.call(http.MethodPut, "/admin/service/db", body, meanwhile); code != want {
+			t.Errorf("save %s: %d %s, want %d", body, code, out, want)
 		}
-		db := s.provider("db")["config"].(pgdoc.M)["database"].(pgdoc.M)
-		return db["engines"].(pgdoc.M)["mariadb"] == nil
 	}
-	if drop() {
+	hasMariaDB := func() bool {
+		db := s.provider("db")["config"].(pgdoc.M)["database"].(pgdoc.M)
+		return db["engines"].(pgdoc.M)["mariadb"] != nil
+	}
+	save(drop, http.StatusOK, nil)
+	if !hasMariaDB() {
 		t.Fatal("lost an engine still managed by the installation")
 	}
-	if code, out := s.call(http.MethodPut, "/admin/service/db", `{"secret":{"kubeconfig":"another"}}`, nil); code != http.StatusOK {
-		t.Fatalf("replace: %d %s", code, out)
+	save(chart, http.StatusConflict, nil)
+	save(`{"secret":{"kubeconfig":"another"}}`, http.StatusOK, nil)
+	// The form predates MariaDB. Only ownership changes during this request, not the connection.
+	save(drop, http.StatusConflict, func() { s.disable("dbaas") })
+	if !hasMariaDB() {
+		t.Fatal("a stale form removed MariaDB during handover")
 	}
-	s.disable("dbaas")
-	if !drop() {
+	save(chart, http.StatusOK, nil)
+	save(drop, http.StatusOK, nil)
+	if hasMariaDB() {
 		t.Error("the old installation restored the operator's removed engine")
 	}
 }

@@ -1185,6 +1185,10 @@ func TestToken(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"errors":[{"code":"UNAUTHORIZED"}]}`))
 		default:
+			if user == "sbx-"+projA {
+				_, _ = w.Write([]byte(`{"token":"x"}`))
+				return
+			}
 			if user == "fn.fn-0123456789abcdef" {
 				w.WriteHeader(http.StatusForbidden)
 				_, _ = w.Write([]byte(`{"errors":[{"code":"DENIED"}]}`))
@@ -1213,6 +1217,8 @@ func TestToken(t *testing.T) {
 		{"no login", "GET", "", "", "", 401, badLogin, ""},
 		{"a password", "GET", "", "me", "hunter2", 401, badLogin, ""},
 		{"a derived one of nobody", "GET", "", "me", derived, 401, badLogin, ""},
+		{"a sandbox's", "GET", "", "sbx-" + projA, derived, 200, `{"token":"x"}`, TokenRoute + "?service=" + host + " sbx-" + projA + " " + derived},
+		{"malformed sandbox login", "GET", "", "sbx-" + projA + "-", derived, 401, badLogin, ""},
 		{"containerd's POST", "POST", "", "me", goodToken, 405, "", ""},
 	} {
 		asked = nil
