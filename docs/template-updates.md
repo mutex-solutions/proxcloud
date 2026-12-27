@@ -26,6 +26,20 @@ Code: [`internal/templateupdates`](../internal/templateupdates), admin routes in
 
 ## 1. GitHub integration
 
+**Public VM images in the signed catalog need no GitHub token.** Platform setup, Template updates and
+Managed services use a short-lived anonymous pull token for each public package. The portal never
+lists GitHub Packages through the REST API anonymously. Without an integration it offers images only from the current
+verified catalog, including a verified last-good copy (§2a). Without one, refresh the catalog or
+configure the integration. A saved integration keeps its existing behavior, even if the token fails.
+
+The catalog keeps up to five versions per image line. If a release pins a built-in image version
+outside that list (**409 `catalog_image_missing`**), save a classic GitHub token with `read:packages`
+under **System → Integrations** to look up that exact version in GitHub Packages.
+
+Private images and sandbox template updates also need the integration. An anonymous import reports
+a missing or private image as **409 `image_not_public`** and a registry rate limit as **429** (wait or
+add the integration for higher limits). A token cannot override a blocked or withdrawn digest.
+
 **System → Integrations → GitHub** stores one token: a **personal access token (classic)** with the
 `read:packages` scope. GitHub Packages does not accept fine-grained tokens
 ([GitHub docs: About permissions for GitHub Packages](https://docs.github.com/en/packages/learn-github-packages/about-permissions-for-github-packages)).
@@ -40,10 +54,9 @@ Code: [`internal/templateupdates`](../internal/templateupdates), admin routes in
   reports its scopes in `X-OAuth-Scopes`; the save is refused when that header is absent (fine-grained /
   app token) or does not contain `read:packages` (or `write:`/`delete:packages`, which imply it). A
   rate-limited check answers 429 with the reset time.
-- **Discovery uses it**: REST calls send `Authorization: Bearer <PAT>`; the VM image registry calls
+- **With an integration**: REST calls send `Authorization: Bearer <PAT>`; the VM image registry calls
   exchange it (HTTP Basic, only to the realm on the registry's own host) for a pull-scoped registry
-  token. Without the integration the page shows *Configure the GitHub integration* and the API answers
-  409. The one exception is the **sandbox mirror's worker token** (§5.2): the sandbox packages are
+  token. The **sandbox mirror's worker token** (§5.2) is different: the sandbox packages are
   public, so the worker gets an anonymous pull token, checked never to be or contain the PAT; the PAT
   never reaches the sandbox cluster.
 - The token never enters a job payload, receipt, audit event, error or log line. The client type
@@ -53,7 +66,7 @@ Code: [`internal/templateupdates`](../internal/templateupdates), admin routes in
   primary (403/429 + `X-RateLimit-Remaining: 0`) or secondary (`Retry-After`) limit becomes HTTP 429
   with the reset/retry time. Discovery results are cached for 2 minutes for the same GitHub integration,
   token and set of sandbox names. Replacing the integration or its token makes the next discovery ask
-  GitHub again. Removing it makes discovery unavailable immediately. **Check now** bypasses the cache.
+  GitHub again. Removing it switches discovery back to public VM images. **Check now** bypasses the cache.
 
 ## 2. Discovery (read-only)
 
@@ -74,7 +87,9 @@ image exists (Ubuntu server slugs only), the provenance URL hosts and the templa
 16 GiB; a built-in line gets 2 vCPU and 2048 MiB). `cachyos` and `cachyos-desktop` are a rolling release (one line each, no OS
 version in the tag) that upstream still calls experimental; their provenance URL must be a CachyOS Server Edition
 release download (`https://github.com/CachyOS/Server-Edition/releases/download/…`).
-For each, `GET /orgs/mutex-solutions/packages/container/<pkg>/versions`
+With a verified catalog, the portal checks its images by digest without listing versions. The
+fallback for a site with an integration and no verified catalog lists each package through
+`GET /orgs/mutex-solutions/packages/container/<pkg>/versions`
 (100 per page, following `Link: rel="next"` by page number — never a URL from the response — up to 20
 pages).
 
@@ -111,8 +126,8 @@ pages).
 
 ### Sandbox templates
 
-For every built-in name (`deploy/templates/images.yaml`) and every `sandbox-<name>` a sandbox
-provider's template uses, the newest `<YYYYMMDD>-<sha7>` tag of `ghcr.io/mutex-solutions/sandbox-<name>`
+Sandbox discovery requires the GitHub integration. For every built-in name (`deploy/templates/images.yaml`)
+and every `sandbox-<name>` a sandbox provider's template uses, the newest `<YYYYMMDD>-<sha7>` tag of `ghcr.io/mutex-solutions/sandbox-<name>`
 (by date, then created time). Offered only if its manifest is a container image (OCI/Docker image
 manifest with an image config, or an index with a `linux/amd64` image; artifacts refused). *Pinned* =
 templates whose image's last path segment is `sandbox-<name>` (the ghcr source or the
@@ -153,8 +168,9 @@ images can be imported, and every image still goes import → smoke test → Pub
 - **Import gate.** `POST /api/v1/admin/template-updates/vm` answers **409
   `catalog_entry_not_approved`** for a package that is not built-in and not approved in the current
   verified catalog; a digest the catalog does not list for that package answers 409
-  `catalog_image_missing`. With no reader (`off`) or no verified catalog, imports work exactly as
-  in v0.15.1 for the built-in packages and every other package is refused the same way.
+  `catalog_image_missing`. Without an integration, built-in packages also need the exact digest in
+  the verified catalog. With an integration, built-in imports still use the Packages API even when
+  the catalog is off or unavailable, or the pinned version has left the catalog.
 - **Preview acknowledgement at Publish.** Publish (and Publish on all nodes) of an image whose entry
   the current catalog lists as `preview` needs `"acknowledgePreview": true` in the request body, or
   it answers **409 `preview_not_acknowledged`**. The acknowledgement sits at Publish — where
@@ -317,7 +333,7 @@ one.
 ### Fallbacks and the egress hosts
 
 Unreachable registry → the last accepted catalog ("catalog not refreshed since …"); no last good →
-the built-in discovery path exactly as in v0.15.1; refused → last good plus the reason. The reader
+the built-in discovery path with a GitHub integration, otherwise HTTP 409; refused → last good plus the reason. The reader
 fetches anonymously (no PAT, no GitHub integration) with a 2-minute discovery cache (the page's
 *Check now* bypasses it) and at most every 15 minutes in the background. Two egress hosts are
 involved, both public: **`ghcr.io`** (already used for the images and already reachable on sites
@@ -405,8 +421,16 @@ host attached as a storage (type `esxi`) lists `import` content too, but is read
 placement not in that list is refused. The dialog shows the exact OCI digest, disk sha256, sizes and
 source commit; `confirmDigest` must repeat the digest.
 
-Enqueue re-lists the package and re-verifies the artifact **server side** (the client's tag/size are
-never trusted), then in ONE transaction under an advisory lock on the payload identity: refuses a
+With a GitHub integration, enqueue re-lists the package. Without one it looks up the confirmed digest
+in the verified catalog, checks that the published tag still serves that exact digest, then verifies the
+artifact by digest and compares its metadata, disk and export run with the catalog. It never substitutes
+a newer version. Before queuing a platform install or upgrade without a GitHub integration, the
+`images` check verifies the target release's seed and node image tags and opens each required disk
+by digest. It skips the download check for an image whose finished import still has a template on
+every required node.
+
+Both paths re-verify the artifact **server side** (the client's tag/size are never trusted). Then
+in ONE transaction under an advisory lock on the payload identity, enqueue refuses a
 duplicate (a receipt for the same provider/node/digest that already produced its template —
 `templated`/`succeeded`, whatever its job state — or whose step is not `failed` **and** whose durable
 job is not `dead`), enqueues the durable job (`templateupdate.vm/v1`, key = `tu-vm-` + SHA-256 of

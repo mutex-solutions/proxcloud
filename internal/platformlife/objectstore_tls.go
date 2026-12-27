@@ -6,6 +6,7 @@ package platformlife
 //     Secret and records it in status.objectStore.tlsCa/tlsCaSum for the portal's admin path trust and download.
 //   - acme-dns-cloudflare: the chart renders the ACME Issuer and the serving Certificate; a run writes the solver's
 //     Cloudflare token Secret (s3-acme-cloudflare) from the sealed copy first, and deletes it on leaving acme.
+//   - issuer: the chart renders only the serving Certificate. The run waits for it before retiring the old solver.
 //   - upload: the chart renders no cert-manager objects; the run writes the operator's stored CertStore certificate as
 //     the gateway's kubernetes.io/tls Secret before the gateway wave (a fresh gateway needs it to start) and again after
 //     the component sync, which replaces whatever a cert-manager mode left in that Secret on a mode switch.
@@ -38,7 +39,7 @@ func (x *acq) gatewayNamespace() (string, error) {
 
 // storeTLSPreSync runs before the workload waves: in acme-dns-cloudflare mode it writes the Cloudflare solver token
 // Secret into the gateway namespace (from the sealed copy, never logged; the chart's ACME Issuer reads it by name),
-// and deletes it in every other mode (leaving acme removes the solver's credential). In upload mode it writes the
+// and deletes it on leaving this mode (after the new Certificate is Ready for issuer). In upload mode it writes the
 // operator's stored certificate as the gateway's TLS Secret: the gateway Deployment mounts it, so on a fresh install
 // its Application cannot be Healthy (and the waves cannot reach the post-sync rewrite) without it.
 func (x *acq) storeTLSPreSync(ctx context.Context, wl *kamajik8s.Client) error {
@@ -50,11 +51,20 @@ func (x *acq) storeTLSPreSync(ctx context.Context, wl *kamajik8s.Client) error {
 		return permanent(CodeComponentUnhealthy, "%s", err.Error())
 	}
 	s := x.in.Spec.ObjectStore
-	if s.storeTLSMode() != StoreTLSACMEDnsCF {
+	mode := s.storeTLSMode()
+	if mode == StoreTLSInternal || mode == StoreTLSIssuer {
+		if why := x.in.ObjectStoreTLSProblems(x.sec, time.Now()); len(why) > 0 {
+			return permanent(CodeComponentUnhealthy, "%s", why[0])
+		}
+		if mode == StoreTLSIssuer {
+			return nil // Keep the serving Secret and any old solver until the new Certificate is ready.
+		}
+	}
+	if mode != StoreTLSACMEDnsCF {
 		if err := wl.DeleteSecret(ctx, ns, storeACMESecret); err != nil && !kamajik8s.NotFound(err) {
 			return classify(CodeWorkloadUnreachable, err)
 		}
-		if s.storeTLSMode() == StoreTLSUpload {
+		if mode == StoreTLSUpload {
 			return x.writeUploadTLS(ctx, wl, ns, "Nothing was written to the gateway's TLS Secret.")
 		}
 		return nil
@@ -98,6 +108,16 @@ func (x *acq) storeTLSPostSync(ctx context.Context, wl *kamajik8s.Client) error 
 		}
 		// The internal CA is no longer the authority; clear the recorded CA.
 		return x.saveStoreCA(ctx, "", "", StoreTLSUpload)
+	case StoreTLSIssuer:
+		if err := s.TLS.IssuerRef.waitCertificate(ctx, wl, ns, "s3-gateway", s.storeTLSSecretName()); err != nil {
+			return err
+		}
+		if st := x.in.Status.ObjectStore; st != nil && st.TLSMode == StoreTLSACMEDnsCF {
+			if err := wl.DeleteSecret(ctx, ns, storeACMESecret); err != nil {
+				return classify(CodeWorkloadUnreachable, err)
+			}
+		}
+		return x.saveStoreCA(ctx, "", "", StoreTLSIssuer)
 	case StoreTLSACMEDnsCF:
 		return x.saveStoreCA(ctx, "", "", StoreTLSACMEDnsCF)
 	case StoreTLSInternal:
@@ -158,7 +178,7 @@ func (x *acq) writeUploadTLS(ctx context.Context, wl *kamajik8s.Client, ns, refu
 // saveStoreCA records the certificate source the run applied and the internal CA (PEM and sum), keeping status
 // unchanged when they already agree. What storePages recorded stays.
 func (x *acq) saveStoreCA(ctx context.Context, ca, sum, mode string) error {
-	built := &ObjectStoreStatus{TLSMode: mode, TLSCA: ca, TLSCASum: sum}
+	built := &ObjectStoreStatus{TLSMode: mode, TLSIssuerRef: x.in.Spec.ObjectStore.TLS.issuerRef(), TLSCA: ca, TLSCASum: sum}
 	if cur := x.in.Status.ObjectStore; cur != nil {
 		built.PagesWithoutCookies, built.PagesChanging = cur.PagesWithoutCookies, cur.PagesChanging
 		if *cur == *built {
@@ -260,9 +280,10 @@ func (in *Installation) storeTLSChanges() []PlanChange {
 	if len(in.Status.Clusters) > 0 {
 		row.Cluster = in.Status.Clusters[0].Name
 	}
-	if built.TLSMode != mode {
-		row.From, row.To = built.TLSMode, mode
-		row.Impact = "The gateway's certificate source changes from " + built.TLSMode + " to " + mode + " through the gateway chart's values."
+	ref := s.TLS.issuerRef()
+	if built.TLSMode != mode || built.TLSIssuerRef != ref {
+		row.From, row.To = built.TLSIssuerRef.source(built.TLSMode), ref.source(mode)
+		row.Impact = "The gateway's certificate source changes from " + row.From + " to " + row.To + " through the gateway chart's values."
 		if built.TLSCASum != "" {
 			row.Impact += " The internal CA (" + shortSum(built.TLSCASum) + ") is replaced or no longer served."
 		}
@@ -270,6 +291,8 @@ func (in *Installation) storeTLSChanges() []PlanChange {
 		switch mode {
 		case StoreTLSUpload:
 			row.Impact += "The apply writes your stored gateway certificate (" + in.Spec.ObjectStore.Host + ") into the gateway's TLS Secret after the sync; the gateway reloads it without a restart."
+		case StoreTLSIssuer:
+			row.Impact += "cert-manager requests a new certificate. The run waits for the Certificate to be Ready."
 		case StoreTLSACMEDnsCF:
 			row.Impact += "The apply writes the Cloudflare DNS-01 solver token Secret and the chart's ACME Issuer and Certificate request a certificate for " + in.Spec.ObjectStore.Host + " from Let's Encrypt. No restart."
 		default:
@@ -286,7 +309,7 @@ func (in *Installation) storeTLSChanges() []PlanChange {
 }
 
 // storeTLSCheckRows are the Check rows object-store-tls and (acme only) object-store-tls-acme. Warn-only, never a
-// failure (same convention as CertificatesCheck): a broken certificate keeps serving the last one and no run waits.
+// failure (same convention as CertificatesCheck). In issuer mode the apply waits for an issued revision.
 func (p Preflight) storeTLSCheckRows(ctx context.Context, b *BOM, in *Installation) []Check {
 	s := in.Spec.ObjectStore
 	if s == nil || !s.Enabled {
@@ -300,7 +323,7 @@ func (p Preflight) storeTLSCheckRows(ctx context.Context, b *BOM, in *Installati
 	row := Check{ID: "object-store-tls", Status: CheckOK}
 	now := time.Now()
 	switch mode {
-	case StoreTLSInternal:
+	case StoreTLSInternal, StoreTLSIssuer:
 		certs, err := p.Workload.ListCRs(ctx, "cert-manager.io", "v1", "certificates", route.Namespace, "")
 		cert := findCR(certs, "s3-gateway")
 		if err != nil {
@@ -317,7 +340,20 @@ func (p Preflight) storeTLSCheckRows(ctx context.Context, b *BOM, in *Installati
 			if why == "" {
 				why = "Ready " + cmpOr(str(rc, "status"), "not reported") + "; run kubectl describe certificate s3-gateway -n " + route.Namespace
 			}
-			row.Status, row.Message = CheckWarn, "The gateway's Certificate s3-gateway is not Ready ("+why+"). It keeps serving the last certificate it got."
+			row.Status, row.Message = CheckWarn, "The gateway's Certificate s3-gateway is not Ready ("+why+")."
+			if mode == StoreTLSInternal {
+				row.Message += " It keeps serving the last certificate it got."
+			}
+			break
+		}
+		if mode == StoreTLSIssuer {
+			ref := s.TLS.IssuerRef
+			row.Message = "The Certificate for " + s.Host + " from " + ref.source(mode) + " is Ready."
+			if !ref.issued(cert, s.storeTLSSecretName()) {
+				row.Status, row.Message = CheckWarn, "The gateway is waiting for a Certificate from "+ref.source(mode)+"."
+			} else if ends, bad := certificateNotAfter(cert); bad == "" && ends.Before(now.Add(storeCertRenewWarn)) {
+				row.Status, row.Message = CheckWarn, "The gateway certificate expires on "+ends.UTC().Format(time.DateOnly)+". Check renewal with cert-manager."
+			}
 			break
 		}
 		msg := "The internal CA and serving certificate for " + s.Host + " are Ready"

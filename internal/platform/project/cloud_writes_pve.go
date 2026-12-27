@@ -111,7 +111,10 @@ func (h *Handler) pveCreateServer(w http.ResponseWriter, r *http.Request, u *use
 	var saved *cloud.CloudResource
 	var err error
 	status := http.StatusOK
-	if h.serverJobs != nil {
+	if _, importing := data["import"]; importing {
+		status = http.StatusAccepted
+		saved, err = h.queueFileServer(r.Context(), u, proj, es, data)
+	} else if h.serverJobs != nil {
 		status = http.StatusAccepted
 		saved, err = h.pveQueueServer(r.Context(), u, proj, es, data)
 	} else {

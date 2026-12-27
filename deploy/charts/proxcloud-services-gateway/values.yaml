@@ -15,6 +15,8 @@ tls:
   # internal: cert-manager SelfSigned Issuer -> CA Certificate -> CA Issuer -> serving Certificate (platform CA).
   # upload: the operator's own certificate; the platform writes the tlsSecretName Secret (chart renders no cert-manager objects).
   # acme-dns-cloudflare: cert-manager ACME Issuer with an inline DNS-01 Cloudflare solver (token Secret written by the platform).
+  # issuer: use an existing cert-manager Issuer in this namespace or a ClusterIssuer. Set both fields:
+  # issuerRef: {name: site, kind: ClusterIssuer}
   mode: internal
   acmeEmail: ""      # ACME account contact email, required in acme-dns-cloudflare mode.
   acmeServer: https://acme-v02.api.letsencrypt.org/directory

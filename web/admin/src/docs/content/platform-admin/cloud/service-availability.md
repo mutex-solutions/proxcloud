@@ -9,6 +9,7 @@ Customers can still see and manage what they have. The console, API, MCP and E2B
 | Turn off | What still works |
 |---|---|
 | Servers | Existing server actions, images, networks and volumes. Cluster workers can still start. |
+| Servers from disk files | Imports already in progress and ordinary server creates. |
 | Volumes or load balancers | Existing resources and requests from running Kubernetes clusters. |
 | Kubernetes clusters | Worker replacement, node group changes, autoscaling and upgrades. |
 | GPU node groups | Existing groups can shrink, upgrade and scale within their maximum. New GPU groups and increases to the node count or maximum are refused. |
@@ -19,6 +20,8 @@ Customers can still see and manage what they have. The console, API, MCP and E2B
 | Registry tokens for new customers | Projects with images or a current or revoked customer token on the registry can still get tokens. Pushes, pulls and build logins continue. |
 
 Each provider keeps its choices through a managed services update. The upgrade does not change any existing switch or enable imports of customer disks.
+
+**Servers from disk files** is off by default. Set up an import store and [the Linux repair CD](migration.md) on the ISO store before turning it on. Leave **Servers** and compute sync on. Customers then see **From a disk file** on Create server. The repair CD alone does not open this option.
 
 ## Sync and metering
 

@@ -26,7 +26,7 @@ func (e *ExternalService) NotOffered() []string {
 // CanSetOffer limits the operator's switch to the products of this provider.
 func (e *ExternalService) CanSetOffer(service string) bool {
 	switch service {
-	case "compute", "volume", "load-balancer":
+	case "compute", "volume", "load-balancer", "server-import":
 		return e.IsProxmox()
 	case "kubernetes", OfferKubernetesGPUs:
 		return e.IsKamaji()

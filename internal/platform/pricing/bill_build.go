@@ -71,7 +71,7 @@ func SaveChargingToBill(rc RatingContext, bc BillingContext, bill *Bill, res *Bi
 	if item.AppliedPricePlanRules == nil {
 		item.AppliedPricePlanRules = []BillItemAppliedPricePlanRule{}
 	}
-	updateBillItems(rc, bc, res, results, item)
+	bill.updateBillItems(rc, bc, res, results, item)
 	now := clockNow
 	item.UpdatedAt = &now
 }
@@ -105,6 +105,57 @@ func getBillItemName(res *BillingResource) string {
 	return res.ResourceID
 }
 
+func (item *BillItem) chargedUnits(unit string) int64 {
+	if item == nil || item.TimeUnits == nil {
+		return 0
+	}
+	var counter *int64
+	switch unit {
+	case TimeUnitMinute:
+		counter = item.TimeUnits.Minute
+	case TimeUnitHour:
+		counter = item.TimeUnits.Hour
+	case TimeUnitMonth:
+		counter = item.TimeUnits.Month
+	}
+	if counter == nil {
+		return 0
+	}
+	return *counter
+}
+
+// ResizeChangesRate reports whether this pass needs the variable-rate rule.
+// Decide at rating time: providers cannot tell which bill will be charged,
+// and sending VariableRate would lift the cap on older rating services too.
+func (bill *Bill) ResizeChangesRate(item *BillItem, unit string, results []PricePlanRuleResult) bool {
+	if !bill.ResizeRates || item == nil || unit == TimeUnitMonth {
+		return false
+	}
+	switch item.ResourceType {
+	case "instance", "server_protection", "server_snapshot", "volume", "image", "share", "kubernetes_cluster", "database_cluster":
+	default:
+		return false
+	}
+	used := item.chargedUnits(unit)
+	if used == 0 {
+		return false
+	}
+	// Keep the original cap while all units still cost the same. It uses the
+	// unrounded rate; dropping it at the unit limit can move a bill by a cent.
+	atCurrentRate := decimal.Zero
+	for _, result := range results {
+		n := decimal.NewFromInt(used)
+		if applyOverwriteTotal(result.PricePlanRule) {
+			n = dOne
+		}
+		for _, a := range result.Amounts {
+			atCurrentRate = atCurrentRate.Add(round16(a.NetAmount).Mul(n))
+		}
+	}
+	own, _ := ownApplied(item, unit, results)
+	return !own.Equal(atCurrentRate)
+}
+
 // updateBillItems: skip ineligible resources; gate
 // on the cap (frozen once this time unit's share of the net ≥ cap); advance the cadence counter;
 // create/update the applied price-plan-rule amounts; re-derive item.NetAmount = round16(the other
@@ -119,7 +170,7 @@ func getBillItemName(res *BillingResource) string {
 // when a price comes. A month charge keeps the cap whatever the resource: it counts one unit every
 // time it runs, and it runs every hour, so the cap gate is the only thing that makes a month rule
 // charge once.
-func updateBillItems(rc RatingContext, bc BillingContext, res *BillingResource, results []PricePlanRuleResult, item *BillItem) {
+func (bill *Bill) updateBillItems(rc RatingContext, bc BillingContext, res *BillingResource, results []PricePlanRuleResult, item *BillItem) {
 	if res.NotEligibleForBilling {
 		// A blind interval (stale cloud state) is written off instead of back-billed on recovery;
 		// every other ineligible state (BUILD, …) keeps its watermark and is back-billed.
@@ -129,7 +180,7 @@ func updateBillItems(rc RatingContext, bc BillingContext, res *BillingResource, 
 		return
 	}
 	totalCap := getTotalCap(bc, rc.TimeUnit, results)
-	uncapped := res.VariableRate && rc.TimeUnit != TimeUnitMonth
+	uncapped := rc.TimeUnit != TimeUnitMonth && (res.VariableRate || bill.ResizeChangesRate(item, rc.TimeUnit, results))
 	tagTimeUnit(item, rc.TimeUnit, results)
 	share := item.NetAmount
 	if own, shared := ownApplied(item, rc.TimeUnit, results); shared {
@@ -458,22 +509,7 @@ func ProjectedAccrual(bc BillingContext, timeUnit string, results []PricePlanRul
 	if perUnit.IsZero() {
 		return decimal.Zero, usageHeld
 	}
-	var used int64
-	if item != nil && item.TimeUnits != nil {
-		var counter *int64
-		switch timeUnit {
-		case TimeUnitMinute:
-			counter = item.TimeUnits.Minute
-		case TimeUnitHour:
-			counter = item.TimeUnits.Hour
-		case TimeUnitMonth:
-			counter = item.TimeUnits.Month
-		}
-		if counter != nil {
-			used = *counter
-		}
-	}
-	units = min64(units, int64(bc.timeUnitLimit(timeUnit))-used)
+	units = min64(units, int64(bc.timeUnitLimit(timeUnit))-item.chargedUnits(timeUnit))
 	if units <= 0 {
 		return decimal.Zero, usageHeld
 	}

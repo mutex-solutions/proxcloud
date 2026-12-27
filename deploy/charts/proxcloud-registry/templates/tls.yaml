@@ -1,4 +1,6 @@
-{{- if and .Values.enabled (eq .Values.tls.mode "acme-dns-cloudflare") }}
+{{- $tls := .Values.tls }}
+{{- if and .Values.enabled (eq $tls.mode "acme-dns-cloudflare" "issuer") }}
+{{- if eq $tls.mode "acme-dns-cloudflare" }}
 {{- /* With mode upload the platform writes the Secret. One of the two does, never both. */}}
 apiVersion: cert-manager.io/v1
 kind: Issuer
@@ -13,6 +15,7 @@ spec:
           cloudflare:
             apiTokenSecretRef: {name: registry-acme-cloudflare, key: api-token}
 ---
+{{- end }}
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata: {name: registry, namespace: {{ .Release.Namespace }}}
@@ -22,6 +25,10 @@ spec:
   duration: 2160h
   renewBefore: 720h
   privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}
+{{- if eq $tls.mode "issuer" }}
+  issuerRef: {name: {{ $tls.issuerRef.name | quote }}, kind: {{ $tls.issuerRef.kind | quote }}, group: cert-manager.io}
+{{- else }}
   issuerRef: {name: registry-acme, kind: Issuer, group: cert-manager.io}
+{{- end }}
   usages: [server auth]
 {{- end }}

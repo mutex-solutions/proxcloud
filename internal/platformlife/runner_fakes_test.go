@@ -1461,7 +1461,7 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 		}
 		answer(map[string]any{"status": map[string]any{"token": token, "expirationTimestamp": time.Now().Add(life).UTC().Format(time.RFC3339)}})
 	case r.Method == http.MethodPatch && r.Header.Get("Content-Type") == "application/merge-patch+json":
-		cur := f.objs[path]
+		cur := f.objs[strings.TrimSuffix(path, "/status")]
 		if cur == nil {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -1474,6 +1474,11 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 		if rv, have := str(body, "metadata", "resourceVersion"), str(cur, "metadata", "resourceVersion"); rv != "" && have != "" && rv != have {
 			w.WriteHeader(http.StatusConflict)
 			answer(map[string]any{"message": "the object has been modified; please apply your changes to the latest version and try again"})
+			return
+		}
+		if strings.HasSuffix(path, "/status") {
+			cur["status"] = mergePatch(cur["status"], body["status"].(map[string]any))
+			answer(cur)
 			return
 		}
 		for _, field := range []string{"annotations", "labels"} { // merged, and a null deletes, as the API server does

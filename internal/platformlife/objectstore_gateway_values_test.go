@@ -19,6 +19,98 @@ func gatewayPreviewFixture(t *testing.T) (*BOM, *Installation, string) {
 	return withStoreGateway(t, withoutStores(t, embedded(t))), in, "registry.invalid/platform/gateway@sha256:" + strings.Repeat("a", 64)
 }
 
+func TestStoreGatewaySettings(t *testing.T) {
+	b := storeRunFixture(t)
+	gateway := *comp(t, b, ClusterWorkload, servicesGateway)
+	for _, tc := range []struct {
+		field string
+		edit  func(*ObjectStoreSpec)
+	}{
+		{"host", func(s *ObjectStoreSpec) { s.Host = "objects.example.org" }},
+		{"host", func(s *ObjectStoreSpec) { s.Host = "s3.local" }},
+		{"host", func(s *ObjectStoreSpec) { s.Host = "s3.Bad.example" }},
+		{"host", func(s *ObjectStoreSpec) { s.Host = "s3." + strings.Repeat("a.", 125) + "b" }},
+		{"pathStyle", func(s *ObjectStoreSpec) { s.PathStyle = false }},
+		{"tlsSecretRef", func(s *ObjectStoreSpec) { s.TLSSecretRef = "objectstore-root" }},
+		{"tlsSecretRef", func(s *ObjectStoreSpec) { s.TLSSecretRef = "objectstore-internal-root" }},
+		{"tlsSecretRef", func(s *ObjectStoreSpec) { s.TLSSecretRef = "invalid/name" }},
+		{"adminSources", func(s *ObjectStoreSpec) { s.AdminSources = []string{"192.168.50.1/24"} }},
+		{"adminSources", func(s *ObjectStoreSpec) { s.AdminSources = []string{"172.0.0.0/7"} }},
+		{"adminSources", func(s *ObjectStoreSpec) { s.AdminSources = repeatCIDRs(maxAPISources + 1) }},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			in := storeRunInstallation(t)
+			s := in.Spec.ObjectStore
+			tc.edit(s)
+			want := "spec.objectStore." + tc.field
+			if tc.field == "host" {
+				want += " must be s3.<site domain>"
+			}
+			for _, stored := range []*Spec{nil, {}, {ObjectStore: &ObjectStoreSpec{}}, &storeRunInstallation(t).Spec} {
+				if err := in.ValidateForSave(stored); err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("save: want %s, got %v", want, err)
+				}
+			}
+			if err := in.Validate(); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("Check: want %s, got %v", want, err)
+			}
+			ri := storeRenderInput()
+			ri.ObjectStore = s
+			if _, err := gatewayChartValues(b, gateway, ri); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("render: want %s, got %v", want, err)
+			}
+			stored := &Spec{ObjectStore: s.clone(), Seed: in.Spec.Seed}
+			s.TLS = &StoreTLS{Mode: StoreTLSInternal}
+			if err := in.ValidateForSave(stored); err != nil {
+				t.Fatalf("save with unchanged gateway: %v", err)
+			}
+		})
+	}
+}
+
+// A failed install may already have created the seed. Remove must not need a usable gateway to delete it.
+func TestRemoveSeedWithLegacyStoreGateway(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		e := newEnv(t, RunRemove)
+		e.seedAt(120, 1, nil, true)
+		e.mutate(func(_ *Run, in *Installation, _ *Secrets) {
+			in.Spec.ObjectStore = storeRunInstallation(t).Spec.ObjectStore
+			in.Spec.ObjectStore.Enabled = enabled
+			in.Spec.ObjectStore.Host = "objects.example.org"
+		})
+		if end := e.until(5); end != "complete" || e.pve.vms[120] != nil {
+			t.Fatalf("enabled=%v: Remove ended %s, seed left: %v", enabled, end, e.pve.vms[120] != nil)
+		}
+	}
+}
+
+func TestStoreGatewayLoopbackInPool(t *testing.T) {
+	in := storeRunInstallation(t)
+	s := &in.Spec
+	s.Network.Prefix, s.Network.Gateway, s.Seed.Address = "127.0.0.0/24", "127.0.0.1", "127.0.0.10"
+	c := &s.Clusters[0]
+	c.Endpoint, c.NodeRange, c.MetalLBRange = "127.0.0.20", "127.0.0.30-127.0.0.49", "127.0.0.200-127.0.0.220"
+	s.ObjectStore.GatewayIP = "127.0.0.205"
+	if err := in.ValidateForSave(nil); err == nil || !strings.Contains(err.Error(), "spec.objectStore.gatewayIP") {
+		t.Fatalf("new loopback address in the pool: %v", err)
+	}
+	if err := in.ValidateForSave(s); err != nil {
+		t.Fatalf("unchanged address: %v", err)
+	}
+}
+
+func TestStoreGatewayInheritedSources(t *testing.T) {
+	in := storeRunInstallation(t)
+	stored := in.Spec
+	in.Spec.Seed.APISources = []string{"192.168.50.1/24"}
+	if err := in.ValidateForSave(&stored); err == nil || !strings.Contains(err.Error(), "spec.objectStore.adminSources") {
+		t.Fatalf("new seed sources also set the gateway sources: %v", err)
+	}
+	if err := in.ValidateForSave(&in.Spec); err != nil {
+		t.Fatalf("unchanged seed sources: %v", err)
+	}
+}
+
 func TestStoreGatewayValues(t *testing.T) {
 	for _, reverse := range []bool{false, true} {
 		for _, sb := range []*SandboxSpec{nil, sharedSandbox(), separateSandbox()} {
