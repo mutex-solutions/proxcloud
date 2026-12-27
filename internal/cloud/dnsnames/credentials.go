@@ -56,8 +56,10 @@ type Zone struct {
 	Editable bool   `json:"editable"`
 	// CheckedAt is when writing was last tried.
 	CheckedAt *time.Time `json:"checkedAt,omitempty"`
+	ProvedFor string     `json:"provedFor,omitempty"` // last TXT name proved, unknown for older checks
 	// NameServers are those that serve the domain there.
 	NameServers []string `json:"nameServers,omitempty"`
+	scoped      bool     // Only in For's result: the writer must keep this zone id.
 }
 
 // probe is a test record: stored before it is written, dropped once it is known to be gone.
@@ -89,6 +91,14 @@ type Credential struct {
 	BusyUntil *time.Time `json:"busyUntil,omitempty"`
 	Claim     string     `json:"claim,omitempty"`
 	claimedAt time.Time  // database time
+}
+
+// ProviderName labels the credential even if its provider is no longer offered.
+func (c *Credential) ProviderName() string {
+	if p := providerByID(c.Provider); p != nil {
+		return p.Name
+	}
+	return c.Provider
 }
 
 // Record is a TXT record the portal wrote, or may have written, and has not removed.
@@ -225,6 +235,9 @@ func (s *Credentials) client(c *Credential) (Driver, error) {
 	if err != nil {
 		return nil, unreadable
 	}
+	if p.Writes == "set" || p.Writes == "guarded-set" {
+		return setDriver{driver, p, s.Store.DB()}, nil
+	}
 	return driver, nil
 }
 
@@ -262,7 +275,7 @@ func (s *Credentials) tokenZones(ctx context.Context, owner, provider string, fi
 		return nil, httpx.NewError(http.StatusBadGateway, http.StatusBadGateway, "The provider did not return a single domain")
 	}
 	for i := range zones {
-		zones[i].Editable, zones[i].CheckedAt = false, nil
+		zones[i].Editable, zones[i].CheckedAt, zones[i].ProvedFor = false, nil, ""
 	}
 	return zones, nil
 }
@@ -292,7 +305,7 @@ func listZones(ctx context.Context, driver Driver, known []Zone) ([]Zone, error)
 	}
 	for i, z := range zones {
 		if at := slices.IndexFunc(known, func(k Zone) bool { return k.ZoneID == z.ZoneID }); at >= 0 {
-			zones[i].Editable, zones[i].CheckedAt = known[at].Editable, known[at].CheckedAt
+			zones[i].Editable, zones[i].CheckedAt, zones[i].ProvedFor = known[at].Editable, known[at].CheckedAt, known[at].ProvedFor
 		}
 	}
 	return zones, nil
@@ -355,7 +368,7 @@ func (s *Credentials) mayNotWrite(ctx context.Context, c Credential, zoneID stri
 			return err
 		}
 		now := time.Now().UTC()
-		row.Zones[i].Editable, row.Zones[i].CheckedAt = false, &now
+		row.Zones[i].Editable, row.Zones[i].CheckedAt, row.Zones[i].ProvedFor = false, &now, ""
 		_, err = s.Store.Replace(tc, row.ID, &row)
 		return err
 	}); err != nil {
@@ -730,15 +743,16 @@ func zoneOf(zones []Zone, name string) *Zone {
 // The value is stored before it is written, so that a crash in between leaves nothing unknown in the domain: Sweep
 // removes it. A check that began is finished also when the caller hangs up.
 func (s *Credentials) Check(ctx context.Context, owner, id, name string) (*Credential, *CheckResult, error) {
-	return s.checkCredential(ctx, owner, id, name, owner == Site)
+	return s.checkCredential(ctx, owner, id, name, "", owner == Site)
 }
 
-// CheckZone refuses certificates-only credentials before probing for a zone connection.
-func (s *Credentials) CheckZone(ctx context.Context, owner, id, name string) (*Credential, *CheckResult, error) {
-	return s.checkCredential(ctx, owner, id, name, true)
+// CheckZone refuses certificates-only credentials. A nonempty place pins
+// the probe to that physical zone even if the refreshed list has a closer one.
+func (s *Credentials) CheckZone(ctx context.Context, owner, id, name, place string) (*Credential, *CheckResult, error) {
+	return s.checkCredential(ctx, owner, id, name, place, true)
 }
 
-func (s *Credentials) checkCredential(ctx context.Context, owner, id, name string, records bool) (*Credential, *CheckResult, error) {
+func (s *Credentials) checkCredential(ctx context.Context, owner, id, name, place string, records bool) (*Credential, *CheckResult, error) {
 	var bare, record string
 	if name != "" {
 		var err error
@@ -756,7 +770,7 @@ func (s *Credentials) checkCredential(ctx context.Context, owner, id, name strin
 		s.giveBack(ctx, c)
 		return nil, nil, httpx.BadRequest("This DNS provider does not support editing records")
 	}
-	res, err := s.check(ctx, c, bare, record)
+	res, err := s.check(ctx, c, bare, record, place)
 	if serr := s.save(ctx, c); err == nil {
 		err = serr
 	}
@@ -766,7 +780,7 @@ func (s *Credentials) checkCredential(ctx context.Context, owner, id, name strin
 	return c, res, nil
 }
 
-func (s *Credentials) check(ctx context.Context, c *Credential, bare, record string) (*CheckResult, error) {
+func (s *Credentials) check(ctx context.Context, c *Credential, bare, record, place string) (*CheckResult, error) {
 	driver, err := s.client(c)
 	if err != nil {
 		return nil, err
@@ -777,7 +791,7 @@ func (s *Credentials) check(ctx context.Context, c *Credential, bare, record str
 	if no := (*refusal)(nil); errors.As(err, &no) {
 		c.Problem, c.CheckedAt = fmt.Sprintf(refusedMsg, provider.Name), &now
 		for i := range c.Zones {
-			c.Zones[i].Editable = false
+			c.Zones[i].Editable, c.Zones[i].ProvedFor = false, ""
 		}
 		return &CheckResult{Message: c.Problem}, nil
 	} else if err != nil {
@@ -788,7 +802,7 @@ func (s *Credentials) check(ctx context.Context, c *Credential, bare, record str
 	if record == "" {
 		return &CheckResult{OK: true, Message: provider.Name + " accepts this token. Whether it may write is proved for one name at a time"}, nil
 	}
-	z := zoneOf(c.Zones, bare)
+	z := c.writerZone(place, bare)
 	if z == nil {
 		return &CheckResult{Message: "This token does not see a domain that holds " + bare}, nil
 	}
@@ -818,11 +832,13 @@ func (s *Credentials) check(ctx context.Context, c *Credential, bare, record str
 	if errors.As(err, &no) {
 		c.Probes = c.Probes[:len(c.Probes)-1] // a clear no: nothing was written
 		if res.Message = provider.Name + " did not take a record at " + record + ". A CNAME or NS record at that name can be the reason"; no.token() {
-			z.Editable, z.CheckedAt = false, &now // else it says nothing of the zone's other names
+			z.Editable, z.CheckedAt, z.ProvedFor = false, &now, ""
 			res.Message = "This token may not change records of " + z.Name
 			if provider.ID == "cloudflare" {
 				res.Message += ". " + rightsMsg
 			}
+		} else if z.ProvedFor == record {
+			z.ProvedFor = "" // A record conflict says nothing about the rest of the zone.
 		}
 		return res, nil
 	} else if err != nil { // written or not: the probe stays until that is known
@@ -830,18 +846,15 @@ func (s *Credentials) check(ctx context.Context, c *Credential, bare, record str
 	}
 	if _, err := driver.RemoveTXT(ctx, p.ZoneID, p.Name, p.Value, recID); err != nil { // proved is writing and removing; an outage disproves nothing
 		if errors.As(err, &no) {
-			z.Editable, z.CheckedAt = false, &now
+			z.Editable, z.CheckedAt, z.ProvedFor = false, &now, ""
 		}
 		slog.Warn("DNS token check: the test record is not removed yet", "credential", c.ID, "record", p.Name, "err", err)
 		res.Message = "The test record at " + record + " was written, but it is not removed yet. The portal tries that again. Check again in a few minutes"
 		return res, nil
 	}
 	c.Probes = c.Probes[:len(c.Probes)-1]
-	z.Editable, z.CheckedAt = true, &now
-	res.OK, res.Message = true, "This token may change the records of "+z.Name
-	if !provider.records() {
-		res.Message = "Writing proved for " + record
-	}
+	z.Editable, z.CheckedAt, z.ProvedFor = true, &now, record
+	res.OK, res.Message = true, "Writing proved for "+record
 	if !z.Active {
 		res.Message += ", but " + provider.Name + " does not serve that domain yet: its name servers are elsewhere"
 	}

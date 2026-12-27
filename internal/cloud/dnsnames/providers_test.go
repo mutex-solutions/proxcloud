@@ -61,8 +61,8 @@ func TestProviders(t *testing.T) {
 			if p.ID == "" || providerByID(p.ID) != &Providers[i] || p.open == nil || fakes[p.ID] == nil {
 				t.Fatal("missing or duplicate provider, driver or fake")
 			}
-			if !slices.Contains([]string{"values", "guarded-set", "set"}, p.Writes) || p.Wait <= 0 || p.Wait > 10*time.Minute {
-				t.Fatalf("unsupported writes %q or wait %s", p.Writes, p.Wait)
+			if !slices.Contains([]string{"values", "guarded-set", "set"}, p.Writes) || p.Wait <= 0 || p.Wait > 10*time.Minute || p.Poll <= 0 || p.Poll >= p.Wait {
+				t.Fatalf("unsupported writes %q, wait %s or poll %s", p.Writes, p.Wait, p.Poll)
 			}
 			fields := map[string]string{}
 			for _, f := range p.Fields {
@@ -301,6 +301,13 @@ func testProviderRoutes(t *testing.T, p Provider, fields map[string]string, fake
 	path := "/dns-credentials/" + id + "/check"
 	const probeBody = `{"name":"example.org"}`
 	post(path, probeBody, 200)
+	if !strings.Contains(audit.String(), "Writing proved for "+proofName) {
+		t.Error("write check must name the record, not claim the whole zone")
+	}
+	post(path, `{}`, 200) // listing again must preserve the name, not infer it from the domain
+	if rows, err := s.List(ctx, "owner"); err != nil || len(rows) != 1 || rows[0].Zones[0].ProvedFor != proofName {
+		t.Error("the domain lost the name at which writing was proved")
+	}
 	if !slices.Equal(fake.values(), []string{"foreign"}) {
 		t.Fatal("probe changed existing records")
 	}
@@ -333,8 +340,18 @@ func testProviderRoutes(t *testing.T, p Provider, fields map[string]string, fake
 	s.Sweep(ctx)
 	s.Endpoint = fake.fault(t, fields, http.MethodPost, 500)
 	post(path, probeBody, 502)
+	s.Endpoint = fake.fault(t, fields, http.MethodPost, http.StatusForbidden)
+	if err := s.AddTXT(ctx, "owner", id, proofName, "one"); err == nil {
+		t.Fatal("refused write succeeded")
+	}
+	if rows, err := s.List(ctx, "owner"); err != nil || len(rows) != 1 || !strings.HasPrefix(rows[0].Problem, p.Name+" refused") {
+		t.Error("refused write did not name its provider")
+	}
 	s.Endpoint = fake.fault(t, fields, http.MethodGet, http.StatusForbidden)
 	post(path, `{}`, 200)
+	if rows, err := s.List(ctx, "owner"); err != nil || len(rows) != 1 || rows[0].Zones[0].ProvedFor != "" {
+		t.Error("refused token still has proof")
+	}
 	if !strings.Contains(audit.String(), p.Name+" does not accept this token") {
 		t.Fatal("refusal not audited")
 	}
@@ -374,5 +391,38 @@ func TestProviderHTTP(t *testing.T) {
 	r, err = providerRequest(t.Context(), http.MethodGet, srv.URL+"/date", nil, nil)
 	if !errors.Is(err, ErrUnavailable) || r.retryAfter <= 0 || r.retryAfter > time.Minute {
 		t.Fatalf("retry date: %s, %v", r.retryAfter, err)
+	}
+}
+
+func TestProviderReadRetries(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		status int
+		after  string
+		calls  int32
+	}{
+		{"GET", 429, "1", 3}, {"GET", 503, "", 3}, {"GET", 0, "", 3}, {"GET", 502, "", 3},
+		{"GET", 503, "11", 1}, {"GET", 429, "99999999999", 1}, {"GET", 403, "", 1}, {"GET", 307, "", 1},
+		{"POST", 503, "", 1}, {"PUT", 429, "", 1}, {"PATCH", 0, "", 1}, {"DELETE", 503, "", 1},
+	} {
+		t.Run(fmt.Sprintf("%s-%d-%s", tc.method, tc.status, tc.after), func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 3 && tc.status != 502 {
+					return
+				}
+				if tc.status == 0 {
+					panic(http.ErrAbortHandler)
+				}
+				w.Header().Set("Retry-After", tc.after)
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+			start := time.Now()
+			_, err := providerRequest(t.Context(), tc.method, srv.URL, nil, nil)
+			if calls.Load() != tc.calls || (err == nil) != (tc.calls == 3 && tc.status != 502) || tc.after == "1" && time.Since(start) < 2*time.Second {
+				t.Fatalf("%d calls in %v: %v", calls.Load(), time.Since(start), err)
+			}
+		})
 	}
 }

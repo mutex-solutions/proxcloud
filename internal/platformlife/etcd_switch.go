@@ -438,8 +438,12 @@ func (in *Installation) pausedNote(inHand []string) string {
 
 // holdsCancel reports that the run stands where a Cancel has to wait: etcd has two voting members, or the API servers of a
 // tenant cluster are being replaced. Both take a minute, and stopping there is worse than going on. The stage's deadline
-// still ends the run.
+// still ends the run. Nor does it stop a Remove that has wiped the record of what it deleted (removeSecrets): nothing is
+// left to stop, and the bills of what is gone have ended.
 func holdsCancel(run *Run, in *Installation, si int) bool {
+	if run.Kind == RunRemove && (si >= len(run.Stages) || run.Stages[si].ID == StageRemoveSecrets && len(run.Stages[si].Items) > 0) {
+		return true
+	}
 	if si >= len(run.Stages) {
 		return false
 	}

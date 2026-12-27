@@ -92,7 +92,7 @@ func (h *Handler) siteZoneErr(ctx context.Context, cfg, stored map[string]any) *
 	if h.dnsCreds == nil {
 		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "DNS tokens are not available on this portal")
 	}
-	c, check, err := h.dnsCreds.CheckZone(ctx, dnsnames.Site, credentialID, name)
+	c, check, err := h.dnsCreds.CheckZone(ctx, dnsnames.Site, credentialID, name, "")
 	if he := (*httpx.HTTPError)(nil); errors.As(err, &he) {
 		return he
 	} else if err != nil {

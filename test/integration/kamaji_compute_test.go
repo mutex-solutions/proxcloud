@@ -140,6 +140,8 @@ func TestKamajiComputeIsNamed(t *testing.T) {
 		"no Proxmox": {[]pgdoc.M{kamajiRow("k", "r1", at(addrA), nil)}, map[string]string{"k": ""}, 0},
 		"the installation": {[]pgdoc.M{proxmoxRow("a", "r1", addrA), proxmoxRow("b", "r2", addrB), kamajiRow("k", "r1", at(addrOther), pgdoc.M{"platformInstallationId": "pi-1"})},
 			map[string]string{"k": "b"}, 0},
+		"an installation that let go of it": {[]pgdoc.M{proxmoxRow("a", "r1", addrA), proxmoxRow("b", "r2", addrB), kamajiRow("k", "r1", at(addrA), pgdoc.M{"platformInstallationId": "pi-1", "platformReplaced": true})},
+			map[string]string{"k": "a"}, 0},
 		"two of one region, the address of one": {[]pgdoc.M{proxmoxRow("a", "r1", addrA), proxmoxRow("b", "r1", addrB), kamajiRow("k", "r1", at(addrA), nil)}, map[string]string{"k": "a"}, 0},
 		"the region of one, the address of the other": {[]pgdoc.M{proxmoxRow("a", "r1", addrA), proxmoxRow("b", "r2", addrB), kamajiRow("k", "r1", at(addrB), nil)},
 			map[string]string{"k": "b"}, 0},
@@ -347,6 +349,21 @@ func TestKamajiComputeWritesCross(t *testing.T) {
 			t.Errorf("the delete answers %d, want 400", deleted)
 		}
 		r.names("after both", "k", "b")
+	})
+	t.Run("the installation lets go before the fill locks the row", func(t *testing.T) {
+		r := newComputeRig(t, append(proxmox, kamajiRow("k", "r1", at(addrB), pgdoc.M{"platformInstallationId": "pi-1"}))...)
+		mustInsert(t, r.db, "platformInstallation", pgdoc.M{"_id": "pi-1", "serviceId": "a"})
+		crossed(r, pgdoc.M{"config.platformReplaced": true}, func() int {
+			if err := r.fill(); err != nil {
+				t.Error(err)
+			}
+			return 0
+		}, nil)
+		r.names("after handover", "k", "")
+		if err := r.fill(); err != nil {
+			t.Fatal(err)
+		}
+		r.names("by address", "k", "b")
 	})
 	t.Run("a new name beside another address", func(t *testing.T) {
 		// The save writes the address it has read, so the name of that one goes with it.

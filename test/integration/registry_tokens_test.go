@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -855,11 +856,18 @@ func TestNewProjectGetsTheRegistry(t *testing.T) {
 // zotImage is the registry the passes are made for.
 const zotImage = "ghcr.io/project-zot/zot-minimal-linux-amd64:v2.1.24@sha256:d471b023e81a1654d0c8bc85034d6424a50186af06aeb4f3ea75b69cb75d6568"
 
-// pullImage pulls by itself, with more than one try: testcontainers waits two minutes for it and then finds no image.
+// pullTime is how long one try of pullImage may take.
+var pullTime = 3 * time.Minute
+
+// pullImage pulls an image that is not there by itself, with more than one try: testcontainers waits two minutes for it and
+// then finds no image.
 func pullImage(t *testing.T, image string) {
 	t.Helper()
+	if exec.CommandContext(t.Context(), "docker", "image", "inspect", image).Run() == nil {
+		return
+	}
 	for try := 1; ; try++ {
-		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+		ctx, cancel := context.WithTimeout(t.Context(), pullTime)
 		out, err := exec.CommandContext(ctx, "docker", "pull", "-q", image).CombinedOutput()
 		cancel()
 		if err == nil {
@@ -868,6 +876,51 @@ func pullImage(t *testing.T, image string) {
 		if try == 3 {
 			t.Fatalf("docker pull %s: %v\n%s", image, err, out)
 		}
+	}
+}
+
+// budgetAfterPull has the image there and only then starts the time that the test has: a slow pull takes none of it.
+func budgetAfterPull(t *testing.T, image string, budget time.Duration) context.Context {
+	t.Helper()
+	pullImage(t, image)
+	ctx, cancel := context.WithTimeout(t.Context(), budget)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// With a stand-in for docker: two pulls that hang are ended and tried again, and the test still has its whole time after
+// them. An image that is there is not asked for at the registry.
+func TestPullTakesNoneOfTheTestsTime(t *testing.T) {
+	old := pullTime
+	pullTime = 2 * time.Second
+	t.Cleanup(func() { pullTime = old })
+	for _, c := range []struct {
+		name  string
+		there string // what `docker image inspect` ends with
+		calls string
+		least time.Duration // that the pulls take
+	}{
+		{"two pulls that hang", "1", "image pull pull pull", 2 * pullTime},
+		{"an image that is there", "0", "image", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			script := "#!/bin/sh\nprintf '%s ' \"$1\" >> " + dir + "/calls\n[ \"$1\" = pull ] || exit " + c.there +
+				"\n[ \"$(grep -o pull " + dir + "/calls | wc -l)\" -ge 3 ] || exec sleep 60\n"
+			if err := os.WriteFile(dir+"/docker", []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+			start := time.Now()
+			ctx := budgetAfterPull(t, "registry.example/image:1", time.Minute)
+			calls, _ := os.ReadFile(dir + "/calls")
+			if got := strings.TrimSpace(string(calls)); got != c.calls || time.Since(start) < c.least {
+				t.Fatalf("docker was called with %q in %s, want %q", got, time.Since(start), c.calls)
+			}
+			if end, _ := ctx.Deadline(); ctx.Err() != nil || end.Sub(start) < time.Minute+c.least {
+				t.Fatalf("%s of the test's minute are left after the pulls (%v)", time.Until(end), ctx.Err())
+			}
+		})
 	}
 }
 

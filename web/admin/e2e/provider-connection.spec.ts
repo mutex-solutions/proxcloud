@@ -1,5 +1,17 @@
 import { expect, test } from "@playwright/test"
+import { kamajiConfigBlocks, kamajiFormFromService } from "../src/pages/system/kamajiForm.ts"
 import { calls, navigate, recordCalls } from "./mock-calls.ts"
+
+test("a kept Kubernetes provider lets the operator choose the worker cluster", () => {
+  const config = { platformInstallationId: "pi-1" }
+  const managed = kamajiFormFromService({ config: { ...config, cluster: { gpuNodeGroups: true } } })
+  expect(managed.installed).toBe(true)
+  // Saving a page opened before handover must not confirm GPU support on the new cluster.
+  expect(kamajiConfigBlocks(managed).cluster).not.toHaveProperty("gpuNodeGroups")
+  const kept = kamajiFormFromService({ config: { ...config, platformReplaced: true } })
+  expect(kept.installed).toBe(false)
+  expect(kamajiConfigBlocks({ ...kept, proxmoxServiceId: "west" }).cluster.proxmoxServiceId).toBe("west")
+})
 
 test("provider Connection Save sends the failover URLs and the cluster CA", async ({ page }) => {
   await page.goto("/system/cloud-providers/svc-proxmox-01")

@@ -194,6 +194,7 @@
 /api/v1/admin/platform/installations/{id}/plan GET
 /api/v1/admin/platform/installations/{id}/platform-kubeconfig GET
 /api/v1/admin/platform/installations/{id}/preflight POST
+/api/v1/admin/platform/installations/{id}/removed-provider/{serviceId} POST
 /api/v1/admin/platform/installations/{id}/runs GET POST
 /api/v1/admin/platform/installations/{id}/runs/{runId} GET
 /api/v1/admin/platform/installations/{id}/runs/{runId}/cancel POST

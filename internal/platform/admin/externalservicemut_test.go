@@ -662,6 +662,21 @@ func TestSaveKeepsGPUNodeGroupsOfAnInstallation(t *testing.T) {
 			t.Errorf("installation %v, stored %v, saved %v: %v, want %v", tc.installation, tc.stored, tc.saved, got, tc.want)
 		}
 	}
+	// A row that the operator pointed at a cluster of his own keeps the marker, and no run writes it any more: it is what he says.
+	for _, tc := range []struct{ stored, saved, want any }{{true, false, false}, {nil, true, true}, {true, nil, nil}} {
+		row := func(v any) map[string]any {
+			cluster := map[string]any{}
+			if v != nil {
+				cluster["gpuNodeGroups"] = v
+			}
+			return map[string]any{"platformInstallationId": "pi-1", "platformReplaced": true, "cluster": cluster}
+		}
+		saved := row(tc.saved)
+		keepRunOwned(row(tc.stored), saved)
+		if got := saved["cluster"].(map[string]any)["gpuNodeGroups"]; got != tc.want || saved["platformReplaced"] != true {
+			t.Errorf("replaced, stored %v, saved %v: %v, want %v (%v)", tc.stored, tc.saved, got, tc.want, saved)
+		}
+	}
 }
 
 // The connection test of a PowerDNS provider changes nothing, so the audit log has no CREATE event of it.

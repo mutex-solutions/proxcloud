@@ -66,6 +66,7 @@ test("a cluster that comes or goes is seen at Refresh and on the machine's page"
   await expect(del).toBeVisible()
   await answer(page, [first, second], [k1, k2])
   await navigate(page, "/clients/cloud-resources")
+  await expect(refresh).toBeVisible()
   await navigate(page, "/clients/cloud-resources/s2")
   await expect(page.getByText("Machine of Kubernetes cluster second")).toBeVisible()
   await expect(del).toHaveCount(0)
