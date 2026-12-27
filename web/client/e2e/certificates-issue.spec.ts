@@ -410,6 +410,8 @@ test("the lines for a cluster name the certificate by its id", async ({ page }) 
   const dialog = page.getByRole("dialog")
   await expect(dialog.getByRole("region", { name: "lines for a Service" })).toHaveText("metadata:\n  annotations:\n    proxcloud.io/lb-certificate: c0ffee00000000000000000000000001\n    proxcloud.io/lb-tls-ports: \"443\"")
   await expect(dialog.getByRole("region", { name: "lines for a Gateway" })).toContainText("infrastructure:")
+  await expect(dialog).toContainText("without TLS")
+  await expect(dialog.getByRole("link", { name: "Update the cluster old-shop" })).toHaveAttribute("href", "/p/prj-aurora/kubernetes/old-shop")
 })
 
 test("a listener gets a new certificate from the load balancer's page, and nothing else of the draft is lost", async ({ page }) => {

@@ -198,9 +198,9 @@ func (h *Handler) pveCreateNetwork(w http.ResponseWriter, r *http.Request, u *us
 		Type: cloud.TypeNetwork, ExternalID: result.Vnet,
 		Data: pve.NetworkData(result.Vnet, name, zone.Key, map[string]any{
 			"cidr": result.CIDR, "gateway": result.Gateway, "snat": snat, "dhcp": dhcp,
-			"subnets": []any{result.CIDR},
+			"staticPool": !zoneDHCP, "subnets": []any{result.CIDR},
 			// The Subnets tab reads this. The sync writes it too (pve.SubnetDetail), but a site may run without one.
-			"subnetDetails": []any{map[string]any{"cidr": result.CIDR, "gateway": result.Gateway, "snat": snat}},
+			"subnetDetails": []any{map[string]any{"cidr": result.CIDR, "gateway": result.Gateway, "snat": snat, "staticPool": !zoneDHCP}},
 		}),
 		CreatedAt: &now, UpdatedAt: &now,
 		Info: &cloud.Info{CreatedAt: &now, UpdatedAt: &now},

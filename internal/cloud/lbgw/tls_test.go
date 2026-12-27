@@ -135,6 +135,30 @@ func TestTLSAnnotations(t *testing.T) {
 	}
 }
 
+func TestPortalCertificateAnnotation(t *testing.T) {
+	const key = "proxcloud.io/lb-certificate"
+	s := annotated(key, "one, two,three,four", OwnPrefix+KnobTLSPorts, "443", OwnPrefix+KnobBackendProtocol, "tcp")
+	s.Ports = []Port{{Protocol: "TCP", Port: 443}, {Protocol: "TCP", Port: 80}, {Protocol: "UDP", Port: 443}}
+	o, reason, _ := ServiceOptions(s)
+	if !SentAnnotation(key) || !WantsTLS(s) || CertProblem(s) != "" || reason != "" || len(o.Events) != 0 || !o.TLSBackendTCP ||
+		!o.EndsTLS(s, s.Ports[0]) || o.EndsTLS(s, s.Ports[1]) || o.EndsTLS(s, s.Ports[2]) {
+		t.Errorf("TLS on 443 alone: %+v, %s", o, CertProblem(s))
+	}
+	for _, value := range []string{"", "  ", "a,b,c,d,e", "a,a", "one,", strings.Repeat("a", MaxAnnotationValue+1)} {
+		bad := annotated(key, value)
+		if !WantsTLS(bad) || CertProblem(bad) == "" {
+			t.Errorf("%q was not held for TLS", value)
+		}
+	}
+	withRef := annotated(key, "one")
+	withRef.Certificates = []CertRef{{Secret: "shop", SHA256: hashOf(0)}}
+	for _, both := range []*Service{annotated(key, "one", OwnPrefix+KnobTLSSecret, ""), withRef} {
+		if !strings.Contains(CertProblem(both), "a Secret or a certificate, not both") {
+			t.Errorf("two sources: %q", CertProblem(both))
+		}
+	}
+}
+
 // What a Service's owner reads for each reason a Secret cannot be used: the Secret by namespace and name, and
 // nothing a controller wrote.
 func TestCertProblem(t *testing.T) {
@@ -249,21 +273,18 @@ func TestCertificatesThroughTheGateway(t *testing.T) {
 		t.Errorf("a Secret that is gone: %+v, the portal got %+v", ans.Services, r.portal.got)
 	}
 
-	// Sixteen certificates a cluster: the Service that names the seventeenth is refused, the ones before and after
-	// it that fit are not.
+	// Sixteen certificates a cluster: the portal says which Services get them, since it knows which ones serve. The
+	// gateway refuses none for it, whatever its place in the request, with Secrets or with the project's certificates.
 	var many []Service
 	for i := 0; i < 5; i++ {
 		many = append(many, tls(fmt.Sprintf("m%d", i), 4*i, 4*i+1, 4*i+2, 4*i+3))
 	}
-	many = append(many, tls("again", 0, 1)) // certificates the cluster already has
+	portal := web("portal", Port{Protocol: "TCP", Port: 443, NodePort: 30443})
+	portal.Annotations = map[string]string{"proxcloud.io/lb-certificate": "shop,api,web,mail"}
+	many = append(many, tls("again", 0, 1), portal)
 	_, ans = r.put(t, auth, Request{Services: many})
-	for i, st := range ans.Services {
-		if want := i == 4; (st.Reason == ReasonTooLarge) != want {
-			t.Errorf("Service %d of a cluster with too many certificates: %+v", i, st)
-		}
-	}
-	if len(r.portal.got) != 5 {
-		t.Errorf("the portal got %d Services", len(r.portal.got))
+	if len(r.portal.got) != len(many) || slices.ContainsFunc(ans.Services, func(st ServiceStatus) bool { return st.State == StateRefused }) {
+		t.Errorf("the portal got %d Services of a cluster with more than sixteen certificates: %+v", len(r.portal.got), ans.Services)
 	}
 
 	// A controller of protocol 1 sends no certificates, and none is read for it.

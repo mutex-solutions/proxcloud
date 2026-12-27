@@ -97,6 +97,7 @@ export default function App() {
           <Route path="onboarding" element={<Navigate to="/setup" replace />} />
           <Route path="system/cloud-providers" element={lazyPage(() => import("@/pages/system/CloudProvidersPage"))} />
           <Route path="system/cloud-providers/:id" element={lazyPage(() => import("@/pages/system/CloudProviderDetailPage"))} />
+          <Route path="system/migration" element={lazyPage(() => import("@/pages/system/MigrationPage"))} />
           <Route path="system/template-updates" element={lazyPage(() => import("@/pages/system/TemplateUpdatesPage"))} />
           <Route path="platform" element={lazyPage(() => import("@/pages/platform/PlatformPage"))} />
           <Route path="system/catalog" element={lazyPage(() => import("@/pages/system/CatalogPage"))} />

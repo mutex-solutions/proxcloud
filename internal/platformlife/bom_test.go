@@ -258,6 +258,30 @@ func TestParseRefusesUnknownKeys(t *testing.T) {
 	}
 }
 
+func TestSandboxImportPin(t *testing.T) {
+	const worker = ownRepo + "proxcloud-sandbox-import:"
+	sha := "@sha256:" + strings.Repeat("a", 64)
+	for ref, valid := range map[string]bool{
+		worker + "dev-0a1b2c3" + sha:           true,
+		worker + "v1.2.3-rc.1" + sha:           true,
+		worker + "v1.2.3" + sha:                true,
+		worker + "latest" + sha:                false,
+		worker + "dev-0a1b2c3":                 false,
+		worker + "v1.2.3@pending":              false,
+		ownRepo + "proxcloud-api:v1.2.3" + sha: false,
+	} {
+		b, err := Parse([]byte("images:\n  sandboxImport: " + ref + "\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cur := embedded(t)
+		cur.Images.SandboxImport = b.Images.SandboxImport
+		if err := cur.Validate(); (err == nil) != valid {
+			t.Errorf("sandbox import image %q: %v", ref, err)
+		}
+	}
+}
+
 func TestValidate(t *testing.T) {
 	const sha = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	cases := []struct {

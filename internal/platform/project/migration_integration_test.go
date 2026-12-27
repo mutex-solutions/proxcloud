@@ -762,6 +762,10 @@ func TestMigrationJob(t *testing.T) {
 		start(t, req)
 		advance(t, "ready")
 		disable(t)
+		rows, err := h.Migrations(ctx)
+		if err != nil || len(rows) != 1 || !rows[0].ProviderDisabled || rows[0].ProjectInactive || rows[0].State != "ready" || rows[0].Revision != m.Revision {
+			t.Fatalf("disabled provider: %+v, %v", rows, err)
+		}
 		action(t, false)
 		advance(t, "cancelled")
 		if held, err := h.pveReserved(ctx, "p", "svc"); err != nil || held.Servers != 0 || held.DiskGb != 0 || f.deletes != 1 {
@@ -1666,6 +1670,23 @@ func TestMigrationJob(t *testing.T) {
 			t.Fatal(m)
 		}
 		bills(t, 0)
+	})
+	t.Run("go live lists a suspended project without changing the ready copy", func(t *testing.T) {
+		q := ready(t)
+		t.Cleanup(func() { _, _ = db.C("project").SetByID(ctx, q.ProjectID, pgdoc.M{"status": StatusEnabled}, nil) })
+		for _, status := range []string{StatusDisabled, StatusEnabled} {
+			if _, err := db.C("project").SetByID(ctx, q.ProjectID, pgdoc.M{"status": status}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if status == StatusDisabled {
+				_, err := h.GoLiveMigration(ctx, q)
+				expectHTTP(t, err, 409)
+			}
+			rows, err := h.Migrations(ctx)
+			if err != nil || len(rows) != 1 || rows[0].ProviderDisabled || rows[0].ProjectInactive != (status == StatusDisabled) || rows[0].State != "ready" || rows[0].Revision != q.Revision || rows[0].Address != nil {
+				t.Fatalf("project %s: %+v, %v", status, rows, err)
+			}
+		}
 	})
 	t.Run("go live rechecks disabled project", func(t *testing.T) {
 		goLive(t, ready(t))

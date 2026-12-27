@@ -100,7 +100,7 @@ type loadBalancer struct {
 	AppliedHash     string `json:"appliedHash,omitempty"`
 	// CertGenerations, of a balancer on one VM: lbAppliance has what it says.
 	CertGenerations map[string]int `json:"certGenerations,omitempty"`
-	// CertsHeld: the last apply changed nothing, since a certificate may not be brought anywhere now (certNotNow).
+	// CertsHeld: the last apply withheld a certificate. A cluster can still update other listeners.
 	CertsHeld bool `json:"certsHeld,omitempty"`
 	// HA: the balancer runs on two appliances (cloud_lb_pair_pve.go). A row without it is a single appliance.
 	HA         bool          `json:"ha,omitempty"`
@@ -1042,7 +1042,7 @@ func (h *Handler) pveLBUpdateConfig(ctx context.Context, es *externalservice.Ext
 	}
 	save := func(ctx context.Context) error {
 		// The certificates a listener names must be the project's; their files' names go into the spec.
-		_, certs, why, err := h.lbResolveCerts(ctx, proj.ID, &spec, false)
+		_, certs, why, err := h.lbResolveCerts(ctx, proj.ID, nil, &spec, false)
 		switch {
 		case err != nil:
 			return err

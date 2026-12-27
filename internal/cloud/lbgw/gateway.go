@@ -524,7 +524,6 @@ func (h *Handler) serve(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	options := make([]Options, len(req.Services))
 	var accepted []Service
 	at := map[string]int{}
-	named := map[string]bool{} // the certificates of the Services accepted so far, by hash
 	for i := range req.Services {
 		s := &req.Services[i]
 		if !uidRe.MatchString(s.UID) || len(s.Name) > maxNameLen || len(s.Namespace) > maxNameLen ||
@@ -544,22 +543,8 @@ func (h *Handler) serve(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		if protocol < 2 { // no controller of protocol 1 sends them, and they are read for none
 			s.Certificates, s.LoadBalancerIP = nil, ""
 		}
-		more := 0
-		for j, c := range s.Certificates {
-			if c.SHA256 != "" && !named[c.SHA256] && !slices.ContainsFunc(s.Certificates[:j], func(b CertRef) bool { return b.SHA256 == c.SHA256 }) {
-				more++
-			}
-		}
-		if len(named)+more > MaxClusterCerts {
-			statuses[i].State, statuses[i].Reason = StateRefused, ReasonTooLarge
-			statuses[i].Message = fmt.Sprintf("A cluster's load balancer holds at most %d certificates: name fewer TLS Secrets in the cluster's Services", MaxClusterCerts)
-			continue
-		}
-		for _, c := range s.Certificates {
-			if c.SHA256 != "" {
-				named[c.SHA256] = true
-			}
-		}
+		// How many certificates the cluster's Services name together (MaxClusterCerts) is the portal's to say: it
+		// knows which Services serve, and they come first.
 		accepted = append(accepted, *s)
 	}
 	ans, err := h.Portal.LBClusterState(ctx, cred, accepted, req.Nodes, req.CertificateData, req.Gone)

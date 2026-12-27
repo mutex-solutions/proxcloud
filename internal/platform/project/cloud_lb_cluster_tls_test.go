@@ -49,6 +49,34 @@ func TestLBClusterServicesEndTLS(t *testing.T) {
 	if want, err := os.ReadFile(path); err != nil || got != string(want) {
 		t.Errorf("haproxy-tls-k8s.cfg differs (%v):\n%s", err, got)
 	}
+	// Same files and order from the portal instead: byte for byte the same
+	// configuration, including the plain and UDP ports and the TCP backend.
+	var fromProject pve.LBSpec
+	for i, w := range services {
+		w.Certificates = nil
+		delete(w.Annotations, "proxcloud.io/lb-tls-secret")
+		w.Annotations["proxcloud.io/lb-certificate"] = []string{"shop, api", "api"}[i]
+		fromProject = lbClusterServiceSpecTLS(fromProject, w, vips[i], []string{"10.0.0.250", "10.0.0.249"}, "c1",
+			map[string]*lbCertificate{"shop": rows[hashA], "api": rows[hashB]})
+	}
+	if !slices.Equal(fromProject.Listeners[1].Certificates, []string{"shop", "api"}) || pve.RenderClusterHAProxy(fromProject, vips) != got {
+		t.Errorf("project certificates changed the TLS config: %+v", fromProject.Listeners)
+	}
+	// The holder still has the older SNI list. A new standby has none. An
+	// expired id cannot be installed on either, or turn the port into plain TCP.
+	lb := &loadBalancer{LBSpec: fromProject, VIPs: vips, Cluster: &lbCluster{
+		Services:     []lbClusterSvc{{UID: "shop", VIP: vips[0]}, {UID: "mqtt", VIP: vips[1]}},
+		ProjectCerts: map[string][]string{"shop": {"web/shop"}, "api": {"iot/mqtt"}}, heldCerts: map[string]bool{"shop": true},
+	}}
+	holder := &lbAppliance{TLSBindings: map[string]lbClusterBinding{"shop:443": {Service: "web/shop", IDs: []string{"old"}, Files: []string{fileB}}}}
+	config, bound := lbClusterBindings(lb, holder, got)
+	if !strings.Contains(config, "bind "+vips[0]+":443 ssl crt /etc/haproxy/certs/"+fileB+".pem") || strings.Contains(config, fileA) || !slices.Equal(bound["shop:443"].IDs, []string{"old"}) {
+		t.Fatal("the holder lost its previous TLS configuration")
+	}
+	config, bound = lbClusterBindings(lb, &lbAppliance{}, got)
+	if strings.Contains(config, "bind "+vips[0]+":443") || !strings.Contains(config, "bind "+vips[1]+":8883 ssl") || len(bound) != 1 || lbRender(lb) != got {
+		t.Fatal("the new appliance must omit only the unavailable listener")
+	}
 	listener := func(port int, protocol string) pve.LBListener {
 		t.Helper()
 		i := slices.IndexFunc(spec.Listeners, func(l pve.LBListener) bool { return l.Port == port && l.Protocol == protocol })

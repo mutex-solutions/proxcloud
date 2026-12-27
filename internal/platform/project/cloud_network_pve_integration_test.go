@@ -62,7 +62,7 @@ func TestPVESubnetRefreshFollowsTheLiveZone(t *testing.T) {
 		t.Fatalf("stored row: %v, %v", stored, err)
 	}
 	net, _ := stored.Data["network"].(map[string]any)
-	if net["dhcp"] != false || net["snat"] != true || net["cidr"] != "10.100.0.0/24" || net["name"] != "web" {
+	if net["dhcp"] != false || net["staticPool"] != true || net["snat"] != true || net["cidr"] != "10.100.0.0/24" || net["name"] != "web" {
 		t.Fatalf("stored network: %v", net)
 	}
 }

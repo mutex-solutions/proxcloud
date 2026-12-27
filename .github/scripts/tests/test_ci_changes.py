@@ -19,7 +19,8 @@ ci = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ci)
 
 ALL_SCANS = ["filesystem", *ci.IMAGES]
-PUBLISHED = ["proxcloud-api", "proxcloud-web", "proxcloud-admin", "proxcloud-sandbox-proxy", "proxcloud-sandbox-runtime"]
+PUBLISHED = ["proxcloud-api", "proxcloud-web", "proxcloud-admin", "proxcloud-sandbox-proxy", "proxcloud-sandbox-runtime",
+             "proxcloud-sandbox-import"]
 
 
 def run(*paths):
@@ -105,8 +106,11 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(got["scan"], ["filesystem", "api", "sandbox-proxy", "sandbox-runtime"])
         self.assertEqual(got["images"], ["proxcloud-api", "proxcloud-sandbox-proxy", "proxcloud-sandbox-runtime"])
         self.assertEqual(got["spa"], [])
-        self.assertIn("sandbox-import", run("internal/sandboximport/copy.go")["scan"])
-        self.assertIn("sandbox-import", run("cmd/sandbox-import/main.go")["scan"])
+        for path in ("internal/sandboximport/import.go", "internal/cloud/registry/pass.go", "cmd/sandbox-import/main.go",
+                     "deploy/sandbox-import.Dockerfile", "go.mod", "go.sum"):
+            got = run(path)
+            self.assertIn("sandbox-import", got["scan"], path)
+            self.assertIn("proxcloud-sandbox-import", got["images"], path)
 
     def test_go_modules_reach_every_go_build(self):
         for path in ("go.mod", "go.sum"):
@@ -422,7 +426,7 @@ class DetectTests(unittest.TestCase):
         for event in ("push", "schedule", "workflow_dispatch", "pull_request_target", ""):
             out = self.detect(head, head, event)
             self.assertEqual((out["full"], out["not_run"]), ("true", ""), event)
-            self.assertEqual(len(json.loads(out["images"])), 5)
+            self.assertEqual([leg["image"] for leg in json.loads(out["images"])], PUBLISHED)
 
     def test_merge_group_follows_its_diff_but_runs_every_go_test(self):
         base = self.git("rev-parse", "HEAD").strip()

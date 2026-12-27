@@ -75,8 +75,11 @@ the level or to an account or organization route returns `403`. An expired or re
 
 ### Operator disk migrations
 
+For the console workflow, see the [Migration guide](../web/admin/src/docs/content/platform-admin/cloud/migration.md).
+
 The `x-admin-paths` extension in `/openapi.json` lists these operator routes separately from customer `paths`.
 `GET /api/v1/admin/migrations` lists copies, newest first. `GET /api/v1/admin/migrations/{id}` reads one. Both require `admin:service:read`.
+For a `ready` copy, the list adds `projectInactive: true` if its original project is inactive and `providerDisabled: true` if its provider is disabled. Neither changes the copy's revision. Re-enable the project or provider before Go live. Cancel remains available.
 All writes require `admin:service:manage` and `admin:project:update`. A successful write returns 202 with the record in `data`, or an array of results for Go live.
 
 `POST /api/v1/admin/migrations` takes `serviceId`, `projectId`, `node`, `storage` (target) and `disks`, an ordered array of 1–16 distinct volume IDs such as `files:import/system.qcow2`.
@@ -88,7 +91,7 @@ The project must be active and attached to an enabled provider. The record holds
 
 **Optional Linux repair.** Put the [repair CD](../images/migrate/CONTRACT.md) on the provider's `config.isoStorage` (default `local`). Set `config.migration.toolISO` to its file name and `config.migration.toolISOSHA256` to its 64-digit SHA-256 in hex. Do not replace that file while a job uses it. If the node's ISO listing has no `sha256`, mount the same ISO directory read-only on every API worker at `/var/lib/proxcloud/migration/<serviceId>/<node>/<store>` (use `shared` instead of `<node>` for shared storage). The worker checks the ISO before creating the VM and again before booting the CD. A bad digest at the first check puts the job in `attention` without allocating disks.
 
-With the ISO set, include `network` in the POST body. Supply a free fixed IPv4 `address`, `prefix` (1–30), `gateway` on the same subnet, and optionally `dns` (up to three IPv4 addresses) and `mac` (lowercase unicast). The job generates a MAC if omitted. It records the settings in `repair.network` for the final VM. This step does not reserve the address or attach a card.
+With the ISO set, include `network` in the POST body. Supply a free IPv4 `address` from the target network's static pool, `prefix` (1–30), `gateway` on the same subnet, and optionally `dns` (up to three IPv4 addresses) and `mac` (lowercase unicast). On /28 or larger subnets, the first nine host addresses are reserved. The job generates a MAC if omitted. It records the settings in `repair.network` for the final VM. This step does not reserve the address or attach a card.
 
 Between `copying` and `ready`, `repairing` boots only the CD with no network card. `repair.inspection` shows the system and network cards. Repair requires Linux, a clean file system, the first disk as boot disk and one card. Windows is not supported. The CD sets the disk driver and network, disables cloud-init and reports `repair.agent`: `installed`, `firstBoot` (needs the guest's package sources) or `absent`. The worker shuts down the VM and checks that all repair settings and the CD are gone before `ready`. The copied system does not boot during repair.
 
@@ -103,7 +106,9 @@ The worker allows five minutes for the CD to start, 40 minutes each for inspecti
 {"migrations":[{"id":"copy-id","revision":12,"projectId":"project-id","name":"web","flavorId":"small","networkId":"private","start":true}]}
 ```
 
-Use the original project, an active CPU flavor and a private network without DHCP. The first disk boots. The flavor sets CPU and memory, not disk size. The job reserves `address` for the new card and applies the project's default security group. It does not attach a public card. A file has no power state to check. Keep the original server off.
+Use the original project, an active CPU flavor and a private network on the same provider. In `GET /api/v1/admin/cloud-resource/project/{projectId}` (`admin:cloud_resource:read`), choose an active `NETWORK` with a static IPv4 pool. Without repair, check `data.network.staticPool` for the default subnet. After repair, check `staticPool` on the entry in `data.network.subnetDetails` that matches the guest's address, prefix and gateway. A zone with DHCP has no static pool, even if the subnet has no DHCP range and `dhcp` is `false`. Older rows may lack `staticPool` until the next network sync. Go live checks the network and address availability again.
+
+The first disk boots. The flavor sets CPU and memory, not disk size. The job reserves `address` for the new card and applies the project's default security group. It does not attach a public card. A file has no power state to check. Keep the original server off.
 
 After repair, Go live uses the MAC, address, prefix and gateway in `repair.network`. It returns 409 if the address is taken or outside the network's static pool, or if the prefix or gateway does not match. The copy stays `ready`. Without repair, Go live allocates a free address. Configure it in the guest yourself.
 
@@ -1062,7 +1067,9 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   company. **No route returns the token.**
   - `GET /api/v1/project/{id}/certificate-options`: `providers`, each with `id`, `name` and the `fields` of its form (today
     `cloudflare` alone), and `authorities`, each with `id`, `name` and `public` (`false`: no client trusts its certificates).
-    Without `authorities` the site gets no certificates by itself.
+    Without `authorities` the site gets no certificates by itself. Where available, `clusterAnnotation` is
+    `proxcloud.io/lb-certificate` and `clustersToUpdate` lists this project's cluster ids still on protocol 1.
+    Those controllers do not forward the annotation.
   - `GET /api/v1/project/{id}/dns-credentials`: a list of `id`, `name`, `provider`, `createdAt`, `checkedAt`, `problem`
     (why Cloudflare refused the token at the last check, or at a write for a certificate; such a token is not used until it is
     replaced or checked again), `pending` and `leftover` (below) and `zones`: every domain the token
@@ -2051,8 +2058,12 @@ before its first call) next to the portal's own (`protocol`), and the cluster's 
 `balancer` its status, appliances, each Service's address and state, and the listeners with their protocol; absent
 before the first Service). A `controllerProtocol` below `protocol` is the controller of an earlier release: it gets
 no UDP port served and none of its annotations but `proxcloud.io/lb-proxy-protocol` read, until the cluster is moved
-to the provider's chart. `certificates` (absent without one) are the certificates the cluster's Services end TLS
-with: `id` is what a listener's `certificates` names, `secret` the Secret as `namespace/name`, then `subject`,
+to the provider's chart. `balancer.cluster.projectCerts` maps each project certificate id on the desired listeners to its Services as
+`namespace/name`. Each `balancer.appliances[].tlsBindings` maps `ServiceUID:port` to the TLS file names that appliance
+last confirmed. Only project certificates include `ids` and `service`. Secret bindings contain only `files`.
+`pendingProjectCerts` lists additional Services by certificate id when a reload has no reply.
+Neither confirmed nor pending certificates can be deleted while an appliance may still serve them. `certificates` lists certificates from Secrets only:
+`id` is what a listener's `certificates` names, `secret` the Secret as `namespace/name`, then `subject`,
 `dnsNames`, `notBefore`, `notAfter` and the public `fingerprint`; never a key. `data` is `null` when the cluster has no
 controller, or when it is a cluster of another Kubernetes provider. The tenant has the same as the cluster action
 `GET_LOAD_BALANCER` on `POST /api/v1/project/{pid}/cloud/{id}/action` (`{"result": ...}`, `null` without a
