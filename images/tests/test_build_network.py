@@ -217,6 +217,24 @@ class BuildTests(unittest.TestCase):
         defaults = (ROOT / "installer/playbooks/group_vars/all/defaults.yml").read_text()
         self.assertIn("os: [debian-13, ubuntu-2404]", defaults)
 
+    def test_daily_apt_waits_for_cloud_final_without_starting_it(self):
+        base = (ROOT / "images/packer/scripts/base.sh").read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for command in ("cloud-init", "apt-get", "df", "rm"):
+                (root / command).symlink_to("/bin/true")
+            (root / "systemctl").symlink_to("/bin/echo")
+            (root / "mkdir").symlink_to("/bin/mkdir")
+            run = subprocess.run(["/bin/sh", "-eu", "-c", base.replace("/etc/", "etc/")],
+                                 cwd=root, env={"PATH": tmp}, check=True, capture_output=True, text=True)
+            self.assertNotIn("apt-daily", run.stdout)  # No systemctl mask or disable.
+            units = root / "etc/systemd/system"
+            for name in ("apt-daily", "apt-daily-upgrade"):
+                with self.subTest(name=name):
+                    # Only the service waits. Ordering the timer would hold up timers.target itself.
+                    self.assertEqual([(p.parent.name, p.read_text()) for p in units.glob(name + ".*.d/*.conf")],
+                                     [(name + ".service.d", "[Unit]\nAfter=cloud-final.service\n")])
+
     def test_pinned_image_replaced_upstream_stops_before_any_pve_call(self):
         image = build.IMAGES["cachyos"]
 
