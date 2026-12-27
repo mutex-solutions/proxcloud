@@ -172,7 +172,7 @@ type Handler struct {
 	// certificate is taken, and no tls or https listener is served).
 	lbCerts    *pgdoc.Store
 	lbCertKeys *textcrypt.BlobKeys
-	// SetProjectTokens: expiring API tokens for one person in one project.
+	// SetProjectTokens: expiring API tokens for a person or service account in one project.
 	accessTokens *pgdoc.Store
 	tokenMaxDays int
 	// sbKeys holds the sandbox API keys, SHA-256 only (SetSandboxKeys; nil = the E2B API refuses every key).
@@ -286,9 +286,18 @@ func NewHandler(svc *Service, policy *Policy, orgSvc *org.Service, users *user.R
 	return h
 }
 
-// projectAudit emits a PROJECT event from a client (clientUser) action.
-func (h *Handler) projectAudit(u *user.User, p *Project, action string) {
+func projectEvent(u *user.User) audit.AuditEvent {
 	ev := audit.ClientUserEvent(u.Sub, u.FullName())
+	ev.Actor.Credential = u.Credential
+	if u.ServiceAccount {
+		ev.Actor.Type = audit.ActorServiceAccount
+	}
+	return ev
+}
+
+// projectAudit emits a PROJECT event from a client action.
+func (h *Handler) projectAudit(u *user.User, p *Project, action string) {
+	ev := projectEvent(u)
 	ev.EventContext = audit.ContextProject
 	ev.Action = action
 	ev.ResourceType = audit.ResourceProject
@@ -331,7 +340,7 @@ func runAudited(w http.ResponseWriter, protoMajor int, action string, handle fun
 
 // newCloudResourceEvent builds the cloud-resource audit event (pure — no I/O, unit-testable).
 func newCloudResourceEvent(u *user.User, p *Project, action, verb string, cr *cloud.CloudResource) audit.AuditEvent {
-	ev := audit.ClientUserEvent(u.Sub, u.FullName())
+	ev := projectEvent(u)
 	ev.EventContext = audit.ContextProject
 	ev.Action = action
 	ev.ResourceType = cloudAuditKind(cr.Type)
@@ -397,6 +406,13 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/project/{id}/access-tokens", h.accessTokenList)
 	r.Post("/project/{id}/access-tokens", h.accessTokenCreate)
 	r.Delete("/project/{id}/access-tokens/{tokenId}", h.accessTokenDelete)
+	r.Get("/project/{id}/service-accounts", h.serviceAccountList)
+	r.Post("/project/{id}/service-accounts", h.serviceAccountCreate)
+	r.Patch("/project/{id}/service-accounts/{accountId}", h.serviceAccountUpdate)
+	r.Delete("/project/{id}/service-accounts/{accountId}", h.serviceAccountDelete)
+	r.Get("/project/{id}/service-accounts/{accountId}/access-tokens", h.accessTokenList)
+	r.Post("/project/{id}/service-accounts/{accountId}/access-tokens", h.accessTokenCreate)
+	r.Delete("/project/{id}/service-accounts/{accountId}/access-tokens/{tokenId}", h.accessTokenDelete)
 	r.Get("/project/{id}", h.get)
 	r.Delete("/project/{id}", h.scheduleDeletion)
 	r.Delete("/project/{id}/now", h.deleteNow)
@@ -847,12 +863,20 @@ func answerProject(w http.ResponseWriter, p *Project) {
 	httpx.OK(w, out)
 }
 
-// principal loads the initialized User (400 if not).
+// Only project handlers accept a service account. It is never looked up or saved as a customer.
 func (h *Handler) principal(w http.ResponseWriter, r *http.Request) (*user.User, bool) {
-	u, err := h.users.Require(r.Context(), httpx.RC(r.Context()).Sub)
+	rc := httpx.FromRequest(r)
+	if t := rc.ProjectToken; t.IsServiceAccount() {
+		sa := t.ServiceAccount
+		return &user.User{ID: sa.ID, Sub: sa.ID, FirstName: sa.Name, Credential: t.Credential, ServiceAccount: true}, true
+	}
+	u, err := h.users.Require(r.Context(), rc.Sub)
 	if err != nil {
 		h.fail(w, err)
 		return nil, false
+	}
+	if rc.ProjectToken != nil {
+		u.Credential = rc.ProjectToken.Credential
 	}
 	return u, true
 }

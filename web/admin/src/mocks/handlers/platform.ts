@@ -7,6 +7,7 @@
 // running | waiting (stage 4 is trying again) | failed | dead (the run's job died: the stored phase stays applying) |
 // ready | previous (ready, installed by the release before this one: the plan names a newer release and why this one does not move the platform to it) |
 // upgrade (the same, and the move is allowed: the plan lists it, the run wants the typed confirmation) |
+// locations (two Proxmox providers; only West has an installation, as in upgrade) |
 // upgradestore (the same, and the release before this one has the object stores already, as 0.16.0 has: every other preset's has none, as every release before it) |
 // upgradek3s (the same, and the move also replaces the seed's k3s: the plan blocks with seed_backup_missing until the apply says seedBackupTaken) |
 // upgradek8s (the same, and the move names the next Kubernetes patch: the plan has two parts, the platform part blocked by node_image_missing until the seed part has run) |
@@ -44,7 +45,14 @@ const PROGRESS: Record<string, string> = {
 const SERVICE = "svc-proxmox-01"
 
 const asked = typeof window === "undefined" ? "" : (new URLSearchParams(window.location.search).get("mock-platform") ?? "")
-const preset = asked === "upgradestore" ? "upgrade" : asked
+const preset = asked === "upgradestore" || asked === "locations" ? "upgrade" : asked
+if (asked === "locations") {
+  const west = db.services.find((p) => p.id === SERVICE)!
+  Object.assign(west.config, { region: "west", regions: { west: { displayName: "West" } } })
+  db.services.push({ id: "svc-proxmox-02", name: "Neon Proxmox", type: "CLOUD", status: "ACTIVE", config: {
+    provider: "proxmox", region: "east", regions: { east: { displayName: "East" } },
+  } })
+}
 
 // "Publish on all nodes" per "<provider>/<digest>": the step each node is at (handlers/setup.ts moves it). It lives
 // here because this module is loaded first and reads it when a run registers the providers.
@@ -652,16 +660,16 @@ function refuse(name: string, spec: Doc, serviceId: string, installedBy?: Doc) {
   if (problems.length) throw fail(400, "invalid_installation", "The installation is not valid", { problems })
 }
 
-function create(name: string, spec: Doc): Doc {
+function create(name: string, spec: Doc, serviceId: string): Doc {
   const t = now()
-  const in_ = { id: `pi-${(mockPlatform.installations.length + 1).toString(16).padStart(8, "0")}`, name, serviceId: SERVICE, provisionedBy: "portal", layout: "shared",
+  const in_ = { id: `pi-${(mockPlatform.installations.length + 1).toString(16).padStart(8, "0")}`, name, serviceId, provisionedBy: "portal", layout: "shared",
     spec: structuredClone(spec), status: { phase: "draft" }, createdBy: "admin@example.com", createdAt: t, updatedAt: t, rev: 1 } as Doc
   mockPlatform.installations.push(in_)
   return in_
 }
 
 if (preset && !["disabled", "onenode", "onechart", "sandboxes", "nosandboxes", "functions", "engines"].includes(preset)) {
-  const in_ = create("lab", mockSpec)
+  const in_ = create(asked === "locations" ? "west" : "lab", mockSpec, SERVICE)
   if (preset !== "draft") mockPlatform.secrets[in_.id] = { capi: true, csi: true }
   if (preset === "running") { mockPlatform.applies = 1; newRun(in_, "apply", Date.now() - 7.5 * STAGE_MS) }
   if (preset === "waiting") { mockPlatform.applies = 1; newRun(in_, "apply", Date.now() - 6.5 * STAGE_MS).waitAt = "seed-api" }
@@ -759,7 +767,7 @@ on("POST /admin/platform/installations", ({ opts }) => {
     seed: { mode: "vm", pool: "proxcloud-seed", ...b.spec.seed },
     clusters: (b.spec.clusters ?? []).map((c: Doc) => ({ name: "pc-platform", roles: ["kamaji", "dbaas"], ...c, controlPlane: { ...c.controlPlane, replicas: c.controlPlane?.replicas || 1 } })),
     nodeImage: { mode: "bom" },
-  })
+  }, b.serviceId)
   // What the first save writes into the provider (the API adds the exact CIDRs of the node range too; the mock names two).
   return { data: { ...view(made), siteChanges: { blockedCidrs: [`${made.spec.seed.address}/32`, `${made.spec.clusters[0].endpoint}/32`] } } }
 })

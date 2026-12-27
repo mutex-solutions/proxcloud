@@ -292,7 +292,10 @@ func (p *Provider) listErr(err error) error {
 		}
 		return httpx.BadRequest(msg).WithCause(no)
 	case errors.Is(err, errTooMany):
-		return httpx.BadRequest("This token sees more than 2000 domains. Make one for the domain you need")
+		if p.ID == "cloudflare" {
+			return httpx.BadRequest("This token sees more than 2000 domains. Make one for the domain you need")
+		}
+		return httpx.BadRequest("This token sees more than 2000 domains. Use the CNAME if offered, or upload a certificate")
 	}
 	return httpx.NewError(http.StatusBadGateway, http.StatusBadGateway, fmt.Sprintf(unavailableMsg, p.Name)).WithCause(ErrUnavailable)
 }

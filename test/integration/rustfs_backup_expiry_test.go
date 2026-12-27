@@ -346,7 +346,16 @@ func TestRustFSBucketFullOfRules(t *testing.T) {
 		t.Fatalf("%d rules, want 999", n)
 	}
 	b.mustExpire(time.Now().AddDate(0, 0, -30), "pc-d-0000fffe/")
-	b.put("pc-d-0000fffe/file") // the store has not come to it: the rule may not go yet
+	// The rule may not go before its file. The store deletes such a file at any moment, so the rule is switched off here.
+	var off strings.Builder
+	for id, text := range b.rules() {
+		if id == "proxcloud-deleted:pc-d-0000fffe/" {
+			text = strings.Replace(text, "<Status>Enabled</Status>", "<Status>Disabled</Status>", 1)
+		}
+		off.WriteString("<Rule>" + text + "</Rule>")
+	}
+	b.setByHand(off.String())
+	b.put("pc-d-0000fffe/file")
 	if err := b.expire(time.Now().AddDate(0, 0, 7), "pc-d-0000fffd/"); err == nil || len(b.rules()) != 1000 {
 		t.Fatalf("one more than 1000: %v, %d rules", err, len(b.rules()))
 	}

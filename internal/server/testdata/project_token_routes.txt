@@ -516,6 +516,10 @@
 /api/v1/project/{id}/sandbox-templates/{templateId}/builds POST:manage
 /api/v1/project/{id}/sandbox-templates/{templateId}/builds/{buildId}/logs GET:manage
 /api/v1/project/{id}/sandbox-templates/{templateId}/prepare GET:manage POST:manage
+/api/v1/project/{id}/service-accounts GET POST
+/api/v1/project/{id}/service-accounts/{accountId} DELETE PATCH
+/api/v1/project/{id}/service-accounts/{accountId}/access-tokens GET POST
+/api/v1/project/{id}/service-accounts/{accountId}/access-tokens/{tokenId} DELETE
 /api/v1/project/{projectId}/service GET=list_project_services
 /api/v1/project/{projectId}/service/{serviceType} GET
 /api/v1/project/{projectId}/service/{serviceType}/location GET

@@ -60,7 +60,7 @@ func (h *Handler) dnsCredentialGate(w http.ResponseWriter, r *http.Request, chan
 		},
 		Replaced: func(ctx context.Context, c *dnsnames.Credential) { h.tokenReplaced(ctx, p.ID, c) },
 		Audit: func(action string, c *dnsnames.Credential, check *dnsnames.CheckResult) {
-			ev := audit.ClientUserEvent(u.Sub, u.FullName())
+			ev := projectEvent(u)
 			ev.EventContext, ev.Action, ev.ResourceType = audit.ContextProject, action, "DNS_CREDENTIAL"
 			ev.OrganizationID, ev.ProjectID, ev.ResourceID, ev.ResourceDisplayName = p.OrganizationID, p.ID, c.ID, c.Name
 			ev.ResourceMetadata = map[string]any{"name": c.Name, "provider": c.Provider, "zones": len(c.Zones)}

@@ -231,7 +231,7 @@ func pveConnectionTest(ctx context.Context, cfg pve.Config, es *externalservice.
 		}
 		out.Warnings = append(out.Warnings, warn("store-reach", "Tenant networks cannot reach the network stores.", storeReachWarnings(ctx, cc, es.PVENetworkConfig().BlockedCIDRs))...)
 		out.Warnings = append(out.Warnings, warn("boot-iso", "The Kubernetes bootstrap ISO store is node-local and takes ISOs.", bootISOWarnings(ctx, cc, es.PVEBootISOStorage()))...)
-		out.Warnings = append(out.Warnings, "Ordinary server seed CDs retain plaintext user-data. Check GET /admin/service/"+es.ID+"/seed-cleanup for pending cleanup; a separate complete global read-only inventory credential is required (docs/server-seed-safety.md).")
+		out.Warnings = append(out.Warnings, "Server seed CDs contain plaintext user-data. Cleanup needs a complete inventory from the portal token or a separate reader. Check GET /admin/service/"+es.ID+"/seed-cleanup for missing grants (docs/server-seed-safety.md).")
 	}
 	// Best-effort enrichment: a token narrow enough to miss one of these should not
 	// fail the whole test — the form renders what it can.

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 )
 
 // Repo backs the `project` collection. Memberships are embedded in the document
@@ -23,6 +24,15 @@ func NewRepo(db *pgdoc.DB) *Repo {
 
 func (r *Repo) EnsureIndexes(ctx context.Context) error {
 	if err := r.col.Ensure(ctx); err != nil {
+		return err
+	}
+	accounts := r.col.DB().C("service_accounts")
+	for _, store := range []*pgdoc.Store{accounts, r.col.DB().C("access_tokens")} {
+		if err := store.Ensure(ctx); err != nil {
+			return err
+		}
+	}
+	if err := accounts.EnsureIndex(ctx, "projectId", false, pgdoc.F("projectId")); err != nil {
 		return err
 	}
 	// memberships.sub points into an array of objects, which the expression
@@ -56,13 +66,21 @@ func (r *Repo) SaveIfStatus(ctx context.Context, p *Project, expect string) (boo
 	return r.saveIfStatus(ctx, p, pgdoc.M{}, expect, saveFields(p))
 }
 
-// MoveIfStatus is SaveIfStatus with the project's organization, and the billing profile that goes with it: the write of
-// Service.MoveToOrganization, which holds the locks of both organizations. No other write here touches the organization.
-func (r *Repo) MoveIfStatus(ctx context.Context, p *Project, expect string) (bool, error) {
+// MoveSourceFilter keeps customer and operator moves tied to the organization they read.
+// Older projects without an organization may omit the field or store an empty string.
+func MoveSourceFilter(orgID string) pgdoc.M {
+	if orgID == "" {
+		return pgdoc.M{"$or": []pgdoc.M{{"organizationId": nil}, {"organizationId": ""}}}
+	}
+	return pgdoc.M{"organizationId": orgID}
+}
+
+// MoveIfStatus writes the new organization and billing profile only if both the status and source still match.
+func (r *Repo) MoveIfStatus(ctx context.Context, p *Project, sourceOrg, expect string) (bool, error) {
 	set := saveFields(p)
 	set["organizationId"] = p.OrganizationID
 	set["billingProfileId"] = p.BillingProfileID
-	return r.saveIfStatus(ctx, p, pgdoc.M{}, expect, set)
+	return r.saveIfStatus(ctx, p, MoveSourceFilter(sourceOrg), expect, set)
 }
 
 // ChangeBillingProfile writes the project's billing profile and the status that goes with it, and nothing else of p: only
@@ -351,15 +369,34 @@ func (r *Repo) AllByBillingProfile(ctx context.Context, bpID string, orgIDs []st
 }
 
 func (r *Repo) Delete(ctx context.Context, id string) error {
-	tokens := r.col.DB().C("access_tokens")
-	if err := tokens.Ensure(ctx); err != nil {
-		return err
+	db := r.col.DB()
+	accounts, tokens := db.C("service_accounts"), db.C("access_tokens")
+	for _, store := range []*pgdoc.Store{accounts, tokens} {
+		if err := store.Ensure(ctx); err != nil {
+			return err
+		}
 	}
-	return r.col.DB().WithTx(ctx, func(ctx context.Context) error {
+	return db.WithTx(ctx, func(ctx context.Context) error {
+		var p struct {
+			OrganizationID string `json:"organizationId"`
+		}
+		if _, err := r.col.GetForUpdate(ctx, id, &p); err != nil {
+			return err
+		}
 		if _, err := r.col.DeleteByID(ctx, id); err != nil {
 			return err
 		}
-		_, err := tokens.DeleteMany(ctx, pgdoc.M{"projectId": id})
-		return err
+		filter := pgdoc.M{"projectId": id}
+		revoked, err := tokens.DeleteMany(ctx, filter)
+		if err != nil {
+			return err
+		}
+		removed, err := accounts.DeleteMany(ctx, filter)
+		if err != nil {
+			return err
+		}
+		ev := audit.SystemEvent()
+		ev.Action = audit.ActionDelete
+		return auditProjectCredentials(ctx, db, ev, id, p.OrganizationID, "project_deleted", removed, revoked)
 	})
 }

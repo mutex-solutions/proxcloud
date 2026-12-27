@@ -60,7 +60,8 @@ func (s *RoleService) Update(ctx context.Context, roleID, orgID string, descript
 	if description != nil {
 		role.Description = *description
 	}
-	if err := s.repo.SaveRole(ctx, role); err != nil {
+	// A description edit must not restore permissions removed since the read.
+	if err := s.repo.saveRole(ctx, role, permissions != nil); err != nil {
 		return nil, err
 	}
 	return role, nil

@@ -357,7 +357,7 @@ func PickSeedStorage(caps map[string]StorageCapability, node, configured string)
 
 // AttachSeedISO uploads a seed CD to storage and puts it in the VM's cloud-init slot in place of the
 // drive that was there (two cidata CDs would make the pick arbitrary). The VM must be stopped for the
-// new CD to count at the next start; a CD already there is deleted. Returns the new volid.
+// new CD to count at the next start; the journal keeps the old CD for guarded cleanup. Returns the new volid.
 func (s *Service) AttachSeedISO(ctx context.Context, node string, vmid int, storage string, seed Seed, artifact ...SeedArtifact) (string, error) {
 	if s.SeedArtifacts == nil || len(artifact) != 1 {
 		return "", fmt.Errorf("server seed artifact journal is not configured")
@@ -425,7 +425,7 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 	if err != nil {
 		return fmt.Errorf("pve seed: upload: %w", err)
 	}
-	if err := s.SeedArtifacts.uploadFinished(ctx, artifact); err != nil {
+	if err := s.SeedArtifacts.uploaded(ctx, s.C, artifact, storage, iso); err != nil {
 		return err
 	}
 	cfg, slot, err := current("")
@@ -463,6 +463,8 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 	if err != nil || !seedMentions(map[string]any(cfg), name) {
 		return fmt.Errorf("pve seed: attached CD could not be verified")
 	}
+	// A rebuild or NIC change starts from the old CD, not a create's UUID.
+	artifact.VMUUID = cmp.Or(artifact.VMUUID, vmConfigUUID(cfg))
 	if err := s.SeedArtifacts.Attached(ctx, artifact); err != nil {
 		return err
 	}
@@ -547,7 +549,7 @@ func (s *Service) reconcileSeedUpload(ctx context.Context, volume string) error 
 	if err != nil || !a.MutationPending || seedUploadTaskID(a.UploadTask) != nil {
 		return err
 	}
-	cluster, err := s.C.seedClusterIdentity(ctx)
+	cluster, err := s.C.seedClusterIdentity(ctx, a.Node)
 	if err != nil || cluster != a.Cluster {
 		return err
 	}
@@ -577,7 +579,7 @@ func (s *Service) seedUploadVMGone(ctx context.Context, a *SeedArtifact, vmid in
 	}
 	c := s.C
 	if s.SeedReader != nil {
-		cluster, err := s.SeedReader.seedClusterIdentity(ctx)
+		cluster, err := s.SeedReader.seedClusterIdentity(ctx, a.Node)
 		if err != nil || cluster != a.Cluster {
 			return false, err
 		}
@@ -601,122 +603,175 @@ func (s *Service) seedUploadVMGone(ctx context.Context, a *SeedArtifact, vmid in
 	return false, nil
 }
 
-// DeleteSeedVolume is the ONLY seed-file destructive entry point. Neither an
-// upload permission nor an empty filtered inventory authorizes erasing a CD.
-// Callers retain active seed/rebuild data on any error, including pending cleanup.
+// DeleteSeedVolume requests cleanup of one CD. A pending result keeps the
+// encrypted source for a later attempt. Only the journal chooses the node.
 func (s *Service) DeleteSeedVolume(ctx context.Context, node, volid string) error {
+	return s.SweepSeedVolumes(ctx, []SeedArtifact{{Volume: volid}}, nil)
+}
+
+// SweepSeedVolumes retires each proven-absent source under the seed lock, even
+// during grace and even if another CD later stops the pass. Direct cleanup
+// requests have no source to retire here and report pending work to the caller.
+func (s *Service) SweepSeedVolumes(ctx context.Context, candidates []SeedArtifact, retire func(*SeedArtifact) error) error {
 	if s.SeedArtifacts == nil {
 		return fmt.Errorf("%w: seed artifact journal is unavailable", ErrSeedCleanupPending)
 	}
 	return s.SeedArtifacts.Locked(ctx, s.ServiceID, func(ctx context.Context) error {
-		a, err := s.SeedArtifacts.artifact(ctx, s.ServiceID, volid)
-		if err != nil {
-			return err
+		type removal struct {
+			artifact *SeedArtifact
+			empty    bool
 		}
-		if a.State == "deleted" || a.State == "emptied" {
-			return nil
-		}
-		pending := func(reason string, absent *time.Time) error {
-			if err := s.SeedArtifacts.status(ctx, a, "cleanup-pending", reason, absent); err != nil {
+		var ready []removal
+		for _, candidate := range candidates {
+			a, err := s.SeedArtifacts.artifact(ctx, s.ServiceID, candidate.Volume)
+			if err != nil {
 				return err
 			}
-			return fmt.Errorf("%w: %s", ErrSeedCleanupPending, reason)
-		}
-		unknown, err := s.SeedArtifacts.ServerMutationUnknown(ctx, s.ServiceID, a.ServerID)
-		if err != nil {
-			return err
-		}
-		if unknown {
-			return pending("a seed mutation on this VMID is unknown; operator reconciliation required", nil)
-		}
-		pinned, err := s.SeedArtifacts.recoveryPinned(ctx, s.ServiceID, a.ServerID)
-		if err != nil {
-			return err
-		}
-		if pinned {
-			return pending("provider backup/restore recovery pin retains all seed artifacts; operator archive/task reconciliation required", nil)
-		}
-		if a.MutationPending {
-			return pending("PVE mutation outcome is unknown; operator task reconciliation required", nil)
-		}
-		if a.Cluster == "" || a.Backing == "" {
-			return pending("original cluster/storage identity was not available; operator inspection required", nil)
-		}
-		if s.SeedReader == nil {
-			return pending("configure the separate global seed inventory reader; plaintext CD retained", nil)
-		}
-		if err := s.SeedReader.SeedReferences(ctx, s.C, a); err != nil {
-			// A known attached artifact remains live (not a cleanup backlog).
-			if a.State == "attached" && strings.HasPrefix(err.Error(), "seed remains referenced") {
-				return fmt.Errorf("%w: %s", ErrSeedCleanupPending, err)
+			done := a.State == "deleted" || a.State == "emptied"
+			if !done {
+				// A known veto holds only this CD. A failed read stops the batch.
+				if err := s.checkSeedVolume(ctx, a); err != nil {
+					if retire != nil && errors.Is(err, ErrSeedCleanupPending) {
+						continue
+					}
+					return err
+				}
 			}
-			return pending(err.Error(), nil)
-		}
-		now := time.Now().UTC()
-		if a.NoRefsAt == nil {
-			return pending("awaiting a second complete reference scan (24-hour orphan grace)", &now)
-		}
-		if now.Sub(*a.NoRefsAt) < 24*time.Hour {
-			return pending("awaiting the 24-hour orphan grace", a.NoRefsAt)
-		}
-		// A second fresh scan immediately before mutation; cooperative product
-		// writes hold this same lock. External privileged writes are trusted ops.
-		if err := s.SeedReader.SeedReferences(ctx, s.C, a); err != nil {
-			return pending(err.Error(), nil)
-		}
-		storage, name, _, _, _ := ownedSeedVolume(volid)
-		for _, n := range s.seedNodes(ctx, a.Node, storage) {
-			// Journal before asynchronous mutations too. An uncertain worker must
-			// not be retried against an ISO it may have begun deleting/uploading.
-			if err := s.SeedArtifacts.mutation(ctx, a, true); err != nil {
+			if retire != nil {
+				if err := retire(a); err != nil {
+					return err
+				}
+			}
+			if done {
+				continue
+			}
+			empty, err := s.planSeedRemoval(ctx, a)
+			if err != nil {
+				if retire != nil && errors.Is(err, ErrSeedCleanupPending) {
+					continue
+				}
 				return err
 			}
-			err := s.C.DeleteStorageVolume(ctx, n, storage, "iso/"+name)
-			if err == nil || IsNotFound(err) {
-				return s.SeedArtifacts.status(ctx, a, "deleted", "", nil)
+			ready = append(ready, removal{a, empty})
+			if len(ready) == 4 {
+				break
 			}
-			if !IsForbidden(err) {
-				return pending("PVE delete outcome is unknown; operator task reconciliation required", nil)
-			}
-			// A denied DELETE cannot have started a worker. Only then may the
-			// lower-privilege overwrite fallback run after another reference scan.
-			if err := s.SeedReader.SeedReferences(ctx, s.C, a); err != nil {
-				if e := s.SeedArtifacts.mutation(ctx, a, false); e != nil {
-					return e
-				}
-				return pending(err.Error(), nil)
-			}
-			if err := s.emptySeedVolume(ctx, n, storage, name); err == nil {
-				return s.SeedArtifacts.status(ctx, a, "emptied", "empty stub retained; physical removal needs Datastore.Allocate", nil)
-			} else if IsForbidden(err) {
-				if e := s.SeedArtifacts.mutation(ctx, a, false); e != nil {
-					return e
-				}
-				return pending("PVE denied both removal and overwrite of the owned seed CD", a.NoRefsAt)
-			}
-			return pending("PVE overwrite outcome is unknown; operator task reconciliation required", nil)
 		}
-		return pending("no node can reach the seed storage", a.NoRefsAt)
+		// Complete all fresh checks before the first DELETE or overwrite.
+		for _, r := range ready {
+			if err := s.checkSeedReferences(ctx, r.artifact); err != nil {
+				return err
+			}
+		}
+		for _, r := range ready {
+			if err := s.removeSeedVolume(ctx, r.artifact, r.empty); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
-// seedNodes lists the nodes to reach a seed store from: the given one first, then for a shared store the others online.
-func (s *Service) seedNodes(ctx context.Context, node, storage string) []string {
-	out := []string{node}
-	caps, err := s.C.DetectStorage(ctx)
-	if err != nil || !caps[storage].Shared {
-		return out
+func (s *Service) checkSeedReferences(ctx context.Context, a *SeedArtifact) error {
+	// Never retry a failing configured reader with a different view.
+	err := cmp.Or(s.SeedReader, s.C).SeedReferences(ctx, s.C, a)
+	if err == nil {
+		return nil
 	}
-	nodes, err := s.C.Nodes(ctx)
+	if err == seedInUse && a.State == "attached" && a.NoRefsAt == nil {
+		return fmt.Errorf("%w: %s", ErrSeedCleanupPending, err)
+	}
+	if _, ok := err.(seedVeto); ok {
+		return s.SeedArtifacts.deferRemoval(ctx, a, err.Error(), nil)
+	}
+	return errors.Join(err, s.SeedArtifacts.status(ctx, a, "cleanup-pending", err.Error(), nil))
+}
+
+func (s *Service) checkSeedVolume(ctx context.Context, a *SeedArtifact) error {
+	unknown, err := s.SeedArtifacts.ServerMutationUnknown(ctx, s.ServiceID, a.ServerID)
 	if err != nil {
-		return out
+		return err
 	}
-	for _, n := range nodes {
-		if n.Node != node && n.Status == "online" {
-			out = append(out, n.Node)
+	if unknown {
+		return s.SeedArtifacts.deferRemoval(ctx, a, "a seed mutation on this VMID is unknown; operator reconciliation required", nil)
+	}
+	pinned, err := s.SeedArtifacts.recoveryPinned(ctx, s.ServiceID, a.ServerID)
+	if err != nil {
+		return err
+	}
+	if pinned {
+		return s.SeedArtifacts.deferRemoval(ctx, a, "a backup/restore recovery pin retains this server's seed CDs; check its archives and tasks", nil)
+	}
+	if a.MutationPending {
+		return s.SeedArtifacts.deferRemoval(ctx, a, "PVE mutation outcome is unknown; operator task reconciliation required", nil)
+	}
+	if a.Cluster == "" || a.Backing == "" {
+		return s.SeedArtifacts.deferRemoval(ctx, a, "original cluster/storage identity was not available; operator inspection required", nil)
+	}
+	if a.CreatedAt.IsZero() {
+		return s.SeedArtifacts.deferRemoval(ctx, a, "seed creation time is unknown", nil)
+	}
+	return s.checkSeedReferences(ctx, a)
+}
+
+// Choose the operation from the writer's effective rights, never the reader's.
+func (s *Service) planSeedRemoval(ctx context.Context, a *SeedArtifact) (empty bool, err error) {
+	now := time.Now().UTC()
+	if a.NoRefsAt == nil || a.NoRefsAt.Before(a.CreatedAt) {
+		return false, s.SeedArtifacts.deferRemoval(ctx, a, "awaiting a second complete reference scan (24-hour orphan grace)", &now)
+	}
+	if now.Sub(*a.NoRefsAt) < 24*time.Hour {
+		return false, s.SeedArtifacts.deferRemoval(ctx, a, "awaiting the 24-hour orphan grace", a.NoRefsAt)
+	}
+	store, _, _, _, _ := ownedSeedVolume(a.Volume)
+	path := "/storage/" + store
+	perms, err := s.C.seedPermissions(ctx, path)
+	if err != nil {
+		return false, errors.Join(err, s.SeedArtifacts.status(ctx, a, "cleanup-pending", err.Error(), nil))
+	}
+	if _, ok := perms["Datastore.Allocate"]; ok {
+		return false, nil
+	}
+	if _, ok := perms["Datastore.AllocateTemplate"]; ok {
+		return true, nil
+	}
+	return false, s.SeedArtifacts.deferRemoval(ctx, a, "grant the portal user and token Datastore.AllocateTemplate on "+path+" to empty the seed CD or Datastore.Allocate on that store to delete it", a.NoRefsAt)
+}
+
+// removeSeedVolume is the only destructive path, after the batch passed both scans.
+func (s *Service) removeSeedVolume(ctx context.Context, a *SeedArtifact, empty bool) error {
+	volid := a.Volume
+	storage, name, _, _, _ := ownedSeedVolume(volid)
+	// Journal before asynchronous mutations too. An uncertain worker must
+	// not be retried against an ISO it may have begun deleting/uploading.
+	if err := s.SeedArtifacts.mutation(ctx, a, true); err != nil {
+		return err
+	}
+	var err error
+	priv := "Datastore.Allocate"
+	if empty {
+		priv = "Datastore.AllocateTemplate"
+		err = s.emptySeedVolume(ctx, a.Node, storage, name)
+		if err == nil {
+			slog.Info("seed ISO emptied", "service", a.ServiceID, "server", a.ServerID, "artifact", a.ID, "volume", volid)
+			return s.SeedArtifacts.status(ctx, a, "emptied", "empty stub retained; physical removal needs Datastore.Allocate", nil)
+		}
+	} else {
+		err = s.C.DeleteStorageVolume(ctx, a.Node, storage, "iso/"+name)
+		if err == nil || IsNotFound(err) {
+			slog.Info("seed ISO removed", "service", a.ServiceID, "server", a.ServerID, "artifact", a.ID, "volume", volid, "alreadyAbsent", err != nil)
+			return s.SeedArtifacts.status(ctx, a, "deleted", "", nil)
 		}
 	}
-	return out
+	if !IsForbidden(err) {
+		return s.SeedArtifacts.deferRemoval(ctx, a, "PVE seed removal outcome is unknown; operator task reconciliation required", nil)
+	}
+	// A direct 403 started no worker. Recheck rights and references on a
+	// fresh pass, never switch to an overwrite midway through this batch.
+	if err := s.SeedArtifacts.mutation(ctx, a, false); err != nil {
+		return err
+	}
+	return s.SeedArtifacts.deferRemoval(ctx, a, "PVE denied seed cleanup; check "+priv+" on /storage/"+storage+" for the portal user and token", a.NoRefsAt)
 }
 
 func (s *Service) emptySeedVolume(ctx context.Context, node, storage, name string) error {

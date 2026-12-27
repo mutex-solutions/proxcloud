@@ -875,15 +875,11 @@ func toolPod(pod map[string]any) bool {
 
 // podReason is why a pod does not run, in a few words.
 func podReason(p map[string]any) string {
-	for _, list := range []string{"initContainerStatuses", "containerStatuses"} {
-		statuses, _ := dig(p, "status", list).([]any)
-		for _, c := range statuses {
-			if m, _ := c.(map[string]any); str(m, "state", "waiting", "reason") != "" {
-				return str(m, "state", "waiting", "reason")
-			}
-		}
+	why, image := podWaiting(p)
+	if image != "" {
+		return why + ": " + image
 	}
-	return cmp.Or(oneLine(str(cond(p, "PodScheduled"), "message")), str(p, "status", "phase"), "not started")
+	return cmp.Or(why, oneLine(str(cond(p, "PodScheduled"), "message")), str(p, "status", "phase"), "not started")
 }
 
 // run runs one of etcd's tools in the pod.

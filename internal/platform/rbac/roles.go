@@ -12,10 +12,10 @@ const (
 
 // static role → granted permission patterns. Verbatim from RolePermissions.
 var staticRolePermissions = map[string][]string{
-	RoleOwner: {"organization:*", "project:*", "billing_profile:*"},
+	RoleOwner: {"organization:*", "project:*", "billing_profile:*", "iam:*"},
 	RoleAdmin: {
 		"organization:read", "organization:update", "organization:manage_members",
-		"organization:manage_roles", "project:*", "billing_profile:*",
+		"organization:manage_roles", "project:*", "billing_profile:*", IAMManage,
 	},
 	RoleMember: {
 		"organization:read", "project:create", "project:cloud_resource:*",

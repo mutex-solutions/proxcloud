@@ -46,4 +46,11 @@ func TestSandboxConfig(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Errorf("validate: %v", err)
 	}
+	if c.UsesTenantRoleBindings() {
+		t.Error("legacy separate provider unexpectedly uses tenant RoleBindings")
+	}
+	es.Config["sandbox"].(map[string]any)["scopedTenantRBAC"] = true
+	if cfg := es.SandboxConfig(); cfg.Shared || !cfg.UsesTenantRoleBindings() {
+		t.Error("scopedTenantRBAC must not change placement")
+	}
 }

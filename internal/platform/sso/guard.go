@@ -91,8 +91,8 @@ func (s *Service) invalidate() {
 // Guard decides whether an authenticated request may proceed. It returns "" or a refusal code. It
 // runs on every request, before any handler, so a refused identity never gets a ProxCloud user.
 func (s *Service) Guard(ctx context.Context, rc *httpx.RequestContext) string {
-	if rc == nil || rc.Sub == "" || rc.SigV4KeyID != "" || rc.Issuer != s.opt.MainIssuer {
-		return "" // operators in their own realm and hmac keys are out of scope: tenant SSO cannot block them
+	if rc == nil || rc.Sub == "" || rc.SigV4KeyID != "" || rc.Issuer != s.opt.MainIssuer || rc.ProjectToken.IsServiceAccount() {
+		return "" // Tenant sign-in rules bind people, not operators in their own realm, HMAC keys or service accounts.
 	}
 	operatorClient := slices.Contains(s.opt.OperatorClients, rc.Azp)
 	if operatorClient && rc.IdP != "" {

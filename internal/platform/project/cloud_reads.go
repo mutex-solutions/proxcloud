@@ -20,9 +20,8 @@ import (
 // project:cloud_resource:read like every other cloud read: membership alone would show the
 // project's resources to a custom role that was never given them.
 func (h *Handler) resolveForMember(w http.ResponseWriter, r *http.Request) (*user.User, *Project, bool) {
-	u, err := h.users.Require(r.Context(), httpx.RC(r.Context()).Sub)
-	if err != nil {
-		h.fail(w, err)
+	u, ok := h.principal(w, r)
+	if !ok {
 		return nil, nil, false
 	}
 	p, ok := h.project(w, r, u, rbac.ProjectCloudResourceRead)

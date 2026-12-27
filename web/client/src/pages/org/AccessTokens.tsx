@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from "react"
-import { useMutation } from "@tanstack/react-query"
+import { useMutation, useQuery } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { Copy, KeyRound, Plus, Trash2 } from "lucide-react"
 import { toast } from "sonner"
@@ -28,6 +28,16 @@ export type ProjectToken = {
   createdAt: string
   expiresAt: string
   lastUsedAt?: string
+  madeBy: string
+}
+
+export type ServiceAccount = {
+  id: string
+  name: string
+  level: string
+  madeBy: string
+  disabled: boolean
+  disabledReason?: string
 }
 
 const DAY = 86_400_000
@@ -38,8 +48,31 @@ const LEVELS = [
   ["Full", "can manage resources, get cluster logins and read S3 keys, but cannot manage members or billing."],
 ]
 
-function CreateDialog({ pid, refresh, close, onDisabled }: {
-  pid: string; refresh: () => void; close: () => void; onDisabled: () => void
+export function LevelPicker({ level, onChange, disabled, maxLevel }: {
+  level: string; onChange: (level: string) => void; disabled: boolean; maxLevel?: string
+}) {
+  const choices = maxLevel ? LEVELS.slice(0, LEVELS.findIndex(([label]) => label.toLowerCase() === maxLevel) + 1) : LEVELS
+  return (
+    <fieldset className="grid gap-2 text-sm" disabled={disabled}>
+      <legend className="mb-2 font-medium">Level</legend>
+      {choices.map(([label, description]) => (
+        <label key={label} className="flex cursor-pointer items-start gap-2">
+          <input type="radio" className="mt-1 accent-primary" name="level" value={label.toLowerCase()} checked={level === label.toLowerCase()} onChange={(e) => onChange(e.target.value)} />
+          <span><strong>{label}</strong> {description}</span>
+        </label>
+      ))}
+      <p className="text-warning-text">S3 keys and cluster logins can still work after the token expires or is revoked.</p>
+    </fieldset>
+  )
+}
+
+function tokenPath(pid: string, account?: ServiceAccount) {
+  const owner = account ? `/service-accounts/${encodeURIComponent(account.id)}` : ""
+  return `/project/${pid}${owner}/access-tokens`
+}
+
+function CreateDialog({ pid, account, refresh, close, onDisabled }: {
+  pid: string; account?: ServiceAccount; refresh: () => void; close: () => void; onDisabled: () => void
 }) {
   const id = useId()
   const [name, setName] = useState("")
@@ -60,7 +93,7 @@ function CreateDialog({ pid, refresh, close, onDisabled }: {
     setError("")
     try {
       const expiresAt = days === "date" ? `${date}T23:59:59Z` : new Date(Date.now() + Number(days) * DAY).toISOString()
-      const result = await apiFetch<{ token: string }>(`/project/${pid}/access-tokens`, {
+      const result = await apiFetch<{ token: string }>(tokenPath(pid, account), {
         method: "POST", body: { name: name.trim(), level, expiresAt },
       })
       setSecret(result.token)
@@ -79,7 +112,8 @@ function CreateDialog({ pid, refresh, close, onDisabled }: {
       <DialogContent className="max-h-[90dvh] grid-cols-1 overflow-y-auto" onInteractOutside={(e) => { if (secret) e.preventDefault() }}>
         <DialogHeader>
           <DialogTitle>{secret ? "Access token created" : "New access token"}</DialogTitle>
-          <DialogDescription>
+          <DialogDescription className="wrap-anywhere">
+            {account && `Service account: ${account.name}. `}
             {secret ? "Copy this token now and store it securely. You won’t see it again." :
               "Choose a level you hold in this project. No level opens your account, your organization or another project."}
           </DialogDescription>
@@ -111,16 +145,7 @@ function CreateDialog({ pid, refresh, close, onDisabled }: {
               <Label htmlFor={`${id}-name`}>Name</Label>
               <Input id={`${id}-name`} required disabled={pending} maxLength={100} placeholder="Nightly inventory" value={name} onChange={(e) => setName(e.target.value)} />
             </div>
-            <fieldset className="grid gap-2 text-sm" disabled={pending}>
-              <legend className="mb-2 font-medium">Level</legend>
-              {LEVELS.map(([label, description]) => (
-                <label key={label} className="flex cursor-pointer items-start gap-2">
-                  <input type="radio" className="mt-1 accent-primary" name="level" value={label.toLowerCase()} checked={level === label.toLowerCase()} onChange={(e) => setLevel(e.target.value)} />
-                  <span><strong>{label}</strong> {description}</span>
-                </label>
-              ))}
-              <p className="text-warning-text">S3 keys and cluster logins can still work after the token expires or is revoked.</p>
-            </fieldset>
+            <LevelPicker level={level} onChange={setLevel} disabled={pending} maxLevel={account?.level} />
             <div className="grid gap-2">
               <Label htmlFor={`${id}-days`}>Expires after</Label>
               <Select value={days} onValueChange={setDays} disabled={pending}>
@@ -150,12 +175,32 @@ function CreateDialog({ pid, refresh, close, onDisabled }: {
   )
 }
 
-export function AccessTokens({ pid, tokens, refresh }: { pid: string; tokens: ProjectToken[]; refresh: () => void }) {
+export function AccountTokens({ pid, account, creators }: { pid: string; account: ServiceAccount; creators: Map<string, string> }) {
+  const tokens = useQuery({
+    queryKey: ["service-account-tokens", pid, account.id],
+    queryFn: () => apiFetch<ProjectToken[]>(tokenPath(pid, account)),
+    retry: false, gcTime: 0,
+  })
+  const denied = tokens.error instanceof ApiError && [401, 403, 404].includes(tokens.error.status)
+  return (
+    <>
+      {tokens.isPending && <p role="status">Loading access tokens…</p>}
+      {tokens.error && <p role="alert" className="text-sm text-destructive-text">
+        Could not load access tokens: {tokens.error.message} <Button variant="outline" size="sm" onClick={() => void tokens.refetch()}>Retry</Button>
+      </p>}
+      {!denied && tokens.data && <AccessTokens pid={pid} account={account} creators={creators} tokens={tokens.data} refresh={() => void tokens.refetch()} />}
+    </>
+  )
+}
+
+export function AccessTokens({ pid, tokens, refresh, account, creators }: {
+  pid: string; tokens: ProjectToken[]; refresh: () => void; account?: ServiceAccount; creators?: Map<string, string>
+}) {
   const [creating, setCreating] = useState(false)
   const [disabled, setDisabled] = useState(false)
   const [target, setTarget] = useState<ProjectToken | null>(null)
   const revoke = useMutation({
-    mutationFn: (t: ProjectToken) => apiFetch(`/project/${pid}/access-tokens/${encodeURIComponent(t.id)}`, { method: "DELETE" }),
+    mutationFn: (t: ProjectToken) => apiFetch(`${tokenPath(pid, account)}/${encodeURIComponent(t.id)}`, { method: "DELETE" }),
     onSuccess: () => {
       setTarget(null)
       toast.success("Access token revoked")
@@ -167,6 +212,9 @@ export function AccessTokens({ pid, tokens, refresh }: { pid: string; tokens: Pr
     { accessorKey: "name", header: sortableHeader("Name"), cell: ({ row }) => <span className="font-medium wrap-anywhere">{row.original.name}</span> },
     { accessorKey: "level", header: sortableHeader("Level") },
     { accessorKey: "hint", header: "Hint", cell: ({ row }) => <span className="font-mono text-xs wrap-anywhere">{row.original.hint}</span> },
+    ...(creators ? [{ accessorKey: "madeBy", header: "Created by", cell: ({ row }) => (
+      <span className="wrap-anywhere">{creators.get(row.original.madeBy) ?? row.original.madeBy}</span>
+    ) } satisfies ColumnDef<ProjectToken>] : []),
     { accessorKey: "createdAt", header: sortableHeader("Created"), cell: ({ row }) => fmtDateTime(row.original.createdAt) },
     { accessorKey: "lastUsedAt", header: sortableHeader("Last used"), cell: ({ row }) => row.original.lastUsedAt ? fmtDateTime(row.original.lastUsedAt) : "Never" },
     { accessorKey: "expiresAt", header: sortableHeader("Expires"), cell: ({ row }) => {
@@ -184,18 +232,20 @@ export function AccessTokens({ pid, tokens, refresh }: { pid: string; tokens: Pr
         <Trash2 aria-hidden="true" /> Revoke
       </Button>
     ) },
-  ], [])
+  ], [creators])
 
   return (
     <>
-      <PageHeader title="Access tokens" eyebrow="Project"
-        description="Your tokens for this project only. A token can never do more than your current permissions allow."
-        actions={<Button size="sm" disabled={disabled} onClick={() => setCreating(true)}><Plus aria-hidden="true" /> New access token</Button>}
+      <PageHeader title={account ? `Tokens for ${account.name}` : "Access tokens"} eyebrow={account ? "Service account" : "Project"}
+        description={account ? (account.disabled ? "This account is off. Switch it on before creating a token." :
+          `Choose a level you hold, up to the account’s level (${account.level}). These tokens keep working when you leave.`) :
+          "Your tokens for this project only. A token can never do more than your current permissions allow."}
+        actions={<Button size="sm" disabled={disabled || account?.disabled} onClick={() => setCreating(true)}><Plus aria-hidden="true" /> New access token</Button>}
       />
       {disabled && <p role="status" className="mb-4 text-sm text-warning-text">{DISABLED} You can still revoke existing tokens.</p>}
       {tokens.length ? <DataTable columns={columns} data={tokens} /> : <EmptyState icon={KeyRound} title="No access tokens" />}
       {creating && (
-        <CreateDialog pid={pid} refresh={refresh} close={() => setCreating(false)} onDisabled={() => { setDisabled(true); setCreating(false) }} />
+        <CreateDialog pid={pid} account={account} refresh={refresh} close={() => setCreating(false)} onDisabled={() => { setDisabled(true); setCreating(false) }} />
       )}
       <Dialog open={!!target} onOpenChange={(open) => !open && !revoke.isPending && setTarget(null)}>
         <DialogContent>

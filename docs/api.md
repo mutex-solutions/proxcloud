@@ -73,6 +73,21 @@ Another project gives the same response as for a nonmember: `404`, or `403` for 
 search, pricing, project invitation and affiliate routes return `404` even in the token's own project. A request beyond
 the level or to an account or organization route returns `403`. An expired or revoked token returns `401`; a failed lookup returns `503`.
 
+### Project service accounts
+
+Use a signed-in session with `iam:manage` in the project. Under `/api/v1/project/{id}/service-accounts`:
+
+| Method and suffix | Result in `data` |
+|---|---|
+| `POST` | Create an account with `name` and `level` as above. You must hold that level. No secret is issued. |
+| `GET` | List accounts. Before removing a member, use `?tokenMadeBy={sub}` to find accounts with unexpired tokens that member issued. |
+| `PATCH /{accountId}` | Set `disabled` to `true` or `false`. Disabling revokes all tokens. Enabling requires the account's level and does not restore tokens. |
+| `DELETE /{accountId}` | Delete the account and revoke all its tokens. |
+
+Use the three [project token](#project-tokens) operations under `/{accountId}/access-tokens` instead of your own list.
+Both you and the account must hold the requested level. The principal is `service_account` with the account ID.
+`madeBy` names the person who saw the secret. To replace a token, issue a new one, switch the job over and revoke the old one.
+
 ### Operator disk migrations
 
 For the console workflow, see the [Migration guide](../web/admin/src/docs/content/platform-admin/cloud/migration.md).
@@ -1054,11 +1069,12 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
          token of the project that reaches the domain takes its place.
       3. The name that the site gave to a server or a load balancer of the project (`config.siteZone`): for exactly this name, and for no
          wildcard below it. Any other name below that ending is a `400` in an order, in the same words whether somebody has it or not.
-      4. A DNS token of the project (below) that reaches the domain, also where a zone on the site's DNS server holds the name while
-         Cloudflare says that it serves the domain itself.
+      4. A DNS token of the project (below) that reaches the domain, even if the site also hosts a zone for the name.
+         When a token from a provider other than Cloudflare covers the name, the portal uses a token only if exactly one
+         provider matches the name servers in public DNS.
 
       With none of them the item is `cname`, with the record to add, or `dns-credential`: it asks for a token. That is so on a site without a
-      site zone, and where Cloudflare refused the token that reached the domain; in the second case `values` has the CNAME record too.
+      site zone, and where the provider refused the token that reached the domain; in the second case `values` has the CNAME record too.
       A zone or a name of another project is answered as one that nobody has.
     - `GET` then also has `acme` (what was asked for), `reason`, `nextTryAt` (an estimate where a limit is the reason), `renewAt`,
       `items` that are still to be done, and `status`: `ISSUING`; `WAITING` for a limit or for somebody; `ACTIVE`; `RENEW_FAILED`: the
@@ -1104,7 +1120,7 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     shorter than 32 characters, and nothing is stored. A project's certificates are deleted with the project.
 - <a id="dns-tokens-of-a-project"></a>**DNS credentials** of a project. Reading needs `project:cloud_resource:read`.
   Storing, changing, checking and deleting one needs `project:cloud_resource:api_access`, not `manage`.
-  **No route returns credential values.** Cloudflare is the only [DNS provider](dns-providers.md) offered today.
+  **No route returns credential values.** See [DNS providers](dns-providers.md) for permissions and supported uses.
   - `GET /api/v1/project/{id}/certificate-options` returns `providers` and, if the site can get certificates,
     `authorities` (`id`, `name`, `public`). Each provider has `id`, `name`, `levels` (`certificates` for TXT proofs,
     `records` to connect a zone), `zones` (`list` or `named`), `writes`, `reach`, `proof`, `guide` (a link within the
@@ -1123,17 +1139,20 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     `400` for missing, unknown or invalid fields, a refused key or no domain; `409` for a name already taken, past 10
     credentials or in a suspended project; `502` for a failed read; `503` without a portal encryption key.
     For Cloudflare use *Zone Read* and *DNS Edit* on one domain. The Global API Key is refused.
+    For [DigitalOcean](dns-providers.md#digitalocean) use `provider: "digitalocean"` and put a personal access token in
+    `fields.token`. The portal uses it for certificates only. The `domain:read` and `domain:update` scopes let the token
+    change DNS records on every domain in the team. Use the CNAME instead if offered. Tested against a fake API only.
   - `PUT .../dns-credentials/{credId}` with `name`, `fields` or both. A rename alone keeps the key. Send the full set
     of fields to replace it. This repeats the read and clears old write checks. The provider cannot change.
     Both POST and PUT still take a top-level `token` instead of `fields` for Cloudflare. Sending both is a `400`.
-    While portals of v0.18 still run beside new ones, send `token`: an older one ignores `fields`.
+    While v0.18 portals still run, send `token` for Cloudflare and wait to add other providers. Older portals ignore `fields`.
     The request body limit is 8 KiB.
   - `POST .../dns-credentials/{credId}/check`: reads the domains again. With `{"name": "shop.example.org"}` (or
     `*.example.org`) it also writes a random TXT value at `_acme-challenge.<name>` and removes it; other values at that
     name stay. The answer is the token as in the list, with `check`: `{ok, zone, record, message}`. `ok` is `true` only
     when the value was written **and** removed. A token that may not is a `200` with `ok: false`, and so is a value that
     was written and is not removed yet (then it is in `pending`, and an outage leaves `editable` as it was). `409` while
-    another check or change of the same token runs. `502` when Cloudflare does not answer; when that was the write itself,
+    another check or change of the same token runs. `502` when the DNS provider does not answer; when that was the write itself,
     the message says that it is not known whether the value was written, and it is in `pending`.
   - `DELETE .../dns-credentials/{credId}` answers `409` while a connected zone is opened with the token (for the site: while a
     provider's `siteZone` is). Otherwise it tries to remove what is pending and answers as `leftover` what may be left. `409` while a
@@ -1142,7 +1161,7 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   - `pending` names test records (`name`, `value`) the portal wrote, or may have written, and still tries to remove: a
     [maintenance job](jobs-scheduling.md#maintenance-jobs) does so every minute. A write whose answer was lost is looked
     for during five minutes. After five refusals, for example of a withdrawn token, the record moves to `leftover`. Such a
-    record does no harm; delete it at Cloudflare.
+    record does no harm; delete it at your DNS provider.
   - The portal encrypts credentials and binds them to the project and the row. Cloudflare keeps its original token format.
     For other providers the encrypted fields are also bound to the provider. Deleting a project removes its credentials
     after cleaning up `pending` records. Cleanup waits at most a day and logs any records left behind.
@@ -1627,8 +1646,14 @@ is attached to none, and answers `503` while the registry does not answer (`GET 
 |---|---|---|
 | `GET /registry` | `project:cloud_resource:read` | `{host, prefix, state, usedBytes, measuredAt?, quotaGiB, functions}`. `functions`: the project's functions can run its images. An image is `<host>/<prefix>/<repository>:<tag>`. `state` is `READY` or `UNAVAILABLE`, asked at each call. `usedBytes` is the last measurement, at most about 10 minutes old while the registry answers and the job scheduler runs. Without `measuredAt` the portal has no count yet and `0` is no figure: the project has stored nothing, the first count after its first push is still to come, the job could not read the registry, or the scheduler is off. The quota holds all the same, as the registry counts for itself |
 | `GET /registry/repositories?after=&limit=` | the same | The names without the prefix, sorted; `limit` 50, 200 at most. `paging.nextMarker` is the `after` of the next page and `paging.total` counts all |
-| `GET /registry/tags?repository=` | the same | Every tag of one repository: `{name, digest, sizeBytes, createdAt, usedBy?}`. `sizeBytes` adds up the configuration and layers of every platform, a shared layer once; `createdAt` is the date in the image, not that of the push. Either is `null` when the image does not say. `usedBy` names the project's functions that need the image |
+| `GET /registry/tags?repository=` | the same | Every tag of one repository: `{name, digest, sizeBytes, createdAt, usedBy?, pushedAt?, firstSeen?, lastPulledAt?, pullsSince?}`. `sizeBytes` adds up the configuration and layers of every platform, a shared layer once; `createdAt` is the date in the image, not that of the push. Either is `null` when the image does not say. `usedBy` names the project's functions that need the image |
 | `DELETE /registry/tags?repository=&tag=` | `project:cloud_resource:manage` | `{imageDeleted, cleanupPending}`, below. Deletes the tag, and the image with everything inside it when no other tag names it. `409` with the name of a function that needs the image (`usedBy`), also when another tag names it too. `403` for what the platform writes: `functions/` and tags that begin with `proxcloud-`. `404` for a repository or a tag that is not there |
+
+The usage job checks for activity every five minutes. Refresh the registry page to see updates. Dates use the database clock at collection, not the date inside the image.
+
+- `pushedAt` is the last recorded push of this tag, including a push of the same image. With `firstSeen: true`, the push date is unknown. The date is when the portal first saw the tag. A new or moved tag can have no date until the next poll. If the registry restarts or loses activity records, the portal hides earlier push dates until it records a new push, even if the digest has not changed.
+- `lastPulledAt` is the last recorded manifest read (GET or HEAD) of the image or a part of it in this repository, by tag or digest. The portal records pulls at most once an hour per manifest digest. The portal's own reads do not count. An absent date does not prove the image is unused.
+- `pullsSince` starts again after a registry restart or lost notes. Earlier records may be incomplete. Without a successful report in the last ten minutes, or if the registry reports no support, the list omits the activity fields and the page shows `createdAt` instead.
 
 What the answer of the `DELETE` says, once the tag is gone:
 

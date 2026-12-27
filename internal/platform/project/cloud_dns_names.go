@@ -331,7 +331,7 @@ func (h *Handler) dnsNamePutBack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, v := range views { // each record that was taken out
-		ev := audit.ClientUserEvent(u.Sub, u.FullName())
+		ev := projectEvent(u)
 		ev.EventContext, ev.Action, ev.ResourceType = audit.ContextProject, "PUT_BACK", "DNS_NAME"
 		ev.OrganizationID, ev.ProjectID, ev.ResourceID, ev.ResourceDisplayName = p.OrganizationID, p.ID, v.ID, v.Name
 		ev.ResourceMetadata = map[string]any{"name": v.Name, "type": v.Type, "owner": v.Owner, "removed": v.Wanted}

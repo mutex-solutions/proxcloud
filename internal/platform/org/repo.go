@@ -261,11 +261,17 @@ func (r *Repo) InsertRole(ctx context.Context, role *Role) (*Role, error) {
 
 // SaveRole persists the mutable role fields (description + permissions).
 func (r *Repo) SaveRole(ctx context.Context, role *Role) error {
+	return r.saveRole(ctx, role, true)
+}
+
+func (r *Repo) saveRole(ctx context.Context, role *Role, writePermissions bool) error {
 	now := time.Now().UTC()
 	role.UpdatedAt = &now
-	_, err := r.roles.SetByID(ctx, role.ID, pgdoc.M{
-		"description": role.Description, "permissions": role.Permissions, "updatedAt": now,
-	}, nil)
+	set := pgdoc.M{"description": role.Description, "updatedAt": now}
+	if writePermissions {
+		set["permissions"] = role.Permissions
+	}
+	_, err := r.roles.SetByID(ctx, role.ID, set, nil)
 	return err
 }
 

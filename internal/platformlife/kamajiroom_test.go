@@ -14,6 +14,43 @@ const (
 	kamajiNew = kamajiApp + "@26.12.4-edge"
 )
 
+// At the same chart version only the controller pod template changes, by one field.
+func TestKamajiPullPolicy(t *testing.T) {
+	old, ok := Lookup(previousSHA256["0.18.1"])
+	if !ok {
+		t.Fatal("missing installed BOM")
+	}
+	target := copyBOM(old.BOM)
+	c := comp(t, target, ClusterWorkload, "kamaji")
+	c.Values = cloneValues(comp(t, embedded(t), ClusterWorkload, "kamaji").Values)
+	rows := Classify(old.BOM, target)
+	if len(rows) != 1 || rows[0].Class != ClassChart || rows[0].Stage != stageWorkloadPlatform || rows[0].Name != "kamaji.image.pullPolicy" ||
+		rows[0].From != "Always" || rows[0].To != "IfNotPresent" || !strings.Contains(rows[0].Impact, "Kamaji controller") {
+		t.Errorf("policy change: %+v", rows)
+	}
+	render := func(b *BOM) map[string]map[string]any {
+		apps, err := Applications(b.For(Spec{}), renderInput())
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(apps, func(a map[string]any) bool { return str(a, "metadata", "name") == kamajiApp })
+		return byKindName(t, helmBin(t), pinnedChart(t, c.Chart), c.Name, c.Namespace, dig(apps[i], "spec", "source", "helm", "valuesObject"))
+	}
+	before, after := render(old.BOM), render(target)
+	controller := asList(podSpec(before["Deployment/kamaji"])["containers"])[0].(map[string]any)
+	if controller["imagePullPolicy"] != "Always" || controller["image"] != "clastix/kamaji:"+c.Chart.Version {
+		t.Fatalf("installed controller: %v", controller)
+	}
+	controller["imagePullPolicy"] = "IfNotPresent"
+	if diff := differing(before, after); len(diff) != 0 {
+		t.Errorf("expected only imagePullPolicy: IfNotPresent; differences: %v", diff)
+	}
+	c.Values["image"] = map[string]any{"pullPolicy": "IfNotPresent", "tag": "another"}
+	if got := Classify(old.BOM, target); len(got) != 1 || got[0].Class != ClassRefused {
+		t.Errorf("also changed the image: %+v", got)
+	}
+}
+
 // kamajiLimits are the limits the Application of Kamaji names, "<cpu> <memory>".
 func (p *platform) kamajiLimits() string {
 	limits := dig(p.seed.obj(appsPath+kamajiApp), "spec", "source", "helm", "valuesObject", "resources", "limits")
@@ -72,12 +109,16 @@ func (p *platform) waitsForRoom(t *testing.T, what string) {
 }
 
 // The controller of 0.16.1 restarts in a loop with the limits of its chart. The run gives it the limits of the target
-// before it notes the tenants or looks at etcd, once, and changes nothing else of its Application.
+// and pull policy before it notes the tenants or looks at etcd, without changing its image.
 func TestUpgradeGivesTheInstalledKamajiRoom(t *testing.T) {
 	p, w := oneMember(t)
 	tenants{p}.kamaji(0)
 	installed := p.seed.obj(appsPath + kamajiApp)
+	p.wl.put(etcdPods+"kamaji-old", blockedPull("kamaji-old", map[string]any{"app.kubernetes.io/instance": "kamaji"}, "clastix/kamaji:26.11.2-edge", "ErrImagePull"))
 	p.waitsForRoom(t, "the first look")
+	if msg := p.stage(stageWorkloadPlatform).Message; !strings.Contains(msg, "clastix/kamaji:26.11.2-edge") || !strings.Contains(msg, "ErrImagePull") {
+		t.Errorf("no pull hint: %s", msg)
+	}
 	p.waitsForRoom(t, "the second look")
 	if got := p.appliedRevisions(); !slices.Equal(got, []string{kamajiOld}) {
 		t.Fatalf("applied %v", got)
@@ -87,10 +128,14 @@ func TestUpgradeGivesTheInstalledKamajiRoom(t *testing.T) {
 	if got := p.kamajiLimits(); got != "1 1Gi" || dig(values, "resources", "requests", "memory") != "128Mi" {
 		t.Fatalf("resources %v", values["resources"])
 	}
+	if !sameJSON(values["image"], map[string]any{"pullPolicy": "IfNotPresent"}) {
+		t.Errorf("image %v", values["image"])
+	}
+	delete(values, "image")
 	delete(values, "resources")
 	if !sameJSON(values, dig(installed, "spec", "source", "helm", "valuesObject")) || !sameJSON(dig(app, "spec", "syncPolicy"), dig(installed, "spec", "syncPolicy")) ||
 		!sameJSON(dig(app, "metadata", "labels"), dig(installed, "metadata", "labels")) {
-		t.Fatalf("more than the resources changed:\n%s\n%s", jsonOf(installed), jsonOf(app))
+		t.Fatalf("more than the resources and pull policy changed:\n%s\n%s", jsonOf(installed), jsonOf(app))
 	}
 	// The old pod can still answer while ArgoCD has not synced.
 	tenants{p}.kamaji(1)
@@ -166,10 +211,12 @@ func kamajiGoesDownAgain(t *testing.T, noted []string) {
 		t.Fatalf("the swap: end %s: %+v", end, s)
 	}
 	tenants{p}.kamaji(0)
+	p.wl.put(etcdPods+"kamaji-abc", blockedPull("kamaji-abc", map[string]any{"app.kubernetes.io/instance": "kamaji"}, "clastix/kamaji:26.11.2-edge", "ImagePullBackOff"))
 	capmoxRolls(p.wl)
 	end, s := p.until(5), p.stage(stageWorkloadPlatform)
 	_, in, _ := p.state.snapshot()
 	if end != "defer:waiting_workload_platform" || s.Code != CodeTenantsUnhealthy || !strings.Contains(s.Message, "Operator kamaji-system/kamaji (0 of 1 replicas available)") ||
+		!strings.Contains(s.Message, "clastix/kamaji:26.11.2-edge") || !strings.Contains(s.Message, "ImagePullBackOff") ||
 		in.Status.TenantsDownBefore == nil || len(*in.Status.TenantsDownBefore) != kept || len(p.etcd.asked) != 0 {
 		t.Fatalf("end %s, note %v, etcd asked %v: %+v", end, in.Status.TenantsDownBefore, p.etcd.asked, s)
 	}

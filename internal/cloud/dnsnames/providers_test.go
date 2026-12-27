@@ -55,7 +55,9 @@ func TestProviders(t *testing.T) {
 		return noIDs{d}, err
 	}
 	Providers = append(slices.Clone(Providers), other)
-	fakes := map[string]func(*testing.T, map[string]string) providerFake{"cloudflare": cloudflareFake, "test-only": cloudflareFake}
+	fakes := map[string]func(*testing.T, map[string]string) providerFake{
+		"cloudflare": cloudflareFake, "test-only": cloudflareFake, "digitalocean": digitalOceanFake,
+	}
 	for i, p := range Providers {
 		t.Run(p.ID, func(t *testing.T) {
 			if p.ID == "" || providerByID(p.ID) != &Providers[i] || p.open == nil || fakes[p.ID] == nil {
@@ -89,7 +91,11 @@ func TestProviders(t *testing.T) {
 			}
 			t.Run("values", func(t *testing.T) { testValues(t, d, fake) })
 			t.Run("errors", func(t *testing.T) {
-				testProviderErrors(t, p, fields, fake)
+				zones, err := d.Zones(t.Context())
+				if err != nil || len(zones) == 0 {
+					t.Fatal("missing test zone")
+				}
+				testProviderErrors(t, p, fields, fake, zones[0].ZoneID)
 				if logs.Len() == 0 {
 					t.Fatal("no causes logged")
 				}
@@ -188,7 +194,7 @@ func (fake providerFake) fault(t *testing.T, fields map[string]string, method st
 	return srv.URL
 }
 
-func testProviderErrors(t *testing.T, p Provider, fields map[string]string, fake providerFake) {
+func testProviderErrors(t *testing.T, p Provider, fields map[string]string, fake providerFake, zone string) {
 	ctx := t.Context()
 	for _, status := range []int{401, 403, 429, 500, 0, 307} {
 		open := func(method string) Driver {
@@ -200,10 +206,10 @@ func testProviderErrors(t *testing.T, p Provider, fields map[string]string, fake
 		}
 		d := open(http.MethodGet)
 		_, list := d.Zones(ctx)
-		_, addRead := d.AddTXT(ctx, "z1", proofName, "one")
-		_, removeRead := d.RemoveTXT(ctx, "z1", proofName, "one", "")
-		_, add := open(http.MethodPost).AddTXT(ctx, "z1", proofName, "one")
-		_, remove := open(http.MethodDelete).RemoveTXT(ctx, "z1", proofName, "foreign", "")
+		_, addRead := d.AddTXT(ctx, zone, proofName, "one")
+		_, removeRead := d.RemoveTXT(ctx, zone, proofName, "one", "")
+		_, add := open(http.MethodPost).AddTXT(ctx, zone, proofName, "one")
+		_, remove := open(http.MethodDelete).RemoveTXT(ctx, zone, proofName, "foreign", "")
 		for _, err := range []error{list, addRead, removeRead, add, remove} {
 			var no *refusal
 			if status == 401 || status == 403 {
@@ -294,7 +300,8 @@ func testProviderRoutes(t *testing.T, p Provider, fields map[string]string, fake
 		post("/dns-credentials", legacy, 400)
 		request(http.MethodPut, "/dns-credentials/"+id, fmt.Sprintf(`{"token":%q}`, fields["token"]), 400)
 	}
-	_, err = s.Zone(ctx, "owner", id, "z1", "example.org")
+	zone := rows[0].Zones[0].ZoneID
+	_, err = s.Zone(ctx, "owner", id, zone, "example.org")
 	if (err == nil) != slices.Contains(p.Levels, "records") {
 		t.Fatal("stored token opened the wrong kind of driver")
 	}

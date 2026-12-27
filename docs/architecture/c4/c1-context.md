@@ -36,6 +36,7 @@ flowchart LR
     prom["Prometheus-compatible metrics"]:::impl
     dns["DNS and ACME"]:::impl
     cfdns["Cloudflare DNS API"]:::impl
+    dodns["DigitalOcean DNS API"]:::impl
     acmeca["Certificate authority (ACME)"]:::impl
     reg["Container registry<br/>ghcr.io"]:::impl
     upd["Update receiver<br/>newest version, counts installations"]:::impl
@@ -61,6 +62,7 @@ flowchart LR
   pc -->|"zones and records (new zone requires one-use proof); connection test: API and SOA over TCP 53"| pdns
   pc -->|"sandbox wildcard record, RFC2136 DNS-01 (installer, cert-manager)"| pdns
   pc -->|"domains of a pasted token, one test record written and removed, the proofs of certificates"| cfdns
+  pc -->|"project token, domain list and certificate TXT proofs"| dodns
   pc -->|"orders of certificates, when to renew, revocations"| acmeca
   pc -->|"wildcard certificate for the sandbox domain (cert-manager)"| dns
   pc -->|"admin API and S3"| rustfs
@@ -104,6 +106,7 @@ flowchart LR
 | DNS and ACME | Hostnames and TLS certificates for the portal, the API and Keycloak, provided by the hosting cluster (the chart renders the routes, not the certificates). The sandbox domain's wildcard certificate comes from an ACME CA through cert-manager on the services cluster (or a Secret the operator provides). | Implemented |
 | PowerDNS Authoritative | Tenant DNS zones and records over its HTTP API, owned through the zone's account field. All writes to records go through one component that locks the zone (C3, "DNS names"). An operator's connection test also asks the provider's name servers for one zone's SOA over TCP 53. The sandbox domain's zone: installer stage 56 writes its wildcard record and a TSIG key that may update that zone alone, which cert-manager on the services cluster uses for the DNS-01 challenge (RFC2136). | Implemented |
 | Cloudflare DNS API | `api.cloudflare.com`, a fixed address: with an API token of a project (or of the site) ProxCloud lists the domains the token sees, and on a check writes one TXT value at `_acme-challenge.<name>` and removes it by its record id. In a domain that a project connected, or that holds the site's own zone, it lists the records, adds some and deletes its own by their ids. It never replaces what stands at a name. Asked when somebody stores or checks a token, connects or edits such a domain, by the names engine for the records it looks after, by the services sync for the state of connected domains, and by the cleanup after a check that broke off, and for each order of a certificate: one TXT value per name, removed when the order ends. | Implemented |
+| DigitalOcean DNS API | The portal sends a project's personal access token to a fixed endpoint over HTTPS. It lists domains and adds and removes TXT values for certificate checks, orders and renewals. The token can change records in every domain on the team. | Implemented (tested against a fake API only) |
 | Certificate authority (ACME) | Let's Encrypt at `acme-v02.api.letsencrypt.org`, and one test authority the operator names; none after an install. ProxCloud has one account there per project, orders certificates with DNS-01 proofs, asks when they are to be renewed, and has the ones revoked whose key somebody else may have. | Implemented |
 | DNS TXT verification | Per-org SSO uses `_proxcloud-challenge.<domain>`. New tenant zones independently require scoped `_proxcloud-ownership.<zone>` proof through fixed public TCP recursors (operator-only literal-IP trust overrides for controlled labs). No tenant-selected resolver or create-first self-vouch; conventional DNS trust, not DNSSEC. | Implemented |
 | Container registry (ghcr.io) | CI has publication paths for five app images, built-in sandbox images and independently tagged Helm charts. Current public dev images do not imply any versioned chart/release or built-in image pin is available. The installer may mirror sandbox artifacts into its private registry; verify exact pins before deployment. | Implemented workflows; first versioned publication pending |

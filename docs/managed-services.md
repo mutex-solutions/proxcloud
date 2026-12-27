@@ -105,17 +105,28 @@ and databases without a management host. Use the installer when you need databas
 outside the platform, or sandboxes with a registry of their own, custom templates and an
 egress address of their own, or when the site is already an installer site.
 
-Save a second installation through the portal API (`POST /api/v1/admin/platform/installations`), not the console or installer, with distinct installation, provider and platform cluster names.
+For a second location, use **System → Managed services** or `POST /api/v1/admin/platform/installations`, not the installer.
+With several Proxmox providers, choose **Location** first. Each entry shows the state of that provider's installation.
+The page keeps the choice in the link (`/platform?location=<Proxmox provider ID>`). With one provider there is no selector.
+
+Choose **Create installation** for a location without one. The smallest platform needs at least 5 machines and 32 GiB of free memory on one node.
+Without it the location offers servers, networks, volumes and load balancers. Kubernetes, databases, object storage, sandboxes and functions need a platform there.
+
+Give each installation a different name. It prefixes the provider names. With several providers the console also saves it
+in `spec.clusters[0].name` for conflict checks on a new installation. The deployed cluster is still `pc-platform` on each seed.
+If a save returns `409 location_conflict`, the form names the other location. Correct the conflicts and save again.
+A conflict in saved settings does not stop an upgrade.
 Use separate S3, website and registry hosts and a separate domain for sandboxes and functions; template names must differ on the same Proxmox node.
 Keep the platform network, tenant pool, public addresses and service ranges (including ingress and load balancers) separate from those of every other location.
 If you renamed the Proxmox provider on an older split site, check its subnet by hand: without `installerNetwork` the portal may not recognize the site.
 Do not copy another cluster's failover address into the inventory: the installer can mistake it for a match on a retry.
 After shrinking a pool, check for addresses that servers still hold outside it: the save checks only the current pool.
 
-A site whose services cluster the installer built is not
-shown or adopted by the page, and the installer does not write an installation record
-([Not implemented yet](#not-implemented-yet)). Do not run both on one Proxmox cluster without
-reading [section 3](#3-proxmox-identities): they share the pool `proxcloud-system` and the token ids
+The split installer records the platform network on the Proxmox provider, not an installation record.
+On older sites without `installerNetwork`, the page looks for a linked Kubernetes, database or sandbox provider with the name the installer gave it.
+The page shows **Managed by the installer** for that location. Use the installer to update it: the portal cannot
+[adopt the cluster](#not-implemented-yet). Do not build a second platform on the same Proxmox cluster.
+Both paths share the pool `proxcloud-system` and the [token ids](#3-proxmox-identities)
 `capmox@pve!capi` and `csi@pve!csi`.
 
 ## 2. Prerequisites
@@ -124,7 +135,7 @@ reading [section 3](#3-proxmox-identities): they share the pool `proxcloud-syste
 |---|---|
 | The switch | `PROXCLOUD_PLATFORM_ENABLED=true` and `PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED=true` on the API, read at start. On Compose: `./proxcloud-up.sh install --managed-services`, which sets both ([Compose README](../deploy/compose/README.md#optional-features)). With the first off, the installation routes answer `404 platform_disabled` and the page shows only the command. With only the second off, the page and its settings work, the `flags` check fails and no run starts (`409 platform_disabled`). |
 | An encryption key | `PROXCLOUD_ENCRYPTION_DEFAULT_KEY`. Without it the token secrets cannot be stored (`409 no_encryption_key`). The Compose install generates one. |
-| A Proxmox provider | Saved, with its connection checks passing (Platform setup, steps 1 and 2). One installation per Proxmox provider; the page shows the installation of the first one. |
+| A Proxmox provider | Saved, with its connection checks passing (Platform setup, steps 1 and 2). One installation per Proxmox provider. With several, choose the location to manage. |
 | Access to the seed and node images | Public images in the signed catalog need no GitHub token. For private images, pinned versions outside the catalog or a higher rate limit, see [Template updates](template-updates.md#1-github-integration). |
 | Permissions | `admin:service:read` to read the page, `admin:service:manage` for every button, the Check and the two kubeconfig downloads included. |
 | A platform network | A free IPv4 network from /8 to /29, a gateway and one to three DNS servers. If the DNS servers are on a Proxmox management network, in the tenant pool or on a blocked network, give sandbox machines their own resolvers in `spec.sandbox.dns`. The platform network must not overlap the provider's tenant address pool (`cidrPool`), a sandbox network or a public network. Either an existing bridge on every node used, with an optional VLAN tag on the machines' NICs (mode `bridge`), or, on a one-node site, a network ProxCloud makes and the node routes (mode `routed`): [The platform network: bridge, VLAN tag or routed](#the-platform-network-bridge-vlan-tag-or-routed). |
@@ -1340,6 +1351,10 @@ The mint grant (`ProxCloudKubeToken` and `ProxCloudKubeMint`) gives the portal t
 
 ## 4. The setup steps
 
+Settings, checks, runs, upgrades and removal apply to the selected installation. Save edits before switching locations:
+the page asks before discarding them. A run continues if you switch away. The provider sync offered after a failed isolation
+check syncs the whole site, then repeats the check for the selected installation.
+
 The page shows **Before you start** (the switch, the provider, template updates, the optional GitHub token,
 the scheduler) and four numbered steps. Steps 2 to 4 open once the settings are saved.
 
@@ -1430,6 +1445,7 @@ takes effect on an untranslated path with a firewall that drops was not run on a
 settings name every node, count and size, and an apply never asks which preset they came from.
 A preset is a start for a new installation: on an installed platform the page does not offer it,
 because it would change every machine's size and so replace every machine.
+If sandboxes are on, **Standard** selects a separate sandbox cluster. Functions need **Shared node group** instead.
 
 | Preset | Control plane | Seed | Node groups | Platform network |
 |---|---|---|---|---|
@@ -3359,6 +3375,9 @@ A Remove has three stages: Delete the platform cluster (`remove-cluster`, 45 min
   to 5 minutes and the retry counter goes up. The row shows the code the stage would fail with, the message, what
   you can do meanwhile and `must finish by`. This is normal during stages 2, 4, 7 and 9: an import,
   a boot, a kubeadm join and a chart sync take minutes.
+- When a component waits for an image, the stage and its Application row can name the pod, the image and
+  `ErrImagePull` or `ImagePullBackOff`. Check the pod events for the cause, such as a registry rate limit.
+  Kubernetes retries the pull. If the run cannot read the pods, it still shows the original wait.
 - With shared sandboxes, a `Synced/Progressing` row for `pc-platform-sandbox` in stage 9 can name a
   `template-prepull` pod and the built-in image its init container is waiting on. **The run does not
   wait for these images**: it goes on when everything else of the sandbox chart is ready
@@ -4735,6 +4754,7 @@ lists every difference. The upgrade is allowed when every difference is one of t
 | `tenantCharts.kubernetes`, `tenantCharts.database` | record only | Stage 10 writes the chart on the two providers. New tenant clusters and databases get it; an existing one keeps its chart until its own chart upgrade. Adding instances to a PostgreSQL or FerretDB database, or turning its backups on, can move it to this chart too ([managed-dbaas.md](managed-dbaas.md#chart-pin--platform-update)) |
 | seed `capi`, platform cluster `capi-tenant` (chart `proxcloud-platform`) | chart | The Application moves to the new chart version. ArgoCD syncs, and runs the clusterctl hook again, only when the new chart renders an object differently; the hook then finds every provider at its version and changes nothing |
 | platform cluster `platform` (chart `proxcloud-platform`) | chart | The Application moves to the new chart version. ArgoCD syncs what the new chart renders differently of provider RBAC, tenant AppProjects and the MetalLB pool. To 0.1.5 (the 0.17.0 BOM) it renders the same objects: the machines that answer for the load balancer addresses are named by a later run ([Which machines answer for the addresses](#which-machines-answer-for-the-addresses)). To 0.1.9 (the 0.18.0 BOM) it gives the Databases provider rights to delete pods, change or delete volume claims, create MariaDB connections and delete the operator object of a PostgreSQL or MariaDB database |
+| platform cluster `kamaji.image.pullPolicy` | chart | In wave 3, ArgoCD replaces the Kamaji controller pod once. With `IfNotPresent` it uses the pinned image on the node and contacts Docker Hub only if the image is missing. This change restarts no tenant API server, node, database or object store. When the Kamaji chart version changes too, the plan has only the `kamaji` row |
 | platform cluster `etcd.cpu` | chart | No component moves: from the BOM that first names a cluster chart whose control planes request CPU (that of 0.18.0) the customers' etcd requests it too, and its members are replaced for it ([Three members of etcd](#three-members-of-etcd)). A BOM that moves the chart of `kamaji-etcd` as well has only that row |
 | platform cluster `services-gateway` | chart | Only where a run has begun to install object storage. To 0.4.2 the gateway replaces its two pods one at a time ([what stops](#what-stops-and-for-how-long)). The address and certificate stay |
 | platform cluster `objectstore.tmpDir` | chart | No component moves: from the BOM that first gives the two object stores a place for temporary files (that of 0.18.0) their pods have the variable `TMPDIR`, and both are replaced once for it ([The size of a large bucket](managed-object-storage.md#the-size-of-a-large-bucket)). In the plan only where a run has begun to install the stores, not where this apply is the first to ask for them |
@@ -4746,7 +4766,7 @@ lists every difference. The upgrade is allowed when every difference is one of t
 | platform cluster `sandbox` (chart `proxcloud-sandbox`), new in the 0.12.0 BOM | added | Nothing, on a platform whose settings hold no `spec.sandbox` with `shared`: the component is rendered only for those settings, and the record does not list it. It is one of the components a move may add: a chart marked `feature` of our own or with feature `objectstore`, the `services-gateway`, `barman-cloud`, or a third-party operator chart marked `feature` and on the move allow-list ([Third-party chart moves](#third-party-chart-moves)); every other addition and every removal is refused. With `shared` in the settings and not built yet, a move that replaces no machine builds the group in the same run ([Sandboxes on the platform](#sandboxes-on-the-platform)) |
 | `kubernetes.version` (the same, a newer patch or exactly one minor up), `kubernetes.nodeImage`, and `images.kubeVip` together with a new node image, when the target's cluster chart is 0.1.15 or newer and the installation uses the BOM's node image | machines | Cluster API replaces every machine of the platform cluster, ordered by the run ([The platform cluster's machines](#the-platform-clusters-machines)). The plan then begins with the line that there is no way back and has one row `roll/<unit>` per unit with what stops meanwhile, and one row `roll-vm/<unit>` of kind `site` with what is made and deleted on Proxmox |
 | seed and platform cluster `cert-manager` (chart `cert-manager` of the chart mirror), in an upgrade with no `seed.k3s` and no `machines` row | chart | The Application moves to the new chart version in the component's wave (1 on both clusters). ArgoCD applies the CRDs in place (the chart renders them with `crds.enabled: true`; `v1` stays the only version) and removes what the new chart no longer renders. The controller, cainjector and webhook Deployments roll together, each keeping its old pod until the new one is Ready. The wave waits for the Application to be Synced and Healthy and for its sync to have Succeeded, which includes the chart's `startupapicheck` Job (a dry-run Certificate against the webhook). Certificates and their Secrets stay. No machine is replaced, nothing is written on Proxmox and no seed backup is asked for. See [A cert-manager move](#a-cert-manager-move) |
-| platform cluster allow-listed third-party charts (`cilium`, `cnpg`, `barman-cloud`, `kamaji-crds`, `kamaji`, `kamaji-etcd`, `proxmox-csi`, `mariadb-operator`), in an upgrade with no `seed.k3s` and no `machines` row | chart | The Application moves to the new chart version in the component's wave (see `thirdPartyMoves` in `internal/platformlife/plan.go`). The chart's own rollout replaces the pods it changed; values change only by the pair's sanctioned delta (`thirdPartyDeltas`), and the installed version must be in the target entry's `upgradeFrom`. A move of `cnpg` restarts no tenant database, one of `barman-cloud` would restart those with backups (no release makes it), and one of `kamaji-etcd` replaces its three members one at a time (with one member the API of every tenant cluster stops until it is back). No machine is replaced, nothing is written on Proxmox and no seed backup is asked for. See [Third-party chart moves](#third-party-chart-moves) |
+| platform cluster allow-listed third-party charts (`cilium`, `cnpg`, `barman-cloud`, `kamaji-crds`, `kamaji`, `kamaji-etcd`, `proxmox-csi`, `mariadb-operator`), in an upgrade with no `seed.k3s` and no `machines` row | chart | The Application moves to the new chart version in the component's wave (see `thirdPartyMoves` in `internal/platformlife/plan.go`). The chart's own rollout replaces the pods it changed; values change only by the pair's sanctioned delta (`thirdPartyDeltas`) or the Kamaji pull policy above, and the installed version must be in the target entry's `upgradeFrom`. A move of `cnpg` restarts no tenant database, one of `barman-cloud` would restart those with backups (no release makes it), and one of `kamaji-etcd` replaces its three members one at a time (with one member the API of every tenant cluster stops until it is back). No machine is replaced, nothing is written on Proxmox and no seed backup is asked for. See [Third-party chart moves](#third-party-chart-moves) |
 | `images.capmox`, new in the 0.16.0 BOM | provider image | The image the Cluster API provider for Proxmox (CAPMOX) runs at the version `capi.*.infrastructure` names, v0.9.2: that version built with go-proxmox v0.12.0 ([The provider image](#the-provider-image)). The run sets it on the Deployment `capmox-system/capmox-controller-manager` of the seed at the start of stage 7 and of the platform cluster in stage 9, and goes on when the new pod is available. The provider restart replaces no machine and restarts no tenant pod. A pending deletion of a paused or halted VM can now finish. The row appears when the installed BOM names another build: before 0.16.0-rc.1 (the upstream image), 0.16.x (`-pc.1`), 0.17.x (`-pc.2`) and 0.18.0-rc.1 (`-pc.4`) |
 | `images.clusterctl` | provider image | The clusterctl hook Job of the chart `proxcloud-platform` runs with the new image the next time ArgoCD runs it. The image carries the provider manifests at the versions of `capi.*`, which an upgrade never changes, so the hook finds every provider at its version and installs nothing. No provider pod restarts for it |
 | `seed.k3s`, to a version that is newer by a patch, by a k3s build (`+k3s2` after `+k3s1`) or by exactly one minor | seed | Stage 5a replaces the k3s binary on the running seed VM and restarts k3s ([The seed's k3s](#the-seeds-k3s)). With it the plan lists four rows of kind `site`, what the stage writes on the seed: the Job, the etcd snapshot, the k3s config drop-in without leader election and the binary (its row gives the way back by hand) |
@@ -5306,7 +5326,9 @@ From all three the plan includes both `images.clusterctl` and `images.capmox`. O
 [Proxmox provider](#the-provider-image) with `v0.9.2-pc.5`. Chart `proxcloud-platform` 0.1.10 lets the portal
 list MachineSets and ProxmoxMachineTemplates to check which node images are in use. New customer clusters and a new
 `pc-sandbox` get chart 0.3.3. Existing customer clusters keep their chart until their own [platform update](managed-k8s.md#gpu-node-groups).
-The other changes from 0.17.1 above still apply. A `-dev` BOM is not an upgrade target.
+From 0.17 and 0.18, `kamaji.image.pullPolicy` also replaces the Kamaji controller pod. An apply without
+an upgrade target keeps the installed BOM and its pull policy. The other changes from 0.17.1 above still apply.
+A `-dev` BOM is not an upgrade target.
 
 "Moves" means that the Application's target is the new chart version and ArgoCD has compared the
 cluster with it. ArgoCD starts a sync only for an Application that is out of sync, and a hook is
@@ -5354,7 +5376,8 @@ wrote stays in the installed entry, and the next hop's row may replace it), a `n
 an installed key, and a map merges key by key, at any depth (`resources.limits.cpu`, `telemetry.disabled`).
 Two moves have a row today, `kamaji` and `kamaji-etcd` ([A Kamaji and etcd move](#a-kamaji-and-etcd-move));
 [A Cilium move](#a-cilium-move) says why Cilium needs none. A move with no row changes no values; any value the
-row does not name, in the installed entry or in the target, is refused. Two things are outside this rule, and each has a row of its own in the plan, also when the chart stays: `evictAfterSeconds` of a
+row does not name, in the installed entry or in the target, is refused. Three changes have their own plan rows when the chart stays:
+`image.pullPolicy: IfNotPresent` on `kamaji` 26.12.4-edge leaves the controller image and tag unchanged, `evictAfterSeconds` of a
 component adds tolerations to its pods
 ([Controllers that leave a lost machine sooner](#a-system-machine-that-is-off)), and `tmpDir` of the two object stores adds the variable
 `TMPDIR` ([The size of a large bucket](managed-object-storage.md#the-size-of-a-large-bucket)). The
@@ -5570,7 +5593,7 @@ the tenants after each wave needs it, and so does the growth of etcd in wave 2. 
 in every namespace of every tenant cluster. On a test site with two tenant clusters of 45,000 ConfigMaps each it needed 234 MB
 and restarted in a loop also with 1 CPU and 256 MiB. So before anything of stage 9 that needs the controller the run (`internal/platformlife/kamajiroom.go`)
 
-1. applies `pc-platform-kamaji` at the installed version with the resources of the BOM and nothing else changed. The version
+1. applies `pc-platform-kamaji` at the installed version with the resources and image pull policy of the target BOM. The version
    stays, so no API server of a tenant cluster is replaced; the controller's pod is, once;
 2. waits until ArgoCD has synced that and the Deployment `kamaji-system/kamaji` is available. The stage says `Waiting for the
    installed Kamaji controller (26.11.2-edge) to be available …`. Only then does it note which tenants are down.
@@ -5971,7 +5994,7 @@ Every other difference refuses the whole upgrade, each with its own line in the 
 | `images.capmox` from a BOM that names one to a BOM that names none | A platform that runs this release's build of the Proxmox provider does not go back to a BOM without one |
 | A third-party chart not on the move allow-list: `argocd`, `metallb`, `rustfs`, even when its entry has `upgradeFrom` | Not in this release, as a move (the `rustfs` stores are still addable as class `added`, above). The allow-list is `thirdPartyMoves`: cert-manager on both clusters, and `cilium`, `cnpg`, `barman-cloud`, `kamaji-crds`, `kamaji`, `kamaji-etcd`, `proxmox-csi`, `mariadb-operator` on the platform cluster. A chart joins it in the release that reads its move ([Third-party chart moves](#third-party-chart-moves)) |
 | An allow-listed third-party chart (`cert-manager`, `cilium`, `cnpg`, `barman-cloud`, `kamaji-crds`, `kamaji`, `kamaji-etcd`, `proxmox-csi`, `mariadb-operator`) in an upgrade that also has a `seed.k3s` or `machines` row | "a third-party chart moves only in an upgrade that changes no k3s, Kubernetes version or node image" ([Third-party chart moves](#third-party-chart-moves)) |
-| An allow-listed third-party chart at a version that does not list the installed one in `upgradeFrom`, the same version with another digest, or values changed other than by the pair's sanctioned delta (`thirdPartyDeltas`) | As for a chart of the product; the values delta is one row per move |
+| An allow-listed third-party chart at a version that does not list the installed one in `upgradeFrom`, the same version with another digest, or values changed other than by the pair's sanctioned delta (`thirdPartyDeltas`) or the Kamaji pull policy above | As for a chart of the product; the values delta is one row per move |
 | A chart of the product at a version that does not list the installed one in `upgradeFrom`, or the same version with another digest | The release did not check that move |
 | A component added or removed, or changed in its wave, install mode, namespace, node group, chart source or values | A run moves only a chart version |
 | `controlPlane.memory` (without "not supported by this release") | A control plane machine has under 6 GiB: [raise it with an apply first](#memory-of-the-control-plane) |
@@ -7083,8 +7106,8 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
   both in a create or an update (`400 invalid_installation`), and the `spec` check fails for a
   record stored with either before that. A draft can change both; an installed record stored with
   `provisionedBy: installer` is corrected by a PUT that sends `provisionedBy: portal`, the one
-  change of that field the API accepts after a run succeeded. Nothing in the installer writes an installation record,
-  and a site with an installer-built services cluster is not shown on the page.
+  change of that field the API accepts after a run succeeded. The installer does not write an installation record,
+  so the page can identify an installer-built platform but cannot manage it.
 - **The cluster chart's fixes of 0.1.12 reach a new install only.** The BOM
   (`deploy/platform/platform-bom.yaml`) names a later `proxmox-kamaji-cluster`, for the platform cluster and
   for new tenant clusters (whose node group replicas it places by free capacity,
@@ -7130,7 +7153,6 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
   `spec.sandbox` above). The sandbox machines have a range of their own (`spec.sandbox.nodeRange`),
   because they must not reach the Proxmox API: the range is left out of the API rule's sources and
   fenced as a sandbox network.
-- **One installation on the page.** The API keeps one per Proxmox provider; the page shows the first.
 - **No route deletes a draft or an installation record.**
 - **No block volumes for tenant clusters without the gateway listener**, and no database backups without object
   storage ([section 9](#9-limits-on-the-compose-install)).

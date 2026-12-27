@@ -687,7 +687,11 @@ func (x *acq) sandboxCluster(ctx context.Context, seed, wl *kamajik8s.Client) er
 	_, _, err = x.sandboxKubeconfigs(ctx, wl)
 	var se *stageErr
 	if errors.As(err, &se) && se.kind == kindWait && se.code == CodeComponentUnhealthy {
-		return waiting(se.code, "%s%s", se.msg, ciliumPullHint(ctx, sc))
+		hint := ciliumPullHint(ctx, sc)
+		if c := x.full.Feature(FeatureSandbox); hint == "" && c != nil {
+			hint = componentPullHint(ctx, sc, *c)
+		}
+		return waiting(se.code, "%s%s", se.msg, hint)
 	}
 	return sandboxStarting(err)
 }

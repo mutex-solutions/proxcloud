@@ -169,9 +169,18 @@ For a script that needs just one project, [make a project token](api.md#project-
 Send it as `Authorization: Bearer pct_…`. The API shows the secret once. A token always expires. Revocation takes effect
 on the next request, including a tool call. It does not cancel work already in progress.
 
-The token cannot give the script a right its maker lacks. `rbac.Decide` intersects the maker's **current** rights with
+For a person's token, `rbac.Decide` intersects the maker's **current** rights with
 one project and one level. The organization's sign-in rules apply as for a personal token. Removing the person from the
 organization and inviting them back does not revive the old token: the new membership has a different ID.
+
+A [service account](api.md#project-service-accounts) belongs to the project, not to its maker. It cannot sign in.
+Its tokens use the account's own level, limited by each token. They keep working when the maker leaves or the
+organization requires SSO. The audit actor is `SERVICE_ACCOUNT` and `credential` is the token ID, never its secret.
+Moving a project disables its accounts (`disabledReason: project_moved`) and revokes their tokens. Deleting a project removes both.
+When either operation affects credentials, a `PROJECT_CREDENTIALS` event records the actor and counts in the same transaction.
+
+Managing these accounts needs `iam:manage`. Organization owners and admins and project owners hold it.
+A custom role needs `iam:manage`, `iam:*` or `*`; `project:*` is not enough. SSO cannot grant a role that holds this permission.
 
 | Level | What it can do in that project |
 |---|---|
@@ -283,7 +292,7 @@ follow:
 These rules keep the organization and the project role in step
 (`internal/platform/org/membership.go`, `policy.go`):
 
-- **A project role counts only inside the project's organization.** Reaching a project
+- **A person's project role counts only inside the project's organization.** Reaching a project as a person
   (`project.Service.CanAccess`) and every project permission (`project.Policy`) require
   a current membership of the project's organization, for an explicit project member
   and a project `OWNER` too. A project with no organization is reached by its members.
@@ -322,7 +331,9 @@ These rules keep the organization and the project role in step
   creating, editing or deleting a custom role require that the role's permissions are
   all within the caller's own (`rbac.Covers`, compared on what the patterns expand to).
   `MEMBER` stays the role every member manager (`organization:manage_members`) may give
-  and take.
+  and take. `ADMIN` and `*` gained `iam:manage`. A manager who covers their previous
+  permissions can still revoke them, including pending invitations, but needs `iam:manage`
+  to grant them.
 - **A project `OWNER` who left can be removed.** `DELETE /project/{id}/members` refuses
   to remove a project `OWNER`, except one who is no longer in the project's organization.
 - **Moving a project is an organization decision.** `PUT /project/{id}/organization`

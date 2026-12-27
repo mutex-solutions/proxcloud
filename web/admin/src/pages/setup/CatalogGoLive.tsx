@@ -347,7 +347,7 @@ export function GoLiveStep({ status, chooseProjects, providerName }: { status?: 
 // ── Step 8: Managed services ──────────────────────────────────────────────────
 
 // Optional and after go live: the step shows the installation's phase and leads to its own page. Go live never reads it.
-export function ManagedStep({ step }: { step?: SetupStep }) {
+export function ManagedStep({ step, location }: { step?: SetupStep; location?: string }) {
   return (
     <StepCard
       n={8}
@@ -363,7 +363,7 @@ export function ManagedStep({ step }: { step?: SetupStep }) {
           <li>the providers for Kubernetes and for databases, held back until you attach them.</li>
         </ul>
       </div>
-      <div><Button asChild variant="outline"><Link to="/platform">Open Managed services</Link></Button></div>
+      <div><Button asChild variant="outline"><Link to={location ? `/platform?location=${encodeURIComponent(location)}` : "/platform"}>Open Managed services</Link></Button></div>
     </StepCard>
   )
 }

@@ -25,6 +25,7 @@ type ProjectFacts struct {
 	NoOrganization bool // the project belongs to no organization, so it is reached by its members alone
 	Member         bool // an entry in the project, whatever its role
 	Owner          bool // an entry with the role OWNER
+	ServiceAccount bool // a live service account of this project and its current organization
 }
 
 // Where the role that decided was found (Decision.Via).
@@ -93,11 +94,15 @@ func Decide(f Facts, key string) Decision {
 		d.WithinToken = (t.Level != "read" || t.ReadRequest) && slices.Contains(TokenPermissions(t.Level), key)
 	}
 	var granted []string
-	if f.OrgMember {
+	if f.Token.IsServiceAccount() {
+		// A machine never falls back to a human role, even if the subject strings happen to match.
+		d.Visible = f.Project.ServiceAccount
+		granted = TokenPermissions(f.Token.ServiceAccount.Level)
+	} else if f.OrgMember {
 		d.Role, d.Via, d.held, granted = f.Role, ViaOrganization, f.Patterns, f.Patterns
 		d.Visible = f.Project == nil || f.Project.Member || f.Role == RoleOwner || f.Role == RoleAdmin
 	}
-	if p := f.Project; p != nil {
+	if p := f.Project; p != nil && !f.Token.IsServiceAccount() {
 		if p.NoOrganization {
 			if d.Visible = p.Member; d.Visible {
 				d.Role, d.Via = RoleMember, ViaProject // the role of its members grants nothing by itself

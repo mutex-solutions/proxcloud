@@ -1,0 +1,182 @@
+{{- $builds := .Values.builds | default dict }}
+{{- if eq true ($builds.enabled | default false) }}
+{{- $shared := include "sbx.shared" . }}
+{{- /* The legacy role also exists on installer-managed sites with no Helm release. */}}
+{{- if and (not $shared)
+    (or .Release.IsUpgrade (lookup "rbac.authorization.k8s.io/v1" "ClusterRole" "" "proxcloud-sandbox"))
+    (not (lookup "rbac.authorization.k8s.io/v1" "Role" "sbx-build" "proxcloud-builds")) }}
+{{- fail "builds.enabled must stay false on existing separate sites without build RBAC; use cluster access to render upgrades of build-enabled sites" }}
+{{- end }}
+{{- $ns := .Release.Namespace }}
+{{- $registry := required "builds.registryAddress is required when builds.enabled is true" $builds.registryAddress }}
+{{- $octet := `(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])` }}
+{{- if or (not (regexMatch (printf `^(%s\.){3}%s$` $octet $octet) $registry)) (regexMatch `^(0\.|127\.|169\.254\.|22[4-9]\.|23[0-9]\.|2[4-5][0-9]\.)` $registry) }}
+{{- fail "builds.registryAddress must be a unicast IPv4 address outside loopback and link-local ranges" }}
+{{- end }}
+{{- $registryCIDR := printf "%s/32" $registry }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sbx-build
+  # No tenant label: the tenant guardrail would deny a private registry address.
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: builds, namespace: sbx-build}
+spec:
+  hard: {pods: "40", requests.cpu: "64", requests.memory: 256Gi}
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: {name: proxcloud-build}
+value: -10
+preemptionPolicy: Never
+globalDefault: false
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata: {name: build-egress, namespace: sbx-build}
+specs:
+  - endpointSelector: {}
+    ingress: [{}] # An empty rule enables default deny; an empty list does not.
+    egress:
+      - toEndpoints:
+          - matchLabels: {k8s:io.kubernetes.pod.namespace: kube-system, k8s:k8s-app: kube-dns}
+        toPorts: [{ports: [{port: "53", protocol: ANY}]}]
+      - toCIDR: [{{ $registryCIDR | quote }}]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      {{- if $shared }}
+      # In shared mode Cilium may translate the registry Service before enforcing the rule.
+      - toEndpoints:
+          - matchLabels: {k8s:io.kubernetes.pod.namespace: registry, k8s:app: proxcloud-registry}
+        toPorts: [{ports: [{port: "8443", protocol: TCP}]}]
+      {{- end }}
+    egressDeny:
+      - toEntities: [host, remote-node, kube-apiserver]
+      - toCIDR: ["0.0.0.0/0"]
+        toPorts: [{ports: [{port: "25", protocol: ANY}]}]
+  - endpointSelector:
+      matchExpressions:
+        - {key: "k8s:proxcloud.io/sandbox-import", operator: NotIn, values: ["true"]}
+    egress:
+      - toCIDRSet:
+          - cidr: 0.0.0.0/0
+            except:
+              - 0.0.0.0/8
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 224.0.0.0/3
+              - {{ $registryCIDR | quote }}
+              {{- range .Values.guardrail.extraDeny }}
+              {{- if not (contains ":" .) }}
+              - {{ . | quote }}
+              {{- end }}
+              {{- end }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: proxcloud-build-pods}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: sbx-build}}
+    resourceRules:
+      - {apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [pods, pods/ephemeralcontainers]}
+  variables:
+    - name: containers
+      expression: 'object.spec.containers + (has(object.spec.initContainers) ? object.spec.initContainers : []) + (has(object.spec.ephemeralContainers) ? object.spec.ephemeralContainers : [])'
+  validations:
+    - expression: 'has(object.spec.runtimeClassName) && object.spec.runtimeClassName == {{ .Values.runtimeClass.name | quote }}'
+      message: build pods must use runtimeClassName {{ .Values.runtimeClass.name }}
+    - expression: '!(has(object.spec.hostNetwork) && object.spec.hostNetwork) && !(has(object.spec.hostPID) && object.spec.hostPID) && !(has(object.spec.hostIPC) && object.spec.hostIPC)'
+      message: build pods may not use host namespaces
+    - expression: 'request.operation != "CREATE" || !has(object.spec.nodeName) || object.spec.nodeName == ""'
+      message: build pods may not set nodeName
+    - expression: '!has(object.spec.tolerations) || object.spec.tolerations.all(t, has(t.key) && t.key != "" && t.key != "proxcloud.io/unsecured")'
+      message: build pods may not tolerate unsecured nodes or every taint
+    - expression: 'has(object.spec.automountServiceAccountToken) && !object.spec.automountServiceAccountToken'
+      message: build pods must disable service account token mounting
+    - expression: '!has(object.spec.volumes) || object.spec.volumes.all(v, has(v.emptyDir) || has(v.configMap) || has(v.secret))'
+      message: build pods may use only emptyDir, ConfigMap and Secret volumes
+    - expression: 'variables.containers.all(c, !has(c.securityContext) || ((!has(c.securityContext.privileged) || !c.securityContext.privileged) && (!has(c.securityContext.capabilities) || !has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0)))'
+      message: build containers may not be privileged or add capabilities
+    - expression: 'variables.containers.all(c, !has(c.ports) || c.ports.all(p, !has(p.hostPort) || p.hostPort == 0))'
+      message: build containers may not use hostPort
+    - expression: >-
+        (!has(object.spec.resourceClaims) || size(object.spec.resourceClaims) == 0) &&
+        variables.containers.all(c, !has(c.resources) ||
+         ((!has(c.resources.requests) || c.resources.requests.all(r, r in ["cpu", "memory", "ephemeral-storage"])) &&
+          (!has(c.resources.limits) || c.resources.limits.all(r, r in ["cpu", "memory", "ephemeral-storage"]))))
+      message: build pods may not claim cluster devices
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: proxcloud-build-pods}
+spec: {policyName: proxcloud-build-pods, validationActions: [Deny]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: proxcloud-builds, namespace: sbx-build}
+rules:
+  - {apiGroups: [""], resources: [pods, configmaps], verbs: [get, list, watch, create, patch, delete]}
+  - {apiGroups: [""], resources: [pods/log], verbs: [get]}
+  - {apiGroups: [""], resources: [secrets], verbs: [create, patch]}
+  - {apiGroups: [cilium.io], resources: [ciliumnetworkpolicies], resourceNames: [build-egress], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: proxcloud-builds, namespace: sbx-build}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: proxcloud-builds}
+subjects: [{kind: ServiceAccount, name: proxcloud-sandbox, namespace: {{ $ns }}}]
+{{- if not $shared }}
+---
+# The portal can manage namespaces. Keep it from changing the build namespace or its fence.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: proxcloud-build-fence}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - {apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE, DELETE], resources: [namespaces]}
+      - {apiGroups: [cilium.io], apiVersions: [v2], operations: [CREATE, UPDATE, DELETE], resources: [ciliumnetworkpolicies]}
+      - {apiGroups: [""], apiVersions: [v1], operations: [CONNECT], resources: [pods/exec]}
+  matchConditions:
+    - {name: portal-identity, expression: 'request.userInfo.username == {{ include "sbx.sa" (dict "root" . "name" "proxcloud-sandbox") | quote }}'}
+  validations:
+    - expression: 'request.resource.resource == "namespaces" ? request.name != "sbx-build" : request.namespace != "sbx-build"'
+      message: the sandbox identity may not change the build fence or exec into build pods
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: proxcloud-build-fence}
+spec: {policyName: proxcloud-build-fence, validationActions: [Deny]}
+{{- end }}
+{{- with $builds.importWorkerImage }}
+{{- if not (regexMatch `^ghcr\.io/mutex-solutions/proxcloud-sandbox-import(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[0-9a-f]{64}$` .) }}
+{{- fail "builds.importWorkerImage must pin the published sandbox import worker by SHA-256 digest" }}
+{{- end }}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: sandbox-import-worker, namespace: {{ $ns }}}
+type: Opaque
+stringData: {image: {{ . | quote }}}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: proxcloud-import-worker, namespace: {{ $ns }}}
+rules:
+  - {apiGroups: [""], resources: [secrets], resourceNames: [sandbox-import-worker], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: proxcloud-import-worker, namespace: {{ $ns }}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: proxcloud-import-worker}
+subjects: [{kind: ServiceAccount, name: proxcloud-sandbox, namespace: {{ $ns }}}]
+{{- end }}
+{{- end }}

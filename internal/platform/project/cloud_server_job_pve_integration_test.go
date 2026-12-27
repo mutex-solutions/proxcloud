@@ -552,7 +552,9 @@ func TestServerCreateJobResumesAfterTheProcessStops(t *testing.T) {
 	fake.mu.Lock()
 	fake.hold = true
 	fake.mu.Unlock()
-	row, reservation := queue(hA, "web-1")
+	row, reservation := queueServerJob(ctx, t, hA, "p1", "web-1", func(plan *pveServerPlan) {
+		plan.By, plan.ByName, plan.ByServiceAccount, plan.Credential = "machine", "Runner", true, "digest"
+	})
 	until("the first clone", func() bool {
 		var b pveServerBuild
 		found, _ := hA.serverBuilds.Get(ctx, row.ExternalID, &b)
@@ -572,6 +574,9 @@ func TestServerCreateJobResumesAfterTheProcessStops(t *testing.T) {
 	}
 	fake.release()
 	done(hB, row, reservation, "web-1")
+	if ok, err := db.C("auditEvent").Exists(ctx, pgdoc.M{"action": "CLOUD_RESOURCE_CREATE", "actor.type": "SERVICE_ACCOUNT", "actor.id": "machine", "actor.credential": "digest"}); err != nil || !ok {
+		t.Fatalf("server job lost the service account or token: %v", err)
+	}
 	if clones, deletes := fake.counts(); clones != 2 || deletes != 1 || len(fake.pool(pool)) != 1 {
 		t.Fatalf("clones %d, deletes %d, pool %+v: want the stopped run's clone removed and one server", clones, deletes, fake.pool(pool))
 	}
