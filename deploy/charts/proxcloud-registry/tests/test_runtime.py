@@ -1,14 +1,14 @@
 """The rendered Zot with the real Docker client: who may do what with a pass of the portal, and what the clean-up removes.
 
-The front and the portal are stand-ins. HAProxy, in the network of Zot's container as the front is in its pod, passes
-everything on and allows everything. A small token service on this machine signs the passes. The delays are minutes
-instead of an hour and a week (cleanup.testDelays), nothing else of the configuration differs.
+HAProxy, in the network of Zot's container, passes everything on and allows everything. Activity puts the Go front
+before it. A small token service on this machine signs the passes. The delays are minutes instead of an hour and a
+week (cleanup.testDelays), nothing else of the configuration differs.
 
-Needs Docker (with the old image store, or with containerd's, the default of a new Docker 29), helm, openssl 3 and PyYAML.
-Takes about four minutes, most of it waiting for the clean-up.
+Needs Docker (with the old image store, or with containerd's, the default of a new Docker 29), Go, helm, openssl 3 and PyYAML.
 """
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,7 +21,7 @@ import socket
 import subprocess
 import tarfile
 import tempfile
-from threading import Thread
+from threading import Barrier, Thread
 import time
 import unittest
 from urllib.parse import parse_qs, urlsplit
@@ -110,11 +110,11 @@ class TokenService(BaseHTTPRequestHandler):
         pass
 
 
-def call(method, path, token=None, body=None, kind=None):
+def call(method, path, token=None, body=None, kind=None, *, port=None, **extra):
     """One request to Zot as the front would send it: status, headers, body."""
-    connection = HTTPConnection("127.0.0.1", RAW, timeout=60)
+    connection = HTTPConnection("127.0.0.1", port or RAW, timeout=60)
     headers = {**({"Authorization": f"Bearer {token}"} if token else {}), **({"Content-Type": kind} if kind else {}),
-               "Accept": f"{MANIFEST}, {INDEX}"}
+               "Accept": f"{MANIFEST}, {INDEX}", **extra}
     connection.request(method, path, body=body, headers=headers)
     response = connection.getresponse()
     data = response.read()
@@ -182,10 +182,18 @@ def used(name=""):
     return total
 
 
-def setUpModule():
+class RegistryTest(unittest.TestCase):
+    delays = INTERVAL, UPLOAD, UNTAGGED
+
+    @classmethod
+    def setUpClass(cls):
+        start_registry(cls.addClassCleanup, *cls.delays)
+
+
+def start_registry(cleanup, interval, upload, untagged):
     global folder, data, RAW, DOCKER, REQUEST
     temp = tempfile.TemporaryDirectory()
-    unittest.addModuleCleanup(temp.cleanup)
+    cleanup(temp.cleanup)
     folder = Path(temp.name)
     data = folder / "data"
     data.mkdir()
@@ -194,7 +202,7 @@ def setUpModule():
         run("openssl", "genpkey", "-algorithm", "ed25519", "-out", str(folder / f"{key}.pem"))
     values = yaml.safe_load((CHART / "examples/values-enabled.yaml").read_text())
     values |= {"host": HOST, "passPublicKey": run("openssl", "pkey", "-in", str(folder / "portal.pem"), "-pubout").decode(),
-               "cleanup": {"testDelays": True, "intervalSeconds": INTERVAL, "uploadDelaySeconds": UPLOAD, "untaggedDelaySeconds": UNTAGGED}}
+               "cleanup": {"testDelays": True, "intervalSeconds": interval, "uploadDelaySeconds": upload, "untaggedDelaySeconds": untagged}}
     docs = list(yaml.safe_load_all(run("helm", "template", "registry", str(CHART), "-n", "registry", "-f", "-",
                                        input=yaml.safe_dump(values).encode())))
     for name, content in next(d for d in docs if d["kind"] == "ConfigMap")["data"].items():
@@ -204,8 +212,8 @@ def setUpModule():
 
     service = ThreadingHTTPServer(("127.0.0.1", 0), TokenService)
     Thread(target=service.serve_forever, daemon=True).start()
-    unittest.addModuleCleanup(service.server_close)
-    unittest.addModuleCleanup(service.shutdown)
+    cleanup(service.server_close)
+    cleanup(service.shutdown)
     (folder / "config/front.cfg").write_text(f"""
 defaults
   mode http
@@ -222,8 +230,8 @@ listen raw
 """)
     (folder / "config").chmod(0o755)
     docker("network", "create", NAME)
-    unittest.addModuleCleanup(docker, "network", "rm", NAME)
-    unittest.addModuleCleanup(docker, "rm", "-f", "-v", f"{NAME}-front", f"{NAME}-zot")
+    cleanup(docker, "network", "rm", NAME)
+    cleanup(docker, "rm", "-f", "-v", f"{NAME}-front", f"{NAME}-zot")
     # As the pod runs it. The user is this one and not 65532, so that the test can read and remove the files.
     limits = ("--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", f"{os.getuid()}:{os.getgid()}")
     docker("run", "-d", "--name", f"{NAME}-zot", *limits, "--network", NAME, "-p", "127.0.0.1::8080", "-p", "127.0.0.1::8081",
@@ -243,7 +251,7 @@ listen raw
     raise AssertionError("Zot does not answer:\n" + "\n".join(logs))
 
 
-class Passes(unittest.TestCase):
+class Passes(RegistryTest):
     """Zot's half of the border between projects."""
 
     def setUp(self):
@@ -315,7 +323,7 @@ class Passes(unittest.TestCase):
             socket.create_connection((address, 5000), 5)
 
 
-class Docker(unittest.TestCase):
+class Docker(RegistryTest):
     def setUp(self):
         self.registry = f"127.0.0.1:{DOCKER}"
         self.image = f"{self.registry}/{A}/team/app:{os.urandom(4).hex()}"
@@ -375,7 +383,7 @@ class Docker(unittest.TestCase):
         self.assertIn("unauthorized", docker("login", self.registry, "-u", "any", "--password-stdin", input=b"wrong", fails=True).lower())
 
 
-class CleanUp(unittest.TestCase):
+class CleanUp(RegistryTest):
     """What a pass removes and what it keeps. Every age is that of the push."""
 
     def until(self, second):
@@ -440,6 +448,217 @@ class CleanUp(unittest.TestCase):
         self.assertTrue(repos["index"].has(child))
         self.assertTrue(repos["old"].has("v1"))
         self.assertEqual([str(p) for p in data.rglob("*") if p.suffix in (".db", ".sqlite")], [])  # no database beside the images
+
+
+class Activity(RegistryTest):
+    """The front under test, not the older binary in the published chart."""
+
+    delays = 6, 10, 18
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        run("go", "test", "-c", "-o", folder / "front", "./internal/registryfront", cwd=CHART.parents[2])
+
+    def setUp(self):
+        self.repo = Repository(f"{A}/{self._testMethodName.lower().replace('_', '-')}")
+        self.path = self.repo.path + "/manifests/"
+        self.user = sign(self.repo.name + ":pull,push", proxcloud={"kind": "user", "project": A, "quotaBytes": 4 << 30})
+        self.portal = sign(self.repo.name + ":pull,delete", proxcloud={"kind": "portal"})
+        self.front = None
+        self.addCleanup(self.stop)
+        self.start()
+
+    def stop(self):
+        if self.front:
+            self.front.stdin.close()
+            self.assertEqual(self.front.wait(timeout=10), 0)
+            self.front.stdout.close()
+
+    def start(self):
+        self.stop()
+        self.front = subprocess.Popen([folder / "front", "-test.run=^TestChartFront$"], cwd=folder,
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                      env={**os.environ, "REGISTRY_TEST_HOST": HOST, "REGISTRY_TEST_ZOT": f"http://127.0.0.1:{RAW}"})
+        self.port = urlsplit(self.front.stdout.readline().strip()).port
+        self.assertIsNotNone(self.port)
+        self.seen = ""
+
+    def poll(self, over=False):
+        status, _, data = call("GET", "/activity?ack=" + self.seen, self.portal, port=self.port)
+        self.assertEqual(status, 200)
+        batch = json.loads(data)
+        self.assertEqual(batch["over"], over, batch)
+        self.assertNotEqual(self.seen, batch["seen"])
+        self.seen = batch["seen"]
+        return self.seen
+
+    def put(self, tag, body):
+        status, headers, data = call("PUT", self.path + tag, self.user, body, MANIFEST, port=self.port)
+        self.assertEqual(status, 201, data)
+        self.assertEqual(headers["Docker-Content-Digest"], digest(body))
+        return digest(body)
+
+    def head(self, ref, port=None):
+        status, headers, _ = call("HEAD", self.path + ref, self.portal, port=port or self.port)
+        self.assertIn(status, (200, 404))
+        if status == 200:
+            self.assertTrue(headers["Docker-Content-Digest"])
+            return headers["Docker-Content-Digest"]
+
+    def delete(self, tag, image, seen, **extra):
+        return call("DELETE", self.path + tag, self.portal, port=self.port, **{"If-Match": image, "Seen": seen}, **extra)[0]
+
+    def test_changed_since_poll(self):
+        layer = self.repo.blob(b"changes")
+        old, new = (self.repo.manifest(layer, i) for i in (1, 2))
+        image = self.put("x", old)
+        for changes in ((old,), (new, old)):
+            seen = self.poll()
+            for body in changes:
+                self.put("x", body)
+            self.assertEqual(self.delete("x", image, seen), 412)
+            self.assertEqual(self.head("x"), image)
+        for method, ref in (("GET", image), ("HEAD", "x")):
+            seen = self.poll()
+            self.assertEqual(call(method, self.path + ref, self.user, port=self.port)[0], 200)
+            self.assertEqual(self.delete("x", image, seen, **{"Not-Pulled": "1"}), 412)
+        seen = self.poll()
+        self.assertEqual(self.head("x"), image)  # the portal's read does not count
+        self.assertEqual(self.delete("x", image, seen, **{"Not-Pulled": "1"}), 202)
+
+    def test_index_pull_since_poll(self):
+        layer = self.repo.blob(b"platforms")
+        parts = [self.repo.manifest(layer, i) for i in (1, 2)]
+        for i, part in enumerate(parts):
+            self.put(f"child-{i}", part)
+        index = json.dumps({"schemaVersion": 2, "mediaType": INDEX, "manifests": [
+            {"mediaType": MANIFEST, "digest": digest(part), "size": len(part)} for part in parts]}).encode()
+        self.assertEqual(self.repo.tag("x", index, INDEX)[0], 201)
+        for method, ref in (("HEAD", digest(parts[1])), ("GET", "child-0")):
+            seen = self.poll()
+            self.assertEqual(call(method, self.path + ref, self.user, port=self.port)[0], 200)
+            self.assertEqual(self.delete("x", digest(index), seen, **{"Not-Pulled": "1"}), 412)
+            self.assertEqual(self.head("x"), digest(index))
+        seen = self.poll()
+        self.assertEqual(self.head("child-0"), digest(parts[0]))  # portal reads do not count
+        self.assertEqual(self.delete("x", digest(index), seen, **{"Not-Pulled": "1"}), 202)
+
+    def test_checked_unlink(self):
+        """SC1: age is measured from the push. Neither an alias nor an index loses its image."""
+        targets, kept = {}, {}
+
+        def group(age):
+            image = self.repo.image(age, "keep-" + age)
+            targets[age] = kept["keep-" + age] = kept[image] = image
+            child = self.repo.image("child")
+            kept[child] = child
+            index = json.dumps({"schemaVersion": 2, "mediaType": INDEX, "manifests": [{
+                "mediaType": MANIFEST, "digest": child, "size": len(self.repo.call("GET", "manifests/child")[2])}]}).encode()
+            for name in ("index-" + age, "keep-index-" + age):
+                self.assertEqual(self.repo.tag(name, index, INDEX)[0], 201)
+            self.assertEqual(self.delete("child", child, self.poll()), 202)
+            targets["index-" + age] = kept["keep-index-" + age] = kept[digest(index)] = digest(index)
+            targets["only-" + age] = self.repo.image("only-" + age)
+
+        def check(live):
+            for tag in targets:
+                self.assertIsNone(self.head(tag))
+            for ref, image in kept.items():
+                self.assertEqual(self.head(ref), image, ref)
+            for age in ("old", "young"):
+                image = targets["only-" + age]
+                self.assertEqual(self.head(image), image if age in live else None)
+
+        def gone(image, seconds):
+            end = time.monotonic() + seconds
+            while self.head(image):
+                self.assertLess(time.monotonic(), end, image)
+                time.sleep(0.2)
+
+        group("old")
+        # Delete just after an actual pass in this repository, not during one.
+        marker = self.repo.image("marker")
+        self.assertEqual(self.delete("marker", marker, self.poll()), 202)
+        gone(marker, 40)
+        group("young")
+        seen = self.poll()
+        for tag, image in targets.items():
+            self.assertEqual(self.delete(tag, image, seen), 202)
+        check({"old", "young"})
+        gone(targets["only-old"], 14)
+        check({"young"})
+        gone(targets["only-young"], 30)
+        check(set())
+
+    def test_push_versus_delete(self):
+        """SC2: race identical and different pushes beside a HEAD-only control through the stand-in."""
+        layer = self.repo.blob(b"race")
+        old, new = (self.repo.manifest(layer, i) for i in (1, 2))
+        # The short cleanup interval must not take the blobs between races.
+        self.put("keep-old", old)
+        self.put("keep-new", new)
+        gate = Barrier(2, timeout=20)
+
+        def push(body):
+            gate.wait()
+            return self.put("x", body)
+
+        def delete(control, seen):
+            gate.wait()
+            if not control:
+                return self.delete("x", digest(old), seen)
+            if self.head("x", RAW) != digest(old):
+                return 412
+            return call("DELETE", self.path + "x", self.portal)[0]
+
+        with ThreadPoolExecutor(2) as pool:
+            for control in (False, True):
+                for body in (new, old):
+                    lost = 0
+                    for i in range(1000):
+                        self.put("x", old)
+                        seen = self.poll()
+                        if i % 2:
+                            put, drop = pool.submit(push, body), pool.submit(delete, control, seen)
+                        else:
+                            drop, put = pool.submit(delete, control, seen), pool.submit(push, body)
+                        self.assertIn(drop.result(), (202, 412))
+                        pushed = put.result()
+                        actual = self.head("x")
+                        self.assertIn(actual, (None, pushed))
+                        lost += actual is None
+                    print(f"control={control}, same={body == old}: {lost}/1000 lost")
+                    self.assertEqual(lost > 0, control)
+
+    def test_restart_and_overflow(self):
+        """SC6: neither reusing poll number one nor losing an unrelated note lets a stale delete through."""
+        body = self.repo.manifest(self.repo.blob(b"restart"))
+        self.put("keep", body)
+        image = self.put("x", body)
+        seen = self.poll()
+        for _ in range(100):
+            self.start()
+            self.assertEqual(self.delete("x", image, seen), 412)
+            fresh = self.poll()
+            self.assertTrue(fresh.endswith(".1"))
+            self.assertNotEqual(seen, fresh)
+            self.assertEqual(self.delete("x", image, seen), 412)
+            self.assertEqual(self.head("x"), image)
+            seen = fresh
+        self.assertEqual(self.delete("x", image, seen), 202)
+        for _ in range(100):
+            self.put("x", body)
+            self.put("y", body)
+            seen = self.poll()
+            for i in range(4):  # six notes including x and y awaiting acknowledgment
+                self.put(f"other-{i}", body)
+            self.assertEqual(self.delete("y", image, seen), 202)
+            self.put("overflow", body)
+            self.assertEqual(self.delete("x", image, seen), 412)
+            fresh = self.poll(over=True)
+            self.assertEqual(self.delete("x", image, seen), 412)
+            self.assertEqual(self.delete("x", image, fresh), 202)
 
 
 if __name__ == "__main__":

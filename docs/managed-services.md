@@ -1701,14 +1701,13 @@ first run.
 **What a tenant sees.** Nothing until the provider is live and attached to the tenant's project.
 Then the project has the Sandboxes service of the installer path
 ([managed-sandbox.md](managed-sandbox.md)): the native API and the E2B-compatible one, the
-templates `base`, `code-interpreter-v1`, `python` and `mcp-gateway` at the images this release
-pins, and each sandbox at `https://<port>-<id>.<domain>` behind the run's certificate, which the
+built-in templates the operator offers (including `browser` and `node` on new sites), and each
+sandbox at `https://<port>-<id>.<domain>` behind the run's certificate, which the
 tenant's client must trust (`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`) until an operator's own
 certificate can be stored. A first start of a template the machines did not pull ahead waits for
 its pull (measured in the spike: about two minutes for `base` on a new machine, three seconds
-after). Not there: custom templates and the sandbox registry, the other built-in templates of
-the installer path (the GPU one among them), waking a paused sandbox through the proxy (pause and
-resume are held on every path,
+after). Not there: custom templates and the sandbox registry, the desktop and GPU templates,
+waking a paused sandbox through the proxy (pause and resume are held on every path,
 [managed-sandbox.md](managed-sandbox.md#current-saved-lifecycle-admission-boundary)), and an
 egress address of the sandboxes' own. On `shared` the provider reads "reduced isolation" on the
 Ready card.
@@ -2040,18 +2039,22 @@ under 0.2.2 and older the cluster refuses that read and no template is adopted. 
 the identities are the installer's cluster-wide ones: that cluster runs sandboxes alone.
 
 **The provider.** Stage `register` creates "\<name> Sandboxes" after the two tenant providers,
-**DISABLED**: envd on with `domain`, the templates `base`, `code-interpreter-v1`, `python` and
-`mcp-gateway`, each with the image this ProxCloud release pins by digest
+**DISABLED**: envd on with `domain`, the templates `base`, `code-interpreter-v1`, `python`,
+`mcp-gateway`, `browser`, `node`, `claude`, `codex`, `gemini`, `opencode` and `amp`, each with
+the image this ProxCloud release pins by digest
 (`deploy/templates/images.yaml`), the portal's default limits, an egress cap of 100 Mbit/s, the
 abuse check in `alert` mode, rotation off, no sandbox registry, `mode` and
 `proxmoxServiceId`. `spec.tenants.attach` is applied to it as to the two others, and recorded
 apart (`status.sandboxAttach`): "all projects" waits while the provider is disabled, and that wait
 does not make the next apply attach the two others again. A later apply adopts the row and keeps
 what you changed (name, status, templates, limits); it writes the kubeconfig, `mode` and `domain`
-again, which follow the settings. The pinned
-images move with a ProxCloud release and no other way: the template update job of the installer
-path does not run here. The sandbox machines pull `base` and `code-interpreter` ahead; a first
-start of another template waits for its pull.
+again, which follow the settings.
+
+**Adding built-ins to an existing site.** An upgrade leaves the template list and its image pins alone.
+Under **Cloud providers**, open the sandbox provider and choose **Add this release's templates that are missing**.
+Review the new lines under **Templates**, then **Save**. Existing names keep their images and startup commands.
+If someone else changed the list, the save stops. Reload the provider and add the missing names again.
+The sandbox machines pull `base` and `code-interpreter` ahead; a first start of another template waits for its pull.
 
 **Going live.** A run never sets the provider live. On its page under **Cloud providers**, choose
 a status other than Disabled and save: the save runs the release gates and is refused while one

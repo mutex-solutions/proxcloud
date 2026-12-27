@@ -23,6 +23,7 @@ The same goes for a new sandbox (`POST /project/{pid}/cloud`), a new API key (`P
 
 ```json
 {
+  "buildEnabled": true,
   "importEnabled": true,
   "trustedWorkerAvailable": true,
   "warmingEnabled": true,
@@ -34,6 +35,12 @@ The same goes for a new sandbox (`POST /project/{pid}/cloud`), a new API key (`P
     "maxCpu": 12, "maxMemoryGiB": 48, "maxDiskGiB": 160, "maxConcurrent": 2 }
 }
 ```
+
+When `buildEnabled`, `importEnabled` or `snapshotCaptureEnabled` is false, the response includes `buildReason`, `importReason` or `snapshotCaptureReason`, respectively. Each has a `code` and a `message`. For example, `"importReason": {"code": "worker_unavailable", "message": "The import worker is not ready yet. Try again in a minute."}`. The same message appears on the Templates tab and in the API refusal.
+
+- A disabled provider (`provider_disabled`) keeps its template history even after its cluster is gone.
+- An unavailable import worker does not disable builds. Ask the operator to check the provider credential (`worker_credential`), permission to read the worker setting (`worker_permission`) or the worker image (`worker_config`).
+- Builds and named snapshots need a valid template registry prefix (`build_registry`). Named snapshots and COPY need both storage keys. A missing secret key does not stop an otherwise configured RUN-only build.
 
 Values are examples, not fixed platform limits. The console uses location defaults/limits and disables import or new builds when capabilities are unavailable. An enabled button does not bypass backend admission or reserve capacity.
 

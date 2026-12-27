@@ -608,6 +608,10 @@ func (h *Handler) applyServiceConnectionBody(req *http.Request, doc pgdoc.M) *ht
 	}
 	c, _ := body["config"].(map[string]any)
 	stored, _ := doc["config"].(map[string]any)
+	// The draft may predate this request. writeProvider checks again under the row lock.
+	if expected, sent := body["expectedSandboxTemplates"]; sent && !reflect.DeepEqual(expected, sandboxCatalog(stored)) {
+		return errSandboxCatalogChanged
+	}
 	if herr := providerRegionErr(c, stored); herr != nil {
 		return herr
 	}
@@ -1304,7 +1308,7 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 // tenants' path any more. And for the room for a MariaDB backup that a run wrote, by which the next one knows its own figure
 // (keepStaging). Only a confirmed peer fence can change peerBlockedCidrs, and only the offer route notOffered. A form can carry an old copy.
 var runOwnedConfig = [][]string{{"notOffered"}, {"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}, {"networkApplied"}, {"tenantPath"},
-	{"database", platformlife.StagingRunKey}, {"network", "peerBlockedCidrs"}}
+	{"database", platformlife.StagingRunKey}, {"network", "peerBlockedCidrs"}, {"sandbox", externalservice.SandboxOffSinceKey}}
 
 // installationConfig are more such keys, on the row of a managed-services installation: a run writes that the site can give nodes
 // GPUs, once its Cluster API provider for Proxmox can. On another site the installer or the operator says so (externalServiceGPUNodeGroups).
@@ -1320,6 +1324,14 @@ var filledConfig = [][]string{{"region"}, {externalservice.ProxmoxServiceIDKey},
 // (keepNvidiaDriver).
 var switchConfig = [][]string{{"nvidiaDriver"}, {"cluster", "gpuNodeGroups"}}
 
+var errSandboxCatalogChanged = httpx.NewError(http.StatusConflict, http.StatusConflict,
+	"The sandbox templates changed. Reload the provider and review the list before saving again.")
+
+func sandboxCatalog(cfg map[string]any) any {
+	sb, _ := cfg["sandbox"].(map[string]any)
+	return sb["templates"]
+}
+
 // providerRead is what a save found in the row it read, taken before the change is applied: a value that the change left
 // alone gives way to the one the row has when it is written (writeProvider).
 type providerRead struct {
@@ -1332,12 +1344,17 @@ type providerRead struct {
 	argocd    string          // config.argocd as JSON: the chart of new databases and clusters
 	geforce   bool            // geforceOn
 	templates any             // config.templates
+	catalog   any             // config.sandbox.templates
+	sbSecret  any             // stored identities before the operator's edit
 }
 
 func readOf(doc pgdoc.M) providerRead {
 	cfg, _ := doc["config"].(map[string]any)
 	was := providerRead{token: gatewayToken(doc), compute: kamajiCompute(cfg), endpoints: (&externalservice.ExternalService{Config: cfg}).PVEConfig().Endpoints(), closed: map[string]bool{},
-		argocd: asJSON(cfg["argocd"]), geforce: geforceOn(cfg), templates: cfg["templates"]}
+		argocd: asJSON(cfg["argocd"]), geforce: geforceOn(cfg), templates: cfg["templates"], catalog: sandboxCatalog(cfg)}
+	if secret, ok := doc["secret"].(pgdoc.M); ok && cfg["provider"] == "sandbox" {
+		was.sbSecret = maps.Clone(secret)
+	}
 	for _, path := range filledConfig {
 		block, _ := configBlock(cfg, path)
 		was.filled = append(was.filled, str(block[path[len(path)-1]]))
@@ -1437,6 +1454,9 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 			return serviceNotFoundErr(id)
 		}
 		stored, _ := now["config"].(map[string]any)
+		if !reflect.DeepEqual(was.catalog, sandboxCatalog(stored)) {
+			return errSandboxCatalogChanged
+		}
 		if err := h.holdSiteZone(ctx, cfg, stored); err != nil {
 			return err
 		}
@@ -1448,6 +1468,14 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 		keepStaging(stored, cfg)
 		keepClosed(stored, cfg, was.closed, installed)
 		if str(stored[platformlife.ProviderMarker]) != "" {
+			// A switch-off can remove the cluster identities after the save read them.
+			// Keep the locked row's copy unless the edit or its live checks used a different one.
+			if stored["provider"] == "sandbox" && !reflect.DeepEqual(was.sbSecret, now["secret"]) {
+				if doc["status"] != externalservice.StatusDisabled || !reflect.DeepEqual(was.sbSecret, doc["secret"]) {
+					return httpx.NewError(http.StatusConflict, http.StatusConflict, "The sandbox credentials changed. Reload the provider before saving again.")
+				}
+				doc["secret"] = now["secret"]
+			}
 			if now := stored["argocd"]; now != nil && asJSON(cfg["argocd"]) == was.argocd {
 				cfg["argocd"] = now // the save left it alone, and a run writes it
 			}

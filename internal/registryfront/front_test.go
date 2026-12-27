@@ -19,6 +19,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -69,6 +70,10 @@ func (s *standIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	name, last, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/v2/"), "/blobs/uploads/")
 	if !ok {
+		if strings.Contains(name, "/manifests/") {
+			w.Header().Set("Docker-Content-Digest", digest)
+			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+		}
 		if r.Method != http.MethodPut {
 			return
 		}
@@ -188,7 +193,7 @@ func (r *rig) user(project, entry string, quota int64) string {
 	return r.sign(claims{"access": grant(entry), "proxcloud": portalClaim("user", project, "", quota)})
 }
 
-func (r *rig) do(method, path, pass string, body io.Reader) (*http.Response, string) {
+func (r *rig) do(method, path, pass string, body io.Reader, headers ...string) (*http.Response, string) {
 	r.t.Helper()
 	q, err := http.NewRequest(method, r.url+path, body)
 	if err != nil {
@@ -196,6 +201,9 @@ func (r *rig) do(method, path, pass string, body io.Reader) (*http.Response, str
 	}
 	if pass != "" {
 		q.Header.Set("Authorization", "Bearer "+pass)
+	}
+	for i := 0; i < len(headers); i += 2 {
+		q.Header.Add(headers[i], headers[i+1])
 	}
 	res, err := http.DefaultTransport.RoundTrip(q)
 	if err != nil {
@@ -327,6 +335,9 @@ func TestBorder(t *testing.T) {
 		{"a path upwards, encoded", "GET", app + "/%2e%2e/%2e%2e/" + projB + "/app/manifests/v1", a, 404, ""},
 		{"a layer delete", "DELETE", app + "/blobs/" + digest, a, 404, ""},
 		{"the usage", "GET", "/usage", a, 401, ""},
+		{"the activity", "GET", "/activity?ack=1", a, 401, ""},
+		{"no pass, activity", "GET", "/activity", "", 401, ""},
+		{"activity is read only", "POST", "/activity", list, 401, ""},
 
 		{"no pass", "GET", app + "/manifests/v1", "", 401, ""},
 		{"no pass, metrics", "GET", "/metrics", "", 401, ""},
@@ -1066,14 +1077,13 @@ func TestClientThatHangs(t *testing.T) {
 	r := newRig(t, t.TempDir(), nil)
 	r.walk()
 	a := r.user(projA, projA+"/app:pull,push", 1<<30)
-	send := func(chunks int, pause time.Duration, end string) string {
-		at := r.open(projA, a)
+	send := func(method, at string, chunks int, pause time.Duration, end string) string {
 		c, err := net.Dial("tcp", strings.TrimPrefix(r.url, "http://"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer func() { _ = c.Close() }()
-		_, _ = fmt.Fprintf(c, "PATCH %s HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nTransfer-Encoding: chunked\r\n\r\n", at, a)
+		_, _ = fmt.Fprintf(c, "%s %s HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nTransfer-Encoding: chunked\r\n\r\n", method, at, a)
 		for range chunks {
 			_, _ = io.WriteString(c, "1\r\nx\r\n")
 			time.Sleep(pause)
@@ -1084,11 +1094,18 @@ func TestClientThatHangs(t *testing.T) {
 		_, _ = io.ReadFull(c, b)
 		return string(b)
 	}
-	if got := send(5, 150*time.Millisecond, "0\r\n\r\n"); got != "HTTP/1.1 202" {
+	if got := send("PATCH", r.open(projA, a), 5, 150*time.Millisecond, "0\r\n\r\n"); got != "HTTP/1.1 202" {
 		t.Errorf("a slow client: %q", got)
 	}
-	if got := send(1, 0, ""); got != "HTTP/1.1 502" {
+	if got := send("PATCH", r.open(projA, a), 1, 0, ""); got != "HTTP/1.1 502" {
 		t.Errorf("a client that hangs: %q", got)
+	}
+	manifest := "/v2/" + projA + "/app/manifests/latest"
+	if got := send("PUT", manifest, 5, 150*time.Millisecond, "0\r\n\r\n"); got != "HTTP/1.1 201" {
+		t.Errorf("a slow manifest: %q", got)
+	}
+	if got := send("PUT", manifest, 1, 0, ""); got != "HTTP/1.1 502" || r.front.manifestBytes.Load() != 0 {
+		t.Errorf("a stalled manifest: %q", got)
 	}
 	if n := len(r.front.ledger.of(projA).places); n != 0 {
 		t.Errorf("%d places are still taken", n)
@@ -1289,4 +1306,613 @@ func TestNewAndParseKey(t *testing.T) {
 			t.Errorf("%s is taken", name)
 		}
 	}
+}
+
+func (r *rig) poll(ack string, over bool, notes ...note) string {
+	r.t.Helper()
+	portal := r.sign(claims{"proxcloud": portalClaim("portal", "", "", 0)})
+	res, body := r.do("GET", "/activity?ack="+ack, portal, nil)
+	var b batch
+	if res.StatusCode != 200 || json.Unmarshal([]byte(body), &b) != nil || b.Seen == "" || b.Over != over || !slices.Equal(b.Notes, notes) {
+		r.t.Fatalf("activity: %d %s; want over=%t, notes=%v", res.StatusCode, body, over, notes)
+	}
+	return b.Seen
+}
+
+func TestActivity(t *testing.T) {
+	r := newRig(t, t.TempDir(), nil)
+	r.walk()
+	const repo = projA + "/team/app"
+	const path = "/v2/" + repo + "/manifests/"
+	a := r.user(projA, repo+":pull,push", 1<<30)
+	portal := r.sign(claims{"access": grant(repo + ":pull,push,delete"), "proxcloud": portalClaim("portal", "", "", 0)})
+	for _, c := range []struct {
+		method, path, pass, body string
+		status                   int
+	}{
+		{"GET", path + "v1", portal, "", 200},
+		{"GET", path + "v1", r.sign(claims{"access": grant(repo + ":pull"), "proxcloud": portalClaim("mirror", projA, "", 0)}), "", 200},
+		{"HEAD", path + digest, portal, "", 200},
+		{"GET", "/v2/" + repo + "/blobs/" + digest, a, "", 200},
+		{"PUT", path + digest, a, "{}", 201},
+		{"PUT", path + "bad", a, "{}bad", 400},
+		{"DELETE", path + "gone", portal, "", 200},
+		{"DELETE", path + digest, portal, "", 200}, // old portal
+	} {
+		if res, _ := r.do(c.method, c.path, c.pass, strings.NewReader(c.body)); res.StatusCode != c.status {
+			t.Fatalf("%s %s: %d", c.method, c.path, res.StatusCode)
+		}
+	}
+	first := r.poll("", false)
+	r.behind.asked()
+	for range 2 {
+		r.do("PUT", path+"v1", a, strings.NewReader("{}"))
+		r.do("HEAD", path+"v1", a, nil)
+	}
+	if got := r.behind.asked(); len(got) != 4 {
+		t.Fatalf("extra call to Zot: %v", got)
+	}
+	push, pull := note{repo, "v1", digest}, note{repo, "", digest}
+	second := r.poll(first, false, push, pull)
+	if second == first {
+		t.Fatal("poll did not advance")
+	}
+	r.do("GET", path+digest, a, nil)
+	r.do("PUT", path+"proxcloud-1", portal, strings.NewReader("{}"))
+	if res, _ := r.do("GET", "/activity?ack="+second, a, nil); res.StatusCode != 401 {
+		t.Fatalf("login acknowledged a batch: %d", res.StatusCode)
+	}
+	for _, ack := range []string{"", first, "other.2"} {
+		if r.poll(ack, false, push, pull) != second {
+			t.Fatal("unacknowledged batch changed")
+		}
+	}
+	third := r.poll(second, false, pull, note{repo, "proxcloud-1", digest})
+	r.poll(third, false)
+}
+
+func TestActivityLimit(t *testing.T) {
+	r := newRig(t, t.TempDir(), nil)
+	a := r.front.activity
+	a.limit = 2
+	rt := route{name: projA + "/app", action: "push", ref: "latest"}
+	other := "sha256:" + strings.Repeat("b", 64)
+	a.record(rt, digest)
+	a.record(rt, other)
+	last := note{rt.name, rt.ref, other}
+	one := r.poll("", false, last)
+	a.record(rt, other) // identical new push, even with a batch in flight
+	a.record(rt, other) // repeated at the limit, not over it
+	two := r.poll(one, false, last)
+	a.record(rt, digest)
+	rt.ref = "another"
+	a.record(rt, other) // the unacknowledged note counts too
+	if r.poll("", false, last) != two {
+		t.Fatal("overflow dropped a pending batch")
+	}
+	three := r.poll(two, true, note{rt.name, "latest", digest})
+	four := r.poll(three, false)
+	a.record(rt, "") // a successful answer without a digest leaves a gap
+	r.poll(four, true)
+}
+
+func TestCheckedDelete(t *testing.T) {
+	r := newRig(t, t.TempDir(), nil)
+	r.walk()
+	const repo = projA + "/app"
+	const path = "/v2/" + repo + "/manifests/"
+	a := r.user(projA, repo+":pull,push,delete", 1<<30) // even a login with delete is not the portal
+	portal := r.sign(claims{"access": grant(repo + ":pull,push,delete"), "proxcloud": portalClaim("portal", "", "", 0)})
+	check := func(want int, pass, ref string, headers ...string) {
+		t.Helper()
+		r.behind.asked()
+		res, _ := r.do("DELETE", path+ref, pass, nil, headers...)
+		got := strings.Join(r.behind.asked(), ", ")
+		if res.StatusCode != want || strings.Contains(got, "DELETE") != (want == 200) {
+			t.Fatalf("delete %s %v: %d, Zot got %q; want %d", ref, headers, res.StatusCode, got, want)
+		}
+	}
+	seen := r.poll("", false)
+	check(401, a, "v1", "If-Match", digest, "Seen", seen)
+	check(401, a, "v1")
+	check(412, portal, "v1", "If-Match", digest, "Seen", seen, "Seen", "old.1")
+	check(412, portal, "v1", "If-Match", digest, "If-Match", digest, "Seen", seen)
+	check(412, portal, "v1", "If-Match", digest, "Seen", seen, "Not-Pulled", "0", "Not-Pulled", "1")
+	check(412, portal, digest, "If-Match", digest, "Seen", seen)
+	check(412, portal, "v1", "If-Match", "sha256:"+strings.Repeat("1", 64), "Seen", seen)
+	check(412, portal, "v1", "If-Match", digest)
+	check(412, portal, "v1", "Seen", seen)
+	check(412, portal, "v1", "Seen", "")
+	check(412, portal, "v1", "Not-Pulled", "1")
+	check(412, portal, "v1", "If-Match", digest, "Seen", seen, "Not-Pulled", "yes")
+	r.do("GET", path+"v1", portal, nil)
+	r.do("HEAD", path+"v1", portal, nil)
+	check(200, portal, "v1", "If-Match", digest, "Seen", seen, "Not-Pulled", "1")
+	r.do("GET", path+digest, a, nil)
+	check(412, portal, "v1", "If-Match", digest, "Seen", seen, "Not-Pulled", "1")
+	check(200, portal, "v1", "If-Match", digest, "Seen", seen)
+	r.do("PUT", path+"v1", a, strings.NewReader("{}"))
+	check(412, portal, "v1", "If-Match", digest, "Seen", seen)
+	check(200, portal, "v2", "If-Match", digest, "Seen", seen)
+	fresh := r.poll(seen, false, note{repo, "", digest}, note{repo, "v1", digest})
+	check(412, portal, "v1", "If-Match", digest, "Seen", seen)
+	check(200, portal, "v1", "If-Match", digest, "Seen", fresh)
+	r.do("PUT", path+"v1", a, strings.NewReader("{}"))
+	check(412, portal, "v1", "If-Match", digest, "Seen", fresh)
+}
+
+func TestCheckedDeleteDuringHead(t *testing.T) {
+	r := newRig(t, t.TempDir(), nil)
+	const repo = projA + "/app"
+	portal := r.sign(claims{"access": grant(repo + ":pull,delete"), "proxcloud": portalClaim("portal", "", "", 0)})
+	seen := r.poll("", false)
+	zot := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		if q.Method != "HEAD" {
+			t.Errorf("unexpected %s to Zot", q.Method)
+		}
+		switch filepath.Base(q.URL.Path) {
+		case "missing":
+			w.WriteHeader(404)
+		case "offline":
+			w.WriteHeader(503)
+		case "pulled":
+			r.front.activity.record(route{name: repo, action: "pull"}, digest)
+			w.Header().Set("Docker-Content-Digest", digest)
+			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+		}
+	}))
+	t.Cleanup(zot.Close)
+	r.front.zot.Host = strings.TrimPrefix(zot.URL, "http://")
+	for _, c := range []struct {
+		tag  string
+		want int
+	}{{"missing", 404}, {"offline", 502}, {"pulled", 412}} {
+		res, _ := r.do("DELETE", "/v2/"+repo+"/manifests/"+c.tag, portal, nil, "If-Match", digest, "Seen", seen, "Not-Pulled", "1")
+		if res.StatusCode != c.want {
+			t.Errorf("%s: %d; want %d", c.tag, res.StatusCode, c.want)
+		}
+	}
+}
+
+func TestCheckedDeleteIndex(t *testing.T) {
+	const repo = projA + "/app"
+	const index = "application/vnd.oci.image.index.v1+json"
+	const list = "application/vnd.docker.distribution.manifest.list.v2+json"
+	const image = "application/vnd.docker.distribution.manifest.v2+json"
+	nested := "sha256:" + strings.Repeat("1", 64)
+	child := "sha256:" + strings.Repeat("2", 64)
+	leaf := `{"mediaType":"` + image + `","digest":"` + child + `"}`
+	wide := func(n int) string {
+		parts := []string{leaf}
+		for i := 1; i < n; i++ {
+			parts = append(parts, fmt.Sprintf(`{"mediaType":%q,"digest":"sha256:%064x"}`, image, i))
+		}
+		return `{"manifests":[` + strings.Join(parts, ",") + `]}`
+	}
+	for _, tc := range []struct {
+		name, body string
+		want       int
+	}{
+		{"nested", `{"manifests":[{"mediaType":"` + list + `","digest":"` + nested + `"}]}`, 202},
+		{"missing parts", `{}`, 412},
+		{"missing digest", `{"manifests":[{"mediaType":"` + image + `"}]}`, 412},
+		{"unknown type", `{"manifests":[{"digest":"` + child + `"}]}`, 412},
+		{"truncated", `{"manifests":[`, 412},
+		{"at limit", wide(100), 202},
+		{"too many parts", wide(101), 412},
+		{"too large", strings.Repeat(" ", 1<<20) + wide(1), 412},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, t.TempDir(), nil)
+			portal := r.sign(claims{"access": grant(repo + ":pull,delete"), "proxcloud": portalClaim("portal", "", "", 0)})
+			zot := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+				if q.Method == "DELETE" {
+					w.WriteHeader(202)
+					return
+				}
+				if filepath.Base(q.URL.Path) == nested {
+					w.Header().Set("Docker-Content-Digest", nested)
+					w.Header().Set("Content-Type", list)
+					_, _ = fmt.Fprintf(w, `{"manifests":[{"mediaType":%q,"digest":%q}]}`, image, child)
+					return
+				}
+				w.Header().Set("Docker-Content-Digest", digest)
+				w.Header().Set("Content-Type", index)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer zot.Close()
+			r.front.zot.Host = strings.TrimPrefix(zot.URL, "http://")
+			seen := r.poll("", false)
+			check := func(want int) {
+				t.Helper()
+				res, _ := r.do("DELETE", "/v2/"+repo+"/manifests/latest", portal, nil, "If-Match", digest, "Seen", seen, "Not-Pulled", "1")
+				if res.StatusCode != want {
+					t.Errorf("delete: %d, want %d", res.StatusCode, want)
+				}
+			}
+			check(tc.want)
+			if tc.want == 202 {
+				r.front.activity.record(route{name: repo, action: "pull"}, child)
+				check(412)
+			}
+		})
+	}
+}
+
+func TestQueuedManifestLeavesRoomForLayers(t *testing.T) {
+	r := newRig(t, t.TempDir(), nil)
+	r.front.ledger.uploads = 1
+	r.walk()
+	const repo = projA + "/app"
+	unlock, _ := r.front.activity.tryLock(repo)
+	defer unlock()
+	// Only reading the whole body lets net/http see the peer go away.
+	c, err := net.Dial("tcp", strings.TrimPrefix(r.url, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	_, _ = fmt.Fprintf(c, "PUT /v2/%s/manifests/v1 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n", repo, r.user(projA, repo+":push", 1<<30))
+	eventually(t, "manifest did not queue", func() bool { return r.counted(projA) == makes(repo)+2 })
+	ctx, stop := context.WithTimeout(t.Context(), time.Second)
+	defer stop()
+	q := httptest.NewRequestWithContext(ctx, "POST", "/v2/"+projA+"/other/blobs/uploads/", nil)
+	q.Header.Set("Authorization", "Bearer "+r.user(projA, projA+"/other:push", 1<<30))
+	w := httptest.NewRecorder()
+	r.front.ServeHTTP(w, q)
+	if w.Code != 202 {
+		t.Errorf("queued manifest blocked a layer: %d %s", w.Code, w.Body)
+	}
+	_ = c.Close()
+	eventually(t, "disconnected HTTP/1.1 writer still queued", func() bool { return r.front.manifestBytes.Load() == 0 })
+	eventually(t, "disconnected writer still charged", func() bool { return r.counted(projA) == makes(projA+"/other") })
+	if got := r.behind.asked(); len(got) != 1 || !strings.HasPrefix(got[0], "POST ") {
+		t.Fatalf("Zot got %v", got)
+	}
+}
+
+func TestPortalPinBesideWaitingManifest(t *testing.T) {
+	const repo = projA + "/app"
+	const path = "/v2/" + repo + "/manifests/"
+	for _, wait := range []string{"volume count", "upload slot", "body"} {
+		t.Run(wait, func(t *testing.T) {
+			r := newRig(t, t.TempDir(), nil)
+			r.front.ledger.uploads = 1
+			if wait != "volume count" {
+				r.walk()
+			} else {
+				defer r.walk()
+			}
+			if wait == "upload slot" {
+				free, _ := r.front.ledger.place(t.Context(), projA)
+				defer free()
+			}
+			c, err := net.Dial("tcp", strings.TrimPrefix(r.url, "http://"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = c.Close() }()
+			_, _ = fmt.Fprintf(c, "PUT %sv1 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nContent-Length: 2\r\n\r\n{", path, r.user(projA, repo+":push", 1<<30))
+			if wait != "body" {
+				_, _ = io.WriteString(c, "}")
+			}
+			eventually(t, "push did not start", func() bool {
+				if wait == "upload slot" {
+					return r.counted(projA) == makes(repo)+2
+				}
+				return r.front.manifestBytes.Load() == 2
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			pin := r.sign(claims{"access": grant(repo + ":pull,push"), "proxcloud": portalClaim("portal", "", "", 0)})
+			q, _ := http.NewRequestWithContext(ctx, "PUT", r.url+path+"proxcloud-1", strings.NewReader("{}"))
+			q.Header.Set("Authorization", "Bearer "+pin)
+			res, err := http.DefaultTransport.RoundTrip(q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = res.Body.Close()
+			if got := r.behind.asked(); res.StatusCode != 201 || !slices.Equal(got, []string{"PUT " + path + "proxcloud-1"}) {
+				t.Fatalf("pin: %d, Zot got %v", res.StatusCode, got)
+			}
+			_ = c.Close()
+			eventually(t, "disconnect did not release the body and quota", func() bool {
+				return r.front.manifestBytes.Load() == 0 && r.counted(projA) == 0
+			})
+		})
+	}
+}
+
+func TestVolumeFillsWhileManifestWaits(t *testing.T) {
+	r := newRig(t, t.TempDir(), nil)
+	r.front.ledger.uploads = 1
+	r.walk()
+	var share atomic.Value
+	share.Store(0.5)
+	r.front.ledger.space = func() (int64, int64, float64) { return 100, 4, share.Load().(float64) }
+	const repo = projA + "/app"
+	pass := r.user(projA, repo+":push", 1<<30)
+	free, _ := r.front.ledger.place(t.Context(), projA)
+	release := sync.OnceFunc(free)
+	defer release()
+	done := make(chan int, 1)
+	go func() {
+		res, _ := r.do("PUT", "/v2/"+repo+"/manifests/v1", pass, io.MultiReader(strings.NewReader("{}")))
+		done <- res.StatusCode
+	}()
+	eventually(t, "manifest did not arrive", func() bool { return r.counted(projA) == makes(repo)+2 })
+	share.Store(0.04)
+	release()
+	if code := <-done; code != 403 || r.counted(projA) != 0 || len(r.behind.asked()) != 0 {
+		t.Fatalf("manifest with 4%% free after waiting: %d", code)
+	}
+}
+
+func TestManifestWaitLimit(t *testing.T) {
+	was := manifestWait
+	manifestWait = 100 * time.Millisecond
+	t.Cleanup(func() { manifestWait = was })
+	r := newRig(t, t.TempDir(), nil)
+	r.walk()
+	const repo = projA + "/app"
+	const path = "/v2/" + repo + "/manifests/v1"
+	unlock, _ := r.front.activity.tryLock(repo)
+	defer unlock()
+	pass := r.user(projA, repo+":push", 1<<30)
+	res, body := r.do("PUT", path, pass, strings.NewReader("{}"))
+	if res.StatusCode != 503 || res.Header.Get("Retry-After") != "5" || !strings.Contains(body, "UNAVAILABLE") {
+		t.Errorf("lock timeout: %d %s", res.StatusCode, body)
+	}
+	if r.counted(projA) != 0 || r.front.manifestBytes.Load() != 0 || len(r.front.ledger.of(projA).places) != 0 || len(r.behind.asked()) != 0 {
+		t.Error("timed out manifest used resources or reached Zot")
+	}
+}
+
+func TestManifestWaitIncludesNextSlot(t *testing.T) {
+	was := manifestWait
+	manifestWait = 150 * time.Millisecond
+	t.Cleanup(func() { manifestWait = was })
+	r := newRig(t, t.TempDir(), nil)
+	r.front.ledger.uploads = 1
+	r.walk()
+	const repo = projA + "/app"
+	unlock, _ := r.front.activity.tryLock(repo)
+	release := sync.OnceFunc(unlock)
+	defer release()
+
+	// Wait for the volume check with the slot held, not just the earlier
+	// quota reservation. A layer takes the slot as the writer gives it up.
+	places := r.front.ledger.of(projA).places
+	var tookSlot atomic.Bool
+	r.front.ledger.space = func() (int64, int64, float64) {
+		if len(places) != 0 {
+			tookSlot.Store(true)
+		}
+		return 100, 50, 0.5
+	}
+	done := make(chan *http.Response, 1)
+	go func() {
+		res, _ := r.do("PUT", "/v2/"+repo+"/manifests/v1", r.user(projA, repo+":push", 1<<30), strings.NewReader("{}"))
+		done <- res
+	}()
+	eventually(t, "manifest did not take the first slot", tookSlot.Load)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	free, err := r.front.ledger.place(ctx, projA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer free()
+	release()
+	select {
+	case res := <-done:
+		if res.StatusCode != 503 || res.Header.Get("Retry-After") != "5" {
+			t.Fatalf("waiting for the slot: %d %v", res.StatusCode, res.Header)
+		}
+	case <-ctx.Done():
+		t.Fatal("the repository deadline did not cover the next slot")
+	}
+	if r.counted(projA) != 0 || r.front.manifestBytes.Load() != 0 || len(r.behind.asked()) != 0 {
+		t.Error("timed out manifest was charged or passed to Zot")
+	}
+}
+
+func TestManifestDialFailure(t *testing.T) {
+	r := newRig(t, t.TempDir(), nil)
+	r.walk()
+	const repo = projA + "/app"
+	const path = "/v2/" + repo + "/manifests/v1"
+	pass := r.user(projA, repo+":push", makes(repo)+mib)
+	data := make([]byte, mib)
+	dial := r.front.transport.DialContext
+	var tried atomic.Bool
+	r.front.transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if !tried.Swap(true) {
+			return nil, io.ErrClosedPipe
+		}
+		return dial(ctx, network, address)
+	}
+	if res, _ := r.do("PUT", path, pass, bytes.NewReader(data)); res.StatusCode != 502 {
+		t.Fatal(res.StatusCode)
+	}
+	if n := r.counted(projA); n != 0 {
+		t.Errorf("failed dial charged %d bytes", n)
+	}
+	if res, body := r.do("PUT", path, pass, bytes.NewReader(data)); res.StatusCode != 201 {
+		t.Fatalf("retry after a failed dial: %d %s", res.StatusCode, body)
+	}
+}
+
+func TestManifestLostAnswer(t *testing.T) {
+	r := newRig(t, t.TempDir(), nil)
+	r.walk()
+	const repo = projA + "/app"
+	zot := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		_, _ = io.Copy(io.Discard, q.Body)
+		panic(http.ErrAbortHandler) // Zot received the write but the answer was lost
+	}))
+	t.Cleanup(zot.Close)
+	r.front.zot.Host = strings.TrimPrefix(zot.URL, "http://")
+	res, _ := r.do("PUT", "/v2/"+repo+"/manifests/v1", r.user(projA, repo+":push", 1<<30), strings.NewReader("{}"))
+	if n := r.counted(projA); res.StatusCode != 502 || n != makes(repo)+2 {
+		t.Fatalf("lost answer: %d, charged %d bytes", res.StatusCode, n)
+	}
+	r.poll("", true)
+}
+
+func TestManifestBounds(t *testing.T) {
+	r := newRig(t, t.TempDir(), nil)
+	r.walk()
+	const repo = projA + "/app"
+	const path = "/v2/" + repo + "/manifests/"
+	pass := r.user(projA, repo+":pull,push", 1<<30)
+	pin := r.sign(claims{"access": grant(repo + ":push"), "proxcloud": portalClaim("portal", "", "", 0)})
+	// Leave one byte less than a complete body in the front's budget.
+	r.front.manifestBytes.Store(manifestRoom - 1)
+	for _, data := range []io.Reader{strings.NewReader("{}"), io.MultiReader(strings.NewReader("{}"))} {
+		res, body := r.do("PUT", path+"v1", pass, data)
+		if res.StatusCode != 503 || res.Header.Get("Retry-After") == "" || r.front.manifestBytes.Load() != manifestRoom-1 {
+			t.Fatalf("full budget: %d %s", res.StatusCode, body)
+		}
+	}
+	if res, _ := r.do("PUT", path+"proxcloud-1", pin, strings.NewReader("{}")); res.StatusCode != 201 {
+		t.Fatalf("pin with the customer budget full: %d", res.StatusCode)
+	}
+	r.front.manifestBytes.Store(0)
+	r.front.pinBytes.Store(pinRoom)
+	if res, _ := r.do("PUT", path+"proxcloud-2", pin, strings.NewReader("{}")); res.StatusCode != 503 {
+		t.Fatalf("pin over its own budget: %d", res.StatusCode)
+	}
+	r.behind.asked()
+	data := make([]byte, 4*mib+1)
+	for _, body := range []io.Reader{bytes.NewReader(data), io.MultiReader(bytes.NewReader(data))} {
+		if res, msg := r.do("PUT", path+"too-big", pass, body); res.StatusCode != 413 || !strings.Contains(msg, "MANIFEST_INVALID") {
+			t.Errorf("oversized manifest: %d %s", res.StatusCode, msg)
+		}
+	}
+	if res, _ := r.do("PUT", path+"v1", r.user(projA, repo+":push", makes(repo)+1), io.MultiReader(strings.NewReader("{}"))); res.StatusCode != 403 {
+		t.Errorf("chunked body over quota: %d", res.StatusCode)
+	}
+	if r.counted(projA) != 0 || len(r.behind.asked()) != 0 {
+		t.Fatal("a refused manifest was charged or passed to Zot")
+	}
+	if res, body := r.do("PUT", path+"fits", pass, io.MultiReader(bytes.NewReader(data[:4*mib]))); res.StatusCode != 201 || r.onDisk(projA) != 4*mib+2 {
+		t.Fatalf("exactly 4 MiB: %d %s", res.StatusCode, body)
+	}
+}
+
+// The client leaves after Zot has received the whole manifest. Its write still
+// excludes another writer, but not a layer, a pull or a different repository.
+func TestManifestWriteAfterDisconnect(t *testing.T) {
+	r := newRig(t, t.TempDir(), nil)
+	r.walk()
+	const repo = projA + "/app"
+	const path = "/v2/" + repo + "/manifests/v1"
+	started, finish := make(chan struct{}), make(chan struct{})
+	zot := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		if q.Method == "PUT" && q.URL.Path == path {
+			_, _ = io.Copy(io.Discard, q.Body)
+			close(started)
+			<-finish
+		}
+		w.Header().Set("Docker-Content-Digest", digest)
+	}))
+	t.Cleanup(zot.Close)
+	end := sync.OnceFunc(func() { close(finish) })
+	defer end()
+	r.front.zot.Host = strings.TrimPrefix(zot.URL, "http://")
+	portal := r.sign(claims{"access": grant(repo+":pull,delete", projA+"/other:push"), "proxcloud": portalClaim("portal", "", "", 0)})
+	seen := r.poll("", false)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	q := httptest.NewRequestWithContext(ctx, "PUT", path, strings.NewReader("{}"))
+	q.Header.Set("Authorization", "Bearer "+r.user(projA, repo+":pull,push", 1<<30))
+	go r.front.ServeHTTP(httptest.NewRecorder(), q)
+	<-started
+	if n := len(r.front.ledger.of(projA).places); n != 1 {
+		t.Fatalf("active manifest uses %d project places, want one", n)
+	}
+	cancel()
+	status := make(chan int, 1)
+	go func() {
+		res, _ := r.do("DELETE", path, portal, nil, "If-Match", digest, "Seen", seen)
+		status <- res.StatusCode
+	}()
+	for method, uri := range map[string]string{"GET": path, "PUT": "/v2/" + projA + "/other/manifests/v1", "HEAD": "/v2/" + repo + "/blobs/" + digest} {
+		if res, _ := r.do(method, uri, portal, nil); res.StatusCode != 200 {
+			t.Fatal(method, res.StatusCode)
+		}
+	}
+	select {
+	case got := <-status:
+		t.Fatalf("delete passed the writer: %d", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+	end()
+	if got := <-status; got != 412 {
+		t.Fatalf("delete after a completed write: %d", got)
+	}
+	r.poll(seen, false, note{projA + "/other", "v1", digest}, note{repo, "v1", digest})
+	a := r.front.activity
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.writes) != 0 {
+		t.Fatal("idle repository locks retained")
+	}
+}
+
+func BenchmarkManifestPullNote(b *testing.B) {
+	rt := route{name: projA + "/app", action: "pull", ref: "latest"}
+	for _, n := range []int{1, 10_000} {
+		b.Run(fmt.Sprintf("images-%d", n), func(b *testing.B) {
+			h := make([]http.Header, n)
+			for i := range h {
+				h[i] = http.Header{"Docker-Content-Digest": {fmt.Sprintf("sha256:%064x", i)}}
+			}
+			a := newActivity()
+			i := 0
+			b.ReportAllocs()
+			for b.Loop() {
+				a.record(rt, h[i].Get("Docker-Content-Digest"))
+				i++
+				if i == n {
+					i = 0
+					if n > 1 { // a fresh set of distinct pulls in the next batch
+						a = newActivity()
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestChartFront serves the chart's runtime test on loopback until it closes
+// stdin. The small limit and the stand-in for the volume stay out of the binary.
+func TestChartFront(t *testing.T) {
+	upstream := os.Getenv("REGISTRY_TEST_ZOT")
+	if upstream == "" {
+		t.Skip("started by the registry chart test")
+	}
+	pem, err := os.ReadFile("config/pass.pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := ParseKey(pem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := New(Config{Host: os.Getenv("REGISTRY_TEST_HOST"), PortalURL: "https://portal.invalid", PassKey: pub,
+		Zot: upstream, Storage: "data", UploadsPerProject: 8, Log: slog.Default()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.activity.limit = 6
+	f.ledger.space = func() (int64, int64, float64) { return 100, 50, 0.5 }
+	if err := f.ledger.walk(); err != nil {
+		t.Fatal(err)
+	}
+	s := httptest.NewServer(f)
+	defer s.Close()
+	fmt.Println(s.URL)
+	_, _ = io.Copy(io.Discard, os.Stdin)
 }

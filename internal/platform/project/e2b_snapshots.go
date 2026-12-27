@@ -114,7 +114,6 @@ var (
 	errSandboxBusy      = e2bStatusErr{http.StatusConflict, "the sandbox is being paused or resumed; retry in a few seconds"}
 	errAlreadyRunning   = e2bStatusErr{http.StatusConflict, "the sandbox is already running"}
 	errAlreadyPaused    = e2bStatusErr{http.StatusConflict, "the sandbox is already paused"}
-	errSnapshotsOff     = e2bStatusErr{http.StatusServiceUnavailable, "pause and snapshots are not available at this location"}
 	errMemorySnapshot   = e2bStatusErr{http.StatusBadRequest, "memory snapshots (mode \"full\") are not supported: pause or snapshot with mode \"filesystem\"; running processes are not kept"}
 	errSnapshotNotReady = e2bStatusErr{http.StatusServiceUnavailable, "the snapshot is still being assembled; retry in a few seconds"}
 	errSnapshotGone     = errors.New("snapshot not found")
@@ -124,11 +123,23 @@ func (p *pausedSandbox) leased(now time.Time) bool {
 	return p.State != "" && p.LeaseUntil != nil && now.Before(*p.LeaseUntil)
 }
 
-// snapshotsOn: this location can take snapshots (the stores are wired, and it has a template registry and a build
-// bucket for the assembly).
-func (h *Handler) snapshotsOn(c *e2bCaller) error {
+// Named snapshots use the build bucket and builder to assemble the captured layer.
+func (h *Handler) snapshotReason(c *e2bCaller) *templateReason {
+	if reason := h.buildReason(c); reason != nil {
+		return reason
+	}
+	if !buildStorageConfigured(c.ss.Config().BuildStorage) {
+		return buildStorageMissing
+	}
 	if !h.snapshotsAvailable(c.ss.Config()) {
-		return errSnapshotsOff
+		return &templateReason{"snapshot_store", "Snapshot storage is not configured at this location."}
+	}
+	return nil
+}
+
+func (h *Handler) snapshotsOn(c *e2bCaller) error {
+	if reason := h.snapshotReason(c); reason != nil {
+		return e2bStatusErr{http.StatusServiceUnavailable, reason.Message}
 	}
 	return nil
 }

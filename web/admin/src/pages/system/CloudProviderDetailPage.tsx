@@ -250,17 +250,21 @@ function DbaasConnectionTab({ id, provider }: TabProps) {
 // refused while a gate does not hold (the API answers 409 with the gates' reasons).
 function SandboxConnectionTab({ id, provider }: TabProps) {
   const [form, setForm] = useState<SandboxFormState>(() => sandboxFormFromService(provider))
+  // Keep the catalog the operator saw, not a later background refresh or the appended draft.
+  const [expectedSandboxTemplates, setExpectedSandboxTemplates] = useState(() => form.storedSandbox.templates ?? null)
   const save = useEsSave(id)
   const submit = () => {
+    const config = sandboxConfigBlocks(form)
     save.mutate({
       path: `/admin/service/${id}`,
       body: {
         name: form.name.trim(),
         status: form.status,
-        config: sandboxConfigBlocks(form),
+        expectedSandboxTemplates,
+        config,
         ...(Object.keys(sandboxSecret(form)).length ? { secret: sandboxSecret(form) } : {}),
       },
-    })
+    }, { onSuccess: () => setExpectedSandboxTemplates(config.sandbox.templates) })
   }
   return (
     <div className="grid gap-6">

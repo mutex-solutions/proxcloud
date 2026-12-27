@@ -243,6 +243,7 @@
 /api/v1/admin/promotional-credits/billing-profile/{billingProfileId} GET
 /api/v1/admin/promotional-credits/{id} DELETE GET PUT
 /api/v1/admin/sandbox/abuse GET
+/api/v1/admin/sandbox/templates GET
 /api/v1/admin/savings-contracts GET
 /api/v1/admin/savings-contracts/billing-profile/{id} GET
 /api/v1/admin/savings-contracts/savings-plan/{id} GET

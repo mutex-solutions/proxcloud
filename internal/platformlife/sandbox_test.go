@@ -64,7 +64,7 @@ func fixedSandboxPins(t *testing.T) {
 	t.Cleanup(func() { sandboxPins = saved })
 	sandboxPins = func() (map[string]string, error) {
 		out := map[string]string{}
-		for i, name := range []string{"base", "code-interpreter", "python", "mcp-gateway"} {
+		for i, name := range []string{"base", "code-interpreter", "python", "mcp-gateway", "browser", "node", "claude", "codex", "gemini", "opencode", "amp"} {
 			out[name] = fmt.Sprintf("registry.example/sandbox-%s:test@sha256:%064d", name, i+1)
 		}
 		return out, nil

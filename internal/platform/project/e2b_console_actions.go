@@ -30,6 +30,10 @@ type consoleBuildCapabilities struct {
 type consoleTemplateCapabilities struct {
 	Runtime                consoleRuntimeCapabilities `json:"runtime"`
 	Build                  consoleBuildCapabilities   `json:"build"`
+	BuildEnabled           bool                       `json:"buildEnabled"`
+	BuildReason            *templateReason            `json:"buildReason,omitempty"`
+	ImportReason           *templateReason            `json:"importReason,omitempty"`
+	SnapshotCaptureReason  *templateReason            `json:"snapshotCaptureReason,omitempty"`
 	ImportEnabled          bool                       `json:"importEnabled"`
 	TrustedWorkerAvailable bool                       `json:"trustedWorkerAvailable"`
 	WarmingEnabled         bool                       `json:"warmingEnabled"`
@@ -39,20 +43,35 @@ type consoleTemplateCapabilities struct {
 }
 
 func (h *Handler) consoleTemplateCapabilities(w http.ResponseWriter, r *http.Request) {
-	c, ok := h.consoleCaller(w, r)
+	c, ok := h.resolveConsoleCaller(w, r, true)
 	if !ok {
 		return
 	}
-	cfg := c.ss.Config().WithDefaults()
-	_, workerErr := c.ss.ImportWorker(r.Context())
-	warming, warmingErr := c.ss.WarmingAvailable(r.Context())
+	build, imp, snapshot := h.buildReason(c), h.importReason(c), h.snapshotReason(c)
+	var cfg sandbox.Config
+	var worker, warming bool
+	if c.ss == nil {
+		cfg = c.es.SandboxConfig().WithDefaults()
+	} else {
+		cfg = c.ss.Config().WithDefaults()
+		_, err := c.ss.ImportWorker(r.Context())
+		worker = err == nil
+		if imp == nil && err != nil {
+			imp = importWorkerReason(err)
+		}
+		available, err := c.ss.WarmingAvailable(r.Context())
+		warming = err == nil && available
+	}
 	cpu, memory := templateSize(0, 0)
 	httpx.OK(w, consoleTemplateCapabilities{
 		Runtime: consoleRuntimeCapabilities{CPU: cpu, MemoryGiB: memory, MaxCPU: cfg.Limits.MaxCPU, MaxMemoryGiB: cfg.Limits.MaxMemoryGiB},
 		Build: consoleBuildCapabilities{CPU: cfg.Build.CPU, MemoryGiB: cfg.Build.MemoryGiB, DiskGiB: cfg.Build.DiskGiB,
 			MaxCPU: cfg.Build.MaxCPU, MaxMemoryGiB: cfg.Build.MaxMemoryGiB, MaxDiskGiB: cfg.Build.MaxDiskGiB, MaxConcurrent: cfg.Build.MaxConcurrent},
-		ImportEnabled: workerErr == nil && h.sbBuildPinsDB != nil, TrustedWorkerAvailable: workerErr == nil, WarmingEnabled: warmingErr == nil && warming,
-		SnapshotCaptureEnabled: h.snapshotsAvailable(cfg), SavedLifecycleEnabled: sandbox.SavedLifecycleAvailable(cfg), SavedLifecycleReason: sandbox.ErrManagedSavedStartHeld.Error(),
+		BuildEnabled: build == nil, BuildReason: build,
+		ImportEnabled: imp == nil, ImportReason: imp, TrustedWorkerAvailable: worker,
+		SnapshotCaptureEnabled: snapshot == nil, SnapshotCaptureReason: snapshot,
+		WarmingEnabled:        warming,
+		SavedLifecycleEnabled: sandbox.SavedLifecycleAvailable(cfg), SavedLifecycleReason: sandbox.ErrManagedSavedStartHeld.Error(),
 	})
 }
 
@@ -159,6 +178,10 @@ func (h *Handler) consoleTemplateBuild(w http.ResponseWriter, r *http.Request) {
 	if err := h.sandboxUsageGate(r.Context(), c.proj, c.es); err != nil {
 		status, msg := e2bError(err)
 		httpx.Err(w, status, status, msg)
+		return
+	}
+	if reason := h.buildReason(c); reason != nil {
+		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, reason.Message)
 		return
 	}
 	// Preflight the core base/render validators before creating a reservation.

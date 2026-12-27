@@ -226,6 +226,11 @@ func e2bUnchecked(w http.ResponseWriter, err error) bool {
 // serves the E2B API). It never takes another provider for one that is named. "" is the only provider of the project; with
 // several nobody can tell which one is meant, and there is no caller.
 func (h *Handler) e2bCallerFor(ctx context.Context, u *user.User, proj *Project, serviceID string) (*e2bCaller, int, string) {
+	return h.resolveE2BCaller(ctx, u, proj, serviceID, false)
+}
+
+// Only stored template history and capabilities can use a switched-off provider without a cluster (ss == nil).
+func (h *Handler) resolveE2BCaller(ctx context.Context, u *user.User, proj *Project, serviceID string, allowOff bool) (*e2bCaller, int, string) {
 	svcID := serviceID
 	if svcID == "" {
 		provs, err := h.sandboxProviders(ctx, proj)
@@ -244,12 +249,22 @@ func (h *Handler) e2bCallerFor(ctx context.Context, u *user.User, proj *Project,
 	if err != nil || es == nil || h.sandboxFor == nil {
 		return nil, http.StatusServiceUnavailable, "sandboxes are not available"
 	}
-	ss, err := h.sandboxFor(es)
-	if err != nil {
-		slog.Error("e2b: build sandbox service", "service", es.ID, "err", err)
-		return nil, http.StatusServiceUnavailable, "sandboxes are not available"
+	var ss *sandbox.Service
+	var cfg sandbox.Config
+	if _, off := es.SandboxOffSince(); off && es.IsDisabled() {
+		if !allowOff {
+			return nil, http.StatusServiceUnavailable, sandboxDisabledMessage
+		}
+		cfg = es.SandboxConfig()
+	} else {
+		ss, err = h.sandboxFor(es)
+		if err != nil {
+			slog.Error("e2b: build sandbox service", "service", es.ID, "err", err)
+			return nil, http.StatusServiceUnavailable, "sandboxes are not available"
+		}
+		cfg = ss.Config()
 	}
-	if cfg := ss.Config(); !cfg.Envd || cfg.Domain == "" {
+	if !cfg.Envd || cfg.Domain == "" {
 		return nil, http.StatusServiceUnavailable, "this sandbox location does not offer the E2B API"
 	}
 	c, err := h.callerOn(ctx, u, proj, es, ss)
