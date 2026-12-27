@@ -16,7 +16,7 @@ export PKR_VAR_build_ip=192.0.2.40/24
 export PKR_VAR_build_gateway=192.0.2.1
 export PKR_VAR_nameserver=192.0.2.1
 
-packer init .
+bash ../../.github/scripts/retry.sh packer init .
 # Both branches must be evaluated: syntax-only validation misses unknown functions
 # hidden behind a nonzero VLAN branch.
 for vlan in 0 29; do
@@ -40,7 +40,7 @@ export PKR_VAR_build_mac=02:50:43:00:02:28
 export PKR_VAR_build_password=validation-only-not-a-credential
 export PKR_VAR_build_password_hash=validation-only-not-a-hash
 cd iso
-packer init .
+bash ../../../.github/scripts/retry.sh packer init .
 for vlan in 0 29; do
   printf '\nValidate iso/ with fixture VLAN %s\n' "$vlan"
   PKR_VAR_vlan="$vlan" packer validate .

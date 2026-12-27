@@ -37,6 +37,8 @@ ACCEPT = ", ".join((
     "application/vnd.oci.image.manifest.v1+json", "application/vnd.oci.image.index.v1+json",
     "application/vnd.docker.distribution.manifest.v2+json", "application/vnd.docker.distribution.manifest.list.v2+json"))
 ATTEMPTS = 3
+# After "too many requests" (429). Amazon's public registry counts anonymous reads per address, and hosted runners share theirs.
+BUSY_WAITS = (20, 40, 60, 60)
 TIMEOUT = 30
 MAX_SMALL = 64 << 20  # tokens and chart indexes (the largest index today is about 10 MiB)
 
@@ -120,10 +122,9 @@ def fetch(opener, url, headers=None, method="GET", limit=MAX_SMALL, digest=None)
     hashed instead of kept. A 4xx other than 429 is returned to the caller, not retried."""
     if not url.startswith("https://"):
         raise VerifyError("%s is not https://" % url)
-    last = None
-    for attempt in range(ATTEMPTS):
-        if attempt:
-            time.sleep(2 ** attempt)
+    tries, waits, busy = 0, [2 ** n for n in range(1, ATTEMPTS)], list(BUSY_WAITS)
+    while True:
+        tries, left = tries + 1, waits
         try:
             # A generic client name: charts.jetstack.io answers 403 to urllib's default User-Agent.
             req = urllib.request.Request(url, headers=dict(headers or {}, **{"User-Agent": "bom-verify"}), method=method)
@@ -145,9 +146,12 @@ def fetch(opener, url, headers=None, method="GET", limit=MAX_SMALL, digest=None)
             if err.code < 500 and err.code != 429:
                 return err.code, err.headers, b""
             last = "HTTP %d" % err.code
+            left = busy if err.code == 429 else waits
         except (urllib.error.URLError, OSError, http.client.HTTPException) as err:  # timeouts, resets, cut bodies
             last = str(getattr(err, "reason", err)) or repr(err)
-    raise VerifyError("%s: %s after %d attempts" % (url, last, ATTEMPTS))
+        if not left:
+            raise VerifyError("%s: %s after %d attempts" % (url, last, tries))
+        time.sleep(left.pop(0))
 
 
 def oci_request(opener, url, headers=None, method="GET"):

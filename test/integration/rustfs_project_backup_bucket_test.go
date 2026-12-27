@@ -33,9 +33,7 @@ import (
 // bucket, projects/<projectId>/) never matched a HeadBucket (it carries no prefix). The last block drives the OLD
 // policy shape on the same server and asserts HeadBucket is refused, so this test would have caught that bug.
 func TestRustFSProjectBackupBucket(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	cfg := startRustFS(ctx, t, nil)
+	ctx, cfg := startRustFS(t, nil)
 	rootAK, rootSK := cfg.AdminAccessKey, cfg.AdminSecretKey
 
 	const baseBucket = "cnpg-backups"
@@ -220,8 +218,9 @@ func TestRustFSProjectBackupBucket(t *testing.T) {
 	}
 }
 
-// startRustFS runs the RustFS image that the platform BOM pins, with env on top, until its admin API answers.
-func startRustFS(ctx context.Context, t *testing.T, env map[string]string) client.ObjectStoreConfig {
+// startRustFS runs the RustFS image that the platform BOM pins, with env on top, until its admin API answers. The context is
+// the test's: five minutes from when the image is there.
+func startRustFS(t *testing.T, env map[string]string) (context.Context, client.ObjectStoreConfig) {
 	t.Helper()
 	cur, err := platformlife.Current()
 	if err != nil {
@@ -232,6 +231,7 @@ func startRustFS(ctx context.Context, t *testing.T, env map[string]string) clien
 		t.Fatalf("BOM images.rustfs = %q, want the digest-pinned RustFS 1.0.7 image", image)
 	}
 
+	ctx := budgetAfterPull(t, image, 5*time.Minute)
 	const rootAK, rootSK = "pctestrootaccess", "0123456789abcdef0123456789abcdef"
 	all := map[string]string{
 		"RUSTFS_ACCESS_KEY":       rootAK,
@@ -278,7 +278,7 @@ func startRustFS(ctx context.Context, t *testing.T, env map[string]string) clien
 		}
 		time.Sleep(time.Second)
 	}
-	return cfg
+	return ctx, cfg
 }
 
 // s3Of is an S3 client on the store with one key pair, as a backup tool has it.

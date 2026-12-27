@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -118,7 +119,9 @@ func (f *certNamesFixture) answer(c net.Conn) {
 		m.Answers = append(m.Answers, dnsmessage.Resource{Header: header(at, dnsmessage.TypeCNAME), Body: &dnsmessage.CNAMEResource{CNAME: dnsmessage.MustNewName(to + ".")}})
 		at = to
 	}
-	if q.Type == dnsmessage.TypeNS && ns != "" {
+	if q.Type == dnsmessage.TypeNS && ns == "SERVFAIL" {
+		m.RCode = dnsmessage.RCodeServerFailure
+	} else if q.Type == dnsmessage.TypeNS && ns != "" {
 		m.Answers = append(m.Answers, dnsmessage.Resource{Header: header(at, q.Type), Body: &dnsmessage.NSResource{NS: dnsmessage.MustNewName(ns + ".")}})
 	}
 	if q.Type == dnsmessage.TypeTXT {
@@ -521,6 +524,16 @@ func TestCertificatesThroughTheNamesEngine(t *testing.T) {
 func TestATokenBesideTheNamesEngine(t *testing.T) {
 	f := newCertNamesFixture(t)
 	cred := f.token(sbxB, "pb", "main", cfNext)
+	dns := project.CertificateDNS{Tokens: f.creds, Names: f.h.DNSNames()}
+	const proof = "_acme-challenge." + certHosted
+	// A custom assignment must not close an existing Cloudflare door.
+	f.set(func() { f.ns["example.org"] = "custom.example.org" })
+	if it := f.check(sbxB, "pb", certHosted)[0]; it.Kind != "dns-token" {
+		t.Fatalf("custom name servers blocked the token: %+v", it)
+	}
+	if by, wait, poll, err := dns.Writer(t.Context(), "pb", proof); err != nil || by != cred || wait != 0 || poll != 5*time.Second || dns.Settlement(by) != 0 {
+		t.Fatalf("writer: %q %v %v %v", by, wait, poll, err)
+	}
 	mustInsert(t, f.db, "cloudResource", pgdoc.M{"_id": "stale", "projectId": "pb", "serviceId": "dns", "externalId": "example.org.", "type": cloud.TypeDNSZone})
 	mustInsert(t, f.db, "cloudResource", pgdoc.M{"_id": "part", "projectId": "pb", "serviceId": "dns", "externalId": "part.example.org.", "type": cloud.TypeDNSZone})
 	by := func(name string) string {
@@ -542,8 +555,7 @@ func TestATokenBesideTheNamesEngine(t *testing.T) {
 	if it := f.check(sbxB, "pb", certGiven)[0]; it.State != dnsnames.Conflict || !strings.Contains(it.Title, "is not the name of a server") {
 		t.Errorf("a token reaches the name of another project: %+v", it)
 	}
-	dns := project.CertificateDNS{Tokens: f.creds, Names: f.h.DNSNames()}
-	if by, err := dns.Writer(t.Context(), "pb", "_acme-challenge."+certGiven); by != "" || err != nil {
+	if by, _, _, err := dns.Writer(t.Context(), "pb", "_acme-challenge."+certGiven); by != "" || err != nil {
 		t.Errorf("and is to write there: %q %v", by, err)
 	}
 	if err := dns.AddTXT(t.Context(), "pb", "cert/x", "", "_acme-challenge."+certGiven, "v"); err == nil {
@@ -559,9 +571,42 @@ func TestATokenBesideTheNamesEngine(t *testing.T) {
 		t.Fatalf("no other way is offered: %+v", it)
 	}
 	target := it.Values[2].Value
-	if code, out := remove(); code != http.StatusConflict || !strings.Contains(out, "is renewed with this token") || !strings.Contains(out, "_acme-challenge."+certHosted+" CNAME "+target) {
+	code, out = remove()
+	if code != http.StatusConflict || !strings.Contains(out, "is renewed with this token") || !strings.Contains(out, "_acme-challenge."+certHosted+" CNAME "+target) {
 		t.Fatalf("the token goes: %d %s", code, out)
 	}
+	for _, msg := range []string{it.Message, out} {
+		if !strings.Contains(msg, "this name no longer needs the token") || !strings.Contains(msg, "only if no other name or connected zone uses it") {
+			t.Errorf("a CNAME frees only this name: %s", msg)
+		}
+	}
+
+	// Both checks succeed, but the token keeps only the last proof in this zone.
+	const other = "other.example.org"
+	for _, name := range []string{other, certHosted} {
+		if _, check, err := f.creds.Check(t.Context(), "pb", cred, name); err != nil || !check.OK {
+			t.Fatalf("proof for %s: %+v %v", name, check, err)
+		}
+	}
+	if first := f.check(sbxB, "pb", other)[0]; first.State != dnsnames.Waiting || first.Required || !strings.Contains(first.Title, "No saved proof that DNS token main can write to _acme-challenge."+other) {
+		t.Errorf("earlier successful check: %+v", first)
+	}
+
+	// A record conflict disproves a previous check at that name alone, not the token's right to write in the zone.
+	for _, tc := range []struct{ name, want string }{{other, dnsnames.Ready}, {certHosted, dnsnames.Waiting}} {
+		f.cf.Set(func(s *cftest.Server) {
+			s.Records["z1"] = append(s.Records["z1"], cftest.Record{ID: tc.name, Type: "CNAME", Name: "_acme-challenge." + tc.name, Content: "proofs.example.edu", TTL: 60})
+		})
+		c, check, err := f.creds.Check(t.Context(), "pb", cred, tc.name)
+		if err != nil || check.OK || !strings.Contains(check.Message, "CNAME") || !c.Holding(certHosted).Editable {
+			t.Fatalf("conflict at %s: %+v %v", tc.name, check, err)
+		}
+		it := f.check(sbxB, "pb", certHosted)[0]
+		if it.State != tc.want || it.State == dnsnames.Waiting && it.Required {
+			t.Errorf("proof after conflict at %s: %+v", tc.name, it)
+		}
+	}
+
 	f.set(func() { f.public["_acme-challenge."+certHosted] = "proofs.example.edu" })
 	if it := f.check(sbxB, "pb", certHosted)[0]; it.Kind != "dns-token" || !strings.Contains(it.Message, "leads to proofs.example.edu") || it.Values[2].Value != target {
 		t.Errorf("another record: %+v", it)
@@ -575,6 +620,157 @@ func TestATokenBesideTheNamesEngine(t *testing.T) {
 	}
 	if code, out := remove(); code != http.StatusOK {
 		t.Errorf("the CNAME record stands in for the token: %d %s", code, out)
+	}
+}
+
+// A marker left by a different worker is not a failed cleanup attempt.
+func TestCertificatePendingTXTChange(t *testing.T) {
+	ctx := t.Context()
+	f := newHostedFixture(t)
+	original := dnsnames.Providers
+	t.Cleanup(func() { dnsnames.Providers = original })
+	p := original[0] // use the fake API for the zone list only
+	p.ID, p.Writes = "guarded", "guarded-set"
+	dnsnames.Providers = append(slices.Clone(original), p)
+	code, out := f.call(sbxA, http.MethodPost, "/project/pa/dns-credentials", map[string]any{
+		"name": "other", "provider": p.ID, "fields": map[string]string{"token": cfNext},
+	})
+	by := hostedData[dnsCredView](t, code, out).ID + "/guarded/z1"
+	const name = "_acme-challenge." + certHosted
+	if err := f.db.C("dnsTXTChange").Upsert(ctx, "dns-txt:guarded/z1/"+name, pgdoc.M{"until": time.Now().Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	dns := project.CertificateDNS{Tokens: f.creds}
+	if err := dns.RemoveTXT(ctx, "pa", "cert/x", by, name, "mine"); !errors.Is(err, acme.ErrNotBegun) || dns.Settlement(by) != 5*time.Minute {
+		t.Fatalf("pending change: %v, window %v", err, dns.Settlement(by))
+	}
+}
+
+// A connected zone competes on the same public delegation as other providers.
+// Neither a tie nor a mismatch may start an order or probe the connected token.
+func TestCertificateConnectedProviderChoice(t *testing.T) {
+	f := newCertNamesFixture(t)
+	f.proved(f.token0(), "10 minutes")
+	original := dnsnames.Providers
+	t.Cleanup(func() { dnsnames.Providers = original })
+	p := original[0]
+	p.ID = "other"
+	dnsnames.Providers = append(slices.Clone(original), p)
+	f.cf.Set(func(s *cftest.Server) {
+		// Both tokens list an old assignment before the delegated one.
+		s.Zones = slices.Insert(s.Zones, 0, cftest.Zone{ID: "old", Name: "example.org", Status: "active", NameServers: []string{"old.example.org"}})
+		s.Zones = append(s.Zones, cftest.Zone{ID: "z3", Name: "example.org", Status: "active", NameServers: []string{"ada.ns.example.com", "other.example.org"}})
+		s.Tokens[cfNext] = cftest.Token{Zones: []string{"old", "z2", "z3"}}
+		s.Calls = nil
+	})
+	code, out := f.call(sbxA, http.MethodPost, "/project/pa/dns-credentials", map[string]any{
+		"name": "other", "provider": p.ID, "fields": map[string]string{"token": cfNext},
+	})
+	other := hostedData[dnsCredView](t, code, out).ID
+	dns := project.CertificateDNS{Tokens: f.creds, Names: f.h.DNSNames()}
+	writer := func(host string) (string, error) {
+		by, _, _, err := dns.Writer(t.Context(), "pa", "_acme-challenge."+host)
+		return by, err
+	}
+	for _, tc := range []struct{ name, zone, ns string }{
+		{"tie", "example.org", "ada.ns.example.com"},
+		{"unknown", "example.org", ""},
+		{"mismatch", "example.org", "elsewhere.example.org"},
+		{"child", "child.example.org", "bob.ns.example.com"},
+	} {
+		f.set(func() { f.ns[tc.zone] = tc.ns })
+		host := tc.name + ".example.org"
+		if by, err := writer(host); err == nil {
+			t.Errorf("%s: chose writer %q", tc.name, by)
+			continue
+		}
+		v := f.order(tc.name, host)
+		if v.Status != "WAITING" || f.started(v.ID, 0) != 0 || len(v.Items) != 1 || v.Items[0].Kind != "cname" || !strings.Contains(v.Items[0].Message, tc.ns) {
+			t.Fatalf("%s: expected the CNAME to-do: %+v", tc.name, v)
+		}
+	}
+	// A pending connection closes on an NS mismatch. A failed closer
+	// question must not then send the proof to the active Cloudflare token.
+	if _, err := f.db.C("cloudResource").SetByID(t.Context(), f.zone, pgdoc.M{"data.zone.status": "PENDING"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	const closed = "closed.example.org"
+	f.set(func() {
+		f.ns["example.org"] = "elsewhere.example.org"
+		f.ns[closed] = "SERVFAIL"
+	})
+	proof := "_acme-challenge." + closed
+	doors, err := dns.Names.Doors(t.Context(), "pa", []string{proof}, dnsnames.AtZones)
+	if err != nil || doors[proof].Unserved != "example.org" {
+		t.Fatalf("expected a closed connection: %+v, %v", doors[proof], err)
+	}
+	if by, err := writer(closed); err == nil {
+		t.Errorf("chose %q without a delegation", by)
+	}
+	if v := f.order("closed", closed); v.Status != "WAITING" || f.started(v.ID, 0) != 0 || len(v.Items) != 1 || v.Items[0].Kind != "cname" {
+		t.Errorf("closed connection: %+v", v)
+	}
+	if _, err := f.db.C("cloudResource").SetByID(t.Context(), f.zone, pgdoc.M{"data.zone.status": "ACTIVE"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Even the periodic recheck of a refused connection must not write
+	// when there is no delegation to select it.
+	cred := f.token0()
+	if _, err := f.creds.Store.SetByID(t.Context(), cred, pgdoc.M{"problem": "refused", "checkedAt": time.Now().Add(-2 * time.Hour)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.set(func() { f.ns["example.org"] = "" })
+	if v := f.order("refused", "refused.example.org"); v.Status != "WAITING" || f.started(v.ID, 0) != 0 {
+		t.Errorf("refused connection: %+v", v)
+	}
+	if _, err := f.creds.Store.SetByID(t.Context(), cred, nil, []string{"problem"}); err != nil {
+		t.Fatal(err)
+	}
+	checkWrites := func(want ...string) {
+		t.Helper()
+		f.cf.Set(func(s *cftest.Server) {
+			var writes []string
+			for _, call := range s.Calls {
+				if strings.HasPrefix(call, "DELETE ") {
+					call = call[:strings.LastIndex(call, "/")]
+				}
+				if !strings.HasPrefix(call, "GET ") {
+					writes = append(writes, call)
+				}
+			}
+			if !slices.Equal(writes, want) {
+				t.Errorf("writes %v, want %v", writes, want)
+			}
+			s.Calls = nil
+		})
+	}
+	checkWrites()
+	// The stale probe refreshes the list and discovers an undelegated child.
+	// Both the probe and the actual proof belong in the connected parent.
+	const probe = "probe.example.org"
+	f.cf.Set(func(s *cftest.Server) {
+		s.Zones = append(s.Zones, cftest.Zone{ID: "z4", Name: probe, Status: "active"})
+		s.Tokens[cfGood] = cftest.Token{Zones: []string{"old", "z1", "z2", "z4"}}
+	})
+	f.set(func() { f.ns["example.org"] = "bob.ns.example.com" })
+	if by, err := writer(probe); err != nil || by != "" {
+		t.Errorf("expected the names engine, got %q, %v", by, err)
+	}
+	if v := f.order("probe", probe); v.Status != "ACTIVE" {
+		t.Fatalf("connected parent: %+v", v)
+	}
+	checkWrites("POST /zones/z1/dns_records", "DELETE /zones/z1/dns_records", "POST /zones/z1/dns_records/batch", "POST /zones/z1/dns_records/batch")
+	f.proved(f.token0(), "10 minutes")
+	f.set(func() { f.ns["example.org"] = "other.example.org" })
+	if by, err := writer(certHosted); err != nil || by != other+"/other/z3" {
+		t.Fatalf("expected the other provider, got %q, %v", by, err)
+	}
+	if v := f.order("shop", certHosted); v.Status != "ACTIVE" {
+		t.Fatalf("order: %+v", v)
+	}
+	checkWrites("POST /zones/z3/dns_records", "DELETE /zones/z3/dns_records")
+	if left := f.cf.Dump("z3") + f.cf.Dump("z4"); left != "" {
+		t.Fatalf("leftover records: %s", left)
 	}
 }
 
@@ -598,7 +794,7 @@ func TestOnlyWhoWroteAProofTakesItOut(t *testing.T) {
 			}
 		}
 	}
-	by, err := dns.Writer(ctx, "pa", name)
+	by, _, _, err := dns.Writer(ctx, "pa", name)
 	if by != "" || err != nil {
 		t.Fatalf("a connected zone is written by %q %v", by, err)
 	}

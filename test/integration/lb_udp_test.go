@@ -115,8 +115,11 @@ func lbSum(s string) string {
 func TestLBApplianceUDP(t *testing.T) {
 	for _, image := range []string{"debian:trixie", "ubuntu:26.04"} {
 		t.Run(image, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 14*time.Minute)
-			defer cancel()
+			var ctx context.Context
+			g := &guestAgent{t: t, runs: map[int]*guestRun{}}
+			step, end := g.steps(&ctx)
+			defer end()
+			step("0 the guest boots", 6*time.Minute)
 			// iproute2 is on every image a VM boots from; socat here is the members' echo.
 			c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 				ContainerRequest: testcontainers.ContainerRequest{
@@ -131,7 +134,7 @@ func TestLBApplianceUDP(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = c.Terminate(context.Background()) })
-			g := &guestAgent{t: t, c: c, runs: map[int]*guestRun{}}
+			g.c = c
 			g.booted(ctx)
 			srv := httptest.NewServer(g)
 			defer srv.Close()
@@ -179,10 +182,11 @@ func TestLBApplianceUDP(t *testing.T) {
 				return out
 			}
 
+			step("1 the pair without UDP", 6*time.Minute)
 			// 1. The pair as it is without UDP (on the plain image through the product's own install; the baked one
 			// has the packages): nothing of the UDP service is on the appliance, and the state read says what its two
 			// files hash to.
-			for deadline := time.Now().Add(8 * time.Minute); ; time.Sleep(time.Second) {
+			for ; ; time.Sleep(time.Second) {
 				err := ps.PushKeepalived(ctx, "n1", 100, keepalived, "pub0")
 				if err == nil {
 					_, err = ps.PushPairHAProxy(ctx, "n1", 100, haproxy)
@@ -190,7 +194,7 @@ func TestLBApplianceUDP(t *testing.T) {
 				if err == nil {
 					break
 				}
-				if !errors.Is(err, pve.ErrLBNotReady) || time.Now().After(deadline) {
+				if !errors.Is(err, pve.ErrLBNotReady) || lastMinute(ctx) {
 					t.Fatalf("first push: %v", err)
 				}
 			}
@@ -224,16 +228,17 @@ func TestLBApplianceUDP(t *testing.T) {
 				t.Skip("the kernel has no IPVS (ip_vs): the lab drill is the gate for UDP listeners")
 			}
 
+			step("2 the first UDP listener", 6*time.Minute)
 			// 2. The first UDP listener: nftables through the product's own install line where the image lacks it
 			// (the plain one; that line is shown at the end of TestLBApplianceServesWhatIsRecorded whatever image this
 			// test runs on), the table before forwarding, and the IPVS table holding the listener before the push
 			// answers.
-			for deadline := time.Now().Add(5 * time.Minute); ; time.Sleep(time.Second) {
+			for ; ; time.Sleep(time.Second) {
 				err := ps.PushLVS(ctx, "n1", 100, lvs, "ten0")
 				if err == nil {
 					break
 				}
-				if !errors.Is(err, pve.ErrLBNotReady) || time.Now().After(deadline) {
+				if !errors.Is(err, pve.ErrLBNotReady) || lastMinute(ctx) {
 					t.Fatalf("first UDP push: %v\n%s", err, diag())
 				}
 			}
@@ -325,9 +330,11 @@ done`)
 				return time.Since(start)
 			}
 
+			step("3 a member after its first check", 3*time.Minute)
 			// 3. "alpha": a member is in the table after its first good check, not before.
 			t.Logf("both members in the table %s after the push", waitHealth("after the first push", spec(nil), "101 UP, 102 UP", 30*time.Second))
 
+			step("3a what the holder's reads say", 3*time.Minute)
 			// 3a. Drill Q1-2 (v0.11.1-rc.1): while a UDP listener was served, the state read said of the appliance
 			// that holds the address that it held nothing (lvsserving()'s loop variable was the script's answer), so
 			// a pair's row read "neither appliance holds the address", its pushes went to the holder first and
@@ -364,6 +371,7 @@ done`)
 				t.Fatalf("GET_HEALTH of the holder, the UDP pool: %q", got)
 			}
 
+			step("4 the reply path", 3*time.Minute)
 			// 4. The reply path, for a client behind the public gateway. Each datagram comes from a new port, so
 			// round robin takes the members in turn; the answer names the member and the address it saw.
 			seen := map[string]int{}
@@ -404,6 +412,7 @@ done`)
 				t.Fatalf("after the push that put snat_reroute back: %q\n%s", got, diag())
 			}
 
+			step("5 TCP on the same port", 3*time.Minute)
 			// 5. TCP on the same port goes through HAProxy, and is not tracked: the connection table stays flat. The
 			// control, with the two notrack rules gone, tracks two entries a connection.
 			tcp := func(n int) int {
@@ -426,6 +435,7 @@ done`)
 				t.Fatalf("UDP after a reload of the table: %q", got)
 			}
 
+			step("6 a dead member", 3*time.Minute)
 			// 6. A dead member (its link goes down, as a VM that was stopped) leaves the table, by the ping beside
 			// the UDP check, and comes back.
 			g.run(ctx, "ip -n sw link set s-m2 down")
@@ -438,6 +448,7 @@ done`)
 			g.run(ctx, "ip -n sw link set s-m2 up")
 			t.Logf("a dead member left the table after %s and was back %s after its link", took, waitHealth("the member is back", spec(nil), "101 UP, 102 UP", 30*time.Second))
 
+			step("7 a member change", 3*time.Minute)
 			// 7. A member change is a reload: the members that are up stay in the table, and a new member that does
 			// not answer never enters it ("alpha"), so no datagram is lost right after the push (the spike lost 78
 			// of 286 without it).
@@ -465,6 +476,7 @@ done`)
 			g.run(ctx, "systemd-run -q --unit=lb-udp-m1 ip netns exec m1 /usr/local/bin/lb-udp-echo m1")
 			t.Logf("a member whose port closed left the table after %s and was back %s after it opened", took, waitHealth("the port is open again", reply, "101 UP, 102 UP", 30*time.Second))
 
+			step("7b policy Local", 3*time.Minute)
 			// 7b. A Kubernetes Service's UDP port as the portal makes it for externalTrafficPolicy Local and
 			// sessionAffinity ClientIP (project.lbClusterServiceSpec; its golden is lvs-k8s-services.conf): the listener
 			// is on the Service's own address, the members are nodes by address, and keepalived checks them over HTTP
@@ -540,6 +552,7 @@ systemd-run -q --unit=lb-hc-m2 ip netns exec m2 socat TCP4-LISTEN:32000,fork,reu
 			}
 			waitHealth("back on the reply check", reply, "101 UP, 102 UP", 30*time.Second)
 
+			step("8 no router", 3*time.Minute)
 			// 8. The appliance is no router. From the public side, a datagram and a TCP connection for a member's own
 			// address, handed to the appliance: dropped, counted, never seen by the member; and so is every new flow
 			// sent while the unit is reloaded. The control, with the chain opened by hand, serves the datagram.
@@ -602,8 +615,10 @@ n=0; while kill -0 $p 2>/dev/null; do %s || exit 1; n=$((n+1)); done; wait $p ||
 			checkReload(beforeReload, afterReload)
 			// A direct load must preserve the same isolation as a unit reload. The previous timing-dependent
 			// control assumed a new base chain was created; the file now keeps the existing one.
-			directLoads, directSent, directAnswered, directReached := newFlows(30000, 5, "nft -f /etc/proxcloud-lb/lvs.nft")
-			if directLoads < lbNewFlowsMinLoads || directSent < lbNewFlowsMinSent || directAnswered != 0 || directReached != 0 {
+			// It sends for a third of the time, so a third of the datagrams counts.
+			const directSeconds = lbNewFlowsSeconds / 3
+			directLoads, directSent, directAnswered, directReached := newFlows(30000, directSeconds, "nft -f /etc/proxcloud-lb/lvs.nft")
+			if directLoads < lbNewFlowsMinLoads || directSent < lbNewFlowsMinSent*directSeconds/lbNewFlowsSeconds || directAnswered != 0 || directReached != 0 {
 				t.Fatalf("direct reloads: %d loads, %d sent, %d answered, %d reached the member", directLoads, directSent, directAnswered, directReached)
 			}
 			checkReload(afterReload, readHandles())
@@ -628,6 +643,7 @@ n=0; while kill -0 $p 2>/dev/null; do %s || exit 1; n=$((n+1)); done; wait $p ||
 			}
 			g.run(ctx, "ip -n pub route del 10.77.0.0/24")
 
+			step("9 the files", 3*time.Minute)
 			// 9. The files. What the agent wrote 0666 is root's, 0644, the script 0755; a file changed by hand shows
 			// in the state read, which is what makes a pass push it again; a config keepalived refuses leaves the
 			// running one, its file and its traffic.
@@ -666,6 +682,7 @@ n=0; while kill -0 $p 2>/dev/null; do %s || exit 1; n=$((n+1)); done; wait $p ||
 				t.Fatalf("after a refused config: %q", got)
 			}
 
+			step("10 forwarding without the chain", 3*time.Minute)
 			// 10. Forwarding is never on without the chain. The unit stopped: forwarding off, table and IPVS servers
 			// gone. A start that fails at the table (a broken file): forwarding stays off. The push repairs both.
 			off := func(when string) {
@@ -699,6 +716,7 @@ n=0; while kill -0 $p 2>/dev/null; do %s || exit 1; n=$((n+1)); done; wait $p ||
 				t.Fatalf("after the repair: %q\n%s", got, diag())
 			}
 
+			step("11 the last UDP listener goes", 3*time.Minute)
 			// 11. The last UDP listener goes: everything of the service leaves, TCP is served on, and is not tracked
 			// (nothing tracks any more). The VRRP keepalived never noticed any of the steps above.
 			if err := ps.RemoveLVS(ctx, "n1", 100); err != nil {

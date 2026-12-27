@@ -84,7 +84,7 @@ jobs:
       - name: Download fresh vulnerability database
         run: |
           set -euo pipefail
-          tools/trivy image --config '' --ignorefile '' --disable-telemetry \
+          bash .github/scripts/retry.sh tools/trivy image --config '' --ignorefile '' --disable-telemetry \
             --skip-version-check --download-db-only
           cp "$TRIVY_CACHE_DIR/db/metadata.json" result/db-metadata.json
           python3 .github/scripts/check_scan_report.py --db-metadata result/db-metadata.json
@@ -168,7 +168,7 @@ jobs:
       - name: Download fresh vulnerability database
         run: |
           set -euo pipefail
-          tools/trivy image --config '' --ignorefile '' --disable-telemetry \
+          bash .github/scripts/retry.sh tools/trivy image --config '' --ignorefile '' --disable-telemetry \
             --skip-version-check --download-db-only
           cp "$TRIVY_CACHE_DIR/db/metadata.json" result/db-metadata.json
           python3 .github/scripts/check_scan_report.py --db-metadata result/db-metadata.json

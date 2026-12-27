@@ -26,14 +26,13 @@ export function TodoItems({ items, extra }: { items: TodoItem[]; extra?: (item: 
                 <p className="font-medium wrap-anywhere">{item.title}{optional && <span className="font-normal text-muted-foreground"> (optional)</span>}</p>
                 {item.message && <p className="text-muted-foreground wrap-anywhere">{item.message}</p>}
               </div>
-              {!ready && item.kind !== "cname" && extra?.(item)}
               {item.kind === "dns-token" ? !!item.values?.length && (
                 <details>
                   <summary className="w-fit cursor-pointer text-muted-foreground">Do without the token: one CNAME record</summary>
                   <div className="mt-2 grid min-w-0 grid-cols-1 gap-2"><Values item={item} /></div>
                 </details>
               ) : !ready && <Values item={item} />}
-              {!ready && item.kind === "cname" && extra?.(item) /* the record comes first: it is the shorter way */}
+              {!ready && extra?.(item) /* A refused token can come with a CNAME too. Show the record first. */}
             </div>
           </li>
         )

@@ -57,6 +57,7 @@ else
 fi
 chmod 755 "$DRILL_DIR/proxcloud-api"
 
+bash .github/scripts/retry.sh "${compose[@]}" pull -q --policy missing postgres keycloak keycloak-config seed api fake-idp fake-dns fake-smtp
 "${compose[@]}" up -d --wait --wait-timeout 300 postgres keycloak fake-idp fake-dns fake-smtp
 echo "== realm job"
 "${compose[@]}" run --rm keycloak-config >"$DRILL_DIR/realm-job.log" 2>&1 || { tail -40 "$DRILL_DIR/realm-job.log"; exit 1; }
