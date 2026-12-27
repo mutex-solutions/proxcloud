@@ -1,3 +1,9 @@
+export function skippedReason(reason: string) {
+  if (reason === "catalog_mismatch") return "The image does not match the signed catalog."
+  if (reason === "digest_withdrawn_upstream") return "The publisher withdrew this image."
+  return reason
+}
+
 export const NODE_STATE: Record<string, { label: string; variant: "default" | "secondary" | "outline" | "destructive" }> = {
   published: { label: "Published", variant: "default" },
   ready_to_publish: { label: "Smoke test passed", variant: "secondary" },

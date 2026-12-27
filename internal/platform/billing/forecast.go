@@ -347,7 +347,7 @@ func ProjectMonthEnd(bills []pricing.Bill, in ForecastInput, now time.Time) *For
 	f := newForecast()
 	now = now.UTC()
 	monthStart, monthEnd := billingMonth(now)
-	items := openBillItems(bills, monthStart, monthEnd)
+	open, items := openBillItems(bills, monthStart, monthEnd)
 	for i := range in.Resources {
 		res := &in.Resources[i]
 		if res.CreatedAt != nil && res.CreatedAt.After(now) {
@@ -361,7 +361,8 @@ func ProjectMonthEnd(bills []pricing.Bill, in ForecastInput, now time.Time) *For
 		added := decimal.Zero
 		for _, rate := range sortedRates(res.Rates) {
 			units := unitsLeft(rate.TimeUnit, item, res.CreatedAt, res.ChargeFrom, monthStart, now, end)
-			add, held := pricing.ProjectedAccrual(in.Billing, rate.TimeUnit, rate.Results, item, units, res.VariableRate)
+			variable := res.VariableRate || open.ResizeChangesRate(item, rate.TimeUnit, rate.Results)
+			add, held := pricing.ProjectedAccrual(in.Billing, rate.TimeUnit, rate.Results, item, units, variable)
 			if held {
 				mark(f.reasons, res.ProjectID, ForecastUsage)
 			}
@@ -554,7 +555,7 @@ type itemKey struct{ id, typ string }
 // openBillItems indexes the items of the month's OPEN bill by (resourceId, resourceType). The charge
 // writes to the oldest OPEN bill of the cycle (pricing.Repo.openBill sorts by _id; ids are
 // time-ordered), so that is the one read here.
-func openBillItems(bills []pricing.Bill, monthStart, monthEnd time.Time) map[itemKey]*pricing.BillItem {
+func openBillItems(bills []pricing.Bill, monthStart, monthEnd time.Time) (*pricing.Bill, map[itemKey]*pricing.BillItem) {
 	var open *pricing.Bill
 	for i := range bills {
 		b := &bills[i]
@@ -571,13 +572,13 @@ func openBillItems(bills []pricing.Bill, monthStart, monthEnd time.Time) map[ite
 	}
 	out := map[itemKey]*pricing.BillItem{}
 	if open == nil {
-		return out
+		return &pricing.Bill{ResizeRates: true}, out // the next charge will open it
 	}
 	for j := range open.Items {
 		it := &open.Items[j]
 		out[itemKey{it.ResourceID, it.ResourceType}] = it
 	}
-	return out
+	return open, out
 }
 
 // sortedRates merges a resource's rates per time unit (a charge pass rates all of a unit's rules

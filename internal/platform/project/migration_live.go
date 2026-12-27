@@ -38,6 +38,9 @@ func (h *Handler) migrationNetwork(ctx context.Context, stage *pve.Staging, es *
 		return nil, httpx.BadRequest("Choose an active network in this project")
 	}
 	within := ""
+	if m.Customer != nil {
+		within = m.Customer.Subnet
+	}
 	n := m.Repair.Network
 	mismatch := httpx.NewError(409, 409, "The repaired guest's address, prefix and gateway must match the network's static pool")
 	if m.Repair.Status == "repaired" || n != nil {
@@ -110,7 +113,7 @@ func (h *Handler) GoLiveMigration(ctx context.Context, req GoLiveRequest) (*Migr
 		return nil, err
 	}
 	conflict := httpx.NewError(409, 409, "This action does not match the migration or its revision")
-	if m.Revision != req.Revision || m.State != "ready" || m.ProjectID != req.ProjectID {
+	if m.Customer != nil || m.Revision != req.Revision || m.State != "ready" || m.ProjectID != req.ProjectID {
 		return nil, conflict
 	}
 	proj, err := h.migrationProject(ctx, m)
@@ -251,6 +254,19 @@ func (h *Handler) goLiveStep(ctx context.Context, j *durablejobs.Job, m *Migrati
 		return err
 	}
 	stage.Service = ps
+	// Keep the originals until the guest has passed repair. Clear temporary
+	// files before starting it, not as an unfenced side effect after handover.
+	if m.Customer != nil && !m.Customer.Cleaned {
+		if m.Repair.Status != "repaired" || !m.WasReady {
+			return errMigrationChanged
+		}
+		if err := m.removeServerFiles(ctx, ps); err != nil {
+			return err
+		}
+		if err := stage.Save(ctx, stage.VM); err != nil {
+			return err
+		}
+	}
 	if m.ServerID == "" {
 		proj, err := h.migrationProject(ctx, m)
 		if err != nil {
@@ -263,10 +279,17 @@ func (h *Handler) goLiveStep(ctx context.Context, j *durablejobs.Job, m *Migrati
 		if held, err := h.publicIPs.col.Exists(ctx, m.addressFilter()); err != nil || !held {
 			return errMigrationChanged
 		}
-		profile, _ := es.PVEVolumeProfileFunc()(m.Node, m.Storage, "")
+		requested := ""
+		if m.Customer != nil {
+			requested = m.Customer.Profile
+		}
+		profile, _ := es.PVEVolumeProfileFunc()(m.Node, m.Storage, requested)
 		req := pve.CreateServerReq{ProjectID: proj.ID, Region: h.pveRegion(proj, es), Name: t.Name, ImageSlug: "import", Bridge: a.NetworkID,
 			Spec: pve.ServerSpec{Slug: t.FlavorID, VCPUs: m.VCPUs, RAMMb: m.RAMMb, DiskGb: gibUp(m.VM.DiskBytes("virtio0")), StorageProfile: profile}}
 		if m.VM.Task.Action != "start" {
+			if m.Customer != nil && (!es.ServiceEnabledInRegion("compute", es.PVERegion()) || profile != requested) {
+				return errMigrationChanged
+			}
 			pool, err := h.migrationNetwork(ctx, stage, es, proj, t.NetworkID, m)
 			if err != nil {
 				return err
@@ -320,6 +343,9 @@ func (h *Handler) goLiveStep(ctx context.Context, j *durablejobs.Job, m *Migrati
 				cr := &rows[i]
 				cr.ServiceID = es.ID
 				cr.PendingMigration = m.ID
+				if m.Customer != nil && cr.Type == cloud.TypeServer {
+					cr.ID = m.Customer.RowID
+				}
 				row, err := h.cloud.UpsertGeneration(tc, cr, m.VM.Replaces)
 				if err != nil {
 					return err
@@ -360,6 +386,17 @@ func (h *Handler) goLiveStep(ctx context.Context, j *durablejobs.Job, m *Migrati
 		var conflict *pve.ConflictError
 		switch {
 		case errors.Is(err, pve.ErrStagingMoveRefused):
+			if m.Customer != nil {
+				// No operator Go live button on a file create. Keep the row
+				// fenced and retry only the move, never the start.
+				if m.Reason == "" {
+					m.Reason = "Waiting for the project pool. Check the project and pool permissions"
+					if saveErr := h.saveMigration(ctx, j, m, false); saveErr != nil {
+						return saveErr
+					}
+				}
+				return err
+			}
 			m.State, m.Reason = "attention", "The VM is still in staging. Check the project and pool permissions"
 		case errors.As(err, &conflict):
 			m.State, m.Reason = "attention", "Check the VM's pool, identity and configuration in Proxmox. Handover is not confirmed"

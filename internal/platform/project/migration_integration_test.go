@@ -3,11 +3,14 @@
 package project
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"reflect"
 	"strings"
 	"testing"
@@ -22,8 +25,10 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pveflavor"
+	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/billingapi"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
+	"github.com/mutex-solutions/proxcloud/pkg/safeurl"
 )
 
 const migrationPoolID = "7ef64a04-6407-4094-95f9-0458edf64fc3"
@@ -53,6 +58,7 @@ type migrationFake struct {
 	projectPoolErr                                  *pve.APIError
 	filter                                          string
 
+	uploads                              map[string]bool
 	fault, command                       string
 	consumed                             bool
 	boots, shutdowns, attaches, detaches int
@@ -71,6 +77,50 @@ func (f *migrationFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return m
 	}
 	switch {
+	case p == "/storage":
+		reply([]pve.StorageDef{{Storage: "files", Type: f.storeType, Content: "iso,import"}, {Storage: "data", Type: "dir", Content: "images"}})
+	case p == "/cluster/resources" && r.Form.Get("type") == "storage":
+		reply([]pve.ClusterResource{{Type: "storage", Storage: "files", Node: "n", MaxDisk: 100 << 30, Status: "available"}, {Type: "storage", Storage: "data", Node: "n", MaxDisk: 100 << 30, Status: "available"}})
+	case p == "/nodes/n/dns":
+		reply(map[string]string{"dns1": "192.0.2.53", "dns2": "::1"})
+	case p == "/nodes/n/status":
+		reply(map[string]any{"rootfs": map[string]int64{"total": 100 << 30, "avail": 50 << 30}})
+	case p == "/nodes/n/storage/files/upload":
+		// While a browser sends a disk, no task ID is available for cleanup.
+		if f.fault == "cancel upload" {
+			m, err := f.h.Migration(r.Context(), f.id)
+			if err != nil || m.State != "uploading" || !m.Disks[0].Uploading || m.Disks[0].UploadTask != "" {
+				f.t.Error("missing browser upload intent", m, err)
+			} else {
+				_, err := f.h.MigrationAction(r.Context(), f.id, m.Revision, false)
+				var he *httpx.HTTPError
+				if !errors.As(err, &he) || he.Status != 409 {
+					f.t.Error("allowed cancellation during upload", err)
+				}
+			}
+			f.fault = ""
+		}
+		file, head, err := r.FormFile("filename")
+		if err != nil {
+			w.WriteHeader(400)
+			return
+		}
+		defer file.Close()
+		b, err := io.ReadAll(file)
+		if err != nil || string(b) != "disk" || !strings.HasPrefix(head.Filename, "pc-customer-"+f.id+"-") || r.FormValue("content") != "import" || f.uploads[head.Filename] {
+			f.t.Errorf("unexpected upload: %s", head.Filename)
+		}
+		f.uploads[head.Filename] = true
+		reply("UPID:n:1:2:3:imgcopy:files:u:")
+	case strings.HasPrefix(p, "/nodes/n/storage/files/content/import/pc-customer-") && r.Method == "DELETE":
+		name := strings.TrimPrefix(p, "/nodes/n/storage/files/content/import/")
+		if !f.uploads[name] {
+			f.t.Error("removed another file", name)
+		}
+		delete(f.uploads, name)
+		reply("UPID:n:1:2:3:imgdel:files:u:")
+	case strings.HasPrefix(p, "/nodes/n/storage/files/content/files:import/pc-customer-"):
+		reply(pve.StorageContent{Size: f.virtual})
 	case p == "/nodes/n/storage":
 		reply([]pve.NodeStorage{{Storage: "files", Type: f.storeType, Active: 1, Enabled: 1, Content: "iso,import", Shared: f.shared}, {Storage: "data", Active: 1, Enabled: 1, Content: "images", Shared: f.shared}})
 	case p == "/nodes/n/storage/files/content":
@@ -86,6 +136,10 @@ func (f *migrationFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.t.Error("not an import query")
 		}
 		var rows []any
+		for name := range f.uploads {
+			_, format, _ := strings.Cut(name, ".")
+			rows = append(rows, map[string]any{"volid": "files:import/" + name, "content": "import", "size": 4, "ctime": f.ctime, "format": format})
+		}
 		for _, ext := range []string{"raw", "vmdk", "qcow2"} {
 			rows = append(rows, map[string]any{"volid": "files:import/a." + ext, "content": "import", "size": 128, "ctime": f.ctime, "format": ext})
 		}
@@ -169,7 +223,7 @@ func (f *migrationFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		reply([]pve.SDNSubnet{sub})
 	case p == "/nodes":
-		nodes := []pve.Node{{Node: "n", Status: "online"}}
+		nodes := []pve.Node{{Node: "n", Status: "online", MaxCPU: 16, MaxMem: 32 << 30}}
 		if f.stagingDown {
 			nodes[0].Status = "offline"
 		}
@@ -203,7 +257,7 @@ func (f *migrationFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/access/permissions":
 		reply(map[string]any{r.Form.Get("path"): map[string]int{"VM.Audit": 1, "Sys.Audit": 1}})
 	case p == "/cluster/status":
-		nodes := []any{map[string]any{"type": "node", "name": "n", "online": 1}}
+		nodes := []any{map[string]any{"type": "node", "name": "n", "online": 1, "local": 1}}
 		if f.peer != nil {
 			nodes = append(nodes, map[string]any{"type": "node", "name": f.peer.Node, "online": 1})
 		}
@@ -268,7 +322,7 @@ func (f *migrationFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(403)
 			return
 		}
-		f.running = !f.delayStart
+		f.running = !f.delayStart && f.fault != "failed start"
 		if f.loseStart || f.delayStart {
 			w.WriteHeader(502)
 			return
@@ -450,6 +504,9 @@ func (f *migrationFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.command, f.consumed = args[1], false
 		var got, want map[string]any
 		input := map[string]any{"version": 1, "disks": len(m.Disks)}
+		if m.Customer != nil && len(f.uploads) != len(m.Disks) {
+			f.t.Error("discarded source files before repair")
+		}
 		if f.command == "inspect" {
 			f.inspections++
 		} else {
@@ -521,6 +578,10 @@ func (f *migrationFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				reply(pve.TaskStatus{Status: "running"})
 				return
 			}
+		}
+		if f.fault == "failed start" && f.starts != 0 && strings.Contains(p, ":qmstart:") {
+			reply(pve.TaskStatus{Status: "stopped", ExitStatus: "failed"})
+			return
 		}
 		if strings.Contains(p, ":qmconfig:") && !strings.Contains(p, "UPID:n:a:") {
 			if f.copyStatus == "unavailable" {
@@ -617,7 +678,7 @@ func TestMigrationJob(t *testing.T) {
 	step := func(t *testing.T) error {
 		t.Helper()
 		sql(t, `UPDATE durable_job SET next_at=now(),lease_until=now()-interval '1 second' WHERE id=$1 AND state IN ('pending','running')`, m.JobID)
-		j, err := jobs.ClaimKinds(ctx, migrationLease, []string{durablejobs.Migration})
+		j, err := jobs.ClaimKinds(ctx, migrationLease, []string{durablejobs.Migration, durablejobs.ServerImport})
 		if err != nil || j == nil || j.ID != m.JobID {
 			t.Fatalf("claim %s: %+v %v", m.State, j, err)
 		}
@@ -2173,6 +2234,312 @@ func TestMigrationJob(t *testing.T) {
 				t.Fatal(m)
 			}
 			bills(t, 0)
+		})
+	}
+	for _, scenario := range []string{"default start", "stopped", "dirty", "huge disk", "short upload", "timeout", "internal link", "mixed sources", "slow link", "refused move", "refused start", "failed start", "compute disabled", "delayed start", "lost copy reply", "disk quota"} {
+		t.Run("customer files "+scenario, func(t *testing.T) {
+			sql(t, `TRUNCATE "pvePublicIp", "pveMigration",durable_job,stop_after; DELETE FROM "cloudResource" WHERE doc->>'type'!='NETWORK'`)
+			h = newHandler(t)
+			h.SetServerFileKeys(fnTestKeys(t))
+			f = &migrationFake{t: t, h: h, avail: 50 << 30, virtual: 4 << 30, storeType: "dir", ctime: 1, uploads: map[string]bool{}}
+			config["storageProfiles"] = map[string]any{"ssd": map[string]any{"storages": map[string]any{"*": "data"}}}
+			config["importStorage"] = "files"
+			config["network"] = pgdoc.M{"blockedCidrs": []string{"203.0.113.0/24"}}
+			config["migration"] = map[string]any{"toolISO": "tools.iso", "toolISOSHA256": strings.Repeat("a", 64)}
+			if _, err := db.C("externalService").SetByID(ctx, "svc", pgdoc.M{"config": config}, nil); err != nil {
+				t.Fatal(err)
+			}
+			proj, err := h.svc.GetProjectByID(ctx, "p")
+			if err != nil {
+				t.Fatal(err)
+			}
+			es, err := h.esSvc.Get(ctx, "svc")
+			if err != nil {
+				t.Fatal(err)
+			}
+			customer := &user.User{Sub: "user"}
+			spec := map[string]any{"disks": []serverDisk{{Format: "qcow2", UploadBytes: 4}, {Format: "vmdk", UploadBytes: 4}}}
+			data := map[string]any{"name": "demo", "flavorId": "small", "networkIds": []string{"private"}, "import": spec}
+			if h.offersFileServers(ctx, es) {
+				t.Fatal("ISO alone enabled customer disks")
+			}
+			_, err = h.queueFileServer(ctx, customer, proj, es, data)
+			expectHTTP(t, err, 403)
+			setOffer := func(on bool) {
+				if _, err := db.C("externalService").SetByID(ctx, "svc", pgdoc.M{"config.migration.customerFiles": on}, nil); err != nil {
+					t.Fatal(err)
+				}
+				es, err = h.esSvc.Get(ctx, "svc")
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			setOffer(true)
+			es.Config["services"] = pgdoc.M{"compute": pgdoc.M{"region": false}}
+			if h.offersFileServers(ctx, es) {
+				t.Fatal("offered an unmetered server")
+			}
+			_, err = h.queueFileServer(ctx, customer, proj, es, data)
+			expectHTTP(t, err, 403)
+			delete(es.Config, "services")
+			f.fault = "checksum"
+			if h.offersFileServers(ctx, es) {
+				t.Fatal("offered import with wrong CD")
+			}
+			f.fault = ""
+			if !h.offersFileServers(ctx, es) {
+				t.Fatal("enabled location hidden")
+			}
+			if err := h.pveFlavors.Save(ctx, &pveflavor.Flavor{Slug: "gpu", GPUModel: "card", GPUCount: 1, VCPUs: 2, RAMMb: 2048, Active: true}); err != nil {
+				t.Fatal(err)
+			}
+			data["flavorId"] = "gpu"
+			_, err = h.queueFileServer(ctx, customer, proj, es, data)
+			expectHTTP(t, err, 400)
+			data["flavorId"] = "small"
+			f.otherVnet = true
+			_, err = h.queueFileServer(ctx, customer, proj, es, data)
+			expectHTTP(t, err, 400)
+			f.otherVnet = false
+			if scenario == "mixed sources" || scenario == "slow link" {
+				const link = "https://example.invalid/image?temporary=private"
+				spec["disks"] = []serverDisk{{Format: "qcow2", URL: link}, {Format: "vmdk", UploadBytes: 4}}
+				old, stall := openServerDisk, importStall
+				t.Cleanup(func() { openServerDisk, importStall = old, stall })
+				openServerDisk = func(ctx context.Context, raw string, blocked func(netip.Addr) bool) (*safeurl.Source, error) {
+					if raw != link || !blocked(netip.MustParseAddr("203.0.113.5")) {
+						t.Fatal("lost the link or provider exclusions")
+					}
+					if scenario == "slow link" {
+						importStall = 50 * time.Millisecond
+						reader, writer := io.Pipe()
+						context.AfterFunc(ctx, func() { writer.CloseWithError(ctx.Err()) })
+						return &safeurl.Source{Body: reader, Size: 4}, nil
+					}
+					return &safeurl.Source{Body: io.NopCloser(strings.NewReader("disk")), Size: 4}, nil
+				}
+			}
+			if scenario == "internal link" {
+				spec["disks"] = []serverDisk{{Format: "qcow2", URL: ts.URL + "/not-a-disk"}}
+			}
+			if scenario == "mixed sources" {
+				spec["firmware"] = "uefi"
+			}
+			if scenario == "stopped" {
+				spec["start"] = false
+			}
+			row, err := h.queueFileServer(ctx, customer, proj, es, data)
+			if err != nil || !row.PendingCreate() {
+				t.Fatal(row, err)
+			}
+			if _, err = h.queueFileServer(ctx, customer, proj, es, data); err == nil {
+				t.Fatal("server quota not held")
+			} else {
+				expectHTTP(t, err, 409)
+			}
+			rows, err := h.Migrations(ctx)
+			if err != nil || len(rows) != 1 {
+				t.Fatal(rows, err)
+			}
+			m = &rows[0]
+			f.id = m.ID
+			if other, err := h.ownedResource(ctx, row.ID, &Project{ID: "other"}); err != nil || other != nil {
+				t.Fatal("other project could read the pending server")
+			}
+			if _, err := h.CreateMigration(ctx, MigrationRequest{ServiceID: "svc", ProjectID: "p", Node: "n", Storage: "data", Disks: []string{m.Disks[0].Source}}); err == nil {
+				t.Fatal("customer files can be selected for another import")
+			} else {
+				expectHTTP(t, err, 400)
+			}
+			pending, err := h.pveQueuedServers(ctx, es)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if vms := pending(nil); len(vms) != 1 || vms[0].Node != "n" || vms[0].MaxCPU != 2 || vms[0].MaxMem != 4096<<20 {
+				t.Fatal("missing repair capacity", vms)
+			}
+			if old, err := jobs.ClaimKinds(ctx, migrationLease, []string{durablejobs.Migration}); err != nil || old != nil {
+				t.Fatal("old worker claimed file import", err)
+			}
+			setOffer(false) // Existing work must still finish.
+			bills(t, 0)
+			upload := func(p string, i int, b string) error {
+				return h.receiveServerDisk(ctx, p, row.ID, i, 4, strings.NewReader(b))
+			}
+			expectHTTP(t, upload("other", 0, "disk"), 404)
+			if scenario == "default start" {
+				ps, _ := h.pveFor(es)
+				ps.HolderLock = lock.New(db).Hold
+				release, err := ps.LockImportUpload(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				busy := upload("p", 0, "disk")
+				release()
+				expectHTTP(t, busy, 409)
+				if !reflect.DeepEqual(busy.(*httpx.HTTPError).Details, map[string]any{"reason": "upload_busy"}) {
+					t.Fatal("the client cannot tell that it may retry", busy)
+				}
+				if len(f.uploads) != 0 {
+					t.Fatal("overlapping uploads")
+				}
+				f.fault = "cancel upload"
+			}
+			switch scenario {
+			case "timeout":
+				name := strings.TrimPrefix(m.Disks[0].Source, "files:import/")
+				f.uploads[name] = true
+				expectHTTP(t, upload("p", 0, "disk"), 409)
+				if !f.uploads[name] {
+					t.Fatal("removed a pre-existing file")
+				}
+				delete(f.uploads, name)
+				m.CreatedAt = time.Now().Add(-20 * time.Hour)
+				if _, err = h.migrations.Replace(ctx, m.ID, m); err != nil {
+					t.Fatal(err)
+				}
+			case "huge disk":
+				f.virtual = 201 << 30
+				expectHTTP(t, upload("p", 0, "disk"), 409)
+			case "short upload":
+				expectHTTP(t, upload("p", 0, "di"), 409)
+			case "internal link": // fetched only by the worker
+			case "mixed sources", "slow link":
+				expectHTTP(t, upload("p", 0, "disk"), 404)
+				if err = upload("p", 1, "disk"); err != nil {
+					t.Fatal(err)
+				}
+				if len(f.uploads) != 1 {
+					t.Fatal("link was not left for the job")
+				}
+				var plain bool
+				if err = db.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM durable_job WHERE payload::text LIKE '%private%') OR EXISTS(SELECT 1 FROM "pveMigration" WHERE doc::text LIKE '%temporary=%')`).Scan(&plain); err != nil || plain {
+					t.Fatal("unsealed link", err)
+				}
+			case "disk quota":
+				if _, err = db.C("project").SetByID(ctx, "p", pgdoc.M{"quota.diskGb": 6}, nil); err != nil {
+					t.Fatal(err)
+				}
+				if err = upload("p", 0, "disk"); err != nil {
+					t.Fatal(err)
+				}
+				expectHTTP(t, upload("p", 1, "disk"), 409)
+			default:
+				for _, i := range []int{0, 0, 1} {
+					if err = upload("p", i, "disk"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if held, err := h.pveReserved(ctx, "p", "svc"); err != nil || held.Servers != 1 || held.DiskGb != 8 || held.RAMMb != 2048 || held.VCPUs != 2 {
+					t.Fatal(held, err)
+				}
+				if scenario == "dirty" {
+					f.fault = "dirty"
+				}
+			}
+			load(t)
+			switch scenario {
+			case "lost copy reply":
+				f.lost = true
+				advance(t, "attention")
+				if !m.unresolved() || !strings.Contains(m.Reason, "task ID") || f.deletes != 0 || f.starts != 0 {
+					t.Fatal(m)
+				}
+				row, err = h.cloud.FindByID(ctx, row.ID)
+				if err != nil || row == nil || !serverCreateFailedRow(row) {
+					t.Fatal(row, err)
+				}
+				fault := row.Data["server"].(map[string]any)["fault"].(map[string]any)
+				if !strings.Contains(strAny(fault["message"]), "contact support") {
+					t.Fatal("operator instructions on the customer row", fault)
+				}
+				bills(t, 0)
+				return
+			case "refused start":
+				f.refuseStart = true
+			case "failed start":
+				f.fault = scenario
+			case "compute disabled":
+				advance(t, "going-live")
+				if _, err := db.C("externalService").SetByID(ctx, "svc", pgdoc.M{"config.services": pgdoc.M{"compute": pgdoc.M{es.PVERegion(): false}}}, nil); err != nil {
+					t.Fatal(err)
+				}
+			case "delayed start":
+				advance(t, "going-live")
+				f.delayStart = true
+				for range 2 { // lost reply, then no task visible yet
+					if err := step(t); err != nil || m.State != "going-live" || !m.unresolved() || f.starts != 1 || f.deletes != 0 {
+						t.Fatal(m, err)
+					}
+				}
+				f.running = true // the original start takes effect
+			case "refused move":
+				f.moveStatus = http.StatusForbidden
+				advance(t, "going-live")
+				if err = step(t); err != nil || m.State != "going-live" || m.ServerID == "" || !f.running || m.Reason == "" {
+					t.Fatal(m, err)
+				}
+				bills(t, 0)
+				f.moveStatus = 0
+			}
+			if scenario == "default start" || scenario == "stopped" || scenario == "mixed sources" || scenario == "refused move" || scenario == "delayed start" {
+				advance(t, "live")
+				if m.ServerID != row.ID || f.running != (scenario != "stopped") || f.starts > 1 || f.moves != 1 || f.repairs != 1 || f.copies != 2 || m.Address.IP != m.Repair.Network.Address || !reflect.DeepEqual(m.Repair.Network.DNS, []string{"192.0.2.53"}) {
+					t.Fatal(m, f)
+				}
+				bills(t, 3)
+				saved, err := h.cloud.FindByID(ctx, row.ID)
+				if err != nil || saved.PendingCreate() || saved.PendingMigration != "" {
+					t.Fatal(saved, err)
+				}
+				w := httptest.NewRecorder()
+				h.pvePublicNetworkAction(w, httptest.NewRequest("POST", "/", nil), customer, proj, es, saved, "ATTACH_PUBLIC_NETWORK", nil)
+				if w.Code != 409 || !strings.Contains(w.Body.String(), "load balancer") {
+					t.Fatal(w.Code, w.Body.String())
+				}
+			} else {
+				advance(t, "cancelled")
+				wantStarts := 0
+				if scenario == "refused start" || scenario == "failed start" {
+					wantStarts = 1
+					if !strings.Contains(m.Reason, "did not start") {
+						t.Fatal(m.Reason)
+					}
+				}
+				if f.starts != wantStarts || f.moves != 0 || f.cfg != nil || m.ServerID != "" || m.Address != nil {
+					t.Fatal("failed import was handed over or not removed", m)
+				}
+				if ips, err := h.publicIPs.ForServer(ctx, "svc", "101"); err != nil || len(ips) != 0 {
+					t.Fatal(ips, err)
+				}
+				row, err = h.cloud.FindByID(ctx, row.ID)
+				if err != nil || row == nil || !serverCreateFailedRow(row) || m.Reason == "" {
+					t.Fatal(row, m, err)
+				}
+				fault, _ := row.Data["server"].(map[string]any)["fault"].(map[string]any)
+				if fault["message"] != m.Reason || strings.Contains(m.Reason, "Go live") || strings.Contains(m.Reason, "staged VM") {
+					t.Fatal("missing or operator-only reason", fault)
+				}
+				if scenario == "slow link" && m.Reason != errImportSourceSlow.Error() {
+					t.Fatal(m.Reason)
+				}
+				if scenario == "dirty" && !strings.Contains(m.Reason, "dirty") {
+					t.Fatal(m.Reason)
+				}
+				if scenario == "timeout" && m.Reason != errFileTimeout.Error() {
+					t.Fatal(m.Reason)
+				}
+				if scenario == "disk quota" && m.Reason != errFileQuota.Error() {
+					t.Fatal(m.Reason)
+				}
+				bills(t, 0)
+			}
+			if len(f.uploads) != 0 {
+				t.Fatal("leaked files", f.uploads)
+			}
+			if held, err := h.pveReserved(ctx, "p", "svc"); err != nil || held != (pveQuotaDemand{}) {
+				t.Fatal(held, err)
+			}
 		})
 	}
 }

@@ -1,6 +1,6 @@
 // TemplatesStep.tsx — step 5 of the Platform setup page. Done as soon as the provider has a published OS image,
 // however it got there (a site that built its templates with images/build.py sees no sub-steps). Otherwise it walks
-// the template update path of /admin/template-updates (docs/template-updates.md): the flag, the GitHub token, the
+// the template update path of /admin/template-updates (docs/template-updates.md): the flag, the optional GitHub token, the
 // smoke-test network, the imports, and one explicit click that publishes every template whose smoke test passed.
 import { useState } from "react"
 import { Link } from "react-router-dom"
@@ -19,7 +19,7 @@ import { useAdminGet } from "@/lib/hooks"
 import { integrationChanged } from "@/lib/integration-cache"
 import { type CatalogStatus } from "@/lib/useTemplateCatalog"
 import type { Placement, Status, TemplateState, Templates, VMLine } from "@/pages/system/TemplateUpdatesPage"
-import { STATE } from "@/pages/system/templateStates"
+import { skippedReason, STATE } from "@/pages/system/templateStates"
 import { CopyBlock, ErrorNote, LINK, StateBadge, StepCard } from "./common"
 import { errMsg, useClusterInfo, useInvalidateSetup, type SetupStep } from "./shared"
 
@@ -89,7 +89,8 @@ function TemplateSubSteps({ serviceId }: { serviceId: string }) {
   const invalidate = useInvalidateSetup()
   const status = useQuery({ queryKey: ["tu-status"], queryFn: () => apiFetch<Status>(`${BASE}/status`), retry: false })
   const flag = status.data?.vmUpdatesEnabled
-  const tokenOK = !!status.data?.configured && !status.data?.error
+  const tokenOK = !!status.data?.configured && !status.data.error
+  const anonymous = !!status.data && !status.data.configured && !status.data.integrationId && !status.data.error
   const templates = useQuery({
     queryKey: ["tu-templates"],
     queryFn: () => apiFetch<Templates>(`${BASE}/templates`),
@@ -123,7 +124,7 @@ function TemplateSubSteps({ serviceId }: { serviceId: string }) {
         ) : null}
       </SubStep>
 
-      <SubStep n={2} title="GitHub token" done={status.data ? tokenOK : undefined}>
+      <SubStep n={2} title="GitHub token (optional)" done={status.data ? tokenOK || anonymous : undefined}>
         {tokenOK ? (
           <p className="text-sm text-muted-foreground">Connected as {status.data?.login}.</p>
         ) : status.data ? (
@@ -134,8 +135,8 @@ function TemplateSubSteps({ serviceId }: { serviceId: string }) {
       <SmokeNetwork serviceId={serviceId} />
 
       <SubStep n={4} title="Import" done={templates.data ? mine.length > 0 : undefined}>
-        {flag && tokenOK ? <ImportForm serviceId={serviceId} onQueued={refresh} /> : (
-          <p className="text-sm text-muted-foreground">Needs template updates turned on and a GitHub token.</p>
+        {flag && (tokenOK || anonymous) ? <ImportForm serviceId={serviceId} onQueued={refresh} /> : (
+          <p className="text-sm text-muted-foreground">{flag ? "Check the saved GitHub integration before importing." : "Turn on template updates to import images."}</p>
         )}
         {templates.isLoading ? <Skeleton className="h-16" /> : <ImportedTable items={mine} />}
         <ErrorNote title="The imported templates could not be read" error={templates.error} />
@@ -178,8 +179,8 @@ function GitHubToken({ status, onSaved }: { status: Status; onSaved: () => void 
     <div className="grid gap-2 text-sm">
       {status.error ? <p className="text-destructive">The saved token does not work: {status.error}</p> : null}
       <p className="text-muted-foreground">
-        Image versions are listed through the GitHub Packages API, which has no anonymous access: a classic personal
-        access token with <code>read:packages</code>. It is checked with GitHub, stored encrypted and never shown again
+        Public VM images in the signed catalog need no GitHub token. For private images, built-in versions outside the
+        catalog or higher rate limits, use a classic token with <code>read:packages</code>. It is checked with GitHub, stored encrypted and never shown again
         (also under <Link to="/system/integrations" className="underline underline-offset-4">Integrations</Link>).
       </p>
       <div className="flex flex-wrap items-end gap-3">
@@ -257,7 +258,9 @@ function ImportForm({ serviceId, onQueued }: { serviceId: string; onQueued: () =
   const disc = useQuery({ queryKey: ["tu-discovery", 0], queryFn: () => apiFetch<{ vm: VMLine[] }>(BASE), retry: false })
   const catalog = useQuery({ queryKey: ["tu-catalog", 0], queryFn: () => apiFetch<CatalogStatus>(`${BASE}/catalog`), retry: false })
   const placement = useQuery({ queryKey: ["tu-placement", serviceId], queryFn: () => apiFetch<Placement>(`${BASE}/placement/${encodeURIComponent(serviceId)}`) })
-  const lines = (disc.data?.vm ?? []).filter((l) => l.variant === "os" && l.latest && !l.latestWithdrawn)
+  const images = (disc.data?.vm ?? []).filter((l) => l.variant === "os")
+  const lines = images.filter((l) => l.latest && !l.latestWithdrawn)
+  const unavailable = images.find((l) => !l.latest && l.skipped?.length)?.skipped?.[0].reason
   const newCatalog = (catalog.data?.entries ?? []).filter((e) => e.state === "new").length
   const nodeOpts = placement.data?.nodes ?? []
   const [picked, setPicked] = useState<string[]>([])
@@ -293,7 +296,7 @@ function ImportForm({ serviceId, onQueued }: { serviceId: string; onQueued: () =
             <span>{l.os}</span>
             <span className="font-mono text-xs text-muted-foreground">{l.latest!.tag} @{short(l.latest!.digest)}</span>
           </label>
-        )) : <p className="text-sm text-muted-foreground">No published OS image was found.</p>}
+        )) : <p className="text-sm text-muted-foreground">{unavailable ? skippedReason(unavailable) : "No published OS image was found."}</p>}
         {newCatalog > 0 && (
           <p className="text-sm text-muted-foreground">
             {newCatalog} catalog-only image{newCatalog > 1 ? "s" : ""} in the signed catalog:{" "}

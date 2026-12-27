@@ -1146,6 +1146,7 @@ func run() error {
 	// A server create on Proxmox answers 202 and builds in a durable job (cloud_server_job_pve.go), always on. At a stop
 	// the runner cancels its builds and returns once they did (within the shutdown grace, below); the next process
 	// resumes their jobs.
+	projectH.SetServerFileKeys(blobKeys)
 	if err := projectH.SetServerJobs(ctx, jobStore, pg); err != nil {
 		return fmt.Errorf("server create jobs: %w", err)
 	}
@@ -1475,7 +1476,7 @@ func run() error {
 				if err != nil {
 					return nil, err
 				}
-				gh, err := tuSvc.Client(ctx)
+				gh, err := tuSvc.VMClient(ctx)
 				if err != nil {
 					return nil, err
 				}
