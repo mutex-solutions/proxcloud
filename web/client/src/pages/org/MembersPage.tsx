@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react"
+import { useSearchParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
@@ -26,7 +27,9 @@ import { ApiError, apiFetch } from "@/lib/api"
 import { useAuth } from "@/lib/auth"
 import { fmtDateTime, roleLabel } from "@/lib/format"
 import { useProjectId, useProjects } from "@/lib/hooks"
-import { AccessTokens, type ProjectToken } from "./AccessTokens"
+import type { Organization, Project } from "@/lib/types"
+import { AccessTokens, type ProjectToken, type ServiceAccount } from "./AccessTokens"
+import { MemberTokens, ServiceAccounts } from "./ServiceAccounts"
 import { useOrg } from "./useOrg"
 
 type Member = { sub: string; firstName?: string; lastName?: string; email?: string; role?: string }
@@ -68,14 +71,52 @@ function CopyLink({ url }: { url: string }) {
   )
 }
 
-function memberName(m: { firstName?: string; lastName?: string }) {
-  return [m.firstName, m.lastName].filter(Boolean).join(" ") || "—"
+function memberName(m: { firstName?: string; lastName?: string }, fallback = "—") {
+  return [m.firstName, m.lastName].filter(Boolean).join(" ") || fallback
 }
 
 export default function MembersPage() {
   const pid = useProjectId()
   const sub = useAuth().user?.profile.sub
   const [tab, setTab] = useState("members")
+  const [search, setSearch] = useSearchParams()
+  const accountId = search.get("serviceAccount")
+  const chooseTab = (value: string) => {
+    setTab(value)
+    if (accountId) {
+      const next = new URLSearchParams(search)
+      next.delete("serviceAccount")
+      setSearch(next, { replace: true })
+    }
+  }
+  const { org, isLoading: orgLoading, error: orgError } = useOrg(pid)
+
+  const { data: members, isLoading, error } = useQuery({
+    queryKey: ["org-members", org?.id],
+    queryFn: () => apiFetch<Member[]>(`/organizations/${org?.id}/members`),
+    enabled: !!org?.id,
+  })
+
+  const { data: allProjects, error: projectsError } = useProjects()
+  const orgProjects = useMemo(() => (allProjects ?? []).filter((p) => p.organizationId === org?.id), [allProjects, org?.id])
+  const creators = useMemo(() => new Map(members?.map((m) => [m.sub, m.email || memberName(m, m.sub)])), [members])
+
+  // Organization permissions apply only to its own projects. Project owners also hold iam:manage.
+  const orgIAM = !orgError && org?.currentUserPermissions?.some((p) => p === "*" || p === "iam:*" || p === "iam:manage")
+  const managed = projectsError ? [] : (allProjects ?? []).filter((p) => sub && (
+    (orgIAM && p.organizationId === org?.id) || p.memberships?.some((m) => m.sub === sub && m.role === "OWNER")
+  ))
+  const canManage = managed.some((p) => p.id === pid)
+  const accounts = useQuery({
+    queryKey: ["service-accounts", pid, sub],
+    queryFn: () => apiFetch<ServiceAccount[]>(`/project/${pid}/service-accounts`),
+    enabled: canManage,
+    retry: false,
+    gcTime: 0,
+  })
+  const unavailable = accounts.error instanceof ApiError && [401, 403, 404].includes(accounts.error.status)
+  const visibleAccounts = canManage && !unavailable && accounts.data
+
   // Only a signed-in customer can list their tokens. Older APIs have no such route.
   const tokens = useQuery({
     queryKey: ["project-access-tokens", pid, sub],
@@ -87,11 +128,13 @@ export default function MembersPage() {
   const denied = tokens.error instanceof ApiError && [401, 403, 404].includes(tokens.error.status)
   const available = !denied && tokens.data
   return (
-    <Tabs value={available ? tab : "members"} onValueChange={setTab} className="gap-4">
-      {available && (
-        <TabsList variant="line" aria-label="Project access">
+    <Tabs value={visibleAccounts && (accountId || tab === "accounts") ? "accounts" : available && tab === "tokens" ? "tokens" : "members"}
+      onValueChange={chooseTab} className="gap-4">
+      {(available || visibleAccounts) && (
+        <TabsList variant="line" aria-label="Project access" className="max-w-full flex-wrap justify-start gap-y-3">
           <TabsTrigger value="members">Members</TabsTrigger>
-          <TabsTrigger value="tokens">Access tokens</TabsTrigger>
+          {available && <TabsTrigger value="tokens">Access tokens</TabsTrigger>}
+          {visibleAccounts && <TabsTrigger value="accounts">Service accounts</TabsTrigger>}
         </TabsList>
       )}
       {tokens.error && !denied && (
@@ -99,7 +142,21 @@ export default function MembersPage() {
           Could not load access tokens: {tokens.error.message} <Button variant="outline" size="sm" onClick={() => void tokens.refetch()}>Retry</Button>
         </p>
       )}
-      <TabsContent value="members"><Members /></TabsContent>
+      {canManage && accounts.error && !unavailable && (
+        <p role="alert" className="text-sm text-destructive-text">
+          Could not load service accounts: {accounts.error.message} <Button variant="outline" size="sm" onClick={() => void accounts.refetch()}>Retry</Button>
+        </p>
+      )}
+      <TabsContent value="members">
+        <Members key={`${pid}:${sub}`} org={org} members={members} isLoading={orgLoading || isLoading} err={orgError ?? error}
+          orgProjects={orgProjects} managed={unavailable ? managed.filter((p) => p.id !== pid) : managed} />
+      </TabsContent>
+      {visibleAccounts && (
+        <TabsContent value="accounts">
+          <ServiceAccounts key={`${pid}:${sub}`} pid={pid} accounts={visibleAccounts} creators={creators} refresh={() => void accounts.refetch()}
+            accountId={accountId} back={() => chooseTab("accounts")} />
+        </TabsContent>
+      )}
       {available && (
         <TabsContent value="tokens">
           <AccessTokens key={`${pid}:${sub}`} pid={pid} tokens={available} refresh={() => void tokens.refetch()} />
@@ -109,17 +166,12 @@ export default function MembersPage() {
   )
 }
 
-function Members() {
+function Members({ org, members, isLoading, err, orgProjects, managed }: {
+  org?: Organization; members?: Member[]; isLoading: boolean; err: Error | null; orgProjects: Project[]; managed: Project[]
+}) {
   const pid = useProjectId()
   const qc = useQueryClient()
-  const { org, isLoading: orgLoading, error: orgError } = useOrg(pid)
-
-  const { data: members, isLoading, error } = useQuery({
-    queryKey: ["org-members", org?.id],
-    queryFn: () => apiFetch<Member[]>(`/organizations/${org?.id}/members`),
-    enabled: !!org?.id,
-  })
-
+  const viewer = useAuth().user?.profile.sub
   // Role options = built-ins + this org's custom roles (GET /organizations/{id}/roles).
   const { data: roles } = useQuery({
     queryKey: ["org-roles", org?.id],
@@ -150,8 +202,6 @@ function Members() {
     enabled: !!org?.id,
     retry: false,
   })
-  const { data: allProjects } = useProjects()
-  const orgProjects = useMemo(() => (allProjects ?? []).filter((p) => p.organizationId === org?.id), [allProjects, org?.id])
   const projectNames = (ids?: string[] | null) =>
     ids == null ? "Every project" : ids.map((id) => orgProjects.find((p) => p.id === id)?.name ?? id).join(", ") || "None"
 
@@ -176,6 +226,12 @@ function Members() {
   const [pmRole, setPmRole] = useState("MEMBER")
   const [pmRemoving, setPmRemoving] = useState<ProjectMember | null>(null)
 
+  // Both the project owner flag and organization permissions can change when I give up a role.
+  const refreshAccess = (sub: string) => {
+    if (sub !== viewer) return
+    void qc.invalidateQueries({ queryKey: ["projects"] })
+    void qc.invalidateQueries({ queryKey: ["organizations"] })
+  }
   const invalidateOrg = () => void qc.invalidateQueries({ queryKey: ["org-members", org?.id] })
   const invalidateProject = () => void qc.invalidateQueries({ queryKey: ["project-members", pid] })
 
@@ -256,7 +312,8 @@ function Members() {
     // PUT /organizations/{id}/member/{sub}/role {role}.
     mutationFn: ({ sub, role }: { sub: string; role: string }) =>
       apiFetch(`/organizations/${org?.id}/member/${sub}/role`, { method: "PUT", body: { role } }),
-    onSuccess: () => {
+    onSuccess: (_, { sub }) => {
+      refreshAccess(sub)
       toast.success("Role updated")
       invalidateOrg()
     },
@@ -268,7 +325,8 @@ function Members() {
 
   const remove = useMutation({
     mutationFn: (sub: string) => apiFetch(`/organizations/${org?.id}/member/${sub}`, { method: "DELETE" }),
-    onSuccess: () => {
+    onSuccess: (_, sub) => {
+      refreshAccess(sub)
       toast.success("Member removed")
       setRemoving(null)
       invalidateOrg()
@@ -293,7 +351,8 @@ function Members() {
     // PUT /project/{id}/members/{sub}/role {role} — OWNER (project admin) or MEMBER.
     mutationFn: ({ sub, role }: { sub: string; role: string }) =>
       apiFetch(`/project/${pid}/members/${encodeURIComponent(sub)}/role`, { method: "PUT", body: { role } }),
-    onSuccess: () => {
+    onSuccess: (_, { sub }) => {
+      refreshAccess(sub)
       toast.success("Project role updated")
       invalidateProject()
     },
@@ -307,7 +366,8 @@ function Members() {
     // DELETE /project/{id}/members?sub=… (sub passed as a query param).
     mutationFn: (sub: string) =>
       apiFetch(`/project/${pid}/members?sub=${encodeURIComponent(sub)}`, { method: "DELETE" }),
-    onSuccess: () => {
+    onSuccess: (_, sub) => {
+      refreshAccess(sub)
       toast.success("Member removed from project")
       setPmRemoving(null)
       invalidateProject()
@@ -315,7 +375,6 @@ function Members() {
     onError: (e: Error) => toast.error(e.message),
   })
 
-  const err = (orgError ?? error) as Error | null
   // Org members not yet on this project — candidates for the project-member add.
   const projectSubs = new Set((projectMembers.data ?? []).map((m) => m.sub))
   const addCandidates = (members ?? []).filter((m) => !projectSubs.has(m.sub))
@@ -499,13 +558,13 @@ function Members() {
         }
       />
 
-      {!orgLoading && !isLoading && !err && !members?.length ? (
+      {!isLoading && !err && !members?.length ? (
         <EmptyState icon={Users} title="No members" hint="Invite teammates to collaborate on this project." />
       ) : (
         <DataTable
           columns={orgColumns}
           data={members}
-          isLoading={orgLoading || isLoading}
+          isLoading={isLoading}
           error={err}
           searchPlaceholder="Search members…"
           getRowId={(m) => m.sub}
@@ -830,13 +889,14 @@ function Members() {
       </Dialog>
 
       <Dialog open={!!removing} onOpenChange={(o) => !o && setRemoving(null)}>
-        <DialogContent>
+        <DialogContent className="max-h-[90dvh] grid-cols-1 overflow-y-auto wrap-anywhere">
           <DialogHeader>
             <DialogTitle>Remove member</DialogTitle>
             <DialogDescription>
               Remove {removing?.email ?? removing?.sub} from the organization? They lose access to its projects.
             </DialogDescription>
           </DialogHeader>
+          {removing && <MemberTokens projects={managed.filter((p) => org && p.organizationId === org.id)} sub={removing.sub} />}
           <DialogFooter>
             <Button variant="outline" onClick={() => setRemoving(null)}>
               Cancel
@@ -906,13 +966,14 @@ function Members() {
       </Dialog>
 
       <Dialog open={!!pmRemoving} onOpenChange={(o) => !o && setPmRemoving(null)}>
-        <DialogContent>
+        <DialogContent className="max-h-[90dvh] grid-cols-1 overflow-y-auto wrap-anywhere">
           <DialogHeader>
             <DialogTitle>Remove from project</DialogTitle>
             <DialogDescription>
               Remove {pmRemoving?.email ?? pmRemoving?.sub} from this project? They stay in the organization.
             </DialogDescription>
           </DialogHeader>
+          {pmRemoving && <MemberTokens projects={managed.filter((p) => p.id === pid)} sub={pmRemoving.sub} />}
           <DialogFooter>
             <Button variant="outline" onClick={() => setPmRemoving(null)}>
               Cancel
