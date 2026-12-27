@@ -118,7 +118,7 @@ export type ProjectService = {
   name?: string
   type?: string
   status?: string
-  // Kubernetes provider's location, even when it no longer offers new clusters.
+  // Location of a Kubernetes provider or a disabled sandbox provider with retained templates.
   location?: string
   // Managed-Kubernetes (kamaji) services only: curated cluster versions, plus an optional
   // admin allowlist of node-group flavor ids (present and non-empty only when configured).
@@ -392,8 +392,14 @@ export type RegistryToken = {
 }
 
 // Session-authenticated console defaults and limits, selected by the project location.
+type SandboxTemplateReason = { code: string; message: string }
 export type SandboxTemplateCapabilities = {
+  buildEnabled?: boolean
+  buildReason?: SandboxTemplateReason
+  snapshotCaptureEnabled?: boolean
+  snapshotCaptureReason?: SandboxTemplateReason
   importEnabled: boolean
+  importReason?: SandboxTemplateReason
   trustedWorkerAvailable?: boolean
   warmingEnabled: boolean
   runtime: { cpu: number; memoryGiB: number; maxCpu: number; maxMemoryGiB: number }

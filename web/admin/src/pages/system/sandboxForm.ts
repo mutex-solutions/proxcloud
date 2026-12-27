@@ -115,7 +115,27 @@ export const emptySandboxForm: SandboxFormState = {
   installationId: "",
 }
 
-type TemplateOffer = { image: string; cpu: number; memoryGiB: number; description?: string }
+export type TemplateOffer = { image: string; cpu: number; memoryGiB: number; description?: string }
+
+function templateLines(templates: Record<string, TemplateOffer>) {
+  return Object.entries(templates)
+    .map(([name, t]) => `${name}=${t.image} ${t.cpu ?? 1} ${t.memoryGiB ?? 1}${t.description ? " " + t.description : ""}`)
+    .join("\n")
+}
+
+// Append to the draft, not a re-render of it. Keep startup commands and other fields off the one-line form.
+export function withMissingTemplates(form: SandboxFormState, release: Record<string, TemplateOffer>) {
+  const current = form.templates.trim() ? parseTemplates(form.templates) : {}
+  if (!current) return form
+  const missing = Object.fromEntries(Object.entries(release).filter(([name]) => !Object.hasOwn(current, name)))
+  if (!Object.keys(missing).length) return form
+  const separator = form.templates && !form.templates.endsWith("\n") ? "\n" : ""
+  return {
+    ...form,
+    templates: form.templates + separator + templateLines(missing),
+    storedSandbox: { ...form.storedSandbox, templates: { ...form.storedSandbox.templates, ...missing } },
+  }
+}
 
 // parseTemplates reads `name=image cpu memoryGiB [description…]` lines; null when a line is malformed.
 export function parseTemplates(raw: string): Record<string, TemplateOffer> | null {
@@ -214,7 +234,14 @@ function compact(o: Record<string, number | undefined>) {
 function mergeTemplates(stored: Record<string, any> | undefined, parsed: Record<string, TemplateOffer>) {
   const out: Record<string, any> = {}
   for (const [name, t] of Object.entries(parsed)) {
-    const { description: _drop, ...keep } = (stored?.[name] ?? {}) as Record<string, any>
+    const old = stored?.[name]
+    // An untouched offer may omit CPU or memory, or have spaces at the ends of its description.
+    if (old && old.image === t.image && Number(old.cpu ?? 1) === t.cpu && Number(old.memoryGiB ?? 1) === t.memoryGiB &&
+      (String(old.description ?? "").trim() || undefined) === t.description) {
+      out[name] = old
+      continue
+    }
+    const { description: _drop, ...keep } = (old ?? {}) as Record<string, any>
     out[name] = { ...keep, ...t }
   }
   return out
@@ -293,9 +320,7 @@ export function sandboxFormFromService(svc: { name?: string; status?: string; co
   const q = (sb.projectQuota ?? {}) as Record<string, any>
   const fn = (sb.functions ?? {}) as Record<string, any>
   const s = (v: unknown) => (v === undefined || v === null ? "" : String(v))
-  const templates = Object.entries((sb.templates ?? {}) as Record<string, TemplateOffer>)
-    .map(([name, t]) => `${name}=${t.image} ${t.cpu ?? 1} ${t.memoryGiB ?? 1}${t.description ? " " + t.description : ""}`)
-    .join("\n")
+  const templates = templateLines(sb.templates ?? {})
   return {
     ...emptySandboxForm,
     name: svc.name ?? "",

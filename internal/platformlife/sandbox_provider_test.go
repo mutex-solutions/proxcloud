@@ -133,7 +133,7 @@ func TestSandboxRegistrationFollowsTheInstaller(t *testing.T) {
 	// The body is a provider the portal accepts, and reads as a shared one.
 	es := &externalservice.ExternalService{Config: body["config"].(map[string]any), Secret: body["secret"]}
 	cfg := es.SandboxConfig()
-	if !es.IsSandbox() || !cfg.Shared || !cfg.Envd || cfg.EgressMbps != 100 || cfg.Rotation.Enabled || len(cfg.Templates) != 4 {
+	if !es.IsSandbox() || !cfg.Shared || !cfg.Envd || cfg.EgressMbps != 100 || cfg.Rotation.Enabled || len(cfg.Templates) != 11 {
 		t.Fatalf("the portal reads %+v", cfg)
 	}
 	cfg.Kubeconfig = ""
@@ -160,10 +160,17 @@ func TestSandboxTemplatesArePinned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := keysOf(templates); !slices.Equal(got, []string{"base", "code-interpreter-v1", "mcp-gateway", "python"}) {
+	if got := keysOf(templates); !slices.Equal(got, []string{"amp", "base", "browser", "claude", "code-interpreter-v1", "codex", "gemini", "mcp-gateway", "node", "opencode", "python"}) {
 		t.Fatalf("templates %v", got)
 	}
-	if refs := sandboxPrepullRefs(); len(refs) != len(sandboxPrepull) {
+	for _, name := range []string{"browser", "node", "claude", "codex", "gemini", "opencode", "amp"} {
+		ref, err := sandboxPin(name)
+		offer := templates[name].(map[string]any)
+		if err != nil || offer["image"] != ref || offer["user"] != "user" || offer["workdir"] != "/home/user" {
+			t.Errorf("%s: %v, want %s (%v)", name, offer, ref, err)
+		}
+	}
+	if refs := sandboxPrepullRefs(); len(refs) != 2 || !slices.Equal(sandboxPrepull, []string{"base", "code-interpreter"}) {
 		t.Fatalf("prepull %v: an image of %v is not pinned", refs, sandboxPrepull)
 	}
 	if _, err := sandboxPin("no-such-image"); err == nil {
@@ -174,20 +181,23 @@ func TestSandboxTemplatesArePinned(t *testing.T) {
 // A sandbox provider never gets its status back from a run: after a Remove it stays disabled, where the two other
 // providers return to what they were.
 func TestAdoptProviderKeepsASandboxProviderDisabled(t *testing.T) {
+	kept := func() map[string]any {
+		return map[string]any{"browser": map[string]any{"image": "custom", "startCmd": "start", "cpu": 3}, "mine": map[string]any{"image": "x"}}
+	}
 	row := func(provider string) map[string]any {
 		return map[string]any{"_id": "svc-" + provider, "name": "Lab " + provider, "status": "DISABLED",
-			"config": map[string]any{"provider": provider, ProviderMarker: "pi-1", providerStatusBefore: "PUBLIC", "sandbox": map[string]any{"mode": SandboxShared, "domain": "old.example.org", "templates": map[string]any{"mine": map[string]any{"image": "x"}}}}}
+			"config": map[string]any{"provider": provider, ProviderMarker: "pi-1", providerStatusBefore: "PUBLIC", "sandbox": map[string]any{"mode": SandboxShared, "domain": "old.example.org", "templates": kept()}}}
 	}
 	body := func(provider string) map[string]any {
 		return map[string]any{"name": "Lab " + provider, "status": "DISABLED", "config": map[string]any{"provider": provider, ProviderMarker: "pi-1",
-			"sandbox": map[string]any{"mode": SandboxSeparate, "domain": "sbx.example.org", "templates": map[string]any{"base": map[string]any{"image": "y"}}}}}
+			"sandbox": map[string]any{"mode": SandboxSeparate, "domain": "sbx.example.org", "templates": map[string]any{"base": map[string]any{"image": "y"}, "browser": map[string]any{"image": "new"}}}}}
 	}
 	sbx, err := AdoptProvider([]map[string]any{row("sandbox")}, body("sandbox"))
 	if err != nil || sbx["status"] != "DISABLED" || dig(sbx, "config", providerStatusBefore) != nil {
 		t.Fatalf("the sandbox provider after a Remove: %v %v", sbx, err)
 	}
 	// What the operator owns is kept: the run's template list does not replace an edited one.
-	if dig(sbx, "config", "sandbox", "templates", "mine") == nil || dig(sbx, "config", "sandbox", "templates", "base") != nil {
+	if !reflect.DeepEqual(dig(sbx, "config", "sandbox", "templates"), kept()) {
 		t.Fatalf("an adopted sandbox row was rewritten: %v", sbx)
 	}
 	// What the settings own follows them: sandboxes switched off and built again with the other placement, or with

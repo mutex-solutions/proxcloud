@@ -26,7 +26,7 @@ export function SandboxTemplateBuildDialog({ pid, template, capabilities, onClos
   const [steps, setSteps] = useState([""])
   const [start, setStart] = useState("")
   const [ready, setReady] = useState("")
-  const valid = template.ready && templateNamePattern.test(name.trim()) && name.trim() !== template.name && !(template.aliases ?? []).includes(name.trim()) &&
+  const valid = capabilities.buildEnabled !== false && template.ready && templateNamePattern.test(name.trim()) && name.trim() !== template.name && !(template.aliases ?? []).includes(name.trim()) &&
     validSize(cpu, capabilities.runtime.maxCpu) && validSize(memory, capabilities.runtime.maxMemoryGiB) &&
     validSize(buildCpu, capabilities.build.maxCpu) && validSize(buildMemory, capabilities.build.maxMemoryGiB) && validSize(buildDisk, capabilities.build.maxDiskGiB) &&
     steps.length > 0 && steps.length <= 64 && steps.every((step) => !!step.trim() && validCommand(step)) && validCommand(start) && validCommand(ready)
@@ -53,7 +53,8 @@ export function SandboxTemplateBuildDialog({ pid, template, capabilities, onClos
           <DialogDescription>Create a new template from a ready project template. Imports stay immutable: a build always needs a different name. The server selects the ready base artifact. Closing this dialog does not stop an accepted build.</DialogDescription>
         </DialogHeader>
         <form className="grid gap-4" onSubmit={(e) => { e.preventDefault(); if (valid && !build.isPending) build.mutate() }}>
-          <fieldset className="grid gap-4" disabled={build.isPending || !template.ready}>
+          {capabilities.buildEnabled === false && <p role="status" className="text-sm text-muted-foreground">{capabilities.buildReason?.message}</p>}
+          <fieldset className="grid gap-4" disabled={build.isPending || !template.ready || capabilities.buildEnabled === false}>
             <div className="grid gap-2"><Label htmlFor="build-base">Base template</Label><Input id="build-base" value={template.name} readOnly /></div>
             <div className="grid gap-2"><Label htmlFor="build-name">New template name</Label><Input id="build-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={63} required /><p className="text-xs text-muted-foreground">1–63 lowercase letters, digits, dots, underscores or hyphens, starting with a letter or digit. Must differ from the base name and aliases.</p></div>
             <fieldset className="grid gap-3 border p-3">

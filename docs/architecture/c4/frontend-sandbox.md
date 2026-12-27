@@ -20,13 +20,15 @@ The ProxCloud client gains the recent sandbox template console capabilities with
 
 ## Data flow
 
-1. A project-scoped query loads the template list; a separate query loads runtime/build limits and import/warming availability. Capability failure disables operations that need those limits without hiding existing history.
+1. A project-scoped query loads the template list. The capabilities query reads the location's limits and a reason code and message for each unavailable action (build, import, named snapshot). The API uses the same checks when it refuses a request. The page groups identical messages. It uses attached E2B providers for history and capabilities, even when a disabled provider is no longer in the creation picker.
 2. A dialog is bound to the selected project and template. Reads and writes use the URL project, not body/header hints. Query keys include project and template/build identity.
 3. Import uses `apiFetch` directly rather than React Query mutation variables. Username/password never enter query/mutation caches. Only an allowlisted success DTO or a generic status-derived failure reaches UI state. Form teardown clears credentials.
 4. An accepted import invalidates the originally captured project's list even if its dialog closes or navigation changes project. Mounted checks prevent old completions from closing or notifying over a newer dialog. Builds also invalidate their captured project without changing a new dialog after teardown.
 5. An expanded diagnostics component polls active work and unfinished archive capture. Unmount on collapse/project switch stops that observer. Logs are plain React text with ANSI/OSC/control sequences stripped; no HTML execution surface exists.
 6. Prepare reports N/M image coverage with intent expiry. It is observational, not a reservation, readiness for 0/0 nodes, or a startup SLA. Before POST admits new intent, the mutation awaits exact-key query cancellation so a late pre-prepare GET cannot overwrite the accepted expiry and stop polling.
 7. A current permission-denied response is distinct from a transient capability failure. List/capability/coverage/diagnostic 403s close protected dialogs, clear form credentials by unmount, remove project-protected caches and disable further reads/writes until access is restored and the page is reloaded. Ordinary 500/503 failures keep permitted history readable.
+
+New console installations read the built-ins from `platformlife.SandboxTemplates`. The admin form reads the same catalog from `GET /admin/sandbox/templates` and appends missing names on request. The provider save checks `expectedSandboxTemplates` against the stored list and checks for changes again under the row lock. A stale draft returns 409 without writing.
 
 ## Security and lifecycle decisions
 

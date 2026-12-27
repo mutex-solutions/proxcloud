@@ -21,6 +21,18 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
+// The provider form appends only missing names. The usual provider save still checks the release gates.
+func (h *Handler) sandboxReleaseTemplates(w http.ResponseWriter, r *http.Request) {
+	if !h.require(w, r, externalServiceManagePerm) {
+		return
+	}
+	templates, err := platformlife.SandboxTemplates()
+	if httpx.WriteError(w, err) {
+		return
+	}
+	httpx.OK(w, templates)
+}
+
 // PlatformSandboxSite writes the sandbox settings of an installation on its Proxmox provider row, in one write:
 // config.network.sandboxCidrs (the one range), config.sandbox (the block the provider sync fences by) and, when the
 // run has it, secret.sandboxKubeconfig, sealed. A nil site.Config takes all three away again.
@@ -69,11 +81,19 @@ func (h *Handler) PlatformSandboxOff(ctx context.Context, installationID string,
 		}
 		for _, row := range rows {
 			cfg, _ := row["config"].(map[string]any)
-			if cfg[platformlife.ProviderMarker] != installationID || !platformlife.SandboxProviderOff(row, at) {
+			if cfg[platformlife.ProviderMarker] != installationID || cfg["provider"] != "sandbox" {
 				continue
 			}
+			// A provider save may have changed the catalog since ListRaw.
 			id, _ := row["_id"].(string)
-			if err := h.repo.ReplaceDoc(ctx, externalServiceCollection, id, row); err != nil {
+			var now pgdoc.M
+			if _, err := h.repo.c(externalServiceCollection).GetForUpdate(ctx, id, &now); err != nil {
+				return err
+			}
+			if cfg, _ := now["config"].(pgdoc.M); cfg[platformlife.ProviderMarker] != installationID || !platformlife.SandboxProviderOff(now, at) {
+				continue
+			}
+			if err := h.repo.ReplaceDoc(ctx, externalServiceCollection, id, now); err != nil {
 				return err
 			}
 			written = append(written, id)

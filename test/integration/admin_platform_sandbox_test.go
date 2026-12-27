@@ -184,12 +184,14 @@ func TestPlatformSandboxProviderRows(t *testing.T) {
 		t.Fatalf("register: %q %v", id, err)
 	}
 	sbx, err := esSvc.Get(ctx, id)
-	if err != nil || !sbx.IsSandbox() || !sbx.IsDisabled() || sbx.SandboxProxmoxServiceID() != "svc-pve" || !sbx.SandboxConfig().Shared || sbx.SandboxConfig().Kubeconfig != "portal-kubeconfig-one-0123456789" || len(sbx.SandboxConfig().Templates) != 4 {
+	if err != nil || !sbx.IsSandbox() || !sbx.IsDisabled() || sbx.SandboxProxmoxServiceID() != "svc-pve" || !sbx.SandboxConfig().Shared || sbx.SandboxConfig().Kubeconfig != "portal-kubeconfig-one-0123456789" || len(sbx.SandboxConfig().Templates) != 11 {
 		t.Fatalf("the registered sandbox provider: %+v %v", sbx, err)
 	}
 	row, _ := repo.FindDoc(ctx, "externalService", id)
 	row["name"] = "Sandboxes (renamed)"
-	row["config"].(map[string]any)["sandbox"].(map[string]any)["templates"] = map[string]any{"mine": map[string]any{"image": "registry.example/mine@sha256:1", "cpu": 1, "memoryGiB": 1}}
+	custom := map[string]any{"browser": map[string]any{"image": "mine", "cpu": 3, "memoryGiB": 4, "startCmd": "start", "description": "My browser  "}}
+	before, _ := json.Marshal(custom)
+	row["config"].(map[string]any)["sandbox"].(map[string]any)["templates"] = custom
 	if err := repo.ReplaceDoc(ctx, "externalService", id, row); err != nil {
 		t.Fatal(err)
 	}
@@ -197,6 +199,10 @@ func TestPlatformSandboxProviderRows(t *testing.T) {
 	sbx, _ = esSvc.Get(ctx, id)
 	if err != nil || again != id || sbx.Name != "Sandboxes (renamed)" || len(sbx.SandboxConfig().Templates) != 1 || sbx.SandboxConfig().Kubeconfig != "portal-kubeconfig-two-0123456789" || !sbx.IsDisabled() {
 		t.Fatalf("adopted: %q %v %+v", again, err, sbx)
+	}
+	after, _ := json.Marshal(sbx.Config["sandbox"].(map[string]any)["templates"])
+	if string(after) != string(before) {
+		t.Fatalf("templates changed on adoption: %s, want %s", after, before)
 	}
 	// A Remove disables the installation's rows; a new install gives the others their status back, never this one.
 	row, _ = repo.FindDoc(ctx, "externalService", id)

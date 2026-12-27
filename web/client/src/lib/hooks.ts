@@ -352,6 +352,11 @@ export function useImageGroups() {
   })
 }
 
+// Disabled providers have no creation offering, but still own their project templates.
+export function disabledSandboxProvider(services: ProjectService[] | undefined, at?: string) {
+  return services?.find((s) => s.sandboxE2B && s.status === "DISABLED" && (!at || !s.location || s.location === at))
+}
+
 export function useProjectServices(pid: string) {
   return useQuery({
     queryKey: ["project-services", pid],

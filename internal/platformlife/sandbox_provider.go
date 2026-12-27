@@ -82,8 +82,8 @@ func sandboxPin(name string) (string, error) {
 // E2B SDKs start by default. The others are pulled at their first start.
 var sandboxPrepull = []string{"base", "code-interpreter"}
 
-// SandboxTemplates are the templates of a sandbox provider a run registers: base and code-interpreter-v1, which the
-// E2B SDKs ask for, python and mcp-gateway, each with the image this release pins (docs/managed-sandbox.md 5.4, 9).
+// SandboxTemplates is the release catalog for new providers and the operator's add-missing action.
+// Desktop needs its own startup commands. The platform has no sandbox GPU group.
 func SandboxTemplates() (map[string]any, error) {
 	user := func(t map[string]any) map[string]any {
 		t["user"], t["workdir"] = "user", "/home/user"
@@ -95,6 +95,12 @@ func SandboxTemplates() (map[string]any, error) {
 			"startCmd": "/root/.jupyter/start-up.sh", "startAsRoot": true, "readyCmd": "curl -fsS localhost:49999/health"}),
 		"python":      map[string]any{"image": "python", "cpu": 1, "memoryGiB": 2, "description": "Python 3.12"},
 		"mcp-gateway": user(map[string]any{"image": "mcp-gateway", "cpu": 2, "memoryGiB": 4, "description": "MCP gateway", "startCmd": "mcp-gateway boot", "startAsRoot": true}),
+	}
+	for name, description := range map[string]string{
+		"browser": "Playwright with Chromium, Firefox and WebKit", "node": "Node.js 24",
+		"claude": "Claude Code", "codex": "Codex CLI", "gemini": "Gemini CLI", "opencode": "OpenCode", "amp": "Amp",
+	} {
+		out[name] = user(map[string]any{"image": name, "cpu": 1, "memoryGiB": 2, "description": description})
 	}
 	for name, t := range out {
 		ref, err := sandboxPin(t.(map[string]any)["image"].(string))

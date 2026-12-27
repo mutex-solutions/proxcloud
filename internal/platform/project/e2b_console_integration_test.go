@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -143,4 +145,219 @@ func TestConsolePortSessionManageIsolationAndAliases(t *testing.T) {
 	}
 	var data any
 	_ = json.Unmarshal(w.Body.Bytes(), &data)
+}
+
+func TestConsoleTemplatesAfterSwitchOff(t *testing.T) {
+	h, ctx, router := consoleSessionFixture(t)
+	sb := pgdoc.M{"envd": true, "domain": "sandbox.example.org", externalservice.SandboxOffSinceKey: time.Now().UTC().Format(time.RFC3339),
+		"templates": pgdoc.M{"base": pgdoc.M{"image": "alpine:3"}}, "limits": pgdoc.M{"maxCpu": 3}}
+	es := &externalservice.ExternalService{ID: "svc", Type: "CLOUD", Status: externalservice.StatusDisabled, Config: pgdoc.M{"provider": "sandbox", "sandbox": sb}}
+	if err := h.sbTemplates.DB().C("externalService").Upsert(ctx, es.ID, es); err != nil {
+		t.Fatal(err)
+	}
+	doc := &sandboxTemplateDoc{ID: "history", Name: "history", ProjectID: "p", ServiceID: es.ID,
+		Builds: []templateBuild{{BuildID: "done", Status: sandbox.BuildReady, Logs: []string{"saved"}}}}
+	if err := h.sbTemplates.Upsert(ctx, doc.ID, doc); err != nil {
+		t.Fatal(err)
+	}
+	h.sandboxFor = func(es *externalservice.ExternalService) (*sandbox.Service, error) {
+		t.Error("tried to open a cluster after switch-off")
+		return sandbox.New(es.SandboxConfig(), es.ID)
+	}
+	const base = "/project/p/sandbox-templates"
+	w := consoleSessionRequest(router, ctx, "owner-p", "GET", base, "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"buildID":"done"`) {
+		t.Errorf("history: %d %s", w.Code, w.Body)
+	}
+	const logs = base + "/history/builds/done/logs"
+	w = consoleSessionRequest(router, ctx, "owner-p", "GET", logs, "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"logs":["saved"]`) {
+		t.Errorf("stored logs: %d %s", w.Code, w.Body)
+	}
+	w = consoleSessionRequest(router, ctx, "owner-p", "GET", base+"/capabilities?serviceId=svc", "")
+	var caps struct{ Data consoleTemplateCapabilities }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &caps) != nil || caps.Data.Runtime.MaxCPU != 3 || caps.Data.BuildEnabled || caps.Data.ImportEnabled || caps.Data.SnapshotCaptureEnabled || caps.Data.WarmingEnabled || caps.Data.TrustedWorkerAvailable {
+		t.Errorf("capabilities: %d %s", w.Code, w.Body)
+	}
+	for _, reason := range []*templateReason{caps.Data.BuildReason, caps.Data.ImportReason, caps.Data.SnapshotCaptureReason} {
+		if reason == nil || reason.Code != "provider_disabled" || reason.Message != sandboxDisabledMessage {
+			t.Errorf("disabled reason: %+v", reason)
+		}
+	}
+	for _, path := range []string{base, base + "/capabilities", logs} {
+		if w := consoleSessionRequest(router, ctx, "reader", "GET", path, ""); w.Code != 403 {
+			t.Errorf("reader: %d %s", w.Code, w.Body)
+		}
+		if w := consoleSessionRequest(router, ctx, "owner-p", "GET", path+"?serviceId=unattached", ""); w.Code != 400 {
+			t.Errorf("unattached: %d %s", w.Code, w.Body)
+		}
+	}
+	if w := consoleSessionRequest(router, ctx, "owner-p", "POST", base+"/import", `{}`); w.Code != 503 || !strings.Contains(w.Body.String(), sandboxDisabledMessage) {
+		t.Errorf("import: %d %s", w.Code, w.Body)
+	}
+}
+
+type workerLookupFailure struct {
+	portImportAPI
+	err error
+}
+
+func (a *workerLookupFailure) GetSecretData(context.Context, string, string) (map[string][]byte, error) {
+	return nil, a.err
+}
+
+// Compare the session capabilities with the refusals an SDK actually gets. The fixture worker is on registry.example.org.
+func TestTemplateActionReasons(t *testing.T) {
+	h, ctx, router := consoleSessionFixture(t)
+	db := h.sbTemplates.DB()
+	h.sandboxGates = func(context.Context, *externalservice.ExternalService) []sandbox.Gate {
+		return []sandbox.Gate{{Name: "fixture", OK: true}}
+	}
+	phrases := map[string]string{
+		"provider_disabled": "no new work", "templates_off": "Built-in templates work",
+		"build_registry": "registry", "worker_permission": "check permissions", "worker_credential": "operator to check the provider credential",
+		"build_storage": "Build storage", "worker_unavailable": "Try again in a minute", "worker_config": "operator",
+		"import_policy": "import settings", "import_pins": "protect imported images", "snapshot_store": "Snapshot storage",
+	}
+	const registry = "registry.example.org/t"
+	storage := sandbox.BuildStorage{Endpoint: "storage", Bucket: "b", AccessKey: "a", SecretKey: "s"}
+	for _, tc := range []struct {
+		name, registry       string
+		storage              sandbox.BuildStorage
+		build, imp, snapshot string
+	}{
+		{"no registry", "", storage, "templates_off", "templates_off", "templates_off"},
+		{"disabled", registry, storage, "provider_disabled", "provider_disabled", "provider_disabled"},
+		{"no storage", registry, sandbox.BuildStorage{}, "build_storage", "", "build_storage"},
+		{"no endpoint", registry, sandbox.BuildStorage{Bucket: "b", AccessKey: "a"}, "build_storage", "", "build_storage"},
+		{"no bucket", registry, sandbox.BuildStorage{Endpoint: "storage", AccessKey: "a"}, "build_storage", "", "build_storage"},
+		{"no access", registry, sandbox.BuildStorage{Bucket: "b", Endpoint: "storage"}, "build_storage", "", "build_storage"},
+		{"no secret", registry, sandbox.BuildStorage{Bucket: "b", Endpoint: "storage", AccessKey: "a"}, "", "", "build_storage"},
+		{"wrong prefix", "registry.example.org/other", storage, "build_registry", "import_policy", "build_registry"},
+		{"worker pin", "other.example.org/t", storage, "", "worker_config", ""},
+		{"worker credential", registry, storage, "", "worker_credential", ""},
+		{"worker permission", registry, storage, "", "worker_permission", ""},
+		{"worker lookup", registry, storage, "", "worker_unavailable", ""},
+		{"policy", registry, storage, "", "import_policy", ""},
+		{"pins", registry, storage, "", "import_pins", ""},
+		{"snapshots", registry, storage, "", "", "snapshot_store"},
+		{"ready", registry, storage, "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			es := &externalservice.ExternalService{ID: "svc", Type: "CLOUD", Config: map[string]any{"provider": "sandbox"}}
+			cfg := sandbox.Config{Envd: true, Domain: "sandbox.example.org", TemplateRegistry: tc.registry, BuildStorage: tc.storage}
+			h.sbBuildPinsDB, h.sbPaused = db, db.C("sandbox_paused")
+			var api sandbox.K8sAPI = &portImportAPI{}
+			switch tc.name {
+			case "worker lookup":
+				api = &workerLookupFailure{err: context.DeadlineExceeded}
+			case "worker credential":
+				api = &workerLookupFailure{err: &kamajik8s.APIError{Status: http.StatusUnauthorized, Message: "private details"}}
+			case "worker permission":
+				api = &workerLookupFailure{err: &kamajik8s.APIError{Status: http.StatusForbidden, Message: "private details"}}
+			case "disabled":
+				es.Config["sandbox"] = pgdoc.M{"proxmoxServiceId": "compute", "envd": true, "domain": cfg.Domain}
+				es.Status = externalservice.StatusDisabled
+			case "pins":
+				h.sbBuildPinsDB = nil
+			case "snapshots":
+				h.sbPaused = nil
+			case "policy":
+				cfg.Import.SourceRepositories = map[string][]string{"invalid": {"source"}}
+			}
+			if err := db.C("externalService").Upsert(ctx, es.ID, es); err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "disabled" {
+				w := consoleSessionRequest(router, ctx, "owner-p", "GET", "/project/p/service", "")
+				var services struct {
+					Data []struct {
+						ID, Location, Status string
+						SandboxE2B           bool
+					}
+				}
+				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &services) != nil || len(services.Data) != 1 || services.Data[0].Location != "compute" || !services.Data[0].SandboxE2B || services.Data[0].Status != es.Status {
+					t.Errorf("disabled attachment: %d %s", w.Code, w.Body)
+				}
+			}
+			ss := sandbox.NewWithAPI(api, cfg, es.ID)
+			h.sandboxFor = func(*externalservice.ExternalService) (*sandbox.Service, error) { return ss, nil }
+			w := consoleSessionRequest(router, ctx, "owner-p", "GET", "/project/p/sandbox-templates/capabilities", "")
+			var caps struct{ Data map[string]json.RawMessage }
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &caps) != nil || strings.Contains(w.Body.String(), "private details") {
+				t.Fatal(w.Code, w.Body)
+			}
+			project := strings.Repeat("b", 24)
+			caller := &e2bCaller{proj: &Project{ID: project, Status: StatusEnabled}, es: es, ss: ss}
+			check := func(action, code, body string, handler http.HandlerFunc) {
+				t.Helper()
+				var reason struct{ Code, Message string }
+				raw := caps.Data[action+"Reason"]
+				if raw != nil && json.Unmarshal(raw, &reason) != nil {
+					t.Fatal(string(raw))
+				}
+				if reason.Code != code || !strings.Contains(reason.Message, phrases[code]) || (raw == nil) != (code == "") || string(caps.Data[action+"Enabled"]) != strconv.FormatBool(code == "") {
+					t.Errorf("%s: want reason %q, got %s with enabled=%s", action, code, raw, caps.Data[action+"Enabled"])
+					return
+				}
+				if code == "" {
+					return
+				}
+				req := httptest.NewRequest("POST", "/", strings.NewReader(body))
+				response := httptest.NewRecorder()
+				handler(response, req.WithContext(context.WithValue(ctx, e2bCtxKey{}, caller)))
+				var refusal struct{ Message string }
+				if response.Code != 503 || json.Unmarshal(response.Body.Bytes(), &refusal) != nil || refusal.Message != reason.Message {
+					t.Errorf("%s: want 503 %q, got %d %s", action, reason.Message, response.Code, response.Body)
+				}
+			}
+			check("build", tc.build, `{"name":"app"}`, h.e2bTemplateRequestLocked)
+			if tc.name == "wrong prefix" {
+				doc := &sandboxTemplateDoc{ID: "app", Name: "app", ProjectID: project, ServiceID: es.ID, Builds: []templateBuild{{BuildID: "pending", Status: sandbox.BuildWaiting}}}
+				if err := h.sbTemplates.Upsert(ctx, doc.ID, doc); err != nil {
+					t.Fatal(err)
+				}
+				check("build", tc.build, `{}`, func(w http.ResponseWriter, r *http.Request) {
+					h.e2bTemplateBuildLocked(w, consoleE2BRequest(r, caller, doc.ID, "pending", nil))
+				})
+			}
+			check("import", tc.imp, `{"name":"app","source":"`+tc.registry+`/`+project+`/0123456789abcdef0123@sha256:`+strings.Repeat("a", 64)+`"}`, h.e2bTemplateImport)
+			check("snapshotCapture", tc.snapshot, `{}`, h.e2bSnapshotCreate)
+		})
+	}
+}
+
+func TestTemplateCopyNeedsBothKeysButRunDoesNot(t *testing.T) {
+	h, ctx, _ := consoleSessionFixture(t)
+	h.sandboxGates = func(context.Context, *externalservice.ExternalService) []sandbox.Gate {
+		return []sandbox.Gate{{Name: "fixture", OK: true}}
+	}
+	cfg := sandbox.Config{TemplateRegistry: "registry.example.org/t", BuildStorage: sandbox.BuildStorage{Endpoint: "storage", Bucket: "b", AccessKey: "a"}}
+	api := &portImportAPI{pods: map[string]map[string]any{}}
+	ss := sandbox.NewWithAPI(api, cfg, "svc")
+	h.sandboxFor = func(*externalservice.ExternalService) (*sandbox.Service, error) { return ss, nil }
+	caller := &e2bCaller{proj: &Project{ID: "p", Status: StatusEnabled}, es: &externalservice.ExternalService{ID: "svc"}, ss: ss}
+	doc := &sandboxTemplateDoc{ID: "app", Name: "app", ProjectID: "p", ServiceID: "svc", UploadToken: "test", Builds: []templateBuild{{BuildID: "build", Status: sandbox.BuildWaiting}}}
+	if err := h.sbTemplates.Upsert(ctx, doc.ID, doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		handler http.HandlerFunc
+		body    string
+		status  int
+	}{
+		{"file URL", h.e2bTemplateFile, "", 503},
+		{"upload", h.e2bTemplateUpload, "", 503},
+		{"COPY", h.e2bTemplateBuild, `{"steps":[{"type":"COPY","args":["file","/file"],"filesHash":"file1234"}]}`, 503},
+		{"RUN", h.e2bTemplateBuild, `{"steps":[{"type":"RUN","args":["echo hi"]}]}`, 202},
+	} {
+		req := consoleE2BRequest(httptest.NewRequest("POST", "/?token=test", nil), caller, doc.ID, "build", []byte(tc.body))
+		chi.RouteContext(req.Context()).URLParams.Add("hash", "file1234")
+		w := httptest.NewRecorder()
+		tc.handler(w, req)
+		if w.Code != tc.status || (tc.status == 503 && !strings.Contains(w.Body.String(), buildStorageMissing.Message)) {
+			t.Errorf("%s: %d %s", tc.name, w.Code, w.Body)
+		}
+	}
 }

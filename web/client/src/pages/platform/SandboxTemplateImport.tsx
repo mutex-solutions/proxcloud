@@ -9,6 +9,8 @@ import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import type { SandboxTemplateActionResult, SandboxTemplateCapabilities } from "@/lib/types"
 import { sandboxTemplatePath, templateNamePattern, validCommand, validImageSource, validRegistryCredentials, validRuntimeUser, validSize, validWorkdir } from "./sandbox-template-utils"
 
+export const legacyImportReason = "Digest import is disabled or its trusted worker is unavailable at this location."
+
 export function SandboxTemplateImport({ pid, scope, capabilities, onClose, onCloseAutoFocus, onImported }: {
   pid: string; scope?: CloudScope; capabilities: SandboxTemplateCapabilities; onClose: () => void; onCloseAutoFocus?: (event: Event) => void; onImported: () => void
 }) {
@@ -109,7 +111,7 @@ export function SandboxTemplateImport({ pid, scope, capabilities, onClose, onClo
               <p className="text-xs text-muted-foreground">Sent only with this import request; not saved in browser storage. Cleared on close or success. Never put credentials in the image reference or commands.</p>
             </div>}
           </fieldset>
-          {!enabled && <p className="text-sm text-muted-foreground" role="status">Digest import is disabled or its trusted worker is unavailable at this location.</p>}
+          {!enabled && <p className="text-sm text-muted-foreground" role="status">{capabilities.importReason?.message ?? legacyImportReason}</p>}
           {error && <p className="text-sm text-destructive-text" role="alert">{error}</p>}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={close}>Cancel</Button>

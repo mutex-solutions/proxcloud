@@ -249,3 +249,39 @@ test("ready: the operator's certificate is stored first, then chosen; the key is
   expect(saves.at(-1)?.body.spec.sandbox.tls).toEqual({ mode: "secret" })
   await expectAccessible(page)
 })
+
+test("release templates append only missing names and preserve startup settings on save", async ({ page }) => {
+  await open(page, "sandboxready")
+  const existing = { image: "custom", startCmd: "run custom", readyCmd: "test -f /ready", description: "Custom base  " }
+  await page.evaluate(async (base) => {
+    const { db } = await import(/* @vite-ignore */ "/src/mocks/db.ts" as string)
+    db.services.find((s: { id: string }) => s.id === "svc-sandbox-01").config.sandbox.templates = { base }
+  }, existing)
+  await recordCalls(page)
+  await page.getByRole("link", { name: "lab Sandboxes" }).click()
+  const input = page.locator("#sb-templates")
+  const before = (await input.inputValue()) + "\nnode=my-node  3  4  Local node\n\n"
+  await input.fill(before)
+  const add = page.getByRole("button", { name: /Add this release's templates that are missing/i })
+  await add.click()
+  await expect(add).toBeDisabled()
+  const after = await input.inputValue()
+  expect(after.startsWith(before)).toBe(true)
+  expect(after.match(/^node=/gm)).toHaveLength(1)
+  expect(after.match(/^base=/gm)).toHaveLength(1)
+  expect(after).toContain("browser=")
+  const path = "/admin/service/svc-sandbox-01"
+  expect(await calls(page, "PUT", path)).toHaveLength(0)
+  await page.getByRole("button", { name: "Save", exact: true }).click()
+  await expect.poll(() => calls(page, "PUT", path)).toHaveLength(1)
+  const { body } = (await calls(page, "PUT", path))[0]
+  expect(body.expectedSandboxTemplates).toEqual({ base: existing })
+  const saved = body.config.sandbox.templates
+  expect(saved.base).toEqual(existing)
+  expect(saved.node).toEqual({ image: "my-node", cpu: 3, memoryGiB: 4, description: "Local node" })
+  expect(saved.browser).toMatchObject({ user: "user", workdir: "/home/user" })
+  expect(saved["code-interpreter-v1"]).toMatchObject({ startCmd: "start", readyCmd: "ready", startAsRoot: true })
+  await page.getByRole("button", { name: "Save", exact: true }).click()
+  await expect.poll(() => calls(page, "PUT", path)).toHaveLength(2)
+  expect((await calls(page, "PUT", path))[1].body.expectedSandboxTemplates).toEqual(saved)
+})
