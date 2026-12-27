@@ -1319,18 +1319,19 @@ SDK ──REST, X-API-Key──► proxcloud-api /e2b/*  (E2B_API_URL=https://<a
 
 ### 5.1 Keys
 
-A sandbox API key is `e2b_` and 40 hex digits. It belongs to one project and acts as the member who created it; every
+A member's sandbox API key is `e2b_` and 40 hex digits. It acts as the member who created it; every
 call checks again that this member may manage cloud resources in the project, so removing the member stops the key.
+A [service account key](api.md#project-service-accounts) starts with `e2b_sa_` and uses the account's level instead.
 Only its SHA-256 is stored (table `sandbox_api_keys`, the hash is the id): a database read never yields a usable key.
 The client console's Sandboxes > API keys tab, or `GET`/`POST`/`DELETE /api/v1/project/{id}/sandbox-api-keys[/{keyId}]`,
-lists (name, hint, created, last used), mints (the key is shown once) and revokes keys; a revoked key answers 401 at
-once. A PAT (`pk.sk`) is not accepted here: it reaches every project of its user (D8).
+lists (name, hint, created, last used), mints (the key is shown once) and revokes member-owned keys. A revoked key answers
+401 at once. A PAT (`pk.sk`) is not accepted here: it reaches every project of its user (D8).
 
 **A key, a custom template and a snapshot belong to one sandbox provider** (`serviceId`,
 `internal/platform/project/sandbox_location.go`), as sandboxes and functions do. On a site with one sandbox provider
 there is nothing to choose and nothing to see. For a project on several:
 
-- A key starts sandboxes, builds templates and lists on its own provider only. While that provider is `DISABLED`, whatever
+- A key can act only on its own provider, and only within its permissions. While that provider is `DISABLED`, whatever
   adds usage answers `503`, and reads and kills go on. Nothing moves to the other provider.
 - A request that makes a key, a sandbox (native API) or a function has to name the provider (`x-service-id` or
   `?serviceId=`), else it is a `400` with the ids to choose from. A `DISABLED` provider counts as one to choose from;

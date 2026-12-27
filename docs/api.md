@@ -1143,6 +1143,8 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     For [DigitalOcean](dns-providers.md#digitalocean) use `provider: "digitalocean"` and put a personal access token in
     `fields.token`. The portal uses it for certificates only. The `domain:read` and `domain:update` scopes let the token
     change DNS records on every domain in the team. Use the CNAME instead if offered. Tested against a fake API only.
+    For [deSEC](dns-providers.md#desec) use `provider: "desec"` and put an API token in `fields.token`. It is for
+    certificates only and has been tested against a fake API only. Limit the token to TXT writes at each exact challenge name.
   - `PUT .../dns-credentials/{credId}` with `name`, `fields` or both. A rename alone keeps the key. Send the full set
     of fields to replace it. This repeats the read and clears old write checks. The provider cannot change.
     Both POST and PUT still take a top-level `token` instead of `fields` for Cloudflare. Sending both is a `400`.

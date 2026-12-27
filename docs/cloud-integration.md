@@ -2122,7 +2122,8 @@ decided anew before each order and each value (`dnsnames/door.go`), and what the
   `dns_name` of the project `site`, of type A or AAAA, with the owner `server/<resource id>` or `lb/<resource id>`. The site writes it. No
   wildcard, no name below it, and no other way opens a name there, a token of a project for the whole domain neither.
 - **A DNS token of the project** at a [supported DNS provider](dns-providers.md): the portal adds and removes only its TXT value.
-  With deSEC, the public DNS delegation must match deSEC. Only Cloudflare supports connecting a zone for record editing.
+  When a token from DigitalOcean or deSEC covers the name, exactly one provider must match the public DNS delegation.
+  Only Cloudflare supports connecting a zone for record editing.
 
 Before an order starts, the portal proves again with a test record that the token of each zone at Cloudflare may still write there, unless it
 did within the last five minutes, and every hour for one that was refused. While it may not, no order starts and the page says why. This holds

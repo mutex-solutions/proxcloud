@@ -37,7 +37,7 @@ Your users create VMs, networks, Kubernetes clusters and databases themselves. Y
 
 | Area | What is there today |
 |---|---|
-| Compute | VMs from Debian and Ubuntu templates (CachyOS builds too, without runtime acceptance yet), flavors, project quotas, GPU flavors through Proxmox PCI resource mappings, optional [Ubuntu images with the NVIDIA driver](docs/template-updates.md#4a-images-with-the-nvidia-driver-from-v0190), server backups |
+| Compute | VMs from Debian and Ubuntu templates (CachyOS builds too, without runtime acceptance yet), flavors, project quotas, GPU flavors through Proxmox PCI resource mappings, optional [Ubuntu images with the NVIDIA driver](docs/template-updates.md#4a-images-with-the-nvidia-driver-from-v0190), optional [server creation from disk files](docs/api.md#servers-from-disk-files), server backups |
 | [Locations](docs/cloud-integration.md#several-proxmox-clusters) | Connect another Proxmox cluster, choose which projects can use it, and switch locations in the customer console |
 | [VM migration](docs/cloud-integration.md#move-a-vm-from-another-site) | Copy disk files into a stopped VM, optionally repair a Linux guest, then hand it to a project. ESXi import sources are beta and have not been tested with a real ESXi host |
 | Networking | Private networks per project, security groups, public IPs, load balancers (a high-availability pair of HAProxy appliances by default, or one VM with `ha: false`; TCP, HTTP, TLS and HTTPS listeners, and UDP on a pair only), [Project TLS certificates](docs/certificates.md) for server and Kubernetes public load balancers (uploaded, or issued and renewed by the portal when configured), DNS zones on your PowerDNS server or for domains that stay at [Cloudflare](docs/dns-providers.md) |
@@ -48,7 +48,7 @@ Your users create VMs, networks, Kubernetes clusters and databases themselves. Y
 | [Sandboxes](docs/managed-sandbox.md) | Short-lived containers for untrusted code under gVisor, with an [E2B-compatible API](docs/e2b-compat.md) and [built-in templates](docs/managed-sandbox.md#54-built-in-templates). Custom templates need a separate sandbox registry and configuration. Off by default |
 | [Functions](docs/managed-functions.md) | Your container image behind a stable internal HTTPS URL, run under gVisor. Off by default; read the limits [below](#before-you-go-live) |
 | Billing | Usage metering, price plans, invoices, credits, promo codes, Stripe and Airwallex card payments, bank transfer, [accuracy checks](docs/billing-accuracy.md) |
-| Identity | Bundled Keycloak or any OIDC provider, per-organization SSO, Google, Microsoft and GitHub sign-in through Keycloak (an enabled public Google provider can also have a portal sign-in button), and [access tokens scoped to one project](docs/auth.md#project-tokens) |
+| Identity | Bundled Keycloak or any OIDC provider, per-organization SSO, Google, Microsoft and GitHub sign-in through Keycloak (an enabled public Google provider can also have a portal sign-in button), and [project access tokens and service accounts](docs/auth.md#project-tokens) |
 | Interfaces | Customer console, operator console, REST API, admin API, MCP endpoint ([API overview](docs/api.md)) |
 
 Managed Kubernetes, databases, the container registry, sandboxes and functions are optional. The managed-service pages and the release notes say what ran on a lab; read them before you offer a service to customers.

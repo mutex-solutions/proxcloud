@@ -68,6 +68,11 @@ enabled bundle of pricing. Its `accessMode` is one of:
   both apply. With a nonempty list and the switch off, there is no public
   fallback, even if all assigned plans are missing, disabled or now public.
 
+On the billing profile's **Price plans** tab, use **Include public price plans** to control whether public
+rates add to assigned rates. Only enabled scoped plans can be assigned. See the
+[operator guide](../web/admin/src/docs/content/platform-admin/billing/price-plans.md#which-plans-charge-a-customer)
+for the effect of changing the switch or an assigned plan.
+
 A plan may be narrowed to specific external services via `serviceProviders`
 (match by `serviceId`); an empty list means "all services"
 (`PricePlan.IsServiceProviderScoped`).

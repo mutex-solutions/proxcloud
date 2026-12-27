@@ -30,7 +30,9 @@ Code: [`internal/templateupdates`](../internal/templateupdates), admin routes in
 Managed services use a short-lived anonymous pull token for each public package. The portal never
 lists GitHub Packages through the REST API anonymously. Without an integration it offers images only from the current
 verified catalog, including a verified last-good copy (§2a). Without one, refresh the catalog or
-configure the integration. A saved integration keeps its existing behavior, even if the token fails.
+configure the integration. Before queuing an install or upgrade without a token, Managed services checks the target
+release's pinned digests for images that still need importing. A saved integration keeps its existing behavior; a failing
+token does not trigger anonymous access.
 
 The catalog keeps up to five versions per image line. If a release pins a built-in image version
 outside that list (**409 `catalog_image_missing`**), save a classic GitHub token with `read:packages`

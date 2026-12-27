@@ -26,13 +26,15 @@ A service account belongs to one project. **It keeps working when its creator or
 1. Open **Organization → Members → Service accounts**. You need `iam:manage` in this project. Organization owners, organization admins and project owners have it.
 2. Select **New service account**, enter a name and choose the lowest level the job needs. Select **Create account**. This does not issue a token.
 3. Find the account and select **Tokens → New access token**. Choose a level both you and the account hold, set the expiry and copy the token as above. The secret appears only once.
-4. To stop one job, select **Revoke** beside its token. To stop every job using the account, open the account’s actions menu and select **Switch off**. This revokes all its tokens immediately. **Switch on** does not restore them. Issue new tokens before restarting jobs.
+4. To stop one job, select **Revoke** beside its token. To stop every job using the account, open the account’s actions menu and select **Switch off**. This revokes the account’s credentials. **Switch on** does not restore them. Issue new credentials before restarting jobs.
 
-Moving a project to another organization switches off its service accounts. Review them before switching them back on. **Delete** removes the account and revokes its tokens.
+Moving a project to another organization switches off its service accounts. Review them before switching them back on. **Delete** removes the account and revokes its credentials.
+
+Use the project API, not the **Tokens** dialog, to manage registry logins and sandbox API keys owned by the account. They stop working when the account is switched off or deleted, or when its project is moved or deleted. A registry pass already issued may last up to five minutes.
 
 ## When a member leaves
 
-When you remove a member from a project or organization, the dialog checks the service accounts you can manage. It links to each account where the member created a token that still works. Follow each link and check **Created by** on the tokens. Replace or revoke those tokens separately. If the check fails, you can still remove the member and review tokens afterward.
+When you remove a member from a project or organization, the dialog checks the service accounts you can manage. It links to accounts where the member issued credentials that still work. Check **Created by** for project access tokens. Use the project API to check `madeBy` for registry logins and sandbox keys. Replace or revoke those credentials separately. If the check fails, you can still remove the member and review tokens afterward.
 
 ## Replace or revoke a token
 

@@ -2652,7 +2652,7 @@ renders the cert-manager objects per mode, and the run reconciles the rest):
   namespace (deleted when leaving acme mode). The ACME account's contact email is required (`tls.acmeEmail`).
   `acme-http` is not offered: the gateway address is a private pool address, the chart has no port 80 listener and a
   LAN site has no public route. Use DNS-01 for a private address.
-- `issuer` (gateway chart 0.5.0 or newer): set `tls.issuerRef` to `{kind: ClusterIssuer, name: site}` or name an
+- `issuer` (on a platform release that pins gateway chart 0.5.0 or newer): set `tls.issuerRef` to `{kind: ClusterIssuer, name: site}` or name an
   `Issuer` in the gateway namespace (`platform-edge`). The chart requests `Certificate s3-gateway` but creates no
   Issuer. The operator manages the issuer, its credentials and any DNS-01 solver or webhook on the platform cluster.
   The portal and every client must trust the new chain. [Trust and switching](managed-object-storage.md#the-gateway-certificate).
@@ -2798,7 +2798,7 @@ when a Remove left that provider disabled: delete it under Cloud providers first
   token stored for the registry (`PUT …/store-acme-token` with `use: "registry"`), else the one of the S3 gateway. A token of
   the registry's own can be replaced, not taken away again. A token is stored for an installation that is saved. So on a first install leave the
   registry off and save, store the token, then switch the registry on and save again.
-- **With `issuer`** (registry chart 0.2.0 or newer) set `tls.issuerRef` to `{kind: ClusterIssuer, name: site}` or name
+- **With `issuer`** (on a platform release that pins registry chart 0.2.0 or newer) set `tls.issuerRef` to `{kind: ClusterIssuer, name: site}` or name
   an `Issuer` in `registry`. Choose an issuer on the platform cluster that issues publicly trusted certificates.
   On the first apply, do not create `registry` yourself: use a ClusterIssuer, or add the Issuer once the run creates
   the namespace. The run can wait for the certificate while you do this. The chart creates only the Certificate, not
@@ -2858,7 +2858,12 @@ when a Remove left that provider disabled: delete it under Cloud providers first
     that there is no public rate. Make a public plan under **Price plans** (a new one covers every provider), or, once the
     registry is registered, add its provider to `serviceProviders` with `PUT /admin/price-plan/{id}`.
 
-**Tag dates and cleanup.** Customers can still delete tags manually and Zot still reclaims space as described above. There is no lifecycle policy to set, no automatic tag deletion by policy and no push or last-pull dates exposed to customers. **Created** is the image's date from its config, when present, not the date the tag was pushed. The new front code can report pushes by tag and pulls by digest, and can refuse deletion of a tag that changed after a check, even if the same image was pushed again. The chart still uses the earlier front; the portal does not collect those activity reports. Upgrading requires no action and enables no new cleanup.
+**Tag dates and cleanup.** On a platform release that pins registry chart 0.2.0 or newer, the console shows **Pushed** and
+**Last pulled** when the registry reports activity. It shows when pull history began and labels older tags **First seen**
+when their push date is unknown. Without a recent report, **Created** is the image's date from its config, not the push date.
+The registry can refuse to delete a tag that changed after the portal checked it, even if the same image was pushed again.
+Customers can still delete tags manually. Zot still reclaims space as described above; customers cannot set lifecycle rules,
+and no policy deletes tags automatically.
 
 **Sandbox template images.** The new front code can serve `t/<project>/<template>`, count its bytes in the project's existing registry quota, and report the template portion separately. It refuses overwriting a template tag with a different digest; retrying the same digest does not need extra quota. This is not an alternative to the [separate sandbox registry](managed-sandbox.md#6-the-sandbox-registry-sb6a) on this release's installations. The token service reserves `t/`, does not issue template logins to workers, and ordinary registry logins cannot push there. Keep custom templates on their existing registry; there is no upgrade switch or data move to undo.
 

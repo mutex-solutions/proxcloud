@@ -6,11 +6,13 @@ Everything here lives under the **Compute** group in the sidebar.
 
 ## Launching and sizing
 
-Create a server from **Compute → Servers**. Each machine is a Proxmox VE virtual machine cloned from an **image** (the operating system to boot), sized by a **flavor** (vCPUs, RAM, optional GPU, and a default root-disk size), attached to one of your project's **networks**, given a **key pair** for SSH login (injected by cloud-init), and protected by one or more **security groups**. Pick a flavor that matches the workload, then set the root-disk size; it can't go below what the image needs. The flavor decides which storage the root disk lives on, and the root disk is deleted with the server. ProxCloud places the server on a host where that storage has room for the root disk; if no host has room, or the image can only be cloned on a host where the flavor's storage isn't available, the create is refused with the reason and nothing is created. Try another flavor or ask your operator. Add data disks after launch from **Storage → Volumes** (see [Block Volumes](/docs/guides/volumes)).
+Create a server from **Compute → Servers**. To start from a template, choose **From an image** where the form offers a choice. The machine is cloned from an **image** (the operating system to boot), sized by a **flavor** (vCPUs, RAM, optional GPU, and a default root-disk size), attached to one of your project's **networks**, given a **key pair** for SSH login (injected by cloud-init), and protected by one or more **security groups**. Pick a flavor that matches the workload, then set the root-disk size; it can't go below what the image needs. The flavor decides which storage the root disk lives on, and the root disk is deleted with the server. ProxCloud places the server on a host where that storage has room for the root disk; if no host has room, or the image can only be cloned on a host where the flavor's storage isn't available, the create is refused with the reason and nothing is created. Try another flavor or ask your operator. Add data disks after launch from **Storage → Volumes** (see [Block Volumes](/docs/guides/volumes)).
 
 **With a GPU** (from v0.19.0): if your operator offers images with the NVIDIA driver inside, a flavor with an NVIDIA GPU puts them first and picks one as long as you have not picked an image yourself. Any other image works too; the form then says that it has no driver. The driver is NVIDIA's software, and the form links NVIDIA's licence. The driver does not go with every card, which is checked when you press **Create server**. If yours is refused, nothing was made: the page says why and no longer offers these images for that GPU model. Flavors whose GPUs are only for the nodes of Kubernetes clusters are not listed here.
 
-To make a server reachable from the internet, attach a public IP on its **Network** tab (see [Public IP](#public-ip) below and [Networking](/docs/guides/networks)).
+To make a server created from an image reachable from the internet, attach a public IP on its **Network** tab (see [Public IP](#public-ip) below and [Networking](/docs/guides/networks)).
+
+If your operator enables disk imports for the location, choose **From a disk file** to create a Linux server. Upload or link up to 16 self-contained QCOW2 or VMDK files, with the boot disk first. Choose one private network without DHCP and keep the page open while uploading. The import repairs Linux networking and disables cloud-init. Use the original guest login and a load balancer for incoming public traffic. Clear **Start when ready** to receive a stopped server, especially if the source is still running.
 
 ## Power actions
 
@@ -57,7 +59,7 @@ The status you see on a server reflects the real state on the Proxmox VE cluster
 
 ## User data and metadata
 
-The create wizard takes cloud-init user data (a `#cloud-config` or a script) and any instance metadata the
+When you create a server from an image, the wizard takes cloud-init user data (a `#cloud-config` or a script) and any instance metadata the
 operator offers. Inside the server, read the metadata with `cloud-init query ds.meta_data.meta`.
 
 ## Set password
@@ -109,8 +111,9 @@ done. The **Protection** tab shows its state.
 
 ## Public IP
 
-On the server's **Network** tab, attach a public IP from a public network the project may use, then reboot:
-the guest brings the address up at boot, and it becomes the default route. Detach gives the address back.
+For a server created from an image, attach a public IP from the server's **Network** tab, then reboot.
+The guest brings the address up at boot, and it becomes the default route. Detach gives the address back.
+For a server created from disk files, use a load balancer instead.
 
 ## Servers with an NVIDIA driver inside
 

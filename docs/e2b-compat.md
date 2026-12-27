@@ -45,7 +45,7 @@ algorithm details below are historical and do not promise reachable managed rest
 | `https://<port>-<sandboxID>.<domain>` (envd on 49983, user ports) | the entry appliance and `sandbox-proxy` on the sandbox cluster, TLS with the sandbox domain's wildcard certificate (managed-sandbox.md §4) |
 | Firecracker microVM | gVisor pod (`runsc`, systrap) on the platform's sandbox cluster |
 | envd | the same envd, built unmodified from E2B's source, started by `sandbox-init` as PID 1 |
-| Team API key | **sandbox API key**: bound to one project, acts as the member who created it |
+| Team API key | **sandbox API key**: bound to one project and one sandbox provider, owned by a member or service account |
 
 Billing: the native sandbox price rules, per minute from the moment the sandbox is ready until it is killed or times
 out, rounded up to the minute with a one-minute minimum (E2B bills per second). The project's sandbox quota, the
@@ -72,12 +72,13 @@ it is a triage signal, not a guarantee. Details: [operator controls](managed-san
 
 ## API keys
 
-Create keys in the console (Sandboxes > API keys) or with the client API:
+Create member keys in the console (Sandboxes > API keys) or with the client API:
 `POST /api/v1/project/{id}/sandbox-api-keys {name?}` returns the key once; `GET` lists them (hint only); `DELETE
 …/{keyId}` revokes it at once. A key stops working when its creator loses the right to manage cloud resources in the
 project. Only the key's SHA-256 is stored. The key goes in `X-API-Key`, as the SDKs send it; `Authorization: Bearer
-e2b_…` works too. A personal API token (`pk.sk`) is refused: it is not tied to one project. Deleting the project deletes
-its keys.
+e2b_…` works too. Jobs can use a [service account key](api.md#project-service-accounts) instead. It uses the
+account's level and keeps working if the member who issued it leaves. A personal API token (`pk.sk`) is refused: it
+is not tied to one project. Deleting the project deletes its keys.
 
 A key belongs to one sandbox location too. In a project with several, the create of a key names the sandbox service
 (`x-service-id` or `?serviceId=`; without it `400`), and `serviceId` in the answer and in the list says where the key
@@ -85,7 +86,7 @@ is. `E2B_API_URL` is the same for all of them: the key decides where its sandbox
 `domain` in the answer to a create is that location's. While the location is switched off, what adds usage answers `503`;
 it never starts anywhere else ([managed-sandbox.md](managed-sandbox.md#51-keys)).
 
-Revoking a key (or removing its creator) does not touch sandboxes already started: each keeps its envd access token,
+Revoking a key or removing the member who owns it does not touch sandboxes already started: each keeps its envd access token,
 so a client that holds a sandbox's envd token keeps reaching it (commands, files) until the sandbox ends at its
 timeout, as on E2B. Kill those sandboxes to cut that access at once.
 
@@ -254,7 +255,7 @@ E2B's shape: `{"code": <http status>, "message": "…"}`.
 |---|---|
 | 400 | invalid input or a refused field (`volumeMounts`, invalid memory/configuration, `mcp` that is not an object, `network.rules`, …); those checks may precede capability admission |
 | 401 | missing, bad or revoked key |
-| 403 | the key's creator can no longer manage sandboxes in the project; billing profile suspended; sandboxes not enabled for the project; managed saved-lifecycle/AutoPause/AutoResume capability hold |
+| 403 | the member who owns the key can no longer manage sandboxes in the project; a service account key lacks permission for the operation; billing profile suspended; sandboxes not enabled for the project; managed saved-lifecycle/AutoPause/AutoResume capability hold |
 | 404 | unknown sandbox or template, a sandbox of another project, an endpoint that is not served |
 | 409 | the project is DISABLED or being deleted; a create whose GPU, CPU or memory request cannot fit the free capacity of any eligible sandbox node now (the message names the shortfall; see [managed-sandbox.md](managed-sandbox.md#31-the-native-api)) |
 | 429 | the project's sandbox quota |
