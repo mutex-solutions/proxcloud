@@ -18,6 +18,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/syncjob"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
@@ -67,6 +68,9 @@ func artifactPVE(t *testing.T, db *pgdoc.DB, site *standaloneSeeds) (*pve.Servic
 		reply(w, map[string]any{p: grants})
 	})
 	mux.HandleFunc("/api2/json/access/acl", func(w http.ResponseWriter, r *http.Request) { reply(w, []any{}) })
+	mux.HandleFunc("GET /api2/json/cluster/nextid", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, r.URL.Query().Get("vmid"))
+	})
 	mux.HandleFunc("/api2/json/cluster/resources", func(w http.ResponseWriter, r *http.Request) {
 		if site != nil && site.reused {
 			reply(w, []pve.ClusterResource{{VMID: 100, Node: "n1", Type: "qemu"}})
@@ -599,7 +603,7 @@ func TestSeedLockConnectionLossKeepsDurableFence(t *testing.T) {
 }
 
 func TestSeedAttachWriteAheadCrashBoundaries(t *testing.T) {
-	for _, failAt := range []string{"success", "upload", "attach", "upload-null", "attach-null", "other-vm", "disk-in-slot", "disk-in-each-slot", "only-the-cloud-init-slot", "disk-in-freed-slot"} {
+	for _, failAt := range []string{"success", "upload-refused", "attach", "upload-null", "attach-null", "other-vm", "disk-in-slot", "disk-in-each-slot", "only-the-cloud-init-slot", "disk-in-freed-slot"} {
 		t.Run(failAt, func(t *testing.T) {
 			ctx := context.Background()
 			db := freshPG(t)
@@ -631,8 +635,8 @@ func TestSeedAttachWriteAheadCrashBoundaries(t *testing.T) {
 				if err := db.C("pveSeedArtifact").Find(ctx, pgdoc.M{"volume": "iso:iso/" + h.Filename}, &rows); err != nil || len(rows) != 1 || !rows[0].MutationPending {
 					t.Error("upload before durable journal+mutation fence")
 				}
-				if failAt == "upload" {
-					http.Error(w, "refused", 403)
+				if failAt == "upload-refused" {
+					http.Error(w, "refused", http.StatusForbidden)
 					return
 				}
 				if failAt == "upload-null" {
@@ -716,7 +720,7 @@ func TestSeedAttachWriteAheadCrashBoundaries(t *testing.T) {
 				if rows[0].State != "attached" || rows[0].MutationPending {
 					t.Fatal("successful task not committed")
 				}
-			} else if rows[0].MutationPending != (failAt != "other-vm" && failAt != "disk-in-each-slot") {
+			} else if rows[0].MutationPending != (failAt != "upload-refused" && failAt != "other-vm" && failAt != "disk-in-each-slot") {
 				t.Fatal("an uncertain mutation, and only that, must require reconciliation")
 			}
 		})
@@ -802,6 +806,151 @@ func TestSeedAttachCrossNodeUploadWorker(t *testing.T) {
 	rows, err := svc.SeedArtifacts.ForSeed(ctx, "svc", "source")
 	if err != nil || len(rows) != 1 || rows[0].Volume != volume || rows[0].State != "attached" || rows[0].MutationPending {
 		t.Fatal("cross-node attachment not committed")
+	}
+}
+
+func TestReconcileInterruptedSeedUpload(t *testing.T) {
+	for _, tc := range []struct {
+		name, uuid, listLock, configLock             string
+		uploadStatus                                 int
+		noRecordedUUID, otherCluster                 bool
+		free, running, lostReply, refused, wantClear bool
+	}{
+		{name: "gone", free: true, wantClear: true},
+		{name: "replaced", uuid: "theirs", wantClear: true},
+		{name: "still alive on another node", uuid: "ours"},
+		{name: "no readable identity"},
+		{name: "no recorded identity", noRecordedUUID: true, uuid: "theirs"},
+		{name: "replacement locked in list", uuid: "theirs", listLock: "backup"},
+		{name: "replacement locked in config", uuid: "theirs", configLock: "backup"},
+		{name: "another cluster", otherCluster: true, free: true},
+		{name: "upload worker still running", free: true, running: true},
+		{name: "upload reply lost", free: true, lostReply: true},
+		{name: "upload outcome uncertain after 500", free: true, uploadStatus: http.StatusInternalServerError},
+		{name: "upload validation rejected", free: true, uploadStatus: http.StatusBadRequest, refused: true, wantClear: true},
+		{name: "upload unauthorized", free: true, uploadStatus: http.StatusUnauthorized, refused: true, wantClear: true},
+		{name: "upload forbidden", free: true, uploadStatus: http.StatusForbidden, refused: true, wantClear: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			db := freshPG(t)
+			var reconciling atomic.Bool
+			initialUUID := "ours"
+			if tc.noRecordedUUID {
+				initialUUID = ""
+			}
+			const upload = "UPID:n2:0:0:0:imgcopy::t:"
+			reply := func(w http.ResponseWriter, v any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /api2/json/cluster/status", func(w http.ResponseWriter, r *http.Request) {
+				cluster := "test"
+				if tc.otherCluster && reconciling.Load() {
+					cluster = "other"
+				}
+				reply(w, []map[string]any{{"type": "cluster", "name": cluster, "quorate": 1}, {"type": "node", "name": "n1", "nodeid": 1, "ip": "192.0.2.10"}, {"type": "node", "name": "n2", "nodeid": 2, "ip": "192.0.2.11"}})
+			})
+			mux.HandleFunc("GET /api2/json/cluster/nextid", func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("vmid") != "7" {
+					t.Error("did not check the journaled VM ID")
+				}
+				if tc.free {
+					reply(w, "7")
+				} else {
+					w.WriteHeader(http.StatusBadRequest)
+					fmt.Fprint(w, `{"errors":{"vmid":"VM 7 already exists"}}`)
+				}
+			})
+			mux.HandleFunc("GET /api2/json/cluster/resources", func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("type") == "node" {
+					reply(w, []pve.ClusterResource{{Type: "node", Node: "n2", Status: "online"}})
+					return
+				}
+				reply(w, []pve.ClusterResource{{Type: "qemu", VMID: 7, Node: "n2", Name: "same-name", Lock: tc.listLock}})
+			})
+			mux.HandleFunc("GET /api2/json/storage", func(w http.ResponseWriter, r *http.Request) {
+				reply(w, []map[string]any{{"storage": "iso", "type": "dir", "path": "/test"}})
+			})
+			mux.HandleFunc("GET /api2/json/nodes/n1/qemu/7/config", func(w http.ResponseWriter, r *http.Request) {
+				if reconciling.Load() {
+					t.Error("read the old VM node instead of the live one")
+				}
+				reply(w, pve.VMConfig{"name": "same-name", "smbios1": "uuid=" + initialUUID})
+			})
+			mux.HandleFunc("GET /api2/json/nodes/n2/qemu/7/config", func(w http.ResponseWriter, r *http.Request) {
+				reply(w, pve.VMConfig{"name": "same-name", "smbios1": "uuid=" + tc.uuid, "lock": tc.configLock})
+			})
+			mux.HandleFunc("POST /api2/json/nodes/n1/storage/iso/upload", func(w http.ResponseWriter, r *http.Request) {
+				if tc.uploadStatus != 0 {
+					w.WriteHeader(tc.uploadStatus)
+					fmt.Fprint(w, `{"errors":{"storage":"upload rejected"}}`)
+				} else if tc.lostReply {
+					reply(w, nil)
+				} else {
+					reply(w, upload)
+				}
+			})
+			mux.HandleFunc("GET /api2/json/nodes/n2/tasks/"+upload+"/status", func(w http.ResponseWriter, r *http.Request) {
+				if !reconciling.Load() {
+					http.Error(w, "status unavailable", http.StatusInternalServerError)
+				} else if tc.running {
+					reply(w, pve.TaskStatus{Status: "running"})
+				} else {
+					reply(w, pve.TaskStatus{Status: "stopped", ExitStatus: "copy failed"})
+				}
+			})
+			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("unexpected API request: %s %s", r.Method, r.URL.Path)
+				http.NotFound(w, r)
+			})
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+			svc, err := pve.NewService(pve.Config{APIURL: srv.URL, TokenID: "t", Secret: "s"}, "svc", "pc-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			svc.SeedArtifacts = pve.NewSeedArtifactRepo(db)
+			if _, err := svc.AttachSeedISO(ctx, "n1", 7, "iso", pve.Seed{MetaData: "instance-id: test"}, pve.SeedArtifact{VMUUID: initialUUID}); err == nil {
+				t.Fatal("upload unexpectedly finished")
+			}
+			if pending, err := svc.SeedArtifacts.ServerMutationUnknown(ctx, "svc", "7"); err != nil || pending == tc.refused {
+				t.Fatalf("after upload: pending=%v, want %v, err=%v", pending, !tc.refused, err)
+			}
+			reconciling.Store(true)
+			if err := svc.ReconcileSeedUploads(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if pending, err := svc.SeedArtifacts.ServerMutationUnknown(ctx, "svc", "7"); err != nil || pending == tc.wantClear {
+				t.Fatalf("after sync: pending=%v, want %v, err=%v", pending, !tc.wantClear, err)
+			}
+		})
+	}
+}
+
+func TestSyncJobReconcilesInterruptedSeedUpload(t *testing.T) {
+	ctx := t.Context()
+	db := freshPG(t)
+	svc, _, _, done := artifactPVE(t, db, nil)
+	defer done()
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": svc.ServiceID, "type": externalservice.TypeCloud, "config": pgdoc.M{"provider": "proxmox"}})
+	a, err := svc.SeedArtifacts.Prepare(ctx, svc.C, pve.SeedArtifact{
+		ServiceID: svc.ServiceID, Node: "n1", ServerID: "7",
+		MutationPending: true, UploadTask: "UPID:n1:0:0:0:imgcopy::t:",
+	}, "iso")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := svc.SeedArtifacts.ServerMutationUnknown(ctx, svc.ServiceID, "7"); err != nil || !pending {
+		t.Fatalf("before sync: pending=%v, want true, err=%v", pending, err)
+	}
+	es := externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("k"))
+	job := syncjob.New(project.NewRepo(db), es, cloud.NewRepo(db), nil).
+		WithProxmoxFactory(func(*externalservice.ExternalService) (*pve.Service, error) { return svc, nil })
+	if _, err := job.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var saved pve.SeedArtifact
+	if ok, err := db.C("pveSeedArtifact").Get(ctx, a.ID, &saved); err != nil || !ok || saved.MutationPending || saved.UploadTask != "" {
+		t.Fatalf("after sync: found=%v, pending=%v, task=%q, err=%v", ok, saved.MutationPending, saved.UploadTask, err)
 	}
 }
 

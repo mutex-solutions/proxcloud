@@ -234,18 +234,15 @@ func (s *Service) ImportImage(ctx context.Context, projectID string, req ImageIm
 	// VM as a server for as long as import-from runs (the config, name included, lands when the task ends).
 	o, made := CloneOpts{Name: imageBuildPrefix + req.Name, Storage: req.DiskStorage}, false
 	err = PastLeftVolumes(ctx, s.C, req.Node, 0, func() (CloneOpts, error) {
-		id, up, err := s.takeVMID(ctx, func(id int) (UPID, error) {
+		id, _, err := s.takeVMIDRetry(ctx, o, func(id int) (UPID, error) {
 			return s.C.CreateVM(ctx, req.Node, map[string]string{"vmid": strconv.Itoa(id), "pool": s.PoolFor(projectID), "name": o.Name})
 		})
-		if err == nil {
-			err = s.C.WaitTask(ctx, up)
-		}
 		o.NewID, made = id, err == nil
 		if err != nil {
 			return o, err
 		}
 		// The same shape as a pipeline template (images/build.py), without the NIC: every server gets its own on create.
-		up, err = s.C.SetVMConfig(ctx, req.Node, id, map[string]string{
+		up, err := s.C.SetVMConfig(ctx, req.Node, id, map[string]string{
 			"ostype": "l26", "cores": "2", "memory": "2048", "cpu": "host", "agent": "1",
 			"scsihw": "virtio-scsi-single", "serial0": "socket", "vga": "std", "tags": TagManaged, "boot": "order=scsi0",
 			"scsi0": fmt.Sprintf("%s:0,discard=on,import-from=%s", req.DiskStorage, volid),

@@ -37,6 +37,7 @@ type importCluster struct {
 	deletedAfterTask bool
 	onCreate         func()
 	onRootCheck      func()
+	take299          bool       // another VM takes the first selected ID
 	left             bool       // the lowest free number is 299, whose cloud-init drive is on the storage already
 	held299          bool       // VM 299 is there
 	deleted299       url.Values // the parameters it was destroyed with
@@ -109,7 +110,7 @@ func newImportCluster(t *testing.T) *importCluster {
 		},
 		"GET /api2/json/cluster/nextid": func(w http.ResponseWriter, r *http.Request) {
 			next := "300"
-			if b.left {
+			if b.left || b.take299 && !b.held299 {
 				next = cmp.Or(r.URL.Query().Get("vmid"), "299")
 			}
 			if b.held299 && r.URL.Query().Get("vmid") == "299" {
@@ -143,8 +144,15 @@ func newImportCluster(t *testing.T) *importCluster {
 		},
 		"POST /api2/json/nodes/pve1/qemu": func(w http.ResponseWriter, r *http.Request) {
 			_ = r.ParseForm()
+			if b.take299 && r.PostForm.Get("vmid") == "299" {
+				b.held299 = true
+				fmt.Fprint(w, `{"data":"UPID:pve1:0:0:0:qmcreate:299:u:"}`)
+				return
+			}
 			b.created, b.name = r.PostForm, r.PostForm.Get("name")
-			b.held299 = r.PostForm.Get("vmid") == "299"
+			if !b.take299 {
+				b.held299 = r.PostForm.Get("vmid") == "299"
+			}
 			if b.onCreate != nil {
 				b.onCreate()
 			}
@@ -172,6 +180,7 @@ func newImportCluster(t *testing.T) *importCluster {
 			}
 			fmt.Fprint(w, `{"data":{"status":"stopped","exitstatus":"OK"}}`)
 		},
+		"GET /api2/json/nodes/pve1/tasks/UPID:pve1:0:0:0:qmcreate:299:u:/status": say(`{"data":{"status":"stopped","exitstatus":"VM 299 already exists"}}`),
 		"GET /api2/json/nodes/pve1/tasks/" + bad + "/status": func(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprint(w, `{"data":{"status":"stopped","exitstatus":"secret internal detail"}}`)
 		},
@@ -224,6 +233,15 @@ func TestImportImage(t *testing.T) {
 	}
 	if !b.template || b.deletedVM || b.deletedVol == "" {
 		t.Fatalf("converted, kept, file dropped: %+v", b)
+	}
+}
+
+func TestImageImportTakesAFreshVMID(t *testing.T) {
+	b := newImportCluster(t)
+	b.take299 = true
+	id, _, err := b.s.ImportImage(t.Context(), "p1", goodImport())
+	if err != nil || id != 300 || !b.held299 || b.deleted299 != nil || b.deletedVM || !b.template {
+		t.Fatalf("image %d: %v, foreign VM held %v, deleted %v, template %v", id, err, b.held299, b.deleted299, b.template)
 	}
 }
 

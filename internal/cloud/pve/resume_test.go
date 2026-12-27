@@ -16,12 +16,12 @@ import (
 func TestResumedServer(t *testing.T) {
 	const vm = "/api2/json/nodes/pve1/qemu/500"
 	for _, c := range []struct {
-		name, tags, status string
-		nodeDown, refused  bool
-		want               string // "server", "none", "busy" or "unproven"
-		started            int
-		uuid               string // the VM's ("ours" when empty)
-		unrecorded         bool   // the run recorded no uuid, else "ours"
+		name, tags, status, lock, listLock string
+		nodeDown, refused                  bool
+		want                               string // "server", "none", "busy" or "unproven"
+		started                            int
+		uuid                               string // the VM's ("ours" when empty)
+		unrecorded                         bool   // the run recorded no uuid, else "ours"
 	}{
 		{name: "web-1", tags: TagManaged, status: "running", want: "server"},
 		{name: "web-1", tags: TagManaged, status: "stopped", want: "server", started: 1},
@@ -29,15 +29,17 @@ func TestResumedServer(t *testing.T) {
 		{name: "web-2", tags: TagManaged, status: "running", want: "none"},
 		{name: "web-1", tags: "", status: "running", want: "none"},
 		{name: "web-1", tags: TagManaged, status: "running", nodeDown: true, want: "busy"},
+		{name: "web-1", tags: TagManaged, status: "stopped", lock: "destroyed", want: "busy"},
+		{name: "web-1", tags: TagManaged, status: "running", listLock: "destroyed", want: "busy"},
 		{name: "web-1", tags: TagManaged, status: "stopped", unrecorded: true, want: "unproven"},
 		{name: "web-2", tags: TagManaged, status: "running", unrecorded: true, want: "none"},
 		{name: "web-1", tags: TagManaged, status: "running", unrecorded: true, nodeDown: true, want: "busy"},
 		{name: "web-1", tags: TagManaged, status: "stopped", uuid: "theirs", want: "none"},
 	} {
-		t.Run(fmt.Sprintf("%s %q %s down=%v refused=%v uuid=%s unrecorded=%v", c.name, c.tags, c.status, c.nodeDown, c.refused, c.uuid, c.unrecorded), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s %q %s down=%v refused=%v uuid=%s unrecorded=%v lock=%s listLock=%s", c.name, c.tags, c.status, c.nodeDown, c.refused, c.uuid, c.unrecorded, c.lock, c.listLock), func(t *testing.T) {
 			b := &buildCluster{name: c.name}
 			ps := b.service(t, fakeRoutes{
-				"GET " + vm + "/config":         say(fmt.Sprintf(`{"data":{"name":%q,"tags":%q,"smbios1":"uuid=%s"}}`, c.name, c.tags, cmp.Or(c.uuid, "ours"))),
+				"GET " + vm + "/config":         say(fmt.Sprintf(`{"data":{"name":%q,"tags":%q,"smbios1":"uuid=%s","lock":%q}}`, c.name, c.tags, cmp.Or(c.uuid, "ours"), c.lock)),
 				"GET " + vm + "/status/current": say(fmt.Sprintf(`{"data":{"status":%q,"name":%q}}`, c.status, c.name)),
 				"GET /api2/json/cluster/resources": func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Query().Get("type") == "node" {
@@ -48,7 +50,7 @@ func TestResumedServer(t *testing.T) {
 						fmt.Fprintf(w, `{"data":[{"type":"node","node":"pve1","status":%q}]}`, st)
 						return
 					}
-					fmt.Fprintf(w, `{"data":[{"id":"qemu/500","type":"qemu","vmid":500,"node":"pve1","pool":"tp-p1","name":%q}]}`, c.name)
+					fmt.Fprintf(w, `{"data":[{"id":"qemu/500","type":"qemu","vmid":500,"node":"pve1","pool":"tp-p1","name":%q,"lock":%q}]}`, c.name, c.listLock)
 				},
 			})
 			req := buildReq

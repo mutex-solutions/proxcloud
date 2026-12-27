@@ -37,11 +37,12 @@ type SeedArtifact struct {
 	State          string     `json:"state"`
 	NoRefsAt       *time.Time `json:"noRefsAt,omitempty"`
 	LastReason     string     `json:"lastReason,omitempty"`
-	// Unknown mutation outcomes cannot be reclaimed automatically: a delayed
-	// PVE worker might still attach/upload after an absence scan.
+	// A delayed PVE worker might still mutate the VM or file after an absence scan.
 	MutationPending bool `json:"mutationPending,omitempty"`
 	// A VM can come back under another number. Preserve its SMBIOS UUID for cleanup.
 	VMUUID string `json:"vmUuid,omitempty"`
+	// Only set while waiting for the original upload, never during attach or cleanup.
+	UploadTask UPID `json:"uploadTask,omitempty"`
 	// The file observed when the upload task completed, not just its reusable path.
 	ISOSize   int64  `json:"isoSize,omitempty"`
 	ISOCTime  int64  `json:"isoCTime,omitempty"`
@@ -242,6 +243,10 @@ func (r *SeedArtifactRepo) mutation(ctx context.Context, a *SeedArtifact, pendin
 	_, err := r.col.SetByID(ctx, a.ID, pgdoc.M{"mutationPending": pending}, nil)
 	return err
 }
+func (r *SeedArtifactRepo) uploadStarted(ctx context.Context, a *SeedArtifact, up UPID) error {
+	_, err := r.col.SetByID(ctx, a.ID, pgdoc.M{"uploadTask": up, "vmUuid": a.VMUUID}, nil)
+	return err
+}
 
 // Record what the store can verify later. Failure to list the upload costs cleanup
 // authority, not a working create or rebuild. Never adopt a file on a later scan.
@@ -255,7 +260,7 @@ func (r *SeedArtifactRepo) uploaded(ctx context.Context, c *Client, a *SeedArtif
 			slog.Warn("seed artifact: upload identity unavailable; operator inspection required", "artifact", a.ID, "storage", store, "err", err)
 		}
 	}
-	_, err := r.col.SetByID(ctx, a.ID, set, nil)
+	_, err := r.col.SetByID(ctx, a.ID, set, []string{"uploadTask"})
 	return err
 }
 
@@ -320,7 +325,7 @@ func (r *SeedArtifactRepo) Report(ctx context.Context, service string) (map[stri
 			emptied++
 		default:
 			// Internal evidence, not part of the operator response.
-			a.VMUUID, a.ISOSize, a.ISOCTime, a.ISOSHA256 = "", 0, 0, ""
+			a.VMUUID, a.UploadTask, a.ISOSize, a.ISOCTime, a.ISOSHA256 = "", "", 0, 0, ""
 			pending = append(pending, a)
 		}
 	}

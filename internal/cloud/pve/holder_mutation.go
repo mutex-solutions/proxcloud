@@ -55,6 +55,8 @@ func (s *Service) holderDelete(ctx context.Context, project string, vm *ClusterR
 	return s.holderTask(ctx, p, s.HolderBudgets.defaults().Config, func(q context.Context) (UPID, error) { return destroy(q, vm.Node, vm.VMID) })
 }
 func (s *Service) newFencedHolder(ctx context.Context, project, node, tags string) (*ClusterResource, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
 	ctx, release, err := s.beginHolders(ctx, project)
 	if err != nil {
 		return nil, err
@@ -63,7 +65,7 @@ func (s *Service) newFencedHolder(ctx context.Context, project, node, tags strin
 	identity, pool := "uuid="+uuid.NewString(), s.PoolFor(project)
 	// Name/tags still follow pool admission for narrow token rights. The UUID is
 	// in the FIRST create request and cannot be inferred from a blank config.
-	id, _, err := s.takeVMID(ctx, func(id int) (UPID, error) {
+	id, _, err := s.takeVMIDRetry(ctx, CloneOpts{Pool: pool}, func(id int) (UPID, error) {
 		p := holderProof{Kind: "create", Pool: pool, Source: holderVMIdentity{Node: node, VMID: id, UUID: identity}}
 		return "", s.holderTask(ctx, p, s.HolderBudgets.defaults().Config, func(q context.Context) (UPID, error) {
 			return s.C.CreateVM(q, node, map[string]string{"vmid": strconv.Itoa(id), "pool": pool, "smbios1": identity})

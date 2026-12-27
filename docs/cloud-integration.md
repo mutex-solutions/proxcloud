@@ -1631,9 +1631,10 @@ server behind (`internal/cloud/pve/building.go`):
   - `close (rename) atomic file '/etc/pve/nodes/<node>/qemu-server/<vmid>.conf' failed: File exists`: a VM on another
     node has it, as qemu-server before 9.2.16 says it.
 
-  Either way a create (and a rebuild's clone) asks for a fresh vmid and clones again, after a wait that doubles from
-  0.5 s up to 15 s, drawn between half and all of it so a burst of creates does not ask in step. The row stays in
-  `BUILD`. When the create's 15 minutes run out first, the row shows `ERROR`, with "The server is busy with another
+  A server create or rebuild clone, image clone, image import, or detached-volume holder retries with a fresh vmid
+  when Proxmox confirms the ID was taken. It leaves the other VM alone. The retry delay doubles from 0.5 s up to 15 s,
+  drawn between half and all of it so a burst of creates does not ask in step. The server row stays in `BUILD`.
+  When the create's 15 minutes run out first, the row shows `ERROR`, with "The server is busy with another
   operation. Try again in a moment" when a lock was the last answer. A clone's task that ends for any other reason
   (`clone failed: ...`, the template's lock) is not tried again, but for one: a volume that is there already
   ([below](#a-volume-left-under-a-free-vm-id)). The API logs one warning for each attempt that is made
