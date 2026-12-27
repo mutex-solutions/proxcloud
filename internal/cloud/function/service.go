@@ -131,10 +131,11 @@ func (s *Service) EnsureNamespace(ctx context.Context, projectID string, q sandb
 		case <-time.After(namespaceGonePoll):
 		}
 	}
-	if err := sandbox.EnsureTenantNamespace(ctx, s.api, s.cfg.Shared, s.serviceID, projectID, ns, sandbox.FunctionRole, map[string]string{LabelTenant: "true"}); err != nil {
+	scoped := s.cfg.UsesTenantRoleBindings()
+	if err := sandbox.EnsureTenantNamespace(ctx, s.api, scoped, s.serviceID, projectID, ns, sandbox.FunctionRole, map[string]string{LabelTenant: "true"}); err != nil {
 		return err
 	}
-	return sandbox.AfterBinding(ctx, s.cfg.Shared, func() error {
+	return sandbox.AfterBinding(ctx, scoped, func() error {
 		return s.api.ApplyResourceQuota(ctx, BuildQuota(s.cfg, s.serviceID, projectID, q))
 	})
 }
@@ -681,13 +682,11 @@ func (d Deployed) Marked(e *Exposure) bool {
 // ListAll returns every function Deployment of this service on the cluster, by function id: what
 // the platform's records are reconciled against (scale drift, Deployments without a record).
 //
-// A sandbox cluster of its own answers that in one call. On a shared cluster the portal's identity has no
-// cluster-wide read of Deployments (it would see every Deployment of the platform), so the list is made namespace
-// by namespace over this service's fn-* namespaces, where it is bound.
+// With legacy RBAC this takes one call. With tenant RoleBindings, list each bound fn-* namespace instead.
 // ponytail: one call per project namespace; a paged fan-out if a shared cluster ever holds hundreds of projects.
 func (s *Service) ListAll(ctx context.Context) (map[string]Deployed, error) {
 	var items []map[string]any
-	if !s.cfg.Shared {
+	if !s.cfg.UsesTenantRoleBindings() {
 		var err error
 		if items, err = s.api.ListCRsAllNamespaces(ctx, depGroup, depVersion, depPlural, s.serviceSelector()); err != nil {
 			return nil, err
