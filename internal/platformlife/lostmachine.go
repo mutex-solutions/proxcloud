@@ -33,7 +33,7 @@ const (
 // job's lock allows, so that a platform that does not answer holds nobody else up: the next pass comes after it.
 const lookLimit = 20 * time.Second
 
-// LostMachines is the maintenance job that looks for them.
+// LostMachines checks for lost system machines and, about once a minute, missed hosted control plane upgrades.
 type LostMachines struct {
 	Store interface {
 		List(ctx context.Context) ([]Installation, error)
@@ -44,9 +44,10 @@ type LostMachines struct {
 	OnChange func(in *Installation, node string, off bool)
 	Log      *slog.Logger
 
-	limit time.Duration // lookLimit when zero
-	mu    sync.Mutex
-	said  map[string]string // by installation: what the last pass logged, so that the same state is one line
+	limit            time.Duration // lookLimit when zero
+	mu               sync.Mutex
+	said             map[string]string // by installation: what the last pass logged, so that the same state is one line
+	lastVersionCheck time.Time
 }
 
 // Pass looks at every installed platform once, all at the same time (one Proxmox provider has one, so they are few).
@@ -56,6 +57,13 @@ func (l *LostMachines) Pass(ctx context.Context) {
 		l.Log.Warn("platform: lost machines not looked for", "err", err)
 		return
 	}
+	// Limit reads here, not writes: another replica can take the next pass.
+	l.mu.Lock()
+	checkVersions := time.Since(l.lastVersionCheck) >= time.Minute
+	if checkVersions {
+		l.lastVersionCheck = time.Now()
+	}
+	l.mu.Unlock()
 	var all sync.WaitGroup
 	for i := range list {
 		in := &list[i]
@@ -70,7 +78,7 @@ func (l *LostMachines) Pass(ctx context.Context) {
 			}()
 			ctx, cancel := context.WithTimeout(ctx, cmp.Or(l.limit, lookLimit))
 			defer cancel()
-			left, err := l.look(ctx, in)
+			left, err := l.look(ctx, in, checkVersions)
 			l.say(in.ID, left, err)
 		})
 	}
@@ -100,7 +108,7 @@ func (l *LostMachines) say(id string, left []string, err error) {
 	}
 }
 
-func (l *LostMachines) look(ctx context.Context, in *Installation) (left []string, err error) {
+func (l *LostMachines) look(ctx context.Context, in *Installation, checkVersions bool) (left []string, err error) {
 	sec, err := l.Store.Secrets(ctx, in.ID)
 	if err != nil || sec == nil {
 		return nil, err
@@ -129,6 +137,9 @@ func (l *LostMachines) look(ctx context.Context, in *Installation) (left []strin
 		if l.OnChange != nil {
 			l.OnChange(in, c.node, c.off)
 		}
+	}
+	if checkVersions && ctx.Err() == nil {
+		checkKamajiVersions(ctx, wl, l.Log.With("installation", in.ID))
 	}
 	return left, err
 }

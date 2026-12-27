@@ -896,6 +896,9 @@ func TestSandboxChartsTakeTheValues(t *testing.T) {
 	if len(kinds["KamajiControlPlane"]) != 1 || len(kinds["MachineDeployment"]) != 3 || len(kinds["KubeadmControlPlane"]) != 0 {
 		t.Fatalf("the separate cluster: %d KamajiControlPlanes, %d MachineDeployments", len(kinds["KamajiControlPlane"]), len(kinds["MachineDeployment"]))
 	}
+	if annotated(kinds["KamajiControlPlane"][0], kamajiVersionCheck) {
+		t.Fatal("the cluster chart must leave the live version check annotation to the portal")
+	}
 	for _, o := range kinds["ProxmoxMachineTemplate"] {
 		if s, _ := dig(o, "spec", "template", "spec").(map[string]any); s["pool"] != pve.SandboxPool {
 			t.Errorf("%s is in pool %v", str(o, "metadata", "name"), s["pool"])

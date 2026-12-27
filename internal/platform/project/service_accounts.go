@@ -3,6 +3,7 @@ package project
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -11,9 +12,11 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/registry"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -64,13 +67,30 @@ func (h *Handler) serviceAccountList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filter := pgdoc.M{"projectId": p.ID}
-	// Before removing a member, list the accounts for which they have seen a still-live token.
+	// Before removing a member, list the accounts for which they have seen a credential that has not expired.
 	if sub := r.URL.Query().Get("tokenMadeBy"); sub != "" {
-		ids, err := h.accessTokens.Distinct(r.Context(), "principal.id", pgdoc.M{"projectId": p.ID,
-			"principal.type": serviceAccountKind, "madeBy": sub, "expiresAt": pgdoc.M{"$gt": time.Now().UTC()}})
-		if err != nil {
-			h.fail(w, httpx.AccessUnchecked(err))
-			return
+		now := time.Now().UTC()
+		var ids []string
+		for _, query := range []struct {
+			store  *pgdoc.Store
+			field  string
+			filter pgdoc.M
+		}{
+			{h.accessTokens, "principal.id", pgdoc.M{"projectId": p.ID, "principal.type": serviceAccountKind, "expiresAt": pgdoc.M{"$gt": now}}},
+			{h.regTokens, "serviceAccountId", pgdoc.M{"projectId": p.ID, "kind": registry.KindServiceAccount,
+				"$or": []pgdoc.M{{"expiresAt": nil}, {"expiresAt": pgdoc.M{"$gt": now}}}}},
+			{h.sbKeys, "serviceAccountId", pgdoc.M{serviceSandboxProjectField: p.ID, "kind": serviceAccountKind}},
+		} {
+			if query.store == nil {
+				continue
+			}
+			query.filter["madeBy"] = sub
+			matches, err := query.store.Distinct(r.Context(), query.field, query.filter)
+			if err != nil {
+				h.fail(w, httpx.AccessUnchecked(err))
+				return
+			}
+			ids = append(ids, matches...)
 		}
 		filter["_id"] = pgdoc.M{"$in": ids}
 	}
@@ -166,7 +186,7 @@ func (h *Handler) serviceAccountUpdate(w http.ResponseWriter, r *http.Request) {
 			result.DisabledReason = ""
 		}
 		// A new organization must issue its own tokens. Never revive one on enable.
-		if _, err := h.accessTokens.DeleteMany(ctx, tokenPrincipal{serviceAccountKind, id}.tokens(p.ID)); err != nil {
+		if err := h.revokeAccountCredentials(ctx, p.ID, id); err != nil {
 			return err
 		}
 		result.Disabled = *req.Disabled
@@ -194,14 +214,125 @@ func (h *Handler) serviceAccountDelete(w http.ResponseWriter, r *http.Request) {
 		if !deleted {
 			return httpx.NotFound("Service account not found")
 		}
-		_, err = h.accessTokens.DeleteMany(ctx, tokenPrincipal{serviceAccountKind, id}.tokens(p.ID))
-		return err
+		return h.revokeAccountCredentials(ctx, p.ID, id)
 	})
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
 	httpx.OK(w, map[string]any{})
+}
+
+// activeLoginAccount checks the same owner for every registry pass or sandbox call.
+func (h *Handler) activeLoginAccount(ctx context.Context, p *Project, id string) (serviceAccount, error) {
+	if h.accessTokens == nil || p.Deleting() || id == "" {
+		return serviceAccount{}, nil
+	}
+	sa, err := h.getServiceAccount(ctx, p, id)
+	var he *httpx.HTTPError
+	if errors.As(err, &he) && he.Status == http.StatusNotFound {
+		return serviceAccount{}, nil
+	}
+	if err != nil || sa.ID != id || sa.Disabled || !sa.covers("read") {
+		return serviceAccount{}, err
+	}
+	return sa, nil
+}
+
+func (h *Handler) serviceLoginOwner(w http.ResponseWriter, r *http.Request) (*Project, *user.User, bool) {
+	p, u, ok := h.accessOwner(w, r, true)
+	if ok {
+		if _, err := h.getServiceAccount(r.Context(), p, chi.URLParam(r, "accountId")); err != nil {
+			h.fail(w, err)
+			return nil, nil, false
+		}
+	}
+	return p, u, ok
+}
+
+func (h *Handler) issueServiceLogin(r *http.Request, u *user.User, p *Project, store *pgdoc.Store, level string, issue func(context.Context) error) error {
+	if h.tokenMaxDays <= 0 {
+		return httpx.Forbidden("The operator has disabled new service account credentials.")
+	}
+	if err := store.Ensure(r.Context()); err != nil {
+		return err
+	}
+	return h.withAccessWrite(r, u, p, audit.ActionCreate, true, func(ctx context.Context, f rbac.Facts) error {
+		sa, err := h.getServiceAccount(ctx, p, chi.URLParam(r, "accountId"))
+		if err != nil {
+			return err
+		}
+		// Sandbox keys inherit the account's level, but never give out project API credentials.
+		if level == "" {
+			level = "read"
+			if sa.covers("manage") {
+				level = "manage"
+			}
+		}
+		if sa.Disabled || !sa.covers(level) {
+			return httpx.Forbidden("The service account is disabled or does not hold this level.")
+		}
+		if err := canGrantLevel(f, p, rbac.TokenPermissions(level)); err != nil {
+			return err
+		}
+		return issue(ctx)
+	})
+}
+
+func (h *Handler) revokeAccountCredentials(ctx context.Context, projectID, accountID string) error {
+	if _, err := h.accessTokens.DeleteMany(ctx, tokenPrincipal{serviceAccountKind, accountID}.tokens(projectID)); err != nil {
+		return err
+	}
+	_, err := revokeServiceLogins(ctx, h.accessTokens.DB(), projectID, accountID, true)
+	return err
+}
+
+// revokeServiceLogins joins the transaction that revokes access tokens. It never matches a member's credential.
+func revokeServiceLogins(ctx context.Context, db *pgdoc.DB, projectID, accountID string, keepRegistryUse bool) (int64, error) {
+	tx, err := db.Tx(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var revoked int64
+	for _, entry := range []struct{ table, kind, projectField string }{
+		{"registry_tokens", registry.KindServiceAccount, "projectId"},
+		{"sandbox_api_keys", serviceAccountKind, serviceSandboxProjectField},
+	} {
+		// The caller holds the project lock. If a table is not there yet, no login could have been issued.
+		var exists bool
+		if err := tx.QueryRow(ctx, "SELECT to_regclass($1) IS NOT NULL", entry.table).Scan(&exists); err != nil {
+			return 0, err
+		}
+		if !exists {
+			continue
+		}
+		filter := pgdoc.M{entry.projectField: projectID, "kind": entry.kind}
+		if accountID != "" {
+			filter["serviceAccountId"] = accountID
+		}
+		store := db.C(entry.table)
+		var registries []string
+		if keepRegistryUse && entry.table == "registry_tokens" {
+			registries, err = store.Distinct(ctx, "registryId", filter)
+			if err != nil {
+				return 0, err
+			}
+		}
+		n, err := store.DeleteMany(ctx, filter)
+		if err != nil {
+			return 0, err
+		}
+		// Lock token rows before markers, as in manual revocation.
+		if n > 0 {
+			for _, id := range registries {
+				if err := rememberRegistryUse(ctx, store, projectID, id); err != nil {
+					return 0, err
+				}
+			}
+		}
+		revoked += n
+	}
+	return revoked, nil
 }
 
 // DisableServiceAccounts joins the customer or operator move, after its project write took the row lock.
@@ -220,8 +351,12 @@ func DisableServiceAccounts(ctx context.Context, db *pgdoc.DB, projectID, source
 	if err != nil {
 		return err
 	}
+	logins, err := revokeServiceLogins(ctx, db, projectID, "", true)
+	if err != nil {
+		return err
+	}
 	ev.Action = audit.ActionUpdate
-	return auditProjectCredentials(ctx, db, ev, projectID, sourceOrg, "project_moved", disabled, revoked)
+	return auditProjectCredentials(ctx, db, ev, projectID, sourceOrg, "project_moved", disabled, revoked+logins)
 }
 
 // Keep the revocation in the organization that owned the credentials, in the same transaction.

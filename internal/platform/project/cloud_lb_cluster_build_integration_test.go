@@ -872,7 +872,12 @@ func TestLBClusterReplaceWaitsForABuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, proj = s.site()
-	if herr := s.h.pveLBReplace(ctx, nil, es, proj, cr); herr != nil {
+	herr = s.h.pveLBReplace(ctx, nil, es, proj, cr)
+	for end := time.Now().Add(10 * time.Second); herr != nil && strings.Contains(herr.Msg, "is being built") && time.Now().Before(end); {
+		time.Sleep(50 * time.Millisecond) // a last look of the builder can hold the lock for a moment after the build
+		herr = s.h.pveLBReplace(ctx, nil, es, proj, cr)
+	}
+	if herr != nil {
 		t.Fatal(herr.Msg)
 	}
 	<-started

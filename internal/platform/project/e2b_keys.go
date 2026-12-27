@@ -8,7 +8,7 @@ package project
 //	DELETE /api/v1/project/{id}/sandbox-api-keys/{keyId} revoke a key
 //
 // A key is bound to ONE project (E2B's keys are team-scoped and carry no project) and to one sandbox provider of it, and
-// acts as the member who created it, re-checked on every call. Only its SHA-256 is stored (sandbox_api_keys,
+// acts as its member or service account owner, re-checked on every call. Only its SHA-256 is stored (sandbox_api_keys,
 // _id = hash), so a database read never yields a usable key. The `e2b_` prefix keeps older SDK
 // releases, which validated the prefix, working.
 
@@ -18,6 +18,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -31,20 +32,29 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
-const sandboxKeyPrefix = "e2b_"
+const (
+	sandboxKeyPrefix = "e2b_"
+	// Older replicas only read e2b_ followed by exactly 40 characters. Keep the SDK's e2b_ prefix.
+	serviceSandboxKeyPrefix = "e2b_sa_"
+	// Older replicas list and revoke any row whose projectId matches, without looking at its kind.
+	serviceSandboxProjectField = "serviceProjectId"
+)
 
 // SetSandboxKeys wires the sandbox_api_keys collection (nil = the E2B API rejects every key).
 func (h *Handler) SetSandboxKeys(s *pgdoc.Store) { h.sbKeys = s }
 
 type sandboxKey struct {
-	ID         string     `json:"id"` // sha256(key), hex
-	ProjectID  string     `json:"projectId"`
-	ServiceID  string     `json:"serviceId,omitempty"` // the sandbox provider its sandboxes and templates are on
-	Sub        string     `json:"sub"`
-	Name       string     `json:"name"`
-	Hint       string     `json:"hint"` // e2b_1234…abcd
-	CreatedAt  *time.Time `json:"createdAt"`
-	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
+	ID               string     `json:"id"` // sha256(key), hex
+	ProjectID        string     `json:"projectId"`
+	ServiceID        string     `json:"serviceId,omitempty"` // the sandbox provider its sandboxes and templates are on
+	Sub              string     `json:"sub,omitempty"`
+	Kind             string     `json:"kind,omitempty"`
+	ServiceAccountID string     `json:"serviceAccountId,omitempty"`
+	MadeBy           string     `json:"madeBy,omitempty"`
+	Name             string     `json:"name"`
+	Hint             string     `json:"hint"` // e2b_1234…abcd
+	CreatedAt        *time.Time `json:"createdAt"`
+	LastUsedAt       *time.Time `json:"lastUsedAt,omitempty"`
 }
 
 func hashSandboxKey(key string) string {
@@ -53,16 +63,29 @@ func hashSandboxKey(key string) string {
 }
 
 func (h *Handler) lookupSandboxKey(ctx context.Context, key string) (*sandboxKey, error) {
-	if h.sbKeys == nil || !strings.HasPrefix(key, sandboxKeyPrefix) || len(key) != len(sandboxKeyPrefix)+40 {
+	serviceKey := strings.HasPrefix(key, serviceSandboxKeyPrefix) && len(key) == len(serviceSandboxKeyPrefix)+40
+	if h.sbKeys == nil || !serviceKey && (!strings.HasPrefix(key, sandboxKeyPrefix) || len(key) != len(sandboxKeyPrefix)+40) {
 		return nil, nil
 	}
-	var k sandboxKey
-	found, err := h.sbKeys.Get(ctx, hashSandboxKey(key), &k)
+	var row struct {
+		sandboxKey
+		ServiceProjectID string `json:"serviceProjectId"`
+	}
+	id := hashSandboxKey(key)
+	found, err := h.sbKeys.Get(ctx, id, &row)
 	if err != nil || !found {
 		return nil, err
 	}
-	k.ID = hashSandboxKey(key)
-	return &k, nil
+	if serviceKey {
+		if row.Kind != serviceAccountKind || row.ServiceAccountID == "" || row.Sub != "" || row.ServiceProjectID == "" {
+			return nil, nil
+		}
+		row.ProjectID = row.ServiceProjectID
+	} else if row.Kind != "" || row.ServiceAccountID != "" {
+		return nil, nil
+	}
+	row.ID = id
+	return &row.sandboxKey, nil
 }
 
 // touchLastUsed records the last use of a key or token, at most once a minute (best-effort, async). The row was just
@@ -90,6 +113,9 @@ func (h *Handler) sandboxKeyProject(w http.ResponseWriter, r *http.Request) (*Pr
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "sandbox API keys are not configured")
 		return nil, nil, false
 	}
+	if chi.URLParam(r, "accountId") != "" {
+		return h.serviceLoginOwner(w, r)
+	}
 	u, ok := h.principal(w, r)
 	if !ok {
 		return nil, nil, false
@@ -102,7 +128,7 @@ func (h *Handler) sandboxKeyProject(w http.ResponseWriter, r *http.Request) (*Pr
 }
 
 // sandboxKeyAudit emits a PROJECT event for a key create/revoke (never the key itself).
-func (h *Handler) sandboxKeyAudit(u *user.User, p *Project, action, keyID, name string) {
+func (h *Handler) sandboxKeyAudit(u *user.User, p *Project, action, keyID, name, accountID string) {
 	ev := projectEvent(u)
 	ev.EventContext = audit.ContextProject
 	ev.Action = action
@@ -112,8 +138,20 @@ func (h *Handler) sandboxKeyAudit(u *user.User, p *Project, action, keyID, name 
 	ev.OrganizationID = p.OrganizationID
 	ev.ProjectID = p.ID
 	ev.ResourceMetadata = map[string]any{"field": "sandboxApiKey", "keyId": keyID[:min(12, len(keyID))], "name": name}
+	if accountID != "" {
+		ev.ResourceMetadata["serviceAccountId"] = accountID
+	}
 	ev.Outcome = audit.OutcomeSuccess
 	h.audit.LogAsync(ev)
+}
+
+func sandboxKeyOwner(filter pgdoc.M, projectID, accountID string) {
+	if accountID == "" {
+		filter["projectId"], filter["kind"] = projectID, nil // Unmarked keys are owned by a member.
+	} else {
+		delete(filter, "projectId")
+		filter[serviceSandboxProjectField], filter["kind"], filter["serviceAccountId"] = projectID, serviceAccountKind, accountID
+	}
 }
 
 func (h *Handler) sandboxKeyList(w http.ResponseWriter, r *http.Request) {
@@ -126,6 +164,8 @@ func (h *Handler) sandboxKeyList(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
+	accountID := chi.URLParam(r, "accountId")
+	sandboxKeyOwner(of, p.ID, accountID)
 	var keys []sandboxKey
 	if err := h.sbKeys.Find(r.Context(), of, &keys, pgdoc.Sort(pgdoc.DescK("createdAt", pgdoc.KTime))); err != nil {
 		h.fail(w, err)
@@ -133,6 +173,11 @@ func (h *Handler) sandboxKeyList(w http.ResponseWriter, r *http.Request) {
 	}
 	if keys == nil {
 		keys = []sandboxKey{}
+	}
+	if accountID != "" {
+		for i := range keys {
+			keys[i].ProjectID = p.ID
+		}
 	}
 	httpx.OK(w, keys)
 }
@@ -145,40 +190,72 @@ func (h *Handler) sandboxKeyCreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name string `json:"name"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	accountID := chi.URLParam(r, "accountId")
+	dec := json.NewDecoder(r.Body)
+	if accountID == "" {
+		_ = dec.Decode(&req)
+	} else {
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != io.EOF && (err != nil || dec.Decode(new(any)) != io.EOF) {
+			h.fail(w, httpx.BadRequest("Expected {name?}."))
+			return
+		}
+	}
 	req.Name = strings.TrimSpace(req.Name)
 	if len(req.Name) > 100 {
 		h.fail(w, httpx.BadRequest("name must be at most 100 characters"))
 		return
 	}
-	svcID, err := h.sandboxPlace(r, p, "sandboxes", nil)
-	if err != nil {
-		h.fail(w, err)
-		return
+	prefix := sandboxKeyPrefix
+	if accountID != "" {
+		prefix = serviceSandboxKeyPrefix
 	}
 	b := make([]byte, 20)
 	if _, err := rand.Read(b); err != nil {
 		h.fail(w, err)
 		return
 	}
-	key := sandboxKeyPrefix + hex.EncodeToString(b)
+	key := prefix + hex.EncodeToString(b)
 	now := time.Now().UTC()
 	id := hashSandboxKey(key)
-	doc := pgdoc.M{
-		"_id": id, "projectId": p.ID, "sub": u.Sub, "name": req.Name,
-		"hint": key[:8] + "…" + key[len(key)-4:], "createdAt": now,
+	hint := key[:len(prefix)+4] + "…" + key[len(key)-4:]
+	out := map[string]any{"id": id, "key": key, "name": req.Name, "hint": hint, "createdAt": now}
+	issue := func(ctx context.Context) error {
+		svcID, err := h.sandboxPlace(r.WithContext(ctx), p, "sandboxes", nil)
+		if err != nil {
+			return err
+		}
+		doc := pgdoc.M{"_id": id, "name": req.Name, "hint": hint, "createdAt": now}
+		if accountID == "" {
+			doc["projectId"], doc["sub"] = p.ID, u.Sub
+		} else {
+			// Legacy provider stamping only sees member keys. Bind an account key to a provider at issue.
+			if svcID == "" {
+				return httpx.BadRequest("Attach a sandbox provider before issuing a service account key.")
+			}
+			sandboxKeyOwner(doc, p.ID, accountID)
+			doc["madeBy"], out["madeBy"] = u.Sub, u.Sub
+			out["kind"], out["serviceAccountId"], out["projectId"] = serviceAccountKind, accountID, p.ID
+		}
+		if svcID != "" { // none yet: the key is the first provider's that the project gets
+			doc["serviceId"], out["serviceId"] = svcID, svcID
+		}
+		_, err = h.sbKeys.InsertOne(ctx, doc)
+		return err
 	}
-	if svcID != "" { // none yet: the key is the first provider's that the project gets
-		doc["serviceId"] = svcID
+	var err error
+	if accountID == "" {
+		err = issue(r.Context())
+	} else {
+		err = h.issueServiceLogin(r, u, p, h.sbKeys, "", issue)
 	}
-	if _, err := h.sbKeys.InsertOne(r.Context(), doc); err != nil {
+	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	h.sandboxKeyAudit(u, p, audit.ActionCreate, id, req.Name)
-	out := map[string]any{"id": id, "key": key, "name": req.Name, "hint": doc["hint"], "createdAt": now}
-	if svcID != "" {
-		out["serviceId"] = svcID
+	h.sandboxKeyAudit(u, p, audit.ActionCreate, id, req.Name, accountID)
+	if accountID != "" {
+		w.Header().Set("Cache-Control", "no-store")
 	}
 	httpx.OK(w, out)
 }
@@ -189,13 +266,16 @@ func (h *Handler) sandboxKeyDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "keyId")
-	deleted, err := h.sbKeys.DeleteOne(r.Context(), pgdoc.M{"_id": id, "projectId": p.ID})
+	accountID := chi.URLParam(r, "accountId")
+	filter := pgdoc.M{"_id": id}
+	sandboxKeyOwner(filter, p.ID, accountID)
+	deleted, err := h.sbKeys.DeleteOne(r.Context(), filter)
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
 	if deleted {
-		h.sandboxKeyAudit(u, p, audit.ActionDelete, id, "")
+		h.sandboxKeyAudit(u, p, audit.ActionDelete, id, "", accountID)
 	}
 	httpx.OK(w, map[string]any{})
 }
