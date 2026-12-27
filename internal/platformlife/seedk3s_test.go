@@ -165,9 +165,15 @@ func TestSeedK3sUpgrade(t *testing.T) {
 		t.Fatalf("the upgrade's run: backup taken %t, recorded k3s %q", run.SeedBackupTaken, in.Status.Seed.K3sVersion)
 	}
 	// The first look makes the Job, with the BOM's image and the target's sum; the next ones wait for it.
-	for range 2 {
+	for look := range 2 {
 		if end, s := p.once(), p.stage(stageSeedK3s); end != "defer:waiting_seed_k3s" || s.Code != TimeoutCode(stageSeedK3s) {
 			t.Fatalf("end %s %+v", end, s)
+		}
+		if look == 0 {
+			pod := blockedPull("upgrade-abc", map[string]any{"job-name": k3sJobName(cur.Seed.K3s.Version)}, cur.Images.Clusterctl, "ErrImagePull")
+			p.seed.put(seedNS+SeedPortalNamespace+"/pods/upgrade-abc", pod)
+		} else if msg := p.stage(stageSeedK3s).Message; !strings.Contains(msg, cur.Images.Clusterctl) || !strings.Contains(msg, "ErrImagePull") {
+			t.Errorf("no pull hint: %s", msg)
 		}
 	}
 	made := p.seed.obj(job)

@@ -115,7 +115,7 @@ up kamaji-etcd kamaji-etcd --repo https://clastix.github.io/charts --version "$K
   --set 'datastore.defragmentation.rule=dbSizeFree > 200*1024*1024 && dbSize + dbSizeInUse < dbQuota*0.9' \
   --set datastore.defragmentation.image="$ETCD_DEFRAG_IMAGE"
 up kamaji kamaji --repo https://clastix.github.io/charts --version 0.0.0+latest -n kamaji-system \
-  --set image.tag="$KAMAJI_IMAGE_TAG" --set kamaji-etcd.deploy=false --set defaultDatastoreName=default \
+  --set image.tag="$KAMAJI_IMAGE_TAG" --set image.pullPolicy=IfNotPresent --set kamaji-etcd.deploy=false --set defaultDatastoreName=default \
   --set-string resources.limits.cpu=1 --set resources.limits.memory=1Gi \
   --set resources.requests.cpu=100m --set resources.requests.memory=128Mi --set telemetry.disabled=true
 
