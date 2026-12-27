@@ -10,16 +10,20 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaascred"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/admin"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
+	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
@@ -121,6 +125,79 @@ func TestDbaasBackupTeardownRetriesPolicyRemoval(t *testing.T) {
 	for _, private := range []string{adminAccess, adminSecret, "fixture-project-secret-"} {
 		if bytes.Contains(logs.Bytes(), []byte(private)) {
 			t.Fatal("teardown logged a backup credential")
+		}
+	}
+}
+
+// An apply deletes both stores and then stops, before stage register: the databases of the platform still answer, and the
+// deletion of a project does not wait for the user it had on the store that is gone. An outage of that store is waited for.
+func TestDbaasTeardownAfterTheBackupStoreIsDeleted(t *testing.T) {
+	ctx := t.Context()
+	db := freshPG(t)
+	enc := textcrypt.New("test-key")
+	var asked atomic.Int32
+	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		http.Error(w, "no backend", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(internal.Close)
+	backup := pgdoc.M{"backup": pgdoc.M{"platformManaged": true, "bucket": "fixture-backups", "prefix": "projects",
+		"endpoint": "http://objectstore-internal-svc.store-internal.svc.cluster.local:9000", "storeNamespace": "store-internal", "adminApiUrl": internal.URL}}
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "db", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
+		"config": pgdoc.M{"provider": "dbaas", "region": "r1", "platformInstallationId": "pi-1", "database": backup},
+		"secret": pgdoc.M{"kubeconfig": enc.Encrypt("k"), "backupAdminAccessKey": enc.Encrypt("a"), "backupAdminSecretKey": enc.Encrypt("s")}})
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "s3", "type": externalservice.TypeCloud, "status": externalservice.StatusDisabled,
+		"config": pgdoc.M{"provider": platformlife.StoreProvider, "platformInstallationId": "pi-1"}})
+	mustInsert(t, db, "project", pgdoc.M{"_id": "p1", "status": project.StatusDeleteInProgress, "services": []pgdoc.M{{"serviceId": "db", "provider": "dbaas", "region": "r1"}}})
+	creds := dbaascred.New(db, enc)
+	for _, id := range []string{"p1", "p2"} {
+		if err := creds.Save(ctx, &dbaascred.Credential{ProjectID: id, ServiceID: "db", AccessKey: "a", SecretKey: "s"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bills, users := billing.NewRepo(db), user.NewRepo(db)
+	projects := project.NewService(project.NewRepo(db), org.NewRepo(db), bills, users, nil)
+	services := externalservice.NewService(externalservice.NewRepo(db), enc)
+	h := project.NewHandler(projects, nil, nil, users, nil, bills, cloud.NewRepo(db), services, nil, nil, "r1")
+	h.SetDbaasCreds(creds)
+	finalized := 0
+	h.SetDbaas(func(es *externalservice.ExternalService) (*dbaas.Service, error) {
+		finalized++
+		return dbaas.NewWithAPI(&drainedDatabaseCluster{}, es.DbaasConfig(), es.ID), nil
+	})
+	operator := admin.NewHandler(admin.NewRepo(db), nil, nil, nil, nil, nil, nil, nil, audit.NewService(audit.NewRepo(db), slog.Default()), services, "", "", "")
+
+	if err := h.TeardownProject(ctx, "p1"); err == nil || asked.Load() == 0 {
+		t.Fatalf("in an outage of the store: %v, %d calls", err, asked.Load())
+	}
+	if c, err := creds.Get(ctx, "p1", "db"); err != nil || c == nil {
+		t.Fatalf("in an outage of the store its user is forgotten (%v)", err)
+	}
+
+	if err := operator.PlatformDataGone(ctx, "pi-1", time.Now(), nil); err != nil {
+		t.Fatal(err)
+	}
+	es, err := services.Get(ctx, "db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg := es.DbaasConfig(); es.IsDisabled() || cfg.Backup.PlatformManaged || cfg.Backup.AdminAccessKey != "" || cfg.Backup.AdminSecretKey != "" || cfg.Kubeconfig == "" {
+		t.Fatalf("the database provider after the stores went: %s %+v", es.Status, cfg.Backup)
+	}
+	if _, gone := es.DataGoneSince(); gone {
+		t.Fatal("the databases went with the stores")
+	}
+	asked.Store(0)
+	finalized = 0
+	if err := h.TeardownProject(ctx, "p1"); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := projects.GetProjectByID(ctx, "p1"); err != nil || p.Status != project.StatusDeleted || asked.Load() != 0 || finalized == 0 {
+		t.Fatalf("project %+v (%v), %d calls to the store that is gone, databases asked %d times", p, err, asked.Load(), finalized)
+	}
+	for _, id := range []string{"p1", "p2"} {
+		if c, err := creds.Get(ctx, id, "db"); err != nil || c != nil {
+			t.Errorf("%s has a user left on the store that is gone (%v)", id, err)
 		}
 	}
 }

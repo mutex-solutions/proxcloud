@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -256,6 +257,63 @@ func TestRustFSCreateBucketWithItsNameStillInThePolicy(t *testing.T) {
 	}
 	if n := strings.Count(policy, `"arn:aws:s3:::photos"`); n != 1 || !strings.Contains(policy, `"arn:aws:s3:::other"`) {
 		t.Errorf("photos is %d times in the policy, want once and other kept: %s", n, policy)
+	}
+}
+
+// A bucket create after the store was installed again: the store does not know the project's S3 user, so the policy
+// attach fails. That error is ErrStoreUserMissing and the bucket just made is removed; any other refusal is not.
+func TestRustFSCreateBucketWithoutTheProjectUser(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		code    int
+		body    string
+		missing bool
+	}{
+		{"the store does not know the user", http.StatusBadRequest, `<Error><Code>InvalidArgument</Code><Message>user not found</Message></Error>`, true},
+		{"plain answer", http.StatusBadRequest, "InvalidArgument user not found", true},
+		{"json answer", http.StatusBadRequest, `{"Code":"InvalidArgument","Message":"user not found"}`, true},
+		{"a longer message", http.StatusBadRequest, "InvalidArgument user not found in cache", false},
+		{"another InvalidArgument", http.StatusBadRequest, `<Error><Code>InvalidArgument</Code><Message>policy not found</Message></Error>`, false},
+		{"access denied", http.StatusForbidden, `<Error><Code>AccessDenied</Code><Message>user not found</Message></Error>`, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var bucket, deleted bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/info-canned-policy"):
+					_, _ = io.WriteString(w, `{"policy":{"Statement":[{"Effect":"Deny","Action":["s3:CreateBucket"],"Resource":["arn:aws:s3:::*"]}]}}`)
+				case strings.HasSuffix(r.URL.Path, "/list-canned-policies"):
+					_, _ = io.WriteString(w, `{}`)
+				case strings.HasSuffix(r.URL.Path, "/add-canned-policy"):
+					w.WriteHeader(http.StatusOK)
+				case strings.HasSuffix(r.URL.Path, "/set-user-or-group-policy"):
+					http.Error(w, c.body, c.code)
+				case r.Method == http.MethodHead:
+					w.WriteHeader(http.StatusNotFound)
+				case r.Method == http.MethodPut:
+					bucket = true
+				case r.Method == http.MethodDelete:
+					bucket, deleted = false, true
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+			cc, err := NewRustFS(context.Background(), ObjectStoreConfig{S3Endpoint: srv.URL, Region: "us-east-1", AdminAccessKey: "AK", AdminSecretKey: "SK", RGWUID: "pc-p1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = cc.CreateBucket(context.Background(), CreateBucketOpts{Name: "photos"})
+			if err == nil {
+				t.Fatal("the create succeeded")
+			}
+			if errors.Is(err, ErrStoreUserMissing) != c.missing {
+				t.Fatalf("ErrStoreUserMissing = %t, want %t: %v", errors.Is(err, ErrStoreUserMissing), c.missing, err)
+			}
+			if bucket || !deleted {
+				t.Fatalf("bucket left behind: made=%t deleted=%t", bucket, deleted)
+			}
+		})
 	}
 }
 
@@ -671,5 +729,23 @@ func TestListFolderClosesItsConnection(t *testing.T) {
 	}
 	if opened.Load() != 3 || closed.Load() != 3 {
 		t.Errorf("%d connections opened, %d closed", opened.Load(), closed.Load())
+	}
+}
+
+// A project that was attached to a store of an earlier install is deleted: the store that is there now knows neither its user
+// nor its policy. One that fails is asked again.
+func TestRustFSPurgeOfAUserTheStoreDoesNotKnow(t *testing.T) {
+	status := http.StatusNotFound
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+	defer srv.Close()
+	cc, err := NewRustFS(t.Context(), ObjectStoreConfig{S3Endpoint: srv.URL, Region: "us-east-1", AdminAccessKey: "AK", AdminSecretKey: "SK", RGWUID: "pc-p1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cc.PurgeProjectUser(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if status = http.StatusServiceUnavailable; cc.PurgeProjectUser(t.Context()) == nil {
+		t.Fatal("a store that fails has purged the user")
 	}
 }

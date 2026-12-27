@@ -57,4 +57,20 @@ func TestBucketRefreshKeepsLaterChanges(t *testing.T) {
 	if first["until"] != emptied || first["sizeInBytes"] != 100.0 || second["sizeInBytes"] != 0.0 || row.Data["sizeInBytes"] != 1.0 {
 		t.Errorf("pastUsage %v, size %v", past, row.Data["sizeInBytes"])
 	}
+
+	// The store is removed during an upload. Neither a missing row nor a new bucket of the same name is its row.
+	if err := h.cloud.DeleteAndArchive(ctx, row, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	h.storeBucket(ctx, begun, map[string]any{"sizeInBytes": 10.0})
+	if got, err := h.cloud.FindByServiceIDAndExternalID(ctx, "s3", "b1"); err != nil || got != nil {
+		t.Fatalf("late refresh recreated the bucket: %v %v", got, err)
+	}
+	if _, err := h.cloud.Insert(ctx, &meanwhile); err != nil {
+		t.Fatal(err)
+	}
+	h.storeBucket(ctx, begun, map[string]any{"sizeInBytes": 10.0})
+	if got, err := h.cloud.FindByServiceIDAndExternalID(ctx, "s3", "b1"); err != nil || got == nil || got.Data["sizeInBytes"] != 0.0 {
+		t.Errorf("late refresh overwrote the replacement: %v %v", got, err)
+	}
 }

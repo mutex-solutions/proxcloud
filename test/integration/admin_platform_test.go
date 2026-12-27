@@ -1030,10 +1030,11 @@ func TestPlatformRegisterAndDisable(t *testing.T) {
 	if err := repo.ReplaceDoc(ctx, "externalService", id, r); err != nil {
 		t.Fatal(err)
 	}
-	k8s, _ = bodies("pi-1", "lab", "kubeconfig-two-0123456789")
+	two := clusterAt(platformAPI)
+	k8s, _ = bodies("pi-1", "lab", two)
 	again, err := h.PlatformRegister(ctx, k8s)
 	r = row(id)
-	if err != nil || again != id || r["name"] != "renamed" || r["status"] != "PRIVATE" || !sealed(r, "kubeconfig-two-0123456789") ||
+	if err != nil || again != id || r["name"] != "renamed" || r["status"] != "PRIVATE" || !sealed(r, two) ||
 		r["config"].(map[string]any)["argocd"].(map[string]any)["chartVersion"] != cur.TenantCharts.Kubernetes.Version {
 		t.Fatalf("adopted row: %q %v %v", again, err, r)
 	}
@@ -1083,11 +1084,31 @@ func TestPlatformRegisterAndDisable(t *testing.T) {
 		t.Fatalf("racing registrations answered %q and %q", first, got)
 	}
 
-	if err := h.PlatformDisable(ctx, "pi-1"); err != nil {
+	// Object storage switched off names its kind: no other row of the installation is touched.
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "svc-store", "name": "lab Object storage", "type": "CLOUD", "status": "PUBLIC", "secret": enc.EncryptObject(pgdoc.M{"adminAccessKey": "root", "adminSecretKey": "s"}), "config": pgdoc.M{"provider": "rustfs", platformlife.ProviderMarker: "pi-1", "s3Endpoint": platformStore, "adminApiUrl": platformStore + ":9443"}})
+	in := &platformlife.Installation{ID: "pi-1", Spec: platformlife.Spec{Clusters: []platformlife.ClusterSpec{{Endpoint: "192.0.2.9"}}, ObjectStore: &platformlife.ObjectStoreSpec{Host: "s3.example.test"}}}
+	sec := &platformlife.Secrets{SeedKubeconfig: &platformlife.SeedKubeconfig{}, StoreRoots: &platformlife.StoreRoots{Tenant: &platformlife.S3Key{AccessKey: "root", SecretKey: "s"}}}
+	if _, err := h.PlatformDisable(ctx, in, sec, platformlife.StoreProvider); err != nil {
 		t.Fatal(err)
 	}
-	if row(id)["status"] != "DISABLED" || row(first)["status"] != "PUBLIC" || row("svc-foreign")["status"] != "PUBLIC" || !sealed(row(id), "kubeconfig-two-0123456789") {
+	if row("svc-store")["status"] != "DISABLED" || row(id)["status"] != "PRIVATE" {
+		t.Fatalf("after Disable of one kind: %v %v", row("svc-store"), row(id))
+	}
+	took, err := h.PlatformDisable(ctx, in, sec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row(id)["status"] != "DISABLED" || row(first)["status"] != "PUBLIC" || row("svc-foreign")["status"] != "PUBLIC" || !sealed(row(id), two) {
 		t.Fatalf("after Disable: %v %v %v", row(id), row(first), row("svc-foreign"))
+	}
+	// The data of a site on which nobody ever made anything, so that no table of it exists, can go too.
+	if err := h.PlatformDataGone(ctx, "pi-1", time.Now(), took); err != nil {
+		t.Fatal(err)
+	}
+	if es, err := externalservice.NewService(externalservice.NewRepo(db), enc).Get(ctx, id); err != nil {
+		t.Fatal(err)
+	} else if _, gone := es.DataGoneSince(); !gone || row(first)["status"] != "PUBLIC" {
+		t.Fatalf("after its data went: %v %v", row(id), row(first))
 	}
 }
 
@@ -1238,7 +1259,8 @@ func TestPlatformRegisterObjectStore(t *testing.T) {
 		"config": pgdoc.M{"provider": "rustfs", "platformInstallationId": "pi-1", "s3Endpoint": "https://s3.example.invalid", "adminApiUrl": "https://s3.example.invalid:9443"},
 		"secret": oldSecret})
 	// A Remove disables it; the re-apply mints new root keys (its Secrets were wiped) and adopts the row.
-	if err := h.PlatformDisable(ctx, "pi-1"); err != nil {
+	in := &platformlife.Installation{ID: "pi-1", Spec: platformlife.Spec{ObjectStore: &platformlife.ObjectStoreSpec{Host: "s3.example.invalid"}}}
+	if _, err := h.PlatformDisable(ctx, in, &platformlife.Secrets{SeedKubeconfig: &platformlife.SeedKubeconfig{}, StoreRoots: &platformlife.StoreRoots{Tenant: &platformlife.S3Key{AccessKey: "pcrootOLDKEY000000001", SecretKey: strings.Repeat("o", 64)}}}); err != nil {
 		t.Fatal(err)
 	}
 	newKey, newSecret := "pcrootNEWKEY000000001", strings.Repeat("n", 64)

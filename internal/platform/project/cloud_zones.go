@@ -113,7 +113,11 @@ func (h *Handler) zoneNotMade(ctx context.Context, p *Project, d *dnsOwnership) 
 
 // zoneSettled ends the reservation of a create whose outcome is known: the zone has its row, or there is none.
 func (h *Handler) zoneSettled(ctx context.Context, p *Project, serviceID, ownershipID string) error {
-	return h.dnsUpdate(ctx, p, serviceID, ownershipID, func(_ context.Context, d *dnsOwnership) error {
+	return h.dnsUpdate(ctx, p, serviceID, ownershipID, func(tc context.Context, d *dnsOwnership) error {
+		// A quota check that read the rows before the insert must still see the reservation.
+		if err := h.dnsOwnership.DB().LockXact(tc, zonesLock(p.ID)); err != nil {
+			return err
+		}
 		d.UnconfirmedAt = nil
 		return nil
 	})

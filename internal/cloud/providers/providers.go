@@ -120,6 +120,12 @@ type ReconcileStats struct{ Created, Updated, Deleted int }
 //
 // `now` is the sync snapshot time (stamped on writes + the delete-guard cutoff).
 func Reconcile(ctx context.Context, p Provider, repo *cloud.Repo, serviceID string, now time.Time) (ReconcileStats, error) {
+	return ReconcileWithLock(ctx, p, repo, serviceID, now, nil)
+}
+
+// ReconcileWithLock checks that the provider still serves the same data after List. The lock covers all cache
+// writes, including archives of missing rows, but never the network request. A stale list changes nothing.
+func ReconcileWithLock(ctx context.Context, p Provider, repo *cloud.Repo, serviceID string, now time.Time, lock func(context.Context) (bool, error)) (ReconcileStats, error) {
 	var st ReconcileStats
 	// own is the project a ProjectScoped provider syncs for. Its sync writes rows of that project only: an id the list
 	// shares with a row of another project (on Proxmox a freed VM number goes to the next VM of any project) is left as
@@ -127,6 +133,54 @@ func Reconcile(ctx context.Context, p Provider, repo *cloud.Repo, serviceID stri
 	own := ""
 	if ps, ok := p.(ProjectScoped); ok {
 		own = ps.ProjectID()
+	}
+	// The rows from before the list. For servers they tell an add-on that ended from one that began meanwhile
+	// (cloud.MergeServerAddons). For every type without a proof of its own they are what the list can show to be gone: a
+	// row written since belongs to a resource the list may be too old for.
+	rows, err := scopeRows(ctx, repo, serviceID, own, p.Type())
+	if err != nil {
+		return st, err
+	}
+	// The rows are read after the list. A row that followed its resource onto another id since (a retype's follow,
+	// ChangeExternalID stamps ExternalIDSince with the wall clock) is newer than the list: the list may still show the
+	// old id, which no row has any more, and not the new one, which the row has.
+	listedAt := time.Now().UTC()
+	list, err := p.List(ctx)
+	if err != nil {
+		return st, err
+	}
+	if lock == nil {
+		return reconcileListed(ctx, p, repo, serviceID, own, now, listedAt, rows, list)
+	}
+	if err := repo.Ensure(ctx); err != nil {
+		return st, err
+	}
+	err = repo.DB().WithTx(ctx, func(ctx context.Context) error {
+		current, err := lock(ctx)
+		if err != nil || !current {
+			return err
+		}
+		st, err = reconcileListed(ctx, p, repo, serviceID, own, now, listedAt, rows, list)
+		return err
+	})
+	if err != nil {
+		return ReconcileStats{}, err
+	}
+	return st, nil
+}
+
+func scopeRows(ctx context.Context, repo *cloud.Repo, serviceID, own, typ string) ([]cloud.CloudResource, error) {
+	if own != "" {
+		return repo.FindByServiceProjectAndType(ctx, serviceID, own, typ)
+	}
+	return repo.FindByServiceAndType(ctx, serviceID, typ)
+}
+
+func reconcileListed(ctx context.Context, p Provider, repo *cloud.Repo, serviceID, own string, now, listedAt time.Time, rows, list []cloud.CloudResource) (ReconcileStats, error) {
+	var st ReconcileStats
+	before, beforeByID := map[string]map[string]any{}, map[string]cloud.CloudResource{}
+	for _, cr := range rows {
+		before[cr.ExternalID], beforeByID[cr.ID] = cr.Data, cr
 	}
 	held := func(err error) error {
 		var h *cloud.ExternalIDHeldError
@@ -137,34 +191,9 @@ func Reconcile(ctx context.Context, p Provider, repo *cloud.Repo, serviceID stri
 			"externalId", h.ExternalID, "project", own, "heldBy", h.ProjectID, "row", h.RowID)
 		return nil
 	}
-	scopeRows := func() ([]cloud.CloudResource, error) {
-		if own != "" {
-			return repo.FindByServiceProjectAndType(ctx, serviceID, own, p.Type())
-		}
-		return repo.FindByServiceAndType(ctx, serviceID, p.Type())
-	}
-	// The rows from before the list. For servers they tell an add-on that ended from one that began meanwhile
-	// (cloud.MergeServerAddons). For every type without a proof of its own they are what the list can show to be gone: a
-	// row written since belongs to a resource the list may be too old for.
-	before, beforeByID := map[string]map[string]any{}, map[string]cloud.CloudResource{}
-	rows, err := scopeRows()
-	if err != nil {
-		return st, err
-	}
-	for _, cr := range rows {
-		before[cr.ExternalID], beforeByID[cr.ID] = cr.Data, cr
-	}
-	// The rows are read after the list. A row that followed its resource onto another id since (a retype's follow,
-	// ChangeExternalID stamps ExternalIDSince with the wall clock) is newer than the list: the list may still show the
-	// old id, which no row has any more, and not the new one, which the row has.
-	listedAt := time.Now().UTC()
-	list, err := p.List(ctx)
-	if err != nil {
-		return st, err
-	}
 	var verified map[string]cloud.CloudResource
 	if v, ok := p.(InventoryVerifier); ok {
-		cached, err := scopeRows()
+		cached, err := scopeRows(ctx, repo, serviceID, own, p.Type())
 		if err != nil {
 			return st, err
 		}
@@ -355,7 +384,7 @@ func Reconcile(ctx context.Context, p Provider, repo *cloud.Repo, serviceID stri
 	// the next sync. Which one it is cannot be told here, so the new ones wait for the next sync.
 	// ponytail: defers every insert of the scope for one sync; match on the old id if that delay ever matters.
 	if len(pending) > 0 {
-		rows, err := scopeRows()
+		rows, err := scopeRows(ctx, repo, serviceID, own, p.Type())
 		if err != nil {
 			return st, err
 		}
@@ -373,7 +402,7 @@ func Reconcile(ctx context.Context, p Provider, repo *cloud.Repo, serviceID stri
 	// projectId+serviceId+type-scoped) — otherwise a shared serviceId would let this project's sync
 	// delete-archive another project's cached resources. Falls back to the serviceId+type scan for
 	// providers that don't declare a project.
-	cachedAll, err := scopeRows()
+	cachedAll, err := scopeRows(ctx, repo, serviceID, own, p.Type())
 	if err != nil {
 		return st, err
 	}
