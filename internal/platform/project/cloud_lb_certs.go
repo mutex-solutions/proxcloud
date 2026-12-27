@@ -694,7 +694,7 @@ func (h *Handler) lbCertProject(w http.ResponseWriter, r *http.Request, perm str
 
 // lbCertAudit records a certificate's upload, new content or removal by name and fingerprint, which are public.
 func (h *Handler) lbCertAudit(u *user.User, p *Project, action string, c *lbCertificate) {
-	ev := audit.ClientUserEvent(u.Sub, u.FullName())
+	ev := projectEvent(u)
 	ev.EventContext = audit.ContextProject
 	ev.Action = action
 	ev.ResourceType = audit.ResourceProject

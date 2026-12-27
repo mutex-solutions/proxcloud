@@ -158,10 +158,11 @@ const (
 
 // Config is one sandbox provider (one sandbox cluster).
 type Config struct {
-	// Shared: the cluster is a shared one (ModeShared). The portal's identity then holds its namespaced rights only
-	// where it bound them: each sb-<projectId> gets a RoleBinding of SharedRole when it is created, lists that span
-	// projects go namespace by namespace, and the network guard gate reads the sandbox machines alone.
-	Shared       bool
+	// Shared: the cluster also runs other platform workloads. Capacity and network checks consider sandbox nodes only.
+	Shared bool
+	// ScopedTenantRBAC selects the tenant RoleBindings when a separate cluster opts into the build chart.
+	ScopedTenantRBAC bool
+
 	EgressMbps   int
 	Abuse        AbusePolicy
 	Rotation     RotationPolicy
@@ -510,6 +511,9 @@ func (c Config) Validate() error {
 	}
 	return nil
 }
+
+// UsesTenantRoleBindings reports whether the portal reads and writes through tenant RoleBindings.
+func (c Config) UsesTenantRoleBindings() bool { return c.Shared || c.ScopedTenantRBAC }
 
 // TemplateNames returns the template names sorted (stable catalog order for the API).
 func (c Config) TemplateNames() []string {

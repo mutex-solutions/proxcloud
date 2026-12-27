@@ -25,6 +25,9 @@ type Identity struct {
 
 // User is a document in the `users` collection. Money-free, so no money fields here.
 type User struct {
+	// Request-only audit information. A service account is never a stored user.
+	ServiceAccount   bool           `json:"-"`
+	Credential       string         `json:"-"`
 	ID               string         `json:"id,omitempty"`
 	Sub              string         `json:"sub"`
 	ModelVersion     int            `json:"modelVersion"`
@@ -257,7 +260,7 @@ func (r *Repo) ExistsByID(ctx context.Context, id string) (bool, error) {
 // social-login user "not initialized"). Falls back to the 400 only when there are no
 // usable claims in context (e.g. a non-request ctx in tests).
 func (r *Repo) Require(ctx context.Context, sub string) (*User, error) {
-	if rc := httpx.RC(ctx); rc != nil && rc.Sub == sub && !r.customer(rc.Issuer) {
+	if rc := httpx.RC(ctx); rc != nil && (rc.ProjectToken.IsServiceAccount() || rc.Sub == sub && !r.customer(rc.Issuer)) {
 		return nil, ErrNotCustomer
 	}
 	u, err := r.FindBySub(ctx, sub)
@@ -281,7 +284,7 @@ func (r *Repo) Require(ctx context.Context, sub string) (*User, error) {
 // (get-or-create by sub) and refreshing name/identity. The returned User
 // always exists in the datastore. Claims of another issuer than the customer realm's are refused.
 func (r *Repo) FromClaims(ctx context.Context, c Claims) (*User, error) {
-	if !r.customer(c.Issuer) {
+	if httpx.Token(ctx).IsServiceAccount() || !r.customer(c.Issuer) {
 		return nil, ErrNotCustomer
 	}
 	existing, err := r.FindBySub(ctx, c.Sub)

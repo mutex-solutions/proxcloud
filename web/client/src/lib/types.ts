@@ -7,7 +7,7 @@ export type Project = {
   status?: string
   organizationId?: string
   billingProfileId?: string
-  memberships?: Array<{ sub?: string; roles?: string[] }>
+  memberships?: Array<{ sub?: string; role?: string }>
   services?: Array<{ serviceId?: string; config?: Record<string, unknown> }>
   // false/absent = the client gets no external-network picker (the server auto-picks the pool for
   // public NICs); true = the client chooses.
@@ -374,7 +374,17 @@ export type Registry = {
 // GET /project/{id}/registry/repositories answers pages of repository names without the prefix.
 // GET /project/{id}/registry/tags?repository= answers these. createdAt is the date in the image, not that of the push.
 // usedBy: the functions that keep the image.
-export type RegistryTag = { name: string; digest: string; sizeBytes: number | null; createdAt: string | null; usedBy?: string[] }
+export type RegistryTag = {
+  name: string
+  digest: string
+  sizeBytes: number | null
+  createdAt: string | null
+  usedBy?: string[]
+  pullsSince?: string // absent without a recent activity report
+  pushedAt?: string
+  firstSeen?: boolean // pushedAt is when the portal first saw this tag
+  lastPulledAt?: string
+}
 // The DELETE of a tag. imageDeleted false: the image stays, or, with cleanupPending, it is still to be deleted because the
 // registry failed on the way. Both true: the image is gone, one that was inside it is still to go.
 export type RegistryTagDeleted = { imageDeleted: boolean; cleanupPending: boolean }

@@ -9,7 +9,7 @@ func ResourceType(key string) string {
 }
 
 // validResourceTypes is the set of first-segment resource types across all
-// permissions ({organization, project, billing_profile}) — used to validate
+// permissions — used to validate
 // "resource:*" custom-role patterns.
 var validResourceTypes = func() map[string]bool {
 	m := map[string]bool{}

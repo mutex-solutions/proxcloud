@@ -203,6 +203,7 @@ func (e *ExternalService) SandboxConfig() sandbox.Config {
 		},
 		Kubeconfig:       str(e.secretMap()["kubeconfig"]),
 		Shared:           str(sb["mode"]) == sandbox.ModeShared,
+		ScopedTenantRBAC: sb["scopedTenantRBAC"] == true,
 		Region:           e.SandboxRegion(),
 		RuntimeClass:     str(sb["runtimeClass"]),
 		Templates:        templates,

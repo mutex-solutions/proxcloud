@@ -77,7 +77,7 @@ func (c *Client) WaitTaskBounded(ctx context.Context, up UPID, budget time.Durat
 				r.Outcome = TaskSucceeded
 			} else {
 				r.Outcome = TaskFailed
-				r.Err = fmt.Errorf("pve: task %s failed: %s", up, st.ExitStatus)
+				r.Err = &TaskFailedError{UPID: up, ExitStatus: st.ExitStatus}
 			}
 			return r
 		}

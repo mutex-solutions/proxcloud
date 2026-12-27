@@ -121,6 +121,7 @@ components:
     chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: cilium, version: 1.19.12, digest: "sha256:f0abb789720fe77924a993e60b1cd2e1784c078019c6a8d984f582dd28652f15"}
     upgradeFrom: ["1.18.16"]
     group: all
+    evictAfterSeconds: 30          # operator only, not the node agents
   - name: cert-manager
     cluster: workload
     wave: 1
@@ -128,6 +129,7 @@ components:
     chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: cert-manager, version: v1.21.4, digest: "sha256:e5e1a996efe723d19696e8cacc9ec9071f4d69ef2c980923ea92ddeccdf0a48c"}
     upgradeFrom: ["v1.21.3"]
     group: system
+    evictAfterSeconds: 30
   - name: metallb
     cluster: workload
     wave: 1
@@ -140,6 +142,7 @@ components:
     namespace: argocd
     chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: argo-cd, version: 10.14.0, digest: "sha256:c9254e48ee08a246094baedf2df0b2677f0d228bacf8310400d6684deb64bbfb"}
     group: system
+    evictAfterSeconds: 30          # servers and cache, not the application controller
   - name: cnpg
     cluster: workload
     wave: 1
@@ -225,7 +228,10 @@ components:
     chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: kamaji, version: 26.12.4-edge, digest: "sha256:6663c158cedfe6ee46677db63ba29845d1ebe70c6397eb1e3b37f83e265faecf"}
     upgradeFrom: ["26.11.2-edge"]
     group: kamaji
-    values:                        # installed by the pair's row in thirdPartyDeltas (plan.go)
+    evictAfterSeconds: 30          # controller only, not etcd or tenant API servers
+    values:
+      # The mirror pins the image by appVersion. A restart should not need Docker Hub if the node has it.
+      image: {pullPolicy: IfNotPresent}
       # The chart's own limits (200m, 100Mi) restart the controller in a loop once a tenant cluster exists (#1094).
       # 1Gi is for 26.11.2-edge, which gets these before the upgrade needs it (kamajiroom.go): it caches every namespace.
       resources: {limits: {cpu: "1", memory: 1Gi}, requests: {cpu: 100m, memory: 128Mi}}

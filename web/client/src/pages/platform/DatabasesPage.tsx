@@ -63,7 +63,6 @@ type DiskUse = {
 }
 
 const DISK_READ_MS = 5 * 60_000 // the job databaseDisks
-const DISK_ENGINES = ["postgresql", "ferretdb", "mariadb"] // the engines it reads (dbaas.MeasuresDisk)
 
 function diskUseText(disk: DiskUse, replicas: number): string {
   const each = disk.instances ?? []
@@ -290,13 +289,12 @@ function useDatabasesData(pid: string) {
     queryFn: () =>
       apiFetch<CloudResource[]>(`/project/${pid}/resource?type=DATABASE_CLUSTER${location}`, { method: "POST", cloud: dScope }),
     enabled: !!pid,
-    // A settled database whose disk is measured is read again as often as the disk is: it can fill, and writes can fail,
-    // while everything else on the page stays as it is. Also before the first reading, which comes minutes after a new
-    // database is READY. Only while the page is visible (the query's default).
+    // A database can stay READY while a volume fails to grow. Every engine has capacity readings, even before
+    // the first warning. Poll at the job's interval while the page is visible.
     refetchInterval: (query) => {
       const rows = (query.state.data ?? []).map(database)
       if (rows.some((d) => !dbSettled(d) || fewerReady(d) != null || d.system_image_updating === true)) return 15000
-      return rows.some((d) => DISK_ENGINES.includes(d.engine)) ? DISK_READ_MS : false
+      return rows.length ? DISK_READ_MS : false
     },
   })
 
@@ -434,7 +432,12 @@ function ProjectDatabases({ pid }: { pid: string }) {
         id: "status",
         accessorFn: (r) => (database(r).status as string) ?? "",
         header: sortableHeader("Status"),
-        cell: ({ getValue }) => <StatusBadge status={getValue() || undefined} />,
+        cell: ({ row, getValue }) => (
+          <div>
+            <StatusBadge status={getValue() || undefined} />
+            {database(row.original).storage_shortfall && <p className="mt-1 text-xs text-warning-text">Storage shortfall</p>}
+          </div>
+        ),
       },
       {
         id: "endpoint",
@@ -1440,6 +1443,10 @@ function DatabaseDetail({
           </div>
         )}
 
+        {d.storage_shortfall?.message && (
+          <p className="border border-warning/40 bg-warning/10 p-3 text-sm" role="status">{d.storage_shortfall.message}</p>
+        )}
+
         {/* disk_full is the later state, in which the database has stopped: its own message is above. */}
         {!diskFull && disk?.message && (
           <div className="flex flex-wrap items-center justify-between gap-3 border border-warning/40 bg-warning/10 p-3 text-sm" role="status">
@@ -1747,7 +1754,7 @@ function DatabaseDetail({
           onClose={() => setStorageOpen(false)}
           onSubmit={async (storageGiB) => {
             await act("RESIZE_STORAGE", { storageGiB })
-            onPatch({ storage_gib: storageGiB, status: "PROGRESSING", ...(disk && { disk: { state: "unknown" } }) })
+            onPatch({ storage_gib: storageGiB, storage_shortfall: undefined, status: "PROGRESSING", ...(disk && { disk: { state: "unknown" } }) })
             toast.success("Storage resize started")
             setStorageOpen(false)
           }}
@@ -1797,7 +1804,7 @@ function DatabaseDetail({
           onClose={() => setReplicasOpen(false)}
           onSubmit={async (replicas) => {
             await act("SCALE_REPLICAS", { replicas })
-            onPatch({ replicas, status: "PROGRESSING" })
+            onPatch({ replicas, storage_shortfall: undefined, status: "PROGRESSING" })
             toast.success("Replica change started")
             setReplicasOpen(false)
           }}

@@ -196,6 +196,20 @@ Published charts:
   replaces sandbox-proxy one replica at a time, with its drain (`TestSandboxChartMoveFrom025And026ReplacesOnlyTheProxy`).
   The platform BOMs of 0.17.0-rc.1 to 0.18.1 pin it, with `upgradeFrom` as 0.2.6 has it and 0.2.6.
 
+  Sandbox chart 0.3.0 adds the `sbx-build` namespace behind `builds.enabled` (default `false`), in either placement
+  and independent of `functions.enabled`. Set `builds.registryAddress` to the registry front's IPv4 address. Builds
+  can reach DNS, the registry front and public IPv4 destinations except port 25 and the ranges in `guardrail.extraDeny`;
+  include any routed platform and management ranges there. Imports can reach only DNS and the registry front.
+  The registry's HTTPS listener is the only exception to those address exclusions. An optional digest-pinned
+  `builds.importWorkerImage` sets the worker image reference, not a credential. The chart does not start a worker
+  or enable builds or imports in the portal. With the value off, only the chart version label changes from 0.2.8.
+
+  **Existing separate sites: leave `builds.enabled` off.** The chart does not migrate their tenant permissions.
+  To opt in on a new separate site, enable builds at first install and use a portal that supports scoped tenant RBAC.
+  Set `config.sandbox.scopedTenantRBAC: true` on its sandbox provider before serving workloads. Keep builds enabled
+  on a separate site installed this way; turning them off removes the build namespace and scoped tenant permissions.
+  Helm needs cluster access to verify that build RBAC is already installed when upgrading such a release.
+
   0.1.18 of `proxmox-kamaji-cluster` reads three optional keys of a node group: `pool` (its Proxmox pool instead of
   `proxmox.pool`), `addresses` (its own ranges: an `InClusterIPPool` `<release>-<group>` with the network's prefix and
   gateway, and `net0` on it with `defaultIPv4: false`) and `dnsServers` (on `net0`), each part of the group's machine
@@ -454,7 +468,8 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
 the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.7.3`, Kubernetes `0.3.3`, platform
-`0.1.10`, sandbox `0.2.8`, services gateway `0.4.2` and registry `0.1.0`. Services gateway `0.4.2` retries an unanswered
+`0.1.10`, sandbox `0.3.0`, services gateway `0.5.1` and registry `0.2.0`. The gateway and registry can now use an existing cert-manager
+Issuer or ClusterIssuer. Services gateway `0.5.1` retries the reads of the AWS SDKs too, which `0.4.2` left out; `0.4.2` retries an unanswered
 object read once; `0.4.1` takes a newer build of the HAProxy image, the same HAProxy 3.2.29; `0.4.0` can serve
 pages from buckets without cookies, off by default; `0.3.3` finishes the uploads and
 downloads it holds when a pod is replaced, for up to 295 seconds; `0.3.2` takes the chunked uploads of current AWS
@@ -473,7 +488,7 @@ has them. Database `0.6.1` closes open connections 5 seconds into a planned rest
 database, and starts the first backup after the restart that turning backups on makes. Database `0.6.0` runs a
 new PostgreSQL database on the Debian 13 images and keeps an existing one on its image
 ([baseline](../../docs/managed-postgresql-version-baseline.md)). Sandbox `0.2.8` takes gVisor 20261225.0, busybox 1.38 and
-pause 3.10.2; no BOM pins it yet. Sandbox `0.2.7`
+pause 3.10.2; no BOM pins it, services gateway `0.5.1` or registry `0.2.0` yet. Sandbox `0.2.7`
 takes a newer sandbox-proxy; `0.2.6` gives the warming deny-all policy a rule Cilium accepts.
 Database `0.5.3` passes the path-style flag to the Barman base restore command. Before adopting `0.5.3` or later on a backup-enabled site, verify the plugin and its ObjectStore CRD support
 `spec.configuration.data.restoreAdditionalCommandArgs` (present in plugin `v0.15.1`, absent in `v0.7.0`).

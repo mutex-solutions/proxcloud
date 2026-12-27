@@ -76,6 +76,9 @@ func (h *Handler) saveRegistryPrice(ctx context.Context, req *pricePlanRuleReq, 
 	case !slices.Contains(plans, req.PricePlanID):
 		return nil, registryPriceConflict("The price plan %s does not bill the container registry: it is disabled, not public, or for other providers. Nothing was saved: read the page again", req.PricePlanID)
 	}
+	if verr := validatePricePlanRule(req); verr != nil {
+		return nil, verr
+	}
 	return h.insertPricePlanRule(ctx, req)
 }
 
@@ -95,16 +98,10 @@ func flatRegistryPrice(req *pricePlanRuleReq) bool {
 	return t.From == nil && t.To == nil && t.Value != nil && !t.Value.IsNegative()
 }
 
-// pricePlanWrite runs a change of the price plans or their rules. On a site whose settings have a container registry on it
-// goes one at a time with the settings' own price, and a change after which every customer would pay more than once for what
-// is stored is refused (409) and undone. Two rules stay possible where one has a filter; so does every change that adds no
-// rate, also where there are two already.
-func (h *Handler) pricePlanWrite(ctx context.Context, write func(ctx context.Context) error) error {
-	if h.platform == nil {
-		return write(ctx)
-	}
+// Plan changes and profile assignments must see each other's writes, even without a managed platform.
+func (h *Handler) withPricePlanLock(ctx context.Context, write func(context.Context) error) error {
 	// Inside a transaction a statement on a missing table fails the transaction, so the tables come first.
-	for _, c := range []string{pricePlanCollection, pricePlanRuleCollection} {
+	for _, c := range []string{pricePlanCollection, pricePlanRuleCollection, billingProfileCollection} {
 		if err := h.repo.c(c).Ensure(ctx); err != nil {
 			return err
 		}
@@ -112,6 +109,19 @@ func (h *Handler) pricePlanWrite(ctx context.Context, write func(ctx context.Con
 	return h.repo.db.WithTx(ctx, func(ctx context.Context) error {
 		if err := h.repo.db.LockXact(ctx, registryPriceLock); err != nil {
 			return err
+		}
+		return write(ctx)
+	})
+}
+
+// pricePlanWrite runs a change of the price plans or their rules. On a site whose settings have a container registry on it
+// goes one at a time with the settings' own price, and a change after which every customer would pay more than once for what
+// is stored is refused (409) and undone. Two rules stay possible where one has a filter; so does every change that adds no
+// rate, also where there are two already.
+func (h *Handler) pricePlanWrite(ctx context.Context, write func(ctx context.Context) error) error {
+	return h.withPricePlanLock(ctx, func(ctx context.Context) error {
+		if h.platform == nil {
+			return write(ctx)
 		}
 		all, err := h.platform.List(ctx)
 		if err != nil {

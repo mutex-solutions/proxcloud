@@ -627,6 +627,12 @@ none, permission `admin:service:manage`). The portal deletes that Machine and Cl
 - A machine that is the last Ready node of its node group is refused with `409` and
   `details.reason = "last_ready_node"`; the consoles then ask once more and send `confirm`. A machine without a
   Node needs no confirmation.
+- For a cluster pinned to one node by a `simple` zone, both Replace actions check the image used by the worker's
+  live MachineSet. If its Proxmox template is missing, they answer `409` with the worker's Kubernetes version and
+  leave the Machine alone, even with `confirm`. Ask the operator to restore the template at its original VM ID.
+  If the node does not answer, they leave the Machine alone and return `503`. Retry when the node is back online.
+  The check needs a recorded Proxmox provider and the MachineSet and ProxmoxMachineTemplate read permissions
+  in `deploy/mgmt-cluster/rbac.yaml` or platform chart 0.1.10 and later.
 - **A machine whose VM is gone**, deleted from the server list or in Proxmox, is replaced the same way. Proxmox may have
   given the VM's number to another VM meanwhile. When the cluster's token can read that VM, the provider compares it and leaves
   it alone. When it cannot, because the VM is outside the project's pool (a machine of the platform, for example), the provider
@@ -1352,9 +1358,9 @@ The placement rule (`kamajiPlaceGroups`, `pve.PlaceReplicas`, `pve.RemoveReplica
 1. **Baseline.** Where the group's workers are now: its stored placement, else the even split of its current count. For
    a group that [autoscales](#autoscaling-a-node-group) before or after the edit it is what its MachineDeployments ask
    for.
-   A re-render never moves a running worker; only the difference is placed or removed. An edit that changes no count
-   writes the baseline as it is and asks Proxmox nothing (so the first edit of a cluster moved to 0.1.13 stores the
-   even split it already runs).
+   A re-render never moves a running worker; only the difference is placed or removed. If the count and worker
+   templates stay the same, the edit writes the baseline without asking for capacity (so the first edit of a cluster
+   moved to 0.1.13 stores the even split it already runs).
 2. **Scale-up and create** place each new replica one at a time on a node that
    - holds the image (an entry of the image string, whose template VMID Proxmox still shows on that node) and is
      online,
@@ -1433,9 +1439,10 @@ put all groups of the cluster on the new image, which replaced their workers.
   (`kamaji: Machines not read, the node groups keep their images`).
 - **Keep the old templates** while a group uses them.
   [Delete](template-updates.md#delete-a-withdrawn-template) refuses to remove a template that a node group names. When one
-  was removed in Proxmox by hand, its node gets no new worker of the group on chart 0.1.13 or later. Not checked are a larger
-  flavor for the same workers and, on an older chart, more workers: such an edit is accepted and its new machines cannot be
-  cloned, while the old workers stay. The way out is an upgrade, or a new group in place of the old one.
+  was removed in Proxmox by hand, placement on chart 0.1.13 or later does not put more workers on that node. On a cluster
+  pinned by a `simple` zone, the live template is also checked before accepting a larger flavor at the same count.
+  On other clusters that edit can still be accepted even if the new workers cannot be cloned. Restore the original
+  template at its original VM ID, or adopt another image with an upgrade or a new group.
 - **To bring a group to the new image on the same Kubernetes version**, add a node group, move the workload to it and remove
   the old group.
 
@@ -1449,20 +1456,21 @@ therefore reads the zone of the cluster's network when a request asks for room, 
   autoscales at its maximum. When there is none it answers 409.
 - **More workers, a new node group or a higher maximum** go to the node that has the cluster's workers. When that node has no
   room, or not the image, the edit answers 409. A node group with another name is made again, so it goes to that node too.
-- **An upgrade, a new node group or another `imageVariant`** whose image is not on that node answers 409 (an upgrade and
-  another variant from v0.18.0; before, the workers moved to the nodes that have the image, which could be several). Publish
-  a version, and each variant of it, on every node that held the one before. After a node is taken out of the provider's
-  versions, these are refused for the clusters on it. Other edits go on while the template is on the node:
-  [a group keeps its image](#a-node-group-keeps-its-image). ProxCloud moves no cluster to another node: to
-  retire a node, its clusters have to be made new on another one first.
+- **An upgrade or a node group edit that needs a new worker** checks the live template on that node, even if the replica
+  count is unchanged or the group already holds room for the worker. Switching from autoscaling to a fixed size needs
+  a clone if the fixed count exceeds the live count, even if it equals the old minimum. If the template is missing,
+  the request answers 409 with the Kubernetes version. For an upgrade or a new image, ask the operator to publish it
+  on that node and check the provider's version matrix. If [the group keeps its image](#a-node-group-keeps-its-image),
+  ask the operator to restore the template at its original VM ID. Publish each version and variant on every node that held the
+  one before. ProxCloud does not move these clusters to another node: to retire a node, make new clusters on another one first.
 - **A larger flavor of a group that autoscales** places its maximum again, on that node (from v0.18.0; before, on any).
   While it is checked the room at the old size still counts, so it can be refused where it would just fit: lower the
   maximum first.
 - **A cluster that is on several nodes already** (made before v0.17.0, or moved there by an upgrade before v0.18.0) gets
   no more workers: such an edit answers 409. Fewer workers, a removed group, another name for a group, labels, a larger
   flavor and an upgrade work as before, and can use several nodes.
-- **While the zone cannot be read**, a request that needs a place answers 503. One that places nothing does not read it: a
-  scale-down, and an upgrade whose image is on the nodes the workers are on.
+- **While the zone cannot be read**, a request that needs placement answers 503. An upgrade that keeps the placement can
+  still go ahead if the template is on the workers' node. An edit that only removes workers does not read the zone.
 
 **To find the clusters that are spread already:** from v0.18.0 the Kubernetes provider's page lists them above its
 clusters, with their Proxmox nodes (`spreadClusters` in `GET /api/v1/admin/service/{id}/k8s-clusters`). A node counts when
@@ -1494,7 +1502,9 @@ Refusals are all or nothing and happen before anything is reserved, minted or wr
 | `409 Node group "G": no node that holds this version's image has the cluster's storage. Contact the operator.` | The cluster's storage is active on none of the image's nodes |
 | `409 Node group "G": no node still holds the group's image. Contact the operator.` | The template of the group's image string is gone from every node that has the cluster's storage (removed or moved after the provider's versions were set). For a new group correct `config.cluster.versions`. A group that runs [keeps its image](#a-node-group-keeps-its-image): upgrade the cluster, or add a new group in its place |
 | `409 The network of this cluster does not connect Proxmox nodes, so all its workers must run on the same node, and no node has this version's image and room for all of them. …` | A create in a `simple` zone |
-| `409 Node group "G": … All workers of this cluster must run on the same Proxmox node, because its network does not connect the nodes.` | The node of a cluster in a `simple` zone has no room, or not the image or the storage: more workers, a larger flavor of a group that autoscales, or an upgrade |
+| `409 Node group "G": the Proxmox node where this cluster's workers must run has no template for Kubernetes V. …` | The pinned node lacks the template for a clone. Publish it on that node, or restore the original VM ID for a group that keeps its image. Freeing addresses cannot help: the workers cannot move. |
+| `409 Node group "G": … All workers of this cluster must run on the same Proxmox node, because its network does not connect the nodes.` | The pinned node lacks room or the cluster's storage. |
+| `503 The Proxmox node for this cluster's workers does not answer. …` | The template cannot be checked while the pinned node is down. Retry when it is back online. |
 | `409 The workers of this cluster are on several Proxmox nodes and its network does not connect those nodes, so the workers cannot all reach each other. It cannot get more workers. …` | More workers, a new group or a higher maximum for a cluster in a `simple` zone that is on several nodes |
 | `503 proxmox cluster unavailable` | Nodes, VMs, storage or the zone of the cluster's network could not be read |
 | `409 Another change is being placed on this provider. Try again in a moment.` | The lock was held for 30 s. A server create and turning on protection of a server take it too |

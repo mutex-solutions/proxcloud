@@ -178,6 +178,20 @@
     ],
     "type": "object"
    },
+   "ServiceAccount": {
+    "type": "object",
+    "required": ["id", "projectId", "name", "level", "madeBy", "createdAt", "disabled"],
+    "properties": {
+     "id": {"type": "string"},
+     "projectId": {"type": "string"},
+     "name": {"type": "string", "minLength": 1, "maxLength": 100},
+     "level": {"type": "string", "enum": ["read", "manage", "full"]},
+     "madeBy": {"type": "string"},
+     "createdAt": {"type": "string", "format": "date-time"},
+     "disabled": {"type": "boolean"},
+     "disabledReason": {"const": "project_moved"}
+    }
+   },
    "ProjectToken": {
     "properties": {
      "createdAt": {
@@ -222,7 +236,8 @@
         "type": "string"
        },
        "type": {
-        "const": "user"
+        "type": "string",
+        "enum": ["user", "service_account"]
        }
       },
       "required": [
@@ -3755,6 +3770,7 @@
   },
   "/api/v1/project/{id}/cloud": {
    "post": {
+    "description": "For SERVER, a location offering serverImport accepts data.import instead of imageId: disks (1 to 16 items, each with format qcow2 or vmdk, url or uploadBytes, optional checksum), firmware (bios or uefi) and start (default true). Upload files to the returned server id in disk order.",
     "operationId": "postProjectByIdCloud",
     "parameters": [
      {
@@ -3768,6 +3784,9 @@
     ],
     "responses": {
      "200": {
+      "$ref": "#/components/responses/Success"
+     },
+     "202": {
       "$ref": "#/components/responses/Success"
      },
      "401": {
@@ -3978,6 +3997,63 @@
       }
      }
     ],
+    "responses": {
+     "200": {
+      "$ref": "#/components/responses/Success"
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   }
+  },
+  "/api/v1/project/{id}/cloud/{resourceId}/upload-server-disk/{slot}": {
+   "post": {
+    "description": "Stream one disk of a pending server in this project. Use the zero-based disk index and the declared uploadBytes as Content-Length. One hour and 200 GiB per file.",
+    "operationId": "postProjectByIdCloudByResourceIdUploadServerDiskBySlot",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "resourceId",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "slot",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/octet-stream": {
+       "schema": {
+        "format": "binary",
+        "type": "string"
+       }
+      }
+     },
+     "required": true
+    },
     "responses": {
      "200": {
       "$ref": "#/components/responses/Success"
@@ -5260,7 +5336,78 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "content": {
+       "application/json": {
+        "schema": {
+         "properties": {
+          "data": {
+           "items": {
+            "properties": {
+             "createdAt": {
+              "description": "Creation date inside the image, not the push.",
+              "format": "date-time",
+              "type": [
+               "string",
+               "null"
+              ]
+             },
+             "digest": {
+              "type": "string"
+             },
+             "firstSeen": {
+              "description": "The portal first saw this tag without a push record. The actual push date is unknown.",
+              "type": "boolean"
+             },
+             "lastPulledAt": {
+              "description": "Last recorded pull of this image or a part in this repository. Pulls are recorded at most once an hour per manifest digest.",
+              "format": "date-time",
+              "type": "string"
+             },
+             "name": {
+              "type": "string"
+             },
+             "pullsSince": {
+              "description": "Start of the current pull history. Earlier records may be incomplete. Absent on older registries.",
+              "format": "date-time",
+              "type": "string"
+             },
+             "pushedAt": {
+              "description": "When the portal recorded the latest push of this tag, or first saw it if firstSeen is true.",
+              "format": "date-time",
+              "type": "string"
+             },
+             "sizeBytes": {
+              "type": [
+               "integer",
+               "null"
+              ]
+             },
+             "usedBy": {
+              "items": {
+               "type": "string"
+              },
+              "type": "array"
+             }
+            },
+            "required": [
+             "name",
+             "digest",
+             "sizeBytes",
+             "createdAt"
+            ],
+            "type": "object"
+           },
+           "type": "array"
+          }
+         },
+         "required": [
+          "data"
+         ],
+         "type": "object"
+        }
+       }
+      },
+      "description": "Live tags. Activity dates are optional and can lag behind the registry."
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -6244,6 +6391,248 @@
     "tags": [
      "project"
     ]
+   }
+  },
+  "/api/v1/project/{id}/service-accounts": {
+   "get": {
+    "operationId": "getProjectByIdServiceAccounts",
+    "tags": ["project"],
+    "summary": "List service accounts",
+    "description": "Requires a signed-in customer session and iam:manage in this project. Removing a member does not stop their service accounts. Use tokenMadeBy to check which accounts need new tokens.",
+    "parameters": [
+     {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
+     {
+      "name": "tokenMadeBy",
+      "in": "query",
+      "schema": {"type": "string"},
+      "description": "Only accounts with an unexpired token issued by this member (subject ID)."
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "List service accounts.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/ServiceAccount"}}},
+         "required": ["data"]
+        }
+       }
+      }
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   },
+   "post": {
+    "operationId": "postProjectByIdServiceAccounts",
+    "tags": ["project"],
+    "summary": "Create a service account",
+    "description": "Requires a signed-in customer session and iam:manage in this project. The caller must hold the requested cloud resource permissions. The account has no login and is not subject to sign-in rules.",
+    "parameters": [{"name": "id", "in": "path", "schema": {"type": "string"}, "required": true}],
+    "responses": {
+     "200": {
+      "description": "Create a service account.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {"data": {"$ref": "#/components/schemas/ServiceAccount"}},
+         "required": ["data"]
+        }
+       }
+      }
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    },
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "name": {"maxLength": 100, "minLength": 1, "type": "string"},
+         "level": {"enum": ["read", "manage", "full"], "type": "string"}
+        },
+        "additionalProperties": false,
+        "required": ["name", "level"]
+       }
+      }
+     },
+     "required": true
+    }
+   }
+  },
+  "/api/v1/project/{id}/service-accounts/{accountId}": {
+   "patch": {
+    "operationId": "patchProjectByIdServiceAccountsByAccountId",
+    "tags": ["project"],
+    "summary": "Disable or enable a service account",
+    "description": "Requires a signed-in customer session and iam:manage in this project. Disabling an account or moving its project revokes all its tokens. Enabling it requires its permission level. Issue fresh tokens afterwards.",
+    "parameters": [
+     {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "accountId", "in": "path", "schema": {"type": "string"}, "required": true}
+    ],
+    "responses": {
+     "200": {
+      "description": "Disable or enable a service account.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {"data": {"$ref": "#/components/schemas/ServiceAccount"}},
+         "required": ["data"]
+        }
+       }
+      }
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    },
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {"disabled": {"type": "boolean"}},
+        "required": ["disabled"],
+        "additionalProperties": false
+       }
+      }
+     },
+     "required": true
+    }
+   },
+   "delete": {
+    "operationId": "deleteProjectByIdServiceAccountsByAccountId",
+    "tags": ["project"],
+    "summary": "Delete a service account and revoke its tokens",
+    "description": "Requires a signed-in customer session and iam:manage in this project. The audit history stays.",
+    "parameters": [
+     {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "accountId", "in": "path", "schema": {"type": "string"}, "required": true}
+    ],
+    "responses": {
+     "200": {
+      "description": "Delete a service account and revoke its tokens.",
+      "content": {
+       "application/json": {"schema": {"type": "object", "properties": {"data": {"type": "object"}}, "required": ["data"]}}
+      }
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/project/{id}/service-accounts/{accountId}/access-tokens": {
+   "get": {
+    "operationId": "getProjectByIdServiceAccountsByAccountIdAccessTokens",
+    "tags": ["project"],
+    "summary": "List service account tokens",
+    "description": "Requires a signed-in customer session and iam:manage in this project. Returns metadata only, newest first.",
+    "parameters": [
+     {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "accountId", "in": "path", "schema": {"type": "string"}, "required": true}
+    ],
+    "responses": {
+     "200": {
+      "description": "List service account tokens.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {"data": {"items": {"$ref": "#/components/schemas/ProjectToken"}, "type": "array"}},
+         "required": ["data"]
+        }
+       }
+      }
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   },
+   "post": {
+    "operationId": "postProjectByIdServiceAccountsByAccountIdAccessTokens",
+    "tags": ["project"],
+    "summary": "Create a service account token and show it once",
+    "description": "Requires a signed-in customer session and iam:manage in this project. Both the caller and the enabled account must hold the requested level. The token stays valid when its maker leaves.",
+    "parameters": [
+     {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "accountId", "in": "path", "schema": {"type": "string"}, "required": true}
+    ],
+    "responses": {
+     "200": {
+      "description": "Create a service account token and show it once.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "data": {
+           "allOf": [
+            {"$ref": "#/components/schemas/ProjectToken"},
+            {
+             "properties": {"token": {"pattern": "^pct_[0-9a-f]{40}$", "readOnly": true, "type": "string"}},
+             "required": ["token"],
+             "type": "object"
+            }
+           ]
+          }
+         },
+         "required": ["data"]
+        }
+       }
+      }
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    },
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "additionalProperties": false,
+        "properties": {
+         "expiresAt": {
+          "description": "In the future, within the operator limit (365 days by default). Omit for 90 days or the limit if lower.",
+          "format": "date-time",
+          "type": "string"
+         },
+         "level": {"enum": ["read", "manage", "full"], "type": "string"},
+         "name": {"maxLength": 100, "minLength": 1, "type": "string"}
+        },
+        "required": ["name", "level"],
+        "type": "object"
+       }
+      }
+     },
+     "required": true
+    }
+   }
+  },
+  "/api/v1/project/{id}/service-accounts/{accountId}/access-tokens/{tokenId}": {
+   "delete": {
+    "operationId": "deleteProjectByIdServiceAccountsByAccountIdAccessTokensByTokenId",
+    "tags": ["project"],
+    "summary": "Revoke a service account token",
+    "description": "Requires a signed-in customer session and iam:manage in this project. Use the token ID, not the secret.",
+    "parameters": [
+     {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "accountId", "in": "path", "schema": {"type": "string"}, "required": true},
+     {"name": "tokenId", "in": "path", "schema": {"type": "string"}, "required": true}
+    ],
+    "responses": {
+     "200": {
+      "description": "Revoke a service account token.",
+      "content": {
+       "application/json": {"schema": {"type": "object", "properties": {"data": {"type": "object"}}, "required": ["data"]}}
+      }
+     },
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
    }
   },
   "/api/v1/project/{projectId}/service": {

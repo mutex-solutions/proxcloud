@@ -12,7 +12,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select"
 import { useAdminList } from "@/lib/hooks"
-import { timeAgo } from "@/lib/format"
+import { fmtDateTime, timeAgo } from "@/lib/format"
 import {
   type CloudResourceRow, resourceDiskUse, resourceMessage, resourceName, resourceStatus, resourceStored, resourceCreatedAt, useResourceCluster,
 } from "./resourceFields"
@@ -31,13 +31,18 @@ export default function CloudResourcesPage() {
   const navigate = useNavigate()
   const [type, setType] = useState("ALL")
   const [pageIndex, setPageIndex] = useState(0)
-  const listPath = `/admin/cloud-resource?limit=${PAGE_SIZE}&offset=${pageIndex * PAGE_SIZE}${
+  // The API omits stale readings. Filter its complete database list, not just one page of resources.
+  const shortfalls = type === "STORAGE_SHORTFALL"
+  const offset = pageIndex * PAGE_SIZE
+  const listPath = shortfalls ? "/admin/cloud-resource?type=DATABASE_CLUSTER" : `/admin/cloud-resource?limit=${PAGE_SIZE}&offset=${offset}${
     type === "ALL" ? "" : `&type=${type}`
   }`
   const { data, isLoading, isError, error, refetch, isFetching, dataUpdatedAt } =
     useAdminList<CloudResourceRow>(listPath)
-  const rows = data?.data ?? []
-  const total = data?.paging?.total ?? rows.length
+  const list = data?.data ?? []
+  const matches = shortfalls ? list.filter((r) => r.data?.database?.storage_shortfall) : list
+  const rows = shortfalls ? matches.slice(offset, offset + PAGE_SIZE) : matches
+  const total = data?.paging?.total ?? matches.length
   const clusterOf = useResourceCluster(rows, dataUpdatedAt)
 
   const onTypeChange = (t: string) => {
@@ -114,6 +119,13 @@ export default function CloudResourcesPage() {
         cell: ({ row, getValue }) => (
           <div>
             {resourceStored(row.original) ? <span className="text-sm">{resourceStored(row.original)} stored</span> : <StatusBadge status={getValue() || undefined} />}
+            {row.original.data?.database?.storage_shortfall && (
+              <p className="mt-1 text-xs text-warning-text">
+                Stored: {row.original.data.database.storage_gib} GiB per instance<br />
+                Smallest volume: {row.original.data.database.storage_shortfall.actual_gib} GiB<br />
+                First seen: {fmtDateTime(row.original.data.database.storage_shortfall.since)}
+              </p>
+            )}
             {resourceMessage(row.original) && <p className="mt-1 line-clamp-2 text-xs text-warning-text" title={resourceMessage(row.original)}>{resourceMessage(row.original)}</p>}
             {resourceDiskUse(row.original) && <p className="mt-1 text-xs text-muted-foreground">Disk in use: {resourceDiskUse(row.original)}</p>}
           </div>
@@ -149,7 +161,7 @@ export default function CloudResourcesPage() {
         }
       />
 
-      {!isLoading && !isError && total === 0 ? (
+      {!isLoading && !isError && total === 0 && type === "ALL" ? (
         <EmptyState
           icon={Cloud}
           title="No cloud resources"
@@ -164,6 +176,7 @@ export default function CloudResourcesPage() {
           onRowClick={(r) => r.id && navigate(`/clients/cloud-resources/${r.id}`)}
           getRowId={(r) => (r.id as string) ?? (r.externalId as string) ?? ""}
           pageSize={PAGE_SIZE}
+          empty={shortfalls ? "No database storage shortfalls reported." : undefined}
           server={{ pageIndex, pageSize: PAGE_SIZE, total, onPageChange: setPageIndex }}
           toolbar={
             <Select value={type} onValueChange={onTypeChange}>
@@ -172,6 +185,7 @@ export default function CloudResourcesPage() {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="ALL">All types</SelectItem>
+                <SelectItem value="STORAGE_SHORTFALL">Storage shortfalls</SelectItem>
                 {RESOURCE_TYPES.map((t) => (
                   <SelectItem key={t} value={t}>
                     {t.toLowerCase().replace(/_/g, " ")}

@@ -104,7 +104,7 @@ func TestKamajiOneNode(t *testing.T) {
 			now = map[string]map[string]int{"workers": c.running}
 			return now, now, nil, nil
 		}
-		err := kamajiApplyPlacement(c.prev, rendered, func() (*kamajiCapacity, *httpx.HTTPError) { return placeSite(c.mem...), nil }, nil, nil, live, c.zone)
+		err := kamajiApplyPlacement(c.prev, rendered, func() (*kamajiCapacity, *httpx.HTTPError) { return placeSite(c.mem...), nil }, nil, nil, live, c.zone, nil)
 		if c.refuse != "" {
 			if err == nil || !strings.Contains(err.Error(), c.refuse) || strings.Contains(err.Error(), "pve") {
 				t.Errorf("%s: %v, want a refusal with %q that names no node", c.name, err, c.refuse)

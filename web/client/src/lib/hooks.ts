@@ -402,6 +402,7 @@ export type CloudFeature =
   | "serverBackups"
   | "serverBackupCreate"
   | "imageImport"
+  | "serverImport"
   | "spreadGroups"
   | "publicIp"
 

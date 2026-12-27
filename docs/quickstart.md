@@ -90,7 +90,7 @@ steps are done (the state `GET /api/v1/admin/setup/status` reports, read again f
    missing `import` store and for NAS stores.
 5. **OS templates**: done at once when templates built with [images/build.py](../images/README.md) are published
    (path B builds them). Otherwise turn on template updates (Compose: `./proxcloud-up.sh install --template-updates`),
-   save a GitHub token with `read:packages`, set the smoke-test network, import, and click **Publish all that passed**.
+   set the smoke-test network, import, and click **Publish all that passed**. Public images in the signed catalog need no GitHub token.
 6. **Catalog and pricing**: review the flavors, the default quota and the rate table, confirm the rates, **Apply**.
    The rates are placeholders until you change them under System → Price plans.
 7. **Go live**: turns on the attach policy, runs one provider sync and attaches the projects created meanwhile. It

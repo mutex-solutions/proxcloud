@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/platformconfig"
@@ -217,8 +218,9 @@ func (s *Service) canAccess(ctx context.Context, sub string, p *Project, key str
 	if p == nil || sub == "" {
 		return false, nil
 	}
-	f := rbac.Facts{Token: httpx.Token(ctx), Project: projectFacts(p, sub)}
-	if p.OrganizationID != "" {
+	token := httpx.Token(ctx)
+	f := rbac.Facts{Token: token, Project: projectFacts(p, sub, token)}
+	if p.OrganizationID != "" && !token.IsServiceAccount() {
 		m, err := s.orgRepo.FindMember(ctx, p.OrganizationID, sub)
 		if err != nil {
 			return false, httpx.AccessUnchecked(err)
@@ -777,12 +779,16 @@ func (s *Service) moveToOrganization(ctx context.Context, p *Project, targetOrgI
 	if orgRole, ok := roleIn[moverSub]; ok && !moverKept {
 		kept = append(kept, Membership{Sub: moverSub, Role: mapRole(orgRole)})
 	}
+	sourceOrg := p.OrganizationID
 	p.Memberships = kept
 	p.OrganizationID = targetOrgID
 	p.BillingProfileID = ""
-	ok, err := s.repo.MoveIfStatus(ctx, p, expect)
+	ok, err := s.repo.MoveIfStatus(ctx, p, sourceOrg, expect)
 	if err == nil && !ok {
-		err = errProjectChanged
+		return errProjectChanged
+	}
+	if err == nil && sourceOrg != targetOrgID {
+		return DisableServiceAccounts(ctx, s.repo.col.DB(), p.ID, sourceOrg, audit.ClientUserEvent(moverSub, moverSub))
 	}
 	return err
 }

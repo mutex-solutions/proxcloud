@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
@@ -41,13 +42,18 @@ func projectMemberRole(proj pgdoc.M, sub string) (string, bool) {
 	return "", false
 }
 
-// setLiveProject writes fields of a project that is not on its way out and is still in organization orgID, when it was read
-// in one; false = it is not, or it is gone.
-func (r *Repo) setLiveProject(ctx context.Context, id, orgID string, set, unset pgdoc.M) (bool, error) {
-	filter := pgdoc.M{"_id": id, "status": pgdoc.M{"$nin": []string{
-		project.StatusScheduledForDeletion, project.StatusDeleteInProgress, project.StatusDeleted}}}
-	if orgID != "" {
-		filter["organizationId"] = orgID
+// setLiveProject writes only while the project is live and still in the organization we read.
+func (r *Repo) setLiveProject(ctx context.Context, id, orgID string, hold bool, set, unset pgdoc.M) (bool, error) {
+	filter := project.MoveSourceFilter(orgID)
+	filter["_id"] = id
+	if hold {
+		// Stop rating with the move, without pinning the project as disabled by the operator.
+		filter["status"] = project.StatusEnabled
+		set["status"] = project.StatusDisabled
+		set["billingStoppedAt"] = time.Now().UTC()
+	} else {
+		filter["status"] = pgdoc.M{"$nin": []string{
+			project.StatusScheduledForDeletion, project.StatusDeleteInProgress, project.StatusDeleted}}
 	}
 	return r.c(projectCollection).SetFieldsOne(ctx, filter, set, slices.Collect(maps.Keys(unset)))
 }

@@ -546,6 +546,7 @@ class ReadTimeout(unittest.TestCase):
             ("GET", "/bucket/encoded?X-Amz-Date=d&%72esponse%2Dcontent%2dtype=text%2Fplain"): (2, 200, 12),
             ("GET", "/bucket/charset?response-content-type=text%2Fplain;charset=utf-8"): (2, 200, 12),
             ("GET", "/bucket/value?versionId=v%26uploadId%3Du&partNumber=2"): (2, 200, 12),
+            ("GET", "/bucket/sdk?x-id=GetObject"): (2, 200, 12),  # as the AWS SDKs send it
             ("GET", "/bucket/silent"): (2, 504, 72),
             ("GET", "/bucket/paused"): (1, 200, 60),
             ("GET", "/bucket/partial"): (1, 200, 15),
@@ -558,6 +559,7 @@ class ReadTimeout(unittest.TestCase):
             ("GET", "/bucket?list-type=2"): (1, 504, 60),
             ("GET", "/bucket/parts?partNumber=2&uploadId=u"): (1, 504, 60),
             ("GET", "/bucket/tags?tagging&X-Amz-Date=d"): (1, 504, 60),
+            ("GET", "/bucket/sdkparts?uploadId=u&x-id=ListParts"): (1, 504, 60),
             ("GET", "/bucket/sep?versionId%3D%26partNumber=2"): (1, 504, 60),
             ("GET", "/bucket/upload?versionId=v&%75ploadId=u"): (1, 504, 60),
             ("GET", "/bucket/other?X-Amz-Date=d&acl&versionId=v"): (1, 504, 60),

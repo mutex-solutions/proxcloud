@@ -7,6 +7,7 @@
 // running | waiting (stage 4 is trying again) | failed | dead (the run's job died: the stored phase stays applying) |
 // ready | previous (ready, installed by the release before this one: the plan names a newer release and why this one does not move the platform to it) |
 // upgrade (the same, and the move is allowed: the plan lists it, the run wants the typed confirmation) |
+// locations (two Proxmox providers; only West has an installation, as in upgrade) |
 // upgradestore (the same, and the release before this one has the object stores already, as 0.16.0 has: every other preset's has none, as every release before it) |
 // upgradek3s (the same, and the move also replaces the seed's k3s: the plan blocks with seed_backup_missing until the apply says seedBackupTaken) |
 // upgradek8s (the same, and the move names the next Kubernetes patch: the plan has two parts, the platform part blocked by node_image_missing until the seed part has run) |
@@ -44,7 +45,14 @@ const PROGRESS: Record<string, string> = {
 const SERVICE = "svc-proxmox-01"
 
 const asked = typeof window === "undefined" ? "" : (new URLSearchParams(window.location.search).get("mock-platform") ?? "")
-const preset = asked === "upgradestore" ? "upgrade" : asked
+const preset = asked === "upgradestore" || asked === "locations" ? "upgrade" : asked
+if (asked === "locations") {
+  const west = db.services.find((p) => p.id === SERVICE)!
+  Object.assign(west.config, { region: "west", regions: { west: { displayName: "West" } } })
+  db.services.push({ id: "svc-proxmox-02", name: "Neon Proxmox", type: "CLOUD", status: "ACTIVE", config: {
+    provider: "proxmox", region: "east", regions: { east: { displayName: "East" } },
+  } })
+}
 
 // "Publish on all nodes" per "<provider>/<digest>": the step each node is at (handlers/setup.ts moves it). It lives
 // here because this module is loaded first and reads it when a run registers the providers.
@@ -84,7 +92,7 @@ const MACHINE: Shape = { node: true, nodes: true, replicas: true, cores: true, m
 const OBJECT_STORE: Shape = {
   enabled: true, tenantSizeGiB: true, internalCapacityGiB: true, storageProfile: true,
   gatewayIP: true, tlsSecretRef: true, host: true, pathStyle: true, adminSources: true, caCert: true,
-  tls: { mode: true, acmeEmail: true }, pagesWithoutCookies: true,
+  tls: { mode: true, acmeEmail: true, issuerRef: { kind: true, name: true } }, pagesWithoutCookies: true,
 }
 const PRESERVED = "object_store_preserved"
 const STORE_MESSAGE = "managed object storage was left as it is: existing stores must be preserved"
@@ -142,7 +150,7 @@ const INSTALLATION: Shape = {
   name: true, preset: true, serviceId: true, provisionedBy: true, layout: true, rev: true,
   registryPrice: { name: true, timeUnit: true, resourceType: true, pricePlanId: true, applyMethod: true, prices: true, filters: true, modifiers: true },
   spec: {
-    registry: { enabled: true, host: true, address: true, sizeGiB: true, defaultQuotaGiB: true, portalURL: true, portalCA: true, tls: { mode: true, acmeEmail: true } },
+    registry: { enabled: true, host: true, address: true, sizeGiB: true, defaultQuotaGiB: true, portalURL: true, portalCA: true, tls: { mode: true, acmeEmail: true, issuerRef: { kind: true, name: true } } },
     objectStore: OBJECT_STORE,
     sandbox: { placement: true, nodes: true, count: true, autoscale: AUTOSCALE, cores: true, memoryMiB: true, diskGiB: true, nodeRange: true, dns: true, proxyAddress: true, domain: true,
       tls: { mode: true }, system: { nodes: true, count: true, autoscale: AUTOSCALE, cores: true, memoryMiB: true, diskGiB: true },
@@ -210,7 +218,7 @@ if (sandboxesOffered) {
 // Gateway chart 0.4.0 is the first that serves pages from buckets without cookies.
 const stores = (gateway: string) => [["objectstore", "1.0.7"], ["objectstore-internal", "1.0.7"], ["services-gateway", gateway]].map(([name, version]) => ({ name, cluster: "workload", wave: 2, group: "system",
   ...(name === "services-gateway" ? {} : { feature: "objectstore" }), chart: { version, digest: "sha256:99aabbccddeeff0011223344556677889900aabb1122cc33dd44ee55ff667788" } }))
-bom.components.splice(bom.components.length - 1, 0, ...stores("0.4.0"))
+bom.components.splice(bom.components.length - 1, 0, ...stores(preset === "registry" ? "0.5.0" : "0.4.0"))
 if (asked === "upgradestore") previous.components.splice(previous.components.length - 1, 0, ...stores("0.3.3"))
 // MariaDB needs its operator, database chart 0.7.0 and platform chart 0.1.8 (bomSellsMariaDB): only the engine presets have them.
 const enginesOffered = preset === "engines" || preset === "enginesready"
@@ -221,7 +229,7 @@ if (enginesOffered) {
 }
 const registryOffered = preset === "registry"
 if (registryOffered) {
-  bom.components.splice(bom.components.length - 1, 0, { name: "registry", cluster: "workload", wave: 4, group: "system", feature: "registry", chart: { version: "0.1.0", digest: "sha256:bbccddeeff0011223344556677889900aabb1122cc33dd44ee55ff6677889900" } } as (typeof bom.components)[number])
+  bom.components.splice(bom.components.length - 1, 0, { name: "registry", cluster: "workload", wave: 4, group: "system", feature: "registry", chart: { version: "0.2.0", digest: "sha256:bbccddeeff0011223344556677889900aabb1122cc33dd44ee55ff6677889900" } } as (typeof bom.components)[number])
 }
 const SANDBOX_PROVIDER = "svc-sandbox-01"
 // The mock API's PROXCLOUD_SELF_API_BASE_URL: what the save fills in for functions that name no portal URL.
@@ -530,7 +538,7 @@ function checks(in_: Doc): Doc[] {
   const iso = in_.spec.storage.iso
   const row = (id: string, ok: boolean, done: string, todo: string) => ({ id, status: ok ? "ok" : "fail", message: ok ? done : todo })
   return [
-    row("flags", true, "Managed services and VM template updates are on, and a GitHub integration is saved.", ""),
+    row("flags", true, "Managed services and VM template updates are on. Public images need no GitHub token.", ""),
     { id: "scheduler", status: "warn", message: SCHEDULER_NOTE },
     row("spec", true, "The installation is complete and consistent.", ""),
     row("network", true, "The platform network is apart from every tenant, sandbox and public network, and tenants can reach the MetalLB range.", ""),
@@ -550,7 +558,7 @@ function checks(in_: Doc): Doc[] {
     row("placement", true, "Every node an image goes to has the import and the boot store.", ""),
     row("boot-store", true, `The boot store ${in_.spec.storage.boot} exists and takes disk images.${both ? " It holds no disk of a VM that is not the platform's." : " Whether it also holds other VMs' disks is read once the token csi@pve!csi is stored."}`, ""),
     row("pve-api-rule", true, in_.status.bom ? "The cluster firewall lets the seed and the node range reach the Proxmox API." : "Install writes the cluster firewall rule that lets the seed and the node range reach the Proxmox API, before the seed is made. Nothing to do by hand.", ""),
-    row("images", true, "Neither BOM image is on the blocklist.", ""),
+    row("images", true, "The required BOM images are not blocked and are installed or available without a GitHub token.", ""),
     blockVolumesCheck(in_),
     ...(in_.spec.objectStore?.enabled ? [{ id: "object-store-copy", status: "warn", message: "Both stores are kept on this platform's own storage. There is no copy outside the host: if that storage is lost, so are they. Keep a copy elsewhere if you need one." }] : []),
     ...(claimsUnsent(in_) ? [row("object-store-claims", !claimsInWay(in_), "No claim or volume in the platform cluster is in the way of the two stores' own.",
@@ -612,7 +620,7 @@ function refuseRegistry(spec: Doc, row: Doc) {
       const names: string[] = sec.registryCert.dnsNames.map((n: string) => n.toLowerCase())
       if (!names.includes(reg.host) && !names.includes(reg.host.replace(/^[^.]+/, "*"))) throw invalid(`spec.registry.tls.mode upload: the stored certificate does not name ${reg.host}. Upload one that does`)
     }
-    if (reg.tls?.mode !== "upload" && !sec.registryAcme && !sec.storeAcme) throw invalid(`spec.registry.tls.mode acme-dns-cloudflare: no Cloudflare API token is stored for the zone of ${reg.host}`)
+    if ((reg.tls?.mode || "acme-dns-cloudflare") === "acme-dns-cloudflare" && !sec.registryAcme && !sec.storeAcme) throw invalid(`spec.registry.tls.mode acme-dns-cloudflare: no Cloudflare API token is stored for the zone of ${reg.host}`)
   }
   if (!built) return
   const fixed = !reg?.enabled ? ["spec.registry (a run has started to build the registry, and this release does not switch one off: its volume holds the images)"]
@@ -652,16 +660,16 @@ function refuse(name: string, spec: Doc, serviceId: string, installedBy?: Doc) {
   if (problems.length) throw fail(400, "invalid_installation", "The installation is not valid", { problems })
 }
 
-function create(name: string, spec: Doc): Doc {
+function create(name: string, spec: Doc, serviceId: string): Doc {
   const t = now()
-  const in_ = { id: `pi-${(mockPlatform.installations.length + 1).toString(16).padStart(8, "0")}`, name, serviceId: SERVICE, provisionedBy: "portal", layout: "shared",
+  const in_ = { id: `pi-${(mockPlatform.installations.length + 1).toString(16).padStart(8, "0")}`, name, serviceId, provisionedBy: "portal", layout: "shared",
     spec: structuredClone(spec), status: { phase: "draft" }, createdBy: "admin@example.com", createdAt: t, updatedAt: t, rev: 1 } as Doc
   mockPlatform.installations.push(in_)
   return in_
 }
 
 if (preset && !["disabled", "onenode", "onechart", "sandboxes", "nosandboxes", "functions", "engines"].includes(preset)) {
-  const in_ = create("lab", mockSpec)
+  const in_ = create(asked === "locations" ? "west" : "lab", mockSpec, SERVICE)
   if (preset !== "draft") mockPlatform.secrets[in_.id] = { capi: true, csi: true }
   if (preset === "running") { mockPlatform.applies = 1; newRun(in_, "apply", Date.now() - 7.5 * STAGE_MS) }
   if (preset === "waiting") { mockPlatform.applies = 1; newRun(in_, "apply", Date.now() - 6.5 * STAGE_MS).waitAt = "seed-api" }
@@ -759,7 +767,7 @@ on("POST /admin/platform/installations", ({ opts }) => {
     seed: { mode: "vm", pool: "proxcloud-seed", ...b.spec.seed },
     clusters: (b.spec.clusters ?? []).map((c: Doc) => ({ name: "pc-platform", roles: ["kamaji", "dbaas"], ...c, controlPlane: { ...c.controlPlane, replicas: c.controlPlane?.replicas || 1 } })),
     nodeImage: { mode: "bom" },
-  })
+  }, b.serviceId)
   // What the first save writes into the provider (the API adds the exact CIDRs of the node range too; the mock names two).
   return { data: { ...view(made), siteChanges: { blockedCidrs: [`${made.spec.seed.address}/32`, `${made.spec.clusters[0].endpoint}/32`] } } }
 })
@@ -845,7 +853,7 @@ on("PUT /admin/platform/installations/:id", ({ params, opts }) => {
   const storeTLS = b.spec.objectStore?.enabled ? b.spec.objectStore.tls : undefined
   // StorePagesProblems: the installed release's gateway chart, else this one's.
   const gateway = (in_.status.bom?.sha256 === previous.sha256 ? previous : bom).components.find((c) => c.name === "services-gateway")?.chart.version
-  if (b.spec.objectStore?.enabled && b.spec.objectStore.pagesWithoutCookies && gateway !== "0.4.0") {
+  if (b.spec.objectStore?.enabled && b.spec.objectStore.pagesWithoutCookies && gateway !== "0.4.0" && gateway !== "0.5.0") {
     throw fail(400, "invalid_installation", "The installation is not valid", { problems: [`spec.objectStore.pagesWithoutCookies: the platform's BOM names gateway chart ${gateway}, which cannot do it: it needs chart 0.4.0 or newer. Upgrade the platform to a release that has it, then turn it on`] })
   }
   if (storeTLS?.mode === "upload" && !mockPlatform.secrets[in_.id]?.storeCert) {

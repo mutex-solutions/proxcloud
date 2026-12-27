@@ -182,6 +182,7 @@ func TestDropLostCreateUsesTheBlankTest(t *testing.T) {
 		dels int
 	}{
 		"blank":          {blankConfigJSON(time.Now().Unix()), 1},
+		"foreign blank":  {`{"data":{"meta":"ctime=1","smbios1":"uuid=other"}}`, 0},
 		"nameless + NIC": {`{"data":{"meta":"ctime=1","net0":"virtio=AA:BB:CC:DD:EE:FF,bridge=vmbr0"}}`, 0},
 		"description":    {`{"data":{"meta":"ctime=1","description":"keep me"}}`, 0},
 		"memory set":     {`{"data":{"meta":"ctime=1","memory":"2048"}}`, 0},
@@ -198,7 +199,7 @@ func TestDropLostCreateUsesTheBlankTest(t *testing.T) {
 				"GET /api2/json/nodes/pve1/tasks/UPID:pve1:0:0:0:qmdestroy:201:u:/status": say(`{"data":{"status":"stopped","exitstatus":"OK"}}`),
 			})
 			s := &Service{C: pc, PoolPrefix: "tp-"}
-			s.dropLostCreate(context.Background(), "p1", 201)
+			s.dropLostCreate(context.Background(), "p1", 201, "529f")
 			if dels != c.dels {
 				t.Fatalf("deletes %d, want %d", dels, c.dels)
 			}

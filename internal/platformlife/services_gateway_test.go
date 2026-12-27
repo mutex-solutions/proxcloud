@@ -180,8 +180,12 @@ func TestServicesGatewayMoveChangesOnlyTheConfig(t *testing.T) {
 					}
 				}
 			}
-			if images = slices.Compact(images); len(images) != 2 || !gatewayImagePinned(images[0]) || !gatewayImagePinned(images[1]) {
-				t.Fatalf("chart %s to the tree: images %v, want one pinned image in each chart, and another one", o.Chart.Version, images)
+			count := 2 // from 0.4.1 on the image is the tree's
+			if versionAtLeast(o.Chart.Version, "0.4.1") {
+				count = 1
+			}
+			if images = slices.Compact(images); len(images) != count || !gatewayImagePinned(images[0]) || !gatewayImagePinned(images[count-1]) {
+				t.Fatalf("chart %s to the tree: images %v, want one pinned image in each chart, %d in all", o.Chart.Version, images, count)
 			}
 			published[o.Chart.Version] = images[0]
 			if !sameJSON(was[deployment], is[deployment]) {

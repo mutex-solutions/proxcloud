@@ -333,10 +333,14 @@ func templatesStep(s setupSnapshot) setupStep {
 	if l == nil {
 		return newStep(stepTemplates, "", setupItem{ID: "images", State: stateUnknown, Message: "No template is pinned in the provider configuration; the templates on the cluster are counted with live=1"})
 	}
+	github := "Public VM images need no GitHub token"
+	if l.GitHubToken {
+		github = "A GitHub token is saved"
+	}
 	items := []setupItem{
 		{ID: "images", State: stateTodo, Message: "No OS image is published: tenants cannot create a server"},
 		checkItem("flag", l.TemplateFlag, "Template updates are on", "Template updates are off: set PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED=true and restart the API"),
-		checkItem("githubToken", l.GitHubToken, "A GitHub token is saved", "No GitHub token is saved (System → Integrations → GitHub): image versions cannot be listed"),
+		{ID: "githubToken", State: stateDone, Message: github},
 		checkItem("smokeNetwork", SmokeNetworkOf(p).Bridge != "", "The smoke-test network is set", "No smoke-test network (config.templateSmoke): imported templates cannot be tested"),
 	}
 	if l.Imports != nil {

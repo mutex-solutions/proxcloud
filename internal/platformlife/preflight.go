@@ -53,6 +53,9 @@ type Preflight struct {
 	CAPI, CSI         *pve.Client  // the platform tokens; nil when not stored
 	TemplateUpdatesVM bool         // PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED
 	GitHub            bool         // a GitHub integration is saved
+	// Without an integration, verify each BOM image stage 2 still needs to import.
+	Imports       Imports
+	CheckPublicVM func(ctx context.Context, pkg, digest, tag string) error
 	// SchedulerOff: the job scheduler does not run (PROXCLOUD_JOBS_SCHEDULER_ENABLED): row scheduler, a warning.
 	SchedulerOff bool
 	// Seed and Workload are the seed's and the platform cluster's API (RollClients) for rows nodes and certificates; nil = no row.
@@ -227,10 +230,11 @@ func (p Preflight) Run(ctx context.Context) []Check {
 	if !p.TemplateUpdatesVM {
 		flags = append(flags, "PROXCLOUD_TEMPLATE_UPDATES_VM_ENABLED is off: the platform images are imported through Template updates (proxcloud-up.sh install --managed-services).")
 	}
+	ready := "Managed services and VM template updates are on, and a GitHub integration is saved."
 	if !p.GitHub {
-		flags = append(flags, "No GitHub integration is saved: Template updates finds the platform images through it. Save one under Integrations, GitHub.")
+		ready = "Managed services and VM template updates are on. Public images need no GitHub token."
 	}
-	row("flags", flags, "Managed services and VM template updates are on, and a GitHub integration is saved.")
+	row("flags", flags, ready)
 	// The operator's call (it starts charging), so never a failure: a warning while it is off, and the row all the same
 	// while it runs.
 	scheduler := Check{ID: "scheduler", Status: CheckOK, Message: SchedulerOnNote}
@@ -577,26 +581,15 @@ func (p Preflight) Run(ctx context.Context) []Check {
 	}
 
 	if p.Blocked != nil {
-		var blocked []string
-		if bom, err := bomOf(p.Installation); err != nil {
-			blocked = []string{err.Error()}
-		} else {
-			for _, im := range []struct {
-				want bool
-				what string
-				d    string
-			}{{s.Seed.Mode == SeedVM, "the seed image", bom.Seed.Image.Digest}, {s.NodeImage.Mode == ImageBOM, "the node image", bom.Kubernetes.NodeImage.Digest}} {
-				if !im.want {
-					continue
-				}
-				if b, err := p.Blocked(ctx, im.d); err != nil {
-					blocked = append(blocked, readErr("the template update blocklist", err)...)
-				} else if b {
-					blocked = append(blocked, im.what+" "+im.d+" is on the blocklist: "+blockedAdvice(p.Installation))
-				}
-			}
+		passed := "Neither BOM image is on the blocklist."
+		if p.TemplateUpdatesVM && !p.GitHub {
+			passed = "The required BOM images are not blocked and are installed or available without a GitHub token."
 		}
-		row("images", blocked, "Neither BOM image is on the blocklist.")
+		problems, err := p.ImageProblems(ctx, "")
+		if err != nil {
+			problems = []string{err.Error()}
+		}
+		row("images", problems, passed)
 	}
 	if in.ObjectStoreBlocked() {
 		// One row among the others: a run holding an approved deleteData drops it (stage validate) and the rest stay
@@ -604,6 +597,62 @@ func (p Preflight) Run(ctx context.Context) []Check {
 		out = append(out, Check{ID: CodeObjectStorePreserved, Status: CheckFail, Message: ErrObjectStorePreserved.Error()})
 	}
 	return out
+}
+
+// ImageProblems checks the images row before an anonymous apply is queued and
+// again in stage 1. Use the same BOM selection as StartRun, including a retry
+// of an upgrade. With an integration keep the installed BOM's blocklist check.
+func (p Preflight) ImageProblems(ctx context.Context, target string) ([]string, error) {
+	in := p.Installation
+	public := p.TemplateUpdatesVM && !p.GitHub
+	var bom *BOM
+	if public {
+		to, _, err := move(in, target)
+		if err != nil {
+			return nil, err
+		}
+		bom = to.BOM.For(in.Spec)
+	} else {
+		var err error
+		if bom, err = bomOf(in); err != nil {
+			return nil, err
+		}
+	}
+	var problems []string
+	check := func(what string, img VMImage, nodes []string) {
+		if b, err := p.Blocked(ctx, img.Digest); err != nil {
+			problems = append(problems, "Could not read the template update blocklist: "+err.Error())
+		} else if b {
+			problems = append(problems, what+" "+img.Digest+" is on the blocklist: "+blockedAdvice(in))
+		} else if public {
+			if err := p.publicImage(ctx, img, nodes); err != nil {
+				problems = append(problems, "Could not read "+what+" "+img.Tag+": "+err.Error())
+			}
+		}
+	}
+	if in.Spec.Seed.Mode == SeedVM {
+		check("the seed image", bom.Seed.Image, []string{in.Spec.Seed.Node})
+	}
+	if in.Spec.NodeImage.Mode == ImageBOM {
+		check("the node image", bom.Kubernetes.NodeImage, in.ClusterNodes())
+	}
+	return problems, nil
+}
+
+// Stage 2 reuses finished imports even when GHCR is offline. Otherwise one
+// check of the exact image covers every node that needs a copy.
+func (p Preflight) publicImage(ctx context.Context, img VMImage, nodes []string) error {
+	if p.Portal == nil {
+		return errors.New("the Proxmox provider is not available")
+	}
+	_, missing, err := imageTemplates(ctx, RollSite{Portal: p.Portal.C, Imports: p.Imports}, p.Installation, img, nodes)
+	if err != nil || len(missing) == 0 {
+		return err
+	}
+	if p.CheckPublicVM == nil {
+		return errors.New("public image checks are unavailable")
+	}
+	return p.CheckPublicVM(ctx, img.Package, img.Digest, img.Tag)
 }
 
 // enrollRemedy is the one action that stores a platform token.

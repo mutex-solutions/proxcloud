@@ -1,5 +1,6 @@
 import { Suspense, lazy, useEffect } from "react"
-import { BrowserRouter, Navigate, Route, Routes, useNavigate } from "react-router-dom"
+import { createBrowserRouter, createRoutesFromElements, Navigate, Outlet, Route, RouterProvider, useNavigate } from "react-router-dom"
+import { ErrorBoundary } from "@/components/error-boundary"
 import { ErrorResponse } from "oidc-client-ts"
 import { useAuth, useSigninWithoutInteraction } from "@/lib/auth"
 import { pendingReturnPath, setReturnPath, takeReturnPath } from "@/lib/signin"
@@ -52,10 +53,13 @@ function Index() {
   return <Navigate to={to && to !== "/" ? to : "dashboard"} replace />
 }
 
-export default function App() {
-  return (
-    <BrowserRouter>
-      <Routes>
+// A data router can block Back and Forward before they unmount a changed form.
+const router = createBrowserRouter([
+  {
+    id: "root",
+    element: <ErrorBoundary><Outlet /><ReturnAfterSignIn /></ErrorBoundary>,
+    children: createRoutesFromElements(
+      <>
         <Route
           path="/"
           element={
@@ -117,8 +121,11 @@ export default function App() {
         <Route path="/docs" element={lazyPage(() => import("@/pages/docs/DocsPage"))} />
         <Route path="/docs/*" element={lazyPage(() => import("@/pages/docs/DocsPage"))} />
         <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
-      <ReturnAfterSignIn />
-    </BrowserRouter>
-  )
+      </>,
+    ),
+  },
+])
+
+export default function App() {
+  return <RouterProvider router={router} />
 }

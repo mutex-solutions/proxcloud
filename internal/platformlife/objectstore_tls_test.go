@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -197,6 +198,33 @@ func TestObjectStorePreserveAllowsOnlyGatewayChanges(t *testing.T) {
 	}
 }
 
+func TestExistingIssuerSettings(t *testing.T) {
+	in := storeRunInstallation(t)
+	in.Spec.Registry = withRegistry()
+	ref := IssuerRef{Kind: "ClusterIssuer", Name: "site.ca"}
+	in.Spec.Registry.TLS = &StoreTLS{Mode: StoreTLSIssuer, IssuerRef: ref}
+	in.Spec.ObjectStore.TLS = in.Spec.Registry.TLS
+	if err := in.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []StoreTLS{
+		{Mode: StoreTLSIssuer}, {Mode: StoreTLSIssuer, IssuerRef: IssuerRef{Kind: "Other", Name: "site"}},
+		{Mode: StoreTLSIssuer, IssuerRef: IssuerRef{Kind: "Issuer", Name: "bad/name"}},
+		{Mode: StoreTLSIssuer, IssuerRef: IssuerRef{Kind: "Issuer", Name: strings.Repeat("a", 254)}},
+		{Mode: StoreTLSIssuer, IssuerRef: ref, ACMEEmail: "ops@example.org"}, {Mode: StoreTLSUpload, IssuerRef: ref},
+	} {
+		in.Spec.Registry.TLS, in.Spec.ObjectStore.TLS = &bad, &bad
+		if err := in.Validate(); err == nil || !strings.Contains(err.Error(), "spec.registry.tls") || !strings.Contains(err.Error(), "spec.objectStore.tls") {
+			t.Errorf("both services must refuse %+v: %v", bad, err)
+		}
+	}
+	in.Spec.ObjectStore.TLS = &StoreTLS{Mode: StoreTLSIssuer, IssuerRef: IssuerRef{Kind: "Issuer", Name: "s3-ca-issuer"}}
+	in.Spec.Registry.TLS = &StoreTLS{Mode: StoreTLSIssuer, IssuerRef: IssuerRef{Kind: "Issuer", Name: "registry-acme"}}
+	if err := in.Validate(); err == nil || !strings.Contains(err.Error(), "spec.registry.tls.issuerRef") || !strings.Contains(err.Error(), "spec.objectStore.tls.issuerRef") {
+		t.Errorf("an Issuer the charts can remove: %v", err)
+	}
+}
+
 // The values sent to the chart per mode; an empty tlsSecretRef uses the fixed gateway Secret name.
 func TestGatewayChartValuesTLSModes(t *testing.T) {
 	b, in := storeRunFixture(t), storeRunInstallation(t)
@@ -206,11 +234,14 @@ func TestGatewayChartValuesTLSModes(t *testing.T) {
 		"":                {"mode": "internal"},
 		StoreTLSInternal:  {"mode": "internal"},
 		StoreTLSUpload:    {"mode": "upload"},
+		StoreTLSIssuer:    {"mode": "issuer", "issuerRef": map[string]any{"kind": "Issuer", "name": "site"}},
 		StoreTLSACMEDnsCF: {"mode": "acme-dns-cloudflare", "acmeEmail": "ops@example.org"},
 	} {
 		s := in.Spec.ObjectStore.clone()
 		if mode == StoreTLSACMEDnsCF {
 			s.TLS = &StoreTLS{Mode: mode, ACMEEmail: "ops@example.org"}
+		} else if mode == StoreTLSIssuer {
+			s.TLS = &StoreTLS{Mode: mode, IssuerRef: IssuerRef{Kind: "Issuer", Name: "site"}}
 		} else if mode != "" {
 			s.TLS = &StoreTLS{Mode: mode}
 		}
@@ -221,7 +252,7 @@ func TestGatewayChartValuesTLSModes(t *testing.T) {
 			t.Fatalf("%s: %v", mode, err)
 		}
 		got := v["tls"].(map[string]any)
-		if len(got) != len(want) || got["mode"] != want["mode"] || got["acmeEmail"] != want["acmeEmail"] {
+		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: tls %v, want %v", mode, got, want)
 		}
 	}
@@ -470,6 +501,226 @@ func TestStoreTLSRunWrites(t *testing.T) {
 			t.Fatalf("status after acme: %+v", in.Status.ObjectStore)
 		}
 	})
+}
+
+// The gateway reloads its Secret before the portal can replace the providers' trusted CA.
+func TestStoreTLSIssuerRejectsInternalSwitch(t *testing.T) {
+	b := withCurrentBOM(t, func(b *BOM) {
+		comp(t, b, ClusterWorkload, servicesGateway).Chart.Version = "0.5.0"
+	}).BOM
+	p := newPlatform(t, RunApply)
+	wl := tlsTestClient(t, p.wl)
+	in := storeRunInstallation(t)
+	x := &acq{in: in, bom: b}
+	issuer := &StoreTLS{Mode: StoreTLSIssuer, IssuerRef: IssuerRef{Kind: "ClusterIssuer", Name: "site"}}
+	for _, tc := range []struct {
+		applied string
+		want    *StoreTLS
+	}{
+		{StoreTLSInternal, issuer},
+		{StoreTLSIssuer, nil}, // omitted means internal
+	} {
+		in.Status.ObjectStore = &ObjectStoreStatus{TLSMode: tc.applied}
+		in.Spec.ObjectStore.TLS = tc.want
+		before := p.wl.writeCount()
+		if why := in.ObjectStoreTLSProblems(nil, time.Now()); len(why) != 1 || !strings.Contains(why[0], "internal") {
+			t.Errorf("save from %s: %v", tc.applied, why)
+		}
+		if err := x.storeTLSPreSync(t.Context(), wl); err == nil || !strings.Contains(err.Error(), "internal") || p.wl.writeCount() != before {
+			t.Errorf("apply from %s must stop before the gateway wave: %v", tc.applied, err)
+		}
+	}
+}
+
+func TestStoreTLSExistingIssuer(t *testing.T) {
+	b := storeRunFixture(t)
+	comp(t, b, ClusterWorkload, servicesGateway).Chart.Version = "0.5.0"
+	ref := IssuerRef{Kind: "Issuer", Name: "site"}
+	p := storeTLSPlatform(t, b, &StoreTLS{Mode: StoreTLSIssuer, IssuerRef: ref}, nil, "")
+	const certs = "/apis/cert-manager.io/v1/namespaces/platform-edge/certificates"
+	cert := p.wl.obj(certs + "/s3-gateway")
+	cert["spec"] = map[string]any{"issuerRef": ref.values(), "secretName": "edge.tls"}
+	cert["metadata"].(map[string]any)["generation"] = 1
+	cert["status"].(map[string]any)["revision"] = 1
+	cond(cert, "Ready")["observedGeneration"] = 1
+	p.wl.put(certs+"/s3-gateway", cert)
+	p.upTo(stageWorkloadPlatform)
+	if end := p.until(30); end != "complete" {
+		t.Fatalf("apply: %s: %+v", end, p.stage(stageWorkloadPlatform))
+	}
+	_, in, _ := p.state.snapshot()
+	if st := in.Status.ObjectStore; st.TLSIssuerRef != ref || st.TLSCA != "" || p.wl.obj("/api/v1/namespaces/platform-edge/secrets/"+storeACMESecret) != nil {
+		t.Fatalf("issuer mode recorded a CA or wrote a token: %+v", st)
+	}
+	pf := Preflight{Installation: in, Workload: tlsTestClient(t, p.wl)}
+	for _, name := range []string{"site", "changed"} {
+		in.Spec.ObjectStore.TLS.IssuerRef.Name = name
+		rows := pf.storeTLSCheckRows(t.Context(), b, in)
+		if len(rows) != 1 || (rows[0].Status == CheckOK) != (name == "site") || !strings.Contains(rows[0].Message, "Issuer/"+name) {
+			t.Errorf("Check for %s: %+v", name, rows)
+		}
+	}
+}
+
+// The old condition may still say Ready after the Certificate was edited. Keep the serving Secret and
+// the old solver until cert-manager has observed the new generation. Neither mode needs a platform token.
+func TestExistingIssuerSwitch(t *testing.T) {
+	b := withCurrentBOM(t, func(b *BOM) {
+		comp(t, b, ClusterWorkload, servicesGateway).Chart.Version = "0.5.0"
+		b.Feature(FeatureRegistry).Chart.Version = "0.2.0"
+	}).BOM
+	p := newPlatform(t, RunApply)
+	ref := IssuerRef{Kind: "ClusterIssuer", Name: "site"}
+	p.mutate(func(_ *Run, in *Installation, _ *Secrets) {
+		in.Spec.ObjectStore, in.Spec.Registry = storeRunInstallation(t).Spec.ObjectStore, withRegistry()
+		in.Status.ObjectStore = &ObjectStoreStatus{TLSMode: StoreTLSACMEDnsCF}
+		st := in.registryWanted()
+		in.Status.Registry = &st
+		in.Spec.ObjectStore.TLS = &StoreTLS{Mode: StoreTLSIssuer, IssuerRef: ref}
+		in.Spec.Registry.TLS = in.Spec.ObjectStore.TLS
+	})
+	run, in, sec := p.state.snapshot()
+	x := &acq{run: run, in: in, sec: sec, r: p.r, j: p.job, runID: run.ID, bom: b, lost: func() bool { return false }}
+	ctx, wl := t.Context(), tlsTestClient(t, p.wl)
+	const gwCert = "/apis/cert-manager.io/v1/namespaces/platform-edge/certificates/s3-gateway"
+	const gwSecrets = "/api/v1/namespaces/platform-edge/secrets/"
+	const regSecrets = registryNS + "/secrets/"
+	for _, path := range []string{gwSecrets + "edge.tls", regSecrets + registryTLSSecret, gwSecrets + storeACMESecret, regSecrets + registryACMESecret} {
+		p.wl.put(path, map[string]any{"data": map[string]any{"tls.crt": b64("original")}})
+	}
+	p.wl.put(registryIssuer, registryChartIssuer())
+	p.seed.put(registryAppObj, map[string]any{"spec": map[string]any{"source": map[string]any{"helm": map[string]any{"valuesObject": registryChartValues(in.renderRegistry(nil))}}}})
+	seed, err := x.seed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, observed := range []int{1, 2} {
+		for path, secret := range map[string]string{gwCert: "edge.tls", registryCert: registryTLSSecret} {
+			p.wl.put(path, map[string]any{"metadata": map[string]any{"generation": 2},
+				"spec":   map[string]any{"issuerRef": ref.values(), "secretName": secret},
+				"status": map[string]any{"revision": observed, "conditions": []any{map[string]any{"type": "Ready", "status": "True", "observedGeneration": observed}}}})
+		}
+		if err := x.storeTLSPreSync(ctx, wl); err != nil {
+			t.Fatal(err)
+		}
+		if observed == 2 {
+			// A replacement between checking ownership and deleting must survive the stale delete.
+			p.seed.onRead = func(path string) {
+				if path == registryAppObj {
+					p.wl.put(registryIssuer, map[string]any{"metadata": map[string]any{"resourceVersion": "2"}})
+				}
+			}
+			if err := x.registryCertificate(ctx, seed, wl); err == nil || str(p.wl.obj(registryIssuer), "metadata", "resourceVersion") != "2" {
+				t.Fatalf("replaced Issuer was not protected: %v", err)
+			}
+			p.seed.onRead = nil
+			p.wl.put(registryIssuer, registryChartIssuer())
+		}
+		if err := x.registryCertificate(ctx, seed, wl); err != nil {
+			t.Fatal(err)
+		}
+		for _, err := range []error{x.storeTLSPostSync(ctx, wl), x.registryApplied(ctx, wl)} {
+			if (err == nil) != (observed == 2) || err != nil && !strings.Contains(err.Error(), "Ready") {
+				t.Fatalf("observed %d: %v", observed, err)
+			}
+		}
+		for _, path := range []string{gwSecrets + "edge.tls", regSecrets + registryTLSSecret} {
+			if str(p.wl.obj(path), "data", "tls.crt") != b64("original") {
+				t.Fatalf("replaced %s", path)
+			}
+		}
+		for _, path := range []string{gwCert, registryCert} {
+			if p.wl.obj(path) == nil {
+				t.Fatalf("deleted %s", path)
+			}
+		}
+		for _, path := range []string{registryIssuer, gwSecrets + storeACMESecret, regSecrets + registryACMESecret} {
+			if (p.wl.obj(path) != nil) != (observed == 1) {
+				t.Fatalf("observed %d, wrong cleanup of %s", observed, path)
+			}
+		}
+	}
+	_, in, _ = p.state.snapshot()
+	if in.Status.ObjectStore.TLSMode != StoreTLSIssuer || in.Status.Registry.TLSMode != StoreTLSIssuer || len(in.storeTLSChanges())+len(in.registryChanges(b)) != 0 {
+		t.Fatalf("wrong status after switch: %+v, %+v", in.Status.ObjectStore, in.Status.Registry)
+	}
+	in.Spec.ObjectStore.TLS.IssuerRef.Name, in.Spec.Registry.TLS.IssuerRef.Name = "next", "next"
+	for _, rows := range [][]PlanChange{in.storeTLSChanges(), in.registryChanges(b)} {
+		if len(rows) != 1 || !strings.Contains(rows[0].To, "ClusterIssuer/next") {
+			t.Errorf("issuer change missing: %+v", rows)
+		}
+	}
+}
+
+// cert-manager can accept a matching upload as Ready without ever making a CertificateRequest.
+// The first revision, unlike Ready alone, follows a successful write of the new certificate.
+func TestExistingIssuerAdoptsUpload(t *testing.T) {
+	b := withCurrentBOM(t, func(b *BOM) {
+		comp(t, b, ClusterWorkload, servicesGateway).Chart.Version = "0.5.0"
+		b.Feature(FeatureRegistry).Chart.Version = "0.2.0"
+	}).BOM
+	p := newPlatform(t, RunApply)
+	ref := IssuerRef{Kind: "Issuer", Name: "site"}
+	p.mutate(func(_ *Run, in *Installation, _ *Secrets) {
+		in.Spec.ObjectStore, in.Spec.Registry = storeRunInstallation(t).Spec.ObjectStore, withRegistry()
+		in.Status.ObjectStore = &ObjectStoreStatus{TLSMode: StoreTLSUpload}
+		in.Status.Registry = &RegistryStatus{TLSMode: StoreTLSUpload, Applied: true}
+		in.Spec.ObjectStore.TLS = &StoreTLS{Mode: StoreTLSIssuer, IssuerRef: ref}
+		in.Spec.Registry.TLS = in.Spec.ObjectStore.TLS
+	})
+	run, in, sec := p.state.snapshot()
+	x := &acq{run: run, in: in, sec: sec, r: p.r, j: p.job, runID: run.ID, bom: b, lost: func() bool { return false }}
+	ctx, wl := t.Context(), tlsTestClient(t, p.wl)
+	for _, tc := range []struct {
+		cert, namespace, secret string
+		apply                   func(context.Context, *kamajik8s.Client) error
+	}{
+		{"/apis/cert-manager.io/v1/namespaces/platform-edge/certificates/s3-gateway", "platform-edge", "edge.tls", x.storeTLSPostSync},
+		{registryCert, FeatureRegistry, registryTLSSecret, x.registryApplied},
+	} {
+		t.Run(tc.namespace, func(t *testing.T) {
+			path := seedNS + tc.namespace + "/secrets/" + tc.secret
+			p.wl.put(path, map[string]any{"data": map[string]any{"tls.crt": b64("upload"), "tls.key": b64("key")}})
+			status := map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True", "observedGeneration": 1}}}
+			cert := map[string]any{"metadata": map[string]any{"generation": 1, "resourceVersion": "1"},
+				"spec": map[string]any{"issuerRef": ref.values(), "secretName": tc.secret}, "status": status}
+			p.wl.put(tc.cert, cert)
+			before := p.wl.writeCount()
+			wantRenewal := func(generation int) {
+				t.Helper()
+				for range 2 {
+					if err := tc.apply(ctx, wl); err == nil || !strings.Contains(err.Error(), "Waiting") {
+						t.Fatalf("accepted a Ready upload without issuance: %v", err)
+					}
+				}
+				if p.wl.writeCount() != before+generation || condition(cert, "Issuing") != "True" || condition(cert, "Ready") != "True" ||
+					intAt(cond(cert, "Issuing"), "observedGeneration") != generation || len(dig(cert, "status", "conditions").([]any)) != 2 ||
+					str(p.wl.obj(path), "data", "tls.crt") != b64("upload") || str(p.wl.obj(path), "data", "tls.key") != b64("key") {
+					t.Fatalf("expected one renewal for generation %d and the original keypair: %+v", generation, cert)
+				}
+			}
+			wantRenewal(1)
+			cond(cert, "Issuing")["status"] = "False"
+			if err := tc.apply(ctx, wl); err == nil || p.wl.writeCount() != before+1 {
+				t.Fatalf("did not respect the failed request's backoff: %v", err)
+			}
+			// Ready follows the new issuer, but Issuing still reports the old failure.
+			tls := x.in.Spec.ObjectStore.TLS
+			if tc.namespace == FeatureRegistry {
+				tls = x.in.Spec.Registry.TLS
+			}
+			tls.IssuerRef.Name = "next"
+			cert["spec"].(map[string]any)["issuerRef"] = tls.IssuerRef.values()
+			cert["metadata"] = map[string]any{"generation": 2, "resourceVersion": "2"}
+			cond(cert, "Ready")["observedGeneration"] = 2
+			wantRenewal(2)
+			p.wl.put(path, map[string]any{"data": map[string]any{"tls.crt": b64("issued"), "tls.key": b64("new")}})
+			cert["status"] = map[string]any{"revision": 1, "conditions": []any{cond(cert, "Ready")}}
+			if err := tc.apply(ctx, wl); err != nil || p.wl.writeCount() != before+2 {
+				t.Fatalf("after issuance: %v", err)
+			}
+		})
+	}
 }
 
 // Leaving acme deletes the solver token Secret (storeTLSPreSync); upload rewrites the gateway's TLS Secret on every

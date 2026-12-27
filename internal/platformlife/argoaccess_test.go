@@ -28,7 +28,7 @@ func workloadArgoValues(t *testing.T, in RenderInput) map[string]any {
 // server.insecure is gone; without the block the values are today's (TestRenderGolden holds them byte for byte).
 func TestArgoCDAccessRender(t *testing.T) {
 	in := renderInput()
-	if v := workloadArgoValues(t, in); v["server"] != nil || dig(v, "configs", "params", "server.insecure") != true {
+	if v := workloadArgoValues(t, in); dig(v, "server", "service") != nil || dig(v, "configs", "params", "server.insecure") != true {
 		t.Fatalf("without the block: %v", v)
 	}
 	in.ArgoCD = testArgo
@@ -242,7 +242,7 @@ func TestArgoCDAddressRecorded(t *testing.T) {
 	if _, in, _ := p.state.snapshot(); in.Status.ArgoCDURL != "" || in.Status.ArgoCDSources != nil {
 		t.Fatalf("status after the clear: %q %v", in.Status.ArgoCDURL, in.Status.ArgoCDSources)
 	}
-	if v := dig(p.seed.obj(appsPath+"pc-platform-argocd"), "spec", "source", "helm", "valuesObject").(map[string]any); v["server"] != nil ||
+	if v := dig(p.seed.obj(appsPath+"pc-platform-argocd"), "spec", "source", "helm", "valuesObject"); dig(v, "server", "service") != nil ||
 		dig(v, "configs", "params", "server.insecure") != true {
 		t.Fatalf("values after the clear: %v", v)
 	}

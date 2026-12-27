@@ -381,6 +381,9 @@ func TestSSOConfigGuardsRoles(t *testing.T) {
 	e := newSSOEnv(t)
 	ctx := context.Background()
 	id := e.org(t, "A", "owner")
+	if _, err := e.orgs.InsertRole(ctx, &org.Role{OrganizationID: id, Name: "IAM", Permissions: []string{"iam:*"}}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := e.orgs.InsertRole(ctx, &org.Role{OrganizationID: id, Name: "WILD", Permissions: []string{"organization:*"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -391,6 +394,7 @@ func TestSSOConfigGuardsRoles(t *testing.T) {
 	for name, mutate := range map[string]func(*sso.PutRequest){
 		"owner default":  func(r *sso.PutRequest) { r.DefaultRole = rbac.RoleOwner },
 		"admin default":  func(r *sso.PutRequest) { r.DefaultRole = rbac.RoleAdmin },
+		"iam group":      func(r *sso.PutRequest) { r.GroupRoleMap = map[string]string{"g": "IAM"} },
 		"wildcard group": func(r *sso.PutRequest) { r.GroupRoleMap = map[string]string{"g": "WILD"} },
 		"admin group":    func(r *sso.PutRequest) { r.GroupRoleMap = map[string]string{"g": rbac.RoleAdmin} },
 		"unknown role":   func(r *sso.PutRequest) { r.DefaultRole = "NOPE" },
@@ -771,6 +775,14 @@ func TestSSOEnforcementBeginsWithTheTokensGone(t *testing.T) {
 			t.Errorf("%s: saved again, %d tokens are left", table, left())
 		}
 		e.configure(t, id, nil)
+	}
+	mustInsert(t, e.db, "access_tokens", pgdoc.M{"madeBy": "staff", "principal": pgdoc.M{"type": "service_account", "id": "machine"}})
+	if _, err := e.svc.Put(ctx, &user.User{Sub: "actor"}, id, req); err != nil {
+		t.Fatal(err)
+	}
+	machine := &httpx.RequestContext{Sub: "machine", Issuer: ssoIssuer, PAT: true, ProjectToken: &httpx.ProjectToken{ServiceAccount: &httpx.ServiceAccount{ID: "machine"}}}
+	if left() != 1 || e.svc.Guard(ctx, machine) != "" || e.svc.Guard(ctx, pat) != sso.RefusedRequired {
+		t.Fatal("organization sign-in rules apply only to people, not their service accounts")
 	}
 }
 

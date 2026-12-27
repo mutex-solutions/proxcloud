@@ -16,15 +16,18 @@ package platformlife
 // log line and no audit entry, and outside the record only in the Secret a run writes.
 
 import (
+	"context"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
@@ -184,16 +187,132 @@ func (in *Installation) SandboxTLSProblems(certs map[string]*OperatorCertificate
 const (
 	StoreTLSInternal      = "internal"
 	StoreTLSUpload        = "upload"
+	StoreTLSIssuer        = "issuer"
 	StoreTLSACMEDnsCF     = "acme-dns-cloudflare"
 	StoreTLSSecretDefault = "s3-gateway-tls"
 )
 
-// StoreTLS is spec.objectStore.tls: the certificate source of the S3 services gateway (s3.<site>).
+// IssuerRef names a cert-manager issuer on the platform cluster. An Issuer is in the Certificate's namespace.
+type IssuerRef struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+}
+
+// StoreTLS is the certificate source of the S3 gateway or the registry. Only the gateway offers internal.
 type StoreTLS struct {
-	// Mode is internal (the platform mints its own CA and serving certificate), upload (the operator's stored
-	// CertStore certificate) or acme-dns-cloudflare (Let's Encrypt by DNS-01 with the operator's Cloudflare token).
-	Mode      string `json:"mode,omitempty"`
-	ACMEEmail string `json:"acmeEmail,omitempty"`
+	Mode      string    `json:"mode,omitempty"`
+	ACMEEmail string    `json:"acmeEmail,omitempty"`
+	IssuerRef IssuerRef `json:"issuerRef,omitzero"`
+}
+
+func (t *StoreTLS) issuerRef() IssuerRef {
+	if t == nil || t.Mode != StoreTLSIssuer {
+		return IssuerRef{}
+	}
+	return t.IssuerRef
+}
+
+func (ref IssuerRef) values() map[string]any {
+	return map[string]any{"kind": ref.Kind, "name": ref.Name}
+}
+
+func (ref IssuerRef) source(mode string) string {
+	if mode == StoreTLSIssuer {
+		return ref.Kind + "/" + ref.Name
+	}
+	return mode
+}
+
+// A Ready condition from before the switch is not proof that the new issuer has signed anything.
+func (ref IssuerRef) ready(cert map[string]any, secret string) bool {
+	ready := cond(cert, "Ready")
+	seen := intAt(ready, "observedGeneration")
+	return str(cert, "spec", "issuerRef", "kind") == ref.Kind && str(cert, "spec", "issuerRef", "name") == ref.Name &&
+		str(cert, "spec", "secretName") == secret && str(ready, "status") == "True" &&
+		seen > 0 && seen == intAt(cert, "metadata", "generation")
+}
+
+// cert-manager sets status.revision only after it writes the signed certificate to the serving Secret.
+// A matching upload can be Ready before the first issuance, with no revision at all.
+func (ref IssuerRef) issued(cert map[string]any, secret string) bool {
+	return ref.ready(cert, secret) && intAt(cert, "status", "revision") > 0
+}
+
+func (ref IssuerRef) waitCertificate(ctx context.Context, wl *kamajik8s.Client, ns, name, secret string) error {
+	cert, err := wl.GetCR(ctx, "cert-manager.io", "v1", "certificates", ns, name)
+	if err != nil {
+		return classify(CodeWorkloadUnreachable, err)
+	}
+	if ref.issued(cert, secret) {
+		return nil
+	}
+	if !ref.ready(cert, secret) {
+		return waiting(CodeComponentUnhealthy, "Waiting for Certificate %s/%s from %s/%s to be Ready. %s", ns, name, ref.Kind, ref.Name, clip(str(cond(cert, "Ready"), "message")))
+	}
+	// As in cmctl renew, leave the live keypair in place. A previous issuer's failure can outlast
+	// a change of issuer. Keep an active request or the current generation's failure backoff.
+	generation := intAt(cert, "metadata", "generation")
+	issuing := cond(cert, "Issuing")
+	seen := intAt(issuing, "observedGeneration")
+	if issuing == nil || str(issuing, "status") == "False" && seen > 0 && seen < generation {
+		conditions, _ := dig(cert, "status", "conditions").([]any)
+		if issuing == nil {
+			issuing = map[string]any{"type": "Issuing"}
+			conditions = append(conditions, issuing)
+		}
+		issuing["status"], issuing["reason"] = "True", "ManuallyTriggered"
+		issuing["message"] = "Replacing an uploaded certificate"
+		issuing["observedGeneration"] = generation
+		issuing["lastTransitionTime"] = time.Now().UTC().Format(time.RFC3339)
+		_, err = wl.MergePatchCR(ctx, "cert-manager.io", "v1", "certificates", ns, name+"/status", map[string]any{
+			"metadata": map[string]any{"resourceVersion": str(cert, "metadata", "resourceVersion")},
+			"status":   map[string]any{"conditions": conditions},
+		})
+		if err != nil {
+			return classify(CodeWorkloadUnreachable, err)
+		}
+	}
+	return waiting(CodeComponentUnhealthy, "Waiting for the first issuance of Certificate %s/%s by %s/%s. %s", ns, name, ref.Kind, ref.Name, clip(str(cond(cert, "Issuing"), "message")))
+}
+
+// A namespaced Issuer the chart creates in another mode can be pruned on a switch.
+func (t *StoreTLS) issuerProblem(field string, reserved ...string) string {
+	if t == nil {
+		return ""
+	}
+	ref := t.IssuerRef
+	if t.Mode != StoreTLSIssuer {
+		if ref != (IssuerRef{}) {
+			return field + ".issuerRef: only mode issuer uses an issuer reference"
+		}
+		return ""
+	}
+	if t.acmeEmail() != "" {
+		return field + ".acmeEmail: only mode " + StoreTLSACMEDnsCF + " uses an email address. Remove it for mode issuer"
+	}
+	if ref.Kind != "Issuer" && ref.Kind != "ClusterIssuer" {
+		return field + ".issuerRef.kind: choose Issuer or ClusterIssuer"
+	}
+	if len(ref.Name) > 253 || !storeTLSName.MatchString(ref.Name) {
+		return field + ".issuerRef.name: give the name of an existing issuer (a DNS subdomain of up to 253 characters)"
+	}
+	if ref.Kind == "Issuer" && slices.Contains(reserved, ref.Name) {
+		return field + ".issuerRef.name: the chart reserves Issuer " + ref.Name + ". Use another name"
+	}
+	return ""
+}
+
+// A save and the Check must use the chart the platform runs, not the version in the source tree.
+func (in *Installation) issuerChartProblems(field, component, first string) []string {
+	b, err := bomOf(in)
+	if err == nil {
+		for _, c := range b.Components {
+			if c.Cluster == ClusterWorkload && c.Name == component && versionAtLeast(c.Chart.Version, first) {
+				return nil
+			}
+		}
+	}
+	return []string{field + ".mode issuer needs the " + component + " chart " + first + " or newer. Upgrade the platform to a release that has it first"}
 }
 
 // ACMEEmail is the contact email of the ACME account (acme-dns-cloudflare only).
@@ -232,15 +351,15 @@ func objectStoreTLSProblem(s *ObjectStoreSpec) string {
 	}
 	t := s.TLS
 	mode := s.storeTLSMode()
+	if why := t.issuerProblem("spec.objectStore.tls", "s3-acme", "s3-selfsigned", "s3-ca-issuer"); why != "" {
+		return why
+	}
 	switch mode {
-	case StoreTLSInternal:
-		if t != nil && t.acmeEmail() != "" {
-			return "spec.objectStore.tls.acmeEmail: only mode " + StoreTLSACMEDnsCF + " uses an email address. Remove it for mode internal"
-		}
+	case StoreTLSIssuer:
 		return ""
-	case StoreTLSUpload:
-		if t != nil && t.acmeEmail() != "" {
-			return "spec.objectStore.tls.acmeEmail: only mode " + StoreTLSACMEDnsCF + " uses an email address. Remove it for mode upload"
+	case StoreTLSInternal, StoreTLSUpload:
+		if t.acmeEmail() != "" {
+			return "spec.objectStore.tls.acmeEmail: only mode " + StoreTLSACMEDnsCF + " uses an email address. Remove it for mode " + mode
 		}
 		return ""
 	case StoreTLSACMEDnsCF:
@@ -249,9 +368,9 @@ func objectStoreTLSProblem(s *ObjectStoreSpec) string {
 		}
 		return ""
 	case "acme-http":
-		return "spec.objectStore.tls.mode acme-http: the gateway address is inside the site's private load balancer pool and the gateway chart has no port 80 listener, so an HTTP-01 challenge cannot answer. Use " + StoreTLSACMEDnsCF + " (DNS-01) or upload a certificate"
+		return "spec.objectStore.tls.mode acme-http: the gateway address is inside the site's private load balancer pool and the gateway chart has no port 80 listener, so an HTTP-01 challenge cannot answer. Use " + StoreTLSACMEDnsCF + ", an existing issuer with DNS-01 or an uploaded certificate"
 	default:
-		return "spec.objectStore.tls.mode " + mode + ": must be " + StoreTLSInternal + ", " + StoreTLSUpload + " or " + StoreTLSACMEDnsCF
+		return "spec.objectStore.tls.mode " + mode + ": must be " + StoreTLSInternal + ", " + StoreTLSUpload + ", " + StoreTLSACMEDnsCF + " or " + StoreTLSIssuer
 	}
 }
 
@@ -266,12 +385,21 @@ func (in *Installation) ObjectStoreTLSProblems(sec *Secrets, now time.Time) []st
 	if why := objectStoreTLSProblem(s); why != "" {
 		return []string{why}
 	}
+	// The gateway reloads independently of provider registration. Use the last applied
+	// mode, not a draft that may have changed several times without an apply.
+	mode := s.storeTLSMode()
+	if st := in.Status.ObjectStore; st != nil && (st.TLSMode == StoreTLSInternal && mode == StoreTLSIssuer ||
+		st.TLSMode == StoreTLSIssuer && mode == StoreTLSInternal) {
+		return []string{"spec.objectStore.tls.mode: cannot switch a running gateway between internal and issuer. The gateway can change certificates before the portal trusts the new CA"}
+	}
 	var certs map[string]*OperatorCertificate
 	var acme *StoreACME
 	if sec != nil {
 		certs, acme = sec.Certificates, sec.StoreACME
 	}
-	switch s.storeTLSMode() {
+	switch mode {
+	case StoreTLSIssuer:
+		return in.issuerChartProblems("spec.objectStore.tls", servicesGateway, "0.5.0")
 	case StoreTLSUpload:
 		c := certs[CertStore]
 		if c == nil {

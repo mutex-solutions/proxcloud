@@ -73,7 +73,7 @@ type RegistrySpec struct {
 	// public authority signed it.
 	PortalURL string `json:"portalURL,omitempty"`
 	PortalCA  string `json:"portalCA,omitempty"`
-	// TLS is acme-dns-cloudflare (also without a mode) or upload. There is no CA of the platform's own here: every laptop,
+	// TLS is acme-dns-cloudflare (also without a mode), issuer or upload. There is no CA of the platform's own here: every laptop,
 	// CI machine and cluster node that pulls would need it.
 	TLS *StoreTLS `json:"tls,omitempty"`
 }
@@ -106,6 +106,8 @@ type RegistryStatus struct {
 	// Sandboxes: a run has opened the firewall of every sandbox machine for the registry. The opening stays from then on,
 	// with functions or without: taking it away would refuse sandboxes until every machine had changed again.
 	Sandboxes bool `json:"sandboxes,omitempty"`
+	// TLSIssuerRef distinguishes two issuers in the plan even when TLSMode stays issuer.
+	TLSIssuerRef IssuerRef `json:"tlsIssuerRef,omitzero"`
 }
 
 // registered: a run has given this registry's provider its settings, and customers may use it. Not whether there is a
@@ -252,14 +254,17 @@ func (in *Installation) validateRegistry(bad func(string, ...any), stored *Spec,
 	if _, ok := certificatesPEM(r.PortalCA); r.PortalCA != "" && !ok {
 		bad("spec.registry.portalCA is not PEM certificates and nothing else (at most %d KiB): give the certificate that signed the portal's, or leave it empty for a publicly trusted one", maxPortalCA>>10)
 	}
+	if why := r.TLS.issuerProblem("spec.registry.tls", "registry-acme"); why != "" {
+		bad("%s", why)
+	}
 	email := r.TLS.acmeEmail()
 	switch mode := r.tlsMode(); {
 	case mode == StoreTLSUpload && email != "":
 		bad("spec.registry.tls.acmeEmail: only mode %s uses an email address. Remove it for mode upload", StoreTLSACMEDnsCF)
 	case mode == StoreTLSACMEDnsCF && (len(email) > 254 || !validACMEEmail.MatchString(email)):
 		bad("spec.registry.tls.acmeEmail: mode %s needs a contact email address for the ACME account, such as ops@example.org", StoreTLSACMEDnsCF)
-	case mode != StoreTLSUpload && mode != StoreTLSACMEDnsCF:
-		bad("spec.registry.tls.mode %q: must be %s or %s. A registry needs a publicly trusted certificate: every laptop, CI machine and cluster node that pulls verifies it, so a CA of the platform's own is not offered", mode, StoreTLSACMEDnsCF, StoreTLSUpload)
+	case mode != StoreTLSUpload && mode != StoreTLSACMEDnsCF && mode != StoreTLSIssuer:
+		bad("spec.registry.tls.mode %q: must be %s, %s or %s. A registry needs a publicly trusted certificate: every laptop, CI machine and cluster node that pulls verifies it, so a CA of the platform's own is not offered", mode, StoreTLSACMEDnsCF, StoreTLSUpload, StoreTLSIssuer)
 	}
 }
 
@@ -303,6 +308,8 @@ func (in *Installation) RegistryTLSProblems(sec *Secrets, now time.Time) []strin
 		return nil
 	}
 	switch r.tlsMode() {
+	case StoreTLSIssuer:
+		return in.issuerChartProblems("spec.registry.tls", FeatureRegistry, "0.2.0")
 	case StoreTLSUpload:
 		c := sec.CertificateOf(CertRegistry)
 		if c == nil {
@@ -398,7 +405,7 @@ func registryProviderID(in *Installation) string {
 func (in *Installation) registryWanted() RegistryStatus {
 	r := in.Spec.Registry
 	out := RegistryStatus{Host: r.Host, Address: r.Address, SizeGiB: r.SizeGiB, Storage: in.Spec.Storage.Boot, DiskMBps: registryDiskMBps, DiskIOPS: registryDiskIOPS,
-		TLSMode: r.tlsMode(), QuotaGiB: r.quotaGiB(), PortalURL: r.portalURL(), PortalCA: portalCASum(r.PortalCA), Applied: true}
+		TLSMode: r.tlsMode(), TLSIssuerRef: r.TLS.issuerRef(), QuotaGiB: r.quotaGiB(), PortalURL: r.portalURL(), PortalCA: portalCASum(r.PortalCA), Applied: true}
 	if st := in.Status.Registry; st != nil {
 		out.Storage, out.DiskMBps, out.DiskIOPS, out.Sandboxes = st.Storage, st.DiskMBps, st.DiskIOPS, st.Sandboxes
 	}
@@ -445,9 +452,11 @@ func (in *Installation) registryChanges(b *BOM) []PlanChange {
 	if st.QuotaGiB != want.QuotaGiB {
 		impact = append(impact, "The new quota holds for every project within five minutes. Nothing is deleted: a project above it can pull and not push.")
 	}
-	change("certificate", st.TLSMode, want.TLSMode)
+	change("certificate", st.TLSIssuerRef.source(st.TLSMode), want.TLSIssuerRef.source(want.TLSMode))
 	switch {
-	case st.TLSMode == want.TLSMode:
+	case st.TLSMode == want.TLSMode && st.TLSIssuerRef == want.TLSIssuerRef:
+	case want.TLSMode == StoreTLSIssuer:
+		impact = append(impact, "cert-manager requests a certificate from the selected issuer. The run waits for the Certificate to be Ready.")
 	case want.TLSMode == StoreTLSUpload:
 		impact = append(impact, "The run deletes the objects that renew the certificate and writes yours in its place. From then on you upload each renewal.")
 	default:
@@ -483,6 +492,8 @@ func registryChartValues(r *RenderRegistry) map[string]any {
 	tls := map[string]any{"mode": r.TLSMode, "secretName": registryTLSSecret}
 	if r.TLSMode == StoreTLSACMEDnsCF {
 		tls["acmeEmail"] = r.ACMEEmail
+	} else if r.TLSMode == StoreTLSIssuer {
+		tls["issuerRef"] = r.TLSIssuerRef.values()
 	}
 	return map[string]any{
 		"enabled": true, "host": r.Host, "address": r.Address, "portalURL": r.PortalURL, "portalCA": r.PortalCA, "passPublicKey": r.PublicKey, "tls": tls,

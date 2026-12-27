@@ -319,7 +319,7 @@ const createNotStarted = "The server was created but could not be started. Start
 // holds no such server, so nothing of that run is left there. uuid is the SMBIOS uuid of the VM the run cloned:
 // another VM under vmid is not it, whatever its name. "" = not recorded (an earlier release ran the build): a VM with
 // the name and the tag can then be this create's or another one's of that name, and the answer is ErrBuildUnproven.
-// ErrBuildBusy: vmid is on a node that is down, so whether it holds the server cannot be told yet.
+// ErrBuildBusy: the VM is locked or its node is down; try again when its state is known.
 func (s *Service) ResumedServer(ctx context.Context, req CreateServerReq, vmid int, uuid string) (*cloud.CloudResource, error) {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
@@ -334,12 +334,15 @@ func (s *Service) ResumedServer(ctx context.Context, req CreateServerReq, vmid i
 		if r.Pool != s.PoolFor(req.ProjectID) || r.Template == 1 {
 			return nil, nil
 		}
-		if r.NodeDown {
+		if r.NodeDown || r.Lock != "" {
 			return nil, ErrBuildBusy
 		}
 		cfg, err := s.C.GetVMConfig(ctx, r.Node, vmid)
 		if err != nil {
 			return nil, err
+		}
+		if cfg.Str("lock") != "" {
+			return nil, ErrBuildBusy
 		}
 		if cfg.Str("name") != req.Name || !hasTag(cfg.Str("tags"), TagManaged) || (uuid != "" && vmConfigUUID(cfg) != uuid) {
 			return nil, nil
@@ -1168,19 +1171,23 @@ func (s *Service) CreateImage(ctx context.Context, projectID, serverExtID, name 
 	return newID, nil
 }
 
+var errImageSourceChanged = errors.New("pve: image source changed")
+
 // cloneForImage makes the VM an image of vm is built from: a clone without vm's identity stamp and seed. o.NewID is its
 // number, also next to an error; a VM that is not known to be gone then is a VMLeftError.
 func (s *Service) cloneForImage(ctx context.Context, vm *ClusterResource, o *CloneOpts, sourceOK func(context.Context) error) error {
-	_, up, err := s.takeVMID(ctx, func(id int) (UPID, error) {
-		o.NewID = id
-		if err := sourceOK(ctx); err != nil {
-			return "", err
+	var sourceErr error
+	id, _, err := s.takeVMIDRetry(ctx, *o, func(id int) (UPID, error) {
+		if sourceErr = sourceOK(ctx); sourceErr != nil {
+			return "", errImageSourceChanged
 		}
+		o.NewID = id
 		return s.C.CloneVM(ctx, vm.Node, vm.VMID, *o)
 	})
-	if err == nil {
-		err = s.C.WaitTask(ctx, up)
+	if sourceErr != nil {
+		return sourceErr
 	}
+	o.NewID = id
 	if err != nil {
 		return err
 	}
@@ -1559,7 +1566,7 @@ func (s *Service) takeVMID(ctx context.Context, start func(id int) (UPID, error)
 		return 0, "", err
 	}
 	up, err := start(id)
-	if err != nil || s.FirewallLock == nil {
+	if err != nil || up == "" || s.FirewallLock == nil {
 		return id, up, err
 	}
 	for end := time.Now().Add(vmidSeenWait); time.Now().Before(end); {
@@ -1574,6 +1581,25 @@ func (s *Service) takeVMID(ctx context.Context, start func(id int) (UPID, error)
 		}
 	}
 	return id, up, nil
+}
+
+// takeVMIDRetry repeats only a rejected create. A wait with no terminal answer
+// does not authorize a retry or cleanup. A start that already waited (holderTask) returns no UPID.
+func (s *Service) takeVMIDRetry(ctx context.Context, o CloneOpts, start func(int) (UPID, error)) (int, UPID, error) {
+	for attempt := 0; ; attempt++ {
+		id, up, err := s.takeVMID(ctx, start)
+		refused := vmidCreateRefused(err, id)
+		if err == nil {
+			err = s.C.WaitTask(ctx, up)
+		}
+		if !refused && !vmidTaken(err, id) {
+			return id, up, err
+		}
+		slog.Warn("pve: VM ID taken; retrying", "vmid", id, "name", o.Name, "pool", o.Pool, "attempt", attempt+1, "err", err)
+		if !sleepCtx(ctx, cloneBackoff(attempt)) {
+			return id, up, err
+		}
+	}
 }
 
 // cloneRetry clones under a fresh vmid and waits for the clone. takeVMID keeps only the portal's creates apart, so it
@@ -1660,10 +1686,26 @@ func vmidTaken(err error, vmid int) bool {
 	if !errors.As(err, &failed) { // a wait that failed says nothing: that task may still run
 		return false
 	}
+	return vmidCollisionText(failed.ExitStatus, vmid)
+}
+
+// A PVE refusal is conclusive only when it names this exact destination ID.
+func vmidCreateRefused(err error, vmid int) bool {
+	var ae *APIError
+	if vmid <= 0 || !errors.As(err, &ae) || ae.Status != 400 && ae.Status != 500 {
+		return false
+	}
+	// The create handler wraps a collision from inside the destination lock.
+	msg := strings.TrimPrefix(ae.Message, fmt.Sprintf("unable to create VM %d - ", vmid))
+	return vmidCollisionText(msg, vmid) || vmidCollisionText(ae.Errors["vmid"], vmid) || vmidCollisionText(ae.Errors["newid"], vmid)
+}
+
+func vmidCollisionText(text string, vmid int) bool {
 	return regexp.MustCompile(fmt.Sprintf(`^(can't lock file '/var/lock/qemu-server/lock-%[1]d\.conf' - got timeout`+
 		`|unable to create VM %[1]d: config file already exists`+
-		`|(VM|CT) %[1]d already exists( on node '[^']+')?`+
-		`|close \(rename\) atomic file '/etc/pve/nodes/[^/']+/qemu-server/%[1]d\.conf' failed: File exists)$`, vmid)).MatchString(strings.TrimSpace(failed.ExitStatus))
+		`|(VM|CT) %[1]d already exists( on node '[^']+'| on node [^ ']+)?`+
+		`|guest ID %[1]d is already in use`+
+		`|close \(rename\) atomic file '/etc/pve/nodes/[^/']+/qemu-server/%[1]d\.conf' failed: File exists)$`, vmid)).MatchString(strings.TrimSpace(text))
 }
 
 func cloneBackoff(attempt int) time.Duration {

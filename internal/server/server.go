@@ -36,9 +36,8 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
-// tokenPaths are the routes with a bearer credential in the path: a seed, an object download, a
-// console session, an invite. Whoever reads the logs must not be able to use them.
-var tokenPaths = regexp.MustCompile(`(/(?:nocloud|download|console|(?:project|organization)-invites(?:/accept|/decline)?)/)[^/]+`)
+// Redact path credentials and any project bearer pasted in place of an ID, even on an unmatched route.
+var tokenPaths = regexp.MustCompile(`(/(?:nocloud|download|console|(?:project|organization)-invites(?:/accept|/decline)?)/)[^/]+|pct_[^/]+`)
 
 // redactPath is the path as the access log may show it.
 func redactPath(p string) string { return tokenPaths.ReplaceAllString(p, "${1}REDACTED") }

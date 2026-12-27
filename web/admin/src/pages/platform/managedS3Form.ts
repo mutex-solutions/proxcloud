@@ -7,14 +7,26 @@ export const SUPPORTED_PROFILE = "std" // the only storage profile the current r
 export const DEFAULT_TENANT_GIB = "100"
 // The gateway's certificate source (spec.objectStore.tls.mode). acme-http is not offered: the gateway address is a
 // private pool address and the chart has no port 80 listener (platformlife.ObjectStoreTLSProblems).
-export const TLS_MODES = ["internal", "upload", "acme-dns-cloudflare"] as const
+export const TLS_MODES = ["internal", "upload", "acme-dns-cloudflare", "issuer"] as const
 export type S3TLSMode = typeof TLS_MODES[number]
 export const TLS_MODE_LABEL: Record<S3TLSMode, string> = {
   internal: "internal",
+  issuer: "issuer",
   upload: "upload",
   "acme-dns-cloudflare": "acme-dns-cloudflare",
 }
 const ACME_EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
+
+export type IssuerRef = { kind: "Issuer" | "ClusterIssuer"; name: string }
+export type ServiceTLS = { mode?: string; acmeEmail?: string; issuerRef?: IssuerRef }
+export const emptyIssuer = (): IssuerRef => ({ kind: "ClusterIssuer", name: "" })
+
+// Send only what the chosen mode uses, even after switching away from another mode in the form.
+export function serviceTLS({ tlsMode: mode, acmeEmail, issuerRef }: { tlsMode: S3TLSMode; acmeEmail: string; issuerRef: IssuerRef }): ServiceTLS {
+  if (mode === "issuer") return { mode, issuerRef: { kind: issuerRef.kind, name: issuerRef.name.trim() } }
+  if (mode === "acme-dns-cloudflare") return { mode, acmeEmail: acmeEmail.trim() }
+  return { mode }
+}
 
 export type ManagedS3Form = {
   enabled: boolean
@@ -24,6 +36,7 @@ export type ManagedS3Form = {
   storageProfile: string
   gatewayIP: string // the address tenants reach s3.<site> on
   tlsSecret: string // the gateway's TLS Secret name; empty = the platform's fixed s3-gateway-tls
+  issuerRef: IssuerRef
   tlsMode: S3TLSMode // the certificate source
   acmeEmail: string // ACME account contact email, acme-dns-cloudflare only
   pagesWithoutCookies: boolean // on for a new pair, off for a stored one that does not say it
@@ -39,7 +52,7 @@ export type ManagedS3Spec = {
   tlsSecretRef?: string
   host?: string // s3.<site>, addressed by path
   pathStyle?: true
-  tls?: { mode?: string; acmeEmail?: string }
+  tls?: ServiceTLS
   pagesWithoutCookies?: boolean // absent: off
 }
 
@@ -53,7 +66,7 @@ const RESERVED_TLS_SECRETS = new Set(["objectstore-root", "objectstore-internal-
 
 export const emptyManagedS3Form = (): ManagedS3Form => ({
   enabled: false, tenantSizeGiB: DEFAULT_TENANT_GIB, internalCapacityGiB: "", storageProfile: SUPPORTED_PROFILE, gatewayIP: "", tlsSecret: "",
-  tlsMode: "internal", acmeEmail: "", pagesWithoutCookies: true,
+  tlsMode: "internal", acmeEmail: "", issuerRef: emptyIssuer(), pagesWithoutCookies: true,
 })
 
 // The stored settings as a form. Disabled values are kept, so switching on again brings them back.
@@ -69,6 +82,7 @@ export function specToManagedS3Form(spec?: ManagedS3Spec): ManagedS3Form {
     tlsSecret: spec.tlsSecretRef ?? "",
     tlsMode: (TLS_MODES as readonly string[]).includes(spec.tls?.mode ?? "") ? (spec.tls?.mode as S3TLSMode) : "internal",
     acmeEmail: spec.tls?.acmeEmail ?? "",
+    issuerRef: spec.tls?.issuerRef ?? emptyIssuer(),
     pagesWithoutCookies: spec.pagesWithoutCookies === true || !spec.enabled,
   }
 }
@@ -110,6 +124,7 @@ const siteOK = (site: string) => {
   return d.includes(".") && d.length <= 250 && DNS1123.test(d) && d.split(".").every((l) => DNS_LABEL.test(l))
 }
 const secretOK = (s: string) => s.length > 0 && s.length <= 253 && DNS1123.test(s)
+export const issuerNameOK = (ref: IssuerRef, ...reserved: string[]) => secretOK(ref.name.trim()) && (ref.kind === "ClusterIssuer" || !reserved.includes(ref.name.trim()))
 
 // Off is always valid, also for a site without a domain; only an enabled pair is checked. A pair stored as enabled
 // cannot be switched off here, and a pair with stored sizes cannot be shrunk, either store on its own — not even
@@ -137,6 +152,7 @@ export function validateManagedS3(f: ManagedS3Form, site: string, free = false):
   if (f.tlsSecret.trim() && !secretOK(f.tlsSecret.trim())) bad("s3-tls", "TLS Secret: the name of the gateway's TLS Secret (letters, digits, dots, dashes). Leave it empty for the platform's s3-gateway-tls. Paste no certificate or key here.")
   else if (f.tlsSecret.trim() && RESERVED_TLS_SECRETS.has(f.tlsSecret.trim())) bad("s3-tls", "TLS Secret: this name is reserved for the stores' own root credentials. Choose a separate Secret name.")
   if (!(TLS_MODES as readonly string[]).includes(f.tlsMode)) bad("s3-tls-mode", `Certificate source: choose ${TLS_MODES.join(", ")}.`)
+  else if (f.tlsMode === "issuer" && !issuerNameOK(f.issuerRef, "s3-acme", "s3-ca-issuer", "s3-selfsigned")) bad("s3-issuer", "Issuer name: enter a DNS subdomain of up to 253 characters. The gateway reserves Issuers s3-acme, s3-ca-issuer and s3-selfsigned.")
   else if (f.tlsMode === "acme-dns-cloudflare" && !ACME_EMAIL.test(f.acmeEmail.trim())) bad("s3-acme-email", "Contact email: acme-dns-cloudflare needs a valid contact email address for the ACME account, such as ops@example.org.")
   return out
 }
@@ -152,8 +168,7 @@ export function serverS3Problems(problems: string[]): S3Problem[] {
     const prefix = "spec.objectStore"
     if (!p.startsWith(prefix)) continue
     const key = p.slice(prefix.length).replace(/^\./, "").split(/[\s:.]/)[0]
-    // The tls block names its own subfields: acmeEmail is the contact email field, else the mode field.
-    const field = key === "tls" ? (p.includes("acmeEmail") ? "s3-acme-email" : "s3-tls-mode") : (S3_FIELD[key] ?? "s3-enabled")
+    const field = key === "tls" ? (p.includes("acmeEmail") ? "s3-acme-email" : p.includes("issuerRef") ? "s3-issuer" : "s3-tls-mode") : (S3_FIELD[key] ?? "s3-enabled")
     out.push({ field, message: p })
   }
   return out
@@ -176,7 +191,7 @@ export function managedS3FormToSpec(f: ManagedS3Form, site: string, free = false
     tlsSecretRef: f.tlsSecret.trim(),
     host: s3Host(site),
     pathStyle: true,
-    tls: { mode: f.tlsMode, ...(f.tlsMode === "acme-dns-cloudflare" ? { acmeEmail: f.acmeEmail.trim() } : {}) },
+    tls: serviceTLS(f),
     pagesWithoutCookies: (f.pagesWithoutCookies && (pagesOffered !== false || f.stored?.pagesWithoutCookies)) || undefined,
   }
 }

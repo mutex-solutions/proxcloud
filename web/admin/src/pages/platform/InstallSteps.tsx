@@ -21,7 +21,7 @@ import { cn } from "@/lib/utils"
 import { CheckRows, CopyBlock, ErrorNote, LINK, StepCard } from "@/pages/setup/common"
 import { errMsg, fetchText, readProvider, setupStatusQuery, useClusterInfo } from "@/pages/setup/shared"
 import {
-  AUTOSCALE_HINT, CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomAutoscales, bomBuildsThree, bomServesPages, bomOffersFunctions, bomOffersRegistry, bomOffersSandboxes, bomSellsMariaDB, checkAction, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, mariadbCeiling, mariadbNow, mariadbOwnRoom, mariadbRoomTooLarge, plannedMemory, sandboxRoom, sellMariaDB, sizeVaries, specToForm, switchAutoscale, validate,
+  AUTOSCALE_HINT, CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomAutoscales, bomBuildsThree, bomServesPages, bomOffersFunctions, bomOffersIssuer, bomOffersRegistry, bomOffersSandboxes, bomSellsMariaDB, checkAction, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, mariadbCeiling, mariadbNow, mariadbOwnRoom, mariadbRoomTooLarge, plannedMemory, sandboxRoom, sellMariaDB, sizeVaries, specToForm, switchAutoscale, validate,
   STORE_PRESERVED, bomOffersStore, type BOM, type Check, type Form, type GroupForm, type Installation, type MachineForm, type OperatorCertificate, type Plan, type Preset, type Problem, type SandboxForm, type SiteNode, type TenantProbe, type Upgrade, type UpgradePart,
 } from "./model"
 import { PeerFences } from "@/pages/system/PeerFences"
@@ -33,7 +33,6 @@ import { specToManagedS3Form, validateManagedS3, serverS3Problems, siteDomainFro
 import { TOKEN_ORDER, priceOK, priceShown, readRegistryPrice, registryPriceRule, serverRegistryProblems } from "./registryForm"
 
 const base = (id: string) => `/admin/platform/installations/${id}`
-const SITE_KEY = ["platform-site-changes"]
 
 // ── Step 1: Settings ──────────────────────────────────────────────────────────
 
@@ -180,7 +179,7 @@ function SandboxCertificate({ installationId, stored, canManage }: { installatio
     },
   })
   return (
-    <div className="grid gap-3 border p-3" role="group" aria-label="Your certificate">
+    <div className="grid gap-3 border p-3" role="group" aria-label="Your certificate" data-unsaved={!!(chain || key) || undefined}>
       <p className="text-sm" aria-label="Stored certificate">
         {stored
           ? <>Stored: <span className="font-mono">{stored.dnsNames.join(", ")}</span>, issued by {stored.issuer}, valid until {fmtDate(stored.notAfter)}. Fingerprint <span className="font-mono">{stored.fingerprint.slice(0, 16)}</span>.</>
@@ -448,8 +447,8 @@ const answered = (e: unknown) => e instanceof ApiError && e.status >= 400 && e.s
 // locked: a run that ended without being settled still holds the installation, and the API refuses a save until then.
 // conflict: the last Save was refused because someone else had saved first; the page keeps that across the remount.
 // live: what the seed answers now, for the count of a group whose autoscaling is switched off.
-export function SettingsStep({ installation, live, serviceId, canManage, locked, conflict, onConflict, onDirty }: {
-  installation?: Installation; live?: Installation["live"]; serviceId: string; canManage: boolean; locked: boolean
+export function SettingsStep({ installation, live, serviceId, multiple, canManage, locked, conflict, onConflict, onDirty }: {
+  installation?: Installation; live?: Installation["live"]; serviceId: string; multiple: boolean; canManage: boolean; locked: boolean
   conflict: boolean; onConflict: (conflict: boolean) => void; onDirty: (dirty: boolean) => void
 }) {
   const qc = useQueryClient()
@@ -512,9 +511,11 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
   const regProblems: Problem[] = []
   if (reg.enabled) {
     // Whether a stored certificate serves the name is the API's to say (a wildcard does).
-    if (reg.tlsMode === "upload" ? !installation?.certificates?.registry : !installation?.registryAcme?.stored && !installation?.storeAcme?.stored) {
-      regProblems.push({ field: "registry-tls", message: reg.tlsMode === "upload" ? "Registry certificate: none is stored. Save the name with the registry off, upload the certificate, then switch the registry on."
-        : `Registry certificate: no Cloudflare token is stored. ${installation ? "Store one below first, or upload a certificate." : TOKEN_ORDER}` })
+    if (reg.tlsMode === "upload" && !installation?.certificates?.registry) {
+      regProblems.push({ field: "registry-tls", message: "Registry certificate: none is stored. Save the name with the registry off, upload the certificate, then switch the registry on." })
+    }
+    if (reg.tlsMode === "acme-dns-cloudflare" && !installation?.registryAcme?.stored && !installation?.storeAcme?.stored) {
+      regProblems.push({ field: "registry-tls", message: `Registry certificate: no Cloudflare token is stored. ${installation ? "Store one below first, or upload a certificate." : TOKEN_ORDER}` })
     }
     if (needsPrice && !priceInfo) regProblems.push({ field: "registry-price", message: "Registry price: the price plans were not read, so what customers pay is not known. Read them again, then save." })
     if (newPrice !== undefined && (newPrice === "" ? turnsOn : !priceOK(newPrice))) regProblems.push({ field: "registry-price", message: "Registry price: an amount per GB-month with at most four decimals. 0 gives the storage away." })
@@ -556,7 +557,13 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
   const projectList = useAdminList("/admin/project", !installation)
   const projects = projectList.data?.data?.length
   const attach = form.attach || attachDefault(projects)
-  const spec = (prev?: Installation["spec"]) => formToSpec({ ...form, attach }, prev, siteDomain, !heldBy, bomServesPages(bom.data), installation?.status.databaseEngines ?? [])
+  const siteKey = ["platform-site-changes", serviceId]
+  const spec = (prev?: Installation["spec"]) => {
+    const next = formToSpec({ ...form, attach }, prev, siteDomain, !heldBy, bomServesPages(bom.data), installation?.status.databaseEngines ?? [])
+    // The API compares names in the saved specs. The runner still uses pc-platform on each seed.
+    if (multiple && !prev) next.clusters[0].name = form.name
+    return next
+  }
 
   const save = useMutation({
     mutationFn: () => installation
@@ -564,7 +571,7 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
       : apiFetch<Installation>("/admin/platform/installations", { method: "POST", body: { name: form.name, serviceId, layout: "shared", spec: spec() } }),
     onSuccess: (saved) => {
       toast.success("Settings saved")
-      qc.setQueryData(SITE_KEY, saved.siteChanges ?? null)
+      qc.setQueryData(siteKey, saved.siteChanges ?? null)
       void qc.invalidateQueries({ queryKey: ["es-live", serviceId, "peer-fence"] })
       onDirty(false)
       onConflict(false)
@@ -574,18 +581,24 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
     // again, which shows the other save or the run. Without a clear answer the save may have been stored, so the same: the
     // toast outlives this form, which the page mounts anew when it was.
     onError: (e) => {
+      if (errCode(e) === "location_conflict") return // the operator can correct the draft in place
       if (!answered(e)) toast.error("No clear answer to the save came back. The settings are read again: check what the page shows now.")
       else if (!isConflict(e) && !(e instanceof ApiError && e.status === 404)) return
       if (errCode(e) === "rev_conflict") onConflict(true)
       void qc.invalidateQueries({ queryKey: PLATFORM_KEY })
     },
   })
+  const locationConflict = errCode(save.error) === "location_conflict"
   const refused = errProblems(save.error)
   const refusedS3 = serverS3Problems(refused)
   const refusedRegistry = serverRegistryProblems(refused)
+  const messages = locationConflict ? refused.map((p) => p
+    .replace(/^spec\.sandbox\.domain /, "Sandbox domain ")
+    .replace(/^spec\.objectStore\.host /, "S3 host ")
+    .replace(/^spec\.registry\.host /, "Registry host ")) : refused
   // What the last save changed on the provider, so that nobody has to (blocked networks, the tenant zone). Kept in
   // the query cache, not in state: the page mounts this step anew after every save.
-  const site = useQuery<Installation["siteChanges"] | null>({ queryKey: SITE_KEY, queryFn: () => null, enabled: false, staleTime: Infinity }).data
+  const site = useQuery<Installation["siteChanges"] | null>({ queryKey: siteKey, queryFn: () => null, enabled: false, staleTime: Infinity }).data
 
   return (
     <StepCard n={1} title="Settings" description="What gets built and where. Saving keeps a draft: nothing is created on Proxmox until you press Install.">
@@ -616,12 +629,15 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
             : "A choice fills in the nodes, counts and sizes below and nothing else. Every field stays yours to change, and what is saved is the fields, not the choice."}
         </p>
         {notes.length ? <ul aria-label="What the preset changed" className="list-disc pl-5 text-sm">{notes.map((n) => <li key={n}>{n}</li>)}</ul> : null}
+        {preset === "standard" && form.sandbox.placement === "separate" ? (
+          <p className="text-sm">Functions need the shared placement. Choose <strong>Shared node group</strong> under Sandboxes to run them.</p>
+        ) : null}
       </fieldset>
 
       <H3>Layout</H3>
       <div className="grid gap-4 sm:grid-cols-2">
         <Field id="name" label="Name" value={form.name} onChange={set("name")} disabled={fixed} problems={problems} placeholder="lab"
-          hint="The two providers are named after it: “lab Kubernetes” and “lab Databases”." />
+          hint={multiple && !installation ? "Use a new name. It prefixes the provider names." : "The two providers are named after it: “lab Kubernetes” and “lab Databases”."} />
         <fieldset className="grid content-start gap-1.5">
           <legend className="mb-1.5 text-sm font-medium">Layout</legend>
           <label className="flex items-center gap-2 text-sm"><input type="radio" name="pf-layout" checked readOnly /> Shared: one cluster runs Kubernetes control planes and databases</label>
@@ -770,7 +786,7 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
       </div>
 
       <H3>Managed S3</H3>
-      <ManagedS3Settings value={form.s3} free={!heldBy} heldBy={heldBy} tooEarly={s3TooEarly} pagesOffered={bomServesPages(bom.data)} onChange={(s3) => setForm({ ...form, s3 })} site={siteDomain} problems={shown || s3Dirty ? [...s3Problems, ...refusedS3] : []} readOnly={!canManage}
+      <ManagedS3Settings value={form.s3} free={!heldBy} heldBy={heldBy} tooEarly={s3TooEarly} pagesOffered={bomServesPages(bom.data)} issuerOffered={bomOffersIssuer(bom.data, "services-gateway")} onChange={(s3) => setForm({ ...form, s3 })} site={siteDomain} problems={shown || s3Dirty ? [...s3Problems, ...refusedS3] : []} readOnly={!canManage}
         storedCert={installation?.certificates?.["s3-gateway"]} caSum={installation?.status.objectStore?.tlsCaSum} tokenStored={installation?.storeAcme?.stored}
         onToken={installation ? (token) => storeAcmeToken(token) : undefined}
         onCert={installation ? (certificate, key) => uploadCert("s3-gateway", certificate, key) : undefined}
@@ -782,7 +798,7 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
         </Alert>
       ) : null}
       <H3>Container registry</H3>
-      <RegistrySettings value={reg} onChange={(registry) => setForm({ ...form, registry })} installation={installation} unavailable={noRegistry} site={siteDomain} canManage={canManage}
+      <RegistrySettings value={reg} onChange={(registry) => setForm({ ...form, registry })} installation={installation} unavailable={noRegistry} issuerOffered={bomOffersIssuer(bom.data, "registry")} site={siteDomain} canManage={canManage}
         problems={[...problems, ...refusedRegistry]} price={{ info: priceInfo, loading: regPrice.isLoading || (!!regPrice.error && regPrice.isFetching), error: regPrice.error, onRetry: () => void regPrice.refetch() }}
         onToken={installation ? (token) => storeAcmeToken(token, "registry") : undefined} onCert={installation ? (certificate, key) => uploadCert("registry", certificate, key) : undefined} />
       {shown && all.length ? (
@@ -801,8 +817,8 @@ export function SettingsStep({ installation, live, serviceId, canManage, locked,
         <Alert variant="destructive" role="alert">
           <AlertTitle>{answered(save.error) ? "The settings were not saved" : "It is not known whether the settings were saved"}</AlertTitle>
           <AlertDescription>
-            <p>{errMsg(save.error)}</p>
-            {refused.length ? <ul className="list-disc pl-5">{refused.map((p) => <li key={p}>{p}</li>)}</ul> : null}
+            <p>{locationConflict && refused.length ? "Another location uses these settings. Change the values below and save again." : errMsg(save.error)}</p>
+            {messages.length ? <ul className="list-disc pl-5">{messages.map((p) => <li key={p}>{p}</li>)}</ul> : null}
           </AlertDescription>
         </Alert>
       ) : null}
@@ -891,7 +907,7 @@ export function IdentitiesStep({ installation, tokenId, canManage }: { installat
       {script.isLoading ? <Skeleton className="h-40" /> : null}
       <ErrorNote title="The command could not be generated" error={script.error} />
       {script.data && !script.error ? <CopyBlock text={script.data} label="root command" /> : null}
-      <ul aria-label="Stored token secrets" className="text-sm">
+      <ul aria-label="Stored token secrets" className="text-sm" data-unsaved={!!(line || capi || csi) || undefined}>
         {([[CAPI_TOKEN, held.capi], [CSI_TOKEN, held.csi]] as const).map(([token, stored]) => (
           <li key={token}><span className="font-mono">{token}</span>: {stored ? "stored. It is never shown again." : "not stored yet."}</li>
         ))}
@@ -1032,7 +1048,7 @@ function NodeLeg({ installation }: { installation: Installation }) {
         <div className="grid gap-1.5">
           <Label htmlFor="node-leg">Address of the node (optional)</Label>
           {/* A command made for another address must not stay on the page beside this one. */}
-          <Input id="node-leg" className="font-mono" autoComplete="off" value={leg} onChange={(e) => { setLeg(e.target.value); script.reset() }}
+          <Input id="node-leg" data-unsaved={!!leg || undefined} className="font-mono" autoComplete="off" value={leg} onChange={(e) => { setLeg(e.target.value); script.reset() }}
             placeholder="empty: keep the leg it has" aria-describedby="node-leg-hint" />
         </div>
         <Button type="submit" variant="outline" disabled={script.isPending}>{script.isPending ? "Making…" : "Show the command"}</Button>
@@ -1048,13 +1064,15 @@ function NodeLeg({ installation }: { installation: Installation }) {
   )
 }
 
-export function CheckStep({ installation, canManage, dirty }: { installation: Installation; canManage: boolean; dirty: boolean }) {
+export function CheckStep({ installation, multiple, canManage, dirty }: { installation: Installation; multiple: boolean; canManage: boolean; dirty: boolean }) {
   const check = useMutation({
     mutationFn: () => apiFetch<{ ok: boolean; checks: Check[] }>(`${base(installation.id)}/preflight`, { method: "POST", body: {} }),
   })
   // The isolation rules are written by a provider sync; nothing else on this page starts one (Go live does, once).
+  // This job syncs the whole site. serviceId asks for the result for this provider; the recheck is installation-specific.
+  const scope = multiple ? `?serviceId=${encodeURIComponent(installation.serviceId)}` : ""
   const sync = useMutation({
-    mutationFn: () => apiFetch("/admin/job/external-service/sync", { method: "POST" }),
+    mutationFn: () => apiFetch(`/admin/job/external-service/sync${scope}`, { method: "POST" }),
     onSuccess: () => check.mutate(),
   })
   const failed = (check.data?.checks ?? []).filter((c) => c.status === "fail")
@@ -1089,7 +1107,7 @@ export function CheckStep({ installation, canManage, dirty }: { installation: In
                   <span className="flex flex-wrap items-center gap-3">
                     <Link to={`/system/cloud-providers/${installation.serviceId}`} className="underline underline-offset-4">Open the provider's page</Link>
                     <Button variant="outline" size="sm" disabled={!canManage || sync.isPending || check.isPending} onClick={() => sync.mutate()}>
-                      {sync.isPending ? "Syncing…" : "Run a provider sync, then check again"}
+                      {sync.isPending ? "Syncing…" : multiple ? "Sync all providers, then check again here" : "Run a provider sync, then check again"}
                     </Button>
                   </span>
                 ) : c.id === "block-volumes" ? (

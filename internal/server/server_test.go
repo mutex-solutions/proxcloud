@@ -1,6 +1,29 @@
 package server
 
-import "testing"
+import (
+	"bytes"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestRequestLoggerHidesMisplacedProjectBearer(t *testing.T) {
+	bearer := "pct_" + strings.Repeat("a", 40)
+	for _, path := range []string{
+		"/api/v1/project/p/service-accounts/sa/access-tokens/" + bearer,
+		"/api/v1/project/p/access-tokens/" + bearer,
+		"/wrong/path/Bearer%20%70ct_" + bearer[4:] + "/extra",
+	} {
+		var log bytes.Buffer
+		h := requestLogger(slog.New(slog.NewJSONHandler(&log, nil)))(http.NotFoundHandler())
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodDelete, path, nil))
+		if strings.Contains(log.String(), bearer[4:]) || !strings.Contains(log.String(), "REDACTED") {
+			t.Error("request log did not redact a project bearer")
+		}
+	}
+}
 
 func TestAccessLogRedactsPathTokens(t *testing.T) {
 	for in, want := range map[string]string{

@@ -49,8 +49,13 @@ func TestProjectTokenRoutesAndTools(t *testing.T) {
 			}
 		}
 	}
-	type caller struct{ project, level, bearer string }
-	callers := []caller{{"other", "full", ""}, {"other", "read", ""}, {"x1", "read", ""}, {"x1", "manage", ""}, {"x1", "full", ""}}
+	type caller struct{ project, level, bearer, sub string }
+	var callers []caller
+	for _, sub := range []string{"owner", "machine"} {
+		for _, tc := range [][2]string{{"other", "full"}, {"other", "read"}, {"x1", "read"}, {"x1", "manage"}, {"x1", "full"}} {
+			callers = append(callers, caller{tc[0], tc[1], "", sub})
+		}
+	}
 	a := auth.New(slog.Default())
 	a.SetRealms([]auth.Realm{{Name: "main", IssuerURI: "customer"}})
 	keys := map[string]caller{}
@@ -61,12 +66,16 @@ func TestProjectTokenRoutesAndTools(t *testing.T) {
 	used := false
 	a.SetProjectTokenLookup(func(_ context.Context, id string) (string, httpx.ProjectToken, func(), error) {
 		c := keys[id]
-		return "owner", httpx.ProjectToken{ProjectID: c.project, Level: c.level}, func() { used = true }, nil
+		token := httpx.ProjectToken{ProjectID: c.project, Level: c.level, Credential: id}
+		if c.sub == "machine" {
+			token.ServiceAccount = &httpx.ServiceAccount{ID: c.sub, Level: "full"}
+		}
+		return c.sub, token, func() { used = true }, nil
 	})
 	// Stop exactly where a request would be passed to the handler, not at a validation error or a nil database.
 	const passed = "passed_project_scope"
 	a.SetGuard(func(ctx context.Context, rc *httpx.RequestContext) string {
-		if rc.ProjectToken == nil || !rc.PAT || rc.Sub != "owner" {
+		if rc.ProjectToken == nil || !rc.PAT || rc.Sub != keys[rc.ProjectToken.Credential].sub || rc.ProjectToken.IsServiceAccount() != (rc.Sub == "machine") {
 			t.Error("lost project principal")
 		}
 		return passed

@@ -13,14 +13,24 @@ Head to **System → Price plans** and create one.
 | Field | Meaning |
 |---|---|
 | Name | An internal label, e.g. `Standard pricing`. |
-| Access mode | `PUBLIC` applies to every billing profile automatically; `SCOPED` applies only to the profiles you explicitly assign it to. |
+| Access mode | `PUBLIC` applies by default. `SCOPED` applies only to profiles you assign it to. |
 | Enabled | A disabled plan is kept but skipped during rating. |
 
 You can clone an existing plan, which duplicates all of its rules — the fastest way to spin up a customer-specific variant of your standard pricing. A rule saved by an old version with a time unit or a resource type that ProxCloud does not know never bills, and the clone is refused until you correct or delete it; the message names the rule.
 
-### Which plan a customer gets
+### Which plans charge a customer
 
-A billing profile is rated against the `PUBLIC` plan unless a `SCOPED` plan has been assigned to it, in which case the scoped plan wins. Reach for scoped plans when you have negotiated or segment-specific pricing, and let the public plan cover everyone else.
+Open **Client area → Billing profiles**, choose a profile and open **Price plans**. You can assign enabled `SCOPED` plans. Review the **Include public price plans** setting before assigning one. Profiles created automatically for an organization start with it on. Profiles without a saved setting show it as off. Assigning or removing a plan does not change the switch.
+
+- **No assignments:** enabled public plans apply, even with the switch off.
+- **On with assignments:** matching charges from enabled public plans and assigned scoped plans add up. A negotiated rate does not replace the public rate.
+- **Off with assignments:** only enabled, assigned scoped plans charge the customer. If none covers a resource, its charge is zero.
+
+To replace public rates, turn the switch off before assigning the negotiated plan. Check coverage first. Plan changes can affect usage already recorded in the open billing period.
+
+Deleting, disabling or making an assigned plan public can stop charges. Under **System → Price plans**, the console shows how many profiles hold the plan and asks before disabling or deleting it. The admin API returns `409` with that count. To proceed, include `"confirm": true` in the plan update or send `{"confirm": true}` with the delete request.
+
+Confirmation leaves the assigned IDs in place. Missing, disabled and public plans do not count as scoped plans, but their IDs still count as assignments.
 
 ## Pricing rules
 

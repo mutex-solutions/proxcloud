@@ -320,6 +320,11 @@ func (j *Job) detectProxmoxCapabilities(ctx context.Context, serviceID string) b
 		// the word of a list: its own rows and what follows them (syncProxmoxService), and of the provider's passes
 		// the seed sweep (a seed whose SERVER row is gone) and the sandbox pass's sweep (firewall generations no
 		// worker it lists refers to).
+		// An unresolved upload can itself make inventory untrusted. Only the fence
+		// reconciliation is independent of inventory; normal seed cleanup is not.
+		if err := ps.ReconcileSeedUploads(ctx); err != nil {
+			j.log.Warn("syncjob: reconcile seed uploads", "serviceId", es.ID, "err", err)
+		}
 		untrusted := inventoryFailed(ctx, es.ID, "")
 		if j.staleSeeds != nil && !untrusted {
 			if err := j.staleSeeds(ctx, ps, es); err != nil {

@@ -384,7 +384,7 @@ export default function SetupPage() {
           <TabsContent value="golive">
             <GoLiveStep status={selected} chooseProjects={additional} providerName={cluster?.name} />
           </TabsContent>
-          <TabsContent value="managed"><ManagedStep step={stepOf("managed")} /></TabsContent>
+          <TabsContent value="managed"><ManagedStep step={stepOf("managed")} location={clusters.length > 1 ? serviceId : undefined} /></TabsContent>
         </div>
       </Tabs>
     </>

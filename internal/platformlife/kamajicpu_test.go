@@ -67,12 +67,13 @@ func TestKamajiCPU(t *testing.T) {
 					t.Errorf("class %s: %+v", class, p.Upgrade.Effects[0])
 				}
 			}
-			// The controllers that leave a lost machine sooner and the object stores run in the groups system and dbaas: no word about kamaji for them.
-			for _, name := range []string{evictRow, storeTmpRow} {
-				rows := []PlanChange{{Cluster: ClusterName, Name: name, Class: ClassChart}}
+			// Only a change to the Kamaji controller itself puts an extra pod on a kamaji machine.
+			for _, move := range []PlanChange{{Name: evictRow, To: "cnpg, proxmox-csi"}, {Name: storeTmpRow}, {Name: evictRow, To: "argocd, kamaji"}} {
+				move.Cluster, move.Class = ClusterName, ClassChart
+				rows := []PlanChange{move}
 				p := Plan{Upgrade: &Upgrade{Changes: rows, Effects: in.effects(rows)}}
-				if p.NeedKamajiCPU(t.Context(), in, capi); p.Upgrade.Effects[0].Interrupts {
-					t.Errorf("%s alone: %+v", name, p.Upgrade.Effects[0])
+				if p.NeedKamajiCPU(t.Context(), in, capi); p.Upgrade.Effects[0].Interrupts != (warns && move.To == "argocd, kamaji") {
+					t.Errorf("%+v alone: %+v", move, p.Upgrade.Effects[0])
 				}
 			}
 			if len(plan.Upgrade.Blocking) != blocking {

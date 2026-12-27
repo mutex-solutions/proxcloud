@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	distref "github.com/distribution/reference"
 	"golang.org/x/mod/semver"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
@@ -562,6 +563,7 @@ func (x *acq) waves(ctx context.Context, seed, target *kamajik8s.Client, apps []
 			return err
 		}
 		code, pending, why := CodeComponentUnhealthy, []string(nil), ""
+		var pull string
 		for _, a := range apps {
 			if a.c.Wave != w {
 				continue
@@ -570,6 +572,10 @@ func (x *acq) waves(ctx context.Context, seed, target *kamajik8s.Client, apps []
 				// The render made before the loop says nothing of the members there are: it is never applied.
 				var err error
 				if a, err = x.etcd(ctx, seed, target, a.c); err != nil {
+					var se *stageErr
+					if errors.As(err, &se) && se.kind == kindWait {
+						se.msg += componentPullHint(ctx, target, *etcd)
+					}
 					return err
 				}
 			}
@@ -642,9 +648,11 @@ func (x *acq) waves(ctx context.Context, seed, target *kamajik8s.Client, apps []
 				if msg != "" {
 					detail = strings.TrimSuffix(msg+"; "+detail, "; ")
 				}
-				// Cilium can hold the first wave before the run even checks node readiness.
-				if a.c.Cluster == ClusterWorkload && a.c.Name == "cilium" {
-					detail = strings.TrimSpace(ciliumPullHint(ctx, target) + " " + detail)
+				if hint := componentPullHint(ctx, target, a.c); hint != "" {
+					detail = strings.TrimSpace(hint + " " + detail)
+					if pull == "" { // an earlier Application may just say it is syncing
+						pull = " " + a.name() + ": " + detail
+					}
 				}
 				if why == "" && detail != "" {
 					why = " " + a.name() + ": " + detail
@@ -675,7 +683,7 @@ func (x *acq) waves(ctx context.Context, seed, target *kamajik8s.Client, apps []
 			}
 		}
 		if len(pending) > 0 {
-			return waiting(code, "Waiting for %s to be Synced and Healthy with its sync Succeeded (%s).%s", strings.Join(pending, ", "), progress, clip(why))
+			return waiting(code, "Waiting for %s to be Synced and Healthy with its sync Succeeded (%s).%s", strings.Join(pending, ", "), progress, clip(cmp.Or(pull, why)))
 		}
 		if after != nil {
 			if err := after(w); err != nil {
@@ -1128,8 +1136,17 @@ func (x *acq) tenantGate(ctx context.Context, wl *kamajik8s.Client, baseline boo
 	}
 	down = slices.DeleteFunc(down, func(d string) bool { return downBefore(before, d) })
 	if len(down) > 0 {
-		return waiting(CodeTenantsUnhealthy, "Waiting for the tenants: %d of the %d things read that they run on are not there, and were before the upgrade: %s. "+
-			"The run goes on by itself when they are back.", len(down), total, clip(strings.Join(down, ", ")))
+		// An operator can hold an earlier wave than its own. Keep the hint out of the baseline.
+		var hint string
+		for _, c := range x.bom.Components {
+			if c.Cluster == ClusterWorkload && slices.ContainsFunc(down, func(d string) bool { return strings.HasPrefix(d, "Operator "+c.Namespace+"/"+c.Name) }) {
+				if hint = componentPullHint(ctx, wl, c); hint != "" {
+					break
+				}
+			}
+		}
+		return waiting(CodeTenantsUnhealthy, "Waiting for the tenants: %d of the %d things read that they run on are not there, and were before the upgrade: %s.%s "+
+			"The run goes on by itself when they are back.", len(down), total, clip(strings.Join(down, ", ")), hint)
 	}
 	return nil
 }
@@ -1418,7 +1435,8 @@ func (x *acq) seedPlatform(ctx context.Context) error {
 		return classify(CodeComponentUnhealthy, err)
 	}
 	if n, _ := dig(dep, "status", "availableReplicas").(float64); n < 1 {
-		return waiting(CodeComponentUnhealthy, "The seed's ArgoCD is not up yet: %s/argocd-repo-server has no available replica.", argoNamespace)
+		return waiting(CodeComponentUnhealthy, "The seed's ArgoCD is not up yet: %s/argocd-repo-server has no available replica.%s", argoNamespace,
+			podPullHint(ctx, seed, argoNamespace, "app.kubernetes.io/instance=argocd"))
 	}
 	for _, obj := range SeedProjects(x.bom, in) {
 		if obj["kind"] == "Secret" {
@@ -2637,19 +2655,96 @@ func CertificatesCheck(ctx context.Context, seed, wl *kamajik8s.Client) *Check {
 		"holds until a new one is issued: read why with kubectl describe certificate, and fix it before an upgrade that moves cert-manager. No run waits on this row."}
 }
 
-// ciliumPullHint reports the first agent pull error, never the kubelet's raw message. An unavailable
-// pod list leaves the original wait unchanged.
-func ciliumPullHint(ctx context.Context, wl *kamajik8s.Client) string {
+func pullError(why string) bool { return why == "ErrImagePull" || why == "ImagePullBackOff" }
+
+// Prefer a failed pull over a sibling that just says ContainerCreating. Never copy a kubelet message.
+func podWaiting(pod map[string]any) (reason, image string) {
+	for _, list := range []string{"initContainer", "container"} {
+		statuses, _ := dig(pod, "status", list+"Statuses").([]any)
+		for _, s := range statuses {
+			why, _ := dig(s, "state", "waiting", "reason").(string)
+			reason = cmp.Or(reason, why)
+			if !pullError(why) {
+				continue
+			}
+			image, _ = dig(s, "image").(string)
+			if name, _ := dig(s, "name").(string); image == "" && name != "" {
+				containers, _ := dig(pod, "spec", list+"s").([]any)
+				for _, c := range containers {
+					if dig(c, "name") == name {
+						image, _ = dig(c, "image").(string)
+						break
+					}
+				}
+			}
+			if !distref.ReferenceRegexp.MatchString(image) {
+				image = ""
+			}
+			return why, image
+		}
+	}
+	return reason, ""
+}
+
+// A short, optional read on the cluster the component runs on. A failed read leaves the wait unchanged.
+func podPullHint(ctx context.Context, target *kamajik8s.Client, ns, selector string) string {
 	short, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	pods, _ := wl.ListPods(short, "kube-system", "k8s-app=cilium")
+	pods, err := target.ListPods(short, ns, selector)
+	if err != nil {
+		return ""
+	}
 	for _, pod := range pods {
-		node, why := str(pod, "spec", "nodeName"), podReason(pod)
-		if node != "" && (why == "ErrImagePull" || why == "ImagePullBackOff") {
-			return fmt.Sprintf(" Node %s cannot pull a Cilium image (%s).", node, why)
+		if deleting(pod) {
+			continue
+		}
+		if why, image := podWaiting(pod); pullError(why) {
+			where := ns + "/" + str(pod, "metadata", "name")
+			if node := str(pod, "spec", "nodeName"); node != "" {
+				where += " on " + node
+			}
+			return fmt.Sprintf(" Pod %s cannot pull %s (%s).", where, cmp.Or(image, "its image"), why)
 		}
 	}
 	return ""
+}
+
+// Use the release label, not the whole namespace: Kamaji shares one with etcd and CNPG with its backup plugin.
+func componentPullHint(ctx context.Context, target *kamajik8s.Client, c Component) string {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second) // one budget even for charts with several selectors
+	defer cancel()
+	selector := "app.kubernetes.io/instance=" + c.Name
+	switch c.Name {
+	case "kamaji-crds", platformComponent: // no pods
+		return ""
+	case "cilium":
+		if hint := ciliumPullHint(ctx, target); hint != "" {
+			return hint
+		}
+		selector = "app.kubernetes.io/part-of=cilium" // also the operator and Envoy
+	case "capi", "capi-tenant":
+		selector = "job-name=proxcloud-clusterctl"
+	case kamajiEtcd:
+		// The two setup Jobs have no release label.
+		for _, job := range []string{"kamaji-etcd-etcd-setup-1", "kamaji-etcd-etcd-setup-2"} {
+			if hint := podPullHint(ctx, target, c.Namespace, "job-name="+job); hint != "" {
+				return hint
+			}
+		}
+	case FeatureRegistry:
+		selector = "app=proxcloud-registry"
+	case FeatureSandbox:
+		// template-prepull has its own checks and may let the wave pass (sandboxPrepullHint).
+		if hint := podPullHint(ctx, target, "agent-sandbox-system", "app=agent-sandbox-controller"); hint != "" {
+			return hint
+		}
+		selector = "app in (node-setup,sandbox-telemetry,sandbox-proxy)"
+	}
+	return podPullHint(ctx, target, c.Namespace, selector)
+}
+
+func ciliumPullHint(ctx context.Context, wl *kamajik8s.Client) string {
+	return podPullHint(ctx, wl, "kube-system", "k8s-app=cilium")
 }
 
 // nodeNames lists nodes by name, each with what its Ready condition says.

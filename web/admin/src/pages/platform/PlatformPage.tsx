@@ -1,9 +1,8 @@
 // PlatformPage — /platform, "Managed services": installs and removes the platform cluster that tenant Kubernetes
 // clusters and databases run on, through /api/v1/admin/platform (docs/api.md "Managed-services platform"). The page
-// shows one installation, the one of the first Proxmox provider: the API keeps one per provider.
-// ponytail: one installation on the page; add a picker when an install has two Proxmox providers with managed services.
-import { useEffect, useRef, useState } from "react"
-import { Link } from "react-router-dom"
+// shows the installation of the chosen Proxmox provider. With just one provider there is no choice to make.
+import { useCallback, useEffect, useRef, useState } from "react"
+import { Link, unstable_usePrompt as usePrompt, useBeforeUnload, useSearchParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { PageHeader } from "@/components/layout/PageHeader"
@@ -25,6 +24,7 @@ import { CopyBlock, ErrorNote, LINK } from "@/pages/setup/common"
 import { errMsg, setupStatusQuery } from "@/pages/setup/shared"
 import { CheckStep, IdentitiesStep, ReviewStep, SettingsStep } from "./InstallSteps"
 import { ATTACH_LABEL, DELETE_DATA, GATE_LABEL, GROUPS, PLATFORM_KEY, STAGE_TITLE, REGISTRY_PRESERVED, STORE_PRESERVED, codeAction, errCode, hasRegistry, hasStoreResources, isConflict, isFunctionGate, isFunctionWarning, rolling, runActive, sizeVaries, stageNumbers, storeReason, type BOM, type Installation, type Plan, type Run, type SandboxGate, type Stage } from "./model"
+import { proxmoxFormFromService } from "@/pages/system/proxmoxForm"
 import { BlockVolumeProviders } from "@/pages/system/BlockVolumes"
 import { useBlockVolumes } from "@/pages/system/useBlockVolumes"
 import { KubernetesVersion } from "./Tenants"
@@ -114,7 +114,8 @@ function Disabled() {
 
 type Pre = { id: string; state: "ok" | "warn" | "fail"; message: React.ReactNode }
 
-function Prerequisites({ serviceId, providerName }: { serviceId: string; providerName?: string }) {
+function Prerequisites({ serviceId, providerName, multiple }: { serviceId: string; providerName?: string; multiple: boolean }) {
+  const connectPage = multiple ? `/setup?tab=connect&serviceId=${encodeURIComponent(serviceId)}` : "/setup?tab=connect"
   const setup = useQuery({ ...setupStatusQuery(serviceId, true), enabled: !!serviceId })
   const tu = useQuery({
     queryKey: ["admin-get", "/admin/template-updates/status"],
@@ -133,7 +134,7 @@ function Prerequisites({ serviceId, providerName }: { serviceId: string; provide
           ? { id: "provider", state: "warn", message: `Provider ${providerName ?? serviceId} is saved. Its connection checks could not be read here; see Platform setup.` }
           : connect.state === "done" || connect.state === "attention"
             ? { id: "provider", state: connect.state === "done" ? "ok" : "warn", message: `Provider ${providerName ?? serviceId}: ${connect.summary}` }
-            : { id: "provider", state: "fail", message: <>Provider {providerName ?? serviceId}: {connect.summary}. <Link to="/setup?tab=connect" className="underline underline-offset-4">Open Platform setup</Link>.</> },
+            : { id: "provider", state: "fail", message: <>Provider {providerName ?? serviceId}: {connect.summary}. <Link to={connectPage} className="underline underline-offset-4">Open Platform setup</Link>.</> },
   ]
   if (tu.data) {
     rows.push(tu.data.vmUpdatesEnabled
@@ -141,7 +142,7 @@ function Prerequisites({ serviceId, providerName }: { serviceId: string; provide
       : { id: "template-updates", state: "fail", message: <>Template updates are off, so no run can start. Run <code>{INSTALL_SWITCH}</code> on the host.</> })
     rows.push(tu.data.configured
       ? { id: "github", state: "ok", message: "A GitHub token is saved: the images can be downloaded." }
-      : { id: "github", state: "fail", message: <>No GitHub token is saved. <Link to="/system/integrations" className="underline underline-offset-4">Add one under Integrations</Link>.</> })
+      : { id: "github", state: "ok", message: "Public VM images need no GitHub token. The Check step verifies the images before installation." })
   }
   if (scheduler && scheduler.state !== "done") {
     rows.push({ id: "scheduler", state: "warn", message: "The job scheduler is off. Tenant clusters and databases then update their status only when a provider sync runs." })
@@ -817,15 +818,38 @@ function StoredS3({ installation, reason }: { installation: Installation; reason
   )
 }
 
-export default function PlatformPage() {
-  const qc = useQueryClient()
-  const { data: me } = useAdminMe()
-  const canManage = hasPermission(me?.permissions, "admin:service:manage")
-  const [dirty, setDirty] = useState(false)
-  const [removing, setRemoving] = useState(false)
-  const [conflict, setConflict] = useState(false) // the last Save lost against someone else's
-  const [started, setStarted] = useState("") // the run this session started last
+function PlatformHeader({ state, installerManaged }: { state?: string; installerManaged?: boolean }) {
+  return (
+    <PageHeader
+      title="Managed services"
+      eyebrow="System"
+      description={installerManaged ? undefined : "Kubernetes clusters and databases for tenants. They run on a platform cluster that this page builds on Proxmox, starting from one small VM called the seed."}
+      actions={state ? <span data-platform-state={state}><State state={state} /></span> : undefined}
+    />
+  )
+}
 
+type Location = ProviderRow & { installation?: Installation; installerManaged: boolean }
+
+function isInstallerManaged(p: ProviderRow, providers: ProviderRow[]) {
+  // The split installer records platform ranges. An all-in-one site has only ingress.
+  const net = p.config?.installerNetwork
+  if (net != null) return !!(net.platformPrefix || net.platformCidrs?.length || net.loadBalancers?.length)
+
+  // Older installers recorded no network. Match both the link and the installer name, as in LocationProblems:
+  // the upgrade also links providers that an operator added by hand.
+  return providers.some(({ config, name }) => {
+    if (!config || config.platformInstallationId) return false
+    const owner = config.proxmoxServiceId || config.sandbox?.proxmoxServiceId || config.cluster?.proxmoxServiceId
+    if (owner !== p.id) return false
+    return (config.provider === "kamaji" && name === `${p.name} Kubernetes`) ||
+      (config.provider === "dbaas" && name === `${p.name} Databases`) ||
+      (config.provider === "sandbox" && name === `${p.name} Sandboxes`)
+  })
+}
+
+export default function PlatformPage() {
+  const [params, setParams] = useSearchParams()
   const list = useQuery({
     queryKey: [...PLATFORM_KEY, "installations"],
     // The signal ends a read that the operator left the page before: the next visit would take its answer for its own.
@@ -835,11 +859,66 @@ export default function PlatformPage() {
     // typed into those of the last visit would be gone.
     refetchOnMount: "always",
   })
-  const stored = list.data?.[0]
-  const services = useAdminList<{ id: string; name: string; config?: Record<string, any> }>("/admin/service")
-  const proxmox = (services.data?.data ?? []).filter((s) => s.config?.provider === "proxmox").sort((a, b) => a.name.localeCompare(b.name))
-  const provider = stored ? proxmox.find((s) => s.id === stored.serviceId) : proxmox[0]
+  const services = useAdminList<ProviderRow>("/admin/service")
+  const providers = services.data?.data ?? []
+  const locations = providers.filter((s) => s.config?.provider === "proxmox").sort((a, b) => a.name.localeCompare(b.name))
+    .map((p) => {
+      const installation = list.data?.find((i) => i.serviceId === p.id)
+      return { ...p, installation, installerManaged: !installation && isInstallerManaged(p, providers) }
+    })
+  const [implicitId, setImplicitId] = useState<string>()
+  const requested = params.get("location")
+  const id = requested ?? implicitId
+  const provider = id == null && locations.length === 1 ? locations[0] : locations.find((p) => p.id === id)
+  // Without the directory only an unambiguous saved installation is safe to open. Never create one.
+  const stored = services.data ? provider?.installation
+    : id == null && list.data?.length === 1 ? list.data[0] : list.data?.find((i) => i.serviceId === id)
+  const serviceId = stored?.serviceId ?? provider?.id
+  const select = useCallback((id: string, replace = false) => {
+    const next = new URLSearchParams(params)
+    next.set("location", id)
+    setParams(next, { replace })
+  }, [params, setParams])
+  // A refresh can add a location while the only editor is open. Bookmark it without adding a Back step.
+  useEffect(() => {
+    if (requested === null && serviceId && locations.length > 1) select(serviceId, true)
+  }, [requested, serviceId, locations.length, select])
+
+  if (!list.isFetchedAfterMount) return <><PlatformHeader /><Skeleton className="h-64" /></>
+  if (errCode(list.error) === "platform_disabled") return <><PlatformHeader /><Disabled /></>
+  if (list.error && !list.data) return <><PlatformHeader /><ErrorNote title="Managed services could not be read" error={list.error} /></>
+  if (!services.isFetched) return <><PlatformHeader /><Skeleton className="h-64" /></>
+  if (!services.data && !stored) return <><PlatformHeader /><ErrorNote title="Locations could not be read" error={services.error} /></>
+
+  // Remember only the location opened on this visit, until the URL takes over.
+  if (id == null && serviceId) setImplicitId(serviceId)
+  if (requested !== null && implicitId) setImplicitId(undefined)
+
+  // Remount the entire editor, including checks, credentials, confirmations and mutations, on a switch.
+  return (
+    <>
+      <ErrorNote title="Managed services could not be refreshed" error={list.error} />
+      <ErrorNote title={services.data ? "Locations could not be refreshed" : "Locations could not be read"} error={services.error} />
+      <PlatformLocation key={serviceId} provider={provider} stored={stored} locations={locations} providers={providers}
+        stale={!!list.error || (!stored && !!services.error)} onSelect={select} />
+    </>
+  )
+}
+
+function PlatformLocation({ provider, stored, locations, providers, stale, onSelect }: {
+  provider?: Location; stored?: Installation; locations: Location[]; providers: ProviderRow[]; stale: boolean; onSelect: (id: string) => void
+}) {
   const serviceId = stored?.serviceId ?? provider?.id ?? ""
+  const [creating, setCreating] = useState(locations.length === 1 && !stored)
+  const fields = useRef<HTMLDivElement>(null)
+  const qc = useQueryClient()
+  const { data: me } = useAdminMe()
+  const permitted = hasPermission(me?.permissions, "admin:service:manage")
+  const canManage = permitted && !stale
+  const [dirty, setDirty] = useState(false)
+  const [removing, setRemoving] = useState(false)
+  const [conflict, setConflict] = useState(false) // the last Save lost against someone else's
+  const [started, setStarted] = useState("") // the run this session started last
 
   const phase = stored?.status.phase ?? ""
   const run = useQuery({
@@ -911,17 +990,55 @@ export default function PlatformPage() {
   const apply = () => start.mutate({ kind: "apply" })
   const startError = start.variables?.kind === "apply" ? start.error : null
 
+  const multiple = locations.length > 1
+  // Certificate and token inputs are saved separately from Settings. Never copy their contents here.
+  const unsaved = () => multiple && (dirty || !!fields.current?.querySelector("[data-unsaved]"))
+  usePrompt({
+    message: "Discard unsaved changes?",
+    when: ({ currentLocation, nextLocation }) => unsaved() && (nextLocation.pathname !== currentLocation.pathname ||
+      new URLSearchParams(nextLocation.search).get("location") !== serviceId),
+  })
+  useBeforeUnload((event) => {
+    if (unsaved()) event.preventDefault()
+  })
   const header = (
-    <PageHeader
-      title="Managed services"
-      eyebrow="System"
-      description="Kubernetes clusters and databases for tenants. They run on a platform cluster that this page builds on Proxmox, starting from one small VM called the seed."
-      actions={stored && list.isSuccess && list.isFetchedAfterMount ? <span data-platform-state={liveState?.phase ?? phase}><State state={liveState?.phase ?? phase} /></span> : undefined}
-    />
+    <>
+      <PlatformHeader state={liveState?.phase ?? phase} installerManaged={provider?.installerManaged} />
+      {multiple || (!provider && locations.length > 0) ? (
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <Label htmlFor="platform-location">Location</Label>
+          <select id="platform-location" className="h-9 max-w-full border bg-background px-2 text-sm" value={serviceId} onChange={(e) => onSelect(e.target.value)}>
+            <option value="" disabled>Choose a location</option>
+            {locations.map((p) => {
+              const { displayName, region } = proxmoxFormFromService(p)
+              const name = displayName || region
+              const status = p.id === serviceId ? liveState?.phase ?? phase : p.installation?.status.phase
+              const label = status ? STATE[status]?.label ?? status : p.installerManaged ? "Managed by the installer" : "Not installed"
+              return <option key={p.id} value={p.id}>{name}{p.name && p.name !== name ? ` (${p.name})` : ""} — {label}</option>
+            })}
+          </select>
+        </div>
+      ) : null}
+    </>
   )
-  if (!list.isFetchedAfterMount) return <>{header}<Skeleton className="h-64" /></>
-  if (errCode(list.error) === "platform_disabled") return <>{header}<Disabled /></>
-  if (list.error) return <>{header}<ErrorNote title="Managed services could not be read" error={list.error} /></>
+  if (locations.length && !provider) return header
+  if (provider?.installerManaged) return (
+    <>
+      {header}
+      <Section title="Managed by the installer">
+        <p className="text-sm">Use the installer to update this platform. Do not create a second platform on the same Proxmox cluster.</p>
+      </Section>
+    </>
+  )
+  if (multiple && !stored && !creating) return (
+    <>
+      {header}
+      <Section title="No installation in this location">
+        <p className="text-sm">Kubernetes, databases, object storage, sandboxes and functions need a platform in this location: at least 5 machines and 32 GiB of free memory on one node. Without it this location offers servers, networks, volumes and load balancers.</p>
+        <div><Button disabled={!canManage} onClick={() => setCreating(true)}>Create installation</Button></div>
+      </Section>
+    </>
+  )
 
   const ready = phase === "ready"
   // The last run is shown until it succeeded: after that the Ready card says what there is to say. A finished removal
@@ -931,13 +1048,13 @@ export default function PlatformPage() {
   return (
     <>
       {header}
-      <div className="grid grid-cols-1 gap-4">
-        {!canManage ? (
+      <div ref={fields} className="grid grid-cols-1 gap-4">
+        {!permitted ? (
           <Alert><AlertTitle>You can read this page</AlertTitle><AlertDescription>Changing anything needs the permission admin:service:manage.</AlertDescription></Alert>
         ) : null}
         <p className="sr-only" role="status" aria-atomic="true">{announcement(run.data)}</p>
         {stored ? <StoredS3 installation={stored} reason={storageReason} /> : null}
-        {ready && stored ? <Ready installation={stored} blocked={blocked} live={liveState} loading={live.isLoading} error={live.error} canManage={canManage} providers={services.data?.data ?? []} /> : null}
+        {ready && stored ? <Ready installation={stored} blocked={blocked} live={liveState} loading={live.isLoading} error={live.error} canManage={canManage} providers={providers} /> : null}
         {phase === "removed" && stored ? (
           <Section title={`Managed services “${stored.name}” were removed`} state="removed">
             <p className="text-sm">The two platform tokens this installation made were deleted from Proxmox, with the ACL rows the portal token may modify (the remaining rows of those tokens stay as harmless lines in Proxmox's user.cfg until its next write, which the next install's root command makes). A token that was not this installation's, or one the portal token could not check, was left in place and is named under the removal's stages below, with the command that removes it.</p>
@@ -950,13 +1067,13 @@ export default function PlatformPage() {
         <ErrorNote title="The run could not be read" error={run.error} />
         {!active ? (
           <>
-            {!ready ? <Prerequisites serviceId={serviceId} providerName={provider?.name} /> : null}
-            <SettingsStep key={`${stored?.id}:${stored?.rev}`} installation={stored} live={liveState} serviceId={serviceId} canManage={canManage} locked={held}
+            {!ready ? <Prerequisites serviceId={serviceId} providerName={provider?.name} multiple={multiple} /> : null}
+            <SettingsStep key={`${stored?.id}:${stored?.rev}`} installation={stored} live={liveState} serviceId={serviceId} multiple={multiple} canManage={canManage} locked={held}
               conflict={conflict} onConflict={setConflict} onDirty={setDirty} />
             {stored ? (
               <>
                 <IdentitiesStep installation={stored} tokenId={provider?.config?.tokenId} canManage={canManage} />
-                <CheckStep installation={stored} canManage={canManage} dirty={dirty} />
+                <CheckStep installation={stored} multiple={multiple} canManage={canManage} dirty={dirty} />
                 <ReviewStep installation={stored} plan={plan} storageReason={storageReason} canManage={canManage} dirty={dirty} onInstall={apply} onUpgrade={(targetBom, confirm, seedBackupTaken, part) => start.mutate({ kind: "apply", ...(targetBom ? { targetBom } : {}), ...(confirm ? { confirm } : {}), ...(seedBackupTaken ? { seedBackupTaken } : {}), ...(part ? { part } : {}) })} installing={start.isPending} error={showRun ? null : startError} />
               </>
             ) : (
@@ -972,7 +1089,7 @@ export default function PlatformPage() {
             stores={stores}
             registry={registry}
             ask={run.data?.code === REGISTRY_PRESERVED || (stores && !hasRegistry(stored.status))}
-            open={removing}
+            open={removing && canManage}
             onClose={() => setRemoving(false)}
             pending={start.isPending}
             error={start.variables?.kind === "remove" ? start.error : null}

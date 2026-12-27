@@ -59,19 +59,24 @@ func (p *Policy) decide(ctx context.Context, sub string, proj *Project, permKey 
 
 func (p *Policy) facts(ctx context.Context, sub string, proj *Project) (rbac.Facts, error) {
 	var f rbac.Facts
+	token := httpx.Token(ctx)
 	if proj != nil && sub != "" {
-		if proj.OrganizationID != "" {
+		if proj.OrganizationID != "" && !token.IsServiceAccount() {
 			var err error
 			if f, err = p.org.Facts(ctx, sub, proj.OrganizationID); err != nil {
 				return rbac.Facts{}, err
 			}
 		}
-		f.Project = projectFacts(proj, sub)
+		f.Project = projectFacts(proj, sub, token)
 	}
-	f.Token = httpx.Token(ctx)
+	f.Token = token
 	return f, nil
 }
 
-func projectFacts(p *Project, sub string) *rbac.ProjectFacts {
+func projectFacts(p *Project, sub string, token *httpx.ProjectToken) *rbac.ProjectFacts {
+	if token.IsServiceAccount() {
+		sa := token.ServiceAccount
+		return &rbac.ProjectFacts{ID: p.ID, ServiceAccount: sa.ID == sub && sa.OrganizationID == p.OrganizationID && !p.Deleting()}
+	}
 	return &rbac.ProjectFacts{ID: p.ID, NoOrganization: p.OrganizationID == "", Member: p.IsMember(sub), Owner: p.IsUserOwner(sub)}
 }

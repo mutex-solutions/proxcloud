@@ -1265,10 +1265,21 @@ func (a *sharedRBAC) ListCRsAllNamespaces(context.Context, string, string, strin
 // go namespace by namespace over this service's fn-* namespaces: not into a sandbox namespace, not into another
 // service's, and never as one read of every Deployment of the platform.
 func TestSharedClusterBindsTheFunctionRoleAndListsPerNamespace(t *testing.T) {
+	for _, shared := range []bool{true, false} {
+		name := "separate-with-builds"
+		if shared {
+			name = "shared"
+		}
+		t.Run(name, func(t *testing.T) { testSharedClusterBindsTheFunctionRoleAndListsPerNamespace(t, shared) })
+	}
+}
+
+func testSharedClusterBindsTheFunctionRoleAndListsPerNamespace(t *testing.T, shared bool) {
+	t.Helper()
 	ctx := context.Background()
 	api := &sharedRBAC{fakeAPI: newFake()}
 	cfg := testConfig()
-	cfg.Shared = true
+	cfg.Shared, cfg.ScopedTenantRBAC = shared, !shared
 	s := NewWithAPI(api, cfg, testSvc)
 	for i, p := range []string{"p1", "p2"} {
 		if err := s.EnsureNamespace(ctx, p, testQuota); err != nil {

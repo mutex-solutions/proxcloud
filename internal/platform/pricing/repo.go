@@ -44,7 +44,8 @@ func (r *Repo) ensureBills(ctx context.Context) error {
 	if err := r.bills.Ensure(ctx); err != nil {
 		return err
 	}
-	r.billsReady = true
+	// A caller's transaction may still roll back the table creation.
+	r.billsReady = pgdoc.RejectInheritedTransaction(ctx) == nil
 	return nil
 }
 

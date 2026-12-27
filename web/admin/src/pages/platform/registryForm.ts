@@ -1,14 +1,16 @@
 // registryForm.ts: the form state of the container registry's settings (spec.registry, internal/platformlife/registry.go)
-// and its price. Pure: no API call and no import from the rest of the page. The rules are in model.ts (validate), beside
+// and its price. The form mapping makes no API call. The rules are in model.ts (validate), beside
 // the addresses they compare with.
-export const REGISTRY_TLS = ["acme-dns-cloudflare", "upload"] as const
+import { emptyIssuer, serviceTLS, type IssuerRef, type ServiceTLS } from "./managedS3Form"
+
+export const REGISTRY_TLS = ["acme-dns-cloudflare", "upload", "issuer"] as const
 export type RegistryTLSMode = typeof REGISTRY_TLS[number]
 
 export type RegistrySpec = {
   enabled: boolean
   host?: string; address?: string; sizeGiB?: number; defaultQuotaGiB?: number
   portalURL?: string; portalCA?: string
-  tls?: { mode?: string; acmeEmail?: string }
+  tls?: ServiceTLS
 }
 // What a run built or began to (platformlife.RegistryStatus), as far as the page reads it. defaultQuotaGiB: 0 until the
 // registry's provider is registered.
@@ -18,11 +20,11 @@ export type RegistryForm = {
   enabled: boolean
   host: string; address: string; sizeGiB: string; quotaGiB: string
   portalURL: string; portalCA: string
-  tlsMode: RegistryTLSMode; acmeEmail: string
+  tlsMode: RegistryTLSMode; acmeEmail: string; issuerRef: IssuerRef
   price?: string // per GB-month, as typed; undefined: not touched, the page shows priceShown
 }
 
-// The Cloudflare token of the registry is stored for a saved installation, and the registry goes on only with a token.
+// The Cloudflare token of the registry is stored for a saved installation, and only Cloudflare mode needs one.
 export const TOKEN_ORDER = "Leave the registry off and save, store the token here, then switch the registry on and save again."
 
 const DEFAULT_QUOTA_GIB = 10 // platformlife.registryQuotaGiB
@@ -32,7 +34,8 @@ export function specToRegistryForm(s?: RegistrySpec): RegistryForm {
     enabled: s?.enabled === true,
     host: s?.host ?? "", address: s?.address ?? "", sizeGiB: s?.sizeGiB ? String(s.sizeGiB) : "", quotaGiB: String(s?.defaultQuotaGiB || DEFAULT_QUOTA_GIB),
     portalURL: s?.portalURL ?? "", portalCA: s?.portalCA ?? "",
-    tlsMode: s?.tls?.mode === "upload" ? "upload" : "acme-dns-cloudflare", acmeEmail: s?.tls?.acmeEmail ?? "",
+    tlsMode: s?.tls?.mode === "upload" || s?.tls?.mode === "issuer" ? s.tls.mode : "acme-dns-cloudflare",
+    acmeEmail: s?.tls?.acmeEmail ?? "", issuerRef: s?.tls?.issuerRef ?? emptyIssuer(),
   }
 }
 
@@ -45,7 +48,7 @@ export function registryFormToSpec(f: RegistryForm, prev?: RegistrySpec): Regist
     ...prev, enabled: f.enabled,
     host: f.host.trim().toLowerCase(), address: f.address.trim(), sizeGiB: gib(f.sizeGiB), defaultQuotaGiB: gib(f.quotaGiB),
     portalURL: f.portalURL.trim(), portalCA: f.portalCA.trim(),
-    tls: { mode: f.tlsMode, ...(f.tlsMode === "upload" ? {} : { acmeEmail: f.acmeEmail.trim() }) },
+    tls: serviceTLS(f),
   }
 }
 
@@ -53,7 +56,7 @@ export function registryFormToSpec(f: RegistryForm, prev?: RegistrySpec): Regist
 const FIELD: Record<string, string> = { host: "registry-host", address: "registry-address", sizeGiB: "registry-size", defaultQuotaGiB: "registry-quota", portalURL: "registry-portal", portalCA: "registry-ca" }
 export const serverRegistryProblems = (problems: string[]) => problems.flatMap((message) => {
   const [, key, sub] = /^spec\.registry\.([a-zA-Z]+)(?:\.([a-zA-Z]+))?/.exec(message) ?? []
-  return key ? [{ field: key === "tls" ? (sub === "acmeEmail" ? "registry-email" : "registry-tls") : (FIELD[key] ?? "registry-enabled"), message }] : []
+  return key ? [{ field: key === "tls" ? (sub === "acmeEmail" ? "registry-email" : sub === "issuerRef" ? "registry-issuer" : "registry-tls") : (FIELD[key] ?? "registry-enabled"), message }] : []
 })
 
 // What may not change any more, as platformlife.registryFixed decides it.

@@ -195,6 +195,9 @@ func (s *Service) roleGrantable(ctx context.Context, orgID, role string) error {
 	if rbac.Matches(def.Permissions, rbac.OrganizationManageMembers) || rbac.Matches(def.Permissions, rbac.OrganizationManageRoles) {
 		return httpx.BadRequest("Role '" + role + "' can manage members or roles and cannot be granted through SSO")
 	}
+	if rbac.Matches(def.Permissions, rbac.IAMManage) {
+		return httpx.BadRequest("Role '" + role + "' can manage service accounts and cannot be granted through SSO")
+	}
 	return nil
 }
 

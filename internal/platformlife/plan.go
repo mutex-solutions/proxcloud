@@ -906,10 +906,16 @@ func applyValuesDelta(base, over map[string]any) map[string]any {
 
 // thirdPartyValuesOK reports whether t's values are the ones an upgrade from f may move t to: equal to the installed
 // entry's, or, for an allow-listed third-party chart, the installed ones with the pair's sanctioned delta laid over
-// them (applyValuesDelta: a delta leaf replaces the installed value, nil removes a key) and nothing else: a value the
-// delta does not name, in the installed entry or in the target, is not a delta and is refused.
+// them (applyValuesDelta: a delta leaf replaces the installed value, nil removes a key). The one change independent
+// of the chart move is the pull policy of the pinned Kamaji controller, never its image name or tag.
 func thirdPartyValuesOK(f, t *Component) bool {
-	if reflect.DeepEqual(f.Values, t.Values) {
+	target := t.Values
+	if t.Cluster == ClusterWorkload && t.Name == "kamaji" && t.Chart.Name == "kamaji" && t.Chart.Version == "26.12.4-edge" &&
+		f.Values["image"] == nil && reflect.DeepEqual(target["image"], map[string]any{"pullPolicy": "IfNotPresent"}) {
+		target = maps.Clone(target)
+		delete(target, "image") // check the rest against the same delta as before, including moves to older BOMs
+	}
+	if reflect.DeepEqual(f.Values, target) {
 		return true
 	}
 	d := thirdPartyDeltaFor(t, f.Chart.Version, t.Chart.Version)
@@ -918,10 +924,10 @@ func thirdPartyValuesOK(f, t *Component) bool {
 	}
 	out := applyValuesDelta(f.Values, d)
 	// A target entry with no values decodes as nil, while a delta that removes the last installed key leaves {}.
-	if len(out) == 0 && len(t.Values) == 0 {
+	if len(out) == 0 && len(target) == 0 {
 		return true
 	}
-	return reflect.DeepEqual(out, t.Values)
+	return reflect.DeepEqual(out, target)
 }
 
 // certManagerImpact is the impact of a cert-manager row.
@@ -1012,6 +1018,9 @@ func thirdPartyImpact(c *Component) string {
 		"version in upgradeFrom. No machine of the platform cluster is replaced and nothing is written on Proxmox, so no seed backup is needed. " +
 		"There is no way back: a platform does not go back to a BOM."
 }
+
+// kamajiPullRow is the controller's policy change when the chart stays at the same version.
+const kamajiPullRow = "kamaji.image.pullPolicy"
 
 // evictRow is the plan row of a move that changes how long components stay on a lost machine (Component.EvictAfterSeconds).
 const evictRow = "evictAfterSeconds"
@@ -1231,6 +1240,11 @@ func Classify(from, to *BOM) []PlanChange {
 			f.Chart.Repo != t.Chart.Repo || f.Chart.Name != t.Chart.Name || !thirdPartyValuesOK(f, t):
 			refuse(t, f.Chart.Version, t.Chart.Version, "the component's wave, install mode, namespace, node group, chart source or values changed, and a run moves only a chart version")
 		case f.Chart.Version == t.Chart.Version && f.Chart.Digest == t.Chart.Digest:
+			if !reflect.DeepEqual(f.Values, t.Values) { // the only same-version change thirdPartyValuesOK permits
+				wave := t.Wave
+				out = append(out, PlanChange{Cluster: ClusterName, Name: kamajiPullRow, From: "Always", To: "IfNotPresent", Class: ClassChart, Stage: stageWorkloadPlatform, Wave: &wave,
+					Impact: "Only the Kamaji controller pod restarts. It reuses its image when the node has it. Customer clusters, databases and object stores keep running."})
+			}
 		case !ownPackage(t.Chart.Repo) && !thirdPartyMove(t):
 			refuse(t, f.Chart.Version+"@"+f.Chart.Digest, t.Chart.Version+"@"+t.Chart.Digest,
 				"a third-party chart is upgraded only by a later release (this one moves the product's own charts and "+thirdPartyNames()+")")
@@ -1286,9 +1300,15 @@ func Classify(from, to *BOM) []PlanChange {
 		}
 	}
 	if len(early) > 0 {
-		out = append(out, PlanChange{Cluster: ClusterName, Name: evictRow, To: strings.Join(early, ", "), Class: ClassChart, Stage: stageWorkloadPlatform,
-			Impact: "These controllers start on another machine sooner when theirs is lost. Each of their pods is replaced once for it (mariadb-operator only where MariaDB is on). " +
-				"No database, no customer API server, no object store and no machine restarts. For some seconds no database is created, changed or failed over, no backup starts, and no volume is attached or made."})
+		impact := "Each affected pod is replaced once in its component's wave so it can leave a lost machine sooner. " +
+			"This change does not restart machines, customer API servers, databases, object stores or the registry."
+		if slices.Contains(early, "cert-manager") {
+			impact += " Certificate requests and cluster changes can pause briefly."
+		}
+		if slices.Contains(early, "cnpg") {
+			impact += " Database changes, failover, backups and volume operations can pause for a few seconds."
+		}
+		out = append(out, PlanChange{Cluster: ClusterName, Name: evictRow, To: strings.Join(early, ", "), Class: ClassChart, Stage: stageWorkloadPlatform, Impact: impact})
 	}
 	// The stores get a place for temporary files: their pods are replaced for it, and no other row says so while their chart stays.
 	if f, t := find(from, ClusterWorkload, objectStoreTenant), find(to, ClusterWorkload, objectStoreTenant); f != nil && t != nil && f.TmpDir != t.TmpDir {

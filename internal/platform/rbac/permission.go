@@ -4,8 +4,9 @@
 package rbac
 
 // Permission keys (resource:action).
-// 23 permissions total.
 const (
+	IAMManage = "iam:manage"
+
 	OrganizationRead          = "organization:read"
 	OrganizationCreate        = "organization:create"
 	OrganizationUpdate        = "organization:update"
@@ -35,6 +36,7 @@ const (
 
 // descriptions for each permission (used in 403 messages).
 var descriptions = map[string]string{
+	IAMManage:                          "Manage service accounts and their tokens",
 	OrganizationRead:                   "View organization details",
 	OrganizationCreate:                 "Create new organizations",
 	OrganizationUpdate:                 "Edit organization settings/metadata",
@@ -72,4 +74,5 @@ var AllPermissions = []string{
 	BillingProfileRead, BillingProfileCreate, BillingProfileUpdate, BillingProfileDelete,
 	BillingProfileReadInvoices, BillingProfileDownloadInvoices,
 	BillingProfileManagePaymentMethods, BillingProfileAddFunds, BillingProfileReadTransactions,
+	IAMManage,
 }

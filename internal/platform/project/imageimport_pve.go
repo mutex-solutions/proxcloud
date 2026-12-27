@@ -37,6 +37,10 @@ func validateImageImport(name, format, checksum, algorithm string) *httpx.HTTPEr
 	if pve.ReservedName(name) { // the import's VM is named after it, and the stale build sweep must not take it
 		return httpx.BadRequest("This name is reserved. Choose another one")
 	}
+	return validateImageDisk(format, checksum, algorithm)
+}
+
+func validateImageDisk(format, checksum, algorithm string) *httpx.HTTPError {
 	if !pve.ImportFormats[format] {
 		return httpx.BadRequest("The format must be qcow2 or vmdk")
 	}

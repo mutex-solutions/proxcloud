@@ -48,7 +48,7 @@ func sandboxPolicies(t *testing.T) map[string]*admissionregistrationv1.Validatin
 }
 
 // sandboxPoliciesOf are the policies the chart renders with one of its examples.
-func sandboxPoliciesOf(t *testing.T, example string) map[string]*admissionregistrationv1.ValidatingAdmissionPolicy {
+func sandboxPoliciesOf(t *testing.T, example string, args ...string) map[string]*admissionregistrationv1.ValidatingAdmissionPolicy {
 	t.Helper()
 	helm, err := exec.LookPath("helm")
 	if err != nil {
@@ -58,7 +58,7 @@ func sandboxPoliciesOf(t *testing.T, example string) map[string]*admissionregist
 		t.Skip("helm not installed")
 	}
 	const chart = "../../deploy/charts/proxcloud-sandbox"
-	cmd := exec.Command(helm, "template", "sandbox", chart, "-n", "sandbox-system", "-f", chart+"/examples/values-"+example+".yaml")
+	cmd := exec.Command(helm, append([]string{"template", "sandbox", chart, "-n", "sandbox-system", "-f", chart + "/examples/values-" + example + ".yaml"}, args...)...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -287,7 +287,17 @@ func TestSandboxPortalNamespacePolicy(t *testing.T) {
 }
 
 func TestSandboxPortalRoleBindingPolicy(t *testing.T) {
-	v := compile(t, sandboxPolicies(t)["proxcloud-sandbox-rolebindings"])
+	t.Run("shared", func(t *testing.T) { testSandboxPortalRoleBindingPolicy(t, "shared") })
+	t.Run("separate-with-builds", func(t *testing.T) { testSandboxPortalRoleBindingPolicy(t, "separate", "--set", buildPolicyValues) })
+}
+
+func testSandboxPortalRoleBindingPolicy(t *testing.T, example string, args ...string) {
+	t.Helper()
+	p := sandboxPoliciesOf(t, example, args...)["proxcloud-sandbox-rolebindings"]
+	if p == nil {
+		t.Fatal("missing tenant RoleBinding policy")
+	}
+	v := compile(t, p)
 	gvk := schema.GroupVersionKind{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "RoleBinding"}
 	self := rbacv1.Subject{Kind: "ServiceAccount", Name: "proxcloud-sandbox", Namespace: "sandbox-system"}
 	rb := func(ns, role string, subjects ...rbacv1.Subject) *rbacv1.RoleBinding {
@@ -304,6 +314,7 @@ func TestSandboxPortalRoleBindingPolicy(t *testing.T) {
 	}{
 		{"the namespaced role to itself in sb-p1", create(rb("sb-p1", "proxcloud-sandbox-namespace", self), tenantLabels), true},
 		{"in kamaji-system", create(rb("kamaji-system", "proxcloud-sandbox-namespace", self), nil), false},
+		{"in sbx-build", create(rb("sbx-build", "proxcloud-sandbox-namespace", self), tenantLabels), false},
 		{"in an unlabelled sb-p2", create(rb("sb-p2", "proxcloud-sandbox-namespace", self), nil), false},
 		{"cluster-admin", create(rb("sb-p1", "cluster-admin", self), tenantLabels), false},
 		{"to the namespace's default service account", create(rb("sb-p1", "proxcloud-sandbox-namespace", rbacv1.Subject{Kind: "ServiceAccount", Name: "default", Namespace: "sb-p1"}), tenantLabels), false},
@@ -503,7 +514,17 @@ func TestFunctionNamespacePolicy(t *testing.T) {
 // role never in sb-* (it would add Secret writes there), the sandbox role never in fn-* (it would add exec there).
 // Deleting a binding stays allowed in both, and nowhere else.
 func TestFunctionRoleBindingPolicy(t *testing.T) {
-	v := compile(t, sandboxPoliciesOf(t, "shared-functions")["proxcloud-sandbox-rolebindings"])
+	t.Run("shared-functions", func(t *testing.T) { testFunctionRoleBindingPolicy(t, "shared-functions") })
+	t.Run("separate-functions-with-builds", func(t *testing.T) { testFunctionRoleBindingPolicy(t, "separate-functions", "--set", buildPolicyValues) })
+}
+
+func testFunctionRoleBindingPolicy(t *testing.T, example string, args ...string) {
+	t.Helper()
+	p := sandboxPoliciesOf(t, example, args...)["proxcloud-sandbox-rolebindings"]
+	if p == nil {
+		t.Fatal("missing tenant RoleBinding policy")
+	}
+	v := compile(t, p)
 	gvk := schema.GroupVersionKind{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "RoleBinding"}
 	self := rbacv1.Subject{Kind: "ServiceAccount", Name: "proxcloud-sandbox", Namespace: "sandbox-system"}
 	const fnRole, sbRole = "proxcloud-function-namespace", "proxcloud-sandbox-namespace"
@@ -538,6 +559,8 @@ func TestFunctionRoleBindingPolicy(t *testing.T) {
 		{"the function role in an unlabelled fn-p2", create(rb("fn-p2", fnRole, self), nil), false},
 		{"the function role in kamaji-system", create(rb("kamaji-system", fnRole, self), nil), false},
 		{"the function role in sandbox-system", create(rb("sandbox-system", fnRole, self), nil), false},
+		{"the function role in sbx-build", create(rb("sbx-build", fnRole, self), tenantLabels), false},
+		{"the sandbox role in sbx-build", create(rb("sbx-build", sbRole, self), tenantLabels), false},
 		{"cluster-admin in fn-p1", create(rb("fn-p1", "cluster-admin", self), tenantLabels), false},
 		{"a Role named as the function role", create(asRole, tenantLabels), false},
 		{"the function role of another API group", create(otherGroup, tenantLabels), false},
