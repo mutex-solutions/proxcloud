@@ -48,6 +48,7 @@ type Migration struct {
 	RAMMb     int             `json:"ramMb,omitempty"`
 	Address   *PublicIP       `json:"address,omitempty"`
 	ServerID  string          `json:"serverId,omitempty"`
+	Customer  *fileServer     `json:"customer,omitempty"`
 	CreatedAt time.Time       `json:"createdAt"`
 	UpdatedAt time.Time       `json:"updatedAt"`
 
@@ -58,10 +59,12 @@ type Migration struct {
 
 type migrationDisk struct {
 	pve.StagingCopy
-	CTime    int64     `json:"ctime"`
-	UPID     pve.UPID  `json:"upid,omitempty"`
-	Result   string    `json:"result,omitempty"`
-	CopiedAt time.Time `json:"copiedAt,omitzero"`
+	UploadTask pve.UPID  `json:"uploadTask,omitempty"`
+	Uploading  bool      `json:"uploading,omitempty"`
+	CTime      int64     `json:"ctime"`
+	UPID       pve.UPID  `json:"upid,omitempty"`
+	Result     string    `json:"result,omitempty"`
+	CopiedAt   time.Time `json:"copiedAt,omitzero"`
 }
 
 func (m *Migration) diskGiB() int {
@@ -78,6 +81,9 @@ func (m *Migration) diskGiB() int {
 
 // Only file volumes, never an arbitrary Proxmox volume or a path on the node.
 var importVolume = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9._-]*:import/[a-zA-Z0-9_][a-zA-Z0-9_.-]*\.(raw|qcow2|vmdk)$`)
+
+// Only this reserved, generated namespace belongs to customer uploads.
+var customerVolume = regexp.MustCompile(`:import/pc-customer-[0-9a-f]{24}-([0-9]|1[0-5])\.(qcow2|vmdk)$`)
 var migrationStore = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9._-]*$`)
 var errMigrationSource = errors.New("The import file is missing, has changed or is not a supported disk")
 
@@ -151,7 +157,7 @@ func (h *Handler) CreateMigration(ctx context.Context, req MigrationRequest) (*M
 		return nil, httpx.BadRequest("Choose a project, provider, node, storage and 1 to 16 disks")
 	}
 	for i, vol := range req.Disks {
-		if !importVolume.MatchString(vol) || slices.Contains(req.Disks[:i], vol) {
+		if !importVolume.MatchString(vol) || customerVolume.MatchString(vol) || slices.Contains(req.Disks[:i], vol) {
 			return nil, httpx.BadRequest("Choose distinct raw, qcow2 or vmdk import files")
 		}
 	}
@@ -230,7 +236,11 @@ func (h *Handler) CreateMigration(ctx context.Context, req MigrationRequest) (*M
 // A single active job. Ready and attention have no worker. An operator action
 // there queues a new acquisition in the same transaction as the new revision.
 func (h *Handler) queueMigration(ctx context.Context, m *Migration) error {
-	id, err := h.serverJobs.EnqueueTx(ctx, durablejobs.Migration, fmt.Sprintf("%s:%d", m.ID, m.Revision), []byte(`{}`), 20)
+	kind := durablejobs.Migration
+	if m.Customer != nil {
+		kind = durablejobs.ServerImport
+	}
+	id, err := h.serverJobs.EnqueueTx(ctx, kind, fmt.Sprintf("%s:%d", m.ID, m.Revision), []byte(`{}`), 20)
 	m.JobID = id
 	return err
 }
@@ -307,7 +317,7 @@ func (h *Handler) MigrationAction(ctx context.Context, id string, revision int64
 		}
 		m.defaults()
 		idle := m.State == "ready" || m.State == "attention"
-		if m.Revision != revision || m.ServerID != "" || (m.VM.Task.Action == "start" && m.State != "ready") ||
+		if (m.Customer != nil && retry) || m.Revision != revision || m.ServerID != "" || (m.VM.Task.Action == "start" && m.State != "ready") ||
 			(!idle && m.State != "checking" && m.State != "copying" && m.State != "repairing") ||
 			(retry && (m.State != "attention" || m.WasReady)) || (idle && m.unresolved() && m.VM.Task.UPID == "") {
 			return httpx.NewError(409, 409, "This action does not match the migration or its revision")

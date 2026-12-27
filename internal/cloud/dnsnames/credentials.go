@@ -59,6 +59,7 @@ type Zone struct {
 	ProvedFor string     `json:"provedFor,omitempty"` // last TXT name proved, unknown for older checks
 	// NameServers are those that serve the domain there.
 	NameServers []string `json:"nameServers,omitempty"`
+	scoped      bool     // Only in For's result: the writer must keep this zone id.
 }
 
 // probe is a test record: stored before it is written, dropped once it is known to be gone.
@@ -233,6 +234,9 @@ func (s *Credentials) client(c *Credential) (Driver, error) {
 	driver, err := p.open(fields, s.Endpoint)
 	if err != nil {
 		return nil, unreadable
+	}
+	if p.Writes == "set" || p.Writes == "guarded-set" {
+		return setDriver{driver, p, s.Store.DB()}, nil
 	}
 	return driver, nil
 }
@@ -739,15 +743,16 @@ func zoneOf(zones []Zone, name string) *Zone {
 // The value is stored before it is written, so that a crash in between leaves nothing unknown in the domain: Sweep
 // removes it. A check that began is finished also when the caller hangs up.
 func (s *Credentials) Check(ctx context.Context, owner, id, name string) (*Credential, *CheckResult, error) {
-	return s.checkCredential(ctx, owner, id, name, owner == Site)
+	return s.checkCredential(ctx, owner, id, name, "", owner == Site)
 }
 
-// CheckZone refuses certificates-only credentials before probing for a zone connection.
-func (s *Credentials) CheckZone(ctx context.Context, owner, id, name string) (*Credential, *CheckResult, error) {
-	return s.checkCredential(ctx, owner, id, name, true)
+// CheckZone refuses certificates-only credentials. A nonempty place pins
+// the probe to that physical zone even if the refreshed list has a closer one.
+func (s *Credentials) CheckZone(ctx context.Context, owner, id, name, place string) (*Credential, *CheckResult, error) {
+	return s.checkCredential(ctx, owner, id, name, place, true)
 }
 
-func (s *Credentials) checkCredential(ctx context.Context, owner, id, name string, records bool) (*Credential, *CheckResult, error) {
+func (s *Credentials) checkCredential(ctx context.Context, owner, id, name, place string, records bool) (*Credential, *CheckResult, error) {
 	var bare, record string
 	if name != "" {
 		var err error
@@ -765,7 +770,7 @@ func (s *Credentials) checkCredential(ctx context.Context, owner, id, name strin
 		s.giveBack(ctx, c)
 		return nil, nil, httpx.BadRequest("This DNS provider does not support editing records")
 	}
-	res, err := s.check(ctx, c, bare, record)
+	res, err := s.check(ctx, c, bare, record, place)
 	if serr := s.save(ctx, c); err == nil {
 		err = serr
 	}
@@ -775,7 +780,7 @@ func (s *Credentials) checkCredential(ctx context.Context, owner, id, name strin
 	return c, res, nil
 }
 
-func (s *Credentials) check(ctx context.Context, c *Credential, bare, record string) (*CheckResult, error) {
+func (s *Credentials) check(ctx context.Context, c *Credential, bare, record, place string) (*CheckResult, error) {
 	driver, err := s.client(c)
 	if err != nil {
 		return nil, err
@@ -797,7 +802,7 @@ func (s *Credentials) check(ctx context.Context, c *Credential, bare, record str
 	if record == "" {
 		return &CheckResult{OK: true, Message: provider.Name + " accepts this token. Whether it may write is proved for one name at a time"}, nil
 	}
-	z := zoneOf(c.Zones, bare)
+	z := c.writerZone(place, bare)
 	if z == nil {
 		return &CheckResult{Message: "This token does not see a domain that holds " + bare}, nil
 	}

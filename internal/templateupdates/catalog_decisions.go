@@ -120,11 +120,9 @@ func inventoryItem(plan catalogLinePlan, row catalogEntryRow) catalogInventoryIt
 // with the stored decisions, inside one transaction that re-verifies the
 // stored bytes (via withLastGood) so a refresh racing this read cannot mix a
 // new catalog with old rows.
-func (s catalogStore) inventory(ctx context.Context, portal string) ([]catalogInventoryItem, catalogMark, error) {
+func (s catalogStore) inventory(ctx context.Context, portal string) ([]catalogInventoryItem, *catalogDocument, error) {
 	var result []catalogInventoryItem
-	var active catalogMark
-	_, _, err := s.withLastGood(ctx, func(tc context.Context, doc *catalogDocument, mark, _ catalogMark) error {
-		active = mark
+	doc, _, err := s.withLastGood(ctx, func(tc context.Context, doc *catalogDocument, active, _ catalogMark) error {
 		var rows []catalogEntryRow
 		if err := s.db.C(catalogEntryCollection).Find(tc, nil, &rows); err != nil {
 			return err
@@ -160,10 +158,10 @@ func (s catalogStore) inventory(ctx context.Context, portal string) ([]catalogIn
 		return nil
 	})
 	if err != nil {
-		return nil, catalogMark{}, err
+		return nil, nil, err
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].entry.Package < result[j].entry.Package })
-	return result, active, nil
+	return result, doc, nil
 }
 
 func (r catalogEntryRow) valid() bool {

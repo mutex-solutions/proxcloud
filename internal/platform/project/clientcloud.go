@@ -60,6 +60,9 @@ func (h *Handler) initUI(w http.ResponseWriter, r *http.Request) {
 	for _, id := range p.ServiceIDs() {
 		if es, err := h.esSvc.Get(r.Context(), id); err == nil && es != nil && !es.IsDisabled() {
 			features[es.ID] = cloudFeatures(es)
+			if h.offersFileServers(r.Context(), es) {
+				features[es.ID] = append(features[es.ID], "serverImport")
+			}
 			if es.RegistryEnabled() {
 				registries = append(registries, es.ID)
 			}

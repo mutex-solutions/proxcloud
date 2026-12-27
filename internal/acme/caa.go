@@ -125,17 +125,21 @@ func (e *Engine) lookup(ctx context.Context, name string, typ dnsmessage.Type) (
 	return nil, err
 }
 
-// visible says whether every resolver that answers shows the TXT value, behind an alias too. A resolver that does not
-// answer is not waited for.
+// visible needs at least one answer. Every resolver that answers must show the value, behind an alias too.
 func (e *Engine) visible(ctx context.Context, fqdn, value string) bool {
+	answered := false
 	for _, r := range e.Resolvers {
 		answers, err := powerdns.Query(ctx, r, fqdn+".", dnsmessage.TypeTXT)
-		if err == nil && !slices.ContainsFunc(answers, func(a dnsmessage.Resource) bool {
+		if err != nil {
+			continue
+		}
+		answered = true
+		if !slices.ContainsFunc(answers, func(a dnsmessage.Resource) bool {
 			txt, ok := a.Body.(*dnsmessage.TXTResource)
 			return ok && strings.Join(txt.TXT, "") == value
 		}) {
 			return false
 		}
 	}
-	return true
+	return answered
 }

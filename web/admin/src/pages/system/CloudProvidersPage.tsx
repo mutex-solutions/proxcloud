@@ -69,7 +69,7 @@ export type CloudProvider = {
     apiUrl?: string
     provider?: string
     network?: Record<string, any>
-    migration?: { toolISO?: string; toolISOSHA256?: string }
+    migration?: { customerFiles?: boolean; toolISO?: string; toolISOSHA256?: string }
     // Proxmox: what the services sync last read about the site's firewall (absent until it has). ok false = no
     // security group, address filter or isolation rule is enforced there; reason says why. warning names the product's
     // rules that Proxmox skips (they name an IP set that is gone).
@@ -93,7 +93,8 @@ export type CloudProvider = {
     defaultQuotaGiB?: number
     // false = new projects are not attached to this provider automatically (absent = attached).
     attachToNewProjects?: boolean
-    platformInstallationId?: string // the managed-services installation whose runs write this provider
+    platformInstallationId?: string // the installation that registered this provider
+    platformReplaced?: boolean // the operator now owns it
   }
 }
 

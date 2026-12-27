@@ -61,8 +61,8 @@ func TestProviders(t *testing.T) {
 			if p.ID == "" || providerByID(p.ID) != &Providers[i] || p.open == nil || fakes[p.ID] == nil {
 				t.Fatal("missing or duplicate provider, driver or fake")
 			}
-			if !slices.Contains([]string{"values", "guarded-set", "set"}, p.Writes) || p.Wait <= 0 || p.Wait > 10*time.Minute {
-				t.Fatalf("unsupported writes %q or wait %s", p.Writes, p.Wait)
+			if !slices.Contains([]string{"values", "guarded-set", "set"}, p.Writes) || p.Wait <= 0 || p.Wait > 10*time.Minute || p.Poll <= 0 || p.Poll >= p.Wait {
+				t.Fatalf("unsupported writes %q, wait %s or poll %s", p.Writes, p.Wait, p.Poll)
 			}
 			fields := map[string]string{}
 			for _, f := range p.Fields {
@@ -391,5 +391,38 @@ func TestProviderHTTP(t *testing.T) {
 	r, err = providerRequest(t.Context(), http.MethodGet, srv.URL+"/date", nil, nil)
 	if !errors.Is(err, ErrUnavailable) || r.retryAfter <= 0 || r.retryAfter > time.Minute {
 		t.Fatalf("retry date: %s, %v", r.retryAfter, err)
+	}
+}
+
+func TestProviderReadRetries(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		status int
+		after  string
+		calls  int32
+	}{
+		{"GET", 429, "1", 3}, {"GET", 503, "", 3}, {"GET", 0, "", 3}, {"GET", 502, "", 3},
+		{"GET", 503, "11", 1}, {"GET", 429, "99999999999", 1}, {"GET", 403, "", 1}, {"GET", 307, "", 1},
+		{"POST", 503, "", 1}, {"PUT", 429, "", 1}, {"PATCH", 0, "", 1}, {"DELETE", 503, "", 1},
+	} {
+		t.Run(fmt.Sprintf("%s-%d-%s", tc.method, tc.status, tc.after), func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 3 && tc.status != 502 {
+					return
+				}
+				if tc.status == 0 {
+					panic(http.ErrAbortHandler)
+				}
+				w.Header().Set("Retry-After", tc.after)
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+			start := time.Now()
+			_, err := providerRequest(t.Context(), tc.method, srv.URL, nil, nil)
+			if calls.Load() != tc.calls || (err == nil) != (tc.calls == 3 && tc.status != 502) || tc.after == "1" && time.Since(start) < 2*time.Second {
+				t.Fatalf("%d calls in %v: %v", calls.Load(), time.Since(start), err)
+			}
+		})
 	}
 }

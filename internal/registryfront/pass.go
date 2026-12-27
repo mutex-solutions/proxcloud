@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/registry"
 )
 
 // issuer is the `iss` of every pass, and the one Zot is set to take.
@@ -48,6 +50,21 @@ func (p *pass) allows(repository, action string) bool {
 		}
 	}
 	return false
+}
+
+// allowsTemplate restricts the kinds and actions independently of the named scope. Only a build with a tag can
+// write template bytes, including layers. Portal writes bypass quota in the ordinary tree, not here.
+func (p *pass) allowsTemplate(action string) bool {
+	switch p.Portal.Kind {
+	case kindBuild:
+		return action == "pull" || action == "push" && registry.ValidTag(p.Portal.Tag)
+	case registry.KindSandbox:
+		return action == "pull"
+	case kindPortal:
+		return action == "pull" || action == "delete"
+	default:
+		return false
+	}
 }
 
 // readPass verifies the bearer of an Authorization header. nil: no pass, or not one for this registry and this moment.

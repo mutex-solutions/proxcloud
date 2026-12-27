@@ -975,6 +975,44 @@ const storePairHost = "s3.example.org"
 
 const storePair = `{"enabled":true,"tenantSizeGiB":100,"internalCapacityGiB":50,"storageProfile":"std","gatewayIP":"10.200.200.205","host":"s3.example.org","pathStyle":true}`
 
+func TestPlatformStoreGatewayAdminSources(t *testing.T) {
+	const base = "/admin/platform/installations"
+	_, _, _, call := platformStoreRig(t, "https://127.0.0.1:1")
+	block := strings.TrimSuffix(storePair, "}") + `,"adminSources":["172.0.0.0/7","192.0.2.1/32"]}`
+	call("POST", base, platformObjectStoreBody(0, block), 400, "invalid_installation", "spec.objectStore.adminSources", "/8", "/32")
+	call("POST", base, platformObjectStoreBody(0, strings.Replace(block, "/7", "/8", 1)), 200, "172.0.0.0/8")
+}
+
+func TestPlatformStoreGatewaySave(t *testing.T) {
+	const base = "/admin/platform/installations"
+	const oldHost = "objects.example.org"
+	legacy := strings.Replace(storePair, storePairHost, oldHost, 1)
+	for name, block := range map[string]string{"legacy": storePair, "off": `{"enabled":false}`} {
+		t.Run(name, func(t *testing.T) {
+			db, _, _, call := platformStoreRig(t, "https://127.0.0.1:1")
+			call("POST", base, platformObjectStoreBody(0, legacy), 400, "invalid_installation", "spec.objectStore.host", "s3.", "site domain")
+			var created struct{ Data platformlife.Installation }
+			if err := json.Unmarshal([]byte(call("POST", base, platformObjectStoreBody(0, block), 200)), &created); err != nil || created.Data.ID == "" {
+				t.Fatal("create", err)
+			}
+			id, rev := created.Data.ID, created.Data.Rev
+			one := base + "/" + id
+			call("PUT", one, platformObjectStoreBody(rev, legacy), 400, "invalid_installation", "spec.objectStore.host")
+			want := `"objectStore":{"enabled":false}`
+			if name == "legacy" {
+				if ok, err := db.C(platformlife.InstallationCollection).SetByID(t.Context(), id, pgdoc.M{"spec.objectStore.host": oldHost}, nil); err != nil || !ok {
+					t.Fatal("seed stored host", err)
+				}
+				block, want = legacy, oldHost
+			}
+			call("GET", one, "", 200, want)
+			input := strings.Replace(platformObjectStoreBody(rev, block), `"name":"lab"`, `"name":"renamed"`, 1)
+			call("PUT", one, input, 200, `"name":"renamed"`, want)
+			call("POST", one+"/runs", `{"kind":"remove","confirm":"remove renamed"}`, 202, "runId")
+		})
+	}
+}
+
 // A saved pair no run built is taken back without the approval, by a save without the block or with a disabled one,
 // changed, and enabled again. Every single record of a store, a run that reached the claim step and an unfinished run
 // keep the fence: the save is refused, says what holds the block, and changes nothing.

@@ -299,7 +299,7 @@ func (h *Handler) externalServiceCreate(w http.ResponseWriter, r *http.Request) 
 	if raw := cfg["notOffered"]; raw != nil {
 		es := externalservice.ExternalService{Config: cfg}
 		names, ok := raw.([]any)
-		if !ok || slices.ContainsFunc(names, func(name any) bool { return !es.CanSetOffer(str(name)) }) {
+		if !ok || slices.ContainsFunc(names, func(name any) bool { return str(name) == "server-import" || !es.CanSetOffer(str(name)) }) {
 			httpx.WriteError(w, httpx.BadRequest("config.notOffered must list services of this provider"))
 			return
 		}
@@ -866,6 +866,14 @@ func (h *Handler) externalServiceOffer(w http.ResponseWriter, r *http.Request) {
 			audit.NoEvent(ctx)
 			return nil
 		}
+		field := "offered." + body.Service
+		audit.RecordSnapshots(ctx, pgdoc.M{field: !*body.Offered}, pgdoc.M{field: *body.Offered})
+		if body.Service == "server-import" {
+			cfg := ensureMap(es.Config, "migration")
+			cfg["customerFiles"] = *body.Offered
+			_, err = store.SetByID(ctx, id, pgdoc.M{"config.migration": cfg}, nil)
+			return err
+		}
 		names := es.NotOffered()
 		if *body.Offered {
 			names = slices.DeleteFunc(names, func(name string) bool { return name == body.Service })
@@ -873,8 +881,6 @@ func (h *Handler) externalServiceOffer(w http.ResponseWriter, r *http.Request) {
 			names = append(names, body.Service)
 		}
 		es.Config["notOffered"] = names
-		field := "offered." + body.Service
-		audit.RecordSnapshots(ctx, pgdoc.M{field: !*body.Offered}, pgdoc.M{field: *body.Offered})
 		_, err = store.SetByID(ctx, id, pgdoc.M{"config.notOffered": names}, nil)
 		return err
 	})
@@ -1306,7 +1312,7 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 // tenants' path any more. And for the room for a MariaDB backup that a run wrote, by which the next one knows its own figure
 // (keepStaging). Only a confirmed peer fence can change peerBlockedCidrs, and only the offer route notOffered. A form can carry an old copy.
 // The last three keys record what a run removed and what it does not own.
-var runOwnedConfig = [][]string{{"notOffered"}, {"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}, {"networkApplied"}, {"tenantPath"},
+var runOwnedConfig = [][]string{{"migration", "customerFiles"}, {"notOffered"}, {"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}, {"networkApplied"}, {"tenantPath"},
 	{"database", platformlife.StagingRunKey}, {"network", "peerBlockedCidrs"}, {"sandbox", externalservice.SandboxOffSinceKey},
 	{statusBeforeRemove}, {externalservice.DataGoneKey}, {platformlife.ProviderReplaced}}
 
@@ -1318,7 +1324,7 @@ var installationConfig = [][]string{{"cluster", "gpuNodeGroups"}}
 // (platformlife.OwnsProvider). One that the operator pointed at a cluster or store of his own keeps the marker, and no run
 // comes for it any more: it is his, like a row made by hand.
 func runsWrite(cfg map[string]any) bool {
-	return str(cfg[platformlife.ProviderMarker]) != "" && cfg[platformlife.ProviderReplaced] == nil
+	return (&externalservice.ExternalService{Config: cfg}).OwningInstallation() != ""
 }
 
 // statusBeforeRemove is the config key that says that a run takes the provider away (platformlife.DisableProvider).
@@ -1346,6 +1352,7 @@ func sandboxCatalog(cfg map[string]any) any {
 // alone gives way to the one the row has when it is written (writeProvider).
 type providerRead struct {
 	connection string // providerConnection before the edit
+	managedDB  bool   // a database provider the installation still owned at the read
 	backup     string // backup destination and stored keys on a managed database provider
 	status     string
 	token      [2]string       // gatewayToken
@@ -1368,7 +1375,8 @@ func readOf(doc pgdoc.M) providerRead {
 		endpoints: (&externalservice.ExternalService{Config: cfg}).PVEConfig().Endpoints(), closed: map[string]bool{}, argocd: asJSON(cfg["argocd"]),
 		geforce: geforceOn(cfg), templates: cfg["templates"], catalog: sandboxCatalog(cfg),
 	}
-	if cfg["provider"] == "dbaas" && runsWrite(cfg) {
+	was.managedDB = cfg["provider"] == "dbaas" && runsWrite(cfg)
+	if was.managedDB {
 		was.backup = backupSettings(doc)
 	}
 	if secret, ok := doc["secret"].(pgdoc.M); ok && cfg["provider"] == "sandbox" {
@@ -1490,6 +1498,10 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 		if !reflect.DeepEqual(was.catalog, sandboxCatalog(stored)) {
 			return errSandboxCatalogChanged
 		}
+		// After handover a missing engine means remove it, not keep the installation's entry.
+		if was.managedDB && !runsWrite(stored) {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, "Managed services no longer own this database provider. Read it again before saving")
+		}
 		if err := h.holdSiteZone(ctx, cfg, stored); err != nil {
 			return err
 		}
@@ -1500,7 +1512,7 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 		chosen := kamajiCompute(cfg) != was.compute
 		keepStaging(stored, cfg)
 		keepClosed(stored, cfg, was.closed, installed)
-		if str(stored[platformlife.ProviderMarker]) != "" {
+		if runsWrite(stored) {
 			// A switch-off can remove the cluster identities after the save read them.
 			// Keep the locked row's copy unless the edit or its live checks used a different one.
 			if stored["provider"] == "sandbox" && !reflect.DeepEqual(was.sbSecret, now["secret"]) {
@@ -1518,7 +1530,7 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 		}
 		// A switch-off drops the internal store without disabling databases. Keep a concurrent change, not
 		// the old settings on every save: the operator can set an external destination after switch-off.
-		if was.backup != "" && backupSettings(now) != was.backup {
+		if was.managedDB && backupSettings(now) != was.backup {
 			if backupSettings(doc) != was.backup {
 				return httpx.NewError(http.StatusConflict, http.StatusConflict, "The backup settings changed. Read them again before saving")
 			}
@@ -1633,7 +1645,7 @@ func keepStaging(stored, cfg map[string]any) {
 }
 
 // installedEngines are the database engines whose operator the runs of a managed-services platform installed, for the config of
-// a provider that one of them wrote: only of these does a run write the entry. None for any other provider, and for an engine
+// a provider it still owns: only of these does a run write the entry. None for any other provider, and for an engine
 // that the operator of the site listed, with an operator of their own or without one (FerretDB).
 func (h *Handler) installedEngines(ctx context.Context, config map[string]any) ([]string, error) {
 	id := (&externalservice.ExternalService{Config: config}).OwningInstallation()

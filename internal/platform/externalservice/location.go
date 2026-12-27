@@ -131,7 +131,9 @@ func (s *Service) FillLocations(ctx context.Context, fallback string, joining *E
 		if err := s.repo.db.LockXact(ctx, PVEProvidersLock); err != nil {
 			return err
 		}
-		rows, err := s.repo.FindAll(ctx)
+		// Lock unpinned rows in the same order as Remove (admin.platformProviders).
+		var rows []ExternalService
+		err := s.repo.col.Find(ctx, nil, &rows, pgdoc.Sort(pgdoc.Asc("_id")))
 		if err != nil {
 			return err
 		}
@@ -140,7 +142,17 @@ func (s *Service) FillLocations(ctx context.Context, fallback string, joining *E
 			return nil
 		}
 		for i := range rows {
-			es := &rows[i]
+			if _, ok := rows[i].locationField(); !ok || rows[i].namedLocation() != "" {
+				continue
+			}
+			// Remove may have handed the provider over since the list. Decide from the locked
+			// row while we still know which Proxmox providers were here before joining.
+			es := &ExternalService{}
+			if found, err := s.repo.col.GetForUpdate(ctx, rows[i].ID, es); err != nil {
+				return err
+			} else if !found {
+				continue
+			}
 			block, ok := es.locationField()
 			if !ok || es.namedLocation() != "" || es.OwningInstallation() != "" && !es.IsKamaji() {
 				continue
@@ -169,9 +181,7 @@ func (s *Service) FillLocations(ctx context.Context, fallback string, joining *E
 				continue
 			}
 			field := strings.Join(slices.DeleteFunc([]string{"config", block, ProxmoxServiceIDKey}, func(p string) bool { return p == "" }), ".")
-			wrote, err := s.repo.setEmpty(ctx, Filled{ServiceID: es.ID, Name: es.Name, Field: field, Value: at}, func(now *ExternalService) bool {
-				return now.namedLocation() == "" && now.OwningInstallation() == es.OwningInstallation()
-			}, log)
+			wrote, err := s.repo.setFilled(ctx, Filled{ServiceID: es.ID, Name: es.Name, Field: field, Value: at}, log)
 			if err != nil {
 				return err
 			}
@@ -219,13 +229,8 @@ func (r *Repo) ensure(ctx context.Context) error {
 	return nil
 }
 
-// setEmpty writes one field of a row, with its audit event, while empty still says so of the row as it is stored, locked
-// until the end of the transaction: an operator's save in between stands. It answers what it wrote.
-func (r *Repo) setEmpty(ctx context.Context, f Filled, empty func(*ExternalService) bool, log AuditLog) ([]Filled, error) {
-	var now ExternalService
-	if found, err := r.col.GetForUpdate(ctx, f.ServiceID, &now); err != nil || !found || !empty(&now) {
-		return nil, err
-	}
+// setFilled writes one field and its audit event. The caller checked the field under the row lock.
+func (r *Repo) setFilled(ctx context.Context, f Filled, log AuditLog) ([]Filled, error) {
 	if ok, err := r.col.SetByID(ctx, f.ServiceID, pgdoc.M{f.Field: f.Value}, nil); err != nil || !ok {
 		return nil, err
 	}
@@ -267,7 +272,13 @@ func (s *Service) FillRegions(ctx context.Context, fallback string, log AuditLog
 				open = append(open, fmt.Sprintf("%s: it would be %s, but its projects or resources carry %s", es.Name, region, used[j]))
 				continue
 			}
-			wrote, err := s.repo.setEmpty(ctx, Filled{ServiceID: es.ID, Name: es.Name, Field: "config.region", Value: region}, unset, log)
+			var now ExternalService
+			if found, err := s.repo.col.GetForUpdate(ctx, es.ID, &now); err != nil {
+				return err
+			} else if !found || !unset(&now) {
+				continue
+			}
+			wrote, err := s.repo.setFilled(ctx, Filled{ServiceID: es.ID, Name: es.Name, Field: "config.region", Value: region}, log)
 			if err != nil {
 				return err
 			}

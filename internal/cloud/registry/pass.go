@@ -167,9 +167,6 @@ func (l Login) Grant(scopes []string) (access []Access, refused string) {
 			why = l.NoPush
 		case push && l.Kind != KindUser && l.Kind != KindBuild:
 			why = RefusedPush
-		case push && strings.HasPrefix(name, "t/"):
-			// Even a build must wait until the front charges this tree to the second path part.
-			why = RefusedPush
 		case push && l.Kind != KindBuild && strings.HasPrefix(name+"/", l.Project+"/"+FunctionsPath):
 			why = refusedFunctions
 		case !pull && !push:
@@ -185,7 +182,8 @@ func (l Login) Grant(scopes []string) (access []Access, refused string) {
 			continue
 		}
 		a := Access{Type: "repository", Name: name}
-		if pull {
+		if pull || push && TemplateRepo(l.Project, name) {
+			// The front checks the current digest with HEAD before a template write.
 			a.Actions = append(a.Actions, "pull")
 		}
 		if push {

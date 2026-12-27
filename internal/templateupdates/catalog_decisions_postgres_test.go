@@ -402,6 +402,13 @@ func TestPGCatalogGateAndPreviewPublish(t *testing.T) {
 	if _, err := svc.EnqueueVM(ctx, missing, "admin"); code(err) != "catalog_image_missing" {
 		t.Fatalf("missing: %v", err)
 	}
+	// A token cannot restore a missing digest for a catalog-only package.
+	saved := svc.Token
+	svc.Token = func(context.Context) (string, string, error) { return "", "", nil }
+	if _, err := svc.EnqueueVM(ctx, missing, "admin"); code(err) != "catalog_image_missing" || !strings.Contains(err.Error(), "refresh the template list") {
+		t.Fatalf("catalog-only package: %v", err)
+	}
+	svc.Token = saved
 	// The gate lets the listed digest through; the import path then refuses
 	// it on its own terms (the registry does not hold it here).
 	if _, err := svc.EnqueueVM(ctx, offered, "admin"); err == nil {
