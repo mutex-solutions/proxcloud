@@ -12,8 +12,7 @@ import (
 // After a Remove and a new install the store does not know the S3 user of an older project. The real RustFS says so in its
 // own words, and a rotation of the key makes the user again.
 func TestRustFSUserMissing(t *testing.T) {
-	ctx := t.Context()
-	cfg := startRustFS(ctx, t, nil)
+	ctx, cfg := startRustFS(t, nil)
 	cfg.RGWUID, cfg.ProjectAccessKey, cfg.ProjectSecretKey = "pc-p1", "pc-p1", "secret-of-the-store-before"
 	store, err := client.NewRustFS(ctx, cfg)
 	if err != nil {

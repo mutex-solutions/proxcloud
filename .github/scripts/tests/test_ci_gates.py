@@ -636,7 +636,8 @@ def run_with_fakes(script, fakes, env, *args):
             path = Path(bindir, name)
             path.write_text("#!/usr/bin/env python3\n" + source, encoding="utf-8")
             path.chmod(0o755)
-        return subprocess.run(["bash", "-c", script, "script", *args], capture_output=True, text=True,
+        # From the checkout's root, as a job: some steps call a script of the tree.
+        return subprocess.run(["bash", "-c", script, "script", *args], capture_output=True, text=True, cwd=ROOT,
                               env={"PATH": bindir + ":/usr/bin:/bin", **env})
 
 
