@@ -577,12 +577,10 @@ func (h *Handler) checkObjectStoreRow(ctx context.Context, doc pgdoc.M) *httpx.H
 	return checkObjectStore(ctx, es.Provider(), es.CephConfig("", "", "", ""))
 }
 
-// objectStoreConnection is what checkObjectStoreRow's answer depends on, so a write that leaves it alone (quota, features)
-// still works while the store is down.
-func objectStoreConnection(doc pgdoc.M) string {
+// A write that leaves the connection alone (quota, features) still works while the store is down.
+func providerConnection(doc pgdoc.M) string {
 	cfg, _ := doc["config"].(map[string]any)
-	b, _ := json.Marshal([]any{cfg["provider"], cfg["s3Endpoint"], cfg["adminApiUrl"], cfg["region"], doc["secret"]})
-	return string(b)
+	return externalservice.ConnectionRevision(cfg, doc["secret"])
 }
 
 // externalServiceUpdate is the update path (PUT /service/{id} — the Connection-tab Save): persist
@@ -608,6 +606,10 @@ func (h *Handler) applyServiceConnectionBody(req *http.Request, doc pgdoc.M) *ht
 	}
 	c, _ := body["config"].(map[string]any)
 	stored, _ := doc["config"].(map[string]any)
+	// The draft may predate this request. writeProvider checks again under the row lock.
+	if expected, sent := body["expectedSandboxTemplates"]; sent && !reflect.DeepEqual(expected, sandboxCatalog(stored)) {
+		return errSandboxCatalogChanged
+	}
 	if herr := providerRegionErr(c, stored); herr != nil {
 		return herr
 	}
@@ -1037,7 +1039,7 @@ func (h *Handler) externalServiceGPUNodeGroups(w http.ResponseWriter, r *http.Re
 		switch {
 		case cfg["provider"] != "kamaji" || !set:
 			return httpx.BadRequest("Only a Kubernetes provider with a cluster block has config.cluster.gpuNodeGroups")
-		case str(cfg[platformlife.ProviderMarker]) != "":
+		case runsWrite(cfg):
 			return httpx.NewError(http.StatusConflict, http.StatusConflict, "This provider belongs to a managed-services installation, whose runs write config.cluster.gpuNodeGroups")
 		case req.ProxmoxServiceID != "" && req.ProxmoxServiceID != kamajiCompute(cfg):
 			return httpx.NewError(http.StatusConflict, http.StatusConflict, "This provider has its nodes on another Proxmox provider (config.cluster.proxmoxServiceId)")
@@ -1229,7 +1231,7 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 		httpx.WriteError(w, serviceNotFoundErr(id))
 		return
 	}
-	connection, status := objectStoreConnection(doc), doc["status"]
+	status := doc["status"]
 	was := readOf(doc)
 	wasFunctions, _ := functionsBlock(doc) // a struct: apply may change the doc's maps in place
 	if aerr := apply(r, doc); aerr != nil {
@@ -1238,7 +1240,7 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 	}
 	answers := takeAnswers(doc)
 	// Turning a service off must work with the store down; turning one on proves it, as its connection may predate the check.
-	newConnection := objectStoreConnection(doc) != connection
+	newConnection := providerConnection(doc) != was.connection
 	if newConnection || (doc["status"] != status && doc["status"] != externalservice.StatusDisabled) {
 		if herr := h.checkObjectStoreRow(r.Context(), doc); herr != nil {
 			httpx.WriteError(w, herr)
@@ -1303,12 +1305,24 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 // networkApplied and tenantPath, written at a network apply and by the state sync after it: without them nobody looks for the
 // tenants' path any more. And for the room for a MariaDB backup that a run wrote, by which the next one knows its own figure
 // (keepStaging). Only a confirmed peer fence can change peerBlockedCidrs, and only the offer route notOffered. A form can carry an old copy.
+// The last three keys record what a run removed and what it does not own.
 var runOwnedConfig = [][]string{{"notOffered"}, {"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}, {"networkApplied"}, {"tenantPath"},
-	{"database", platformlife.StagingRunKey}, {"network", "peerBlockedCidrs"}}
+	{"database", platformlife.StagingRunKey}, {"network", "peerBlockedCidrs"}, {"sandbox", externalservice.SandboxOffSinceKey},
+	{statusBeforeRemove}, {externalservice.DataGoneKey}, {platformlife.ProviderReplaced}}
 
 // installationConfig are more such keys, on the row of a managed-services installation: a run writes that the site can give nodes
 // GPUs, once its Cluster API provider for Proxmox can. On another site the installer or the operator says so (externalServiceGPUNodeGroups).
 var installationConfig = [][]string{{"cluster", "gpuNodeGroups"}}
+
+// runsWrite reports the config of a provider that the runs of a managed-services installation still write
+// (platformlife.OwnsProvider). One that the operator pointed at a cluster or store of his own keeps the marker, and no run
+// comes for it any more: it is his, like a row made by hand.
+func runsWrite(cfg map[string]any) bool {
+	return str(cfg[platformlife.ProviderMarker]) != "" && cfg[platformlife.ProviderReplaced] == nil
+}
+
+// statusBeforeRemove is the config key that says that a run takes the provider away (platformlife.DisableProvider).
+const statusBeforeRemove = "platformStatusBeforeRemove"
 
 // filledConfig are the keys the API writes by itself into a provider that has none, once (externalservice.FillRegions and
 // FillLocations).
@@ -1320,24 +1334,46 @@ var filledConfig = [][]string{{"region"}, {externalservice.ProxmoxServiceIDKey},
 // (keepNvidiaDriver).
 var switchConfig = [][]string{{"nvidiaDriver"}, {"cluster", "gpuNodeGroups"}}
 
+var errSandboxCatalogChanged = httpx.NewError(http.StatusConflict, http.StatusConflict,
+	"The sandbox templates changed. Reload the provider and review the list before saving again.")
+
+func sandboxCatalog(cfg map[string]any) any {
+	sb, _ := cfg["sandbox"].(map[string]any)
+	return sb["templates"]
+}
+
 // providerRead is what a save found in the row it read, taken before the change is applied: a value that the change left
 // alone gives way to the one the row has when it is written (writeProvider).
 type providerRead struct {
-	token     [2]string       // gatewayToken
-	filled    []string        // the values of filledConfig
-	switches  []any           // the values of switchConfig
-	compute   string          // kamajiCompute
-	endpoints []string        // of a Proxmox provider
-	closed    map[string]bool // the database engines that are off sale
-	argocd    string          // config.argocd as JSON: the chart of new databases and clusters
-	geforce   bool            // geforceOn
-	templates any             // config.templates
+	connection string // providerConnection before the edit
+	backup     string // backup destination and stored keys on a managed database provider
+	status     string
+	token      [2]string       // gatewayToken
+	filled     []string        // the values of filledConfig
+	switches   []any           // the values of switchConfig
+	compute    string          // kamajiCompute
+	endpoints  []string        // of a Proxmox provider
+	closed     map[string]bool // the database engines that are off sale
+	argocd     string          // config.argocd as JSON: the chart of new databases and clusters
+	geforce    bool            // geforceOn
+	templates  any             // config.templates
+	catalog    any             // config.sandbox.templates
+	sbSecret   any             // stored identities before the operator's edit
 }
 
 func readOf(doc pgdoc.M) providerRead {
 	cfg, _ := doc["config"].(map[string]any)
-	was := providerRead{token: gatewayToken(doc), compute: kamajiCompute(cfg), endpoints: (&externalservice.ExternalService{Config: cfg}).PVEConfig().Endpoints(), closed: map[string]bool{},
-		argocd: asJSON(cfg["argocd"]), geforce: geforceOn(cfg), templates: cfg["templates"]}
+	was := providerRead{
+		connection: providerConnection(doc), status: str(doc["status"]), token: gatewayToken(doc), compute: kamajiCompute(cfg),
+		endpoints: (&externalservice.ExternalService{Config: cfg}).PVEConfig().Endpoints(), closed: map[string]bool{}, argocd: asJSON(cfg["argocd"]),
+		geforce: geforceOn(cfg), templates: cfg["templates"], catalog: sandboxCatalog(cfg),
+	}
+	if cfg["provider"] == "dbaas" && runsWrite(cfg) {
+		was.backup = backupSettings(doc)
+	}
+	if secret, ok := doc["secret"].(pgdoc.M); ok && cfg["provider"] == "sandbox" {
+		was.sbSecret = maps.Clone(secret)
+	}
 	for _, path := range filledConfig {
 		block, _ := configBlock(cfg, path)
 		was.filled = append(was.filled, str(block[path[len(path)-1]]))
@@ -1350,6 +1386,19 @@ func readOf(doc pgdoc.M) providerRead {
 		was.closed[name] = entry["closed"] == true
 	}
 	return was
+}
+
+var backupKeys = []string{"backupAdminAccessKey", "backupAdminSecretKey", "backupAccessKey", "backupSecretKey"}
+
+func backupSettings(doc pgdoc.M) string {
+	cfg, _ := doc["config"].(map[string]any)
+	db, _ := cfg["database"].(map[string]any)
+	secret, _ := doc["secret"].(map[string]any)
+	settings := []any{db["backup"]}
+	for _, key := range backupKeys {
+		settings = append(settings, secret[key])
+	}
+	return asJSON(settings)
 }
 
 func asJSON(v any) string {
@@ -1419,8 +1468,9 @@ func kindChangeErr(c, stored map[string]any) *httpx.HTTPError {
 // the API fills in by itself (filledConfig), for the operator's switches (switchConfig), and for the answers about the NVIDIA
 // driver, which have routes of their own (keepNvidiaDriver). A Proxmox provider that this change gives a Kubernetes provider is
 // checked here, where nobody can delete it before the write; a change of the provider's Proxmox API address that says nothing
-// about it has it decided again here, by the address the row holds now (movedKamajiCompute). write stores doc, as a whole or in
-// part.
+// about it has it decided again here, by the address the row holds now (movedKamajiCompute). A status that this change left alone is the
+// one the row has now, and a provider whose data a run deleted for good is not switched on or pointed at something else. write
+// stores doc, as a whole or in part.
 func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was providerRead, write func(ctx context.Context) error) error {
 	cfg := ensureConfig(doc)
 	run := h.repo.db.WithTx
@@ -1437,6 +1487,9 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 			return serviceNotFoundErr(id)
 		}
 		stored, _ := now["config"].(map[string]any)
+		if !reflect.DeepEqual(was.catalog, sandboxCatalog(stored)) {
+			return errSandboxCatalogChanged
+		}
 		if err := h.holdSiteZone(ctx, cfg, stored); err != nil {
 			return err
 		}
@@ -1448,6 +1501,14 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 		keepStaging(stored, cfg)
 		keepClosed(stored, cfg, was.closed, installed)
 		if str(stored[platformlife.ProviderMarker]) != "" {
+			// A switch-off can remove the cluster identities after the save read them.
+			// Keep the locked row's copy unless the edit or its live checks used a different one.
+			if stored["provider"] == "sandbox" && !reflect.DeepEqual(was.sbSecret, now["secret"]) {
+				if doc["status"] != externalservice.StatusDisabled || !reflect.DeepEqual(was.sbSecret, doc["secret"]) {
+					return httpx.NewError(http.StatusConflict, http.StatusConflict, "The sandbox credentials changed. Reload the provider before saving again.")
+				}
+				doc["secret"] = now["secret"]
+			}
 			if now := stored["argocd"]; now != nil && asJSON(cfg["argocd"]) == was.argocd {
 				cfg["argocd"] = now // the save left it alone, and a run writes it
 			}
@@ -1455,10 +1516,40 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 				return httpx.NewError(http.StatusConflict, http.StatusConflict, why)
 			}
 		}
+		// A switch-off drops the internal store without disabling databases. Keep a concurrent change, not
+		// the old settings on every save: the operator can set an external destination after switch-off.
+		if was.backup != "" && backupSettings(now) != was.backup {
+			if backupSettings(doc) != was.backup {
+				return httpx.NewError(http.StatusConflict, http.StatusConflict, "The backup settings changed. Read them again before saving")
+			}
+			db, _ := stored["database"].(map[string]any)
+			secret, _ := now["secret"].(map[string]any)
+			keepField(db, ensureMap(cfg, "database"), "backup")
+			for _, key := range backupKeys {
+				keepField(secret, ensureMap(doc, "secret"), key)
+			}
+		}
 		keepSwitches(stored, cfg, was.switches)
 		keepRunOwned(stored, cfg)
 		keepFilled(stored, cfg, was.filled)
 		keepNvidiaDriver(stored, cfg, was.geforce)
+		if status, ok := now["status"]; ok && str(doc["status"]) == was.status { // a run may have disabled the provider since
+			doc["status"] = status
+		}
+		// While a provider is as a run took it away its rows stand for what the run deletes, so it cannot be pointed at anything
+		// else: what is made there would end with them. Once its data is gone only the next install brings it back, with a
+		// connection of its own. A sandbox provider can be: the time of its end is told by its kubeconfig (externalservice.SandboxOffSince).
+		_, gone := (&externalservice.ExternalService{Config: stored}).DataGoneSince()
+		taken := stored[statusBeforeRemove] != nil && now["status"] == externalservice.StatusDisabled && stored["provider"] != "sandbox"
+		storage := stored["provider"] == platformlife.StoreProvider || stored["provider"] == "registry"
+		// A save that read the old cluster before a handover must not put its kubeconfig back.
+		if (storage || stored[platformlife.ProviderReplaced] != nil) && stored[platformlife.ProviderMarker] != nil && providerConnection(now) != was.connection {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, "The provider connection changed. Read it again before saving")
+		}
+		if (gone || taken && storage) && doc["status"] != externalservice.StatusDisabled ||
+			(gone || taken) && providerConnection(doc) != providerConnection(now) {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, "Managed services are removing this provider or have already removed its data. For another cluster, store or registry, add a new provider")
+		}
 		if chosen {
 			if err := h.kamajiComputeErr(ctx, cfg); err != nil {
 				return err
@@ -1545,7 +1636,7 @@ func keepStaging(stored, cfg map[string]any) {
 // a provider that one of them wrote: only of these does a run write the entry. None for any other provider, and for an engine
 // that the operator of the site listed, with an operator of their own or without one (FerretDB).
 func (h *Handler) installedEngines(ctx context.Context, config map[string]any) ([]string, error) {
-	id := str(config[platformlife.ProviderMarker])
+	id := (&externalservice.ExternalService{Config: config}).OwningInstallation()
 	if id == "" || h.platform == nil {
 		return nil, nil
 	}
@@ -1634,7 +1725,7 @@ func keepSwitches(stored, cfg map[string]any, was []any) {
 // those that stored does not have.
 func keepRunOwned(stored, cfg map[string]any) {
 	owned := runOwnedConfig
-	if str(stored[platformlife.ProviderMarker]) != "" {
+	if runsWrite(stored) {
 		owned = slices.Concat(owned, installationConfig)
 	}
 	for _, path := range owned {
@@ -1653,11 +1744,15 @@ func keepRunOwned(stored, cfg map[string]any) {
 			}
 			to = block
 		}
-		if v, ok := from[key]; ok {
-			to[key] = v
-		} else {
-			delete(to, key)
-		}
+		keepField(from, to, key)
+	}
+}
+
+func keepField(from, to pgdoc.M, key string) {
+	if v, ok := from[key]; ok {
+		to[key] = v
+	} else {
+		delete(to, key)
 	}
 }
 

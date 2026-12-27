@@ -5,18 +5,16 @@
 package dnsnames
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -27,33 +25,14 @@ const (
 	cfPerPage     = 50   // the most the zone list gives per page
 	cfPerPageRecs = 5000 // of the records of a zone
 	cfMaxPages    = 40
-	cfMaxAnswer   = 8 << 20
+	cfProofTTL    = 60
 	cfNoRecord    = 81044 // the record to delete or change does not exist
 	cfNoRoute     = 7003  // no such zone
 )
 
-// ErrUnavailable: Cloudflare did not answer, answered with a fault of its own, or wants us to slow down. What was asked
-// for may or may not have happened.
-var ErrUnavailable = errors.New("cloudflare is unavailable")
-
-// errTooMany: a list goes on after cfMaxPages.
-var errTooMany = errors.New("cloudflare lists more than the portal reads")
-
 // ErrToken: the token of a zone is gone, or Cloudflare does not let it at the zone. Nothing was changed.
 var ErrToken = httpx.NewError(http.StatusConflict, http.StatusConflict,
 	"Cloudflare does not let the portal change this domain any more: its token expired, was withdrawn or replaced by one without the right. Enter a new token")
-
-// refusal is a clear no of Cloudflare: nothing was changed. Its text stays out of answers and logs, the numbers do not.
-type refusal struct{ status, code int }
-
-func (e *refusal) Error() string {
-	return fmt.Sprintf("cloudflare refused the request: status %d, code %d", e.status, e.code)
-}
-
-// token reports whether the token is what was refused (wrong, expired, withdrawn, or without the right), not the request.
-func (e *refusal) token() bool {
-	return e.status == http.StatusUnauthorized || e.status == http.StatusForbidden || slices.Contains([]int{6003, 6111, 9109, 10000}, e.code)
-}
 
 // lost reports that the token does not open the zone any more: Cloudflare itself refuses it, or does not know the zone for it. Any
 // other refusal, and one that is not in Cloudflare's own words, says nothing about the token and may pass.
@@ -61,9 +40,22 @@ func (e *refusal) lost() bool {
 	return e.code != 0 && (e.token() || e.status == http.StatusNotFound || e.code == cfNoRoute)
 }
 
-// cfClient follows no redirect, which would take the token to another host.
-var cfClient = &http.Client{Timeout: 10 * time.Second,
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+var (
+	cfToken = regexp.MustCompile(`^[A-Za-z0-9_-]{40,128}$`)
+	// The key of a whole account, in the form with a prefix and in the older one.
+	cfGlobalKey = regexp.MustCompile(`^(cfk_.*|[0-9a-f]{37,45})$`)
+)
+
+func refuseCloudflare(fields map[string]string) string {
+	token := fields["token"]
+	switch {
+	case cfGlobalKey.MatchString(token):
+		return "This is the Global API Key, which opens the whole Cloudflare account. Make an API token instead. " + rightsMsg
+	case !cfToken.MatchString(token):
+		return "This is not a Cloudflare API token: one has at least 40 letters, digits, dashes and underscores, without spaces"
+	}
+	return ""
+}
 
 // cloudflare is Cloudflare's API with one token.
 type cloudflare struct{ endpoint, token string }
@@ -79,45 +71,28 @@ type cfInfo struct {
 }
 
 func (c cloudflare) do(ctx context.Context, method, path string, query url.Values, in, out any) (cfInfo, error) {
-	var body io.Reader
-	if in != nil {
-		b, err := json.Marshal(in)
-		if err != nil {
-			return cfInfo{}, err
-		}
-		body = bytes.NewReader(b)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, c.endpoint+path+"?"+query.Encode(), body)
-	if err != nil {
+	reply, err := providerRequest(ctx, method, c.endpoint+path+"?"+query.Encode(), map[string]string{"Authorization": "Bearer " + c.token}, in)
+	var no *refusal
+	if err != nil && !errors.As(err, &no) {
 		return cfInfo{}, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("Content-Type", "application/json")
-	res, err := cfClient.Do(req)
-	if err != nil {
-		return cfInfo{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
-	}
-	defer res.Body.Close()
 	var answer struct {
 		Success bool                 `json:"success"`
 		Errors  []struct{ Code int } `json:"errors"`
 		Result  json.RawMessage      `json:"result"`
 		Info    cfInfo               `json:"result_info"`
 	}
-	data, err := io.ReadAll(io.LimitReader(res.Body, cfMaxAnswer))
-	if err == nil {
-		err = json.Unmarshal(data, &answer)
+	err = json.Unmarshal(reply.body, &answer)
+	if no == nil && err == nil && !answer.Success {
+		no = &refusal{status: reply.status}
 	}
-	switch {
-	case res.StatusCode >= 500 || res.StatusCode == http.StatusTooManyRequests || res.StatusCode/100 == 3:
-		return cfInfo{}, fmt.Errorf("%w: status %d", ErrUnavailable, res.StatusCode)
-	case res.StatusCode/100 == 4, err == nil && !answer.Success:
-		no := &refusal{status: res.StatusCode}
+	if no != nil {
 		if len(answer.Errors) > 0 {
 			no.code = answer.Errors[0].Code
 		}
 		return cfInfo{}, no
-	case err != nil:
+	}
+	if err != nil {
 		return cfInfo{}, fmt.Errorf("%w: an answer that is not its API's", ErrUnavailable)
 	}
 	if out != nil {
@@ -126,6 +101,18 @@ func (c cloudflare) do(ctx context.Context, method, path string, query url.Value
 		}
 	}
 	return answer.Info, nil
+}
+
+func (c cloudflare) Zones(ctx context.Context) ([]Zone, error) {
+	list, err := c.zones(ctx)
+	if err != nil {
+		return nil, err
+	}
+	zones := make([]Zone, len(list))
+	for i, z := range list {
+		zones[i] = Zone{Name: strings.ToLower(z.Name), ZoneID: z.ID, Active: z.Status == "active", NameServers: z.NameServers}
+	}
+	return zones, nil
 }
 
 // zones lists every domain the token sees. Seeing one says nothing about writing to it.
@@ -155,11 +142,23 @@ func cfList[T any](ctx context.Context, c cloudflare, path string, query url.Val
 	return nil, errTooMany
 }
 
+// AddTXT looks first: a certificate order may already have written its value.
+func (c cloudflare) AddTXT(ctx context.Context, zoneID, name, value string) (string, error) {
+	ids, err := c.txt(ctx, zoneID, name, value)
+	if err != nil {
+		return "", err
+	}
+	if len(ids) > 0 {
+		return ids[0], nil
+	}
+	return c.addTXT(ctx, zoneID, name, value)
+}
+
 // addTXT writes one TXT value beside those that stand at the name, and returns its record id.
 func (c cloudflare) addTXT(ctx context.Context, zoneID, name, value string) (string, error) {
 	var rec struct{ ID string }
 	_, err := c.do(ctx, http.MethodPost, "/zones/"+url.PathEscape(zoneID)+"/dns_records", nil,
-		map[string]any{"type": "TXT", "name": name, "content": `"` + value + `"`, "ttl": 60}, &rec)
+		map[string]any{"type": "TXT", "name": name, "content": `"` + value + `"`, "ttl": cfProofTTL}, &rec)
 	if err == nil && rec.ID == "" {
 		err = fmt.Errorf("%w: a record without an id", ErrUnavailable)
 	}
@@ -180,12 +179,19 @@ func (c cloudflare) txt(ctx context.Context, zoneID, name, value string) (ids []
 	return ids, nil
 }
 
+func (c cloudflare) RemoveTXT(ctx context.Context, zoneID, name, value, id string) (bool, error) {
+	if id != "" {
+		return c.deleteRecord(ctx, zoneID, id)
+	}
+	return c.removeTXT(ctx, zoneID, name, value)
+}
+
 // removeTXT deletes the one record with this name and exactly this value; every other value at the name stays.
 // found false: the list shows no such record. After a write whose answer was lost that may be too early to tell.
 func (c cloudflare) removeTXT(ctx context.Context, zoneID, name, value string) (found bool, err error) {
 	ids, err := c.txt(ctx, zoneID, name, value)
 	for _, id := range ids {
-		if err := c.deleteRecord(ctx, zoneID, id); err != nil {
+		if _, err := c.deleteRecord(ctx, zoneID, id); err != nil {
 			return true, err
 		}
 		found = true
@@ -193,12 +199,16 @@ func (c cloudflare) removeTXT(ctx context.Context, zoneID, name, value string) (
 	return found, err
 }
 
-func (c cloudflare) deleteRecord(ctx context.Context, zoneID, id string) error {
+func (c cloudflare) deleteRecord(ctx context.Context, zoneID, id string) (bool, error) {
 	_, err := c.do(ctx, http.MethodDelete, "/zones/"+url.PathEscape(zoneID)+"/dns_records/"+url.PathEscape(id), nil, nil, nil)
 	if no := (*refusal)(nil); errors.As(err, &no) && no.status == http.StatusNotFound {
-		return nil // gone already
+		return false, nil // gone already
 	}
-	return err
+	return true, err
+}
+
+func (c cloudflare) Zone(zoneID, name string, refused func(context.Context)) Editor {
+	return CloudflareZone{api: c, id: zoneID, name: name, refused: refused}
 }
 
 // CloudflareZone is a zone at Cloudflare, opened with the token of the project that connected it, or of the site. There every value

@@ -8,7 +8,7 @@ import { useEffect, useState } from "react"
 import { apiFetch } from "@/lib/api"
 import { useAuth } from "@/lib/auth"
 import {
-  LocationContext, locationName, useLocationSwitch, useCloudFeatures, useFeatures, useLocations,
+  LocationContext, disabledSandboxProvider, locationName, useLocationSwitch, useCloudFeatures, useFeatures, useLocations,
   useProjects, useProjectInit, useProjectServices, useUIMenu, type CloudFeature,
 } from "@/lib/hooks"
 import { EmptyState } from "@/components/empty-state"
@@ -142,7 +142,8 @@ function useNavGate(pid: string) {
     const rows = type && (noProviders ? counts.data?.[type] : locations.data?.some((entry) =>
       (!at || entry.location === at) && entry.counts?.[type]
     ))
-    const retained = rows || (type === "REGISTRY" && init.data?.menu?.retainedRegistryTokens)
+    const retained = rows || (type === "REGISTRY" && init.data?.menu?.retainedRegistryTokens) ||
+      (type === "SANDBOX" && disabledSandboxProvider(services.data, at))
     if (it.service && init.data?.menu?.hiddenServices?.includes(it.service)) return false
     if (it.service && items) {
       const service = items[it.service]
@@ -240,7 +241,7 @@ export function AppShell() {
   const detail = match?.params["*"]?.split("/")[0]
   const rowId = detail?.toLowerCase() === "new" ? undefined : detail
   // Wait for the project-wide gate before looking up a deep link. The row can then move us to its own location.
-  const waiting = item && (item.service || item.feature || item.cloudFeature) && (gate.pending || (item.functions && gate.servicesPending))
+  const waiting = item && (item.service || item.feature || item.cloudFeature) && (gate.pending || ((item.functions || item.resourceType === "SANDBOX") && gate.servicesPending))
   const base = !waiting && item?.resourceType && gate.allows(item) ? match?.pathnameBase : undefined
   const { pending, selection, searchPlaces } = useLocationSwitch(pid, base, rowId, item?.resourceType)
   const at = selection?.current.location

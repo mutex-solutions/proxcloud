@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -475,6 +476,119 @@ func TestRegistryTokenService(t *testing.T) {
 	refuse("a project without the registry", "x", "pcr_"+strings.Repeat("c", 40), regHost, "", http.StatusForbidden, "no container registry")
 }
 
+// Only this fixture marks the registry as ready for templates. Even then it cannot sign a template push.
+func TestRegistryTemplateLogins(t *testing.T) {
+	f := newRegFixture(t)
+	ctx := t.Context()
+	const user, repo, other = "sbx-pa", "t/pa/abcdef0123456789abcd", "t/pb/abcdef0123456789abcd"
+	const parent, tag = "t/pa/00000000000000000000", "build-1"
+	secret := sandboxproxy.RegistryPassword(f.pullKey, user)
+	end := time.Now().Add(2 * time.Minute)
+	set := func(table, id string, fields pgdoc.M) {
+		t.Helper()
+		if ok, err := f.db.C(table).SetByID(ctx, id, fields, nil); !ok || err != nil {
+			t.Fatalf("update %s %s: %v", table, id, err)
+		}
+	}
+	check := func(name, password, repository, actions string, want int) *registry.Claims {
+		t.Helper()
+		code, _, msg, c := f.pass(name, password, regHost, scopeOf(repository, actions))
+		if code != want {
+			t.Fatalf("%s %s %s: %d %q, want %d", name, repository, actions, code, msg, want)
+		}
+		if c != nil && (c.Portal.Project != "pa" || len(c.Access) != 1 || c.Access[0].Name != repository || strings.Join(c.Access[0].Actions, ",") != actions) {
+			t.Fatalf("wrong grant: %+v", c)
+		}
+		return c
+	}
+	_, member := f.mint(sbxA, "pa", `{"name":"ci","push":true}`)
+	mustInsert(t, f.db, "platformInstallation", pgdoc.M{"_id": "site", "status": pgdoc.M{"providers": pgdoc.M{"registry": "reg", "sandbox": "sbx"}}})
+	for _, id := range []string{"reg", "sbx"} {
+		set("externalService", id, pgdoc.M{"config.platformInstallationId": "site"})
+	}
+	check(user, secret, repo, "pull", http.StatusForbidden)
+	if _, err := f.h.IssueTemplateRegistryToken(ctx, "pa", "reg", repo, tag, end, "attempt"); err == nil {
+		t.Fatal("issued a template login before the registry was ready")
+	}
+	set("externalService", "reg", pgdoc.M{"config.registry.templateSandboxId": "sbx"})
+	if c := check(user, secret, repo, "pull", http.StatusOK); c.Subject != user || c.Portal.Kind != registry.KindSandbox {
+		t.Fatalf("sandbox pass: %+v", c)
+	}
+	check(user, secret, repo, "pull,push", http.StatusForbidden)
+	check(user, secret, other, "pull", http.StatusForbidden)
+	check(user, secret, "pa/app", "pull", http.StatusForbidden)
+	check("sbx-pb", secret, other, "pull", http.StatusUnauthorized)
+	check(user, member, repo, "pull", http.StatusForbidden)
+	// A sandbox login can only be derived, never loaded from a token row.
+	stored := "pcr_" + strings.Repeat("a", 40)
+	mustInsert(t, f.db, "registry_tokens", pgdoc.M{"_id": hashOf(stored), "projectId": "pa", "kind": registry.KindSandbox})
+	check(user, stored, repo, "pull", http.StatusUnauthorized)
+	if c := check(user, member, "pa/app", "pull,push", http.StatusOK); c.Portal.Kind != registry.KindUser {
+		t.Fatal("the user name changed the kind of a stored token")
+	}
+	if _, err := f.h.IssueRegistryToken(ctx, "pa", repo, tag, end, "attempt"); err == nil {
+		t.Fatal("an ordinary build got a template login")
+	}
+	for _, bad := range [][4]string{
+		{"reg", other, tag, "attempt"}, {"reg", other, "", "attempt"}, {"reg", "pb/app", "", "attempt"},
+		{"reg", repo + "/x", tag, "attempt"}, {"reg", "pa/app", tag, "attempt"}, {"reg", repo, "*", "attempt"},
+		{"reg", repo, tag, ""}, {"", repo, tag, "attempt"}, {"reg", "", "", "attempt"},
+	} {
+		if _, err := f.h.IssueTemplateRegistryToken(ctx, "pa", bad[0], bad[1], bad[2], end, bad[3]); err == nil {
+			t.Errorf("issued invalid attempt login: %v", bad)
+		}
+	}
+	if _, err := f.h.IssueTemplateRegistryToken(ctx, "pa", "reg", repo, tag, time.Now().Add(-time.Minute), "attempt"); err == nil {
+		t.Fatal("issued an expired login")
+	}
+	issue := func(repository, tag string) string {
+		t.Helper()
+		token, err := f.h.IssueTemplateRegistryToken(ctx, "pa", "reg", repository, tag, end, "attempt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	dest, src, base := issue(repo, tag), issue("pa/app", ""), issue(parent, "")
+	for token, name := range map[string]string{dest: repo, src: "pa/app", base: parent} {
+		c := check(user, token, name, "pull", http.StatusOK)
+		if c.Portal.Kind != registry.KindBuild || c.Expires != end.Unix() || (token == dest && c.Portal.Tag != tag) || (token != dest && c.Portal.Tag != "") {
+			t.Errorf("attempt pass: %+v", c)
+		}
+		check(user, token, name, "pull,push", http.StatusForbidden)
+		check(user, token, other, "pull", http.StatusForbidden)
+		check(user, token, "t/pa/11111111111111111111", "pull", http.StatusForbidden)
+	}
+	set("registry_tokens", hashOf(dest), pgdoc.M{"tag": ""})
+	check(user, dest, repo, "pull", http.StatusUnauthorized)
+	set("registry_tokens", hashOf(dest), pgdoc.M{"tag": tag})
+	set("project", "pa", pgdoc.M{"status": project.StatusDisabled})
+	check(user, secret, repo, "pull", http.StatusOK)
+	check(user, dest, repo, "pull", http.StatusOK)
+	check(user, dest, repo, "push", http.StatusForbidden)
+	set("platformInstallation", "site", pgdoc.M{"status.providers.sandbox": "elsewhere"})
+	check(user, secret, repo, "pull", http.StatusForbidden)
+	check(user, src, "pa/app", "pull", http.StatusForbidden)
+	set("platformInstallation", "site", pgdoc.M{"status.providers.sandbox": "sbx", "status.providers.registry": "elsewhere"})
+	check(user, dest, repo, "pull", http.StatusForbidden)
+	set("platformInstallation", "site", pgdoc.M{"status.providers.registry": "reg"})
+	set("externalService", "sbx", pgdoc.M{"config.platformInstallationId": "elsewhere"})
+	check(user, secret, repo, "pull", http.StatusForbidden)
+	set("externalService", "sbx", pgdoc.M{"config.platformInstallationId": "site"})
+	set("registry_tokens", hashOf(dest), pgdoc.M{"expiresAt": time.Now().Add(-time.Second)})
+	check(user, dest, repo, "pull", http.StatusUnauthorized)
+	if err := f.h.RevokeRegistryTokens(ctx, "pa", "attempt"); err != nil {
+		t.Fatal(err)
+	}
+	check(user, src, "pa/app", "pull", http.StatusUnauthorized)
+	check(user, base, parent, "pull", http.StatusUnauthorized)
+	if _, err := f.db.C("project").PullFromArray(ctx, pgdoc.M{"_id": "pa"}, "services", pgdoc.M{"serviceId": "sbx"}); err != nil {
+		t.Fatal(err)
+	}
+	check(user, secret, repo, "pull", http.StatusForbidden)
+	check(user, member, "pa/app", "pull", http.StatusOK)
+}
+
 // Tokens need the right to API credentials, to make one and for every pass: a role without it and a member taken out of
 // the project are each refused, and only the project's members get that far.
 func TestRegistryTokenRights(t *testing.T) {
@@ -742,11 +856,18 @@ func TestNewProjectGetsTheRegistry(t *testing.T) {
 // zotImage is the registry the passes are made for.
 const zotImage = "ghcr.io/project-zot/zot-minimal-linux-amd64:v2.1.24@sha256:d471b023e81a1654d0c8bc85034d6424a50186af06aeb4f3ea75b69cb75d6568"
 
-// pullImage pulls by itself, with more than one try: testcontainers waits two minutes for it and then finds no image.
+// pullTime is how long one try of pullImage may take.
+var pullTime = 3 * time.Minute
+
+// pullImage pulls an image that is not there by itself, with more than one try: testcontainers waits two minutes for it and
+// then finds no image.
 func pullImage(t *testing.T, image string) {
 	t.Helper()
+	if exec.CommandContext(t.Context(), "docker", "image", "inspect", image).Run() == nil {
+		return
+	}
 	for try := 1; ; try++ {
-		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+		ctx, cancel := context.WithTimeout(t.Context(), pullTime)
 		out, err := exec.CommandContext(ctx, "docker", "pull", "-q", image).CombinedOutput()
 		cancel()
 		if err == nil {
@@ -755,6 +876,51 @@ func pullImage(t *testing.T, image string) {
 		if try == 3 {
 			t.Fatalf("docker pull %s: %v\n%s", image, err, out)
 		}
+	}
+}
+
+// budgetAfterPull has the image there and only then starts the time that the test has: a slow pull takes none of it.
+func budgetAfterPull(t *testing.T, image string, budget time.Duration) context.Context {
+	t.Helper()
+	pullImage(t, image)
+	ctx, cancel := context.WithTimeout(t.Context(), budget)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// With a stand-in for docker: two pulls that hang are ended and tried again, and the test still has its whole time after
+// them. An image that is there is not asked for at the registry.
+func TestPullTakesNoneOfTheTestsTime(t *testing.T) {
+	old := pullTime
+	pullTime = 2 * time.Second
+	t.Cleanup(func() { pullTime = old })
+	for _, c := range []struct {
+		name  string
+		there string // what `docker image inspect` ends with
+		calls string
+		least time.Duration // that the pulls take
+	}{
+		{"two pulls that hang", "1", "image pull pull pull", 2 * pullTime},
+		{"an image that is there", "0", "image", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			script := "#!/bin/sh\nprintf '%s ' \"$1\" >> " + dir + "/calls\n[ \"$1\" = pull ] || exit " + c.there +
+				"\n[ \"$(grep -o pull " + dir + "/calls | wc -l)\" -ge 3 ] || exec sleep 60\n"
+			if err := os.WriteFile(dir+"/docker", []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+			start := time.Now()
+			ctx := budgetAfterPull(t, "registry.example/image:1", time.Minute)
+			calls, _ := os.ReadFile(dir + "/calls")
+			if got := strings.TrimSpace(string(calls)); got != c.calls || time.Since(start) < c.least {
+				t.Fatalf("docker was called with %q in %s, want %q", got, time.Since(start), c.calls)
+			}
+			if end, _ := ctx.Deadline(); ctx.Err() != nil || end.Sub(start) < time.Minute+c.least {
+				t.Fatalf("%s of the test's minute are left after the pulls (%v)", time.Until(end), ctx.Err())
+			}
+		})
 	}
 }
 

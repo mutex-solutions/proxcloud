@@ -28,12 +28,11 @@ import (
 // no place but the BOM's tmpDir. The volume here comes from a store without it, where no count ends any more, also not after
 // a restart: the BOM's store counts it, what was written and what was deleted.
 func TestRustFSCountsALargeBucketAgain(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
-	defer cancel()
 	cur, err := platformlife.Current()
 	if err != nil {
 		t.Fatal(err)
 	}
+	ctx := budgetAfterPull(t, cur.BOM.Images.Rustfs, 8*time.Minute)
 	store := slices.IndexFunc(cur.BOM.Components, func(c platformlife.Component) bool { return c.Name == "objectstore" })
 	const key, secret, noTmpDir = "pctestrootaccess", "0123456789abcdef0123456789abcdef", ""
 	tmpDir, volume := cur.BOM.Components[store].TmpDir, fmt.Sprintf("pc-large-bucket-%d", time.Now().UnixNano())

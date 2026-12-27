@@ -77,6 +77,9 @@ func cachedBlob(dir, digest string, fetch func() ([]byte, error)) (string, []byt
 		return path, raw, nil
 	}
 	raw, err := fetch()
+	for try := 1; try < 3 && err != nil && !errors.Is(err, errNotInRegistry); try++ {
+		raw, err = fetch() // a download that broke off; what it brings is hashed below as ever
+	}
 	if errors.Is(err, errNotInRegistry) {
 		return "", nil, fmt.Errorf("%s: %w", digest, err)
 	}
@@ -372,6 +375,35 @@ func TestChartCacheUnderParallelWriters(t *testing.T) {
 	wg.Wait()
 	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
 		t.Fatalf("the cache holds %d files (%v), want the one blob and no temporary file", len(files), err)
+	}
+}
+
+// A pull that breaks off is tried three times in all; the registry's answer that it has no such content is final.
+func TestChartPullHasThreeTries(t *testing.T) {
+	good, broken := []byte("the chart archive"), errors.New("unexpected EOF")
+	for _, c := range []struct {
+		name  string
+		fails int
+		err   error
+		tries int
+		want  error
+	}{
+		{"the third try answers", 2, broken, 3, nil},
+		{"none answers", 9, broken, 3, errChartUnreachable},
+		{"not published", 9, errNotInRegistry, 1, errNotInRegistry},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tries := 0
+			_, raw, err := cachedBlob(t.TempDir(), digestOf(good), func() ([]byte, error) {
+				if tries++; tries <= c.fails {
+					return nil, c.err
+				}
+				return good, nil
+			})
+			if tries != c.tries || !errors.Is(err, c.want) || (string(raw) == string(good)) != (err == nil) {
+				t.Errorf("%d tries, %q, %v", tries, raw, err)
+			}
+		})
 	}
 }
 

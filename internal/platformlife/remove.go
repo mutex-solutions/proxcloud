@@ -61,7 +61,7 @@ func (x *acq) removeCluster(ctx context.Context) error {
 			return permanent(CodeSeedLost, "The seed VM is gone, so Cluster API cannot delete the workload cluster. Start Remove with confirm \"remove %s\" "+
 				"to delete the VMs of pool %s tagged pc-platform-%s and the %d recorded volumes.", x.in.Name, pve.SystemPool, x.in.ID, len(x.in.Status.Volumes))
 		}
-		if err := x.disableProviders(ctx); err != nil {
+		if _, err := x.disableProviders(ctx); err != nil {
 			return err
 		}
 		if err := x.note(ctx, StageItem{ID: "tenants", State: "not checked", Message: "The seed VM is gone, so nothing could say whether tenant clusters or databases still ran on the platform."}); err != nil {
@@ -139,7 +139,7 @@ func (x *acq) removeCluster(ctx context.Context) error {
 			}
 		}
 	}
-	if err := x.disableProviders(ctx); err != nil {
+	if _, err := x.disableProviders(ctx); err != nil {
 		return err
 	}
 	// Only while the platform cluster answers: a cluster that does not cannot delete the sandbox cluster's machines,
@@ -266,14 +266,14 @@ func (x *acq) tenantsGone(ctx context.Context, seed *kamajik8s.Client, empty boo
 // disableProviders sets the installation's providers DISABLED, then ends every running interval of the sandbox
 // provider's functions in the portal's records (endFunctions): the cluster they ran on is about to be deleted, or is
 // lost already, and a function recorded as running would be billed without end.
-func (x *acq) disableProviders(ctx context.Context) error {
+func (x *acq) disableProviders(ctx context.Context) (took map[string]string, err error) {
 	if err := x.check(ctx); err != nil {
-		return err
+		return nil, err
 	}
-	if err := x.r.Disable(ctx, x.in.ID); err != nil {
-		return err
+	if took, err = x.r.Disable(ctx, x.in, x.sec); err != nil {
+		return nil, err
 	}
-	return x.endFunctions(ctx)
+	return took, x.endFunctions(ctx)
 }
 
 // deleteTagged is the seed-lost mode: it deletes the VMs of pool proxcloud-system that carry this installation's tag,

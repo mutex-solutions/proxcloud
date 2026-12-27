@@ -147,14 +147,16 @@ From the repository root, with Helm 3, Python 3 and PyYAML:
 ```sh
 helm lint --strict deploy/charts/proxcloud-registry -n registry -f deploy/charts/proxcloud-registry/examples/values-enabled.yaml
 python3 -B deploy/charts/proxcloud-registry/tests/test_render.py -v
-# With Docker and openssl 3 too, about four minutes:
+# With Docker, openssl 3 and Go too:
 python3 -B deploy/charts/proxcloud-registry/tests/test_runtime.py -v
 ```
 
 `test_render.py` also runs the publish step of `helm.yml` on copies of the chart. `test_runtime.py` runs the rendered Zot
-with stand-ins for the front and the portal. It pushes and pulls with the Docker client, tries passes that must be refused,
+with a stand-in for the portal. It pushes and pulls with the Docker client, tries passes that must be refused,
 holds Zot's memory against its request after a push of 40 MiB, and holds the table of the clean-up with delays of minutes.
 It takes the Docker client it finds. A new installation of Docker 29 pushes through containerd, which asks for its pass with
 POST first and words its errors in another way than an older Docker: a change to the token service or to the tests has to
 pass with both.
-The stand-in for the front lets everything through, so what is refused there is refused by Zot alone.
+The stand-in for the front lets everything through, so what is refused there is refused by Zot alone. The `Activity`
+tests also build the front from source and run it before the stand-in. They race a checked tag delete against a push,
+repeat without the guard, restart the front, fill its notes and check what survives clean-up.

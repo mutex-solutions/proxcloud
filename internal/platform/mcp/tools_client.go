@@ -1,5 +1,11 @@
 package mcp
 
+import (
+	"strings"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames"
+)
+
 // clientTools is the toolset for clients-realm principals (a portal sign-in or a client personal
 // access token). Every row maps to an existing /api/v1 endpoint; dispatch re-enters the router with
 // the caller's own credential, so project/org policy, suspension and quota apply unchanged.
@@ -15,6 +21,14 @@ func concatTools(sets ...[]toolDef) []toolDef {
 		out = append(out, s...)
 	}
 	return out
+}
+
+func dnsRecordProviders() string {
+	var names []string
+	for _, p := range dnsnames.RecordProviders() {
+		names = append(names, p.Name)
+	}
+	return strings.Join(names, ", ")
 }
 
 // projectID is the path param every project-scoped client tool takes.
@@ -394,6 +408,14 @@ var clientManagedTools = []toolDef{
 		"Database resource id.", dataParam("{\"databases\": [{\"name\": string, \"owner\": string (a listed user)}], \"users\": [{\"name\": string, \"databases\": [string] (listed databases it may use), \"roles\": [string] (opensearch only)}], \"roles\": [{\"name\": string, \"indexPatterns\": [string], \"actions\": [string]}] (opensearch only), \"backupFirst\": boolean, \"expected\": {\"databases\": [..], \"users\": [..]} (both as they were read)}. A name is lower-case letters, digits and underscores, a letter first, at most 31 characters.", true))),
 	destructive(action("set_database_parameters", "Set a managed database's runtime settings. The list is the whole set: a setting left out returns to the engine's default, so read the current ones first (data.database.parameters of get_cloud_resource). The settings an engine takes, with their kind and bounds, are databaseParameters on the database service in list_project_services. A value is a string; an int, float or duration setting also takes a number (1.1 or \"1.1\"), whole for an int or a duration. A number is taken by its value (1e3 as 1000, 200.0 as 200); a number in a string is a plain decimal, no leading zero or exponent. Answers {result: \"UPDATING\", restarts}: restarts true means the change restarts the database, which drops its connections.", "SET_PARAMETERS",
 		"Database resource id.", dataParam("{\"parameters\": {string: string or number}} (the whole set, required: {} clears every setting).", true))),
+	{
+		name: "list_dns_providers", desc: "List DNS providers and what their keys can do. Only providers with the records level can connect a zone. Never paste a key into chat.",
+		method: "GET", path: "/api/v1/project/{id}/certificate-options?view=summary", params: []param{projectID}, strict: true,
+	},
+	{
+		name: "list_dns_credentials", desc: "List the project's DNS credential ids, names, providers, levels and visible domains. Seeing a domain does not prove write access. Never paste a key into chat.",
+		method: "GET", path: "/api/v1/project/{id}/dns-credentials?view=summary", params: []param{projectID}, strict: true,
+	},
 	listOf("list_dns_zones", "List the project's DNS zones (existing legacy zones remain manageable without a new proof). data.zone.backend cloudflare marks a zone that stays at Cloudflare and is connected here; its status is ACTIVE, PENDING (the domain's name servers are elsewhere) or NO_ACCESS (its token does not work).", "DNS_ZONE"),
 	{
 		name:   "create_dns_ownership_challenge",
@@ -420,10 +442,10 @@ var clientManagedTools = []toolDef{
 		params: []param{projectID, {name: "ownershipId", typ: "string", in: "path", required: true, desc: "Challenge id."}, serviceIDParam("DNS")},
 	},
 	{
-		name: "create_dns_zone", desc: "Create a zone ONLY after verify_dns_ownership succeeded for this project, provider and exact name. The fresh proof is consumed before the upstream request; after an uncertain failure check list_dns_zones, and start a new challenge if absent. Keep current DNS hosting until proof succeeds, then delegate to the shown name servers. A domain at Cloudflare is not created but connected, on a provider of the kind dns-hosted: send credentialId, the id of a DNS token stored through the API, in place of ownershipId. That needs the permission api_access, tests the token with a record that is removed again, and moves nothing.",
+		name: "create_dns_zone", desc: "Create a zone ONLY after verify_dns_ownership succeeded for this project, provider and exact name. The fresh proof is consumed before the upstream request; after an uncertain failure check list_dns_zones, and start a new challenge if absent. Keep current DNS hosting until proof succeeds, then delegate to the shown name servers. To connect an existing domain on a dns-hosted service (" + dnsRecordProviders() + "), send credentialId from list_dns_credentials in place of ownershipId. That needs the permission api_access, tests the token with a record that is removed again, and moves nothing.",
 		method: "POST", path: "/api/v1/project/{id}/cloud",
 		params: []param{projectID, serviceIDParam("DNS"), {name: "type", in: "body", fixed: "DNS_ZONE"},
-			dataParam("{\"name\": string, \"ownershipId\": string} (id from a fresh verified challenge), or {\"name\": string, \"credentialId\": string} to connect a domain at Cloudflare.", true)},
+			dataParam("{\"name\": string, \"ownershipId\": string} (id from a fresh verified challenge), or {\"name\": string, \"credentialId\": string} to connect a domain with a credential that has the records level.", true)},
 	},
 	{
 		name:   "list_dns_records",

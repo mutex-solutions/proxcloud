@@ -27,12 +27,15 @@ const wildcard = { registryCert: { subject: "CN=*.lab.example.org", issuer: "CN=
 // scoped: the site's only public plan stays as the fixture has it, for two providers. plans: more price plans. provider: the
 // registry's, as a run recorded it.
 type State = { installation?: object; status?: object; secrets?: object; rules?: object[]; plans?: object[]; currency?: string; scoped?: boolean; provider?: { id: string } }
-async function open(page: Page, preset: string, state: State = {}, overrides: Record<string, unknown> = {}) {
+async function load(page: Page, preset: string) {
   await page.emulateMedia({ reducedMotion: "reduce" })
   await expect(async () => { // a cold dev server can lose a module and leave the page blank
     await page.goto(`/dashboard?mock-platform=${preset}`)
     await page.getByRole("link", { name: "Managed services", exact: true }).waitFor({ timeout: 10_000 })
   }).toPass({ timeout: 60_000 })
+}
+async function open(page: Page, preset: string, state: State = {}, overrides: Record<string, unknown> = {}) {
+  await load(page, preset)
   await page.evaluate(async (st) => {
     const { mockPlatform } = await import(/* @vite-ignore */ "/src/mocks/handlers/platform.ts" as string)
     const { db } = await import(/* @vite-ignore */ "/src/mocks/db.ts" as string)
@@ -528,6 +531,64 @@ test("back on the page after a read that fails, the state of the last visit is n
   await navigate(page, "/platform")
   await expect(page.getByText("Managed services are off on this install")).toBeVisible()
   await expect(page.locator("[data-platform-state]")).toHaveCount(0)
+})
+
+test("a read that the page was left before does not fill the form of the next visit", async ({ page }) => {
+  await load(page, "registry")
+  // Each read of the list takes its answer at once and hands it out when the test says so.
+  await page.evaluate(async () => {
+    const { setMockHandler } = await import(/* @vite-ignore */ "/src/lib/api.ts" as string)
+    const { dispatch } = await import(/* @vite-ignore */ "/src/mocks/router.ts" as string)
+    const reads: { signal?: AbortSignal; taken: boolean; answer: () => void }[] = []
+    Object.assign(window, { reads })
+    setMockHandler(async (path: string, opts: { signal?: AbortSignal }) => {
+      if (path !== "/admin/platform/installations") return dispatch(path, opts)
+      const read = { signal: opts.signal, taken: false, answer: () => {} }
+      const held = new Promise<void>((answer) => (read.answer = answer))
+      reads.push(read)
+      const taken = structuredClone(await dispatch(path, {}))
+      read.taken = true
+      await held
+      return taken
+    })
+  })
+  type Read = { signal?: AbortSignal; taken: boolean; answer: () => void }
+  const reads = () => page.evaluate(() => (window as unknown as { reads: Read[] }).reads.map((r) => ({ taken: r.taken, ended: !!r.signal?.aborted })))
+  const answer = (from: number, to?: number) => page.evaluate(([a, b]) => (window as unknown as { reads: Read[] }).reads.slice(a, b).forEach((r) => r.answer()), [from, to] as const)
+
+  await navigate(page, "/platform")
+  await expect(page.getByRole("heading", { name: "Managed services", level: 1 })).toBeVisible()
+  await expect.poll(async () => (await reads()).at(-1)?.taken).toBe(true)
+  await navigate(page, "/dashboard")
+  await expect(page.getByRole("heading", { name: "Managed services", level: 1 })).toHaveCount(0)
+  const before = await reads()
+  expect(before.every((r) => r.ended)).toBe(true)
+  // Another tab saves.
+  await page.evaluate(async () => {
+    const { mockPlatform } = await import(/* @vite-ignore */ "/src/mocks/handlers/platform.ts" as string)
+    const row = mockPlatform.installations[0]
+    row.rev += 1
+    row.spec.registry = { ...row.spec.registry, enabled: true, sizeGiB: 321 }
+  })
+  await navigate(page, "/platform")
+  await expect.poll(async () => (await reads()).slice(before.length).at(-1)?.taken).toBe(true)
+  await answer(0, before.length)
+  await page.waitForTimeout(500) // the old answer has had its time to show
+  await expect(form(page)).toHaveCount(0)
+  await answer(before.length)
+  await expect(input(page, "Registry size (GiB)")).toHaveValue("321")
+  await input(page, "Registry size (GiB)").fill("400")
+  // The last run is read now, and its end reads the list once more: the same settings, so what was typed stays.
+  await expect.poll(async () => (await reads()).length).toBeGreaterThan(before.length + 1)
+  await answer(before.length)
+  await page.waitForTimeout(500)
+  await expect(input(page, "Registry size (GiB)")).toHaveValue("400")
+  // Without the mock the signal goes on to the browser's fetch: the request itself is ended.
+  expect(await page.evaluate(async () => {
+    const { apiFetch, setMockHandler } = await import(/* @vite-ignore */ "/src/lib/api.ts" as string)
+    setMockHandler(null)
+    return apiFetch("/ended", { signal: AbortSignal.abort() }).then(() => "answered", (e: Error) => e.name)
+  })).toBe("AbortError")
 })
 
 test("a first install that is not saved: both places name one order for the token", async ({ page }) => {

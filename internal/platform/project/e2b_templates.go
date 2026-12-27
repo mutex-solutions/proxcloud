@@ -157,6 +157,40 @@ func (h *Handler) templatesOn(w http.ResponseWriter) bool {
 	return true
 }
 
+// The console shows the same public reason as the matching SDK refusal. These are
+// configuration checks, not a reservation or a replacement for the usage gates.
+type templateReason struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func (c *e2bCaller) templatesOff() *templateReason {
+	if c.es.IsDisabled() {
+		return &templateReason{"provider_disabled", sandboxDisabledMessage}
+	}
+	if c.ss.Config().TemplateRegistry == "" {
+		return &templateReason{"templates_off", "Your operator has not switched on custom templates at this location. Built-in templates work."}
+	}
+	return nil
+}
+
+var buildStorageMissing = &templateReason{"build_storage", "Build storage is not configured at this location. Ask your operator to set it up."}
+
+func (h *Handler) buildReason(c *e2bCaller) *templateReason {
+	if reason := c.templatesOff(); reason != nil {
+		return reason
+	}
+	cfg := c.ss.Config()
+	if _, err := h.buildPinStore(cfg); err != nil {
+		return &templateReason{"build_registry", "The template registry setting is invalid. Ask your operator to check it."}
+	}
+	// Keep the existing build prerequisites. Only COPY and named snapshots sign storage requests.
+	if !buildsOn(cfg) || cfg.BuildStorage.AccessKey == "" {
+		return buildStorageMissing
+	}
+	return nil
+}
+
 // buildsOn: this location can build (a template registry and a build bucket).
 func buildsOn(cfg sandbox.Config) bool {
 	return cfg.TemplateRegistry != "" && cfg.BuildStorage.Bucket != "" && cfg.BuildStorage.Endpoint != ""
@@ -327,8 +361,8 @@ func (h *Handler) e2bTemplateRequest(w http.ResponseWriter, r *http.Request) {
 	if !h.templatesOn(w) {
 		return
 	}
-	if !buildsOn(c.ss.Config()) {
-		e2bErr(w, http.StatusServiceUnavailable, "template builds are not available at this location")
+	if reason := h.buildReason(c); reason != nil {
+		e2bErr(w, http.StatusServiceUnavailable, reason.Message)
 		return
 	}
 	var b struct {
@@ -466,10 +500,14 @@ func s3Client(endpoint, region, access, secret string) *s3.Client {
 	})
 }
 
+func buildStorageConfigured(b sandbox.BuildStorage) bool {
+	return b.Endpoint != "" && b.Bucket != "" && b.AccessKey != "" && b.SecretKey != ""
+}
+
 // buildStorage is the provider's build bucket (nil error only when it is configured).
 func buildStorage(cfg sandbox.Config) (*buildStore, error) {
 	b := cfg.BuildStorage
-	if b.Endpoint == "" || b.Bucket == "" || b.AccessKey == "" {
+	if !buildStorageConfigured(b) {
 		return nil, errors.New("sandbox build storage is not configured")
 	}
 	pod := b.PodEndpoint
@@ -623,7 +661,7 @@ func (h *Handler) e2bTemplateFile(w http.ResponseWriter, r *http.Request) {
 	}
 	bs, err := buildStorage(c.ss.Config())
 	if err != nil {
-		e2bErr(w, http.StatusServiceUnavailable, "template builds are not available at this location")
+		e2bErr(w, http.StatusServiceUnavailable, buildStorageMissing.Message)
 		return
 	}
 	if bs.exists(r.Context(), contextKey(t.ProjectID, t.ID, hash)) {
@@ -695,6 +733,10 @@ func (h *Handler) e2bTemplateUpload(w http.ResponseWriter, r *http.Request) {
 	var bs *buildStore
 	if err == nil {
 		bs, err = buildStorage(ss.Config())
+		if err != nil {
+			e2bErr(w, http.StatusServiceUnavailable, buildStorageMissing.Message)
+			return
+		}
 	}
 	limit := int64(maxContextBytes)
 	if err == nil {
@@ -776,8 +818,8 @@ func (h *Handler) e2bTemplateBuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := c.ss.Config()
-	if !buildsOn(cfg) {
-		e2bErr(w, http.StatusServiceUnavailable, "template builds are not available at this location")
+	if reason := h.buildReason(c); reason != nil {
+		e2bErr(w, http.StatusServiceUnavailable, reason.Message)
 		return
 	}
 	base, err := h.resolveBase(ctx, c, b.FromImage, b.FromTemplate, b.FromImageRegistry)
@@ -808,10 +850,13 @@ func (h *Handler) e2bTemplateBuild(w http.ResponseWriter, r *http.Request) {
 		e2bErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	bs, err := buildStorage(cfg)
-	if err != nil {
-		e2bErr(w, http.StatusServiceUnavailable, "template builds are not available at this location")
-		return
+	var bs *buildStore
+	if len(res.Hashes) > 0 {
+		bs, err = buildStorage(cfg)
+		if err != nil {
+			e2bErr(w, http.StatusServiceUnavailable, buildStorageMissing.Message)
+			return
+		}
 	}
 	fetch := map[string]string{}
 	for _, hsh := range res.Hashes {

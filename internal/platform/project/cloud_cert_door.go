@@ -2,7 +2,7 @@ package project
 
 // cloud_cert_door.go: how the portal proves the names of a certificate, and what somebody has to do before it can. The names engine
 // (dnsnames.Engine.Doors) knows the ways that need no stored token: a zone of the project, a name this cloud gave to something in it, and a
-// CNAME record to the project's own label. A DNS token of the project is the way for a domain at Cloudflare that is not connected here.
+// CNAME record to the project's own label. A DNS token of the project is the way for a domain that is not connected here.
 
 import (
 	"context"
@@ -151,6 +151,8 @@ func (h *Handler) certLook(ctx context.Context, projectID string, names []string
 	return h.certDNS().doors(ctx, projectID, hosts, look)
 }
 
+const certTokenAfterAlias = ". Once the portal verifies the CNAME, this name no longer needs the token. Delete the token only if no other name or connected zone uses it"
+
 // certDoor is how the portal proves host for a project, or what somebody has to do before it can. below: the wildcard below it is asked
 // for too, which is proved at the same place. A name that will never be proved is a CONFLICT: waiting is no help.
 func (h *Handler) certDoor(ctx context.Context, projectID, host string, below bool, door dnsnames.Door) (dnsnames.Item, error) {
@@ -163,13 +165,15 @@ func (h *Handler) certDoor(ctx context.Context, projectID, host string, below bo
 	switch {
 	case token != nil:
 		item.Kind, item.Values = "dns-token", certAlias(record, door)
-		if item.Message = "The portal writes the record with DNS token " + token.Name; !zone.Editable {
+		if !zone.Editable || zone.ProvedFor != record {
 			item.State, item.Required = dnsnames.Waiting, false
-			item.Title = "Whether DNS token " + token.Name + " may write for " + host + " was not proved"
-			item.Message = "It sees " + zone.Name + ". Choose Prove writing beside the token to know it now. The order tries it as well"
+			item.Title = "No saved proof that DNS token " + token.Name + " can write to " + record
+			item.Message = "The token sees " + zone.Name + ". The order will try to write this record"
+		} else {
+			item.Message = "The portal writes the record with DNS token " + token.Name
 		}
 		if door.Target != "" {
-			item.Message += ". To do without the token, add the CNAME record shown here once. From then on the portal uses the record, and the token can be deleted"
+			item.Message += ". To do without the token, add the CNAME record shown here" + certTokenAfterAlias
 		}
 		if door.Leads != "" {
 			item.Message += ". " + certLeads(door)
@@ -205,10 +209,10 @@ func (h *Handler) certWayIn(ctx context.Context, projectID, host string, item dn
 	item.Values = certAlias(item.ID, door)
 	switch {
 	case refused != nil:
-		item.Kind, item.Title = "dns-credential", "Cloudflare refused DNS token "+refused.Name+", and no other reaches the domain of "+host
+		item.Kind, item.Title = "dns-credential", refused.ProviderName()+" refused DNS token "+refused.Name+", and no other reaches the domain of "+host
 		item.Message = "Replace that token, or connect the domain with another one. The portal then goes on by itself"
 		if door.Target != "" {
-			item.Message += ". Or add the record shown here once: then no token is needed"
+			item.Message = "Add the CNAME record shown here once to do without a token. Or replace the token or connect the domain with another one"
 		}
 	case door.Unserved != "":
 		item.Title = door.Unserved + " is a DNS zone of this project, but the domain does not use its name servers"
@@ -226,7 +230,16 @@ func (h *Handler) certWayIn(ctx context.Context, projectID, host string, item dn
 		}
 	case door.Target == "":
 		item.Kind, item.Title = "dns-credential", "No DNS token of this project reaches the domain of "+host
-		item.Message = "If the domain is at Cloudflare, connect it once with an API token, and the portal proves the name itself, at each renewal too. A certificate for a domain at another DNS host has to be uploaded"
+		var providers []string
+		for _, p := range dnsnames.Providers {
+			if slices.Contains(p.Levels, "certificates") {
+				providers = append(providers, p.Name)
+			}
+		}
+		item.Message = "Upload a certificate if your DNS provider is not listed."
+		if len(providers) > 0 {
+			item.Message = "Connect the domain with a token from " + strings.Join(providers, " or ") + " and the portal proves the name at each renewal. " + item.Message
+		}
 	default:
 		item.Kind, item.Title = "cname", "Add one CNAME record for "+host+", once"
 		item.Message = "Add it where the DNS of the domain is. It is for the certificate alone: website and mail stay where they are, and the portal then proves the name itself, at each renewal too"
@@ -305,7 +318,7 @@ func (h *Handler) certTokenInUse(projectID string) func(ctx context.Context, tok
 				}
 				msg := "Certificate " + name + " is renewed with this token, and no other reaches the domain of " + host + ". Replace the token, or delete the certificate first"
 				if door.Target != "" {
-					msg += ". Or add the record " + certChallenge(host) + " CNAME " + door.Target + " where the DNS of the domain is, and then delete the token"
+					msg += ". Or add the record " + certChallenge(host) + " CNAME " + door.Target + " at your DNS provider" + certTokenAfterAlias
 				}
 				return certConflict(msg)
 			}

@@ -1329,8 +1329,8 @@ class ReleaseContractTests(unittest.TestCase):
     def test_chart_images_and_installer_pin_exact_same_stable_release(self):
         chart = read_yaml("deploy/charts/proxcloud/Chart.yaml")
         versions = read_yaml("installer/playbooks/group_vars/all/versions.yml")["pc_versions"]
-        self.assertEqual(chart["version"], "0.17.1")
-        self.assertEqual(chart["appVersion"], "v0.17.1")
+        self.assertEqual(chart["version"], "0.18.1")
+        self.assertEqual(chart["appVersion"], "v0.18.1")
         self.assertEqual(versions["proxcloud"], chart["appVersion"])
         pinned = policy.release_policy(versions["proxcloud"])
         self.assertEqual(pinned["version"], chart["version"])
@@ -1403,7 +1403,7 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertEqual((image["pull"], image["no-cache-filters"], image["load"]), (True, "runtime", True))
         self.assertNotIn("push", image)
         published = {dockerfile for dockerfile, _, _, name in ci_changes.IMAGES.values() if name}
-        self.assertEqual(len(published), 4)  # web/Dockerfile builds both consoles
+        self.assertEqual(len(published), 5)  # web/Dockerfile builds both consoles
         for dockerfile in published:
             froms = re.findall(r"^FROM (.+)$", (ROOT / dockerfile).read_text(encoding="utf-8"), re.MULTILINE)
             self.assertTrue(froms[-1].endswith(" AS runtime"), dockerfile)

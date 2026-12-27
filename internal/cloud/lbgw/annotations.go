@@ -87,7 +87,7 @@ const (
 var knobs = []string{KnobProxyProtocol, KnobMethod, KnobConnectionLimit, KnobTimeoutClientData, KnobTimeoutMemberConnect,
 	KnobTimeoutMemberData, KnobXForwardedFor, KnobEnableHealthMonitor, KnobHealthDelay, KnobHealthTimeout,
 	KnobHealthMaxRetries, KnobHealthMaxRetriesDown, KnobNodeSelector, KnobKeepAddress, KnobInternal,
-	KnobTLSSecret, KnobTLSPorts, KnobBackendProtocol}
+	KnobTLSSecret, KnobCertificate, KnobTLSPorts, KnobBackendProtocol}
 
 // methods: an algorithm by its short name and by the name OCCM's values spell it with, so a renamed annotation keeps
 // its value.

@@ -940,6 +940,54 @@ test("listing registries does not change a storage-only project's default scope"
   expect((await request).headers()["x-service-id"]).toBe("store-a")
 })
 
+for (const retained of [true, false]) {
+  test(`disabled sandbox provider keeps template history and reasons (retained sandbox: ${retained})`, async ({ page }) => {
+    const answers = managedAnswers()
+    answers["/project/p1/resource-types"] = [places[0], ...managed("a"), { ...places[1], counts: { SANDBOX: retained ? 1 : 0 } }]
+    answers["/project/p1/service"] = [
+      { id: "run-a", location: "a", sandboxE2B: true },
+      { id: "run-b", location: "b", status: "DISABLED", sandboxE2B: true, sandboxTemplates: [{ name: "base" }] },
+    ]
+    if (retained) answers["/project/p1/resource?type=SANDBOX&location=b"] = [row("run-b", "SANDBOX", "box", { name: "retained-box", status: "RUNNING" })]
+    answers["/project/p1/sandbox-templates?location=b"] = [{ id: "tpl", name: "sample", serviceId: "run-b", builds: [], ready: true }]
+    const reason = { code: "provider_disabled", message: "This location takes no new work now." }
+    answers["/project/p1/sandbox-templates/capabilities"] = {
+      importEnabled: false, importReason: reason, buildEnabled: false, buildReason: reason, snapshotCaptureEnabled: false, snapshotCaptureReason: reason,
+    }
+    await open(page, "/p/p1/sandboxes?location=b", answers)
+    if (retained) await expect(page.getByText("retained-box")).toBeVisible()
+    await expect(page.getByRole("button", { name: "New sandbox" })).toBeDisabled()
+    const caps = page.waitForRequest((r) => r.method() === "GET" && r.url().endsWith("/sandbox-templates/capabilities"))
+    await page.getByRole("tab", { name: "Templates" }).click({ timeout: 5000 })
+    expect((await caps).headers()["x-service-id"]).toBe("run-b")
+    await expect(page.getByText(reason.message, { exact: false })).toHaveText(`Build, Import, Snapshot: ${reason.message}`)
+    await expect(page.getByRole("button", { name: "Import image digest" })).toBeDisabled()
+    await page.getByRole("button", { name: "Actions for sample" }).click()
+    await expect(page.getByRole("menuitem", { name: "New build" })).toBeDisabled()
+    await expect(page.getByRole("menuitem", { name: "Builds and logs" })).toBeEnabled()
+  })
+}
+
+test("a disabled template does not borrow a live provider's build settings without a location switch", async ({ page }) => {
+  const answers = managedAnswers(true)
+  answers["/project/p1/service"] = [{ id: "run-a", sandboxE2B: true }, { id: "off", status: "DISABLED", sandboxE2B: true }]
+  answers["/project/p1/sandbox-templates"] = [{ id: "tpl", name: "sample", serviceId: "off", builds: [], ready: true }]
+  await open(page, "/p/p1/sandboxes", answers)
+  await page.route(`${API}/project/p1/sandbox-templates/capabilities`, (route) => {
+    const live = route.request().headers()["x-service-id"] === "run-a"
+    return route.fulfill({ headers: CORS, json: { data: {
+      importEnabled: live, buildEnabled: live, runtime: { cpu: 1, memoryGiB: 2 }, build: { cpu: 2 },
+      buildReason: live ? undefined : { code: "provider_disabled", message: "This location takes no new work now." },
+    } } })
+  })
+  await page.getByRole("tab", { name: "Templates" }).click()
+  await expect(page.getByRole("button", { name: "Import image digest" })).toBeEnabled()
+  await page.getByRole("button", { name: "Actions for sample" }).click()
+  await page.getByRole("menuitem", { name: "New build" }).click()
+  await expect(page.getByRole("dialog")).toContainText("This location takes no new work now.")
+  await expect(page.getByLabel("New template name", { exact: true })).toBeDisabled()
+})
+
 test("templates stay visible when only the second sandbox provider supports E2B", async ({ page }) => {
   const answers = managedAnswers()
   const other = { ...managed("b")[2], serviceId: "other", serviceName: "Other" }

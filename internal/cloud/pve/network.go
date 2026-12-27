@@ -152,6 +152,9 @@ func (s *Service) EnsureZone(ctx context.Context, z ZoneConfig) error {
 	}
 }
 
+// A zone with a DHCP server rules out static allocation even on subnets without a DHCP range.
+func (z SDNZone) hasDHCP() bool { return z.DHCP != "" }
+
 // ZoneDHCP reports whether Proxmox hands out addresses in the networks of z. The live zone decides, as it does for a
 // server's address (VnetStaticPoolFor): a subnet's dhcp-range does nothing in a zone without a DHCP server. A zone
 // EnsureZone has yet to make gets one when it is simple and not NoDHCP.
@@ -162,7 +165,7 @@ func (s *Service) ZoneDHCP(ctx context.Context, z ZoneConfig) (bool, error) {
 	}
 	for _, existing := range zones {
 		if existing.Zone == z.Key {
-			return existing.DHCP != "", nil
+			return existing.hasDHCP(), nil
 		}
 	}
 	return z.Kind == "simple" && !z.NoDHCP, nil
@@ -1201,7 +1204,7 @@ func (s *Service) VnetStaticPoolFor(ctx context.Context, vnet, within string) (c
 	if err != nil {
 		return "", "", "", "", false, err
 	}
-	if zone.DHCP != "" {
+	if zone.hasDHCP() {
 		return "", "", "", "", false, nil
 	}
 	subs, err := s.C.ListSDNSubnets(ctx, vnet)
@@ -1345,17 +1348,26 @@ func (s *Service) NetworkDetail(ctx context.Context, vnet string) (map[string]an
 // written before CreateNetwork left the dhcp-range out there still carries it): the answer is false.
 func SubnetDetail(subs []SDNSubnet, zone SDNZone) map[string]any {
 	vlan := zone.Type == "vlan"
-	det := map[string]any{}
+	staticPool := func(sub SDNSubnet) bool {
+		if zone.Zone == "" || zone.hasDHCP() {
+			return false
+		}
+		_, ipnet, _ := net.ParseCIDR(sub.CIDR)
+		first, _ := staticHostRange(ipnet, sub.Gateway)
+		return first != ""
+	}
+	// VnetStaticPoolFor defaults to the first subnet in Proxmox order, before the display sort.
+	det := map[string]any{"staticPool": len(subs) > 0 && staticPool(subs[0])}
 	slices.SortFunc(subs, func(a, b SDNSubnet) int { return cmp.Compare(a.CIDR, b.CIDR) })
 	cidrs := make([]any, 0, len(subs))
 	rows := make([]any, 0, len(subs))
 	for i, sub := range subs {
 		cidrs = append(cidrs, sub.CIDR)
 		snat := !vlan && sub.SNAT == 1
-		rows = append(rows, map[string]any{"cidr": sub.CIDR, "gateway": sub.Gateway, "snat": snat})
+		rows = append(rows, map[string]any{"cidr": sub.CIDR, "gateway": sub.Gateway, "snat": snat, "staticPool": staticPool(sub)})
 		if i == 0 {
 			det["cidr"], det["gateway"] = sub.CIDR, sub.Gateway
-			det["snat"], det["dhcp"] = snat, zone.DHCP != "" && len(sub.DHCPRange) > 0
+			det["snat"], det["dhcp"] = snat, zone.hasDHCP() && len(sub.DHCPRange) > 0
 		}
 	}
 	det["subnets"], det["subnetDetails"] = cidrs, rows

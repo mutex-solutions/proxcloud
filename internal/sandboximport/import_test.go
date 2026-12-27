@@ -84,6 +84,88 @@ func TestCredentialRepositoryBoundary(t *testing.T) {
 	}
 }
 
+func TestProjectRegistryImport(t *testing.T) {
+	const host = "registry.example.test"
+	const src = project + "/team/app"
+	const dst = "t/" + project + "/" + template
+	p := Policy{TemplateRegistry: Registry, ProjectRegistry: true}
+	store := registry.New()
+	origin := rt(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		if r.Body == nil { // server requests always have a body, even an empty PUT
+			r = r.Clone(r.Context())
+			r.Body = http.NoBody
+		}
+		store.ServeHTTP(w, r)
+		res := w.Result()
+		res.Request = r
+		return res, nil
+	})
+	img := mirrorTestImage(t, "project image")
+	tag, _ := name.NewTag(host + "/" + src + ":test")
+	index := mutate.AppendManifests(empty.Index, mutate.IndexAddendum{Add: img, Descriptor: v1.Descriptor{
+		Platform: &v1.Platform{OS: "linux", Architecture: "amd64"},
+	}})
+	if err := remote.WriteIndex(tag, index, remote.WithTransport(origin)); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := img.Digest()
+	idx, _ := index.Digest()
+	// The front challenges /v2/ without a scope. The client must ask for the exact repository itself.
+	scopes := map[string]string{"source": src + ":pull", "push": dst + ":push,pull", "pull": dst + ":pull"}
+	var sourceOnly atomic.Bool
+	front := rt(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		switch r.URL.Path {
+		case "/v2/":
+			w.Header().Set("WWW-Authenticate", `Bearer realm="https://registry.example.test/token",service="registry.example.test"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/token":
+			u, _, ok := r.BasicAuth()
+			q := r.URL.Query()
+			if !ok || scopes[u] == "" || (sourceOnly.Load() && u != "source") || q.Get("scope") != "repository:"+scopes[u] || q.Get("service") != host {
+				t.Errorf("unexpected token request for %q: %v", u, q)
+				w.WriteHeader(http.StatusForbidden)
+				break
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"token": u})
+		default:
+			u := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			repo, _, _ := strings.Cut(scopes[u], ":")
+			if repo == "" || !strings.HasPrefix(r.URL.Path, "/v2/"+repo+"/") {
+				t.Errorf("unexpected identity %q for %s", u, r.URL.Path)
+				w.WriteHeader(http.StatusForbidden)
+				break
+			}
+			if r.URL.Path == "/v2/"+src+"/manifests/"+hash { // otherwise valid bytes under the wrong digest
+				r = r.Clone(r.Context())
+				r.URL.Path = "/v2/" + src + "/manifests/" + d.String()
+			}
+			return origin.RoundTrip(r)
+		}
+		res := w.Result()
+		res.Request = r
+		return res, nil
+	})
+	auth := func(user string) authn.AuthConfig { return authn.AuthConfig{Username: user, Password: "fixture"} }
+	copyImage := func(digest string) (*Result, error) {
+		return run(t.Context(), p, project, host+"/"+src+"@"+digest, host+"/"+dst+":build", auth("source"), auth("push"), auth("pull"), front)
+	}
+	if got, err := copyImage(d.String()); err != nil || got.Image != host+"/"+dst+"@"+d.String() {
+		t.Fatalf("copy: %+v, %v", got, err)
+	}
+	sourceOnly.Store(true) // neither invalid source may start a push
+	for _, invalid := range []string{idx.String(), hash} {
+		if _, err := copyImage(invalid); err == nil {
+			t.Errorf("accepted an index or wrong digest %q", invalid)
+		}
+	}
+	p.AllowAnonymous = true
+	if _, err := run(t.Context(), p, project, host+"/"+src+"@"+d.String(), host+"/"+dst+":build", authn.AuthConfig{}, auth("push"), auth("pull"), front); err == nil || !strings.Contains(err.Error(), "anonymous") {
+		t.Errorf("project copy must require a source login: %v", err)
+	}
+}
+
 // Exercise the actual OCI library against an in-memory registry while retaining production
 // URL guards. The rewrite occurs ONLY in this test transport, after guard authorization.
 func TestImportRegistryIntegration(t *testing.T) {
@@ -163,21 +245,21 @@ func TestImportRegistryIntegration(t *testing.T) {
 	pushAuth := authn.AuthConfig{Username: "push", Password: "push-only"}
 	pullAuth := authn.AuthConfig{Username: "pull", Password: "pull-only"}
 	enforce.Store(true)
-	if _, err := run(context.Background(), source, srcRepo, d.String(), dstRepo, dstRepo+":build-1", false, authn.AuthConfig{}, pushAuth, pullAuth, base); err == nil {
+	if _, err := run(context.Background(), policy, project, source, dstRepo+":build-1", authn.AuthConfig{}, pushAuth, pullAuth, base); err == nil {
 		t.Fatal("source permission check bypassed")
 	}
-	result, e := run(context.Background(), source, srcRepo, d.String(), dstRepo, dstRepo+":build-1", false, srcAuth, pushAuth, pullAuth, base)
+	result, e := run(context.Background(), policy, project, source, dstRepo+":build-1", srcAuth, pushAuth, pullAuth, base)
 	if e != nil {
 		t.Fatal(e)
 	}
 	public.Store(true)
 	// The same OCI transfer works anonymously even though destination push/pull
 	// remain authenticated and repository-scoped on the SAME registry host.
-	_, e = run(context.Background(), source, srcRepo, d.String(), dstRepo+"-public", dstRepo+"-public:build-1", false, authn.AuthConfig{}, pushAuth, pullAuth, base)
+	_, e = run(context.Background(), policy, project, source, Registry+"/"+project+"/00000000000000000000:build-1", authn.AuthConfig{}, pushAuth, pullAuth, base)
 	if e != nil {
 		t.Fatalf("public migration: %v", e)
 	}
-	if _, err := run(context.Background(), source, srcRepo, d.String(), dstRepo, dstRepo+":build-1", false, srcAuth, pushAuth, pullAuth, base); err == nil {
+	if _, err := run(context.Background(), policy, project, source, dstRepo+":build-1", srcAuth, pushAuth, pullAuth, base); err == nil {
 		t.Fatal("supplied source auth silently fell back to anonymous")
 	}
 	enforce.Store(false)
@@ -197,7 +279,7 @@ func TestImportRegistryIntegration(t *testing.T) {
 	if !strings.Contains(string(b), "HELLO=preserved") {
 		t.Fatal("image ENV lost")
 	}
-	result, e = run(context.Background(), result.Image, dstRepo, d.String(), dstRepo, dstRepo, true, authn.AuthConfig{}, authn.AuthConfig{}, authn.AuthConfig{}, base)
+	result, e = run(context.Background(), policy, project, result.Image, dstRepo, authn.AuthConfig{}, authn.AuthConfig{}, authn.AuthConfig{}, base)
 	if e != nil || result.Image != dst.String() {
 		t.Fatalf("canonical registration=%+v %v", result, e)
 	}
@@ -207,7 +289,7 @@ func TestImportRegistryIntegration(t *testing.T) {
 		if e = remote.Write(srcTag, bad, remote.WithTransport(base)); e != nil {
 			t.Fatal(e)
 		}
-		if _, e = run(context.Background(), srcRepo+"@"+d.String(), srcRepo, d.String(), dstRepo, dstRepo+":build-1", false, authn.AuthConfig{}, authn.AuthConfig{}, authn.AuthConfig{}, base); e == nil {
+		if _, e = run(context.Background(), policy, project, srcRepo+"@"+d.String(), dstRepo+":build-1", authn.AuthConfig{}, authn.AuthConfig{}, authn.AuthConfig{}, base); e == nil {
 			t.Fatalf("accepted unsupported config: %+v", cfg)
 		}
 	}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/acme"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/lbgw"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
@@ -65,7 +66,7 @@ func TestCertificateIssueRoutes(t *testing.T) {
 	const ask = `{"name":"shop","acme":{"names":["*.shop.example.org","shop.example.org"]}}`
 
 	// No authority: as before.
-	if _, out := call(sbxA, http.MethodGet, "/project/pa/certificate-options", "", nil); strings.Contains(out, "authorities") {
+	if _, out := call(sbxA, http.MethodGet, "/project/pa/certificate-options", "", nil); strings.Contains(out, "authorities") || strings.Contains(out, "clusterAnnotation") {
 		t.Errorf("options without an authority: %s", out)
 	}
 	for path, body := range map[string]string{base: ask, base + "/check": `{"names":["shop.example.org"]}`} {
@@ -75,9 +76,24 @@ func TestCertificateIssueRoutes(t *testing.T) {
 	}
 
 	engine.Authorities = []acme.Authority{acme.LetsEncrypt, {ID: "test", Name: "Test authority", Directory: "https://ca.invalid/dir"}}
-	var options struct{ Authorities []dnsnames.Authority }
+	f.h.SetLBGateway(lbgw.NewStore(f.db))
+	for _, cred := range []lbgw.Credential{
+		{ID: "old", ProjectID: "pa", Protocol: 1},
+		{ID: "other", ProjectID: "pb", Protocol: 1},
+		{ID: "current", ProjectID: "pa", Protocol: 2},
+	} {
+		if err := f.db.C("lbGatewayCredential").Upsert(t.Context(), cred.ID, cred); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var options struct {
+		Authorities       []dnsnames.Authority
+		ClusterAnnotation string
+		ClustersToUpdate  []string
+	}
 	call(sbxA, http.MethodGet, "/project/pa/certificate-options", "", &options)
-	if !slices.Equal(options.Authorities, []dnsnames.Authority{{ID: "letsencrypt", Name: "Let's Encrypt", Public: true}, {ID: "test", Name: "Test authority"}}) {
+	if options.ClusterAnnotation != "proxcloud.io/lb-certificate" || !slices.Equal(options.ClustersToUpdate, []string{"old"}) ||
+		!slices.Equal(options.Authorities, []dnsnames.Authority{{ID: "letsencrypt", Name: "Let's Encrypt", Public: true}, {ID: "test", Name: "Test authority"}}) {
 		t.Errorf("options: %+v", options)
 	}
 	var items []dnsnames.Item

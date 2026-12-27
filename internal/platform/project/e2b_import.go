@@ -14,6 +14,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/registrypins"
 	"github.com/mutex-solutions/proxcloud/internal/sandboximport"
@@ -108,6 +109,34 @@ func validateImportRequest(b *importTemplateRequest, project string, cfg sandbox
 	return nil
 }
 
+// The policy has already passed importReason. A bad build here means a missing or invalid worker image.
+func importWorkerReason(err error) *templateReason {
+	var apiErr *kamajik8s.APIError
+	if errors.As(err, &apiErr) && apiErr.Status == http.StatusUnauthorized {
+		return &templateReason{"worker_credential", "The cluster rejected the platform's login. Ask your operator to check the provider credential."}
+	}
+	if kamajik8s.Forbidden(err) {
+		return &templateReason{"worker_permission", "The platform cannot read the import worker setting. Ask your operator to check permissions."}
+	}
+	if errors.Is(err, sandbox.ErrBadBuild) {
+		return &templateReason{"worker_config", "The import worker image is missing or invalid. Ask your operator to check it."}
+	}
+	return &templateReason{"worker_unavailable", "The import worker is not ready yet. Try again in a minute."}
+}
+
+func (h *Handler) importReason(c *e2bCaller) *templateReason {
+	if reason := c.templatesOff(); reason != nil {
+		return reason
+	}
+	if c.ss.ValidateImportPolicy() != nil {
+		return &templateReason{"import_policy", "The import settings are invalid at this location. Ask your operator to check them."}
+	}
+	if h.sbBuildPinsDB == nil {
+		return &templateReason{"import_pins", "This location cannot protect imported images from deletion. Contact your operator."}
+	}
+	return nil
+}
+
 // POST /templates/import: ProxCloud extension under the SAME project API-key middleware.
 func (h *Handler) e2bTemplateImport(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
@@ -121,12 +150,13 @@ func (h *Handler) e2bTemplateImport(w http.ResponseWriter, r *http.Request) {
 	if !decodeE2B(w, r, &b) {
 		return
 	}
-	if err := validateImportRequest(&b, c.proj.ID, c.ss.Config()); err != nil {
-		e2bErr(w, 400, err.Error())
+	// Check the location before validating the source: a missing registry is not a bad digest.
+	if reason := h.importReason(c); reason != nil {
+		e2bErr(w, http.StatusServiceUnavailable, reason.Message)
 		return
 	}
-	if h.sbBuildPinsDB == nil {
-		e2bErr(w, 503, "digest import requires durable registry protection")
+	if err := validateImportRequest(&b, c.proj.ID, c.ss.Config()); err != nil {
+		e2bErr(w, 400, err.Error())
 		return
 	}
 	if err := h.sandboxUsageGate(r.Context(), c.proj, c.es); err != nil {
@@ -134,7 +164,7 @@ func (h *Handler) e2bTemplateImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := c.ss.ImportWorker(r.Context()); err != nil {
-		e2bErr(w, 503, "digest import is not enabled on this location (trusted worker required)")
+		e2bErr(w, http.StatusServiceUnavailable, importWorkerReason(err).Message)
 		return
 	}
 	active, err := c.ss.ActiveBuildWorkers(r.Context(), c.proj.ID)

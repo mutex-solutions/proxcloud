@@ -166,7 +166,7 @@ func (x *acq) registryCertificate(ctx context.Context, seed, wl *kamajik8s.Clien
 		}
 		// The name and even the account key can be the operator's. Only remove an Issuer tracked
 		// by this Application, and only the version we read before checking the Application.
-		if o[0] == "issuers" && str(obj, "metadata", "annotations", "argocd.argoproj.io/tracking-id") != registryApp+":cert-manager.io/Issuer:registry/registry-acme" {
+		if o[0] == "issuers" && str(obj, "metadata", "annotations", "argocd.argoproj.io/tracking-id") != fmt.Sprintf("%s:cert-manager.io/%s:%s/%s", registryApp, "Issuer", FeatureRegistry, o[1]) {
 			continue
 		}
 		if obj != nil {

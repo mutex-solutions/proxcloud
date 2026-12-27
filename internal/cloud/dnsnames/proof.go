@@ -14,8 +14,6 @@ import (
 // proof.go: the TXT values of a certificate's proof, written with a stored token. Which token is the one for a name is asked
 // anew for each value: tokens and what they see change between a certificate and its renewal.
 
-const refusedWriteMsg = "Cloudflare refused to change a record with this token. It may be expired or withdrawn, or lack a right. " + rightsMsg
-
 func (s *Credentials) rows(ctx context.Context, owner string) (rows []Credential, err error) {
 	return rows, s.Store.Find(ctx, pgdoc.M{"projectId": owner}, &rows, pgdoc.Sort(pgdoc.AscK("createdAt", pgdoc.KTime)))
 }
@@ -78,17 +76,18 @@ func (s *Credentials) AddTXT(ctx context.Context, owner, id, fqdn, value string)
 	if c == nil {
 		return errors.New("no DNS token reaches the domain of " + fqdn)
 	}
-	cf, err := s.client(c)
+	driver, err := s.client(c)
 	if err != nil {
 		return err
 	}
-	recs, err := cf.txt(ctx, z.ZoneID, fqdn, value)
-	if err == nil && len(recs) == 0 {
-		_, err = cf.addTXT(ctx, z.ZoneID, fqdn, value)
-	}
+	_, err = driver.AddTXT(ctx, z.ZoneID, fqdn, value)
 	if no := (*refusal)(nil); errors.As(err, &no) && no.token() {
+		msg := c.ProviderName() + " refused to change a record with this token. It may be expired or withdrawn, or lack a right."
+		if c.Provider == "cloudflare" {
+			msg += " " + rightsMsg
+		}
 		// Not after somebody entered another token meanwhile.
-		if _, serr := s.Store.SetFieldsOne(ctx, pgdoc.M{"_id": c.ID, "sealed": c.Sealed}, pgdoc.M{"problem": refusedWriteMsg}, nil); serr != nil {
+		if _, serr := s.Store.SetFieldsOne(ctx, pgdoc.M{"_id": c.ID, "sealed": c.Sealed}, pgdoc.M{"problem": msg}, nil); serr != nil {
 			slog.Warn("DNS token: that it was refused is not stored", "credential", c.ID, "err", serr)
 		}
 	}
@@ -111,9 +110,9 @@ func (s *Credentials) RemoveTXT(ctx context.Context, owner, fqdn, value string) 
 			if last, tried := done[z.ZoneID]; tried && last == nil {
 				continue
 			}
-			cf, err := s.client(&rows[i])
+			driver, err := s.client(&rows[i])
 			if err == nil {
-				_, err = cf.removeTXT(ctx, z.ZoneID, fqdn, value)
+				_, err = driver.RemoveTXT(ctx, z.ZoneID, fqdn, value, "")
 			}
 			if done[z.ZoneID] = err; !slices.Contains(seen, z.ZoneID) {
 				seen = append(seen, z.ZoneID)

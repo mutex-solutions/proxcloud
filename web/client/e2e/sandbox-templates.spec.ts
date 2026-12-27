@@ -122,6 +122,7 @@ test("accepted prepare fences an older GET and keeps polling active intent", asy
 
 test("shows disabled location capabilities without fake success", async ({ page }) => {
   await templates(page, "/p/prj-staging")
+  await expect(page.getByText("Digest import is disabled or its trusted worker is unavailable at this location.")).toBeVisible()
   await expect(page.getByRole("button", { name: "Import image digest", exact: true }).first()).toBeDisabled()
   await actions(page)
   await page.getByRole("menuitem", { name: "Prepare", exact: true }).click()
@@ -219,4 +220,45 @@ test("new controls reflow on a narrow viewport", async ({ page }) => {
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
   expect(overflow).toBeLessThanOrEqual(1)
   await expect(page.getByRole("dialog").getByRole("button", { name: "Import image", exact: true })).toBeVisible()
+})
+
+test("reports the reason for each unavailable action and keeps other actions usable", async ({ page }) => {
+  await templates(page)
+  const button = page.getByRole("button", { name: "Import image digest", exact: true }).first()
+  for (const [build, imp, snapshot] of [
+    ["templates_off", "templates_off", "templates_off"],
+    ["provider_disabled", "provider_disabled", "provider_disabled"],
+    ["build_storage", "", "build_storage"],
+    ["build_registry", "import_policy", "build_registry"],
+    ["", "worker_credential", ""],
+    ["", "worker_permission", ""],
+    ["", "worker_unavailable", ""],
+    ["", "worker_config", ""],
+    ["", "", "build_storage"],
+    ["", "import_policy", "snapshot_store"],
+    ["", "import_pins", ""],
+  ]) {
+    await page.evaluate(async ([build, imp, snapshot]) => {
+      const { setMockHandler } = await import(/* @vite-ignore */ "/src/lib/api.ts" as string)
+      const { dispatch } = await import(/* @vite-ignore */ "/src/mocks/router.ts" as string)
+      const reason = (code: string) => code ? { code, message: `Message for ${code}` } : undefined
+      setMockHandler(async (path: string, opts: unknown) => {
+        const response = await dispatch(path, opts)
+        if (path.endsWith("/capabilities")) Object.assign(response.data, {
+          buildEnabled: !build, buildReason: reason(build), importEnabled: !imp, importReason: reason(imp),
+          snapshotCaptureEnabled: !snapshot, snapshotCaptureReason: reason(snapshot),
+        })
+        return response
+      })
+    }, [build, imp, snapshot])
+    await page.getByRole("button", { name: "Refresh templates" }).click()
+    for (const [action, code] of [["Build", build], ["Import", imp], ["Snapshot", snapshot]]) {
+      if (code) await expect(page.getByRole("status").filter({ hasText: `Message for ${code}` })).toContainText(action)
+    }
+    await expect(button).toBeEnabled({ enabled: !imp })
+    await actions(page)
+    await expect(page.getByRole("menuitem", { name: "New build", exact: true })).toBeEnabled({ enabled: !build })
+    await expect(page.getByRole("menuitem", { name: "Builds and logs" })).toBeEnabled()
+    await page.keyboard.press("Escape")
+  }
 })

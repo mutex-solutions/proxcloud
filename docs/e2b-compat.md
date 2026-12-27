@@ -151,7 +151,7 @@ dashboard APIs. They answer 404 with E2B's error body.
 | `base` (SDK default) | yes | E2B's base image plus user `user` with passwordless sudo, `/code` |
 | `code-interpreter-v1` (`e2b-code-interpreter`) | yes | Python, JavaScript and Bash kernels; R and Java are not installed. Its Jupyter readiness uses the configured phased startup budget |
 | `mcp-gateway` (`Sandbox.create(mcp={…})`) | yes, when the provider offers it | The base plus `cmd/mcp-gateway` and its preinstalled servers; 47 servers in `cmd/mcp-gateway/catalog.json` (remote ones and package ones baked in, no Docker image servers). Each server's keys come from the tenant's `mcp` config; see [managed-sandbox.md §9](managed-sandbox.md#9-mcp-gateway-sb8) |
-| `desktop`, `codex`, `opencode`, `claude`, `amp`, `gemini`, other agent templates | no | Images in `deploy/templates/`, offered once the template workflow pinned them (SB6a) |
+| `browser`, `node`, `codex`, `opencode`, `claude`, `amp`, `gemini` | yes, when the provider offers them | New console installations include these by default. On an existing site the operator can add missing names under Cloud providers. |
 
 ## What does not work, and why
 
@@ -176,8 +176,8 @@ dashboard APIs. They answer 404 with E2B's error body.
    type with username `AWS` and an already obtained ECR password also works.
    Successful/tagged build history is retained; moving a tag is not artifact deletion.
 
-6. **Templates beyond `base`, `code-interpreter-v1` and `mcp-gateway`** (`desktop`, agent CLIs): no images before the
-   template workflow (SB6a) pinned them. Build your own from `base`.
+6. **Desktop and GPU templates** are not part of the console's default catalog. Desktop needs its own startup commands
+   and the GPU template needs a sandbox GPU group.
 7. **`Sandbox.create(mcp=…)`**: only the servers of the catalog (`mcp-gateway list` in the sandbox) plus
    `github/<owner>/<repo>` servers with a `run_cmd`; any other name fails the create ("not available on ProxCloud").
    E2B's servers that run from a Docker image and have no remote endpoint are not offered (no Docker inside gVisor).
@@ -326,8 +326,8 @@ independently reenforces fixed config-derived policy, repository credential scop
 redirect/token-realm restrictions and immutable result identity.
 
 The worker image is read from `sandbox-system/sandbox-import-worker`, key `image`, and
-must be `<configured-host>/library/proxcloud-sandbox-import@sha256:<digest>`. Capabilities
-remain disabled if this trusted worker, valid policy or durable registry protection is
+must be `<configured-host>/library/proxcloud-sandbox-import@sha256:<digest>`. Import
+remains disabled if this trusted worker, valid policy or durable registry protection is
 unavailable. Warming also requires the trusted pull-only runtime capability and eligible
 nodes; completed pull pods alone do not establish current cache coverage.
 

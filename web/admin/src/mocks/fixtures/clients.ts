@@ -468,6 +468,11 @@ export const cloudResources: Doc[] = [
     data: { bucketName: "northwind-datasets", usageBytes: 812_000_000_000 },
     createdAt: "2026-01-19T10:30:00Z",
   },
+  ...[1, 2].map((i) => ({
+    id: `network-${i}`, type: "NETWORK", serviceId: "svc-proxmox-01", externalId: `private-${i}`, projectId: `prj-000${i}`,
+    project: { id: `prj-000${i}`, name: projects[i - 1].name },
+    data: { network: { vnet: `private-${i}`, name: "Private", status: "ACTIVE", dhcp: false, staticPool: true, cidr: "192.0.2.0/24", gateway: "192.0.2.1" } },
+  })),
 ]
 
 // Owner mapping for /admin/cloud-resource/user/{userId}.

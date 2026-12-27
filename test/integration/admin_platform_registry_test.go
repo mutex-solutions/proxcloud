@@ -403,8 +403,10 @@ func TestPlatformRegistry(t *testing.T) {
 	}
 	in := platformlife.RenderInput{ID: created.Data.ID, Name: "lab", Region: "lab", Registry: &platformlife.RenderRegistry{RegistryStatus: platformlife.RegistryStatus{Host: "registry.example.org", QuotaGiB: 20}}}
 	first := ""
+	var registeredKeys *platformlife.RegistrySecrets
 	for i, functions := range []bool{false, true} {
 		k := newKeys()
+		registeredKeys = k
 		id, err := h.PlatformRegister(ctx, platformlife.RegistryProviderBody(in, k, functions))
 		if err != nil || i > 0 && id != first {
 			t.Fatalf("registration %d: %q %v", i, id, err)
@@ -458,7 +460,8 @@ func TestPlatformRegistry(t *testing.T) {
 	}
 	// The row a Remove leaves still has the host, for the token service too: its own next install takes it again, another
 	// installation only once the row is gone, and hears so when it is saved.
-	if err := h.PlatformDisable(ctx, created.Data.ID); err != nil {
+	removed := &platformlife.Installation{ID: created.Data.ID, Spec: platformlife.Spec{Registry: &platformlife.RegistrySpec{Host: "registry.example.org"}}}
+	if _, err := h.PlatformDisable(ctx, removed, &platformlife.Secrets{SeedKubeconfig: &platformlife.SeedKubeconfig{}, Registry: registeredKeys}); err != nil {
 		t.Fatal(err)
 	}
 	other := body("pi-other", "registry.example.org")

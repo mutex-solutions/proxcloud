@@ -1,6 +1,6 @@
 // Sandboxes: isolated environments (gVisor) for running code, started in seconds and deleted at
 // their time limit. Backend: SANDBOX resources of a `sandbox` provider (docs/managed-sandbox.md §3).
-import { useMemo, useState } from "react"
+import { useContext, useMemo, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
@@ -28,7 +28,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { apiFetch, type CloudScope } from "@/lib/api"
 import { timeAgo } from "@/lib/format"
-import { useListLocation, useLocations, useProjectId, useProjectServices } from "@/lib/hooks"
+import { LocationContext, disabledSandboxProvider, useListLocation, useLocations, useProjectId, useProjectServices } from "@/lib/hooks"
 import type { CloudResource, SandboxExecResult, SandboxLimits, SandboxNetwork, SandboxTemplate } from "@/lib/types"
 import { ApiKeysTab } from "./SandboxApiKeys"
 import { TemplatesTab } from "./SandboxTemplates"
@@ -134,7 +134,10 @@ function useSandboxData(pid: string) {
   const locations = useLocations(pid)
   const services = useProjectServices(pid)
   const providers = (locations.data ?? []).filter((l) => l.provider === "sandbox")
-  const { scope, picker, search } = useProviderChoice(providers)
+  const { scope: selected, picker, search } = useProviderChoice(providers)
+  const at = useContext(LocationContext)?.current.location
+  const disabled = disabledSandboxProvider(services.data, at)
+  const scope = providers.some((p) => p.serviceId === selected?.serviceId) ? selected : undefined
   const svc = services.data?.find((s) => s.id === scope?.serviceId)
   const rowScope = (row: CloudResource | null) => {
     if (!search || !row?.serviceId) return scope
@@ -149,16 +152,17 @@ function useSandboxData(pid: string) {
     gpuModels: svc?.sandboxGpuModels ?? [],
     limits: (svc?.sandboxLimits ?? {}) as SandboxLimits,
     e2b: !!svc?.sandboxE2B,
-    showTemplates: !!svc?.sandboxE2B || (!!search && providers.some((p) => services.data?.some((s) => s.id === p.serviceId && s.sandboxE2B))),
+    disabledServiceId: !svc?.sandboxE2B ? disabled?.id : undefined,
+    showTemplates: !!disabled || !!svc?.sandboxE2B || (!!search && providers.some((p) => services.data?.some((s) => s.id === p.serviceId && s.sandboxE2B))),
   }
 }
 
 export default function SandboxesPage() {
   const pid = useProjectId()
   const qc = useQueryClient()
-  const { scope, picker, rowScope, rowLimits, retained, loading, templates, gpuModels, limits, e2b, showTemplates } = useSandboxData(pid)
+  const { scope, picker, rowScope, rowLimits, retained, loading, templates, gpuModels, limits, e2b, showTemplates, disabledServiceId } = useSandboxData(pid)
   const location = useListLocation(TYPE)
-  const canList = !!scope || !!location || !!retained || !!qc.getQueryData<Record<string, number>>(["locations", pid, "counts"])?.SANDBOX
+  const canList = !!scope || !!location || !!retained || !!disabledServiceId || !!qc.getQueryData<Record<string, number>>(["locations", pid, "counts"])?.SANDBOX
   const list = useQuery({
     queryKey: ["cloud", pid, TYPE, ...(location ? [location] : [])],
     queryFn: () => apiFetch<CloudResource[]>(`/project/${pid}/resource?type=${TYPE}${location}`, { method: "POST", cloud: scope }),
@@ -351,7 +355,7 @@ export default function SandboxesPage() {
               resourceType={TYPE}
               icon={Cpu}
               title="No sandboxes"
-              hint="Start one to run code in an isolated environment."
+              hint={scope ? "Start one to run code in an isolated environment." : undefined}
               action={scope && <Button onClick={() => setCreateOpen(true)}><Plus aria-hidden="true" /> New sandbox</Button>}
             />
           ) : (
@@ -360,7 +364,7 @@ export default function SandboxesPage() {
         </TabsContent>
         {showTemplates && (
           <TabsContent value="templates">
-            <TemplatesTab key={pid} pid={pid} scope={e2b ? scope : undefined} />
+            <TemplatesTab key={pid} pid={pid} scope={e2b ? scope : undefined} disabledServiceId={disabledServiceId} />
           </TabsContent>
         )}
         <TabsContent value="api-keys">

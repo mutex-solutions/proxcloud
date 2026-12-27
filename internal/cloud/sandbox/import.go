@@ -62,13 +62,16 @@ func ImportObjects(cfg Config, worker string, req ImportRequest) map[string]any 
 	}}
 }
 
+// ValidateImportPolicy checks the location's settings without looking up the worker.
+func (s *Service) ValidateImportPolicy() error { return s.importPolicy().Validate() }
+
 func (s *Service) ImportWorker(ctx context.Context) (string, error) {
-	if err := s.importPolicy().Validate(); err != nil {
+	if err := s.ValidateImportPolicy(); err != nil {
 		return "", badBuild("%s", err)
 	}
 	sec, err := s.api.GetSecretData(ctx, PrepullNamespace, "sandbox-import-worker")
 	if err != nil {
-		return "", fmt.Errorf("trusted import worker is unavailable")
+		return "", fmt.Errorf("trusted import worker is unavailable: %w", err)
 	}
 	image := strings.TrimSpace(string(sec["image"]))
 	repo, d, ok := strings.Cut(image, "@")

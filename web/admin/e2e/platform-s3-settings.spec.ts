@@ -93,6 +93,7 @@ test("the certificate source, the write-only token and the gateway certificate u
     mockPlatform.installations[0].status.objectStore = { tlsMode: "internal", tlsCa: "-----BEGIN CERTIFICATE-----\nPUBLIC\n-----END CERTIFICATE-----\n", tlsCaSum: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789" }
   })
   await navigate(page, "/dashboard")
+  await expect(form(page)).toHaveCount(0)
   await navigate(page, "/platform")
   await expect(form(page)).toBeVisible()
   await expect(form(page).getByRole("button", { name: "Download CA" })).toBeEnabled()
@@ -103,6 +104,7 @@ test("the certificate source, the write-only token and the gateway certificate u
     mockPlatform.installations[0].status = { phase: "draft" }
   })
   await navigate(page, "/dashboard")
+  await expect(form(page)).toHaveCount(0)
   await navigate(page, "/platform")
   await expect(form(page)).toBeVisible()
   const ui = form(page)

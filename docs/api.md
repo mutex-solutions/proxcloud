@@ -75,8 +75,11 @@ the level or to an account or organization route returns `403`. An expired or re
 
 ### Operator disk migrations
 
+For the console workflow, see the [Migration guide](../web/admin/src/docs/content/platform-admin/cloud/migration.md).
+
 The `x-admin-paths` extension in `/openapi.json` lists these operator routes separately from customer `paths`.
 `GET /api/v1/admin/migrations` lists copies, newest first. `GET /api/v1/admin/migrations/{id}` reads one. Both require `admin:service:read`.
+For a `ready` copy, the list adds `projectInactive: true` if its original project is inactive and `providerDisabled: true` if its provider is disabled. Neither changes the copy's revision. Re-enable the project or provider before Go live. Cancel remains available.
 All writes require `admin:service:manage` and `admin:project:update`. A successful write returns 202 with the record in `data`, or an array of results for Go live.
 
 `POST /api/v1/admin/migrations` takes `serviceId`, `projectId`, `node`, `storage` (target) and `disks`, an ordered array of 1–16 distinct volume IDs such as `files:import/system.qcow2`.
@@ -88,7 +91,7 @@ The project must be active and attached to an enabled provider. The record holds
 
 **Optional Linux repair.** Put the [repair CD](../images/migrate/CONTRACT.md) on the provider's `config.isoStorage` (default `local`). Set `config.migration.toolISO` to its file name and `config.migration.toolISOSHA256` to its 64-digit SHA-256 in hex. Do not replace that file while a job uses it. If the node's ISO listing has no `sha256`, mount the same ISO directory read-only on every API worker at `/var/lib/proxcloud/migration/<serviceId>/<node>/<store>` (use `shared` instead of `<node>` for shared storage). The worker checks the ISO before creating the VM and again before booting the CD. A bad digest at the first check puts the job in `attention` without allocating disks.
 
-With the ISO set, include `network` in the POST body. Supply a free fixed IPv4 `address`, `prefix` (1–30), `gateway` on the same subnet, and optionally `dns` (up to three IPv4 addresses) and `mac` (lowercase unicast). The job generates a MAC if omitted. It records the settings in `repair.network` for the final VM. This step does not reserve the address or attach a card.
+With the ISO set, include `network` in the POST body. Supply a free IPv4 `address` from the target network's static pool, `prefix` (1–30), `gateway` on the same subnet, and optionally `dns` (up to three IPv4 addresses) and `mac` (lowercase unicast). On /28 or larger subnets, the first nine host addresses are reserved. The job generates a MAC if omitted. It records the settings in `repair.network` for the final VM. This step does not reserve the address or attach a card.
 
 Between `copying` and `ready`, `repairing` boots only the CD with no network card. `repair.inspection` shows the system and network cards. Repair requires Linux, a clean file system, the first disk as boot disk and one card. Windows is not supported. The CD sets the disk driver and network, disables cloud-init and reports `repair.agent`: `installed`, `firstBoot` (needs the guest's package sources) or `absent`. The worker shuts down the VM and checks that all repair settings and the CD are gone before `ready`. The copied system does not boot during repair.
 
@@ -103,7 +106,9 @@ The worker allows five minutes for the CD to start, 40 minutes each for inspecti
 {"migrations":[{"id":"copy-id","revision":12,"projectId":"project-id","name":"web","flavorId":"small","networkId":"private","start":true}]}
 ```
 
-Use the original project, an active CPU flavor and a private network without DHCP. The first disk boots. The flavor sets CPU and memory, not disk size. The job reserves `address` for the new card and applies the project's default security group. It does not attach a public card. A file has no power state to check. Keep the original server off.
+Use the original project, an active CPU flavor and a private network on the same provider. In `GET /api/v1/admin/cloud-resource/project/{projectId}` (`admin:cloud_resource:read`), choose an active `NETWORK` with a static IPv4 pool. Without repair, check `data.network.staticPool` for the default subnet. After repair, check `staticPool` on the entry in `data.network.subnetDetails` that matches the guest's address, prefix and gateway. A zone with DHCP has no static pool, even if the subnet has no DHCP range and `dhcp` is `false`. Older rows may lack `staticPool` until the next network sync. Go live checks the network and address availability again.
+
+The first disk boots. The flavor sets CPU and memory, not disk size. The job reserves `address` for the new card and applies the project's default security group. It does not attach a public card. A file has no power state to check. Keep the original server off.
 
 After repair, Go live uses the MAC, address, prefix and gateway in `repair.network`. It returns 409 if the address is taken or outside the network's static pool, or if the prefix or gateway does not match. The copy stays `ready`. Without repair, Go live allocates a free address. Configure it in the guest yourself.
 
@@ -191,10 +196,16 @@ Both are left out when the provider lists several regions and this location is n
 
 ### Bucket usage
 
+A `BUCKET` create on a provider that is `DISABLED` answers `409`; what is there can be read and deleted.
+If the store changes during creation, the portal also returns `409` and does not record the bucket on the new store.
+Check the bucket list before trying again.
+
 The `data` of a `BUCKET` resource holds the last usage that was read (`sizeInBytes`, `sizeInGb`, `objectCount`, and
 `quotaBytes` with a quota) and, once one of them changed, `pastUsage`: up to 96 entries, oldest first and at most one a
 minute, each with the numbers before a change and `until`, the time the portal saw it. The charge uses it for minutes or
-hours it has not billed yet.
+hours it has not billed yet. For RustFS, `usageCountedAt` is the last `certified_at` the store reported for this bucket,
+in seconds since 1970 by the store's clock. The field is absent until the portal sees a count. Neither bucket creation nor
+a sync sets an estimated time. See [sizes after a restart](cloud-integration.md#sizes-after-a-restart-of-a-rustfs-store).
 
 ### Billing profile summary
 
@@ -730,7 +741,8 @@ does not answer. A project has at most 50 zones: past that `POST /api/v1/project
 
 **Connecting a domain at Cloudflare** (from v0.18.0). `POST /api/v1/project/{id}/cloud` with
 `{"type": "DNS_ZONE", "data": {"name": "example.org", "credentialId": "<id>"}}`, where `credentialId` is a
-[DNS token](#dns-tokens-of-a-project) of the project. The domain stays where it is and becomes a zone of the project, with the
+[DNS token](#dns-tokens-of-a-project) of the project with the `records` level. A certificates-only credential is refused (`400`)
+before the portal writes a test record. The domain stays where it is and becomes a zone of the project, with the
 same actions as any other. It goes to the project's provider of the kind `dns-hosted` when the request names no service. It needs
 `project:cloud_resource:api_access`; editing records afterwards needs `manage`, as always.
 
@@ -995,8 +1007,9 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
       and beside the count of `dns-lookup`. The console asks every ten seconds while a form is open and something is left to do.
     - An **item** is `id`, `kind` (`dns`, `cname`, `dns-credential`, `dns-token`, `certificate`), `title`, `message`, `values` (`{label, value}`, a
       record to copy), `state` (`READY`, `WAITING` for something, or `CONFLICT`: no waiting helps, take the name out) and `required` (`false`:
-      nothing waits for it). `dns-token`: a DNS token of the project proves the name, and `values`, where the site has a site zone, is the
-      CNAME record that would do it without the token. It is optional, also while `state` is `READY`.
+      nothing waits for it). `dns-token`: the order will use a DNS token of the project. Unless the last write check proved this exact
+      TXT name, the item is `WAITING` with `required: false` and the order can still try. Where the site has a site zone, `values` is
+      the optional CNAME record that would do it without the token, even when `state` is `READY`.
     - **A name is proved** in the first of these ways that is open. All of them are looked at again before each order, renewals too:
       1. A CNAME record at `_acme-challenge.<name>` that leads to the target in `values`. The target is the same at every call, and only for
          this project and this name. A record that leads anywhere else is named in `message` and not followed.
@@ -1056,25 +1069,32 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   - The chain and the key are stored as one blob encrypted with the portal's encryption key (AES-256-GCM, bound to
     the project and the certificate id). `POST` answers `503` on a portal whose encryption key is missing or
     shorter than 32 characters, and nothing is stored. A project's certificates are deleted with the project.
-- <a id="dns-tokens-of-a-project"></a>**DNS tokens** of a project: a token with which the portal may write records of a domain at Cloudflare.
-  Reading needs `project:cloud_resource:read`. Storing, changing, checking and deleting one needs
-  `project:cloud_resource:api_access`, not `manage`: the project then acts with somebody's credential at another
-  company. **No route returns the token.**
-  - `GET /api/v1/project/{id}/certificate-options`: `providers`, each with `id`, `name` and the `fields` of its form (today
-    `cloudflare` alone), and `authorities`, each with `id`, `name` and `public` (`false`: no client trusts its certificates).
-    Without `authorities` the site gets no certificates by itself.
-  - `GET /api/v1/project/{id}/dns-credentials`: a list of `id`, `name`, `provider`, `createdAt`, `checkedAt`, `problem`
-    (why Cloudflare refused the token at the last check, or at a write for a certificate; such a token is not used until it is
-    replaced or checked again), `pending` and `leftover` (below) and `zones`: every domain the token
-    **sees**, with `name`, `zoneId`, `nameServers`, `active` (Cloudflare serves the domain) and `editable` with `checkedAt`: a record
-    was **written there and removed again** with this token. Seeing a domain proves no right to change it. A write in a
-    connected zone, or in the site's, that Cloudflare refuses for want of the right ends it.
-  - `POST .../dns-credentials` with `name` (lowercase letters, digits, dashes, at most 32), `provider` and `token`. The
-    token is checked at Cloudflare before it is stored. `400` when Cloudflare refuses it or it sees no domain, and for a
-    Global API Key, which is never taken; `409` for a name the project has, past 10 tokens, and in a suspended project;
-    `502` when Cloudflare does not answer; `503` on a portal without an encryption key. The token needs *Zone, DNS, Edit*
-    and *Zone, Zone, Read*; make it for one domain.
-  - `PUT .../dns-credentials/{credId}` with `name`, `token` or both. After a new token nothing counts as proved.
+- <a id="dns-tokens-of-a-project"></a>**DNS credentials** of a project. Reading needs `project:cloud_resource:read`.
+  Storing, changing, checking and deleting one needs `project:cloud_resource:api_access`, not `manage`.
+  **No route returns credential values.** Cloudflare is the only [DNS provider](dns-providers.md) offered today.
+  - `GET /api/v1/project/{id}/certificate-options` returns `providers` and, if the site can get certificates,
+    `authorities` (`id`, `name`, `public`). Each provider has `id`, `name`, `levels` (`certificates` for TXT proofs,
+    `records` to connect a zone), `zones` (`list` or `named`), `writes`, `reach`, `proof`, `guide` (a link within the
+    provider guide), `wait`, `poll` and `ttl` in seconds, and `fields` describing the form. Each field has `name`,
+    `label`, `help`, `secret`, `optional`, `kind` (`line`, `text` or `choice`) and, where applicable, `choices`,
+    `max` (bytes) and `pattern`. Where available, `clusterAnnotation` is `proxcloud.io/lb-certificate` and
+    `clustersToUpdate` lists this project's cluster ids still on protocol 1. Those controllers do not forward the annotation.
+  - `GET /api/v1/project/{id}/dns-credentials`: a list of `id`, `name`, `provider`, `levels`, `createdAt`, `checkedAt`,
+    `problem` (a refused credential is not used until replaced or checked again), `pending`, `leftover` (below) and
+    `zones`. Each domain the key **sees** has `name`, `zoneId`, `nameServers`, `active` (the provider serves it) and
+    `editable` with `checkedAt`. When known, `provedFor` names the last TXT record where writing and removal succeeded.
+    This check does not prove permission to edit the whole zone.
+  - `POST .../dns-credentials` with `name` (lowercase letters, digits, dashes, at most 32), `provider` and `fields`,
+    an object of text values keyed by field name. For example, `{"name":"main","provider":"cloudflare","fields":{"token":"<API token>"}}`.
+    Saving reads all visible domains (`list`) or the one zone specified in the fields (`named`). It writes no test record.
+    `400` for missing, unknown or invalid fields, a refused key or no domain; `409` for a name already taken, past 10
+    credentials or in a suspended project; `502` for a failed read; `503` without a portal encryption key.
+    For Cloudflare use *Zone Read* and *DNS Edit* on one domain. The Global API Key is refused.
+  - `PUT .../dns-credentials/{credId}` with `name`, `fields` or both. A rename alone keeps the key. Send the full set
+    of fields to replace it. This repeats the read and clears old write checks. The provider cannot change.
+    Both POST and PUT still take a top-level `token` instead of `fields` for Cloudflare. Sending both is a `400`.
+    While portals of v0.18 still run beside new ones, send `token`: an older one ignores `fields`.
+    The request body limit is 8 KiB.
   - `POST .../dns-credentials/{credId}/check`: reads the domains again. With `{"name": "shop.example.org"}` (or
     `*.example.org`) it also writes a random TXT value at `_acme-challenge.<name>` and removes it; other values at that
     name stay. The answer is the token as in the list, with `check`: `{ok, zone, record, message}`. `ok` is `true` only
@@ -1090,10 +1110,13 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
     [maintenance job](jobs-scheduling.md#maintenance-jobs) does so every minute. A write whose answer was lost is looked
     for during five minutes. After five refusals, for example of a withdrawn token, the record moves to `leftover`. Such a
     record does no harm; delete it at Cloudflare.
-  - The token is stored encrypted like a certificate's key, bound to the project and the row, and deleted with the project. The
-    deletion first removes what is `pending` and waits for it, for a day at most; what is left then is in the API's log.
-    There is no MCP tool for DNS tokens: what is given to a tool stays in a conversation.
-  - The site has tokens of its own on the same routes below `/api/v1/admin` (`admin:service:manage`). No project sees them.
+  - The portal encrypts credentials and binds them to the project and the row. Cloudflare keeps its original token format.
+    For other providers the encrypted fields are also bound to the provider. Deleting a project removes its credentials
+    after cleaning up `pending` records. Cleanup waits at most a day and logs any records left behind.
+  - The MCP tools `list_dns_providers` and `list_dns_credentials` use the two GET routes with `?view=summary`.
+    They list provider capabilities and project credential ids, names, providers, levels and domains. Neither accepts a key.
+  - The site has credentials of its own on the same routes below `/api/v1/admin` (`admin:service:manage`). Only providers
+    with the `records` level can open the site zone. No project sees the site's credentials.
 - **`REPLACE_APPLIANCES`** (a pair only; `409` on a single VM, while it is still being created, or while a replace
   runs): answers the row with `replacing` set and rebuilds the appliances one at a time, the standby first. A
   delete answers `409` while it runs. Refused while the project is suspended, like any change.
@@ -1856,6 +1879,9 @@ provider has no such key, or no longer, the same requests take the figure out of
 holds. From chart 0.7.0 on a changed figure makes a new backup object, which takes one full backup
 ([managed-dbaas.md](managed-dbaas.md#a-mariadb-database-from-chart-070)).
 
+If a run changes the backup settings while `PUT /api/v1/admin/service/{id}` saves a database provider, an unrelated
+edit keeps the run's settings. A conflicting backup edit returns `409`. Read the provider again before saving.
+
 From v0.18.0 `{"action": "UPDATE_SYSTEM_IMAGE"}` moves a PostgreSQL database made on Debian 11 to the image on Debian 13, same
 major version, in place. It takes no `data` and answers `{"result": "UPDATING"}`. It first looks into every logical database,
 which can take 30 seconds. The row has `database.system_image_update: true` while the action is for this database, and
@@ -2051,8 +2077,12 @@ before its first call) next to the portal's own (`protocol`), and the cluster's 
 `balancer` its status, appliances, each Service's address and state, and the listeners with their protocol; absent
 before the first Service). A `controllerProtocol` below `protocol` is the controller of an earlier release: it gets
 no UDP port served and none of its annotations but `proxcloud.io/lb-proxy-protocol` read, until the cluster is moved
-to the provider's chart. `certificates` (absent without one) are the certificates the cluster's Services end TLS
-with: `id` is what a listener's `certificates` names, `secret` the Secret as `namespace/name`, then `subject`,
+to the provider's chart. `balancer.cluster.projectCerts` maps each project certificate id on the desired listeners to its Services as
+`namespace/name`. Each `balancer.appliances[].tlsBindings` maps `ServiceUID:port` to the TLS file names that appliance
+last confirmed. Only project certificates include `ids` and `service`. Secret bindings contain only `files`.
+`pendingProjectCerts` lists additional Services by certificate id when a reload has no reply.
+Neither confirmed nor pending certificates can be deleted while an appliance may still serve them. `certificates` lists certificates from Secrets only:
+`id` is what a listener's `certificates` names, `secret` the Secret as `namespace/name`, then `subject`,
 `dnsNames`, `notBefore`, `notAfter` and the public `fingerprint`; never a key. `data` is `null` when the cluster has no
 controller, or when it is a cluster of another Kubernetes provider. The tenant has the same as the cluster action
 `GET_LOAD_BALANCER` on `POST /api/v1/project/{pid}/cloud/{id}/action` (`{"result": ...}`, `null` without a
@@ -2296,7 +2326,8 @@ service. If none qualifies, the provider uses the first region by name.
 the services cluster runs CAPMOX `v0.9.2-pc.5` or later; the installer does ([GPU node groups](managed-k8s.md#gpu-node-groups)). The body is `{}`, or
 `{"proxmoxServiceId": "<id>"}` for a provider that has to have its nodes on that Proxmox provider. The answer is `{"id": …, "gpuNodeGroups": true}`, or
 `false` where an operator saved that before: it stays. `400` for another kind of provider and for one without a `cluster` block, `409` for
-the provider of a managed-services installation, whose runs write the key, and for one on another Proxmox provider.
+the provider of a managed-services installation, whose runs write the key, and for one on another Proxmox provider. A provider marked
+`config.platformReplaced` is not the installation's any more: the call writes the key there as on a provider made by hand.
 
 `PUT /api/v1/admin/service/{id}` always keeps `config.notOffered`, even if the request sends an old list. Use [New resources](#new-resources) to change it.
 Omitting `config.nvidiaDriver` or `config.cluster.gpuNodeGroups` keeps the latest value, including concurrent changes. `400` for a `config.nvidiaDriver.geforce` that is neither `true` nor `false`.
@@ -3166,7 +3197,15 @@ are several, `errors.details.problems`.
   store, and an apply whose settings no longer enable a recorded pair; `409 registry_preserved`, with the names of the
   functions that run its images, a Remove while a container registry is recorded);
   recorded on the run (`deleteData`) and as a change line in the audit entry. It changes nothing for an apply whose
-  settings keep the store pair enabled; a Remove with the approval deletes the data.
+  settings keep the store pair enabled; a Remove with the approval deletes the data. An apply that switches the stores
+  off sets their provider `DISABLED` first. What was deleted is no longer billed
+  ([managed-services.md](managed-services.md#what-a-remove-ends)). While a run holds the provider disabled,
+  `PUT /api/v1/admin/service/{id}` refuses a change to the connection (endpoint, registry host, region or secret).
+  A store or registry cannot be switched back on (`409`). Once `config.platformDataGoneAt` is set, only a new install
+  can bring that provider back. A provider marked `config.platformReplaced` belongs to the operator: runs leave it alone,
+  it is at the Proxmox provider that its own `proxmoxServiceId` names, and `config.cluster.gpuNodeGroups` is what the operator saves.
+  Both marks are read only. The first Remove disables the sandbox provider wherever it points. If you switch it on
+  afterwards, repeating the Remove leaves it on.
   `part: "seed"` makes the apply the first of the two actions of an upgrade that replaces machines (the plan's
   `parts`): its run has the stages `validate` to `seed-platform` only, ends succeeded with `status.targetBom` still
   set, and has `part: "seed"`. Any other value, and `seed` on an apply that is no such upgrade, is `400 bad_part`.
@@ -3196,6 +3235,12 @@ are several, `errors.details.problems`.
   then fails `workload_api_unreachable`. A remove started again after an
   earlier one finished the cluster part and deleted the seed VM needs no
   confirmation.
+- `POST /installations/{id}/removed-provider/{serviceId}` (`service:manage`): resolve a disabled managed store or registry
+  after an earlier Remove erased its keys. `{"confirm":"end billing for {serviceId}"}` confirms the data is gone,
+  archives that provider's rows and ends charges now. `{"confirm":"keep {serviceId}"}` keeps its data billed and marks
+  it as the operator's. Substitute the provider id in both places. Returns `200` with `serviceId`; `400` for another
+  phrase, `404` for an unknown installation or a provider it does not own, `409` unless the installation is `removed`
+  and the provider is a disabled store or registry not yet marked gone. This does not contact or delete a store.
 - `GET /installations/{id}/runs[/{runId}]`: the newest runs, or one, with
   their stages (`state`, `retries`, `refused`, `deadline`, `items`, `code`,
   `message`, `receipt`). A run whose job ran out of attempts reads `failed` with code

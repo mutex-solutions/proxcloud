@@ -60,6 +60,12 @@ type lbAppliance struct {
 	// serve HAProxyHash. The hash names a certificate by its content, and content that came back (A, then B, then A
 	// again) has the hash of a read from before B. A certificate from before generations is not in it.
 	CertGenerations map[string]int `json:"certGenerations,omitempty"`
+	// TLSBindings records the last confirmed files by Service UID and port.
+	// The cluster's desired listeners can change before either reload succeeds.
+	TLSBindings map[string]lbClusterBinding `json:"tlsBindings,omitempty"`
+	// A reload can succeed without a reply. Protect every possible new user
+	// until a reload is confirmed, but never use these ids as a TLS fallback.
+	PendingProjectCerts map[string][]string `json:"pendingProjectCerts,omitempty"`
 	// LVSHash: the UDP listeners' files (pve.LVSHash). Empty on a pair that never had a UDP listener, whose
 	// appliances hold nothing of them.
 	LVSHash  string `json:"lvsHash,omitempty"`
@@ -801,7 +807,18 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 	// that holds its push is waited for one window and no longer (hold), and one that is down, gone, or whose
 	// keepalived is stopped holds no address, so the new one is pushed and takes over.
 	var untoldBy *lbAppliance
+	type target struct {
+		hash     string
+		bindings map[string]lbClusterBinding
+	}
+	plans := map[*lbAppliance]target{}
 	for _, a := range order {
+		config, bindings := lbClusterBindings(lb, a, haproxy)
+		configHash := hhash
+		if config != haproxy {
+			configHash = lbHash(config)
+		}
+		plans[a] = target{configHash, bindings}
 		vmid, _ := strconv.Atoi(a.ServerID)
 		st, known := seen[a]
 		// behind: an appliance before this one holds a push, and the window is open: this one takes no change now.
@@ -897,7 +914,8 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 		// A config an appliance refused goes to no other one in this pass: the standby comes first (lbPushOrder), so
 		// what HAProxy does not take there never reaches the appliance that holds the address. One that does not
 		// serve at all has nothing to lose and is pushed.
-		pushHAProxy := (hhash != a.HAProxyHash && refused == nil && !behind) || reloadHAProxy
+		// After a lost reply even a return to the recorded hash needs a confirmed reload.
+		pushHAProxy := ((configHash != a.HAProxyHash || len(a.PendingProjectCerts) != 0) && refused == nil && !behind) || reloadHAProxy
 		// The UDP listeners: their firewall rules are in, and a member change reloads this service alone.
 		// stray: the appliance holds an LVS config the row records nothing of (a push whose answer was lost, and the
 		// listener gone before the next pass). It would keep forwarding on with nothing looking after its table.
@@ -924,19 +942,26 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 				return err
 			}
 		}
+		if pushHAProxy && a.recordPendingCerts(bindings) {
+			// Persist before sending the config: the next pass can replace the
+			// desired listeners even if this process never sees the reply.
+			if err := h.lbSave(ctx, cr, lb); err != nil {
+				return err
+			}
+		}
 		var wrote int
 		var herr, uerr error
 		var both sync.WaitGroup
 		switch {
 		case !pushHAProxy:
 		case a.HAProxyHash == "":
-			if wrote, herr = ps.PushPairHAProxy(ctx, a.Node, vmid, haproxy, certs...); herr != nil {
+			if wrote, herr = ps.PushPairHAProxy(ctx, a.Node, vmid, config, certs...); herr != nil {
 				udp = ""
 			}
 		default:
 			both.Go(func() {
 				defer lbRecover("HAProxy push", lb.ID, &herr)
-				wrote, herr = ps.PushPairHAProxy(ctx, a.Node, vmid, haproxy, certs...)
+				wrote, herr = ps.PushPairHAProxy(ctx, a.Node, vmid, config, certs...)
 			})
 		}
 		switch udp {
@@ -959,7 +984,10 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			}
 			switch {
 			case herr == nil:
-				a.HAProxyHash = hhash
+				a.HAProxyHash = configHash
+				if lb.Cluster != nil {
+					a.TLSBindings, a.PendingProjectCerts = plans[a].bindings, nil
+				}
 				taken(a, "haproxy")
 				if reloadHAProxy {
 					started[a] = strings.TrimPrefix(started[a]+" and HAProxy", " and ")
@@ -1043,9 +1071,9 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 		if vip == "" { // a cluster's pair before its first Service, or after its last: the master holds the placeholder
 			a.HoldsVIP = st.State == "MASTER"
 		}
-		// current: the appliance has every file of this pass. One that is not whole asked nothing of keepalived's, and
-		// needs not: an address that comes or goes is in HAProxy's or the UDP service's too.
-		current := a.HAProxyHash == hhash && a.LVSHash == lvsWant(a) && (pn == nil || !whole || keepalivedCurrent[a])
+		// otherCurrent: the appliance has the UDP and keepalived files of this pass. A pass that is not whole
+		// needs no keepalived check: a change of address also changes HAProxy or the UDP service.
+		otherCurrent := a.LVSHash == lvsWant(a) && (pn == nil || !whole || keepalivedCurrent[a]) && !(a.LVSHash != "" && lvs != "" && st.LVSDiffers)
 		switch {
 		case !st.HAProxy:
 			a.State, a.Reason = lbAppDown, "HAProxy is not running"
@@ -1059,7 +1087,13 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			a.State, a.Reason = lbAppDown, "keepalived is "+strings.ToLower(st.State)
 		case a.LVSHash != "" && lvs != "" && !st.LVS:
 			a.State, a.Reason = lbAppDown, "its UDP listeners are not served"
-		case !current || (a.LVSHash != "" && lvs != "" && st.LVSDiffers):
+		case whole && lb.CertsHeld && len(a.PendingProjectCerts) == 0 && otherCurrent && a.HAProxyHash != hhash && a.HAProxyHash == plans[a].hash:
+			// This appliance took the entire change except the held TLS bindings.
+			// Do not claim the desired hash or generation for those listeners.
+			a.State, a.Reason = lbAppUp, lbWaitsPrefix+"a certificate of the load balancer keeps it back"
+			a.TLSBindings = plans[a].bindings
+			lb.Cluster.heldApplied = lb.Cluster.heldApplied || a.HoldsVIP
+		case a.HAProxyHash != hhash || len(a.PendingProjectCerts) != 0 || !otherCurrent:
 			// It serves the config its row records and has a change still to take: that is an appliance in order,
 			// and the row says what waits and why. It read "down" until v0.11.1-rc.2, and a pair whose two
 			// appliances both waited read DOWN "No appliance answers" while it served (drill R2b-1). A UDP table
@@ -1081,6 +1115,9 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 		default:
 			if a.State, a.Reason = lbAppUp, ""; whole {
 				a.CertGenerations = lb.certGens
+				if lb.Cluster != nil { // different ids can have the same file and need no reload
+					a.TLSBindings = plans[a].bindings
+				}
 			}
 		}
 		if what := started[a]; what != "" && a.State != lbAppUp {

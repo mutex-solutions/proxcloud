@@ -204,11 +204,13 @@ func (h *Handler) projectServices(w http.ResponseWriter, r *http.Request) {
 		if h.fnBillingExternal { // functions are offered nowhere (functionsOffered): the menu entry hides with the routes
 			delete(dto, "functions")
 		}
-		if es.IsKamaji() {
-			// Existing clusters still have a location when the provider no longer offers new ones.
+		// Clusters and sandbox templates keep their location after a provider stops taking new work.
+		if es.IsKamaji() || (es.IsSandbox() && es.IsDisabled()) {
 			if at, err := h.esSvc.LocationOf(r.Context(), es); err == nil && at != "" {
 				dto["location"] = at
 			}
+		}
+		if es.IsKamaji() {
 			dto["kubernetesBlockVolumes"] = h.projectBlockVolumes(r.Context(), p, es)
 			dto["kubernetesHA"] = h.kamajiHA(r.Context(), es)
 		}

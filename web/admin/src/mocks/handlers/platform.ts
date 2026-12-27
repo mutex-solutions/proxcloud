@@ -698,6 +698,13 @@ if (preset && !["disabled", "onenode", "onechart", "sandboxes", "nosandboxes", "
   }
 }
 
+on("GET /admin/sandbox/templates", () => ({ data: {
+  base: { image: "release-base", cpu: 1, memoryGiB: 1 },
+  node: { image: "release-node", cpu: 1, memoryGiB: 2 },
+  browser: { image: "release-browser", cpu: 1, memoryGiB: 2, user: "user", workdir: "/home/user" },
+  "code-interpreter-v1": { image: "release-interpreter", cpu: 2, memoryGiB: 2, startCmd: "start", readyCmd: "ready", startAsRoot: true },
+} }))
+
 // The release gates of the platform's sandbox provider (internal/cloud/syncjob/sandboxgate.go), read-only. The first
 // check finds the sandbox machine still tainted (no sync has fenced it); every later one finds all four holding.
 let gateChecks = 0

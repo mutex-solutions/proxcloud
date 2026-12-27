@@ -16,7 +16,7 @@ import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import { LocationContext } from "@/lib/hooks"
 import { fmtBytes, timeAgo } from "@/lib/format"
 import type { ProjectSandboxTemplate, SandboxTemplateCapabilities } from "@/lib/types"
-import { SandboxTemplateImport } from "./SandboxTemplateImport"
+import { SandboxTemplateImport, legacyImportReason } from "./SandboxTemplateImport"
 import { SandboxTemplateAliases } from "./SandboxTemplateAliases"
 import { SandboxTemplatePrepare } from "./SandboxTemplatePrepare"
 import { SandboxTemplateBuildDialog } from "./SandboxTemplateBuildDialog"
@@ -31,13 +31,31 @@ async function copy(value: string) {
 type TemplateAction = { type: "builds" | "aliases" | "prepare" | "build"; template: ProjectSandboxTemplate }
 const templateBusy = (template: ProjectSandboxTemplate) => activeBuild(template.status) || template.builds.some((build) => activeBuild(build.status))
 
+// Several actions can share one missing prerequisite. Keep the labels, say the reason once.
+function TemplateReasons({ caps }: { caps: SandboxTemplateCapabilities }) {
+  const reasons = new Map<string, string[]>()
+  for (const [action, message] of [
+    ["Build", caps.buildEnabled === false && caps.buildReason?.message],
+    ["Import", (!caps.importEnabled || caps.trustedWorkerAvailable === false) && (caps.importReason?.message ?? legacyImportReason)],
+    ["Snapshot", caps.snapshotCaptureEnabled === false && caps.snapshotCaptureReason?.message],
+  ] as const) {
+    if (message) reasons.set(message, [...(reasons.get(message) ?? []), action])
+  }
+  return Array.from(reasons, ([message, actions]) => (
+    <p key={message} role="status" className="max-w-2xl text-sm text-muted-foreground">
+      <span className="font-medium text-foreground">{actions.join(", ")}: </span>{message}
+    </p>
+  ))
+}
+
 // Key all local state by project too: no open dialogs, pending form state or credentials
 // may carry across a project switch, even when this tab is used outside SandboxesPage.
 // scope is the location an import goes to; what is done with a template runs on the template's own.
-type Props = { pid: string; scope?: CloudScope }
+type Props = { pid: string; scope?: CloudScope; disabledServiceId?: string }
 export function TemplatesTab(props: Props) { return <ProjectTemplates key={props.pid} {...props} /> }
 
-function ProjectTemplates({ pid, scope }: Props) {
+function ProjectTemplates({ pid, scope, disabledServiceId }: Props) {
+  const serviceId = scope?.serviceId ?? disabledServiceId
   const qc = useQueryClient()
   const mounted = useRef(true)
   const deniedRef = useRef(false)
@@ -52,12 +70,14 @@ function ProjectTemplates({ pid, scope }: Props) {
     refetchInterval: (query) => !templateAccessDenied(query.state.error) && query.state.data?.some((template) => templateBusy(template)) ? 5000 : false,
   })
   const [action, setAction] = useState<TemplateAction | null>(null)
-  const own = search && (action?.type === "prepare" || action?.type === "build") && action.template.serviceId
+  // Two attached providers can share a location. A retained row still uses its own provider.
+  const own = (action?.type === "prepare" || action?.type === "build") && action.template.serviceId
+  const target = own || serviceId
   const capabilities = useQuery({
-    queryKey: ["sandbox-template-capabilities", pid, ...(search ? [own || scope?.serviceId, search] : [])],
+    queryKey: ["sandbox-template-capabilities", pid, target, search],
     queryFn: () => apiFetch<SandboxTemplateCapabilities>(sandboxTemplatePath(pid, "capabilities"),
-      own && own !== scope?.serviceId ? { headers: { "x-service-id": own } } : { cloud: scope }),
-    enabled: !!pid && !accessRevoked && (!search || !!scope || !!own),
+      target && target !== scope?.serviceId ? { headers: { "x-service-id": target } } : { cloud: scope }),
+    enabled: !!pid && !accessRevoked && (!search || !!target),
     retry: (attempt, error) => !templateAccessDenied(error) && attempt < 1,
   })
   const opener = useRef<HTMLButtonElement | null>(null)
@@ -109,7 +129,7 @@ function ProjectTemplates({ pid, scope }: Props) {
   })
   const { isPending: deleting, reset: resetDelete } = del
   const caps = capabilities.isError || permissionDenied ? undefined : capabilities.data
-  const canImport = (!search || (!!scope && (!own || own === scope.serviceId))) && !!caps?.importEnabled && caps.trustedWorkerAvailable !== false
+  const canImport = !!scope && (!own || own === scope.serviceId) && !!caps?.importEnabled && caps.trustedWorkerAvailable !== false
   const selected = !permissionDenied && action && (list.data?.find((template) => template.id === action.template.id) ?? action.template)
   const columns = useMemo<ColumnDef<ProjectSandboxTemplate, any>[]>(() => [
     {
@@ -134,7 +154,7 @@ function ProjectTemplates({ pid, scope }: Props) {
         const template = row.original
         const busy = templateBusy(template)
         // Other providers load their own build settings when the action is opened.
-        const otherProvider = search && template.serviceId && template.serviceId !== scope?.serviceId
+        const otherProvider = template.serviceId && template.serviceId !== serviceId
         const triggerId = `sandbox-template-actions-${encodeURIComponent(pid)}-${encodeURIComponent(template.id)}`
         const selectAction = (type: TemplateAction["type"]) => { actionOpenerId.current = triggerId; setAction({ type, template }) }
         return <div className="flex justify-end"><DropdownMenu>
@@ -143,7 +163,7 @@ function ProjectTemplates({ pid, scope }: Props) {
             <DropdownMenuItem onSelect={() => selectAction("builds")}><ScrollText aria-hidden="true" /> Builds and logs</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => selectAction("aliases")} disabled={busy}><Tags aria-hidden="true" /> Manage aliases</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => selectAction("prepare")}><Zap aria-hidden="true" /> Prepare</DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => selectAction("build")} disabled={(!caps && !otherProvider) || !template.ready || busy}><Hammer aria-hidden="true" /> New build</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => selectAction("build")} disabled={(!otherProvider && (!caps || caps.buildEnabled === false)) || !template.ready || busy}><Hammer aria-hidden="true" /> New build</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => void copy(template.name)}><Copy aria-hidden="true" /> Copy name</DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem variant="destructive" disabled={deleting} onSelect={() => { actionOpenerId.current = triggerId; resetDelete(); setToDelete(template) }}><Trash2 aria-hidden="true" /> Delete</DropdownMenuItem>
@@ -151,7 +171,7 @@ function ProjectTemplates({ pid, scope }: Props) {
         </DropdownMenu></div>
       },
     },
-  ], [caps, deleting, resetDelete, rememberOpener, setAction, setToDelete, pid, search, scope?.serviceId])
+  ], [caps, deleting, resetDelete, rememberOpener, setAction, setToDelete, pid, serviceId])
   const importButton = <Button onFocus={rememberOpener} onClick={(event) => { actionOpenerId.current = null; opener.current = event.currentTarget; setImportOpen(true) }} disabled={!canImport}><Import aria-hidden="true" /> Import image digest</Button>
 
   if (permissionDenied) return <p className="text-sm text-destructive-text" role="alert">Project cloud resource management permission required. Template details and controls are no longer available. Reload after your access has been restored.</p>
@@ -164,9 +184,10 @@ function ProjectTemplates({ pid, scope }: Props) {
       </div>
       {capabilities.isLoading ? <p className="text-xs text-muted-foreground" role="status">Loading location capabilities…</p>
         : capabilities.error ? <p className="text-sm text-destructive-text" role="alert">Location capabilities are unavailable. Import and new builds are disabled; existing details remain accessible. <Button variant="outline" size="sm" onClick={() => void capabilities.refetch()}>Retry capabilities</Button></p>
-          : !canImport ? <p className="text-xs text-muted-foreground" role="status">{search && !scope ? "Choose a provider that supports E2B to import an image." : "Digest import is disabled or its trusted worker is unavailable at this location."}</p> : null}
+          : search && !serviceId ? <p className="text-xs text-muted-foreground" role="status">Choose a provider that supports E2B to import an image.</p>
+            : caps && (!own || own === serviceId) ? <TemplateReasons caps={caps} /> : null}
       {list.data?.some((template) => templateBusy(template)) && <p className="text-xs text-muted-foreground">Templates with active builds are busy. Alias changes and new builds are disabled until the active operation finishes.</p>}
-      {list.data && list.data.length === 0 ? <EmptyState icon={Layers} title="No templates yet" hint="Import an immutable image digest here, or build a template with the E2B SDK or CLI." action={importButton} />
+      {list.data && list.data.length === 0 ? <EmptyState icon={Layers} title="No templates yet" hint={caps && caps.buildEnabled !== false ? "Build a template with the E2B SDK or CLI." : undefined} action={canImport && importButton} />
         : <DataTable columns={columns} data={list.data ?? []} isLoading={list.isLoading} error={list.error as Error | null} />}
       {importOpen && caps && <SandboxTemplateImport pid={pid} scope={scope} capabilities={caps} onClose={closeImport} onCloseAutoFocus={restoreFocus} onImported={invalidate} />}
       {selected && action?.type === "builds" && <SandboxTemplateBuildsDialog key={selected.id} pid={pid} template={selected} onClose={closeAction} onCloseAutoFocus={restoreFocus} onAccessDenied={revokeAccess} />}
