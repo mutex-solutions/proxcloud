@@ -303,6 +303,12 @@ func (h *Handler) resourceTypes(w http.ResponseWriter, r *http.Request) {
 				regions = map[string]any{r: map[string]any{}}
 			}
 		}
+		// A managed provider can be the project's only way back to its rows at this location.
+		retained := at != "" && len(byService[es.ID]) > 0
+		if retained && len(regions) == 0 {
+			regions = map[string]any{p.ServiceRegion(es.ID): nil}
+			services = nil // a removed region offers nothing
+		}
 		for regionName, rcfgAny := range regions {
 			rcfg, _ := rcfgAny.(map[string]any)
 			seen := map[string]bool{}
@@ -319,7 +325,7 @@ func (h *Handler) resourceTypes(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-			if len(types) == 0 && !es.IsProxmox() {
+			if len(types) == 0 && !es.IsProxmox() && !retained {
 				continue
 			}
 			labelRegion := regionName

@@ -374,6 +374,7 @@ func TestStagingInvalidInputs(t *testing.T) {
 		{Source: nextCopy.Source, Storage: "data", Slot: "virtio0", Bytes: 4 << 30},
 		{Source: nextCopy.Source, Storage: "data", Slot: "boot", Bytes: 4 << 30},
 		{Source: nextCopy.Source, Storage: "data", Slot: "virtio1"},
+		{Source: nextCopy.Source, Storage: "data", Slot: "virtio1", Bytes: 4 << 30, EFI: true},
 		{Source: nextCopy.Source, Storage: "data", Slot: "virtio1", Bytes: 1<<63 - 1},
 	} {
 		if err := f.CopyDisk(ctx, d, 10); err == nil || f.saved.Task.Result != "ok" {
@@ -475,6 +476,40 @@ func TestStagingRecheckAfterIntent(t *testing.T) {
 			}
 			if err == nil || f.saved.Task.Action != action || len(f.writes) != 0 {
 				t.Fatalf("stale write: %v, %v", f.writes, err)
+			}
+		})
+	}
+}
+
+func TestStagingToolGuards(t *testing.T) {
+	for _, key := range []string{"net1", "hostpci0", "usb0", "args", "agent", "vga", "memory", "cores", "boot", "ide2", "virtio0", "bios", "efidisk0"} {
+		t.Run(key, func(t *testing.T) {
+			f := newStage(t)
+			if err := f.BootTools(t.Context(), stageISO, ""); err != nil {
+				t.Fatal(err)
+			}
+			f.cfg[key] = "changed"
+			if f.CheckTools(t.Context(), stageISO) == nil || f.FinishTools(t.Context(), false) == nil || len(f.writes) != 2 {
+				t.Fatal("accepted changed tool boot", f.writes)
+			}
+		})
+	}
+	for _, action := range []string{"tool-stop", "tool-remove"} {
+		t.Run(action, func(t *testing.T) {
+			f := newStage(t)
+			if err := f.BootTools(t.Context(), stageISO, ""); err != nil {
+				t.Fatal(err)
+			}
+			if action == "tool-remove" {
+				f.powerState = "stopped"
+			}
+			f.Save = func(_ context.Context, v StagedVM) error {
+				f.saved = v
+				f.pool = "pc-other"
+				return nil
+			}
+			if f.FinishTools(t.Context(), false) == nil || f.saved.Task.Action != action || len(f.writes) != 2 {
+				t.Fatal("changed the wrong VM", f.writes)
 			}
 		})
 	}

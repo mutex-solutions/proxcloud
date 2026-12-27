@@ -16,6 +16,9 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea"
 import { apiFetch } from "@/lib/api"
 import { useAdminGet } from "@/lib/hooks"
+import { cidr4 } from "@/pages/platform/model"
+import type { CloudProvider } from "@/pages/system/CloudProvidersPage"
+import { saveProvider } from "@/pages/system/proxmoxForm"
 import { CopyBlock, ErrorNote, LINK, StepCard } from "./common"
 import { errMsg, readProvider, useClusterInfo, useInvalidateSetup, type SetupStep } from "./shared"
 
@@ -38,7 +41,43 @@ function ProviderGate({ serviceId, q, children }: { serviceId: string; q: Return
 
 type Kind = "simple" | "vlan" | "evpn"
 
-export function NetworkStep({ step, serviceId, seedUrl }: { step?: SetupStep; serviceId: string; seedUrl: string }) {
+// Match the server's defaults for older EVPN zones, including those called "overlay".
+const evpnASN = (z?: Doc) => z && (!z.kind || z.kind === "evpn" || z.kind === "overlay") ? Number(z.asn) || 65000 : undefined
+
+function networkDefaults(peers?: CloudProvider[]) {
+  // Without the list, keep saved values but do not guess which ranges are free.
+  if (!peers) return { pool: "", vlanMin: "", vlanMax: "", asn: "" }
+  // The original cluster may finish Network last. Reserve its defaults until it has its own range and zone.
+  const pools = peers.map((p) => cidr4(String(p.config?.network?.cidrPool || (p.additionalCluster ? "" : "10.100.0.0/16"))))
+  let pool = ""
+  for (let i = 0; i < 256; i++) {
+    const candidate = `10.${(100 + i) % 256}.0.0/16`
+    const range = cidr4(candidate)!
+    if (!pools.some((p) => p && p.first <= range.last && range.first <= p.last)) {
+      pool = candidate
+      break
+    }
+  }
+  let lastTag = 0, lastASN = 0
+  for (const peer of peers) {
+    const network = peer.config?.network
+    if (!peer.additionalCluster && !network?.zones?.[network.defaultZone]) {
+      lastTag = Math.max(lastTag, 199)
+      lastASN = Math.max(lastASN, 65000)
+    }
+    for (const z of Object.values<Doc>(network?.zones ?? {})) {
+      if (z?.kind === "vlan") lastTag = Math.max(lastTag, Number(z.vlanMax) || 0)
+      else lastASN = Math.max(lastASN, evpnASN(z) ?? 0)
+    }
+  }
+  const first = lastTag ? lastTag + 1 : 100
+  return {
+    pool, vlanMin: first <= 4094 ? first : "", vlanMax: first <= 4094 ? Math.min(first + 99, 4094) : "",
+    asn: lastASN ? lastASN + 1 : 65000,
+  }
+}
+
+export function NetworkStep({ step, serviceId, seedUrl, peers }: { step?: SetupStep; serviceId: string; seedUrl: string; peers?: CloudProvider[] }) {
   const q = useStoredProvider(serviceId)
   const cfg: Doc = q.data?.config ?? {}
   return (
@@ -50,14 +89,15 @@ export function NetworkStep({ step, serviceId, seedUrl }: { step?: SetupStep; se
     >
       <ProviderGate serviceId={serviceId} q={q}>
         {/* Each form remounts only when the block it edits changes, so saving one keeps the other's unsaved edits. */}
-        <NetworkForm key={`network-${JSON.stringify(cfg.network ?? {})}`} serviceId={serviceId} cfg={cfg} />
+        <NetworkForm key={`network-${JSON.stringify(cfg.network ?? {})}`} serviceId={serviceId} cfg={cfg} peers={peers} />
         <SeedsForm key={`seeds-${JSON.stringify(cfg.metadata ?? {})}`} serviceId={serviceId} cfg={cfg} seedUrl={seedUrl} />
       </ProviderGate>
     </StepCard>
   )
 }
 
-function NetworkForm({ serviceId, cfg }: { serviceId: string; cfg: Doc }) {
+function NetworkForm({ serviceId, cfg, peers: others }: { serviceId: string; cfg: Doc; peers?: CloudProvider[] }) {
+  const [defaults] = useState(() => networkDefaults(others))
   const invalidate = useInvalidateSetup()
   const cluster = useClusterInfo(serviceId)
   const stored: Doc = cfg.network ?? {}
@@ -74,11 +114,13 @@ function NetworkForm({ serviceId, cfg }: { serviceId: string; cfg: Doc }) {
   const [kind, setKind] = useState<Kind>(storedZone.kind === "vlan" || storedZone.kind === "simple" ? storedZone.kind : "evpn")
   const [zoneId, setZoneId] = useState<string>(stored.defaultZone || "overlay")
   const [bridge, setBridge] = useState<string>(storedZone.bridge ?? "")
-  const [vlanMin, setVlanMin] = useState<string>(String(storedZone.vlanMin ?? 100))
-  const [vlanMax, setVlanMax] = useState<string>(String(storedZone.vlanMax ?? 199))
+  const [editedASN, setAsn] = useState<string | null>(null)
+  const asn = editedASN ?? String(evpnASN(stored.zones?.[zoneId.trim()]) ?? defaults.asn)
+  const [vlanMin, setVlanMin] = useState<string>(String(storedZone.vlanMin ?? defaults.vlanMin))
+  const [vlanMax, setVlanMax] = useState<string>(String(storedZone.vlanMax ?? defaults.vlanMax))
   const [peers, setPeers] = useState<string | null>(storedZone.peers ? storedZone.peers.join(", ") : null)
   const [exitNodes, setExitNodes] = useState<string[]>(storedZone.exitNodes ?? [])
-  const [cidrPool, setCidrPool] = useState<string>(stored.cidrPool || "10.100.0.0/16")
+  const [cidrPool, setCidrPool] = useState<string>(stored.cidrPool || defaults.pool)
   const [blocked, setBlocked] = useState<string>((stored.blockedCidrs ?? []).join("\n"))
   const [pub, setPub] = useState({ id: "", name: "Internet", cidr: "", gateway: "", ranges: "" })
   const peerText = peers ?? nodeIPs.join(", ")
@@ -86,10 +128,13 @@ function NetworkForm({ serviceId, cfg }: { serviceId: string; cfg: Doc }) {
   const save = useMutation({
     mutationFn: async () => {
       const fresh: Doc = (await readProvider(serviceId)).config?.network ?? {}
-      const old: Doc = fresh.zones?.[zoneId] ?? {}
+      const old: Doc | undefined = fresh.zones?.[zoneId.trim()]
       const zone: Doc = kind === "simple" ? { kind }
         : kind === "vlan" ? { kind, bridge: bridge.trim(), vlanMin: Number(vlanMin), vlanMax: Number(vlanMax) }
-        : { kind, controller: old.controller || "proxcloud", asn: old.asn || 65000, peers: list(peerText), exitNodes, vrfVxlan: old.vrfVxlan || 10000, mtu: old.mtu || 1450 }
+        : {
+            kind, controller: old?.controller || "proxcloud", asn: Number(editedASN ?? evpnASN(old) ?? asn),
+            peers: list(peerText), exitNodes, vrfVxlan: old?.vrfVxlan || 10000, mtu: old?.mtu || 1450,
+          }
       const network: Doc = {
         ...fresh,
         defaultZone: zoneId.trim(),
@@ -102,7 +147,7 @@ function NetworkForm({ serviceId, cfg }: { serviceId: string; cfg: Doc }) {
         const added = { id: pub.id, name: pub.name.trim() || pub.id, cidr: pub.cidr.trim(), gateway: pub.gateway.trim(), ...(list(pub.ranges).length ? { ranges: list(pub.ranges) } : {}) }
         network.publicNetworks = [...((fresh.publicNetworks ?? []) as Doc[]).filter((p) => p.id !== pub.id), added]
       }
-      return apiFetch(`/admin/service/${serviceId}`, { method: "PUT", body: { config: { network } } })
+      return saveProvider(`/admin/service/${serviceId}`, { method: "PUT", body: { config: { network } } })
     },
     onSuccess: () => {
       toast.success("Network saved")
@@ -111,11 +156,11 @@ function NetworkForm({ serviceId, cfg }: { serviceId: string; cfg: Doc }) {
     onError: (e) => toast.error(errMsg(e)),
   })
   const zoneOK = /^[A-Za-z][A-Za-z0-9]{0,7}$/.test(zoneId.trim())
-  // The API does not check the tag range; a tenant network takes the first free tag in it, so an empty or inverted
-  // range fails only there ("vlan range exhausted").
-  const tag = (v: string) => (/^\d+$/.test(v.trim()) ? Number(v) : NaN)
-  const vlanOK = tag(vlanMin) >= 1 && tag(vlanMin) <= tag(vlanMax) && tag(vlanMax) <= 4094
-  const ready = zoneOK && cidrPool.trim() && (kind !== "vlan" || (bridge.trim() && vlanOK)) && (!pub.id || (pub.cidr.trim() && pub.gateway.trim()))
+  const digits = (v: string) => (/^\d+$/.test(v.trim()) ? Number(v) : NaN)
+  const vlanOK = digits(vlanMin) >= 1 && digits(vlanMin) <= digits(vlanMax) && digits(vlanMax) <= 4094
+  const asnOK = digits(asn) >= 1 && digits(asn) < 4294967295
+  const ready = zoneOK && cidrPool.trim() && (kind !== "vlan" || (bridge.trim() && vlanOK)) &&
+    (kind !== "evpn" || asnOK) && (!pub.id || (pub.cidr.trim() && pub.gateway.trim()))
 
   return (
     <div className="grid gap-4">
@@ -161,7 +206,7 @@ function NetworkForm({ serviceId, cfg }: { serviceId: string; cfg: Doc }) {
             <Input id="net-vlan-max" type="number" min={1} max={4094} value={vlanMax} onChange={(e) => setVlanMax(e.target.value)} aria-invalid={!vlanOK} aria-describedby="net-vlan-help" />
           </div>
           <p id="net-vlan-help" className="text-xs text-muted-foreground sm:col-span-3">
-            Whole tags from 1 to 4094, the first not above the last: each tenant network takes one tag of the range.
+            Choose tags from 1 to 4094. The switch must carry this range. Each tenant network takes one tag.
           </p>
         </div>
       ) : null}
@@ -171,6 +216,11 @@ function NetworkForm({ serviceId, cfg }: { serviceId: string; cfg: Doc }) {
           <div className="grid gap-2">
             <Label htmlFor="net-peers">EVPN peers (the nodes' addresses)</Label>
             <Input id="net-peers" className="font-mono" value={peerText} onChange={(e) => setPeers(e.target.value)} placeholder="192.0.2.11, 192.0.2.12" />
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="net-asn">EVPN ASN</Label>
+            <Input id="net-asn" type="number" min={1} max={4294967294} value={asn} onChange={(e) => setAsn(e.target.value)} aria-invalid={!asnOK} aria-describedby="net-asn-help" />
+            <p id="net-asn-help" className="text-xs text-muted-foreground">Set this before the first tenant network. Saving does not change an existing controller.</p>
           </div>
           <fieldset className="grid gap-2">
             <legend className="mb-2 text-sm font-medium">Exit nodes (SNAT to the outside)</legend>

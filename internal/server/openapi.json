@@ -6690,6 +6690,19 @@
      "properties": {
       "serviceId": {"type": "string"}, "projectId": {"type": "string"},
       "node": {"type": "string"}, "storage": {"type": "string"},
+      "firmware": {"type": "string", "enum": ["bios", "uefi"], "default": "bios", "description": "Match the source firmware. UEFI keeps an EFI variables disk on the target store."},
+      "network": {
+       "type": "object", "additionalProperties": false,
+       "description": "Required for Linux repair when the provider sets migration.toolISO and migration.toolISOSHA256. No network card is attached during repair.",
+       "required": ["address", "prefix", "gateway"],
+       "properties": {
+        "address": {"type": "string", "format": "ipv4"},
+        "prefix": {"type": "integer", "minimum": 1, "maximum": 30},
+        "gateway": {"type": "string", "format": "ipv4", "description": "Gateway in the same subnet"},
+        "dns": {"type": "array", "maxItems": 3, "items": {"type": "string", "format": "ipv4"}},
+        "mac": {"type": "string", "pattern": "^[0-9a-f][02468ace](:[0-9a-f]{2}){5}$", "description": "Nonzero unicast MAC. Generated if omitted."}
+       }
+      },
       "disks": {"type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true,
        "items": {"type": "string", "description": "Import volume ID: store:import/file.raw, .qcow2 or .vmdk"}}
      }
@@ -6700,7 +6713,7 @@
   "/api/v1/admin/migrations/go-live": {
    "post": {
     "summary": "Hand ready file imports to their projects (admin:service:manage and admin:project:update)",
-    "description": "One result per migration in request order. Use the current revision and the original project. The network must belong to that project and have no DHCP. Set start to false to hand over stopped. Billing waits for confirmed handover. A refused move that leaves the VM in staging needs operator attention.",
+    "description": "One result per migration in request order. Use the current revision and the original project. The network must belong to that project and have no DHCP. Go live uses the MAC, address, prefix and gateway in repair.network after Linux repair. A taken address or a mismatch with the static pool returns 409. Without repair, Go live allocates a free address. Set start to false to hand over stopped. Billing waits for confirmed handover. A refused move that leaves the VM in staging needs operator attention.",
     "requestBody": {"required": true, "content": {"application/json": {"schema": {
      "type": "object", "additionalProperties": false, "required": ["migrations"],
      "properties": {"migrations": {"type": "array", "minItems": 1, "maxItems": 32, "items": {
@@ -6718,6 +6731,7 @@
   "/api/v1/admin/migrations/{id}": {
    "get": {
     "summary": "Read a migration and its revision (admin:service:read)",
+    "description": "After copying, an optional repairing step inspects and repairs Linux before ready. See repair.network, repair.inspection and repair.agent (installed, firstBoot or absent). Without an ISO, repair.status is skipped. Failed or uncertain repairs need a fresh copy from attention. Go live moves a ready copy through going-live to live after confirmed handover.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
     "responses": {"200": {"$ref": "#/components/responses/Success"}, "default": {"$ref": "#/components/responses/Error"}}
    }

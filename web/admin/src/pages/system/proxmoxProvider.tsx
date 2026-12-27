@@ -70,13 +70,22 @@ export function ProxmoxProviderForm({
     <div className="grid gap-4">
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div className="grid gap-2">
-          <Label htmlFor="pve-name">Display name</Label>
-          <Input id="pve-name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Proxmox Lab" />
+          <Label htmlFor="pve-name">Provider name</Label>
+          <Input id="pve-name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Proxmox" />
         </div>
         <div className="grid gap-2">
           <Label htmlFor="pve-region">Region</Label>
-          <Input id="pve-region" value={form.region} onChange={(e) => setForm({ ...form, region: e.target.value })} placeholder="pve" disabled={edit} />
-          <p className="text-xs text-muted-foreground">One Proxmox cluster = one region.</p>
+          <Input id="pve-region" value={form.region} onChange={(e) => setForm({ ...form, region: e.target.value })} placeholder="sg1" disabled={edit} />
+          <p className="text-xs text-muted-foreground">One cluster per region. Choose a short key. You cannot change it later.</p>
+        </div>
+        <div className="grid gap-2">
+          <Label htmlFor="pve-display-name">Location display name</Label>
+          <Input id="pve-display-name" value={form.displayName} onChange={(e) => setForm({ ...form, displayName: e.target.value })} placeholder={form.region} />
+          <p className="text-xs text-muted-foreground">Customers see this label when choosing a location.</p>
+        </div>
+        <div className="grid gap-2">
+          <Label htmlFor="pve-country">Country</Label>
+          <Input id="pve-country" value={form.country} onChange={(e) => setForm({ ...form, country: e.target.value })} />
         </div>
       </div>
       <div className="grid gap-2">

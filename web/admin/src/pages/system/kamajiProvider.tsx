@@ -8,7 +8,10 @@
 
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
+import { useAdminList } from "@/lib/hooks"
+import type { CloudProvider } from "./CloudProvidersPage"
 import type { KamajiFormState } from "./kamajiForm"
 
 export function KamajiProviderForm({
@@ -20,6 +23,8 @@ export function KamajiProviderForm({
   mode?: "create" | "edit"
 }) {
   const edit = mode === "edit"
+  const providers = useAdminList<CloudProvider>("/admin/service")
+  const clusters = (providers.data?.data ?? []).filter((p) => p.config?.provider === "proxmox")
   return (
     <div className="grid gap-4">
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -31,6 +36,18 @@ export function KamajiProviderForm({
           <Label htmlFor="km-region">Region</Label>
           <Input id="km-region" value={form.region} onChange={(e) => setForm({ ...form, region: e.target.value })} placeholder="az1" disabled={edit} />
         </div>
+      </div>
+      <div className="grid gap-2">
+        <Label htmlFor="km-compute">Proxmox cluster</Label>
+        <Select value={form.proxmoxServiceId} onValueChange={(v) => setForm({ ...form, proxmoxServiceId: v })} disabled={form.installed || !clusters.length}>
+          <SelectTrigger id="km-compute"><SelectValue placeholder="Choose a cluster" /></SelectTrigger>
+          <SelectContent>
+            {clusters.map((p) => <SelectItem key={p.id} value={p.id}>{p.name || p.id}{p.config?.region && ` (${p.config.region})`}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <p className="text-xs text-muted-foreground">
+          {providers.error ? providers.error.message : form.installed ? "The installation sets the cluster for workers." : "Choose the cluster that runs the workers. Its address must match the PVE API below."}
+        </p>
       </div>
       <div className="grid gap-2">
         <Label htmlFor="km-kubeconfig">

@@ -428,7 +428,7 @@ func (h *Handler) pveDetachPublicNIC(ctx context.Context, ps *pve.Service, es *e
 // project's PublicNetworkIds allow-list leaves it out.
 func pveAllowedPublicNetwork(es *externalservice.ExternalService, proj *Project, netID string) *externalservice.PVEPublicNetwork {
 	for _, n := range es.PVENetworkConfig().PublicNetworks {
-		if n.ID == netID && publicNetworkAllowed(proj, netID) {
+		if n.ID == netID && publicNetworkAllowed(proj, es.ID, netID) {
 			return &n
 		}
 	}

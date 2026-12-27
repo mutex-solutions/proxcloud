@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strconv"
 	"time"
 
@@ -28,7 +29,7 @@ type GoLiveRequest struct {
 // A disk file has no running source to stop or observe.
 func (importFiles) checkStopped(context.Context, *Migration) error { return nil }
 
-func (h *Handler) migrationNetwork(ctx context.Context, stage *pve.Staging, es *externalservice.ExternalService, proj *Project, id, ip string) (*externalservice.PVEPublicNetwork, error) {
+func (h *Handler) migrationNetwork(ctx context.Context, stage *pve.Staging, es *externalservice.ExternalService, proj *Project, id string, m *Migration) (*externalservice.PVEPublicNetwork, error) {
 	bridge, he := h.pveResolveBridge(ctx, es, proj, map[string]any{"networkIds": []any{id}})
 	if he != nil {
 		return nil, he
@@ -36,12 +37,36 @@ func (h *Handler) migrationNetwork(ctx context.Context, stage *pve.Staging, es *
 	if bridge == "" || stage.CheckTarget(ctx, proj.ID, bridge) != nil {
 		return nil, httpx.BadRequest("Choose an active network in this project")
 	}
-	pool, err := h.serverIPPool(ctx, stage.Service, bridge, ip)
+	within := ""
+	n := m.Repair.Network
+	mismatch := httpx.NewError(409, 409, "The repaired guest's address, prefix and gateway must match the network's static pool")
+	if m.Repair.Status == "repaired" || n != nil {
+		if n == nil || !n.valid() || m.Address != nil && m.Address.IP != n.Address {
+			return nil, mismatch
+		}
+		within = netip.PrefixFrom(netip.MustParseAddr(n.Address), n.Prefix).Masked().String()
+	} else if m.Address != nil {
+		within = m.Address.IP
+	}
+	pool, err := h.serverIPPool(ctx, stage.Service, bridge, within)
 	if err != nil {
+		var he *httpx.HTTPError
+		var conflict *pve.ConflictError
+		if n != nil && errors.As(err, &he) && errors.As(he.Cause, &conflict) {
+			return nil, mismatch
+		}
 		return nil, err
 	}
 	if pool == nil {
+		if n != nil {
+			return nil, mismatch
+		}
 		return nil, httpx.BadRequest("Choose a network without DHCP")
+	}
+	if n != nil {
+		if _, prefix, ok := pool.Pool(); !ok || prefix != n.Prefix || pool.Gateway != n.Gateway || !pool.Offers(n.Address) {
+			return nil, mismatch
+		}
 	}
 	return pool, nil
 }
@@ -116,11 +141,7 @@ func (h *Handler) GoLiveMigration(ctx context.Context, req GoLiveRequest) (*Migr
 		return nil, err
 	}
 	defer unlock()
-	ip := ""
-	if m.Address != nil {
-		ip = m.Address.IP
-	}
-	pool, err := h.migrationNetwork(ctx, stage, es, proj, req.NetworkID, ip)
+	pool, err := h.migrationNetwork(ctx, stage, es, proj, req.NetworkID, m)
 	if err != nil {
 		return nil, err
 	}
@@ -181,11 +202,34 @@ func (h *Handler) GoLiveMigration(ctx context.Context, req GoLiveRequest) (*Migr
 			if len(rows) != 0 {
 				return httpx.NewError(409, 409, "This VM number still holds an address")
 			}
-			m.Address, err = h.publicIPs.Allocate(tc, es.ID, proj.ID, server, privateNIC, *pool)
+			if n := m.Repair.Network; n != nil {
+				// Claim only the address written to disk. The same key as Allocate
+				// fences concurrent builds, without retrying on another address.
+				now := time.Now().UTC()
+				m.Address = &PublicIP{ID: es.ID + "/" + pool.ID + "/" + n.Address, ServiceID: es.ID, NetworkID: pool.ID,
+					IP: n.Address, Prefix: n.Prefix, ProjectID: proj.ID, ServerID: server, NIC: privateNIC, CreatedAt: &now}
+				_, err = h.publicIPs.col.InsertOne(tc, m.Address)
+				if pgdoc.IsDup(err) {
+					return httpx.NewError(409, 409, "The repaired guest's address is already in use on this network")
+				}
+			} else {
+				m.Address, err = h.publicIPs.Allocate(tc, es.ID, proj.ID, server, privateNIC, *pool)
+			}
 			if err != nil {
 				return err
 			}
 		} else {
+			// A refused start can reuse only the original reservation.
+			if m.Address.CreatedAt == nil {
+				return conflict
+			}
+			_, held, err := h.publicIPs.col.FindOneForUpdate(tc, m.addressFilter(), &PublicIP{})
+			if err != nil {
+				return err
+			}
+			if !held {
+				return httpx.NewError(409, 409, "The guest's address is no longer reserved for this VM")
+			}
 			m.VM.Task = pve.StagingTask{Action: "configure", Result: "ok"}
 		}
 		m.State, m.Reason, m.Target = "going-live", "", &req
@@ -223,7 +267,7 @@ func (h *Handler) goLiveStep(ctx context.Context, j *durablejobs.Job, m *Migrati
 		req := pve.CreateServerReq{ProjectID: proj.ID, Region: h.pveRegion(proj, es), Name: t.Name, ImageSlug: "import", Bridge: a.NetworkID,
 			Spec: pve.ServerSpec{Slug: t.FlavorID, VCPUs: m.VCPUs, RAMMb: m.RAMMb, DiskGb: gibUp(m.VM.DiskBytes("virtio0")), StorageProfile: profile}}
 		if m.VM.Task.Action != "start" {
-			pool, err := h.migrationNetwork(ctx, stage, es, proj, t.NetworkID, a.IP)
+			pool, err := h.migrationNetwork(ctx, stage, es, proj, t.NetworkID, m)
 			if err != nil {
 				return err
 			}
@@ -238,7 +282,11 @@ func (h *Handler) goLiveStep(ctx context.Context, j *durablejobs.Job, m *Migrati
 				return err
 			}
 			ipconfig := fmt.Sprintf("ip=%s/%d,gw=%s", a.IP, a.Prefix, pool.Gateway)
-			if err := stage.ConfigureServer(ctx, req, ipconfig, m.CreatedAt.Unix()); err != nil {
+			mac := ""
+			if n := m.Repair.Network; n != nil {
+				mac = n.MAC
+			}
+			if err := stage.ConfigureServer(ctx, req, ipconfig, mac, m.CreatedAt.Unix()); err != nil {
 				return err
 			}
 			proj, err = h.migrationProject(ctx, m)

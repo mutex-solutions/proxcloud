@@ -49,6 +49,7 @@ type dbKube struct {
 	createWrites    int                  // includes setup writes that precede ApplyApplication
 	secrets         map[string]*dbSecret // by namespace/name
 	clusters        []map[string]any     // the CloudNativePG Clusters; none = they cannot be read
+	backups         []map[string]any     // CloudNativePG backups
 	log             string               // the log of every instance; "" = it cannot be read
 	readFor         time.Duration        // the longest that a read of them was given, -1 = without an end
 }
@@ -245,11 +246,14 @@ func (k *dbKube) PodLogs(context.Context, string, string, string, int) (string, 
 	return "", errors.New("the log cannot be read")
 }
 func (k *dbKube) ListCRs(ctx context.Context, _, _, plural, _, _ string) ([]map[string]any, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if plural == "backups" {
+		return k.backups, nil
+	}
 	if plural != "clusters" {
 		return nil, nil
 	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
 	if end, ok := ctx.Deadline(); !ok {
 		k.readFor = -1
 	} else if k.readFor >= 0 {
@@ -291,6 +295,8 @@ func (k *dbKube) askedNow() int {
 type dbResource struct {
 	ID         string `json:"id"`
 	ExternalID string `json:"externalId"`
+	ServiceID  string `json:"serviceId"`
+	Region     string `json:"region"`
 	Data       struct {
 		Database map[string]any `json:"database"`
 	} `json:"data"`
@@ -405,6 +411,39 @@ func dbSeed(t *testing.T, rows *cloud.Repo, service, projectID, externalID strin
 		t.Fatal(err)
 	}
 	return row
+}
+
+func TestDatabaseRefreshKeepsBackupLocation(t *testing.T) {
+	request, kubes, rows := dbRigInRegions(t, map[string]string{"db": "r2"}, "db")
+	call := func(method, path, body string) (int, string) { return request(method, path, body, "r2") }
+	services := rows.DB().C("externalService")
+	// The provider gets its region from the catalog, not an explicit config.region.
+	if ok, err := services.SetByID(t.Context(), "db", pgdoc.M{
+		"config.regions":         pgdoc.M{"r2": pgdoc.M{}},
+		"config.database.backup": pgdoc.M{"endpoint": "https://backup.invalid", "bucket": "copies"},
+	}, []string{"config.region"}); err != nil || !ok {
+		t.Fatal("configure database provider", err)
+	}
+	made := dbCreate(t, call, "db", "orders")
+	if ok, err := services.SetByID(t.Context(), "db", pgdoc.M{"config.regions": pgdoc.M{}}, nil); err != nil || !ok {
+		t.Fatal("remove last region", err)
+	}
+	k := kubes["db"]
+	k.synced(made.ExternalID)
+	name := made.ExternalID + "-copy"
+	k.change(func() { k.backups = []map[string]any{{"metadata": map[string]any{"name": name}}} })
+	list := dbList(t, call)
+	if len(list) != 1 || list[0].ID != made.ID || list[0].Data.Database["status"] != "DEGRADED" {
+		t.Fatalf("expected the refreshed database, got %+v", list)
+	}
+	db := list[0]
+	if db.ServiceID != "db" || db.Region != "r2" {
+		t.Fatalf("refresh changed backup location to %q/%q", db.ServiceID, db.Region)
+	}
+	code, body := request(http.MethodPost, "/project/p1/cloud/"+db.ID+"/action?serviceId="+db.ServiceID, `{"action":"LIST_BACKUPS"}`, db.Region)
+	if code != http.StatusOK || !strings.Contains(body, name) {
+		t.Fatalf("backup history after refresh: %d %s", code, body)
+	}
 }
 
 // The refresh behind a list reads the database cluster first and the project's rows afterwards. A database whose

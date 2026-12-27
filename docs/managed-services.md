@@ -105,7 +105,14 @@ and databases without a management host. Use the installer when you need databas
 outside the platform, or sandboxes with a registry of their own, custom templates and an
 egress address of their own, or when the site is already an installer site.
 
-The two paths do not meet in this release. A site whose services cluster the installer built is not
+Save a second installation through the portal API (`POST /api/v1/admin/platform/installations`), not the console or installer, with distinct installation, provider and platform cluster names.
+Use separate S3, website and registry hosts and a separate domain for sandboxes and functions; template names must differ on the same Proxmox node.
+Keep the platform network, tenant pool, public addresses and service ranges (including ingress and load balancers) separate from those of every other location.
+If you renamed the Proxmox provider on an older split site, check its subnet by hand: without `installerNetwork` the portal may not recognize the site.
+Do not copy another cluster's failover address into the inventory: the installer can mistake it for a match on a retry.
+After shrinking a pool, check for addresses that servers still hold outside it: the save checks only the current pool.
+
+A site whose services cluster the installer built is not
 shown or adopted by the page, and the installer does not write an installation record
 ([Not implemented yet](#not-implemented-yet)). Do not run both on one Proxmox cluster without
 reading [section 3](#3-proxmox-identities): they share the pool `proxcloud-system` and the token ids

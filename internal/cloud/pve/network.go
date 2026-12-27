@@ -1208,10 +1208,7 @@ func (s *Service) VnetStaticPoolFor(ctx context.Context, vnet, within string) (c
 	if err != nil {
 		return "", "", "", "", false, err
 	}
-	if len(subs) == 0 {
-		return "", "", "", "", false, fmt.Errorf("pve: vnet %s has no subnet", vnet)
-	}
-	sub := subs[0]
+	var sub SDNSubnet
 	if within != "" {
 		found := false
 		for _, c := range subs {
@@ -1223,6 +1220,10 @@ func (s *Service) VnetStaticPoolFor(ctx context.Context, vnet, within string) (c
 		if !found {
 			return "", "", "", "", false, conflictf("Network %s has no subnet %s", vnet, within)
 		}
+	} else if len(subs) == 0 {
+		return "", "", "", "", false, fmt.Errorf("pve: vnet %s has no subnet", vnet)
+	} else {
+		sub = subs[0]
 	}
 	_, ipnet, err := net.ParseCIDR(sub.CIDR)
 	if err != nil {

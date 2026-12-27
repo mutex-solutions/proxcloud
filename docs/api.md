@@ -55,9 +55,19 @@ All writes require `admin:service:manage` and `admin:project:update`. A successf
 
 `POST /api/v1/admin/migrations` takes `serviceId`, `projectId`, `node`, `storage` (target) and `disks`, an ordered array of 1–16 distinct volume IDs such as `files:import/system.qcow2`.
 Use raw, qcow2 or vmdk files already on an import store. Each virtual disk may be up to 200 GiB. Do not change the files during the copy.
+Set `firmware` to match the source: `bios` (default) or `uefi`. UEFI uses OVMF and keeps a separate variables disk (`vm.disks.efidisk0`) on the target store. It holds 1 GiB of disk quota while in staging. Do not include it in `disks`.
 The project must be active and attached to an enabled provider. The record holds one server and its disk quota until cancellation or handover. Copies run one at a time per store, across the cluster for shared storage and per node for local storage.
 
-`checking` and `copying` lead to `ready`: a stopped VM in the migration pool, not a running project server. Check `vm.disks` for the target volumes and `disks` for each task ID and result.
+`checking` and `copying` lead to `ready`: a stopped VM in the migration pool, not a running project server. Check `vm.disks` for the target volumes and `disks` for each copy task ID and result. Without a repair ISO, `repair.status` is `skipped`. Changing the provider does not turn repair on for an existing job.
+
+**Optional Linux repair.** Put the [repair CD](../images/migrate/CONTRACT.md) on the provider's `config.isoStorage` (default `local`). Set `config.migration.toolISO` to its file name and `config.migration.toolISOSHA256` to its 64-digit SHA-256 in hex. Do not replace that file while a job uses it. If the node's ISO listing has no `sha256`, mount the same ISO directory read-only on every API worker at `/var/lib/proxcloud/migration/<serviceId>/<node>/<store>` (use `shared` instead of `<node>` for shared storage). The worker checks the ISO before creating the VM and again before booting the CD. A bad digest at the first check puts the job in `attention` without allocating disks.
+
+With the ISO set, include `network` in the POST body. Supply a free fixed IPv4 `address`, `prefix` (1–30), `gateway` on the same subnet, and optionally `dns` (up to three IPv4 addresses) and `mac` (lowercase unicast). The job generates a MAC if omitted. It records the settings in `repair.network` for the final VM. This step does not reserve the address or attach a card.
+
+Between `copying` and `ready`, `repairing` boots only the CD with no network card. `repair.inspection` shows the system and network cards. Repair requires Linux, a clean file system, the first disk as boot disk and one card. Windows is not supported. The CD sets the disk driver and network, disables cloud-init and reports `repair.agent`: `installed`, `firstBoot` (needs the guest's package sources) or `absent`. The worker shuts down the VM and checks that all repair settings and the CD are gone before `ready`. The copied system does not boot during repair.
+
+The worker allows five minutes for the CD to start, 40 minutes each for inspection and repair, and five minutes for shutdown and cleanup. A timeout, invalid answer or uncertain result leads to `attention`. Retry always takes a fresh copy.
+
 `POST /api/v1/admin/migrations/{id}/cancel` takes `{"revision": 5}` with the current revision. `cancelling` waits for the task to end before removing the verified copy. `cancelled` releases the hold. Source files stay in place.
 `POST /api/v1/admin/migrations/{id}/retry` takes the same body. It removes a failed copy that never reached `ready` and starts again. A disabled provider still allows cleanup, but must be enabled to start another copy. A stale revision or unavailable action returns 409.
 
@@ -67,7 +77,9 @@ The project must be active and attached to an enabled provider. The record holds
 {"migrations":[{"id":"copy-id","revision":12,"projectId":"project-id","name":"web","flavorId":"small","networkId":"private","start":true}]}
 ```
 
-Use the original project, an active CPU flavor and a private network without DHCP. The first disk boots. The flavor sets CPU and memory, not disk size. The job reserves `address` for the new card and applies the project's default security group. Configure that address in the guest yourself. There is no guest repair or public card. A file has no power state to check. Keep the original server off.
+Use the original project, an active CPU flavor and a private network without DHCP. The first disk boots. The flavor sets CPU and memory, not disk size. The job reserves `address` for the new card and applies the project's default security group. It does not attach a public card. A file has no power state to check. Keep the original server off.
+
+After repair, Go live uses the MAC, address, prefix and gateway in `repair.network`. It returns 409 if the address is taken or outside the network's static pool, or if the prefix or gateway does not match. The copy stays `ready`. Without repair, Go live allocates a free address. Configure it in the guest yourself.
 
 Results in `data` follow request order. Each has `id`, `status` and either `migration` or `error`. A single refusal returns the HTTP error directly, including 409 for a stale revision or a conflicting action. Go live and cancel cannot both win.
 
@@ -385,8 +397,13 @@ The second has its reason on the provider (`config.networkChanges`, below). A
 Project public-network policy: `GET /api/v1/project/{id}/public-networks` lists
 the external (public) networks the project is allowed to use, and
 `PUT /api/v1/admin/project/{id}/public-networks` (operator console surface) sets
-the per-project allow-list — a `null`/absent `publicNetworkIds` means all
-public networks. There are no floating IPs on Proxmox: public reachability is the
+the project's `publicNetworkIds` allow-list. `null` or an omitted field allows
+all public networks; `[]` allows none. A bare `networkId` allows that network
+on every attached provider that has it. `serviceId/networkId` allows it only
+on the named provider. Both forms can appear in the same list. The GET response
+and the `networkId` in a server action still use bare network IDs.
+
+There are no floating IPs on Proxmox: public reachability is the
 server action `ATTACH_PUBLIC_NETWORK` / `DETACH_PUBLIC_NETWORK` on
 `POST /api/v1/project/{id}/cloud/{resourceId}/action` (body data `networkId`). It
 adds (or removes) a second NIC (`net1`) on the admin-designated bridge with one
@@ -2283,7 +2300,8 @@ change from or to this kind.
 
 The two answers stand beside `config` in the body. They are not stored, and each is an `UPDATE` event of the provider in
 the audit log with `resourceMetadata.operation`. A Proxmox provider stored while another exists gets
-`config.attachToNewProjects: false` when the body does not say.
+`config.attachToNewProjects: false` when the body does not say. The server records `additionalCluster` beside `config`
+at creation. It stays `true` for a further cluster even after the original cluster is removed. Older rows may omit it.
 
 **Peer fence** (`/api/v1/admin/service/{id}/peer-fence`, Proxmox only):
 
@@ -2430,7 +2448,7 @@ does not block go-live.
   that apply to the provider and their `instance` rules, the default quota
   (`done` only when it sets every limit the defaults item would add, so a quota
   with only per-model `gpu` limits is `todo`), the region row, the business name, address and country of the billing
-  configuration, and the attach policy. Rows are not counted: the Compose seed
+  configuration, and the attach policy or project bindings. Rows are not counted: the Compose seed
   writes the billing and platform configuration, and a fresh install shows no
   step done. `templates` is `unknown` unless the provider configuration pins a
   template.
@@ -2453,6 +2471,11 @@ does not block go-live.
   runs the connection checks. An open catalog and a job scheduler that is
   off (`PROXCLOUD_JOBS_SCHEDULER_ENABLED`) are `attention` items: they block
   nothing. An attach policy that is on while steps are open is `attention`.
+  For an additional cluster, `golive` reports `projects` instead of `attachPolicy`. This item is done once a project
+  is attached. Setup runs `POST /api/v1/admin/job/external-service/sync?serviceId=...` before offering projects.
+  The full sync returns `202` with `data: {serviceId, ready}` for the requested provider. Only this run's storage,
+  firewall, network and inventory checks count. A skipped provider or one with Compute off is not ready.
+  Without `serviceId` the response is still an empty `202`. Setup leaves automatic attachment unchanged.
 - **Server seeds.** `network` has the item `seeds`: `done` once the operator
   chose how servers get their seed, that is `config.metadata.forceIso` is
   `true`, or is `false` with a seed URL, or `config.metadata.url` is set;

@@ -34,17 +34,21 @@ func (m *Staging) CheckTarget(ctx context.Context, projectID, bridge string) err
 }
 
 // ConfigureServer records the one task that gives a stopped copy its final name,
-// hardware and NIC. Proxmox picks the MAC once. Keep the migration tag until the move.
-func (m *Staging) ConfigureServer(ctx context.Context, req CreateServerReq, ipconfig string, stamp int64) error {
+// hardware and NIC. Only an unrepaired guest gets a new MAC from Proxmox.
+func (m *Staging) ConfigureServer(ctx context.Context, req CreateServerReq, ipconfig, mac string, stamp int64) error {
 	v := m.VM
 	req.createdUnix = stamp
-	if v.Task.Action == "copy" && v.Task.Result == "ok" {
+	if (v.Task.Action == "copy" || v.Task.Action == "tool-remove") && v.Task.Result == "ok" {
 		cfg, err := m.CheckStopped(ctx)
 		if err != nil {
 			return err
 		}
-		if !isolatedTools(cfg) || v.Disks["virtio0"] == "" || !ValidVMName(req.Name) || ReservedName(req.Name) {
+		if !toolHardware(cfg) || v.Disks["virtio0"] == "" || !ValidVMName(req.Name) || ReservedName(req.Name) {
 			return conflictf("The staged VM is not ready for its network card")
+		}
+		nic := "virtio"
+		if mac != "" {
+			nic += "=" + mac
 		}
 		v.Task = StagingTask{Action: "configure"}
 		if err := m.begin(ctx, v, cfg); err != nil {
@@ -54,7 +58,7 @@ func (m *Staging) ConfigureServer(ctx context.Context, req CreateServerReq, ipco
 			"digest": cfg.Str("digest"), "name": req.Name, "boot": "order=virtio0", "agent": "1",
 			"cores": strconv.Itoa(req.Spec.VCPUs), "memory": strconv.Itoa(req.Spec.RAMMb),
 			"tags": JoinTags(req.vmTags(), TagMoved, v.Tag), "ipconfig0": ipconfig,
-			"net0": "virtio,bridge=" + req.Bridge + ",firewall=1",
+			"net0": nic + ",bridge=" + req.Bridge + ",firewall=1",
 		})
 		if err := m.submitted(ctx, up, err); err != nil {
 			return err
@@ -73,6 +77,7 @@ func (m *Staging) ConfigureServer(ctx context.Context, req CreateServerReq, ipco
 			return err
 		}
 		if len(nicKeys(cfg)) != 1 || nicBridge(cfg.Str("net0")) != req.Bridge || len(nicFirewallParams(cfg)) != 0 || cfg.Str("ipconfig0") != ipconfig ||
+			(mac != "" && !strings.EqualFold(nicMAC(cfg.Str("net0")), mac)) ||
 			cfg.Int("cores") != req.Spec.VCPUs || cfg.Int("memory") != req.Spec.RAMMb || !guestBoot(cfg) {
 			return conflictf("The server configuration changed")
 		}
