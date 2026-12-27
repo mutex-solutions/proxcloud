@@ -19,9 +19,9 @@ ProxCloud exposes three HTTP surfaces, all mounted on the same router
 
 | Surface | Base path | Auth | Style | Envelope |
 |---------|-----------|------|-------|----------|
-| Customer API | `/api/v1` | OIDC JWT (`auth.main` or `auth.admin` realm) **or** a customer's `pk.sk` personal access token | camelCase | `CustomHttpResponse` (`{data,errors,paging,...}`) |
+| Customer API | `/api/v1` | OIDC JWT (`auth.main` or `auth.admin` realm) **or** a customer's `pk.sk` personal access token or `pct_` project token | camelCase | `CustomHttpResponse` (`{data,errors,paging,...}`) |
 | Admin API | `/admin-api/v1` | SigV4 **or** admin-api-realm JWT | snake_case | `{data}` / `{data,next_marker}` / `{error}` |
-| MCP | `/mcp` | OIDC JWT **or** a `pk.sk` key (personal access token or admin hmac key) | MCP tools | JSON tool results |
+| MCP | `/mcp` | OIDC JWT **or** a `pk.sk` key (personal access token or admin hmac key) or `pct_` project token | MCP tools | JSON tool results |
 | E2B-compatible sandboxes | `/e2b` | a project's sandbox API key (`X-API-Key`) | E2B's camelCase | E2B's `{code, message}` errors; [e2b-compat.md](e2b-compat.md), document at `/e2b/openapi.json` |
 
 All four are described in `docs/auth.md`. The management port (`:8081`, separate
@@ -32,8 +32,7 @@ from the API port `:8080`) additionally serves health probes and, only with
 
 ## Customer API — `/api/v1`
 
-Authenticated with a customer (`auth.main`) JWT or that customer's personal access
-token; operator-console JWTs reach `/api/v1/admin/**`. Responses use the `CustomHttpResponse`
+Authenticated with a customer (`auth.main`) JWT, a personal access token or a [project token](#project-tokens); operator-console JWTs reach `/api/v1/admin/**`. Responses use the `CustomHttpResponse`
 envelope (`pkg/httpx/response.go`):
 
 ```json
@@ -46,6 +45,33 @@ envelope (`pkg/httpx/response.go`):
 - A single error is an object (not an array): `{ "errors": { "code": <int>, "message": "<key>" } }`.
 - A few endpoints return a bare object/list with no envelope (e.g.
   `account/details`, some affiliate reads) via `Raw`.
+
+### Project tokens
+
+Use a signed-in customer session for these three routes. You must have access to the project. No API token can manage these tokens.
+
+| Method and path | Result in `data` |
+|---|---|
+| `POST /api/v1/project/{id}/access-tokens` | Token details and `token`, the secret. Save it now: it is never returned again. |
+| `GET /api/v1/project/{id}/access-tokens` | Your own tokens in this project, newest first, without secrets. |
+| `DELETE /api/v1/project/{id}/access-tokens/{tokenId}` | `{}`. The token stops working at once. Use the `id` from the list, not the secret. |
+
+Example request body for `POST`:
+
+```json
+{"name":"inventory","level":"read"}
+```
+
+`name` is 1 to 100 characters. `level` is `read`, `manage` or `full`. You must hold all the cloud resource permissions
+of that level. Optional `expiresAt` is a future RFC 3339 timestamp within the operator's limit (default 365 days).
+Without it, the token lasts 90 days or the operator's limit, whichever is shorter. The details are `id`, `name`, `hint`,
+`projectId`, `level`, `principal` (`type: user` and `id`), `madeBy`, `source` (`session`), `createdAt`, `expiresAt` and,
+after a successful project request, `lastUsedAt` (updated at most once a minute). Refused requests and listing MCP tools do not count.
+
+Send `Authorization: Bearer pct_…` to a [permitted resource route](auth.md#project-tokens) or `POST /mcp`.
+Another project gives the same response as for a nonmember: `404`, or `403` for the event stream. Project dashboard,
+search, pricing, project invitation and affiliate routes return `404` even in the token's own project. A request beyond
+the level or to an account or organization route returns `403`. An expired or revoked token returns `401`; a failed lookup returns `503`.
 
 ### Operator disk migrations
 
@@ -139,6 +165,9 @@ Proxmox providers with no offerings, even if they have no rows. Each entry has i
 `GET /api/v1/init/{projectId}` includes `menu.hiddenServices` when the operator hides services across the site.
 Keep these pages hidden even when they have rows. A service missing from `menu.items` for lack of an offering can
 still have rows at the selected location. Keep its list and details available, without offering Create.
+`menu.retainedRegistryTokens` is true for callers with `project:cloud_resource:api_access` when the project has
+customer tokens without an enabled registry. Unless the registry is hidden, keep token listing and revocation
+available in every location, even before the first image push or after the last registry is detached.
 
 `POST /api/v1/project/{id}/resource?type=SERVER&location={locationId}` filters before paging. Keep the location on each
 page. Only rows known to belong to a different location are left out. Rows without a provider and rows of disabled,
@@ -1505,6 +1534,9 @@ too, and leaves out the logins of the platform's own builds. `DELETE` of an unkn
 operator has switched the registry on ([managed-services.md](managed-services.md#container-registry)) and the project is attached
 to its provider, no token can be made and the token service refuses every login.
 
+When the project has several registries, name one with `x-service-id` or `?serviceId=` on both `POST /registry/tokens`
+and `POST /registry/cluster-access`. Without a choice the request returns `400`. A disabled registry still counts.
+
 Use in cluster: `POST /api/v1/project/{id}/registry/cluster-access` `{clusterId, namespace}`, with
 `project:cloud_resource:manage`, gives one namespace of the project's Kubernetes cluster a pull login. `clusterId` is the `id`
 of the cluster's cloud resource. The portal makes a pull-only token of the kind `cluster` and writes it into the cluster as the
@@ -1514,8 +1546,12 @@ above as `<cluster name> / <namespace>`, with the cluster's external id as `refI
 `namespace`; `DELETE` ends it. Two clusters can have one name: `refId` tells them apart. It hangs on no member and ends with
 the cluster.
 
-- A second call for the namespace puts a new token into the Secret and revokes the old one. Labels and annotations somebody
-  added to the Secret stay. A copy of the Secret in another namespace ends with the old token.
+- Any cluster in the project can pull. Match its `serviceId` to the `id` in `GET /api/v1/project/{id}/service` for its
+  `location`, even if the provider no longer offers new clusters.
+- `x-service-id` chooses the registry. A second call for the same namespace and registry replaces its token and revokes
+  the old one, including in copies of the Secret. Other registry logins, labels and annotations stay in place.
+  With several registries, if the portal cannot tell which registry an older login belongs to, it returns `409` without
+  changing the Secret or tokens. Revoke the old token before trying again.
 - One request per cluster at a time: a second one is refused with `409` while the first runs. Give several namespaces their
   login one after the other.
 - `404`: a cluster that is not the project's, or a project without a container registry. `400`: not the name of a namespace.
@@ -3370,7 +3406,7 @@ A stateless streamable-HTTP Model Context Protocol endpoint
 (`internal/platform/mcp`). The principal's realm (or an admin API key) selects a
 toolset:
 
-- **client tools** (`clients` realm, or a client personal access token) — read/act
+- **client tools** (`clients` realm, personal access token, or [project token](#project-tokens) within its limits) — read/act
   on the caller's own projects and billing: resources and costs, servers (create,
   power actions, backups, snapshots, protection, delete), volumes, Kubernetes clusters,
   databases, DNS records, S3 keys, load balancers (list), floating IPs, sandboxes, invites.

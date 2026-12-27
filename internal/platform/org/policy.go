@@ -14,19 +14,6 @@ type Policy struct{ repo *Repo }
 
 func NewPolicy(repo *Repo) *Policy { return &Policy{repo: repo} }
 
-// role is the person's role in the organization, ok=false for somebody who is not a member. An error is the 503 of a read
-// that failed (httpx.AccessUnchecked).
-func (p *Policy) role(ctx context.Context, orgID, sub string) (role string, ok bool, err error) {
-	m, err := p.repo.FindMember(ctx, orgID, sub)
-	if err != nil {
-		return "", false, httpx.AccessUnchecked(err)
-	}
-	if m == nil {
-		return "", false, nil
-	}
-	return m.Role(), true, nil
-}
-
 // patterns is what a role of the organization grants. An error is the 503 of a read that failed.
 func (p *Policy) patterns(ctx context.Context, orgID, role string) ([]string, error) {
 	granted, err := p.repo.RolePatterns(ctx, orgID, role)
@@ -37,15 +24,15 @@ func (p *Policy) patterns(ctx context.Context, orgID, role string) ([]string, er
 // what the role grants (a built-in role from the table, a custom one from the roleDefinition collection). An error is
 // the 503 to answer with, never a "no".
 func (p *Policy) Facts(ctx context.Context, sub, orgID string) (rbac.Facts, error) {
-	role, ok, err := p.role(ctx, orgID, sub)
-	if err != nil || !ok {
-		return rbac.Facts{}, err
+	member, err := p.repo.FindMember(ctx, orgID, sub)
+	if err != nil || member == nil {
+		return rbac.Facts{}, httpx.AccessUnchecked(err)
 	}
-	granted, err := p.patterns(ctx, orgID, role)
+	granted, err := p.patterns(ctx, orgID, member.Role())
 	if err != nil {
 		return rbac.Facts{}, err
 	}
-	return rbac.Facts{OrgMember: true, Role: role, Patterns: granted}, nil
+	return rbac.Facts{Token: httpx.Token(ctx), OrgMember: true, MembershipID: member.ID, Role: member.Role(), Patterns: granted}, nil
 }
 
 // HasPermission reports whether the user's role in the org grants the perm key.
@@ -62,8 +49,8 @@ func (p *Policy) UserRole(ctx context.Context, sub, orgID string) (role string, 
 }
 
 func (p *Policy) IsOwner(ctx context.Context, orgID, sub string) (bool, error) {
-	role, ok, err := p.role(ctx, orgID, sub)
-	return ok && role == rbac.RoleOwner, err
+	m, err := p.repo.FindMember(ctx, orgID, sub)
+	return m != nil && m.Role() == rbac.RoleOwner, httpx.AccessUnchecked(err)
 }
 
 // Place names the organization for a refusal. A name that cannot be read is left out: the refusal stands without it.

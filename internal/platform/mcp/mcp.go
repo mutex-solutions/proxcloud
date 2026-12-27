@@ -174,10 +174,10 @@ func (h *Handler) gate() http.Handler {
 		// JWT already validated by the platform Enforce middleware.
 		if rc != nil && rc.Sub != "" {
 			ctx := context.WithValue(r.Context(), credKey{}, cred{jwt: bearer})
-			switch rc.Issuer {
-			case h.adminIssuer:
+			switch {
+			case rc.Issuer == h.adminIssuer && rc.ProjectToken == nil: // even on a shared issuer, a project token is a customer's
 				serve(h.adminH, w, r.WithContext(ctx))
-			case h.mainIssuer:
+			case rc.Issuer == h.mainIssuer:
 				if !bound(rc) {
 					if h.requireAudience {
 						w.Header().Set("X-Content-Type-Options", "nosniff")

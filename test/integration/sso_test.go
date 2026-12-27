@@ -729,8 +729,8 @@ func TestSSOEnforcementBeginsWithTheTokensGone(t *testing.T) {
 	}
 	e.configure(t, id, nil)
 	left := func() (n int64) {
-		for _, table := range []string{"client_api_keys", "registry_tokens"} {
-			c, err := e.db.C(table).Count(ctx, pgdoc.M{"sub": "staff"})
+		for _, table := range []string{"client_api_keys", "registry_tokens", "access_tokens"} {
+			c, err := e.db.C(table).Count(ctx, pgdoc.M{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -741,9 +741,13 @@ func TestSSOEnforcementBeginsWithTheTokensGone(t *testing.T) {
 	req := sso.PutRequest{Protocol: "oidc", DiscoveryURL: e.kc.URL + "/realms/x/.well-known/openid-configuration", ClientID: "c", ProviderName: "IdP", Enabled: true,
 		DefaultRole: rbac.RoleMember, EnforceSSO: true, BreakGlassSubs: []string{"owner"}}
 	pat := &httpx.RequestContext{Sub: "staff", Issuer: ssoIssuer, PAT: true}
-	for _, table := range []string{"registry_tokens", "client_api_keys"} {
-		for _, into := range []string{"client_api_keys", "registry_tokens"} {
-			if _, err := e.db.C(into).InsertOne(ctx, pgdoc.M{"_id": into + " " + table, "sub": "staff"}); err != nil {
+	for _, table := range []string{"registry_tokens", "client_api_keys", "access_tokens"} {
+		for _, into := range []string{"client_api_keys", "registry_tokens", "access_tokens"} {
+			row := pgdoc.M{"sub": "staff"}
+			if into == "access_tokens" {
+				row = pgdoc.M{"principal": pgdoc.M{"type": "user", "id": "staff"}}
+			}
+			if _, err := e.db.C(into).InsertOne(ctx, row); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -754,7 +758,7 @@ func TestSSOEnforcementBeginsWithTheTokensGone(t *testing.T) {
 		if _, err := e.svc.Put(ctx, &user.User{Sub: "actor"}, id, req); err == nil {
 			t.Errorf("%s keeps its tokens, and the owner is not told", table)
 		}
-		if p, err := e.repo.ProviderForOrg(ctx, id); err != nil || p.EnforceSSO || left() != 2 || e.svc.Guard(ctx, pat) != "" {
+		if p, err := e.repo.ProviderForOrg(ctx, id); err != nil || p.EnforceSSO || left() != 3 || e.svc.Guard(ctx, pat) != "" {
 			t.Errorf("%s: half of it was done: required %t, %d tokens, %v", table, p != nil && p.EnforceSSO, left(), err)
 		}
 		if _, err := e.db.Pool.Exec(ctx, `DROP TRIGGER no_delete ON "`+table+`"`); err != nil {

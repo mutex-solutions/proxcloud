@@ -284,6 +284,21 @@ func TestProjectLocations(t *testing.T) {
 			}) {
 				t.Errorf("rows in the closed location missing: %+v", places)
 			}
+			// Closing Kubernetes removes the offering, not the location of the project's existing cluster.
+			s.insert(t, "linked", cloud.TypeKubernetesCluster, "existing", nil)
+			set("externalService", "linked", pgdoc.M{"config.services.kubernetes.r-b": false})
+			get("/project/p1/resource-types", &places)
+			if !slices.ContainsFunc(places.Data, func(entry locationEntry) bool {
+				return entry.Location == "a" && entry.ServiceID == "linked" && entry.Counts[cloud.TypeKubernetesCluster] == 1 && len(entry.ResourceTypes) == 0
+			}) {
+				t.Errorf("expected the existing cluster's location without a Kubernetes offer: %+v", places)
+			}
+			type service struct{ ID, Location string }
+			var services struct{ Data []service }
+			get("/project/p1/service", &services)
+			if !slices.Contains(services.Data, service{ID: "linked", Location: "a"}) {
+				t.Errorf("missing cluster location: %+v", services)
+			}
 			for _, invalid := range []string{"", "other", "linked"} {
 				if code, _ := s.post("/resource?type=NETWORK&location="+invalid, "", ""); code != 400 {
 					t.Errorf("location %q: got %d", invalid, code)

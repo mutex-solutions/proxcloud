@@ -33,12 +33,13 @@ type Realm struct {
 }
 
 type Authenticator struct {
-	log             *slog.Logger
-	mu              sync.RWMutex
-	realms          []Realm
-	hmacLookup      HmacKeyLookup   // hmac_keys resolver for SigV4 (Admin API) — see sigv4.go
-	clientKeyLookup ClientKeyLookup // client_api_keys resolver for `Bearer pk.sk` PATs — see clientkey.go
-	guard           GuardFunc
+	log                *slog.Logger
+	mu                 sync.RWMutex
+	realms             []Realm
+	hmacLookup         HmacKeyLookup   // hmac_keys resolver for SigV4 (Admin API) — see sigv4.go
+	clientKeyLookup    ClientKeyLookup // client_api_keys resolver for `Bearer pk.sk` PATs — see clientkey.go
+	projectTokenLookup ProjectTokenLookup
+	guard              GuardFunc
 }
 
 // GuardFunc gets the last word on an authenticated request; a non-empty result is the refusal code.
@@ -128,6 +129,11 @@ func IsPublic(path string) bool {
 // path no route serves gets the router's 404 (see routed).
 func (a *Authenticator) Enforce(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Project tokens never become an unscoped identity, even on a public route.
+		if raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && projectTokenRe.MatchString(raw) {
+			a.projectToken(w, r, raw, next)
+			return
+		}
 		if IsPublic(r.URL.Path) {
 			// Public path: authentication is not REQUIRED, but a valid token is still processed
 			// (the auth context is populated on permitAll paths too) — some public DTOs vary
