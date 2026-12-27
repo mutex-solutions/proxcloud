@@ -136,7 +136,7 @@ func thirdPartyRefused(c PlanChange) bool {
 // this build's third-party charts and platform cluster already. From them the plan moves the release, the two provider
 // images, the two tenant charts, the platform chart's three rows and the services gateway. It adds workload/registry,
 // pc-platform/etcd.cpu, evictAfterSeconds and objectstore.tmpDir. From 0.18 the release, both provider images,
-// the tenant cluster chart and the three platform chart rows change. Only 0.18.0-rc.1 and 0.18.0 also move the
+// the tenant cluster chart, the three platform chart rows and evictAfterSeconds change. Only 0.18.0-rc.1 and 0.18.0 also move the
 // gateway. None of these upgrades replaces a machine.
 // The plan of the three before 0.17.0-rc.1 is
 // the release, images.clusterctl and images.capmox (from -pc.1), the rows of the cluster and database charts, the eight rows as class chart, the platform chart's three, the services gateway, the sandbox chart, workload/registry and workload/mariadb-operator, which 0.17.0 added (class added from every
@@ -193,6 +193,7 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 			if release != "0.18.1" {
 				rows[release] = append(rows[release], gateway)
 			}
+			rows[release] = append(rows[release], evict)
 		case strings.HasPrefix(release, "0.17."):
 			// Of the images only the Cluster API provider for Proxmox moves, and with it the clusterctl image that carries its manifest. The third-party charts, the platform cluster's own chart and the sandbox chart stay. The gateway's chart moves
 			// and the registry is added. etcd takes its CPU request in a row of its own, because no row of kamaji-etcd says that its members are replaced. The controllers that

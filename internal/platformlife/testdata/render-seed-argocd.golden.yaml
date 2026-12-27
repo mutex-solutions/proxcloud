@@ -221,6 +221,24 @@ applications:
               mode: kubernetes
             operator:
               replicas: 1
+              tolerations:
+                - effect: NoExecute
+                  key: node.kubernetes.io/not-ready
+                  operator: Exists
+                  tolerationSeconds: 30
+                - effect: NoExecute
+                  key: node.kubernetes.io/unreachable
+                  operator: Exists
+                  tolerationSeconds: 30
+                - key: node-role.kubernetes.io/control-plane
+                  operator: Exists
+                - key: node-role.kubernetes.io/master
+                  operator: Exists
+                - effect: NoSchedule
+                  key: node.kubernetes.io/not-ready
+                  operator: Exists
+                - key: node.cloudprovider.kubernetes.io/uninitialized
+                  operator: Exists
         repoURL: ghcr.io/mutex-solutions/charts-mirror
         targetRevision: 1.19.12
       syncPolicy:
@@ -256,8 +274,37 @@ applications:
         helm:
           releaseName: cert-manager
           valuesObject:
+            cainjector:
+              tolerations:
+                - effect: NoExecute
+                  key: node.kubernetes.io/not-ready
+                  operator: Exists
+                  tolerationSeconds: 30
+                - effect: NoExecute
+                  key: node.kubernetes.io/unreachable
+                  operator: Exists
+                  tolerationSeconds: 30
             crds:
               enabled: true
+            tolerations:
+              - effect: NoExecute
+                key: node.kubernetes.io/not-ready
+                operator: Exists
+                tolerationSeconds: 30
+              - effect: NoExecute
+                key: node.kubernetes.io/unreachable
+                operator: Exists
+                tolerationSeconds: 30
+            webhook:
+              tolerations:
+                - effect: NoExecute
+                  key: node.kubernetes.io/not-ready
+                  operator: Exists
+                  tolerationSeconds: 30
+                - effect: NoExecute
+                  key: node.kubernetes.io/unreachable
+                  operator: Exists
+                  tolerationSeconds: 30
         repoURL: ghcr.io/mutex-solutions/charts-mirror
         targetRevision: v1.21.4
       syncPolicy:
@@ -586,6 +633,36 @@ applications:
               enabled: false
             notifications:
               enabled: false
+            redis:
+              tolerations:
+                - effect: NoExecute
+                  key: node.kubernetes.io/not-ready
+                  operator: Exists
+                  tolerationSeconds: 30
+                - effect: NoExecute
+                  key: node.kubernetes.io/unreachable
+                  operator: Exists
+                  tolerationSeconds: 30
+            repoServer:
+              tolerations:
+                - effect: NoExecute
+                  key: node.kubernetes.io/not-ready
+                  operator: Exists
+                  tolerationSeconds: 30
+                - effect: NoExecute
+                  key: node.kubernetes.io/unreachable
+                  operator: Exists
+                  tolerationSeconds: 30
+            server:
+              tolerations:
+                - effect: NoExecute
+                  key: node.kubernetes.io/not-ready
+                  operator: Exists
+                  tolerationSeconds: 30
+                - effect: NoExecute
+                  key: node.kubernetes.io/unreachable
+                  operator: Exists
+                  tolerationSeconds: 30
         repoURL: ghcr.io/mutex-solutions/charts-mirror
         targetRevision: 10.14.0
       syncPolicy:
@@ -964,6 +1041,14 @@ applications:
                 key: proxcloud.io/node-group
                 operator: Equal
                 value: kamaji
+              - effect: NoExecute
+                key: node.kubernetes.io/not-ready
+                operator: Exists
+                tolerationSeconds: 30
+              - effect: NoExecute
+                key: node.kubernetes.io/unreachable
+                operator: Exists
+                tolerationSeconds: 30
         repoURL: ghcr.io/mutex-solutions/charts-mirror
         targetRevision: 26.12.4-edge
       syncPolicy:

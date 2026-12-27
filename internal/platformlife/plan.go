@@ -1286,9 +1286,15 @@ func Classify(from, to *BOM) []PlanChange {
 		}
 	}
 	if len(early) > 0 {
-		out = append(out, PlanChange{Cluster: ClusterName, Name: evictRow, To: strings.Join(early, ", "), Class: ClassChart, Stage: stageWorkloadPlatform,
-			Impact: "These controllers start on another machine sooner when theirs is lost. Each of their pods is replaced once for it (mariadb-operator only where MariaDB is on). " +
-				"No database, no customer API server, no object store and no machine restarts. For some seconds no database is created, changed or failed over, no backup starts, and no volume is attached or made."})
+		impact := "Each affected pod is replaced once in its component's wave so it can leave a lost machine sooner. " +
+			"This change does not restart machines, customer API servers, databases, object stores or the registry."
+		if slices.Contains(early, "cert-manager") {
+			impact += " Certificate requests and cluster changes can pause briefly."
+		}
+		if slices.Contains(early, "cnpg") {
+			impact += " Database changes, failover, backups and volume operations can pause for a few seconds."
+		}
+		out = append(out, PlanChange{Cluster: ClusterName, Name: evictRow, To: strings.Join(early, ", "), Class: ClassChart, Stage: stageWorkloadPlatform, Impact: impact})
 	}
 	// The stores get a place for temporary files: their pods are replaced for it, and no other row says so while their chart stays.
 	if f, t := find(from, ClusterWorkload, objectStoreTenant), find(to, ClusterWorkload, objectStoreTenant); f != nil && t != nil && f.TmpDir != t.TmpDir {

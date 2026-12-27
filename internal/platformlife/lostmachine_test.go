@@ -411,18 +411,28 @@ func TestLostMachinesAsksProxmoxOnlyForALostOne(t *testing.T) {
 func TestEvictAfterIsInThePods(t *testing.T) {
 	helm := helmBin(t)
 	b, in := embedded(t), renderInput()
-	pods := map[string][]string{"cnpg": {"cnpg-cloudnative-pg"}, barmanCloud: {"barman-cloud-plugin-barman-cloud"},
-		"mariadb-operator": {"mariadb-operator", "mariadb-operator-webhook"}, "proxmox-csi": {"proxmox-csi-proxmox-csi-plugin-controller"}}
+	pods := map[string][]string{
+		"cilium": {"cilium-operator"}, "cert-manager": {"cert-manager", "cert-manager-cainjector", "cert-manager-webhook"},
+		"argocd": {"argocd-redis", "argocd-repo-server", "argocd-server"}, "kamaji": {"kamaji"},
+		"cnpg": {"cnpg-cloudnative-pg"}, barmanCloud: {"barman-cloud-plugin-barman-cloud"},
+		"mariadb-operator": {"mariadb-operator", "mariadb-operator-webhook"}, "proxmox-csi": {"proxmox-csi-proxmox-csi-plugin-controller"},
+	}
+	if len(evictable) != len(pods) {
+		t.Errorf("evictable components: %v, want %d", evictable, len(pods))
+	}
 	seconds := func(obj map[string]any) (out []any) {
 		tolerations, _ := dig(obj, "spec", "template", "spec", "tolerations").([]any)
 		for _, tol := range tolerations {
 			if s := dig(tol, "tolerationSeconds"); s != nil {
+				if dig(tol, "operator") != "Exists" || dig(tol, "effect") != "NoExecute" {
+					t.Errorf("%s: wrong eviction toleration %v", str(obj, "metadata", "name"), tol)
+				}
 				out = append(out, dig(tol, "key"), s)
 			}
 		}
 		return out
 	}
-	for _, name := range evictable {
+	for name := range pods {
 		c := *comp(t, b, ClusterWorkload, name)
 		if c.EvictAfterSeconds != 30 {
 			t.Errorf("%s: evictAfterSeconds %d", name, c.EvictAfterSeconds)
@@ -436,6 +446,22 @@ func TestEvictAfterIsInThePods(t *testing.T) {
 			t.Fatal(err)
 		}
 		objs := byKindName(t, helm, pinnedChart(t, c.Chart), c.Name, c.Namespace, dig(app, "spec", "source", "helm", "valuesObject"))
+		if name == "cilium" {
+			// A Helm list replaces the chart defaults. The operator must still start before the node is Ready,
+			// but the original effect-less not-ready toleration would also tolerate NoExecute forever.
+			tols, _ := dig(objs["Deployment/cilium-operator"], "spec", "template", "spec", "tolerations").([]any)
+			var startup []string
+			for _, tol := range tols {
+				if dig(tol, "tolerationSeconds") == nil {
+					rule := tol.(map[string]any)
+					startup = append(startup, str(rule, "key")+":"+str(rule, "effect"))
+				}
+			}
+			if !slices.Equal(startup, []string{"node-role.kubernetes.io/control-plane:", "node-role.kubernetes.io/master:",
+				"node.kubernetes.io/not-ready:NoSchedule", "node.cloudprovider.kubernetes.io/uninitialized:", "node.cilium.io/agent-not-ready:"}) {
+				t.Errorf("Cilium operator startup tolerations: %v", startup)
+			}
+		}
 		var with []string
 		for key, obj := range objs {
 			if got := seconds(obj); len(got) != 0 {
@@ -462,7 +488,8 @@ func TestValidateEvictAfter(t *testing.T) {
 		ok        bool
 	}{
 		"as shipped": {"cnpg", 30, true}, "none": {"cnpg", 0, true}, "too short": {"cnpg", 5, false}, "longer than the default": {"cnpg", 600, false},
-		"a store": {objectStoreTenant, 30, false}, "etcd": {"kamaji-etcd", 30, false},
+		"a store": {objectStoreTenant, 30, false}, "backup store": {objectStoreInternal, 30, false}, "registry": {FeatureRegistry, 30, false},
+		"etcd": {"kamaji-etcd", 30, false}, "address allocator": {"metallb", 30, false},
 	} {
 		b := embedded(t)
 		comp(t, b, ClusterWorkload, c.component).EvictAfterSeconds = c.seconds
@@ -485,9 +512,16 @@ func TestPlanNamesWhatEvictAfterRestarts(t *testing.T) {
 		}
 		return nil
 	}
-	got := row(kept.BOM, embedded(t))
-	if got == nil || got.To != "cnpg, barman-cloud, proxmox-csi, mariadb-operator" || got.Class != ClassChart || got.Blocking != "" || !strings.Contains(got.Impact, "replaced once") {
-		t.Fatalf("0.17.1 to this build: %+v", got)
+	last, ok := Lookup(previousSHA256["0.18.1"])
+	if !ok {
+		t.Fatal("this build does not embed the 0.18.1 BOM")
+	}
+	if got := row(kept.BOM, last.BOM); got == nil || got.To != "cnpg, barman-cloud, proxmox-csi, mariadb-operator" {
+		t.Fatalf("0.17.1 to 0.18.1: %+v", got)
+	}
+	got := row(last.BOM, embedded(t))
+	if got == nil || got.To != "cilium, cert-manager, argocd, kamaji" || got.Class != ClassChart || got.Stage != stageWorkloadPlatform || got.Blocking != "" || !strings.Contains(got.Impact, "replaced once") {
+		t.Fatalf("0.18.1 to this build: %+v", got)
 	}
 	if got := row(embedded(t), embedded(t)); got != nil {
 		t.Fatalf("no move: %+v", got)
