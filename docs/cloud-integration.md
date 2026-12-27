@@ -260,6 +260,12 @@ cluster is a further provider, with these rules
 provider only the rules about `region` and `config.provider` apply, and no save
 asks a cluster anything.
 
+1. In **System → Platform setup**, choose **Add another cluster**. Run **Prepare Proxmox** on the new cluster. Under **Connect**, set its location name and country, run the checks and save the provider. The region key cannot be changed later.
+2. Review the proposed tenant range, VLAN tags and EVPN ASN under **Network**. Use distinct ranges and check the peer fence below before routing between locations. Finish storage and OS templates, then review the catalog and prices for the new location. Price previews include the selected region and provider; this does not change billing.
+3. Choose **Go live**. It requires live checks and a successful sync of this cluster before it opens the project picker. No projects are selected by default. To attach future projects automatically, turn on **Attach new projects automatically** on the provider's **Projects** tab.
+
+To stop offering the location, turn automatic attachment off and close **New resources**. Existing projects stay attached and their resources keep running and billing. There is no project detach in the console. Delete an unused provider only if no project, user, resource or other provider still refers to it. Provider deletion does not tear down Proxmox. If you saved public network access per cluster, [review the allow-list before rollback](api.md#project-public-network-policy).
+
 | Rule | Answer |
 |---|---|
 | `config.region` is a key that is set once. A new provider has one key in `regions`, equal to `region` and to the switches in `services`, and no other Proxmox provider has it. A provider that names none is in `PROXCLOUD_DEFAULT_REGION` | `400` at the create |
@@ -280,8 +286,9 @@ switch and no route reflector, send the same save again with
 can have nodes of the same name and address: `"differentCluster": true` says that
 they are two. Both answers are for one save, are not stored, and are in the audit
 log with the operator (`resourceMetadata.operation`), written with the save or not
-at all. The operator console has no
-button for them yet: use the API.
+at all. The setup wizard can ask either question. Neither confirmation is a network test.
+Before attaching customer projects, use a test project to verify resource placement and tenant isolation at both sites.
+For Kubernetes, see [which Proxmox cluster hosts the workers](managed-k8s.md#which-proxmox-a-cluster-is-on).
 
 **Only a new problem is asked about.** A save that sends back what is stored
 passes, and so does one that makes an overlap smaller. A cluster that was
@@ -329,6 +336,8 @@ sync will not narrow existing rules: follow the isolation check before removing 
 `false`: new projects come to it when the operator turns the policy on or attaches
 them.
 
+**Existing servers.** On a site with several Proxmox providers, an old backup without a provider stamp is available for a server only when its archived VM UUID matches the server. If an expected archive is missing, check the API log; the same VM number on two clusters is not proof. For SSH key names that exist on several providers, the local key wins. Without a local key, saving updates matching copies together or returns `409` with both fingerprints if they differ. Before retrying a create, keep the same provider and body with the same [idempotency key](api.md#creating-a-resource-once-idempotency-key).
+
 **A file server and two clusters of one range.** The portal writes every subnet of a
 project to every file server of the project. If two clusters cut tenant networks
 from the same range, that opens a share to another customer's network on the other
@@ -347,11 +356,13 @@ Kubernetes provider `Handler.kamajiComputes`):
 
 | Provider | Belongs to |
 |---|---|
-| Registered by a managed-services installation, but for `kamaji` | the installation's Proxmox provider, whatever the row says |
+| Still owned by a managed-services installation, except for `kamaji` worker placement | the installation's Proxmox provider, whatever the row says |
 | `kamaji` with `config.cluster.pveApiUrl` | `config.cluster.proxmoxServiceId` ([managed-k8s.md](managed-k8s.md#which-proxmox-a-cluster-is-on)) |
 | `kamaji` without it | all of them, unless the key names one |
 | `sandbox` | `config.sandbox.proxmoxServiceId` |
 | `dbaas`, `ceph-s3`, `rustfs`, `truenas` | `config.proxmoxServiceId`, the id of a Proxmox provider (`400` for anything else) |
+| Registry | the installation's Proxmox provider for a managed registry; no location without an owning installation |
+| Functions | their sandbox provider's location |
 | `powerdns` | all of them |
 
 A save that does not name the link keeps it, but for a Kubernetes provider whose
@@ -365,9 +376,7 @@ writes the value into those that have none.
 The workers of a Kubernetes provider go by `config.cluster.proxmoxServiceId` and
 `pveApiUrl`, also when an installation registered it; the installation's next run writes its
 own Proxmox provider back ([managed-k8s.md](managed-k8s.md#which-proxmox-a-cluster-is-on)).
-Of the other kinds one thing reads the link today: a new database is held to the storage
-profile of its own cluster, and to those of all clusters when its provider names
-none. The API writes a missing value at its start and before a second Proxmox
+The customer console uses these links to group services by location. A new database is held to the storage profile of its own cluster, and to those of all clusters when its provider names none. The API writes a missing value at its start and before a second Proxmox
 provider is stored, never over one that is there, each field together with its
 audit event:
 
@@ -415,7 +424,7 @@ Under **System → Cloud providers**, open the provider and choose **New resourc
 The API refuses new orders on that provider with `403`. It does not hide the page or stop sync, metering or billing.
 On a Kubernetes provider, **GPU node groups** also controls increases to the node count or autoscaling maximum. Scaling within the maximum continues.
 The [offer route](api.md#new-resources) updates `config.notOffered`, a list of product names. A missing list changes nothing.
-Managed services keeps the list when it updates a provider. Older API versions ignore it: upgrade all replicas before using it.
+Existing resources can still be managed. Database backups can still be restored and functions can still scale. To reopen orders, turn the product back on. Managed services keeps the list when it updates a provider. Older API versions ignore it: upgrade all replicas before using it.
 
 Leave **Sync and metering** (formerly **Services**) alone to keep reading live resources. Turning off `compute` there stops
 Proxmox inventory and metering. After 30 minutes without a verified sample, running servers stop being billed.
@@ -450,6 +459,19 @@ switch is under its own signing region (`config.region`) is, also one of Managed
 `us-east-1`.
 
 ---
+
+## Move a VM from another site
+
+Use **System → Migration** to copy disks to a Proxmox provider that is already set up. This is an offline copy, not a live move. Shut down the source and disable automatic restarts. Keep a backup and do not change the disk files during the copy. The repair CD has smoke tests with disposable QEMU guests; that does not certify every guest layout.
+
+1. Put the disks on an active Proxmox store that accepts `import` files and that the destination node can read. Use 1–16 distinct raw, qcow2 or vmdk files with no backing file, up to 200 GiB each of virtual size. **ESXi import sources are beta and have not been tested with a real ESXi host.** The [connect script](proxmox-permissions.md#esxi-import-sources) registers a read-only source in Proxmox. The portal's copy job does not accept an ESXi store directly; provide exported disk files on an import store instead.
+2. Optional: put the [repair CD](../images/migrate/CONTRACT.md) on the provider's ISO store and set **Connection → Proxmox resources → Migration repair CD** to the CD file name (`toolISO`) and its SHA-256 (`toolISOSHA256`). The copy boots the CD without a network card to repair the Linux boot and network settings, then removes it and stops the VM. Use a clean Linux guest with one network card and the boot disk first. Windows repair is not supported. Remove the settings (save `{}`) to skip repair on new copies; existing copies keep their settings. See the [API guide](api.md#operator-disk-migrations) if the ISO listing does not return the digest.
+3. Choose **New copy**. Select an enabled provider and an active project attached to it, the target node and disk store, and the source firmware (BIOS or UEFI). List disk volume IDs in boot order. For repair, supply a free static IPv4 address, prefix and gateway for the intended network. Start the copy. It holds server and disk quota but does not bill the project. It leaves the VM stopped in `proxcloud-migration`, not in the project pool.
+4. When the copy is `ready`, choose **Go live**. Give it an unused name, an active CPU flavor and one private network with a static IPv4 pool and no DHCP on this provider. The repaired address must still be free and match that subnet. Without repair, configure the address the portal assigns in the guest. Clear **Start server** to hand it over stopped. There is no charge until handover is confirmed. Billing then uses the time the server and disk records were created. Migration does not attach a public card; plan separately for public access.
+
+Before handover, **Cancel** removes the staged copy, not the source. Wait for `cancelled` before reusing quota. **Retry** starts from the original files after a failure before `ready`; for changed files, a new address or a different CD, cancel and make a fresh copy. In `attention` or after an uncertain start, check the Proxmox task and both pools. Keep the source off: the staged VM may be running. Finish or cancel open copies before a downgrade. After `live` there is no migration undo button. Stop and verify the new server is off before returning to the source, and recover any writes made after the move separately.
+
+See the [console instructions](../web/admin/src/docs/content/platform-admin/cloud/migration.md) and [API details](api.md#operator-disk-migrations).
 
 ## The Proxmox client layer
 

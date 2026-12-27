@@ -77,6 +77,10 @@ secret into the chat; put it in its file and tell the agent the file is there. D
 host you SSH into: the login manager empties it when your last session ends (it stopped our first install). Delete the
 directory when you are done.
 
+For ongoing automation in one project, use a [project access token](auth.md#project-tokens) and give the job the project ID yourself. This walkthrough uses a personal token to find the project and run `list_project_services`; a project token cannot call that tool. You can also find provider IDs with `GET /api/v1/project/{id}/resource-types`, which accepts a project token.
+
+If you use a project token, both `list_flavors` and `create_server` need at least `manage`. Pass `serviceId` when the job needs a specific Proxmox provider. Leaving it out uses the project's default compute provider. In direct API calls, `location` filters [lists](api.md#project-locations); use `x-service-id` and `x-region-id` to select a provider on create.
+
 ## 4. The operator API helper
 
 Every operator call below is signed with an Admin API key (SigV4). The operator console's own sign-in is a browser

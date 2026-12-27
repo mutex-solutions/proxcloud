@@ -75,7 +75,7 @@ the level or to an account or organization route returns `403`. An expired or re
 
 ### Operator disk migrations
 
-For the console workflow, see the [Migration guide](../web/admin/src/docs/content/platform-admin/cloud/migration.md).
+For setup, rollback and the beta status of ESXi, see [Move a VM from another site](cloud-integration.md#move-a-vm-from-another-site).
 
 The `x-admin-paths` extension in `/openapi.json` lists these operator routes separately from customer `paths`.
 `GET /api/v1/admin/migrations` lists copies, newest first. `GET /api/v1/admin/migrations/{id}` reads one. Both require `admin:service:read`.
@@ -83,7 +83,7 @@ For a `ready` copy, the list adds `projectInactive: true` if its original projec
 All writes require `admin:service:manage` and `admin:project:update`. A successful write returns 202 with the record in `data`, or an array of results for Go live.
 
 `POST /api/v1/admin/migrations` takes `serviceId`, `projectId`, `node`, `storage` (target) and `disks`, an ordered array of 1–16 distinct volume IDs such as `files:import/system.qcow2`.
-Use raw, qcow2 or vmdk files already on an import store. Each virtual disk may be up to 200 GiB. Do not change the files during the copy.
+Use raw, qcow2 or vmdk files already on an import store. Files must not have a backing file. The API refuses ESXi storage as a source or target. Each virtual disk may be up to 200 GiB. Do not change the files during the copy.
 Set `firmware` to match the source: `bios` (default) or `uefi`. UEFI uses OVMF and keeps a separate variables disk (`vm.disks.efidisk0`) on the target store. It holds 1 GiB of disk quota while in staging. Do not include it in `disks`.
 The project must be active and attached to an enabled provider. The record holds one server and its disk quota until cancellation or handover. Copies run one at a time per store, across the cluster for shared storage and per node for local storage.
 
@@ -434,14 +434,14 @@ are paused on this site until its operator finishes a repair. Try again after th
 The second has its reason on the provider (`config.networkChanges`, below). A
 `SET_SNAT` to the value the subnet has already answers `200` and applies nothing.
 
-Project public-network policy: `GET /api/v1/project/{id}/public-networks` lists
+<a id="project-public-network-policy"></a>Project public-network policy: `GET /api/v1/project/{id}/public-networks` lists
 the external (public) networks the project is allowed to use, and
 `PUT /api/v1/admin/project/{id}/public-networks` (operator console surface) sets
 the project's `publicNetworkIds` allow-list. `null` or an omitted field allows
 all public networks; `[]` allows none. A bare `networkId` allows that network
 on every attached provider that has it. `serviceId/networkId` allows it only
 on the named provider. Both forms can appear in the same list. The GET response
-and the `networkId` in a server action still use bare network IDs.
+and the `networkId` in a server action still use bare network IDs. For more than one Proxmox provider, the operator console saves specific selections as `serviceId/networkId`. Older API versions ignore qualified entries. After rollback review and save the allow-list again, checking that a bare ID does not grant unintended access on another cluster.
 
 There are no floating IPs on Proxmox: public reachability is the
 server action `ATTACH_PUBLIC_NETWORK` / `DETACH_PUBLIC_NETWORK` on
@@ -1022,7 +1022,9 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
       3. The name that the site gave to a server or a load balancer of the project (`config.siteZone`): for exactly this name, and for no
          wildcard below it. Any other name below that ending is a `400` in an order, in the same words whether somebody has it or not.
       4. A DNS token of the project (below) that reaches the domain, also where a zone on the site's DNS server holds the name while
-         Cloudflare says that it serves the domain itself.
+         Cloudflare says that it serves the domain itself. Cloudflare is the only credential provider offered. The selection code also handles other providers: if another provider covers that name, it only writes with a credential matching the public delegation for exactly one provider. A tie, mismatch or unknown delegation leaves a DNS or CNAME task instead of guessing.
+
+      A proof is visible when at least one resolver answers and all answers contain the value. A Cloudflare-only order waits up to 90 seconds after the last write.
 
       With none of them the item is `cname`, with the record to add, or `dns-credential`: it asks for a token. That is so on a site without a
       site zone, and where Cloudflare refused the token that reached the domain; in the second case `values` has the CNAME record too.

@@ -110,7 +110,7 @@ Use separate S3, website and registry hosts and a separate domain for sandboxes 
 Keep the platform network, tenant pool, public addresses and service ranges (including ingress and load balancers) separate from those of every other location.
 If you renamed the Proxmox provider on an older split site, check its subnet by hand: without `installerNetwork` the portal may not recognize the site.
 Do not copy another cluster's failover address into the inventory: the installer can mistake it for a match on a retry.
-After shrinking a pool, check for addresses that servers still hold outside it: the save checks only the current pool.
+After shrinking a pool, check for addresses that servers still hold outside it: the save checks only the current pool. A new conflict returns `409 location_conflict` and names the other location. Unchanged conflicts do not block an upgrade. On an older split site, rerun [stage 60](install.md#proxmox-endpoints-and-cluster-ca-stage-60) to record its subnet before adding a second installation.
 
 A site whose services cluster the installer built is not
 shown or adopted by the page, and the installer does not write an installation record
@@ -2825,6 +2825,10 @@ when a Remove left that provider disabled: delete it under Cloud providers first
     that there is no public rate. Make a public plan under **Price plans** (a new one covers every provider), or, once the
     registry is registered, add its provider to `serviceProviders` with `PUT /admin/price-plan/{id}`.
 
+**Tag dates and cleanup.** Customers can still delete tags manually and Zot still reclaims space as described above. There is no lifecycle policy to set, no automatic tag deletion by policy and no push or last-pull dates exposed to customers. **Created** is the image's date from its config, when present, not the date the tag was pushed. The new front code can report pushes by tag and pulls by digest, and can refuse deletion of a tag that changed after a check, even if the same image was pushed again. The chart still uses the earlier front; the portal does not collect those activity reports. Upgrading requires no action and enables no new cleanup.
+
+**Sandbox template images.** The new front code can serve `t/<project>/<template>`, count its bytes in the project's existing registry quota, and report the template portion separately. It refuses overwriting a template tag with a different digest; retrying the same digest does not need extra quota. This is not an alternative to the [separate sandbox registry](managed-sandbox.md#6-the-sandbox-registry-sb6a) on this release's installations. The token service reserves `t/`, does not issue template logins to workers, and ordinary registry logins cannot push there. Keep custom templates on their existing registry; there is no upgrade switch or data move to undo.
+
 The Check has these rows while the settings ask for a registry. Only the first three can fail, and only before it is built.
 The row `spec` fails too, also later: without a certificate or token for the registry, and when the certificate you uploaded
 has ended. No save and no apply passes then until you upload a new one or change to the other way.
@@ -3672,8 +3676,11 @@ customers have there is yours:
 
 - The provider keeps its status, its resources and their bills, and the deletion of a project asks it. The run writes
   `config.platformReplaced` on it and a line in the log (`platform: a provider has another connection than managed services gave it`).
-  From then on no run disables it, ends anything there or takes it over.
+  From then on no run disables it, ends anything there or takes it over. Kubernetes high availability and database settings
+  and disk usage follow your cluster, not the installation that kept the provider.
 - A database provider loses the backup settings of the platform's internal store, which goes with the platform.
+- A kept registry at the same host does not block unrelated settings changes on its former installation. Enabling a registry
+  or changing its host still checks for conflicts.
 - An install that registers the same service stops with `provider_conflict` while your provider has the name it wants: rename yours, then
   apply again.
 - Resources that were still on the platform's own cluster or store when you changed the connection stay at the provider too, until the
@@ -4737,6 +4744,8 @@ lists every difference. The upgrade is allowed when every difference is one of t
 One more row can be in the plan that is not a difference of the two BOMs: `pve-api-rule`, kind
 `site`, when the cluster firewall does not hold the rule for the Proxmox API
 ([step 4](#step-4-review-and-install)). It never refuses an upgrade.
+
+If the `announcers` row cannot read live ArgoCD state, it warns that load balancer addresses may move and interrupt connections. The run waits for a successful read before adding machines that answer for those addresses.
 
 The BOM after 0.10.0 is the first that names another k3s and another Kubernetes: k3s
 `v1.36.6+k3s1` and Kubernetes 1.36.6 with its node image, one minor up from the `v1.35.10+k3s1` and

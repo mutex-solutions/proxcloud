@@ -407,7 +407,7 @@ The script does not turn on the datacenter firewall or the nftables firewall of 
 
 ## ESXi import sources
 
-Connect only a host you trust. Proxmox reads disk descriptions from it, and the portal token can read every disk the VMware user can see. Imports through vCenter can be much slower.
+**Beta: not tested with a real ESXi host.** Connect only a host you trust. Proxmox reads disk descriptions from it, and the portal token can read every disk the VMware user can see. Imports through vCenter can be much slower. **System → Migration** does not take an ESXi store directly. See [the disk-file workflow](cloud-integration.md#move-a-vm-from-another-site).
 
 1. In **Platform setup → Prepare Proxmox → ESXi import source**, enter the provider's API token ID, an unused storage ID, the host name or IP address and a read-only VMware user. Do not use the image upload store. Leave certificate verification on. Use **Skip certificate verification** only on a fully trusted network.
 2. Select **Generate connect script** and paste it into a root shell on one Proxmox node. Type the password only at the `pvesm` prompt. Proxmox saves it in its private storage configuration. The portal and the script never receive it.

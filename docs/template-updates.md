@@ -993,7 +993,7 @@ Code: [`nvidia.go`](../internal/templateupdates/nvidia.go) (the job), [`nvidia_r
 Packer runs for the same slugs, compiled into the API.
 
 **An existing site that updates and does nothing** gets nothing: no job runs, no image is made, plain images, node groups and servers
-stay as they are. The table `templateNvidia` is created empty.
+stay as they are. The table `templateNvidia` is created empty. If you already use `ubuntu-2604-nvidia` or `ubuntu-2404-nvidia` for a custom image, those slugs now refuse pre-Turing cards. They also refuse GeForce cards unless the operator allows GeForce. Use another slug for an image that should not follow these rules. Before rolling back to a portal that does not enforce them, [withdraw the images on affected sites](../images/README.md#taking-a-driver-image-out-of-the-catalog).
 
 ### What it needs
 

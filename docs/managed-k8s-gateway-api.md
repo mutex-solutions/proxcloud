@@ -203,7 +203,7 @@ spec:
 Clients use HTTPS. NGINX gets plain HTTP, so this listener has no `tls` block or `certificateRefs`.
 A second HTTP listener on port 80 stays plain. The key never enters the cluster. Renewal needs no
 Gateway change. For errors, inspect Events on the generated Service. Before removing the annotation,
-move TLS to the Gateway or close the public port. A protocol 1 controller or a portal before 0.18
+move TLS to the Gateway or close the public port. A protocol 1 controller or a portal without project certificate support
 ignores the annotation and passes traffic through without TLS. See [project certificates](managed-k8s.md#tls-from-a-project-certificate).
 
 ## Existing-cluster migration checklist

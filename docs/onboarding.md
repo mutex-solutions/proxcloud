@@ -261,6 +261,10 @@ Operator console, **System**, **Platform setup** (`/setup`): one tab per step, e
    - **Managed services (optional)** reads **To do** ("No managed-services installation yet") until the next
      chapter installs them, and **Needs attention** while that install runs or after it failed.
 
+### Add another location
+
+Use **Add another cluster** in **Platform setup** to connect a separate Proxmox cluster. Follow [the checks for a second cluster](cloud-integration.md#several-proxmox-clusters) before attaching any projects. A second Proxmox provider does not install managed services there. For a separate platform installation, see [Managed services](managed-services.md#this-path-or-the-installer).
+
 ## Managed services
 
 Operator console, **System**, **Managed services** ([managed-services.md](managed-services.md), the four steps).
@@ -359,6 +363,12 @@ The customer console (`https://app.cloud.example.org`):
 5. **Sandbox in the console.** **Sandboxes**, **New sandbox**, template `base`, 1 vCPU, 1 GiB, 1 hour: listed Running
    within 6 s. **Run command** `echo hello from a sandbox; id -un; uname -r`: exit 0, `root`, kernel `4.19.0-gvisor`.
    Delete it when done.
+
+### Switch project locations
+
+If your project has several locations, use the switch below the project name. The dashboard shows usage there. The switch also applies to servers, volumes, networks, load balancers, Kubernetes, databases, object storage, file shares, the registry, sandboxes and functions. It does not move existing resources. Follow the link on an empty list to a location with resources. A resource without a known active location can still appear on more than one list.
+
+When creating a resource, check the provider if several serve the selected location. For Kubernetes, sizing and networks follow the workers' Proxmox cluster. A database backup restores to the source database's provider. To change where you are working, switch back; a link to a resource can also remember a location. See [Project locations](api.md#project-locations) for API requests.
 
 ## Sandbox through the E2B SDK
 

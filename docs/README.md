@@ -39,6 +39,15 @@ selling, billing, and operating Proxmox VE private-cloud capacity (a Go backend,
 - [update-check.md](update-check.md) — the daily question for a newer version: every field it sends,
   who receives it, and how to turn it off.
 
+## Locations and workloads
+
+- [Several Proxmox clusters](cloud-integration.md#several-proxmox-clusters) — add a location, review the network fence and choose which projects can use it. Customers and scripts can [select a project location](onboarding.md#switch-project-locations).
+- [VM migration](cloud-integration.md#move-a-vm-from-another-site) — copy disk files, repair a Linux guest if needed, and hand it over. Direct ESXi connection is beta and not tested on a real ESXi host.
+- [NVIDIA images](template-updates.md#4a-images-with-the-nvidia-driver-from-v0190) and [GPU node groups](managed-k8s.md#gpu-node-groups) — requirements, checks and how to stop offering them.
+- [DNS credentials](dns-providers.md) and [project certificates](certificates.md) — DNS proofs and TLS on a Kubernetes Service or Gateway.
+- [Project access tokens](auth.md#project-tokens) — give a script or MCP client access to one project.
+- [Sandbox templates](managed-sandbox.md#54-built-in-templates) and [container registry](managed-services.md#container-registry) — the built-in catalog, custom template requirements and what the registry does not yet expose.
+
 ## Architecture
 
 - [architecture.md](architecture.md) — the big picture: the single API binary,

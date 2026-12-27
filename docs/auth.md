@@ -166,8 +166,9 @@ mint another: `POST /user/api-keys` needs a signed-in session, so a token cannot
 ## Project tokens
 
 For a script that needs just one project, [make a project token](api.md#project-tokens) instead of a personal token.
-Send it as `Authorization: Bearer pct_…`. The API shows the secret once. A token always expires. Revocation takes effect
-on the next request, including a tool call. It does not cancel work already in progress.
+Sign in, choose the project, then open **Organization → Members → Access tokens → New access token**. Choose the least access below and an expiry. The token is shown once; save it in a secret store. Send it as `Authorization: Bearer pct_…` to the API or `/mcp`. Give the MCP tool the project ID: the token cannot list projects. Seeing a tool in the list does not mean it can run it.
+
+To rotate, create a replacement, switch the job to it, check **Last used** after a successful request and revoke the old token from the same page. Revocation takes effect on the next request, not work already in progress. Rotate credentials such as S3 keys and kubeconfigs separately if needed.
 
 The token cannot give the script a right its maker lacks. `rbac.Decide` intersects the maker's **current** rights with
 one project and one level. The organization's sign-in rules apply as for a personal token. Removing the person from the
@@ -175,7 +176,7 @@ organization and inviting them back does not revive the old token: the new membe
 
 | Level | What it can do in that project |
 |---|---|
-| `read` | Read cloud resources, including `POST /api/v1/project/{id}/resource`. No credentials or action calls, even when an action lists data. |
+| `read` | Read cloud resources, including `POST /api/v1/project/{id}/resource`. No credentials or action calls, even those that only list data. `list_flavors` and `list_public_images` need at least `manage`. |
 | `manage` | Also change resources and call actions. This includes sensitive operations such as getting a cluster's kubeconfig. |
 | `full` | Also use `project:cloud_resource:api_access`, for example to read S3 credentials or connect a DNS zone. |
 
@@ -187,7 +188,9 @@ settings for providers outside the project. Credentials used directly with anoth
 `pkg/auth/projecttoken.go` matches the route before passing the request to any handler. The project policy checks the
 operation's permission again, including when a single route handles several actions. `access_tokens` holds the SHA-256
 of the complete bearer, not a `client_api_keys` row. A server from before project tokens knows neither the `pct_` form
-nor its table and refuses it rather than granting the rights of a personal token.
+nor its table and refuses it rather than granting the rights of a personal token. Wait for all API replicas to upgrade before switching jobs. Before rolling back, stop those jobs or give them a credential the older version supports. Personal tokens keep their rights and expiry dates.
+
+The operator controls the maximum expiry for **new** tokens with `PROXCLOUD_PROJECT_TOKEN_MAX_DAYS` (0–365, default 365). If an API caller omits expiry, it is 90 days or that maximum, whichever is shorter. Set `0` to stop creation without revoking existing tokens. Customers can still list and revoke their tokens.
 
 ## Sign-in methods on the account page
 
@@ -225,7 +228,7 @@ third one below yet:
 
 | Login | Who | May |
 |---|---|---|
-| A `pcr_` token as the password, any user name | Made by a member (`POST /api/v1/project/{id}/registry/tokens`) | Pull in its project, and push when it was made with `push` |
+| A `pcr_` token as the password, any user name | Made by a member (`POST /api/v1/project/{id}/registry/tokens`) | Pull in its project, and push when it was made with `push`. New tokens are bound to the registry selected at issue; older tokens without a registry ID still work on registries attached to the project |
 | The same, written by the portal into a Secret of a customer's cluster (`POST /api/v1/project/{id}/registry/cluster-access`, `registry_cluster.go`) | The nodes of that cluster | Pull in its project, as long as the project has the cluster. It hangs on no member. Whoever may read Secrets in the namespace has it |
 | The same, made by the platform for one build attempt (`IssueRegistryToken`) | A function's build (nothing asks for one yet) | Pull and push one repository. The pass names the one tag its image is meant for; the registry does not hold that by itself. It ends with the attempt |
 | User `fn.<function id>`, a password derived from the provider's pull key (`secret.pullKey`) | The machines that start a function of an image of its project's registry (a pull Secret of that function, [managed-functions.md](managed-functions.md#images-of-the-projects-own-registry)) | Pull in its project, as long as the function's record exists |

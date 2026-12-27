@@ -354,6 +354,8 @@ check it against the downloaded file, set `RUNSC_VERSION` and `RUNSC_SHA256` tog
 
 ### 1.2 Layer 0: the sandbox network in the isolation rules
 
+On **Managed services**, check `sandbox-dns` before building a shared or separate sandbox cluster. If all resolvers would be blocked by isolation, a new deployment is refused. A partly blocked list, or an already registered deployment of this installation, gets a warning. Set `spec.sandbox.dns` to resolvers outside those blocked ranges that the sandbox machines can reach. The check compares the rules; it does not send a live DNS query.
+
 The provider's `network.sandboxCidrs` adds the sandbox subnet to the cluster firewall isolation set in both
 directions ([C4.1](architecture/c4/c4-code.md#c41-tenant-network-isolation)): tenant pool to the sandbox, and sandbox
 to the tenant pool, the node management networks and `blockedCidrs`. These rules see routed traffic, which is what
@@ -1395,6 +1397,8 @@ TAG=<tag>`, prints each reference with its digest); the `sandbox-templates` work
 | `base` | `sandbox-base`: E2B's base image plus user `user` with passwordless sudo | `"user": "user", "workdir": "/home/user"`, 1-2 vCPU / 1 GiB |
 | `code-interpreter-v1` | `sandbox-code-interpreter`: Jupyter and E2B's code-interpreter server on :49999 (Python, JavaScript, Bash kernels) | `"startCmd": "/root/.jupyter/start-up.sh", "startAsRoot": true, "readyCmd": "curl -fsS localhost:49999/health", "user": "user", "workdir": "/home/user"`, 2 vCPU / 2 GiB |
 
+A new sandbox provider from **Managed services** also offers `browser`, `node`, `claude`, `codex`, `gemini`, `opencode` and `amp`, pinned to the digests in `deploy/templates/images.yaml`. An upgrade does not change existing providers' lists. To add missing names, open the sandbox provider in **System → Cloud providers**, choose **Add this release's templates that are missing**, review the **Templates** list and save. This does not replace an existing entry. To undo it, remove only the added lines and save again. Customers choose a built-in template by name when starting a sandbox. Only the two default SDK images above are pulled ahead; the others pull at first start.
+
 The code interpreter's startup uses the provider's phased readiness budget; size its CPU and timeout for the real
 site. Historical SB5 measurements under the former fixed 50 s limit took 37–40 s at 1 vCPU on an idle nested node
 and failed on a busy node; they are not a current startup SLA.
@@ -1615,6 +1619,10 @@ The admission policy on the sync's identity came after the drill: `kubectl apply
 refused by the session's permission check and its denials are not measured (the manifest test checks its shape).
 
 ## 7. Custom templates (SB6b)
+
+This section is for a provider already configured with a separate template registry. Managed services does not configure one, and turning on the [container registry](managed-services.md#container-registry) does not enable custom templates. The `proxcloud-sandbox-import` image is built with releases; that does not configure or launch imports on an existing site.
+
+Check **Sandboxes → Templates** in the selected location if an action is unavailable. Builds need the template registry and build storage. Digest imports need the template registry, an import policy, an available worker and protection against deleting images in use. Named snapshots need the build and snapshot storage; they are separate from pause and resume. The UI gives a reason for each action. API clients can read `GET /api/v1/project/{id}/sandbox-templates/capabilities` for the selected provider (`x-service-id`) and check `buildReason`, `importReason` and `snapshotCaptureReason` when present. These settings checks are not proof that a build will pass its quota and runtime checks.
 
 Tenants build their own templates with the stock E2B SDKs and CLI (`Template()` with `from_image`, `from_dockerfile`,
 `from_template`, `copy`, `run_cmd`, … then `Template.build`). A template belongs to one project: listing, starting from

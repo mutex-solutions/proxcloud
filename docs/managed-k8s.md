@@ -123,7 +123,7 @@ Seed-file twin of the form: `deploy/seed/external-service-dev.json`
 
 A Kubernetes provider with `config.cluster.pveApiUrl` holds one Proxmox API address, so its clusters have their workers on
 one Proxmox cluster, and `config.cluster.proxmoxServiceId` names it. A provider without that address takes the address of the
-Proxmox provider each cluster is put on, so it may serve several and needs no name. Not run on a lab with two Proxmox clusters.
+Proxmox provider each cluster is put on, so it may serve several and needs no name. On a provider you manage yourself, use **Connection → Proxmox cluster** to set the worker provider. Its address must match the PVE API address in the form. A managed-services installation sets this selection itself. Changing the selection is not a move of existing workers. Not run on a lab with two Proxmox clusters.
 
 **New clusters** go on the provider named there. When another Proxmox provider lists `pveApiUrl` in its `apiUrl` or `apiUrls` and
 the named one does not, they go on the one that lists it, and a project without that one gets `400`; the provider's page then
@@ -1037,7 +1037,8 @@ MachineDeployments. Do not scale a MachineDeployment by hand: the autoscaler tak
 ### GPU node groups
 
 From v0.19.0 a customer can pick a flavor with an NVIDIA GPU for a node group, at create and in `SET_NODE_GROUPS`. **Not run with a
-card yet.** A site that updates and does nothing refuses such a group as before, now with the reason. It needs, in this order:
+card yet.** Before upgrading, recreate any mapping that must stay for servers under a name that does not start with `k8s-`.
+The setup scripts pick up `k8s-` NVIDIA mappings. Without a mapping for Kubernetes, the portal still refuses GPU groups. To offer them:
 
 1. **The platform.** CAPMOX `v0.9.2-pc.5` or later on the services cluster, and `config.cluster.gpuNodeGroups` on the Kubernetes provider.
    A managed-services upgrade brings both. On a site of the installer `make services` brings the build and the `make upgrade` after it writes the key (`make install` does
@@ -1048,7 +1049,8 @@ card yet.** A site that updates and does nothing refuses such a group as before,
    that exist take the platform update first. The `0.19.0-dev` BOM pins both. On a managed platform upgrade to a release with
    both pins: changing the chart by hand does not upgrade CAPMOX, and every run sets the chart back to the one in its BOM.
 2. **The cards.** A mapping whose id begins with `k8s-`, with `"kubernetes": true` in the Proxmox provider's `gpus`
-   ([Connect a cloud](../web/admin/src/docs/content/platform-admin/cloud/connect-a-cloud.md#cards-for-kubernetes-nodes)).
+   ([Connect a cloud](../web/admin/src/docs/content/platform-admin/cloud/connect-a-cloud.md#cards-for-kubernetes-nodes)). Use an `nvidia-` model alias so the customer console offers it.
+   Install and rerun this release's `gpu-scan.py` on each GPU node before marking the mapping. GPUs set aside this way are not available to servers.
 3. **The rights.** Run the managed-services script again as root on a node (or `make upgrade` of the installer) once the mapping is there: it writes
    [the rows in Proxmox](proxmox-permissions.md#gpus-for-kubernetes-nodes) that let a cluster's token use it.
 4. **The node image.** A node template with the driver for each Kubernetes version: Ubuntu 26.04 with the NVIDIA driver, the Container Toolkit and
@@ -1113,8 +1115,7 @@ one at a time per Proxmox node, the old one first.
 **What an operator reads.** `GET /admin/service/{id}/gpu-info` counts the cards held for nodes that are not made yet as in use. When a node
 offers no card although some look free, the same answer and the API log (`a Proxmox node offers no GPUs for Kubernetes nodes`) say why.
 
-**Do not go back** to a version before v0.19.0 while a cluster has a GPU group: that version refuses every node group edit of the cluster, and
-gives cards of the mapping to servers.
+**Before rolling back the portal** to a version before v0.19.0, close GPU node groups to new demand, have customers remove their GPU groups and wait for their MachineDeployments to disappear. Remove the Kubernetes mappings from the provider's `gpus` before the rollback: older portals can give those cards to servers. Also [withdraw incompatible server driver images](../images/README.md#taking-a-driver-image-out-of-the-catalog).
 
 **Before you put an older CAPMOX back** (`kubectl set image`, or an older pin in the installer) turn off **GPU node groups** under **New resources** on the
 Kubernetes provider and have customers remove their GPU groups. The older build ignores the cards, also for a node that Cluster API makes in the
@@ -2390,16 +2391,15 @@ For a [Gateway](managed-k8s-gateway-api.md#tls-on-the-platform-load-balancer), p
   Unknown, deleted and other projects' ids get the same message. While a certificate is being issued, a new
   Service waits without an address. A running Service keeps its address and existing TLS ports. A port
   newly marked for TLS stays closed until the balancer can use the certificate. If the change would
-  exceed the config limit, that Service gets a `TooLarge` warning. Other Services keep their listeners.
+  exceed the 45 KiB rendered config limit, that Service gets a `TooLarge` warning. Other Services keep their listeners.
   If a portal-issued certificate expires, each appliance keeps the TLS files it last served on that port.
   Clients may reject the expired certificate. Other Services can still change.
 - **Removal:** delete the annotation to pass TCP through again. An empty value does not detach TLS.
   The portal refuses deletion while an admitted or waiting Service names the certificate, or an appliance still serves it.
   A Service that was refused for lack of room does not reserve one.
   The certificate list names the Service until the last appliance detaches it.
-- **Before rollback:** a portal before 0.18 ignores this annotation. Remove the public port or switch to a
-  working `lb-tls-secret` first. A protocol 1 controller also passes traffic through without TLS and gives
-  no warning about the annotation. Apply the cluster's **Platform update** before using it.
+- **Before rollback:** a portal without project certificate support ignores this annotation. Close the public port or switch to `proxcloud.io/lb-tls-secret` on a version that supports it and verify TLS first. A protocol 1 controller also passes traffic through without TLS and gives
+  no warning about the annotation. Apply the cluster's **Platform update** before using project certificates.
 
 #### TLS from a Service's Secret
 

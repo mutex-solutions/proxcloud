@@ -14,14 +14,20 @@ comes from, how it gets to the places that use it, and how it is replaced and re
 ## Its life
 
 1. **Content.** A customer uploads a chain and a key, or the portal gets them from an ACME authority, where the operator offers one. An
-   upload can be handed over to the portal later, and taken back. The id stays all the while.
-2. **Places.** A listener of a load balancer names the certificate. That is the one place a customer has today. Another kind has rows of its
-   own in `certificatePlace`; nothing makes one yet.
+   upload can be handed over to the portal later, and taken back. The id stays all the while. For an ACME DNS proof, use the CNAME the portal shows if available, or see [DNS providers](dns-providers.md) for credentials and checks.
+2. **Places.** A project load balancer listener can name the certificate. A Kubernetes Service or Gateway on the project's public load balancer can also name it with `proxcloud.io/lb-certificate`. The key goes to the appliances, not to Kubernetes. See [Services](managed-k8s.md#tls-from-a-project-certificate) and [Gateways](managed-k8s-gateway-api.md#tls-on-the-platform-load-balancer).
 3. **Delivery.** Each load balancer that names the certificate is given new content, the standby first, until both VMs were seen with it.
-   The page says `CURRENT` only then.
+   The page says `CURRENT` only then. For a cluster, check Events on the Service if TLS does not come up. Before downgrading the portal or controller to a version without project certificate support, close the port or move TLS to a supported configuration and verify it. Older versions can pass traffic through without TLS.
 4. **Renewal.** One third of the lifetime before the end, or earlier when the authority asks for it, always with a new key.
-5. **The end.** A certificate that is used cannot be deleted. One that the portal got goes into service nowhere any more once it has ended.
-   An upload is the customer's own word: the page says that it has expired, and a listener that names it still gets it.
+5. **The end.** A certificate in use cannot be deleted. The portal does not put an expired certificate it issued into new service. A running appliance can keep serving the files it already has; clients may reject them. An expired upload can still be served; the page marks it expired.
+
+## Choose or change a DNS proof
+
+On **Certificates**, add the CNAME the portal shows when one is available. It needs no DNS credential. Otherwise use a connected zone or choose **Add token** under **DNS tokens** on the Certificates page. Cloudflare is the only credential provider offered. The page shows its required fields, permissions and last successful write check. A saved credential only proves that it sees the domain. Use **Prove writing** where offered, or [check for the exact name through the API](api.md#dns-tokens-of-a-project). The portal writes and removes a test TXT value at the challenge name. The Cloudflare driver was tested against a fake API; check the result on your own domain.
+
+The portal chooses the proof again on renewal. A challenge is visible when at least one resolver answers and every answer contains the expected value. Cloudflare-only orders still wait up to 90 seconds after the last write. Existing Cloudflare credentials do not need to be entered again after upgrade. API clients that must work during a mixed-version rollout should send the legacy `token` field for Cloudflare; updated APIs also take `fields`. The [API guide](api.md#dns-tokens-of-a-project) lists the exact fields and the read-only MCP discovery tools.
+
+To stop using a credential, set up and check another proof first, then replace the credential for any connected zone that needs it. The portal blocks deletion while a zone still depends on the credential or while a renewal has no other proof. Check for leftover test records before revoking the key at the DNS provider. A CNAME used for renewals must stay in place.
 
 ## Revoke
 
