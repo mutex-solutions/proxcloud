@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"net"
 	"net/url"
@@ -214,14 +213,14 @@ func (s *Service) inventoryCurrentConfig(ctx context.Context, node string, id in
 		}
 		seen[key] = true
 		if raw, ok := row["pending"]; ok && string(raw) != "null" {
-			return nil, fmt.Errorf("pending change on %s; stop the server (start it if it is off) to apply it, or revert it in Proxmox", key)
+			return nil, conflictf("pending change on %s; stop the server (start it if it is off) to apply it, or revert it in Proxmox", key)
 		}
 		if raw, ok := row["delete"]; ok && string(raw) != "0" {
 			if string(raw) != "1" && string(raw) != "2" {
 				return nil, errors.New("pending deletion or malformed flag")
 			}
 			if !pendingDeviceDelete(key) {
-				return nil, fmt.Errorf("pending deletion of %s; stop the server (start it if it is off) to apply it, or revert it in Proxmox", key)
+				return nil, conflictf("pending deletion of %s; stop the server (start it if it is off) to apply it, or revert it in Proxmox", key)
 			}
 			pendingDeleted[key] = true
 		}
@@ -229,7 +228,7 @@ func (s *Service) inventoryCurrentConfig(ctx context.Context, node string, id in
 	delete(current, "digest")
 	delete(merged, "digest")
 	if !configsMatchWithPendingDeletes(current, merged, pendingDeleted) {
-		return nil, errors.New("current and merged config differ")
+		return nil, conflictf("current and merged config differ")
 	}
 	if err := validVMInventoryConfig(current); err != nil {
 		return nil, err

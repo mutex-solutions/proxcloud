@@ -993,7 +993,7 @@ sequenceDiagram
 
 ### Operator disk copies
 
-`project.RunMigrations` claims `pve.migration/v1`. The `pveMigration` record holds the revision, staging identity, source metadata and task receipts. `pve.Staging` checks the pool, VM and disks before each change. `migrationPending` counts the store's remaining bytes and recent copies under the pool and store lock. The job stops at `ready`, outside the project pool.
+`project.RunMigrations` claims `pve.migration/v1`. The `pveMigration` record holds the revision, staging identity, source metadata and task receipts. `pve.Staging` checks the pool, VM and disks before each change. `migrationPending` counts the store's remaining bytes and recent copies under the pool and store lock. At `ready` the copy waits outside the project pool. `GoLiveMigration` reserves a private address and CPU and memory quota. The worker configures the VM and optionally starts it in staging. It checks each row’s type and VM UUID under the external ID lock and transfers quota to the server and disk rows in one checkpoint. That checkpoint also drops any outbound policy from the previous VM with that number. The sampler keeps pending rows without asking the staging node to prove the project inventory. The worker locks the project row for the pool change so a disable cannot pass it. After the move, the worker or the first project action verifies both pools and the VM UUID. It commits `live` and clears the billing hold together, before any delete can archive the rows. The worker never changes power after the move.
 
 ## Sequence (b): create network
 

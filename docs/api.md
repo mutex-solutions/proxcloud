@@ -51,18 +51,34 @@ envelope (`pkg/httpx/response.go`):
 
 The `x-admin-paths` extension in `/openapi.json` lists these operator routes separately from customer `paths`.
 `GET /api/v1/admin/migrations` lists copies, newest first. `GET /api/v1/admin/migrations/{id}` reads one. Both require `admin:service:read`.
-All writes require `admin:service:manage` and `admin:project:update`. A successful write returns 202 with the record in `data`.
+All writes require `admin:service:manage` and `admin:project:update`. A successful write returns 202 with the record in `data`, or an array of results for Go live.
 
 `POST /api/v1/admin/migrations` takes `serviceId`, `projectId`, `node`, `storage` (target) and `disks`, an ordered array of 1–16 distinct volume IDs such as `files:import/system.qcow2`.
 Use raw, qcow2 or vmdk files already on an import store. Each virtual disk may be up to 200 GiB. Do not change the files during the copy.
-The project must be active and attached to an enabled provider. The record holds one server and its disk quota until cancellation. Copies run one at a time per store, across the cluster for shared storage and per node for local storage.
+The project must be active and attached to an enabled provider. The record holds one server and its disk quota until cancellation or handover. Copies run one at a time per store, across the cluster for shared storage and per node for local storage.
 
 `checking` and `copying` lead to `ready`: a stopped VM in the migration pool, not a running project server. Check `vm.disks` for the target volumes and `disks` for each task ID and result.
 `POST /api/v1/admin/migrations/{id}/cancel` takes `{"revision": 5}` with the current revision. `cancelling` waits for the task to end before removing the verified copy. `cancelled` releases the hold. Source files stay in place.
 `POST /api/v1/admin/migrations/{id}/retry` takes the same body. It removes a failed copy that never reached `ready` and starts again. A disabled provider still allows cleanup, but must be enabled to start another copy. A stale revision or unavailable action returns 409.
 
+`POST /api/v1/admin/migrations/go-live` accepts 1–32 ready copies. For example:
+
+```json
+{"migrations":[{"id":"copy-id","revision":12,"projectId":"project-id","name":"web","flavorId":"small","networkId":"private","start":true}]}
+```
+
+Use the original project, an active CPU flavor and a private network without DHCP. The first disk boots. The flavor sets CPU and memory, not disk size. The job reserves `address` for the new card and applies the project's default security group. Configure that address in the guest yourself. There is no guest repair or public card. A file has no power state to check. Keep the original server off.
+
+Results in `data` follow request order. Each has `id`, `status` and either `migration` or `error`. A single refusal returns the HTTP error directly, including 409 for a stale revision or a conflicting action. Go live and cancel cannot both win.
+
+In `going-live`, the worker starts the VM once while it is still in staging. Set `start` to `false` to skip this step. A refused start returns to `ready`: retry with the same settings or cancel. If the start is unconfirmed and the VM is off, it stays in staging in `attention`. A delayed request could still start it. If the start completed and the guest has shut down, the worker hands it over stopped.
+
+The worker records the server and disks before moving the VM. They count toward quota immediately. Billing waits for confirmed ownership and runs from the time those rows were created. After an interrupted move, the worker or the first project action checks both pools and the VM UUID before confirming ownership. The worker never repeats the start. At `live`, use `serverId` to manage the server in the project.
+
+If Proxmox does not answer during handover, the worker waits and checks again. A conflict in pool membership, VM identity or staged configuration puts the job in `attention`. So does a disabled project or a refused move that leaves the VM in staging. The VM may be running. Its address and quota stay reserved, but there is no charge. Check the VM and both pools before intervening.
+
 In `attention`, read `reason`. A missing task ID after dispatch blocks another copy and removal. Check the task and VM in Proxmox. A changed identity or disk also stops removal.
-After seven days in `attention`, cleanup cancels only unfinished copies with no unresolved task. A copy that reached `ready` never expires. Cancel open migrations before deleting the project or downgrading.
+After seven days in `attention`, cleanup cancels only unfinished copies with no unresolved task. A copy that reached `ready` never expires. Finish or cancel open migrations before deleting the project or downgrading.
 
 ### Project cost overview
 

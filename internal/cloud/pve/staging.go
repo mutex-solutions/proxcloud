@@ -26,6 +26,7 @@ var (
 	ErrStagingBusy        = errors.New("another copy holds the storage")
 	ErrStagingUnresolved  = errors.New("the staging task is unresolved")
 	ErrStagingStartFailed = errors.New("the server did not start")
+	ErrStagingMoveRefused = errors.New("the pool move was refused")
 	stagingStore          = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9._-]*$`)
 )
 
@@ -42,6 +43,7 @@ type StagedVM struct {
 	VMID        int               `json:"vmid"`
 	Disks       map[string]string `json:"disks"` // slot -> full config, including volume and exact size
 	Task        StagingTask       `json:"task"`
+	Hardware    map[string]string `json:"hardware,omitempty"` // final config, pinned until the pool move
 	ProjectPool string            `json:"projectPool,omitempty"`
 	HandedOver  bool              `json:"handedOver,omitempty"`
 }
@@ -63,7 +65,7 @@ type StagingTask struct {
 	ISO         string      `json:"iso,omitempty"`
 	Drivers     string      `json:"drivers,omitempty"`
 	UPID        UPID        `json:"upid,omitempty"`
-	Result      string      `json:"result,omitempty"` // empty = intent, then ok, off (start uncertain), not-sent, refused or failed
+	Result      string      `json:"result,omitempty"` // empty = intent, then ok, off (start completed), not-sent, refused or failed
 	Stopping    bool        `json:"stopping,omitempty"`
 }
 
@@ -75,6 +77,8 @@ type Staging struct {
 	Poll    bool // return ErrStagingRunning instead of waiting inside one lease
 	VM      StagedVM
 	Save    func(context.Context, StagedVM) error
+	// GuardMove serializes just the pool PUT with disabling the destination.
+	GuardMove func(context.Context, func(context.Context) error) error
 	// Under the pool/store lock, sum TargetBytes across all registrations,
 	// including recent completions but excluding this intent. Other sent or
 	// unresolved copies keep the store busy even after a worker dies.
@@ -108,10 +112,21 @@ func hasStagingTag(tags string) bool {
 	return strings.Contains(";"+tags, ";"+stagingTagPrefix)
 }
 
+// A bare 404 or a missing dependency does not prove this pool is gone.
+func stagingPoolError(pool string, err error) error {
+	var ae *APIError
+	missing := "pool '" + pool + "' does not exist"
+	if errors.As(err, &ae) && (ae.Status == 400 || IsNotFound(ae)) &&
+		(strings.TrimSpace(ae.Message) == missing || strings.TrimSpace(ae.Errors["poolid"]) == missing) {
+		return conflictf("Pool %s no longer exists", pool)
+	}
+	return err
+}
+
 func (m *Staging) memberNode(ctx context.Context, pool string) (string, error) {
 	info, err := m.Service.holderPool(ctx, pool)
 	if err != nil {
-		return "", err
+		return "", stagingPoolError(pool, err)
 	}
 	if pool == stagingPool && (m.VM.PoolUUID == "" || info.stagingID() != m.VM.PoolUUID) {
 		return "", conflictf("The migration pool changed")
@@ -160,16 +175,27 @@ func (m *Staging) config(ctx context.Context, added ...string) (VMConfig, error)
 	if err != nil {
 		return nil, err
 	}
+	if cfg.Str("digest") == "" || cfg.Str("lock") != "" {
+		return nil, errors.New("cannot verify the staged VM's configuration")
+	}
 	cur["digest"] = cfg["digest"]
 	tags := cfg.Str("tags")
 	tagOK := HasTag(tags, v.Tag) && !hasStagingTag(removeTag(tags, v.Tag))
 	if v.Untagged {
 		tagOK = tags == "" && len(v.Disks) == 0
 	}
-	if !reflect.DeepEqual(cur, cfg) || cfg.Str("digest") == "" || cfg.Int("template") != 0 ||
+	if !reflect.DeepEqual(cur, cfg) || cfg.Int("template") != 0 ||
 		vmConfigUUID(cfg) != v.UUID || cfg.Str("name") != v.Name || !tagOK ||
 		(cfg.Str("onboot") != "" && cfg.Str("onboot") != "0") {
-		return nil, conflictf("The staged VM changed or is locked")
+		return nil, conflictf("The staged VM changed")
+	}
+	for key, value := range v.Hardware {
+		if cfg.Str(key) != value {
+			return nil, conflictf("The staged server configuration changed")
+		}
+	}
+	if v.Hardware != nil && len(nicKeys(cfg)) != 1 {
+		return nil, conflictf("The staged network card changed")
 	}
 	live := map[string]string{}
 	for slot := range cfg {
@@ -209,7 +235,7 @@ func (m *Staging) power(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if st.Lock != "" || (st.Status != "running" && st.Status != "stopped") {
-		return "", conflictf("The staged VM's power state is unknown")
+		return "", errors.New("the staged VM's power state is unknown")
 	}
 	return st.Status, nil
 }
@@ -274,10 +300,10 @@ func (m *Staging) begin(ctx context.Context, v StagedVM, checked VMConfig) error
 	if err == nil && !reflect.DeepEqual(fresh, checked) {
 		err = conflictf("The staged VM changed before dispatch")
 	}
-	if err == nil && (v.Task.Action == "remove" || v.Task.Action == "tag") {
+	if err == nil && (v.Task.Action == "remove" || v.Task.Action == "tag" || v.Task.Action == "configure") {
 		err = m.stopped(ctx)
 	}
-	if err != nil && (v.Task.Action == "copy" || v.Task.Action == "remove" || v.Task.Action == "tag") {
+	if err != nil && (v.Task.Action == "copy" || v.Task.Action == "remove" || v.Task.Action == "tag" || v.Task.Action == "configure") {
 		return errors.Join(err, m.finish(ctx, "not-sent", nil))
 	}
 	return err
@@ -788,7 +814,61 @@ func (m *Staging) start(ctx context.Context, action string) error {
 	if action == "tool-start" {
 		return ErrStagingUnresolved
 	}
+	// A delayed request may not have registered a task yet. Only a completed
+	// start proves it cannot turn this stopped VM on after the pool move.
+	if result.Outcome != TaskSucceeded {
+		return conflictf("The start request may still take effect")
+	}
 	return m.finish(ctx, "off", nil)
+}
+
+// ConfirmHandover verifies an already requested move and removes our tag.
+// A tenant operation can finish this receipt, never initiate the move.
+func (m *Staging) ConfirmHandover(ctx context.Context, projectID string) (bool, error) {
+	v, s := m.VM, m.Service
+	if v.ProjectPool == "" || v.ProjectPool != s.PoolFor(projectID) {
+		return false, conflictf("The handover has not begun for this project")
+	}
+	stagedNode, err := m.memberNode(ctx, stagingPool)
+	if err != nil {
+		return false, err
+	}
+	projectNode, err := m.memberNode(ctx, v.ProjectPool)
+	if err != nil {
+		return false, err
+	}
+	if (stagedNode == "") == (projectNode == "") {
+		return false, conflictf("Cannot confirm which pool owns the staged VM")
+	}
+	if projectNode == "" {
+		return false, nil
+	}
+	// The customer may already have renamed, stopped or moved it.
+	cfg, err := s.C.GetVMConfigCurrent(ctx, projectNode, v.VMID)
+	if err != nil {
+		return false, err
+	}
+	if len(cfg) == 0 {
+		return false, errors.New("missing project VM configuration")
+	}
+	if v.UUID == "" || vmConfigUUID(cfg) != v.UUID {
+		return false, conflictf("The project VM has a different UUID")
+	}
+	// Remove only our tag. A synchronous, digest-checked PUT preserves
+	// project edits and a lost reply is settled by the next read.
+	if tags := cfg.Str("tags"); HasTag(tags, v.Tag) {
+		if cfg.Str("digest") == "" {
+			return false, errors.New("cannot verify the project VM's configuration")
+		}
+		form := formVals{"digest": cfg.Str("digest"), "tags": removeTag(tags, v.Tag)}
+		if form["tags"] == "" {
+			form["delete"] = "tags"
+		}
+		if err := s.C.put(ctx, qemuPath(projectNode, v.VMID)+"/config", form.values(), nil); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // MoveToProject also handles a file import whose owner opted out of Start.
@@ -819,50 +899,25 @@ func (m *Staging) MoveToProject(ctx context.Context, projectID string) error {
 			return err
 		}
 	}
+	refused := false
 	for sent := false; ; sent = true {
-		stagedNode, err := m.memberNode(ctx, stagingPool)
+		confirmed, err := m.ConfirmHandover(ctx, projectID)
 		if err != nil {
 			return err
 		}
-		projectNode, err := m.memberNode(ctx, target)
-		if err != nil {
-			return err
-		}
-		if (stagedNode == "") == (projectNode == "") {
-			return conflictf("Cannot confirm which pool owns the staged VM")
-		}
-		if projectNode != "" {
-			// The customer may already have renamed, stopped or moved it.
-			cfg, err := s.C.GetVMConfigCurrent(ctx, projectNode, v.VMID)
-			if err != nil {
-				return err
-			}
-			if v.UUID == "" || vmConfigUUID(cfg) != v.UUID {
-				return conflictf("The project VM has a different UUID")
-			}
-			// Remove only our tag. A synchronous, digest-checked PUT preserves
-			// project edits and a lost reply is settled by the next read.
-			if tags := cfg.Str("tags"); HasTag(tags, v.Tag) {
-				if cfg.Str("digest") == "" {
-					return conflictf("Cannot verify the project VM's configuration")
-				}
-				form := formVals{"digest": cfg.Str("digest"), "tags": removeTag(tags, v.Tag)}
-				if form["tags"] == "" {
-					form["delete"] = "tags"
-				}
-				if err := s.C.put(ctx, qemuPath(projectNode, v.VMID)+"/config", form.values(), nil); err != nil {
-					return err
-				}
-			}
+		if confirmed {
 			v.HandedOver = true
 			return m.save(ctx, v)
 		}
-		if sent {
-			return conflictf("The pool move is not visible yet")
+		if sent && !refused {
+			return ErrStagingUnresolved // accepted, but the move is not visible yet
 		}
 		cfg, err := m.config(ctx)
 		if err != nil {
 			return err
+		}
+		if refused { // both pools and the exact staged VM have been checked again
+			return ErrStagingMoveRefused
 		}
 		if !guestBoot(cfg) {
 			return conflictf("The guest boot disk is not configured")
@@ -876,8 +931,20 @@ func (m *Staging) MoveToProject(ctx context.Context, projectID string) error {
 				return conflictf("The server must be stopped for handover without a start")
 			}
 		}
-		if err := s.C.moveStagedVM(ctx, target, v.VMID); err != nil {
-			return err
+		move := func(ctx context.Context) error { return s.C.moveStagedVM(ctx, target, v.VMID) }
+		if m.GuardMove != nil {
+			err = m.GuardMove(ctx, move)
+		} else {
+			err = move(ctx)
+		}
+		if err != nil {
+			err = stagingPoolError(target, err)
+			var ae *APIError
+			// A VM lock is temporary. A lost reply is not a refusal either.
+			if !errors.Is(err, ErrStagingMoveRefused) && !(errors.As(err, &ae) && ae.Status < 500 && holderRefused(err)) {
+				return err
+			}
+			refused = true
 		}
 	}
 }

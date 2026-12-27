@@ -38,6 +38,11 @@ type Migration struct {
 	JobID     string          `json:"jobId"`
 	Retry     bool            `json:"retry,omitempty"`
 	WasReady  bool            `json:"wasReady"`
+	Target    *GoLiveRequest  `json:"target,omitempty"`
+	VCPUs     int             `json:"vcpus,omitempty"`
+	RAMMb     int             `json:"ramMb,omitempty"`
+	Address   *PublicIP       `json:"address,omitempty"`
+	ServerID  string          `json:"serverId,omitempty"`
 	CreatedAt time.Time       `json:"createdAt"`
 	UpdatedAt time.Time       `json:"updatedAt"`
 }
@@ -53,7 +58,8 @@ type migrationDisk struct {
 func (m *Migration) diskGiB() int {
 	n := 0
 	for _, d := range m.Disks {
-		n += gibUp(d.Bytes)
+		// A store may round an import up across a GiB boundary.
+		n += gibUp(max(d.Bytes, m.VM.DiskBytes(d.Slot)))
 	}
 	return n
 }
@@ -100,7 +106,7 @@ func (m *Migration) verifySource(ctx context.Context, src migrationSource, d mig
 }
 
 func (r *Repo) checkNoMigration(ctx context.Context, id string) error {
-	open, err := r.col.DB().C("pveMigration").Exists(ctx, pgdoc.M{"projectId": id, "state": pgdoc.M{"$ne": "cancelled"}})
+	open, err := r.col.DB().C("pveMigration").Exists(ctx, pgdoc.M{"projectId": id, "state": pgdoc.M{"$nin": []string{"cancelled", "live"}}})
 	if open {
 		return httpx.NewError(409, 409, "Cancel the project's migrations before deleting it")
 	}
@@ -121,7 +127,7 @@ func (h *Handler) migrationProject(ctx context.Context, m *Migration) (*Project,
 func (h *Handler) migrationProvider(ctx context.Context, m *Migration) (*externalservice.ExternalService, *pve.Service, error) {
 	es, err := h.esSvc.Get(ctx, m.ServiceID)
 	// Cleanup still needs the connection. A retry returns to checking first.
-	if err != nil || !es.IsProxmox() || (es.IsDisabled() && m.State != "cancelling") || h.pveFor == nil {
+	if err != nil || !es.IsProxmox() || (es.IsDisabled() && m.State != "cancelling" && m.ServerID == "") || h.pveFor == nil {
 		return nil, nil, httpx.BadRequest("Choose an enabled Proxmox provider")
 	}
 	ps, err := h.pveFor(es)
@@ -238,7 +244,7 @@ func (h *Handler) MigrationAction(ctx context.Context, id string, revision int64
 			return httpx.NotFound("Migration not found")
 		}
 		idle := m.State == "ready" || m.State == "attention"
-		if m.Revision != revision || (!idle && m.State != "checking" && m.State != "copying") ||
+		if m.Revision != revision || m.ServerID != "" || (m.VM.Task.Action == "start" && m.State != "ready") || (!idle && m.State != "checking" && m.State != "copying") ||
 			(retry && (m.State != "attention" || m.WasReady)) || (idle && m.unresolved() && m.VM.Task.UPID == "") {
 			return httpx.NewError(409, 409, "This action does not match the migration or its revision")
 		}
