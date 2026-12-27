@@ -2709,10 +2709,13 @@ are several, `errors.details.problems`.
   was given, 0 before it is registered). While it is there a save that switches the registry off is `409 fixed_fields`. So is
   another `sizeGiB` once the volume is recorded, and another `host` or `address` once the provider is registered. A `host`
   that the registry provider of another installation has is `400 invalid_installation`, also when that provider is disabled. `status.registryAttach` is the attach choice applied to its provider.
-- `spec.objectStore` is reserved for the paired tenant and internal stores. Optional `adminSources` (CIDRs that may
-  reach the gateway admin ports 9443/9444, default `spec.seed.apiSources`; refused when a CIDR is malformed or
-  overlaps the tenant pool, a sandbox or a public network) and `caCert` (PEM bundle for the gateway certificate when
-  it is not from a public CA). The host that runs the API must resolve `host` (`s3.<site>`) to `gatewayIP` and
+- `spec.objectStore` is reserved for the paired tenant and internal stores. `adminSources` lists the IPv4 CIDRs
+  that may reach the gateway admin ports 9443/9444 (default `spec.seed.apiSources`). Use one to 16 CIDRs with
+  prefixes from `/8` through `/32` that do not overlap the tenant pool, a sandbox or a public network.
+  `caCert` is an optional PEM bundle for a gateway certificate that is not from a public CA.
+  When you enable the stores, set `spec.objectStore.host` to `s3.<site domain>` and
+  `pathStyle` to `true`; the API rejects invalid new or changed values with `400 invalid_installation`.
+  The host that runs the API must resolve `host` to `gatewayIP` and
   reach it on TCP 443, 9443 and 9444 from an address in `adminSources`; without it stage 10 stays waiting with
   `component_unhealthy` and `object-store-admin` stays a warning
   ([managed-object-storage.md](managed-object-storage.md#network-and-dns)).
