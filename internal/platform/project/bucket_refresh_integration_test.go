@@ -4,6 +4,7 @@ package project
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -134,4 +135,35 @@ func TestBucketRefreshKeepsLaterChanges(t *testing.T) {
 	if stored.Data["sizeInBytes"] != 10.0 || stored.Data["usageCountedAt"] != float64(now.Unix()-60) || bill[0].Values["size_gb"] != 1.0 {
 		t.Errorf("late read overwrote the count: %v, bill %v", stored.Data, bill[0].Values)
 	}
+
+	t.Run("store removed during upload", func(t *testing.T) {
+		bucket := &cloud.CloudResource{ProjectID: "p1", ServiceID: "removed", Region: "r1", ExternalID: "b1", Type: cloud.TypeBucket,
+			Data: map[string]any{"name": "b1", "sizeInBytes": 0.0}}
+		late, err := h.cloud.Insert(ctx, bucket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.cloud.DeleteAndArchive(ctx, late, time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+		// Neither the portal refresh nor a late upsert may write to a replacement of the same name.
+		refresh := func() {
+			h.refreshBucketCache(ctx, cc, late)
+			late.Data = map[string]any{"sizeInBytes": 10.0}
+			if _, err := h.cloud.Upsert(ctx, late, client.KeepLastUsage); !errors.Is(err, cloud.ErrRowGone) {
+				t.Fatalf("late upsert: %v, want ErrRowGone", err)
+			}
+		}
+		refresh()
+		if got, err := h.cloud.FindByServiceIDAndExternalID(ctx, bucket.ServiceID, bucket.ExternalID); err != nil || got != nil {
+			t.Fatalf("late refresh recreated the bucket: %v %v", got, err)
+		}
+		if _, err := h.cloud.Insert(ctx, bucket); err != nil {
+			t.Fatal(err)
+		}
+		refresh()
+		if got, err := h.cloud.FindByServiceIDAndExternalID(ctx, bucket.ServiceID, bucket.ExternalID); err != nil || got == nil || got.Data["sizeInBytes"] != 0.0 {
+			t.Errorf("late refresh overwrote the replacement: %v %v", got, err)
+		}
+	})
 }

@@ -121,7 +121,7 @@ func TestUpgradeRollsNoMachine(t *testing.T) {
 				"%s: %v\n%s: %v", b.Release, cur.Release, b.Release, got, cur.Release, want)
 		}
 	}
-	// A pair that differs only in the release line (0.18.0-rc.1) counts too. If a BOM change refuses all pairs,
+	// A pair that differs only in the release line (0.18.0-rc.1 or 0.18.0) counts too. If a BOM change refuses all pairs,
 	// the check has nothing left to compare.
 	t.Logf("%d of %d previous BOMs compared, %d of them at step 0 of a roll", checked, len(prev), rolled)
 }

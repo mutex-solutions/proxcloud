@@ -20,6 +20,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -435,7 +436,10 @@ func (r *rustfsBackend) PurgeProjectUser(ctx context.Context) error {
 	if err := r.adminDo(ctx, "DELETE", "/remove-user", urlValues("accessKey", r.uid), nil, nil); err != nil && !isAdminNotFound(err) {
 		return err
 	}
-	return r.adminDo(ctx, "DELETE", "/remove-canned-policy", urlValues("name", r.uid), nil, nil)
+	if err := r.adminDo(ctx, "DELETE", "/remove-canned-policy", urlValues("name", r.uid), nil, nil); err != nil && !isAdminNotFound(err) {
+		return err
+	}
+	return nil // also on a store that an install has built since the project was attached: it knows neither
 }
 
 // CreateChildKey creates an IAM user with no identity policy: it reaches nothing until a bucket grants it.
@@ -525,9 +529,30 @@ func (r *rustfsBackend) putProjectPolicy(ctx context.Context, names []string) er
 	}
 	q := urlValues("policyName", r.uid, "userOrGroup", r.uid, "isGroup", "false")
 	if err := r.adminDo(ctx, "PUT", "/set-user-or-group-policy", q, nil, nil); err != nil {
+		if storeUserMissing(err) {
+			return fmt.Errorf("%w: %s", ErrStoreUserMissing, r.uid)
+		}
 		return fmt.Errorf("rustfs: attach policy %s: %w", r.uid, err)
 	}
 	return nil
+}
+
+// storeUserMissing reports whether RustFS refused the policy attach because the project's IAM user is not there:
+// 400 with InvalidArgument "user not found" (plain, JSON or XML; RustFS answers XML even with format=json). A bare
+// 404, another InvalidArgument or another status is not that.
+func storeUserMissing(err error) bool {
+	var ae *adminError
+	if !errors.As(err, &ae) || ae.Path != "/set-user-or-group-policy" || ae.Status != http.StatusBadRequest {
+		return false
+	}
+	if ae.Body == "InvalidArgument user not found" {
+		return true
+	}
+	var reply struct{ Code, Message string }
+	if xml.Unmarshal([]byte(ae.Body), &reply) != nil && json.Unmarshal([]byte(ae.Body), &reply) != nil {
+		return false
+	}
+	return reply.Code == "InvalidArgument" && reply.Message == "user not found"
 }
 
 // projectBuckets returns the buckets this project owns. An error is an error, never "none": sync would
