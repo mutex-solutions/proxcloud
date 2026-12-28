@@ -95,25 +95,26 @@ func (c *Client) CreateVM(ctx context.Context, node string, params map[string]st
 type CloneOpts struct {
 	NewID   int
 	Name    string
-	Pool    string // put the clone straight into the project pool — atomic vs a later pool update
+	Pool    string // put the clone straight into this pool — atomic vs a later pool update
 	Target  string // target node (defaults to the template's node)
-	Storage string // target storage for a full clone
-	Full    bool   // full clone (templates on non-shared storage require it)
+	Storage string // target storage for a full clone; ignored for a linked clone
+	Full    bool   // false requests a linked clone, not Proxmox's default mode
 }
 
-// CloneVM clones vmid (usually a template) into a new VM.
-// ⚠ PVE serializes clones of one template with an internal lock — concurrent clones
-// of the same template can 500 with "can't lock file"; callers retry with jitter.
+// CloneVM clones vmid (usually a template) into a new VM. Concurrent clones can be refused on a lock.
 func (c *Client) CloneVM(ctx context.Context, node string, vmid int, o CloneOpts) (UPID, error) {
 	form := formVals{
-		"newid":   strconv.Itoa(o.NewID),
-		"name":    o.Name,
-		"pool":    o.Pool,
-		"target":  o.Target,
-		"storage": o.Storage,
-		"full":    pbool(o.Full),
-	}.values()
-	return c.postTask(ctx, qemuPath(node, vmid)+"/clone", form)
+		"newid":  strconv.Itoa(o.NewID),
+		"name":   o.Name,
+		"pool":   o.Pool,
+		"target": o.Target,
+		"full":   "0",
+	}
+	if o.Full {
+		form["full"] = "1"
+		form["storage"] = o.Storage
+	}
+	return c.postTask(ctx, qemuPath(node, vmid)+"/clone", form.values())
 }
 
 // DeleteVM destroys a VM. purge removes it from backup jobs + HA; destroy-unreferenced-disks
