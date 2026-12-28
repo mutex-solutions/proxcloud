@@ -1070,7 +1070,7 @@ The setup scripts pick up `k8s-` NVIDIA mappings. Without a mapping for Kubernet
    look at the Deployment `capmox-system/capmox-controller-manager`, then call `PUT /api/v1/admin/service/<Kubernetes provider>/gpu-node-groups` with `{}`. The portal also goes by the platform BOM (`images.capmox`): on a managed platform by the
    one that its last run installed, on another site by the one of this release. While that names an older
    build, every new group is refused, whatever the key says. And cluster chart 0.3.3 or later as `config.argocd.chartVersion`; clusters
-   that exist take the platform update first. The `0.19.0-rc.1` BOM pins both. On a managed platform upgrade to a release with
+   that exist take the platform update first. The `0.19.0-rc.1` and `0.19.0-rc.2` BOMs pin both. On a managed platform upgrade to a release with
    both pins: changing the chart by hand does not upgrade CAPMOX, and every run sets the chart back to the one in its BOM.
 2. **The cards.** A mapping whose id begins with `k8s-`, with `"kubernetes": true` in the Proxmox provider's `gpus`
    ([Connect a cloud](../web/admin/src/docs/content/platform-admin/cloud/connect-a-cloud.md#cards-for-kubernetes-nodes)). Use an `nvidia-` model alias so the customer console offers it.

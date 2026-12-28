@@ -59,7 +59,8 @@ relying on them.
 | `v0.18.1` | Current stable release; report issues against it; fixes land on `release/v0.18` and ship in a patch release; no SLA |
 | `release/v0.18` | The branch of the current release: `v0.18.1` plus the work of the next release; not a release until tagged; no SLA |
 | Current `main` | Development of the next minor; a fix of the current release arrives by the merge of its branch; no stable support/SLA promise |
-| `v0.19.0-rc.1` | Release candidate of `v0.19.0`, for a test site; not for production and not supported; use `v0.18.1` |
+| `v0.19.0-rc.2` | Second release candidate of `v0.19.0`, for test sites only; not supported; use `v0.18.1` for production |
+| `v0.19.0-rc.1` | Superseded by `v0.19.0-rc.2` for testing; not supported; use `v0.18.1` for production |
 | `v0.18.0-rc.1` | Release candidate of `v0.18.0`, replaced by `v0.18.0`, which has its code; not supported; use `v0.18.1` |
 | `v0.17.0-rc.1` | Release candidate of `v0.17.0`, replaced by `v0.17.0`, which has its code; not supported; use `v0.18.1` |
 | `v0.18.0` | Previous stable release; no stated backport support; upgrade to `v0.18.1` (see the changelog) |
