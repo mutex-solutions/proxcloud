@@ -3,6 +3,9 @@ package kamaji
 import (
 	"cmp"
 	"context"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -73,6 +76,8 @@ type Service struct {
 	// ProjectEnabled says, on a fresh read, whether a project is enabled. Only then does settleAutoscale start an
 	// autoscaler again that a suspension paused (PauseAutoscalers). Nil: it never does.
 	ProjectEnabled func(ctx context.Context, projectID string) (bool, error)
+	// RegistryHosts supplies the site's enabled public registry endpoints at create or an explicit platform update.
+	RegistryHosts func(context.Context) ([]string, error)
 	// WorkerProxmox opens the recorded Proxmox provider to check a worker replacement. Nil: tools without Proxmox access.
 	WorkerProxmox func(ctx context.Context, computeID string) (*pve.Service, error)
 }
@@ -232,6 +237,11 @@ func (s *Service) CreateCluster(ctx context.Context, spec ClusterSpec, sec Clust
 	if err := ValidateGatewayFabricKubernetes(spec.Version, spec.Addons); err != nil {
 		return nil, err
 	}
+	identity, err := s.registryIdentityValues(ctx, s.cfg.ChartVersion, spec.ID)
+	if err != nil {
+		return nil, err
+	}
+	spec.registryIdentity = identity
 	ns := NamespaceFor(spec.ProjectID)
 	if err := s.EnsureProjectNamespace(ctx, spec.ProjectID); err != nil {
 		return nil, fmt.Errorf("kamaji: ensure namespace: %w", err)
@@ -671,6 +681,25 @@ func (s *Service) RotateKubeconfig(ctx context.Context, projectID, clusterID str
 		return missingKubeconfigObject(clusterID, "secret")
 	}
 	return err
+}
+
+// ServiceAccountPublicKey returns only the verification key from the managed control plane's
+// signing Secret. Neither the tenant API nor a URL from the token is a source of keys.
+func (s *Service) ServiceAccountPublicKey(ctx context.Context, projectID, clusterID string) (*rsa.PublicKey, error) {
+	data, err := s.api.GetSecretData(ctx, NamespaceFor(projectID), ControlPlaneName(clusterID)+"-sa-certificate")
+	if err != nil {
+		return nil, err
+	}
+	block, rest := pem.Decode(data["sa.pub"])
+	if block == nil || block.Type != "PUBLIC KEY" || len(rest) != 0 {
+		return nil, errors.New("kamaji: missing or invalid sa.pub")
+	}
+	pub, err := x509.ParsePKIXPublicKey(block.Bytes)
+	key, ok := pub.(*rsa.PublicKey)
+	if err != nil || !ok || key.N.BitLen() < 2048 {
+		return nil, errors.New("kamaji: sa.pub is not an RSA verification key")
+	}
+	return key, nil
 }
 
 // adminKubeconfigSecret is the Kamaji admin-kubeconfig secret for a control plane: `<tcp>-admin-
@@ -1458,6 +1487,25 @@ func chartImageNodes(image string) ([]string, bool) {
 	return nodes, true
 }
 
+// ApplyPlatformUpdate takes the target from the provider, never from the request. Check the version the caller
+// saw before taking a chart turn: an update of the controller alone must not turn into a replacement of workers.
+func (s *Service) ApplyPlatformUpdate(ctx context.Context, clusterID string, confirmed *string) error {
+	ctx, release, err := s.HoldApp(ctx, clusterID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	pin := s.cfg.ChartVersion
+	if confirmed != nil && *confirmed != pin {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict,
+			"The platform update offer changed. No update was applied. Review the new chart version before trying again.")
+	}
+	if pin == "" {
+		return httpx.BadRequest("no platform version is pinned on this provider")
+	}
+	return s.SetChartVersion(ctx, clusterID, pin)
+}
+
 // SetChartVersion re-pins the cluster's Application onto a chart version (the "platform
 // update"). ArgoCD re-renders the SAME desired state with the new chart — which may roll the
 // CCM or, when the machine-template output changes between chart versions, the nodes
@@ -1481,8 +1529,24 @@ func (s *Service) SetChartVersion(ctx context.Context, clusterID, version string
 		if err := validateAddonChartTransition(app, version); err != nil {
 			return err
 		}
+		values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
+		// Keep the worker bootstrap intact on a controller-only update. Resolve registry hosts before changing the pin.
+		if digStr(src, "targetRevision") != version && s.RegistryHosts != nil {
+			identity, err := s.registryIdentityValues(ctx, version, clusterID)
+			if err != nil {
+				return err
+			}
+			if identity == nil {
+				delete(values, "registryIdentity")
+			} else {
+				if values == nil {
+					return fmt.Errorf("kamaji: cluster %s: application carries no values", clusterID)
+				}
+				values["registryIdentity"] = identity
+			}
+		}
 		src["targetRevision"] = version
-		if values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any); s.cfg.LBControllerBehind(values) {
+		if s.cfg.LBControllerBehind(values) {
 			values["loadBalancer"].(map[string]any)["image"] = s.cfg.LBControllerImage
 		}
 		return nil

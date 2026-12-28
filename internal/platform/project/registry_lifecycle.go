@@ -4,7 +4,6 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -21,7 +20,7 @@ type registryLifecycle struct {
 type lifecyclePolicy struct {
 	Repositories string          `json:"repositories,omitempty"`
 	Protect      []string        `json:"protect,omitempty"`
-	Rules        []lifecycleRule `json:"rules"`
+	Rules        []lifecycleRule `json:"rules,omitempty"`
 }
 
 type lifecycleRule struct {
@@ -174,8 +173,6 @@ type lifecycleRemoval struct {
 	subject              string // a signature follows the last tag of this digest
 }
 
-var lifecycleSignature = regexp.MustCompile(`^sha256-([0-9a-f]{64})\.(sig|att|sbom)$`)
-
 func (d registryLifecycle) policy(name, mirrorID string) (lifecyclePolicy, int) {
 	if mirrorID != "" {
 		return d.Mirrors[mirrorID], 0
@@ -284,8 +281,7 @@ func (d registryLifecycle) decide(s lifecycleSnapshot) (lifecyclePlan, error) {
 			}
 			last, known := r.lastPull(im)
 			line := lifecycleRemoval{lifecycleTag: t, repository: repo, mirrorID: r.mirrorID, policy: policy, lastPulledAt: last}
-			if m := lifecycleSignature.FindStringSubmatch(t.name); m != nil {
-				line.subject = "sha256:" + m[1]
+			if line.subject = registry.SignatureSubject(t.name); line.subject != "" {
 				signatures = append(signatures, line)
 				continue
 			}

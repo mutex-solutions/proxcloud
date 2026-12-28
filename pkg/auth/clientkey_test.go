@@ -144,6 +144,9 @@ func TestVerifyClientKeyScopeAndExpiry(t *testing.T) {
 	}{
 		{http.MethodGet, "/api/v1/account/details", true},
 		{http.MethodPost, "/api/v1/project/p/resource", true},
+		{http.MethodPost, "/api/v1/project/p/registry/lifecycle/preview", true},
+		{http.MethodPut, "/api/v1/project/p/registry/lifecycle", false},
+		{http.MethodPost, "/api/v1/project/p/x/registry/lifecycle/preview", false},
 		{http.MethodPost, "/api/v1/project/p/cloud", false},
 		{http.MethodDelete, "/api/v1/project/p/cloud/x", false},
 		{http.MethodPost, "/mcp", false},

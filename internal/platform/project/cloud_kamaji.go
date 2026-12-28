@@ -513,15 +513,16 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 		return true
 
 	case "APPLY_PLATFORM_UPDATE":
-		// Re-pins the cluster onto the provider's CURRENT chart version — the customer's opt-in
-		// "platform update". The target is server-side authority (never client-supplied): the
-		// only version on offer is the one the operator pinned on the provider.
-		pin := ks.Config().ChartVersion
-		if pin == "" {
-			h.fail(w, httpx.BadRequest("no platform version is pinned on this provider"))
-			return true
+		var confirmed *string
+		if raw, sent := data["chartVersion"]; sent {
+			version, ok := raw.(string)
+			if !ok {
+				h.fail(w, httpx.BadRequest("chartVersion must be a string"))
+				return true
+			}
+			confirmed = &version
 		}
-		if err := ks.SetChartVersion(r.Context(), cr.ExternalID, pin); err != nil {
+		if err := ks.ApplyPlatformUpdate(r.Context(), cr.ExternalID, confirmed); err != nil {
 			h.fail(w, err)
 			return true
 		}

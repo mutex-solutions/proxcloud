@@ -178,6 +178,65 @@
     ],
     "type": "object"
    },
+   "RegistryLifecycleDocument": {
+    "type": "object", "additionalProperties": false,
+    "description": "An empty document turns rules off. First matching repository policy and first matching tag rule win. Patterns match a whole name, with at most four stars. All limits of a rule must be met.",
+    "properties": {
+     "policies": {"type": "array", "maxItems": 20, "items": {
+      "type": "object", "additionalProperties": false, "required": ["repositories"],
+      "properties": {
+       "repositories": {"type": "string"},
+       "protect": {"type": "array", "maxItems": 20, "items": {"type": "string"}},
+       "rules": {"type": "array", "maxItems": 10, "items": {
+        "type": "object", "additionalProperties": false, "required": ["tags"],
+        "anyOf": [{"required": ["olderThanDays"]}, {"required": ["notPulledDays"]}, {"required": ["keepNewest"]}],
+        "properties": {
+         "tags": {"type": "string"},
+         "olderThanDays": {"type": "integer", "minimum": 1, "maximum": 3650},
+         "notPulledDays": {"type": "integer", "minimum": 1, "maximum": 3650},
+         "keepNewest": {"type": "integer", "minimum": 1, "maximum": 10000}
+        }
+       }}
+      }
+     }},
+     "mirrors": {"type": "object", "maxProperties": 0, "description": "No mirror IDs are available yet."}
+    }
+   },
+   "RegistryLifecycleSettings": {
+    "type": "object", "required": ["projectId", "serviceId", "document", "revision"],
+    "properties": {
+     "projectId": {"type": "string"}, "serviceId": {"type": "string"},
+     "document": {"$ref": "#/components/schemas/RegistryLifecycleDocument"},
+     "revision": {"type": "integer", "minimum": 0},
+     "nextRunAt": {"type": "string", "format": "date-time", "description": "Earliest start. Absent when off."},
+     "runId": {"type": "string", "description": "Unfinished run, if any."},
+     "historySince": {"type": "string", "format": "date-time"},
+     "lastRun": {"$ref": "#/components/schemas/RegistryLifecycleRun"}
+    }
+   },
+   "RegistryLifecycleRun": {
+    "type": "object", "required": ["id", "revision", "status", "startedAt", "total", "deleted", "gone", "kept", "unknown"],
+    "properties": {
+     "id": {"type": "string"}, "projectId": {"type": "string"}, "serviceId": {"type": "string"},
+     "revision": {"type": "integer"}, "status": {"enum": ["running", "finished", "cancelled"]},
+     "startedAt": {"type": "string", "format": "date-time"}, "finishedAt": {"type": "string", "format": "date-time"},
+     "historySince": {"type": "string", "format": "date-time"}, "total": {"type": "integer"},
+     "deleted": {"type": "integer"}, "gone": {"type": "integer"}, "kept": {"type": "integer"}, "unknown": {"type": "integer"}
+    }
+   },
+   "RegistryLifecycleLines": {
+    "type": "array", "items": {
+     "type": "object", "required": ["repository", "tag", "digest", "pushedAt", "policy", "rule"],
+     "properties": {
+      "repository": {"type": "string"}, "tag": {"type": "string"}, "digest": {"type": "string"},
+      "pushedAt": {"type": "string", "format": "date-time"}, "firstSeen": {"type": "boolean"},
+      "lastPulledAt": {"type": "string", "format": "date-time"},
+      "policy": {"type": "integer", "minimum": 1}, "rule": {"type": "integer", "minimum": 1},
+      "subject": {"type": "string", "description": "Image digest a signature tag follows."},
+      "status": {"enum": ["deleted", "gone", "kept", "unknown", "cancelled"], "description": "Absent before an attempt and on previews."}
+     }
+    }
+   },
    "ServiceAccount": {
     "type": "object",
     "required": ["id", "projectId", "name", "level", "madeBy", "createdAt", "disabled"],
@@ -3957,12 +4016,27 @@
       }
      }
     ],
+    "requestBody": {
+     "required": true,
+     "content": {"application/json": {"schema": {
+      "type": "object", "required": ["action"],
+      "properties": {
+       "action": {"type": "string"},
+       "data": {"type": "object", "properties": {
+        "chartVersion": {"type": "string", "description": "For Kubernetes APPLY_PLATFORM_UPDATE, the provider's kubernetesPlatformVersion the caller confirmed. If it changed, the server returns 409 without updating the cluster. Omit to accept the current provider version."}
+       }}
+      }
+     }}}
+    },
     "responses": {
      "200": {
       "$ref": "#/components/responses/Success"
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
+     },
+     "409": {
+      "$ref": "#/components/responses/Error"
      },
      "default": {
       "$ref": "#/components/responses/Error"
@@ -5259,6 +5333,99 @@
     "tags": [
      "project"
     ]
+   }
+  },
+  "/api/v1/project/{id}/registry/lifecycle": {
+   "get": {
+    "operationId": "getProjectByIdRegistryLifecycle",
+    "tags": ["project"],
+    "summary": "Read registry life cycle rules and the last run",
+    "parameters": [
+     {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "serviceId", "in": "query", "schema": {"type": "string"}},
+     {"name": "location", "in": "query", "schema": {"type": "string"}}
+    ],
+    "responses": {
+     "200": {"description": "Success", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"$ref": "#/components/schemas/RegistryLifecycleSettings"}}}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   },
+   "put": {
+    "operationId": "putProjectByIdRegistryLifecycle",
+    "tags": ["project"],
+    "summary": "Replace registry life cycle rules. A change cancels pending work and waits one hour.",
+    "parameters": [
+     {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "serviceId", "in": "query", "schema": {"type": "string"}},
+     {"name": "location", "in": "query", "schema": {"type": "string"}}
+    ],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"document": {"$ref": "#/components/schemas/RegistryLifecycleDocument"}, "revision": {"type": "integer", "minimum": 0}}, "required": ["document", "revision"], "additionalProperties": false}}}},
+    "responses": {
+     "200": {"description": "Success", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"$ref": "#/components/schemas/RegistryLifecycleSettings"}}}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "409": {"description": "The revision is stale. Read the current rules before saving again."},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/project/{id}/registry/lifecycle/preview": {
+   "post": {
+    "operationId": "postProjectByIdRegistryLifecyclePreview",
+    "tags": ["project"],
+    "summary": "Preview removal now. Counts of kept and held tags cover every page.",
+    "parameters": [
+     {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "serviceId", "in": "query", "schema": {"type": "string"}},
+     {"name": "location", "in": "query", "schema": {"type": "string"}},
+     {"name": "offset", "in": "query", "schema": {"type": "integer", "minimum": 0}},
+     {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 50, "maximum": 200}}
+    ],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"document": {"$ref": "#/components/schemas/RegistryLifecycleDocument"}}, "required": ["document"], "additionalProperties": false}}}},
+    "responses": {
+     "200": {"description": "Success", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"type": "object", "properties": {"lines": {"$ref": "#/components/schemas/RegistryLifecycleLines"}, "kept": {"type": "object", "additionalProperties": {"type": "integer"}}, "held": {"type": "object", "additionalProperties": {"type": "integer"}}}}, "paging": {"$ref": "#/components/schemas/Paging"}}}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/project/{id}/registry/lifecycle/runs": {
+   "get": {
+    "operationId": "getProjectByIdRegistryLifecycleRuns",
+    "tags": ["project"],
+    "summary": "List runs from the last 30 days, newest first",
+    "parameters": [
+     {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "serviceId", "in": "query", "schema": {"type": "string"}},
+     {"name": "location", "in": "query", "schema": {"type": "string"}},
+     {"name": "offset", "in": "query", "schema": {"type": "integer", "minimum": 0}},
+     {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 50, "maximum": 200}}
+    ],
+    "responses": {
+     "200": {"description": "Success", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/RegistryLifecycleRun"}}, "paging": {"$ref": "#/components/schemas/Paging"}}}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/project/{id}/registry/lifecycle/runs/{run}": {
+   "get": {
+    "operationId": "getProjectByIdRegistryLifecycleRunsByRun",
+    "tags": ["project"],
+    "summary": "Read a run and its list of tags",
+    "parameters": [
+     {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "run", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "serviceId", "in": "query", "schema": {"type": "string"}},
+     {"name": "location", "in": "query", "schema": {"type": "string"}},
+     {"name": "offset", "in": "query", "schema": {"type": "integer", "minimum": 0}},
+     {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 50, "maximum": 200}}
+    ],
+    "responses": {
+     "200": {"description": "Success", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"type": "object", "properties": {"run": {"$ref": "#/components/schemas/RegistryLifecycleRun"}, "lines": {"$ref": "#/components/schemas/RegistryLifecycleLines"}}}, "paging": {"$ref": "#/components/schemas/Paging"}}}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
    }
   },
   "/api/v1/project/{id}/registry/repositories": {
@@ -7553,6 +7720,21 @@
   }
  ],
  "x-admin-paths": {
+  "/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/bump-chart": {
+   "post": {
+    "summary": "Apply the provider's current chart to one cluster (admin:service:manage)",
+    "parameters": [
+     {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "clusterId", "in": "path", "required": true, "schema": {"type": "string"}}
+    ],
+    "requestBody": {"required": false, "content": {"application/json": {"schema": {
+     "type": "object", "properties": {
+      "chartVersion": {"type": "string", "description": "The providerChartVersion the operator confirmed. If it changed, the server returns 409 without updating the cluster. Omit to accept the current provider version."}
+     }
+    }}}},
+    "responses": {"200": {"$ref": "#/components/responses/Success"}, "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
   "/api/v1/admin/cloud-resource/project/{projectId}": {
    "get": {
     "summary": "List a project's cloud resources (admin:cloud_resource:read)",

@@ -159,6 +159,9 @@ func ChartHasSafeFormat(v string) bool { return chartAtLeast(v, SafeFormatChartV
 // the key, and the nodes would come without a card.
 const GPUChartVersion = "0.3.3"
 
+// RegistryIdentityChartVersion is the first published cluster chart that reads registryIdentity.
+const RegistryIdentityChartVersion = "0.3.4"
+
 // ChartHasGPUs reports whether chart version v can give the machines of a node group GPUs.
 func ChartHasGPUs(v string) bool { return chartAtLeast(v, GPUChartVersion) }
 
@@ -502,6 +505,8 @@ type ClusterSpec struct {
 	NetworkID string
 	// Infra is filled by the create path, never by the client.
 	Infra ClusterInfra
+	// Registry identity is set by CreateCluster, not by the customer or a project grant.
+	registryIdentity map[string]any
 }
 
 // NodeGroup is one CAPI MachineDeployment-backed worker pool.

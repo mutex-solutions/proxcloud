@@ -462,13 +462,11 @@ function KamajiClustersCard({ id }: { id: string }) {
   const invalidate = () => void qc.invalidateQueries({ queryKey: ["admin-get", `/admin/service/${id}/k8s-clusters`] })
 
   const bumpOne = useMutation({
-    mutationFn: (clusterId: string) =>
-      apiFetch(`/admin/service/${id}/k8s-clusters/${clusterId}/bump-chart`, { method: "POST" }),
-    onSuccess: () => {
-      toast.success(`Cluster re-pinned to ${pin}`)
-      invalidate()
-    },
+    mutationFn: ({ clusterId, chartVersion }: { clusterId: string; chartVersion: string }) =>
+      apiFetch(`/admin/service/${id}/k8s-clusters/${clusterId}/bump-chart`, { method: "POST", body: { chartVersion } }),
+    onSuccess: (_, { chartVersion }) => toast.success(`Cluster re-pinned to ${chartVersion}`),
     onError: (e: Error) => toast.error(e.message),
+    onSettled: invalidate,
   })
   // Clusters move to a chart that replaces their API servers one after the other: the answer counts those that wait, and
   // the same call moves the next one once the one before has its new API servers. Each call names the version of the
@@ -651,15 +649,15 @@ function KamajiClustersCard({ id }: { id: string }) {
                     <Button size="sm" variant="ghost" onClick={() => setFirewallOf(c)}>Firewall</Button>
                     <Button size="sm" variant="ghost" aria-label={`Load balancer of ${c.name || c.id}`} onClick={() => setLbOf(c)}>Load balancer</Button>
                     {pin && c.chartVersion !== pin ? (
-                      <Button size="sm" variant="outline" onClick={() => bumpOne.mutate(c.id)} disabled={bumpOne.isPending}>
+                      <Button size="sm" variant="outline" onClick={() => bumpOne.mutate({ clusterId: c.id, chartVersion: pin })} disabled={bumpOne.isPending}>
                         Bump to {pin}
                       </Button>
                     ) : pin && c.lbControllerBehind ? (
-                      <Button size="sm" variant="outline" aria-label={`Update the load balancer controller of ${c.name || c.id}`} onClick={() => bumpOne.mutate(c.id)} disabled={bumpOne.isPending}>
+                      <Button size="sm" variant="outline" aria-label={`Update the load balancer controller of ${c.name || c.id}`} onClick={() => bumpOne.mutate({ clusterId: c.id, chartVersion: pin })} disabled={bumpOne.isPending}>
                         Update controller
                       </Button>
                     ) : pin ? (
-                      <Button size="sm" variant="ghost" aria-label={`Apply the provider's settings to ${c.name || c.id}`} onClick={() => bumpOne.mutate(c.id)} disabled={bumpOne.isPending}>
+                      <Button size="sm" variant="ghost" aria-label={`Apply the provider's settings to ${c.name || c.id}`} onClick={() => bumpOne.mutate({ clusterId: c.id, chartVersion: pin })} disabled={bumpOne.isPending}>
                         Apply settings
                       </Button>
                     ) : null}

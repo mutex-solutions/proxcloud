@@ -240,6 +240,7 @@ func TestKamajiChartMoveImpact(t *testing.T) {
 		disruptsAgents bool
 	}{
 		{"0.19.0-rc.1", "", false},
+		{"0.19.0", "", false},
 		{"0.16.1", "", true},
 		{"0.16.1", "0.19.0-rc.1", true},
 	} {

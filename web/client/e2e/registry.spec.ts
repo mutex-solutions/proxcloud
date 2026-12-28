@@ -1,5 +1,6 @@
 import { AxeBuilder } from "@axe-core/playwright"
 import { expect, test, type Locator, type Page } from "@playwright/test"
+import type { RegistryLifecycleDocument } from "../src/lib/types.js"
 
 const path = "/p/prj-aurora/registry"
 const GIB = 1024 ** 3
@@ -10,7 +11,14 @@ type Hooks = {
   __mockRegistry?: object
   __mockNoImages?: boolean
   __mockTagDeleted?: object
+  __mockLifecycle?: {
+    document?: RegistryLifecycleDocument
+    revision?: number
+    pageSize?: number
+    sent?: Array<{ method: string; body: { document: RegistryLifecycleDocument; revision?: number } }>
+  }
 }
+const lifeSent = (page: Page) => page.evaluate(() => (globalThis as Hooks).__mockLifecycle?.sent ?? [])
 const calls = (page: Page) => page.evaluate(() => (globalThis as Hooks).__mockCalls ?? [])
 const fail = (page: Page, call: string) => page.addInitScript((c) => {
   ;(globalThis as Hooks).__mockFail = (made) => (made.includes(c) ? 503 : undefined)
@@ -444,6 +452,220 @@ for (const theme of ["light", "dark"]) {
     await check()
     await page.getByRole("button", { name: "Give access" }).click()
     await expect(page.getByRole("dialog", { name: "The cluster can pull" })).toBeVisible()
+    await check()
+  })
+}
+
+// Life cycle tab: a policy, Preview before Save, Save shows the count again, the next run and the last runs.
+const lifeTab = (page: Page) => page.getByRole("tab", { name: "Life cycle", exact: true })
+const lifePath = "/p/prj-aurora/registry"
+
+test("life cycle: preview and run history are paged, and Save submits the previewed draft", async ({ page }) => {
+  await page.addInitScript(() => { (globalThis as Hooks).__mockLifecycle = { pageSize: 1 } })
+  await page.goto(lifePath)
+  await lifeTab(page).click()
+  const panel = page.getByRole("tabpanel")
+  await expect(panel.getByRole("heading", { name: "Life cycle", exact: true })).toBeVisible()
+  // The cluster warning, and the sentence a policy never deletes what the platform holds, stand on the page.
+  await expect(panel.getByText(/We cannot see which images run in your clusters/).first()).toBeVisible()
+  await expect(panel.getByText(/We cannot see which images run in your clusters/)).toHaveCount(2)
+  await expect(panel.getByText(/Naming an image by digest in your YAML does not keep it here/).first()).toBeVisible()
+  await expect(panel.getByText(/never deletes an image/)).toBeVisible()
+  await expect(panel.getByText("Next run", { exact: true })).toBeVisible()
+  await expect(panel.getByText("Default policy", { exact: true })).toBeVisible()
+  await expect(panel.getByText(/Policy for ci\/\*/)).toBeVisible()
+  await expect(panel.getByText("Last run", { exact: true })).toBeVisible()
+
+  // Save stays off until a Preview was run for the changed draft.
+  const save = panel.getByRole("button", { name: "Save", exact: true })
+  const preview = panel.getByRole("button", { name: "Preview", exact: true })
+  await expect(save).toBeDisabled()
+  await panel.getByLabel("Older than (days)", { exact: true }).last().fill("60")
+  await expect(save).toBeDisabled()
+  await preview.click()
+  await expect.poll(async () => (await lifeSent(page)).length).toBe(1)
+  expect((await lifeSent(page))[0]).toMatchObject({ method: "POST preview", body: { document: { policies: expect.any(Array) } } })
+  const list = panel.getByRole("list", { name: "Tags that would go" })
+  await expect(list.getByText("apps/api:0.9.0")).toBeVisible()
+  await expect(list.getByText(/Policy 2, rule 1 · pushed/)).toBeVisible()
+  await expect(panel.getByText(/2 tags would go now/)).toBeVisible()
+  await panel.getByRole("button", { name: "Show more" }).click()
+  await expect(list.getByText("apps/api:0.8.0")).toBeVisible()
+  await expect(list.getByText(/Policy 2, rule 1 · first seen/)).toBeVisible()
+  await expect(list.getByRole("listitem")).toHaveCount(2)
+  expect(await calls(page)).toContain("POST /project/prj-aurora/registry/lifecycle/preview?offset=1")
+  await expect(save).toBeEnabled()
+  // Changing the draft drops the preview: Save is off again until the next Preview.
+  await panel.getByLabel("Older than (days)", { exact: true }).last().fill("61")
+  await expect(save).toBeDisabled()
+  await preview.click()
+  await expect(save).toBeEnabled()
+
+  await save.click()
+  await expect.poll(async () => (await lifeSent(page)).some((x) => x.method === "PUT")).toBe(true)
+  const sent = (await lifeSent(page)).find((x) => x.method === "PUT")!.body
+  expect(sent.revision).toBe(3)
+  expect(sent.document?.policies?.[1]?.rules?.[0]?.olderThanDays).toBe(61)
+  await expect(panel.getByText(/Life cycle saved\. The preview found 2 tags that would go at the time/)).toContainText(/nothing in the first hour.*still keep tags/)
+  await expect(save).toBeDisabled()
+  await expect(page.getByText("Life cycle saved", { exact: true })).toBeVisible()
+
+  // The newest run opens by itself. Both its lines and the list of runs have further pages.
+  const runs = panel.getByRole("list", { name: "Runs", exact: true })
+  const lines = runs.getByRole("list", { name: /Lines of run/ })
+  await expect(lines.getByText("ci/build:pr-41")).toBeVisible()
+  await expect(lines.getByRole("listitem").filter({ hasText: "ci/build:pr-41" })).toContainText("deleted")
+  for (let count = 2; count <= 5; count++) {
+    await runs.getByRole("button", { name: "Load more" }).click()
+    await expect(lines.getByRole("listitem")).toHaveCount(count)
+  }
+  await expect(lines.getByRole("listitem").filter({ hasText: "apps/api:1.2.0" })).toContainText("gone already")
+  await expect(lines.getByRole("listitem").filter({ hasText: "apps/api:1.4.0" })).toContainText("kept (changed or pulled meanwhile)")
+  await panel.getByRole("region", { name: "Last runs" }).getByRole("button", { name: "Load more" }).click()
+  await expect(runs.getByRole("button", { name: /finished/ })).toHaveCount(2)
+  const made = await calls(page)
+  expect(made).toContain("GET /project/prj-aurora/registry/lifecycle/runs?offset=1")
+  expect(made).toContain("GET /project/prj-aurora/registry/lifecycle/runs/run-2026-05-13?offset=4")
+})
+
+test("life cycle: a reader can read the policies and run a preview but cannot save", async ({ page }) => {
+  // A role without project:cloud_resource:manage, and not a project OWNER: MEMBER of the org without the pattern.
+  await page.addInitScript(() => {
+    ;(globalThis as Hooks).__mockLifecycle = { document: { policies: [{ repositories: "*", protect: ["latest"], rules: [{ tags: "*", olderThanDays: 90 }] }] }, revision: 7 }
+  })
+  await page.goto(lifePath)
+  await page.evaluate(async () => {
+    // Signed in as a member who is not the project's OWNER, with a read-only role in the organization.
+    const enabled = await import(/* @vite-ignore */ "/src/mocks/enabled.ts" as string)
+    enabled.mockProfile.sub = "reader-user-0002"
+    const { organizations } = await import(/* @vite-ignore */ "/src/mocks/fixtures/platform.ts" as string)
+    organizations[0].currentUserPermissions = ["project:cloud_resource:read"]
+    const { db } = await import(/* @vite-ignore */ "/src/mocks/db.ts" as string)
+    db.projects.find((x: { id: string }) => x.id === "prj-aurora").memberships = [{ sub: "reader-user-0002", role: "MEMBER" }]
+  })
+  await lifeTab(page).click()
+  const panel = page.getByRole("tabpanel")
+  await expect(panel.getByRole("heading", { name: "Life cycle", exact: true })).toBeVisible()
+  await expect(panel.getByText(/Saving a change needs the project cloud resource management permission/)).toBeVisible()
+  // The cluster warning is still there for a reader, and the fields are read-only; no Add policy or Add rule.
+  await expect(panel.getByText(/We cannot see which images run in your clusters/).first()).toBeVisible()
+  await expect(panel.getByLabel("Older than (days)", { exact: true }).last()).toHaveAttribute("readonly")
+  await expect(panel.getByRole("button", { name: /Add policy|Add rule|Remove|Move up|Move down/ })).toHaveCount(0)
+  await expect(panel.getByRole("button", { name: "Save", exact: true })).toBeDisabled()
+  // Preview is a read: it still works and lists the tags.
+  await panel.getByRole("button", { name: "Preview", exact: true }).click()
+  await expect(panel.getByRole("list", { name: "Tags that would go" }).getByText(/apps\/api:0\.9\.0/)).toBeVisible()
+  await expect(panel.getByRole("button", { name: "Save", exact: true })).toBeDisabled()
+  // No PUT is sent by a reader.
+  expect((await lifeSent(page)).map((x) => x.method)).toEqual(["POST preview"])
+})
+
+test("life cycle: a new repository policy copies and precedes the default, and can be moved", async ({ page }) => {
+  await page.addInitScript(() => {
+    ;(globalThis as Hooks).__mockLifecycle = {
+      document: { policies: [{ repositories: "*", protect: ["latest", "v*"], rules: [{ tags: "pr-*", keepNewest: 12 }] }] },
+    }
+  })
+  await page.goto(lifePath)
+  await lifeTab(page).click()
+  const panel = page.getByRole("tabpanel")
+  const policies = panel.getByLabel("Repositories", { exact: true })
+  await panel.getByRole("button", { name: "Add policy" }).click()
+  await expect(policies.first()).toHaveValue("")
+  await policies.first().fill("apps/api")
+  const specific = panel.getByRole("region", { name: "Policy for apps/api" })
+  await expect(specific.getByLabel("Protected tags")).toHaveValue("latest, v*")
+  await expect(specific.getByLabel("Tags", { exact: true })).toHaveValue("pr-*")
+  await expect(specific.getByLabel("Keep newest")).toHaveValue("12")
+  await specific.getByLabel("Keep newest").fill("8")
+  await expect(panel.getByRole("region", { name: "Default policy" }).getByLabel("Keep newest")).toHaveValue("12")
+
+  const preview = panel.getByRole("button", { name: "Preview", exact: true })
+  const save = panel.getByRole("button", { name: "Save", exact: true })
+  await preview.click()
+  await expect(save).toBeEnabled()
+  await specific.getByRole("button", { name: "Move down Policy for apps/api" }).click()
+  await expect(policies.first()).toHaveValue("*")
+  await expect(save).toBeDisabled()
+  await specific.getByRole("button", { name: "Move up Policy for apps/api" }).click()
+  await expect(policies.first()).toHaveValue("apps/api")
+  await preview.click()
+  await expect(save).toBeEnabled()
+  expect((await lifeSent(page)).at(-1)?.body.document?.policies).toMatchObject([
+    { repositories: "apps/api", protect: ["latest", "v*"], rules: [{ tags: "pr-*", keepNewest: 8 }] },
+    { repositories: "*", protect: ["latest", "v*"], rules: [{ tags: "pr-*", keepNewest: 12 }] },
+  ])
+})
+
+test("life cycle: a late preview cannot enable Save for an unpreviewed draft", async ({ page }) => {
+  await page.clock.install()
+  await page.goto(lifePath)
+  await lifeTab(page).click()
+  const panel = page.getByRole("tabpanel")
+  const days = panel.getByRole("region", { name: "Default policy" }).getByLabel("Older than (days)")
+  const save = panel.getByRole("button", { name: "Save", exact: true })
+  const preview = panel.getByRole("button", { name: "Preview", exact: true })
+  await days.fill("60")
+  await slow(page, "POST /project/prj-aurora/registry/lifecycle/preview")
+  await preview.click()
+  await expect(panel.getByRole("button", { name: "Checking…" })).toBeDisabled()
+  await days.fill("61")
+  await page.clock.runFor(3_000)
+  expect((await lifeSent(page))[0]?.body.document?.policies?.[1]?.rules?.[0]?.olderThanDays).toBe(60)
+  await expect(panel.getByRole("region", { name: "Preview", exact: true })).toHaveCount(0)
+  await expect(save).toBeDisabled()
+  await preview.click()
+  await page.clock.runFor(3_000)
+  await expect(save).toBeEnabled()
+})
+
+test("life cycle: a refresh does not rebase a draft over another member's save", async ({ page }) => {
+  await page.goto(lifePath)
+  await lifeTab(page).click()
+  const panel = page.getByRole("tabpanel")
+  const days = panel.getByRole("region", { name: "Default policy" }).getByLabel("Older than (days)")
+  const save = panel.getByRole("button", { name: "Save", exact: true })
+  await days.fill("60")
+  await page.evaluate(() => {
+    ;(globalThis as Hooks).__mockLifecycle = {
+      revision: 4,
+      document: { policies: [{ repositories: "*", protect: ["latest"], rules: [{ tags: "*", olderThanDays: 120 }] }] },
+    }
+  })
+  const refresh = page.getByRole("button", { name: "Refresh registry" })
+  await refresh.click()
+  await expect(refresh).toBeEnabled()
+  await expect(days).toHaveValue("60")
+  await panel.getByRole("button", { name: "Preview", exact: true }).click()
+  await save.click()
+  await expect.poll(async () => (await lifeSent(page)).find((x) => x.method === "PUT")?.body.revision).toBe(3)
+  await expect(panel.getByRole("alert")).toContainText(/reload this page.*preview again/i)
+  await expect(days).toHaveValue("60")
+  await expect(save).toBeDisabled()
+})
+
+for (const theme of ["light", "dark"]) {
+  test(`life cycle tab: no overflow, axe [${theme}]`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 800 })
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    await page.addInitScript((t) => localStorage.setItem("proxcloud.theme", t), theme)
+    await page.goto(lifePath)
+    await lifeTab(page).click()
+    const panel = page.getByRole("tabpanel")
+    await expect(panel.getByRole("heading", { name: "Life cycle", exact: true })).toBeVisible()
+    const check = async () => {
+      await page.evaluate(() => document.fonts.ready)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320)
+      const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze()
+      expect(results.violations.map((v) => [v.id, v.nodes.map((n) => n.target.join(" "))])).toEqual([])
+    }
+    await check()
+    await panel.getByRole("button", { name: "Preview", exact: true }).click()
+    await expect(panel.getByText(/2 tags would go now/)).toBeVisible()
+    await check()
+    // An invalid rule says so at the field, and the tab still passes.
+    await panel.getByLabel("Keep newest", { exact: true }).first().fill("0")
+    await expect(panel.getByRole("alert").first()).toBeVisible()
     await check()
   })
 }

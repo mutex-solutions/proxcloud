@@ -8,6 +8,7 @@ package pve
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -40,6 +41,7 @@ type StorageCapability struct {
 	Shared      bool     `json:"shared"`
 	Content     []string `json:"content"`
 	Snapshots   bool     `json:"snapshots"`
+	LinkedClone bool     `json:"linkedClone"` // offered only on storage types verified for linked clones
 	Thin        bool     `json:"thin"`
 	LiveMigrate bool     `json:"liveMigrate"`
 	Replication bool     `json:"replication"`
@@ -103,9 +105,9 @@ func classify(d StorageDef) StorageCapability {
 	}
 	switch d.Type {
 	case "zfspool":
-		c.Class, c.Snapshots, c.Thin = ClassPerformance, true, d.Sparse == 1
+		c.Class, c.Snapshots, c.Thin, c.LinkedClone = ClassPerformance, true, d.Sparse == 1, true
 	case "lvmthin":
-		c.Class, c.Snapshots, c.Thin = ClassPerformance, true, true
+		c.Class, c.Snapshots, c.Thin, c.LinkedClone = ClassPerformance, true, true, true
 	case "lvm":
 		// Thick LVM: local disk → performance; shared (iSCSI/FC LUN, PVE 9) → standard.
 		// PVE 9 volume-chain snapshots on shared LVM are a tech preview: not claimed.
@@ -231,6 +233,40 @@ func TemplateShared(cfg VMConfig, caps map[string]StorageCapability) bool {
 		}
 	}
 	return true
+}
+
+// checkLinkedClone verifies the template's disk stores, not the requested full-clone target.
+func (c *Client) checkLinkedClone(ctx context.Context, node string, vmid int) error {
+	cfg, err := c.GetVMConfig(ctx, node, vmid)
+	if err != nil {
+		return err
+	}
+	if cfg.Int("template") != 1 {
+		return fmt.Errorf("VM %d is not a template", vmid)
+	}
+	caps, err := c.DetectStorage(ctx)
+	if err != nil {
+		return err
+	}
+	for slot := range cfg {
+		if p, ok := diskSlotPrefix(slot); (!ok || p == "unused") && slot != "efidisk0" && slot != "tpmstate0" {
+			continue
+		}
+		raw := cfg.Str(slot)
+		vol := diskVol(raw)
+		// A CD-ROM is referenced, or regenerated in the case of cloud-init, not linked.
+		if vol == "" || vol == "none" || vol == "cdrom" || strings.Contains(raw, ",media=cdrom") {
+			continue
+		}
+		store := slotStorage(vol)
+		if !caps[store].LinkedClone {
+			return fmt.Errorf("storage %q for template %d disk %s does not support linked clones", store, vmid, slot)
+		}
+		if !caps[store].Nodes[node].Active {
+			return fmt.Errorf("storage %q for template %d disk %s is not active on %s", store, vmid, slot, node)
+		}
+	}
+	return nil
 }
 
 // DetectStorage reads every cluster storage and returns its detected capabilities keyed by

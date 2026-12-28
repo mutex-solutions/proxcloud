@@ -101,6 +101,22 @@ func Sign(key ed25519.PrivateKey, c Claims, now time.Time, notAfter *time.Time) 
 	return signed + "." + b64(ed25519.Sign(key, []byte(signed))), expires, nil
 }
 
+// ClusterAudience is for pod-bound ServiceAccount tokens, not the passes sent to Zot.
+const ClusterAudience = "registry.proxcloud.io"
+
+// A provider ID may contain dots. The last component is the cluster's DNS label.
+var clusterUser = regexp.MustCompile(`^cluster\.([A-Za-z0-9._-]{1,64})\.([a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?)$`)
+var clusterJWT = regexp.MustCompile(`^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$`)
+
+// ClusterLogin checks only the shape, at both doors. Only the portal verifies the token.
+func ClusterLogin(user, secret string) (serviceID, clusterID string, ok bool) {
+	parts := clusterUser.FindStringSubmatch(user)
+	if parts == nil || len(secret) >= 4096 || !clusterJWT.MatchString(secret) {
+		return "", "", false
+	}
+	return parts[1], parts[2], true
+}
+
 // repositoryRe is the name grammar of the distribution specification with at least two parts. No wildcard passes it.
 var repositoryRe = regexp.MustCompile(`^[a-z0-9]+(?:(?:\.|_|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:\.|_|__|-+)[a-z0-9]+)*)+$`)
 
@@ -122,6 +138,16 @@ func TemplateRepo(projectID, name string) bool {
 
 // ValidTag reports a tag the distribution specification allows.
 func ValidTag(tag string) bool { return tagRe.MatchString(tag) }
+
+var signatureTag = regexp.MustCompile(`^sha256-([0-9a-f]{64})\.(sig|att|sbom)$`)
+
+// SignatureSubject returns the subject digest of a legacy cosign tag, or an empty string.
+func SignatureSubject(tag string) string {
+	if m := signatureTag.FindStringSubmatch(tag); m != nil {
+		return "sha256:" + m[1]
+	}
+	return ""
+}
 
 // Login is what a proven login may do.
 type Login struct {

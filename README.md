@@ -39,7 +39,7 @@ Your users create VMs, networks, Kubernetes clusters and databases themselves. Y
 |---|---|
 | Compute | VMs from Debian and Ubuntu templates (CachyOS builds too, without runtime acceptance yet), flavors, project quotas, GPU flavors through Proxmox PCI resource mappings, optional [Ubuntu images with the NVIDIA driver](docs/template-updates.md#4a-images-with-the-nvidia-driver-from-v0190), optional [server creation from disk files](docs/api.md#servers-from-disk-files), server backups |
 | [Locations](docs/cloud-integration.md#several-proxmox-clusters) | Connect another Proxmox cluster, choose which projects can use it, and switch locations in the customer console |
-| [VM migration](docs/cloud-integration.md#move-a-vm-from-another-site) | Copy disk files into a stopped VM, optionally repair a Linux guest, then hand it to a project. ESXi import sources are beta and have not been tested with a real ESXi host |
+| [VM migration](docs/cloud-integration.md#move-a-vm-from-another-site) | Copy disk files into a stopped VM, optionally repair a Linux guest, then hand it to a project. ESXi sources are beta: inventory and metadata reads were tested, but the portal still needs exported disk files |
 | Networking | Private networks per project, security groups, public IPs, load balancers (a high-availability pair of HAProxy appliances by default, or one VM with `ha: false`; TCP, HTTP, TLS and HTTPS listeners, and UDP on a pair only), [Project TLS certificates](docs/certificates.md) for server and Kubernetes public load balancers (uploaded, or issued and renewed by the portal when configured), DNS zones on your PowerDNS server or for domains that stay at [Cloudflare](docs/dns-providers.md) |
 | Storage | Volumes on local ZFS, TrueNAS or Ceph; S3 buckets on RustFS or Ceph RGW; NFS and SMB file shares on TrueNAS |
 | [Managed Kubernetes](docs/managed-k8s.md) | Control planes on Kamaji, workers as Proxmox VMs through Cluster API, Cilium and MetalLB, block volumes through a CSI gateway that keeps Proxmox credentials out of the tenant cluster (its listener is set up with managed services). Node groups can autoscale between a minimum and a maximum (one group ran on a test site). From v0.19.0 they can [have NVIDIA GPUs](docs/managed-k8s.md#gpu-node-groups) (not run with a card yet) |
@@ -131,9 +131,9 @@ scheduler. It's off by default; turning it on starts scheduled resource sync and
 - **Sandboxes and functions.** Sandboxes are off by default. **Do not use `shared` sandbox placement
   for untrusted tenants.** It puts sandbox workers in the same cluster as managed Kubernetes control
   planes and databases. See [placement options and verification limits](docs/managed-services.md#sandboxes-on-the-platform).
-  On stable v0.18, functions require `shared`, so keep them off for untrusted tenants. Function endpoints
+  On stable v0.19, functions require `shared`, so keep them off for untrusted tenants. Function endpoints
   lack caller authentication and rate limiting: **do not expose the proxy to the internet**.
-  See the [v0.18 release limits](docs/releases/v0.18.1.md#known-limits).
+  See the [v0.19 release limits](docs/releases/v0.19.0.md#known-limits).
 - **Billing.** Follow the [billing accuracy checklist](docs/billing-accuracy.md#check-before-charging-customers)
   to compare metered usage and an invoice against your cluster before charging customers.
 

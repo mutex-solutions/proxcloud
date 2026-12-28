@@ -407,9 +407,11 @@ The script does not turn on the datacenter firewall or the nftables firewall of 
 
 ## ESXi import sources
 
-**Beta: not tested with a real ESXi host.** Connect only a host you trust. Proxmox reads disk descriptions from it, and the portal token can read every disk the VMware user can see. Imports through vCenter can be much slower. **System → Migration** does not take an ESXi store directly. See [the disk-file workflow](cloud-integration.md#move-a-vm-from-another-site).
+**Beta.** Connect only a host you trust. Proxmox reads disk descriptions from it, and the portal token can read every disk the VMware user can see. Imports through vCenter can be much slower. **System → Migration** does not take an ESXi store directly. See [the disk-file workflow](cloud-integration.md#move-a-vm-from-another-site).
 
-1. In **Platform setup → Prepare Proxmox → ESXi import source**, enter the provider's API token ID, an unused storage ID, the host name or IP address and a read-only VMware user. Do not use the image upload store. Leave certificate verification on. Use **Skip certificate verification** only on a fully trusted network.
+On a standalone ESXi 8.0.3 lab host, the smallest grant verified for listing VMs and reading metadata was `Datastore.Browse` plus `Datastore.FileManagement`, assigned to a dedicated ESXi account on the root folder with propagation enabled. `ReadOnly` and `Datastore.Browse` without `Datastore.FileManagement` let Proxmox list VMs but not read their VMX files (HTTP 401). The Proxmox source is read-only, but `Datastore.FileManagement` is a file-operation privilege on ESXi. Proxmox also copied a whole 4 GiB disk with this grant, and the copy was identical. Keep the source off for the whole move: ESXi lets it start during a copy, and the copy then fails.
+
+1. In **Platform setup → Prepare Proxmox → ESXi import source**, enter the provider's API token ID, an unused storage ID, the host name or IP address and the dedicated VMware user. Do not use the image upload store. Leave certificate verification on. Use **Skip certificate verification** only on a fully trusted network.
 2. Select **Generate connect script** and paste it into a root shell on one Proxmox node. Type the password only at the `pvesm` prompt. Proxmox saves it in its private storage configuration. The portal and the script never receive it.
 3. When all imports have finished, check that no other node needs this source. Select **Generate disconnect script** with the same ID, host and user. Run it on the import node and type the storage ID to confirm. It stops if a local VM still has a disk on the source. It removes the Proxmox storage and **all** permissions on `/storage/<id>`, not the VMware disks.
 

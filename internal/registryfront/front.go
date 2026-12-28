@@ -207,6 +207,15 @@ func (f *Front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.usage(w)
 		return
 	case r.URL.Path == "/activity" && r.Method == http.MethodGet && portal:
+		if r.URL.Query().Has("check") {
+			// A worker checks the generation without advancing the poll or
+			// transferring the same notes again for every batch of tags.
+			f.activity.mu.Lock()
+			seen := f.activity.sent.Seen
+			f.activity.mu.Unlock()
+			answer(w, http.StatusOK, map[string]any{"seen": seen, "signatureAliases": true})
+			return
+		}
 		f.activity.send(w, r.URL.Query().Get("ack"))
 		return
 	case r.URL.Path == "/usage" || r.URL.Path == "/activity":
@@ -539,7 +548,7 @@ func (f *Front) writeManifest(ctx context.Context, w http.ResponseWriter, r *htt
 		defer unlock()
 	}
 	if rt.action == "delete" {
-		if code := f.checkDelete(r, rt, token); code != 0 {
+		if code := f.checkDelete(w, r, rt, token); code != 0 {
 			w.WriteHeader(code)
 			return
 		}
@@ -746,7 +755,8 @@ func (f *Front) token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, secret, _ := r.BasicAuth()
-	if !tokenRe.MatchString(secret) && !((functionRe.MatchString(user) || sandboxRe.MatchString(user)) && derivedRe.MatchString(secret)) {
+	_, _, cluster := registry.ClusterLogin(user, secret)
+	if !cluster && !tokenRe.MatchString(secret) && !((functionRe.MatchString(user) || sandboxRe.MatchString(user)) && derivedRe.MatchString(secret)) {
 		w.Header().Set("WWW-Authenticate", `Basic realm="registry"`)
 		refuse(w, http.StatusUnauthorized, "UNAUTHORIZED", badLogin)
 		return

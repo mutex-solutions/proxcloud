@@ -179,7 +179,9 @@ type Handler struct {
 	sbKeys *pgdoc.Store
 	// regTokens holds the container registry's tokens, SHA-256 only (SetRegistryTokens; nil = the token service refuses
 	// every login).
-	regTokens  *pgdoc.Store
+	regTokens *pgdoc.Store
+	// regKeys maps cluster identities to *registryClusterKey, never to grants.
+	regKeys    sync.Map
 	tokenGuard func(ctx context.Context, sub string) string // SetTokenGuard
 	regImages  registryImages
 	regHTTP    *http.Client     // SetRegistryHTTPForTest; nil outside tests
@@ -475,6 +477,11 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/project/{id}/registry/repositories", h.registryRepositories)
 	r.Get("/project/{id}/registry/tags", h.registryTags)
 	r.Delete("/project/{id}/registry/tags", h.registryTagDelete)
+	r.Get("/project/{id}/registry/lifecycle", h.registryLifecycleGet)
+	r.Put("/project/{id}/registry/lifecycle", h.registryLifecyclePut)
+	r.Post("/project/{id}/registry/lifecycle/preview", h.registryLifecyclePreview)
+	r.Get("/project/{id}/registry/lifecycle/runs", h.registryLifecycleRuns)
+	r.Get("/project/{id}/registry/lifecycle/runs/{run}", h.registryLifecycleRuns)
 	r.Get("/project/{id}/sandbox-templates", h.consoleTemplateList)
 	r.Get("/project/{id}/sandbox-templates/capabilities", h.consoleTemplateCapabilities)
 	r.Post("/project/{id}/sandbox-templates/import", h.consoleTemplateImport)

@@ -8,6 +8,7 @@ components as ArgoCD Applications.
 */ -}}
 {{- if not (include "pkc.kubeadm" .) }}
 {{- $root := . }}
+{{- $registryIdentity := include "pkc.registryIdentity" . }}
 {{- $fabric := (.Values.addons.nginxGatewayFabric | default dict).enabled | default false }}
 {{- if and $fabric ((.Values.addons.ingress | default dict).enabled | default false) }}
 {{- fail "legacy ingress-nginx must be explicitly migrated before enabling NGINX Gateway Fabric" }}
@@ -159,6 +160,36 @@ stringData:
       {{- with .Values.proxmox.metallb.nodeSelectors }}
       nodeSelectors: {{ toJson . }}
       {{- end }}
+{{- if $registryIdentity }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-registry-identity
+data:
+  registry-identity.yaml: |
+    apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: proxcloud-registry-identity
+    rules:
+      - apiGroups: [""]
+        resources: [{{ .Values.registryIdentity.audience | quote }}]
+        verbs: [request-serviceaccounts-token-audience]
+    ---
+    apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRoleBinding
+    metadata:
+      name: proxcloud-registry-identity
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: ClusterRole
+      name: proxcloud-registry-identity
+    subjects:
+      - apiGroup: rbac.authorization.k8s.io
+        kind: Group
+        name: system:nodes
+{{- end }}
 ---
 apiVersion: addons.cluster.x-k8s.io/v1beta2
 kind: ClusterResourceSet
@@ -171,6 +202,9 @@ spec:
   strategy: Reconcile
   resources:
     - {kind: Secret, name: {{ .Release.Name }}-metallb-config}
+    {{- if $registryIdentity }}
+    - {kind: ConfigMap, name: {{ .Release.Name }}-registry-identity}
+    {{- end }}
     {{- if $classes }}
     - {kind: Secret, name: {{ required "proxmox.csi.configSecretName is required" .Values.proxmox.csi.configSecretName }}}
     {{- end }}

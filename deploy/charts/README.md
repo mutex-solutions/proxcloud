@@ -91,6 +91,9 @@ Published charts:
   its tag. 0.3.3 reads a node group's `machineGPUs`: NVIDIA cards for its machines, the labels and the taint of their nodes, and
   for the cluster the device plugin. Without the key the render is what 0.3.2 gave but for the version note on the control plane's
   Deployment ([managed-k8s.md](../../docs/managed-k8s.md#gpu-node-groups-in-the-cluster-chart)).
+  0.3.4 adds `registryIdentity` for tenant clusters using Kubernetes 1.35 or later. With no registry hosts configured,
+  only the version annotation changes from 0.3.3 and workers are not replaced. Enabling identity changes the bootstrap
+  template of supported workers so they receive the kubelet credential provider.
 
 - **`proxcloud-services-gateway`**: the opt-in S3 gateway of the managed platform, off by default; the
   platform BOM pins it for `spec.objectStore`. See [its README](proxcloud-services-gateway/README.md).
@@ -107,7 +110,7 @@ Published charts:
   equal; `test/policy` runs its policies through the API server's CEL. The platform BOM pinned 0.1.0 up to 0.12.0,
   0.2.1 in 0.13.0-rc.1, 0.2.2 from 0.13.0 to 0.14.2, 0.2.3 in 0.14.3, 0.2.4 in 0.15.0-rc.1 and 0.2.5 from
   0.15.0-rc.2 to 0.15.3 and 0.2.6 from 0.16.0-rc.1 to 0.16.1; those of 0.17.0-rc.1 to 0.18.1 pin 0.2.7.
-  The BOM on `main` pins 0.3.0. From 0.2.7 only the node setup, telemetry and template prepull pods roll.
+  The BOM of 0.19.0 pins 0.3.0. From 0.2.7 only the node setup, telemetry and template prepull pods roll.
   [Running sandboxes keep their gVisor](../../docs/managed-sandbox.md#41-sandbox-proxy).
 
   0.2.0 adds what serverless functions need on that cluster, behind `functions.enabled` (default `false`):
@@ -461,7 +464,7 @@ own cadence). All seven go to `oci://ghcr.io/mutex-solutions/charts`.
 | `proxcloud-services-gateway` | `proxcloud-services-gateway-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 | `proxcloud-registry` | `proxcloud-registry-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails, and so does an image without a digest |
 
-The app chart/BOM selects the stable release `v0.18.1` (after the first stable
+The app chart/BOM selects the stable release `v0.19.0` (after the first stable
 `v0.4.0`); its tag publishes the app chart and images. Local
 rendering and a source pin are not proof that pull URLs exist. Use the
 source-build path until the required release images and chart are verified
@@ -469,7 +472,7 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
-the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.7.3`, Kubernetes `0.3.3`, platform
+the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.7.3`, Kubernetes `0.3.4`, platform
 `0.1.10`, sandbox `0.3.0`, services gateway `0.5.1` and registry `0.2.0`. The gateway and registry can now use an existing cert-manager
 Issuer or ClusterIssuer. Services gateway `0.5.1` retries the reads of the AWS SDKs too, which `0.4.2` left out; `0.4.2` retries an unanswered
 object read once; `0.4.1` takes a newer build of the HAProxy image, the same HAProxy 3.2.29; `0.4.0` can serve
@@ -495,7 +498,7 @@ takes a newer sandbox-proxy; `0.2.6` gives the warming deny-all policy a rule Ci
 Database `0.5.3` passes the path-style flag to the Barman base restore command. Before adopting `0.5.3` or later on a backup-enabled site, verify the plugin and its ObjectStore CRD support
 `spec.configuration.data.restoreAdditionalCommandArgs` (present in plugin `v0.15.1`, absent in `v0.7.0`).
 The split installer packages the checkout's chart and registers that version for a new provider. It skips
-existing providers. The platform BOM on `main` pins Kubernetes `0.3.3` (tenant clusters and a new
+existing providers. The platform BOM of `v0.19.0` pins Kubernetes `0.3.3` (tenant clusters and a new
 `pc-sandbox`) and `0.2.1` (the platform cluster), database `0.7.3`, platform `0.1.10`, services gateway `0.5.1`, registry `0.2.0` and sandbox `0.3.0`
 by digest; that of 0.17.1 pins Kubernetes `0.2.1` for all three, database `0.6.2`, platform `0.1.5`, services gateway `0.3.3`, no registry and sandbox `0.2.7`.
 The BOM of `0.18.1` pins Kubernetes `0.3.2` for new tenant clusters and `pc-sandbox`, platform `0.1.9`, registry `0.1.0` and sandbox `0.2.7`.

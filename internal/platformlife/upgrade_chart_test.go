@@ -121,7 +121,7 @@ func TestUpgradeRollsNoMachine(t *testing.T) {
 				"%s: %v\n%s: %v", b.Release, cur.Release, b.Release, got, cur.Release, want)
 		}
 	}
-	// The pairs from both 0.19.0 candidates count too: only the release record changes.
+	// The pairs from both 0.19.0 candidates and from 0.19.0 count too: only the release record and the Kamaji chart pair change.
 	t.Logf("%d of %d previous BOMs compared, %d of them at step 0 of a roll", checked, len(prev), rolled)
 }
 

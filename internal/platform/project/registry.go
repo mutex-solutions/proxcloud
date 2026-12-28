@@ -56,7 +56,7 @@ var registryHTTP = &http.Client{Timeout: registryReadTimeout,
 // SetRegistryHTTPForTest replaces the client the registry is reached with.
 func (h *Handler) SetRegistryHTTPForTest(c *http.Client) { h.regHTTP = c }
 
-// SetRegistryClockForTest replaces the clock by which a measured size is billed.
+// SetRegistryClockForTest replaces the clock for billing and key caching, not token validation.
 func (h *Handler) SetRegistryClockForTest(now func() time.Time) { h.regNow = now }
 
 // registryAccess is what a pass of the portal names. An empty repository is the list of all of them.
@@ -827,7 +827,11 @@ func (h *Handler) deleteRegistryTag(ctx context.Context, es *externalservice.Ext
 				"This image holds more than %d others, too many to look for the one that function %s needs. Nothing was deleted", registryMaxParts, n.function))
 		}
 	}
-	c := registryCleanup{ID: es.ID + "/" + repo + "@" + tag.digest, ProjectID: projectID, ServiceID: es.ID, Repository: repo, Digests: im.digests, CreatedAt: time.Now().UTC()}
+	before, err := lifecycleClock(ctx, h.cloud.DB())
+	if err != nil {
+		return "", false, false, err
+	}
+	c := registryCleanup{ID: es.ID + "/" + repo + "@" + tag.digest, ProjectID: projectID, ServiceID: es.ID, Repository: repo, Digests: im.digests, CreatedAt: before}
 	if err := h.registryCleanups().Upsert(ctx, c.ID, c); err != nil {
 		return "", false, false, err
 	}
@@ -837,6 +841,13 @@ func (h *Handler) deleteRegistryTag(ctx context.Context, es *externalservice.Ext
 		return "", false, false, registryDown(err)
 	}
 	// The tag is gone, so from here on it is a success.
+	// A stale name would take a keepNewest slot until the daily inventory.
+	// Keep the old digest for gap detection. The next push replaces the row.
+	if _, err := h.cloud.DB().C("registry_tags").SetFields(ctx, pgdoc.M{
+		"_id": es.ID + "/" + repo + ":" + tag.name, "pushedAt": pgdoc.M{"$lte": before},
+	}, pgdoc.M{"removed": true}, nil); err != nil {
+		slog.Warn("registry activity: mark deleted tag", "repository", repo, "tag", tag.name, "err", err)
+	}
 	imageDeleted, err = h.cleanRegistryImage(ctx, reg, cfg.Host, &c)
 	if err != nil {
 		slog.Warn("container registry: the tag is deleted, its image is left to the next run", "repository", repo, "digest", tag.digest, "err", err)

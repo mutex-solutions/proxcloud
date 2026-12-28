@@ -1173,6 +1173,8 @@ const (
 
 // The login goes to the portal and its answer comes back. A login that can be none is refused here.
 func TestToken(t *testing.T) {
+	const cluster = "cluster.site.k8s.pc-c-12345678"
+	const bound = "eyJhbGciOiJSUzI1NiJ9.e30.c2ln"
 	var asked []string
 	r := newRig(t, t.TempDir(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, secret, _ := r.BasicAuth()
@@ -1185,6 +1187,10 @@ func TestToken(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"errors":[{"code":"UNAUTHORIZED"}]}`))
 		default:
+			if user == cluster {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			if user == "sbx-"+projA {
 				_, _ = w.Write([]byte(`{"token":"x"}`))
 				return
@@ -1202,6 +1208,8 @@ func TestToken(t *testing.T) {
 			_, _ = w.Write([]byte("<html>"))
 		}
 	}))
+	var logs bytes.Buffer
+	r.front.Log = slog.New(slog.NewTextHandler(&logs, nil))
 	derived := strings.Repeat("x", 43)
 	for _, c := range []struct {
 		name, method, query, user, secret string
@@ -1219,6 +1227,13 @@ func TestToken(t *testing.T) {
 		{"a derived one of nobody", "GET", "", "me", derived, 401, badLogin, ""},
 		{"a sandbox's", "GET", "", "sbx-" + projA, derived, 200, `{"token":"x"}`, TokenRoute + "?service=" + host + " sbx-" + projA + " " + derived},
 		{"malformed sandbox login", "GET", "", "sbx-" + projA + "-", derived, 401, badLogin, ""},
+		{"cluster key unreadable", "GET", "", cluster, bound, 503, "not available", TokenRoute + "?service=" + host + " " + cluster + " " + bound},
+		{"no cluster", "GET", "", "cluster.k8s.", bound, 401, badLogin, ""},
+		{"no provider", "GET", "", "cluster..pc-a", bound, 401, badLogin, ""},
+		{"not a cluster user", "GET", "", "me", bound, 401, badLogin, ""},
+		{"empty signature", "GET", "", cluster, "a.b.", 401, badLogin, ""},
+		{"bad alphabet", "GET", "", cluster, bound + "+", 401, badLogin, ""},
+		{"too long", "GET", "", cluster, bound + strings.Repeat("x", 4096-len(bound)), 401, badLogin, ""},
 		{"containerd's POST", "POST", "", "me", goodToken, 405, "", ""},
 	} {
 		asked = nil
@@ -1238,6 +1253,9 @@ func TestToken(t *testing.T) {
 		if (res.StatusCode == 401) != (res.Header.Get("WWW-Authenticate") == `Basic realm="registry"`) || res.Header.Get("Cache-Control") != "no-store" {
 			t.Errorf("%s: headers %v", c.name, res.Header)
 		}
+	}
+	if strings.Contains(logs.String(), bound) || strings.Contains(logs.String(), base64.StdEncoding.EncodeToString([]byte(cluster+":"+bound))) {
+		t.Error("the front logged the cluster login")
 	}
 }
 
@@ -1440,6 +1458,7 @@ func TestCheckedDelete(t *testing.T) {
 	r.do("PUT", path+"v1", a, strings.NewReader("{}"))
 	check(412, portal, "v1", "If-Match", digest, "Seen", seen)
 	check(200, portal, "v2", "If-Match", digest, "Seen", seen)
+	check(412, portal, strings.Replace(digest, ":", "-", 1)+".sig", "If-Match", digest, "Seen", seen)
 	fresh := r.poll(seen, false, note{repo, "", digest}, note{repo, "v1", digest})
 	check(412, portal, "v1", "If-Match", digest, "Seen", seen)
 	check(200, portal, "v1", "If-Match", digest, "Seen", fresh)

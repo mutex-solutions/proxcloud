@@ -678,6 +678,9 @@ func (h *Handler) dropProjectRows(ctx context.Context, projectID string) {
 		{"remembered creates", h.idempotency, of},
 		{"registry tag dates", h.cloud.DB().C("registry_tags"), of},
 		{"registry pull dates", h.cloud.DB().C("registry_pulls"), of},
+		{"registry life cycle rules", h.cloud.DB().C("registry_lifecycle"), of},
+		{"registry life cycle runs", h.cloud.DB().C("registry_lifecycle_runs"), of},
+		{"registry life cycle batches", h.cloud.DB().C("registry_lifecycle_batches"), of},
 	} {
 		if x.store == nil {
 			continue
