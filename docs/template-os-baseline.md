@@ -93,7 +93,9 @@ On 2026-12-26 the job of **Add NVIDIA driver** ([template-updates.md](<template-
 - The first try on a node image failed: image-builder holds every package of a node image, and `nvidia.sh` asked apt for a newer `curl`. It now leaves the tools that are there as they are.
 - Without a way to the internet `apt-get update` ends with 0. The job therefore asks apt to count every failed source as an error, but for the Kubernetes source of a node image, which it leaves out since then (both seen in containers of both releases, not in the runs above).
 
-**Owed:** everything on a Proxmox host, and a server and a node with a card ([open items](<template-updates.md#7-open-items>)).
+**Ran on 2026-12-27** on Proxmox VE 9.3 with driver `620.70.06`: the button twice for `ubuntu-2604` and `ubuntu-2404`; servers with one and two RTX 4090 or RTX 3090 cards, each with `nvidia-smi` and a GPU container; a server without a card from the same image; GeForce off and on; and 60 deletes, stops and power-offs after which the cards came back.
+
+**Owed:** a node with a card, a driver update inside a server, and the build with the CLI on Proxmox ([open items](<template-updates.md#7-open-items>)).
 
 ### Owed for `debian-13-desktop`, `cachyos` and `cachyos-desktop`
 

@@ -106,7 +106,8 @@ class ReleaseImagesTests(unittest.TestCase):
         self.addCleanup(self.registry.server_close)
         self.addCleanup(self.registry.shutdown)
         self.slept = []
-        for patch in (mock.patch.object(images.time, "sleep", self.slept.append),
+        # The whole module, not time.sleep: subprocess.run with a timeout also waits with it, for a program that ends slowly.
+        for patch in (mock.patch.object(images, "time", mock.Mock(sleep=self.slept.append)),
                       mock.patch.dict(os.environ, {"PATH": f"{self.dir}:{os.environ['PATH']}",
                                                    "FAKE_ATTESTED": str(self.dir / "attested"),
                                                    "FAKE_TAGS": str(self.dir / "tags"), "FAKE_GH_DOWN": ""})):

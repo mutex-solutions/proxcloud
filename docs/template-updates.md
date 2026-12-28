@@ -1548,8 +1548,8 @@ debugfs -w -f /tmp/orphan-fix.cmd "$D"
   reads the import and smoke receipts of the provider, so a job started by hand in the moment between the check and
   the enqueue can still overlap; the provider's own smoke lock keeps two smoke tests apart in every case.
 
-- **Images with the NVIDIA driver: not run on a Proxmox host, nor on a machine with a card.** Owed on a lab: the button for a server line
-  and a node line, twice; a smoke-test network without internet; the portal stopped in the middle, and then, with a static smoke-test address, the
+- **Images with the NVIDIA driver: the server lines ran on Proxmox VE 9.3 with real cards on 2026-12-27** (the button twice for Ubuntu 24.04 and
+  26.04, servers with one and two cards). Owed on a lab: the button for a node line, twice; a smoke-test network without internet; the portal stopped in the middle, and then, with a static smoke-test address, the
   node of that job taken down and an import smoke-tested on another node; the config of the result in Proxmox
   (`qm config`) against an import's, with the cloud-init drive deleted and made again; the disk of the second image on each kind of store;
   a server with a GPU flavor from the image (`nvidia-smi` and `docker run --gpus all`); a cluster whose node group uses the node image.
