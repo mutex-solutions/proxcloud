@@ -89,6 +89,7 @@ nothing while no node is Ready.
 */ -}}
 {{- $root := . }}
 {{- $net := .Values.proxmox.network }}
+{{- $registryIdentity := include "pkc.registryIdentity" . }}
 {{- $mhc := .Values.machineHealthCheck | default dict }}
 {{- $startup := $mhc.nodeStartupTimeoutSeconds | default 0 }}
 {{- $autoscaler := include "pkc.autoscaler" . }}
@@ -170,6 +171,9 @@ nothing while no node is Ready.
 {{- $mtName := printf "%s-%s" $base (printf "%s%s" (toJson $machine) $hostpci | sha256sum | trunc 8) }}
 {{- $labels := dict "proxcloud.io/node-group" $ng.name "topology.kubernetes.io/region" $root.Values.proxmox.region "topology.kubernetes.io/zone" $node }}
 {{- range $k, $v := $ng.nodeLabels }}{{- $_ := set $labels $k $v }}{{- end }}
+{{- $version := get ($ng.kubernetesVersions | default dict) $node | default $root.Values.kubernetesVersion | toString | trimPrefix "v" }}
+{{- $registryWorker := and $registryIdentity (semverCompare ">=1.35.0-0" $version) }}
+{{- if $registryWorker }}{{- $_ := set $labels "proxcloud.io/registry-identity" "1" }}{{- end }}
 {{- $taints := $ng.taints }}
 {{- $gpuLabels := dict }}
 {{- if $gpus }}{{- $gpuLabels = dict "nvidia.com/gpu.present" "true" "cluster-api/accelerator" $model "proxcloud.io/gpu-model" $model }}{{- end }}
@@ -213,6 +217,20 @@ nothing while no node is Ready.
 {{- end }}
 {{- if $gpus }}{{- $_ := set $annotations "proxcloud.io/machine-gpus" (printf "%s:%s" $hostpci $model) }}{{- end }}
 {{- $bootstrap := dict "joinConfiguration" (dict "nodeRegistration" $nodeReg) }}
+{{- if $registryWorker }}
+{{- $id := $root.Values.registryIdentity }}
+{{- $configPath := "/etc/kubernetes/proxcloud-credential-provider.yaml" }}
+{{- $binDir := "/etc/kubernetes/proxcloud-credential-providers" }}
+{{- $plugin := "proxcloud-registry" }}
+{{- $args := list (dict "name" "image-credential-provider-config" "value" $configPath) (dict "name" "image-credential-provider-bin-dir" "value" $binDir) }}
+{{- $_ := set $nodeReg "kubeletExtraArgs" (concat $nodeReg.kubeletExtraArgs $args) }}
+{{- $attributes := dict "serviceAccountTokenAudience" $id.audience "cacheType" "Token" "requireServiceAccount" true }}
+{{- $provider := dict "name" $plugin "apiVersion" "credentialprovider.kubelet.k8s.io/v1" "matchImages" $id.hosts "defaultCacheDuration" "1m" "args" (prepend $id.hosts $id.user) "tokenAttributes" $attributes }}
+{{- $config := dict "apiVersion" "kubelet.config.k8s.io/v1" "kind" "CredentialProviderConfig" "providers" (list $provider) }}
+{{- $_ := set $bootstrap "files" (list
+  (dict "path" $configPath "owner" "root:root" "permissions" "0600" "content" (toYaml $config))
+  (dict "path" (printf "%s/%s" $binDir $plugin) "owner" "root:root" "permissions" "0700" "content" ($root.Files.Get "files/proxcloud-registry.py" | required "registry credential provider script is missing"))) }}
+{{- end }}
 {{- $ktName := printf "%s-%s" $base (toJson $bootstrap | sha256sum | trunc 8) }}
 ---
 apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
@@ -282,7 +300,7 @@ spec:
       {{- if ge (int $root.Values.nodeDeletionTimeoutSeconds) 0 }}
       deletion: {nodeDeletionTimeoutSeconds: {{ int $root.Values.nodeDeletionTimeoutSeconds }}}
       {{- end }}
-      version: {{ printf "v%s" (get ($ng.kubernetesVersions | default dict) $node | default $root.Values.kubernetesVersion | toString | trimPrefix "v") | quote }}
+      version: {{ printf "v%s" $version | quote }}
       bootstrap:
         configRef:
           apiGroup: bootstrap.cluster.x-k8s.io

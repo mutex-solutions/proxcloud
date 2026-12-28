@@ -89,6 +89,18 @@ on("GET /admin/service/:id/k8s-clusters", ({ params }) => {
   return { data: { providerChartVersion: CHART, clusters: structuredClone(mockBlockVolumes.clusters) } }
 })
 
+on("POST /admin/service/:id/k8s-clusters/:clusterId/bump-chart", ({ params, opts }) => {
+  const c = mockBlockVolumes.clusters.find((x) => x.id === params.clusterId)
+  if (!c) throw fail(404, "Cluster not found")
+  const confirmed = (opts.body as Doc | undefined)?.chartVersion
+  if (confirmed !== undefined && confirmed !== CHART) {
+    throw fail(409, "The platform update offer changed. No update was applied. Review the new chart version before trying again.")
+  }
+  c.chartVersion = CHART
+  delete c.lbControllerBehind
+  return { data: { chartVersion: CHART } }
+})
+
 on("POST /admin/service/:id/k8s-clusters/:clusterId/block-volumes", ({ params, query }) => {
   const c = mockBlockVolumes.clusters.find((x) => x.id === params.clusterId)
   if (!c) throw fail(404, "Cluster not found")

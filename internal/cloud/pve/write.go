@@ -46,6 +46,8 @@ type CreateServerReq struct {
 	TemplateVMID  int
 	TemplateNode  string
 	ImageSlug     string
+	Linked        bool     `json:",omitempty"` // use the template's disk store; never fall back to a full clone
+	Pool          string   `json:",omitempty"` // explicit VM pool; "" = the project's pool
 	TargetNode    string   // scheduler pick; "" = template's node
 	Storage       string   // full-clone target storage; "" = template's
 	Bridge        string   // net0 override ("" = keep the template's NIC as cloned)
@@ -120,7 +122,7 @@ const createTimeout = 15 * time.Minute
 func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud.CloudResource, error) {
 	ctx, cancel := context.WithTimeout(ctx, createTimeout)
 	defer cancel()
-	pool := s.PoolFor(req.ProjectID)
+	pool := cmp.Or(req.Pool, s.PoolFor(req.ProjectID))
 	if err := s.refuseWorkerGroups(ctx, req.ProjectID, req.SecurityGroups); err != nil {
 		return nil, err
 	}
@@ -148,9 +150,23 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 	if req.Cloned != nil {
 		accepted = func(id int) error { return req.Cloned(ctx, id, "") }
 	}
-	vmid, upid, err := s.cloneRetry(ctx, req.TemplateNode, req.TemplateVMID, CloneOpts{
-		Name: buildName, Pool: pool, Target: req.TargetNode, Storage: req.Storage, Full: true,
-	}, req.SourceOK, accepted)
+	clone := CloneOpts{Name: buildName, Pool: pool, Target: req.TargetNode, Storage: req.Storage, Full: !req.Linked}
+	sourceOK := req.SourceOK
+	if req.Linked {
+		clone.Storage = ""
+		sourceOK = func(ctx context.Context) error {
+			if req.SourceOK != nil {
+				if err := req.SourceOK(ctx); err != nil {
+					return err
+				}
+			}
+			if err := s.C.checkLinkedClone(ctx, req.TemplateNode, req.TemplateVMID); err != nil {
+				return fmt.Errorf("linked clone: %w", err)
+			}
+			return nil
+		}
+	}
+	vmid, upid, err := s.cloneRetry(ctx, req.TemplateNode, req.TemplateVMID, clone, sourceOK, accepted)
 	if err != nil {
 		err = fmt.Errorf("pve create: clone: %w", err)
 		if upid == "" {
@@ -314,7 +330,7 @@ const DataCreateWarning = "createWarning"
 const createNotStarted = "The server was created but could not be started. Start it from its page; if it does not start, contact support."
 
 // ResumedServer is the server a create made whole before its run stopped (a restart after the rename): vmid holds
-// req.Name, with the portal's tag, in the project's pool. It is started if it does not run and req.StillWanted lets
+// req.Name, with the portal's tag, in the requested pool (the project's by default). It is started if it does not run and req.StillWanted lets
 // it (a project suspended or being deleted since keeps it stopped), and read back as CreateServer answers. nil = vmid
 // holds no such server, so nothing of that run is left there. uuid is the SMBIOS uuid of the VM the run cloned:
 // another VM under vmid is not it, whatever its name. "" = not recorded (an earlier release ran the build): a VM with
@@ -331,7 +347,7 @@ func (s *Service) ResumedServer(ctx context.Context, req CreateServerReq, vmid i
 		if r.Type != "qemu" || r.VMID != vmid {
 			continue
 		}
-		if r.Pool != s.PoolFor(req.ProjectID) || r.Template == 1 {
+		if r.Pool != cmp.Or(req.Pool, s.PoolFor(req.ProjectID)) || r.Template == 1 {
 			return nil, nil
 		}
 		if r.NodeDown || r.Lock != "" {
@@ -1656,8 +1672,7 @@ func (s *Service) cloneRetry(ctx context.Context, node string, vmid int, o Clone
 var cloneBackoffBase, cloneBackoffMax = 500 * time.Millisecond, 15 * time.Second
 
 // cloneRefused reports a refusal the next clone attempt can get past: a vmid another create took meanwhile, or the
-// template's clone lock. PVE clones one template at a time, so a burst of creates queues on that lock for as long as the
-// clones ahead of it run, which can be minutes.
+// template's clone lock. A burst of clones can hit this lock until earlier work finishes.
 func cloneRefused(err error) bool {
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "already exist") || strings.Contains(msg, "can't lock")

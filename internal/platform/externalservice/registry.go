@@ -30,6 +30,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
@@ -93,6 +94,25 @@ func (e *ExternalService) RegistryConfig() (RegistryConfig, error) {
 		return c, errors.New("registry: secret.pullKey is not base64 of at least 32 bytes")
 	}
 	return c, nil
+}
+
+// RegistryHosts lists the enabled registries' public endpoints, without decrypting any provider secrets.
+func (s *Service) RegistryHosts(ctx context.Context) ([]string, error) {
+	rows, err := s.repo.find(ctx, pgdoc.M{"type": TypeCloud, "config.provider": "registry"})
+	if err != nil {
+		return nil, err
+	}
+	var hosts []string
+	for i := range rows {
+		if rows[i].RegistryEnabled() {
+			cfg, _ := rows[i].Config["registry"].(map[string]any)
+			if host := str(cfg["host"]); host != "" {
+				hosts = append(hosts, host)
+			}
+		}
+	}
+	slices.Sort(hosts)
+	return slices.Compact(hosts), nil
 }
 
 // RegistryByHost is the registry provider with this host, decrypted, or nil. Two with the same host are an error: a

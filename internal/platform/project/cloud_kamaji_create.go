@@ -1326,6 +1326,9 @@ func KamajiFactory(esSvc *externalservice.Service, shares shareRowFinder, pveFor
 			return nil, err
 		}
 		ks.AppLock = appLock
+		if esSvc != nil {
+			ks.RegistryHosts = esSvc.RegistryHosts
+		}
 		if pveFor != nil {
 			ks.WorkerProxmox = func(ctx context.Context, computeID string) (*pve.Service, error) {
 				compute, err := esSvc.Get(ctx, computeID)

@@ -6,6 +6,13 @@
 # -- Kubernetes version of the control plane and the workers, without the leading v.
 kubernetesVersion: "1.35.10"
 
+# -- Identity-based registry pulls on hosted workers with Kubernetes 1.35 or later.
+# The portal sets the site's exact registry hosts, audience and cluster username. No hosts means off.
+registryIdentity:
+  hosts: []
+  audience: ""
+  user: ""
+
 # -- Seconds Cluster API keeps trying to delete the Node object of a Machine it removes, counted from the moment the
 # Machine is marked for deletion (from chart 0.1.16; on the KubeadmControlPlane's machine template in kubeadm mode and
 # on every MachineDeployment's). Cluster API's own default is 10. With one control plane machine the try falls into the

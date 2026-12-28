@@ -582,9 +582,8 @@ func registryJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// registryPassFor proves the login and signs what it has of the scopes. A login of the wrong shape is refused before
-// anything is read, a wrong one of the right shape after one read, so nobody needs to count attempts: the logins hold
-// 160 bits or more, and a limit per address would lock out the neighbours behind it.
+// registryPassFor proves the login and signs what it has of the scopes. Reject unknown shapes before reading
+// anything. A limit per address would lock out the neighbours behind it.
 func (h *Handler) registryPassFor(r *http.Request, scopes []string) (string, time.Time, error) {
 	ctx, none := r.Context(), time.Time{}
 	// The pass counts from here: a login revoked right after it was read is out PassLifetime later, however long the rest takes.
@@ -594,9 +593,12 @@ func (h *Handler) registryPassFor(r *http.Request, scopes []string) (string, tim
 	host := r.URL.Query().Get("service")
 
 	var tok registryToken
+	var used *pgdoc.Store
 	stored := registryTokenRe.MatchString(secret) // any user name goes with a token
+	serviceID, clusterID, identity := registry.ClusterLogin(name, secret)
 	switch {
 	case stored && h.regTokens != nil:
+		used = h.regTokens
 		memberID, accountID := hashSandboxKey(secret), serviceRegistryTokenID(secret)
 		found, err := h.regTokens.FindOne(ctx, pgdoc.M{"_id": pgdoc.M{"$in": []string{memberID, accountID}}}, &tok)
 		if err != nil {
@@ -616,6 +618,12 @@ func (h *Handler) registryPassFor(r *http.Request, scopes []string) (string, tim
 			}
 		default:
 			return "", none, errRegistryLogin
+		}
+	case identity && h.regTokens != nil && h.cloud != nil:
+		var err error
+		tok, err = h.registryClusterLogin(ctx, serviceID, clusterID, secret)
+		if err != nil {
+			return "", none, err
 		}
 	case len(secret) == registryPasswordLen:
 		if isFn && function.ValidID(fnID) && h.fns != nil {
@@ -639,7 +647,7 @@ func (h *Handler) registryPassFor(r *http.Request, scopes []string) (string, tim
 	if err != nil {
 		return "", none, fmt.Errorf("provider %s: %w", es.ID, err)
 	}
-	if !stored && subtle.ConstantTimeCompare([]byte(secret), []byte(sandboxproxy.RegistryPassword(cfg.PullKey, name))) != 1 {
+	if !stored && !identity && subtle.ConstantTimeCompare([]byte(secret), []byte(sandboxproxy.RegistryPassword(cfg.PullKey, name))) != 1 {
 		return "", none, errRegistryLogin
 	}
 	if tok.Kind == registry.KindFunction {
@@ -662,6 +670,15 @@ func (h *Handler) registryPassFor(r *http.Request, scopes []string) (string, tim
 	if !proj.HasService(es.ID) || (tok.RegistryID != "" && tok.RegistryID != es.ID) {
 		return "", none, registryDenied("this project has no container registry")
 	}
+	if identity {
+		if proj.Deleting() {
+			return "", none, registryDenied("this project is being deleted")
+		}
+		used = h.regTokens.DB().C("registry_attachments")
+		if err := checkRegistryAttachment(ctx, used, &tok, es.ID); err != nil {
+			return "", none, err
+		}
+	}
 	if tok.Kind == registry.KindSandbox || tok.templateAttempt() {
 		if err := h.registryTemplates(ctx, proj, es); err != nil {
 			return "", none, err
@@ -680,14 +697,17 @@ func (h *Handler) registryPassFor(r *http.Request, scopes []string) (string, tim
 	if refused != "" {
 		return "", none, registryDenied(refused)
 	}
+	if identity && len(access) != len(scopes) { // a cluster pull never needs a cross-project layer mount
+		return "", none, registryDenied("this cluster may only pull from its own project")
+	}
 	subject := name
 	if stored {
 		subject = tok.Kind + "." + tok.ID[:12]
 	}
 	pass, expires, err := registry.Sign(cfg.SigningKey, registry.Claims{Subject: subject, Audience: cfg.Host, Access: access,
 		Portal: registry.PortalClaim{Project: proj.ID, Kind: tok.Kind, QuotaBytes: cfg.QuotaBytes, Tag: tok.Tag}}, begun, tok.ExpiresAt)
-	if err == nil && stored {
-		touchLastUsed(h.regTokens, tok.ID, tok.LastUsedAt)
+	if err == nil && used != nil {
+		touchLastUsed(used, tok.ID, tok.LastUsedAt)
 	}
 	return pass, expires, err
 }

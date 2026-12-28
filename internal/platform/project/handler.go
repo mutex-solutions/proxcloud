@@ -179,7 +179,9 @@ type Handler struct {
 	sbKeys *pgdoc.Store
 	// regTokens holds the container registry's tokens, SHA-256 only (SetRegistryTokens; nil = the token service refuses
 	// every login).
-	regTokens  *pgdoc.Store
+	regTokens *pgdoc.Store
+	// regKeys maps cluster identities to *registryClusterKey, never to grants.
+	regKeys    sync.Map
 	tokenGuard func(ctx context.Context, sub string) string // SetTokenGuard
 	regImages  registryImages
 	regHTTP    *http.Client     // SetRegistryHTTPForTest; nil outside tests

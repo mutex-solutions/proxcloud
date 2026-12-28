@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -257,9 +258,28 @@ func TestClusterUpdateOfferedForTheControllerImage(t *testing.T) {
 		t.Fatalf("reading applied %s", got)
 	}
 
+	// Both pages offered a controller-only change. Before either click the provider moves to a chart with new
+	// worker bootstrap. Neither click may change even the controller image or take a chart turn.
+	if _, err := db.C("externalService").SetByID(t.Context(), "k8s", pgdoc.M{"config.argocd.chartVersion": kamaji.RegistryIdentityChartVersion}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, req := range []struct{ sub, path, body string }{
+		{owner, "/project/p1/cloud/" + rows["pc-c-behind"].id + "/action", `{"action":"APPLY_PLATFORM_UPDATE","data":{"chartVersion":"0.1.19"}}`},
+		{"admin-sub", "/admin/service/k8s/k8s-clusters/pc-c-behind/bump-chart", `{"chartVersion":"0.1.19"}`},
+	} {
+		code, body := call(req.sub, http.MethodPost, req.path, req.body)
+		got, _ := kube.GetApplication(t.Context(), "argocd", "pc-c-behind")
+		if code != http.StatusConflict || !strings.Contains(body, "offer changed") || kube.appliedNow() != "" || !reflect.DeepEqual(got, app("pc-c-behind", "0.1.19", "portal:v1")) {
+			t.Fatalf("stale offer on %s: %d %s, application %v", req.path, code, body, got)
+		}
+	}
+	if _, err := db.C("externalService").SetByID(t.Context(), "k8s", pgdoc.M{"config.argocd.chartVersion": "0.1.19"}, nil); err != nil {
+		t.Fatal(err)
+	}
+
 	// 2. The tenant's opt-in action on pc-c-behind: its controller's image, on the chart it had, and no other
 	// cluster is touched. The page then offers it nothing.
-	code, body := call(owner, http.MethodPost, "/project/p1/cloud/"+rows["pc-c-behind"].id+"/action", `{"action":"APPLY_PLATFORM_UPDATE"}`)
+	code, body := call(owner, http.MethodPost, "/project/p1/cloud/"+rows["pc-c-behind"].id+"/action", `{"action":"APPLY_PLATFORM_UPDATE","data":{"chartVersion":"0.1.19"}}`)
 	if code != http.StatusOK || kube.image("pc-c-behind") != "portal:v2" || kube.chart("pc-c-behind") != "0.1.19" {
 		t.Fatalf("the tenant's update: %d %s; image %s chart %s", code, body, kube.image("pc-c-behind"), kube.chart("pc-c-behind"))
 	}

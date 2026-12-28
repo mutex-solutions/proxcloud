@@ -746,7 +746,8 @@ func (f *Front) token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, secret, _ := r.BasicAuth()
-	if !tokenRe.MatchString(secret) && !((functionRe.MatchString(user) || sandboxRe.MatchString(user)) && derivedRe.MatchString(secret)) {
+	_, _, cluster := registry.ClusterLogin(user, secret)
+	if !cluster && !tokenRe.MatchString(secret) && !((functionRe.MatchString(user) || sandboxRe.MatchString(user)) && derivedRe.MatchString(secret)) {
 		w.Header().Set("WWW-Authenticate", `Basic realm="registry"`)
 		refuse(w, http.StatusUnauthorized, "UNAUTHORIZED", badLogin)
 		return

@@ -10,6 +10,7 @@ let counter = 1000
 
 export const db = {
   cloud: seedCloudResources() as CloudResource[],
+  kubernetesPlatformVersion: "0.1.13",
   projects: structuredClone(projects) as Project[],
   sandboxTemplates: seedSandboxTemplates(),
   bucketObjects: structuredClone(bucketObjects),

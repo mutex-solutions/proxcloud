@@ -81,11 +81,21 @@ var ErrBuildUnproven = errors.New("pve: the vmid holds a server of this name tha
 // it named the server, and answers its vmid (0: there is none). The name is what proves the clone is this create's:
 // vmid, the clone's number if the create recorded it, only finds a VM that /cluster/resources lists without a name yet.
 func (s *Service) RemoveBuild(ctx context.Context, projectID, buildName string, vmid int) (int, error) {
+	return s.RemoveBuildInPool(ctx, s.PoolFor(projectID), buildName, vmid)
+}
+
+// RemoveBuildInPool is RemoveBuild for a build cloned into an explicit pool.
+func (s *Service) RemoveBuildInPool(ctx context.Context, pool, buildName string, vmid int) (int, error) {
+	if pool == "" {
+		return 0, errors.New("pve: no pool for the unfinished build")
+	}
+	if buildName == "" {
+		return 0, errors.New("pve: no name for the unfinished build")
+	}
 	rows, err := s.C.ClusterResources(ctx, "vm")
 	if err != nil {
 		return 0, err
 	}
-	pool := s.PoolFor(projectID)
 	for _, r := range rows {
 		if r.Type != "qemu" || r.Pool != pool || r.Template == 1 || !(r.Name == buildName || (r.Name == "" && r.VMID == vmid)) {
 			continue
