@@ -86,7 +86,11 @@
      "why": "the newest of the 3.7 line, which upstream still repairs, so nothing asks for 3.8 here. In a Compose install Traefik also orders the certificates, which needs a test of its own; the 3.8.1 that k3s 1.35.12 brings to the installer's sites does not"},
     {"component": "kamaji", "pinned": "26.12.4-edge", "since": "2026-12-28", "until": "2027-01-12",
      "why": "26.12.5-edge is a same-day clastix edge build (upstream marks edge for testing only) that adds API surface (spec.security) and control-plane env options; a control-plane-provider bump needs a platform-upgrade drill on a lab first. Its HIGH/CRITICAL are image-layer (Go/base dependency bumps), not a named kamaji advisory; held while 26.12.5 is drilled for the stable"},
-    {"component": "kamaji-crds", "pinned": "26.12.4-edge", "since": "2026-12-28", "until": "2027-01-12",
-     "why": "26.12.5-edge is a same-day clastix edge build (upstream marks edge for testing only) that adds API surface (spec.security) and control-plane env options; a control-plane-provider bump needs a platform-upgrade drill on a lab first. Its HIGH/CRITICAL are image-layer (Go/base dependency bumps), not a named kamaji advisory; held while 26.12.5 is drilled for the stable"}
+    {"component": "postgresql", "pinned": "16.16-standard-trixie", "since": "2026-12-28", "until": "2027-01-24",
+     "why": "the 16.16-standard-trixie image was rebuilt under the same tag today with 0 CRITICAL and 0 HIGH; there is no newer version on its line, only a new digest of the same tag. The image is pinned by digest through the database chart, so a digest refresh rides a database-chart version and needs a lab drill first"},
+    {"component": "postgresql", "pinned": "17.12-standard-trixie", "since": "2026-12-28", "until": "2027-01-24",
+     "why": "the 17.12-standard-trixie image was rebuilt under the same tag today with 0 CRITICAL and 0 HIGH; there is no newer version on its line, only a new digest of the same tag. The image is pinned by digest through the database chart, so a digest refresh rides a database-chart version and needs a lab drill first"},
+    {"component": "postgresql", "pinned": "18.7-standard-trixie", "since": "2026-12-28", "until": "2027-01-24",
+     "why": "the 18.7-standard-trixie image was rebuilt under the same tag today with 0 CRITICAL and 0 HIGH; there is no newer version on its line, only a new digest of the same tag. The image is pinned by digest through the database chart, so a digest refresh rides a database-chart version and needs a lab drill first"}
   ]
 }
