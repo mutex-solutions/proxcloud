@@ -56,7 +56,7 @@ var registryHTTP = &http.Client{Timeout: registryReadTimeout,
 // SetRegistryHTTPForTest replaces the client the registry is reached with.
 func (h *Handler) SetRegistryHTTPForTest(c *http.Client) { h.regHTTP = c }
 
-// SetRegistryClockForTest replaces the clock by which a measured size is billed.
+// SetRegistryClockForTest replaces the clock for billing and key caching, not token validation.
 func (h *Handler) SetRegistryClockForTest(now func() time.Time) { h.regNow = now }
 
 // registryAccess is what a pass of the portal names. An empty repository is the list of all of them.

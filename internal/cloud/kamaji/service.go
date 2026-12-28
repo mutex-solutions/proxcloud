@@ -3,6 +3,9 @@ package kamaji
 import (
 	"cmp"
 	"context"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -671,6 +674,25 @@ func (s *Service) RotateKubeconfig(ctx context.Context, projectID, clusterID str
 		return missingKubeconfigObject(clusterID, "secret")
 	}
 	return err
+}
+
+// ServiceAccountPublicKey returns only the verification key from the managed control plane's
+// signing Secret. Neither the tenant API nor a URL from the token is a source of keys.
+func (s *Service) ServiceAccountPublicKey(ctx context.Context, projectID, clusterID string) (*rsa.PublicKey, error) {
+	data, err := s.api.GetSecretData(ctx, NamespaceFor(projectID), ControlPlaneName(clusterID)+"-sa-certificate")
+	if err != nil {
+		return nil, err
+	}
+	block, rest := pem.Decode(data["sa.pub"])
+	if block == nil || block.Type != "PUBLIC KEY" || len(rest) != 0 {
+		return nil, errors.New("kamaji: missing or invalid sa.pub")
+	}
+	pub, err := x509.ParsePKIXPublicKey(block.Bytes)
+	key, ok := pub.(*rsa.PublicKey)
+	if err != nil || !ok || key.N.BitLen() < 2048 {
+		return nil, errors.New("kamaji: sa.pub is not an RSA verification key")
+	}
+	return key, nil
 }
 
 // adminKubeconfigSecret is the Kamaji admin-kubeconfig secret for a control plane: `<tcp>-admin-
