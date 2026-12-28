@@ -2061,7 +2061,8 @@ second one of the `proxcloud-api` image: no image, tag or workflow of its own.
 - A turn lists every Service and Node and PUTs the whole state, so a PUT never comes from a half-filled cache. When a
   turn comes depends on the cluster's chart.
   - **From chart 0.1.19 (`--watch`)** the controller watches the Services, the Nodes and the TLS Secrets its Services
-    name, and a turn comes one second after a change: a new Service, a changed port or annotation, a node that joins
+    name (and the EndpointSlices while a worker drains, see **Worker replacement and scale-down**), and a turn comes
+    one second after a change: a new Service, a changed port or annotation, a node that joins
     or leaves, a Service that is deleted is at the portal within 2 seconds. The watch is a trigger and nothing more:
     it says that something changed, the turn lists everything and decides from the list. An event that is lost, a
     stream that is down or an API server that refuses the watch therefore costs time and never gives a wrong state.
@@ -2116,8 +2117,15 @@ second one of the `proxcloud-api` image: no image, tag or workflow of its own.
   non-terminating endpoint for all the Service's ports. The controller checks the cluster's IPv4 EndpointSlices.
   If the portal cannot read the Machines, or the controller cannot confirm a local endpoint, the affected pools
   keep their usual membership rules. Each extra lookup has a two-second timeout. If the other worker stops being
-  ready during a long drain, the next update restores the usual pool. The portal only reads Machines. It does not
-  hold up deletion or override Cluster API's checks on pod eviction and volume detachment.
+  ready during a long drain, the next update restores the usual pool. While a worker is cordoned and a Service is
+  `Local`, the controller also watches the EndpointSlices, so a lost endpoint on the other worker is sent within
+  two seconds instead of at the next 30-second resync. The portal only reads Machines. It does not hold up
+  deletion or override Cluster API's checks on pod eviction and volume detachment.
+
+  An early removal lasts only while the controller keeps reporting. If no update arrives for 90 seconds, the
+  portal restores the usual pools, so a worker that is stuck in its drain serves again if the other one fails
+  while the controller is down. After a portal restart during such a silence, the usual pools return with the
+  controller's next update or the next services sync (every 15 minutes).
 
   Update both the portal and the cluster's controller for early removal. No chart change is required. With only
   one side updated, pools follow the previous rules. Cluster API does not wait for the appliances to reload.

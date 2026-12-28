@@ -76,7 +76,7 @@ func main() {
 	gatewayDir := flag.String("gateway-dir", "/etc/lb-gateway", "the gateway Secret: token (lb@proxcloud!<id>=<secret>) and ca.crt")
 	defaultClass := flag.Bool("default", false, "also own the Services of type LoadBalancer without a class")
 	interval := flag.Duration("interval", 10*time.Second, "time between two turns; with -watch, between two turns while the portal is still building or a turn failed")
-	watch := flag.Bool("watch", false, "watch the cluster's Services, Nodes and the TLS Secrets its Services name, and take a turn within a second of a change")
+	watch := flag.Bool("watch", false, "watch the cluster's Services, Nodes, the TLS Secrets its Services name and, while a worker drains, EndpointSlices, and take a turn within a second of a change")
 	flag.Parse()
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	if !strings.HasPrefix(*gatewayURL, "https://") {
@@ -105,7 +105,8 @@ func main() {
 // run takes turn after turn until ctx ends. A turn is always the whole of it: list everything, send the whole state.
 // What differs is when the next one comes.
 //
-// Watching: within debounce of a change of a Service, a Node or a Secret a Service names, and at the latest when the
+// Watching: within debounce of a change of a Service, a Node or a Secret a Service names (and of an EndpointSlice
+// while a worker drains, watchEndpoints), and at the latest when the
 // state last sent is due again (turn: resync after a state the portal had, interval after one it had not). The
 // watches say only that something changed (kamajik8s.WatchServices): an event
 // that is lost, a stream that is down or an API server that forbids the watch costs time, never a wrong state.
@@ -364,6 +365,7 @@ type tenantAPI interface {
 	// stream failed. WatchSecret is of one name in one namespace (follow): there is no watch of all Secrets.
 	WatchServices(ctx context.Context, changed func(error))
 	WatchNodes(ctx context.Context, changed func(error))
+	WatchEndpointSlices(ctx context.Context, changed func(error))
 	WatchSecret(ctx context.Context, ns, name string, changed func(error))
 }
 
@@ -392,6 +394,7 @@ type controller struct {
 	ctx                        context.Context               // run's, for the watches
 	wake                       chan struct{}                 // a watch asks for a turn
 	secrets                    map[string]context.CancelFunc // the watches of Secrets, by namespace/name (follow)
+	endpoints                  context.CancelFunc            // the watch of EndpointSlices, while a turn reads them (drainHints)
 	// lastReq is the state the portal last answered, as it was sent without certificate data, and lastAns its
 	// answer: an equal state is not sent again before again, the answer stands for it until then (turn).
 	lastReq []byte
@@ -896,6 +899,7 @@ func (c *controller) drainHints(ctx context.Context, req *lbgw.Request) {
 		for i := range req.Nodes {
 			req.Nodes[i].Drain = nil
 		}
+		c.watchEndpoints(false)
 		return
 	}
 	local := map[string]lbgw.Service{}
@@ -904,13 +908,14 @@ func (c *controller) drainHints(ctx context.Context, req *lbgw.Request) {
 			local[s.Namespace+"/"+s.Name] = s
 		}
 	}
+	c.watchEndpoints(len(local) != 0)
 	if len(local) == 0 {
 		return
 	}
 	// A Ready node alone cannot serve a Local Service. Without the list,
 	// leave those Services alone and let the others drain as usual.
 	// ponytail: every EndpointSlice of the cluster, each turn while a node is cordoned and a Service is Local.
-	// List by Service, or watch them, if a large cluster shows it.
+	// List by Service if a large cluster shows it.
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	items, err := c.api.ListEndpointSlices(ctx)
@@ -944,6 +949,24 @@ func (c *controller) drainHints(ctx context.Context, req *lbgw.Request) {
 	}
 	for _, n := range req.Nodes {
 		slices.Sort(n.Drain.Local)
+	}
+}
+
+// watchEndpoints keeps a watch of EndpointSlices for as long as the turns read them. A Local Service can lose its
+// last endpoint on the staying worker while both Nodes stay Ready: only this watch tells the controller before
+// the resync.
+// ponytail: every EndpointSlice event of the cluster is a turn while a node is cordoned and a Service is Local,
+// capped by the debounce. Wake only for the Local Services' slices if a large cluster shows it.
+func (c *controller) watchEndpoints(on bool) {
+	switch {
+	case !c.watching || on == (c.endpoints != nil):
+	case on:
+		ctx, stop := context.WithCancel(c.ctx)
+		c.endpoints = stop
+		go c.api.WatchEndpointSlices(ctx, c.changed("endpointslices"))
+	default:
+		c.endpoints()
+		c.endpoints = nil
 	}
 }
 

@@ -49,6 +49,7 @@ type State struct {
 	Nodes    []string  `json:"nodes"`
 	// DrainMembers temporarily narrows Nodes by Service UID during worker replacement.
 	// Keep it separate from Service.Nodes: a held TLS change reuses the previous selector.
+	// It counts only while UpdatedAt is recent: a controller that went silent cannot report a failed alternative.
 	DrainMembers map[string][]string `json:"drainMembers,omitempty"`
 	// CertHashes are the hashes of the Secrets the cluster's Services name, in the last request and in Services:
 	// the certificates the portal keeps for the cluster. A hash, never a certificate.

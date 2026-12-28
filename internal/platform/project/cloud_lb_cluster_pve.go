@@ -46,7 +46,29 @@ const (
 	// pass that finds an appliance someone stopped, about 16 Proxmox calls. A changed state, and a balancer that is
 	// not settled, converge at once.
 	lbPassEvery = time.Minute
+	// lbDrainTTL is how long an early removal stands without a new PUT: three of the controller's 30-second
+	// resyncs. Only the controller sees the staying worker fail, so its silence ends the removal.
+	lbDrainTTL = 90 * time.Second
 )
+
+// lbDrainMembers is the state's early removal while the controller still reports. After lbDrainTTL every pass
+// renders the usual pools again, a forced one and the first after a restart too.
+func lbDrainMembers(st *lbgw.State) map[string][]string {
+	if st == nil || st.UpdatedAt == nil || time.Since(*st.UpdatedAt) > lbDrainTTL {
+		return nil
+	}
+	return st.DrainMembers
+}
+
+// lbDrainExpire runs lbDrainTTL after a PUT that narrowed a pool. If no PUT renewed the removal, it starts the
+// pass that ends it: the digest changed, so the pass is due.
+// ponytail: this process's timer. After a restart the stale pool stands until the next PUT or the services sync
+// (15 minutes). Keep the deadline on the state's row, with a sweep, if that gap ever matters.
+func (h *Handler) lbDrainExpire(ctx context.Context, clusterID string) {
+	if st, err := h.lbGW.State(ctx, clusterID); err == nil && st != nil && len(st.DrainMembers) != 0 && lbDrainMembers(st) == nil {
+		h.lbClusterConverge(ctx, clusterID, false)
+	}
+}
 
 // lbcLease is how long the cluster's converge lock (lbc-<clusterId>) lasts without its holder: the holder extends it
 // while it works (lock.ShedLock.Hold), so an API that restarts in the middle of a pass keeps the cluster's balancer
@@ -62,7 +84,8 @@ type lbPass struct {
 }
 
 // lbStateDigest names a cluster's state by content: the Services and nodes in the order the controller sent them,
-// which is the order the config is rendered in. The time it was stored is not part of it.
+// which is the order the config is rendered in. The time it was stored is not part of it. An early removal that
+// ran out is not either (lbDrainMembers), so the PUT that renews it is a change and starts a pass.
 func lbStateDigest(st *lbgw.State) string {
 	if st == nil {
 		return ""
@@ -74,7 +97,7 @@ func lbStateDigest(st *lbgw.State) string {
 	if len(nodes) == 0 {
 		nodes = nil
 	}
-	raw, _ := json.Marshal([]any{services, nodes, st.DrainMembers})
+	raw, _ := json.Marshal([]any{services, nodes, lbDrainMembers(st)})
 	return lbHash(string(raw))
 }
 
@@ -370,6 +393,9 @@ func (h *Handler) LBClusterState(ctx context.Context, cred *lbgw.Credential, ser
 	}
 	if h.lbPassDue(cred.ID, lbStateDigest(st)) {
 		go h.lbClusterConverge(context.WithoutCancel(ctx), cred.ID, false)
+	}
+	if len(st.DrainMembers) != 0 {
+		time.AfterFunc(lbDrainTTL+time.Second, func() { h.lbDrainExpire(context.WithoutCancel(ctx), cred.ID) })
 	}
 	var kept []string // the addresses the cluster keeps, and the ones the next pass keeps for it
 	if lb != nil && lb.Cluster != nil {
@@ -1137,7 +1163,7 @@ func (h *Handler) lbClusterDesired(ctx context.Context, es *externalservice.Exte
 			lb.Cluster.ProjectCerts[id] = append(lb.Cluster.ProjectCerts[id], w.Namespace+"/"+w.Name)
 		}
 	}
-	spec, vips := room.spec(st.DrainMembers)
+	spec, vips := room.spec(lbDrainMembers(st))
 	lb.Cluster.Releasing = append(lb.Cluster.Releasing, left...)
 	lb.Cluster.Services, lb.LBSpec, lb.VIPs = svcs, spec, vips
 	lb.PublicIP = ""

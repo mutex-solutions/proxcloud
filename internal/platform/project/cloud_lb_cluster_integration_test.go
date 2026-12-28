@@ -266,6 +266,29 @@ func TestLBClusterStateConverges(t *testing.T) {
 		check("cordon only", false)
 		kube.machines[0]["metadata"].(map[string]any)["deletionTimestamp"] = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
 		check("Machine deleting", true)
+		// The controller goes silent. Nothing reports a failing alternative any more, so the removal ends by
+		// itself, and the controller's next PUT starts it again.
+		if ok, err := db.C("lbGatewayState").SetByID(ctx, "c1", pgdoc.M{"updatedAt": time.Now().Add(-2 * lbDrainTTL).UTC()}, nil); err != nil || !ok {
+			t.Fatalf("age the state: %v %v", ok, err)
+		}
+		h.lbDrainExpire(ctx, "c1") // what the timer of the last PUT runs
+		restored := func() bool {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			for _, guest := range f.guests {
+				if !strings.Contains(guest.loaded, worker1+":30080 check") || !strings.Contains(guest.loaded, worker2+":30080 check") {
+					return false
+				}
+			}
+			return true
+		}
+		// A pass the PUT started may still hold the lock: it then runs the one asked for here.
+		for deadline := time.Now().Add(30 * time.Second); !restored(); time.Sleep(100 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("silent controller: the pools still lack a worker\n%s", strings.Join(f.log, "\n"))
+			}
+		}
+		check("controller back", true)
 		// A drain can be stuck while its only alternative stops reporting.
 		// The next PUT restores the full pool without waiting for deletion.
 		nodes[1].Drain.Ready = false

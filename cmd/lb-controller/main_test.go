@@ -44,6 +44,7 @@ type fakeSecret struct {
 // server over HTTP in watch_test.go.
 func (f *fakeTenant) WatchServices(context.Context, func(error))               { panic("watch") }
 func (f *fakeTenant) WatchNodes(context.Context, func(error))                  { panic("watch") }
+func (f *fakeTenant) WatchEndpointSlices(context.Context, func(error))         { panic("watch") }
 func (f *fakeTenant) WatchSecret(context.Context, string, string, func(error)) { panic("watch") }
 
 // GetSecret answers as the API server does for a GET of one Secret: there is no other read of a Secret here, so a

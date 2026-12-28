@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/csigw"
@@ -59,7 +60,8 @@ func TestLBClusterWorkerDrain(t *testing.T) {
 		t.Helper()
 		services := []lbgw.Service{{UID: "web"}, {UID: "selected", Nodes: &[]string{old}},
 			{UID: "local", ExternalTrafficPolicy: "Local"}, {UID: "both", ExternalTrafficPolicy: "Local"}}
-		st := &lbgw.State{Services: services, Nodes: accepted}
+		now := time.Now()
+		st := &lbgw.State{Services: services, Nodes: accepted, UpdatedAt: &now}
 		before := lbStateDigest(st)
 		lbDrainWorkers(st, nodes, machines)
 		if services[0].Nodes != nil {
@@ -71,7 +73,7 @@ func TestLBClusterWorkerDrain(t *testing.T) {
 		for _, s := range services {
 			s.Ports = []lbgw.Port{{Port: 80, NodePort: 30080}}
 			room := lbClusterRoom{nodes: accepted, svcs: []lbClusterSvc{{UID: s.UID}}, has: map[string]lbgw.Service{s.UID: s}}
-			spec, _ := room.spec(st.DrainMembers)
+			spec, _ := room.spec(lbDrainMembers(st))
 			pool := spec.Pools[0]
 			var got []string
 			for _, m := range pool.Members {
@@ -104,6 +106,44 @@ func TestLBClusterWorkerDrain(t *testing.T) {
 	check("only other address is not a worker", old)
 	nodes = nodes[:1]
 	check("last worker", old)
+}
+
+// An early removal stands only while the controller keeps reporting. A worker stuck in its drain still serves; if
+// the staying worker then fails while the controller is silent, no PUT says so. The saved state must not keep the
+// pool at the failed worker alone, whoever reads it: a forced pass or the first one after a restart.
+func TestLBClusterStaleDrainRestoresPool(t *testing.T) {
+	const leaving, staying = "192.0.2.10", "192.0.2.11"
+	s := lbgw.Service{UID: "web", ExternalTrafficPolicy: "Local", HealthCheckNodePort: 31000, Ports: []lbgw.Port{{Port: 80, NodePort: 30080, Protocol: "TCP"}}}
+	st := &lbgw.State{ID: "c1", Nodes: []string{leaving, staying}, Services: []lbgw.Service{s}}
+	lbDrainWorkers(st, []lbgw.Node{
+		{Name: "leaving", Address: leaving, Drain: &lbgw.DrainHint{Cordoned: true, Ready: true, Local: []string{s.UID}}},
+		{Name: "staying", Address: staying, Drain: &lbgw.DrainHint{Ready: true, Local: []string{s.UID}}},
+	}, map[string]bool{"leaving": true, "staying": false})
+	members := func(age time.Duration) []string {
+		t.Helper()
+		at := time.Now().Add(-age)
+		st.UpdatedAt = &at
+		lb := &loadBalancer{ID: "lb", Cluster: &lbCluster{ID: "c1", Services: []lbClusterSvc{{UID: s.UID, VIP: "203.0.113.9"}}}}
+		if err := (&Handler{}).lbClusterDesired(t.Context(), &externalservice.ExternalService{}, &Project{ID: "p1"}, lb, st); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, m := range lb.LBSpec.Pools[0].Members {
+			got = append(got, m.Address)
+		}
+		return got
+	}
+	if got := members(lbDrainTTL - 10*time.Second); !slices.Equal(got, []string{staying}) {
+		t.Fatalf("a removal the controller just renewed: members %v", got)
+	}
+	fresh := lbStateDigest(st)
+	if got := members(lbDrainTTL + time.Second); !slices.Equal(got, []string{leaving, staying}) {
+		t.Fatalf("a removal no PUT renewed: members %v", got)
+	}
+	// The PUT that renews it must start a pass again, and the timer's pass must be due.
+	if stale := lbStateDigest(st); stale == fresh {
+		t.Fatal("the digest of a removal that ran out is the one of the removal")
+	}
 }
 
 // A tenant's edit or delete of a cluster's balancer answers 409; its own balancers are untouched by the guard.
@@ -391,7 +431,8 @@ func TestLBClusterRefusedServiceKeepsItsAddress(t *testing.T) {
 		for i := range kept {
 			lb.Cluster.Kept = append(lb.Cluster.Kept, "203.0.113."+strconv.Itoa(100+i))
 		}
-		st := &lbgw.State{ID: "c1", Services: []lbgw.Service{s}, Nodes: nodes, DrainMembers: drain}
+		now := time.Now()
+		st := &lbgw.State{ID: "c1", Services: []lbgw.Service{s}, Nodes: nodes, DrainMembers: drain, UpdatedAt: &now}
 		if err := (&Handler{}).lbClusterDesired(t.Context(), &externalservice.ExternalService{}, &Project{ID: "p1"}, lb, st); err != nil {
 			t.Fatal(err)
 		}
