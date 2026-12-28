@@ -18,7 +18,7 @@
 FROM golang:1.27.5-alpine AS builder
 ENV GOTOOLCHAIN=local \
     CGO_ENABLED=0 \
-    GOPROXY=https://proxy.golang.org \
+    GOPROXY=https://proxy.golang.org|https://goproxy.io|https://goproxy.cn \
     GOSUMDB=sum.golang.org \
     GOPRIVATE= \
     GONOSUMDB= \

@@ -390,7 +390,7 @@ about 41 minutes, 30 of them the nine real-guest load balancer tests):
   When proxy.golang.org itself is down, set the repository variable `GOPROXY` to a list of mirrors, for example
   `https://goproxy.cn|https://goproxy.io|https://proxy.golang.org|direct`. The Go jobs, the images of the product and the
   image scans take it; without it they use Go's default. A mirror cannot change a module: `go.sum` and the signed
-  log of sum.golang.org still decide. The builds of CAPMOX, clusterctl and gh stay on proxy.golang.org. Remove the variable
+  log of sum.golang.org still decide. The builds of CAPMOX and clusterctl stay on proxy.golang.org, and that of gh has a fixed list. Remove the variable
   when the outage is over.
   The helper is for downloads only, never for a test. `npm`, `pip`, `curl --retry`, the Playwright download and the
   package steps of the test images have tries of their own.
