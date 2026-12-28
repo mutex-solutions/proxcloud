@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0-rc.2] - 2026-12-28
+
+The second candidate of `v0.19.0`, for test sites only. **`v0.18.1` stays the stable release.** These are the changes
+since rc.1. The fragments stay for the final. See the [release notes](docs/releases/v0.19.0-rc.2.md) for upgrade and rollback steps.
+
+### Upgrade notes
+
+- Upgrade the portal first. Confirm each platform upgrade with `upgrade <name> to 0.19.0-rc.2`. The BOM pins are
+  unchanged from `0.19.0-rc.1`. With unchanged settings only the release record changes from that candidate.
+- Check discounts that used to include other providers. They may shrink. Set a zero rate on `existence` for a free
+  flavor. A missing price is not zero: the next rate still covers missed time.
+
+### Fixed
+
+- **Disk migration.** If the last pool move in **Go live** was refused, restore access and choose **Retry**.
+  It finishes handover without another copy or start. Server and disk charges for migrations and customer imports
+  start at confirmed handover. Completed moves keep their billing dates. See #1514.
+- **Billing.** Adjustments in a plan that names providers count only their items. Hours and minutes at a zero rate
+  stay free after a resize. Both changes start with the next bill opened after upgrade, not the open bill. See #1515.
+- **Registry writes** must choose a registry or location when a project has several registries, even if one is
+  disabled. Otherwise the API returns `400`. **After a failed restore**, the server still lists the exact backup
+  from before `v0.17.1` that the portal verified for that restore. See #1516.
+- **Seed ISO cleanup** skips a busy provider until the next pass instead of waiting for a backup or restore. See #1517.
+
+### Checks
+
+- Five upgrades on CI's images of the rc.1 commit checked 765,592 acknowledged records. Two upgrades
+  to the published rc.1, from `0.17.0` and `0.17.1`, checked 284,624. None was missing or changed. A fresh install of the published rc.1 on two
+  Proxmox clusters took 28 minutes without a GitHub token. Debian and Ubuntu disk repairs passed.
+- Going live and the bill from handover also ran on a live Proxmox site, with the portal API killed at every stage.
+  The other fixes had run only in automated tests at preparation time.
+
 ## [0.19.0-rc.1] - 2026-12-28
 
 The first candidate of `v0.19.0`, for test sites only. **`v0.18.1` stays the stable release.** The app chart,
