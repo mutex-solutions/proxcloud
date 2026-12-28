@@ -4,18 +4,20 @@
 # to install them into /opt/proxcloud-sandbox/bin (pods mount that dir read-only at /.proxcloud).
 
 FROM golang:1.27.5-alpine AS envd
+ARG GOPROXY=https://proxy.golang.org,direct
 RUN apk add --no-cache ca-certificates git
 ARG E2B_INFRA_REF=e85b9f5f6de6c92b002f376b4f91b1652d3c942e
 RUN git clone https://github.com/e2b-dev/infra /infra \
  && git -C /infra checkout "${E2B_INFRA_REF}"
 # packages/envd has `replace ../shared`, so build inside the clone.
 WORKDIR /infra/packages/envd
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/envd .
+RUN for n in 1 2 3; do CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/envd . && exit 0; sleep 10; done; exit 1
 
 FROM golang:1.27.5-alpine AS init
+ARG GOPROXY=https://proxy.golang.org,direct
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+RUN go mod download || { sleep 10; go mod download; } || { sleep 20; go mod download; }
 COPY cmd ./cmd
 COPY internal ./internal
 COPY pkg ./pkg
