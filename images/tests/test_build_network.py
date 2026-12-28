@@ -142,11 +142,14 @@ class BuildTests(unittest.TestCase):
             self.assertEqual((image["url"], image["algorithm"], image["user"]), (url, algorithm, user))
             self.assertEqual(image["sums"], url.rsplit("/", 1)[0] + "/" + algorithm.upper() + "SUMS")
             variables = (ROOT / ("images/packer/os/" + os_slug + ".pkrvars.hcl")).read_text()
-            if os_slug in expected:  # The apt family without a desktop keeps the template's default scripts.
+            # The images a load balancer's appliance is cloned from carry its packages (test_lb_packages.py).
+            lb = os_slug in ("debian-13", "ubuntu-2604")
+            if os_slug in expected and not lb:  # The rest of the apt family without a desktop keeps the default scripts.
                 self.assertEqual(variables, 'ssh_username = "' + user + '"\n')
                 continue
             self.assertIn('ssh_username = "' + user + '"\n', variables)
             scripts = re.findall(r'"(scripts/[^"]+)"', re.search(r"(?m)^scripts += \[(.*)\]$", variables)[1])
+            self.assertEqual("scripts/lb-packages.sh" in scripts, lb)
             self.assertRegex(scripts[0], r"^scripts/base(-arch)?\.sh$")
             self.assertEqual(scripts[-1], "scripts/cleanup.sh")
             self.assertEqual("scripts/desktop-check.sh" in scripts, os_slug.endswith("-desktop"))

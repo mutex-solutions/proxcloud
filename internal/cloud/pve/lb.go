@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/netip"
 	"regexp"
@@ -729,11 +730,16 @@ var ErrLBNotReady = errors.New("the appliance is not ready yet")
 
 // The reasons an appliance holds a push back, each an ErrLBNotReady. ErrLBPackageBusy: the guest's package manager
 // is at work on a package the appliance runs (its first install, or an upgrade of that very package).
-// ErrLBInstalling: a package is missing and the install was started.
+// ErrLBInstalling: a package is missing and the install was started. Its words say why that is slow: they are the
+// appliance's reason on the load balancer's page (lbHeldWhy of internal/platform/project says the same).
 var (
 	ErrLBPackageBusy = fmt.Errorf("%w: its package manager is at work on a package the load balancer runs", ErrLBNotReady)
-	ErrLBInstalling  = fmt.Errorf("%w: it is installing what the load balancer runs", ErrLBNotReady)
+	ErrLBInstalling  = fmt.Errorf("%w: "+LBInstallingWhy, ErrLBNotReady)
 )
+
+// LBInstallingWhy is what a tenant reads while an appliance installs: the old way, which every image without the
+// packages still takes.
+const LBInstallingWhy = "it is installing what the load balancer runs: its image does not carry that, so it comes from the distribution's package mirror, which takes minutes"
 
 // LBHoldClass names why a push was not taken, for a log line: "package-manager", "installing" and "guest-agent" are
 // an appliance that could not take it now (ErrLBNotReady), "refused" is one that would not.
@@ -792,6 +798,13 @@ const (
 	// has no state to keep: the file goes, and HAProxy starts every member UP, as it does without one (a missing
 	// file is a notice to it, src/server_state.c). The save can never fail the apply. The file's time is set when
 	// it goes in: a pair's track script does not ask for its listeners while HAProxy loads it (lbpair.go).
+	//
+	// HAProxy is enabled as well as started. An image that carries the packages has the unit switched off
+	// (images/packer/scripts/lb-packages.sh: a customer's server made from the same image must run no HAProxy), and a
+	// unit that is only started is down after the appliance's next boot, until a sync finds it. The unit is asked
+	// first: "enable" reloads the guest's systemd, and where apt installed the package the unit is enabled already,
+	// so an appliance of before gets no call. It can never fail an apply: what serves is proven below, and an
+	// appliance whose HAProxy does not come back with it is started by the next sync, as one always was.
 	haproxyReload = lbNoSSH + lbPkgGateHAProxy + `set -e
 F=` + haproxyConfig + `
 S=` + haproxyState + `
@@ -803,6 +816,7 @@ cp $F $F.old
 mv $F.new $F
 ` + lbServingFn + `swap() {
   touch $F
+  systemctl is-enabled -q haproxy 2>/dev/null || systemctl enable -q haproxy >/dev/null 2>&1 || :
   systemctl is-active -q haproxy || systemctl start haproxy || return 1
   n=0
   until out=$(printf 'reload\n' | socat -t30 - /run/haproxy-master.sock 2>/dev/null); do
@@ -855,8 +869,12 @@ sshoff || { systemctl disable --now ssh.service ssh.socket >/dev/null 2>&1; syst
 	lbPkgGateKeepalived = lbPkgSettledFn + "pkgsettled keepalived || exit " + lbBusyExitText + "\n"
 )
 
-// haproxyInstall prepares a stock image from its repositories, over the public NIC.
-// ponytail: a site with no egress bakes haproxy and socat into the image config.lbImage names.
+// haproxyInstall prepares an image that does not carry the packages from the distribution's repositories, over the
+// public NIC: the old way, minutes long, and none at all where the appliance reaches no mirror. The debian-13 and
+// ubuntu-2604 images carry every package of the three install lines, switched off
+// (images/packer/scripts/lb-packages.sh; TestPreparedImageCarriesEveryPackage holds the two together), so an appliance
+// made from a current one is ready at its first question and this line never runs on it. It stays for every other
+// image: a template published before v0.20.0, another distribution release, an image of the site's own.
 var haproxyInstall = lbInstallScript("haproxy socat iproute2")
 
 // lbInstallScript is the line that installs an appliance's packages. One runs at a time: while one does, another ends
@@ -922,6 +940,10 @@ func (s *Service) lbReady(ctx context.Context, node string, vmid int, ready, ins
 	case lbBusyExit:
 		return ErrLBPackageBusy
 	}
+	// Why this appliance is slow, for the operator: one line for each install that is started.
+	slog.Warn("load balancer: the appliance's image does not carry the load balancer's packages; they are installed from the distribution's package mirror, which takes minutes and needs the appliance to reach it. "+
+		"The debian-13 and ubuntu-2604 images carry them from v0.20.0: publish a current one on this node, or put the packages into the image the appliance is cloned from (lbImage; sandbox.entry.os for the sandbox entry)",
+		"node", node, "vm", vmid)
 	if _, err := s.C.GuestStart(ctx, node, vmid, "sh", "-c", install); err != nil {
 		return fmt.Errorf("%w: %v", ErrLBNotReady, err)
 	}

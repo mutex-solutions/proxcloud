@@ -56,13 +56,22 @@ type Guest struct {
 // stubs are the guest's commands. Each answers from a file of the guest's "stub" directory, which a test writes
 // with Stub: no file is the command failing (a stopped service, a socket that refuses, a table that is not loaded).
 var stubs = map[string]string{
-	// "is-active": 0 when one of the units it names is listed in stub/active. Every other verb succeeds and is listed
-	// in stub/systemctl-calls; "mask" links the units to /dev/null besides. While stub/systemctl-busy exists the
-	// guest's systemd answers none of them.
+	// "is-active": 0 when one of the units it names is listed in stub/active. "is-enabled": 0 unless a unit it names is
+	// listed in stub/disabled, as an image has a unit it carries switched off. Neither changes anything, and neither
+	// is listed. Every other verb is listed in stub/systemctl-calls and succeeds, but "cat" of a unit listed in
+	// stub/no-unit (the guest has no such unit); "mask" links the units to /dev/null besides, "enable" takes them off
+	// stub/disabled and "start" lists them in stub/active. While stub/systemctl-busy exists the guest's systemd
+	// answers none of them.
 	"systemctl": `case " $* " in *" is-active "*) for u; do grep -qxF -e "$u" "$R/stub/active" 2>/dev/null && exit 0; done; exit 3 ;; esac
+case " $* " in *" is-enabled "*) for u; do ! grep -qxF -e "$u" "$R/stub/disabled" 2>/dev/null || exit 1; done; exit 0 ;; esac
 echo "$*" >> "$R/stub/systemctl-calls"
 while [ -e "$R/stub/systemctl-busy" ]; do sleep 0.05; done
-case "$1" in mask) mkdir -p "$R/etc/systemd/system"; for u; do case $u in *.*) ln -sf /dev/null "$R/etc/systemd/system/$u" ;; esac; done ;; esac`,
+case "$1" in
+mask) mkdir -p "$R/etc/systemd/system"; for u; do case $u in *.*) ln -sf /dev/null "$R/etc/systemd/system/$u" ;; esac; done ;;
+enable) [ ! -e "$R/stub/disabled" ] || for u; do grep -vxF -e "$u" "$R/stub/disabled" > "$R/stub/disabled.new" || :; mv "$R/stub/disabled.new" "$R/stub/disabled"; done ;;
+start) shift; for u; do echo "$u" >> "$R/stub/active"; done ;;
+cat) for u; do ! grep -qxF -e "$u" "$R/stub/no-unit" 2>/dev/null || exit 1; done ;;
+esac`,
 	// What an apply asks besides: the owner cannot be root's here, so chown does nothing and stat says root for
 	// what is this user's; sysctl does nothing; keepalived -t and haproxy -c take every config unless
 	// stub/keepalived-refuses or stub/haproxy-refuses holds what they say of one they refuse.

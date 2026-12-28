@@ -78,6 +78,8 @@ The first lab builds ran on 2026-11-14 and 2026-11-15 (the 6 GiB one after the c
 
 **Ubuntu 26.04 now builds at 6 GiB.** Its vendor image has a separate `/boot`, so a 5 GiB disk leaves a 3.7 GiB root filesystem, and the 5 GiB build left less than 1 GiB free before its cleanup: it passed the 1 GiB admission only after `apt-get clean` and the other cleanup steps, so a later build with a larger upgrade could fail it. Ubuntu 24.04 at 5 GiB kept 1.7 GiB free. `BUILD_DISK_GIB_BY_OS` in the native builder gives `ubuntu-2604` 6 GiB and every other OS the 5 GiB default; 6 GiB is on the sanitizer allowlist, and the portal contract (5 to 100 GiB) already accepts it. The 5 GiB `ubuntu-2604` template and image stay valid. The Debian slugs have not been built at 5 GiB (Debian publication is on hold).
 
+**`debian-13` and `ubuntu-2604` carry the load balancer's packages from v0.20.0** ([`lb-packages.sh`](<../images/packer/scripts/lb-packages.sh>)). By dpkg's count they take, with everything they depend on, 100,553 KiB on Debian 13 and 81,873 KiB on Ubuntu 26.04 in a guest that has less installed than a cloud image (`TestLBApplianceOfAPreparedImage`, 2026-12-29), so at most 0.1 GiB in a template. Against the 2.0 GiB that the 6 GiB `ubuntu-2604` build had free, the 1 GiB admission keeps its room and no disk size changes. No template has been built with the script yet: it prints `df -Pk /` at its end, and the first build of each of the two slugs, with its export, confirms this.
+
 Native OS, once per OS slug (`ubuntu-2604` first: it is the one that failed at 3.5 GiB):
 
 1. The base readback before the first boot is exactly `size=5G`.

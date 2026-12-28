@@ -15,6 +15,8 @@ FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5
 # mirror's current lists when the mirror answers, and from these files and the lists kept here when it does not
 # (apt-get update fails then and leaves the lists as they are). docker-clean goes: it deletes the files at every
 # apt-get update. So no test installs anything itself, and an outage of the mirror fails no test.
+# TestLBApplianceOfAPreparedImage runs on this target too: there the script of the product's own images
+# (images/packer/scripts/lb-packages.sh) installs the same files, with ipvsadm, which keepalived recommends.
 FROM distro AS install
 ARG REFRESH=local
 RUN set -eu; export DEBIAN_FRONTEND=noninteractive; \

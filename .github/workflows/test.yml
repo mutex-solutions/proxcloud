@@ -248,7 +248,7 @@ jobs:
           - shard: other-b
             run: '^TestLB'
             skip: 'UDP|^TestLBApplianceServesWhatIsRecorded$'
-            expect: TestLBApplianceTLS TestLBFirstApplianceServesAlone TestLBPairConfigsPassTheirChecks TestLBSingleApplianceInstalls TestLBStepsEndTheirLoops
+            expect: TestLBApplianceOfAPreparedImage TestLBApplianceTLS TestLBFirstApplianceServesAlone TestLBPairConfigsPassTheirChecks TestLBSingleApplianceInstalls TestLBStepsEndTheirLoops
     # The UDP tests fail instead of skipping when the guest has no IPVS.
     env:
       LB_UDP_REQUIRE_IPVS: "1"
@@ -274,7 +274,8 @@ jobs:
       # The guests of the real-guest load balancer tests (test/integration/lb_guest_test.go): the two distribution
       # images with the tests' packages in them, built once per run and named to the tests below, so that no test
       # installs from a distribution mirror while it runs. The two tests of the product's own install,
-      # TestLBApplianceServesWhatIsRecorded and TestLBSingleApplianceInstalls, take the target "install" of the same
+      # TestLBApplianceServesWhatIsRecorded and TestLBSingleApplianceInstalls, and the test of the image's own script,
+      # TestLBApplianceOfAPreparedImage, take the target "install" of the same
       # files: systemd, procps and sshd installed, the packages of the product's install lines downloaded and not
       # installed, so that the product's apt-get installs them from the image when the mirror does not answer.
       # Nothing is pushed: the images are loaded into this runner's Docker and the layers are kept in the Actions

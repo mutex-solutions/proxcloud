@@ -147,7 +147,9 @@ make test-integration
   installed, and the packages of the install lines downloaded into apt's cache and not
   installed. The product's `apt-get` installs them from the mirror when it answers and
   from that cache when it does not. Without `LB_TEST_INSTALL_IMAGE_*` they run on the
-  plain image and need the mirror.
+  plain image and need the mirror. `TestLBApplianceOfAPreparedImage` runs on the same
+  target: there the image's own script (`images/packer/scripts/lb-packages.sh`) installs
+  the packages, and the product's first pushes must start no install.
 - The UDP tests need the kernel's IPVS (`sudo modprobe ip_vs`); without it they skip,
   unless `LB_UDP_REQUIRE_IPVS` is set, as CI sets it.
 

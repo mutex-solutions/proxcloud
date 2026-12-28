@@ -1177,7 +1177,7 @@ func lbHeldWhy(err error) string {
 	case "package-manager":
 		return "its package manager is at work on a package the load balancer runs"
 	case "installing":
-		return "it is installing what the load balancer runs"
+		return pve.LBInstallingWhy
 	}
 	return "its guest agent does not answer"
 }

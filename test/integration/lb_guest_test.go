@@ -33,7 +33,8 @@ func lbImage(distro string) string {
 	return distro
 }
 
-// lbInstallImage names the variable that holds the guest image of those two tests (target "install" of
+// lbInstallImage names the variable that holds the guest image of those two tests, and of
+// TestLBApplianceOfAPreparedImage, in which the script of the product's own images installs the packages (target "install" of
 // test/integration/images): the distribution's image with systemd, procps and sshd installed, as a cloud image has
 // them, and the packages of the product's install lines downloaded and not installed. The product's apt-get installs
 // them while the test runs, from the mirror when it answers and from the image when it does not, and the test installs

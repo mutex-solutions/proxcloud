@@ -759,3 +759,44 @@ func TestPVEKubernetesGPUMappings(t *testing.T) {
 		t.Errorf("aliases %v", got)
 	}
 }
+
+// Which template a load balancer's appliance is cloned from. Nothing chooses a "prepared" image: the appliance takes
+// the image lbImage names (debian-13 when the setting is empty), in the copy that is newest on the node it lands on.
+// So the template with the load balancer's packages is used from the moment it is published on a node, a node that
+// still has the older copy keeps building from that one (its appliance installs at first boot, as before), an image
+// the operator names is never replaced by another, and an operator's pin of the slug wins over what is published.
+func TestLoadBalancerTemplateChoice(t *testing.T) {
+	const pub = "proxcloud;pc-public;pc-img-"
+	row := func(vmid int, node, slug, version string) pve.ClusterResource {
+		return pve.ClusterResource{Type: "qemu", VMID: vmid, Node: node, Pool: pve.TemplatePool, Template: 1, Tags: pub + slug + ";pc-v-" + version}
+	}
+	found := pve.DiscoverTemplates([]pve.ClusterResource{
+		row(9101, "pve1", "debian-13", "202612010000"), // published before the packages were in the image
+		row(9105, "pve1", "debian-13", "202612290000"), // the current one
+		row(9102, "pve2", "debian-13", "202612010000"), // pve2 was not given the current one yet
+		row(9201, "pve1", "ubuntu-2604", "202612290000"),
+	})
+	source := func(es *ExternalService) (int, map[string]int) {
+		t.Helper()
+		for _, tpl := range es.PVEImageCatalog(found) {
+			if tpl.Slug == es.PVELoadBalancerImage() {
+				return tpl.VMID, tpl.Copies
+			}
+		}
+		return 0, nil
+	}
+	if vmid, copies := source(&ExternalService{}); vmid != 9105 || !maps.Equal(copies, map[string]int{"pve1": 9105, "pve2": 9102}) {
+		t.Fatalf("the default image: template %d, copies %v; want the newest copy of debian-13 on each node", vmid, copies)
+	}
+	if vmid, copies := source(&ExternalService{Config: map[string]any{"lbImage": "ubuntu-2604"}}); vmid != 9201 || !maps.Equal(copies, map[string]int{"pve1": 9201}) {
+		t.Fatalf("lbImage ubuntu-2604: template %d, copies %v", vmid, copies)
+	}
+	// An image the site does not have is missing, and is not replaced by one that has the packages.
+	if vmid, _ := source(&ExternalService{Config: map[string]any{"lbImage": "debian-12"}}); vmid != 0 {
+		t.Fatalf("lbImage debian-12, which the site does not have, was answered with template %d", vmid)
+	}
+	pinned := &ExternalService{Config: map[string]any{"templates": map[string]any{"debian-13": map[string]any{"vmid": float64(9000), "node": "pve1"}}}}
+	if vmid, copies := source(pinned); vmid != 9000 || copies != nil {
+		t.Fatalf("an operator's pin of debian-13: template %d, copies %v; want the pin", vmid, copies)
+	}
+}
