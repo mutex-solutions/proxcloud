@@ -2,12 +2,53 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/mutex-solutions/proxcloud/internal/platform/mcp"
+	"github.com/mutex-solutions/proxcloud/pkg/auth"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
+
+// An authenticated caller reads the API level on the answer of the real router; the same request without a
+// credential, and one whose credential the authenticator refuses, get no such header.
+func TestAPILevelOnlyForAuthenticatedCallers(t *testing.T) {
+	a := auth.New(slog.Default())
+	a.SetRealms([]auth.Realm{{Name: "main", IssuerURI: "customer"}})
+	known := "pct_" + strings.Repeat("a", 40)
+	a.SetProjectTokenLookup(func(_ context.Context, digest string) (string, httpx.ProjectToken, func(), error) {
+		if digest != auth.HashClientKeySecret(known) {
+			return "", httpx.ProjectToken{}, nil, nil
+		}
+		return "owner", httpx.ProjectToken{ProjectID: "x1", Level: "read", Credential: digest}, nil, nil
+	})
+	router := appRouter(a, mcp.New(slog.Default(), nil, "customer", "customer", ""))
+	for _, tc := range []struct {
+		name, bearer string
+		status       int
+		level        string
+	}{
+		{"project token", known, http.StatusOK, apiLevel},
+		{"no credential", "", http.StatusUnauthorized, ""},
+		{"unknown token", "pct_" + strings.Repeat("b", 40), http.StatusUnauthorized, ""},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		if tc.bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.bearer)
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if got := w.Header().Get(apiLevelHeader); w.Code != tc.status || got != tc.level {
+			t.Errorf("%s: status %d, %s %q; want %d, %q", tc.name, w.Code, apiLevelHeader, got, tc.status, tc.level)
+		}
+	}
+}
 
 func TestRequestLoggerHidesMisplacedProjectBearer(t *testing.T) {
 	bearer := "pct_" + strings.Repeat("a", 40)

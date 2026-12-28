@@ -46,6 +46,22 @@ envelope (`pkg/httpx/response.go`):
 - A few endpoints return a bare object/list with no envelope (e.g.
   `account/details`, some affiliate reads) via `Raw`.
 
+### API level
+
+Every answer to an authenticated caller carries the header `X-Proxcloud-Api-Level`: one whole number for what this
+API can do. It goes up by one with each change a client can depend on and never goes down. A client that needs a
+feature reads the header on its first call and stops, before it writes anything, when the number is lower than the
+level that added the feature. A site that sends no such header is older than level 1.
+
+| Level | Adds |
+|---|---|
+| 1 | The header itself |
+
+The header says nothing about the release, which a project token cannot read. It is absent for an anonymous caller and
+on an answer that refuses the credential itself: a `401`, the `403` of an organization's sign-in rules, and the `403`
+or `404` a project token gets outside its project or its routes. A change that raises the level adds its row here in
+the same pull request (`apiLevel`, `internal/server/server.go`).
+
 ### Project tokens
 
 Use a signed-in customer session for these three routes. You must have access to the project. No API token can manage these tokens.

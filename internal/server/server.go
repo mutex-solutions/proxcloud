@@ -74,6 +74,25 @@ func exposeRequestID(next http.Handler) http.Handler {
 	})
 }
 
+// apiLevelHeader is on every answer to an authenticated caller. The level is one number for what the API can do: it
+// goes up by one with each change a client can depend on (docs/api.md, "API level", lists them) and never down, so a
+// client checks "at least N" once instead of guessing from a release name, which a project token cannot read.
+const (
+	apiLevelHeader = "X-Proxcloud-Api-Level"
+	apiLevel       = "1"
+)
+
+// exposeAPILevel sets apiLevelHeader for a caller the authenticator let through as somebody. It runs after
+// authentication: an anonymous caller, and one whose credential was refused there, learn nothing.
+func exposeAPILevel(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if principalKey(r) != "" {
+			w.Header().Set(apiLevelHeader, apiLevel)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // corsMiddleware allows the browser FE origins (the UI + admin SPAs, which are served from
 // different subdomains than the api) to call the api cross-origin. The SPAs run on separate
 // subdomains from the api, so cross-origin support is required. Credentialed (Bearer) → echo
@@ -128,6 +147,7 @@ func AppRouter(log *slog.Logger, corsOrigins []string, authn *auth.Authenticator
 	r.Use(corsMiddleware(corsOrigins)) // CORS + preflight, BEFORE auth (preflight must not 401)
 	r.Use(bodyLimit(lim.MaxBodyBytes)) // body cap, BEFORE auth (a signed request's body is read to verify it)
 	r.Use(authn.Enforce)               // 401 for unauthenticated protected paths
+	r.Use(exposeAPILevel)              // after auth: only for an authenticated caller
 	if lim.WriteRatePerMinute > 0 {
 		r.Use(writeRateLimit(newWriteLimiter(lim.WriteRatePerMinute, lim.WriteBurst))) // after auth: per principal
 	}

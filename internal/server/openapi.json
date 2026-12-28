@@ -1,5 +1,14 @@
 {
  "components": {
+  "headers": {
+   "ApiLevel": {
+    "description": "What this API can do, as one whole number that only goes up. Sent to an authenticated caller; absent for an anonymous one and when the credential itself is refused. A client that needs a feature checks that the number is at least the level that added it (docs/api.md, API level).",
+    "schema": {
+     "minimum": 1,
+     "type": "integer"
+    }
+   }
+  },
   "responses": {
    "Error": {
     "content": {
@@ -9,7 +18,12 @@
       }
      }
     },
-    "description": "Any other error in the error envelope; `errors.code` is the HTTP status."
+    "description": "Any other error in the error envelope; `errors.code` is the HTTP status.",
+    "headers": {
+     "X-Proxcloud-Api-Level": {
+      "$ref": "#/components/headers/ApiLevel"
+     }
+    }
    },
    "Success": {
     "content": {
@@ -19,7 +33,12 @@
       }
      }
     },
-    "description": "Success, in the CustomHttpResponse envelope (data holds the answer; an operation may answer another 2xx status, or a bare body where it says so)."
+    "description": "Success, in the CustomHttpResponse envelope (data holds the answer; an operation may answer another 2xx status, or a bare body where it says so).",
+    "headers": {
+     "X-Proxcloud-Api-Level": {
+      "$ref": "#/components/headers/ApiLevel"
+     }
+    }
    },
    "Unauthorized": {
     "description": "No valid credential: empty body and `WWW-Authenticate: Bearer`.",
