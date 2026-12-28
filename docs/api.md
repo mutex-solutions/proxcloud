@@ -57,6 +57,7 @@ level that added the feature. A site that sends no such header is older than lev
 |---|---|
 | 1 | The header itself |
 | 2 | `Retry-After` on a network change that met the site's network lock and on a security group create that met a busy firewall ([Error model](#error-model), `409`) |
+| 3 | `GET /api/v1/project/{id}/public-networks` answers a project token of any level |
 
 The header says nothing about the release, which a project token cannot read. It is absent for an anonymous caller and
 on an answer that refuses the credential itself: a `401`, the `403` of an organization's sign-in rules, and the `403`
@@ -531,7 +532,9 @@ the external (public) networks the project is allowed to use, and
 the project's `publicNetworkIds` allow-list. `null` or an omitted field allows
 all public networks; `[]` allows none. A bare `networkId` allows that network
 on every attached provider that has it. `serviceId/networkId` allows it only
-on the named provider. Both forms can appear in the same list. The GET response
+on the named provider. Both forms can appear in the same list. The GET answers a
+person who can see the project, and a [project token](#project-tokens) of any level
+(`read` is enough; before API level 3 a token got `404`). Each row is `id` and `name`. The GET response
 and the `networkId` in a server action still use bare network IDs. For more than one Proxmox provider, the operator console saves specific selections as `serviceId/networkId`. Older API versions ignore qualified entries. After rollback review and save the allow-list again, checking that a bare ID does not grant unintended access on another cluster.
 
 There are no floating IPs on Proxmox: public reachability is the

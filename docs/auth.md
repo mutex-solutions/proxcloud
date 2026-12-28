@@ -189,13 +189,14 @@ A custom role needs `iam:manage`, `iam:*` or `*`; `project:*` is not enough. SSO
 
 | Level | What it can do in that project |
 |---|---|
-| `read` | Read cloud resources, including `POST /api/v1/project/{id}/resource` and the registry life cycle preview. No credentials or action calls, even those that only list data. `list_flavors` and `list_public_images` need at least `manage`. |
+| `read` | Read cloud resources, including `POST /api/v1/project/{id}/resource`, the public networks the project may use (`GET /api/v1/project/{id}/public-networks`) and the registry life cycle preview. No credentials or action calls, even those that only list data. `list_flavors` and `list_public_images` need at least `manage`. |
 | `manage` | Also change resources and call actions. This includes sensitive operations such as getting a cluster's kubeconfig. |
 | `full` | Also use `project:cloud_resource:api_access`, for example to read S3 credentials or connect a DNS zone. |
 
 Even `full` cannot manage the project itself, see members or billing, use account SSH keys, reach an organization,
 account or operator route, or issue another token (including console and download passes). A route that checks only
-project visibility is closed to all three levels. Project tokens cannot list instance metadata options, which can include
+project visibility is closed to all three levels; the public network list checks visibility for a person and
+`project:cloud_resource:read` for a token. Project tokens cannot list instance metadata options, which can include
 settings for providers outside the project. Credentials used directly with another service, such as S3, have their own lifetime.
 
 `pkg/auth/projecttoken.go` matches the route before passing the request to any handler. The project policy checks the

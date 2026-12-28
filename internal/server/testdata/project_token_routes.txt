@@ -485,7 +485,7 @@
 /api/v1/project/{id}/members/{sub}/role PUT
 /api/v1/project/{id}/now DELETE
 /api/v1/project/{id}/organization PUT
-/api/v1/project/{id}/public-networks GET
+/api/v1/project/{id}/public-networks GET:read
 /api/v1/project/{id}/quota-usage GET:read
 /api/v1/project/{id}/registry GET:read
 /api/v1/project/{id}/registry/cluster-access POST

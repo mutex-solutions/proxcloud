@@ -6,6 +6,9 @@ package project
 // (nil = all allowed, empty = none; admin-managed via PUT /admin/project/{id}/
 // public-networks). There are no floating IPs on this fork — a "public network"
 // is what a server attaches its second NIC to (ATTACH_PUBLIC_NETWORK).
+//
+// A person signed in reads it with project visibility alone, as before. A project token has no bare visibility
+// (rbac.Decide): it reads it with project:cloud_resource:read, which every token level holds.
 
 import (
 	"net/http"
@@ -13,6 +16,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -22,8 +26,13 @@ func (h *Handler) publicNetworks(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	proj, err := h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "id"))
-	if err != nil {
+	var proj *Project
+	var err error
+	if httpx.Token(r.Context()) != nil {
+		if proj, ok = h.project(w, r, u, rbac.ProjectCloudResourceRead); !ok {
+			return
+		}
+	} else if proj, err = h.svc.GetProject(r.Context(), u.Sub, chi.URLParam(r, "id")); err != nil {
 		h.fail(w, err)
 		return
 	}

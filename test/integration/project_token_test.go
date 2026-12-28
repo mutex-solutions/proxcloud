@@ -27,9 +27,12 @@ func TestProjectTokenLifecycle(t *testing.T) {
 	ctx := t.Context()
 	store := f.db.C("access_tokens")
 	f.projH.SetProjectTokens(store, 365)
-	orgID := f.org("shop", map[string]string{"owner": rbac.RoleOwner, "editor": rbac.RoleMember, "reader": "LOOK"})
+	orgID := f.org("shop", map[string]string{"owner": rbac.RoleOwner, "editor": rbac.RoleMember, "reader": "LOOK", "guest": "BARE"})
 	f.person("stranger")
 	if _, err := f.orgs.InsertRole(ctx, &org.Role{OrganizationID: orgID, Name: "LOOK", Permissions: []string{rbac.ProjectCloudResourceRead}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.orgs.InsertRole(ctx, &org.Role{OrganizationID: orgID, Name: "BARE", Permissions: []string{rbac.ProjectUpdate}}); err != nil {
 		t.Fatal(err)
 	}
 	makeProject := func(name string) string {
@@ -124,6 +127,13 @@ func TestProjectTokenLifecycle(t *testing.T) {
 		return w.Body.String()
 	}
 	call(read, "GET", counts, "", 200)
+	// The lowest level lists the public networks of its own project. A person signed in still needs to see the project
+	// and nothing more: a member whose role cannot read cloud resources lists them too.
+	call(read, "GET", base+"/public-networks", "", 200)
+	call(read, "GET", other+"/public-networks", "", 404)
+	f.want("guest", "GET", counts, "", 403)
+	f.want("guest", "GET", base+"/public-networks", "", 200)
+	f.want("stranger", "GET", base+"/public-networks", "", 404)
 	call(read, "POST", base+"/resource?type=SERVER", "{}", 200)
 	call(read, "POST", base+"/cloud", `{"type":"SERVER"}`, 403)
 	call(full, "POST", tokens, create, 404)

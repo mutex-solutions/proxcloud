@@ -79,7 +79,7 @@ func exposeRequestID(next http.Handler) http.Handler {
 // client checks "at least N" once instead of guessing from a release name, which a project token cannot read.
 const (
 	apiLevelHeader = "X-Proxcloud-Api-Level"
-	apiLevel       = "2"
+	apiLevel       = "3"
 )
 
 // exposeAPILevel sets apiLevelHeader for a caller the authenticator let through as somebody. It runs after

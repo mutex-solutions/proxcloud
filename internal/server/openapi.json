@@ -5250,6 +5250,7 @@
   },
   "/api/v1/project/{id}/public-networks": {
    "get": {
+    "description": "The public networks this project may attach a server to, each with `id` and `name`, on the provider named by `x-service-id`. A project token of any level can read it (API level 3).",
     "operationId": "getProjectByIdPublicNetworks",
     "parameters": [
      {

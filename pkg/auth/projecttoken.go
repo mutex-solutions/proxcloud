@@ -104,7 +104,7 @@ func projectTokenRoute(r *http.Request, match *chi.Context) (string, string) {
 	}
 	id := match.URLParam("id")
 	switch r.Method + " " + suffix {
-	case "GET /resources/counts", "GET /resource-types", "GET /quota-usage", "GET /gpu-capacity",
+	case "GET /resources/counts", "GET /resource-types", "GET /quota-usage", "GET /gpu-capacity", "GET /public-networks",
 		"GET /certificates", "GET /certificates/{certId}", "GET /certificate-options", "GET /dns-credentials", "GET /dns-names",
 		"GET /functions", "GET /functions/{fn}", "GET /functions/{fn}/deployments", "GET /functions/{fn}/logs",
 		"GET /registry", "GET /registry/repositories", "GET /registry/tags",
