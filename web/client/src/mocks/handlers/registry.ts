@@ -2,7 +2,10 @@
 // attached to the site's registry, so its menu has the entry (the menu is the site's). Every call of both is a 404.
 // The secret of a token is in the answer to its create only.
 import { ApiError } from "@/lib/api"
-import type { Registry, RegistryTag, RegistryTagDeleted, RegistryToken } from "@/lib/types"
+import type {
+  Registry, RegistryTag, RegistryTagDeleted, RegistryToken, RegistryLifecycleDocument, RegistryLifecyclePreview,
+  RegistryLifecycleRun, RegistryLifecycleRunDetails, RegistryLifecycleRunLine, RegistryLifecycleSettings, RegistryLifecycleState,
+} from "@/lib/types"
 import { db } from "../db"
 import { PID } from "../fixtures/platform"
 import { on } from "../router"
@@ -111,4 +114,104 @@ on("DELETE /project/:pid/registry/tokens/:id", ({ params }) => {
   offered(params.pid)
   tokens = tokens.filter((t) => t.id !== params.id)
   return { data: {} }
+})
+
+// The server owns retention decisions. These fixtures exercise the lifecycle wire format, including offset pages.
+const lifeTarget = { projectId: PID, serviceId: "svc-registry" }
+const historySince = "2026-01-01T00:00:00Z"
+let life: RegistryLifecycleSettings = {
+  ...lifeTarget,
+  document: {
+    policies: [
+      { repositories: "ci/*", protect: ["latest", "v*"], rules: [{ tags: "pr-*", olderThanDays: 14 }, { tags: "*", keepNewest: 20, notPulledDays: 30 }] },
+      { repositories: "*", protect: ["latest"], rules: [{ tags: "*", olderThanDays: 90 }] },
+    ],
+  },
+  revision: 3,
+  nextRunAt: "2026-05-14T02:00:00Z",
+}
+const lifeRuns: RegistryLifecycleRun[] = [
+  { ...lifeTarget, id: "run-2026-05-13", revision: 3, status: "finished", historySince, startedAt: "2026-05-13T02:00:00Z", finishedAt: "2026-05-13T02:00:04Z", total: 5, deleted: 3, gone: 1, kept: 1, unknown: 0 },
+  { ...lifeTarget, id: "run-2026-05-12", revision: 3, status: "finished", historySince, startedAt: "2026-05-12T02:00:00Z", finishedAt: "2026-05-12T02:00:02Z", total: 0, deleted: 0, gone: 0, kept: 0, unknown: 0 },
+]
+const line = (repository: string, tag: string, hex: string, policy: number) => ({
+  repository, tag, digest: digest(hex), pushedAt: "2026-01-02T08:00:00Z", policy, rule: 1,
+})
+const lifeLines: Record<string, RegistryLifecycleRunLine[]> = {
+  "run-2026-05-13": [
+    { ...line("ci/build", "pr-41", "1", 1), status: "deleted" },
+    { ...line("ci/build", "pr-40", "2", 1), status: "deleted" },
+    { ...line("apps/api", "1.3.0", "3", 2), status: "deleted" },
+    { ...line("apps/api", "1.2.0", "4", 2), status: "gone" },
+    { ...line("apps/api", "1.4.0", "a", 2), status: "kept" },
+  ],
+}
+type LifeHook = Partial<Pick<RegistryLifecycleSettings, "document" | "revision">> & {
+  runs?: RegistryLifecycleRun[]
+  pageSize?: number
+  sent?: Array<{ method: string; body?: unknown }>
+}
+const lifeHook = () => (globalThis as { __mockLifecycle?: LifeHook })
+const recordLife = (method: string, body?: unknown) => {
+  const h = (lifeHook().__mockLifecycle ??= {})
+  ;(h.sent ??= []).push({ method, body })
+}
+const currentLife = () => {
+  const { document = life.document, revision = life.revision } = lifeHook().__mockLifecycle ?? {}
+  return { ...life, document, revision }
+}
+const currentRuns = () => lifeHook().__mockLifecycle?.runs ?? lifeRuns
+const lifePage = <T,>(all: T[], query: URLSearchParams) => {
+  const offset = Number(query.get("offset") ?? 0)
+  const requested = Number(query.get("limit"))
+  if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(requested)) throw new ApiError(400, 400, "Invalid paging parameter")
+  const limit = Math.min(requested > 0 ? requested : 50, lifeHook().__mockLifecycle?.pageSize ?? 200)
+  return { data: all.slice(offset, offset + limit), paging: { limit, offset, total: all.length } }
+}
+const lifeDocument = (body: unknown) => {
+  const document = (body as { document?: RegistryLifecycleDocument } | undefined)?.document
+  if (!document || Object.keys(document.mirrors ?? {}).length) throw new ApiError(400, 400, "Supply a life cycle document without mirror policies")
+  return document
+}
+
+on("GET /project/:pid/registry/lifecycle", ({ params }) => {
+  offered(params.pid)
+  return { data: structuredClone({ ...currentLife(), historySince, lastRun: currentRuns()[0] } satisfies RegistryLifecycleState) }
+})
+on("POST /project/:pid/registry/lifecycle/preview", ({ params, opts, query }) => {
+  offered(params.pid)
+  recordLife("POST preview", opts.body)
+  const document = lifeDocument(opts.body)
+  const index = document.policies?.findIndex((p) => p.repositories === "apps/api" || p.repositories === "*") ?? -1
+  const rows = index >= 0 && document.policies?.[index].rules?.length ? [
+    { ...line("apps/api", "0.9.0", "5", index + 1), lastPulledAt: "2026-02-01T08:00:00Z" },
+    { ...line("apps/api", "0.8.0", "6", index + 1), pushedAt: "2025-12-20T08:00:00Z", firstSeen: true },
+  ] : []
+  const { data: lines, paging } = lifePage(rows, query)
+  return { data: { lines, kept: { protected: 4, newest: 1 }, held: { function: 2, "platform tag": 1 } } satisfies RegistryLifecyclePreview, paging }
+})
+on("PUT /project/:pid/registry/lifecycle", ({ params, opts }) => {
+  offered(params.pid)
+  recordLife("PUT", opts.body)
+  const document = lifeDocument(opts.body)
+  const { revision } = opts.body as { revision: number }
+  if (!Number.isInteger(revision) || revision < 0) throw new ApiError(400, 400, "Supply the current revision, or 0 for the first change")
+  if (revision !== currentLife().revision) throw new ApiError(409, 409, "The life cycle rules changed. Reload them before saving")
+  life = {
+    ...lifeTarget, document: structuredClone(document), revision: revision + 1,
+    ...(document.policies?.length ? { nextRunAt: new Date(Date.now() + 3_600_000).toISOString() } : {}),
+  }
+  Object.assign(lifeHook().__mockLifecycle ?? {}, { document: life.document, revision: life.revision })
+  return { data: structuredClone(life) }
+})
+on("GET /project/:pid/registry/lifecycle/runs", ({ params, query }) => {
+  offered(params.pid)
+  return structuredClone(lifePage(currentRuns(), query))
+})
+on("GET /project/:pid/registry/lifecycle/runs/:run", ({ params, query }) => {
+  offered(params.pid)
+  const run = currentRuns().find((r) => r.id === params.run)
+  if (!run) throw new ApiError(404, 404, "Life cycle run not found")
+  const { data: lines, paging } = lifePage(lifeLines[run.id] ?? [], query)
+  return { data: structuredClone({ run, lines } satisfies RegistryLifecycleRunDetails), paging }
 })
