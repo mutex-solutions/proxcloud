@@ -79,6 +79,8 @@ const (
 	// RegistryUsageSpec — every 5 minutes, at :50 of minute 4, 9, …: what each project has stored in the container
 	// registry, which measures itself as often. The last run before the hour is read by the hourly charge.
 	RegistryUsageSpec = "50 4/5 * * * *"
+	// RegistryLifecycleSpec starts after a usage poll. A project is due once a day or an hour after a change.
+	RegistryLifecycleSpec = "30 1/10 * * * *"
 
 	// DatabaseDiskSpec: every 5 minutes, at :35 of minute 2, 7, …: how full the disk of each managed database is. Beside
 	// the services sync, not in it: neither waits for the other.

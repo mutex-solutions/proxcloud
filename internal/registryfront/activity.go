@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/registry"
 )
 
 // A tag means a push. A pull names the digest, whether asked for by tag or by digest.
@@ -119,7 +121,7 @@ func (a *activity) send(w http.ResponseWriter, ack string) {
 
 // checkDelete runs under the repository lock, held through the DELETE itself.
 // A HEAD alone cannot detect an identical push or a move away and back.
-func (f *Front) checkDelete(r *http.Request, rt route, token string) int {
+func (f *Front) checkDelete(w http.ResponseWriter, r *http.Request, rt route, token string) int {
 	match, polls, pulls := r.Header.Values("If-Match"), r.Header.Values("Seen"), r.Header.Values("Not-Pulled")
 	if len(match)+len(polls)+len(pulls) == 0 {
 		return 0 // the old portal's button and teardown path
@@ -133,13 +135,27 @@ func (f *Front) checkDelete(r *http.Request, rt route, token string) int {
 	if len(pulls) == 1 && pulls[0] == "1" {
 		parts = []manifestPart{{Digest: match[0]}}
 	}
+	subject := registry.SignatureSubject(rt.ref)
 	unchanged := func() bool {
 		a := f.activity
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		_, pushed := a.index[reference{rt.name, rt.ref}]
-		if polls[0] != a.sent.Seen || a.next.Over || pushed {
+		if polls[0] != a.sent.Seen {
+			w.Header().Set("Stale-Seen", "1")
 			return false
+		}
+		_, pushed := a.index[reference{rt.name, rt.ref}]
+		if a.next.Over || pushed {
+			return false
+		}
+		// The portal checked the subject's last tag at the poll. A new alias
+		// or pin after that poll must keep the signature with the image.
+		if subject != "" {
+			for _, n := range a.next.Notes {
+				if n.Repository == rt.name && n.Tag != "" && n.Digest == subject {
+					return false
+				}
+			}
 		}
 		for _, part := range parts {
 			if _, pulled := a.index[reference{rt.name, part.Digest}]; pulled {

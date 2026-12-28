@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/moby/moby/api/types/container"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 
@@ -941,7 +942,7 @@ func TestPullTakesNoneOfTheTestsTime(t *testing.T) {
 }
 
 // startZot runs the real registry, which takes the passes of the fixture's registry provider, and answers its address.
-func (f *regFixture) startZot(ctx context.Context) (base string) {
+func (f *regFixture) startZot(ctx context.Context, storage string) (base string) {
 	t := f.t
 	t.Helper()
 	pullImage(t, zotImage)
@@ -949,11 +950,21 @@ func (f *regFixture) startZot(ctx context.Context) (base string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	config := `{"distSpecVersion":"1.1.1","storage":{"rootDirectory":"/tmp/registry","dedupe":false},"log":{"level":"info"},
+	var cleanup string
+	var bind func(*container.HostConfig)
+	var user string
+	if storage != "" {
+		// The chart's cleanup policy, with seconds in place of hours and days.
+		cleanup = `,"commit":true,"gc":true,"gcDelay":"3s","gcInterval":"2s","gcMaxSchedulerDelay":"1s",
+			"retention":{"delay":"6s","policies":[{"repositories":["**"],"deleteUntagged":true}]}`
+		bind = func(hc *container.HostConfig) { hc.Binds = []string{storage + ":/tmp/registry"} }
+		user = fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid())
+	}
+	config := `{"distSpecVersion":"1.1.1","storage":{"rootDirectory":"/tmp/registry","dedupe":false` + cleanup + `},"log":{"level":"info"},
 		"http":{"address":"0.0.0.0","port":"5000","compat":["docker2s2"],"auth":{"bearer":{"realm":"https://` + regHost + `/token","service":"` + regHost + `",
 		"cert":"/etc/zot/pass.pub","issuer":"` + registry.Issuer + `"}}}}`
 	zot, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{Started: true, ContainerRequest: testcontainers.ContainerRequest{
-		Image: zotImage, ExposedPorts: []string{"5000/tcp"},
+		Image: zotImage, ExposedPorts: []string{"5000/tcp"}, User: user, HostConfigModifier: bind,
 		Files: []testcontainers.ContainerFile{
 			{Reader: strings.NewReader(config), ContainerFilePath: "/etc/zot/config.json", FileMode: 0o644},
 			{Reader: bytes.NewReader(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})), ContainerFilePath: "/etc/zot/pass.pub", FileMode: 0o644},
@@ -975,7 +986,7 @@ func (f *regFixture) startZot(ctx context.Context) (base string) {
 // The real registry, with nothing in front of it, takes the portal's passes for what they grant and refuses the rest.
 func TestRegistryPassesOnZot(t *testing.T) {
 	f := newRegFixture(t)
-	base := f.startZot(t.Context())
+	base := f.startZot(t.Context(), "")
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 	defer cancel()
 	send := func(pass, method, path, contentType string, body []byte) (int, http.Header, string) {

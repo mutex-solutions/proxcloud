@@ -107,13 +107,15 @@ func projectTokenRoute(r *http.Request, match *chi.Context) (string, string) {
 	case "GET /resources/counts", "GET /resource-types", "GET /quota-usage", "GET /gpu-capacity",
 		"GET /certificates", "GET /certificates/{certId}", "GET /certificate-options", "GET /dns-credentials", "GET /dns-names",
 		"GET /functions", "GET /functions/{fn}", "GET /functions/{fn}/deployments", "GET /functions/{fn}/logs",
-		"GET /registry", "GET /registry/repositories", "GET /registry/tags", "GET /cloud/{resourceId}", "GET /cloud/{resourceId}/records",
+		"GET /registry", "GET /registry/repositories", "GET /registry/tags",
+		"GET /registry/lifecycle", "POST /registry/lifecycle/preview", "GET /registry/lifecycle/runs", "GET /registry/lifecycle/runs/{run}",
+		"GET /cloud/{resourceId}", "GET /cloud/{resourceId}/records",
 		"POST /resource", "POST /cloud/action":
 		return id, rbac.ProjectCloudResourceRead
 	case "POST /cloud", "DELETE /cloud/{resourceId}", "POST /cloud/{resourceId}/action", "POST /cloud/{resourceId}/upload-bucket-file", "POST /cloud/{resourceId}/upload-server-disk/{slot}",
 		"POST /certificates", "POST /certificates/check", "POST /certificates/{certId}/renew", "PUT /certificates/{certId}", "DELETE /certificates/{certId}",
 		"POST /functions", "PATCH /functions/{fn}", "DELETE /functions/{fn}", "POST /functions/{fn}/rollback", "POST /functions/{fn}/action",
-		"GET /sandbox-paused", "POST /sandbox-paused/{sandboxID}/resume", "DELETE /sandbox-paused/{sandboxID}", "DELETE /registry/tags",
+		"GET /sandbox-paused", "POST /sandbox-paused/{sandboxID}/resume", "DELETE /sandbox-paused/{sandboxID}", "DELETE /registry/tags", "PUT /registry/lifecycle",
 		"GET /sandbox-templates", "GET /sandbox-templates/capabilities", "POST /sandbox-templates/import", "POST /sandbox-templates/{templateId}/aliases",
 		"DELETE /sandbox-templates/{templateId}/aliases", "GET /sandbox-templates/{templateId}/prepare", "POST /sandbox-templates/{templateId}/prepare",
 		"POST /sandbox-templates/{templateId}/builds", "GET /sandbox-templates/{templateId}/builds/{buildId}/logs", "DELETE /sandbox-templates/{templateId}",

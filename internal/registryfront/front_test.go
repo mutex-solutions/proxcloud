@@ -1440,6 +1440,7 @@ func TestCheckedDelete(t *testing.T) {
 	r.do("PUT", path+"v1", a, strings.NewReader("{}"))
 	check(412, portal, "v1", "If-Match", digest, "Seen", seen)
 	check(200, portal, "v2", "If-Match", digest, "Seen", seen)
+	check(412, portal, strings.Replace(digest, ":", "-", 1)+".sig", "If-Match", digest, "Seen", seen)
 	fresh := r.poll(seen, false, note{repo, "", digest}, note{repo, "v1", digest})
 	check(412, portal, "v1", "If-Match", digest, "Seen", seen)
 	check(200, portal, "v1", "If-Match", digest, "Seen", fresh)

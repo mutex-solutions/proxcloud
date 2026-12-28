@@ -155,7 +155,8 @@ MCP clients into the OAuth flow.
 A customer mints personal access tokens on the account page (`POST /api/v1/user/api-keys`
 `{description, scope?, expiresInDays?}`). `Authorization: Bearer <pk>.<sk>` then acts as that user
 (`pkg/auth/clientkey.go`). `scope` is `full` (the default, and what a token from before scopes means) or
-`read`: a read token passes safe methods and the exact `POST /api/v1/project/{id}/resource` list route, and answers
+`read`: a read token passes safe methods, the `POST /api/v1/project/{id}/resource` list route and
+`POST /api/v1/project/{id}/registry/lifecycle/preview` (still rate limited), and answers
 `401` on everything else: `/mcp`, because MCP tools can write, and the reads that return a live credential
 (`s3-credentials`, `s3-keys`). A token past `expiresAt` answers `401`. The list route shows scope and expiry and
 never the secret.
@@ -188,7 +189,7 @@ A custom role needs `iam:manage`, `iam:*` or `*`; `project:*` is not enough. SSO
 
 | Level | What it can do in that project |
 |---|---|
-| `read` | Read cloud resources, including `POST /api/v1/project/{id}/resource`. No credentials or action calls, even those that only list data. `list_flavors` and `list_public_images` need at least `manage`. |
+| `read` | Read cloud resources, including `POST /api/v1/project/{id}/resource` and the registry life cycle preview. No credentials or action calls, even those that only list data. `list_flavors` and `list_public_images` need at least `manage`. |
 | `manage` | Also change resources and call actions. This includes sensitive operations such as getting a cluster's kubeconfig. |
 | `full` | Also use `project:cloud_resource:api_access`, for example to read S3 credentials or connect a DNS zone. |
 
