@@ -121,6 +121,7 @@ func TestUpgradeRollsNoMachine(t *testing.T) {
 				"%s: %v\n%s: %v", b.Release, cur.Release, b.Release, got, cur.Release, want)
 		}
 	}
+	// The pair from 0.19.0-rc.1 counts too: only the release record changes.
 	t.Logf("%d of %d previous BOMs compared, %d of them at step 0 of a roll", checked, len(prev), rolled)
 }
 
