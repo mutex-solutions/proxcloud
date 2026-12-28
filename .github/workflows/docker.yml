@@ -273,7 +273,10 @@ jobs:
           tags: ${{ env.IMAGE_REF }}:${{ steps.meta.outputs.tag }}
           # REVISION: what the API shows as its version (internal/version). The consoles read it from the API: in their
           # own bundles, which anybody can fetch, it would tell the version to people who are not signed in.
-          build-args: ${{ matrix.image == 'proxcloud-api' && format('REVISION={0}', github.ref_type == 'tag' && github.ref_name || github.sha) || matrix.build-args }}
+          # GOPROXY: a mirror while proxy.golang.org is down (docs/ci-release.md, "Downloads"); empty is Go's default.
+          build-args: |
+            GOPROXY=${{ vars.GOPROXY }}
+            ${{ matrix.image == 'proxcloud-api' && format('REVISION={0}', github.ref_type == 'tag' && github.ref_name || github.sha) || matrix.build-args }}
           # Empty for every image but the API of a release: that build works and never asks for updates. `build-check` has no
           # such step, which is empty too.
           secret-files: ${{ steps.update-check-key.outputs.secret }}
