@@ -159,6 +159,9 @@
             net0: "virtio,bridge={{ e.public.bridge }}{{ (',tag=' ~ e.public.vlan) if e.public.vlan | int else '' }},firewall=1"
             net1: "virtio,bridge={{ pc.sandbox.network.vnet }},firewall=1,mtu={{ pc.sandbox.network.mtu }}"
             ipconfig1: "ip={{ e.address }}/{{ prefix }}"
+            # No package upgrade at the first boot (Proxmox's default is on): the image carries HAProxy, and the entry
+            # must not wait for, or need, a package mirror before it serves. An entry that exists is not written again.
+            ciupgrade: 0
     - name: Read its anti-spoof sets
       ansible.builtin.uri: {url: "{{ vm_path }}/firewall/ipset"}
       register: pc_entry_sets

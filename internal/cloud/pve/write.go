@@ -244,6 +244,14 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 	if req.Bridge != "" {
 		params["net0"] = "virtio,bridge=" + req.Bridge + ",firewall=1"
 	}
+	if req.LoadBalancerID != "" {
+		// No package upgrade at an appliance's first boot (Proxmox's default is on, and its cloud-init then runs apt
+		// over every package before the VM is of use). An image that carries the load balancer's packages would
+		// still fetch from the mirror, and an upgrade of HAProxy or keepalived holds the first push
+		// (ErrLBPackageBusy). The distribution's own timers upgrade the appliance later, as they do every day. A
+		// tenant's server keeps Proxmox's default.
+		params["ciupgrade"] = "0"
+	}
 	// An image made from a server with GPUs has them in its config: a server gets the cards placed for it, or none.
 	for _, k := range inheritedDevices(cloned) {
 		if _, set := params[k]; !set {

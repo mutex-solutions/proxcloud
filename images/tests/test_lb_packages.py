@@ -20,9 +20,13 @@ STUBS = {
     "apt-get": '[ ! -e apt-fails ] || exit 100; echo "$*" >> apt-calls',
     "dpkg-query": 'for a; do p=$a; done; [ -e "dpkg-$p" ] && cat "dpkg-$p" || printf "install ok installed"',
     "systemctl": 'case "$1" in is-enabled) cat "enabled-$2" 2>/dev/null || echo disabled; [ ! -e "enabled-$2" ];; '
-                 'is-active) [ -e "active-$3" ];; *) echo "$*" >> systemctl-calls;; esac',
+                 'is-active) [ -e "active-$3" ];; enable) echo enabled > "enabled-$2"; echo "$*" >> systemctl-calls;; '
+                 '*) echo "$*" >> systemctl-calls;; esac',
+    # The one file the script writes, by tee: kept here under its name, with the path it was written to.
+    "tee": '[ ! -e tee-fails ] || exit 1; echo "$1" > tee-path; cat > "${1##*/}"',
     "df": ":",
 }
+BOOT_UNIT = "proxcloud-lb-haproxy.service"
 
 
 def run(**files):
@@ -37,6 +41,7 @@ def run(**files):
         done = subprocess.run(["/bin/sh", "-eu", str(SCRIPT)], cwd=root, env={"PATH": tmp + ":/usr/bin:/bin"},
                               capture_output=True, text=True)  # The stubs first; cat is this machine's.
         read = lambda name: (root / name).read_text().splitlines() if (root / name).exists() else []  # noqa: E731
+        run.unit = read("tee-path") + read(BOOT_UNIT)
         return done.returncode, done.stderr, read("apt-calls"), read("systemctl-calls")
 
 
@@ -54,9 +59,32 @@ class LBPackagesTests(unittest.TestCase):
         self.assertEqual((code, stderr), (0, ""))
         self.assertEqual(apt, ["-y -qq install " + " ".join(PACKAGES)])
         # Off and not masked: the portal starts and enables a unit on an appliance, and cannot start a masked one.
-        self.assertEqual(systemctl, ["disable --now haproxy.service keepalived.service"])
+        self.assertEqual(systemctl, ["disable --now haproxy.service keepalived.service", "enable " + BOOT_UNIT])
         code_lines = [line for line in SCRIPT.read_text().splitlines() if not line.lstrip().startswith("#")]
-        self.assertFalse([line for line in code_lines if re.search(r"\bmask\b|apt-get update|systemctl enable", line)])
+        self.assertFalse([line for line in code_lines if re.search(r"\bmask\b|apt-get update|systemctl enable (?!" + BOOT_UNIT + "$)", line)])
+
+    def test_haproxy_starts_at_boot_only_on_an_appliance(self):
+        # A portal before v0.20.0 starts HAProxy and does not enable it. The image's unit starts it at boot where the
+        # file exists that every portal's apply writes (haproxyReload: cp $F $F.old), and nowhere else.
+        code, stderr, _, _ = run()
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertEqual(run.unit, [
+            "/etc/systemd/system/" + BOOT_UNIT,
+            "[Unit]",
+            "Description=HAProxy of a ProxCloud load balancer appliance, started at boot",
+            "ConditionPathExists=/etc/haproxy/haproxy.cfg.old",
+            "",
+            "[Service]",
+            "Type=oneshot",
+            "ExecStart=/usr/bin/systemctl --no-block start haproxy.service",
+            "",
+            "[Install]",
+            "WantedBy=multi-user.target",
+        ])
+        apply = (ROOT / "internal/cloud/pve/lb.go").read_text()
+        self.assertIn('haproxyConfig = "/etc/haproxy/haproxy.cfg"', apply)
+        self.assertIn("F=` + haproxyConfig + `\n", apply)
+        self.assertIn("\ncp $F $F.old\n", apply)
 
     def test_a_half_prepared_image_never_becomes_a_template(self):
         # Under `sh -eu` any of these ends the Packer build before the template is made (docs/template-build-disk.md).
@@ -67,6 +95,7 @@ class LBPackagesTests(unittest.TestCase):
             "HAProxy still enabled": ({"enabled_haproxy.service": "enabled\n"}, "haproxy.service is 'enabled', not disabled"),
             "keepalived masked": ({"enabled_keepalived.service": "masked\n"}, "keepalived.service is 'masked', not disabled"),
             "HAProxy still runs": ({"active_haproxy.service": ""}, "haproxy.service runs"),
+            "the unit that starts HAProxy at an appliance's boot is not written": ({"tee_fails": ""}, ""),
         }
         for name, (files, says) in cases.items():
             with self.subTest(name=name):

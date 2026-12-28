@@ -26,7 +26,11 @@ import (
 //     and dpkg does nothing (TestLBApplianceServesWhatIsRecorded shows the same pushes held for an install where
 //     the image has no package);
 //   - the pushes start and enable both services, and after the next boot they run by themselves and serve what was
-//     pushed. A HAProxy that the apply only started, as before this image, would be down then.
+//     pushed, also where the image does not have the unit of its own that starts HAProxy at boot (a site's own image
+//     with the packages in it);
+//   - an appliance that a portal before v0.20.0 loaded, whose apply starts HAProxy and leaves the unit switched off,
+//     has HAProxy up after a boot too: the image's unit starts it, because the portal's backup of a configuration is
+//     there. On a customer's server that unit is skipped and has not failed.
 func TestLBApplianceOfAPreparedImage(t *testing.T) {
 	script, err := os.ReadFile("../../images/packer/scripts/lb-packages.sh")
 	if err != nil {
@@ -118,6 +122,12 @@ printf 'listens=%s processes=%s' "$(`+lbListening+`)" "$(pgrep -x 'haproxy|keepa
 			if got := units(); got != off {
 				t.Fatalf("at the first boot of a server made from the image: %s, want %s", got, off)
 			}
+			// The image's unit that starts HAProxy at an appliance's boot: enabled, skipped here, and no failure.
+			const bootUnit = "proxcloud-lb-haproxy.service"
+			const skipped = "enabled ConditionResult=no ActiveState=inactive Result=success"
+			if got := g.run(ctx, "printf %s $(systemctl is-enabled "+bootUnit+"); for p in ConditionResult ActiveState Result; do printf ' %s=%s' $p $(systemctl show --value -p $p "+bootUnit+"); done"); got != skipped {
+				t.Fatalf("%s at the first boot of a server made from the image: %s, want %s", bootUnit, got, skipped)
+			}
 			dpkgLog := g.run(ctx, "sha256sum < /var/log/dpkg.log")
 			srv := httptest.NewServer(g)
 			defer srv.Close()
@@ -173,17 +183,34 @@ printf 'listens=%s processes=%s' "$(`+lbListening+`)" "$(pgrep -x 'haproxy|keepa
 			}
 			t.Logf("both first pushes were taken in %.1f s, with no install", took.Seconds())
 
-			step("4 the appliance's next boot", 4*time.Minute)
-			boot("at the appliance's next boot")
-			for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(time.Second) {
-				ok, why, err := ps.HAProxyServing(ctx, "n1", 100, lbSum(config))
-				if err == nil && ok && strings.HasPrefix(units(), on+" ") {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatalf("after a boot, with no push: %s; serving %v %q %v", units(), ok, why, err)
+			served := func(when, want string) {
+				t.Helper()
+				for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(time.Second) {
+					ok, why, err := ps.HAProxyServing(ctx, "n1", 100, lbSum(config))
+					if err == nil && ok && strings.HasPrefix(units(), want+" ") {
+						return
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("%s, with no push: %s, want %s; serving %v %q %v", when, units(), want, ok, why, err)
+					}
 				}
 			}
+			step("4 the appliance's next boot", 4*time.Minute)
+			// Without the image's unit: what this portal's apply enabled comes up by itself.
+			g.run(ctx, "systemctl disable -q "+bootUnit)
+			boot("at the appliance's next boot")
+			served("after a boot of an appliance this portal loaded, in an image without "+bootUnit, on)
+
+			step("5 the next boot of an appliance of an older portal", 4*time.Minute)
+			// A portal before v0.20.0 starts HAProxy and does not enable it: the unit is as the image has it, switched
+			// off, and HAProxy runs. The backup of the configuration is every portal's (cp $F $F.old in haproxyReload).
+			g.run(ctx, "systemctl enable -q "+bootUnit+" && systemctl disable -q haproxy.service && test -s /etc/haproxy/haproxy.cfg.old")
+			const older = "haproxy=disabled/active keepalived=enabled/active"
+			if got := units(); !strings.HasPrefix(got, older+" ") {
+				t.Fatalf("an appliance as a portal before v0.20.0 leaves it: %s, want %s", got, older)
+			}
+			boot("at the next boot of an appliance of an older portal")
+			served("after a boot of an appliance that a portal before v0.20.0 loaded", older)
 		})
 	}
 }

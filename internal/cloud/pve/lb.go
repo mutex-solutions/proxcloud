@@ -801,7 +801,9 @@ const (
 	//
 	// HAProxy is enabled as well as started. An image that carries the packages has the unit switched off
 	// (images/packer/scripts/lb-packages.sh: a customer's server made from the same image must run no HAProxy), and a
-	// unit that is only started is down after the appliance's next boot, until a sync finds it. The unit is asked
+	// unit that is only started is down after the appliance's next boot, until a sync finds it (that image starts it
+	// at boot by a unit of its own, for the portals before v0.20.0 that do not enable it; an image of a site's own
+	// with the packages in it has only this line). The unit is asked
 	// first: "enable" reloads the guest's systemd, and where apt installed the package the unit is enabled already,
 	// so an appliance of before gets no call. It can never fail an apply: what serves is proven below, and an
 	// appliance whose HAProxy does not come back with it is started by the next sync, as one always was.

@@ -150,6 +150,10 @@ func TestSecureVM(t *testing.T) {
 
 // A load balancer's appliance takes no DHCP: dhcp=0 and no 0.0.0.0 in its ip filter set, even on a network with DHCP
 // (which pveBuildServer refuses it). A server on the same network keeps both.
+//
+// An appliance also gets ciupgrade=0 before its first boot: Proxmox's cloud-init would otherwise upgrade every package
+// from the mirror then, also on an image that carries the load balancer's packages, and an upgrade of HAProxy holds
+// the first push. A tenant's server is not given the option and keeps Proxmox's default.
 func TestCreateServerApplianceTakesNoDHCP(t *testing.T) {
 	ctx := context.Background()
 	f, s := newSandboxFake(t)
@@ -169,6 +173,9 @@ func TestCreateServerApplianceTakesNoDHCP(t *testing.T) {
 		set := cidrsOf(vm.sets["ipfilter-net0"])
 		if vm.opts["dhcp"] != tc.dhcp || slices.Contains(set, "0.0.0.0") != tc.discover {
 			t.Errorf("load balancer %q: dhcp=%v, ipfilter-net0 %v", tc.lb, vm.opts["dhcp"], set)
+		}
+		if upgrade, set := vm.cfg["ciupgrade"]; set != (tc.lb != "") || (set && upgrade != "0") {
+			t.Errorf("load balancer %q: ciupgrade %v (set: %v); want 0 on an appliance and nothing on a server", tc.lb, upgrade, set)
 		}
 	}
 }

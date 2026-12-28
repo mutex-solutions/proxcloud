@@ -14,6 +14,24 @@ apt-get -y -qq install $PACKAGES
 # owner can still enable them. On an appliance the portal starts and enables both when it loads its first
 # configuration. An upgrade of a package leaves a unit that is switched off as it is.
 systemctl disable --now haproxy.service keepalived.service
+# An appliance must have HAProxy up after a boot, under every portal. A portal from v0.20.0 enables the unit when it
+# loads a configuration; an older one only starts it, and a HAProxy that is started and switched off is down after
+# the appliance's next boot. So the image starts it at boot, where the portal's backup of a configuration exists:
+# every portal's apply writes that file before it moves a configuration in, and no server of a customer has it.
+# There the unit is skipped (its condition is not met; that is no failure) and HAProxy stays off.
+tee /etc/systemd/system/proxcloud-lb-haproxy.service >/dev/null <<'UNIT'
+[Unit]
+Description=HAProxy of a ProxCloud load balancer appliance, started at boot
+ConditionPathExists=/etc/haproxy/haproxy.cfg.old
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --no-block start haproxy.service
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl enable proxcloud-lb-haproxy.service
 # Admission. This runs under `sh -eu`: an image that is only half prepared never becomes a template. On such an
 # image the portal would fall back to the slow install on every appliance, and nobody would see why.
 for package in $PACKAGES; do

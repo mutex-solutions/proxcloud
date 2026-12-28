@@ -125,6 +125,22 @@ class TemplateChoiceTests(unittest.TestCase):
                 self.assertEqual(pick(withdrawn, *other), 9203)  # as before: a stage that runs again does not stop here
 
 
+class SandboxEntryBootTests(unittest.TestCase):
+    """The sandbox entry is a load balancer appliance: its image carries HAProxy, and its first boot fetches no packages."""
+
+    def test_no_package_upgrade_at_the_first_boot(self):
+        task = next(t for play in DataLoader().load_from_file(str(PLAYBOOKS / "56-sandbox-edge.yml")) for t in play.get("tasks", [])
+                    if t["name"] == "Create the VM")
+        self.assertEqual(task["vars"]["vm"]["extra"]["ciupgrade"], 0)  # Proxmox's default is on.
+        # clone-vm.yml sends `extra` with the rest of the configuration, before the first start, and only to a new VM.
+        tasks = DataLoader().load_from_file(str(PLAYBOOKS / "tasks/clone-vm.yml"))
+        names = [t["name"] for t in tasks]
+        configure = tasks[names.index("Configure the VM")]
+        self.assertLess(names.index("Configure the VM"), names.index("Start the VM"))
+        self.assertEqual(configure["when"], "pc_vm_config.json.data.ciuser is not defined")
+        self.assertIn("combine(vm.extra | default({}))", configure["block"][0]["ansible.builtin.uri"]["body"])
+
+
 class UpdateCheckNoticeTests(unittest.TestCase):
     def test_said_once_before_the_first_start_and_only_where_the_portal_will_ask(self):
         tasks = DataLoader().load_from_file(str(PLAYBOOKS / "40-mgmt-platform.yml"))[0]["tasks"]
