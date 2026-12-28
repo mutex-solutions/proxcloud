@@ -4,7 +4,7 @@ Status snapshot: **2026-12-27**. The current stable release is `v0.18.1` (`cf407
 Only the services gateway pin changed from `v0.18.0`. The branch keeps the patch BOM and carries `0.18.2-dev`
 with the same pins. Read the [upgrade notes](releases/v0.18.1.md#upgrade) before installing again after a Remove:
 earlier charges can still run.
-The `0.19.0-dev` BOM on `main` pins services gateway 0.5.1, registry 0.2.0 and sandbox 0.3.0. The published charts
+The `0.20.0-dev` BOM on `main` pins services gateway 0.5.1, registry 0.2.0 and sandbox 0.3.0. The published charts
 were compared with the installed versions using Helm. That does not verify a [live upgrade](managed-services.md#what-stops-and-for-how-long).
 This is an evidence summary, not a release announcement or a production SLA.
 `v0.4.0-rc.1` (tag 2026-11-11) was published as a non-latest prerelease, `v0.4.0` (tag 2026-11-12)

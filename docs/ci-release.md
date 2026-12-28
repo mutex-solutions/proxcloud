@@ -840,7 +840,7 @@ The `0.18.1` BOM moves only `proxcloud-services-gateway`, to `0.4.2` (`upgradeFr
 The tag `proxcloud-services-gateway-v0.4.2` at `6fa5adee` published it. It retries an unanswered object read once and takes
 the newer build of HAProxy 3.2.29, so `deploy/platform/upstream-holds.json` no longer needs the hold for that image.
 
-On `main` (`0.19.0-dev`), `tenantCharts.kubernetes` pins `proxmox-kamaji-cluster` `0.3.3` for new customer clusters and a new
+On `main` (`0.20.0-dev`), `tenantCharts.kubernetes` pins `proxmox-kamaji-cluster` `0.3.3` for new customer clusters and a new
 `pc-sandbox`. `pc-platform` stays on `0.2.1`. `capi`, `capi-tenant` and `platform` pin `proxcloud-platform` `0.1.10`
 (`upgradeFrom` `0.1.2` to `0.1.5` and `0.1.9`). Both charts and `proxcloud-capmox` `v0.9.2-pc.5` were published from #1421.
 `images.clusterctl` pins the digest published from `proxcloud-clusterctl-v1.14.4-5`. Its Proxmox manifest names that same
@@ -1504,7 +1504,8 @@ with that BOM, and the pull request after the cut set the BOM on `main` to `0.16
 from `main` at `37d2f5ec` with that BOM, and `main` moved to `0.17.0-dev` after the release `v0.16.1`. `release/v0.17`
 was cut from `main` at `f664a70b` with that BOM, and the pull request after the cut set the BOM on `main` to
 `0.18.0-dev`. `release/v0.18` was cut from `main` at `f73983b2` with that BOM, and the pull request after that cut set `main` to
-`0.19.0-dev`, so `main` cannot be tagged until the next release commit drops `-dev`. The release branch `release/v0.14`, cut at
+`0.19.0-dev`. `release/v0.19` was cut from `main` at `3f188996` with that BOM, and the pull request after that cut set `main` to
+`0.20.0-dev`, so `main` cannot be tagged until the next release commit drops `-dev`. The release branch `release/v0.14`, cut at
 the tag `v0.14.0`, was set to `0.14.1-dev` with the same kept BOM (#702), so it could not be tagged
 either: the commit of the candidate `v0.14.1-rc.1` sets its release to `0.14.1-rc.1` (checked on
 2026-12-05 on that commit: `--release` prints `all pins match`, on the BOM and on the thirty-two
