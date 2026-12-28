@@ -17,7 +17,10 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
-var ErrSeedCleanupPending = errors.New("seed cleanup pending")
+var (
+	ErrSeedCleanupPending   = errors.New("seed cleanup pending")
+	errSeedOperationPending = fmt.Errorf("%w: unfinished seed operation requires reconciliation", ErrSeedCleanupPending)
+)
 
 // SeedArtifact contains identity and cleanup evidence, never seed payloads or credentials.
 // Upload and attachment evidence is recorded once, never inferred from a cleanup scan.
@@ -61,63 +64,89 @@ func NewSeedArtifactRepo(db *pgdoc.DB) *SeedArtifactRepo {
 }
 
 type seedLockKey struct{}
+type seedSweepLockKey struct{}
+
+// TryCleanup skips a busy provider. The callback can check references and
+// update cleanup evidence on the lock session without a durable claim.
+func (r *SeedArtifactRepo) TryCleanup(ctx context.Context, service string, fn func(context.Context) error) error {
+	return r.db.WithTryAdvisoryLock(ctx, "pve-seed:"+service, func(ctx context.Context) error {
+		var old pgdoc.M
+		found, err := r.operations.Get(ctx, service, &old)
+		if err != nil {
+			return err
+		}
+		if found {
+			return errSeedOperationPending
+		}
+		return fn(context.WithValue(ctx, seedSweepLockKey{}, service))
+	})
+}
 
 func (r *SeedArtifactRepo) Locked(ctx context.Context, service string, fn func(context.Context) error) error {
 	if ctx.Value(seedLockKey{}) == service {
 		return fn(ctx)
 	}
+	if ctx.Value(seedSweepLockKey{}) == service {
+		return r.withClaim(ctx, service, fn)
+	}
 	if err := r.operations.Ensure(ctx); err != nil {
 		return err
 	}
 	_, err := r.db.WithAdvisoryLock(ctx, "pve-seed:"+service, false, func() error {
-		// A session lock can disappear with its connection while PVE work is
-		// still running. A non-expiring durable claim prevents a new holder
-		// entering until this exact callback ends or an operator reconciles it.
-		claim, err := seedRandomID()
-		if err != nil {
-			return err
-		}
-		err = r.db.WithTx(ctx, func(ctx context.Context) error {
-			if err := r.db.LockXact(ctx, "pve-seed-claim:"+service); err != nil {
-				return err
-			}
-			var old pgdoc.M
-			found, err := r.operations.Get(ctx, service, &old)
-			if err != nil {
-				return err
-			}
-			if found {
-				return fmt.Errorf("%w: unfinished seed operation requires reconciliation", ErrSeedCleanupPending)
-			}
-			return r.operations.Upsert(ctx, service, pgdoc.M{"claim": claim, "serviceId": service, "startedAt": time.Now().UTC(), "state": "running-or-reconciliation-required"})
-		})
-		if err != nil {
-			return err
-		}
-		result := fn(context.WithValue(ctx, seedLockKey{}, service))
-		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		err = r.db.WithTx(cleanup, func(ctx context.Context) error {
-			if err := r.db.LockXact(ctx, "pve-seed-claim:"+service); err != nil {
-				return err
-			}
-			var row pgdoc.M
-			found, err := r.operations.Get(ctx, service, &row)
-			if err != nil {
-				return err
-			}
-			if !found || row["claim"] != claim {
-				return fmt.Errorf("seed operation claim changed")
-			}
-			_, err = r.operations.DeleteByID(ctx, service)
-			return err
-		})
-		if err != nil {
-			return fmt.Errorf("%w: seed operation completion requires reconciliation", ErrSeedCleanupPending)
-		}
-		return result
+		return r.withClaim(ctx, service, fn)
 	})
 	return err
+}
+
+func (r *SeedArtifactRepo) withClaim(ctx context.Context, service string, fn func(context.Context) error) error {
+	// A session lock can disappear with its connection while PVE work is
+	// still running. A non-expiring durable claim prevents a new holder
+	// entering until this exact callback ends or an operator reconciles it.
+	claim, err := seedRandomID()
+	if err != nil {
+		return err
+	}
+	err = r.db.WithTx(ctx, func(ctx context.Context) error {
+		if err := r.db.LockXact(ctx, "pve-seed-claim:"+service); err != nil {
+			return err
+		}
+		var old pgdoc.M
+		found, err := r.operations.Get(ctx, service, &old)
+		if err != nil {
+			return err
+		}
+		if found {
+			return errSeedOperationPending
+		}
+		return r.operations.Upsert(ctx, service, pgdoc.M{"claim": claim, "serviceId": service, "startedAt": time.Now().UTC(), "state": "running-or-reconciliation-required"})
+	})
+	if err != nil {
+		return err
+	}
+	// The committed claim now fences the callback. Keep recording its progress
+	// through the pool even if the advisory-lock session dies.
+	result := fn(context.WithValue(pgdoc.WithoutAdvisoryLockSession(ctx), seedLockKey{}, service))
+	cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err = r.db.WithTx(cleanup, func(ctx context.Context) error {
+		if err := r.db.LockXact(ctx, "pve-seed-claim:"+service); err != nil {
+			return err
+		}
+		var row pgdoc.M
+		found, err := r.operations.Get(ctx, service, &row)
+		if err != nil {
+			return err
+		}
+		if !found || row["claim"] != claim {
+			return fmt.Errorf("seed operation claim changed")
+		}
+		_, err = r.operations.DeleteByID(ctx, service)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("%w: seed operation completion requires reconciliation", ErrSeedCleanupPending)
+	}
+	return result
 }
 
 func seedRandomID() (string, error) {

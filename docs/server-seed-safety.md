@@ -50,11 +50,15 @@ Every delete or empty-CD fallback goes through one gate:
    the CD with an empty one instead. An unexpected denial stops the pass. The next pass checks permissions
    and references again. Sync removes or empties at most four CDs per provider per pass and logs each result.
 
-The PostgreSQL connection-level advisory lock plus non-expiring `pveSeedOperation` claim serialize this
-provider's seed writers and cleanup across replicas, with progress committed independently. The durable
-claim prevents a second holder entering if the advisory-lock connection dies while PVE work continues.
-A crashed callback/failed claim release blocks later operations until operator task reconciliation; no
-lease expiry guesses safety. Any unknown seed task also blocks other artifacts/generations of that VMID.
+The PostgreSQL advisory lock serializes this provider's seed writers and cleanup across replicas.
+Scheduled cleanup looks for candidates without a lock. If it finds any, it tries the lock once and
+skips a busy provider until the next pass. Under the lock it checks ownership and references again.
+The scheduled pass writes a non-expiring `pveSeedOperation` claim only while it removes or empties
+CDs and records the results, not while it scans or records evidence before removal. If the lock
+connection dies before the claim commits, the pass stops. After commit, the claim prevents a second
+holder entering, and cleanup can still record completed removals and remove their source rows.
+A crashed writer or failed claim release blocks later operations until operator task reconciliation;
+no lease expiry guesses safety. Any unknown seed task also blocks other artifacts/generations of that VMID.
 Backup and restore commit a `pveSeedRecoveryPin` under this lock **before dispatch**. A pin retains all
 seed generations for that VMID on that provider, including after DELETE_BACKUP or VMID reuse. Other VMs'
 CDs are still checked against every live guest and snapshot. Do not share a seed CD between VMs: an archive

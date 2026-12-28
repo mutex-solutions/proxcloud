@@ -252,7 +252,7 @@ func (h *Handler) pveSeedStep(ps *pve.Service, es *externalservice.ExternalServi
 			return h.pveWriteSeed(ctx, ps, es, s, strings.TrimRight(base, "/"))
 		})
 		if errors.Is(err, pve.ErrOtherVM) && s.ID != "" {
-			h.pveDropSeeds(ctx, ps, []ServerSeed{*s}) // stored before its VM went: it must not pass for the other server's
+			h.pveDropSeeds(ctx, ps, []ServerSeed{*s}, false) // stored before its VM went: it must not pass for the other server's
 		}
 		return err
 	}
@@ -396,7 +396,7 @@ func (h *Handler) pveReleaseSeed(ctx context.Context, ps *pve.Service, serviceID
 	var rows []ServerSeed
 	err := h.seeds.col.Find(ctx, pgdoc.M{"serviceId": serviceID, "serverId": serverID, "createdAt": pgdoc.M{"$lt": before}}, &rows)
 	if err == nil {
-		h.pveDropSeeds(ctx, ps, rows)
+		h.pveDropSeeds(ctx, ps, rows, false)
 	} else {
 		slog.Error("release seed", "server", serverID, "err", err)
 	}
@@ -418,60 +418,18 @@ func (h *Handler) DropStaleSeeds(ctx context.Context, ps *pve.Service, es *exter
 		return nil
 	}
 	ps.SeedArtifacts = h.seeds.artifacts
-	// Check sources under the writer lock too. No inventory read needed to
-	// retire a source should be left until after the first CD is removed.
-	return ps.SeedArtifacts.Locked(ctx, es.ID, func(ctx context.Context) error {
-		var rows []ServerSeed
-		if err := h.seeds.col.Find(ctx, pgdoc.M{"serviceId": es.ID}, &rows); err != nil {
-			return err
-		}
-		var active []string
-		for _, s := range rows {
-			if !s.Retired && s.Mode == seedModeISO && s.ISO != "" {
-				active = append(active, s.ISO)
-			}
-		}
-		artifacts, err := ps.SeedArtifacts.Pending(ctx, es.ID, active...)
+	// Discovery does not hold up writers. Use only the fresh plan under the
+	// same advisory lock as writers; a busy provider can wait a sync cycle.
+	candidates, stale, _, err := h.staleSeedPlan(ctx, ps, es.ID)
+	if err != nil || len(candidates)+len(stale) == 0 {
+		return err
+	}
+	return ps.SeedArtifacts.TryCleanup(ctx, es.ID, func(ctx context.Context) error {
+		candidates, stale, checkUUID, err := h.staleSeedPlan(ctx, ps, es.ID)
 		if err != nil {
 			return err
 		}
-		byVolume := make(map[string]*pve.SeedArtifact, len(artifacts))
-		for i := range artifacts {
-			byVolume[artifacts[i].Volume] = &artifacts[i]
-		}
-		now := time.Now().UTC()
-		var stale, checkUUID []ServerSeed
-		for _, s := range rows {
-			if s.Retired {
-				stale = append(stale, s)
-				continue
-			}
-			if !staleSeed(&s, nil, now) { // still in the create grace
-				continue
-			}
-			row, err := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, s.ServerID)
-			if err != nil {
-				return err
-			}
-			a := byVolume[s.ISO]
-			if s.Mode == seedModeISO && a != nil && a.SeedID == s.ID && a.ServerID == s.ServerID && a.ProjectID == s.ProjectID && a.InstanceID == s.InstanceID && a.StandaloneCandidate(row) {
-				checkUUID = append(checkUUID, s)
-				continue
-			}
-			// URL and legacy sources still require the separate reader and an unused number.
-			if ps.SeedReader == nil || !staleSeed(&s, row, now) {
-				continue
-			}
-			exists, err := ps.SeedReader.SeedVMExists(ctx, s.ServerID)
-			if err != nil {
-				return err
-			}
-			if !exists {
-				stale = append(stale, s)
-			}
-		}
-		candidates := seedCleanupCandidates(artifacts, rows, append(stale, checkUUID...))
-		err = ps.SweepSeedVolumes(ctx, candidates, func(a *pve.SeedArtifact) error {
+		return ps.SweepSeedVolumes(ctx, candidates, func(a *pve.SeedArtifact) error {
 			// A later read or removal can fail. Stop offering this source for
 			// rebuild as soon as its own scan succeeds, without touching ciphertext.
 			for _, s := range checkUUID {
@@ -485,13 +443,62 @@ func (h *Handler) DropStaleSeeds(ctx context.Context, ps *pve.Service, es *exter
 				break
 			}
 			return nil
+		}, func(ctx context.Context) {
+			h.pveDropSeeds(ctx, ps, stale, true)
 		})
-		if err != nil {
-			return err
-		}
-		h.pveDropSeeds(ctx, ps, stale, false)
-		return nil
 	})
+}
+
+func (h *Handler) staleSeedPlan(ctx context.Context, ps *pve.Service, serviceID string) (candidates []pve.SeedArtifact, stale, checkUUID []ServerSeed, err error) {
+	var rows []ServerSeed
+	if err := h.seeds.col.Find(ctx, pgdoc.M{"serviceId": serviceID}, &rows); err != nil {
+		return nil, nil, nil, err
+	}
+	var active []string
+	for _, s := range rows {
+		if !s.Retired && s.Mode == seedModeISO && s.ISO != "" {
+			active = append(active, s.ISO)
+		}
+	}
+	artifacts, err := ps.SeedArtifacts.Pending(ctx, serviceID, active...)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	byVolume := make(map[string]*pve.SeedArtifact, len(artifacts))
+	for i := range artifacts {
+		byVolume[artifacts[i].Volume] = &artifacts[i]
+	}
+	now := time.Now().UTC()
+	for _, s := range rows {
+		if s.Retired {
+			stale = append(stale, s)
+			continue
+		}
+		if !staleSeed(&s, nil, now) { // still in the create grace
+			continue
+		}
+		row, err := h.cloud.FindByServiceIDAndExternalID(ctx, serviceID, s.ServerID)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		a := byVolume[s.ISO]
+		if s.Mode == seedModeISO && a != nil && a.SeedID == s.ID && a.ServerID == s.ServerID && a.ProjectID == s.ProjectID && a.InstanceID == s.InstanceID && a.StandaloneCandidate(row) {
+			checkUUID = append(checkUUID, s)
+			continue
+		}
+		// URL and legacy sources still require the separate reader and an unused number.
+		if ps.SeedReader == nil || !staleSeed(&s, row, now) {
+			continue
+		}
+		exists, err := ps.SeedReader.SeedVMExists(ctx, s.ServerID)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if !exists {
+			stale = append(stale, s)
+		}
+	}
+	return seedCleanupCandidates(artifacts, rows, append(stale, checkUUID...)), stale, checkUUID, nil
 }
 
 // seedCleanupCandidates leaves out the artifact a server the portal still has is seeded from: the current CD of a seed
@@ -526,14 +533,14 @@ func (h *Handler) pveReleaseProjectSeeds(ctx context.Context, ps *pve.Service, s
 	if err := h.seeds.col.Find(ctx, pgdoc.M{"serviceId": serviceID, "projectId": projectID}, &rows); err != nil {
 		return err
 	}
-	h.pveDropSeeds(ctx, ps, rows)
+	h.pveDropSeeds(ctx, ps, rows, false)
 	return nil
 }
 
-func (h *Handler) pveDropSeeds(ctx context.Context, ps *pve.Service, rows []ServerSeed, explicit ...bool) {
+func (h *Handler) pveDropSeeds(ctx context.Context, ps *pve.Service, rows []ServerSeed, syncing bool) {
 	ps.SeedArtifacts = h.seeds.artifacts
 	for _, seed := range rows {
-		err := h.seeds.artifacts.Locked(ctx, ps.ServiceID, func(ctx context.Context) error {
+		drop := func(ctx context.Context) error {
 			// Re-read under the same lock as writers: never retire a seed that a
 			// concurrent rebuild/reseed replaced since this candidate was listed.
 			var s ServerSeed
@@ -544,11 +551,12 @@ func (h *Handler) pveDropSeeds(ctx context.Context, ps *pve.Service, rows []Serv
 			if s.InstanceID != seed.InstanceID || s.ISO != seed.ISO {
 				return nil
 			}
-			syncing := len(explicit) > 0 && !explicit[0]
 			// Preserve ciphertext verbatim. Calling put here would encrypt an
 			// already encrypted source, making an eventual recovery unreadable.
-			if _, err := h.seeds.col.SetByID(ctx, s.ID, pgdoc.M{"retired": true}, nil); err != nil {
-				return err
+			if !s.Retired {
+				if _, err := h.seeds.col.SetByID(ctx, s.ID, pgdoc.M{"retired": true}, nil); err != nil {
+					return err
+				}
 			}
 			artifacts, err := h.seeds.artifacts.ForSeed(ctx, ps.ServiceID, s.ID)
 			if err != nil {
@@ -578,7 +586,13 @@ func (h *Handler) pveDropSeeds(ctx context.Context, ps *pve.Service, rows []Serv
 			}
 			_, err = h.seeds.col.DeleteByID(ctx, s.ID)
 			return err
-		})
+		}
+		var err error
+		if syncing {
+			err = drop(ctx) // the scheduled pass holds the lock, or the claim after a removal
+		} else {
+			err = h.seeds.artifacts.Locked(ctx, ps.ServiceID, drop)
+		}
 		if err != nil {
 			slog.Warn("seed cleanup pending; encrypted source retained", "server", seed.ServerID, "reason", err)
 		}

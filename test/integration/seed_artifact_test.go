@@ -31,6 +31,7 @@ type standaloneSeeds struct {
 	reused, replaced, replaceOnDenial bool
 	denyDelete, templateOnly, noWrite bool
 	missingAudit                      bool
+	onVMList, onISORead, onDelete     func(context.Context)
 }
 
 func artifactPVE(t *testing.T, db *pgdoc.DB, site *standaloneSeeds) (*pve.Service, *atomic.Int32, *atomic.Int32, func()) {
@@ -72,6 +73,9 @@ func artifactPVE(t *testing.T, db *pgdoc.DB, site *standaloneSeeds) (*pve.Servic
 		reply(w, r.URL.Query().Get("vmid"))
 	})
 	mux.HandleFunc("/api2/json/cluster/resources", func(w http.ResponseWriter, r *http.Request) {
+		if site != nil && site.onVMList != nil {
+			site.onVMList(r.Context())
+		}
 		if site != nil && site.reused {
 			reply(w, []pve.ClusterResource{{VMID: 100, Node: "n1", Type: "qemu"}})
 			return
@@ -108,6 +112,9 @@ func artifactPVE(t *testing.T, db *pgdoc.DB, site *standaloneSeeds) (*pve.Servic
 		}
 		size := int64(65536)
 		if site != nil {
+			if site.onISORead != nil {
+				site.onISORead(r.Context())
+			}
 			if site.reads.Add(1) == site.failRead {
 				http.Error(w, "unavailable", http.StatusServiceUnavailable)
 				return
@@ -125,6 +132,9 @@ func artifactPVE(t *testing.T, db *pgdoc.DB, site *standaloneSeeds) (*pve.Servic
 	mux.HandleFunc("/api2/json/nodes/n1/storage/iso/content/", func(w http.ResponseWriter, r *http.Request) {
 		deletes.Add(1)
 		if site != nil {
+			if site.onDelete != nil {
+				site.onDelete(r.Context())
+			}
 			if r.Method != http.MethodDelete || !strings.HasPrefix(r.URL.Path, "/api2/json/nodes/n1/storage/iso/content/iso/pcseed-v1-") {
 				t.Errorf("unexpected seed removal: %s %s", r.Method, r.URL.Path)
 			}
@@ -201,6 +211,170 @@ func TestSeedJournalBeforeUploadAndGuardedFallback(t *testing.T) {
 	var saved pve.SeedArtifact
 	if ok, err := db.C("pveSeedArtifact").Get(ctx, a.ID, &saved); err != nil || !ok || saved.State != "emptied" {
 		t.Fatal("empty stub lost durable status")
+	}
+}
+
+func TestSeedSweepSkipsIdleAndBusyProviders(t *testing.T) {
+	ctx := t.Context()
+	db := freshPG(t)
+	svc, deletes, uploads, done := artifactPVE(t, db, &standaloneSeeds{})
+	defer done()
+	h := project.NewHandler(project.NewService(project.NewRepo(db), nil, nil, nil, nil), nil, nil, nil, nil, nil, cloud.NewRepo(db), nil, nil, nil, "r")
+	h.SetSeeds(project.NewSeedRepo(db, textcrypt.New("test-key")))
+	es := &externalservice.ExternalService{ID: svc.ServiceID}
+
+	t.Run("empty", func(t *testing.T) {
+		// If the pass takes the free lock, the unfinished claim makes it fail.
+		mustInsert(t, db, "pveSeedOperation", pgdoc.M{"_id": svc.ServiceID, "claim": "unfinished"})
+		if err := h.DropStaleSeeds(ctx, svc, es); err != nil {
+			t.Fatalf("empty pass entered the lock callback: %v", err)
+		}
+		if _, err := db.C("pveSeedOperation").DeleteByID(ctx, svc.ServiceID); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	mustInsert(t, db, "pveServerSeed", pgdoc.M{"_id": "source", "serviceId": svc.ServiceID, "mode": "url", "retired": true})
+	t.Run("busy", func(t *testing.T) {
+		if err := svc.SeedArtifacts.Locked(ctx, svc.ServiceID, func(context.Context) error {
+			pass, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			return h.DropStaleSeeds(pass, svc, es)
+		}); err != nil {
+			t.Fatalf("the sweep waited on a busy provider: %v", err)
+		}
+		kept, err := db.C("pveServerSeed").Exists(ctx, pgdoc.M{"_id": "source"})
+		if err != nil || !kept || deletes.Load() != 0 || uploads.Load() != 0 {
+			t.Fatalf("busy sweep changed a seed: retained=%v, err=%v", kept, err)
+		}
+	})
+	t.Run("unfinished writer", func(t *testing.T) {
+		mustInsert(t, db, "pveSeedOperation", pgdoc.M{"_id": svc.ServiceID, "claim": "unfinished"})
+		if err := h.DropStaleSeeds(ctx, svc, es); !errors.Is(err, pve.ErrSeedCleanupPending) {
+			t.Fatalf("the sweep ignored an unfinished writer: %v", err)
+		}
+	})
+}
+
+func TestSeedSweepRefreshesOwnershipUnderLock(t *testing.T) {
+	ctx := t.Context()
+	db := freshPG(t)
+	repo := cloud.NewRepo(db)
+	var reads atomic.Int32
+	site := &standaloneSeeds{onVMList: func(ctx context.Context) {
+		if reads.Add(1) != 1 {
+			return
+		}
+		acquired, err := db.WithAdvisoryLock(ctx, "pve-seed:svc", true, func() error {
+			// The inventory listed this source as a candidate before the VM row arrived.
+			_, err := repo.Insert(ctx, &cloud.CloudResource{ServiceID: "svc", ProjectID: "p", Type: cloud.TypeServer, ExternalID: "100"})
+			return err
+		})
+		if err != nil || !acquired {
+			t.Errorf("candidate discovery held the writer lock: %v", err)
+		}
+	}}
+	svc, _, _, done := artifactPVE(t, db, site)
+	defer done()
+	h := project.NewHandler(project.NewService(project.NewRepo(db), nil, nil, nil, nil), nil, nil, nil, nil, nil, repo, nil, nil, nil, "r")
+	h.SetSeeds(project.NewSeedRepo(db, textcrypt.New("test-key")))
+	mustInsert(t, db, "pveServerSeed", pgdoc.M{"_id": "source", "serviceId": svc.ServiceID, "projectId": "p", "serverId": "100", "mode": "url"})
+	if err := h.DropStaleSeeds(ctx, svc, &externalservice.ExternalService{ID: svc.ServiceID}); err != nil {
+		t.Fatal(err)
+	}
+	var source project.ServerSeed
+	if found, err := db.C("pveServerSeed").Get(ctx, "source", &source); err != nil || !found || source.Retired || reads.Load() != 1 {
+		t.Fatalf("the old inventory plan was used: found=%v, retired=%v, reads=%d, err=%v", found, source.Retired, reads.Load(), err)
+	}
+}
+
+func TestSeedSweepFencesOnlyRemoval(t *testing.T) {
+	for _, name := range []string{"delete", "lost lock", "lock lost before claim", "lock lost during delete"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			db := freshPG(t)
+			ops := db.C("pveSeedOperation")
+			dropLock := func(ctx context.Context) {
+				var terminated bool
+				err := db.Pool.QueryRow(ctx, `SELECT pg_terminate_backend(pid, 5000) FROM pg_locks WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND locktype='advisory' AND granted`).Scan(&terminated)
+				if err != nil || !terminated {
+					t.Errorf("could not drop the lock session: terminated=%v, err=%v", terminated, err)
+				}
+			}
+			site := &standaloneSeeds{}
+			site.onISORead = func(ctx context.Context) {
+				acquired, err := db.WithAdvisoryLock(ctx, "pve-seed:svc", true, func() error { return nil })
+				if err != nil || acquired {
+					t.Errorf("reference check did not hold the writer lock: %v", err)
+				}
+				if found, err := ops.Exists(ctx, pgdoc.M{"_id": "svc"}); err != nil || found {
+					t.Errorf("reference check wrote a durable claim: found=%v, err=%v", found, err)
+				}
+				// The third ISO read is in the final scan, immediately before the claim.
+				if name == "lost lock" || (name == "lock lost before claim" && site.reads.Load() == 2) {
+					dropLock(ctx)
+				}
+			}
+			site.onDelete = func(ctx context.Context) {
+				if found, err := ops.Exists(ctx, pgdoc.M{"_id": "svc"}); err != nil || !found || site.reads.Load() != 3 {
+					t.Errorf("DELETE without a durable claim or fresh checks: claim=%v, reads=%d, err=%v", found, site.reads.Load(), err)
+				}
+				if name == "lock lost during delete" {
+					dropLock(ctx)
+				}
+			}
+			svc, deletes, _, done := artifactPVE(t, db, site)
+			defer done()
+			h := project.NewHandler(project.NewService(project.NewRepo(db), nil, nil, nil, nil), nil, nil, nil, nil, nil, cloud.NewRepo(db), nil, nil, nil, "r")
+			h.SetSeeds(project.NewSeedRepo(db, textcrypt.New("test-key")))
+			es := &externalservice.ExternalService{ID: svc.ServiceID}
+			a, err := svc.SeedArtifacts.Prepare(ctx, svc.C, pve.SeedArtifact{ServiceID: svc.ServiceID, Node: "n1", ServerID: "100", SeedID: "source", ProjectID: "p", VMUUID: "142a9407-bb39-4159-b3a1-da7c0c01a100"}, "iso")
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustInsert(t, db, "pveServerSeed", pgdoc.M{"_id": "source", "serviceId": svc.ServiceID, "projectId": "p", "serverId": "100", "mode": "iso", "iso": a.Volume})
+			artifacts := db.C("pveSeedArtifact")
+			if _, err := artifacts.SetByID(ctx, a.ID, pgdoc.M{"isoSize": 65536, "isoCTime": 1000}, nil); err != nil {
+				t.Fatal(err)
+			}
+			err = h.DropStaleSeeds(ctx, svc, es)
+			if name == "lost lock" {
+				var source project.ServerSeed
+				found, readErr := db.C("pveServerSeed").Get(ctx, "source", &source)
+				if err == nil || readErr != nil || !found || source.Retired || deletes.Load() != 0 {
+					t.Fatalf("sweep did not stop after lock loss: err=%v, found=%v, retired=%v, read err=%v", err, found, source.Retired, readErr)
+				}
+				return
+			}
+			var first pve.SeedArtifact
+			if found, readErr := artifacts.Get(ctx, a.ID, &first); err != nil || readErr != nil || !found || first.NoRefsAt == nil || deletes.Load() != 0 {
+				t.Fatalf("first check did not start grace without deletion: found=%v, err=%v, read err=%v", found, err, readErr)
+			}
+			old := time.Now().Add(-48 * time.Hour)
+			if _, err := artifacts.SetByID(ctx, a.ID, pgdoc.M{"createdAt": old, "noRefsAt": old.Add(time.Hour)}, nil); err != nil {
+				t.Fatal(err)
+			}
+			err = h.DropStaleSeeds(ctx, svc, es)
+			if name == "lock lost before claim" {
+				if err == nil || deletes.Load() != 0 || site.reads.Load() != 3 {
+					t.Fatalf("sweep did not stop at the claim: deletes=%d, reads=%d, err=%v", deletes.Load(), site.reads.Load(), err)
+				}
+				return
+			}
+			if err != nil || deletes.Load() != 1 {
+				t.Errorf("ready seed was not removed: deletes=%d, err=%v", deletes.Load(), err)
+			}
+			var saved pve.SeedArtifact
+			if found, err := artifacts.Get(ctx, a.ID, &saved); err != nil || !found || saved.State != "deleted" {
+				t.Errorf("deletion was not recorded: found=%v, state=%q, err=%v", found, saved.State, err)
+			}
+			if found, err := db.C("pveServerSeed").Exists(ctx, pgdoc.M{"_id": "source"}); err != nil || found {
+				t.Errorf("source was not removed: found=%v, err=%v", found, err)
+			}
+			if found, err := ops.Exists(ctx, pgdoc.M{"_id": "svc"}); err != nil || found {
+				t.Errorf("operation claim was not released: found=%v, err=%v", found, err)
+			}
+		})
 	}
 }
 

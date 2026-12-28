@@ -606,17 +606,18 @@ func (s *Service) seedUploadVMGone(ctx context.Context, a *SeedArtifact, vmid in
 // DeleteSeedVolume requests cleanup of one CD. A pending result keeps the
 // encrypted source for a later attempt. Only the journal chooses the node.
 func (s *Service) DeleteSeedVolume(ctx context.Context, node, volid string) error {
-	return s.SweepSeedVolumes(ctx, []SeedArtifact{{Volume: volid}}, nil)
+	return s.SweepSeedVolumes(ctx, []SeedArtifact{{Volume: volid}}, nil, nil)
 }
 
 // SweepSeedVolumes retires each proven-absent source under the seed lock, even
-// during grace and even if another CD later stops the pass. Direct cleanup
-// requests have no source to retire here and report pending work to the caller.
-func (s *Service) SweepSeedVolumes(ctx context.Context, candidates []SeedArtifact, retire func(*SeedArtifact) error) error {
+// during grace and even if another CD later stops the pass. On success finish
+// runs under the same fence as removal, or under the lock if there was no removal.
+// Direct cleanup requests have no source to retire and report pending work.
+func (s *Service) SweepSeedVolumes(ctx context.Context, candidates []SeedArtifact, retire func(*SeedArtifact) error, finish func(context.Context)) error {
 	if s.SeedArtifacts == nil {
 		return fmt.Errorf("%w: seed artifact journal is unavailable", ErrSeedCleanupPending)
 	}
-	return s.SeedArtifacts.Locked(ctx, s.ServiceID, func(ctx context.Context) error {
+	sweep := func(ctx context.Context) error {
 		type removal struct {
 			artifact *SeedArtifact
 			empty    bool
@@ -663,13 +664,27 @@ func (s *Service) SweepSeedVolumes(ctx context.Context, candidates []SeedArtifac
 				return err
 			}
 		}
-		for _, r := range ready {
-			if err := s.removeSeedVolume(ctx, r.artifact, r.empty); err != nil {
-				return err
+		removeAndFinish := func(ctx context.Context) error {
+			for _, r := range ready {
+				if err := s.removeSeedVolume(ctx, r.artifact, r.empty); err != nil {
+					return err
+				}
 			}
+			if finish != nil {
+				finish(ctx)
+			}
+			return nil
 		}
-		return nil
-	})
+		if len(ready) == 0 {
+			return removeAndFinish(ctx)
+		}
+		// Only the PVE work and its final writes need the durable claim.
+		return s.SeedArtifacts.Locked(ctx, s.ServiceID, removeAndFinish)
+	}
+	if ctx.Value(seedSweepLockKey{}) == s.ServiceID {
+		return sweep(ctx)
+	}
+	return s.SeedArtifacts.Locked(ctx, s.ServiceID, sweep)
 }
 
 func (s *Service) checkSeedReferences(ctx context.Context, a *SeedArtifact) error {

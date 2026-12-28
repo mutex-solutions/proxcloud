@@ -185,7 +185,16 @@ func (d *DB) WithTx(ctx context.Context, fn func(ctx context.Context) error) err
 		}
 		return fn(ctx)
 	}
-	return pgx.BeginFunc(ctx, d.Pool, func(tx pgx.Tx) error {
+	var conn interface {
+		Begin(context.Context) (pgx.Tx, error)
+	} = d.Pool
+	if lock, ok := ctx.Value(lockSessionKey{}).(lockedSession); ok {
+		if lock.db != d {
+			return errLockSessionOwner
+		}
+		conn = lock.session
+	}
+	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		tctx := context.WithValue(ctx, txKey{}, tx)
 		return fn(context.WithValue(tctx, txOwnerKey{}, d))
 	})
@@ -209,8 +218,36 @@ func (d *DB) WithAdvisoryLock(ctx context.Context, key string, try bool, fn func
 // it fails once the session, and with it the lock, is gone: a write made through it is made only while the lock is held.
 // It is the caller's alone until fn returns (not safe for concurrent use).
 type LockSession interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	querier
+	Begin(context.Context) (pgx.Tx, error)
+}
+
+var errLockSessionOwner = errors.New("pgdoc: advisory lock belongs to another database")
+
+type lockSessionKey struct{}
+type lockedSession struct {
+	db      *DB
+	session LockSession
+}
+
+// WithoutAdvisoryLockSession stops routing queries to the lock session without releasing the lock.
+func WithoutAdvisoryLockSession(ctx context.Context) context.Context {
+	return context.WithValue(ctx, lockSessionKey{}, nil)
+}
+
+// WithTryAdvisoryLock runs fn only if the lock is free. Store calls and WithTx
+// on the callback context use its lock session, so they fail if the lock
+// connection is lost. Only acquisition is bounded, not the callback.
+func (d *DB) WithTryAdvisoryLock(ctx context.Context, key string, fn func(context.Context) error) error {
+	if err := RejectInheritedTransaction(ctx); err != nil {
+		return err
+	}
+	wait, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	_, err := d.WithAdvisoryLockSession(wait, key, true, func(s LockSession) error {
+		return fn(context.WithValue(ctx, lockSessionKey{}, lockedSession{d, s}))
+	})
+	return err
 }
 
 // WithAdvisoryLockSession is WithAdvisoryLock handing fn the lock's session (LockSession).
@@ -306,6 +343,12 @@ func (d *DB) q(ctx context.Context) querier {
 			return rejectedQuerier{err: err}
 		}
 		return tx
+	}
+	if lock, ok := ctx.Value(lockSessionKey{}).(lockedSession); ok {
+		if lock.db != d {
+			return rejectedQuerier{err: errLockSessionOwner}
+		}
+		return lock.session
 	}
 	return d.Pool
 }
