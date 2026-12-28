@@ -29,8 +29,11 @@ import (
 //     pushed, also where the image does not have the unit of its own that starts HAProxy at boot (a site's own image
 //     with the packages in it);
 //   - an appliance that a portal before v0.20.0 loaded, whose apply starts HAProxy and leaves the unit switched off,
-//     has HAProxy up after a boot too: the image's unit starts it, because the portal's backup of a configuration is
-//     there. On a customer's server that unit is skipped and has not failed.
+//     has HAProxy up after a boot too: the image's unit starts it, because the configuration is a portal's (it has
+//     the line every portal writes into its defaults). That holds after a change that failed and went back, which
+//     leaves no backup file behind;
+//   - on a customer's server that unit is skipped and has not failed, with the package's configuration and with one
+//     of the customer's own, also where a file haproxy.cfg.old lies beside it.
 func TestLBApplianceOfAPreparedImage(t *testing.T) {
 	script, err := os.ReadFile("../../images/packer/scripts/lb-packages.sh")
 	if err != nil {
@@ -117,17 +120,35 @@ printf 'listens=%s processes=%s' "$(`+lbListening+`)" "$(pgrep -x 'haproxy|keepa
 				t.Fatalf("after the packages' setup scripts ran again: %s, want %s", got, off)
 			}
 
-			step("2 a clone's first boot", 4*time.Minute)
-			boot("at the clone's first boot")
-			if got := units(); got != off {
-				t.Fatalf("at the first boot of a server made from the image: %s, want %s", got, off)
-			}
-			// The image's unit that starts HAProxy at an appliance's boot: enabled, skipped here, and no failure.
+			step("2 a clone's first boot", 5*time.Minute)
+			// The image's unit that starts HAProxy at an appliance's boot: enabled, skipped on a customer's server
+			// (its ExecCondition answered "no"), and no unit of the image's has failed. Other units are left out: a
+			// container has no terminal, and its getty@tty1 is failed after some boots.
 			const bootUnit = "proxcloud-lb-haproxy.service"
-			const skipped = "enabled ConditionResult=no ActiveState=inactive Result=success"
-			if got := g.run(ctx, "printf %s $(systemctl is-enabled "+bootUnit+"); for p in ConditionResult ActiveState Result; do printf ' %s=%s' $p $(systemctl show --value -p $p "+bootUnit+"); done"); got != skipped {
-				t.Fatalf("%s at the first boot of a server made from the image: %s, want %s", bootUnit, got, skipped)
+			const failed = `systemctl --failed --no-legend --plain | awk '$1 ~ /haproxy|keepalived/{print $1}' | tr '\n' ' '`
+			const skipped = "enabled ActiveState=inactive Result=exec-condition failed="
+			customer := func(when string) {
+				t.Helper()
+				boot(when)
+				if got := units(); got != off {
+					t.Fatalf("%s: %s, want %s", when, got, off)
+				}
+				if got := g.run(ctx, "printf %s $(systemctl is-enabled "+bootUnit+"); for p in ActiveState Result; do printf ' %s=%s' $p $(systemctl show --value -p $p "+bootUnit+"); done; printf ' failed=%s' \"$("+failed+")\""); got != skipped {
+					t.Fatalf("%s at %s: %s, want %s", bootUnit, when, got, skipped)
+				}
 			}
+			customer("the first boot of a server made from the image")
+			// The customer keeps a backup beside the package's configuration, under the name a portal's apply uses.
+			g.run(ctx, "cp -p /etc/haproxy/haproxy.cfg /etc/haproxy/haproxy.cfg.old")
+			customer("a boot of a customer's server with a file haproxy.cfg.old")
+			// And writes a configuration of their own, with a portal's words in another place, and leaves HAProxy off.
+			if err := c.CopyToContainer(ctx, []byte("defaults\n\tmode http\n\ttimeout connect 5s\n\ttimeout client 30s\n\ttimeout server 30s\n\nfrontend own\n\tbind 127.0.0.1:8081\n\tdefault_backend own\n\nbackend own\n\tdefault-server inter 3s fall 2 rise 2\n\tserver s1 127.0.0.1:9\n"), "/etc/haproxy/haproxy.cfg", 0o644); err != nil {
+				t.Fatal(err)
+			}
+			g.run(ctx, "haproxy -c -q -f /etc/haproxy/haproxy.cfg")
+			customer("a boot of a customer's server with a configuration of their own and a file haproxy.cfg.old")
+			// From here the guest is an appliance, as cloned from the image.
+			g.run(ctx, "mv /etc/haproxy/haproxy.cfg.old /etc/haproxy/haproxy.cfg")
 			dpkgLog := g.run(ctx, "sha256sum < /var/log/dpkg.log")
 			srv := httptest.NewServer(g)
 			defer srv.Close()
@@ -201,16 +222,46 @@ printf 'listens=%s processes=%s' "$(`+lbListening+`)" "$(pgrep -x 'haproxy|keepa
 			boot("at the appliance's next boot")
 			served("after a boot of an appliance this portal loaded, in an image without "+bootUnit, on)
 
-			step("5 the next boot of an appliance of an older portal", 4*time.Minute)
+			step("5 the next boot of an appliance of an older portal", 5*time.Minute)
 			// A portal before v0.20.0 starts HAProxy and does not enable it: the unit is as the image has it, switched
-			// off, and HAProxy runs. The backup of the configuration is every portal's (cp $F $F.old in haproxyReload).
-			g.run(ctx, "systemctl enable -q "+bootUnit+" && systemctl disable -q haproxy.service && test -s /etc/haproxy/haproxy.cfg.old")
+			// off, and HAProxy runs.
 			const older = "haproxy=disabled/active keepalived=enabled/active"
-			if got := units(); !strings.HasPrefix(got, older+" ") {
-				t.Fatalf("an appliance as a portal before v0.20.0 leaves it: %s, want %s", got, older)
+			asOlder := func() {
+				t.Helper()
+				g.run(ctx, "systemctl disable -q haproxy.service")
+				if got := units(); !strings.HasPrefix(got, older+" ") {
+					t.Fatalf("an appliance as a portal before v0.20.0 leaves it: %s, want %s", got, older)
+				}
 			}
+			g.run(ctx, "systemctl enable -q "+bootUnit)
+			asOlder()
 			boot("at the next boot of an appliance of an older portal")
 			served("after a boot of an appliance that a portal before v0.20.0 loaded", older)
+			if got := g.run(ctx, "systemctl show --value -p Result "+bootUnit+"; "+failed); got != "success" {
+				t.Fatalf("%s on an appliance, and what of the image's failed at its boot: %q, want success and nothing", bootUnit, got)
+			}
+
+			step("6 a change that failed, then a boot", 5*time.Minute)
+			// A listener on a port something else holds: HAProxy's check takes the configuration and its reload does
+			// not. The apply puts the configuration of before back and answers "not applied"; the backup file is gone
+			// with that. The moves are every portal's (cp $F $F.old, mv $F.old $F in haproxyReload); what this portal's
+			// apply does besides, enabling the unit, is taken back, as an older portal leaves it.
+			g.run(ctx, "systemd-run -q --unit=port-taken socat TCP4-LISTEN:81,fork /dev/null && n=0; until ss -Hltn 'sport = :81' | grep -q .; do n=$((n+1)); [ $n -lt 50 ] || exit 1; sleep 0.1; done")
+			refused := pve.RenderHAProxyOn(pve.LBSpec{
+				Listeners: []pve.LBListener{{Port: 80, Pool: "web"}, {Port: 81, Pool: "web"}},
+				Pools: []pve.LBPool{{Name: "web", Protocol: "http", Algorithm: "roundrobin",
+					Members: []pve.LBMember{{ServerID: "101", Port: 8080, Weight: 1, Address: "10.0.0.11"}}}},
+			}, []string{vip})
+			if _, err := ps.PushPairHAProxy(ctx, "n1", 100, refused); err == nil {
+				t.Fatal("a configuration whose port is taken was applied")
+			}
+			if got := g.run(ctx, "sha256sum < /etc/haproxy/haproxy.cfg | cut -c1-64; ls /etc/haproxy/haproxy.cfg.old 2>/dev/null || :"); got != lbSum(config) {
+				t.Fatalf("after a change that failed: the configuration in place and its backup are %q, want the one of before (%s) and no backup", got, lbSum(config))
+			}
+			g.run(ctx, "systemctl stop port-taken")
+			asOlder()
+			boot("at the boot after a change that failed, on an appliance of an older portal")
+			served("after a change that failed and a boot, on an appliance that a portal before v0.20.0 loaded", older)
 		})
 	}
 }

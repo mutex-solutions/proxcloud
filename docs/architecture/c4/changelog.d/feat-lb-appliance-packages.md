@@ -7,8 +7,8 @@
   its reason. No component, container, flow or trust boundary changed: the same clone, the same guest agent calls, the same image setting.
 - Code level, `Service.CreateServer`: a load balancer's appliance is configured with `ciupgrade=0` before its first start, and the
   installer's stage 56 does the same for a new sandbox entry.
-- The image has a unit of its own, `proxcloud-lb-haproxy.service`, that starts HAProxy at boot where `/etc/haproxy/haproxy.cfg.old`
-  exists.
+- The image has a unit of its own, `proxcloud-lb-haproxy.service`, that starts HAProxy at boot where `/etc/haproxy/haproxy.cfg` is a
+  configuration a portal wrote: it has the `default-server` line that the renderer's defaults end in (`haproxyTimeouts`).
 
 **Why**
 - Each appliance installed its packages from the distribution's mirror at first boot: minutes for every new load balancer, and none at

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -85,6 +86,109 @@ func TestPreparedImageCarriesEveryPackage(t *testing.T) {
 	// Switched off, never masked: the product starts and enables a unit, and cannot start a masked one.
 	if !bytes.Contains(script, []byte("\nsystemctl disable --now haproxy.service keepalived.service\n")) || regexp.MustCompile(`(?m)^[^#]*\bmask\b`).Match(script) {
 		t.Error("the image's script must switch haproxy and keepalived off, and mask nothing")
+	}
+}
+
+// bootMark is the line by which the image's unit (proxcloud-lb-haproxy.service) knows at boot that HAProxy's
+// configuration is one a portal wrote. Every release from v0.4.0 to v0.19 wrote it, with two spaces in front, and
+// those portals start HAProxy without enabling it: an image whose unit asks for another line leaves their appliances
+// without HAProxy after a boot. So it is written out here, and neither the renderer nor the unit may move away from it.
+const bootMark = "  default-server inter 3s fall 2 rise 2"
+
+// The renderer and the image agree on the mark. The unit's own condition, as the text the script writes, is run on
+// every kind of configuration the product renders: it holds on each, also as v0.17 and earlier rendered it, and on an
+// appliance whose last change failed and went back (the backup file is gone then, which is why no file can be the
+// mark). It does not hold on the package's own configuration, on a customer's own, or where there is none, whatever
+// lies beside it. What the guest's systemd makes of the condition is TestLBApplianceOfAPreparedImage's.
+func TestPreparedImageKnowsAPortalsConfiguration(t *testing.T) {
+	script, err := os.ReadFile("../../../images/packer/scripts/lb-packages.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^ExecCondition=(/usr/bin/grep -qsxF "([^"]+)" /etc/haproxy/haproxy\.cfg)$`).FindSubmatch(script)
+	if m == nil || bytes.Contains(script, []byte("\nCondition")) {
+		t.Fatal("the image's unit must start HAProxy by one condition: ExecCondition, a grep for a whole line of " + haproxyConfig)
+	}
+	condition := string(m[1])
+	if string(m[2]) != bootMark || !strings.HasSuffix(haproxyTimeouts, "\n"+bootMark+"\n") {
+		t.Fatalf("the image's unit asks for %q and the renderer's defaults end in %q: both must be %q, the line of every portal since v0.4.0",
+			m[2], haproxyTimeouts[strings.LastIndexByte(strings.TrimSuffix(haproxyTimeouts, "\n"), '\n')+1:], bootMark)
+	}
+	spec := LBSpec{
+		Listeners: []LBListener{{Port: 80, Pool: "web"}},
+		Pools: []LBPool{{Name: "web", Protocol: "http", Algorithm: "roundrobin",
+			Members: []LBMember{{ServerID: "101", Port: 8080, Weight: 1, Address: "10.0.0.11"}}}},
+	}
+	portal := map[string]string{
+		"no listener":       RenderHAProxy(LBSpec{}),
+		"a single":          RenderHAProxy(spec),
+		"a pair":            RenderHAProxyOn(spec, []string{"203.0.113.10"}),
+		"a cluster":         RenderClusterHAProxy(spec, []string{"203.0.113.10"}),
+		"the sandbox entry": SandboxEntryConfig("10.0.0.5", 443),
+	}
+	goldens, _ := filepath.Glob("testdata/*.cfg")
+	if len(goldens) == 0 {
+		t.Fatal("no golden configuration in testdata")
+	}
+	for _, f := range goldens {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		portal[f] = string(raw)
+	}
+	for name, config := range portal {
+		portal[name+", as v0.17 rendered it"] = LBConfigBefore(config)
+	}
+	// The package's own file has tabs and no such line (haproxy 3.0 of Debian 13 and 3.2 of Ubuntu 26.04).
+	const stock = "global\n\tlog /dev/log\tlocal0\n\tuser haproxy\n\tdaemon\n\ndefaults\n\tlog\tglobal\n\tmode\thttp\n        timeout connect 5000\n"
+	others := map[string]string{
+		"the package's own":                 stock,
+		"a customer's, the words in a pool": stock + "\nbackend b\n\tdefault-server inter 3s fall 2 rise 2\n    default-server inter 3s fall 2 rise 2\n  default-server inter 3s fall 2 rise 2 maxconn 9\n",
+		"empty":                             "",
+	}
+	for _, shell := range lbguesttest.Shells() {
+		t.Run(shell, func(t *testing.T) {
+			_, g, _ := scriptGuest(t, shell)
+			holds := func() int { exit, _, _ := g.Run(shell, condition); return exit }
+			for name, config := range portal {
+				g.Write(haproxyConfig, config)
+				if exit := holds(); exit != 0 {
+					t.Errorf("a portal's configuration (%s) is not known as one: the condition answers %d", name, exit)
+				}
+			}
+			// What a customer's server has beside its configuration says nothing: a backup under the name a portal's
+			// apply uses, with a portal's configuration in it.
+			g.Write(haproxyConfig+".old", portal["a pair"])
+			for name, config := range others {
+				g.Write(haproxyConfig, config)
+				if exit := holds(); exit != 1 {
+					t.Errorf("a configuration that is not a portal's (%s): the condition answers %d, want 1 (skipped)", name, exit)
+				}
+			}
+			g.Remove(haproxyConfig)
+			if exit := holds(); exit != 2 {
+				t.Errorf("no configuration: the condition answers %d, want 2 (skipped, and grep says nothing)", exit)
+			}
+
+			// An appliance whose last change failed: HAProxy's master does not take the reload, the configuration of
+			// before goes back, and the backup is gone with it. The moves are those of every portal's apply.
+			g.Remove(haproxyConfig + ".old")
+			g.Write(haproxyConfig, portal["a pair"])
+			g.Write(haproxyConfig+".new", portal["a cluster"])
+			g.Stub("active", "haproxy\n")
+			g.Stub("socat", "Success=0\n")
+			if exit, _, stderr := g.Run(shell, haproxyReload); exit != 1 {
+				t.Fatalf("a change HAProxy does not take: exit %d %s", exit, stderr)
+			}
+			raw, _ := os.ReadFile(g.Path(haproxyConfig))
+			if _, err := os.Stat(g.Path(haproxyConfig + ".old")); err == nil || string(raw) != portal["a pair"] {
+				t.Fatal("after a change that failed the configuration of before is not back, or its backup is still there")
+			}
+			if exit := holds(); exit != 0 {
+				t.Errorf("after a change that failed and went back the condition answers %d: HAProxy would be down after the next boot", exit)
+			}
+		})
 	}
 }
 

@@ -6,11 +6,13 @@
   one. Load balancers that exist are not rebuilt and not touched. [The steps](images/README.md#load-balancer-packages-debian-13-ubuntu-2604).
 - **The new image also works under an older portal**, so a routine template update before the portal upgrade, and a portal rollback
   after it, are safe. A portal before v0.20.0 starts HAProxy on an appliance and does not enable it. The image therefore has a small unit
-  of its own, `proxcloud-lb-haproxy.service`, that starts HAProxy at boot where the portal's backup of a configuration exists
-  (`/etc/haproxy/haproxy.cfg.old`, which every portal writes at an apply). The image's `min_portal` is unchanged.
+  of its own, `proxcloud-lb-haproxy.service`, that starts HAProxy at boot where the configuration is one a portal wrote: it looks
+  in `/etc/haproxy/haproxy.cfg` for the line `  default-server inter 3s fall 2 rise 2`, which every portal since v0.4.0 writes into the
+  defaults section and the package's own file does not have. The image's `min_portal` is unchanged.
 - **Servers made from `debian-13` and `ubuntu-2604` now have `haproxy`, `socat`, `keepalived`, `nftables` and `ipvsadm` installed**, at
   most 0.1 GiB. HAProxy and keepalived are switched off and nothing listens. `proxcloud-lb-haproxy.service` is enabled and is skipped at
-  every boot of such a server, because the file it asks for is not there. A package scanner will list the packages.
+  every boot of such a server, because its configuration is not a portal's; that is no failed unit. A package scanner will list the
+  packages.
 - **A new load balancer VM no longer upgrades its packages at first boot.** The portal sets `ciupgrade=0` on an appliance before its
   first start, and the installer on a new sandbox entry (Proxmox's default is on). The distribution's own daily upgrades still run on
   the appliance afterwards. A customer's server keeps Proxmox's default. Appliances and a sandbox entry that exist are not written to.

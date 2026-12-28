@@ -65,26 +65,31 @@ class LBPackagesTests(unittest.TestCase):
 
     def test_haproxy_starts_at_boot_only_on_an_appliance(self):
         # A portal before v0.20.0 starts HAProxy and does not enable it. The image's unit starts it at boot where the
-        # file exists that every portal's apply writes (haproxyReload: cp $F $F.old), and nowhere else.
+        # configuration has the line every portal writes into its defaults (haproxyTimeouts), and nowhere else. No
+        # file beside the configuration is the mark: the backup of an apply is gone after a change that went back,
+        # and a customer may keep a file of that name.
         code, stderr, _, _ = run()
         self.assertEqual((code, stderr), (0, ""))
+        mark = "  default-server inter 3s fall 2 rise 2"
         self.assertEqual(run.unit, [
             "/etc/systemd/system/" + BOOT_UNIT,
             "[Unit]",
             "Description=HAProxy of a ProxCloud load balancer appliance, started at boot",
-            "ConditionPathExists=/etc/haproxy/haproxy.cfg.old",
             "",
             "[Service]",
             "Type=oneshot",
+            'ExecCondition=/usr/bin/grep -qsxF "' + mark + '" /etc/haproxy/haproxy.cfg',
             "ExecStart=/usr/bin/systemctl --no-block start haproxy.service",
             "",
             "[Install]",
             "WantedBy=multi-user.target",
         ])
-        apply = (ROOT / "internal/cloud/pve/lb.go").read_text()
-        self.assertIn('haproxyConfig = "/etc/haproxy/haproxy.cfg"', apply)
-        self.assertIn("F=` + haproxyConfig + `\n", apply)
-        self.assertIn("\ncp $F $F.old\n", apply)
+        self.assertNotIn("haproxy.cfg.old", "\n".join(run.unit))
+        render = (ROOT / "internal/cloud/pve/lb.go").read_text()
+        self.assertIn('haproxyConfig = "/etc/haproxy/haproxy.cfg"', render)
+        # The renderer's defaults end in the line, as its own line: after the keepalive block, which ends in a newline.
+        self.assertIn("` + haproxyKeepalive + `" + mark + "\n`\n", render)
+        self.assertRegex(render, r"srvtcpka-cnt 3\n`\n")
 
     def test_a_half_prepared_image_never_becomes_a_template(self):
         # Under `sh -eu` any of these ends the Packer build before the template is made (docs/template-build-disk.md).

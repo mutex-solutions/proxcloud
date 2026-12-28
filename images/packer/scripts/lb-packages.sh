@@ -16,16 +16,19 @@ apt-get -y -qq install $PACKAGES
 systemctl disable --now haproxy.service keepalived.service
 # An appliance must have HAProxy up after a boot, under every portal. A portal from v0.20.0 enables the unit when it
 # loads a configuration; an older one only starts it, and a HAProxy that is started and switched off is down after
-# the appliance's next boot. So the image starts it at boot, where the portal's backup of a configuration exists:
-# every portal's apply writes that file before it moves a configuration in, and no server of a customer has it.
-# There the unit is skipped (its condition is not met; that is no failure) and HAProxy stays off.
+# the appliance's next boot. So the image starts it at boot, where the configuration is one a portal wrote. The mark
+# is a line of the configuration itself: every portal since v0.4.0 writes it into the defaults section (haproxyTimeouts
+# in internal/cloud/pve/lb.go, two spaces in front), and the package's own file does not have it. A configuration that
+# went back after a failed change still has it; a file beside it, as a backup a customer keeps, says nothing.
+# Everywhere else the unit is skipped and HAProxy stays off: grep's 1 (no such line) and 2 (no such file) are
+# "skipped" to ExecCondition (systemd 243 or newer), not a failure. The quotes keep the two spaces.
 tee /etc/systemd/system/proxcloud-lb-haproxy.service >/dev/null <<'UNIT'
 [Unit]
 Description=HAProxy of a ProxCloud load balancer appliance, started at boot
-ConditionPathExists=/etc/haproxy/haproxy.cfg.old
 
 [Service]
 Type=oneshot
+ExecCondition=/usr/bin/grep -qsxF "  default-server inter 3s fall 2 rise 2" /etc/haproxy/haproxy.cfg
 ExecStart=/usr/bin/systemctl --no-block start haproxy.service
 
 [Install]

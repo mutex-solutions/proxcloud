@@ -447,6 +447,11 @@ defaults
 // TCP keepalive on both sides: a connection silent for 60 s is probed, and closed after three probes without an answer.
 // A member that vanished without a word (its machine lost power, its address moved) is then known after 90 s, and
 // HAProxy closes the client's side with it. The probes are not traffic to HAProxy: the idle times above still hold.
+//
+// The default-server line is also the mark of a configuration a portal wrote: the unit of the images that carry the
+// packages starts HAProxy at boot where /etc/haproxy/haproxy.cfg has exactly that line
+// (images/packer/scripts/lb-packages.sh). It is the line of every release since v0.4.0 and stays as it is
+// (TestPreparedImageKnowsAPortalsConfiguration).
 const haproxyTimeouts = `  timeout client %[1]s
   timeout server %[1]s
 ` + haproxyKeepalive + `  default-server inter 3s fall 2 rise 2
