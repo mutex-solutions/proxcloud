@@ -91,6 +91,8 @@
     {"component": "postgresql", "pinned": "17.12-standard-trixie", "since": "2026-12-28", "until": "2027-01-24",
      "why": "the 17.12-standard-trixie image was rebuilt under the same tag today with 0 CRITICAL and 0 HIGH; there is no newer version on its line, only a new digest of the same tag. The image is pinned by digest through the database chart, so a digest refresh rides a database-chart version and needs a lab drill first"},
     {"component": "postgresql", "pinned": "18.7-standard-trixie", "since": "2026-12-28", "until": "2027-01-24",
-     "why": "the 18.7-standard-trixie image was rebuilt under the same tag today with 0 CRITICAL and 0 HIGH; there is no newer version on its line, only a new digest of the same tag. The image is pinned by digest through the database chart, so a digest refresh rides a database-chart version and needs a lab drill first"}
+     "why": "the 18.7-standard-trixie image was rebuilt under the same tag today with 0 CRITICAL and 0 HIGH; there is no newer version on its line, only a new digest of the same tag. The image is pinned by digest through the database chart, so a digest refresh rides a database-chart version and needs a lab drill first"},
+    {"component": "postgresql", "pinned": "15.20-standard-trixie", "since": "2026-12-28", "until": "2027-01-24",
+     "why": "the 15.20-standard-trixie image was rebuilt under the same tag today with 0 CRITICAL and 0 HIGH; there is no newer version on its line, only a new digest of the same tag. The image is pinned by digest through the database chart, so a digest refresh rides a database-chart version and needs a lab drill first"}
   ]
 }
