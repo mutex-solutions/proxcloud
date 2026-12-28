@@ -45,6 +45,67 @@ func TestKamajiWorkerPart(t *testing.T) {
 	}
 }
 
+// A Machine can be deleting while its Node is still Ready and serving. Check the
+// actual pool, including selectors and the addresses the gateway will not admit.
+func TestLBClusterWorkerDrain(t *testing.T) {
+	const old, other = "192.0.2.10", "192.0.2.11"
+	nodes := []lbgw.Node{
+		{Name: "leaving", Address: old, Drain: &lbgw.DrainHint{Cordoned: true, Ready: true}},
+		{Name: "staying", Address: other, Drain: &lbgw.DrainHint{Ready: true, Local: []string{"both"}}},
+	}
+	accepted := []string{old, other}
+	machines := map[string]bool{"leaving": true, "staying": false}
+	check := func(when string, want ...string) {
+		t.Helper()
+		services := []lbgw.Service{{UID: "web"}, {UID: "selected", Nodes: &[]string{old}},
+			{UID: "local", ExternalTrafficPolicy: "Local"}, {UID: "both", ExternalTrafficPolicy: "Local"}}
+		st := &lbgw.State{Services: services, Nodes: accepted}
+		before := lbStateDigest(st)
+		lbDrainWorkers(st, nodes, machines)
+		if services[0].Nodes != nil {
+			t.Fatal("a transient drain overwrote the selector a TLS hold will reuse")
+		}
+		if (before != lbStateDigest(st)) != (len(want) < len(accepted)) {
+			t.Fatalf("%s: unexpected change to the state digest", when)
+		}
+		for _, s := range services {
+			s.Ports = []lbgw.Port{{Port: 80, NodePort: 30080}}
+			room := lbClusterRoom{nodes: accepted, svcs: []lbClusterSvc{{UID: s.UID}}, has: map[string]lbgw.Service{s.UID: s}}
+			spec, _ := room.spec(st.DrainMembers)
+			pool := spec.Pools[0]
+			var got []string
+			for _, m := range pool.Members {
+				got = append(got, m.Address)
+			}
+			expect := want
+			switch s.UID {
+			case "selected":
+				expect = []string{old}
+			case "local": // no other ready local endpoint
+				expect = accepted
+			}
+			if !slices.Equal(got, expect) {
+				t.Errorf("%s: %s members %v, want %v", when, s.UID, got, expect)
+			}
+		}
+	}
+	check("deleting before shutdown", other)
+	machines["leaving"] = false
+	check("cordon alone", old, other)
+	machines["leaving"], machines["staying"] = true, true
+	check("both leaving", old, other)
+	delete(machines, "staying")
+	check("unknown alternative", old, other)
+	machines["staying"] = false
+	nodes[1].Drain.Ready = false
+	check("only other node is NotReady", old, other)
+	nodes[1].Drain.Ready = true
+	accepted = []string{old}
+	check("only other address is not a worker", old)
+	nodes = nodes[:1]
+	check("last worker", old)
+}
+
 // A tenant's edit or delete of a cluster's balancer answers 409; its own balancers are untouched by the guard.
 func TestLBClusterGuard(t *testing.T) {
 	row := func(lb *loadBalancer) *cloud.CloudResource {
@@ -319,6 +380,7 @@ func TestLBClusterRefusedServiceKeepsItsAddress(t *testing.T) {
 		nodes = append(nodes, "10.0.1."+strconv.Itoa(i+1))
 	}
 	const vip = "203.0.113.9"
+	var drain map[string][]string
 	run := func(keep string, kept int) *lbCluster {
 		t.Helper()
 		s := big
@@ -329,7 +391,7 @@ func TestLBClusterRefusedServiceKeepsItsAddress(t *testing.T) {
 		for i := range kept {
 			lb.Cluster.Kept = append(lb.Cluster.Kept, "203.0.113."+strconv.Itoa(100+i))
 		}
-		st := &lbgw.State{ID: "c1", Services: []lbgw.Service{s}, Nodes: nodes}
+		st := &lbgw.State{ID: "c1", Services: []lbgw.Service{s}, Nodes: nodes, DrainMembers: drain}
 		if err := (&Handler{}).lbClusterDesired(t.Context(), &externalservice.ExternalService{}, &Project{ID: "p1"}, lb, st); err != nil {
 			t.Fatal(err)
 		}
@@ -347,6 +409,8 @@ func TestLBClusterRefusedServiceKeepsItsAddress(t *testing.T) {
 	if c := run("false", 0); len(c.Kept) != 0 || !slices.Equal(c.Releasing, []string{vip}) {
 		t.Errorf("asked not to: kept %v, given back %v", c.Kept, c.Releasing)
 	}
+	// A temporarily smaller pool must not make room for a Service that cannot fit once the drain ends.
+	drain = map[string][]string{big.UID: nodes[:1]}
 	if c := run("true", lbgw.MaxKeptAddresses); len(c.Kept) != lbgw.MaxKeptAddresses || slices.Contains(c.Kept, vip) || !slices.Equal(c.Releasing, []string{vip}) {
 		t.Errorf("the cluster keeps %d already: kept %v, given back %v", lbgw.MaxKeptAddresses, c.Kept, c.Releasing)
 	}
@@ -434,11 +498,11 @@ func TestLBClusterTurns(t *testing.T) {
 	if why := room.take(now["changed"]) + room.take(now["same"]); why != "" {
 		t.Fatal(why)
 	}
-	spec, vips := room.spec()
+	spec, vips := room.spec(nil)
 	if why := room.take(want["changed"]); why != lbClusterSizeMessage || len(room.has["changed"].Ports) != 1 {
 		t.Errorf("twenty ports to 64 nodes: %q, the Service has %d ports", why, len(room.has["changed"].Ports))
 	}
-	if after, _ := room.spec(); !reflect.DeepEqual(after, spec) || !slices.Equal(vips, []string{"203.0.113.1", "203.0.113.3"}) {
+	if after, _ := room.spec(nil); !reflect.DeepEqual(after, spec) || !slices.Equal(vips, []string{"203.0.113.1", "203.0.113.3"}) {
 		t.Errorf("a turn that got no room changed the spec: %+v, addresses %v", after, vips)
 	}
 }

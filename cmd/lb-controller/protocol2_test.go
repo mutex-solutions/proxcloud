@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -102,6 +103,105 @@ func TestNodeRuleOfUpstream(t *testing.T) {
 	}
 	if !step(ready(fresh, "True")) {
 		t.Fatal("a node whose taint went and that is Ready is not a member")
+	}
+}
+
+func TestCordonPromptsMachineCheck(t *testing.T) {
+	w1, w2 := node("w1", "192.0.2.10", nil), node("w2", "192.0.2.11", nil)
+	f := &fakeTenant{services: map[string]map[string]any{}, nodes: []map[string]any{w1, w2}}
+	web := lbSpec(Class, tcp(80, 30080))
+	web["externalTrafficPolicy"], web["healthCheckNodePort"] = "Local", 31000
+	f.add("shop", "web", "u-1", "", web)
+	f.slices = []map[string]any{{
+		"metadata":    map[string]any{"namespace": "shop", "labels": map[string]any{"kubernetes.io/service-name": "web"}},
+		"ports":       []any{map[string]any{"name": "p80", "protocol": "TCP", "port": 8080}},
+		"addressType": "IPv4", "endpoints": []any{
+			map[string]any{"nodeName": "w1", "conditions": map[string]any{"ready": false}},
+			map[string]any{"nodeName": "w1", "conditions": map[string]any{"ready": true, "terminating": true}},
+			map[string]any{"nodeName": "w1", "conditions": map[string]any{"ready": true, "serving": false}},
+			map[string]any{"nodeName": "w2", "conditions": map[string]any{"ready": true}},
+		},
+	}}
+	g := &gatewayFake{}
+	ready2(g)
+	c := controller{api: f, put: g.put, log: quiet(), interval: time.Minute, resync: time.Minute}
+	turn := func() []lbgw.Node {
+		t.Helper()
+		if err := c.turn(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if len(g.last.Nodes) != 2 {
+			t.Fatalf("cordon alone lost a member: %v", g.last.Nodes)
+		}
+		return g.last.Nodes
+	}
+	// A whole old MachineSet can carry the taint before any worker is chosen.
+	w1["spec"] = map[string]any{"taints": []any{map[string]any{"key": "node.cluster.x-k8s.io/outdated-revision", "effect": "PreferNoSchedule"}}}
+	if n := turn(); n[0].Drain != nil || n[1].Drain != nil {
+		t.Fatal("asked for a drain on a revision change alone")
+	}
+	w1["spec"] = map[string]any{"unschedulable": true} // no revision change for Replace or scale down
+	n := turn()
+	if a, b := n[0].Drain, n[1].Drain; a == nil || !a.Cordoned || len(a.Local) != 0 || b == nil || b.Cordoned || !b.Ready || !slices.Equal(b.Local, []string{"u-1"}) {
+		t.Fatalf("cordon did not send the current candidates: %+v, %+v", a, b)
+	}
+	web["ports"] = append(list(web["ports"]), tcp(443, 30443))
+	if h := turn()[1].Drain; len(h.Local) != 0 {
+		t.Fatal("a Local endpoint for only one port cannot take both pools")
+	}
+	web["ports"] = list(web["ports"])[:1]
+	f.slicesErr = errors.New("unavailable")
+	if h := turn()[1].Drain; h == nil || !h.Ready || len(h.Local) != 0 {
+		t.Fatalf("a failed list must only affect Local Services: %+v", h)
+	}
+	ready(w2, "Unknown")
+	if h := turn()[1].Drain; h == nil || h.Ready || len(h.Local) != 0 {
+		t.Fatalf("unconfirmed alternative: %+v", h)
+	}
+	delete(w1, "spec")
+	if n := turn(); n[0].Drain != nil || n[1].Drain != nil {
+		t.Fatal("uncordon left drain hints behind")
+	}
+}
+
+// The previous portal speaks protocol 2 and decodes Nodes strictly. Keep the
+// selector and final wishes on the retry, not just the list of addresses.
+func TestDrainHintRollback(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge} {
+		var calls atomic.Int32
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set(lbgw.ProtocolHeader, "2")
+			var old struct {
+				Nodes    []struct{ Name, Address string }
+				Services []lbgw.Service
+				Gone     []lbgw.Gone
+			}
+			dec := json.NewDecoder(r.Body)
+			dec.DisallowUnknownFields()
+			err := dec.Decode(&old)
+			if calls.Add(1) == 1 {
+				if err == nil || !strings.Contains(err.Error(), `unknown field "drain"`) {
+					t.Errorf("expected a drain hint on the first request: %v", err)
+				}
+				w.WriteHeader(status)
+				return
+			}
+			if err != nil || len(old.Nodes) != 2 || len(old.Gone) != 1 || old.Gone[0].UID != "old" ||
+				len(old.Services) != 1 || old.Services[0].Nodes == nil || !slices.Equal(*old.Services[0].Nodes, []string{old.Nodes[1].Address}) {
+				t.Errorf("old portal got %+v (%v)", old, err)
+			}
+			_ = json.NewEncoder(w).Encode(lbgw.Answer{})
+		}))
+		g := &gateway{url: ts.URL, dir: gatewayDir(t, ts)}
+		req := &lbgw.Request{Nodes: []lbgw.Node{
+			{Name: "w1", Address: "192.0.2.10", Drain: &lbgw.DrainHint{Cordoned: true}},
+			{Name: "w2", Address: "192.0.2.11", Drain: &lbgw.DrainHint{Ready: true}},
+		}, Services: []lbgw.Service{{UID: "web", Ports: []lbgw.Port{{Port: 80, NodePort: 30080}}, Nodes: &[]string{"192.0.2.11"}}}, Gone: []lbgw.Gone{{UID: "old"}}}
+		_, err := g.put(t.Context(), req)
+		ts.Close()
+		if err != nil || calls.Load() != 2 || req.Nodes[0].Drain == nil || req.Nodes[1].Drain == nil {
+			t.Fatalf("%d: calls %d, request %+v, error %v", status, calls.Load(), req, err)
+		}
 	}
 }
 

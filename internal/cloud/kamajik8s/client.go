@@ -994,6 +994,11 @@ func (c *Client) ListServicesAllNamespaces(ctx context.Context) ([]map[string]an
 	return c.list(ctx, "/api/v1/services", "")
 }
 
+// ListEndpointSlices lists the cluster's Service endpoints across namespaces.
+func (c *Client) ListEndpointSlices(ctx context.Context) ([]map[string]any, error) {
+	return c.list(ctx, "/apis/discovery.k8s.io/v1/endpointslices", "")
+}
+
 // ListNodes lists the cluster's nodes.
 func (c *Client) ListNodes(ctx context.Context) ([]map[string]any, error) {
 	return c.list(ctx, "/api/v1/nodes", "")

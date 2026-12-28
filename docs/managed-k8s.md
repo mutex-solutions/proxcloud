@@ -1907,11 +1907,10 @@ call for its own cluster, and minting it again rotates it.
 - A cluster's calls are limited: 30 at once, then one more every 2 s (30 a minute for as long as it lasts). A call
   over that is answered `429` `TooManyRequests` with a `Retry-After` header before its body is read: nothing of it
   is stored, the cluster's balancer and every address stay as they are, and the next call that is taken carries the
-  whole state, so a change arrives late and is never lost. A controller's turn is one call, two when a certificate
-  is asked for or a refused state is asked once more without its Services that are being deleted (above), and a
-  quiet cluster sends one per 30 s: the limit is met by a cluster whose Services, Nodes or TLS
-  Secrets change about once a second for a minute (a Service that flaps), which costs a call a second since the
-  controller watches (chart 0.1.19). The controller is the one of v0.11.1, unchanged: it says the refusal in a
+  whole state, so a change arrives late and is never lost. A controller normally makes one call. A certificate
+  request or a retry without drain hints or deleted Services costs another call. A quiet cluster sends one per 30 s.
+  With watches (chart 0.1.19), a cluster reaches the limit if its Services, Nodes or TLS Secrets change about once
+  a second for a minute. The controller reports the refusal in a
   Warning Event `TooManyRequests` on each of its Services, with the seconds until the next call is taken, takes no
   address from that turn and sends again at the next change, or after its interval (10 s) with none: the newest
   state is the one that arrives, at most about 10 s after the last change. A certificate the portal asks for is the
@@ -2015,10 +2014,9 @@ cluster with one or two workers, clients outside the cluster; a sample, not a pr
 - **Members follow the nodes, and requests are lost when they change** (rc.2, once per direction). A new worker was
   a member 14 s after its Node object appeared, 53 s before it was Ready, and HAProxy takes a new member for healthy
   until two checks fail: 22 of 44 requests failed in 4.4 s. A removed worker left the config 14 s after its Node was
-  gone, but its VM had stopped before: 52 requests failed in 10.3 s. The same is to be expected at every worker
-  replacement. **From v0.11.1** a node is sent once it is Ready, and a connection a member does not take is tried on
-  another member after a connect timeout of 2 s (`option redispatch 1`): a request waits instead of failing. Not run
-  on a lab.
+  gone, but its VM had stopped before: 52 requests failed in 10.3 s. **From v0.11.1** a node is sent once it is Ready,
+  and a connection a member does not take is tried on another member after a connect timeout of 2 s
+  (`option redispatch 1`). For early removal, see **Worker replacement and scale-down** below.
 - **A member that is down is tried again after every reload** (rc.2, twice). With a policy `Local` Service on a
   cluster where one node has no local endpoint, each change of another Service of the cluster cost that Service 11 to
   12 requests in 2.2 to 2.4 s: a reload starts every member as up. A dead node across a reload was not run. **From
@@ -2108,6 +2106,25 @@ second one of the `proxcloud-api` image: no image, tag or workflow of its own.
   controller that starts takes every node it finds for a member, Ready or not, so a restart takes no member out of
   a balancer, and a node that joins in that very turn is sent before it is Ready. The oldest Service is sent first,
   so a full balancer refuses the newest of the Services that have no address yet.
+- **Worker replacement and scale-down.** When Cluster API cordons a worker to drain it, the controller sends the
+  change even if the addresses have not changed. The portal checks the cluster's Machines on the management cluster.
+  It takes a worker out of a Service's pools early only when its Machine has a deletion timestamp and another Ready
+  worker in those pools is staying. A cordon alone does not take a worker out. Nor does the `outdated-revision`
+  taint: it can mark an entire group before Cluster API picks a worker to replace.
+
+  Each Service keeps its node selector. For `externalTrafficPolicy: Local`, the other worker must also have a ready,
+  non-terminating endpoint for all the Service's ports. The controller checks the cluster's IPv4 EndpointSlices.
+  If the portal cannot read the Machines, or the controller cannot confirm a local endpoint, the affected pools
+  keep their usual membership rules. Each extra lookup has a two-second timeout. If the other worker stops being
+  ready during a long drain, the next update restores the usual pool. The portal only reads Machines. It does not
+  hold up deletion or override Cluster API's checks on pod eviction and volume detachment.
+
+  Update both the portal and the cluster's controller for early removal. No chart change is required. With only
+  one side updated, pools follow the previous rules. Cluster API does not wait for the appliances to reload.
+  If the VM stops first, a new connection can still wait two seconds before HAProxy retries another worker.
+  In worker upgrade tests with about 2,000 to 2,700 new connections per run, 11 or 12 missed the 1.5-second
+  deadline in each of seven runs before the change. With early removal, seven missed it in one run and none in
+  the other three. See #1508.
 - An owned Service gets the finalizer `proxcloud.io/load-balancer` before it is first sent. A Service deleted, turned
   into another type or of another class keeps it until a PUT without it is accepted, then loses it (and its address in
   the status); while the gateway cannot be reached it stays `Terminating`, as with any cloud controller.
@@ -2152,17 +2169,16 @@ second one of the `proxcloud-api` image: no image, tag or workflow of its own.
 - It sends `ProxCloud-LB-Protocol: 2` (v0.11.0's controller: 1); a portal that needs a newer controller answers
   `ControllerTooOld`, and a chart bump gives the cluster the portal's image. The portal says its own protocol on
   every answer. A portal older than the controller (a portal rolled back) refuses a field it does not know with
-  `400`; the controller then sends it the request of protocol 1, in the same turn and for that request only. It
+  `400`. The controller retries in the same turn, dropping only the worker drain hints first if present. It
   remembers nothing: every turn starts with the whole request, so the first request a portal that came back gets
-  carries the annotations, the affinity and the selected nodes, and no Service is served a turn without them. The
-  price is paid only while the portal is rolled back: a turn of a cluster whose Services use protocol 2 is two
-  requests, and the old portal logs and audits the refused one each turn. Such a portal (v0.11.0, and the
+  carries the annotations, the affinity and the selected nodes, and no Service is served a turn without them.
+  During a rollback the old portal logs and audits refused requests. An older portal (v0.11.0, and the
   candidates before v0.11.1-rc.3) measures the whole body against the state's 64 KiB before it reads a field, so
   a state near that limit is answered `413` and not `400` once what that portal does not know comes on top: the
   Services that are being deleted, or the annotations of protocol 2. A controller later than v0.11.1's steps
-  down on that `413` as on the `400`: first without the Services being deleted, then, for a portal that names an
-  older protocol, with the request of protocol 1. The controller of v0.11.1 does not, and under such a portal
-  with such a state every Service gets `TooLarge`, no change reaches the balancer and a Service that is being
+  down on that `413` as on the `400`: without drain hints, then without the Services being deleted, then, for a
+  portal that names an older protocol, with the request of protocol 1. The controller of v0.11.1 does not. In that
+  case every Service gets `TooLarge`, no change reaches the balancer and a Service that is being
   deleted stays `Terminating` until the portal is back. A `413` to a request with nothing to leave out is one
   request and is said as it is. A Service that asks for an internal
   balancer (below) is left out of that request and gets the Event `InternalNotSupported` from the controller: a
