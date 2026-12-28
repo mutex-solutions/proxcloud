@@ -10,7 +10,7 @@ RUN git clone https://github.com/e2b-dev/infra /infra \
  && git -C /infra checkout "${E2B_INFRA_REF}"
 # packages/envd has `replace ../shared`, so build inside the clone.
 WORKDIR /infra/packages/envd
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/envd .
+RUN for n in 1 2 3; do CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/envd . && exit 0; sleep 10; done; exit 1
 
 FROM golang:1.27.5-alpine AS init
 WORKDIR /src
