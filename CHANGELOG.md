@@ -114,7 +114,7 @@ commands, service interruptions and rollback steps.
   ready after about 20 and 17 minutes, S3 on its single system machine was away for about eight and seven, and customer
   clusters did not answer for 10 to 60 seconds.
 - Updating customer clusters with one and with three API servers from the charts of `0.17.x`: reads, writes and watches
-  kept working apart from one failed list call, aggregated APIs failed for 6 to 19 seconds and a few webhook calls failed.
+  kept working apart from single failed calls. Aggregated APIs failed for 6 to 23 seconds, webhooks for up to four.
 - A second platform was installed, removed and reinstalled, including on a site without a GitHub token. On the first
   platform all calls succeeded, about 3,850 each to Kubernetes, PostgreSQL, S3 and a function.
 - Kubernetes 1.37.4: a new cluster, an upgrade from 1.36.8 (about seven minutes with two workers), load balancing,
