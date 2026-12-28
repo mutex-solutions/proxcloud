@@ -21,11 +21,13 @@ import (
 
 // fakeTenant is a tenant API in memory: Services by namespace/name, Nodes, and what the controller wrote.
 type fakeTenant struct {
-	services map[string]map[string]any
-	nodes    []map[string]any
-	nodesErr error // ListNodes fails with it
-	events   []map[string]any
-	rv       int
+	services  map[string]map[string]any
+	nodes     []map[string]any
+	nodesErr  error // ListNodes fails with it
+	slices    []map[string]any
+	slicesErr error
+	events    []map[string]any
+	rv        int
 	// secrets by namespace/name, and every read of one as "namespace/name". forbidden: the API server refuses the
 	// read, as it does for an identity without "get" on Secrets.
 	secrets   map[string]fakeSecret
@@ -42,6 +44,7 @@ type fakeSecret struct {
 // server over HTTP in watch_test.go.
 func (f *fakeTenant) WatchServices(context.Context, func(error))               { panic("watch") }
 func (f *fakeTenant) WatchNodes(context.Context, func(error))                  { panic("watch") }
+func (f *fakeTenant) WatchEndpointSlices(context.Context, func(error))         { panic("watch") }
 func (f *fakeTenant) WatchSecret(context.Context, string, string, func(error)) { panic("watch") }
 
 // GetSecret answers as the API server does for a GET of one Secret: there is no other read of a Secret here, so a
@@ -67,6 +70,10 @@ func (f *fakeTenant) ListServicesAllNamespaces(context.Context) ([]map[string]an
 }
 
 func (f *fakeTenant) ListNodes(context.Context) ([]map[string]any, error) { return f.nodes, f.nodesErr }
+
+func (f *fakeTenant) ListEndpointSlices(context.Context) ([]map[string]any, error) {
+	return f.slices, f.slicesErr
+}
 
 func (f *fakeTenant) PatchService(_ context.Context, ns, name string, patch map[string]any) error {
 	s := f.services[ns+"/"+name]

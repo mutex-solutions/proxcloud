@@ -40,6 +40,11 @@ func (c *Client) WatchNodes(ctx context.Context, changed func(error)) {
 	c.watch(ctx, "/api/v1/nodes", "", changed, watchMinWait, watchMaxWait)
 }
 
+// WatchEndpointSlices calls changed for every change of an EndpointSlice of any namespace, until ctx ends. See watch.
+func (c *Client) WatchEndpointSlices(ctx context.Context, changed func(error)) {
+	c.watch(ctx, "/apis/discovery.k8s.io/v1/endpointslices", "", changed, watchMinWait, watchMaxWait)
+}
+
 // WatchSecret calls changed for every change of the one Secret name of namespace ns, until ctx ends: the field
 // selector metadata.name makes it a watch of that name and no other, which is also what a role that names the Secret
 // (resourceNames) allows. There is no watch of a namespace's Secrets here. Nothing of the Secret is read off the

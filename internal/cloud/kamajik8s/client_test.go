@@ -218,9 +218,10 @@ func TestListWithoutAnEnd(t *testing.T) {
 		"storage classes": func(c *Client) ([]map[string]any, error) {
 			return c.ListCRsAllNamespaces(t.Context(), "storage.k8s.io", "v1", "storageclasses", "")
 		},
-		"services": func(c *Client) ([]map[string]any, error) { return c.ListServicesAllNamespaces(t.Context()) },
-		"nodes":    func(c *Client) ([]map[string]any, error) { return c.ListNodes(t.Context()) },
-		"volumes":  func(c *Client) ([]map[string]any, error) { return c.ListPersistentVolumes(t.Context()) },
+		"services":        func(c *Client) ([]map[string]any, error) { return c.ListServicesAllNamespaces(t.Context()) },
+		"endpoint slices": func(c *Client) ([]map[string]any, error) { return c.ListEndpointSlices(t.Context()) },
+		"nodes":           func(c *Client) ([]map[string]any, error) { return c.ListNodes(t.Context()) },
+		"volumes":         func(c *Client) ([]map[string]any, error) { return c.ListPersistentVolumes(t.Context()) },
 	}
 	for _, c := range []struct {
 		name       string
