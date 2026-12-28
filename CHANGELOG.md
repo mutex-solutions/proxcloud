@@ -14,6 +14,9 @@ sites and build NVIDIA driver images. Projects get tokens and service accounts. 
 [upgrade steps](docs/releases/v0.19.0.md#upgrade) first. **From before `v0.17.1`, check the disks left by deleted
 customer clusters before starting the portal. The upgrade can permanently delete them.** Below cluster chart 0.3.2 the
 storage driver can erase a volume when it attaches again: update customer clusters before you replace their nodes.
+**Upgrading alone does not stop charges from a removal or a storage switch-off made before `v0.18.1`, or refund
+them.** Check old providers before installing a platform again
+([Earlier removals](docs/releases/v0.19.0.md#earlier-removals)).
 
 The product code is unchanged from `v0.19.0-rc.2`. The only intervening pull request, #1526, kept the candidate BOM.
 The stable release moves the app chart, installer pin and Compose default to `0.19.0` / `v0.19.0`. The platform BOM
