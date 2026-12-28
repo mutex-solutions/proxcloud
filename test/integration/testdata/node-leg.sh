@@ -12,8 +12,9 @@ kernel() { # a node that is switched on: its uplink and nothing else
   ip link set lo up; ip link add eth9 type dummy; ip link set eth9 up; sysctl -qw net.ipv4.ip_forward=1
 }
 
-files() { # /etc/network and /run/network of this node
+files() { # /etc/network, /etc/iproute2 (ifupdown2 writes and removes a file there at every reload) and /run/network of this node
   mount -t tmpfs tmpfs /run; mkdir /run/network; cp -a /etc/network /run/etc; mount --bind /run/etc /etc/network
+  mkdir -p /etc/iproute2; cp -a /etc/iproute2 /run/etc-iproute2; mount --bind /run/etc-iproute2 /etc/iproute2
   mkdir -p /etc/network/interfaces.d
   cat > /etc/network/interfaces <<'X'
 auto lo
