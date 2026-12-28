@@ -167,8 +167,17 @@ type Port struct {
 
 // Node is one node the controller would put behind the balancer: its InternalIP.
 type Node struct {
-	Name    string `json:"name,omitempty"`
-	Address string `json:"address"`
+	Name    string     `json:"name,omitempty"`
+	Address string     `json:"address"`
+	Drain   *DrainHint `json:"drain,omitempty"`
+}
+
+// DrainHint is sent for each member while a node is cordoned. Only the portal can
+// confirm a Machine deletion. Local lists Service UIDs with a ready endpoint here.
+type DrainHint struct {
+	Cordoned bool     `json:"cordoned,omitempty"`
+	Ready    bool     `json:"ready,omitempty"`
+	Local    []string `json:"local,omitempty"`
 }
 
 // Answer is the reply to a PUT: every Service of the request, in its order, and the nodes that were refused.
@@ -240,8 +249,8 @@ type Handler struct {
 }
 
 // The limit on an authenticated cluster's calls: a bucket of rateBurst calls that gets one back every rateEvery, so
-// 30 a minute for as long as it likes. A controller's turn is at most two calls and a quiet cluster sends one per
-// 30 s; a Service that flaps makes about one a second since the controller watches (chart 0.1.19), each one database
+// 30 a minute for as long as it likes. A turn normally costs one call, with extra calls for certificates or
+// step-downs. A quiet cluster sends one per 30 s; a Service that flaps makes about one a second, each one database
 // work.
 const (
 	rateBurst     = 30

@@ -21,11 +21,13 @@ import (
 
 // fakeTenant is a tenant API in memory: Services by namespace/name, Nodes, and what the controller wrote.
 type fakeTenant struct {
-	services map[string]map[string]any
-	nodes    []map[string]any
-	nodesErr error // ListNodes fails with it
-	events   []map[string]any
-	rv       int
+	services  map[string]map[string]any
+	nodes     []map[string]any
+	nodesErr  error // ListNodes fails with it
+	slices    []map[string]any
+	slicesErr error
+	events    []map[string]any
+	rv        int
 	// secrets by namespace/name, and every read of one as "namespace/name". forbidden: the API server refuses the
 	// read, as it does for an identity without "get" on Secrets.
 	secrets   map[string]fakeSecret
@@ -67,6 +69,10 @@ func (f *fakeTenant) ListServicesAllNamespaces(context.Context) ([]map[string]an
 }
 
 func (f *fakeTenant) ListNodes(context.Context) ([]map[string]any, error) { return f.nodes, f.nodesErr }
+
+func (f *fakeTenant) ListEndpointSlices(context.Context) ([]map[string]any, error) {
+	return f.slices, f.slicesErr
+}
 
 func (f *fakeTenant) PatchService(_ context.Context, ns, name string, patch map[string]any) error {
 	s := f.services[ns+"/"+name]

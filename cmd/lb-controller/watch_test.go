@@ -426,6 +426,15 @@ func TestWatchedChangeIsSentWithinTwoSeconds(t *testing.T) {
 		t.Fatalf("in 2.5 quiet seconds the controller sent %d requests and listed %d times", p.sent()-sent, a.count(a.lists, "services")-lists)
 	}
 
+	// A cordon changes no address, but must wake the portal before Node deletion.
+	w1 := a.get("nodes//w1")
+	w1["spec"] = map[string]any{"unschedulable": true}
+	a.set("nodes//w1", w1)
+	within(t, 2*time.Second, "the cordon at the portal", func() bool {
+		nodes := p.last().Nodes
+		return len(nodes) == 2 && nodes[0].Drain != nil && nodes[0].Drain.Cordoned
+	})
+
 	a.remove("services/shop/web")
 	within(t, 2*time.Second, "a state without the deleted Service", func() bool { return len(p.last().Services) == 0 })
 	within(t, 2*time.Second, "the Service gone", func() bool { return a.get("services/shop/web") == nil })

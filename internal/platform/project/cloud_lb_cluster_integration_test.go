@@ -238,6 +238,35 @@ func TestLBClusterStateConverges(t *testing.T) {
 		t.Fatal("the cluster's provider reads no balancer")
 	}
 
+	t.Run("WorkerDrain", func(t *testing.T) {
+		// Both Nodes still exist, Ready. Only the Machine says that one is leaving.
+		kube := &lbKube{}
+		h.SetKamaji(func(es *externalservice.ExternalService) (*kamaji.Service, error) {
+			return kamaji.NewWithAPI(kube, es.KamajiConfig(), es.ID), nil
+		})
+		defer h.SetKamaji(nil)
+		nodes[0].Drain, nodes[1].Drain = &lbgw.DrainHint{Cordoned: true, Ready: true}, &lbgw.DrainHint{Ready: true}
+		defer func() { nodes[0].Drain, nodes[1].Drain = nil, nil }()
+		for _, name := range []string{"w1", "w2"} {
+			kube.machines = append(kube.machines, map[string]any{
+				"metadata": map[string]any{"labels": map[string]any{"cluster.x-k8s.io/cluster-name": "c1", "proxcloud.io/node-group": "workers"}},
+				"status":   map[string]any{"nodeRef": map[string]any{"name": name}},
+			})
+		}
+		for _, deleting := range []bool{false, true} {
+			if deleting {
+				kube.machines[0]["metadata"].(map[string]any)["deletionTimestamp"] = time.Now().UTC().Format(time.RFC3339)
+			}
+			state(svc("a", 80, 30080))
+			converge("worker drain", func(lb *loadBalancer) bool { return lb.Status == lbStatusActive })
+			for id, guest := range f.guests {
+				if strings.Contains(guest.loaded, worker1+":30080 check") == deleting || !strings.Contains(guest.loaded, worker2+":30080 check") {
+					t.Fatalf("appliance %s, Machine deleting=%t:\n%s", id, deleting, guest.loaded)
+				}
+			}
+		}
+	})
+
 	// The same state again: the same address, no second one.
 	if ans := state(svc("a", 80, 30080)); ans.Services[0].State != lbgw.StateReady || ans.Services[0].Address != vipA {
 		t.Fatalf("repeated PUT: %+v", ans.Services)
@@ -904,9 +933,17 @@ func TestLBClusterStateConverges(t *testing.T) {
 // lbKube is a management cluster holding one tenant cluster's Application and the Secrets written next to it.
 type lbKube struct {
 	kamaji.K8sAPI
-	apps    map[string]map[string]any
-	secrets map[string]map[string]string
-	compute string // the Proxmox provider recorded on pc-c-1, "" for none
+	apps     map[string]map[string]any
+	secrets  map[string]map[string]string
+	compute  string // the Proxmox provider recorded on pc-c-1, "" for none
+	machines []map[string]any
+}
+
+func (k *lbKube) ListCRs(_ context.Context, group, version, plural, ns, selector string) ([]map[string]any, error) {
+	if group != "cluster.x-k8s.io" || version != "v1beta2" || plural != "machines" || ns != "pc-p1" || selector != "cluster.x-k8s.io/cluster-name=c1" {
+		return nil, errors.New("unexpected Machine query")
+	}
+	return k.machines, nil
 }
 
 func (k *lbKube) GetApplication(_ context.Context, _, name string) (map[string]any, error) {

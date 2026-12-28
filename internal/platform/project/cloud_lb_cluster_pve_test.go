@@ -45,6 +45,67 @@ func TestKamajiWorkerPart(t *testing.T) {
 	}
 }
 
+// A Machine can be deleting while its Node is still Ready and serving. Check the
+// actual pool, including selectors and the addresses the gateway will not admit.
+func TestLBClusterWorkerDrain(t *testing.T) {
+	const old, other = "192.0.2.10", "192.0.2.11"
+	nodes := []lbgw.Node{
+		{Name: "leaving", Address: old, Drain: &lbgw.DrainHint{Cordoned: true, Ready: true}},
+		{Name: "staying", Address: other, Drain: &lbgw.DrainHint{Ready: true, Local: []string{"both"}}},
+	}
+	accepted := []string{old, other}
+	machines := map[string]bool{"leaving": true, "staying": false}
+	check := func(when string, want ...string) {
+		t.Helper()
+		services := []lbgw.Service{{UID: "web"}, {UID: "selected", Nodes: &[]string{old}},
+			{UID: "local", ExternalTrafficPolicy: "Local"}, {UID: "both", ExternalTrafficPolicy: "Local"}}
+		st := &lbgw.State{Services: services, Nodes: accepted}
+		before := lbStateDigest(st)
+		lbDrainWorkers(st, nodes, machines)
+		if services[0].Nodes != nil {
+			t.Fatal("a transient drain overwrote the selector a TLS hold will reuse")
+		}
+		if (before != lbStateDigest(st)) != (len(want) < len(accepted)) {
+			t.Fatalf("%s: unexpected change to the state digest", when)
+		}
+		for _, s := range services {
+			s.Ports = []lbgw.Port{{Port: 80, NodePort: 30080}}
+			room := lbClusterRoom{nodes: accepted, drainMembers: st.DrainMembers, svcs: []lbClusterSvc{{UID: s.UID}}, has: map[string]lbgw.Service{s.UID: s}}
+			spec, _ := room.spec()
+			pool := spec.Pools[0]
+			var got []string
+			for _, m := range pool.Members {
+				got = append(got, m.Address)
+			}
+			expect := want
+			switch s.UID {
+			case "selected":
+				expect = []string{old}
+			case "local": // no other ready local endpoint
+				expect = accepted
+			}
+			if !slices.Equal(got, expect) {
+				t.Errorf("%s: %s members %v, want %v", when, s.UID, got, expect)
+			}
+		}
+	}
+	check("deleting before shutdown", other)
+	machines["leaving"] = false
+	check("cordon alone", old, other)
+	machines["leaving"], machines["staying"] = true, true
+	check("both leaving", old, other)
+	delete(machines, "staying")
+	check("unknown alternative", old, other)
+	machines["staying"] = false
+	nodes[1].Drain.Ready = false
+	check("only other node is NotReady", old, other)
+	nodes[1].Drain.Ready = true
+	accepted = []string{old}
+	check("only other address is not a worker", old)
+	nodes = nodes[:1]
+	check("last worker", old)
+}
+
 // A tenant's edit or delete of a cluster's balancer answers 409; its own balancers are untouched by the guard.
 func TestLBClusterGuard(t *testing.T) {
 	row := func(lb *loadBalancer) *cloud.CloudResource {

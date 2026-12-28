@@ -105,6 +105,81 @@ func TestNodeRuleOfUpstream(t *testing.T) {
 	}
 }
 
+func TestCordonPromptsMachineCheck(t *testing.T) {
+	w1, w2 := node("w1", "192.0.2.10", nil), node("w2", "192.0.2.11", nil)
+	f := &fakeTenant{services: map[string]map[string]any{}, nodes: []map[string]any{w1, w2}}
+	web := lbSpec(Class, tcp(80, 30080))
+	web["externalTrafficPolicy"], web["healthCheckNodePort"] = "Local", 31000
+	f.add("shop", "web", "u-1", "", web)
+	f.slices = []map[string]any{{
+		"metadata":    map[string]any{"namespace": "shop", "labels": map[string]any{"kubernetes.io/service-name": "web"}},
+		"ports":       []any{map[string]any{"name": "p80", "protocol": "TCP", "port": 8080}},
+		"addressType": "IPv4", "endpoints": []any{
+			map[string]any{"nodeName": "w1", "conditions": map[string]any{"ready": false}},
+			map[string]any{"nodeName": "w1", "conditions": map[string]any{"ready": true, "terminating": true}},
+			map[string]any{"nodeName": "w2", "conditions": map[string]any{"ready": true}},
+		},
+	}}
+	g := &gatewayFake{}
+	ready2(g)
+	c := controller{api: f, put: g.put, log: quiet(), interval: time.Minute, resync: time.Minute}
+	turn := func() []lbgw.Node {
+		t.Helper()
+		if err := c.turn(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if len(g.last.Nodes) != 2 {
+			t.Fatalf("cordon alone lost a member: %v", g.last.Nodes)
+		}
+		return g.last.Nodes
+	}
+	// A whole old MachineSet can carry the taint before any worker is chosen.
+	w1["spec"] = map[string]any{"taints": []any{map[string]any{"key": "node.cluster.x-k8s.io/outdated-revision", "effect": "PreferNoSchedule"}}}
+	if n := turn(); n[0].Drain != nil || n[1].Drain != nil {
+		t.Fatal("asked for a drain on a revision change alone")
+	}
+	w1["spec"] = map[string]any{"unschedulable": true} // no revision change for Replace or scale down
+	n := turn()
+	if a, b := n[0].Drain, n[1].Drain; a == nil || !a.Cordoned || len(a.Local) != 0 || b == nil || b.Cordoned || !b.Ready || !slices.Equal(b.Local, []string{"u-1"}) {
+		t.Fatalf("cordon did not send the current candidates: %+v, %+v", a, b)
+	}
+	web["ports"] = append(list(web["ports"]), tcp(443, 30443))
+	if h := turn()[1].Drain; len(h.Local) != 0 {
+		t.Fatal("a Local endpoint for only one port cannot take both pools")
+	}
+	web["ports"] = list(web["ports"])[:1]
+	ready(w2, "Unknown")
+	f.slicesErr = errors.New("unavailable")
+	if h := turn()[1].Drain; h == nil || h.Ready || len(h.Local) != 0 {
+		t.Fatalf("unconfirmed alternative: %+v", h)
+	}
+}
+
+func TestDrainHintRollback(t *testing.T) {
+	for _, status := range []int{400, 413} {
+		var calls int
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			var req lbgw.Request
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Nodes) != 1 || len(req.Gone) != 1 {
+				t.Errorf("request lost a node or a deletion: %+v (%v)", req, err)
+				return
+			}
+			if req.Nodes[0].Drain != nil {
+				w.WriteHeader(status)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(lbgw.Answer{})
+		}))
+		defer ts.Close()
+		g := &gateway{url: ts.URL, dir: gatewayDir(t, ts)}
+		req := &lbgw.Request{Nodes: []lbgw.Node{{Name: "worker", Address: "192.0.2.10", Drain: &lbgw.DrainHint{Cordoned: true}}}, Gone: []lbgw.Gone{{UID: "old"}}}
+		if _, err := g.put(t.Context(), req); err != nil || calls != 2 || req.Nodes[0].Drain == nil {
+			t.Fatalf("%d: calls %d, request %+v, error %v", status, calls, req, err)
+		}
+	}
+}
+
 // What a protocol 2 controller sends of a Service: its annotations of the prefix proxcloud.io/lb- as they are and no
 // other annotation, its affinity, and behind a node selector only the nodes it selects. An annotation of another
 // prefix, the upstream controller's too, stays in the cluster and selects nothing.

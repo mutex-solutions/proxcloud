@@ -286,13 +286,29 @@ func (g *gateway) put(ctx context.Context, req *lbgw.Request) (*lbgw.Answer, err
 	// portal when the state is near its limit: v0.11.0 and the candidates before v0.11.1-rc.3 measure the whole body
 	// against the state's 64 KiB before they look at a field, so the Services being deleted, or the fields of
 	// protocol 2, put a state that fits over it. Without this step such a portal took nothing while a Service was
-	// being deleted, and that Service stayed Terminating for as long as the rollback lasted. Only the two step-downs
+	// being deleted, and that Service stayed Terminating for as long as the rollback lasted. Only the step-downs
 	// below ask: a 413 to a request that had nothing to leave out is one request, reported as it is.
 	// ponytail: against a portal of this release, which measures the Services being deleted apart from the state,
 	// a state that is really too large costs one more request a turn while a Service is being deleted (both are
 	// answered 413, and the second is reported). Tell the two apart by the answer if that request ever matters.
 	shorter := func(status int) bool {
 		return status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge
+	}
+	// An older portal decodes strictly. Drop only the drain hints first:
+	// it may still understand the final wishes of a deleting Service.
+	if shorter(status) && slices.ContainsFunc(req.Nodes, func(n lbgw.Node) bool { return n.Drain != nil }) {
+		short := *req
+		short.Nodes = slices.Clone(req.Nodes)
+		for i := range short.Nodes {
+			short.Nodes[i].Drain = nil
+		}
+		req = &short
+		if body, err = json.Marshal(req); err != nil {
+			return nil, err
+		}
+		if status, peer, raw, err = send(body); err != nil {
+			return nil, err
+		}
 	}
 	if shorter(status) && len(req.Gone) > 0 {
 		// A portal of before v0.11.1-rc.3 knows no Services that are being deleted and refuses the field. It gets the
@@ -337,6 +353,7 @@ func (g *gateway) put(ctx context.Context, req *lbgw.Request) (*lbgw.Answer, err
 type tenantAPI interface {
 	ListServicesAllNamespaces(ctx context.Context) ([]map[string]any, error)
 	ListNodes(ctx context.Context) ([]map[string]any, error)
+	ListEndpointSlices(ctx context.Context) ([]map[string]any, error)
 	PatchService(ctx context.Context, ns, name string, patch map[string]any) error
 	PatchServiceStatus(ctx context.Context, ns, name string, patch map[string]any) error
 	CreateCore(ctx context.Context, plural string, obj map[string]any) error
@@ -465,6 +482,7 @@ func (c *controller) turn(ctx context.Context) error {
 		req.Services = append(req.Services, s.wire)
 		owned = append(owned, s)
 	}
+	c.drainHints(ctx, req)
 	c.follow(req)
 	// A state equal to the one the portal last answered is not sent again before the resync: a Node's heartbeat
 	// is a list and no request. The last answer then stands for it, and the rest of the turn runs as after a send,
@@ -852,7 +870,8 @@ func readNodes(items []map[string]any, members map[string]bool) ([]lbgw.Node, ma
 		for _, a := range list(status["addresses"]) {
 			m, _ := a.(map[string]any)
 			if ip, err := netip.ParseAddr(str(m["address"])); err == nil && ip.Is4() && str(m["type"]) == "InternalIP" {
-				out = append(out, lbgw.Node{Name: name, Address: ip.String()})
+				cordoned, _ := spec["unschedulable"].(bool)
+				out = append(out, lbgw.Node{Name: name, Address: ip.String(), Drain: &lbgw.DrainHint{Cordoned: cordoned, Ready: nodeReady(status)}})
 				labelsOf[ip.String()] = labels
 				break
 			}
@@ -864,6 +883,75 @@ func readNodes(items []map[string]any, members map[string]bool) ([]lbgw.Node, ma
 		}
 	}
 	return out, labelsOf, members
+}
+
+// Cluster API v1.14.4 cordons a worker before eviction. That change must
+// trigger a PUT even though the member addresses have not changed. The portal
+// checks Machine deletionTimestamp: outdated-revision can mark a whole group
+// and is absent on a plain scale-down or Replace.
+func (c *controller) drainHints(ctx context.Context, req *lbgw.Request) {
+	if len(req.Services) == 0 || len(req.Nodes) < 2 || !slices.ContainsFunc(req.Nodes, func(n lbgw.Node) bool { return n.Drain.Cordoned }) {
+		for i := range req.Nodes {
+			req.Nodes[i].Drain = nil
+		}
+		return
+	}
+	local := map[string]lbgw.Service{}
+	for _, s := range req.Services {
+		if s.ExternalTrafficPolicy == "Local" {
+			local[s.Namespace+"/"+s.Name] = s
+		}
+	}
+	if len(local) == 0 {
+		return
+	}
+	// A Ready node alone cannot serve a Local Service. Without the list,
+	// leave those Services alone and let the others drain as usual.
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	items, err := c.api.ListEndpointSlices(ctx)
+	if err != nil {
+		c.log.Warn("lb-controller: list endpoint slices", "err", err)
+		return
+	}
+	byName := map[string]*lbgw.DrainHint{}
+	for _, n := range req.Nodes {
+		byName[n.Name] = n.Drain
+	}
+	for _, item := range items {
+		meta, _ := item["metadata"].(map[string]any)
+		labels, _ := meta["labels"].(map[string]any)
+		s := local[str(meta["namespace"])+"/"+str(labels["kubernetes.io/service-name"])]
+		if s.UID == "" || item["addressType"] != "IPv4" || !coversPorts(list(item["ports"]), s.Ports) {
+			continue
+		}
+		uid := s.UID
+		for _, raw := range list(item["endpoints"]) {
+			ep, _ := raw.(map[string]any)
+			cond, _ := ep["conditions"].(map[string]any)
+			hint := byName[str(ep["nodeName"])]
+			if hint != nil && cond["ready"] == true && cond["terminating"] != true && !slices.Contains(hint.Local, uid) {
+				hint.Local = append(hint.Local, uid)
+			}
+		}
+	}
+	for _, n := range req.Nodes {
+		slices.Sort(n.Drain.Local)
+	}
+}
+
+// The balancer uses one member list for all ports of a Service. An EndpointSlice
+// names target ports, so match the Service port names and protocols, not numbers.
+func coversPorts(ports []any, want []lbgw.Port) bool {
+	for _, p := range want {
+		if !slices.ContainsFunc(ports, func(raw any) bool {
+			port, _ := raw.(map[string]any)
+			return str(port["name"]) == p.Name && str(port["protocol"]) == p.Protocol && num(port["port"]) > 0
+		}) {
+			return false
+		}
+	}
+	return true
 }
 
 // excluded is upstream's nodeIncludedPredicate, turned round: the exclusion label is there and its value is not a
