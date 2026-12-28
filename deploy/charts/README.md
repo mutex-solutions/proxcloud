@@ -107,7 +107,7 @@ Published charts:
   equal; `test/policy` runs its policies through the API server's CEL. The platform BOM pinned 0.1.0 up to 0.12.0,
   0.2.1 in 0.13.0-rc.1, 0.2.2 from 0.13.0 to 0.14.2, 0.2.3 in 0.14.3, 0.2.4 in 0.15.0-rc.1 and 0.2.5 from
   0.15.0-rc.2 to 0.15.3 and 0.2.6 from 0.16.0-rc.1 to 0.16.1; those of 0.17.0-rc.1 to 0.18.1 pin 0.2.7.
-  The BOM on `main` pins 0.3.0. From 0.2.7 only the node setup, telemetry and template prepull pods roll.
+  The BOM of 0.19.0 pins 0.3.0. From 0.2.7 only the node setup, telemetry and template prepull pods roll.
   [Running sandboxes keep their gVisor](../../docs/managed-sandbox.md#41-sandbox-proxy).
 
   0.2.0 adds what serverless functions need on that cluster, behind `functions.enabled` (default `false`):

@@ -5,8 +5,9 @@ release, not the older Rabbit-dependent API. Its tag publishes the images and ap
 chart; until you have verified them pullable, use the source installer's default
 `images.build: true` or build/load known compatible images for Helm. The image/chart
 pin alone is not proof of publication. Public `dev-<sha>` container images are
-development artifacts, not a versioned chart. Live installer and split-mode
-acceptance have not been performed for this release.
+development artifacts, not a versioned chart. The Compose installer was tried on a test
+site with the published images of the candidate `v0.19.0-rc.2`. The Ansible installer and split mode
+were not tried for this release.
 
 **Validation boundary (2026-11-10):** Debian 13 and Ubuntu 24.04 OS template build,
 smoke and build-network cleanup passed on a PVE 9.2 development host using static
@@ -514,7 +515,7 @@ The portal only, on your own domain with TLS, on one Linux host: the API, both c
 production mode and Traefik. Like [E](#e-install-on-kubernetes-with-helm) it creates no OS templates, Proxmox tokens
 or providers. Managed Kubernetes and databases are not included by default: the operator console can build them on
 your Proxmox VE cluster after `./proxcloud-up.sh install --managed-services` (v0.8.0 or later, or a `dev-<sha>`
-build of main for a test; not verified on a lab against a published release), see [managed-services.md](managed-services.md). Sandboxes are not included. Operator guide (DNS per TLS mode,
+build of main for a test; tried on a test site with the published images of `v0.19.0-rc.2`), see [managed-services.md](managed-services.md). Sandboxes are not included. Operator guide (DNS per TLS mode,
 backup and restore, upgrade, security notes): [deploy/compose/README.md](../deploy/compose/README.md).
 
 **Before you start:** Docker Engine 20.10+ with the Compose plugin v2+, ports 80 and 443 free, and four DNS names

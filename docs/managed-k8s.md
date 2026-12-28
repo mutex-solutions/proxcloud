@@ -812,7 +812,7 @@ In the console the button is **Turn on high availability** on the cluster's page
 ### CPU of a hosted control plane
 
 From cluster chart 0.2.2 a hosted control plane requests a little CPU: 50m for each replica, or 140m where the `kamaji` machines of the platform
-[autoscale](managed-services.md#node-autoscaling), and there 135m on charts 0.2.0 and 0.2.1. The platform BOM pins 0.3.2 in 0.18.0 and 0.3.3 on `main`, so new
+[autoscale](managed-services.md#node-autoscaling), and there 135m on charts 0.2.0 and 0.2.1. The platform BOM pins 0.3.2 in 0.18.0 and 0.3.3 in 0.19.0, so new
 clusters have the request, and existing ones get it with their platform update. A pod without a request gets what the others leave when its machine is busy, so those control planes
 get slow first. On test sites with two cores of 2.0 GHz for each `kamaji` machine, a cluster with one API server was away for up
 to 79 seconds while the platform's network agent was replaced beside it.
