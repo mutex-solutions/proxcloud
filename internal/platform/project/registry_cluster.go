@@ -79,7 +79,7 @@ func (h *Handler) registryClusterAccess(w http.ResponseWriter, r *http.Request) 
 		h.fail(w, httpx.BadRequest("The name of a namespace has 1 to 63 lowercase letters, digits and hyphens, and no hyphen at its start or end"))
 		return
 	}
-	named, err := namedService(r, p)
+	reg, err := h.registryTarget(r, p)
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -97,7 +97,7 @@ func (h *Handler) registryClusterAccess(w http.ResponseWriter, r *http.Request) 
 	// are few, and a cluster that does not answer would hold them.
 	var made *registryToken
 	held, err := h.regTokens.DB().WithAdvisoryLock(r.Context(), "registry-cluster-access:"+cr.ServiceID+":"+cr.ExternalID, true, func() (err error) {
-		made, err = h.giveClusterRegistryAccess(r.Context(), u, p, cr, req.Namespace, named)
+		made, err = h.giveClusterRegistryAccess(r.Context(), u, p, cr, req.Namespace, reg)
 		return err
 	})
 	if err == nil && !held {
@@ -115,8 +115,15 @@ func (h *Handler) registryClusterAccess(w http.ResponseWriter, r *http.Request) 
 // The caller holds the cluster's lock. Should that be lost on the way (its connection broke), no login that a Secret holds
 // is revoked all the same: the tokens to revoke are read before the Secret, the Secret before the new token is made, and
 // the write names the Secret's version.
-func (h *Handler) giveClusterRegistryAccess(ctx context.Context, u *user.User, p *Project, cr *cloud.CloudResource, namespace, named string) (*registryToken, error) {
-	reg, err := h.customerRegistry(ctx, p, named)
+func (h *Handler) giveClusterRegistryAccess(ctx context.Context, u *user.User, p *Project, cr *cloud.CloudResource, namespace string, reg *externalservice.ExternalService) (*registryToken, error) {
+	if reg == nil {
+		return nil, errNoRegistry
+	}
+	// Recheck the selected registry after taking the lock, without falling back to another one.
+	reg, err := h.registryTakesTokens(ctx, p, reg.ID)
+	if err == nil {
+		reg, err = h.customerRegistry(ctx, p, reg)
+	}
 	if err != nil {
 		return nil, err
 	}

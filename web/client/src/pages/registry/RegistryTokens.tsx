@@ -155,7 +155,10 @@ export function RegistryTokens({ pid, target, canCreate }: { pid: string; target
   const [creating, setCreating] = useState(false)
   const [toRevoke, setToRevoke] = useState<RegistryToken | null>(null)
   const revoke = useMutation({
-    mutationFn: (t: RegistryToken) => apiFetch(`/project/${pid}/registry/tokens/${t.id}`, { method: "DELETE" }),
+    mutationFn: (t: RegistryToken) => apiFetch(
+      `/project/${pid}/registry/tokens/${t.id}${t.registryId ? `?serviceId=${encodeURIComponent(t.registryId)}` : target.search}`,
+      { method: "DELETE", cloud: t.registryId ? undefined : target.cloud },
+    ),
     onSuccess: () => {
       toast.success("Access token revoked")
       setToRevoke(null)

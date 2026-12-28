@@ -109,10 +109,82 @@ func registryDown(cause error) error {
 }
 
 var (
-	errNoRegistry   = httpx.NotFound("This project has no container registry")
-	errNoRepository = httpx.NotFound("Repository not found")
-	errNoTag        = httpx.NotFound("Tag not found")
+	errNoRegistry        = httpx.NotFound("This project has no container registry")
+	errNoRepository      = httpx.NotFound("Repository not found")
+	errNoTag             = httpx.NotFound("Tag not found")
+	errSeveralRegistries = httpx.BadRequest("This project has several registries. Choose one with x-service-id or ?serviceId=")
 )
+
+// registryChoices counts disabled registries too: disabling one must not redirect a write to another.
+func (h *Handler) registryChoices(ctx context.Context, p *Project, elsewhere []string) (*externalservice.ExternalService, bool, error) {
+	es, err := h.registryOf(ctx, p, "", elsewhere)
+	if err != nil || es == nil {
+		return nil, false, err
+	}
+	other, err := h.registryOf(ctx, p, "", append(slices.Clone(elsewhere), es.ID))
+	return es, other != nil, err
+}
+
+func (h *Handler) registryTarget(r *http.Request, p *Project) (*externalservice.ExternalService, error) {
+	named, err := namedService(r, p)
+	if err != nil {
+		return nil, err
+	}
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		_, elsewhere, err := h.listLocation(r, p)
+		if err != nil {
+			return nil, err
+		}
+		return h.registryOf(r.Context(), p, named, elsewhere)
+	}
+	elsewhere, err := h.registryWriteLocation(r, p, named)
+	if err != nil {
+		return nil, err
+	}
+	if named != "" {
+		return h.registryOf(r.Context(), p, named, elsewhere)
+	}
+	es, several, err := h.registryChoices(r.Context(), p, elsewhere)
+	if err == nil && several {
+		return nil, errSeveralRegistries
+	}
+	return es, err
+}
+
+func (h *Handler) registryWriteLocation(r *http.Request, p *Project, named string) ([]string, error) {
+	q := r.URL.Query()
+	if !q.Has("location") {
+		return nil, nil
+	}
+	providers, err := h.projectProviders(r, p)
+	if err != nil {
+		return nil, err
+	}
+	registries := 0
+	for _, es := range providers {
+		if es.IsRegistry() {
+			registries++
+		}
+	}
+	if registries < 2 && r.Method == http.MethodPost {
+		return nil, nil // token and cluster login creation did not use location for a single registry
+	}
+	at := q.Get("location")
+	if at == "" || !slices.ContainsFunc(providers, func(es projectProvider) bool { return es.location == at }) {
+		return nil, httpx.BadRequest("location must be the id of a Proxmox service of this project")
+	}
+	if registries < 2 {
+		return otherLocations(providers, at), nil // keep the original tag delete filter for a single registry
+	}
+	// A location selects only its own registries, disabled or not. An unlocated registry needs a service ID.
+	var elsewhere []string
+	for _, es := range providers {
+		if es.location != at && !(es.location == "" && es.ID == named) {
+			elsewhere = append(elsewhere, es.ID)
+		}
+	}
+	return elsewhere, nil
+}
 
 func (h *Handler) projectRegistry(w http.ResponseWriter, r *http.Request, perm string) (*user.User, *Project, *externalservice.ExternalService, bool) {
 	u, ok := h.principal(w, r)
@@ -123,17 +195,7 @@ func (h *Handler) projectRegistry(w http.ResponseWriter, r *http.Request, perm s
 	if !ok {
 		return nil, nil, nil, false
 	}
-	named, err := namedService(r, p)
-	if err != nil {
-		h.fail(w, err)
-		return nil, nil, nil, false
-	}
-	_, elsewhere, err := h.listLocation(r, p)
-	if err != nil {
-		h.fail(w, err)
-		return nil, nil, nil, false
-	}
-	es, err := h.registryOf(r.Context(), p, named, elsewhere)
+	es, err := h.registryTarget(r, p)
 	if err == nil && es == nil {
 		err = errNoRegistry
 	}

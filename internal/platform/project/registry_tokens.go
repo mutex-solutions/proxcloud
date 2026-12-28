@@ -13,6 +13,7 @@ package project
 // revoked token or a lost right. A service account token checks that account instead of a member.
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -261,20 +262,15 @@ func (h *Handler) registryTakesTokens(ctx context.Context, p *Project, named str
 }
 
 // customerRegistry checks the destination and offer before locking the project or contacting a cluster.
-func (h *Handler) customerRegistry(ctx context.Context, p *Project, named string) (*externalservice.ExternalService, error) {
-	es, err := h.registryTakesTokens(ctx, p, named)
-	if err == nil && named == "" {
-		// Even a disabled second registry counts: disabling one must not redirect a write to another.
-		other, err := h.registryOf(ctx, p, "", []string{es.ID})
-		if err != nil {
-			return nil, err
-		}
-		if other != nil {
-			return nil, httpx.BadRequest("This project has several registries. Choose one with x-service-id or ?serviceId=")
-		}
+func (h *Handler) customerRegistry(ctx context.Context, p *Project, es *externalservice.ExternalService) (*externalservice.ExternalService, error) {
+	if es == nil {
+		return nil, errNoRegistry
 	}
-	if err != nil || es.Offered("registry") {
-		return es, err
+	if es.IsDisabled() {
+		return nil, conflict(registryDisabled)
+	}
+	if es.Offered("registry") {
+		return es, nil
 	}
 	// Refuse only when both reads show no use. Older tokens did not name a registry.
 	used, err := h.regTokens.Exists(ctx, pgdoc.M{
@@ -387,17 +383,15 @@ func (h *Handler) registryTokenCreate(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, httpx.BadRequest("name must be 1 to 100 characters"))
 		return
 	}
-	named, err := namedService(r, p)
-	if err != nil {
-		h.fail(w, err)
-		return
-	}
 	t := &registryToken{ProjectID: p.ID, Kind: registry.KindUser, Name: req.Name, Push: req.Push, Sub: u.Sub, ExpiresAt: req.ExpiresAt}
 	if t.expired(time.Now()) {
 		h.fail(w, httpx.BadRequest("expiresAt must be in the future"))
 		return
 	}
-	es, err := h.customerRegistry(r.Context(), p, named)
+	es, err := h.registryTarget(r, p)
+	if err == nil {
+		es, err = h.customerRegistry(r.Context(), p, es)
+	}
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -438,7 +432,38 @@ func (h *Handler) registryTokenDelete(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	_, several, err := h.registryChoices(r.Context(), p, nil)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
 	filter := customerRegistryTokens(p.ID)
+	if several {
+		q := r.URL.Query()
+		if q.Has("serviceId") && q.Get("serviceId") == "" {
+			h.fail(w, httpx.BadRequest("serviceId must not be empty"))
+			return
+		}
+		named := cmp.Or(r.Header.Get("x-service-id"), q.Get("serviceId"))
+		if named == "" && !q.Has("location") {
+			h.fail(w, errSeveralRegistries)
+			return
+		}
+		elsewhere, err := h.registryWriteLocation(r, p, named)
+		if err != nil {
+			h.fail(w, err)
+			return
+		}
+		// A token ID selects the login. An unlocated or detached registry must be named rather than inferred from location.
+		ids := []string{named}
+		if q.Has("location") {
+			ids = p.ServiceIDs()
+			ids = slices.DeleteFunc(ids, func(id string) bool {
+				return (named != "" && id != named) || slices.Contains(elsewhere, id)
+			})
+		}
+		filter["$or"] = []pgdoc.M{{"registryId": pgdoc.M{"$in": ids}}, {"registryId": nil}}
+	}
 	if id := chi.URLParam(r, "accountId"); id != "" {
 		filter["kind"], filter["serviceAccountId"] = registry.KindServiceAccount, id
 	}

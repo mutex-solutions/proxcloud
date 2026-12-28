@@ -56,6 +56,14 @@ func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *use
 		return true
 	}
 	ps = h.pveBackupScope(ctx, ps)
+	if action == "RESTORE_BACKUP" || ps.CheckBackupUUID && action != "CREATE_BACKUP" {
+		proof, err := h.cloud.BackupRestoreProof(ctx, cr)
+		if err != nil {
+			h.fail(w, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "The backup restore record could not be read. Try again").WithCause(err))
+			return true
+		}
+		ps.BackupRestoreProof = proof
+	}
 	if h.seeds != nil {
 		ps.SeedArtifacts = h.seeds.artifacts
 	}
@@ -87,6 +95,14 @@ func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *use
 			}
 		}
 	case "RESTORE_BACKUP":
+		previous := ps.BackupRestoreProof
+		ps.SaveBackupRestoreProof = func(ctx context.Context, proof string) error {
+			if err := h.cloud.SetBackupRestoreProof(ctx, cr, previous, proof); err != nil {
+				return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "The backup restore could not be recorded. Try again").WithCause(err)
+			}
+			previous = proof
+			return nil
+		}
 		request := pgdoc.NewID()
 		defer h.settleGPUHold(ctx, ps, proj, es, cr, request) // once the row says what the server has: the quota goes by one of the two
 		archivedAt, err = ps.RestoreServerBackup(ctx, proj.ID, cr.ExternalID, store, id, h.pveRestoreGuard(ps, proj, es, cr, request))

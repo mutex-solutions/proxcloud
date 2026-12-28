@@ -826,7 +826,7 @@ test("a token issued before its registry was disabled can still be revoked", asy
   const current = { id: "new", registryId: "reg-a", name: "runner", hint: "new", push: false, createdAt: "2026-01-01T00:00:00Z" }
   const detached = { ...current, id: "previous", registryId: "former-registry", hint: "previous" }
   answers[path] = [current, detached, { ...current, id: "old", registryId: "other", hint: "old" }]
-  answers[`${path}/old`] = {}
+  answers[`${path}/old?serviceId=other`] = {}
   await open(page, "/p/p1/registry", answers)
   await expect(page.getByText("No repositories yet")).toBeVisible()
   const list = page.waitForRequest((r) => r.method() === "GET" && r.url().endsWith(path))
@@ -838,7 +838,7 @@ test("a token issued before its registry was disabled can still be revoked", asy
   answers[path] = [current, detached]
   const revoked = page.waitForRequest((r) => r.method() === "DELETE")
   await page.getByRole("button", { name: "Revoke", exact: true }).click()
-  expect((await revoked).url()).toBe(`${API}${path}/old`)
+  expect((await revoked).url()).toBe(`${API}${path}/old?serviceId=other`)
   await expect(old).toHaveCount(0)
   await expect(page.getByRole("row").filter({ hasText: "Main" })).toBeVisible()
   await expect(page.getByRole("row").filter({ hasText: "former-registry" })).toBeVisible()

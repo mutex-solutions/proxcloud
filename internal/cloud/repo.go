@@ -369,6 +369,43 @@ func (r *Repo) SetPendingData(ctx context.Context, res *CloudResource, data map[
 	return r.resources.SetFieldsOne(ctx, pgdoc.M{"_id": res.ID, "externalId": res.ExternalID}, pgdoc.M{"data": data, "updatedAt": t}, nil)
 }
 
+// BackupRestoreProof is internal state on the server row, not part of the CloudResource response.
+func (r *Repo) BackupRestoreProof(ctx context.Context, res *CloudResource) (string, error) {
+	var stored struct {
+		Proof string `json:"backupRestoreProof"`
+	}
+	found, err := r.resources.FindOne(ctx, backupRestoreRow(res), &stored)
+	if err == nil && !found {
+		err = ErrRowGone
+	}
+	return stored.Proof, err
+}
+
+func backupRestoreRow(res *CloudResource) pgdoc.M {
+	return pgdoc.M{"_id": res.ID, "type": TypeServer, "projectId": res.ProjectID, "serviceId": res.ServiceID, "externalId": res.ExternalID}
+}
+
+// SetBackupRestoreProof records a restore on the exact server generation without replacing its inventory.
+func (r *Repo) SetBackupRestoreProof(ctx context.Context, res *CloudResource, previous, proof string) error {
+	filter := backupRestoreRow(res)
+	filter["backupRestoreProof"] = nil
+	if previous != "" {
+		filter["backupRestoreProof"] = previous
+	}
+	var set pgdoc.M
+	var unset []string
+	if proof == "" {
+		unset = []string{"backupRestoreProof"}
+	} else {
+		set = pgdoc.M{"backupRestoreProof": proof}
+	}
+	ok, err := r.resources.SetFieldsOne(ctx, filter, set, unset)
+	if err == nil && !ok {
+		return ErrRowGone
+	}
+	return err
+}
+
 // SetServerFault writes data.server.fault.message on a server row, by its id, while the row still carries task as
 // the last accepted power task (CloudResource.PowerTask, a task digest): the one reason the row shows for a power
 // task that failed after the API accepted it. false when a newer power action went through since: the stale task's

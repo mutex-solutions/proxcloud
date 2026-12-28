@@ -12,6 +12,7 @@ package pve
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -42,6 +43,7 @@ type ServerBackup struct {
 	ID        string `json:"id"`
 	CreatedAt int64  `json:"createdAt"`
 	SizeBytes int64  `json:"sizeBytes"`
+	proof     string
 }
 
 // backupStamp is the prefix of an archive's notes. The trailing space ends the project id.
@@ -92,18 +94,23 @@ func parseVMConf(raw string) VMConfig {
 	return cfg
 }
 
+// backupProof binds an archive checked against a live UUID to the original server and provider.
+func (s *Service) backupProof(projectID string, vmid int, b ServerBackup, id uuid.UUID) string {
+	return fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%q %q %d %q %d %d %s",
+		s.ServiceID, projectID, vmid, b.ID, b.CreatedAt, b.SizeBytes, id)))
+}
+
+// A failed restore can erase the UUID, but an unreadable config or a different UUID is not proof of that.
+func missingRestoreUUID(cfg VMConfig) bool {
+	return len(cfg) != 0 && vmConfigUUID(cfg) == "" && restoreCutDown(cfg)
+}
+
 // ownedBackups keeps this project's archives, newest first. On a site with several providers a VM number
 // alone cannot identify an old backup. Only project teardown (vm == nil) ends the project on every cluster.
 func (s *Service) ownedBackups(ctx context.Context, rows []StorageContent, projectID string, vm *ClusterResource) []ServerBackup {
 	stamp := backupStamp(projectID)
-	readUUID := func(cfg VMConfig, err error) (uuid.UUID, error) {
-		if err != nil {
-			return uuid.Nil, err
-		}
-		return uuid.Parse(vmConfigUUID(cfg))
-	}
-	currentUUID := sync.OnceValues(func() (uuid.UUID, error) {
-		return readUUID(s.C.GetVMConfigCurrent(ctx, vm.Node, vm.VMID))
+	currentConfig := sync.OnceValues(func() (VMConfig, error) {
+		return s.C.GetVMConfigCurrent(ctx, vm.Node, vm.VMID)
 	})
 	out := []ServerBackup{}
 	for _, r := range rows {
@@ -111,26 +118,31 @@ func (s *Service) ownedBackups(ctx context.Context, rows []StorageContent, proje
 		if !ok {
 			continue
 		}
+		b := ServerBackup{ID: r.VolID, CreatedAt: int64(r.CTime), SizeBytes: r.Size}
 		if by, named := strings.CutPrefix(rest, backupService); named {
 			if id, _, _ := strings.Cut(by, " "); id != s.ServiceID {
 				continue
 			}
 		} else if vm != nil && s.CheckBackupUUID {
-			current, err := currentUUID()
-			if err != nil || current == uuid.Nil {
+			cfg, err := currentConfig()
+			current, _ := uuid.Parse(vmConfigUUID(cfg))
+			retry := s.BackupRestoreProof != "" && missingRestoreUUID(cfg)
+			if err != nil || current == uuid.Nil && !retry {
 				slog.Warn("backup: skipping old archive, no usable server UUID", "serviceId", s.ServiceID, "vmid", vm.VMID, "archive", r.VolID, "err", err)
 				continue
 			}
-			archived, err := readUUID(s.C.BackupConfig(ctx, vm.Node, r.VolID))
+			archive, err := s.C.BackupConfig(ctx, vm.Node, r.VolID)
+			archived, _ := uuid.Parse(vmConfigUUID(archive))
 			if err != nil || archived == uuid.Nil {
 				slog.Warn("backup: skipping old archive, no usable archive UUID", "serviceId", s.ServiceID, "vmid", vm.VMID, "archive", r.VolID, "err", err)
 				continue
 			}
-			if archived != current {
+			b.proof = s.backupProof(projectID, vm.VMID, b, archived)
+			if archived != current && !(retry && s.BackupRestoreProof == b.proof) {
 				continue
 			}
 		}
-		out = append(out, ServerBackup{ID: r.VolID, CreatedAt: int64(r.CTime), SizeBytes: r.Size})
+		out = append(out, b)
 	}
 	slices.SortFunc(out, func(a, b ServerBackup) int { return int(b.CreatedAt - a.CreatedAt) })
 	return out
@@ -468,6 +480,35 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 		restart()
 		return archivedAt, err
 	}
+	recoveryProof := s.BackupRestoreProof
+	if owned.proof != "" || s.BackupRestoreProof != "" {
+		cur, err := s.C.GetVMConfigCurrent(ctx, vm.Node, vm.VMID)
+		if err == nil {
+			err = sameVM(ctx, vm, cur)
+		}
+		if err != nil {
+			restart()
+			return archivedAt, err
+		}
+		retry := missingRestoreUUID(cur)
+		if owned.proof != "" {
+			archived, _ := uuid.Parse(vmConfigUUID(backup))
+			current, _ := uuid.Parse(vmConfigUUID(cur))
+			if archived == uuid.Nil || s.backupProof(projectID, vm.VMID, owned, archived) != owned.proof ||
+				(archived != current && !(retry && s.BackupRestoreProof == owned.proof)) {
+				restart()
+				return archivedAt, notFoundf("This server has no backup %s", volid)
+			}
+		}
+		// On a cut-down VM a stamped restore attempt need not discard the previous recovery option.
+		if s.SaveBackupRestoreProof != nil && (owned.proof != "" || !retry) {
+			if err := s.SaveBackupRestoreProof(ctx, owned.proof); err != nil {
+				restart()
+				return archivedAt, err
+			}
+			recoveryProof = owned.proof
+		}
+	}
 	up, err := s.C.CreateVM(ctx, vm.Node, map[string]string{"vmid": strconv.Itoa(vm.VMID), "archive": volid, "force": "1"})
 	if err != nil {
 		// Refused before it began: the disks are intact, so the server goes back to how it was.
@@ -480,6 +521,11 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 			slog.Warn("pve restore: leftovers stay", "project", projectID, "vmid", vm.VMID, "err", perr)
 		}
 		return archivedAt, conflictf("The restore of server %s failed and its disks are gone. Restore a backup again, or delete the server", vm.Name)
+	}
+	if recoveryProof != "" && s.SaveBackupRestoreProof != nil {
+		if err := s.SaveBackupRestoreProof(ctx, ""); err != nil {
+			slog.Warn("pve restore: could not clear backup proof", "project", projectID, "vmid", vm.VMID, "err", err)
+		}
 	}
 	tagErr := s.keepProtectionTags(ctx, vm, tagsBefore)
 	if running {

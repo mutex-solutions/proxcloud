@@ -336,7 +336,12 @@ sync will not narrow existing rules: follow the isolation check before removing 
 `false`: new projects come to it when the operator turns the policy on or attaches
 them.
 
-**Existing servers.** On a site with several Proxmox providers, an old backup without a provider stamp is available for a server only when its archived VM UUID matches the server. If an expected archive is missing, check the API log; the same VM number on two clusters is not proof. For SSH key names that exist on several providers, the local key wins. Without a local key, saving updates matching copies together or returns `409` with both fingerprints if they differ. Before retrying a create, keep the same provider and body with the same [idempotency key](api.md#creating-a-resource-once-idempotency-key).
+**Existing servers.** On a site with several Proxmox providers, an old backup without a provider stamp needs a
+matching VM UUID. If a failed restore cleared the server's UUID, the portal still offers the exact backup it verified
+before that restore. If an expected archive is missing, check the API log; the same VM number on two clusters is not
+proof. For SSH key names that exist on several providers, the local key wins. Without a local key, saving updates
+matching copies together or returns `409` with both fingerprints if they differ. Before retrying a create, keep the
+same provider and body with the same [idempotency key](api.md#creating-a-resource-once-idempotency-key).
 
 **A file server and two clusters of one range.** The portal writes every subnet of a
 project to every file server of the project. If two clusters cut tenant networks
@@ -930,9 +935,11 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   (`proxcloud project=<id> service=<id> server=<name>`), and every action lists the store and goes on only with an
   archive carrying this project's stamp and not another provider's, so a volid from elsewhere is 404. With one Proxmox
   provider, archives from before v0.17.1 still count as its own. With several, the portal lists, restores or deletes
-  such an archive for a server only if their machine UUIDs match; if either UUID is unreadable, the log names the
-  archive. Deleting the whole project still removes its archives across all clusters. Give each cluster a store, or a
-  Proxmox Backup Server namespace, of its own. A cluster that is removed and added again is a new provider: the
+  such an archive for a server if their machine UUIDs match. If a failed restore clears the server's UUID, the portal
+  still offers the exact archive verified before that restore. Other older backups stay hidden. If either UUID is
+  unreadable and no saved check applies, the log names the archive. Deleting the whole project still removes its archives
+  across all clusters. Give each cluster a store, or a Proxmox Backup Server namespace, of its own. A cluster that is
+  removed and added again is a new provider: the
   portal neither lists nor deletes the archives that name the old one. At most 7
   per server; 409 when the store lacks room for the server's provisioned disks plus `storageHeadroomPct`. Restore runs
   in place: PVE destroys the VM's disks and rebuilds them and the config from the archive, and a running server comes

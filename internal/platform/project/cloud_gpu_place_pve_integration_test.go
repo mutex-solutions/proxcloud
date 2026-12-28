@@ -39,6 +39,7 @@ type gpuFake struct {
 	// is waited for; posted, without the lock, right before a restore begins.
 	listed, nodes, task, posted func()
 	back                        string   // hostpci0 in the backup and the snapshot of a VM
+	archiveUUID                 string   // optional UUID in a legacy backup
 	id, model                   string   // the PCI id of the cards ("" = 10de:2204) and the name the node has for them
 	ids                         []string // ids of the next reads of the mappings, one each, before id
 	far                         string   // the PCI id of each mapping's entry on another node, pve2 ("" = there is none)
@@ -86,7 +87,11 @@ func (f *gpuFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/nodes/pve1/storage/nas/content":
 		say([]any{map[string]any{"volid": "nas:backup/a", "ctime": 10, "size": 5, "notes": "proxcloud project=p1 server=g"}})
 	case p == "/nodes/pve1/vzdump/extractconfig":
-		say("scsi0: local:vm-disk-0,size=10G\nhostpci0: " + f.back + "\n")
+		cfg := "scsi0: local:vm-disk-0,size=10G\nhostpci0: " + f.back + "\n"
+		if f.archiveUUID != "" {
+			cfg += "smbios1: uuid=" + f.archiveUUID + "\n"
+		}
+		say(cfg)
 	case r.Method == http.MethodPost && p == "/nodes/pve1/qemu":
 		f.vms[101] = cutDown
 		say(upid)

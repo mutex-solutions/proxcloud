@@ -94,8 +94,8 @@ resource permissions it grants. Under `/{accountId}`:
 | Method and suffix | Result in `data` |
 |---|---|
 | `GET /registry/tokens` | List the account's registry tokens without secrets. |
-| `POST /registry/tokens` | Issue `{name, push, expiresAt?}` as for a [member's registry token](#container-registry-tokens). A `read` account can pull only; pushing requires `manage` or `full`. |
-| `DELETE /registry/tokens/{tokenId}` | Revoke a registry login by ID. |
+| `POST /registry/tokens` | Issue `{name, push, expiresAt?}` as for a [member's registry token](#container-registry-tokens), including the registry choice. A `read` account can pull only; pushing requires `manage` or `full`. |
+| `DELETE /registry/tokens/{tokenId}` | Revoke a registry login by ID. With several registries, send `x-service-id`, `?serviceId=` or `?location=`. |
 | `GET /sandbox-api-keys` | List the account's sandbox API keys without secrets. |
 | `POST /sandbox-api-keys` | Issue a key with an optional `name`. The project must have a sandbox provider. Use the key as `E2B_API_KEY`. A `read` account can list sandboxes but cannot start or change them, or get credentials for running commands or uploading template files. |
 | `DELETE /sandbox-api-keys/{keyId}` | Revoke a sandbox API key by ID. |
@@ -1635,8 +1635,12 @@ too, and leaves out the logins of the platform's own builds. `DELETE` of an unkn
 operator has switched the registry on ([managed-services.md](managed-services.md#container-registry)) and the project is attached
 to its provider, no token can be made and the token service refuses every login.
 
-When the project has several registries, name one with `x-service-id` or `?serviceId=` on both `POST /registry/tokens`
-and `POST /registry/cluster-access`. Without a choice the request returns `400`. A disabled registry still counts.
+When the project has several registries, writes must name one with `x-service-id` or `?serviceId=`, or send
+`?location=` to select a location. Without a choice the request returns `400`. A disabled registry still counts.
+For `POST /registry/tokens` and `POST /registry/cluster-access`, a location must select exactly one registry;
+if more than one matches, name the registry. For `DELETE /registry/tokens/{tokenId}`, the token ID still
+selects the login. To revoke a token from a detached registry, name that registry by ID. The same rules apply to
+service account registry tokens.
 
 Use in cluster: `POST /api/v1/project/{id}/registry/cluster-access` `{clusterId, namespace}`, with
 `project:cloud_resource:manage`, gives one namespace of the project's Kubernetes cluster a pull login. `clusterId` is the `id`
@@ -1673,7 +1677,7 @@ is attached to none, and answers `503` while the registry does not answer (`GET 
 | `GET /registry` | `project:cloud_resource:read` | `{host, prefix, state, usedBytes, measuredAt?, quotaGiB, functions}`. `functions`: the project's functions can run its images. An image is `<host>/<prefix>/<repository>:<tag>`. `state` is `READY` or `UNAVAILABLE`, asked at each call. `usedBytes` is the last measurement, at most about 10 minutes old while the registry answers and the job scheduler runs. Without `measuredAt` the portal has no count yet and `0` is no figure: the project has stored nothing, the first count after its first push is still to come, the job could not read the registry, or the scheduler is off. The quota holds all the same, as the registry counts for itself |
 | `GET /registry/repositories?after=&limit=` | the same | The names without the prefix, sorted; `limit` 50, 200 at most. `paging.nextMarker` is the `after` of the next page and `paging.total` counts all |
 | `GET /registry/tags?repository=` | the same | Every tag of one repository: `{name, digest, sizeBytes, createdAt, usedBy?, pushedAt?, firstSeen?, lastPulledAt?, pullsSince?}`. `sizeBytes` adds up the configuration and layers of every platform, a shared layer once; `createdAt` is the date in the image, not that of the push. Either is `null` when the image does not say. `usedBy` names the project's functions that need the image |
-| `DELETE /registry/tags?repository=&tag=` | `project:cloud_resource:manage` | `{imageDeleted, cleanupPending}`, below. Deletes the tag, and the image with everything inside it when no other tag names it. `409` with the name of a function that needs the image (`usedBy`), also when another tag names it too. `403` for what the platform writes: `functions/` and tags that begin with `proxcloud-`. `404` for a repository or a tag that is not there |
+| `DELETE /registry/tags?repository=&tag=` | `project:cloud_resource:manage` | `{imageDeleted, cleanupPending}`, below. Deletes the tag, and the image with everything inside it when no other tag names it. `400` if several registries match or if several are attached and neither `x-service-id` (or `?serviceId=`) nor `?location=` is given. Disabled registries count. `409` with the name of a function that needs the image (`usedBy`), also when another tag names it too. `403` for what the platform writes: `functions/` and tags that begin with `proxcloud-`. `404` for a repository or a tag that is not there |
 
 The usage job checks for activity every five minutes. Refresh the registry page to see updates. Dates use the database clock at collection, not the date inside the image.
 

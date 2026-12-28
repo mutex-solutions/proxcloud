@@ -265,6 +265,143 @@ func TestBackupsOfTheOtherClusterOnASharedStore(t *testing.T) {
 	}
 }
 
+func TestRetryVerifiedLegacyBackupAfterRestoreFailure(t *testing.T) {
+	const (
+		old         = "nas-backup:backup/old"
+		original    = "11111111-1111-4111-8111-000000000101"
+		replacement = "11111111-1111-4111-8111-000000000102"
+	)
+	ctx := context.Background()
+	b := newBackupCluster(t)
+	b.s.CheckBackupUUID = true // two providers share the backup store and the VM number
+	b.cfg = `{"name":"web","smbios1":"uuid=` + original + `"}`
+	b.archive = "smbios1: uuid=" + original + "\n"
+	b.afterCfg = `{"memory":"128"}`
+	var saved string
+	b.s.SaveBackupRestoreProof = func(_ context.Context, proof string) error {
+		saved = proof
+		return nil
+	}
+	b.requestHook = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/qemu") {
+			if saved == "" {
+				t.Error("the verified archive must be recorded before the restore is sent")
+			}
+			b.taskErr = "restore interrupted"
+		}
+		return false
+	}
+	_, err := b.s.RestoreServerBackup(ctx, "p1", "101", "nas-backup", old, heldVolumes)
+	wantConflict(t, err, "failed and its disks are gone")
+
+	// A new request reads the recorded proof, not any state left on the previous service.
+	retry := &Service{C: b.s.C, ServiceID: b.s.ServiceID, PoolPrefix: b.s.PoolPrefix, CheckBackupUUID: true, BackupRestoreProof: saved}
+	list := func(s *Service, want ...string) {
+		t.Helper()
+		got, err := s.ListServerBackups(ctx, "p1", "101", "nas-backup")
+		ids := []string{}
+		for _, a := range got {
+			ids = append(ids, a.ID)
+		}
+		if err != nil || !slices.Equal(ids, want) {
+			t.Errorf("listed %v, want %v: %v", ids, want, err)
+		}
+	}
+	list(b.s)        // no verified restore record
+	list(retry, old) // the other archive has a matching UUID but was never verified for this restore
+	retry.SaveBackupRestoreProof = b.s.SaveBackupRestoreProof
+	const stamped = "nas-backup:backup/stamped"
+	b.taskErr = ""
+	b.requestHook = func(w http.ResponseWriter, r *http.Request) bool {
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/storage/nas-backup/content"):
+			fmt.Fprint(w, `{"data":[
+				{"volid":"nas-backup:backup/old","ctime":10,"size":5,"notes":"proxcloud project=p1 server=web"},
+				{"volid":"nas-backup:backup/stamped","ctime":30,"size":7,"notes":"proxcloud project=p1 service=svc server=web"}]}`)
+			return true
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/qemu"):
+			b.taskErr = "restore interrupted"
+		}
+		return false
+	}
+	_, err = retry.RestoreServerBackup(ctx, "p1", "101", "nas-backup", stamped, heldVolumes)
+	wantConflict(t, err, "failed and its disks are gone")
+	if saved != retry.BackupRestoreProof {
+		t.Fatal("a failed stamped restore discarded the verified legacy archive")
+	}
+	retry.BackupRestoreProof = saved // reload the value written by the stamped restore request
+	list(retry, stamped, old)
+	b.requestHook = nil
+	b.cfg = `{"name":"web","memory":"128"}`
+	list(retry) // lacking a UUID does not mean a VM is cut down
+	b.cfg = `{"memory":"128"}`
+	b.restored, b.taskErr, b.afterCfg = nil, "", `{"name":"web","smbios1":"uuid=`+original+`"}`
+	if _, err := retry.RestoreServerBackup(ctx, "p1", "101", "nas-backup", old, heldVolumes); err != nil || b.restored.Get("archive") != old {
+		t.Fatalf("retry: %v, request %v", err, b.restored)
+	}
+
+	if saved != "" {
+		t.Fatal("a successful restore must clear its recovery proof")
+	}
+
+	// Even the same storage volume ID is not proof when it holds a backup of another server.
+	refused := func() {
+		t.Helper()
+		list(retry)
+		b.restored = nil
+		var notFound *NotFoundError
+		if _, err := retry.RestoreServerBackup(ctx, "p1", "101", "nas-backup", old, heldVolumes); !errors.As(err, &notFound) || b.restored != nil {
+			t.Errorf("wrong server archive: restore %v, err %v", b.restored, err)
+		}
+	}
+	b.cfg = `{"memory":"128"}`
+	b.archive = "smbios1: uuid=" + replacement + "\n"
+	refused()
+	b.cfg = `{"name":"another","smbios1":"uuid=` + replacement + `"}`
+	b.archive = "smbios1: uuid=" + original + "\n"
+	refused()
+
+	b.cfg = `{"name":"web","smbios1":"uuid=` + original + `"}`
+	unavailable := errors.New("restore proof store unavailable")
+	b.s.SaveBackupRestoreProof = func(context.Context, string) error { return unavailable }
+	if _, err := b.s.RestoreServerBackup(ctx, "p1", "101", "nas-backup", old, heldVolumes); !errors.Is(err, unavailable) || b.restored != nil {
+		t.Fatalf("failed proof write: restore %v, err %v", b.restored, err)
+	}
+}
+
+func TestRestoreRechecksLegacyBackupBeforeDispatch(t *testing.T) {
+	const (
+		old         = "nas-backup:backup/old"
+		original    = "11111111-1111-4111-8111-000000000101"
+		replacement = "11111111-1111-4111-8111-000000000102"
+	)
+	for _, change := range []string{"VM", "VM and archive"} {
+		t.Run(change, func(t *testing.T) {
+			b := newBackupCluster(t)
+			b.s.CheckBackupUUID = true
+			b.cfg = `{"name":"web","smbios1":"uuid=` + original + `"}`
+			b.archive = "smbios1: uuid=" + original + "\n"
+			reads := 0
+			b.requestHook = func(_ http.ResponseWriter, r *http.Request) bool {
+				if strings.HasSuffix(r.URL.Path, "/vzdump/extractconfig") && r.URL.Query().Get("volume") == old {
+					reads++
+					if reads == 2 { // the first read established ownership; now the restore extracts the archive
+						b.cfg = `{"name":"web","smbios1":"uuid=` + replacement + `"}`
+						if change == "VM and archive" {
+							b.archive = "smbios1: uuid=" + replacement + "\n"
+						}
+					}
+				}
+				return false
+			}
+			var notFound *NotFoundError
+			if _, err := b.s.RestoreServerBackup(context.Background(), "p1", "101", "nas-backup", old, heldVolumes); !errors.As(err, &notFound) || b.restored != nil {
+				t.Fatalf("changed %s: restore %v, err %v", change, b.restored, err)
+			}
+		})
+	}
+}
+
 func TestCreateServerBackup(t *testing.T) {
 	b := newBackupCluster(t)
 	ctx := context.Background()
