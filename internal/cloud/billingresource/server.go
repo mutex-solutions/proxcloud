@@ -45,7 +45,7 @@ func (p *ServerProvider) GetBillingInformation(ctx context.Context, bc billingap
 		return append(out, snapshotBRs(&addon)...), nil
 	}
 	if cr.PendingCreate() || cr.PendingMigration != "" {
-		return out, nil // billing starts at the row time once ownership is confirmed
+		return out, nil // staged servers start billing only at confirmed handover
 	}
 	notEligible := false
 	if server, ok := mapAt(cr.Data, "server"); ok {

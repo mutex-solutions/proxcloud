@@ -305,6 +305,27 @@ for (const [action, id] of [["Retry", "attention"], ["Cancel", "copying"]]) {
   })
 }
 
+test("a refused handover retries only the pool move", async ({ page }) => {
+  const copy = {
+    id: "staged", serviceId: provider, projectId: project, revision: 17, state: "attention", wasReady: true,
+    serverId: "server", handoverRefused: true, reason: "Check the project and pool permissions",
+    repair: { status: "skipped" }, disks: [], vm: { task: { action: "start", result: "ok" } },
+  }
+  const endpoint = `${path}/staged/retry`
+  await open(page, { [`GET ${path}`]: [copy], [`POST ${endpoint}`]: { state: "going-live" } })
+  await page.getByRole("button", { name: "Details for staged" }).click()
+  const d = page.getByRole("dialog")
+  await expect(d).toContainText(copy.reason)
+  await expect(d.getByRole("button", { name: /Go live|Cancel/ })).toHaveCount(0)
+  let question = ""
+  page.once("dialog", (prompt) => { question = prompt.message(); return prompt.accept() })
+  await d.getByRole("button", { name: "Retry", exact: true }).click()
+  expect(question).toContain("Retry only the pool move")
+  expect(question).not.toContain("Remove")
+  await expect(d).toHaveCount(0)
+  expect((await calls(page, "POST", endpoint))[0].body).toEqual({ revision: 17 })
+})
+
 test("a stale revision reloads before another action and does not replay it", async ({ page }) => {
   await open(page)
   await page.getByRole("button", { name: "Details for ready-two" }).click()

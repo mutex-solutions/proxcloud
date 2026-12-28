@@ -33,12 +33,14 @@ The picker checks for a static pool on the subnet that matches the repaired gues
 
 Clear **Start server** to hand over stopped. Choose **Go live**. Each copy has its own result. A conflict reloads the list: review the latest state and reason before trying again. After a refused start the copy returns to `ready` with the name, flavor and network fixed.
 
-The VM may already be running in `going-live`. Keep the original off. Once `live`, manage the server in its project. You can no longer cancel. To go back, first stop the new server and verify it is off. The original does not contain any writes made on the new server.
+The VM may already be running in `going-live`. Keep the original off. Server and disk charges start when the portal confirms handover, not while the VM waits in staging. Once `live`, manage the server in its project. To go back, first stop the new server and verify it is off. The original does not contain any writes made on the new server.
 
 ## When a copy needs attention
 
 Read the reason and check the task, VM identity, disks and pool in Proxmox. If a start or handover is uncertain, check both pools and keep the original off. A missing task ID can block removal. Do not start another copy while the outcome is unknown.
 
-- **Retry** removes the failed copy and starts a fresh copy. It checks the original file sizes and timestamps and uses the same repair CD digest and network settings. If you re-exported a disk or need different settings, cancel and start a new copy. Retry is only available before a copy has reached `ready`.
-- **Cancel** requests removal of the staged VM, not the source files. Check that another copy exists first. Wait for `cancelled` before reusing the quota or starting over with different settings.
+- **Refused pool move after Go live:** re-enable the project and provider if needed. Check the project is attached to the provider and fix the provider's pool permissions. Open the copy and choose **Retry**. The portal checks both pools and the VM again, then finishes handover without starting the VM or copying disks again. The address and quota stay reserved. You cannot cancel at this stage.
+- **Uncertain handover:** if the pools, VM identity or configuration disagree, **Retry** is unavailable. Resolve the mismatch before proceeding. Do not downgrade until the handover is confirmed.
+- **Failure before `ready`:** **Retry** removes the failed copy and starts a fresh copy. It checks the original file sizes and timestamps and uses the same repair CD digest and network settings. If you re-exported a disk or need different settings, cancel and start a new copy.
+- **Cancel**, when available, requests removal of the staged VM, not the source files. Check that another copy exists first. Wait for `cancelled` before reusing the quota or starting over with different settings.
 - After seven days in `attention`, cleanup can cancel unfinished copies without an unresolved task. A copy that reached `ready` does not expire.

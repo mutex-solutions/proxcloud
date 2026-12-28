@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shopspring/decimal"
+
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/metrics"
@@ -24,6 +26,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
+	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pveflavor"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/billingapi"
@@ -1145,8 +1148,50 @@ func TestMigrationJob(t *testing.T) {
 		}
 		for _, b := range rows {
 			row, err := h.cloud.FindByID(ctx, b.ResourceID)
-			if err != nil || row == nil || row.CreatedAt == nil || !row.CreatedAt.After(m.CreatedAt) || b.CreatedAt == nil || !b.CreatedAt.Equal(*row.CreatedAt) || b.NotEligibleForBilling {
-				t.Fatalf("bill did not begin at row: %+v %+v %v", row, b, err)
+			if err != nil || row == nil || row.CreatedAt == nil || b.CreatedAt == nil || b.NotEligibleForBilling {
+				t.Fatalf("unexpected bill: %+v %+v %v", row, b, err)
+			}
+			want := *row.CreatedAt // an unrelated server keeps its own clock
+			if row.ID == m.ServerID || row.Type == cloud.TypeVolume {
+				want = m.UpdatedAt
+			}
+			if !b.CreatedAt.Equal(want) {
+				t.Errorf("%s bill starts at %v, want %v", b.ResourceType, b.CreatedAt, want)
+			}
+		}
+	}
+	// Simulate three hours in staging. Rate the first hour after confirmation
+	// through the real meter, with a cycle that also covers the wait.
+	billAfterDelay := func(t *testing.T) {
+		t.Helper()
+		created := time.Now().UTC().Truncate(time.Hour).Add(-3 * time.Hour)
+		old := pgdoc.M{"createdAt": created, "info": cloud.Info{CreatedAt: &created}}
+		if n, err := db.C("cloudResource").SetFields(ctx, pgdoc.M{"pendingMigration": m.ID}, old, nil); err != nil || int(n) != 1+len(m.Disks) {
+			t.Fatal(n, err)
+		}
+		advance(t, "live")
+		rows, err := billingresource.GetBillingResources(ctx, h.cloud, reg, "p", "svc", billingapi.BillingContext{})
+		if err != nil || len(rows) != 1+len(m.Disks) {
+			t.Fatal(rows, err)
+		}
+		bill := &pricing.Bill{BillingCycle: &pricing.BillBillingCycle{StartDate: &created}}
+		cutoff := m.UpdatedAt.Truncate(time.Hour).Add(time.Hour)
+		rc := pricing.RatingContext{TimeUnit: pricing.TimeUnitHour, CycleTimestamp: cutoff}
+		rate := []pricing.PricePlanRuleResult{{Amounts: []pricing.PricePlanRuleResultAmount{{NetAmount: decimal.NewFromInt(1)}}}}
+		for _, b := range rows {
+			row, err := h.cloud.FindByID(ctx, b.ResourceID)
+			if err != nil || row == nil || row.CreatedAt == nil || !row.CreatedAt.Equal(created) ||
+				row.Info == nil || row.Info.CreatedAt == nil || !row.Info.CreatedAt.Equal(created) {
+				t.Fatal("changed creation time", row, err)
+			}
+			pricing.SaveChargingToBill(rc, pricing.BillingContext{}, bill, pricing.FromAPIResource(b), rate, cutoff)
+		}
+		if len(bill.Items) != len(rows) {
+			t.Fatalf("got %d bill items for %d resources", len(bill.Items), len(rows))
+		}
+		for _, item := range bill.Items {
+			if hours := *item.TimeUnits.Hour; hours != 1 {
+				t.Errorf("%s billed %d hours, want 1", item.ResourceType, hours)
 			}
 		}
 	}
@@ -1407,6 +1452,8 @@ func TestMigrationJob(t *testing.T) {
 			if err := step(t); err != nil || m.State != "attention" || m.Reason == "" || m.VM.HandedOver || f.starts != 1 || f.puts != 1 || f.deletes != 0 {
 				t.Fatal(m, err, f.starts, f.puts, f.deletes)
 			}
+			_, err := h.MigrationAction(ctx, m.ID, m.Revision, true)
+			expectHTTP(t, err, 409)
 			bills(t, 0)
 		})
 	}
@@ -1444,6 +1491,7 @@ func TestMigrationJob(t *testing.T) {
 		if err != nil || row == nil {
 			t.Fatal(row, err)
 		}
+		load(t) // the tenant request saved the receipt
 		bills(t, 2)
 		if err := h.pveDeleteResource(ctx, es, proj, row, true); err != nil {
 			t.Fatal(err)
@@ -1462,7 +1510,7 @@ func TestMigrationJob(t *testing.T) {
 			t.Fatal(archived, err)
 		}
 		for _, bill := range archived {
-			if bill.CreatedAt == nil || !bill.CreatedAt.Equal(*row.CreatedAt) || bill.DeletedAt == nil || !bill.DeletedAt.After(*bill.CreatedAt) || bill.NotEligibleForBilling {
+			if bill.CreatedAt == nil || !bill.CreatedAt.Equal(m.UpdatedAt) || bill.DeletedAt == nil || !bill.DeletedAt.After(*bill.CreatedAt) || bill.NotEligibleForBilling {
 				t.Fatal(bill)
 			}
 		}
@@ -1470,17 +1518,55 @@ func TestMigrationJob(t *testing.T) {
 			t.Fatal(ips, err)
 		}
 	})
+	retryMove := func(t *testing.T) {
+		t.Helper()
+		before := m
+		var err error
+		m, err = h.MigrationAction(ctx, m.ID, m.Revision, true)
+		if err != nil || m.State != "going-live" || m.HandoverRefused || m.Retry || m.Reason != "" ||
+			m.ServerID != before.ServerID || m.VM.UUID != before.VM.UUID || m.JobID == before.JobID {
+			t.Fatalf("retry handover: %+v %v", m, err)
+		}
+		_, err = h.MigrationAction(ctx, m.ID, before.Revision, true)
+		expectHTTP(t, err, 409)
+	}
 	t.Run("go live refused move", func(t *testing.T) {
 		goLive(t, ready(t))
 		f.moveStatus = http.StatusForbidden
 		advance(t, "attention")
-		if f.puts != 1 || f.moves != 0 || f.starts != 1 || !f.running || m.Reason == "" {
+		if f.puts != 1 || f.moves != 0 || f.starts != 1 || !f.running || !m.HandoverRefused || m.Reason == "" {
 			t.Fatal(f.puts, f.moves, f.starts, m)
 		}
 		bills(t, 0)
 		if u, err := h.pveQuotaUsage(ctx, "p", "svc"); err != nil || u.Servers != 1 || u.DiskGb != 4 {
 			t.Fatal(u, err)
 		}
+		_, err := h.MigrationAction(ctx, m.ID, m.Revision, false)
+		expectHTTP(t, err, 409)
+		_, err = h.MigrationAction(ctx, m.ID, m.Revision-1, true)
+		expectHTTP(t, err, 409)
+		f.moveStatus = 0
+		retryMove(t)
+		billAfterDelay(t)
+		live(t, 1)
+		if f.puts != 2 || f.copies != 1 {
+			t.Fatal(f.puts, f.copies)
+		}
+	})
+	t.Run("go live retry checks the staged identity again", func(t *testing.T) {
+		goLive(t, ready(t))
+		f.moveStatus = http.StatusForbidden
+		advance(t, "attention")
+		f.moveStatus = 0
+		f.cfg["smbios1"] = "uuid=" + migrationPoolID
+		retryMove(t)
+		advance(t, "attention")
+		_, err := h.MigrationAction(ctx, m.ID, m.Revision, true)
+		expectHTTP(t, err, 409)
+		if m.HandoverRefused || f.puts != 1 || f.starts != 1 || f.copies != 1 || f.deletes != 0 {
+			t.Fatal(f.puts, f.starts, f.copies, f.deletes)
+		}
+		bills(t, 0)
 	})
 	t.Run("go live refusal after a prior move landed", func(t *testing.T) {
 		goLive(t, ready(t))
@@ -1503,6 +1589,19 @@ func TestMigrationJob(t *testing.T) {
 					t.Fatal(f.puts, f.starts)
 				}
 				bills(t, 0)
+				if _, err := db.C("project").SetByID(ctx, "p", pgdoc.M{"status": StatusEnabled}, nil); err != nil {
+					t.Fatal(err)
+				}
+				// An operator upgrading with a refused move has only the old reason.
+				legacy := pgdoc.M{"reason": "The VM is still in staging. Check the project and pool permissions"}
+				if _, err := h.migrations.SetByID(ctx, m.ID, legacy, []string{"handoverRefused"}); err != nil {
+					t.Fatal(err)
+				}
+				if list, err := h.Migrations(ctx); err != nil || len(list) != 1 || !list[0].HandoverRefused {
+					t.Fatal(list, err)
+				}
+				retryMove(t)
+				live(t, 1)
 			} else {
 				f.running = false // already in the project, power belongs to the suspension walk
 				live(t, 1)
@@ -1692,6 +1791,43 @@ func TestMigrationJob(t *testing.T) {
 			t.Fatalf("public network: %d %s", w.Code, w.Body.String())
 		}
 	})
+	t.Run("go live keeps the handover floor after refresh and snapshot removal", func(t *testing.T) {
+		goLive(t, ready(t))
+		live(t, 1)
+		row, err := h.cloud.FindByID(ctx, m.ServerID)
+		if err != nil || row == nil {
+			t.Fatal(row, err)
+		}
+		if _, err := metrics.NewRepo(db).GetMetric(ctx, row, m.CreatedAt, m.CreatedAt.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		server := row.Data["server"].(map[string]any)
+		server["snapshots"] = map[string]any{"diskGb": 4, "items": []any{map[string]any{"name": "early", "createdAt": m.CreatedAt.Format(time.RFC3339)}}}
+		row.Info, row.HandedOverAt = nil, nil // a fresh inventory reading has neither clock
+		if _, err := h.cloud.Update(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := billingresource.GetBillingResources(ctx, h.cloud, reg, "p", "svc", billingapi.BillingContext{CycleStart: m.CreatedAt})
+		if err != nil || len(rows) != 4 { // instance, volume, traffic and snapshot
+			t.Fatal(rows, err)
+		}
+		for _, b := range rows {
+			if b.CreatedAt == nil || !b.CreatedAt.Equal(m.UpdatedAt) || b.Values["createdAt"] != m.UpdatedAt {
+				t.Fatalf("%s did not start at handover: %v", b.ResourceType, b.CreatedAt)
+			}
+		}
+		delete(server, "snapshots")
+		if _, err := h.cloud.Update(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+		ended, err := billingresource.GetArchivedBillingResources(ctx, h.cloud, reg, "p", "svc", m.CreatedAt, billingapi.BillingContext{})
+		if err != nil || len(ended) != 1 {
+			t.Fatal(ended, err)
+		}
+		if ended[0].CreatedAt == nil || !ended[0].CreatedAt.Equal(m.UpdatedAt) {
+			t.Fatalf("archived snapshot starts at %v, want %v", ended[0].CreatedAt, m.UpdatedAt)
+		}
+	})
 	t.Run("go live delayed start stays in staging", func(t *testing.T) {
 		goLive(t, ready(t))
 		f.delayStart = true
@@ -1712,13 +1848,25 @@ func TestMigrationJob(t *testing.T) {
 		live(t, 1)
 		before := m.Revision
 		f.running = false
+		// A move finished before upgrade has no billing receipt. Redelivery must
+		// not change its billing start to the migration's last update.
+		sql(t, `UPDATE "cloudResource" SET doc=doc-'handedOverAt' WHERE doc ? 'handedOverAt'`)
 		sql(t, `UPDATE durable_job SET state='pending',finished_at=NULL WHERE id=$1`, m.JobID)
 		h = newHandler(t)
 		f.h = h
 		if err := step(t); err != nil || m.Revision != before || f.running || f.starts != 1 || f.moves != 1 {
 			t.Fatal(m, err)
 		}
-		bills(t, 2)
+		rows, err := billingresource.GetBillingResources(ctx, h.cloud, reg, "p", "svc", billingapi.BillingContext{})
+		if err != nil || len(rows) != 2 {
+			t.Fatal(rows, err)
+		}
+		for _, b := range rows {
+			row, err := h.cloud.FindByID(ctx, b.ResourceID)
+			if err != nil || row == nil || row.CreatedAt == nil || b.CreatedAt == nil || !b.CreatedAt.Equal(*row.CreatedAt) {
+				t.Fatal("changed billing on an earlier move", b, err)
+			}
+		}
 	})
 	t.Run("go live rechecks quota", func(t *testing.T) {
 		goLive(t, ready(t))
@@ -2480,7 +2628,10 @@ func TestMigrationJob(t *testing.T) {
 					t.Fatal(m, err)
 				}
 				bills(t, 0)
+				_, err = h.MigrationAction(ctx, m.ID, m.Revision, true)
+				expectHTTP(t, err, 409)
 				f.moveStatus = 0
+				billAfterDelay(t)
 			}
 			if scenario == "default start" || scenario == "stopped" || scenario == "mixed sources" || scenario == "refused move" || scenario == "delayed start" {
 				advance(t, "live")

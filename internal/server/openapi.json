@@ -7611,7 +7611,7 @@
   "/api/v1/admin/migrations/go-live": {
    "post": {
     "summary": "Hand ready file imports to their projects (admin:service:manage and admin:project:update)",
-    "description": "One result per migration in request order. Use the current revision and the original project. Choose an active network in that project on the same provider. Check data.network.staticPool for the default subnet or, after repair, staticPool on the matching entry in data.network.subnetDetails. Go live checks the live pool again. Go live uses the MAC, address, prefix and gateway in repair.network after Linux repair. A taken address or a mismatch with the static pool returns 409. Without repair, Go live allocates a free address. Set start to false to hand over stopped. Billing waits for confirmed handover. A refused move that leaves the VM in staging needs operator attention.",
+    "description": "One result per migration in request order. Use the current revision and the original project. Choose an active network in that project on the same provider. Check data.network.staticPool for the default subnet or, after repair, staticPool on the matching entry in data.network.subnetDetails. Go live checks the live pool again. Go live uses the MAC, address, prefix and gateway in repair.network after Linux repair. A taken address or a mismatch with the static pool returns 409. Without repair, Go live allocates a free address. Set start to false to hand over stopped. Server and disk charges start at confirmed handover. A refused pool move leaves the VM in staging for operator retry.",
     "requestBody": {"required": true, "content": {"application/json": {"schema": {
      "type": "object", "additionalProperties": false, "required": ["migrations"],
      "properties": {"migrations": {"type": "array", "minItems": 1, "maxItems": 32, "items": {
@@ -7646,7 +7646,8 @@
   },
   "/api/v1/admin/migrations/{id}/retry": {
    "post": {
-    "summary": "Remove a failed copy and try again (admin:service:manage and admin:project:update)",
+    "summary": "Retry a failed copy or a refused handover (admin:service:manage and admin:project:update)",
+    "description": "Use the current revision. Before ready, retry removes the failed copy and starts again. In attention with handoverRefused, retry only resumes the pool move after you restore access. It does not copy disks or start the VM again. A handover conflict cannot be retried.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {
      "type": "object", "additionalProperties": false, "required": ["revision"], "properties": {"revision": {"type": "integer", "minimum": 1}}

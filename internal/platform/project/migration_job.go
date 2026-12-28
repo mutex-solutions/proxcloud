@@ -145,15 +145,16 @@ func (h *Handler) saveMigration(ctx context.Context, j *durablejobs.Job, m *Migr
 	})
 }
 
-// The caller holds the migration row. Commit ownership and the entire bill
-// together, even if a tenant request beat the worker to the receipt.
+// The caller holds the migration row. Start all meters with the ownership
+// receipt, even if a tenant request beat the worker to it.
 func (h *Handler) writeMigration(ctx context.Context, m *Migration) error {
+	m.UpdatedAt = time.Now().UTC()
 	if m.VM.HandedOver {
 		filter := pgdoc.M{"serviceId": m.ServiceID, "projectId": m.ProjectID, "pendingMigration": m.ID}
-		if _, err := h.cloud.DB().C("cloudResource").SetFields(ctx, filter, nil, []string{"pendingMigration"}); err != nil {
+		if _, err := h.cloud.DB().C("cloudResource").SetFields(ctx, filter, pgdoc.M{"handedOverAt": m.UpdatedAt}, []string{"pendingMigration"}); err != nil {
 			return err
 		}
-		m.State, m.Reason = "live", ""
+		m.State, m.Reason, m.HandoverRefused = "live", "", false
 		if m.VM.Task.Result == "off" {
 			m.Reason = "The server is off. Press Start on its page"
 		}
@@ -164,7 +165,6 @@ func (h *Handler) writeMigration(ctx context.Context, m *Migration) error {
 		}
 	}
 	m.Revision++
-	m.UpdatedAt = time.Now().UTC()
 	_, err := h.migrations.Replace(ctx, m.ID, m)
 	return err
 }

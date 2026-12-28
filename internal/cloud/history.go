@@ -5,7 +5,7 @@ import "time"
 // History is the cloudResourceHistory archive record written on
 // delete. `cloudResourceId` is the ORIGINAL CloudResource.id (the dedupe key for the
 // idempotent archive). archive() copies only: cloudResourceId, region, serviceId, type,
-// data, createdAt, externalId, projectId (NOT pricePlan/ephemeralData). `deletedAt` is the
+// data, createdAt, handedOverAt, externalId, projectId (NOT pricePlan/ephemeralData). `deletedAt` is the
 // archive timestamp (set at insert).
 type History struct {
 	// SourceSnapshotHash is the full row receipt from an atomic inventory archive.
@@ -20,5 +20,6 @@ type History struct {
 	Region             string         `json:"region,omitempty"`
 	Data               map[string]any `json:"data,omitempty"`
 	CreatedAt          *time.Time     `json:"createdAt,omitempty"`
+	HandedOverAt       *time.Time     `json:"handedOverAt,omitempty"`
 	DeletedAt          *time.Time     `json:"deletedAt,omitempty"`
 }

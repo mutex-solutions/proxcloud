@@ -34,6 +34,7 @@ type Migration = {
       nics: { name: string; addresses: string[] }[]
     }
   }
+  handoverRefused?: boolean
   customer?: { rowId: string }
   target?: { name: string; flavorId: string; networkId: string; start?: boolean }
   address?: { ip: string; prefix: number }
@@ -94,10 +95,11 @@ function Details({ copy: m }: { copy: Migration }) {
       {m.reason && <p className="font-medium text-destructive-text">{m.reason}</p>}
       {m.state === "attention" && (
         <Alert variant="destructive"><AlertDescription>
-          {m.serverId || task.action === "start" ? "The VM may be running. Keep the original off. Check the VM, the start task and both pools in Proxmox before intervening."
+          {m.handoverRefused ? "Keep the original off. Fix the project or pool permissions, then choose Retry. This only retries the pool move. It does not copy disks or start the VM again."
+            : m.serverId || task.action === "start" ? "The VM may be running. Keep the original off. Check the VM, the start task and both pools in Proxmox before intervening."
             : !canCancel(m) ? "The task ID is missing. Check the task and VM in Proxmox. Do not remove the disks or start another copy."
             : m.customer ? "Check the staged VM before cancelling. The customer can submit a new server request."
-            : m.wasReady ? "Check the VM identity, disks and pool before cancelling. A copy that reached ready cannot be retried."
+            : m.wasReady ? "Check the VM identity, disks and pool before cancelling. Retry cannot make a fresh copy after ready."
             : "Check the task, VM and source files. Retry makes a fresh copy with the original file fingerprints and repair CD digest. If you re-exported a disk or need different settings, cancel and start a new copy."}
         </AlertDescription></Alert>
       )}
@@ -300,9 +302,11 @@ export default function MigrationPage() {
     if (next.kind === "live" || (next.kind === "detail" && write && rows.some((m) => m.id === next.id && m.state === "ready"))) void list.refetch()
     setPanel(next)
   }
-  const remove = (m: Migration, action: "cancel" | "retry") => {
-    const question = action === "cancel" ? "Cancel this migration and remove the staged copy?" : "Remove the staged copy and retry from the same files?"
-    if (window.confirm(`${question}\n${m.id} · Project ${m.projectId}\nThe source files are not deleted. Make sure you still have another copy.`)) {
+  const act = (m: Migration, action: "cancel" | "retry") => {
+    const question = m.handoverRefused ? "Retry only the pool move? The VM may already be running. Keep the original off."
+      : action === "cancel" ? "Cancel this migration and remove the staged copy?" : "Remove the staged copy and retry from the same files?"
+    const warning = m.handoverRefused ? "" : "\nThe source files are not deleted. Make sure you still have another copy."
+    if (window.confirm(`${question}\n${m.id} · Project ${m.projectId}${warning}`)) {
       save.mutate({ suffix: `/${encodeURIComponent(m.id)}/${action}`, body: { revision: m.revision } })
     }
   }
@@ -357,8 +361,10 @@ export default function MigrationPage() {
           {detail && <>
             <Details copy={detail} />
             {write && <DialogFooter>
-              {canCancel(detail) && <Button variant="destructive" disabled={busy} onClick={() => remove(detail, "cancel")}>Cancel</Button>}
-              {!detail.customer && canCancel(detail) && detail.state === "attention" && !detail.wasReady && <Button disabled={busy} onClick={() => remove(detail, "retry")}>Retry</Button>}
+              {canCancel(detail) && <Button variant="destructive" disabled={busy} onClick={() => act(detail, "cancel")}>Cancel</Button>}
+              {!detail.customer && detail.state === "attention" && (detail.serverId ? detail.handoverRefused : canCancel(detail) && !detail.wasReady) && (
+                <Button disabled={busy} onClick={() => act(detail, "retry")}>Retry</Button>
+              )}
               {canGoLive(detail) && <Button disabled={busy || checking} onClick={() => show({ kind: "live", copies: [detail] })}>Go live</Button>}
             </DialogFooter>}
           </>}
@@ -377,7 +383,7 @@ export default function MigrationPage() {
               save.mutate({ suffix: "/go-live", body: { migrations } })
             }}>
               <p>{limits}</p>
-              <p>Clear Start server to hand over stopped. Each copy goes to its original project. You cannot cancel after handover.</p>
+              <p>Clear Start server to hand over stopped. Each copy goes to its original project. You cannot cancel once handover starts.</p>
               {panel.copies.map((m) => <Target key={m.id} copy={m} canListNetworks={allowed("admin:cloud_resource:read")} />)}
               <DialogFooter><Button disabled={busy || checking} type="submit">Go live</Button></DialogFooter>
             </form>

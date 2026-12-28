@@ -71,7 +71,7 @@ func GetArchivedBillingResources(ctx context.Context, repo *cloud.Repo, registry
 		}
 		cr := &cloud.CloudResource{
 			ID: h.CloudResourceID, ProjectID: h.ProjectID, ExternalID: h.ExternalID, ServiceID: h.ServiceID,
-			Type: h.Type, Region: h.Region, Data: h.Data, CreatedAt: h.CreatedAt,
+			Type: h.Type, Region: h.Region, Data: h.Data, CreatedAt: h.CreatedAt, HandedOverAt: h.HandedOverAt,
 		}
 		brs, err := p.GetBillingInformation(ctx, bc, cr)
 		if err != nil {
@@ -100,7 +100,7 @@ func archivedEnd(provider, archived *time.Time) *time.Time {
 // stampResourceValues runs after each provider builds its BillingResources:
 // inject `region` + `service_id` into
 // the resource Values (so a price-plan rule FILTERED by region/service_id can match) and stamp
-// `createdAt` from the cloud resource's info (else its doc createdAt) onto both Values and the
+// `createdAt` from handover, else the cloud resource's info or row time, onto both Values and the
 // BillingResource.CreatedAt — the latter drives mid-month proration in the rating engine
 // (getTierValue). Without this, region/service_id filters never match and a `month`-timeUnit rule
 // never prorates a mid-month resource (it rates the full month).
@@ -116,8 +116,11 @@ func stampResourceValues(brs []*billingapi.BillingResource, cr *cloud.CloudResou
 		if b.Values == nil {
 			b.Values = map[string]any{}
 		}
-		// A resource younger than its row (a server's snapshot) already says when it began.
-		if b.CreatedAt == nil {
+		// Handover replaces the row clock for every meter, including traffic.
+		// A younger add-on still starts at its own date.
+		if at := cr.HandedOverAt; at != nil && (b.CreatedAt == nil || b.CreatedAt.Before(*at)) {
+			b.CreatedAt = at
+		} else if b.CreatedAt == nil {
 			b.CreatedAt = created
 		}
 		if b.CreatedAt != nil {

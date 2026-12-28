@@ -301,7 +301,7 @@ func (r *Repo) settleAddons(ctx context.Context, cur *CloudResource, next map[st
 		if err := r.archive(ctx, &CloudResource{
 			ID: cur.ID + "-" + k, ProjectID: cur.ProjectID, ServiceID: cur.ServiceID, Region: cur.Region, Type: TypeServerAddon,
 			Data:      map[string]any{DataAddonOf: cur.ID, "server": map[string]any{"name": old["name"], a.Kind: a.Value}},
-			CreatedAt: &from,
+			CreatedAt: &from, HandedOverAt: cur.HandedOverAt,
 		}, end); err != nil {
 			return err
 		}

@@ -397,7 +397,8 @@ func (h *Handler) goLiveStep(ctx context.Context, j *durablejobs.Job, m *Migrati
 				}
 				return err
 			}
-			m.State, m.Reason = "attention", "The VM is still in staging. Check the project and pool permissions"
+			m.HandoverRefused = true
+			m.State, m.Reason = "attention", "The pool move was refused. Check the project, provider and pool permissions"
 		case errors.As(err, &conflict):
 			m.State, m.Reason = "attention", "Check the VM's pool, identity and configuration in Proxmox. Handover is not confirmed"
 		default:
@@ -424,6 +425,7 @@ func (h *Handler) confirmMigration(ctx context.Context, cr *cloud.CloudResource)
 			return wait
 		}
 		if m.VM.HandedOver {
+			cr.HandedOverAt = &m.UpdatedAt
 			return nil // the worker just committed it
 		}
 		_, ps, err := h.migrationProvider(tc, &m)
@@ -436,7 +438,12 @@ func (h *Handler) confirmMigration(ctx context.Context, cr *cloud.CloudResource)
 			return wait.WithCause(err)
 		}
 		m.VM.HandedOver = true
-		return h.writeMigration(tc, &m)
+		if err := h.writeMigration(tc, &m); err != nil {
+			return err
+		}
+		// The request may archive this very row before the next billing pass.
+		cr.HandedOverAt = &m.UpdatedAt
+		return nil
 	})
 }
 

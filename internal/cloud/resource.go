@@ -90,6 +90,9 @@ type CloudResource struct {
 	// PendingMigration is the migration ID holding this generation for quota but not billing.
 	// Only the row checkpoint sets it. A refresh replaces Data, never this receipt.
 	PendingMigration string `json:"pendingMigration,omitempty"`
+	// HandedOverAt starts billing for a migrated server and its disks without changing CreatedAt.
+	// Only confirmation sets it. Like PendingMigration, it survives inventory refreshes.
+	HandedOverAt *time.Time `json:"handedOverAt,omitempty"`
 	// PausedBySuspension: a suspension walk paused this VM, or is about to, and no resume has seen it back since. It is what tells
 	// that pause from any other. Only MarkPausedBySuspension writes it: toDbRecord leaves it out, so a sync keeps it.
 	PausedBySuspension bool `json:"pausedBySuspension,omitempty"`

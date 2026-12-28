@@ -52,6 +52,9 @@ type Migration struct {
 	CreatedAt time.Time       `json:"createdAt"`
 	UpdatedAt time.Time       `json:"updatedAt"`
 
+	// A verified refusal permits retrying only the pool move, never a fresh copy.
+	HandoverRefused bool `json:"handoverRefused,omitempty"`
+
 	// List only: project and provider status do not change the copy or its revision.
 	ProjectInactive  bool `json:"projectInactive,omitempty"`
 	ProviderDisabled bool `json:"providerDisabled,omitempty"`
@@ -126,7 +129,7 @@ func (m *Migration) verifySource(ctx context.Context, src migrationSource, d mig
 func (r *Repo) checkNoMigration(ctx context.Context, id string) error {
 	open, err := r.col.DB().C("pveMigration").Exists(ctx, pgdoc.M{"projectId": id, "state": pgdoc.M{"$nin": []string{"cancelled", "live"}}})
 	if open {
-		return httpx.NewError(409, 409, "Cancel the project's migrations before deleting it")
+		return httpx.NewError(409, 409, "Finish or cancel the project's migrations before deleting it")
 	}
 	return err
 }
@@ -144,7 +147,7 @@ func (h *Handler) migrationProject(ctx context.Context, m *Migration) (*Project,
 
 func (h *Handler) migrationProvider(ctx context.Context, m *Migration) (*externalservice.ExternalService, *pve.Service, error) {
 	es, err := h.esSvc.Get(ctx, m.ServiceID)
-	// Cleanup still needs the connection. A retry returns to checking first.
+	// Cleanup and confirmation still need the connection. GuardMove checks before a new move.
 	if err != nil || !es.IsProxmox() || (es.IsDisabled() && m.State != "cancelling" && m.ServerID == "") || h.pveFor == nil {
 		return nil, nil, httpx.BadRequest("Choose an enabled Proxmox provider")
 	}
@@ -245,7 +248,7 @@ func (h *Handler) queueMigration(ctx context.Context, m *Migration) error {
 	return err
 }
 
-// Older records have neither field. Never infer a plan from today's provider.
+// Never infer an older record's plan from today's provider.
 func (m *Migration) defaults() {
 	if m.Firmware == "" {
 		m.Firmware = "bios"
@@ -253,6 +256,10 @@ func (m *Migration) defaults() {
 	if m.Repair.ISO == "" && m.Repair.Status == "" {
 		m.Repair.Status = "skipped"
 	}
+	// Older jobs recorded a definitive refusal only in this exact reason.
+	m.HandoverRefused = m.State == "attention" && m.Customer == nil && m.WasReady && m.ServerID != "" &&
+		m.VM.ProjectPool != "" && !m.VM.HandedOver && !m.unresolved() &&
+		(m.HandoverRefused || m.Reason == "The VM is still in staging. Check the project and pool permissions")
 }
 
 func (h *Handler) Migrations(ctx context.Context) ([]Migration, error) {
@@ -317,12 +324,20 @@ func (h *Handler) MigrationAction(ctx context.Context, id string, revision int64
 		}
 		m.defaults()
 		idle := m.State == "ready" || m.State == "attention"
-		if (m.Customer != nil && retry) || m.Revision != revision || m.ServerID != "" || (m.VM.Task.Action == "start" && m.State != "ready") ||
+		conflict := httpx.NewError(409, 409, "This action does not match the migration or its revision")
+		switch {
+		case m.Revision != revision || (m.Customer != nil && retry):
+			return conflict
+		case retry && m.HandoverRefused:
+			// Keep ServerID: goLiveStep resumes at MoveToProject, as for file imports.
+			m.State, m.Reason, m.HandoverRefused = "going-live", "", false
+		case m.ServerID != "" || (m.VM.Task.Action == "start" && m.State != "ready") ||
 			(!idle && m.State != "checking" && m.State != "copying" && m.State != "repairing") ||
-			(retry && (m.State != "attention" || m.WasReady)) || (idle && m.unresolved() && m.VM.Task.UPID == "") {
-			return httpx.NewError(409, 409, "This action does not match the migration or its revision")
+			(retry && (m.State != "attention" || m.WasReady)) || (idle && m.unresolved() && m.VM.Task.UPID == ""):
+			return conflict
+		default:
+			m.State, m.Reason, m.Retry = "cancelling", "", retry
 		}
-		m.State, m.Reason, m.Retry = "cancelling", "", retry
 		m.Revision++
 		m.UpdatedAt = time.Now().UTC()
 		if idle {

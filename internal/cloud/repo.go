@@ -631,7 +631,7 @@ func (r *Repo) EndRows(ctx context.Context, filter pgdoc.M, at time.Time) (n int
 
 // archive writes a one-time history copy:
 // no-op if a record already exists for this cloudResourceId; copies only
-// cloudResourceId/region/serviceId/type/data/createdAt/externalId/projectId + deletedAt.
+// cloudResourceId/region/serviceId/type/data/createdAt/handedOverAt/externalId/projectId + deletedAt.
 func (r *Repo) archive(ctx context.Context, res *CloudResource, now time.Time, sourceHash ...string) error {
 	if res.PendingMigration != "" {
 		return errors.New("cloud: migration handover is not confirmed")
@@ -661,6 +661,7 @@ func historyOf(res *CloudResource, deletedAt time.Time) History {
 		Type:            res.Type,
 		Data:            res.Data,
 		CreatedAt:       res.CreatedAt,
+		HandedOverAt:    res.HandedOverAt,
 		ExternalID:      res.ExternalID,
 		ProjectID:       res.ProjectID,
 		DeletedAt:       &deletedAt,
