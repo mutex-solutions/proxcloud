@@ -10,7 +10,7 @@ FROM docker.io/library/node:22-bookworm-slim@sha256:47725aca53d3295ec2d3be8f6272
 FROM golang:1.27.5-alpine AS gh-builder
 ENV GOTOOLCHAIN=local \
     CGO_ENABLED=0 \
-    GOPROXY=https://proxy.golang.org \
+    GOPROXY=https://proxy.golang.org|https://goproxy.io|https://goproxy.cn \
     GOSUMDB=sum.golang.org \
     GOPRIVATE= \
     GONOSUMDB= \

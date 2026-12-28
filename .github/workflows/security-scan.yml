@@ -101,6 +101,7 @@ jobs:
       DOCKERFILE: ${{ matrix.dockerfile }}
       BUILD_CONTEXT: ${{ matrix.context }}
       APP: ${{ matrix.app }}
+      GOPROXY: ${{ vars.GOPROXY }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -154,7 +155,7 @@ jobs:
         if: matrix.image != 'filesystem'
         run: |
           set -euo pipefail
-          args=()
+          args=(--build-arg "GOPROXY=$GOPROXY")
           if [ -n "$APP" ]; then args+=(--build-arg "APP=$APP"); fi
           docker build --pull --platform linux/amd64 --load \
             --file "$DOCKERFILE" --tag "security-scan:${SOURCE_SHA}" \
