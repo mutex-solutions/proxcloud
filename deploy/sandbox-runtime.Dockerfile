@@ -15,7 +15,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/envd .
 FROM golang:1.27.5-alpine AS init
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+RUN go mod download || { sleep 10; go mod download; } || { sleep 20; go mod download; }
 COPY cmd ./cmd
 COPY internal ./internal
 COPY pkg ./pkg

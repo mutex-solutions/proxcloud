@@ -4,7 +4,7 @@
 FROM golang:1.27.5-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+RUN go mod download || { sleep 10; go mod download; } || { sleep 20; go mod download; }
 COPY cmd/sandbox-import ./cmd/sandbox-import
 COPY internal/sandboximport ./internal/sandboximport
 COPY internal/cloud/registry ./internal/cloud/registry

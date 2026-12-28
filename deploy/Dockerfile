@@ -6,7 +6,7 @@
 FROM golang:1.27.5-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+RUN go mod download || { sleep 10; go mod download; } || { sleep 20; go mod download; }
 # Only the Go source the binary needs. deploy/seed is seed.go and the JSON it embeds (.dockerignore keeps the rest out);
 # deploy/embed.go embeds the platform BOM in deploy/platform, the two argocd-health.yaml files and the pinned sandbox
 # template images; images/embed.go the scripts that the API runs to add the NVIDIA driver to an image.
