@@ -461,7 +461,7 @@ own cadence). All seven go to `oci://ghcr.io/mutex-solutions/charts`.
 | `proxcloud-services-gateway` | `proxcloud-services-gateway-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 | `proxcloud-registry` | `proxcloud-registry-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails, and so does an image without a digest |
 
-The app chart/BOM selects the stable release `v0.18.1` (after the first stable
+The app chart/BOM selects the stable release `v0.19.0` (after the first stable
 `v0.4.0`); its tag publishes the app chart and images. Local
 rendering and a source pin are not proof that pull URLs exist. Use the
 source-build path until the required release images and chart are verified
@@ -495,7 +495,7 @@ takes a newer sandbox-proxy; `0.2.6` gives the warming deny-all policy a rule Ci
 Database `0.5.3` passes the path-style flag to the Barman base restore command. Before adopting `0.5.3` or later on a backup-enabled site, verify the plugin and its ObjectStore CRD support
 `spec.configuration.data.restoreAdditionalCommandArgs` (present in plugin `v0.15.1`, absent in `v0.7.0`).
 The split installer packages the checkout's chart and registers that version for a new provider. It skips
-existing providers. The platform BOM on `main` pins Kubernetes `0.3.3` (tenant clusters and a new
+existing providers. The platform BOM of `v0.19.0` pins Kubernetes `0.3.3` (tenant clusters and a new
 `pc-sandbox`) and `0.2.1` (the platform cluster), database `0.7.3`, platform `0.1.10`, services gateway `0.5.1`, registry `0.2.0` and sandbox `0.3.0`
 by digest; that of 0.17.1 pins Kubernetes `0.2.1` for all three, database `0.6.2`, platform `0.1.5`, services gateway `0.3.3`, no registry and sandbox `0.2.7`.
 The BOM of `0.18.1` pins Kubernetes `0.3.2` for new tenant clusters and `pc-sandbox`, platform `0.1.9`, registry `0.1.0` and sandbox `0.2.7`.

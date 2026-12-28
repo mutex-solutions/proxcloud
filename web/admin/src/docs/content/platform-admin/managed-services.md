@@ -264,9 +264,9 @@ On a platform release before 0.18.0 an object store stops counting once one of i
 
 ### What stops for customers
 
-**To 0.19.0-rc.2 on a test site.** Updating the portal alone keeps the platform's installed charts. Upgrade each installation separately. Confirm with `upgrade <name> to 0.19.0-rc.2`.
+**To 0.19.0.** Updating the portal alone keeps the platform's installed charts. Upgrade each installation separately. Confirm with `upgrade <name> to 0.19.0`.
 
-**From 0.19.0-rc.1** with unchanged settings, only the release record changes. No platform services restart.
+**From 0.19.0-rc.1 or 0.19.0-rc.2** with unchanged settings, only the release record changes. No platform services restart.
 
 **From 0.17.x or 0.18.x** the platform upgrade affects the services you run:
 

@@ -7,6 +7,536 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-29
+
+The minor release after `v0.18.1`. A site can have several Proxmox locations. Operators can migrate disks from other
+sites and build NVIDIA driver images. Projects get tokens and service accounts. Read the
+[upgrade steps](docs/releases/v0.19.0.md#upgrade) first. **From before `v0.17.1`, check the disks left by deleted
+customer clusters before starting the portal. The upgrade can permanently delete them.** Below cluster chart 0.3.2 the
+storage driver can erase a volume when it attaches again: update customer clusters before you replace their nodes.
+
+The product code is unchanged from `v0.19.0-rc.2`. The only intervening pull request, #1526, kept the candidate BOM.
+The stable release moves the app chart, installer pin and Compose default to `0.19.0` / `v0.19.0`. The platform BOM
+differs from the candidates only in its release line. On a site running a candidate, update the portal and run the
+platform upgrade once. With unchanged settings it records the release and restarts no platform service.
+
+The entries below describe each change as it merged. The sections of the two candidates summarise them. For what was
+tested and the known limits, see the [release notes](docs/releases/v0.19.0.md) and the end of this section.
+
+### Upgrade notes
+
+- **A site that updates and does nothing** has the same images, clusters and servers. The consoles look different in four places: **Create
+  server** no longer lists a flavor whose GPU model has no cards for servers, and the form of node groups none whose GPUs nodes cannot get:
+  the API refused both before. The GPU quota in the console also counts what node groups hold. The provider's **GPU** tab has the
+  GeForce switch, which is off.
+- **Begin the alias of an NVIDIA model with `nvidia-`** in `gpus`. By that name the console knows whose GPU it is; node groups are only
+  possible for such a model.
+
+- **Nothing happens by itself.** A site that updates and does nothing gets no new image and no new job; plain images, node groups and
+  servers stay as they are.
+- **To use it, the provider's smoke-test network needs a way out**: to `archive.ubuntu.com`, `security.ubuntu.com` and `nvidia.github.io`, and a
+  nameserver (`config.templateSmoke`). The smoke test alone needs none of that. Without it the job ends and says so.
+- **A smoke test can wait a little longer.** When the portal stopped in the middle of one and the smoke-test network has a static address, the
+  next one starts when the test VM that was left is removed, which the portal does by itself. A test VM on a node that is offline is not waited for.
+- **Before you roll the portal back to an older version** on a site with GeForce or old cards, delete the server images with the driver that the
+  portal made: that version offers them with every GPU flavor.
+
+- **A site that updates and does nothing keeps its clusters as they are**, and no node is replaced. A node group with a GPU flavor is still refused, now with
+  409 and what the operator has to do. For servers with a GPU the quota check changes: see Changed.
+- **Turn node groups with GPUs on in this order** ([docs](docs/managed-k8s.md#gpu-node-groups)): CAPMOX `v0.9.2-pc.5` or later, cluster chart
+  0.3.3, a mapping with cards for Kubernetes and [its rows in Proxmox](docs/proxmox-permissions.md#gpus-for-kubernetes-nodes), a node image with the
+  driver, which **Add NVIDIA driver** makes. An older CAPMOX makes the nodes without their cards, so `config.cluster.gpuNodeGroups` on the Kubernetes provider does nothing while the platform
+  BOM pins one.
+- **Do not go back to an older version while a cluster has such a group.** That version refuses every node group edit of the cluster.
+
+- **A site that updates and does nothing sees no change.** Servers get the same cards, and the capacity and the prices stay. Nothing is
+  set apart until you mark a mapping in the provider's `gpus`.
+- **Do not go back to an older version with a marked mapping.** That version does not know the mark and gives a card of the
+  mapping to a server. Take the marked mappings out of `gpus` first.
+- **Copy `gpu-scan.py` to the GPU nodes again before you set cards apart.** A Kubernetes mapping offers no card on a node until the script of
+  this version has scanned it there. For the cards of servers no new scan is needed. A mapping for servers whose id happens to begin with `k8s-` is
+  treated by the script as one for Kubernetes: with several cards of a node its entries are now written, where the script left them alone before. What
+  servers get from it stays the same.
+
+- **An image of your own that has the slug `ubuntu-2604-nvidia` or `ubuntu-2404-nvidia`** now follows the rules of the new images: with
+  a GeForce card, or one older than Turing, a create and a rebuild with it are refused. For GeForce cards turn on **Offer the images for
+  GeForce cards too** on the provider's **GPU** tab; or give the image another slug. A site without such an image has nothing to do.
+- **Before you roll the portal back to an older version** on a site with GeForce or old cards, take the two images out of the catalog:
+  that version offers them with every GPU flavor. Taking the tag `pc-public` off is not enough, because a pin in `config.templates`
+  offers the VM without it and the next build publishes a new one. [The four steps](images/README.md#taking-a-driver-image-out-of-the-catalog).
+
+- **Provider build `v0.9.2-pc.5` replaces no node.** The platform upgrade restarts the provider on the seed and the
+  platform cluster. Machines without cards stay as they are, with one exception: a machine that hung in
+  `Deleting` because its VM was paused or halted is finished, and its VM is stopped and destroyed.
+
+- **A site that updates and does nothing gets no node group with GPUs and loses nothing.** Without a PCI mapping that is marked for Kubernetes
+  in the provider's `gpus` nothing opens. An upgrade of managed services, and `make upgrade` of the installer, may write one key on the Kubernetes provider,
+  `config.cluster.gpuNodeGroups: true`, once the services cluster runs a provider build that attaches GPUs (`make services` brings it on a site of the installer).
+  If `make upgrade` says that this build does not run alone yet, run it again. No node is replaced.
+- **The managed-services script and stage 10 of the installer look for mappings of NVIDIA cards whose id begins with `k8s-`**, and let the portal give
+  them to clusters. `make upgrade` runs stage 10. So if you have such a mapping for something else, make it again under another id **before you upgrade**.
+- **Before you put an older build of the Cluster API provider back**, close node groups with GPUs and have them removed ([docs](docs/managed-k8s.md#gpu-node-groups)). The
+  portal does not notice that change, and an older build makes nodes without their cards.
+- **On a site with GeForce cards** node groups with them stay refused until you turn on **Offer the images for GeForce cards too** on the Proxmox provider's
+  **GPU** tab.
+
+- Upgrades leave peer fences unchanged. With several Proxmox providers, check [stage 60](docs/install.md#proxmox-endpoints-and-cluster-ca-stage-60) and review **Peer fence** at each location before routing between them. With one provider, no action is needed.
+
+- Personal tokens keep their rights and expiry dates. Older API versions reject the new `pct_` tokens. Wait for the API rollout to finish before using them. `PROXCLOUD_PROJECT_TOKEN_MAX_DAYS` limits new tokens to 365 days by default; `0` stops creation without revoking existing tokens.
+
+- The controller from chart 0.1.19 already forwards the annotation. Apply the cluster's **Platform update** first
+  on protocol 1. A protocol 1 controller or a portal before 0.18 ignores the annotation and passes the port through
+  without TLS. Before rolling back, close the port or switch to `proxcloud.io/lb-tls-secret` and verify TLS.
+
+- Cloudflare tokens need no migration. An upgrade leaves their stored bytes unchanged. Wait for all API replicas to
+  finish upgrading before adding a credential for a new provider. Older versions cannot read those credentials, renew
+  their certificates or remove pending TXT records. Before rolling back, switch to a CNAME or another proof, finish
+  cleanup and remove those credentials.
+
+- **Object storage:** the platform upgrade replaces the two gateway pods one at a time. New requests can fail for a few seconds. From 0.17.x or 0.18.x, repeat any transfer still open when its pod stops after 295 seconds. From 0.17.x both stores restart first, cutting open transfers. Retry any failed backups. From 0.18.x the stores keep running. Gateway 0.5.1 retries AWS SDK object reads once after 12 seconds without a first byte. You can now choose an existing cert-manager issuer. A running gateway cannot switch directly from `internal` to `issuer`.
+- **Container registry:** on 0.18.x sites with a registry, the single pod restarts. Retry pushes and pulls once it is back. Images stay on the same volume and running containers keep running. Registry 0.2.0 reports push and last-pull dates, supports the `t/<project>/<template>` repository tree for sandbox templates and can use an existing cert-manager issuer. The upgrade does not change certificates or enable a registry.
+- **Sandboxes and functions:** in either placement, sandbox 0.3.0 updates gVisor to 20261225.0 on every sandbox machine, one at a time. Running sandboxes and function instances keep their old gVisor until they end. New ones use the new version. Telemetry and template prepull pods restart. From 0.17.x and 0.18.x the proxy stays up. Builds stay off: the upgrade neither creates `sbx-build` nor grants the sandbox account permission to run builds.
+
+- The changes start with the next bill opened after the upgrade. Open and issued bills keep their calculation. Check discounts that used to include other locations: they may shrink. Set a zero rate on `existence` for a free flavor. Without a price, the next rate still covers missed time.
+
+### Added
+
+- **Node groups with GPUs in the customer console** (`web/client/src/pages/platform/KubernetesPage.tsx`). The create form and **Edit node groups** offer
+  the flavors with a GPU that nodes can get, and block one by the free cards for nodes, not by those for servers. There is no node image to
+  pick. The form says what each node gets, that the cards for the maximum are held from the start, and that such a group keeps its flavor. The cluster page
+  shows the GPUs per node. The dialogs of an upgrade and of a platform update say that nodes with GPUs are replaced the old one first.
+- **The add-on NVIDIA device plugin** (`nvidiaDevicePlugin`), on by default, for clusters with such a group. A customer turns it off to run
+  NVIDIA's GPU Operator. The API refused the name before.
+- **Images with the NVIDIA driver in Create server** (`CreateServerPage.tsx`). A flavor with an NVIDIA GPU puts `ubuntu-2604-nvidia` and `ubuntu-2404-nvidia` first and
+  picks the newest one the site offers while the customer has picked none. A plain image is marked with a button to switch. The form and the
+  rebuild dialog link NVIDIA's licence. A model that the API refused these images for shows the reason and offers them no more.
+- **GPUs for Kubernetes nodes on the provider's GPU tab** of the admin console: per Proxmox node how many cards are in use and by whom, how many are
+  free, and what is wrong ([docs](web/admin/src/docs/content/platform-admin/cloud/connect-a-cloud.md#cards-for-kubernetes-nodes)).
+- **Offer the images for GeForce cards too**, a switch on the same tab for `config.nvidiaDriver.geforce`, with what NVIDIA's licence says about it. It is one
+  switch for servers and for node groups, and the dialog **Add NVIDIA driver** has it too.
+  Its own call, `PUT /api/v1/admin/service/{id}/nvidia-driver`, changes that key alone, so the switch and a save of the GPU mappings at the same
+  time both stay ([docs](docs/api.md#provider-region--apiv1adminservice)).
+- **Quota & usage** shows the GPUs that node groups hold as reserved, and the free cards for Kubernetes nodes. A project's **Quota** tab in the admin
+  console counts them too, and its free GPUs and the usage bars of the dashboard have the cards for Kubernetes nodes.
+
+- **Add NVIDIA driver**, a button on **System > Template updates** of the admin console: the portal makes images with the NVIDIA driver on the site,
+  from the plain Ubuntu images it already offers. That is a server image of Ubuntu 26.04 and of 24.04 (driver, Docker, NVIDIA Container Toolkit) and the
+  Kubernetes node image of every offered version (driver and Container Toolkit), on each Proxmox node that has the plain one. No build machine,
+  no graphics card and no GitHub token are needed, and ProxCloud hands out no NVIDIA file: the packages go from Ubuntu and NVIDIA to
+  the site. NVIDIA's licence applies to whoever runs the site, so the first time asks for a yes, which is kept with who gave it.
+  In the API: `GET`, `POST` and `DELETE /admin/template-updates/nvidia` ([docs](docs/template-updates.md#4a-images-with-the-nvidia-driver-from-v0190),
+  `internal/templateupdates/nvidia.go`).
+- **An image is offered only when a machine made from it has booted and its kernel, driver module and libraries fit.** A job that fails or is cut
+  off removes what it had made. The test has no card: run `nvidia-smi` on a first server with a GPU.
+- **The images follow the plain ones.** The portal adds the driver to newer versions of each server image you select. It follows new
+  Kubernetes versions only after you make a Kubernetes node image with the driver. Delete all images of one server line or all Kubernetes
+  node images to stop following them. The portal keeps the two newest server images per node and all node images until you delete them.
+- The switch for GeForce cards (`config.nvidiaDriver.geforce`) is in the same dialog when the site has such a card. It is the one of the
+  provider's **GPU** tab.
+
+Node groups with a GPU flavor start from the node image with the driver, and the portal finds it by itself ([docs](docs/managed-k8s.md#gpu-node-groups)). No
+other node group gets it. The job ran against virtual machines in plain QEMU ([what ran](docs/template-os-baseline.md#images-the-portal-adds-the-driver-to)), not on a Proxmox host and
+not with a card.
+
+- **Node groups with NVIDIA GPUs** (`internal/platform/project/cloud_kamaji_gpu.go`). The customer picks a flavor with a GPU, at create or in
+  `SET_NODE_GROUPS`. The portal finds the node image with the driver, takes the cards from the mapping that is set apart for Kubernetes, and
+  lets the cluster's Proxmox token use it. Not run with a card yet.
+  - The nodes go where the image, the room and enough free cards are. Cards for the maximum of an autoscaled group are held from the
+    start. They are counted under one lock per Proxmox, and a node that is being replaced, or whose group was removed and is not gone yet,
+    keeps its cards.
+  - A group keeps its size, cards, image, taint and the model it is billed as when the operator changes the flavor or the mapping. With every card in use, or over a
+    limit that was lowered, other groups can still be edited and the cluster upgraded.
+  - An upgrade is refused, before anything changes, while the driver image for the new version is missing on a Proxmox node that the
+    group uses.
+  - `node_groups[]` answers `gpu_model` and `gpu_count`, and `LIST_FLAVORS` says with `gpuFor` whether servers or node groups can get a flavor.
+
+- **GPU cards can be set apart for Kubernetes nodes** (`internal/cloud/pve/gpu_kubernetes.go`,
+  [Connect a cloud](web/admin/src/docs/content/platform-admin/cloud/connect-a-cloud.md#cards-for-kubernetes-nodes)).
+  A mapping with `"kubernetes": true` in the provider's `gpus` holds many cards of one model, and none of them goes to a server.
+  - `GET /admin/service/{id}/gpu-info` lists these cards as `kubernetes`, per Proxmox node: how many are in use and by whom, how
+    many are free, and what is wrong. `GET /project/{id}/gpu-capacity` answers a second set of numbers for such a model.
+  - One bad entry takes the mapping out on its node, because Proxmox may pick it: a card or an IOMMU group that is named twice or
+    by another mapping, another GPU in the group of a card, a card that was not scanned, that the scan refused, that has moved, or that a VM has by
+    its address, and a card that is not from NVIDIA or older than Turing. The other nodes go on, and a server's card counts as held as soon as a node
+    has it through such a mapping.
+  - A server cannot be restored or rolled back to a time when it had a card that is set apart now: 409. A create that was waiting when the mapping was marked
+    gets another card, or fails with the reason.
+  - Servers with these cards are billed and counted in the GPU quota by their model. The default GPU price rules are also
+    added on a site that has cards for Kubernetes only.
+- **`gpu-scan.py` writes each entry of a mapping whose id begins with `k8s-`**, with a refusal and with the other GPUs in the IOMMU group of the card.
+
+- **Ubuntu 26.04 and 24.04 images with the NVIDIA driver, Docker and the NVIDIA Container Toolkit inside**
+  (`ubuntu-2604-nvidia`, `ubuntu-2404-nvidia`; `images/packer/scripts/nvidia.sh`, `nvidia-server.sh`,
+  [docs](images/README.md#the-nvidia-driver)). You build them on your site with `make templates` or the workflow. The driver is
+  Ubuntu's own package of the long-term branch 620 for Turing cards and newer, with a module that Ubuntu builds for each kernel.
+  ProxCloud hands out no NVIDIA file. NVIDIA's licence applies to whoever runs the site, so the build wants
+  `--accept-nvidia-licence`, and the installer `templates.accept_nvidia_licence: true`. The scripts ran on both Ubuntu images in
+  plain QEMU without a card; no server with a card has been made from them yet.
+- **Kernel and driver move together on such a server.** apt leaves both alone, and `sudo proxcloud-gpu upgrade` moves them to the newest
+  pair that Ubuntu has published, or changes nothing while there is none. Other packages, CUDA among them, are upgraded as usual.
+- **The driver images are refused where they do not fit**, at create and rebuild: for a card older than Turing, and for a GeForce
+  card until the operator turns that on (`config.nvidiaDriver.geforce`, a switch on the provider's **GPU** tab;
+  `internal/cloud/pve/nvidia.go`). The cards are looked at again right before a new server gets them and before a rebuild replaces the
+  disk. Plain images and servers that exist are not touched.
+
+- **The chart of customer clusters can render node groups with NVIDIA cards** (`proxmox-kamaji-cluster` 0.3.3, `machineGPUs` of a
+  node group). The machines get cards of a Proxmox PCI mapping, the nodes their labels and a taint that keeps pods without a card
+  off, and the cluster NVIDIA's device plugin. The autoscaler can grow such a group from 0. The platform BOM pins
+  this chart with CAPMOX `v0.9.2-pc.5`, which attaches the cards. Not run with a card yet
+  ([docs](docs/managed-k8s.md#gpu-node-groups-in-the-cluster-chart)).
+
+- **The Cluster API provider for Proxmox can attach cards of a PCI mapping to a machine** (`proxcloud-capmox`
+  `v0.9.2-pc.5`, `deploy/capmox`, from v0.19.0). The annotation `vm.proxcloud.io/hostpci: "<mapping>:<count>"`, which the
+  cluster chart writes from 0.3.3 on for a node group with `machineGPUs`, gives the VM the machine type q35 and its
+  cards before the first start. Proxmox picks a free card at every start. The provider never starts such a VM without
+  its cards: with no free card, or on a node that lost its entry in the mapping, the machine shows Proxmox's text and
+  tries again on the same VM, until the cluster's health check replaces it (30 minutes by default, in node groups of two
+  or more machines). Not run with a card yet ([docs](docs/managed-services.md#cards-for-a-machine)).
+
+- **The operator can set up GPUs for Kubernetes nodes without commands of his own** ([docs](docs/managed-k8s.md#gpu-node-groups)).
+  - **Rights:** the script of step 2 of Managed services, and `make upgrade` or `make services` of the installer, write the rows in Proxmox for every such mapping.
+    Run one of them again after you made a mapping.
+  - **The provider build:** a platform run, or stage 60 of the installer after a look at the build that really runs, sets `config.cluster.gpuNodeGroups`.
+    An older build ignores the cards, and then nothing is set. On a site made by hand `PUT /api/v1/admin/service/{id}/gpu-node-groups` does it
+    ([docs](docs/api.md#provider-region--apiv1adminservice)).
+  - **The Check:** six rows `kubernetes-gpu:…` in **Platform setup**, step 8, and in `?checks=all` of the connection test say what is still missing: provider
+    build and chart, cards, rights, node image for each Kubernetes version and Proxmox node, GeForce cards, price rule. A Kubernetes provider that you closed
+    is checked too, so you can prepare it before you open it.
+- **GeForce cards are the operator's decision for node groups too** (`config.nvidiaDriver.geforce`, the switch that servers with
+  the driver image have too; off by default). While it is off a new node group with such a card, and more nodes for one that is there, answer 409.
+- **Turn off GPU node groups** under **New resources** on a Kubernetes provider to stop new GPU groups and increases to their node count or autoscaling maximum (`403`). Existing groups can still upgrade and scale within that maximum. Upgrades keep the setting.
+
+Not run on a Proxmox node with GPUs yet.
+
+- **Test connection** and the provider and managed-services pages show peer addresses tenants may reach and explain skipped ranges. Check live public services, choose **Fence these addresses** and run a provider sync. Only an operator can replace or remove the list. On VLANs, enforce the same rules on the router. See [Several Proxmox clusters](docs/cloud-integration.md#several-proxmox-clusters).
+
+- **ESXi import scripts.** In Platform setup, operators can connect a trusted ESXi host as a read-only import source.
+  Proxmox asks for the VMware password on the node and checks the certificate by default. Disconnect asks for the
+  storage ID and stops if a local VM still uses the source. [Permissions](docs/proxmox-permissions.md#esxi-import-sources)
+  (`internal/cloud/pve/setupscript.go`).
+
+- **The calls that build a server which comes from VMware** (`internal/cloud/pve/staging.go`): the portal makes it in a staging pool of its own,
+  copies one disk at a time for each store, and hands it to the project last. While it is in that pool, no other action of the portal
+  changes it or moves it to another node. Nothing uses these calls yet, and an update changes nothing on a site.
+
+- Projects with several locations can switch between them below the project name. The dashboard shows usage at the
+  selected location. Servers, volumes, networks and load balancers list and create there. Links remember the location,
+  and the console asks before discarding changes to a form (`web/client/src/components/layout/AppShell.tsx`).
+- The [project API](docs/api.md#project-locations) lists providers with location IDs and counts. Pass `location` to
+  filter a resource list before paging. Rows with no active provider still appear in every location. Without the
+  parameter the list still covers the whole project (`internal/platform/project/cloud_reads.go`).
+
+- **Stop new orders without stopping billing.** Open **System → Cloud providers → New resources** on a provider to turn off new orders for a product. Customers can still manage existing resources and restore databases. Functions can still scale. Closing new clusters does not affect existing ones. GPU node groups have a separate switch. The former **Services** tab is now **Sync and metering**. Its settings are unchanged.
+
+- The MCP tools `list_flavors` and `create_server` accept an optional `serviceId` from `list_project_services`.
+  Omit it to use the project's default compute provider (`internal/platform/mcp/tools_client.go`).
+
+- **A tool CD that repairs a copied server before its first boot** (`images/migrate`): the first part of moving servers from
+  VMware. It boots beside the copied disks without a network, finds the system, and sets the disk driver, the boot entry and the
+  network card's address of common Linux servers; what it cannot repair safely it refuses and leaves as it was. The contract
+  with the portal is in `images/migrate/CONTRACT.md`. Nothing uses it yet, and it was not tried with a real VMware server.
+  Windows is not offered.
+
+- **Add another Proxmox cluster in Platform setup.** Set the location name and country, then review the suggested tenant range, VLAN tags and EVPN ASN. The console asks before accepting an overlap that requires separate switches and route reflectors. Go live checks the selected cluster in this sync before you choose projects. None are selected by default, even if the original cluster was removed. New projects are not attached automatically unless you turn that on under Projects.
+- **Choose the Proxmox cluster for Kubernetes workers** on the provider's Connection tab.
+- **Allow public networks by cluster.** A bare network ID still allows it on every attached cluster with that ID. With more than one Proxmox cluster, the project page saves each selection as `serviceId/networkId`. After a rollback, older versions ignore these entries, so they grant no access until an operator saves the list again.
+
+- Kubernetes and Databases now follow the project location switch. Empty lists show how many clusters or databases are elsewhere. When several providers serve a location, you can still choose one when creating a resource.
+- The Kubernetes form uses the worker location for sizes, quota and networks. Restoring a database backup creates a copy on the source database's provider (`web/client/src/pages/platform/DatabasesPage.tsx`).
+
+- **Disk copies for migration.** Administrators can copy raw, qcow2 or vmdk files from a Proxmox import store to a stopped VM. The [migration API](docs/api.md#operator-disk-migrations) shows progress and supports cancel and retry. A copy starts only on request. It never boots the guest or changes the source files.
+
+- Saving [managed services](docs/managed-services.md#this-path-or-the-installer) now returns `409 location_conflict` and names the other location if the save would reuse a name, host or address range. Existing conflicts do not block upgrades.
+- The installer checks the Proxmox endpoint before updating a provider and gives the sandbox mirror account only to its own provider. On older split sites, rerun stage 60 to record the platform subnet before adding another location through the portal API.
+
+- Object storage, file shares, the container registry, sandboxes and functions follow the project location switch.
+  Empty lists link to locations with resources. When two providers serve the same location, you can choose between them.
+- The registry and sandbox key lists accept `location`. Registry tokens made with `x-service-id` work only with that
+  registry. Existing project-wide tokens keep working (`internal/platform/project/registry_tokens.go`).
+- A Kubernetes namespace can pull from several registries. Renewing one login keeps the others in place.
+
+- **Linux repair for disk migrations.** Operators can set a repair CD and its SHA-256 on a provider. The [migration job](docs/api.md#operator-disk-migrations) checks the CD before copying disks and repairs a BIOS or UEFI guest without a network card. It removes the CD and leaves the VM stopped. Kernels with the virtio drivers built in, such as Ubuntu 24.04's, are accepted, and a failed check is named by a fixed code. Without a CD, the job still copies disks only.
+
+- **Limit an API token to one project.** A signed-in customer can [create, list and revoke project tokens](docs/api.md#project-tokens) for scripts and MCP tools. Choose `read`, `manage` or `full` and an expiry. Even `full` cannot open another project or issue another token.
+
+- **Organization → Members → Access tokens** lets you [create, check and revoke tokens for one project](web/client/src/docs/content/guides/project-access-tokens.md). Choose a level and expiry, then copy the token once for curl or MCP. Personal tokens have not changed.
+
+- **Go live for copied disks.** Operators can hand a ready copy to its project with a name, a CPU flavor and a private
+  network, started once or stopped. A repaired guest keeps the address that the repair wrote into it. Billing starts
+  when the server belongs to the project. The [migration job](docs/api.md#operator-disk-migrations) stops without a
+  charge when the VM, its pool or its configuration is not what it recorded.
+
+- **[Migration](web/admin/src/docs/content/platform-admin/cloud/migration.md) in the operator console.** Copy disks
+  from an import store, inspect Linux repair results and hand ready copies to their projects, started or stopped.
+  Operators can also set the repair CD on a Proxmox provider, cancel a copy or retry a failed one.
+
+- **Sandbox import worker image.** Releases now include `proxcloud-sandbox-import`, scanned and attested with the other images. Publishing it does not enable imports or change the worker on existing sites.
+
+- **Use a project certificate on a cluster's public load balancer.** Choose **In a cluster** on *Certificates*.
+  Put `proxcloud.io/lb-certificate` on the Service or under `spec.infrastructure.annotations` on a Gateway.
+  Renewals reach the pair without a change in Kubernetes. The key stays out of the cluster. Anyone who can write
+  Services can serve a certificate of that project by id. A delete names the Service still using it.
+  See [Services](docs/managed-k8s.md#tls-from-a-project-certificate) and
+  [Gateways](docs/managed-k8s-gateway-api.md#tls-on-the-platform-load-balancer).
+
+- New sandbox providers created by Managed services include `browser`, `node`, `claude`, `codex`, `gemini`, `opencode`
+  and `amp` at the image digests in `deploy/templates/images.yaml`. An upgrade leaves existing lists alone. To add
+  missing names, open the sandbox provider in **Cloud providers**, choose **Add this release's templates that are
+  missing**, review the list and save. Only `base` and `code-interpreter` are pulled ahead.
+- The **Templates** tab and the API explain separately why builds, digest imports or named snapshots are unavailable.
+  A missing template registry no longer looks like an import worker failure (`internal/platform/project`).
+
+- **The registry front can now report pushed tags and pulled images to the portal.** It can also refuse a request to remove a tag that has changed since the portal checked it, even if the same image was pushed again. Registry chart 0.2.0 runs this front. The delete button, usage and clean-up are unchanged.
+
+- DNS credentials accept `fields` on create and replace. Cloudflare still accepts `token`. `certificate-options` lists
+  the field rules and provider capabilities. The read-only MCP tools `list_dns_providers` and `list_dns_credentials`
+  show which credentials can connect a zone without exposing keys (`docs/api.md`, `docs/dns-providers.md`).
+
+- The registry front serves sandbox template images. A tag cannot be overwritten with a different image, and retrying the same digest needs no extra quota. Template bytes count toward the project's existing registry quota and are reported per template. This does not enable custom templates on existing sites.
+
+- The rules that will decide which tags a registry life cycle policy removes. Nothing uses them yet: no policy can be set
+  and nothing is deleted.
+
+- **[Create a server from disk files](docs/api.md#servers-from-disk-files).** Upload or link up to 16 QCOW2 or VMDK files. Linux repair runs before handover. Clear **Start when ready** to receive a stopped server. Operators enable this separately for each Proxmox location under **New resources**. It is off by default.
+
+- Platform setup, Template updates and Managed services can import public VM images from the signed catalog without a GitHub token. Before queuing an install or upgrade without a token, Managed services checks that each image it still needs is available at the release's pinned digest. Saved GitHub integrations keep working as before.
+
+- The S3 gateway and container registry can request a certificate from an existing cert-manager Issuer or ClusterIssuer.
+  Set `tls.mode` to `issuer` and supply `tls.issuerRef` with the kind and name. The DNS credentials stay with the issuer.
+  The settings require gateway chart 0.5.0 or registry chart 0.2.0 respectively.
+
+- Projects can use [DigitalOcean tokens](docs/dns-providers.md#digitalocean) for certificates only.
+  The `domain:read` and `domain:update` scopes allow DNS changes on every domain in the team.
+  Use the CNAME instead if offered. Tested against a fake API only.
+
+- **Choose a location in [Managed services](docs/managed-services.md#this-path-or-the-installer).** With several Proxmox providers, the console shows each installation's state and lets you create, check, upgrade or remove the selected installation. Links keep the location. The page asks before discarding edits and names the other location when settings conflict. A platform built by the split installer stays under its control. With one provider, there is no selector.
+
+- [Project service accounts](docs/api.md#project-service-accounts) let jobs use expiring tokens that keep working when the person who created them leaves. Disabling an account revokes its tokens. Moving a project disables all its accounts. The audit log records credential changes on moves and deletions.
+
+- **Sandbox build namespace.** The sandbox chart can provision a fenced namespace for template builds and imports. It is off by default and does not start any workers. Separate sites can opt in only at first install; existing separate sites are not migrated.
+
+- **Registries that report activity now show push and last-pull dates for tags.** The page shows when pull history began and labels older tags **First seen** if their push date is unknown. Without a recent report, the page still shows the image's creation date.
+
+- Managed databases warn when a volume stays smaller than the billed size for at least ten minutes.
+  Operators can compare both sizes under **Clients → Cloud resources → Storage shortfalls**. Billing is unchanged
+  ([guide](docs/managed-dbaas.md#when-a-volume-stays-smaller-than-the-billed-size), `internal/cloud/dbaas/diskuse.go`).
+  See #1319, See #1314.
+
+- Manage [project service accounts](web/client/src/docs/content/guides/project-access-tokens.md#run-a-job-as-a-service-account) and their expiring tokens under **Organization → Members → Service accounts**. Before you remove a member, the console links to accounts whose tokens they have seen and can still use.
+
+- Projects can use a deSEC API token to issue and renew certificates. The portal prefers tokens checked for the exact TXT challenge name and requires the same check on a replacement deSEC token before deleting the one a certificate uses. The [DNS provider guide](docs/dns-providers.md#desec) shows how to limit writes to those names. Tested against a fake API only.
+
+- [Project service accounts](docs/api.md#project-service-accounts) can own registry tokens and sandbox API keys. These logins keep working when the member who issued them leaves, and stop when the account is disabled or deleted or its project is moved or deleted. Use `tokenMadeBy` to find accounts whose credentials may need to be replaced when a member leaves.
+
+### Changed
+
+- **`main` is at `0.19.0-dev`**: the platform BOM's release and `PortalVersion`. No pin moves. A platform installed on a
+  build of `main` with the release `0.18.0-dev` is refused by later builds (`bom_unsupported`), as with every `-dev` BOM:
+  keep the build that installed it, or Remove and install again.
+
+- `images/k8s-build-cleanup.sh` is in two files. `images/k8s-node-cleanup.sh` has the part that the portal runs too; a build of a node image
+  runs both, as one script.
+
+- **The GPU quota counts over all locations of a project, also what is still being built.** A server that was being built at one location did not count for
+  a request at another one, so both could pass a limit of one. Node groups count at their maximum, for servers and restores too, and
+  `quota-usage` shows what they have not used yet as `gpu.reserved`. A request that waits 30 seconds for another check of the project answers 409.
+- **A restore or a rollback that gives a server GPUs back holds them in the quota from its start.** Another request could take them until the server's
+  row was read again. After a restore that failed they stay counted for up to 2 hours, as the server's cards stay its own.
+- **A node group whose flavor got a GPU later can be edited again.** Every node group edit of such a cluster was refused. The group stays one without GPUs.
+- `gpu-info` and `gpu-capacity` count the cards held for nodes that are not made yet as in use.
+- `GET /api/v1/admin/project/{id}/gpu-usage` answers what node groups hold beyond their nodes as `reserved`, as the customer's `quota-usage` does, and
+  `reservedAvailable: false` when it could not be read.
+- A server create that fails because its card went to Kubernetes meanwhile also names the other way out: another flavor.
+- The cluster chart 0.3.3 refuses a count of a GPU group that is written as `"08"`. It took it for 0, which removes the group's nodes.
+
+- The weekly run and the runs on a push of `vm-templates.yml` build the two images as well, on the project's own cluster.
+- `images/build.py` no longer deletes a finished template whose tag `pc-public` an operator took off. It took it for one that a failed
+  build had left; those it still removes, by the tags that a VM has until it is published. Such a withdrawn template stays until you delete it.
+- **The installer** clones the object store's VM and the sandbox entry VM from a published template when the node has one. Before, it
+  could take one whose tag `pc-public` was off, however old. VMs that exist are not touched.
+
+- **A cluster without a GPU group renders in 0.3.3 what 0.3.2 rendered**, but for the chart's own version on the Deployment of its control
+  plane. A move from 0.3.2 replaces no node, changes no add-on and restarts no API server. A portal upgrade moves no customer cluster. On a
+  site of the installer `make install` moves the sandbox cluster to 0.3.3, and a Kubernetes provider that it registers for
+  the first time pins it.
+
+- **The platform BOM pins the builds for GPU node groups** (#1426, `deploy/platform/platform-bom.yaml`). New customer
+  clusters and a new `pc-sandbox` use `proxmox-kamaji-cluster` 0.3.3. Existing clusters keep their chart. The platform
+  cluster stays on 0.2.1. These pins replace no machine on an upgrade from 0.17.1 or 0.18.0-rc.1.
+- **CAPMOX restarts on the seed and the platform cluster** with `v0.9.2-pc.5`. On new platforms the pinned clusterctl
+  image `v1.14.4-5` installs that build directly. The installer pins it in `installer/playbooks/group_vars/all/versions.yml`.
+  Chart `proxcloud-platform` 0.1.10 lets the portal check which node images are in use. To offer GPUs,
+  [set up the cards and node image](docs/managed-k8s.md#gpu-node-groups).
+
+- The registry token service reserves `t/<project>/<template>` for sandbox images. Customer logins keep their existing repositories. No template logins are issued, and the service refuses all pushes to `t/`.
+
+- **A full cluster load balancer keeps what works.** At 16 certificates or a 45 KiB config, a change that does not
+  fit leaves its Service as it is served and adds a `TooLarge` warning. Before, a Service that was not changed
+  could lose its listeners and its address. Services without an address get the room that is left.
+
+- DNS token checks, certificate proofs and zone edits use a Cloudflare driver. Network errors no longer include
+  request URLs. Stored tokens and the API are unchanged (`internal/cloud/dnsnames/providers.go`).
+
+- **The build keeps the BOM of `0.18.1`**. Platforms installed by `v0.18.1` or upgraded to it can still apply
+  their settings without `bom_unsupported`. `deploy/platform/previous/0.18.1.yaml` matches the release byte for byte
+  (sha256 `d251bb118503bc916d7050b47ab52ad17f2a456dded43d54823b599ef3a5a04d`). The branch BOM and `PortalVersion`
+  move to `0.18.2-dev` with the same pins.
+
+- **CI:** the check of the platform's pinned versions may take 30 minutes instead of 15. It reads every kept version list,
+  one more with each release, and a slower runner was cut off near the end of a check that had found nothing wrong.
+
+- The Certificates page shows the fields, key permissions, test status and guide for the chosen DNS provider.
+  Where a CNAME works, it comes first and needs no token. The token list shows the last name where a write check
+  succeeded, when known. Cloudflare tokens keep working without any changes.
+
+- Certificate orders and renewals count a DNS proof as visible only when at least one resolver answers
+  and every answer shows the value. Cloudflare-only orders keep the same zone and token choices and
+  the 90-second wait from the last write. When another provider covers a name, only one provider may
+  match the public delegation. A tie, a mismatch or an unknown delegation gives a DNS or CNAME task
+  instead of a write. No migration is needed
+  (`internal/cloud/dnsnames/proof.go`, `internal/acme/order.go`).
+
+- **The notice before the first start shows the request of the update check** (#1335). `proxcloud-up.sh` and the installer
+  name the address, the one query field and the headers, and link the description of every field at the version they install.
+
+- Updated the guides for multiple Proxmox locations, VM migration, NVIDIA images and GPU node groups, DNS providers and cluster TLS, project access tokens and service accounts, sandbox templates and registry tag dates. The guides also cover public VM image imports, servers from disk files, existing cert-manager issuers, storage shortfalls and public price plans. The guides separate features you can turn on from beta and inactive work, and explain what to check before rollback.
+
+- **The build keeps the BOM of `0.19.0-rc.1`.** Platforms installed by the candidate or upgraded to it can still apply
+  settings without `bom_unsupported`. `deploy/platform/previous/0.19.0-rc.1.yaml` matches the tag byte for byte
+  (sha256 `94a108992d2589472344edc8039b55dea897a6c9a502ee84feb0d85e799f2ec0`). The branch BOM returns to `0.19.0-dev`.
+  No pins change. An upgrade from the candidate to a release with the same pins changes only the release record.
+
+- **The build keeps the BOM of `0.19.0-rc.2`.** Platforms installed by the candidate or upgraded to it can still apply
+  settings without `bom_unsupported`. `deploy/platform/previous/0.19.0-rc.2.yaml` matches the tag byte for byte
+  (sha256 `5c090d02f43e0cd28124bd6618cda4b62ee1589927cf765e2135f34a53af417f`). The branch BOM returns to `0.19.0-dev`.
+  No pins change. An upgrade from the candidate to a release with the same pins changes only the release record.
+
+### Fixed
+
+- **Server backups on a site with several Proxmox providers** (`internal/cloud/pve/backup.go`): two clusters can use
+  the same VM number. A server now lists, restores and deletes a backup from before v0.17.1 only if the machine UUID
+  in the archive matches its own. The log names archives that cannot be checked. With one provider nothing changes.
+- **SSH keys work across providers** (`internal/platform/project/cloud_writes_pve.go`). The local key wins when a
+  name exists on several providers. Without a local key, saving updates identical copies together. If their contents
+  differ, the API returns `409` with both fingerprints.
+- **Retrying a create with a different provider returns `422`** (`internal/platform/project/cloud_idempotency.go`).
+  An `Idempotency-Key` recorded before the upgrade still replays the original result for the same request body.
+
+- **The form of node groups asks the right Proxmox** in a project with several: flavors, quota and free GPUs are those of the one that gets the
+  nodes of the chosen location, or the one that a running cluster has its nodes on. They were those of the project's first one.
+- **Manage add-ons** sends only what was changed in the dialog. It sent every add-on as the page had read it, and took back what somebody else
+  had changed meanwhile.
+- The dialogs of an upgrade and of a platform update say what happens to data: persistent volumes are kept, and what is on the own disk of a
+  replaced node is lost. The second one said that data is untouched.
+- A long flavor name with its size no longer makes the dialog of node groups scroll sideways.
+
+- **Template updates** protects both worker images during a rollout. To check image use, update the management role from
+  `deploy/mgmt-cluster/rbac.yaml` or use `proxcloud-platform` 0.1.10 or later. While clusters cannot be read, node images cannot be deleted
+  but server images remain available. **Add NVIDIA driver** leaves the GeForce setting alone if a refresh hides its switch.
+- The dashboard and the project's **Quota** tab warn when the portal cannot read cluster reservations and may show reserved GPUs as free.
+- A command that the portal runs in a guest and that a signal killed (no memory left, for example) counted as a success. It is a failure now, for
+  the scripts above, the smoke tests, and what the portal does in a load balancer's appliance (`internal/cloud/pve/agent.go`).
+- Two smoke tests could run on the one static address of the smoke-test network when the portal had stopped in the middle of the first.
+
+- **A machine whose VM is paused, or that KVM halted on an error, can be deleted** (provider build `v0.9.2-pc.5`). The
+  provider did not stop such a VM first, Proxmox refused to destroy it (`VM <id> is running - destroy failed`), and the
+  machine stayed in `Deleting`.
+
+- **Two saves of one provider at the same time** no longer take back `config.notOffered`, `config.nvidiaDriver` or `config.cluster.gpuNodeGroups` from each other.
+- **Unpriced flavors** (`GET /api/v1/admin/service/{id}/unpriced-flavors`, **Platform setup**): a price rule that is limited to the region or the provider of the
+  site counts now. Such a flavor was listed as unpriced although it is billed.
+
+- **Managed services keeps what an administrator types.** Coming back to the page showed the settings of the last visit while they were read again; when the answer differed, the form started over and a change made in between was lost. The page now waits for the fresh settings, and it no longer shows the last state when they cannot be read.
+
+- The customer console includes region and provider charges in price previews and server details. Bills do not change
+  (`internal/platform/project/clientpricing.go`).
+
+- On sites with several Proxmox providers, `LIST_FLAVORS` hides GPU sizes with no mapping at the selected location. It keeps sizes for Kubernetes nodes and sizes with a missing storage profile. Sites with one provider keep the full catalog.
+- Resize still offers sizes with the server's GPU model and count after the operator removes the last mapping.
+
+- **Template updates** no longer shows a new NVIDIA image as deleted or an imported template as missing in the
+  first seconds after its job. Proxmox's list of machines can be older than the job, so the page waits up to 30
+  seconds before it says that a new image is gone (`internal/templateupdates`).
+
+- **Daily apt updates wait for cloud-init on new Ubuntu and Debian OS images.** A missed update could run at first boot,
+  take the apt lock and leave packages requested in user data uninstalled. Daily updates stay enabled. Existing templates
+  and servers do not change.
+
+- **Managed services** checks sandbox DNS before installation, for both shared and separate clusters. If isolation blocks every resolver, the check names the addresses and networks and tells you how to set `spec.sandbox.dns`. It only warns if some resolvers are blocked or the installed platform has already registered this sandbox deployment. On either cluster, the installer can now show the node and pull error while it waits for a Cilium agent image.
+
+- **Providers kept after Remove**: Kubernetes high availability, database settings and disk usage now follow the operator's cluster. Keeping a registry at the same host no longer blocks unrelated installation edits.
+
+- The managed platform plan warns that load balancer addresses may move when it cannot read live ArgoCD state. The run waits for a successful read before it can add machines that answer for those addresses. See #1219.
+
+- **The installation API now rejects an invalid S3 gateway host before a run creates machines**
+  (`internal/platformlife/objectstore_gateway_values.go`). A save returns `400` and names the required form,
+  `s3.<site domain>`. The API also checks that gateway admin sources use IPv4 prefixes from `/8` through `/32`.
+  Older installations can keep these settings when you edit other fields or remove the platform.
+
+- **Billing and the month-end forecast now count hours and minutes after a resize.** A lower rate could stop charges for servers, server protection and snapshots, volumes, project images, shares, Kubernetes control planes and database clusters. The open bill for the running month keeps the old counting. The fix starts with the next bill.
+
+- When a `simple` zone pins Kubernetes workers to one Proxmox node, upgrades, node group edits and replacements now check the template before requesting a clone. If it is missing, ProxCloud refuses the change, names the Kubernetes version and tells the operator what to publish or restore. If the node does not answer, retry when it is back online. See #1215.
+
+- The Kamaji controller reuses its pinned image when the node has it, so a Docker Hub rate limit no longer blocks a restart there. The platform upgrade replaces only the controller pod for this change. When a component cannot pull an image, the waiting stage names the image and the pull error. See #1304.
+
+- The API access log hides project tokens pasted into request paths. Revoke tokens by ID, not by secret.
+- A project move now fails if the source organization has changed. A failed move no longer leaves the project on billing hold.
+
+- **Proxmox can now remove a deleted server's seed ISO on a standalone node.** A backup or restore no longer blocks cleanup for other servers. Sync checks the original upload, the VM's identity and all CD references, then waits at least a day and checks again. It can use the portal token if it sees the full inventory. Otherwise, the cleanup status lists the [required grants](docs/server-seed-safety.md). Older CDs without upload records still need operator inspection.
+
+- Billing profiles now show whether public rates add to assigned rates and let operators change that setting. Only enabled scoped plans can be assigned. Deleting, disabling or making an assigned plan public now requires confirmation and reports the number of affected profiles. Existing settings and billing calculations are unchanged. See #1235.
+
+- The managed platform can replace the Cilium operator, cert-manager pods, ArgoCD servers and Redis cache, and the Kamaji controller 30 seconds after Kubernetes marks a machine not ready or unreachable. The next platform upgrade restarts each of these pods once. Certificate requests and cluster changes may pause briefly. This does not move a volume sooner or change recovery of object storage or the registry. See #1339.
+
+- Retry Proxmox image builds, image imports and detached volume holders when another VM takes the chosen ID. Wait before resuming a locked server build. A rejected start-up CD upload no longer blocks VM ID reuse. Sync can clear an interrupted upload once the upload task has stopped and the original VM is gone.
+
+- **Object storage**. When the store does not answer a read, the S3 gateway now also asks a second time for the AWS SDKs. They send `?x-id=GetObject` with every object they read, and the rule of 0.18.1 did not know it, so such a read waited for 60 seconds and failed. Services gateway chart 0.5.1.
+
+- A Kubernetes upgrade could stay at “Updating” after a restart. The workers kept the old version and no data was lost. On platforms built by the portal, the upgrade now resumes automatically when the provider misses the control plane's version change.
+
+- **[Disk migrations](docs/api.md#operator-disk-migrations).** After a refused pool move, restore access and choose **Retry** to finish handover without copying disks or starting the VM again. Server and disk charges for operator copies and customer imports start at confirmed handover. Completed moves keep their billing dates.
+
+- **Proxmox seed cleanup no longer waits for backups or restores.** A scheduled pass skips a busy provider and writes a durable claim only when it is ready to remove or empty a seed CD. The ownership and one-day reference checks still apply. Once cleanup is claimed, a lost lock connection does not prevent recording a successful removal.
+
+- Registry writes no longer fall back to another registry when one is disabled. If a project has several registries, name the registry or select its location.
+
+- Retry a failed Proxmox restore from the same verified older backup, even if the failure cleared the server's UUID. Backups from other servers stay hidden.
+
+- Billing keeps surcharges and discounts within the plan's locations and no longer charges for free hours or minutes after a resize.
+
+### Verified on test sites
+
+- On the second candidate, 13 upgrade runs from `0.17.0`, `0.17.1`, `0.18.1` and `0.19.0-rc.1` compared 1,836,205
+  stored records. None was missing and none was changed. From `0.18.1` the platform was ready after about 6 minutes,
+  and one open S3 connection was closed.
+- Going live and the bill from handover ran on a live Proxmox site, with the portal API killed at every stage.
+- The results for the first candidate and for earlier builds are in the sections of the two candidates below.
+
+### Not verified
+
+- The images of `v0.19.0`, which its tag publishes, and the upgrade from a candidate to `0.19.0`.
+- An upgrade from `0.16.x` or `0.18.0`: no run for this release started there.
+- The fixes of #1515, #1516 and #1517 outside automated tests, when the second candidate was prepared.
+- A real ESXi host, physical GPUs in Kubernetes node groups, a driver update inside a server, live DigitalOcean or
+  deSEC accounts and volume growth on Kubernetes 1.37.
+
+### Known limits
+
+- During worker replacement about 12 of 2,000 new load balancer connections took over 1.5 seconds. See #1508.
+- No project is selected by default for a second cluster. Review **Peer fence** and sync each provider before routing
+  between locations. On VLANs enforce the rules on the router too.
+- ESXi support is beta. Shut down the source and export disks to an import store first. Direct copies from ESXi and
+  Windows repair are not supported.
+- If the VM identity, pools or configuration disagree at handover, **Retry** is not available. Check both pools and
+  the VM in Proxmox and keep the source off.
+- GPU node groups reserve cards up to their autoscaling maximum from the start.
+- Anyone who can write Services can serve any project certificate by ID. Update protocol 1 controllers first or traffic
+  can pass through without TLS.
+- Service account credentials keep working when the member who issued them leaves. Rotate them or disable the account.
+- Functions require sandbox placement `shared`. Their endpoints lack caller authentication and rate limiting.
+- The platform cannot be downgraded. The steps before going back are in the
+  [release notes](docs/releases/v0.19.0.md#going-back).
+
 ## [0.19.0-rc.2] - 2026-12-28
 
 The second candidate of `v0.19.0`, for test sites only. **`v0.18.1` stays the stable release.** These are the changes
