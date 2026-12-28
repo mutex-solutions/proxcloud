@@ -383,7 +383,15 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
 
   // The opt-in platform update: the cluster's next read carries no offer for its controller.
   if (r?.type === "KUBERNETES_CLUSTER" && action === "APPLY_PLATFORM_UPDATE") {
-    delete r.data?.cluster?.lb_controller_update
+    const pin = db.kubernetesPlatformVersion
+    if (data?.chartVersion !== undefined && data.chartVersion !== pin) {
+      throw new ApiError(409, 409, "The platform update offer changed. No update was applied. Review the new chart version before trying again.")
+    }
+    if (!pin) throw new ApiError(400, 400, "no platform version is pinned on this provider")
+    if (r.data?.cluster) {
+      r.data.cluster.chart_version = pin
+      delete r.data.cluster.lb_controller_update
+    }
     return ok("UPDATING")
   }
 

@@ -264,7 +264,11 @@ On a platform release before 0.18.0 an object store stops counting once one of i
 
 ### What stops for customers
 
-**To 0.19.0-rc.1 from 0.17.x or 0.18.x.** Updating the portal alone keeps the platform's installed charts. On a test site, upgrade each installation separately. Confirm with `upgrade <name> to 0.19.0-rc.1`. The platform upgrade affects the services you run:
+**To 0.19.0-rc.2 on a test site.** Updating the portal alone keeps the platform's installed charts. Upgrade each installation separately. Confirm with `upgrade <name> to 0.19.0-rc.2`.
+
+**From 0.19.0-rc.1** with unchanged settings, only the release record changes. No platform services restart.
+
+**From 0.17.x or 0.18.x** the platform upgrade affects the services you run:
 
 - **Object storage:** gateway 0.5.1 replaces its two pods one at a time. New requests can fail for a few seconds. A pod has 295 seconds to finish open transfers. Retry any that are cut. From 0.17.x both stores also restart. From 0.18.x they keep running. Unanswered AWS SDK reads now get a second try.
 - **Container registry:** from 0.18.x the one registry pod restarts for chart 0.2.0. Retry pushes and pulls after it comes back. Stored images and running containers stay. From 0.17.x the registry stays off. Both services can now use an existing cert-manager issuer. Neither switches certificate sources automatically.

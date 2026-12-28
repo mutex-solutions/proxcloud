@@ -242,8 +242,16 @@ has switched it on ([managed-services.md](managed-services.md#container-registry
 | A `pcr_` token as the password, any user name | Made by a member (`POST /api/v1/project/{id}/registry/tokens`) | Pull in its project, and push when it was made with `push`. New tokens are bound to the registry selected at issue; older tokens without a registry ID still work on registries attached to the project |
 | A `pcr_` token owned by a [service account](api.md#project-service-accounts) | A job, not the member who issued it | Pull from the selected registry; pushing requires `push` and an account with `manage` or `full` |
 | The same token format, written by the portal into a Secret of a customer's cluster (`POST /api/v1/project/{id}/registry/cluster-access`, `registry_cluster.go`) | The nodes of that cluster | Pull in its project, as long as the project has the cluster. It hangs on no member. Whoever may read Secrets in the namespace has it |
-| The same, made by the platform for one build attempt (`IssueRegistryToken`) | A function's build (nothing asks for one yet) | Pull and push one repository. The pass names the one tag its image is meant for; the registry does not hold that by itself. It ends with the attempt |
+| User `cluster.<provider id>.<cluster external id>`, a pod-bound Kubernetes ServiceAccount token as password | A pod in a managed cluster | Pull from its own project's registry only if `registry_attachments` covers the cluster and namespace. No attachment is created by the pull Secret route |
+| The same `pcr_` token format, made by the platform for one build attempt (`IssueRegistryToken`) | A function's build (nothing asks for one yet) | Pull and push one repository. The pass names the one tag its image is meant for; the registry does not hold that by itself. It ends with the attempt |
 | User `fn.<function id>`, a password derived from the provider's pull key (`secret.pullKey`) | The machines that start a function of an image of its project's registry (a pull Secret of that function, [managed-functions.md](managed-functions.md#images-of-the-projects-own-registry)) | Pull in its project, as long as the function's record exists |
+
+For cluster identity, the portal looks up the cluster by provider and external ID. It checks the RS256 signature
+against Kamaji's `sa.pub` on the management cluster, the issuer `https://kubernetes.default.svc.cluster.local`,
+the sole audience `registry.proxcloud.io`, the times and the ServiceAccount and pod claims. The key is cached for
+up to ten minutes. A failed signature can trigger a new read once a minute. An unreadable key gives 503, never a pass.
+There is no call to the tenant API: deleting a pod alone does not invalidate its token before expiry. Removing an
+attachment stops new passes immediately. A long pull may need another exchange or a kubelet retry.
 
 A member's token acts as that member: for every pass the member must still have `project:cloud_resource:api_access` in
 the project, as when the token was made. The [guard of organization SSO](#per-organization-sso-guard) judges it as an API token of that
@@ -623,7 +631,7 @@ vary by auth), but no credential is required.
 | `/error` | Error rendering |
 | `/livez` | Liveness target of the API port (`cmd/api/main.go`); static `ok` |
 | `/api/v1/platform-configuration/default` | Bootstrap config for the login page |
-| `/api/v1/internal/registry/token` | The container registry's token service (a registry token or a function's pull login in the Basic header is the auth, see [Container registry logins](#container-registry-logins)) |
+| `/api/v1/internal/registry/token` | The container registry's token service (the Basic header carries a [registry login](#container-registry-logins)) |
 | `/.well-known/oauth-protected-resource` | RFC 9728 resource metadata for MCP |
 | `/.well-known/oauth-protected-resource/mcp` | The same document, at the RFC 9728 form with the resource's path |
 | `/api/v1/admin/billing/configuration/countries` | Public reference data |

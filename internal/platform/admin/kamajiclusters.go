@@ -103,19 +103,21 @@ func (h *Handler) kamajiClusterBump(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, externalServiceManagePerm) {
 		return
 	}
-	es, ks, ok := h.kamajiService(w, r)
+	_, ks, ok := h.kamajiService(w, r)
 	if !ok {
 		return
 	}
-	pin := es.KamajiConfig().ChartVersion
-	if pin == "" {
-		httpx.WriteError(w, httpx.BadRequest("the provider has no pinned chart version"))
+	var body struct {
+		ChartVersion *string `json:"chartVersion"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		httpx.WriteError(w, httpx.BadRequest("the body must be JSON: {\"chartVersion\": \"<version>\"} or empty"))
 		return
 	}
-	if err := ks.SetChartVersion(r.Context(), chi.URLParam(r, "clusterId"), pin); writeClusterErr(w, err) {
+	if err := ks.ApplyPlatformUpdate(r.Context(), chi.URLParam(r, "clusterId"), body.ChartVersion); writeClusterErr(w, err) {
 		return
 	}
-	httpx.OK(w, map[string]any{"chartVersion": pin})
+	httpx.OK(w, map[string]any{"chartVersion": ks.Config().ChartVersion})
 }
 
 // CSIMigrator moves one cluster of a kamaji provider onto the CSI gateway (project.Handler.MigrateClusterCSI). The report

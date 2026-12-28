@@ -42,7 +42,7 @@ selling, billing, and operating Proxmox VE private-cloud capacity (a Go backend,
 ## Locations and workloads
 
 - [Several Proxmox clusters](cloud-integration.md#several-proxmox-clusters) — add a location, review the network fence and choose which projects can use it. Customers and scripts can [select a project location](onboarding.md#switch-project-locations). Operators can [select an installation in Managed services](managed-services.md#this-path-or-the-installer).
-- [VM migration](cloud-integration.md#move-a-vm-from-another-site) — copy disk files, repair a Linux guest if needed, and hand it over. Direct ESXi connection is beta and not tested on a real ESXi host. [Server creation from disk files](api.md#servers-from-disk-files) is a separate option, off by default.
+- [VM migration](cloud-integration.md#move-a-vm-from-another-site) — copy disk files, repair a Linux guest if needed, and hand it over. ESXi sources are beta; inventory and metadata reads were tested, but the portal still needs exported disk files. [Server creation from disk files](api.md#servers-from-disk-files) is a separate option, off by default.
 - [Public VM images](template-updates.md#1-github-integration) — import from the signed catalog without a GitHub token.
 - [NVIDIA images](template-updates.md#4a-images-with-the-nvidia-driver-from-v0190) and [GPU node groups](managed-k8s.md#gpu-node-groups) — requirements, checks and how to stop offering them.
 - [DNS credentials](dns-providers.md) and [project certificates](certificates.md) — DNS proofs and TLS on a Kubernetes Service or Gateway.

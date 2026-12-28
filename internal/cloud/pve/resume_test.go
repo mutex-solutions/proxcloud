@@ -17,6 +17,7 @@ func TestResumedServer(t *testing.T) {
 	const vm = "/api2/json/nodes/pve1/qemu/500"
 	for _, c := range []struct {
 		name, tags, status, lock, listLock string
+		vmPool, reqPool                    string
 		nodeDown, refused                  bool
 		want                               string // "server", "none", "busy" or "unproven"
 		started                            int
@@ -35,8 +36,11 @@ func TestResumedServer(t *testing.T) {
 		{name: "web-2", tags: TagManaged, status: "running", unrecorded: true, want: "none"},
 		{name: "web-1", tags: TagManaged, status: "running", unrecorded: true, nodeDown: true, want: "busy"},
 		{name: "web-1", tags: TagManaged, status: "stopped", uuid: "theirs", want: "none"},
+		{name: "web-1", tags: TagManaged, status: "stopped", vmPool: "appliances", reqPool: "appliances", want: "server", started: 1},
+		{name: "web-1", tags: TagManaged, status: "stopped", reqPool: "appliances", want: "none"},
+		{name: "web-1", tags: TagManaged, status: "stopped", vmPool: "appliances", want: "none"},
 	} {
-		t.Run(fmt.Sprintf("%s %q %s down=%v refused=%v uuid=%s unrecorded=%v lock=%s listLock=%s", c.name, c.tags, c.status, c.nodeDown, c.refused, c.uuid, c.unrecorded, c.lock, c.listLock), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s %q %s down=%v refused=%v uuid=%s unrecorded=%v lock=%s listLock=%s pool=%s requested=%s", c.name, c.tags, c.status, c.nodeDown, c.refused, c.uuid, c.unrecorded, c.lock, c.listLock, c.vmPool, c.reqPool), func(t *testing.T) {
 			b := &buildCluster{name: c.name}
 			ps := b.service(t, fakeRoutes{
 				"GET " + vm + "/config":         say(fmt.Sprintf(`{"data":{"name":%q,"tags":%q,"smbios1":"uuid=%s","lock":%q}}`, c.name, c.tags, cmp.Or(c.uuid, "ours"), c.lock)),
@@ -50,10 +54,11 @@ func TestResumedServer(t *testing.T) {
 						fmt.Fprintf(w, `{"data":[{"type":"node","node":"pve1","status":%q}]}`, st)
 						return
 					}
-					fmt.Fprintf(w, `{"data":[{"id":"qemu/500","type":"qemu","vmid":500,"node":"pve1","pool":"tp-p1","name":%q,"lock":%q}]}`, c.name, c.listLock)
+					fmt.Fprintf(w, `{"data":[{"id":"qemu/500","type":"qemu","vmid":500,"node":"pve1","pool":%q,"name":%q,"lock":%q}]}`, cmp.Or(c.vmPool, "tp-p1"), c.name, c.listLock)
 				},
 			})
 			req := buildReq
+			req.Pool = c.reqPool
 			if c.refused {
 				req.StillWanted = func(context.Context) error { return errors.New("the project is suspended") }
 			}
@@ -88,6 +93,7 @@ func TestRemoveBuild(t *testing.T) {
 	const buildName = "pc-build-1700000000-0123456789ab"
 	for _, c := range []struct {
 		listName, name, lock string
+		vmPool, reqPool      string
 		want                 int
 		busy                 bool
 	}{
@@ -97,6 +103,9 @@ func TestRemoveBuild(t *testing.T) {
 		{listName: buildName, name: "web-1", want: 0}, // renamed: a server now, not a build
 		{listName: "pc-build-1700000000-ffffffffffff", name: "pc-build-1700000000-ffffffffffff", want: 0},
 		{listName: buildName, name: buildName, lock: "clone", want: 500, busy: true},
+		{listName: buildName, name: buildName, vmPool: "appliances", reqPool: "appliances", want: 500},
+		{listName: buildName, name: buildName, reqPool: "appliances", want: 0},
+		{listName: buildName, name: buildName, vmPool: "appliances", want: 0},
 	} {
 		b := &buildCluster{name: c.name, lock: c.lock}
 		ps := b.service(t, fakeRoutes{
@@ -105,15 +114,35 @@ func TestRemoveBuild(t *testing.T) {
 					fmt.Fprint(w, `{"data":[{"type":"node","node":"pve1","status":"online"}]}`)
 					return
 				}
-				fmt.Fprintf(w, `{"data":[{"id":"qemu/500","type":"qemu","vmid":500,"node":"pve1","pool":"tp-p1","name":%q,"lock":%q}]}`, c.listName, c.lock)
+				fmt.Fprintf(w, `{"data":[{"id":"qemu/500","type":"qemu","vmid":500,"node":"pve1","pool":%q,"name":%q,"lock":%q}]}`, cmp.Or(c.vmPool, "tp-p1"), c.listName, c.lock)
 			},
 		})
-		vmid, err := ps.RemoveBuild(context.Background(), "p1", buildName, 500)
+		var vmid int
+		var err error
+		if c.reqPool != "" {
+			vmid, err = ps.RemoveBuildInPool(t.Context(), c.reqPool, buildName, 500)
+		} else {
+			vmid, err = ps.RemoveBuild(t.Context(), "p1", buildName, 500)
+		}
 		if vmid != c.want || errors.Is(err, ErrBuildBusy) != c.busy || (!c.busy && err != nil) {
 			t.Fatalf("%+v: vmid %d, err %v", c, vmid, err)
 		}
 		if wantDeleted := c.want != 0 && !c.busy; (b.deleted == 1) != wantDeleted {
 			t.Fatalf("%+v: %d destroys", c, b.deleted)
 		}
+	}
+}
+
+func TestRemoveBuildInPoolRequiresBuildName(t *testing.T) {
+	b := &buildCluster{}
+	s := b.service(t, fakeRoutes{
+		"GET /api2/json/cluster/resources": func(w http.ResponseWriter, _ *http.Request) {
+			t.Error("looked up VMs without a build name")
+			fmt.Fprint(w, `{"data":[]}`)
+		},
+	})
+	id, err := s.RemoveBuildInPool(t.Context(), "appliances", "", 501)
+	if id != 0 || err == nil || b.stopped != 0 || b.deleted != 0 {
+		t.Fatalf("remove without a build name: id %d, error %v, %d stops and %d deletes", id, err, b.stopped, b.deleted)
 	}
 }

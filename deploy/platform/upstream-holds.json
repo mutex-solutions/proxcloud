@@ -83,6 +83,16 @@
     {"component": "keycloak-config-cli", "pinned": "6.5.1-26.5.5", "since": "2026-12-25", "until": "2027-01-24",
      "why": "6.6.0 has known faults in the import of realm files, among them removed keys that stay and a skipped role named admin; the fixes are not released yet"},
     {"component": "traefik", "pinned": "v3.7.23", "since": "2026-12-25", "until": "2027-01-24",
-     "why": "the newest of the 3.7 line, which upstream still repairs, so nothing asks for 3.8 here. In a Compose install Traefik also orders the certificates, which needs a test of its own; the 3.8.1 that k3s 1.35.12 brings to the installer's sites does not"}
+     "why": "the newest of the 3.7 line, which upstream still repairs, so nothing asks for 3.8 here. In a Compose install Traefik also orders the certificates, which needs a test of its own; the 3.8.1 that k3s 1.35.12 brings to the installer's sites does not"},
+    {"component": "kamaji", "pinned": "26.12.4-edge", "since": "2026-12-28", "until": "2027-01-12",
+     "why": "The CRITICAL and HIGH findings are in clastix/kubectl:v1.36, which the vendored kamaji-etcd subchart names. The platform disables that subchart, and 26.12.5 names the same image, so upgrading does not remove the findings. The controller image has no CRITICAL or HIGH findings in 26.12.4 or 26.12.5, and the upgrade does not change the control plane provider. Version 26.12.5 fixes GHSA-qxh8-jrxx-vfhr, a SQL injection through the data store user name that affects only PostgreSQL data stores. The platform uses etcd."},
+    {"component": "postgresql", "pinned": "16.16-standard-trixie", "since": "2026-12-28", "until": "2027-01-24",
+     "why": "the 16.16-standard-trixie image was rebuilt under the same tag today with 0 CRITICAL and 0 HIGH; there is no newer version on its line, only a new digest of the same tag. The image is pinned by digest through the database chart, so a digest refresh rides a database-chart version and needs a lab drill first"},
+    {"component": "postgresql", "pinned": "17.12-standard-trixie", "since": "2026-12-28", "until": "2027-01-24",
+     "why": "the 17.12-standard-trixie image was rebuilt under the same tag today with 0 CRITICAL and 0 HIGH; there is no newer version on its line, only a new digest of the same tag. The image is pinned by digest through the database chart, so a digest refresh rides a database-chart version and needs a lab drill first"},
+    {"component": "postgresql", "pinned": "18.7-standard-trixie", "since": "2026-12-28", "until": "2027-01-24",
+     "why": "the 18.7-standard-trixie image was rebuilt under the same tag today with 0 CRITICAL and 0 HIGH; there is no newer version on its line, only a new digest of the same tag. The image is pinned by digest through the database chart, so a digest refresh rides a database-chart version and needs a lab drill first"},
+    {"component": "postgresql", "pinned": "15.20-standard-trixie", "since": "2026-12-28", "until": "2027-01-24",
+     "why": "the 15.20-standard-trixie image was rebuilt under the same tag today with 0 CRITICAL and 0 HIGH; there is no newer version on its line, only a new digest of the same tag. The image is pinned by digest through the database chart, so a digest refresh rides a database-chart version and needs a lab drill first"}
   ]
 }

@@ -69,7 +69,7 @@ on("GET /project/:pid/service", ({ params }) => ({
     { id: "svc-ceph-1", name: "ProxCloud S3", type: "CLOUD", status: "ACTIVE" },
     {
       id: "svc-k8s-1", name: "ProxCloud Kubernetes", type: "CLOUD", status: "ACTIVE",
-      kubernetesVersions: ["1.37.2", "1.35.10"], kubernetesPlatformVersion: "0.1.13",
+      kubernetesVersions: ["1.37.2", "1.35.10"], kubernetesPlatformVersion: db.kubernetesPlatformVersion,
       kubernetesBlockVolumes: { available: true, existing: true },
       kubernetesHA: { available: true },
     },
