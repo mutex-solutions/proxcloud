@@ -91,6 +91,9 @@ Published charts:
   its tag. 0.3.3 reads a node group's `machineGPUs`: NVIDIA cards for its machines, the labels and the taint of their nodes, and
   for the cluster the device plugin. Without the key the render is what 0.3.2 gave but for the version note on the control plane's
   Deployment ([managed-k8s.md](../../docs/managed-k8s.md#gpu-node-groups-in-the-cluster-chart)).
+  0.3.4 adds `registryIdentity` for tenant clusters using Kubernetes 1.35 or later. With no registry hosts configured,
+  only the version annotation changes from 0.3.3 and workers are not replaced. Enabling identity changes the bootstrap
+  template of supported workers so they receive the kubelet credential provider.
 
 - **`proxcloud-services-gateway`**: the opt-in S3 gateway of the managed platform, off by default; the
   platform BOM pins it for `spec.objectStore`. See [its README](proxcloud-services-gateway/README.md).
@@ -469,7 +472,7 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
-the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.7.3`, Kubernetes `0.3.3`, platform
+the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.7.3`, Kubernetes `0.3.4`, platform
 `0.1.10`, sandbox `0.3.0`, services gateway `0.5.1` and registry `0.2.0`. The gateway and registry can now use an existing cert-manager
 Issuer or ClusterIssuer. Services gateway `0.5.1` retries the reads of the AWS SDKs too, which `0.4.2` left out; `0.4.2` retries an unanswered
 object read once; `0.4.1` takes a newer build of the HAProxy image, the same HAProxy 3.2.29; `0.4.0` can serve

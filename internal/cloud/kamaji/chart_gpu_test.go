@@ -34,10 +34,10 @@ func TestChartWithoutGPUsIsThePublishedChart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if n := strings.Count(out, stamp("0.3.3")); n > 1 || (n == 0) != (name == "platform") {
+		if n := strings.Count(out, stamp("0.3.4")); n > 1 || (n == 0) != (name == "platform") {
 			t.Fatalf("%s: %d version stamps", name, n)
 		}
-		if sum := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Replace(out, stamp("0.3.3"), stamp("0.3.2"), 1)))); sum != tc.sum {
+		if sum := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Replace(out, stamp("0.3.4"), stamp("0.3.2"), 1)))); sum != tc.sum {
 			t.Errorf("%s: the render is sha256 %s, the published chart 0.3.2 rendered %s\n%s", name, sum, tc.sum, out)
 		}
 		if empty, err := renderCluster(t, strings.ReplaceAll(tc.values, "    machineFlavor:", "    machineGPUs: {}\n    machineFlavor:")); err != nil || empty != out {

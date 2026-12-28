@@ -1685,10 +1685,11 @@ function ClusterDetail({
   const chartVersion = (c.chart_version as string) || ""
   const legacyIngress = addonStates?.ingress === true
   const gatewayFabricAvailable = gatewayFabricChartSupported(chartVersion) && gatewayFabricKubernetesSupported(String(c.version ?? ""))
-  const chartUpdate = !!platformVersion && !!chartVersion && chartVersion !== platformVersion
-  const controllerUpdate = c.lb_controller_update === true
-  const updateAvailable = chartUpdate || controllerUpdate
-  const [platformOpen, setPlatformOpen] = useState(false)
+  const chartUpdate = chartVersion !== platformVersion
+  const updateAvailable = !!platformVersion && !!chartVersion && (chartUpdate || c.lb_controller_update === true)
+  // A refresh must not substitute a different chart while the confirmation is open.
+  const [platformOffer, setPlatformOffer] = useState("")
+  const platformOpen = updateAvailable && platformOffer === platformVersion
   const [upgradeOpen, setUpgradeOpen] = useState(false)
   const [rotateOpen, setRotateOpen] = useState(false)
   // The worker to replace, and whether the server said it is the last Ready node of its group (then it asks again).
@@ -1915,7 +1916,7 @@ function ClusterDetail({
                   </p>
                 )}
               </div>
-              <Button size="sm" variant="outline" onClick={() => setPlatformOpen(true)}>
+              <Button size="sm" variant="outline" onClick={() => setPlatformOffer(platformVersion)}>
                 Apply platform update
               </Button>
             </div>
@@ -2207,7 +2208,7 @@ function ClusterDetail({
         </Dialog>
 
         {/* Platform update — opt-in re-pin onto the provider's current platform version. */}
-        <Dialog open={platformOpen} onOpenChange={setPlatformOpen}>
+        <Dialog open={platformOpen} onOpenChange={(open) => !open && setPlatformOffer("")}>
           <DialogContent>
             <DialogHeader>
               <DialogTitle>Apply platform update</DialogTitle>
@@ -2234,16 +2235,24 @@ function ClusterDetail({
             </DialogHeader>
             {hasGpus && chartUpdate ? <GpuNodesReplaced /> : null}
             <DialogFooter>
-              <Button variant="outline" onClick={() => setPlatformOpen(false)}>Cancel</Button>
+              <Button variant="outline" onClick={() => setPlatformOffer("")}>Cancel</Button>
               <Button
+                disabled={!platformOpen}
                 onClick={() => {
-                  act("APPLY_PLATFORM_UPDATE")
+                  act("APPLY_PLATFORM_UPDATE", { chartVersion: platformOffer })
                     .then(() => {
-                      onPatch({ chart_version: platformVersion || chartVersion, lb_controller_update: false, sync_status: "OutOfSync" })
+                      onPatch({ chart_version: platformOffer, lb_controller_update: false, sync_status: "OutOfSync" })
                       toast.success("Platform update started")
-                      setPlatformOpen(false)
+                      setPlatformOffer("")
                     })
-                    .catch((e: Error) => toast.error(e.message))
+                    .catch((e: Error) => {
+                      if (e instanceof ApiError && e.status === 409) {
+                        setPlatformOffer("")
+                        void qc.invalidateQueries({ queryKey: ["project-services", pid] })
+                        void qc.invalidateQueries({ queryKey: ["cloud", pid, "KUBERNETES_CLUSTER"] })
+                      }
+                      toast.error(e.message)
+                    })
                 }}
               >
                 Apply update

@@ -1,6 +1,7 @@
 package kamaji
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -74,6 +75,9 @@ func BuildValues(cfg Config, spec ClusterSpec) map[string]any {
 		values["oidc"] = oidc
 	}
 
+	if spec.registryIdentity != nil {
+		values["registryIdentity"] = spec.registryIdentity
+	}
 	values["nodeGroups"] = NodeGroupValues(d, spec.Version, spec.NodeGroups)
 	EnableAutoscaler(values)
 	// A worker that never joins is replaced (kubeadm runs once): only on a chart that reads the block.
@@ -87,6 +91,23 @@ func BuildValues(cfg Config, spec ClusterSpec) map[string]any {
 		values["addons"] = addons
 	}
 	return values
+}
+
+// registryIdentityValues carries only public routing information. Pull permission is decided at /token.
+func (s *Service) registryIdentityValues(ctx context.Context, chartVersion, clusterID string) (map[string]any, error) {
+	if s.RegistryHosts == nil || !chartAtLeast(chartVersion, RegistryIdentityChartVersion) {
+		return nil, nil
+	}
+	hosts, err := s.RegistryHosts(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("kamaji: read registry hosts: %w", err)
+	}
+	if len(hosts) == 0 {
+		return nil, nil
+	}
+	return map[string]any{
+		"hosts": hosts, "audience": "registry.proxcloud.io", "user": "cluster." + s.serviceID + "." + clusterID,
+	}, nil
 }
 
 // haReplicas is how many API server pods a hosted control plane with high availability has.

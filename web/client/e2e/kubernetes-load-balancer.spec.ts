@@ -153,3 +153,31 @@ test("a cluster on the platform's version is offered the update of its load bala
   await expect(page.getByText("Platform update started")).toBeVisible()
   await expect(page.getByTestId("k8s-platform-update")).toHaveCount(0)
 })
+
+test("a controller-only confirmation cannot accept a new or unknown provider chart", async ({ page }) => {
+  await page.addInitScript(() => {
+    ;(globalThis as { __mockLBControllerUpdate?: boolean }).__mockLBControllerUpdate = true
+  })
+  const offer = page.getByTestId("k8s-platform-update")
+  const dialog = page.getByRole("dialog")
+  for (const pin of ["0.3.4", ""]) {
+    await page.goto(`${SITE}/kubernetes/res-pc-c-healthy`)
+    await offer.getByRole("button", { name: "Apply platform update" }).click()
+    await expect(dialog).toContainText("no machine is replaced")
+    await page.evaluate(async (version) => {
+      const { db } = await import(/* @vite-ignore */ "/src/mocks/db.ts" as string)
+      db.kubernetesPlatformVersion = version
+    }, pin)
+    await dialog.getByRole("button", { name: "Apply update" }).click()
+    await expect(page.getByText(/The platform update offer changed/)).toBeVisible()
+    await expect(dialog).toHaveCount(0)
+    if (pin) {
+      await expect(offer).toContainText(`0.1.13 → ${pin}`)
+      await offer.getByRole("button", { name: "Apply platform update" }).click()
+      await expect(dialog).toContainText("worker nodes are replaced")
+      await dialog.getByRole("button", { name: "Apply update" }).click()
+      await expect(page.getByText("Platform update started")).toBeVisible()
+    }
+    await expect(offer).toHaveCount(0)
+  }
+})

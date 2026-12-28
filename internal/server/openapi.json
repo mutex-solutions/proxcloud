@@ -3957,12 +3957,27 @@
       }
      }
     ],
+    "requestBody": {
+     "required": true,
+     "content": {"application/json": {"schema": {
+      "type": "object", "required": ["action"],
+      "properties": {
+       "action": {"type": "string"},
+       "data": {"type": "object", "properties": {
+        "chartVersion": {"type": "string", "description": "For Kubernetes APPLY_PLATFORM_UPDATE, the provider's kubernetesPlatformVersion the caller confirmed. If it changed, the server returns 409 without updating the cluster. Omit to accept the current provider version."}
+       }}
+      }
+     }}}
+    },
     "responses": {
      "200": {
       "$ref": "#/components/responses/Success"
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
+     },
+     "409": {
+      "$ref": "#/components/responses/Error"
      },
      "default": {
       "$ref": "#/components/responses/Error"
@@ -7553,6 +7568,21 @@
   }
  ],
  "x-admin-paths": {
+  "/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/bump-chart": {
+   "post": {
+    "summary": "Apply the provider's current chart to one cluster (admin:service:manage)",
+    "parameters": [
+     {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "clusterId", "in": "path", "required": true, "schema": {"type": "string"}}
+    ],
+    "requestBody": {"required": false, "content": {"application/json": {"schema": {
+     "type": "object", "properties": {
+      "chartVersion": {"type": "string", "description": "The providerChartVersion the operator confirmed. If it changed, the server returns 409 without updating the cluster. Omit to accept the current provider version."}
+     }
+    }}}},
+    "responses": {"200": {"$ref": "#/components/responses/Success"}, "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
   "/api/v1/admin/cloud-resource/project/{projectId}": {
    "get": {
     "summary": "List a project's cloud resources (admin:cloud_resource:read)",

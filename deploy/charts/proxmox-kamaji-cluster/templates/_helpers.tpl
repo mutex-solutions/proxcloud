@@ -51,3 +51,22 @@ count's), count, nodes, atLeast (the map may place more than count; without it e
 {{- end -}}
 {{- toJson $shares -}}
 {{- end -}}
+
+{{- /* Only hosted clusters with support for both pod tokens and warm-image credential checks. */ -}}
+{{- define "pkc.registryIdentity" -}}
+{{- $id := .Values.registryIdentity | default dict -}}
+{{- if and $id.hosts (not (include "pkc.kubeadm" .)) (semverCompare ">=1.35.0-0" (.Values.kubernetesVersion | toString | trimPrefix "v")) -}}
+{{- if ne ($id.audience | default "") "registry.proxcloud.io" -}}
+{{- fail "registryIdentity.audience must be registry.proxcloud.io" -}}
+{{- end -}}
+{{- if not (regexMatch "^cluster\\.[a-zA-Z0-9_-]+\\.[a-zA-Z0-9_-]+$" ($id.user | default "")) -}}
+{{- fail "registryIdentity.user must be cluster.<serviceId>.<externalId>" -}}
+{{- end -}}
+{{- range $host := $id.hosts -}}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:[0-9]{1,5})?$" $host) -}}
+{{- fail "registryIdentity.hosts must be exact lower-case DNS names, optionally with a port" -}}
+{{- end -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}

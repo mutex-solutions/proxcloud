@@ -221,3 +221,18 @@ test("a cluster on the pin whose controller image is behind counts as behind and
   await expect.poll(() => calls(page, "POST", "/admin/service/svc-k8s-01/k8s-clusters/bump-chart")).toHaveLength(1)
   await expect(page.getByText("1 cluster(s) re-pinned to 0.1.19")).toBeVisible()
 })
+
+test("a stale controller-only click sends the offered chart and reloads the provider pin", async ({ page }) => {
+  const path = "/admin/service/svc-k8s-01/k8s-clusters"
+  const rows = [{ ...clusters.clusters[0], id: "pc-c-block", lbControllerBehind: true }]
+  await open(page, { [`GET ${path}`]: { providerChartVersion: "0.1.19", clusters: rows } })
+  const controller = page.getByRole("button", { name: "Update the load balancer controller of prod" })
+  await expect(controller).toBeVisible()
+  // The mock provider now pins 0.1.20. The next list must present a chart bump, not a controller-only update.
+  await recordCalls(page, { [`GET ${path}`]: { providerChartVersion: "0.1.20", clusters: rows } })
+  await controller.click()
+  await expect(page.getByText(/The platform update offer changed/)).toBeVisible()
+  expect((await calls(page, "POST", `${path}/pc-c-block/bump-chart`)).map((c) => c.body)).toEqual([{ chartVersion: "0.1.19" }])
+  await expect(controller).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Bump to 0.1.20" })).toBeVisible()
+})
