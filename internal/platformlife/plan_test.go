@@ -135,9 +135,9 @@ func thirdPartyRefused(c PlanChange) bool {
 // a BOM with this build's Kubernetes pins may make that move: 0.16.0-rc.1, 0.16.0 and 0.16.1. 0.17.0-rc.1, 0.17.0 and 0.17.1 have
 // this build's third-party charts and platform cluster already. From them the plan moves the release, the two provider
 // images, the two tenant charts, the platform chart's three rows, the sandbox chart and the services gateway. It adds workload/registry,
-// pc-platform/etcd.cpu, evictAfterSeconds and objectstore.tmpDir. From 0.17 and 0.18 the Kamaji pull policy changes. From 0.18 the release,
+// pc-platform/etcd.cpu, evictAfterSeconds and objectstore.tmpDir. From 0.17 and 0.18 the Kamaji chart move also changes the pull policy. From 0.18 the release,
 // both provider images, the tenant cluster chart, the three platform chart rows, evictAfterSeconds, the gateway, registry and sandbox charts change.
-// From 0.19.0-rc.1 only the release record changes. None of these upgrades replaces a machine.
+// From 0.19.0-rc.1 only the release record and the Kamaji chart pair change. None of these upgrades replaces a machine.
 // The plan of the three before 0.17.0-rc.1 is
 // the release, images.clusterctl and images.capmox (from -pc.1), the rows of the cluster and database charts, the eight rows as class chart, the platform chart's three, the services gateway, the sandbox chart, workload/registry and workload/mariadb-operator, which 0.17.0 added (class added from every
 // earlier BOM, rendered only with mariadb in spec.databases.engines; the pair gate holds back moves, not additions). Every
@@ -171,7 +171,7 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	platform, evict := "/tenantCharts.kubernetes", ClusterName+"/"+evictRow
 	stored := ClusterName + "/" + storeTmpRow // only a BOM with the stores has them restart
 	own := []string{"seed/capi", "workload/capi-tenant", "workload/platform"}
-	withPullPolicy := []string{"seed/capi", "workload/capi-tenant", ClusterName + "/" + kamajiPullRow, "workload/platform"}
+	withKamaji := []string{"seed/capi", "workload/capi-tenant", "workload/kamaji-crds", "workload/kamaji", "workload/platform"}
 	// The platform cluster's rows of wave 0 and 1, in the BOM's order, and Kamaji's of wave 2 before the stores'.
 	early := []string{"workload/cilium", "workload/cert-manager", "workload/cnpg", barman, "workload/proxmox-csi"}
 	kamaji := []string{"workload/kamaji-crds", "workload/kamaji-etcd"}
@@ -190,14 +190,14 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	} {
 		switch {
 		case release == "0.19.0-rc.1":
-			rows[release] = []string{"/release"}
+			rows[release] = []string{"/release", "workload/kamaji-crds", "workload/kamaji"}
 		case strings.HasPrefix(release, "0.18."):
-			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform}, withPullPolicy, []string{gateway, registry, sandbox, evict})
+			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform}, withKamaji, []string{gateway, registry, sandbox, evict})
 		case strings.HasPrefix(release, "0.17."):
-			// Of the images only the Cluster API provider for Proxmox moves, and with it the clusterctl image that carries its manifest. The third-party charts and the platform cluster's own chart stay. The gateway and sandbox charts move
+			// Of the images only the Cluster API provider for Proxmox moves, and with it the clusterctl image that carries its manifest. The third-party charts other than Kamaji and the platform cluster's own chart stay. The gateway and sandbox charts move
 			// and the registry is added. etcd takes its CPU request in a row of its own, because no row of kamaji-etcd says that its members are replaced. The controllers that
 			// leave a lost machine early add evictAfterSeconds, and the stores add objectstore.tmpDir.
-			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform, "/tenantCharts.database"}, withPullPolicy, []string{gateway, registry, sandbox, "pc-platform/etcd.cpu", evict, stored})
+			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform, "/tenantCharts.database"}, withKamaji, []string{gateway, registry, sandbox, "pc-platform/etcd.cpu", evict, stored})
 		case strings.HasPrefix(release, "0.16."):
 			// The Kubernetes pins are this build's: the release line, the two images of the machine provider, the tenant
 			// charts, the third-party charts, the product's own charts, the component this BOM adds and the sandbox chart.
@@ -275,8 +275,8 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 			}
 		}
 		want := moves
-		if strings.HasPrefix(b.Release, "0.17.") || strings.HasPrefix(b.Release, "0.18.") || b.Release == "0.19.0-rc.1" { // this build's third-party charts
-			want = nil
+		if strings.HasPrefix(b.Release, "0.17.") || strings.HasPrefix(b.Release, "0.18.") || b.Release == "0.19.0-rc.1" { // only the Kamaji chart pair moves
+			want = []string{"workload/kamaji-crds", "workload/kamaji"}
 		}
 		if !slices.Equal(moved, want) {
 			t.Errorf("%s to %s moves the third-party rows %q, want %q", b.Release, cur.Release, moved, want)

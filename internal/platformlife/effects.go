@@ -40,6 +40,7 @@ func (in *Installation) effects(changes []PlanChange) []Effect {
 			grows, unread = grows || c.To != "", unread || c.To == ""
 		}
 	}
+	kamajiMove, movesKamaji := row("kamaji")
 	switch etcd := moves("kamaji-etcd") || grows; {
 	case (etcd || moves(etcdCPU)) && in.Spec.etcdMembers() == 1:
 		oneMember = true
@@ -53,7 +54,9 @@ func (in *Installation) effects(changes []PlanChange) []Effect {
 	case unread && in.Spec.etcdMembers() == etcdThree:
 		clusters.What = "No interruption expected. Whether the API servers are replaced is not known, because the platform cluster could not be read: they are, once each, when etcd still has to grow to three members. " +
 			"Then a connection that stays open is closed once and must be made again. Read the plan again. Nodes and workloads keep running."
-	case moves("kamaji"):
+	case movesKamaji && kamajiKeepsTenantPods(kamajiMove.From, kamajiMove.To):
+		clusters.What += " Konnectivity agents are not replaced either. Cluster creation, changes, scaling and deletion pause while the Kamaji controller is replaced once."
+	case movesKamaji:
 		clusters.What = "No interruption of the API expected. In a cluster with one node, webhooks, kubectl logs and kubectl exec fail for some seconds. Nodes and workloads keep running."
 	}
 	databases := Effect{Service: "Databases", What: "No interruption expected, with one instance or several: no database restarts."}

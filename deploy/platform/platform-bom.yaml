@@ -8,8 +8,8 @@
 #   the `digest` of that version in the repo's index.yaml (the sha256 of the .tgz).
 # - Third-party charts come from our chart mirror, ghcr.io/mutex-solutions/charts-mirror (docs/ci-release.md, "Chart
 #   mirror"; deploy/platform/charts-mirror.yaml names each chart's upstream source). The digest is the manifest digest
-#   of what the mirror's CI run pushed. kamaji and kamaji-crds are version 26.12.4-edge there (upstream publishes them
-#   only as 0.0.0+latest); the chart's appVersion is that tag, so the image is clastix/kamaji:26.12.4-edge without a
+#   of what the mirror's CI run pushed. kamaji and kamaji-crds are version 26.12.5-edge there (upstream publishes them
+#   only as 0.0.0+latest); the chart's appVersion is that tag, so the image is clastix/kamaji:26.12.5-edge without a
 #   value.
 # - Only a `-dev` release may hold a `pending` digest (our own packages before they are published, never a chart of
 #   the mirror, and a chart at a moving `0.0.0+` version) and a `0.0.0+` version. A release tag needs neither.
@@ -181,8 +181,8 @@ components:
     cluster: workload
     wave: 2
     namespace: kamaji-system
-    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: kamaji-crds, version: 26.12.4-edge, digest: "sha256:5547af2ef4f2f1bfddb9ba20f7a12ada792c4b62b698a4a61078ff6a72de8c7d"}
-    upgradeFrom: ["26.11.2-edge"]
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: kamaji-crds, version: 26.12.5-edge, digest: "sha256:1b5c0c4af4c6d90ab8512cae8767be00fb210b6c9967008c53e97af5631e248d"}
+    upgradeFrom: ["26.11.2-edge", "26.12.4-edge"]
     group: kamaji
   - name: kamaji-etcd
     cluster: workload
@@ -225,8 +225,8 @@ components:
     cluster: workload
     wave: 3
     namespace: kamaji-system
-    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: kamaji, version: 26.12.4-edge, digest: "sha256:6663c158cedfe6ee46677db63ba29845d1ebe70c6397eb1e3b37f83e265faecf"}
-    upgradeFrom: ["26.11.2-edge"]
+    chart: {repo: ghcr.io/mutex-solutions/charts-mirror, name: kamaji, version: 26.12.5-edge, digest: "sha256:c1f5eaf8b80f869dc6a5c81f6aa1dd02d25a446126c4204811b47b2ffd31dc28"}
+    upgradeFrom: ["26.11.2-edge", "26.12.4-edge"]
     group: kamaji
     evictAfterSeconds: 30          # controller only, not etcd or tenant API servers
     values:

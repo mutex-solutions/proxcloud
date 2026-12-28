@@ -241,6 +241,9 @@ var thirdPartyReads = []thirdPartyRead{
 	// and TenantControlPlane.status.conditions; no field goes, and the one new default (networkProfile {}) meets no
 	// object: the provider always writes the field.
 	{ClusterWorkload, "kamaji-crds", "kamaji-crds", "26.11.2-edge", "26.12.4-edge", nil, nil},
+	// 26.12.5-edge adds optional controlPlane.deployment.extraEnvVars and defaulted security.pki to TenantControlPlane.
+	{ClusterWorkload, "kamaji-crds", "kamaji-crds", "26.12.4-edge", "26.12.5-edge", nil, nil},
+	{ClusterWorkload, "kamaji-crds", "kamaji-crds", "26.11.2-edge", "26.12.5-edge", nil, nil},
 	// The chart's notes (artifacthub.io/changes of 0.19.0) and CHANGELOG-3.6.md of etcd, 3.6.13 to 3.6.18: a patch step
 	// on the same storage version, no flag of the chart changed. The StatefulSet changes in its image and labels alone.
 	{ClusterWorkload, "kamaji-etcd", "kamaji-etcd", "0.18.1", "0.19.0", nil, nil},
@@ -248,6 +251,11 @@ var thirdPartyReads = []thirdPartyRead{
 	// etcd DataStore, so no tenant API server rolls; the konnectivity agent gains --keepalive-time=60s, so the agents in
 	// every tenant cluster do. The Role is for the defragmentation CronJob.
 	{ClusterWorkload, "kamaji", "kamaji", "26.11.2-edge", "26.12.4-edge", nil, []string{"rbac.authorization.k8s.io/v1 Role kamaji-system/kamaji-manager-role",
+		"rbac.authorization.k8s.io/v1 RoleBinding kamaji-system/kamaji-manager-rolebinding"}},
+	// 26.12.5-edge leaves the object set and tenant pod templates of 26.12.4-edge unchanged. The direct move
+	// from 26.11.2-edge still adds the Role and RoleBinding.
+	{ClusterWorkload, "kamaji", "kamaji", "26.12.4-edge", "26.12.5-edge", nil, nil},
+	{ClusterWorkload, "kamaji", "kamaji", "26.11.2-edge", "26.12.5-edge", nil, []string{"rbac.authorization.k8s.io/v1 Role kamaji-system/kamaji-manager-role",
 		"rbac.authorization.k8s.io/v1 RoleBinding kamaji-system/kamaji-manager-rolebinding"}},
 }
 

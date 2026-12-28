@@ -855,16 +855,19 @@ type thirdPartyDelta struct {
 //     defragmentation the new chart and the new Kamaji can schedule. etcd 3.6.18 is also the first 3.6 that makes the
 //     rename at the end of a defragmentation durable, so the schedule comes with the image and not before it.
 var thirdPartyDeltas = []thirdPartyDelta{
-	{thirdPartyChart{ClusterWorkload, "kamaji", "kamaji"}, "26.11.2-edge", "26.12.4-edge", map[string]any{
-		"resources": map[string]any{"limits": map[string]any{"cpu": "1", "memory": "1Gi"}, "requests": map[string]any{"cpu": "100m", "memory": "128Mi"}},
-		"telemetry": map[string]any{"disabled": true},
-	}},
+	{thirdPartyChart{ClusterWorkload, "kamaji", "kamaji"}, "26.11.2-edge", "26.12.4-edge", kamajiControllerValues},
+	{thirdPartyChart{ClusterWorkload, "kamaji", "kamaji"}, "26.11.2-edge", "26.12.5-edge", kamajiControllerValues},
 	{thirdPartyChart{ClusterWorkload, "kamaji-etcd", "kamaji-etcd"}, "0.18.1", "0.19.0", map[string]any{
 		"image": map[string]any{"repository": "quay.io/coreos/etcd", "tag": "v3.6.18@sha256:e7cdad1d740f7bc56a7a7e74fcb25a69da77cf73794d9c196023c9d848fc084f"},
 		"datastore": map[string]any{"defragmentation": map[string]any{"schedule": "0 3 * * 0", "timeZone": "Etc/UTC",
 			"rule":  "dbSizeFree > 200*1024*1024 && dbSize + dbSizeInUse < dbQuota*0.9",
 			"image": "ghcr.io/ahrtr/etcd-defrag:v0.48.0@sha256:7b579eff06a7e2feeb16360f67a7540dfa1b8365456df417b80df94b3f9b44b5"}},
 	}},
+}
+
+var kamajiControllerValues = map[string]any{
+	"resources": map[string]any{"limits": map[string]any{"cpu": "1", "memory": "1Gi"}, "requests": map[string]any{"cpu": "100m", "memory": "128Mi"}},
+	"telemetry": map[string]any{"disabled": true},
 }
 
 // thirdPartyDeltaFor is the values delta sanctioned for the move of chart from version from to version to: nil when
@@ -910,7 +913,8 @@ func applyValuesDelta(base, over map[string]any) map[string]any {
 // of the chart move is the pull policy of the pinned Kamaji controller, never its image name or tag.
 func thirdPartyValuesOK(f, t *Component) bool {
 	target := t.Values
-	if t.Cluster == ClusterWorkload && t.Name == "kamaji" && t.Chart.Name == "kamaji" && t.Chart.Version == "26.12.4-edge" &&
+	if t.Cluster == ClusterWorkload && t.Name == "kamaji" && t.Chart.Name == "kamaji" &&
+		(t.Chart.Version == "26.12.4-edge" || t.Chart.Version == "26.12.5-edge") &&
 		f.Values["image"] == nil && reflect.DeepEqual(target["image"], map[string]any{"pullPolicy": "IfNotPresent"}) {
 		target = maps.Clone(target)
 		delete(target, "image") // check the rest against the same delta as before, including moves to older BOMs
@@ -1001,14 +1005,24 @@ var thirdPartyRestarts = map[string]string{
 		"webhook in the cluster, can fail for a moment. Not tried on a lab.",
 }
 
+// kamajiKeepsTenantPods identifies the move that changes neither the tenant API server nor the konnectivity agent
+// pod template. The new extraEnvVars field is unset on ProxCloud-managed clusters.
+func kamajiKeepsTenantPods(from, to string) bool {
+	return from == "26.12.4-edge" && to == "26.12.5-edge"
+}
+
 // thirdPartyImpact is the impact of an allow-listed third-party chart row. cert-manager's is what its release measured
 // and read (certManagerImpact); the others say what the chart's Application move does and what it restarts
 // (thirdPartyRestarts, from upstream's documents and source, not from a lab), or name the release notes of the move for that.
-func thirdPartyImpact(c *Component) string {
+func thirdPartyImpact(c *Component, from string) string {
 	if c.Chart.Name == "cert-manager" {
 		return certManagerImpact
 	}
 	restarts := thirdPartyRestarts[c.Chart.Name]
+	if c.Chart.Name == "kamaji" && kamajiKeepsTenantPods(from, c.Chart.Version) {
+		restarts = "Only the Kamaji controller is replaced, once, after its CRDs (kamaji-crds) are in. The new pod starts before the old one stops. " +
+			"Cluster creation, changes, scaling and deletion pause during takeover. Existing tenant API servers keep serving and konnectivity agents are not replaced. Not tried on a lab."
+	}
 	if restarts == "" {
 		restarts = "What the move restarts, and what stops meanwhile, is in the notes of this release (docs/managed-services.md, " +
 			"\"Third-party chart moves\")."
@@ -1276,7 +1290,7 @@ func Classify(from, to *BOM) []PlanChange {
 					"an object differently; the hook then finds every provider at its version and changes nothing. No pod of a tenant restarts."
 			}
 			if !ownPackage(t.Chart.Repo) {
-				c.Impact = thirdPartyImpact(t)
+				c.Impact = thirdPartyImpact(t, f.Chart.Version)
 				thirdParty = append(thirdParty, len(out))
 			}
 			out = append(out, c)

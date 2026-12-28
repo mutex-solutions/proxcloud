@@ -900,7 +900,7 @@ applications:
         helm:
           releaseName: kamaji-crds
         repoURL: ghcr.io/mutex-solutions/charts-mirror
-        targetRevision: 26.12.4-edge
+        targetRevision: 26.12.5-edge
       syncPolicy:
         automated:
           prune: false
@@ -1052,7 +1052,7 @@ applications:
                 operator: Exists
                 tolerationSeconds: 30
         repoURL: ghcr.io/mutex-solutions/charts-mirror
-        targetRevision: 26.12.4-edge
+        targetRevision: 26.12.5-edge
       syncPolicy:
         automated:
           prune: true

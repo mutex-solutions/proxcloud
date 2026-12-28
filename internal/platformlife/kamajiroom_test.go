@@ -11,7 +11,7 @@ import (
 const (
 	kamajiApp = "pc-platform-kamaji"
 	kamajiOld = kamajiApp + "@26.11.2-edge"
-	kamajiNew = kamajiApp + "@26.12.4-edge"
+	kamajiNew = kamajiApp + "@26.12.5-edge"
 )
 
 // At the same chart version only the controller pod template changes, by one field.

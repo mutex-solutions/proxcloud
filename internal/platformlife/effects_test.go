@@ -232,6 +232,51 @@ func TestEffectsFollowTheChartsOfAMove(t *testing.T) {
 	}
 }
 
+// Check the plan and customer summary together for the current and historical Kamaji pairs.
+func TestKamajiChartMoveImpact(t *testing.T) {
+	in := validInstallation(t)
+	for _, tc := range []struct {
+		from, to       string
+		disruptsAgents bool
+	}{
+		{"0.19.0-rc.1", "", false},
+		{"0.16.1", "", true},
+		{"0.16.1", "0.19.0-rc.1", true},
+	} {
+		from, ok := Lookup(previousSHA256[tc.from])
+		if !ok {
+			t.Fatalf("no kept BOM for %s", tc.from)
+		}
+		to, err := Current()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.to != "" {
+			to, ok = Lookup(previousSHA256[tc.to])
+			if !ok {
+				t.Fatalf("no kept BOM for %s", tc.to)
+			}
+		}
+		rows := Classify(from.BOM, to.BOM)
+		i := slices.IndexFunc(rows, func(c PlanChange) bool { return c.Cluster == ClusterWorkload && c.Name == "kamaji" })
+		if i < 0 || rows[i].Class != ClassChart || rows[i].Blocking != "" {
+			t.Fatalf("%s to %s: no allowed Kamaji chart move: %+v", from.Release, to.Release, rows)
+		}
+		row := rows[i]
+		// Isolate Kamaji from unrelated changes such as etcd growth in the older moves.
+		got := in.effects([]PlanChange{row})[0]
+		impact, effect := "konnectivity agents are not replaced", "Konnectivity agents are not replaced"
+		if tc.disruptsAgents {
+			impact, effect = "agent's pods are replaced", "webhooks, kubectl logs and kubectl exec fail"
+		} else if !strings.Contains(row.Impact, "Only the Kamaji controller is replaced, once") || !strings.Contains(got.What, "Cluster creation, changes, scaling and deletion pause") {
+			t.Errorf("%s to %s: controller takeover not described: %q, %+v", from.Release, to.Release, row.Impact, got)
+		}
+		if !strings.Contains(row.Impact, impact) || got.Interrupts || !strings.Contains(got.What, effect) {
+			t.Errorf("%s to %s: %q, %+v; want %q and %q", from.Release, to.Release, row.Impact, got, impact, effect)
+		}
+	}
+}
+
 // Both release lines have the same sandbox proxy as the new chart. Only 0.18.x can
 // already have a registry. A first install is not a restart.
 func TestOptionalChartMovesFrom017And018(t *testing.T) {

@@ -103,7 +103,7 @@ pods wait, and DNS through Cilium's proxy fails on that node. Mounted volumes st
 mounted. [managed-services.md](managed-services.md#a-cilium-move) has what upstream
 changed and the pre-flight check to make first. **No drill covers this path.**
 
-**Kamaji 26.12.4-edge and etcd v3.6.18** are on the services cluster only.
+**Kamaji 26.12.5-edge and etcd v3.6.18** are on the services cluster only.
 
 - **Kamaji** (`kamaji_image`) moves at the next `make install`, with more CPU and memory for the controller and no reports to
   the vendor ([managed-services.md](managed-services.md#a-kamaji-and-etcd-move)).

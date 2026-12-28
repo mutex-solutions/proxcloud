@@ -324,7 +324,7 @@ func TestWavePullHint(t *testing.T) {
 	p := newPlatform(t, RunApply)
 	p.only(stageWorkloadPlatform)
 	p.seed.unsynced[kamajiApp] = true
-	const image = "clastix/kamaji:26.12.4-edge"
+	const image = "clastix/kamaji:26.12.5-edge"
 	pod := blockedPull("kamaji-abc", map[string]any{"app.kubernetes.io/instance": "kamaji"}, image, "ImagePullBackOff")
 	p.wl.put(etcdPods+"kamaji-abc", pod)
 	p.wl.put(etcdPods+"other", blockedPull("other", map[string]any{"app.kubernetes.io/instance": "another"}, "other:v1", "ErrImagePull"))

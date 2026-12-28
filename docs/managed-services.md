@@ -5366,7 +5366,7 @@ pins changes only the release record from `0.18.1`. The development BOM itself i
 
 The candidate `v0.19.0-rc.1` accepts direct upgrades from `0.16.x`, `0.17.x` and `0.18.x`, including their candidates.
 Upgrade the portal first, then each installation. Confirm with `upgrade <name> to 0.19.0-rc.1`. With unchanged settings
-no machine is replaced. The platform cluster stays on chart 0.2.1. `main` (`0.20.0-dev`) has the same pins.
+no machine is replaced. The platform cluster stays on chart 0.2.1.
 From all three 0.18 BOMs the gateway moves to 0.5.1, the registry to 0.2.0 and the sandbox chart to 0.3.0
 [where installed](#what-stops-and-for-how-long).
 From all three the plan includes both `images.clusterctl` and `images.capmox`. Only the latter restarts the
@@ -5432,11 +5432,12 @@ an installed key, and a map merges key by key, at any depth (`resources.limits.c
 Two moves have a row today, `kamaji` and `kamaji-etcd` ([A Kamaji and etcd move](#a-kamaji-and-etcd-move));
 [A Cilium move](#a-cilium-move) says why Cilium needs none. A move with no row changes no values; any value the
 row does not name, in the installed entry or in the target, is refused. Three changes have their own plan rows when the chart stays:
-`image.pullPolicy: IfNotPresent` on `kamaji` 26.12.4-edge leaves the controller image and tag unchanged, `evictAfterSeconds` of a
-component adds tolerations to its pods
+`image.pullPolicy: IfNotPresent` on `kamaji` 26.12.4-edge or 26.12.5-edge leaves the controller image and tag unchanged,
+`evictAfterSeconds` of a component adds tolerations to its pods
 ([Controllers that leave a lost machine sooner](#a-system-machine-that-is-off)), and `tmpDir` of the two object stores adds the variable
-`TMPDIR` ([The size of a large bucket](managed-object-storage.md#the-size-of-a-large-bucket)). The
-release that moves a chart writes the delta in the same pull request as its `upgradeFrom`.
+`TMPDIR` ([The size of a large bucket](managed-object-storage.md#the-size-of-a-large-bucket)). Upgrades from 0.17.x and 0.18.x
+that move Kamaji to 26.12.5-edge take the pull policy in the `workload/kamaji` chart row, not in a separate
+`kamaji.image.pullPolicy` row. The release that moves a chart writes the delta in the same pull request as its `upgradeFrom`.
 
 A third-party chart moves only in an upgrade that changes no k3s, Kubernetes version or node image.
 The seed's charts sync in stage 6, after the seed's k3s (stage 5a), and the platform cluster's in
@@ -5462,11 +5463,11 @@ release that pins it (for `mariadb-operator` in the release notes alone). The mo
 | `barman-cloud` | The plugin's pod (stopped before the new one starts), and then **every PostgreSQL and FerretDB database with backups turned on**, when the chart brings a new plugin version: the plugin is a sidecar in their pods. A database with one instance does not answer until its pod is back; one with more takes no writes for seconds while a replica takes over. **No release makes this move**: the BOM entry has no `upgradeFrom`, so a BOM with another version is refused |
 | `kamaji-crds` | Nothing. The CRDs are updated in place in wave 2; the installed controller runs with them until wave 3 |
 | `kamaji-etcd` | The members of etcd, one at a time, after a store of one member has grown to three; the API servers of each tenant cluster are replaced once for that, one cluster at a time ([Three members of etcd](#three-members-of-etcd)). With one member **the API server of every tenant cluster fails** until etcd answers again. Pods that run in the tenant clusters keep running |
-| `kamaji` | The Kamaji controller, and before the first wave the installed one, once, when the run gives it [more CPU and memory](#a-kamaji-and-etcd-move). The API servers of the tenant clusters keep serving. A control plane that the new controller renders differently gets new pods, Ready before the old ones stop: 26.12.4-edge renders them as 26.11.2-edge did. In every tenant cluster the konnectivity agent's pods are replaced, one node at a time |
+| `kamaji` | From 26.12.4-edge to 26.12.5-edge, only the Kamaji controller is replaced, once; cluster creation, changes, scaling and deletion pause during takeover. Existing tenant API servers and konnectivity agents stay. From 26.11.2-edge to either newer chart, the konnectivity agents are also replaced one node at a time, and the installed controller restarts before the first wave if the run gives it [more CPU and memory](#a-kamaji-and-etcd-move) |
 
 This is read from upstream's documents and source (CloudNativePG 1.30
 ["Upgrades"](https://cloudnative-pg.io/documentation/current/installation_upgrade/#upgrades), the plugin 0.16,
-Kamaji 26.12.4-edge). The moves of `cnpg`, `kamaji-crds`, `kamaji-etcd` and `kamaji` ran on test sites in the upgrade from 0.16.1
+Kamaji 26.12.4-edge and 26.12.5-edge). The moves of `cnpg`, `kamaji-crds`, `kamaji-etcd` and `kamaji` ran on test sites in the upgrade from 0.16.1 to 0.17.0
 ([what customers noticed](#what-stops-and-for-how-long)); the `cnpg` row was also tried on a test cluster
 ([A database operator move](#a-database-operator-move)).
 
@@ -7097,7 +7098,7 @@ instance" and stays `PENDING` (seen on a lab: 12 denied signals of `postgres` in
 - **The third-party charts come from our mirror, and ArgoCD pulls them by version.** Every chart of the
   BOM has an exact version and a digest; the nine third-party ones are served by
   `ghcr.io/mutex-solutions/charts-mirror` ([ci-release.md](ci-release.md), "Chart mirror"), `kamaji`
-  and `kamaji-crds` as version `26.12.4-edge`, packaged from the upstream tag of that name. CI
+  and `kamaji-crds` packaged from the upstream tag matching their BOM version. CI
   compares the digests; ArgoCD does not, so a version replaced in the mirror between two checks
   would be installed.
 - **An upgrade between BOMs moves the product's own charts and the allow-listed third-party charts**
