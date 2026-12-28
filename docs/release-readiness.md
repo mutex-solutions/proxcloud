@@ -525,7 +525,8 @@ chart, installer pin and Compose default stay on `v0.18.1`. Read the [upgrade st
 before starting the portal, especially on releases before `v0.17.1` or with customer clusters below chart 0.3.2.
 
 Six upgrades under load, two each from `0.17.0`, `0.17.1` and `0.18.1`, used test builds with the candidate's charts.
-Two included API stops and two included power cuts. From `0.18.1` the platform was ready in six minutes. All 947,714
+Two included API stops and two included power cuts. Without power cuts the platform was ready in about
+six and a half minutes from `0.18.1` and in nine to ten from `0.17.x`; with them in 17 and 20. All 947,714
 acknowledged records checked in Kubernetes, PostgreSQL and S3 matched. During tests of a second installation, the
 first platform served every request. These are not results for the candidate. Its push checks, upstream comparison,
 nightly run and test on CI's images are still required before tagging. See [what was and was not tested](releases/v0.19.0-rc.1.md).

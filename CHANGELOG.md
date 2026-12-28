@@ -109,9 +109,12 @@ commands, service interruptions and rollback steps.
 
 - Six upgrades under load on builds with the candidate's charts, two each from `0.17.0`, `0.17.1` and `0.18.1`. All
   947,714 acknowledged records checked in Kubernetes, PostgreSQL and S3 matched. Without power cuts the platform was
-  ready in six minutes from `0.18.1` and in eight to ten from `0.17.x`, where S3 was down 22 to 28 seconds. Two runs
-  had the portal API stopped repeatedly. In two others, two machines lost power for 150 seconds each: S3, with its
-  single system machine, was away for about eight and seven minutes.
+  ready in about six and a half minutes from `0.18.1` and in nine to ten from `0.17.x`, where S3 was down 22 to 28
+  seconds and uploads failed over 56 to 72. In two runs two machines lost power for 150 seconds each: the platform was
+  ready after about 20 and 17 minutes, S3 on its single system machine was away for about eight and seven, and customer
+  clusters did not answer for 10 to 60 seconds.
+- Updating customer clusters with one and with three API servers from the charts of `0.17.x`: reads, writes and watches
+  kept working apart from one failed list call, aggregated APIs failed for 6 to 19 seconds and a few webhook calls failed.
 - A second platform was installed, removed and reinstalled, including on a site without a GitHub token. On the first
   platform all calls succeeded, about 3,850 each to Kubernetes, PostgreSQL, S3 and a function.
 - Kubernetes 1.37.4: a new cluster, an upgrade from 1.36.8 (about seven minutes with two workers), load balancing,
