@@ -38,6 +38,9 @@ concurrency:
   group: test-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  GOPROXY: ${{ vars.GOPROXY }} # a mirror while proxy.golang.org is down (docs/ci-release.md, "Downloads"); empty is Go's default
+
 jobs:
   # Which jobs this event runs. If this job fails, every job below runs.
   changes:

@@ -1436,8 +1436,9 @@ class ReleaseContractTests(unittest.TestCase):
         names = [step.get("name") for step in steps]
         # The consoles' bundles are public files: a version in them would reach people who are not signed in.
         self.assertEqual(steps[names.index("Build")]["with"]["build-args"],
+                         "GOPROXY=${{ vars.GOPROXY }}\n"
                          "${{ matrix.image == 'proxcloud-api' && format('REVISION={0}', github.ref_type == 'tag' && "
-                         "github.ref_name || github.sha) || matrix.build-args }}")
+                         "github.ref_name || github.sha) || matrix.build-args }}\n")
         self.assertNotIn("REVISION", (ROOT / "web/Dockerfile").read_text(encoding="utf-8"))
         check = names.index("The API knows the version it was built as")
         self.assertEqual(steps[check]["if"], "matrix.image == 'proxcloud-api'")
