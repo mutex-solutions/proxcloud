@@ -23,11 +23,11 @@ func (r *Repo) PrepareCharges(ctx context.Context) error {
 	}
 	if tx, err := r.db.Tx(ctx); err == nil {
 		// The new table may only exist in this transaction. Don't cache the
-		// preflight until the table and its trigger are committed.
-		_, err = tx.Exec(ctx, keepBillResizeRates)
+		// preflight until the table and its triggers are committed.
+		_, err = tx.Exec(ctx, keepBillRateRules)
 		return err
 	}
-	if _, err := r.db.Pool.Exec(ctx, keepBillResizeRates); err != nil {
+	if _, err := r.db.Pool.Exec(ctx, keepBillRateRules); err != nil {
 		return err
 	}
 	r.receiptsReady = true

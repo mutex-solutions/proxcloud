@@ -219,11 +219,11 @@ func (s *Service) chargeProjectAt(ctx context.Context, profile *billing.BillingP
 					continue
 				}
 			}
-			plans, rules, err := s.d.Pricing.ChargeRules(ctx, planIDs, includePublic, es.ID, unit)
+			plans, rules, err := s.d.Pricing.ChargeRules(ctx, planIDs, includePublic, es.ID, intervalUnits...)
 			if err != nil {
 				return err
 			}
-			adjust, err := s.billAdjuster(ctx, profile, plans, cycleStart, cycleEnd)
+			adjust, err := s.billAdjuster(ctx, profile, plans, es.ID, cycleStart, cycleEnd)
 			if err != nil {
 				return err
 			}

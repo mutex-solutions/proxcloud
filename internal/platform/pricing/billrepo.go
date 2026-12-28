@@ -48,8 +48,9 @@ func (r *Repo) IssuedBill(ctx context.Context, billingProfileID string, cycleSta
 }
 
 // Older portals replace the entire JSON document and drop fields they don't
-// know. Keep the rule chosen at INSERT, including its absence on older bills.
-const keepBillResizeRates = `
+// know. Keep the rules chosen at INSERT, including their absence on older bills.
+// The resize trigger may already be installed when the scoped rules arrive.
+const keepBillRateRules = `
 DO $$ BEGIN
  PERFORM pg_advisory_xact_lock(hashtext('bill-keep-resize-rates'));
  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'bill'::regclass AND tgname = 'bill_keep_resize_rates') THEN
@@ -62,6 +63,16 @@ DO $$ BEGIN
    WHEN ((OLD.doc->'resizeRates') IS DISTINCT FROM (NEW.doc->'resizeRates'))
    EXECUTE FUNCTION bill_keep_resize_rates();
  END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'bill'::regclass AND tgname = 'bill_keep_scoped_rates') THEN
+  CREATE OR REPLACE FUNCTION bill_keep_scoped_rates() RETURNS trigger LANGUAGE plpgsql AS $fn$
+  BEGIN
+   NEW.doc := jsonb_set_lax(NEW.doc, '{scopedRates}', OLD.doc->'scopedRates', true, 'delete_key');
+   RETURN NEW;
+  END $fn$;
+  CREATE TRIGGER bill_keep_scoped_rates BEFORE UPDATE OF doc ON bill FOR EACH ROW
+   WHEN ((OLD.doc->'scopedRates') IS DISTINCT FROM (NEW.doc->'scopedRates'))
+   EXECUTE FUNCTION bill_keep_scoped_rates();
+ END IF;
 END $$;`
 
 // createBill inserts a fresh OPEN bill for the cycle. invoiceCurrency = the billing profile's
@@ -71,6 +82,7 @@ func (r *Repo) createBill(ctx context.Context, billingProfileID string, cycleSta
 	bill := &Bill{
 		Status:           BillStatusOpen,
 		ResizeRates:      true,
+		ScopedRates:      true,
 		BillingProfileID: billingProfileID,
 		InvoiceCurrency:  currency,
 		BillingCycle:     &BillBillingCycle{StartDate: &cs, EndDate: &ce},

@@ -42,13 +42,82 @@ func TestBillResizeGuardAfterAbortedPrepare(t *testing.T) {
 	if err := repo.PrepareCharges(ctx); err != nil {
 		t.Fatal(err)
 	}
-	id := mustInsertID(t, db, "bill", pricing.Bill{ResizeRates: true})
+	id := mustInsertID(t, db, "bill", pricing.Bill{ResizeRates: true, ScopedRates: true})
 	if _, err := db.C("bill").Replace(ctx, id, pricing.Bill{}); err != nil {
 		t.Fatal(err)
 	}
 	var bill pricing.Bill
-	if ok, err := db.C("bill").Get(ctx, id, &bill); err != nil || !ok || !bill.ResizeRates {
-		t.Fatalf("missing resize rule after retry: %v", err)
+	if ok, err := db.C("bill").Get(ctx, id, &bill); err != nil || !ok || !bill.ResizeRates || !bill.ScopedRates {
+		t.Fatalf("missing rate rules after retry: resize=%v scoped=%v err=%v", bill.ResizeRates, bill.ScopedRates, err)
+	}
+}
+
+// The last five hours of the month: two paid, two on another flavor, one paid.
+func TestBillingFreeFlavor(t *testing.T) {
+	for _, tc := range []struct {
+		name, flavor, freeUnit string
+		old                    bool
+		hours                  int64
+	}{
+		{"zero price", "free", pricing.TimeUnitHour, false, 3},
+		{"zero per minute", "free", pricing.TimeUnitMinute, false, 3},
+		{"no matching rule", "unknown", pricing.TimeUnitHour, false, 5},
+		{"already open", "free", pricing.TimeUnitHour, true, 5},
+		{"already open mixed units", "free", pricing.TimeUnitMinute, true, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			f := newUnratedFixture(t, nil)
+			profile := f.profile(billing.StatusActive)
+			projectID := mustInsertID(t, f.db, "project", pgdoc.M{"status": project.StatusEnabled, "billingProfileId": profile,
+				"services": []any{pgdoc.M{"serviceId": "svc-x"}}})
+			start := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+			end := start.AddDate(0, 1, 0)
+			if tc.old {
+				mustInsert(t, f.db, "bill", pricing.Bill{Status: pricing.BillStatusOpen, BillingProfileID: profile, ResizeRates: true,
+					BillingCycle: &pricing.BillBillingCycle{StartDate: &start, EndDate: &end}})
+			}
+			filter := func(flavor string) []pricing.PricePlanRuleFilter {
+				return []pricing.PricePlanRuleFilter{{AttributeName: "instance_type", Operator: "eq", Value: flavor}}
+			}
+			f.set("pricePlanRule", "vcpu-hour", pgdoc.M{"filters": filter("paid")})
+			free := priceOf(tc.freeUnit, "existence", "0")
+			free.PricePlanID, free.ResourceType, free.Filters = "pp", "instance", filter("free")
+			mustInsert(t, f.db, "pricePlanRule", free)
+			created := end.Add(-5 * time.Hour)
+			vm, err := f.cloud.Insert(ctx, &cloud.CloudResource{ExternalID: "vm", Type: cloud.TypeServer, ProjectID: projectID,
+				ServiceID: "svc-x", CreatedAt: &created, Data: map[string]any{"flavorName": "paid",
+					"server": map[string]any{"flavor": map[string]any{"vcpus": 3}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.hourly(created.Add(2 * time.Hour))
+			f.wantBilled("paid", profile, created, "6")
+			f.set("cloudResource", vm.ID, pgdoc.M{"data.flavorName": tc.flavor})
+			last := end.Add(-time.Hour)
+			f.hourly(end.Add(-2*time.Hour), last, last)
+			bills := billsOf(t, f.db, profile)
+			item := bills[0].Items[0]
+			mark := created.Add(2 * time.Hour)
+			if tc.flavor == "free" && !tc.old {
+				mark = last
+			}
+			if !item.NetAmount.Equal(*dptr("6")) || *item.TimeUnits.Hour != 2 || !item.TimeUnits.HourLastRateTime.Equal(mark) {
+				t.Errorf("after resize: net %s, hours %d, last %v, want 6 for 2 hours through %v", item.NetAmount, *item.TimeUnits.Hour, item.TimeUnits.HourLastRateTime, mark)
+			}
+			if got := billing.MonthEndForecast(ctx, f.driver, profile, bills, last).Projected; !got.IsZero() {
+				t.Errorf("projected another %s on %s", got, tc.flavor)
+			}
+			f.set("cloudResource", vm.ID, pgdoc.M{"data.flavorName": "paid"})
+			want := decimal.NewFromInt(3 * tc.hours)
+			if got := item.NetAmount.Add(billing.MonthEndForecast(ctx, f.driver, profile, bills, last).Projected); !got.Equal(want) {
+				t.Errorf("forecast %s, want %s", got, want)
+			}
+			f.hourly(end, end)
+			if net, hours := f.billed(profile, created); !net.Equal(want) || hours != tc.hours {
+				t.Errorf("billed %s for %d hours, want %s for %d", net, hours, want, tc.hours)
+			}
+		})
 	}
 }
 
@@ -136,8 +205,8 @@ func TestBillingResize(t *testing.T) {
 				if len(bills) != 1 || len(bills[0].Items) != 10 {
 					t.Fatalf("want one bill with ten lines, got %+v", bills)
 				}
-				if bills[0].ResizeRates != tc.marked {
-					t.Fatalf("resize rule after charge: %v, want %v", bills[0].ResizeRates, tc.marked)
+				if bills[0].ResizeRates != tc.marked || bills[0].ScopedRates != tc.marked {
+					t.Fatalf("rules after charge: resize=%v scoped=%v, want %v", bills[0].ResizeRates, bills[0].ScopedRates, tc.marked)
 				}
 				return bills[0]
 			}
@@ -149,8 +218,8 @@ func TestBillingResize(t *testing.T) {
 				}
 			}
 			if !tc.marked {
-				// Even a replacement carrying the new field cannot opt an old bill in.
-				b.ResizeRates = true
+				// Even a replacement carrying the new fields cannot opt an old bill in.
+				b.ResizeRates, b.ScopedRates = true, true
 				if ok, err := db.C("bill").Replace(ctx, b.ID, &b); err != nil || !ok {
 					t.Fatalf("replace old bill: %v", err)
 				}
@@ -162,6 +231,7 @@ func TestBillingResize(t *testing.T) {
 					t.Fatalf("read for rollback: %v", err)
 				}
 				delete(old, "resizeRates")
+				delete(old, "scopedRates")
 				if ok, err := db.C("bill").Replace(ctx, b.ID, old); err != nil || !ok {
 					t.Fatalf("old portal save: %v", err)
 				}

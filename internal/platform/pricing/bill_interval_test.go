@@ -337,6 +337,60 @@ func TestFreeTimeOfASkippingResourceStaysFree(t *testing.T) {
 	}
 }
 
+// Starting free needs no earlier paid units to detect a rate change. A rule without a price is not a zero price.
+func TestResizeFromFreeMinutes(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		rates   []PricePlanRuleResult
+		minutes int64
+		net     string
+	}{
+		{"zero", perUnit("0"), 1, "5"},
+		{"no rule", nil, 3, "15"},
+		{"no price", []PricePlanRuleResult{result("empty", ApplyAddToTotal)}, 3, "15"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newIntervalBill(t)
+			b.bill.ResizeRates, b.bill.ScopedRates = true, true
+			created := hms(10, 0, 0)
+			res := &BillingResource{ResourceID: "vm", ResourceType: "instance", CreatedAt: &created}
+			b.charge(res, TimeUnitMinute, hms(10, 2, 0), tc.rates)
+			b.minute(res, hms(10, 3, 0))
+			b.want(tc.name, tc.minutes, tc.net, hms(10, 3, 0))
+		})
+	}
+}
+
+func TestMinuteResizeWithHourlyRule(t *testing.T) {
+	for _, tc := range []struct {
+		name, attr, price string
+		minutes           int64
+		net               string
+	}{
+		{"free", "existence", "0", 1, "5"},
+		{"paid hourly only", "existence", "1", 3, "15"},
+		{"unused extra", "gpu_count", "1", 3, "15"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newIntervalBill(t)
+			b.bill.ResizeRates, b.bill.ScopedRates = true, true
+			created := hms(10, 0, 0)
+			res := &BillingResource{ResourceID: "vm", ResourceType: "instance", CreatedAt: &created}
+			r := priceRule(tc.attr, []PriceTier{{Value: dp(tc.price)}})
+			r.ResourceType = res.ResourceType
+			rc := RatingContext{TimeUnit: TimeUnitMinute, CycleTimestamp: hms(10, 2, 0)}
+			if err := ChargeResource(NewEngine(nil), rc, b.bc, b.bill, []PricePlanRule{r}, res); err != nil {
+				t.Fatal(err)
+			}
+			if !onlyItem(t, b.bill).TimeUnits.HourLastRateTime.Equal(created) {
+				t.Fatal("a minute pass moved the hour watermark")
+			}
+			b.minute(res, hms(10, 3, 0))
+			b.want(tc.name, tc.minutes, tc.net, hms(10, 3, 0))
+		})
+	}
+}
+
 // The month charge runs every hour and counts one unit each time; only the cap makes a month rule
 // charge once. So VariableRate does not lift it there.
 func TestVariableRateKeepsTheCapOnMonthCharges(t *testing.T) {

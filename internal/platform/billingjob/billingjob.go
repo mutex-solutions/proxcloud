@@ -224,6 +224,11 @@ func (s *Service) chargeBillingResource(
 		return err
 	}
 	planIDs, includePublic := pricePlanConfig(profile)
+	// A free flavor may use a different interval unit than the paid flavor.
+	units := intervalUnits
+	if timeUnit == pricing.TimeUnitMonth {
+		units = []string{timeUnit}
+	}
 	for i := range externalServices {
 		es := &externalServices[i]
 		rc := pricing.RatingContext{TimeUnit: timeUnit, CycleTimestamp: cycleTimestamp}
@@ -236,11 +241,11 @@ func (s *Service) chargeBillingResource(
 		if !active && len(resources) == 0 {
 			continue
 		}
-		plans, rules, err := s.d.Pricing.ChargeRules(ctx, planIDs, includePublic, es.ID, timeUnit)
+		plans, rules, err := s.d.Pricing.ChargeRules(ctx, planIDs, includePublic, es.ID, units...)
 		if err != nil {
 			return err
 		}
-		adjust, err := s.billAdjuster(ctx, profile, plans, cycleStart, cycleEnd)
+		adjust, err := s.billAdjuster(ctx, profile, plans, es.ID, cycleStart, cycleEnd)
 		if err != nil {
 			return err
 		}
@@ -257,16 +262,19 @@ func (s *Service) chargeBillingResource(
 
 // billAdjuster builds the after-rating bill adjustment closure (the applyPricePlans tail):
 // savings-contract discounts for contracts covering the billing cycle + the price-adjustment rules
-// of the service's price plans. Returns nil if neither applies (cheap no-op for the common case).
-func (s *Service) billAdjuster(ctx context.Context, profile *billing.BillingProfile, plans []pricing.PricePlan, cycleStart, cycleEnd time.Time) (func(*pricing.Bill), error) {
+// of the profile's plans. Recompute them after each service: a discount clamped
+// on a partial bill may fit once the other services have been charged.
+func (s *Service) billAdjuster(ctx context.Context, profile *billing.BillingProfile, plans []pricing.PricePlan, service string, cycleStart, cycleEnd time.Time) (func(*pricing.Bill), error) {
 	contracts, err := s.d.Billing.SavingsContractsByBillingProfile(ctx, profile.ID)
 	if err != nil {
 		return nil, err
 	}
 	savings := savingsAdjOf(contracts, cycleStart, cycleEnd)
 	planIDs := make([]string, 0, len(plans))
+	byID := make(map[string]pricing.PricePlan, len(plans))
 	for i := range plans {
 		planIDs = append(planIDs, plans[i].ID)
+		byID[plans[i].ID] = plans[i]
 	}
 	rules, err := s.d.Billing.PriceAdjustmentRulesByPricePlanIDs(ctx, planIDs)
 	if err != nil {
@@ -280,7 +288,7 @@ func (s *Service) billAdjuster(ctx context.Context, profile *billing.BillingProf
 	catalog := pricing.FromAPIResourceTypes(billingresource.Catalog())
 	return func(bill *pricing.Bill) {
 		s.d.Engine.ApplySavingsContractDiscounts(bill, savings, catalog)
-		s.d.Engine.ApplyPriceAdjustmentRules(bill, rules, catalog)
+		s.d.Engine.ApplyPriceAdjustmentRules(bill, rules, byID, service, catalog)
 	}, nil
 }
 

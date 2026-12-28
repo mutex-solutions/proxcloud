@@ -1,11 +1,15 @@
 package pricing
 
-import "context"
+import (
+	"context"
 
-// ChargeRules uses error-preserving reads for durable billing. The legacy pure
-// selector adapters deliberately collapse DB errors to empty results; recording
-// a successful receipt after such a read would permanently undercharge a cycle.
-func (r *Repo) ChargeRules(ctx context.Context, ids []string, includePublic bool, service, unit string) ([]PricePlan, []PricePlanRule, error) {
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+)
+
+// ChargeRules returns the profile's plans for bill-wide adjustments, but only
+// the rate rules for this service and the requested units. Preserve DB errors:
+// recording a successful receipt after a failed read would undercharge the cycle.
+func (r *Repo) ChargeRules(ctx context.Context, ids []string, includePublic bool, service string, units ...string) ([]PricePlan, []PricePlanRule, error) {
 	plans := []PricePlan{}
 	for _, id := range ids {
 		p, err := r.FindPricePlanByID(ctx, id)
@@ -23,17 +27,16 @@ func (r *Repo) ChargeRules(ctx context.Context, ids []string, includePublic bool
 		}
 		plans = append(plans, public...)
 	}
-	selected, rules := []PricePlan{}, []PricePlanRule{}
+	rules := []PricePlanRule{}
 	for _, p := range plans {
 		if !p.IsServiceProviderScoped(service) {
 			continue
 		}
-		selected = append(selected, p)
-		rs, err := r.RulesByPricePlanIDAndTimeUnit(ctx, p.ID, unit)
-		if err != nil {
+		var rs []PricePlanRule
+		if err := r.rules.Find(ctx, pgdoc.M{"pricePlanId": p.ID, "timeUnit": pgdoc.M{"$in": units}}, &rs); err != nil {
 			return nil, nil, err
 		}
 		rules = append(rules, rs...)
 	}
-	return selected, rules, nil
+	return plans, rules, nil
 }

@@ -44,6 +44,9 @@ type Bill struct {
 	BillingCycle     *BillBillingCycle `json:"billingCycle,omitempty"`
 	// ResizeRates is set only when opening a bill. An older bill keeps its original caps.
 	ResizeRates bool `json:"resizeRates,omitempty"`
+	// ScopedRates limits adjustments to the plan's providers and keeps zero-rated resize intervals free.
+	// Bills already open, even those with ResizeRates, keep the old calculation.
+	ScopedRates bool `json:"scopedRates,omitempty"`
 	// InvoiceNumber is the sequential document number (INV-<YYYY>-<seq>), stamped exactly once
 	// when the bill leaves OPEN; never renumbered.
 	InvoiceNumber string `json:"invoiceNumber,omitempty"`

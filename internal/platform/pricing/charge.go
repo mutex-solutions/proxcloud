@@ -21,11 +21,31 @@ var ErrChargeReconciliation = errors.New("billing cycle requires reconciliation 
 // A change behind the watermark is one a charge has passed already.
 func ChargeResource(eng *Engine, rc RatingContext, bc BillingContext, bill *Bill, rules []PricePlanRule, res *BillingResource) error {
 	rate := func(rc RatingContext, res *BillingResource) error {
-		results, err := eng.At(rc.CycleTimestamp).ApplyPricePlanRules(rules, res, rc.TimeUnit)
-		if err == nil {
-			SaveChargingToBill(rc, bc, bill, res, results, rc.CycleTimestamp)
+		e := eng.At(rc.CycleTimestamp)
+		results, err := e.ApplyPricePlanRules(rules, res, rc.TimeUnit)
+		if err != nil {
+			return err
 		}
-		return err
+		// A flavor free per hour must not be billed back at a per-minute
+		// price after a resize (or vice versa). Never charge the other
+		// unit's amounts or move its watermark on this pass.
+		if bill.ScopedRates && !res.NotEligibleForBilling && resizeInterval(res.ResourceType, rc.TimeUnit) && !hasPricedQuantity(results) {
+			other := TimeUnitMinute
+			if rc.TimeUnit == TimeUnitMinute {
+				other = TimeUnitHour
+			}
+			alt, err := e.ApplyPricePlanRules(rules, res, other)
+			if err != nil {
+				return err
+			}
+			if hasPricedQuantity(alt) && SumNetAmount(alt).IsZero() {
+				free := *res
+				free.SkipInterval = true
+				res = &free
+			}
+		}
+		SaveChargingToBill(rc, bc, bill, res, results, rc.CycleTimestamp)
+		return nil
 	}
 	unit := map[string]time.Duration{TimeUnitMinute: time.Minute, TimeUnitHour: time.Hour}[rc.TimeUnit]
 	for _, past := range res.Past {

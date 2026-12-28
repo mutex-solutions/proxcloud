@@ -1,6 +1,7 @@
 package pricing
 
 import (
+	"slices"
 	"sort"
 	"time"
 
@@ -86,31 +87,33 @@ func (e *Engine) matchesAllFilters(filters []PricePlanRuleFilter, resource *Bill
 	return true
 }
 
-// targetItemsAmount sums the net amount of bill items matching any target:
-// item.resourceType == target.resourceType AND all target filters pass.
-func (e *Engine) targetItemsAmount(bill *Bill, targets []AdjustmentTarget, catalog []*BillingResourceType) decimal.Decimal {
+// A price adjustment starts with the items in its plan's provider scope, then
+// narrows them by target. Savings contracts have no plan and require targets.
+func (e *Engine) targetItemsAmount(bill *Bill, plan *PricePlan, targets []AdjustmentTarget, catalog []*BillingResourceType) decimal.Decimal {
 	total := decimal.Zero
-	for ti := range targets {
-		target := &targets[ti]
-		brt := catalogTypeFor(catalog, target.ResourceType)
-		for i := range bill.Items {
-			it := &bill.Items[i]
+	for i := range bill.Items {
+		it := &bill.Items[i]
+		if plan != nil && len(plan.ServiceProviders) > 0 {
+			service, _ := it.Metadata["service_id"].(string)
+			if service == "" || !plan.IsServiceProviderScoped(service) {
+				continue
+			}
+		}
+		if plan != nil && len(targets) == 0 {
+			total = total.Add(it.NetAmount)
+			continue
+		}
+		for ti := range targets {
+			target := &targets[ti]
 			if it.ResourceType != target.ResourceType {
 				continue
 			}
+			brt := catalogTypeFor(catalog, target.ResourceType)
 			res := &BillingResource{ResourceType: it.ResourceType, ResourceID: it.ResourceID, Values: it.Metadata, BillingResourceType: brt}
 			if e.matchesAllFilters(target.Filters, res) {
 				total = total.Add(it.NetAmount)
 			}
 		}
-	}
-	return total
-}
-
-func sumItemsNet(bill *Bill) decimal.Decimal {
-	total := decimal.Zero
-	for i := range bill.Items {
-		total = total.Add(bill.Items[i].NetAmount)
 	}
 	return total
 }
@@ -134,7 +137,7 @@ func upsertAdjustment(bill *Bill, match func(*BillAdjustment) bool, neu BillAdju
 func (e *Engine) ApplySavingsContractDiscounts(bill *Bill, contracts []SavingsContractAdj, catalog []*BillingResourceType) {
 	for i := range contracts {
 		c := &contracts[i]
-		usage := e.targetItemsAmount(bill, c.Targets, catalog)
+		usage := e.targetItemsAmount(bill, nil, c.Targets, catalog)
 		if usage.Cmp(c.MonthlyCommittedAmount) < 0 && !(c.PaidUpfront && usage.IsPositive()) {
 			continue
 		}
@@ -199,21 +202,31 @@ func ClampAdjustments(bill *Bill) decimal.Decimal {
 	return clamped
 }
 
-// ApplyPriceAdjustmentRules applies the price-adjustment rules: for each
-// enabled rule, compute the target amount (all items when the rule has no targets) and add the
-// tiered modifier as a PRICE_ADJUSTMENT_RULE adjustment (keyed by rule id). Mutates in place.
-func (e *Engine) ApplyPriceAdjustmentRules(bill *Bill, rules []PriceAdjustmentRule, catalog []*BillingResourceType) {
+// ApplyPriceAdjustmentRules applies each enabled rule to the items in its plan.
+// Older bills selected rules by the service being charged, then counted every provider.
+func (e *Engine) ApplyPriceAdjustmentRules(bill *Bill, rules []PriceAdjustmentRule, plans map[string]PricePlan, service string, catalog []*BillingResourceType) {
 	for i := range rules {
 		r := &rules[i]
-		if !r.Enabled {
+		if !r.Enabled || r.ID == "" { // an empty key would also match savings contracts
 			continue
 		}
-		var usage decimal.Decimal
-		if len(r.Targets) > 0 {
-			usage = e.targetItemsAmount(bill, r.Targets, catalog)
-		} else {
-			usage = sumItemsNet(bill)
+		plan, found := plans[r.PricePlanID]
+		if !found && r.PricePlanID != "" {
+			continue // an unknown plan is not an unscoped plan
 		}
+		if !bill.ScopedRates {
+			if !plan.IsServiceProviderScoped(service) {
+				continue
+			}
+			plan = PricePlan{}
+		} else {
+			// Replace even a tier that now gives zero. The first service may
+			// have met a different tier, or had its discount clamped.
+			bill.Adjustments = slices.DeleteFunc(bill.Adjustments, func(a BillAdjustment) bool {
+				return a.PriceAdjustmentRuleID == r.ID
+			})
+		}
+		usage := e.targetItemsAmount(bill, &plan, r.Targets, catalog)
 		if usage.IsZero() {
 			continue
 		}

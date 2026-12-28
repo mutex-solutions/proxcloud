@@ -145,7 +145,12 @@ division), then `× hoursElapsedSinceCreation` (`Engine.getTierValue`).
 rating. Its `targets[]` (resourceType + filters) select which bill items feed the
 "usage" amount; tiers are sorted **descending** by `startAmount`, and the first
 tier whose `startAmount ≤ usage` supplies a modifier (flat or `asPercentage`,
-`add`/`subtract`). No targets → the rule applies to the whole bill's item sum.
+`add`/`subtract`).
+
+On new bills, a plan that lists `serviceProviders` counts only items from those providers
+(`service_id` in the item's metadata). Targets narrow that set further. With no targets, a plan
+that lists no providers counts the whole bill. For example, with 100 USD of servers in each of
+two locations, a 10% surcharge for one location adds 10 USD, not 20 USD, whichever is billed first.
 
 ### Resource types & billable attributes
 
@@ -268,8 +273,8 @@ per cadence (minutely / hourly / monthly). Flow:
      and what is not*). A month pass leaves them out.
    - Turn each project's cloud resources into `BillingResource`s via the
      type → `Provider` registry (`billingresource.GetBillingResources`).
-   - Select applicable price plans for the service, flat-map to their rules for
-     this time unit (`SelectPricePlansForService` → `ApplicableRules`).
+   - Select the profile's plans and the service's rate rules (`ChargeRules`). A minute or hour
+     pass reads both sets of interval rules to recognize free flavors, but charges only its own unit.
    - Rate + accrue onto the locked current bill (`pricing.ChargeBillingResources`).
 
 Per-profile errors are logged-and-skipped so one bad profile can't stall the run.
@@ -648,13 +653,25 @@ At 0.0685 USD per machine-hour, a PostgreSQL cluster with three machines for 360
 the next 360 costs 73.98 + 24.66 = 98.64 USD. The default limit of 720 hours or 43,200 minutes still
 applies. Monthly fees do not change.
 
-**Upgrade.** The open bill for the running month keeps the old counting. The rating service sets
-`resizeRates` only when it opens a bill. Earlier bills are not recalculated. The forecast follows the
-open bill's rule and uses the new rule for a month without a bill. Buckets, registries and functions
-already used variable rates and keep them on every bill.
+**Free is different from unpriced.** Set a zero rate on a positive quantity (for example, `existence`)
+for a free flavor. On the resources above, each minute or hour pass moves its own watermark over
+free time without counting paid units. If that pass finds no priced quantity, it also checks for a
+zero rate in the other interval unit. Monthly fees are separate.
+
+An unused extra, such as the autoscale fee on a database with autoscale off, does not make the
+resource free. If no rule matches or none prices a positive quantity, the watermark stays put.
+The next price covers the missed time, even after a resize. Two hours at 3 USD, two on a free
+flavor and one back at 3 USD cost 9 USD. With an unpriced flavor instead, the same five hours cost 15 USD.
+
+**Upgrade.** The rating service sets `resizeRates` (resize caps) and `scopedRates` (provider scope
+and zero prices) only when it opens a bill. Open and issued bills keep their original rules.
+A discount can shrink on the next bill if it used to include other providers' items.
+The forecast counts from the open bill's watermark and uses the new rules for a month without a bill.
+As before, the forecast excludes adjustments. Buckets, registries and functions keep their existing
+variable rates.
 
 A charge bills the units since the item's watermark at the values it finds. Mostly that is one unit. It is more when
-charges were missed, and when a rule rated the resource to nothing, because such a charge does not move the watermark:
+charges were missed or the watermark stayed put. For example, without a record of changes,
 the first charge of a bucket that got data after nine empty days would bill the nine days too. The optional field `past`
 of the billing resource (`billingapi.PastValues`, `{until, values}`, oldest first) holds the values from before each of
 its last changes. A `minute` or `hour` charge (`pricing.ChargeResource`) first bills the units before each change that no
@@ -677,7 +694,7 @@ measured it: so a charge that runs late finds the sizes one on time found. What 
 - A bucket or a registry is `variableRate`: one that shrank is billed on at its new size. Without it the item would stand
   still at a month of the smaller size, and bill those hours at the larger one after it grew again.
 - A registry sets `skipInterval`: a charge that rates to nothing (a price of zero, or none) moves the watermark, so that
-  time stays free when a price comes. For a bucket, as for every other resource, it stays, and the first price is charged
+  time stays free when a price comes. For a bucket it stays put, and the first price is charged
   for the time back to its last change too.
 - A `month` rule charges the size it finds, up to the largest size of the month: a smaller size later in the month takes
   nothing off.
@@ -818,8 +835,10 @@ After rating every resource, `billingjob.billAdjuster` applies (in place):
   12.5% is 12.5%). **There is no shortfall charge**: a month whose target usage stays below the
   commitment gets no adjustment and is billed at list price, with neither the discount nor a charge
   for the part of the commitment not used.
-- **Price-adjustment rules** (`Engine.ApplyPriceAdjustmentRules`) — the enabled
-  rules of the service's plans add a tiered `PRICE_ADJUSTMENT_RULE` adjustment.
+- **Price-adjustment rules** (`Engine.ApplyPriceAdjustmentRules`) — each enabled rule of the profile's
+  plans adds a tiered `PRICE_ADJUSTMENT_RULE` adjustment. New bills recalculate each rule on its
+  [providers' items](#price-adjustment-rules) after each service. Older bills still select rules by
+  the service being charged and count matching items from all providers.
 
 Adjustments are stored on `bill.Adjustments` and move the taxed gross too.
 

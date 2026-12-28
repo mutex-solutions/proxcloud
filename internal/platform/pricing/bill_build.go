@@ -124,16 +124,22 @@ func (item *BillItem) chargedUnits(unit string) int64 {
 	return *counter
 }
 
+func resizeInterval(resourceType, unit string) bool {
+	if unit != TimeUnitMinute && unit != TimeUnitHour {
+		return false
+	}
+	switch resourceType {
+	case "instance", "server_protection", "server_snapshot", "volume", "image", "share", "kubernetes_cluster", "database_cluster":
+		return true
+	}
+	return false
+}
+
 // ResizeChangesRate reports whether this pass needs the variable-rate rule.
 // Decide at rating time: providers cannot tell which bill will be charged,
 // and sending VariableRate would lift the cap on older rating services too.
 func (bill *Bill) ResizeChangesRate(item *BillItem, unit string, results []PricePlanRuleResult) bool {
-	if !bill.ResizeRates || item == nil || unit == TimeUnitMonth {
-		return false
-	}
-	switch item.ResourceType {
-	case "instance", "server_protection", "server_snapshot", "volume", "image", "share", "kubernetes_cluster", "database_cluster":
-	default:
+	if !bill.ResizeRates || item == nil || !resizeInterval(item.ResourceType, unit) {
 		return false
 	}
 	used := item.chargedUnits(unit)
@@ -156,6 +162,19 @@ func (bill *Bill) ResizeChangesRate(item *BillItem, unit string, results []Price
 	return !own.Equal(atCurrentRate)
 }
 
+// A price of zero for a positive quantity is different from an unused extra
+// (such as the autoscale fee on a database with autoscale off).
+func hasPricedQuantity(results []PricePlanRuleResult) bool {
+	for _, r := range results {
+		for _, a := range r.Amounts {
+			if a.AttributeValue.IsPositive() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // updateBillItems: skip ineligible resources; gate
 // on the cap (frozen once this time unit's share of the net ≥ cap); advance the cadence counter;
 // create/update the applied price-plan-rule amounts; re-derive item.NetAmount = round16(the other
@@ -165,9 +184,10 @@ func (bill *Bill) ResizeChangesRate(item *BillItem, unit string, results []Price
 // whose rate changes while it lives (BillingResource.VariableRate) can be above a month of today's
 // rate with a month of running still unbilled: after it scaled down the gate would freeze the item
 // and its watermark with it. So for such a resource a minute or hour charge has no money cap; the
-// unit limit in getTimeUnitsDiff still bounds it. A charge that rates to nothing is skipped as for
-// any resource; only one that sets SkipInterval has its watermark moved then, so that time stays free
-// when a price comes. A month charge keeps the cap whatever the resource: it counts one unit every
+// unit limit in getTimeUnitsDiff still bounds it. Without a price the watermark stays put, so the
+// first price bills the missed time, unless the resource sets SkipInterval. On new bills an explicit
+// zero rate on a resizable item is a price: the interval stays free even after the next resize.
+// A month charge keeps the cap whatever the resource: it counts one unit every
 // time it runs, and it runs every hour, so the cap gate is the only thing that makes a month rule
 // charge once.
 func (bill *Bill) updateBillItems(rc RatingContext, bc BillingContext, res *BillingResource, results []PricePlanRuleResult, item *BillItem) {
@@ -187,7 +207,8 @@ func (bill *Bill) updateBillItems(rc RatingContext, bc BillingContext, res *Bill
 		share = capAt(own, totalCap, uncapped)
 	}
 	if !(totalCap.Cmp(share) > 0) && !(uncapped && totalCap.IsPositive()) { // strict >
-		if res.SkipInterval && totalCap.IsZero() {
+		priced := bill.ScopedRates && resizeInterval(item.ResourceType, rc.TimeUnit) && hasPricedQuantity(results)
+		if totalCap.IsZero() && (res.SkipInterval || priced) {
 			advanceWatermark(rc, item, res)
 		}
 		return

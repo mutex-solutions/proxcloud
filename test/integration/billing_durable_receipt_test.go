@@ -94,6 +94,80 @@ func assertDurableBill(t *testing.T, db *pgdoc.DB, c billingjob.Cycle) {
 	}
 }
 
+func TestBillingProviderAdjustments(t *testing.T) {
+	for _, tc := range []struct {
+		name, first string
+		old         bool
+		want        [2]string
+	}{
+		{"scoped first", "svc-1", false, [2]string{"1.2", "1.8"}},
+		{"scoped last", "svc-2", false, [2]string{"1.2", "1.8"}},
+		{"open before upgrade scoped first", "svc-1", true, [2]string{"1.2", "3"}},
+		{"open before upgrade scoped last", "svc-2", true, [2]string{"2.4", "3.6"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			db := freshPG(t)
+			s, c, _ := durableBillingFixture(t, db)
+			// Services are charged in name order. Both servers cost $6 an hour.
+			for _, id := range []string{"svc-1", "svc-2"} {
+				name := "second"
+				if id == tc.first {
+					name = "first"
+				}
+				if ok, err := db.C("externalService").SetByID(ctx, id, pgdoc.M{"name": name}, nil); err != nil || !ok {
+					t.Fatalf("order services: %v", err)
+				}
+			}
+			if tc.old {
+				start := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+				end := start.AddDate(0, 1, 0)
+				mustInsert(t, db, "bill", pricing.Bill{Status: pricing.BillStatusOpen, BillingProfileID: c.ProfileID, ResizeRates: true,
+					BillingCycle: &pricing.BillBillingCycle{StartDate: &start, EndDate: &end}})
+			}
+			mustInsert(t, db, "pricePlan", pricing.PricePlan{ID: "local", Enabled: true, AccessMode: pricing.AccessPublic,
+				ServiceProviders: []pricing.PricePlanServiceProvider{{ServiceID: "svc-1"}}})
+			ten := pricing.PriceAdjustmentTier{Modifier: pricing.PriceAdjustmentModifier{Operator: "add", AsPercentage: true, Value: *dptr("10")}}
+			rule := pricing.PriceAdjustmentRule{ID: "all", Enabled: true, PricePlanID: "pp", Tiers: []pricing.PriceAdjustmentTier{ten}}
+			mustInsert(t, db, "priceAdjustmentRule", rule)
+			rule.ID, rule.PricePlanID = "local", "local"
+			mustInsert(t, db, "priceAdjustmentRule", rule)
+			rule.ID, rule.Targets = "servers", []pricing.AdjustmentTarget{{ResourceType: "instance"}}
+			mustInsert(t, db, "priceAdjustmentRule", rule)
+			if !tc.old {
+				// A tier reached on the second service cancels the first service's surcharge.
+				mustInsert(t, db, "pricePlan", pricing.PricePlan{ID: "both", Enabled: true, AccessMode: pricing.AccessPublic,
+					ServiceProviders: []pricing.PricePlanServiceProvider{{ServiceID: "svc-1"}, {ServiceID: "svc-2"}}})
+				mustInsert(t, db, "priceAdjustmentRule", pricing.PriceAdjustmentRule{ID: "small", PricePlanID: "both", Enabled: true,
+					Tiers: []pricing.PriceAdjustmentTier{ten, {StartAmount: *dptr("24"), Modifier: pricing.PriceAdjustmentModifier{Operator: "add"}}}})
+				// The first service alone would clamp this discount. The full bill covers it.
+				rule.ID, rule.Targets = "credit", nil
+				rule.Tiers = []pricing.PriceAdjustmentTier{{Modifier: pricing.PriceAdjustmentModifier{Operator: "subtract", Value: *dptr("20")}}}
+				mustInsert(t, db, "priceAdjustmentRule", rule)
+			}
+			for pass, local := range tc.want {
+				at := c.CycleAt.Add(time.Duration(pass) * time.Hour)
+				if err := s.ChargeProfileByID(ctx, c.ProfileID, c.TimeUnit, at); err != nil {
+					t.Fatal(err)
+				}
+				bill := billsOf(t, db, c.ProfileID)[0]
+				want := map[string]string{"all": []string{"2.4", "3.6"}[pass], "local": local, "servers": local}
+				if !tc.old {
+					want["credit"] = "-20"
+				}
+				if len(bill.Adjustments) != len(want) {
+					t.Fatalf("pass %d: adjustments %+v, want %v", pass, bill.Adjustments, want)
+				}
+				for _, a := range bill.Adjustments {
+					if got, expected := a.Amount.String(), want[a.PriceAdjustmentRuleID]; got != expected {
+						t.Errorf("pass %d %s: got %s, want %s", pass, a.PriceAdjustmentRuleID, got, expected)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestDurableBillingWholeProfileReceipt(t *testing.T) {
 	ctx := context.Background()
 	db := freshPG(t)
