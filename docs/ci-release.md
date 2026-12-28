@@ -5024,12 +5024,10 @@ cert-manager v1.21.4, cilium 1.19.12, proxmox-csi-plugin 0.5.17, cloudnative-pg
 kamaji-crds 26.12.4-edge. The BOM pins all of them but plugin-barman-cloud, which
 stays at 0.8.1, so the manifest is ahead of the BOM for that chart; `bom_verify.py` printed `all pins match`, anonymously, on 2026-12-22.
 
-The manifest names four versions not yet published by a mirror tag: `argo-cd` 10.20.14 (Argo CD v3.6.7),
-`proxmox-csi-plugin` 0.5.19 (the driver of 0.5.17 with newer helper images), and `kamaji` and `kamaji-crds`
-26.12.5-edge. The BOM keeps the Kamaji pair at 26.12.4-edge until a follow-up pins the published digests.
-It keeps `argo-cd` at 10.14.0 and `proxmox-csi-plugin` at 0.5.17 until the new versions are published, and
-Argo CD also until an upgrade can move it (`thirdPartyMoves`). Argo CD and the CSI plugin have dated
-holds in `upstream-holds.json`.
+The tag `charts-mirror-v6` (2026-12-28) published `argo-cd` 10.20.14 (Argo CD v3.6.7), `proxmox-csi-plugin` 0.5.19
+(the driver of 0.5.17 with newer helper images), and `kamaji` and `kamaji-crds` 26.12.5-edge. The BOM pins the Kamaji
+pair. It keeps `argo-cd` at 10.14.0 until an upgrade can move it (`thirdPartyMoves`), and `proxmox-csi-plugin` at
+0.5.17. Both have dated holds in `upstream-holds.json`.
 
 The old version stays published. The script only pulls and pushes, the
 workflow has no step that deletes a package version, and a version that
