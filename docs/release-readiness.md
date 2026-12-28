@@ -1,7 +1,7 @@
 # Current support boundaries and first-release readiness
 
-Status snapshot: **2026-12-28**, preparing `v0.19.0-rc.2` on `release/v0.19`. It keeps the BOM of `v0.19.0-rc.1`
-(`9dd917a15`) and changes no pins. `main` is at `0.20.0-dev`.
+Status snapshot: **2026-12-28**. `v0.19.0-rc.2` was tagged at `68c97cf8d` on `release/v0.19`. The branch keeps
+both candidate BOMs and returns to `0.19.0-dev` with the same pins. `main` is at `0.20.0-dev`.
 The current stable release is `v0.18.1` (`cf407cadb` on `release/v0.18`). Only the services gateway pin changed
 from `v0.18.0`. The `release/v0.18` branch keeps the patch BOM and carries `0.18.2-dev`
 with the same pins. Read the [upgrade notes](releases/v0.18.1.md#upgrade) before installing again after a Remove:
@@ -545,8 +545,7 @@ was missing or changed. Debian and Ubuntu disk repairs passed.
 
 From `0.19.0-rc.1`, the platform upgrade with unchanged settings changes only the release record. Of the
 [fixes since rc.1](releases/v0.19.0-rc.2.md#since-rc1), going live and the bill from handover also ran on a live
-Proxmox site. The others had run only in automated tests at preparation time. The push checks, upstream comparison,
-hand-started nightly run and test on CI's images of the rc.2 commit are still required before tagging.
+Proxmox site. The others had run only in automated tests at preparation time.
 
 ## Intentional safety holds and operational defaults
 

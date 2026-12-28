@@ -5382,8 +5382,10 @@ The [first six upgrades under load](releases/v0.19.0-rc.1.md) from 0.17.0, 0.17.
 with the same charts. The [next five](#what-stops-and-for-how-long) used CI's images of the rc.1 commit. The published
 rc.1 images ran on a fresh site with two Proxmox clusters and in one upgrade from `0.17.0`. These are not rc.2 results.
 
-The second candidate keeps `0.19.0-rc.1` as a previous BOM. Platforms installed by the first candidate or upgraded
-to it can still apply settings with their own pins. Both sandbox placements work; functions require `shared`.
+After the second tag, `release/v0.19` keeps both candidate BOMs and returns to `0.19.0-dev`. Platforms installed
+by either candidate or upgraded to it can still apply settings with their own pins. Both sandbox placements work;
+functions require `shared`. An upgrade from either candidate to a release with the same pins changes only the
+release record. `0.19.0-dev` is not an upgrade target.
 
 "Moves" means that the Application's target is the new chart version and ArgoCD has compared the
 cluster with it. ArgoCD starts a sync only for an Application that is out of sync, and a hook is
