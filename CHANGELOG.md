@@ -7,6 +7,135 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0-rc.1] - 2026-12-28
+
+The first candidate of `v0.19.0`, for test sites only. **`v0.18.1` stays the stable release.** The app chart,
+installer pin and Compose default still name it. The platform BOM is `0.19.0-rc.1`. The fragments in
+`docs/changelog.d/` stay for the final release. See the [release notes](docs/releases/v0.19.0-rc.1.md) for the
+commands, service interruptions and rollback steps.
+
+### Upgrade notes
+
+- **From before `v0.17.1`, copy any disks you need from deleted clusters before the first start.** If a cluster used
+  LVM or LVM-thin, the portal can [delete disks on every store](docs/releases/v0.17.1.md#disks-of-deleted-clusters),
+  even `Retain` volumes and disks attached to another VM.
+- **From `0.17.x` or earlier**, follow the [0.18.0 checks](docs/releases/v0.18.0.md#before-you-upgrade). Copy expired
+  backups you need, check boot order on servers created elsewhere and warn customers that storage bills can rise.
+  A lone `sata0` or `ide0` disk is deleted with the VM. Before `0.17.0` start with [its notes](docs/releases/v0.17.0.md).
+- **Below cluster chart 0.3.2, the storage driver can erase a volume on reattachment.** Back up block volumes.
+  Avoid drains, worker changes and moving pods with volumes until you [verify the driver](docs/managed-k8s.md#a-storage-driver-that-can-format-a-disk).
+- **Before upgrading**, save data from paused or halted VMs stuck in `Deleting`. The new Proxmox provider finishes
+  deleting them. Recreate NVIDIA mappings named `k8s-*` under other names if they are not for Kubernetes. The setup
+  script and installer grant Kubernetes access to them.
+- **Upgrade the portal first.** Wait for running jobs to finish. Back up the portal database and seed VMs and check
+  database backups. Avoid creating networks, clusters or nodes during the upgrade. Wait for all API replicas before
+  using new credentials. Existing personal and Cloudflare tokens need no change. Project tokens are on by default.
+  `PROXCLOUD_PROJECT_TOKEN_MAX_DAYS=0` stops new project tokens and service accounts without revoking existing tokens.
+- **Select the candidate explicitly.** Use `v0.19.0-rc.1` for Compose or the installer image pin and `0.19.0-rc.1`
+  for Helm. Compose can briefly interrupt sign-in and the API. From `0.17.x` it replaces Traefik and PostgreSQL too.
+  Keep Helm's `jobsMigration` settings. On split installer sites check etcd and run `make services` before
+  `make upgrade`. The installer can replace machines.
+- **For a management cluster set up by hand**, reapply [the management role](deploy/mgmt-cluster/rbac.yaml). The
+  portal needs to list MachineSets and ProxmoxMachineTemplates before it can safely delete node images. Managed
+  platforms get the permissions with chart 0.1.10.
+- **Upgrade each managed platform separately.** The build keeps 53 earlier BOMs and accepts direct upgrades from
+  `0.16.x`, `0.17.x`, `0.18.x` and their candidates. The phrase is `upgrade <name> to 0.19.0-rc.1`. An ordinary apply
+  keeps the installed versions. The platform cannot be downgraded. Restoring the portal database alone can leave
+  [an older record](docs/managed-services.md#when-the-record-is-older-than-the-platform).
+- **From `0.18.x` and `0.17.x`**, with unchanged settings, no platform machine or customer database restarts.
+  Customer workers, workloads, servers and load balancers keep running. From `0.18.x` etcd and customer API servers
+  stay up too. The Proxmox provider restarts on the seed and platform. The Cilium operator, cert-manager, Argo CD
+  servers and cache, and Kamaji controller restart on the platform. Certificate requests and cluster changes can pause.
+  From `0.17.0` the Cluster API provider for Kamaji also restarts if its memory limit is below 512 MiB.
+- **From `0.17.x` also**, allow 50m CPU per etcd member. Three members restart in turn. With one member all customer
+  cluster APIs stop for 10–16 seconds, sometimes minutes. [Plan for three](docs/managed-services.md#three-members-of-etcd)
+  if a cluster has several control planes. Growing to three replaces customer API servers once. Reconnect watches.
+  On single-node clusters webhooks, `kubectl logs` and `exec` can fail briefly. Database, backup and volume controllers
+  restart. Both object stores restart and cut open transfers. Retry failed backups.
+- **Where installed**, S3 gateway 0.5.1 replaces two pods in turn. New requests can fail briefly. Retry transfers cut
+  after 295 seconds. From `0.18.x` the stores stay up. Registry 0.2.0 restarts its single pod. Retry pushes and pulls.
+  Sandbox 0.3.0 updates gVisor one machine at a time and restarts telemetry and template download pods, not the proxy.
+  Running sandboxes and functions keep the old runtime until they end.
+- **Update existing customer clusters separately** to chart 0.3.3. New ones use it on upgraded platforms. On installer
+  sites set the provider pin yourself. Notify owners, bump autoscaled clusters first, then use **Bump all**. From 0.3.2
+  no node or API server is replaced. From 0.2.1 API requests can fail briefly. Check that all storage driver pods
+  are up to date and ready with `proxmox-csi-node:v0.22.1` or newer before moving workloads. From `0.17.x` update
+  in the same window if possible. A cluster without a CPU request can lose its API when another starts beside it
+  (up to 79 seconds on test sites).
+
+### Added
+
+- **Several Proxmox locations.** Add a cluster in Platform setup, choose its projects and manage each installation
+  separately. Customers can switch locations within a project. **New resources** stops orders without stopping service
+  or billing. The **Services** tab is now **Sync and metering**. Public VM images from the signed catalog no longer
+  require a GitHub token.
+- **Disk migration.** Operators can copy raw, QCOW2 and VMDK disks from an import store to a stopped VM, repair Linux
+  and hand it over. Customer uploads and links to QCOW2 or VMDK files are off by default at each location.
+- **NVIDIA images and node groups.** Build Ubuntu 24.04 and 26.04 driver images locally after accepting NVIDIA's
+  licence. No build starts on upgrade. GeForce support is off by default. Use `nvidia-` model aliases and the new
+  `gpu-scan.py` before reserving cards for [Kubernetes](docs/managed-k8s.md#gpu-node-groups). Groups reserve their
+  autoscaling maximum from the start.
+- **Project tokens and service accounts** for jobs that need just one project. Service accounts can also own registry
+  logins and sandbox keys. They keep working when the issuing member leaves. Rotate them or disable the account.
+- **Certificates.** Prove domains at DigitalOcean or deSEC. Use a project certificate on a Kubernetes load balancer
+  without putting the key in the cluster. The registry and S3 gateway can use an existing cert-manager issuer.
+- **Registry and sandbox.** Tags show push and last-pull dates when reported. New providers include more templates.
+  Existing lists stay unchanged unless you add missing templates. Custom builds and imports stay off.
+- **Database storage warnings.** With the scheduler on, the portal flags volumes smaller than the billed size for at
+  least ten minutes. It does not change the bill.
+
+### Changed
+
+- Price previews include location charges. Billing profiles show whether public rates add to assigned rates.
+- GPU quotas count builds and restores in progress across locations. With several providers, backups from before
+  `v0.17.1` require a matching VM UUID. Check the API log for skipped archives.
+- Retrying a create on a different provider with the same `Idempotency-Key` returns `422`. Keys recorded before
+  the upgrade keep their earlier behavior. For DNS proofs at least one resolver must answer and every answer must
+  include the TXT value.
+- On sites with several providers, GPU sizes follow the selected location. The driver image rules also apply to your
+  own `ubuntu-2404-nvidia` and `ubuntu-2604-nvidia` images. Use another slug if the Turing minimum does not fit.
+
+### Fixed
+
+- A resize to a lower rate could stop billing. Bills and forecasts count time after the resize starting with the next
+  bill. The open bill keeps the old calculation.
+- Standalone Proxmox sync can remove a deleted server's seed ISO after two checks at least a day apart. Inspect CDs
+  without upload records yourself.
+- On platforms built by the portal, a Kubernetes upgrade stuck at **Updating** after a restart resumes automatically.
+- The S3 gateway retries unanswered reads from AWS SDKs. More platform controllers can move 30 seconds after a
+  machine becomes unreachable. This does not move volumes sooner.
+
+### Verified on test builds
+
+- Six upgrades under load on builds with the candidate's charts, two each from `0.17.0`, `0.17.1` and `0.18.1`. All
+  947,714 acknowledged records checked in Kubernetes, PostgreSQL and S3 matched. Without power cuts the platform was
+  ready in six minutes from `0.18.1` and in eight to ten from `0.17.x`, where S3 was down 22 to 28 seconds. Two runs
+  had the portal API stopped repeatedly. In two others, two machines lost power for 150 seconds each: S3, with its
+  single system machine, was away for about eight and seven minutes.
+- A second platform was installed, removed and reinstalled, including on a site without a GitHub token. On the first
+  platform all calls succeeded, about 3,850 each to Kubernetes, PostgreSQL, S3 and a function.
+- Kubernetes 1.37.4: a new cluster, an upgrade from 1.36.8 (about seven minutes with two workers), load balancing,
+  DNS, network policy and worker replacement.
+  An interrupted version upgrade resumed. With only fixed groups announcing addresses, no connection failed in 30
+  cycles of adding and removing an autoscaled worker.
+- **Add NVIDIA driver** ran in plain QEMU, not on Proxmox. No test used a physical GPU with the new server images.
+
+### Known limits and checks still pending
+
+- These are not results for the candidate images. Not tried at preparation time: a real ESXi host,
+  physical GPUs in Kubernetes node groups, live DigitalOcean or deSEC accounts or volume growth on Kubernetes 1.37. During worker replacement about 12 of 2,000 new load balancer connections took over
+  1.5 seconds. See #1508.
+- No project is selected by default for a second cluster. Review **Peer fence** and sync each provider before routing
+  between them. On VLANs enforce the rules on the router too. Older portals ignore `serviceId/networkId` grants.
+- ESXi support is beta. Shut down the source and export disks first. Direct copies from ESXi and Windows repair are
+  not supported. Finish or cancel copies before reverting the portal.
+- Anyone who can write Services can serve any project certificate by ID. Update protocol 1 controllers first or traffic
+  can pass through without TLS. Before rollback, close those ports or switch to a TLS secret and verify it. Replace
+  new DNS proofs, finish TXT cleanup, remove the credentials and switch new issuers to a supported mode. Stop jobs
+  using new accounts and tokens. Remove GPU groups, their mappings and incompatible driver images first.
+- For a Compose rollback, restore the backup with its matching `.env` on the previous release. Later portal changes
+  are lost. Check public network access afterwards.
+
 ## [0.18.1] - 2026-12-27
 
 The first patch of `v0.18`, without a candidate. The portal stops billing for what a successful Remove deletes.
