@@ -121,13 +121,19 @@ commands, service interruptions and rollback steps.
   DNS, network policy and worker replacement.
   An interrupted version upgrade resumed. With only fixed groups announcing addresses, no connection failed in 30
   cycles of adding and removing an autoscaled worker.
-- **Add NVIDIA driver** ran in plain QEMU, not on Proxmox. No test used a physical GPU with the new server images.
+- **Add NVIDIA driver** made images for Ubuntu 24.04 and 26.04 on Proxmox VE 9.3. Servers with one and two real cards
+  ran `nvidia-smi` and GPU containers, and the cards came back after 60 deletes, stops and power-offs.
 
 ### Known limits and checks still pending
 
 - These are not results for the candidate images. Not tried at preparation time: a real ESXi host,
-  physical GPUs in Kubernetes node groups, live DigitalOcean or deSEC accounts or volume growth on Kubernetes 1.37. During worker replacement about 12 of 2,000 new load balancer connections took over
-  1.5 seconds. See #1508.
+  physical GPUs in Kubernetes node groups, live DigitalOcean or deSEC accounts or volume growth on Kubernetes 1.37.
+  During worker replacement about 12 of 2,000 new load balancer connections took over 1.5 seconds. See #1508.
+- To be fixed before `v0.19.0`: with several providers a server whose restore failed no longer lists its backups from
+  before `v0.17.1` (the archives stay on the store); the portal cannot repeat a refused last step of a migration, and
+  bills customer disk files while they wait for it; a registry tag deleted without naming the registry can be taken
+  from the second location; an adjustment without a target in a plan for one provider applies to the whole bill; a
+  resize to a flavor without a price and back bills the time in between.
 - No project is selected by default for a second cluster. Review **Peer fence** and sync each provider before routing
   between them. On VLANs enforce the rules on the router too. Older portals ignore `serviceId/networkId` grants.
 - ESXi support is beta. Shut down the source and export disks first. Direct copies from ESXi and Windows repair are

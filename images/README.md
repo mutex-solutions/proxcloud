@@ -64,7 +64,7 @@ Vendor cloud-init must grow the guest partition/filesystem on first boot; the PV
 
 ## The NVIDIA driver
 
-`ubuntu-2604-nvidia` and `ubuntu-2404-nvidia` are the server images with everything a GPU server needs: a server made from one with a GPU flavor runs `nvidia-smi` and `docker run --gpus all …` without another step. No Proxmox host needs a driver. **No server with a card has been made from them yet** ([what ran](<../docs/template-os-baseline.md>)).
+`ubuntu-2604-nvidia` and `ubuntu-2404-nvidia` are the server images with everything a GPU server needs: a server made from one with a GPU flavor runs `nvidia-smi` and `docker run --gpus all …` without another step. No Proxmox host needs a driver. **Servers with one and two RTX 4090 and RTX 3090 cards ran from them on 2026-12-27, on Proxmox VE 9.3** ([what ran](<../docs/template-os-baseline.md>)).
 
 **Two ways to make them.** From v0.19.0 the portal does it: **Add NVIDIA driver** on **System > Template updates** makes them on the site from the plain Ubuntu images that it offers, without a build machine, and makes them again when a newer plain image is published ([how](<../docs/template-updates.md#4a-images-with-the-nvidia-driver-from-v0190>)). It also adds the driver to a Kubernetes node image of 26.04. Or build them here, like the other slugs. Both run the same scripts and give the same tags, and the newest version wins; use one of them on a site.
 
