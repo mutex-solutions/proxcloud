@@ -3,9 +3,10 @@
 # and its cert-sync mode copies the wildcard certificate from the services cluster (docs/managed-sandbox.md §4).
 
 FROM golang:1.27.5-alpine AS build
+ARG GOPROXY=https://proxy.golang.org,direct
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+RUN go mod download || { sleep 10; go mod download; } || { sleep 20; go mod download; }
 COPY cmd ./cmd
 COPY internal ./internal
 COPY pkg ./pkg
