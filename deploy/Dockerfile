@@ -4,6 +4,7 @@
 # can run from this pod against PROXCLOUD_DB_URL, alongside the static Go binary.
 
 FROM golang:1.27.5-alpine AS build
+ARG GOPROXY=https://proxy.golang.org,direct
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download || { sleep 10; go mod download; } || { sleep 20; go mod download; }

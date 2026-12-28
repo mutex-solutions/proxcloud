@@ -48,6 +48,8 @@ class APIRuntimeContractTests(unittest.TestCase):
     def test_static_go_builder_and_source_boundary_are_unchanged(self):
         self.assertEqual(self.build, [
             ("FROM", "golang:1.27.5-alpine AS build"),
+            # A mirror when proxy.golang.org is down; go.sum still checks every module.
+            ("ARG", "GOPROXY=https://proxy.golang.org,direct"),
             ("WORKDIR", "/src"),
             ("COPY", "go.mod go.sum ./"),
             ("RUN", "go mod download || { sleep 10; go mod download; } || { sleep 20; go mod download; }"),

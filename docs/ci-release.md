@@ -387,6 +387,11 @@ about 41 minutes, 30 of them the nine real-guest load balancer tests):
   hides why a pull broke off, and the test then says `No such image`. A test with a time budget of its own takes it from
   `budgetAfterPull`, which starts it when the image is there. The charts that the Go tests render have three
   tries in `internal/platformlife/chartcache_test.go`. Pins and checksums are checked after the download as before.
+  When proxy.golang.org itself is down, set the repository variable `GOPROXY` to a list of mirrors, for example
+  `https://goproxy.cn|https://goproxy.io|https://proxy.golang.org|direct`. The Go jobs, the images of the product and the
+  image scans take it; without it they use Go's default. A mirror cannot change a module: `go.sum` and the signed
+  log of sum.golang.org still decide. The builds of CAPMOX, clusterctl and gh stay on proxy.golang.org. Remove the variable
+  when the outage is over.
   The helper is for downloads only, never for a test. `npm`, `pip`, `curl --retry`, the Playwright download and the
   package steps of the test images have tries of their own.
 - **Superseded runs are cancelled on pull requests only.** `test.yml` and `docker.yml` have a
