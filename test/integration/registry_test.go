@@ -51,7 +51,8 @@ const (
 // is the portal's HTTP transport.
 type siteRegistry struct {
 	*regFixture
-	zot string
+	zot     string
+	storage string // optional volume shared by Zot and the front for real usage measurements
 
 	mu       sync.Mutex
 	down     bool
@@ -64,8 +65,13 @@ type siteRegistry struct {
 
 func newSiteRegistry(t *testing.T) *siteRegistry {
 	t.Helper()
+	return newSiteRegistryOn(t, "")
+}
+
+func newSiteRegistryOn(t *testing.T, storage string) *siteRegistry {
+	t.Helper()
 	f := newRegFixture(t)
-	s := &siteRegistry{regFixture: f, zot: f.startZot(t.Context())}
+	s := &siteRegistry{regFixture: f, zot: f.startZot(t.Context(), storage), storage: storage}
 	f.h.SetRegistryHTTPForTest(&http.Client{Transport: s})
 	return s
 }
@@ -91,7 +97,7 @@ func (s *siteRegistry) RoundTrip(r *http.Request) (*http.Response, error) {
 	if pass.Portal.Kind != registry.KindPortal || pass.Audience != regHost {
 		return answer(http.StatusUnauthorized, "")
 	}
-	if r.URL.Path == "/usage" {
+	if r.URL.Path == "/usage" && s.storage == "" {
 		if usage == "" {
 			return answer(http.StatusServiceUnavailable, "")
 		}
@@ -1547,7 +1553,7 @@ func TestRegistryActivityFront(t *testing.T) {
 	}
 	s.front = front
 	restarted := pollV1()
-	if !restarted.PullsSince.After(before.PushedAt) || !restarted.PushedAt.IsZero() {
+	if !restarted.PullsSince.After(before.PushedAt) || !restarted.FirstSeen || restarted.PushedAt.Before(restarted.PullsSince) {
 		t.Fatalf("same digest after a restart: %+v", restarted)
 	}
 	manifest(http.MethodPut, "v1")
@@ -1563,7 +1569,7 @@ func TestRegistryActivityFront(t *testing.T) {
 	dropDigest.Store(true)
 	manifest(http.MethodPut, "v1")
 	incomplete := pollV1()
-	if !incomplete.PullsSince.After(confirmed.PushedAt) || !incomplete.PushedAt.IsZero() {
+	if !incomplete.PullsSince.After(confirmed.PushedAt) || !incomplete.FirstSeen || incomplete.PushedAt.Before(incomplete.PullsSince) {
 		t.Fatalf("same digest after a lost push in the same batch: %+v", incomplete)
 	}
 	manifest(http.MethodPut, "v1")

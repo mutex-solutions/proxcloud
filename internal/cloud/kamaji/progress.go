@@ -483,6 +483,23 @@ func addProgress(c, app map[string]any, mds []map[string]any, objs progressObjs,
 // SandboxNamespace holds the separate sandbox cluster, of a platform run and of the installer alike.
 const SandboxNamespace = "pc-sandbox"
 
+// WorkerDeletions reports the deletion state of each worker Machine by its tenant Node name.
+// A missing Node is not proof of a replacement that can serve traffic.
+func (s *Service) WorkerDeletions(ctx context.Context, projectID, clusterID string) (map[string]bool, error) {
+	machines, err := s.api.ListCRs(ctx, capiGroup, capiVersion, "machines", NamespaceFor(projectID), labelClusterName+"="+clusterID)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, m := range machines {
+		name := digStr(m, "status", "nodeRef", "name")
+		if name != "" && digStr(m, "metadata", "labels", labelClusterName) == clusterID && digStr(m, "metadata", "labels", labelNodeGroup) != "" {
+			out[name] = dig(m, "metadata", "deletionTimestamp") != nil
+		}
+	}
+	return out, nil
+}
+
 // Worker is one worker machine of a tenant cluster, by the name of its server, and whether its kubelet reports to the
 // cluster's API server. Silent: the lease ran out at Since, and the cluster calls the node's state unknown. Neither: it has
 // not joined, it is being removed, or Cluster API could not read its node, which says nothing of the worker.

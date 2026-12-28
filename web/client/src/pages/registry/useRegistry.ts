@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query"
 import { useProviderChoice } from "@/components/provider-choice"
 import { useCursorList, useLocations, useProjectServices } from "@/lib/hooks"
 import { apiFetch, type CloudScope } from "@/lib/api"
-import type { Registry, RegistryTag } from "@/lib/types"
+import type { Registry, RegistryLifecycleState, RegistryTag } from "@/lib/types"
 
 // The registry reads the token only. Docker wants a user name and asks for the password, so the token stays out of the
 // shell's history.
@@ -40,6 +40,15 @@ export function useTags(pid: string, { cloud, search, key }: RegistryTarget, rep
     queryKey: ["registry", pid, "tags", repository, ...key],
     queryFn: () => apiFetch<RegistryTag[]>(`/project/${pid}/registry/tags?repository=${encodeURIComponent(repository)}${search.replace("?", "&")}`, { cloud }),
     enabled,
+  })
+}
+
+// GET lifecycle: the document, its revision, the next run, the history start and the last run in short.
+export function useLifecycle(pid: string, { cloud, search, key }: RegistryTarget) {
+  return useQuery({
+    queryKey: ["registry", pid, "lifecycle", ...key],
+    queryFn: () => apiFetch<RegistryLifecycleState>(`/project/${pid}/registry/lifecycle${search}`, { cloud }),
+    enabled: !!pid,
   })
 }
 

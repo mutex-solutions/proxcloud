@@ -308,7 +308,8 @@ func TestWatchHasNoTimeLimitOnTheStream(t *testing.T) {
 	}
 }
 
-// What each watch asks the API server for: all Services, all Nodes, and of Secrets one name in one namespace.
+// What each watch asks the API server for: all Services, all Nodes, all EndpointSlices, and of Secrets one name in
+// one namespace.
 func TestWatchPaths(t *testing.T) {
 	api := &watchAPI{steps: []http.HandlerFunc{func(w http.ResponseWriter, r *http.Request) {
 		event(w, "ADDED", "1")
@@ -321,6 +322,7 @@ func TestWatchPaths(t *testing.T) {
 	}{
 		{c.WatchServices, "/api/v1/services", ""},
 		{c.WatchNodes, "/api/v1/nodes", ""},
+		{c.WatchEndpointSlices, "/apis/discovery.k8s.io/v1/endpointslices", ""},
 		{func(ctx context.Context, changed func(error)) { c.WatchSecret(ctx, "shop", "web-tls", changed) }, "/api/v1/namespaces/shop/secrets", "metadata.name=web-tls"},
 	} {
 		got := &calls{}

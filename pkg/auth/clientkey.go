@@ -93,7 +93,10 @@ func (a *Authenticator) verifyClientKey(r *http.Request, pk, sk string) (*httpx.
 	return &httpx.RequestContext{Sub: key.Sub, Issuer: issuer, PAT: true}, true
 }
 
-// patReadPosts are the POST routes that only read: the resource list takes its filters in the body.
+// The preview is a read, but it can inspect many indexes. Keep it under the POST rate limit.
+var patRegistryPreview = regexp.MustCompile(`^/api/v1/project/[^/]+/registry/lifecycle/preview$`)
+
+// patReadPosts are the reads exempt from the write limit: the resource list takes its filters in the body.
 var patReadPosts = regexp.MustCompile(`^/api/v1/project/[^/]+/resource$`)
 
 // ReadOnlyPost reports whether a POST to path is a read for its caller. The write rate limit asks too and does not
@@ -106,14 +109,14 @@ func ReadOnlyPost(path string) bool { return patReadPosts.MatchString(path) }
 var patSecretReads = regexp.MustCompile(`/(s3-credentials|s3-keys)(/|$)`)
 
 // patReadAllowed reports whether a read-only PAT may make this request: safe methods except the
-// credential reads, plus the POST list route. Everything else, /mcp included (its tools can write), is
+// credential reads, plus the POST list and registry preview routes. Everything else, /mcp included (its tools can write), is
 // refused. Matched on the exact route: a suffix would also let in a write that ends the same way.
 func patReadAllowed(r *http.Request) bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return !patSecretReads.MatchString(r.URL.Path)
 	case http.MethodPost:
-		return ReadOnlyPost(r.URL.Path)
+		return ReadOnlyPost(r.URL.Path) || patRegistryPreview.MatchString(r.URL.Path)
 	}
 	return false
 }

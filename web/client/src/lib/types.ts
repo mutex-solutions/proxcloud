@@ -400,6 +400,70 @@ export type RegistryToken = {
   expiresAt?: string
   lastUsedAt?: string
 }
+// Container registry life cycle (section 13.2 of the design): one document per project and registry. An empty document
+// is Off: no rule deletes anything. The server does not accept nonempty mirror policies yet.
+export type RegistryLifecycleRule = {
+  tags: string
+  olderThanDays?: number
+  notPulledDays?: number
+  keepNewest?: number
+}
+export type RegistryLifecyclePolicy = {
+  repositories: string
+  protect?: string[]
+  rules?: RegistryLifecycleRule[]
+}
+export type RegistryLifecycleDocument = {
+  policies?: RegistryLifecyclePolicy[]
+  mirrors?: Record<string, never>
+}
+export type RegistryLifecycleRun = {
+  id: string
+  projectId: string
+  serviceId: string
+  revision: number
+  status: "running" | "finished" | "cancelled"
+  startedAt: string
+  finishedAt?: string
+  historySince: string
+  total: number
+  deleted: number
+  gone: number
+  kept: number
+  unknown: number
+}
+export type RegistryLifecycleSettings = {
+  projectId: string
+  serviceId: string
+  document: RegistryLifecycleDocument
+  revision: number
+  nextRunAt?: string
+  runId?: string
+}
+// Only GET adds pull history and the last run to the saved settings.
+export type RegistryLifecycleState = RegistryLifecycleSettings & {
+  historySince?: string
+  lastRun?: RegistryLifecycleRun
+}
+export type RegistryLifecycleRunLine = {
+  repository: string
+  tag: string
+  digest: string
+  pushedAt: string
+  firstSeen?: boolean
+  lastPulledAt?: string
+  policy: number
+  rule: number
+  subject?: string
+  status?: "deleted" | "gone" | "kept" | "unknown" | "cancelled"
+}
+export type RegistryLifecycleRunDetails = { run: RegistryLifecycleRun; lines: RegistryLifecycleRunLine[] }
+// POST lifecycle/preview {document}: kept and held counts cover every page, not just its lines.
+export type RegistryLifecyclePreview = {
+  lines: Omit<RegistryLifecycleRunLine, "status">[]
+  kept: Record<string, number> | null
+  held: Record<string, number> | null
+}
 
 // Session-authenticated console defaults and limits, selected by the project location.
 type SandboxTemplateReason = { code: string; message: string }

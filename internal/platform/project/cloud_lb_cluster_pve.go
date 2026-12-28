@@ -46,7 +46,29 @@ const (
 	// pass that finds an appliance someone stopped, about 16 Proxmox calls. A changed state, and a balancer that is
 	// not settled, converge at once.
 	lbPassEvery = time.Minute
+	// lbDrainTTL is how long an early removal stands without a new PUT: three of the controller's 30-second
+	// resyncs. Only the controller sees the staying worker fail, so its silence ends the removal.
+	lbDrainTTL = 90 * time.Second
 )
+
+// lbDrainMembers is the state's early removal while the controller still reports. After lbDrainTTL every pass
+// renders the usual pools again, a forced one and the first after a restart too.
+func lbDrainMembers(st *lbgw.State) map[string][]string {
+	if st == nil || st.UpdatedAt == nil || time.Since(*st.UpdatedAt) > lbDrainTTL {
+		return nil
+	}
+	return st.DrainMembers
+}
+
+// lbDrainExpire runs lbDrainTTL after a PUT that narrowed a pool. If no PUT renewed the removal, it starts the
+// pass that ends it: the digest changed, so the pass is due.
+// ponytail: this process's timer. After a restart the stale pool stands until the next PUT or the services sync
+// (15 minutes). Keep the deadline on the state's row, with a sweep, if that gap ever matters.
+func (h *Handler) lbDrainExpire(ctx context.Context, clusterID string) {
+	if st, err := h.lbGW.State(ctx, clusterID); err == nil && st != nil && len(st.DrainMembers) != 0 && lbDrainMembers(st) == nil {
+		h.lbClusterConverge(ctx, clusterID, false)
+	}
+}
 
 // lbcLease is how long the cluster's converge lock (lbc-<clusterId>) lasts without its holder: the holder extends it
 // while it works (lock.ShedLock.Hold), so an API that restarts in the middle of a pass keeps the cluster's balancer
@@ -62,7 +84,8 @@ type lbPass struct {
 }
 
 // lbStateDigest names a cluster's state by content: the Services and nodes in the order the controller sent them,
-// which is the order the config is rendered in. The time it was stored is not part of it.
+// which is the order the config is rendered in. The time it was stored is not part of it. An early removal that
+// ran out is not either (lbDrainMembers), so the PUT that renews it is a change and starts a pass.
 func lbStateDigest(st *lbgw.State) string {
 	if st == nil {
 		return ""
@@ -74,7 +97,7 @@ func lbStateDigest(st *lbgw.State) string {
 	if len(nodes) == 0 {
 		nodes = nil
 	}
-	raw, _ := json.Marshal([]any{services, nodes})
+	raw, _ := json.Marshal([]any{services, nodes, lbDrainMembers(st)})
 	return lbHash(string(raw))
 }
 
@@ -223,6 +246,56 @@ func (h *Handler) lbClusterSettings(ctx context.Context, cred *lbgw.Credential, 
 	return pn, fl, nil
 }
 
+// A cordon prompts a check, never an eviction. Only the portal has access to the
+// management API. Scope the list to the credential, not anything in the PUT.
+func (h *Handler) lbWorkerDeletions(ctx context.Context, cred *lbgw.Credential) (map[string]bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	es, err := h.esSvc.Get(ctx, cred.KubernetesServiceID)
+	if err != nil || es == nil || !es.IsKamaji() {
+		return nil, err
+	}
+	ks, err := h.kamajiFor(es)
+	if err != nil {
+		return nil, err
+	}
+	return ks.WorkerDeletions(ctx, cred.ProjectID, cred.ID)
+}
+
+// Only drain a Service with another Ready worker after address validation and
+// selection. For Local it must also have a ready endpoint of this Service.
+func lbDrainWorkers(st *lbgw.State, nodes []lbgw.Node, deleting map[string]bool) {
+	byIP := map[string]lbgw.Node{}
+	for _, n := range nodes {
+		byIP[n.Address] = n
+	}
+	for _, s := range st.Services {
+		var keep []string
+		var leaving, ready bool
+		for _, ip := range st.Nodes {
+			if s.Nodes != nil && !slices.Contains(*s.Nodes, ip) {
+				continue
+			}
+			n := byIP[ip]
+			gone, known := deleting[n.Name]
+			if gone {
+				leaving = true
+				continue
+			}
+			keep = append(keep, ip)
+			if known && n.Drain != nil && n.Drain.Ready && (s.ExternalTrafficPolicy != "Local" || slices.Contains(n.Drain.Local, s.UID)) {
+				ready = true
+			}
+		}
+		if leaving && ready {
+			if st.DrainMembers == nil {
+				st.DrainMembers = map[string][]string{}
+			}
+			st.DrainMembers[s.UID] = keep
+		}
+	}
+}
+
 // LBClusterState is the gateway's call (lbgw.Portal): services passed the gateway's own checks, nodes did not yet. It
 // refuses with no change while the project is suspended or being deleted (C3), takes the certificates it asked for
 // (lbClusterTLS), stores the state, starts a converge when there is something to converge (lbPassDue), and answers
@@ -273,6 +346,16 @@ func (h *Handler) LBClusterState(ctx context.Context, cred *lbgw.Credential, ser
 			return ans, nil
 		}
 	}
+	var deleting map[string]bool
+	if h.kamajiFor != nil && len(services) != 0 && len(accepted) > 1 && slices.ContainsFunc(nodes, func(n lbgw.Node) bool {
+		return n.Drain != nil && n.Drain.Cordoned && slices.Contains(accepted, n.Address)
+	}) {
+		// Outside the room lock. An older installation or an unavailable API
+		// must not block unrelated changes or turn a cordon into a removal.
+		if deleting, err = h.lbWorkerDeletions(ctx, cred); err != nil {
+			slog.Warn("load balancer: cannot check worker deletions", "cluster", cred.ID, "err", err)
+		}
+	}
 	// A Service whose TLS is not as it asks stays as the last state had it, or out of the state (lbClusterTLS).
 	var st *lbgw.State
 	var held map[string]lbgw.ServiceStatus
@@ -281,6 +364,9 @@ func (h *Handler) LBClusterState(ctx context.Context, cred *lbgw.Credential, ser
 		st, held, ans.NeedCertificates, err = h.lbClusterTLS(ctx, cred, services, certs, lb, accepted)
 		if err != nil {
 			return err
+		}
+		if len(deleting) > 0 {
+			lbDrainWorkers(st, nodes, deleting)
 		}
 		if st.KeepGone, err = h.lbClusterKeepGone(ctx, cred.ID, lb, st.Services, gone); err != nil {
 			return err
@@ -307,6 +393,9 @@ func (h *Handler) LBClusterState(ctx context.Context, cred *lbgw.Credential, ser
 	}
 	if h.lbPassDue(cred.ID, lbStateDigest(st)) {
 		go h.lbClusterConverge(context.WithoutCancel(ctx), cred.ID, false)
+	}
+	if len(st.DrainMembers) != 0 {
+		time.AfterFunc(lbDrainTTL+time.Second, func() { h.lbDrainExpire(context.WithoutCancel(ctx), cred.ID) })
 	}
 	var kept []string // the addresses the cluster keeps, and the ones the next pass keeps for it
 	if lb != nil && lb.Cluster != nil {
@@ -882,7 +971,9 @@ func lbClusterJoin(svcs []lbClusterSvc, services []lbgw.Service) []lbClusterSvc 
 }
 
 // spec is the balancer's spec of the Services that have room, and their addresses.
-func (r *lbClusterRoom) spec() (spec pve.LBSpec, vips []string) {
+// Size the full pools at admission and apply. Only the final render omits departing workers:
+// if a drain stalls and its alternative goes down, the original members must still fit.
+func (r *lbClusterRoom) spec(drainMembers map[string][]string) (spec pve.LBSpec, vips []string) {
 	for _, c := range r.svcs {
 		w, ok := r.has[c.UID]
 		if !ok {
@@ -893,7 +984,11 @@ func (r *lbClusterRoom) spec() (spec pve.LBSpec, vips []string) {
 			certs = r.project
 		}
 		vip := cmp.Or(c.VIP, lbSizePlaceholder)
-		spec, vips = lbClusterServiceSpecTLS(spec, w, vip, r.nodes, r.cluster, certs), append(vips, vip)
+		nodes := r.nodes
+		if keep := drainMembers[w.UID]; len(keep) != 0 {
+			nodes = keep
+		}
+		spec, vips = lbClusterServiceSpecTLS(spec, w, vip, nodes, r.cluster, certs), append(vips, vip)
 	}
 	return spec, vips
 }
@@ -916,7 +1011,7 @@ func (r *lbClusterRoom) take(w lbgw.Service) (why string) {
 			}
 		}
 	}
-	if spec, vips := r.spec(); len(certs) > lbgw.MaxClusterCerts {
+	if spec, vips := r.spec(nil); len(certs) > lbgw.MaxClusterCerts {
 		why = lbClusterCertLimitMessage()
 	} else if len(pve.RenderClusterHAProxy(spec, vips)) > pve.LBMaxConfig || len(pve.RenderLVS(spec, vips)) > pve.LBMaxConfig {
 		why = lbClusterSizeMessage
@@ -1068,7 +1163,7 @@ func (h *Handler) lbClusterDesired(ctx context.Context, es *externalservice.Exte
 			lb.Cluster.ProjectCerts[id] = append(lb.Cluster.ProjectCerts[id], w.Namespace+"/"+w.Name)
 		}
 	}
-	spec, vips := room.spec()
+	spec, vips := room.spec(lbDrainMembers(st))
 	lb.Cluster.Releasing = append(lb.Cluster.Releasing, left...)
 	lb.Cluster.Services, lb.LBSpec, lb.VIPs = svcs, spec, vips
 	lb.PublicIP = ""

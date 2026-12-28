@@ -2177,6 +2177,7 @@ func registerJobs(sched *scheduler.Scheduler, billingProvider string, chargeDisp
 		{Name: "functionFollow", Spec: scheduler.FunctionFollowSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: sandboxes.NewFunctionFollowScan(function.NewRegistryResolver()).Run},
 		// What each project has stored in the container registry, for its page and the bill (no registry: one query).
 		{Name: "registryUsage", Spec: scheduler.RegistryUsageSpec, AtMostFor: 4 * time.Minute, AtLeastFor: 30 * time.Second, Fn: sandboxes.SyncRegistryUsage},
+		{Name: "registryLifecycle", Spec: scheduler.RegistryLifecycleSpec, AtMostFor: 9 * time.Minute, AtLeastFor: 30 * time.Second, Fn: sandboxes.RunRegistryLifecycle},
 		// Unreferenced template images (off unless a sandbox provider sets registryPrune).
 		{Name: "sandboxRegistryPrune", Spec: scheduler.SandboxRegistryPruneSpec, AtMostFor: 30 * time.Minute, AtLeastFor: 5 * time.Minute, Fn: sandboxes.PruneSandboxRegistry},
 		{Name: "pveTaskPoll", Spec: scheduler.PVETaskPollSpec, AtMostFor: time.Minute, AtLeastFor: 10 * time.Second, Fn: func(ctx context.Context) {

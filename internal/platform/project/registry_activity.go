@@ -28,6 +28,7 @@ type registryCursor struct {
 	SupportedAt time.Time `json:"supportedAt"`
 	PullsSince  time.Time `json:"pullsSince"`
 	NextScan    time.Time `json:"nextScan"`
+	ScanStart   time.Time `json:"scanStart,omitzero"` // one first-seen group across checkpoints and polls
 	After       string    `json:"after,omitempty"`
 	Through     string    `json:"through,omitempty"`
 }
@@ -163,13 +164,16 @@ func (h *Handler) pollRegistry(ctx context.Context, es *externalservice.External
 				// A push in this batch may predate the gap. Pulls still identify the digest.
 				batch.Notes = slices.DeleteFunc(batch.Notes, func(n registryNote) bool { return n.Tag != "" })
 			}
-			if err := storeRegistryNotes(ctx, db, es.ID, batch.Notes, false); err != nil {
+			if err := storeRegistryNotes(ctx, db, es.ID, batch.Notes, nil); err != nil {
 				return err
 			}
 			c.Seen = batch.Seen
 		}
 		c.SupportedAt = now.UTC()
 		scan = !now.Before(c.NextScan)
+		if scan && c.ScanStart.IsZero() {
+			c.ScanStart = c.SupportedAt
+		}
 		return tags.Upsert(ctx, "@"+es.ID, c)
 	})
 	return scan, err
@@ -179,7 +183,7 @@ func (h *Handler) pollRegistry(ctx context.Context, es *externalservice.External
 // If one is busy, roll back the batch for retry rather than hold up the rest.
 // Filter hot pulls before INSERT: ON CONFLICT ... WHERE alone writes a row
 // lock on every conflict, even when it skips the update.
-func storeRegistryNotes(ctx context.Context, db *pgdoc.DB, service string, notes []registryNote, firstSeen bool) error {
+func storeRegistryNotes(ctx context.Context, db *pgdoc.DB, service string, notes []registryNote, firstSeen *time.Time) error {
 	notes = slices.DeleteFunc(notes, func(n registryNote) bool {
 		id, _, _ := strings.Cut(n.Repository, "/")
 		return !registry.InProject(id, n.Repository) || !registryDigestRe.MatchString(n.Digest) || n.Tag != "" && !registry.ValidTag(n.Tag)
@@ -207,10 +211,12 @@ func storeRegistryNotes(ctx context.Context, db *pgdoc.DB, service string, notes
 		FROM pending JOIN attached ON project_id = attached.id
 	), pushes AS (
 		INSERT INTO registry_tags (id, doc)
-		SELECT prefix || ':' || tag, image || jsonb_build_object('tag',tag,'pushedAt',now(),'firstSeen',$3::boolean)
+		SELECT prefix || ':' || tag, image || jsonb_build_object('tag',tag,
+			'pushedAt',coalesce($3::timestamptz,now()),'firstSeen',$3 IS NOT NULL)
 		FROM images WHERE tag IS NOT NULL
 		ON CONFLICT (id) DO UPDATE SET doc = excluded.doc
-		WHERE NOT $3 OR registry_tags.doc->>'digest' <> excluded.doc->>'digest'
+		WHERE $3 IS NULL OR registry_tags.doc->>'digest' <> excluded.doc->>'digest'
+			OR registry_tags.doc->>'removed' = 'true'
 	)
 	INSERT INTO registry_pulls (id, doc)
 	SELECT prefix || '@' || digest, image || jsonb_build_object('lastPulledAt',now()) FROM images WHERE tag IS NULL
@@ -256,10 +262,14 @@ func (h *Handler) scanRegistry(ctx context.Context, es *externalservice.External
 		if c.NextScan.IsZero() {
 			filter["pushedAt"] = pgdoc.M{"$gte": c.PullsSince}
 		}
+		// A removed name in the live list is a new push, even if the
+		// digest is unchanged and the front lost its note on restart.
+		filter["removed"] = pgdoc.M{"$ne": true}
 		var known []struct{ Tag, Digest string }
 		if err := tags.Find(ctx, filter, &known); err != nil {
 			return err
 		}
+		delete(filter, "removed")
 		delete(filter, "pushedAt")
 		byTag := make(map[string]string, len(known))
 		for _, t := range known {
@@ -313,7 +323,7 @@ func (h *Handler) scanRegistry(ctx context.Context, es *externalservice.External
 				c.Through = refs[n-1]
 			}
 			if err := db.WithTx(ctx, func(ctx context.Context) error {
-				if err := storeRegistryNotes(ctx, db, es.ID, notes, true); err != nil {
+				if err := storeRegistryNotes(ctx, db, es.ID, notes, &c.ScanStart); err != nil {
 					return err
 				}
 				if len(gone) != 0 {
@@ -343,7 +353,7 @@ func (h *Handler) scanRegistry(ctx context.Context, es *externalservice.External
 			return err
 		}
 	}
-	_, err = db.Pool.Exec(ctx, `UPDATE registry_tags SET doc=(doc-'after'-'through') || jsonb_build_object('nextScan',now()+interval '24 hours') WHERE id=$1`, "@"+es.ID)
+	_, err = db.Pool.Exec(ctx, `UPDATE registry_tags SET doc=(doc-'after'-'through'-'scanStart') || jsonb_build_object('nextScan',now()+interval '24 hours') WHERE id=$1`, "@"+es.ID)
 	return err
 }
 

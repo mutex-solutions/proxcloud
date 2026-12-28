@@ -139,6 +139,16 @@ func TemplateRepo(projectID, name string) bool {
 // ValidTag reports a tag the distribution specification allows.
 func ValidTag(tag string) bool { return tagRe.MatchString(tag) }
 
+var signatureTag = regexp.MustCompile(`^sha256-([0-9a-f]{64})\.(sig|att|sbom)$`)
+
+// SignatureSubject returns the subject digest of a legacy cosign tag, or an empty string.
+func SignatureSubject(tag string) string {
+	if m := signatureTag.FindStringSubmatch(tag); m != nil {
+		return "sha256:" + m[1]
+	}
+	return ""
+}
+
 // Login is what a proven login may do.
 type Login struct {
 	Kind    string

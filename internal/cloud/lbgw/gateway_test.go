@@ -490,6 +490,26 @@ func TestSplit(t *testing.T) {
 	}
 }
 
+func TestOptionalDrainHints(t *testing.T) {
+	r := newRig()
+	const own = "PVEAPIToken=lb@proxcloud!c1=s1"
+	body := Request{Services: []Service{web("web")}, Nodes: []Node{{Name: "w1", Address: "192.0.2.10"}, {Name: "w2", Address: "192.0.2.11"}}}
+	for _, protocol := range []string{"1", "2"} {
+		r.protocol = protocol
+		for _, hint := range []*DrainHint{{Cordoned: true, Ready: true}, nil} {
+			body.Nodes[0].Drain = hint
+			w, ans := r.put(t, own, body)
+			want := hint
+			if protocol == "1" {
+				want = nil
+			}
+			if w.Code != http.StatusOK || len(ans.Services) != 1 || len(r.portal.nodes) != 2 || !reflect.DeepEqual(r.portal.nodes[0].Drain, want) {
+				t.Fatalf("protocol %s, hint %+v: %d %s, nodes %+v", protocol, hint, w.Code, w.Body, r.portal.nodes)
+			}
+		}
+	}
+}
+
 // The Services that are being deleted (Request.Gone, from v0.11.1-rc.3) reach the portal as the controller named
 // them, beside the state and outside its size limit: a state that just fits must not keep a Service from being let
 // go. A controller of protocol 1 has none, and what is no list of uids is refused whole, with nothing stored.

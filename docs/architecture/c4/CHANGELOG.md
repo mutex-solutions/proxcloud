@@ -4,6 +4,524 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-12-28: Retry refused handovers and bill from confirmation
+
+**What changed**
+- Retry keeps the server ID and resumes only the checked pool move. A conflict still blocks it.
+- Confirmation sets `handedOverAt` as it clears `pendingMigration`. The billing and archive paths use this time without changing the creation date.
+
+**Why**
+- A refused move could hold quota indefinitely. A delayed move could charge the project for time in staging.
+
+**Diagrams updated:** `c4-code.md` describes recovery and the billing receipt.
+
+## 2026-12-28: platform chart pins for object storage, the registry and sandboxes
+
+**What changed**
+- The platform BOM pins services gateway 0.5.1, registry 0.2.0 and sandbox 0.3.0. The gateway pods roll, the registry pod restarts and each sandbox machine gets the new gVisor package. The build namespace and permissions stay off.
+
+**Why**
+- AWS SDK reads get a second try. The registry front reports tag activity and serves template repositories. Both services can use an existing issuer. Running sandboxes keep their runtime until they end.
+
+**Diagrams updated:** none. The connections stay the same. Updated the chart descriptions in `c2-containers.md` and the registry front in `c3-components.md`.
+
+## 2026-12-28: resume a Kubernetes upgrade after a missed control plane change
+
+**What changed:** The maintenance pass in `internal/platformlife/lostmachine.go` reuses the platform admin client for `kamajiversion.go`. Once Kamaji is Ready at the requested version, the portal can ask the provider to check an old version again. It writes only a live annotation, not the chart, spec or status.
+
+**Why:** If discovery fails when the provider starts, it never watches the TenantControlPlane. Cluster API then waits for a version update before it can replace the workers.
+
+**Diagrams updated:** `c3-components.md` (platform cluster API and hosted control plane versions).
+
+## 2026-12-28: Service account registry and sandbox logins
+
+**What changed:** The registry token service and E2B API check the service account and its project, organization and level on each use. Disabling or deleting an account, moving its project, or deleting its project revokes its logins with its access tokens. Older API replicas cannot look up the registry tokens, and reject the sandbox key format. Registry fronts already in use keep accepting the same token format.
+
+**Why:** Automation can keep working when the member who issued its credentials leaves, without inheriting that member's rights.
+
+**Diagrams updated:** none; the registry token service and E2B API rows in c3-components.md changed.
+
+## 2026-12-28: managed database storage shortfalls
+
+**What changed**
+
+- `databaseDisks` records the smallest bound data volume for each database in `databaseDisk`. The customer and operator
+  APIs show a persistent shortfall as `data.database.storage_shortfall`. The job uses existing read permissions.
+
+**Why**
+
+- The stored size can increase even when a volume cannot grow. A disk use percentage cannot show that gap, and billing
+  still uses the stored size.
+
+**Diagrams updated:** `c3-components.md` (DBaaS text).
+
+## 2026-12-27: replace more platform pods after a machine is lost (#1339)
+
+**What changed**
+- The workload BOM sets `evictAfterSeconds: 30` for the Cilium operator, cert-manager, the ArgoCD servers and cache, and the Kamaji controller. `internal/platformlife/render.go` sets the two `NoExecute` tolerations on those Deployments only. The upgrade plan reports the rollout and checks the CPU of the Kamaji machines.
+
+**Why**
+- Kubernetes can replace these pods without waiting for a volume. An eviction does not free an attached disk, so the stores and the registry keep their existing checks in `lostmachine.go`.
+
+## 2026-12-27: registry tag dates in the portal
+
+**What changed**
+- After measuring usage, `registryUsage` collects the front's notes under its existing lock. It dates pushes in `registry_tags` and pulls in `registry_pulls` on the database clock. The next poll acknowledges only a committed batch.
+- The portal matches dates to live tags by registry, repository and digest. A missing or expired report leaves the creation date on the page. Daily scans remove records at least a day old for missing tags and images. The project’s dates go with the project.
+
+**Why**
+- The image's creation date says nothing about when a tag was pushed. Existing tags get a first-seen date. A restart or lost notes start a new period of pull history.
+
+**Diagrams updated:** none (c3-components.md, row “Container registry, repositories and usage”).
+
+## 2026-12-27: seed ISO cleanup on standalone Proxmox
+
+**What changed:** The journal identifies a standalone site by node name, address and root CA fingerprint. Backup and restore pin only the affected VMID. Sync checks the upload and proves the VM's UUID is gone using the separate reader or the portal token. It retires each old source under the seed lock and checks rights and references before removing or emptying up to four CDs.
+
+**Why:** A standalone node has no cluster name or quorum. A VM number and a filename can be reused. A later failed read must not leave the old source active for a replacement VM or let sync erase part of a batch.
+
+**Diagrams updated:** `c3-components.md`, seed inventory and Seed artifact safety row. No new component or grant.
+
+## 2026-12-27: project service accounts
+
+**What changed:** `iam:manage` controls service accounts and their project tokens. The API checks the account and its project on every request. Resource events name the account and token ID, including when a server job finishes later. Project moves and deletions record credential changes in the same transaction.
+
+**Why:** a job should not depend on a person's membership. A project move disables the accounts and revokes their tokens so the previous organization cannot keep using them.
+
+**Diagrams updated:** c3-components.md (RBAC).
+
+## 2026-12-27: DigitalOcean DNS for project certificates
+
+**What changed**
+- The portal lists domains and adds and removes TXT records through the DigitalOcean API.
+  It checks the record by id before deletion. The token reaches every domain in the team.
+  The portal uses it for certificates only. Tested against a fake API only.
+
+**Why**
+- Projects that use DigitalOcean DNS can renew certificates without moving their zones or adding a CNAME.
+
+**Diagrams updated:** c1-context.md (external systems), c3-components.md (DNS tokens)
+
+## 2026-12-27: template checks for pinned Kubernetes workers
+
+**What changed:** Managed Kubernetes checks the live Proxmox template before a node group change or a worker replacement that needs a clone on its pinned node, even without a placement change. Replace checks the worker's live MachineSet, not the desired group image.
+
+**Why:** A missing template could leave an accepted upgrade waiting for workers that could never be created. See #1215.
+
+**Diagrams updated:** none.
+
+## 2026-12-27: the gateway and registry can use an existing cert-manager issuer
+
+**What changed**
+- The platform settings can name an Issuer or ClusterIssuer. In this mode the charts render the serving Certificate
+  without an Issuer. A run waits for an issued revision and the current generation to be Ready before removing
+  the old solver token. On a switch from upload it requests issuance even when the upload matches the hostname.
+
+**Why**
+- Operators can use their DNS solver without giving the portal its credentials. A change of issuer keeps the same
+  Certificate and serving Secret.
+
+**Diagrams updated:** c2-containers.md (C2d and C2e), c3-components.md (registry component table).
+
+## 2026-12-27: Create a server from disk files
+
+**What changed**
+- A location can opt in to customer uploads and encrypted links. The API holds quota and returns a pending server while the migration worker checks the disks, repairs the guest and hands it over.
+
+**Why**
+- Customers can move a Linux server without access to the provider's storage. Keeping the VM in staging until repair succeeds keeps incomplete copies out of the project and off its bill.
+
+**Diagrams updated:** `c4-code.md` describes the customer path. No new container.
+
+## 2026-12-27: serve sandbox templates through the project registry
+
+**What changed**
+- The registry front checks the `t/<project>/<template>` grammar, the project's identity, and the login's kind and scope. Build attempts can write only their assigned tag. The front checks the current digest under the repository lock and refuses a different digest.
+- The storage walk includes `t/<project>/` in the existing project total. The portal's `/usage` response breaks out template bytes by project and template id. Platform runs do not enable template logins yet.
+
+**Why**
+- Templates share the registry volume and quota without letting a customer login read or replace them.
+
+**Diagrams updated:** c3-components.md (container registry, token service and front).
+
+## 2026-12-27: Certificate proofs use the DNS provider's rules
+
+**What changed**
+- If only Cloudflare tokens cover a name, the names engine still writes in a working connected zone.
+  Token orders keep the token id and look up the zone again at write time.
+- If another provider covers the name, the portal compares the closest public delegation with each
+  candidate, including the connected zone. Only one match allows a probe or proof in that zone.
+  A tie, a mismatch or an unknown delegation gives a DNS or CNAME task instead.
+- The names engine and Cloudflare-only tokens keep the 90-second deadline from the last write.
+  Other token proofs use their provider's wait and poll interval. At least one resolver must answer
+  and every answer must show the proof for it to count as visible.
+- Cleanup tries the writer first in the recorded provider and zone. A failed Cloudflare lookup allows
+  another token for that zone to try. A lost delete reply does not. Older orders with just a token id
+  keep the fallback search.
+- Both kinds of TXT set changes use a lock and a durable marker. Guarded writes retry confirmed conflicts only.
+  Unguarded writes require a readback. A lost reply keeps the marker until five minutes after the last possible
+  send. Orders keep pending changes in the journal without counting the wait as a cleanup attempt.
+
+**Why**
+- A stored active zone does not prove a delegation. Different providers can share a zone id,
+  and a late write can otherwise put a proof back after cleanup or overwrite another value at the same name.
+
+**Diagrams updated:** c3-components.md (DNS tokens, certificate orders and renewal)
+
+## 2026-12-27: activity and checked tag removal in the registry front
+
+**What changed**
+- The front keeps up to 100,000 push and pull notes in memory, including the batch awaiting acknowledgment. Only the portal can collect them with `GET /activity` or request a conditional tag delete. Chart 0.2.0 runs this front.
+- With `Not-Pulled: 1`, the front checks the image and its parts. It reads indexes from Zot only at delete time. It keeps the tag if the tree is incomplete, has more than 100 parts or contains an index larger than 1 MiB.
+- The front reads each manifest before waiting to write it. It allows 4 MiB per body, 64 MiB across projects and a separate 16 MiB for the portal. A full buffer budget or a 15-second wait for a repository returns 503 with `Retry-After`.
+
+**Why**
+- A digest alone cannot show a second push of the same image. The front sees each manifest write and can hold the repository lock from the check through Zot's delete. A restart or a gap in the notes invalidates earlier decisions.
+
+**Diagrams updated:** none (c3-components.md, row “Container registry, front”).
+
+## 2026-12-27: sandbox catalog and template availability
+
+**What changed**
+- Provider registration and the admin form read the same release catalog. Only the operator can add missing names to an
+  existing provider. The client shows the API's reason for each unavailable template action.
+
+**Why**
+- Operators can offer more built-ins without replacing local images or startup commands. Import needs a trusted worker;
+  builds and named snapshots need build storage. A single import warning could not explain those differences.
+
+**Diagrams updated:** none; `frontend-sandbox.md` describes the data flow.
+
+## 2026-12-27: DNS tokens open a provider driver
+
+**What changed**
+- The provider table opens a `Driver` to list domains and write or remove one TXT value. Cloudflare also opens the
+  existing record editor through `Zoner`. The HTTP client drops request URLs and provider text from errors.
+
+**Why**
+- Checking a token and proving a certificate need the same TXT operations, but neither needs a whole zone editor.
+  The token store and cleanup journal stay independent of the provider's API.
+
+**Diagrams updated:** c3-components.md (DNS tokens)
+
+## 2026-12-27: Project certificates on a cluster's load balancer
+
+**What changed**
+- The portal reads `proxcloud.io/lb-certificate` on a Service. Gateway Fabric puts it there from the Gateway's
+  infrastructure annotations. The cluster credential selects the project. The key goes only to the appliances.
+- The gateway state records which Services name each id, including while the first certificate is being issued.
+  The balancer records desired Services per id in `cluster.projectCerts`. New TLS ports stay closed
+  if the change cannot be applied.
+- One rule hands out the balancer's room, the 16 certificates and the 45 KiB config (`lbClusterRoom`,
+  `lbClusterTurns`): Services that serve as they serve, then their changes, then Services without an address.
+  The PUT (`lbClusterAdmit`) and the pass (`lbClusterDesired`) both use it, under one lock per cluster
+  (`lbClusterRoomLock`), and a pass that is late for its state changes nothing. The gateway no longer counts
+  certificates by a Service's place in the request. Each appliance records confirmed files by Service and port in `tlsBindings`.
+  After expiry it can reuse those files even if they came from a Secret. Before a reload the portal records new users in
+  `pendingProjectCerts`, so a lost reply cannot hide a Service or allow deletion before detach.
+
+**Why**
+- Both limits were handed out by position, and the PUT guessed what the pass would do. At a limit a change of
+  one Service could take the listener and the address of another.
+- A cluster can use a project certificate and follow renewals without copying a key or updating its controller.
+  A delete must see the reference even between the controller's request and the first listener save.
+
+**Diagrams updated:** `c4-code.md` (`lbgw.CertificateIDs`, `Handler.lbClusterProjectCerts` and `lbClusterRoom`).
+
+**Files:** `internal/cloud/lbgw/{gateway,store,tls}.go`, `internal/platform/project/cloud_lb_{cluster_tls,cluster_pve,pair_pve,certs}.go`.
+
+## 2026-12-27: Publish the sandbox import worker
+
+**What changed**
+- `docker.yml` builds, scans and publishes `proxcloud-sandbox-import`. The platform BOM can pin it by digest.
+- In project registry mode the worker accepts `/token` on that registry and copies a digest from the project's own repository. Installer policies keep their exact source lists.
+
+**Why**
+- The project registry uses a different token path. It needs a published worker that can use it without changing the installer's registry rules.
+
+**Diagrams updated:** `c2-containers.md` (C2c).
+
+**Files:** `.github/workflows/docker.yml`, `deploy/sandbox-import.Dockerfile`, `internal/platformlife/bom.go`, `internal/sandboximport`.
+
+## 2026-12-27: reserve sandbox template paths in the registry token service
+
+**What changed**
+- `TemplateRepo` checks `t/<project>/<20 lowercase hex digits>`. Only a project's sandbox login or a build login for that exact repository can request a pull. The registry must name the installation's sandbox provider in `config.registry.templateSandboxId`, and the project must have both services. No platform run sets this field yet.
+
+**Why**
+- Customer paths start with the project, but template paths start with `t`. The token service refuses every push there while the registry front counts storage by the first path part.
+
+**Diagrams updated:** c3-components.md (container registry, token service).
+
+## 2026-12-27: Hand a staged VM to its project
+
+**What changed**
+- Operators can give a ready copy a name, CPU flavor and private network. Go live starts it in staging unless the operator chooses a stopped handover. If the guest is off and a start is still unconfirmed, the copy stays in staging.
+- One checkpoint transfers quota to the server and disk rows. The worker checks the project again at the pool move. Billing starts at ownership confirmation, even if the customer deletes the server before the worker returns.
+- A reused VM number does not carry over the previous server's outbound policy.
+- A refused move or a mismatch in the pools, VM identity or staged configuration stops handover without a charge. If the provider does not answer, the worker checks ownership again. Other servers keep their normal billing even if the staging node goes offline.
+
+**Why**
+- A restart must not allocate a second address, bill for copying disks or undo a customer's stop.
+
+**Diagrams updated:** `c4-code.md` describes the handover. No new container.
+
+**Not verified:** a live Proxmox handover.
+
+## 2026-12-27: a bearer for one project
+
+**What changed:** `pkg/auth/projecttoken.go` passes the matched route and token limits to `rbac.Decide`. The project policy asks it again with current membership and permissions. MCP tool calls take the same path. `internal/platform/project/access_tokens.go` issues and revokes tokens in a transaction with the audit event.
+
+**Why:** a job that reads one project need not carry a personal token for every project. The new bearer form and separate `access_tokens` table keep an older API from treating it as an unrestricted token after a rollback.
+
+**Diagrams updated:** c3-components.md (RBAC).
+
+## 2026-12-27: Repair Linux on a staged disk copy
+
+**What changed**
+- The migration worker verifies the CD before copying and boots it without a network card. It saves each guest command and checks the stopped VM after removing the CD. For UEFI it keeps the variables disk with the guest.
+
+**Why**
+- An interrupted repair may leave the disks unusable. Retry copies them again instead of repeating a command on the same disks.
+
+**Diagrams updated:** `c4-code.md` describes the worker. No new container.
+
+**Not verified:** a live Proxmox repair.
+
+## 2026-12-27: Copy import disks to a stopped VM
+
+**What changed**
+- Operators can start, inspect, cancel and retry a disk copy. The API worker saves each intent and task ID in `pveMigration`. It never boots the guest.
+- The project holds a server and disk quota. Each store runs one copy at a time and keeps its free-space reserve. A copy that reached `ready` never expires.
+
+**Why**
+- A copy can outlive the API process. A missing reply must not start a second copy, and a reused VM number must not let cleanup delete another VM.
+
+**Diagrams updated:** `c4-code.md` describes the worker and its record. No new container.
+
+**Not verified:** a live Proxmox import.
+
+## 2026-12-27: the platform pins the builds for GPU node groups (#1426)
+
+**What changed**
+- `deploy/platform/platform-bom.yaml` pins `proxmox-kamaji-cluster` 0.3.3 for new customer clusters and a new `pc-sandbox`,
+  and `proxcloud-platform` 0.1.10 for `capi`, `capi-tenant` and `platform`. `pc-platform` stays on 0.2.1.
+- The BOM, installer and `deploy/clusterctl/Dockerfile` pin CAPMOX `v0.9.2-pc.5`. The BOM also pins clusterctl `v1.14.4-5`,
+  whose Proxmox manifest names that same build.
+
+**Why**
+- The cluster chart names the cards, CAPMOX attaches them and the platform chart lets the portal check node image use.
+  Existing customer clusters keep their chart. The platform cluster needs no GPU group or machine replacement.
+
+**Diagrams updated:** none. The chart and provider versions changed, not the containers or their connections.
+Updated the provider and chart descriptions in `c2-containers.md`.
+
+## 2026-12-27: Peer fence proposals
+
+**What changed**
+- Test connection and the provider and installation pages compare the saved peer list with a proposal. The proposal includes named installation APIs and excludes known public ingress, including the sandbox entry that stage 60 registers.
+- Only a separate provider request can replace or remove `network.peerBlockedCidrs`. A changed proposal returns a conflict and the new list. The firewall sync reads the confirmed list alongside local rules.
+
+**Why**
+- Saved settings cannot prove which public addresses still serve customers. The operator checks the list before changing tenant access at each location.
+
+**Diagrams updated:** none; `c4-code.md` (managed firewall rules).
+
+## 2026-12-26: new orders on a provider
+
+**What changed**
+- The admin API changes one entry of `config.notOffered` under a row lock and records the change. Project handlers check it for new resources, including functions and both native and E2B sandboxes. Database restores and cluster gateways do not depend on the switch.
+- Projects with registry images or current or revoked customer tokens can still get tokens. The check runs on request, not at startup.
+
+**Why**
+- `config.services` controls sync and metering. Using it to stop new orders could leave running servers unbilled.
+
+## 2026-12-26: The operator sets up GPUs for Kubernetes nodes
+
+**What changed**
+- `ExternalService.Offered` checks `kubernetes-gpu` separately from `kubernetes`. Under the placement lock, `kamajiSettleGPUs` reads the current offer and GeForce setting together for new GPU groups and increases to their node count or maximum.
+- `config.nvidiaDriver.geforce` of the Proxmox provider is asked for both too (`kamajiNoGeForce`). A card is a GeForce card by its name in
+  `GET /nodes/{node}/hardware/pci` (`internal/cloud/pve/nvidia.go`), a new read of the portal with the right it has (`Sys.Audit` on `/`).
+- `config.cluster.gpuNodeGroups` belongs to the platform run on the row of an installation (`providerOwned`, `installationConfig`): it is true once the
+  run's BOM pins a CAPMOX build that attaches cards, at a digest. On a site of the installer stage 60 reads the Deployment on the services
+  cluster, and once its rollout has ended calls the new `PUT /admin/service/{id}/gpu-node-groups`, which writes the key where it is absent, with the row locked.
+- A provider save always keeps `config.notOffered` from the locked row (`keepRunOwned`). `switchConfig` protects unchanged `config.nvidiaDriver` and `config.cluster.gpuNodeGroups` settings. `keepNvidiaDriver` preserves the licence answer.
+- New ACL rows on `/mapping/pci/<mapping>`, for each mapping of NVIDIA cards whose id begins with `k8s-`: `PVEMappingUser` for `capmox@pve`,
+  `ProxCloudKubeMint` and `ProxCloudPlatform` for the portal's user and token (`KubernetesGPUACLs`). The managed-services script, which now also reads
+  the mappings with `pvesh`, and installer stage 10 write them.
+- New rows `kubernetes-gpu:…` of the connection test (`internal/platform/admin/kubernetesgpus.go`). The setup status has them in its step for managed services.
+
+**Why**
+- An older CAPMOX ignores the cards of a node and says nothing, so who has seen the build has to say that the site can. Whether the operator wants to is another
+  question: a run that wrote one key for both would open again what he had closed.
+- With a build that attaches cards, node groups with GeForce cards would have been open at once. NVIDIA licenses GeForce software for cards one owns and
+  not for data centres, so a person decides.
+- Proxmox takes `Permissions.Modify` alone for a row on a mapping, and that right on `/mapping/pci` would reach the cards of servers. So the rows are on each
+  mapping, and somebody who is root on Proxmox has to write them after the mapping is made.
+- What is missing was seen only when a customer was refused, one reason at a time.
+
+**Diagrams updated:** none, as no container and no edge changes. `c3-components.md`: the rows Admin provider tools and GPU. `c4-code.md`: three functions.
+
+**Not verified:** on a Proxmox node with GPUs, or with a CAPMOX build that attaches them.
+
+## 2026-12-26: The Cluster API provider for Proxmox attaches cards of a PCI mapping to a machine
+
+**What changed**
+- `proxcloud-capmox` `v0.9.2-pc.5` (`deploy/capmox/patches/capmox-v0.9.2-hostpci.patch`) reads the annotation
+  `vm.proxcloud.io/hostpci: "<mapping>:<count>"` of a ProxmoxMachine and writes `machine=q35` and one `hostpciN` for each card into the VM's
+  config, with the CPU and memory settings. It leaves that step only when the VM has them, looks again right before the start and writes
+  what is missing. A value of another form ends the machine before a VM is made.
+- For a machine with cards it asks Proxmox what a live VM was started with (`/pending`) before it takes that VM as ready, and compares
+  the SMBIOS UUID on record before it takes a VM as the machine's.
+- The token of a cluster with such machines needs `Mapping.Use` on `/mapping/pci/<mapping>`.
+- The provider's delete stops every VM that has a QEMU process first, also a paused one or one that KVM halted.
+
+**Why**
+- The provider's API has no field for PCI devices. An annotation of the machine template is copied to each machine by Cluster API, so
+  neither the CRD nor a conversion of stored objects changes.
+- All machines of a node group share one template, so the template cannot name one card. Proxmox picks a free one of the mapping at every
+  start and reserves it, so two machines never get the same card, and the one that gets none waits with its VM until a card is free or
+  the cluster's health check replaces the machine.
+- A node template has `onboot=1`, so a node that boots can start a clone that has no cards yet. The config that Proxmox shows of a live VM
+  has the settings too that only wait for its next start.
+- Proxmox destroys no VM that has a process. A halted VM would have kept its cards, and its machine stayed in `Deleting`.
+
+**Diagrams updated:** none, as no container and no edge changes; `c2-containers.md` (text on `capmox.yml`).
+
+**Not verified:** on a Proxmox node with cards.
+
+## 2026-12-26: the cluster chart can give a node group GPUs
+
+**What changed**
+- The cluster chart 0.3.3 reads `machineGPUs` of a node group (`templates/node-groups.yaml`). The cards travel as the annotation
+  `vm.proxcloud.io/hostpci: "<mapping>:<count>"` in the machine template, which Cluster API copies to every machine. The nodes get
+  three labels and, when asked for, the taint `nvidia.com/gpu=present:NoSchedule`; the autoscaler's capacity annotations name the cards.
+- A cluster with such a group gets NVIDIA's device plugin through CAAPH (`addons.nvidiaDevicePlugin`). With the taint its API servers run
+  `ExtendedResourceToleration`, and MetalLB's speaker tolerates it.
+
+**Why**
+- Cluster API's Proxmox provider has no field for PCI devices. An annotation needs no change of its CRD, and the name of the machine
+  template is hashed with it, so another number of cards replaces the machines of that group and of no other.
+- Without a GPU group the chart renders what 0.3.2 rendered, but for its own version on the control plane's Deployment, so the
+  portal's part can follow later.
+
+**Diagrams updated:** none, as no container and no edge changes. `c2-containers.md`: the row of the chart `proxmox-kamaji-cluster`.
+
+**Not verified:** with a Proxmox provider that attaches the cards, or on a machine with one.
+
+## 2026-12-26: OS templates with the NVIDIA driver inside
+
+**What changed**
+- Container "VM template pipeline": two slugs, `ubuntu-2604-nvidia` and `ubuntu-2404-nvidia`. Their build VM reaches one more
+  external system, NVIDIA's package repository (`nvidia.github.io/libnvidia-container`), for the Container Toolkit; its key is
+  checked by fingerprint and the version is pinned. The driver comes from Ubuntu's archive. ProxCloud publishes neither image.
+- The build wants a yes to NVIDIA's licence: `--accept-nvidia-licence` of `images/build.py`, `templates.accept_nvidia_licence`
+  of the installer.
+- Component "GPU": `pve/nvidia.go` (`DriverCards`) decides at create and rebuild whether the server's card goes with such an
+  image, and again right before the card is attached or the old disk is detached (`CardsOK`). New read of the portal: `GET /nodes/{node}/hardware/pci`, for a GeForce card's name, with the right it has already
+  (`Sys.Audit` on `/`). New provider key `config.nvidiaDriver.geforce`.
+- In the image, `proxcloud-gpu` and the unit `proxcloud-gpu-hold.service` keep kernel and driver in step; the portal does not
+  talk to either.
+
+**Why**
+- A GPU server needed a driver installed by hand, and apt can take kernel and driver apart at the first boot. The hold is on
+  the disk, so it covers every way a server is made from the image.
+- NVIDIA licenses GeForce software for cards one owns and not for data centres. The site's operator decides, so it is a switch
+  of the provider and off until then.
+
+**Diagrams updated:** none; `c2-containers.md` (row "VM template pipeline") and `c3-components.md` (row "GPU").
+
+**Not verified:** on a server with a card; a build on Proxmox.
+
+## 2026-12-26: GPU cards can be set apart for Kubernetes nodes
+
+**What changed**
+- New `internal/cloud/pve/gpu_kubernetes.go` (`GPUPools`): the cards of the mappings that `config.gpus` marks `"kubernetes": true`, per
+  Proxmox node, with who has them and why a node offers none. The inventory, the capacity and the placement of servers leave
+  these mappings out (`PVEServerGPUAliasOf`); billing and quota count their cards like all others (`PVEGPUAliasOf`).
+- `GPUCards` and `GPUPools` read who has which devices through one function (`gpuUses`).
+- `gpu-info` lists these cards as `kubernetes`, and `gpu-capacity` answers a second set of numbers per model.
+- `gpu-scan.py` writes the description of each entry of a mapping whose id begins with `k8s-`, with the other GPUs of the card's IOMMU
+  group (`peers=`). An entry without it counts as not scanned.
+- `placeLockFresh` answers the provider as it is under the place lock, and the pick of a server's cards goes by that one. A queued
+  build (`runServerJob`) and a restore or a rollback (`holdGPUsBack`) refuse a mapping that was set apart since.
+
+**Why**
+- The nodes of a node group share one machine template, so a card cannot be chosen for each: they need one mapping with many
+  cards, of which Proxmox picks one at start. Servers keep one mapping per card.
+- Proxmox may pick any entry and refuses each start while one entry does not fit the hardware. So one bad entry takes the
+  mapping out on its node, in place of a count that is one lower.
+
+**Diagrams updated:** `c3-components.md` (GPU row).
+
+**Not verified:** on a Proxmox node with GPUs.
+
+## 2026-12-26: node groups with GPUs
+
+**What changed**
+- New `internal/platform/project/cloud_kamaji_gpu.go`. A flavor with a GPU for a new node group becomes the chart's `machineGPUs`: the mapping
+  for Kubernetes, the cards per node, the model and the taint. The node image with the driver is found by the tags of the templates when
+  it is needed (`KamajiDriverImage`); a line of `imageVariants.nvidia` is the operator's pin.
+- A group that has `machineGPUs` in the cluster's live values is filled from those, not from the catalog (`kamajiKeepGPUs`). For that a node group edit
+  reads the cluster's Application once more, under the place lock (`kamaji.Service.LiveValues`).
+- The placement takes cards off a Proxmox node as it does disk space (`SchedReq.Cards`). Free are the cards of `GPUPools`, less those promised to
+  workers that have none yet (`pve.GPUPending`, `kamajiPendingGPUs`), counted against the VMs that `GPUPools` itself read.
+- Every MachineDeployment of a GPU group names its cards (`proxcloud.io/machine-gpus`). `ReadLive` reads them, so a group that left the values holds its
+  cards and its quota until its objects are gone, and the later pass deletes these objects too.
+- The GPU quota has a lock of its own per project (`gpu-quota:<project>`), taken after the place lock by servers, node groups, restores and rollbacks
+  alike, and counts servers, builds, restores and node groups in every location (`gpusUsed`). The operator's `GET /admin/project/{id}/gpu-usage`
+  answers what node groups hold too (`ProjectGPUsHeld`).
+- The portal writes one more row for a cluster's CAPMOX token, `PVEMappingUser` on the mapping (`GrantClusterGPUs`).
+- New provider key `config.cluster.gpuNodeGroups`, off by default. It counts only while the platform BOM pins a CAPMOX build that attaches cards
+  (`platformlife.Store.NodesGetGPUs`).
+
+**Why**
+- The nodes of a group are copies of one template, so what is chosen for them is fixed when the group is made. A flavor is no fixed size: read
+  from the catalog at each edit, a second card in it would replace working GPU nodes, the old one first.
+- The place lock is one per Proxmox and a GPU limit is one per project, so two locations could each give out the last GPU of the limit.
+- An operator who sets the switch cannot see which build runs, and an older one makes nodes without cards and says nothing. The portal's account on the
+  services cluster may not read Deployments, so the BOM answers.
+- Cluster API replaces a GPU node by deleting it first. Two reads of the VMs, one for what is promised and one for what is in use, could each
+  miss that node.
+- The mapping and the image are looked up and not stored on the provider: a stored line would need somebody who removes it when a template goes.
+
+**Diagrams updated:** none, as no container and no edge changes. `c3-components.md`: the rows GPU, Quota and Managed K8s create.
+`c4-code.md`: the functions, and the quota step of a server create.
+
+**Not verified:** with a CAPMOX build that attaches the cards, or on a machine with one.
+
+## 2026-12-26: The portal adds the NVIDIA driver to an image
+
+**What changed**
+- New component "Images with the NVIDIA driver" in the API (`internal/templateupdates/nvidia*.go`): the external-effect job
+  `templateupdate.nvidia/v1` with its own runner, its record in `templateNvidia`, and the admin routes `…/template-updates/nvidia`.
+  It shares the provider's smoke-test lock with the smoke tests and drives its VMs with the smoke test's executor, which got two
+  hooks for it (`Template`, `Then`) and one for both kinds (`Others`): with one static address, a job waits for the VM that a job
+  of a dead process left running, whose lock is gone.
+- New lock per provider, `templateupdate-nvidia-images:<service>`: deletes and publishes of these images, the look for newer plain
+  images, and a save that changes `config.templates`. The publish also takes the lifecycle lock of the plain image's import.
+- Node image selection and deletion share `templateupdate-nvidia-nodes:<version>` across provider registrations. Selection verifies each
+  template on its node. Deletion tags it withdrawn before starting the task so a lost response cannot put it back in use.
+- The admin API checks Applications, MachineDeployments, active MachineSets and pending ProxmoxMachines against each cluster's recorded
+  compute provider. For matching pins across registrations, it compares the Proxmox cluster root fingerprints, not just API addresses.
+  The management role adds list access to MachineSets and ProxmoxMachineTemplates (`proxcloud-platform` 0.1.10).
+- Only upgrades of clusters with GPU groups refresh the worker image cache. The refresh runs after placement unlocks and reads only
+  the changed Kubernetes provider, with a ten-second deadline.
+- The API image has four scripts of `images/` in it (`images/embed.go`), the files that Packer and image-builder run. The network and cloud part of
+  `images/k8s-build-cleanup.sh` moved into `images/k8s-node-cleanup.sh`, which both run.
+- New relation, inside the site: a guest that the API started on the smoke-test network fetches packages from Ubuntu's archive and
+  `nvidia.github.io`. The API itself opens no new connection.
+- New provider key `config.nvidiaDriver.licence` (who confirmed NVIDIA's licence, and when), written by the dialog's call only.
+
+**Why**
+- A site that imports its images has no build machine, so the image slugs alone gave it nothing. The portal could already clone, boot, run
+  commands in and test a template.
+- One job of many minutes in the import runner would have made every import, and a platform run that waits for one, wait for it.
+
+**Diagrams updated:** none; `c3-components.md` (new row) and `c2-containers.md` (row "VM template pipeline").
+
+**Not verified:** on a Proxmox host; with a card.
+
 ## 2026-12-27: PRs #1447 and #1457, the services gateway in v0.18.1
 
 **What changed**

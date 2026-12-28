@@ -60,6 +60,9 @@ func newAPIServer(t *testing.T) *apiServer {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/services", func(w http.ResponseWriter, r *http.Request) { a.collection(w, r, "services", "services/") })
 	mux.HandleFunc("GET /api/v1/nodes", func(w http.ResponseWriter, r *http.Request) { a.collection(w, r, "nodes", "nodes/") })
+	mux.HandleFunc("GET /apis/discovery.k8s.io/v1/endpointslices", func(w http.ResponseWriter, r *http.Request) {
+		a.collection(w, r, "endpointslices", "endpointslices/")
+	})
 	mux.HandleFunc("GET /api/v1/namespaces/{ns}/secrets", func(w http.ResponseWriter, r *http.Request) {
 		name, ok := strings.CutPrefix(r.URL.Query().Get("fieldSelector"), "metadata.name=")
 		if r.URL.Query().Get("watch") != "1" || !ok || name == "" {
@@ -426,6 +429,15 @@ func TestWatchedChangeIsSentWithinTwoSeconds(t *testing.T) {
 		t.Fatalf("in 2.5 quiet seconds the controller sent %d requests and listed %d times", p.sent()-sent, a.count(a.lists, "services")-lists)
 	}
 
+	// A cordon changes no address, but must wake the portal before Node deletion.
+	w1 := a.get("nodes//w1")
+	w1["spec"] = map[string]any{"unschedulable": true}
+	a.set("nodes//w1", w1)
+	within(t, 2*time.Second, "the cordon at the portal", func() bool {
+		nodes := p.last().Nodes
+		return len(nodes) == 2 && nodes[0].Drain != nil && nodes[0].Drain.Cordoned
+	})
+
 	a.remove("services/shop/web")
 	within(t, 2*time.Second, "a state without the deleted Service", func() bool { return len(p.last().Services) == 0 })
 	within(t, 2*time.Second, "the Service gone", func() bool { return a.get("services/shop/web") == nil })
@@ -696,5 +708,54 @@ func TestStateRefusedAtTheGatewaysLimitStillLands(t *testing.T) {
 	within(t, 10*time.Second, "the state the gateway refused at the portal, with no change after it", func() bool { return landed(newest) })
 	if got := ingress(a.get("services/shop/web")); len(got) != 1 {
 		t.Fatalf("the Service's address after the refusal: %v", got)
+	}
+}
+
+// With externalTrafficPolicy Local the staying worker can lose its last ready endpoint while both Nodes stay Ready.
+// The portal has taken the leaving worker out by then, so the lost endpoint must not wait for the resync. The
+// EndpointSlices are watched only while a turn reads them.
+func TestLocalEndpointLossIsSentWhileAWorkerDrains(t *testing.T) {
+	a, p := newAPIServer(t), &portal{}
+	cordon := func(on bool) {
+		w1 := readyNode("w1", "10.0.0.11")
+		w1["spec"] = map[string]any{"unschedulable": on}
+		a.set("nodes//w1", w1)
+	}
+	cordon(true)
+	a.set("nodes//w2", readyNode("w2", "10.0.0.12"))
+	web := lbSpec(Class, tcp(80, 30080))
+	web["externalTrafficPolicy"], web["healthCheckNodePort"] = "Local", float64(31000)
+	a.set("services/shop/web", map[string]any{"spec": web})
+	endpoints := func(w2 bool) {
+		a.set("endpointslices/shop/web-1", map[string]any{
+			"metadata":    map[string]any{"labels": map[string]any{"kubernetes.io/service-name": "web"}},
+			"addressType": "IPv4", "ports": []any{map[string]any{"name": "p80", "protocol": "TCP", "port": float64(8080)}},
+			"endpoints": []any{
+				map[string]any{"nodeName": "w1", "conditions": map[string]any{"ready": true}},
+				map[string]any{"nodeName": "w2", "conditions": map[string]any{"ready": w2}},
+			},
+		})
+	}
+	endpoints(true)
+	start(t, a, p, &controller{watching: true, interval: 10 * time.Second, resync: resyncEvery, debounce: debounce})
+	local := func(want int) func() bool {
+		return func() bool {
+			n := p.last().Nodes
+			return len(n) == 2 && n[1].Drain != nil && n[1].Drain.Ready && len(n[1].Drain.Local) == want
+		}
+	}
+	within(t, 2*time.Second, "the staying worker's endpoint at the portal", local(1))
+	within(t, 2*time.Second, "a watch of EndpointSlices", func() bool { return a.open("endpointslices") == 1 })
+
+	endpoints(false)
+	within(t, 2*time.Second, "the lost endpoint at the portal", local(0))
+	endpoints(true)
+	within(t, 2*time.Second, "the endpoint back at the portal", local(1))
+
+	cordon(false)
+	within(t, 2*time.Second, "no hints after the cordon", func() bool { n := p.last().Nodes; return len(n) == 2 && n[0].Drain == nil })
+	within(t, 2*time.Second, "the watch of EndpointSlices ended", func() bool { return a.open("endpointslices") == 0 })
+	if a.open("services") != 1 || a.open("nodes") != 1 {
+		t.Fatalf("the standing watches: %d of Services, %d of Nodes", a.open("services"), a.open("nodes"))
 	}
 }

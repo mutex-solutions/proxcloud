@@ -238,6 +238,67 @@ func TestLBClusterStateConverges(t *testing.T) {
 		t.Fatal("the cluster's provider reads no balancer")
 	}
 
+	t.Run("WorkerDrain", func(t *testing.T) {
+		// Both Nodes still exist, Ready. Only the Machine says that one is leaving.
+		kube := &lbKube{}
+		h.SetKamaji(func(es *externalservice.ExternalService) (*kamaji.Service, error) {
+			return kamaji.NewWithAPI(kube, es.KamajiConfig(), es.ID), nil
+		})
+		defer h.SetKamaji(nil)
+		nodes[0].Drain, nodes[1].Drain = &lbgw.DrainHint{Cordoned: true, Ready: true}, &lbgw.DrainHint{Ready: true}
+		defer func() { nodes[0].Drain, nodes[1].Drain = nil, nil }()
+		for _, name := range []string{"w1", "w2"} {
+			kube.machines = append(kube.machines, map[string]any{
+				"metadata": map[string]any{"labels": map[string]any{"cluster.x-k8s.io/cluster-name": "c1", "proxcloud.io/node-group": "workers"}},
+				"status":   map[string]any{"nodeRef": map[string]any{"name": name}},
+			})
+		}
+		check := func(when string, drained bool) {
+			t.Helper()
+			state(svc("a", 80, 30080))
+			converge(when, func(lb *loadBalancer) bool { return lb.Status == lbStatusActive })
+			for id, guest := range f.guests {
+				if strings.Contains(guest.loaded, worker1+":30080 check") == drained || !strings.Contains(guest.loaded, worker2+":30080 check") {
+					t.Fatalf("%s: appliance %s:\n%s", when, id, guest.loaded)
+				}
+			}
+		}
+		check("cordon only", false)
+		kube.machines[0]["metadata"].(map[string]any)["deletionTimestamp"] = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+		check("Machine deleting", true)
+		// The controller goes silent. Nothing reports a failing alternative any more, so the removal ends by
+		// itself, and the controller's next PUT starts it again.
+		if ok, err := db.C("lbGatewayState").SetByID(ctx, "c1", pgdoc.M{"updatedAt": time.Now().Add(-2 * lbDrainTTL).UTC()}, nil); err != nil || !ok {
+			t.Fatalf("age the state: %v %v", ok, err)
+		}
+		h.lbDrainExpire(ctx, "c1") // what the timer of the last PUT runs
+		restored := func() bool {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			for _, guest := range f.guests {
+				if !strings.Contains(guest.loaded, worker1+":30080 check") || !strings.Contains(guest.loaded, worker2+":30080 check") {
+					return false
+				}
+			}
+			return true
+		}
+		// A pass the PUT started may still hold the lock: it then runs the one asked for here.
+		for deadline := time.Now().Add(30 * time.Second); !restored(); time.Sleep(100 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("silent controller: the pools still lack a worker\n%s", strings.Join(f.log, "\n"))
+			}
+		}
+		check("controller back", true)
+		// A drain can be stuck while its only alternative stops reporting.
+		// The next PUT restores the full pool without waiting for deletion.
+		nodes[1].Drain.Ready = false
+		check("lost the alternative", false)
+		nodes[1].Drain.Ready = true
+		check("alternative recovered", true)
+		nodes[0].Drain, nodes[1].Drain = nil, nil
+		check("older controller during deletion", false)
+	})
+
 	// The same state again: the same address, no second one.
 	if ans := state(svc("a", 80, 30080)); ans.Services[0].State != lbgw.StateReady || ans.Services[0].Address != vipA {
 		t.Fatalf("repeated PUT: %+v", ans.Services)
@@ -904,9 +965,17 @@ func TestLBClusterStateConverges(t *testing.T) {
 // lbKube is a management cluster holding one tenant cluster's Application and the Secrets written next to it.
 type lbKube struct {
 	kamaji.K8sAPI
-	apps    map[string]map[string]any
-	secrets map[string]map[string]string
-	compute string // the Proxmox provider recorded on pc-c-1, "" for none
+	apps     map[string]map[string]any
+	secrets  map[string]map[string]string
+	compute  string // the Proxmox provider recorded on pc-c-1, "" for none
+	machines []map[string]any
+}
+
+func (k *lbKube) ListCRs(_ context.Context, group, version, plural, ns, selector string) ([]map[string]any, error) {
+	if group != "cluster.x-k8s.io" || version != "v1beta2" || plural != "machines" || ns != "pc-p1" || selector != "cluster.x-k8s.io/cluster-name=c1" {
+		return nil, errors.New("unexpected Machine query")
+	}
+	return k.machines, nil
 }
 
 func (k *lbKube) GetApplication(_ context.Context, _, name string) (map[string]any, error) {

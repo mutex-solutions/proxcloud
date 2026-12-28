@@ -20,6 +20,7 @@ import { LocationContext, locationName, useLocations, useProjectId, useUIMenu } 
 import type { Location, Registry, RegistryTag, RegistryTagDeleted } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { Snippet } from "@/pages/platform/SandboxApiKeys"
+import { LifeCycle } from "./LifeCycle"
 import { LoadError, RegistryTokens } from "./RegistryTokens"
 import { loginCommand, useRegistry, useRepositories, useTags, type RegistryTarget } from "./useRegistry"
 
@@ -360,8 +361,9 @@ export default function RegistryPage() {
       </section>
       {/* Keyed by project: an open dialog, with a new token in it, must not stay for the next one. */}
       <Tabs key={`${pid}:${registry.target.cloud?.serviceId}`} defaultValue="images">
-        <TabsList>
+        <TabsList className="max-w-full flex-wrap">
           <TabsTrigger value="images">Images</TabsTrigger>
+          <TabsTrigger value="lifecycle">Life cycle</TabsTrigger>
           <TabsTrigger value="tokens">Access tokens</TabsTrigger>
         </TabsList>
         <TabsContent value="images" className="grid min-w-0 grid-cols-1 gap-4">
@@ -387,6 +389,9 @@ export default function RegistryPage() {
             An image without a tag and pushed more than 7 days ago is deleted, unless it is part of a multi-platform image
             that stays. The registry has no copy outside its host: do not keep the only copy of an image here.
           </p>
+        </TabsContent>
+        <TabsContent value="lifecycle" className="min-w-0">
+          <LifeCycle pid={pid} target={registry.target} />
         </TabsContent>
         <TabsContent value="tokens" className="min-w-0">
           <RegistryTokens pid={pid} target={registry.target} canCreate={canCreate} />

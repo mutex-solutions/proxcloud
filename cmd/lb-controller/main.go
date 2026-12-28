@@ -76,7 +76,7 @@ func main() {
 	gatewayDir := flag.String("gateway-dir", "/etc/lb-gateway", "the gateway Secret: token (lb@proxcloud!<id>=<secret>) and ca.crt")
 	defaultClass := flag.Bool("default", false, "also own the Services of type LoadBalancer without a class")
 	interval := flag.Duration("interval", 10*time.Second, "time between two turns; with -watch, between two turns while the portal is still building or a turn failed")
-	watch := flag.Bool("watch", false, "watch the cluster's Services, Nodes and the TLS Secrets its Services name, and take a turn within a second of a change")
+	watch := flag.Bool("watch", false, "watch the cluster's Services, Nodes, the TLS Secrets its Services name and, while a worker drains, EndpointSlices, and take a turn within a second of a change")
 	flag.Parse()
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	if !strings.HasPrefix(*gatewayURL, "https://") {
@@ -105,7 +105,8 @@ func main() {
 // run takes turn after turn until ctx ends. A turn is always the whole of it: list everything, send the whole state.
 // What differs is when the next one comes.
 //
-// Watching: within debounce of a change of a Service, a Node or a Secret a Service names, and at the latest when the
+// Watching: within debounce of a change of a Service, a Node or a Secret a Service names (and of an EndpointSlice
+// while a worker drains, watchEndpoints), and at the latest when the
 // state last sent is due again (turn: resync after a state the portal had, interval after one it had not). The
 // watches say only that something changed (kamajik8s.WatchServices): an event
 // that is lost, a stream that is down or an API server that forbids the watch costs time, never a wrong state.
@@ -268,12 +269,13 @@ func (g *gateway) put(ctx context.Context, req *lbgw.Request) (*lbgw.Answer, err
 	}
 	// The whole request first, every time. A portal older than this controller, which is a portal rolled back,
 	// decodes strictly and refuses a field it does not know with 400, naming its protocol: only then, and for this
-	// request only, it is sent the request protocol 1 had. Nothing is remembered: the first request a portal that
-	// came back gets is the whole one, so no Service is served a turn without its options.
-	// ponytail: while the portal is rolled back, a turn whose Services use protocol 2 costs two requests, and that
-	// portal audits the refused one each turn (its audit is once per change, and the two answers alternate). A
-	// rollback is short; remember the step-down, with a way for the newer portal to refuse the short request, if
-	// one ever is not.
+	// request only, it is sent a shorter one, a step at a time (the drain hints, the Services being deleted, then
+	// the request protocol 1 had). Nothing is remembered: the first request a portal that came back gets is the
+	// whole one, so no Service is served a turn without its options.
+	// ponytail: while the portal is rolled back, a turn whose Services use protocol 2, or whose nodes carry drain
+	// hints, costs two requests, and that portal audits the refused one each turn (its audit is once per change,
+	// and the two answers alternate). A rollback is short; remember the step-down, with a way for the newer portal
+	// to refuse the short request, if one ever is not.
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, err
@@ -286,13 +288,29 @@ func (g *gateway) put(ctx context.Context, req *lbgw.Request) (*lbgw.Answer, err
 	// portal when the state is near its limit: v0.11.0 and the candidates before v0.11.1-rc.3 measure the whole body
 	// against the state's 64 KiB before they look at a field, so the Services being deleted, or the fields of
 	// protocol 2, put a state that fits over it. Without this step such a portal took nothing while a Service was
-	// being deleted, and that Service stayed Terminating for as long as the rollback lasted. Only the two step-downs
+	// being deleted, and that Service stayed Terminating for as long as the rollback lasted. Only the step-downs
 	// below ask: a 413 to a request that had nothing to leave out is one request, reported as it is.
 	// ponytail: against a portal of this release, which measures the Services being deleted apart from the state,
 	// a state that is really too large costs one more request a turn while a Service is being deleted (both are
 	// answered 413, and the second is reported). Tell the two apart by the answer if that request ever matters.
 	shorter := func(status int) bool {
 		return status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge
+	}
+	// An older portal decodes strictly. Drop only the drain hints first:
+	// it may still understand the final wishes of a deleting Service.
+	if shorter(status) && slices.ContainsFunc(req.Nodes, func(n lbgw.Node) bool { return n.Drain != nil }) {
+		short := *req
+		short.Nodes = slices.Clone(req.Nodes)
+		for i := range short.Nodes {
+			short.Nodes[i].Drain = nil
+		}
+		req = &short
+		if body, err = json.Marshal(req); err != nil {
+			return nil, err
+		}
+		if status, peer, raw, err = send(body); err != nil {
+			return nil, err
+		}
 	}
 	if shorter(status) && len(req.Gone) > 0 {
 		// A portal of before v0.11.1-rc.3 knows no Services that are being deleted and refuses the field. It gets the
@@ -337,6 +355,7 @@ func (g *gateway) put(ctx context.Context, req *lbgw.Request) (*lbgw.Answer, err
 type tenantAPI interface {
 	ListServicesAllNamespaces(ctx context.Context) ([]map[string]any, error)
 	ListNodes(ctx context.Context) ([]map[string]any, error)
+	ListEndpointSlices(ctx context.Context) ([]map[string]any, error)
 	PatchService(ctx context.Context, ns, name string, patch map[string]any) error
 	PatchServiceStatus(ctx context.Context, ns, name string, patch map[string]any) error
 	CreateCore(ctx context.Context, plural string, obj map[string]any) error
@@ -346,6 +365,7 @@ type tenantAPI interface {
 	// stream failed. WatchSecret is of one name in one namespace (follow): there is no watch of all Secrets.
 	WatchServices(ctx context.Context, changed func(error))
 	WatchNodes(ctx context.Context, changed func(error))
+	WatchEndpointSlices(ctx context.Context, changed func(error))
 	WatchSecret(ctx context.Context, ns, name string, changed func(error))
 }
 
@@ -374,6 +394,7 @@ type controller struct {
 	ctx                        context.Context               // run's, for the watches
 	wake                       chan struct{}                 // a watch asks for a turn
 	secrets                    map[string]context.CancelFunc // the watches of Secrets, by namespace/name (follow)
+	endpoints                  context.CancelFunc            // the watch of EndpointSlices, while a turn reads them (drainHints)
 	// lastReq is the state the portal last answered, as it was sent without certificate data, and lastAns its
 	// answer: an equal state is not sent again before again, the answer stands for it until then (turn).
 	lastReq []byte
@@ -465,6 +486,7 @@ func (c *controller) turn(ctx context.Context) error {
 		req.Services = append(req.Services, s.wire)
 		owned = append(owned, s)
 	}
+	c.drainHints(ctx, req)
 	c.follow(req)
 	// A state equal to the one the portal last answered is not sent again before the resync: a Node's heartbeat
 	// is a list and no request. The last answer then stands for it, and the rest of the turn runs as after a send,
@@ -845,14 +867,16 @@ func readNodes(items []map[string]any, members map[string]bool) ([]lbgw.Node, ma
 			continue
 		}
 		status, _ := n["status"].(map[string]any)
-		if !started && !members[name] && !nodeReady(status) {
+		ready := nodeReady(status)
+		if !started && !members[name] && !ready {
 			continue
 		}
 		members[name], seen[name] = true, true
 		for _, a := range list(status["addresses"]) {
 			m, _ := a.(map[string]any)
 			if ip, err := netip.ParseAddr(str(m["address"])); err == nil && ip.Is4() && str(m["type"]) == "InternalIP" {
-				out = append(out, lbgw.Node{Name: name, Address: ip.String()})
+				cordoned, _ := spec["unschedulable"].(bool)
+				out = append(out, lbgw.Node{Name: name, Address: ip.String(), Drain: &lbgw.DrainHint{Cordoned: cordoned, Ready: ready}})
 				labelsOf[ip.String()] = labels
 				break
 			}
@@ -864,6 +888,100 @@ func readNodes(items []map[string]any, members map[string]bool) ([]lbgw.Node, ma
 		}
 	}
 	return out, labelsOf, members
+}
+
+// Cluster API v1.14.4 cordons a worker before eviction. That change must
+// trigger a PUT even though the member addresses have not changed. The portal
+// checks Machine deletionTimestamp: outdated-revision can mark a whole group
+// and is absent on a plain scale-down or Replace.
+func (c *controller) drainHints(ctx context.Context, req *lbgw.Request) {
+	if len(req.Services) == 0 || len(req.Nodes) < 2 || !slices.ContainsFunc(req.Nodes, func(n lbgw.Node) bool { return n.Drain.Cordoned }) {
+		for i := range req.Nodes {
+			req.Nodes[i].Drain = nil
+		}
+		c.watchEndpoints(false)
+		return
+	}
+	local := map[string]lbgw.Service{}
+	for _, s := range req.Services {
+		if s.ExternalTrafficPolicy == "Local" {
+			local[s.Namespace+"/"+s.Name] = s
+		}
+	}
+	c.watchEndpoints(len(local) != 0)
+	if len(local) == 0 {
+		return
+	}
+	// A Ready node alone cannot serve a Local Service. Without the list,
+	// leave those Services alone and let the others drain as usual.
+	// ponytail: every EndpointSlice of the cluster, each turn while a node is cordoned and a Service is Local.
+	// List by Service if a large cluster shows it.
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	items, err := c.api.ListEndpointSlices(ctx)
+	if err != nil {
+		c.log.Warn("lb-controller: list endpoint slices", "err", err)
+		return
+	}
+	byName := map[string]*lbgw.DrainHint{}
+	for _, n := range req.Nodes {
+		byName[n.Name] = n.Drain
+	}
+	for _, item := range items {
+		meta, _ := item["metadata"].(map[string]any)
+		labels, _ := meta["labels"].(map[string]any)
+		s := local[str(meta["namespace"])+"/"+str(labels["kubernetes.io/service-name"])]
+		if s.UID == "" || meta["deletionTimestamp"] != nil || item["addressType"] != "IPv4" || !coversPorts(list(item["ports"]), s.Ports) {
+			continue
+		}
+		for _, raw := range list(item["endpoints"]) {
+			ep, _ := raw.(map[string]any)
+			cond, _ := ep["conditions"].(map[string]any)
+			hint := byName[str(ep["nodeName"])]
+			// publishNotReadyAddresses can make ready true even when serving is false.
+			if hint == nil || cond["ready"] != true || cond["terminating"] == true || cond["serving"] == false {
+				continue
+			}
+			if !slices.Contains(hint.Local, s.UID) {
+				hint.Local = append(hint.Local, s.UID)
+			}
+		}
+	}
+	for _, n := range req.Nodes {
+		slices.Sort(n.Drain.Local)
+	}
+}
+
+// watchEndpoints keeps a watch of EndpointSlices for as long as the turns read them. A Local Service can lose its
+// last endpoint on the staying worker while both Nodes stay Ready: only this watch tells the controller before
+// the resync.
+// ponytail: every EndpointSlice event of the cluster is a turn while a node is cordoned and a Service is Local,
+// capped by the debounce. Wake only for the Local Services' slices if a large cluster shows it.
+func (c *controller) watchEndpoints(on bool) {
+	switch {
+	case !c.watching || on == (c.endpoints != nil):
+	case on:
+		ctx, stop := context.WithCancel(c.ctx)
+		c.endpoints = stop
+		go c.api.WatchEndpointSlices(ctx, c.changed("endpointslices"))
+	default:
+		c.endpoints()
+		c.endpoints = nil
+	}
+}
+
+// The balancer uses one member list for all ports of a Service. An EndpointSlice
+// names target ports, so match the Service port names and protocols, not numbers.
+func coversPorts(ports []any, want []lbgw.Port) bool {
+	for _, p := range want {
+		if !slices.ContainsFunc(ports, func(raw any) bool {
+			port, _ := raw.(map[string]any)
+			return str(port["name"]) == p.Name && str(port["protocol"]) == p.Protocol && num(port["port"]) > 0
+		}) {
+			return false
+		}
+	}
+	return true
 }
 
 // excluded is upstream's nodeIncludedPredicate, turned round: the exclusion label is there and its value is not a

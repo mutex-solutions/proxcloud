@@ -489,6 +489,10 @@
 /api/v1/project/{id}/quota-usage GET:read
 /api/v1/project/{id}/registry GET:read
 /api/v1/project/{id}/registry/cluster-access POST
+/api/v1/project/{id}/registry/lifecycle GET:read PUT:manage
+/api/v1/project/{id}/registry/lifecycle/preview POST:read
+/api/v1/project/{id}/registry/lifecycle/runs GET:read
+/api/v1/project/{id}/registry/lifecycle/runs/{run} GET:read
 /api/v1/project/{id}/registry/repositories GET:read
 /api/v1/project/{id}/registry/tags DELETE:manage GET:read
 /api/v1/project/{id}/registry/tokens GET POST

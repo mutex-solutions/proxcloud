@@ -528,6 +528,26 @@ func replaceSetup(t *testing.T, machines ...map[string]any) (*fakeAPI, *Service)
 	return api, svc
 }
 
+func TestWorkerDeletions(t *testing.T) {
+	api := newFakeAPI()
+	old, live := machine("c", "w", "a", "Running", 1), machine("c", "w", "b", "Running", 1)
+	other := machine("other", "w", "d", "Running", 1)
+	for _, m := range []map[string]any{old, live, other} {
+		m["status"].(map[string]any)["nodeRef"] = map[string]any{"name": "node-" + digStr(m, "metadata", "name")}
+	}
+	old["metadata"].(map[string]any)["deletionTimestamp"] = ago(0) // before the VM or Node is gone
+	api.crs = map[string][]map[string]any{"machines": {old, live, other, machine("c", "w", "pending", "Provisioning", 1)}}
+	s := NewWithAPI(api, testCfg(), "svc-1")
+	got, err := s.WorkerDeletions(t.Context(), "p1", "c")
+	if err != nil || !maps.Equal(got, map[string]bool{"node-a": true, "node-b": false}) {
+		t.Fatalf("worker deletions = %v, %v", got, err)
+	}
+	api.crsErr = errors.New("unavailable")
+	if got, err := s.WorkerDeletions(t.Context(), "p1", "c"); err == nil || got != nil {
+		t.Fatalf("a failed list is not a deletion signal: %v, %v", got, err)
+	}
+}
+
 // The replace action deletes exactly the named worker Machine of the cluster, and asks before it takes the last
 // Ready node of a group.
 func TestReplaceMachine(t *testing.T) {
