@@ -205,7 +205,9 @@ func TestServerLookupErr(t *testing.T) {
 }
 
 // The Retry-After of "still being created" goes with the answer, however the error reaches fail: as the mapping gives
-// it, wrapped by a caller, or as a copy (WithCause). No other refusal gets it.
+// it, wrapped by a caller, or as a copy (WithCause). So does the one of a network change that met the site's lock and
+// of a security group create that met a busy firewall: all three were refused before anything changed. No other
+// refusal gets it: not a busy firewall in a change of several writes, and not network changes paused for a repair.
 func TestStillBeingCreatedAnswersRetryAfter(t *testing.T) {
 	building := pveVolumeErr(fmt.Errorf("%w (vm 100)", pve.ErrBuilding))
 	for name, tt := range map[string]struct {
@@ -216,6 +218,10 @@ func TestStillBeingCreatedAnswersRetryAfter(t *testing.T) {
 		"wrapped":        {fmt.Errorf("retire the server: %w", building), "10"},
 		"a copy":         {building.WithCause(errors.New("pve: vm 100")), "10"},
 		"another 409":    {pveVolumeErr(&pve.ConflictError{Msg: "Detach the volume before deleting it"}), ""},
+		"network lock":   {errNetworkBusy, "5"},
+		"group create":   {sgCreateErr(fmt.Errorf("create group: %w", pve.ErrFirewallBusy)), "5"},
+		"busy firewall":  {pveVolumeErr(pve.ErrFirewallBusy), ""},
+		"network paused": {pveVolumeErr(&pve.ApplyRefused{}), ""},
 		"missing server": {serverLookupErr(nil), ""},
 	} {
 		w := httptest.NewRecorder()

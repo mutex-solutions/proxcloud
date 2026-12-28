@@ -109,3 +109,23 @@ func TestWriteErrorWithCause(t *testing.T) {
 		t.Errorf("a 400 was logged: %s", logged.String())
 	}
 }
+
+// An error with RetryAfter answers with that header, also as a copy and wrapped; any other error has none.
+func TestWriteErrorRetryAfter(t *testing.T) {
+	busy := NewError(http.StatusConflict, http.StatusConflict, "busy").WithRetryAfter(5)
+	for name, tt := range map[string]struct {
+		err  error
+		want string
+	}{
+		"set":     {busy, "5"},
+		"a copy":  {busy.WithCause(errors.New("lock held")), "5"},
+		"wrapped": {fmt.Errorf("create: %w", busy), "5"},
+		"unset":   {NewError(http.StatusConflict, http.StatusConflict, "busy"), ""},
+	} {
+		w := httptest.NewRecorder()
+		WriteError(w, tt.err)
+		if got := w.Header().Get("Retry-After"); w.Code != http.StatusConflict || got != tt.want {
+			t.Errorf("%s: %d with Retry-After %q, want %q", name, w.Code, got, tt.want)
+		}
+	}
+}

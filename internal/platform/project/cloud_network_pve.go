@@ -36,7 +36,12 @@ const SDNApplyLockName = "sdn-apply"
 // (ShedLock.Hold), and after a crashed one the next apply waits this long at most.
 const SDNApplyMaxFor = 3 * time.Minute
 
-// lockSDN takes the sdn-apply lock and returns its release; busy → 409.
+// errNetworkBusy answers a network change that found the sdn-apply lock taken. Every request takes the lock before it
+// stages anything, so nothing was changed and the same request can be sent again: Retry-After says when. An apply takes
+// seconds; a caller that meets the lock again gets the same answer.
+var errNetworkBusy = httpx.NewError(http.StatusConflict, http.StatusConflict, "Another network change is being applied — retry in a moment").WithRetryAfter(5)
+
+// lockSDN takes the sdn-apply lock and returns its release; busy → 409 (errNetworkBusy).
 func (h *Handler) lockSDN(ctx context.Context) (func(), error) {
 	if h.sdnLock == nil {
 		return nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "network service not configured")
@@ -46,7 +51,7 @@ func (h *Handler) lockSDN(ctx context.Context) (func(), error) {
 		return nil, err
 	}
 	if !ok {
-		return nil, httpx.NewError(http.StatusConflict, http.StatusConflict, "Another network change is being applied — retry in a moment")
+		return nil, errNetworkBusy
 	}
 	return release, nil
 }

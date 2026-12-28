@@ -2488,6 +2488,17 @@ func pveVolumeErr(err error) *httpx.HTTPError {
 	return upstreamErr(computeBackend, err)
 }
 
+// sgCreateErr maps the error of a security group create. A busy firewall is "try again" (pve.ErrFirewallBusy), not a
+// broken backend, and here it also says when: the create is one write to Proxmox, so the refusal came before anything
+// was made. Other firewall changes are several writes, and a busy answer there may follow one that went through.
+func sgCreateErr(err error) *httpx.HTTPError {
+	he := pveVolumeErr(err)
+	if errors.Is(err, pve.ErrFirewallBusy) {
+		he = he.WithRetryAfter(5)
+	}
+	return he
+}
+
 // serverLookupErr answers a ResolveVM that gave no server: one still being built says so, any other is missing.
 func serverLookupErr(err error) *httpx.HTTPError {
 	if errors.Is(err, pve.ErrBuilding) {
@@ -2727,7 +2738,7 @@ func (h *Handler) pveCreateSecurityGroup(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if err != nil {
-		h.fail(w, pveVolumeErr(err)) // a busy firewall is "try again" (pve.ErrFirewallBusy), not a broken backend
+		h.fail(w, sgCreateErr(err))
 		return
 	}
 	now := time.Now().UTC()

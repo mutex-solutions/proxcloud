@@ -138,8 +138,9 @@ func zoneErr(err error) error {
 }
 
 // errServerBuilding answers an operation on a server whose create has not finished (pve.ErrBuilding): the server will
-// exist, so the caller is told to retry, not that it is missing.
-var errServerBuilding = httpx.NewError(http.StatusConflict, http.StatusConflict, "The server is still being created. Try again in a moment")
+// exist, so the caller is told to retry, not that it is missing. Retry-After says when to ask again; a build can take
+// longer than one wait.
+var errServerBuilding = httpx.NewError(http.StatusConflict, http.StatusConflict, "The server is still being created. Try again in a moment").WithRetryAfter(10)
 
 // upstreamErr tells the tenant only that a backend failed: the raw error names the backend's internal address, which
 // tenants must not learn. Why goes with the answer as its Cause: httpx.WriteError logs it against the request id

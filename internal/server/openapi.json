@@ -7,6 +7,13 @@
      "minimum": 1,
      "type": "integer"
     }
+   },
+   "RetryAfter": {
+    "description": "Seconds to wait before sending the same request again. On a 409 it also says the request was refused before it changed anything (docs/api.md, Error model); a 409 without it gives no such promise. On a 429 it is the wait of the write rate limit.",
+    "schema": {
+     "minimum": 1,
+     "type": "integer"
+    }
    }
   },
   "responses": {
@@ -20,6 +27,9 @@
     },
     "description": "Any other error in the error envelope; `errors.code` is the HTTP status.",
     "headers": {
+     "Retry-After": {
+      "$ref": "#/components/headers/RetryAfter"
+     },
      "X-Proxcloud-Api-Level": {
       "$ref": "#/components/headers/ApiLevel"
      }

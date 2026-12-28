@@ -23,6 +23,9 @@ type HTTPError struct {
 	// Cause is why, for the operator: the error of a backend the caller must not read (it names internal addresses
 	// and paths). Never written to the client; WriteError logs it against the request id.
 	Cause error
+	// RetryAfter, when above zero, is the Retry-After header of the answer, in seconds. Only for a refusal made before
+	// the request changed anything: a client reads it as "nothing happened, send the same request again after this".
+	RetryAfter int
 }
 
 func (e *HTTPError) Error() string { return e.Msg }
@@ -42,6 +45,13 @@ func NewError(status, code int, msg string) *HTTPError {
 func (e *HTTPError) WithDetails(details any) *HTTPError {
 	c := *e
 	c.Details = details
+	return &c
+}
+
+// WithRetryAfter returns a copy of the error that answers with Retry-After (see HTTPError.RetryAfter).
+func (e *HTTPError) WithRetryAfter(seconds int) *HTTPError {
+	c := *e
+	c.RetryAfter = seconds
 	return &c
 }
 
@@ -81,7 +91,8 @@ const RequestIDHeader = "X-Request-Id"
 // its envelope, anything else as a generic 500 "internal.error", with the error logged against the
 // request id and never sent to the client. A nil err writes nothing and returns false, so
 // `if httpx.WriteError(w, err) { return }` falls through on success. A typed error with a Cause is logged too, as
-// "backend request failed". A writer with a Failed method is told the error first (a handler that audits refusals).
+// "backend request failed", and one with RetryAfter answers with that header. A writer with a Failed method is told the
+// error first (a handler that audits refusals).
 func WriteError(w http.ResponseWriter, err error) bool {
 	if err == nil {
 		return false
@@ -92,6 +103,9 @@ func WriteError(w http.ResponseWriter, err error) bool {
 	var he *HTTPError
 	if errors.As(err, &he) {
 		LogCause(w, he)
+		if he.RetryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(he.RetryAfter))
+		}
 		write(w, he.Status, Response[any]{Errors: &APIError{Code: he.Code, Message: he.Msg, Details: he.Details}})
 		return true
 	}
