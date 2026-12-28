@@ -387,6 +387,11 @@ about 41 minutes, 30 of them the nine real-guest load balancer tests):
   hides why a pull broke off, and the test then says `No such image`. A test with a time budget of its own takes it from
   `budgetAfterPull`, which starts it when the image is there. The charts that the Go tests render have three
   tries in `internal/platformlife/chartcache_test.go`. Pins and checksums are checked after the download as before.
+  When proxy.golang.org itself is down, set the repository variable `GOPROXY` to a list of mirrors, for example
+  `https://goproxy.cn|https://goproxy.io|https://proxy.golang.org|direct`. The Go jobs, the images of the product and the
+  image scans take it; without it they use Go's default. A mirror cannot change a module: `go.sum` and the signed
+  log of sum.golang.org still decide. The builds of CAPMOX and clusterctl stay on proxy.golang.org, and that of gh has a fixed list. Remove the variable
+  when the outage is over.
   The helper is for downloads only, never for a test. `npm`, `pip`, `curl --retry`, the Playwright download and the
   package steps of the test images have tries of their own.
 - **Superseded runs are cancelled on pull requests only.** `test.yml` and `docker.yml` have a
@@ -4741,24 +4746,24 @@ compared with the mirror before the first push.
 
 Kamaji: upstream publishes its chart for edge releases only as the moving
 version `0.0.0+latest`. The mirror packages `charts/kamaji` and
-`charts/kamaji-crds` from the upstream tag `26.12.4-edge` (commit
-`d0c56578b9d77f9dd3071a24f685d554dba5a6ba`), as chart version and `appVersion`
-`26.12.4-edge`. That is a valid SemVer version without `+`, equal to the
+`charts/kamaji-crds` from the upstream tag `26.12.5-edge` (commit
+`6581113e483516ca3b159c928eec472f08ddcdb1`), as chart version and `appVersion`
+`26.12.5-edge`. That is a valid SemVer version without `+`, equal to the
 upstream tag, which is also the image tag, so it makes the chart's default image
 the one of that tag. The `kamaji` chart declares `kamaji-etcd` as a dependency
 and locks `0.19.0`; that archive is vendored by sha256, as upstream's own
 package does, although the platform installs `kamaji-etcd` separately and sets
-`kamaji-etcd.deploy: false`. `charts-mirror-v5` published it, and the BOM pins it.
+`kamaji-etcd.deploy: false`. `charts-mirror-v5` published `26.12.4-edge` from
+commit `d0c56578b9d77f9dd3071a24f685d554dba5a6ba` with the same dependency pin.
 The BOMs up to 0.16.0 pin `26.11.2-edge`, which `charts-mirror-v1` published from commit
 `31fed7a654b361ff8332a79184e6b0d2a05eb343` with `kamaji-etcd` 0.15.0 vendored.
 
 Difference between a mirrored Kamaji chart and `charts/<chart>` of the upstream
 commit, all of it:
 
-- `Chart.yaml`: `version` and `appVersion` are `26.12.4-edge` (upstream:
-  `0.0.0+latest` and `latest`); the annotation `charts-mirror/changes` is
-  added (`Modified by oci://ghcr.io/mutex-solutions/charts-mirror: version set
-  to 26.12.4-edge and appVersion set to 26.12.4-edge; see NOTICE`); and
+- `Chart.yaml`: `version` and `appVersion` are set to the pinned tag (upstream:
+  `0.0.0+latest` and `latest`); the annotation `charts-mirror/changes` records
+  both overrides and points to `NOTICE`; and
   `helm package` rewrites the file (key order, no comments, long lines
   folded). Upstream's annotations are kept.
 - `LICENSE`: added, a byte-for-byte copy of the `LICENSE` at the root of the
@@ -4995,10 +5000,12 @@ cert-manager v1.21.4, cilium 1.19.12, proxmox-csi-plugin 0.5.17, cloudnative-pg
 kamaji-crds 26.12.4-edge. The BOM pins all of them but plugin-barman-cloud, which
 stays at 0.8.1, so the manifest is ahead of the BOM for that chart; `bom_verify.py` printed `all pins match`, anonymously, on 2026-12-22.
 
-The manifest names two versions that no mirror tag has published yet: argo-cd 10.20.14 (Argo CD v3.6.7) and
-proxmox-csi-plugin 0.5.19 (the driver of 0.5.17 with newer helper images). The BOM stays at 10.14.0 and 0.5.17 until the next tag has
-published them, and Argo CD also until an upgrade can move it (`thirdPartyMoves`). Both have a dated reason in
-`upstream-holds.json`.
+The manifest names four versions not yet published by a mirror tag: `argo-cd` 10.20.14 (Argo CD v3.6.7),
+`proxmox-csi-plugin` 0.5.19 (the driver of 0.5.17 with newer helper images), and `kamaji` and `kamaji-crds`
+26.12.5-edge. The BOM keeps the Kamaji pair at 26.12.4-edge until a follow-up pins the published digests.
+It keeps `argo-cd` at 10.14.0 and `proxmox-csi-plugin` at 0.5.17 until the new versions are published, and
+Argo CD also until an upgrade can move it (`thirdPartyMoves`). Only Argo CD and the CSI plugin have dated
+holds in `upstream-holds.json`.
 
 The old version stays published. The script only pulls and pushes, the
 workflow has no step that deletes a package version, and a version that
