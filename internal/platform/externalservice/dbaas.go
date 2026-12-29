@@ -134,6 +134,8 @@ func dbaasBackupConfig(db, cfg, secret map[string]any) dbaas.BackupConfig {
 		pathStyle = v
 	}
 	return dbaas.BackupConfig{
+		// platformManaged also when it does not count: then the address is of an installation's store that the row lost.
+		LimitedKeys:            b["platformManaged"] != true && str(b["adminApiUrl"]) != "",
 		PlatformManaged:        b["platformManaged"] == true && (&ExternalService{Config: cfg}).OwningInstallation() != "",
 		Endpoint:               str(b["endpoint"]),
 		Bucket:                 str(b["bucket"]),
@@ -285,7 +287,8 @@ func (e *ExternalService) DbaasConfig() dbaas.Config {
 // service creates each project's limited backup user once per (project, provider) and re-asserts it on the internal
 // store on every use (dbaascred.Ensure, signed with the store's root credential from the provider's sealed secret),
 // writing that project's keys into the per-database backup Secret; without cred, such a provider cannot create
-// databases with backups.
+// databases with backups. The same holds for an operator's store with config.database.backup.adminApiUrl, where the
+// projects share the bucket (dbaascred.EnsureShared).
 func (e *ExternalService) DbaasService(cred *dbaascred.Repo) (*dbaas.Service, error) {
 	cfg := e.DbaasConfig()
 	admin := client.ObjectStoreConfig{
@@ -295,6 +298,11 @@ func (e *ExternalService) DbaasService(cred *dbaascred.Repo) (*dbaas.Service, er
 	if cfg.Backup.PlatformManaged {
 		cfg.BackupFiles = func(ctx context.Context, projectID, prefix string) ([]string, error) {
 			return client.ListProjectBackupFiles(ctx, admin, cfg.Backup.Bucket, projectID, prefix)
+		}
+	}
+	if cfg.Backup.LimitedKeys && cred != nil {
+		cfg.SharedKey = func(ctx context.Context, projectID string, paths func(context.Context) ([]string, error)) (string, string, error) {
+			return cred.EnsureShared(ctx, admin, projectID, e.ID, paths)
 		}
 	}
 	if cfg.Backup.PlatformManaged && cred != nil {
@@ -317,11 +325,21 @@ func (e *ExternalService) DbaasService(cred *dbaascred.Repo) (*dbaas.Service, er
 
 // DbaasConfigNotes is what an operator should know about a stored dbaas config that the config itself does not say:
 // the egress fence admits the platform's internal backup store only, so an operator-configured store behind the fence
-// is named on the provider row (the Check of config.database.egressFence beside config.database.backup).
+// is named on the provider row (the Check of config.database.egressFence beside config.database.backup), and so is a
+// store on which every database has the same key.
 func DbaasConfigNotes(cfg map[string]any) []string {
 	db, _ := cfg["database"].(map[string]any)
-	if p := (dbaas.Config{EgressFence: db["egressFence"] == true, Backup: dbaasBackupConfig(db, cfg, nil)}).BackupFenceProblem(); p != "" {
-		return []string{p}
+	backup := dbaasBackupConfig(db, cfg, nil)
+	var notes []string
+	if p := (dbaas.Config{EgressFence: db["egressFence"] == true, Backup: backup}).BackupFenceProblem(); p != "" {
+		notes = append(notes, p)
 	}
-	return nil
+	if b, _ := db["backup"].(map[string]any); backup.Enabled() && !backup.LimitedKeys && b["platformManaged"] != true {
+		notes = append(notes, sharedBackupKeyNote)
+	}
+	return notes
 }
+
+const sharedBackupKeyNote = "config.database.backup has no adminApiUrl, so the databases of all projects hold the same backup key, and it reaches the backups of every project. " +
+	"On a RustFS store set adminApiUrl with secret.backupAdminAccessKey and secret.backupAdminSecretKey, and each project gets a key of its own. " +
+	"For any other store the portal cannot make such keys: offer databases there only to projects that may see each other's backups"

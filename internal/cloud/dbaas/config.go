@@ -184,6 +184,10 @@ type Config struct {
 	// the portal created on the internal store). It is required with Backup.PlatformManaged and nil otherwise; the
 	// provider-wide Backup.AccessKey/SecretKey are never used for a platform-managed store.
 	BackupKey func(ctx context.Context, projectID string) (accessKey, secretKey string, err error)
+	// SharedKey is BackupKey for an operator's store with Backup.LimitedKeys: the project's own user there, which reaches
+	// these paths ("<bucket>/<folder>") beside those of the project's calls before. paths is asked while the project's user
+	// cannot be removed; when it names none, no user is made and the key is empty.
+	SharedKey func(ctx context.Context, projectID string, paths func(context.Context) ([]string, error)) (accessKey, secretKey string, err error)
 	// BackupFiles lists the object names under a prefix of one project's bucket on a platform-managed backup store.
 	BackupFiles func(ctx context.Context, projectID, prefix string) ([]string, error)
 	// BackupProjects and ExpireBackups are the expiry of files on a platform-managed backup store, nil on every other one:
@@ -242,6 +246,9 @@ func (c Config) Validate() error {
 	}
 	if p := c.BackupFenceProblem(); p != "" {
 		return fmt.Errorf("dbaas provider: %s", p)
+	}
+	if b := c.Backup; b.LimitedKeys && (b.AdminAccessKey == "" || b.AdminSecretKey == "") {
+		return fmt.Errorf("dbaas provider: config.database.backup.adminApiUrl needs secret.backupAdminAccessKey and secret.backupAdminSecretKey")
 	}
 	if c.Backup.PlatformManaged {
 		// The engine catalog is no condition: a provider stays usable whatever it offers when a platform run writes this
@@ -417,6 +424,10 @@ type BackupConfig struct {
 	// DbaasConfig requires both a provider still owned by the installation
 	// and a backup block that asks for it.
 	PlatformManaged bool `json:"-"`
+	// LimitedKeys: an operator's RustFS whose admin API the portal may use (adminApiUrl). The bucket and the prefix stay
+	// as they are, and each project gets a user that reaches the folders of its own databases. Without it every database
+	// has the provider's one key (AccessKey), which reaches the backups of every project.
+	LimitedKeys bool `json:"-"`
 	// Endpoint is the S3 endpoint. Stored WITH a scheme (https://s3.example.com, or a plain
 	// http:// lab endpoint) — the
 	// engines disagree about the shape, so normalising is the chart's job (mariadb wants
@@ -440,10 +451,11 @@ type BackupConfig struct {
 	// component namespace); the egress fence admits that namespace on the store port.
 	InternalStoreNamespace string
 	// AdminEndpoint is the internal store's admin frontend (https://<gateway host>:9444) and CACert its optional CA
-	// bundle: the portal signs each project's backup-user requests with the store's root credential.
+	// bundle: the portal signs each project's backup-user requests with the store's root credential. With LimitedKeys
+	// it is the operator's store, as the portal reaches its admin API.
 	AdminEndpoint string
 	CACert        string
-	// AdminAccessKey and AdminSecretKey are the internal store's root credential, read from the provider's sealed
+	// AdminAccessKey and AdminSecretKey are that store's root credential, read from the provider's sealed
 	// secret (never from config, never in an answer or any project namespace).
 	AdminAccessKey string `json:"-"`
 	AdminSecretKey string `json:"-"`
@@ -478,11 +490,30 @@ func (b BackupConfig) PrefixFor(projectID string) string {
 	return ""
 }
 
-// BackupKeyFor returns one project's backup credentials: the provider-wide pair for an operator store, and the
-// project's own limited user for a platform-managed store (never the provider-wide pair).
-func (s *Service) backupKeys(ctx context.Context, projectID string) (string, string, error) {
-	if !s.cfg.Backup.PlatformManaged {
-		return s.cfg.Backup.AccessKey, s.cfg.Backup.SecretKey, nil
+// backupKeys returns one project's backup credentials: the project's own limited user on a platform-managed store and on
+// an operator's with LimitedKeys, never the provider-wide pair there; that pair on any other. dbIDs are the databases
+// whose backups the caller will read or write.
+func (s *Service) backupKeys(ctx context.Context, projectID string, dbIDs ...string) (string, string, error) {
+	b := s.cfg.Backup
+	if b.LimitedKeys {
+		return s.sharedKey(ctx, projectID, func(ctx context.Context) ([]string, error) {
+			var paths []string
+			for _, id := range dbIDs {
+				app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, id) // nil for a new one
+				if err != nil {
+					return nil, err
+				}
+				own, err := s.backupPaths(id, app)
+				if err != nil {
+					return nil, err
+				}
+				paths = append(paths, own...)
+			}
+			return paths, nil
+		})
+	}
+	if !b.PlatformManaged {
+		return b.AccessKey, b.SecretKey, nil
 	}
 	if s.cfg.BackupKey == nil {
 		return "", "", fmt.Errorf("dbaas: platform-managed backups need per-project credentials")

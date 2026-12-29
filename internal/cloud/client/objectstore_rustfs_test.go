@@ -969,7 +969,7 @@ func TestEnsureProjectBackupUser(t *testing.T) {
 }
 
 // Removing a project's backup user deletes its user and its canned policy; a missing one is not an error.
-func TestRemoveProjectBackupUser(t *testing.T) {
+func TestRemoveBackupUser(t *testing.T) {
 	var calls []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls = append(calls, r.Method+" "+r.URL.Path+"?"+r.URL.RawQuery)
@@ -977,7 +977,7 @@ func TestRemoveProjectBackupUser(t *testing.T) {
 	}))
 	defer srv.Close()
 	cfg := ObjectStoreConfig{AdminURL: srv.URL, Region: "us-east-1", AdminAccessKey: "AK", AdminSecretKey: "SK"}
-	if err := RemoveProjectBackupUser(context.Background(), cfg, "p1"); err != nil {
+	if err := RemoveBackupUser(context.Background(), cfg, BackupProjectUser("p1")); err != nil {
 		t.Fatal(err)
 	}
 	joined := strings.Join(calls, "\n")
@@ -992,7 +992,7 @@ func TestRemoveProjectBackupUser(t *testing.T) {
 	if !strings.Contains(joined, "name=cnpg-backup-p1") {
 		t.Errorf("policy name missing: %s", joined)
 	}
-	if err := RemoveProjectBackupUser(context.Background(), cfg, "../p1"); err == nil {
+	if err := RemoveBackupUser(context.Background(), cfg, BackupProjectUser("../p1")); err == nil {
 		t.Fatal("unsafe project id accepted")
 	}
 }

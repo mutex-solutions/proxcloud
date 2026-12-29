@@ -1,0 +1,103 @@
+# make backup-key (mode split): a new secret for cnpg-backups-svc, the user of the bucket with the backups of all databases.
+# Up to v0.19.0 every database held its key. Run it once after the first `make upgrade` to v0.19.1 or later, which lets the
+# portal give each project a key of its own. It waits until no database holds the old key and changes nothing before. Safe to
+# run again.
+- name: Change the key of the backup bucket
+  hosts: mgmt[0]
+  become: true
+  gather_facts: false
+  vars:
+    api_key: "{{ lookup('ansible.builtin.file', pc_gen ~ '/admin-api-key.json') | from_json }}"
+    store: "{{ lookup('ansible.builtin.file', pc_gen ~ '/object-store.json') | from_json }}"
+    old_key: "{{ 'cnpg-backups-svc' | b64encode }}"
+    key_held_seconds: 30  # the barman-cloud plugin holds a key it read for ten
+  tasks:
+    - name: Check the mode
+      ansible.builtin.assert:
+        that: pc.mode == 'split' and pc.object_store.mode in ['vm', 'truenas-app']
+        fail_msg: Only a site with mode=split has databases on the installer's object store.
+        quiet: true
+    - name: Find the API
+      ansible.builtin.command: k3s kubectl -n {{ pc.namespace }} get svc proxcloud-api -o jsonpath={.spec.clusterIP}
+      changed_when: false
+      register: pc_ip
+    - name: Note the API's address
+      ansible.builtin.set_fact: {pc_svc_api: "http://{{ pc_ip.stdout }}:8080/api/v1"}
+    - name: Read the providers
+      proxcloud_api:
+        access_key: "{{ api_key.id }}"
+        secret_key: "{{ api_key.secretKey }}"
+        url: "{{ pc_svc_api }}/admin/service"
+      register: pc_services
+    - name: Note the database providers on this store
+      ansible.builtin.set_fact: {pc_backup_rows: "{{ pc_services.json.data | pc_store_backup_providers(store) }}"}
+    - name: Check that the portal makes the keys
+      ansible.builtin.assert:
+        that: pc_backup_rows | rejectattr('config.database.backup.adminApiUrl', 'defined') | list | length == 0
+        fail_msg: A database provider has no config.database.backup.adminApiUrl yet. Run make upgrade first.
+        quiet: true
+    # Names and access keys only, never a secret. The portal's pass runs every 15 minutes.
+    - name: Wait until no database holds the old key
+      ansible.builtin.command:
+        argv: [kubectl, get, secrets, -A, -l, app.kubernetes.io/managed-by=proxcloud, -o,
+               'jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name} {.data.ACCESS_KEY_ID}{"\n"}{end}']
+      environment: {KUBECONFIG: /root/services.kubeconfig}
+      register: pc_holders
+      changed_when: false
+      failed_when: false
+      until: pc_holders.rc == 0 and pc_holders.stdout_lines | select('search', ' ' ~ old_key ~ '$') | list | length == 0
+      retries: "{{ pc_backup_key_retries | default(20) | int }}"
+      delay: 60
+    - name: Stop while a database holds the old key
+      ansible.builtin.assert:
+        that: pc_holders.rc == 0 and left | length == 0
+        fail_msg: >-
+          {{ 'These backup Secrets still hold the old key, and nothing was changed: ' ~ left | join(', ') ~ '. Look for "backup keys of the projects"
+             and "another store" in the log of the API. The provider must not be disabled.' if pc_holders.rc == 0
+             else 'The services cluster did not answer: ' ~ pc_holders.stderr }}
+        quiet: true
+      vars:
+        left: "{{ pc_holders.stdout_lines | select('search', ' ' ~ old_key ~ '$') | map('split', ' ') | map('first') | list }}"
+    - name: Wait until the backup tools have forgotten the old key
+      ansible.builtin.pause: {seconds: "{{ key_held_seconds | int }}"}
+    # A backup that began with the old key uses it to its end, and so does a recovery: its pod copies the backup and replays the log.
+    - name: Read the backups and recoveries
+      ansible.builtin.command:
+        argv: "{{ ['kubectl', 'get', '-A'] + item }}"
+      environment: {KUBECONFIG: /root/services.kubeconfig}
+      loop:
+        - [backups.postgresql.cnpg.io, -o, 'jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name} {.status.phase}{"\n"}{end}']
+        - [pods, -l, cnpg.io/jobRole=full-recovery, -o, 'jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name} {.status.phase}{"\n"}{end}']
+      loop_control: {label: "{{ item.0 }}"}
+      register: pc_running
+      changed_when: false
+    - name: Stop while one runs
+      ansible.builtin.assert:
+        that: running | length == 0
+        fail_msg: "Nothing was changed, because these backups or recoveries are not over: {{ running | join(', ') }}. Run this again when they are."
+        quiet: true
+      vars:
+        running: "{{ pc_running.results | map(attribute='stdout_lines') | flatten | select('search', ' (started|[Rr]unning|finalizing)$') | map('split', ' ') | map('first') | list }}"
+    - name: Drop the old secret
+      ansible.builtin.file: {path: "{{ pc_gen }}/rustfs-cnpg-secret", state: absent}
+      delegate_to: localhost
+      become: false
+    - name: Set a new secret on the store
+      ansible.builtin.script: files/rustfs-bootstrap.py
+      environment:
+        S3_URL: "{{ store.internalEndpoint }}"
+        ROOT_ACCESS: "{{ pc_rustfs_access_key }}"
+        ROOT_SECRET: "{{ pc_rustfs_secret_key }}"
+        BUCKETS: "{{ {'cnpg-backups': {'secret': lookup('ansible.builtin.password', pc_gen ~ '/rustfs-cnpg-secret ' ~ pc_alnum), 'rotate': true}} | to_json }}"
+      args: {executable: python3}
+      no_log: true
+    - name: Keep the new secret on the provider
+      proxcloud_api:
+        access_key: "{{ api_key.id }}"
+        secret_key: "{{ api_key.secretKey }}"
+        url: "{{ pc_svc_api }}/admin/service/{{ item.id }}"
+        method: PUT
+        body: {secret: {backupSecretKey: "{{ lookup('ansible.builtin.file', pc_gen ~ '/rustfs-cnpg-secret') | trim }}"}}
+      no_log: true
+      loop: "{{ pc_backup_rows }}"
+      loop_control: {label: "{{ item.name }}"}

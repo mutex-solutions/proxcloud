@@ -78,7 +78,7 @@ func New(cfg Config, serviceID string) (*Service, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	kc, err := kamajik8s.New(cfg.Kubeconfig)
+	kc, err := kamajik8s.NewPlatform(cfg.Kubeconfig)
 	if err != nil {
 		return nil, fmt.Errorf("dbaas: db-cluster kubeconfig: %w", err)
 	}
@@ -244,7 +244,11 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 	var backupAccess, backupSecret string
 	if s.cfg.BacksUp(spec.Engine) {
 		var err error
-		if backupAccess, backupSecret, err = s.backupKeys(ctx, spec.ProjectID); err != nil {
+		ids := []string{spec.ID}
+		if spec.RestoreFrom != nil {
+			ids = append(ids, spec.RestoreFrom.SourceID) // the caller proved it is this project's (CheckRestoreSource)
+		}
+		if backupAccess, backupSecret, err = s.backupKeys(ctx, spec.ProjectID, ids...); err != nil {
 			if spec.RestoreFrom != nil {
 				return nil, restoreStoreAway().WithCause(err)
 			}
@@ -1484,7 +1488,7 @@ func (s *Service) DeleteCustomDomainTLS(ctx context.Context, projectID, dbID str
 // the engines expect (CNPG, Percona, mariadb — see BackupCredKeys). ProxCloud-owned and outside
 // the Application, so values never carry the credentials.
 func (s *Service) applyBackupSecret(ctx context.Context, projectID, dbID string) error {
-	access, secret, err := s.backupKeys(ctx, projectID)
+	access, secret, err := s.backupKeys(ctx, projectID, dbID)
 	if err != nil {
 		return err
 	}

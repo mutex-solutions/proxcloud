@@ -966,11 +966,15 @@ func (j *Job) SweepDatabases(ctx context.Context) {
 	})
 }
 
-// ExpireBackups gives the backup buckets on the platform's own store their expiry rules (dbaas.ExpireOldBackups).
+// ExpireBackups gives the backup buckets on the platform's own store their expiry rules (dbaas.ExpireOldBackups), and the
+// databases on an operator's store the key of their project (dbaas.LimitBackupKeys).
 func (j *Job) ExpireBackups(ctx context.Context) {
 	j.eachDbaas(ctx, func(es *externalservice.ExternalService, ds *dbaas.Service) {
 		if err := ds.ExpireOldBackups(ctx); err != nil {
 			j.log.Warn("syncjob: expiry of deleted database backups", "serviceId", es.ID, "err", err)
+		}
+		if err := ds.LimitBackupKeys(ctx); err != nil {
+			j.log.Warn("syncjob: backup keys of the projects", "serviceId", es.ID, "err", err)
 		}
 	})
 }

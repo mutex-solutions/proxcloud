@@ -3483,7 +3483,8 @@ block and adoption clears a stored one, with its secret keys. Each project's
 backups use its own bucket (`cnpg-backups-<projectId>`) and limited user on the
 internal store, created when its first database needs one. A provider row's `config.database.backup.platformManaged`
 counts only beside `config.platformInstallationId`; an operator row's JSON cannot opt in,
-and an egress fence beside an operator-configured backup store is named in `configNotes` on the row
+and an egress fence beside an operator-configured backup store is named in `configNotes` on the row, and so is an operator's
+store without `config.database.backup.adminApiUrl`, where all databases hold one backup key
 (`Validate` still refuses that provider when built). A body the provider validation refuses fails
 `provider_conflict`; an object-store row refused by its live connection check
 is `ErrObjectStoreUnavailable`, and stage 10 waits and retries it instead. A

@@ -572,7 +572,7 @@ func TestProviderBodiesCarryStage60Keys(t *testing.T) {
 	}{
 		{k8s, k8sAdded, nil},
 		{db, []string{"config.namespacePlacement", "config.attachToNewProjects", "config.platformInstallationId", "config.database.egressFence", "config.database.scheduling"},
-			[]string{"config.database.backup", "secret.backupAccessKey", "secret.backupSecretKey"}},
+			[]string{"config.database.backup", "secret.backupAccessKey", "secret.backupSecretKey", "secret.backupAdminAccessKey", "secret.backupAdminSecretKey"}},
 	} {
 		stage60 := keyPaths(loop[i])
 		var normal any

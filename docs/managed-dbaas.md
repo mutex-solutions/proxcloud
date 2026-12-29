@@ -274,6 +274,12 @@ Admin UI → System → Cloud providers → Add provider → **Database (DBaaS)*
   (see Backups and restore). For a platform-managed store (`platformManaged: true`) the row secret instead
   holds the internal store's admin credential (`secret.backupAdminAccessKey` / `secret.backupAdminSecretKey`),
   sealed and never in config; the portal uses it to create each project's limited backup user.
+- `config.database.backup.adminApiUrl` + `secret.backupAdminAccessKey` / `secret.backupAdminSecretKey` — for an
+  operator's **RustFS** store (from v0.19.1; the console form keeps them, the API sets them): its admin API as the
+  portal reaches it, and its root key. The portal then gives each project
+  [a backup key of its own](#one-key-for-each-project-on-an-operators-store). The installer sets all three. An address
+  without the two keys is refused when the provider is built. For an address behind a private CA put the CA's PEM in
+  `config.database.backup.caCert`.
 - `config.namespacePlacement` (`nodeSelector`, `tolerations`) — optional, API only (a form save keeps
   it). A `pc-db-*` namespace gets the `scheduler.alpha.kubernetes.io/node-selector` and
   `…/defaultTolerations` annotations and the label `proxcloud.io/platform-role: dbaas`, so the API
@@ -576,6 +582,41 @@ backups in it leave [as those of any deleted database](#when-backup-files-leave-
 retries. A shared `cnpg-backups` bucket created by an earlier platform candidate is unused: platform-managed
 backups never write to it. An installer-registered backup store is an operator-configured store (no
 `platformManaged`) and keeps its own `cnpg-backups` bucket and `backups` prefix as before.
+
+#### One key for each project on an operator's store
+
+On an operator's store all projects share one bucket and prefix. A customer who is superuser of a database can read the
+backup key of that database, so the key must reach the backups of that project only.
+
+- **With `config.database.backup.adminApiUrl`** (RustFS; the installer sets it from v0.19.1) each project has its own user
+  `cnpg-backup-<projectId>-<providerId>`, made by the portal and sealed in `dbaasBackupCredential` like the ones above. Its
+  policy names the folders of the project's own databases, `<prefix>/<databaseId>*`: read, write and delete there, and
+  nothing in another folder. It cannot shorten or bypass the retention of an object, and it cannot change the bucket.
+  Bucket and prefix stay as they are, so the chain of backups and point-in-time recovery go on, and a restore reads its
+  source's folder with the same key.
+- **Databases that are there get their project's key** from a maintenance job, every 15 minutes: the user and its policy
+  first, then the Secret `<id>-backup-s3`. Nothing restarts. The barman-cloud plugin (v0.15.1) reads the Secret for each
+  command and holds it for ten seconds at most. The policy has the folders that the databases use now, so a prefix that was
+  changed on the provider since does not matter, and the folder a database is being restored from, also when its source is
+  deleted. A database that is wired to another endpoint or bucket than the provider's keeps its key, and the API's log names
+  it (`backs up to another store`). A provider that is `DISABLED` is not visited.
+- **What the key still shows:** RustFS treats a check of the bucket, which barman-cloud sends first, and a listing without
+  a prefix as one request. So the names, sizes and times of all files in the bucket can be listed with it, not read. Names
+  hold database ids, no names of customers.
+- **Without `adminApiUrl`** every database has the provider's one key, which reaches the backups of all projects in the
+  bucket. The provider's page says so (`configNotes`). RustFS: set the three keys. **Ceph RGW, AWS S3 and others:** the
+  portal has no way to make limited keys there, and nothing changes in v0.19.1. Offer databases on such a store only to
+  projects that may see each other's backups, and give the key no `s3:BypassGovernanceRetention`, so that locked backups
+  cannot be deleted with it.
+- **The old key stays valid until you change it.** On a site of the installer: `make upgrade`, then `make backup-key`
+  ([install.md](install.md#the-key-of-the-backup-bucket)). On another RustFS: wait until no Secret has the old access key,
+  half a minute more, and until no backup and no recovery (pods with the label `cnpg.io/jobRole=full-recovery`) runs that began before.
+  Then give that user a new secret on the store and as `secret.backupSecretKey`.
+
+  ```bash
+  kubectl get secrets -A -l app.kubernetes.io/managed-by=proxcloud \
+    -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name} {.data.ACCESS_KEY_ID}{"\n"}{end}' | grep " $(printf %s <old access key> | base64)$"
+  ```
 
 At create, every backup-capable engine (postgresql, mysql, mariadb, ferretdb) is wired to the
 store with a weekly schedule (`0 2 * * 0`) and 30 days of retention (7 on the platform-managed
