@@ -1,7 +1,7 @@
 # The sign-in drill's identity providers (test/sso-drill/run.sh). Standard library only.
 #   :443  answers on Google's host names (accounts.google.com, oauth2.googleapis.com, openidconnect.googleapis.com,
 #         www.googleapis.com) with the drill's own certificate, so Keycloak's own Google provider runs unchanged.
-#   :80   an organization's own OIDC issuer (ORG_ISS), with a discovery document.
+#   :80   an organization's own OIDC issuer (ORG_ISS), with a discovery document, and a second one below /b.
 # There is no account chooser: the drill posts the identity it wants as JSON (form field "claims") to the
 # authorization endpoint, and the code it gets back yields exactly those claims. Never run it anywhere else.
 import base64
@@ -121,7 +121,12 @@ class Google(BaseHTTPRequestHandler):
 
 
 class Org(Google):
-    ISS = ORG_ISS
+    def parse_request(self):
+        ok = super().parse_request()
+        self.ISS = ORG_ISS
+        if ok and self.path.startswith("/b/"):
+            self.ISS, self.path = ORG_ISS + "/b", self.path[2:]
+        return ok
 
 
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
