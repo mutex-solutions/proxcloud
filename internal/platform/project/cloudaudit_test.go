@@ -91,6 +91,9 @@ func TestRunAudited(t *testing.T) {
 		{"refused", "SET_QUOTA", answer(http.StatusBadRequest), true, false},
 		{"backend failed", "EXTEND", answer(http.StatusBadGateway), true, false},
 		{"another handler's action", "SET_QUOTA", notMine, false, false},
+		{"extension list", "LIST_EXTENSIONS", answer(http.StatusOK), true, false},
+		{"extension enabled", "ENABLE_EXTENSION", answer(http.StatusOK), true, true},
+		{"extension disabled", "DISABLE_EXTENSION", answer(http.StatusOK), true, true},
 		{"a plain read", "GET_SETTINGS", answer(http.StatusOK), true, false},
 		{"taking a credential", "GET_KUBECONFIG", answer(http.StatusOK), true, true},
 	}

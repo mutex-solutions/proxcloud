@@ -1,0 +1,318 @@
+package dbaas
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
+)
+
+// Extensions belong to the logical database, not the Application. An install
+// made through SQL must show up here too, even if its package is now missing.
+type Extensions struct {
+	Database   string      `json:"database"`
+	Databases  []string    `json:"databases"`
+	Extensions []Extension `json:"extensions"`
+}
+
+type Extension struct {
+	Name             string   `json:"name"`
+	DefaultVersion   string   `json:"defaultVersion"`
+	InstalledVersion string   `json:"installedVersion"`
+	Description      string   `json:"description"`
+	Missing          []string `json:"missing"`
+	Unavailable      string   `json:"unavailable,omitempty"`
+}
+
+// PostgreSQL does not keep failed installs in its catalog. Share only the
+// names refused with 55000, until the writer restarts and preloads can change.
+type extensionSession struct {
+	result  *Extensions
+	store   *pgdoc.Store
+	key     string
+	refused struct {
+		Started time.Time `json:"started"`
+		Names   []string  `json:"names"`
+	}
+}
+
+const extensionSQL = `
+SELECT coalesce(a.name, e.extname), coalesce(a.default_version, ''), coalesce(e.extversion, ''),
+       left(coalesce(a.comment, ''), 200),
+       ARRAY(SELECT r::text FROM unnest(v.requires) r
+             WHERE e.oid IS NULL AND NOT EXISTS (SELECT FROM pg_extension WHERE extname = r)),
+       CASE WHEN a.name IN ('pg_stat_statements', 'pgaudit') THEN 'Not available yet. This extension needs to load at startup.'
+            WHEN coalesce(a.name, e.extname)::text = ANY($1::text[]) THEN 'Not available yet.'
+            WHEN v.name IS NULL THEN 'Not available in this PostgreSQL image.'
+            WHEN (current_user <> 'postgres' OR current_setting('is_superuser') <> 'on') AND NOT v.trusted
+              THEN 'Only trusted extensions are available with this login.'
+            WHEN e.oid IS NOT NULL AND NOT pg_has_role(e.extowner, 'USAGE') THEN 'Another role owns this extension.'
+            WHEN e.oid IS NULL AND NOT has_database_privilege(current_database(), 'CREATE') THEN 'This login cannot create extensions in this database.'
+            ELSE '' END
+FROM pg_available_extensions a FULL JOIN pg_extension e ON e.extname = a.name
+LEFT JOIN pg_available_extension_versions v ON v.name = a.name AND v.version = a.default_version
+ORDER BY 1 LIMIT 1001`
+
+func (session *extensionSession) read(ctx context.Context, conn *pgx.Conn) error {
+	rows, err := conn.Query(ctx, extensionSQL, session.refused.Names)
+	if err != nil {
+		return err
+	}
+	session.result.Extensions, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Extension])
+	if len(session.result.Extensions) > 1000 {
+		return errors.New("too many extensions")
+	}
+	return err
+}
+
+// Extensions serves the three project actions. Never default the target of a
+// write, or interpret a database name as part of a connection string.
+func (s *Service) Extensions(ctx context.Context, projectID, dbID, action string, data map[string]any) (Extensions, error) {
+	var result Extensions
+	database, _ := data["database"].(string)
+	name, _ := data["name"].(string)
+	change := action != "LIST_EXTENSIONS"
+	if change && (action != "ENABLE_EXTENSION" && action != "DISABLE_EXTENSION" || name == "" || database == "") {
+		return result, httpx.BadRequest("An extension change needs a database and a name")
+	}
+	var dependencies []string
+	for key, value := range data {
+		switch {
+		case key == "database" && database != "", key == "name" && change:
+		case key == "dependencies" && action == "ENABLE_EXTENSION":
+			items, ok := value.([]any)
+			if !ok || len(items) > 1000 {
+				return result, httpx.BadRequest("dependencies must list extension names")
+			}
+			for _, item := range items {
+				dep, _ := item.(string)
+				if dep == "" || slices.Contains(dependencies, dep) {
+					return result, httpx.BadRequest("List each dependency by name once")
+				}
+				dependencies = append(dependencies, dep)
+			}
+		default:
+			return result, httpx.BadRequest("Invalid extension action data")
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	if change {
+		release, err := s.imageChange(ctx, dbID)
+		if err != nil {
+			return result, err
+		}
+		defer release()
+	}
+	if err := s.extensionsReady(ctx, projectID, dbID); err != nil {
+		return result, err
+	}
+	result.Database = database
+	session := extensionSession{result: &result}
+	conn, err := s.extensionConnection(ctx, projectID, dbID, &session, change)
+	if err == nil {
+		defer conn.Close(ctx)
+		err = session.read(ctx, conn)
+		if err == nil && change {
+			if err = session.change(ctx, conn, name, action == "ENABLE_EXTENSION", dependencies); err == nil {
+				// The change is committed: an error now would leave it out of the audit log. No list says "read it again".
+				if rerr := session.read(ctx, conn); rerr != nil {
+					slog.WarnContext(ctx, "dbaas: an extension changed, its list could not be read again", "database", dbID, "error", serverError(rerr))
+					result.Extensions = nil
+				}
+			}
+		}
+	}
+	var refusal *httpx.HTTPError
+	if err != nil && !errors.As(err, &refusal) {
+		slog.WarnContext(ctx, "dbaas: cannot read PostgreSQL extensions", "database", dbID, "error", serverError(err))
+		err = httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable,
+			"ProxCloud could not reach the database or confirm its extensions. Check Allowed CIDRs and the current list before trying again.").WithDetails(map[string]string{"reason": "extensions_unreachable"})
+	}
+	return result, err
+}
+
+func (s *Service) extensionsReady(ctx context.Context, projectID, dbID string) error {
+	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, dbID)
+	if err != nil {
+		return err
+	}
+	ns := NamespaceFor(projectID)
+	if !managedBy(app) || digStr(app, "metadata", "labels", LabelProject) != projectID || digStr(app, "metadata", "labels", LabelService) != s.serviceID ||
+		digStr(app, "metadata", "name") != dbID || digStr(app, "spec", "destination", "namespace") != ns || dig(app, "metadata", "deletionTimestamp") != nil {
+		return httpx.NotFound("Database not found")
+	}
+	if digStr(appValues(app), "engine") != EnginePostgreSQL {
+		return httpx.BadRequest("Extensions are only available for PostgreSQL")
+	}
+	if !changeApplied(app) || digStr(app, "status", "health", "status") != "Healthy" || digStr(app, "status", "sync", "status") == "OutOfSync" {
+		return conflict("Wait until the database is ready, then try again")
+	}
+	cluster, err := s.cnpgCluster(ctx, ns, EnginePostgreSQL, dbID)
+	if err != nil {
+		return err
+	}
+	status, _ := cluster["status"].(map[string]any)
+	if digStr(status, "phase") != phaseHealthy || intAt(status, "readyInstances") < 1 {
+		return conflict("Wait until the database is ready, then try again")
+	}
+
+	if updating, err := s.systemImageUpdates(ctx, app); err != nil {
+		return err
+	} else if updating {
+		return conflict("Wait until the system image update has finished, then try again")
+	}
+	return nil
+}
+
+// A scoped login may only have CONNECT on the selected database. Fall back
+// to postgres only for a list without an explicit selection.
+func (s *Service) extensionConnection(ctx context.Context, projectID, dbID string, session *extensionSession, write bool) (*pgx.Conn, error) {
+	info, roots, err := s.imageAccess(ctx, projectID, dbID)
+	if err != nil {
+		return nil, err
+	}
+	if info.Engine != EnginePostgreSQL {
+		return nil, conflict("The database changed. Refresh and try again")
+	}
+	result := session.result
+	database := cmp.Or(result.Database, info.DBName, "postgres")
+	if len(database) > 63 || strings.ContainsRune(database, 0) {
+		return nil, httpx.NotFound("Logical database not found")
+	}
+	conn, err := imageConnection(ctx, info, roots, dbID+"-rw", database, write)
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) {
+		if result.Database == "" && database != "postgres" && (pg.Code == "3D000" || pg.Code == "42501" || pg.Code == "55000") {
+			database = "postgres"
+			conn, err = imageConnection(ctx, info, roots, dbID+"-rw", database, write)
+		} else if pg.Code == "3D000" || pg.Code == "55000" {
+			return nil, httpx.NotFound("Logical database not found")
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	result.Database = database
+	var oid uint32
+	var started time.Time
+	if _, err = conn.Exec(ctx, `SET lock_timeout = '2s'; SET statement_timeout = '8s'`); err == nil {
+		err = conn.QueryRow(ctx, `SELECT oid, pg_postmaster_start_time(),
+			ARRAY(SELECT datname::text FROM pg_database WHERE NOT datistemplate ORDER BY datname LIMIT 1001)
+			FROM pg_database WHERE datname = current_database() AND datname::text = $1 AND NOT datistemplate`,
+			database).Scan(&oid, &started, &result.Databases)
+	}
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		err = httpx.NotFound("Logical database not found")
+	case err == nil && len(result.Databases) > 1000:
+		err = conflict("There are too many logical databases to list")
+	case err == nil && s.actionDB != nil:
+		session.store = s.actionDB.C("dbaas_extension_refusals")
+		session.key = fmt.Sprintf("%s/%s/%s/%d/%s", s.serviceID, projectID, dbID, oid, info.Username)
+		_, err = session.store.Get(ctx, session.key, &session.refused)
+		if !started.Equal(session.refused.Started) {
+			session.refused.Started, session.refused.Names = started, nil
+		}
+	}
+	if err != nil {
+		conn.Close(ctx)
+		return nil, err
+	}
+	return conn, nil
+}
+
+func (session *extensionSession) change(ctx context.Context, conn *pgx.Conn, name string, enable bool, dependencies []string) error {
+	result := session.result
+	byName := make(map[string]Extension, len(result.Extensions))
+	for _, e := range result.Extensions {
+		byName[e.Name] = e
+	}
+	target, ok := byName[name]
+	if !ok {
+		return httpx.NotFound("Extension not found in this database")
+	}
+	if enable {
+		for _, dep := range target.Missing {
+			if !slices.Contains(dependencies, dep) {
+				return conflict("Enable the required extension " + printable(dep) + " first, or select it as a dependency")
+			}
+		}
+		if len(dependencies) != len(target.Missing) {
+			return conflict("The dependencies do not match. Refresh and try again")
+		}
+	}
+	// Use the catalog's order, not the request's. A failed install also
+	// rolls back any explicitly approved prerequisites of this request.
+	order := []string{name}
+	if enable {
+		order = append(slices.Clone(target.Missing), name)
+	}
+	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		// The image check clears the search path. Restore the PostgreSQL
+		// default only for DDL, never for reading the catalog.
+		if _, err := tx.Exec(ctx, `SET LOCAL search_path = "$user", public`); err != nil {
+			return err
+		}
+		for _, n := range order {
+			e, ok := byName[n]
+			if !ok || strings.ContainsRune(n, 0) {
+				return conflict("Required extension not found in this database")
+			}
+			if e.Unavailable != "" {
+				return conflict(printable(n) + ": " + e.Unavailable)
+			}
+			id := pgx.Identifier{n}.Sanitize()
+			stmt := "DROP EXTENSION " + id + " RESTRICT"
+			if enable {
+				stmt = "CREATE EXTENSION IF NOT EXISTS " + id
+			}
+			if _, err := tx.Exec(ctx, stmt); err != nil {
+				return session.refusal(ctx, n, err)
+			}
+		}
+		return nil
+	})
+}
+
+func (session *extensionSession) refusal(ctx context.Context, name string, err error) error {
+	var pg *pgconn.PgError
+	if !errors.As(err, &pg) {
+		return err
+	}
+	switch pg.Code {
+	case "55000":
+		if session.store != nil {
+			session.refused.Names = append(session.refused.Names, name)
+			if err := session.store.Upsert(ctx, session.key, session.refused); err != nil {
+				return err
+			}
+		}
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, printable(name)+": Not available yet.").
+			WithDetails(map[string]string{"reason": "extension_unavailable", "name": name})
+	case "55P03", "57014":
+		return conflict("PostgreSQL timed out. Wait for other work to finish, then try again")
+	case "2BP01":
+		lines := strings.SplitN(pg.Detail, "\n", maxNamed+1)
+		if len(lines) > maxNamed {
+			lines[maxNamed] = "and more"
+		}
+		for i, line := range lines {
+			lines[i] = printable(line)
+		}
+		return conflict(printable(pg.Message) + ": " + strings.Join(lines, "; "))
+	}
+	return conflict("PostgreSQL: " + printable(pg.Message))
+}

@@ -71,6 +71,11 @@ func hasOldSystemImage(app map[string]any, providerChart string) bool {
 
 // UpdateSystemImage serves UPDATE_SYSTEM_IMAGE.
 func (s *Service) UpdateSystemImage(ctx context.Context, projectID, dbID string) error {
+	release, err := s.imageChange(ctx, dbID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, dbID)
 	if err != nil {
 		return err
@@ -158,11 +163,7 @@ func (s *Service) systemImageChart(ctx context.Context, app map[string]any, dbID
 	return chart, nil
 }
 
-// checkSystemImage looks into the database, and refuses when something in it is stored in a way the new image
-// changes, or when it cannot tell. The password goes into the connection and nowhere else.
-func (s *Service) checkSystemImage(ctx context.Context, projectID, dbID, version string) (time.Time, error) {
-	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
-	defer cancel()
+func (s *Service) imageAccess(ctx context.Context, projectID, dbID string) (ConnInfo, *x509.CertPool, error) {
 	conn, err := s.ConnectionInfo(ctx, projectID, dbID)
 	roots := x509.NewCertPool()
 	if err == nil {
@@ -172,6 +173,15 @@ func (s *Service) checkSystemImage(ctx context.Context, projectID, dbID, version
 			err = errors.New("the secret with the database's CA has no certificate")
 		}
 	}
+	return conn, roots, err
+}
+
+// checkSystemImage looks into the database, and refuses when something in it is stored in a way the new image
+// changes, or when it cannot tell. The password goes into the connection and nowhere else.
+func (s *Service) checkSystemImage(ctx context.Context, projectID, dbID, version string) (time.Time, error) {
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	conn, roots, err := s.imageAccess(ctx, projectID, dbID)
 	var found []string
 	var at time.Time
 	if err == nil {
@@ -282,21 +292,28 @@ func (s *Service) systemImageUpdates(ctx context.Context, app map[string]any) (b
 
 var errOtherMajor = errors.New("the server runs another major version than the database asks for")
 
+func imageConnection(ctx context.Context, info ConnInfo, roots *x509.CertPool, serverName, database string, write bool) (*pgx.Conn, error) {
+	cfg, err := pgx.ParseConfig("host=database port=5432 user=postgres dbname=postgres sslmode=require connect_timeout=5")
+	if err != nil {
+		return nil, err
+	}
+	cfg.Host, cfg.Port, cfg.User, cfg.Password, cfg.Database = info.Host, uint16(info.Port), info.Username, info.Password, database
+	cfg.TLSConfig = &tls.Config{RootCAs: roots, ServerName: serverName, MinVersion: tls.VersionTLS12}
+	cfg.Fallbacks, cfg.ValidateConnect, cfg.SSLNegotiation, cfg.SSLCertMode, cfg.RequireAuth = nil, nil, "postgres", "disable", ""
+	cfg.MaxProtocolMessageBodyLen = 1 << 20
+	cfg.RuntimeParams = map[string]string{"application_name": "proxcloud", "search_path": "", "standard_conforming_strings": "on",
+		"default_transaction_read_only": "on", "statement_timeout": "25s", "jit": "off"} // compiling takes ten times as long as the query
+	if write {
+		cfg.RuntimeParams["default_transaction_read_only"] = "off"
+	}
+	return pgx.ConnectConfig(ctx, cfg)
+}
+
 // pgTextOrder is the textOrderCheck of a live server. The server is the customer's: its certificate is verified, its
 // answers are bounded, and nothing of the portal's own environment (PG* variables) reaches it.
 func pgTextOrder(ctx context.Context, info ConnInfo, roots *x509.CertPool, serverName, version string) (found []string, at time.Time, err error) {
 	query := func(database, sql string, row func(pgx.Rows) error, args ...any) error {
-		cfg, err := pgx.ParseConfig("host=database port=5432 user=postgres dbname=postgres sslmode=require connect_timeout=5")
-		if err != nil {
-			return err
-		}
-		cfg.Host, cfg.Port, cfg.User, cfg.Password, cfg.Database = info.Host, uint16(info.Port), info.Username, info.Password, database
-		cfg.TLSConfig = &tls.Config{RootCAs: roots, ServerName: serverName, MinVersion: tls.VersionTLS12}
-		cfg.Fallbacks, cfg.ValidateConnect, cfg.SSLNegotiation, cfg.SSLCertMode, cfg.RequireAuth = nil, nil, "postgres", "disable", ""
-		cfg.MaxProtocolMessageBodyLen = 1 << 20
-		cfg.RuntimeParams = map[string]string{"application_name": "proxcloud", "search_path": "", "standard_conforming_strings": "on",
-			"default_transaction_read_only": "on", "statement_timeout": "25s", "jit": "off"} // compiling takes ten times as long as the query
-		conn, err := pgx.ConnectConfig(ctx, cfg)
+		conn, err := imageConnection(ctx, info, roots, serverName, database, false)
 		if err != nil {
 			return err
 		}

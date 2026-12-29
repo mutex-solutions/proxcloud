@@ -4026,6 +4026,7 @@
   },
   "/api/v1/project/{id}/cloud/{resourceId}/action": {
    "post": {
+    "description": "For PostgreSQL, LIST_EXTENSIONS takes an optional data.database. ENABLE_EXTENSION and DISABLE_EXTENSION require data.database and data.name. To also enable missing prerequisites, list their exact names in data.dependencies. Disable uses RESTRICT. Each returns result.database, result.databases and result.extensions. See docs/api.md (API level 4).",
     "operationId": "postProjectByIdCloudByResourceIdAction",
     "parameters": [
      {

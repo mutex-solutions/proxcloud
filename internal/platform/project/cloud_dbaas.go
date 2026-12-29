@@ -187,6 +187,7 @@ func (h *Handler) dbaasDelete(ctx context.Context, es *externalservice.ExternalS
 //   - MANAGE_ACCESS {databases,users,roles?,expected?} → declarative logical databases / users (new
 //     passwords returned once)
 //   - RESET_USER_PASSWORD {username} → rotates a customer-created user's password, returned once
+//   - LIST_EXTENSIONS / ENABLE_EXTENSION / DISABLE_EXTENSION → one logical PostgreSQL database
 //   - GET_LOGS {lines?}        → tail of every pod's engine log
 //   - SET_PARAMETERS {parameters} → whole desired runtime-settings set (allowlisted)
 //   - SET_READ_ENDPOINT {enabled} → second, read-only endpoint
@@ -234,7 +235,8 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 	}
 
 	switch action {
-	case "RESIZE", "RESIZE_STORAGE", "SCALE_REPLICAS", "RESTART", "RESET_PASSWORD", "UPGRADE", "UPDATE_SYSTEM_IMAGE", "SET_SSO", "SET_CUSTOM_DOMAIN", "SET_AUTOSCALE", "MANAGE_ACCESS", "SET_INDEX_POLICIES", "SET_READ_ENDPOINT", "SET_PARAMETERS", "REBUILD_INSTANCE":
+	case "RESIZE", "RESIZE_STORAGE", "SCALE_REPLICAS", "RESTART", "RESET_PASSWORD", "UPGRADE", "UPDATE_SYSTEM_IMAGE", "SET_SSO", "SET_CUSTOM_DOMAIN", "SET_AUTOSCALE", "MANAGE_ACCESS", "SET_INDEX_POLICIES", "SET_READ_ENDPOINT", "SET_PARAMETERS", "REBUILD_INSTANCE",
+		"LIST_EXTENSIONS", "ENABLE_EXTENSION", "DISABLE_EXTENSION":
 		if msg := dbaas.ActionRefusal(engine, action); msg != "" {
 			h.fail(w, httpx.BadRequest(msg))
 			return true
@@ -591,6 +593,15 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			return true
 		}
 		httpx.OK(w, map[string]any{"result": "UPDATING", "credentials": created, "backupStarted": backedUp})
+		return true
+
+	case "LIST_EXTENSIONS", "ENABLE_EXTENSION", "DISABLE_EXTENSION":
+		result, err := ds.Extensions(r.Context(), proj.ID, cr.ExternalID, action, data)
+		if err != nil {
+			h.fail(w, err)
+			return true
+		}
+		httpx.OK(w, map[string]any{"result": result})
 		return true
 
 	case "GET_LOGS":
