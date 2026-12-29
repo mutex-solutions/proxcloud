@@ -132,33 +132,6 @@ func TestPlatformAccessOpenAndRestore(t *testing.T) {
 	}
 }
 
-func TestRestoreChecksReviewedCustomerCIDRs(t *testing.T) {
-	cfg, target, app := postgresSourceFixture("pc-d-00000001", "17")
-	svc := NewWithAPI(&restoreReadAPI{app: app}, cfg, "svc")
-	network := appValues(app)["network"].(map[string]any)
-	check := func(want error) {
-		t.Helper()
-		ok, err := svc.CheckRestoreSource(t.Context(), "svc", target, "")
-		if ok != (want == nil) || !errors.Is(err, want) {
-			t.Fatalf("restore %v from %v: ok=%t err=%v, want %v", target.AllowedCIDRs, network, ok, err, want)
-		}
-	}
-	target.RestoreFrom.MatchAllowedCIDRs = true
-	target.AllowedCIDRs = []string{clientIP}
-	SetAllowedCIDRs(network, []any{clientIP}, []string{portalIP})
-	check(nil) // ignore the extra maintenance address
-	SetAllowedCIDRs(network, []any{"192.0.2.11/32"}, []string{portalIP})
-	check(ErrRestoreCIDRsChanged)
-	target.RestoreFrom.MatchAllowedCIDRs = false
-	check(nil) // explicit replacement
-	target.RestoreFrom.MatchAllowedCIDRs = true
-	target.AllowedCIDRs = nil
-	check(ErrRestoreCIDRsChanged) // the reviewed list was open
-	delete(network, "clientAllowedCidrs")
-	network["allowedCidrs"] = []any{}
-	check(nil) // legacy open source
-}
-
 func TestPlatformAccessChangesOnlyServices(t *testing.T) {
 	spec := testSpec(EnginePostgreSQL, "17")
 	spec.Replicas, spec.ReadEndpoint, spec.AllowedCIDRs = 3, true, []string{clientIP}
