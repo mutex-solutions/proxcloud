@@ -220,6 +220,40 @@ func (g *sgRig) list() []sgListedRule {
 	return env.Data.Result
 }
 
+// Even with the cached row stuck at its original value, each write returns the firewall's new
+// rule ids. They can be used for the very next edit or delete.
+func TestSecurityGroupRuleAnswersWithoutCacheWrite(t *testing.T) {
+	f := &sgPVE{}
+	g, db := newSGRigOn(t, f.service(t))
+	if _, err := db.Pool.Exec(context.Background(), `ALTER TABLE "cloudResource" ADD CONSTRAINT no_write CHECK (false) NOT VALID`); err != nil {
+		t.Fatal(err)
+	}
+	write := func(action, data string) []sgListedRule {
+		t.Helper()
+		code, body := g.act(action, data)
+		var env struct {
+			Data struct {
+				Result struct{ Rules []sgListedRule }
+			}
+		}
+		if err := json.Unmarshal([]byte(body), &env); err != nil || code != http.StatusOK || env.Data.Result.Rules == nil {
+			t.Fatalf("%s: %d %s %v", action, code, body, err)
+		}
+		return env.Data.Result.Rules
+	}
+	added := write("ADD_RULE", `{"protocol":"tcp","portRangeMin":80}`)
+	if len(added) != 1 || added[0].PortRange != "80" || len(g.list()) != 0 {
+		t.Fatalf("expected the added rule only in the write response, got %+v", added)
+	}
+	edited := write("UPDATE_RULE", `{"ruleId":"`+added[0].ID+`","protocol":"tcp","portRangeMin":443}`)
+	if len(edited) != 1 || edited[0].PortRange != "443" {
+		t.Fatalf("edited rules: %+v", edited)
+	}
+	if left := write("DELETE_RULE", `{"ruleId":"`+edited[0].ID+`"}`); len(left) != 0 {
+		t.Fatalf("rules after delete: %+v", left)
+	}
+}
+
 // D5 and the validation: a rule the provider cannot store as asked is refused with a 400 that names what is wrong,
 // and never reaches Proxmox. Before, the keys were dropped and a wider rule stored (a DROP as an ALLOW, a remote
 // group as "anywhere", a port given as text as every port).

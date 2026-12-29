@@ -684,6 +684,7 @@ func (r *rustfsBackend) CreateBucket(ctx context.Context, o CreateBucketOpts) (m
 		return nil, err
 	}
 	d := bucketData(BackendRustFS, o.Name, 0, 0)
+	d["objectLockEnabled"] = o.ObjectLockEnabled
 	if quota > 0 {
 		d["quotaBytes"] = quota
 	}
@@ -844,7 +845,9 @@ func (r *rustfsBackend) GetBucket(ctx context.Context, name string) (map[string]
 	if err != nil {
 		return nil, err
 	}
-	return r.data(name, r.usage(ctx), quota), nil
+	d := r.data(name, r.usage(ctx), quota)
+	r.stampObjectLock(ctx, name, d)
+	return d, nil
 }
 
 // ListBuckets is the sync/billing read. A bucket whose quota cannot be read still lists, with its usage flagged

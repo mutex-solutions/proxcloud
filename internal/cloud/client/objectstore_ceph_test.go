@@ -203,6 +203,40 @@ func TestCephListBucketsStats(t *testing.T) {
 	}
 }
 
+func TestBucketObjectLockReadback(t *testing.T) {
+	for _, tt := range []struct {
+		status int
+		xml    string
+		want   any
+	}{
+		{200, `<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled></ObjectLockConfiguration>`, true},
+		{404, `<Error><Code>ObjectLockConfigurationNotFoundError</Code></Error>`, false},
+		{403, `<Error><Code>AccessDenied</Code></Error>`, nil},
+	} {
+		admin := (&mockRGW{}).handler(t)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Has("object-lock") {
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.xml))
+				return
+			}
+			admin.ServeHTTP(w, r)
+		}))
+		cc := newTestCeph(t, srv.URL, true)
+		b, err := cc.GetBucket(context.Background(), "b1")
+		srv.Close()
+		if err != nil || b["objectLockEnabled"] != tt.want {
+			t.Fatalf("object lock on %d: %v, %v", tt.status, b, err)
+		}
+		usage := map[string]any{}
+		KeepLastUsage(b, usage)
+		if usage["objectLockEnabled"] != tt.want {
+			t.Fatalf("object lock after usage sync: %v", usage)
+		}
+	}
+}
+
 func TestCephGetBucket(t *testing.T) {
 	m := &mockRGW{}
 	srv := httptest.NewServer(m.handler(t))
@@ -337,7 +371,7 @@ func TestCephCreateBucket(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateBucket: %v", err)
 	}
-	if data["bucketName"] != "b1" || data["sizeInBytes"].(int64) != 0 {
+	if data["bucketName"] != "b1" || data["sizeInBytes"].(int64) != 0 || data["objectLockEnabled"] != false {
 		t.Fatalf("fresh bucket data = %v", data)
 	}
 	if data["storageBackend"] != BackendCephS3 {

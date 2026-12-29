@@ -334,13 +334,15 @@ func (h *Handler) cloudGet(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, httpx.NotFound("Resource not found"))
 		return
 	}
+	var networkIDs, securityGroupIDs any = "unavailable", "unavailable"
 	// Best-effort live refresh — never fail the read if the cloud is unreachable.
 	if es, eerr := h.esSvc.Get(r.Context(), cr.ServiceID); eerr == nil && es != nil {
 		reconciled := false // a list's read-through ran for the row: it is read again below
 		switch {
 		case es.IsProxmox() && cr.Type == cloud.TypeServer:
 			if ps, perr := h.pveFor(es); perr == nil {
-				h.pveRefreshServerRow(r.Context(), ps, proj, cr)
+				vm := h.pveRefreshServerRow(r.Context(), ps, proj, cr)
+				networkIDs, securityGroupIDs = ps.ReadServerAttachments(r.Context(), cr, vm)
 			}
 		case es.IsObjectStore() && cr.Type == cloud.TypeBucket:
 			if cc, ok := h.tryTenantClient(r.Context(), proj, cr.ServiceID); ok {
@@ -373,6 +375,18 @@ func (h *Handler) cloudGet(w http.ResponseWriter, r *http.Request) {
 	h.attachPricePlan(r.Context(), proj, cr)
 	h.stampServerEgress(r.Context(), proj.ID, []*cloud.CloudResource{cr})
 	cr.ShowDatabaseDisk(time.Now())
+	// Attachments belong only to this reply, after the ordinary refresh has finished writing.
+	if cr.Type == cloud.TypeServer {
+		if cr.Data == nil {
+			cr.Data = map[string]any{}
+		}
+		server, _ := cr.Data["server"].(map[string]any)
+		if server == nil {
+			server = map[string]any{}
+			cr.Data["server"] = server
+		}
+		server["networkIds"], server["securityGroupIds"] = networkIDs, securityGroupIDs
+	}
 	httpx.OK(w, *cr)
 }
 

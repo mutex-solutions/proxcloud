@@ -297,6 +297,32 @@ func (b *cephBackend) GetBucketSettings(ctx context.Context, bucket string) (*Bu
 	return s, nil
 }
 
+func (b *cephBackend) objectLock(ctx context.Context, bucket string) (*ObjectLockSettings, error) {
+	ol, err := b.s3.GetObjectLockConfiguration(ctx, &s3.GetObjectLockConfigurationInput{Bucket: &bucket})
+	if err != nil || ol.ObjectLockConfiguration == nil {
+		return nil, err
+	}
+	l := &ObjectLockSettings{Enabled: ol.ObjectLockConfiguration.ObjectLockEnabled == s3types.ObjectLockEnabledEnabled}
+	if r := ol.ObjectLockConfiguration.Rule; r != nil && r.DefaultRetention != nil {
+		l.Mode = string(r.DefaultRetention.Mode)
+		l.Days = awsv2.ToInt32(r.DefaultRetention.Days)
+	}
+	return l, nil
+}
+
+// stampObjectLock runs after the ownership check, with the project's S3 client. An unavailable
+// configuration (including an access error) says nothing about whether the bucket is locked.
+func (b *cephBackend) stampObjectLock(ctx context.Context, bucket string, data map[string]any) {
+	if b.s3 == nil {
+		return
+	}
+	if lock, err := b.objectLock(ctx, bucket); lock != nil {
+		data["objectLockEnabled"] = lock.Enabled
+	} else if notFound(err, "ObjectLockConfigurationNotFound", "NoSuchObjectLockConfiguration") {
+		data["objectLockEnabled"] = false
+	}
+}
+
 // s3Settings reads the part of the panel plain S3 answers, shared by every backend.
 func (b *cephBackend) s3Settings(ctx context.Context, bucket string) (*BucketSettings, error) {
 	if err := b.needS3(); err != nil {
@@ -307,14 +333,9 @@ func (b *cephBackend) s3Settings(ctx context.Context, bucket string) (*BucketSet
 	if v, err := b.s3.GetBucketVersioning(ctx, &s3.GetBucketVersioningInput{Bucket: &bucket}); err == nil && v.Status != "" {
 		s.Versioning = string(v.Status)
 	}
-	if ol, err := b.s3.GetObjectLockConfiguration(ctx, &s3.GetObjectLockConfigurationInput{Bucket: &bucket}); err == nil && ol.ObjectLockConfiguration != nil {
-		l := &ObjectLockSettings{Enabled: ol.ObjectLockConfiguration.ObjectLockEnabled == s3types.ObjectLockEnabledEnabled}
-		if r := ol.ObjectLockConfiguration.Rule; r != nil && r.DefaultRetention != nil {
-			l.Mode = string(r.DefaultRetention.Mode)
-			l.Days = awsv2.ToInt32(r.DefaultRetention.Days)
-		}
-		s.ObjectLock = l
-	} else if err != nil && !notFound(err, "ObjectLockConfigurationNotFound", "NoSuchObjectLockConfiguration", "InvalidRequest") {
+	if lock, err := b.objectLock(ctx, bucket); err == nil {
+		s.ObjectLock = lock
+	} else if !notFound(err, "ObjectLockConfigurationNotFound", "NoSuchObjectLockConfiguration", "InvalidRequest") {
 		return nil, err
 	}
 	if lc, err := b.s3.GetBucketLifecycleConfiguration(ctx, &s3.GetBucketLifecycleConfigurationInput{Bucket: &bucket}); err == nil {

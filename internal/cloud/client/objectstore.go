@@ -11,7 +11,7 @@ import (
 )
 
 // objectstore.go = what every object-store backend implements. A bucket's externalId == the bucket name.
-// Bucket data = {bucketName, objectCount, sizeInGb, sizeInBytes, quotaBytes?, storageBackend, pastUsage?, usageCountedAt?},
+// Bucket data = {bucketName, objectCount, sizeInGb, sizeInBytes, quotaBytes?, storageBackend, objectLockEnabled?, pastUsage?, usageCountedAt?},
 // KeepLastUsage resolves usageUnknown, quotaUnknown and usageIfOlder against the previous row.
 
 // objectBackend is the bucket surface. cephBackend talks to RGW; rustfsBackend reuses its plain-S3 data plane
@@ -132,6 +132,10 @@ const pastUsageKept = 96
 func KeepLastUsage(old, fresh map[string]any) { keepLastUsage(old, fresh, time.Now().UTC()) }
 
 func keepLastUsage(old, fresh map[string]any, now time.Time) {
+	// The usage sync has no project S3 client. Keep the creation setting until a detail read says otherwise.
+	if locked, ok := old["objectLockEnabled"].(bool); ok && fresh["objectLockEnabled"] == nil {
+		fresh["objectLockEnabled"] = locked
+	}
 	keepUnknownUsage(old, fresh)
 	past, _ := old["pastUsage"].([]any)
 	changed := slices.ContainsFunc(usageKeys, func(k string) bool { return usageNumber(old[k]) != usageNumber(fresh[k]) })
