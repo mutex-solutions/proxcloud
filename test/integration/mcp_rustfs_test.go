@@ -300,7 +300,7 @@ func TestMCPManagedObjectStorage(t *testing.T) {
 		if err != nil || es == nil {
 			t.Fatal("read fixture object-store configuration")
 		}
-		cc, err := es.ObjectClient(ctx, region, "pc-p1", "fixture-tenant", "pc-p1")
+		cc, err := es.ObjectClient(ctx, region, "pc-p1", "fixture-tenant", "pc-p1", db)
 		if err != nil {
 			t.Fatal("create fixture object-store client")
 		}

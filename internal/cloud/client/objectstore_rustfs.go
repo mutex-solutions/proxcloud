@@ -41,14 +41,22 @@ import (
 )
 
 // rustfsPolicyMu serialises read-modify-write of canned policies.
-// ponytail: one API process only; a pgdoc advisory lock per project if several replicas race on bucket create.
+// A bucket create can edit other projects' policies. The inner lock is per admin endpoint, not per user.
 var rustfsPolicyMu sync.Mutex
 
 const rustfsAdminPath = "/rustfs/admin/v3"
 
 type rustfsBackend struct {
 	*cephBackend
-	adminS3 *s3.Client // root-keyed: bucket create/delete and teardown
+	policyLock func(context.Context, string) func()
+	adminS3    *s3.Client // root-keyed: bucket create/delete and teardown
+}
+
+func (r *rustfsBackend) lockPolicy(ctx context.Context) func() {
+	if r.policyLock == nil {
+		return func() {}
+	}
+	return r.policyLock(ctx, "rustfs-policy:"+r.adminURL)
 }
 
 // NewRustFS builds a *client.Client on RustFS. AdminURL is the private endpoint the API reaches the admin paths
@@ -69,6 +77,7 @@ func NewRustFS(_ context.Context, cfg ObjectStoreConfig) (*Client, error) {
 	b.bareUserGrants = true
 	return &Client{objectBackend: &rustfsBackend{
 		cephBackend: b,
+		policyLock:  cfg.PolicyLock,
 		adminS3: s3.New(s3.Options{
 			Region:                     b.region,
 			Credentials:                credentials.NewStaticCredentialsProvider(cfg.AdminAccessKey, cfg.AdminSecretKey, ""),
@@ -412,6 +421,7 @@ func (r *rustfsBackend) EnsureProjectUser(ctx context.Context, _ string) (string
 	}
 	rustfsPolicyMu.Lock()
 	defer rustfsPolicyMu.Unlock()
+	defer r.lockPolicy(ctx)()
 	names, err := r.projectBuckets(ctx)
 	if err != nil {
 		return "", "", err
@@ -637,6 +647,7 @@ func (r *rustfsBackend) CreateBucket(ctx context.Context, o CreateBucketOpts) (m
 	}
 	rustfsPolicyMu.Lock()
 	defer rustfsPolicyMu.Unlock()
+	defer r.lockPolicy(ctx)()
 	names, err := r.projectBuckets(ctx)
 	if err != nil {
 		return nil, err
@@ -922,6 +933,7 @@ func (r *rustfsBackend) forceDelete(ctx context.Context, bucket string) error {
 func (r *rustfsBackend) dropFromPolicy(ctx context.Context, bucket string) error {
 	rustfsPolicyMu.Lock()
 	defer rustfsPolicyMu.Unlock()
+	defer r.lockPolicy(ctx)()
 	names, err := r.projectBuckets(ctx)
 	if err != nil {
 		return err
@@ -1018,6 +1030,7 @@ func (r *rustfsBackend) SetBucketQuota(ctx context.Context, bucket string, maxSi
 	}
 	rustfsPolicyMu.Lock()
 	defer rustfsPolicyMu.Unlock()
+	defer r.lockPolicy(ctx)()
 	names, err := r.projectBuckets(ctx)
 	if err != nil {
 		return err

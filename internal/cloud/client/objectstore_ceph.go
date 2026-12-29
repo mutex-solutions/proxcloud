@@ -76,6 +76,8 @@ type ObjectStoreConfig struct {
 	// CABundle is an optional PEM certificate bundle the endpoints' TLS certificates are verified against instead of
 	// the system roots: a store whose certificate is not from a public CA. Empty = the system roots.
 	CABundle string
+	// PolicyLock coordinates RustFS policy writers across API replicas.
+	PolicyLock func(context.Context, string) func() `json:"-"`
 }
 
 // cephBackend holds the RGW S3 (project) + Admin Ops (admin) clients for one project scope.
