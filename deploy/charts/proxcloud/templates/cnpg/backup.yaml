@@ -1,0 +1,83 @@
+{{- $backup := .Values.cnpg.backup | default dict }}
+{{- if $backup.enabled }}
+{{- if not .Values.cnpg.enabled }}
+{{- fail "cnpg.backup.enabled requires cnpg.enabled" }}
+{{- end }}
+{{- $s3 := $backup.s3 }}
+{{- $name := include "proxcloud.cnpgClusterName" . }}
+{{- $retention := toString $backup.retentionDays }}
+{{- $schedule := trim $backup.schedule }}
+{{- if and $schedule (not (regexMatch `^\S+(\s+\S+){5}$` $schedule)) }}
+{{- fail "cnpg.backup.schedule must be a six-field CNPG cron expression with seconds first" }}
+{{- end }}
+{{- if not (regexMatch `^[1-9][0-9]*$` $retention) }}
+{{- fail "cnpg.backup.retentionDays must be a positive integer" }}
+{{- end }}
+{{- if not (regexMatch `^s3://[a-z0-9][a-z0-9.-]*(/[^?#[:space:]]*)?$` $s3.destinationPath) }}
+{{- fail "cnpg.backup.s3.destinationPath must be an s3://bucket or s3://bucket/prefix URI" }}
+{{- end }}
+{{- if and $s3.endpoint (not (regexMatch `^https?://[^/@?#[:space:]]+/?$` $s3.endpoint)) }}
+{{- fail "cnpg.backup.s3.endpoint must be an HTTP(S) endpoint without credentials, path or query" }}
+{{- end }}
+{{- if and $s3.caCertSecret (not (hasPrefix "https://" $s3.endpoint)) }}
+{{- fail "cnpg.backup.s3.caCertSecret requires HTTPS in cnpg.backup.s3.endpoint" }}
+{{- end }}
+{{- $creds := required "cnpg.backup.s3.credsSecret must name an existing Secret" (trim $s3.credsSecret) }}
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: {{ printf "%s-store" $name | quote }}
+  labels:
+    {{- include "proxcloud.labels" . | nindent 4 }}
+spec:
+  retentionPolicy: {{ printf "%sd" $retention | quote }}
+  configuration:
+    destinationPath: {{ $s3.destinationPath | quote }}
+    {{- with $s3.endpoint }}
+    endpointURL: {{ . | quote }}
+    {{- end }}
+    {{- with $s3.caCertSecret }}
+    endpointCA:
+      name: {{ . | quote }}
+      key: ca.crt
+    {{- end }}
+    s3Credentials:
+      accessKeyId:
+        name: {{ $creds | quote }}
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: {{ $creds | quote }}
+        key: ACCESS_SECRET_KEY
+    data:
+      compression: snappy
+      {{- if $s3.pathStyle }}
+      additionalCommandArgs: ["--addressing-style=path"]
+      restoreAdditionalCommandArgs: ["--addressing-style=path"]
+      {{- end }}
+    wal:
+      compression: snappy
+      {{- if $s3.pathStyle }}
+      archiveAdditionalCommandArgs: ["--addressing-style=path"]
+      restoreAdditionalCommandArgs: ["--addressing-style=path"]
+      {{- end }}
+{{- if $schedule }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: {{ printf "%s-schedule" $name | quote }}
+  labels:
+    {{- include "proxcloud.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  schedule: {{ $schedule | quote }}
+  cluster:
+    name: {{ $name | quote }}
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
+  immediate: true
+  backupOwnerReference: self
+{{- end }}
+{{- end }}

@@ -51,7 +51,7 @@ cnpg:
     dataDurability: required
     failoverQuorum: true
   parameters:
-    max_connections: "300"
+    max_connections: "300" # a restore of an older backup needs it too: docs/portal-database-backup.md
   affinity:
     enablePodAntiAffinity: true
     podAntiAffinityType: required

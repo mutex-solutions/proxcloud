@@ -44,6 +44,13 @@ spec:
   # no new connection meanwhile.
   smartShutdownTimeout: 5
   imageName: {{ .Values.cnpg.imageName | quote }}
+  {{- if (.Values.cnpg.backup | default dict).enabled }}
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: {{ printf "%s-store" (include "proxcloud.cnpgClusterName" .) | quote }}
+  {{- end }}
   bootstrap:
     initdb:
       database: {{ .Values.postgresql.auth.database | quote }}

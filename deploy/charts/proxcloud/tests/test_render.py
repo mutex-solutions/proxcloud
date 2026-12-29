@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 import yaml
@@ -72,6 +73,89 @@ class PortalChart(unittest.TestCase):
         leaf["ipAddresses"] = ["192.0.2.50", "2001:db8::1"]
         hosts = "api.csiGateway.extraHosts={192.0.2.50,old.example.test,2001:db8::1,gw.example.test}"
         self.assertEqual(list(yaml.safe_load_all(render(*base, "--set", hosts))), expected)
+
+    def test_cnpg_backup(self):
+        base = (*SECRETS, "--set", "cnpg.clusterName=portal-db")
+        docs = list(yaml.safe_load_all(render(*base, "--set",
+            "cnpg.backup.enabled=true,cnpg.backup.s3.destinationPath=s3://cnpg-backups/portal/site,"
+            "cnpg.backup.s3.endpoint=https://backup.example.test,cnpg.backup.s3.credsSecret=backup-writer,"
+            "cnpg.backup.s3.caCertSecret=backup-ca,cnpg.backup.s3.pathStyle=true,cnpg.backup.retentionDays=14",
+            "--set-string", "cnpg.backup.schedule=0 10 3 * * *")))
+        original = list(yaml.safe_load_all(render(*base)))
+        cluster, = (d for d in original if d["kind"] == "Cluster")
+        store, = (d for d in docs if d["kind"] == "ObjectStore")
+        schedule, = (d for d in docs if d["kind"] == "ScheduledBackup")
+        plugin = "barman-cloud.cloudnative-pg.io"
+        self.assertEqual(store["metadata"]["name"], "portal-db-store")
+        self.assertEqual(store["spec"], {"retentionPolicy": "14d", "configuration": {
+            "destinationPath": "s3://cnpg-backups/portal/site",
+            "endpointURL": "https://backup.example.test",
+            "endpointCA": {"name": "backup-ca", "key": "ca.crt"},
+            "s3Credentials": {
+                "accessKeyId": {"name": "backup-writer", "key": "ACCESS_KEY_ID"},
+                "secretAccessKey": {"name": "backup-writer", "key": "ACCESS_SECRET_KEY"},
+            },
+            "data": {"compression": "snappy", "additionalCommandArgs": ["--addressing-style=path"],
+                     "restoreAdditionalCommandArgs": ["--addressing-style=path"]},
+            "wal": {"compression": "snappy", "archiveAdditionalCommandArgs": ["--addressing-style=path"],
+                    "restoreAdditionalCommandArgs": ["--addressing-style=path"]},
+        }})
+        self.assertEqual(schedule["spec"], {
+            "schedule": "0 10 3 * * *", "cluster": {"name": "portal-db"}, "method": "plugin",
+            "pluginConfiguration": {"name": plugin}, "backupOwnerReference": "self", "immediate": True,
+        })
+        cluster["spec"]["plugins"] = [{"name": plugin, "isWALArchiver": True,
+                                       "parameters": {"barmanObjectName": "portal-db-store"}}]
+        # No generated S3 Secret, PostgreSQL image change, or other changes to the release.
+        self.assertEqual([d for d in docs if d["kind"] not in ("ObjectStore", "ScheduledBackup")], original)
+
+    def test_cnpg_backup_stage_wal_before_first_backup(self):
+        configs = (*SECRETS, "--set", "cnpg.backup.enabled=true,cnpg.backup.s3.credsSecret=backup-writer,"
+                   "cnpg.backup.s3.destinationPath=s3://cnpg-backups/portal")
+        docs = list(yaml.safe_load_all(render(*configs, "--set-string", "cnpg.backup.schedule=")))
+        self.assertNotIn("ScheduledBackup", {d["kind"] for d in docs})
+        store, = (d["spec"] for d in docs if d["kind"] == "ObjectStore")
+        self.assertEqual(store["retentionPolicy"], "30d")
+        self.assertNotIn("endpointURL", store["configuration"])
+        self.assertNotIn("endpointCA", store["configuration"])
+        self.assertEqual(store["configuration"]["data"], {"compression": "snappy"})
+        self.assertEqual(store["configuration"]["wal"], {"compression": "snappy"})
+        cluster, = (d["spec"] for d in docs if d["kind"] == "Cluster")
+        self.assertTrue(cluster["plugins"][0]["isWALArchiver"])
+        with_schedule = list(yaml.safe_load_all(render(*configs)))
+        schedule, = (d for d in with_schedule if d["kind"] == "ScheduledBackup")
+        self.assertEqual(schedule["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"], "1")
+        self.assertEqual(schedule["spec"]["schedule"], "0 0 2 * * *")
+        self.assertTrue(schedule["spec"]["immediate"])
+        self.assertEqual([d for d in with_schedule if d["kind"] != "ScheduledBackup"], docs)
+
+    def test_cnpg_backup_invalid_config(self):
+        configured = ("cnpg.backup.enabled=true,cnpg.backup.s3.destinationPath=s3://cnpg-backups/portal,"
+                      "cnpg.backup.s3.credsSecret=backup-writer")
+        for override, error in (
+            ("cnpg.enabled=false", "requires cnpg.enabled"),
+            ("cnpg.backup.s3.destinationPath=", "cnpg.backup.s3.destinationPath"),
+            ("cnpg.backup.s3.credsSecret=", "cnpg.backup.s3.credsSecret"),
+            ("cnpg.backup.s3.endpoint=https://key:secret@backup.example.test", "cnpg.backup.s3.endpoint"),
+            ("cnpg.backup.s3.caCertSecret=backup-ca,cnpg.backup.s3.endpoint=http://backup.example.test", "requires HTTPS"),
+            ("cnpg.backup.schedule=10 3 * * *", "six-field"),
+            ("cnpg.backup.retentionDays=0", "cnpg.backup.retentionDays"),
+        ):
+            with self.subTest(error=error):
+                result = subprocess.run(["helm", "template", "regression", str(CHART), *SECRETS,
+                                         "--set", configured + "," + override], capture_output=True,
+                                        text=True, timeout=120)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
+                self.assertNotIn("key:secret", result.stderr)
+
+    def test_restore_runbook_allows_the_connections_of_the_ha_preset(self):
+        # PostgreSQL pauses recovery for good when the WAL asks for more than the restored cluster allows.
+        runbook = (ROOT / "docs/portal-database-backup.md").read_text()
+        manifest, = (b for b in re.findall(r"(?ms)^   ```yaml\n(.*?)^   ```$", runbook) if "recovery:" in b)
+        restored, = (d["spec"] for d in yaml.safe_load_all(textwrap.dedent(manifest)) if d["kind"] == "Cluster")
+        preset = yaml.safe_load((CHART / "values-ha.yaml").read_text())["cnpg"]["parameters"]
+        self.assertGreaterEqual(int(restored["postgresql"]["parameters"]["max_connections"]), int(preset["max_connections"]))
 
     def test_legacy_renders(self):
         def values(text):

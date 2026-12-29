@@ -1,6 +1,6 @@
 # Backup and Recovery
 
-ProxCloud holds your billing truth — customers, balances, invoices, resource usage — so losing it is not an option. Get backups in place before you onboard real customers. This page spells out exactly what state exists, which parts are irreplaceable, and two workable ways to protect them.
+Back up the portal before onboarding customers. For the Helm chart's CloudNativePG database, use the [S3 base backup and WAL runbook](https://github.com/mutex-solutions/proxcloud/blob/main/docs/portal-database-backup.md). It covers point-in-time recovery into a separate cluster and SQL checks of the copy, not moving the portal to it. The options below cover Kubernetes resources and logical database dumps.
 
 ## What has to be protected
 
