@@ -281,8 +281,8 @@ func TestGroupDeleteOrderAndRefusals(t *testing.T) {
 		t.Errorf("the delete took the locks %v, want the provider's firewall lock once", g.locks)
 	}
 	g.locks = nil
-	if err := g.s.AttachSecurityGroup(ctx, "p1", "101", "gweb"); err != nil || !slices.Equal(g.locks, []string{"pve-firewall-svc"}) {
-		t.Errorf("attach: %v, locks %v, want the same lock", err, g.locks)
+	if err := g.s.AttachSecurityGroup(ctx, "p1", "101", "gweb"); err != nil || !slices.Equal(g.locks, []string{"pve-firewall-svc", "pve-server-groups-svc-101"}) {
+		t.Errorf("attach: %v, locks %v, want the same lock, then the server's own", err, g.locks)
 	}
 	// A lock that stays busy is "try again", and nothing is read or written.
 	g.s.FirewallLock = func(context.Context, string, time.Duration, time.Duration) (func(), bool, error) {
@@ -698,8 +698,12 @@ func TestEveryGroupWriterTakesTheFirewallLock(t *testing.T) {
 		if err := w.do(); err != nil {
 			t.Fatalf("%s: %v", w.name, err)
 		}
-		if !slices.Equal(g.locks, []string{"pve-firewall-svc"}) {
-			t.Errorf("%s took the locks %v, want the provider's firewall lock once", w.name, g.locks)
+		want := []string{"pve-firewall-svc"}
+		if w.name == "detach" {
+			want = append(want, "pve-server-groups-svc-101") // the server's own, which a restore holds
+		}
+		if !slices.Equal(g.locks, want) {
+			t.Errorf("%s took the locks %v, want %v", w.name, g.locks, want)
 		}
 	}
 }

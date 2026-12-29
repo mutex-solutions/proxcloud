@@ -466,7 +466,7 @@ func (s *Service) unsecureClusterWorkers(ctx context.Context, projectID, cluster
 		if err := s.C.SetVMFirewallOptions(ctx, vm.Node, vm.VMID, map[string]string{"enable": "0"}); err != nil {
 			return fmt.Errorf("pve worker firewall: VM %d (%s): %w", vm.VMID, vm.Name, err)
 		}
-		if err := s.dropGroupRefs(ctx, vm.Node, vm.VMID, func(g string) bool { return g == group }); err != nil {
+		if err := s.dropGroupRefs(ctx, vm.Node, vm.VMID, func(r FirewallRule) bool { return r.Action == group }); err != nil {
 			return fmt.Errorf("pve worker firewall: VM %d (%s): %w", vm.VMID, vm.Name, err)
 		}
 	}

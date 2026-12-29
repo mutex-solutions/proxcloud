@@ -57,6 +57,8 @@ type FirewallRule struct {
 
 	// Read only: a rule made in Proxmox may carry it, one made through the API never does.
 	Macro string `json:"macro,omitempty"`
+	// Iface is the network device a rule is limited to. Read only, but for a group rule that a restore puts back.
+	Iface string `json:"iface,omitempty"`
 	// ICMPType is Proxmox's name of an ICMP type (icmp.go). Read on every rule; written into a group's rule only
 	// (AddFirewallRule).
 	ICMPType string `json:"icmp-type,omitempty"`
@@ -190,6 +192,12 @@ func (c *Client) NodesWithoutNFTables(ctx context.Context) ([]string, error) {
 // found is one whatever else could not be read (a node or VM that cannot be asked must not keep a site that is off
 // looking enforcing).
 func (c *Client) FirewallNotEnforcing(ctx context.Context) (reason, warning string, err error) {
+	return c.firewallNotEnforcing(ctx, nil)
+}
+
+// firewallNotEnforcing is FirewallNotEnforcing with a repair (nil = none), which is asked about every VM that names a
+// missing group and answers whether that reference is gone now.
+func (c *Client) firewallNotEnforcing(ctx context.Context, repair func(ctx context.Context, vm ClusterResource, group string) bool) (reason, warning string, err error) {
 	var why []string
 	var failed error
 	on, err := c.DatacenterFirewallEnabled(ctx)
@@ -203,7 +211,7 @@ func (c *Client) FirewallNotEnforcing(ctx context.Context) (reason, warning stri
 	} else if len(legacy) > 0 {
 		why = append(why, "node "+strings.Join(legacy, ", ")+" runs the legacy iptables firewall (Node > Firewall > Options, nftables: 1), which does not isolate tenant networks")
 	}
-	frozen, skipped, err := c.missingFirewallRefs(ctx)
+	frozen, skipped, err := c.missingFirewallRefs(ctx, repair)
 	failed = cmp.Or(failed, err)
 	why = append(why, frozen...)
 	if len(why) == 0 && failed != nil {
@@ -220,7 +228,7 @@ func (c *Client) FirewallNotEnforcing(ctx context.Context) (reason, warning stri
 // on: what the others show is still an answer. A name missing from the first list is looked up once more in a list
 // read after the rules: a group made and attached, or a set made and named, while this reads is not gone (each list
 // is read again only when something is missing).
-func (c *Client) missingFirewallRefs(ctx context.Context) (frozen, skipped []string, failed error) {
+func (c *Client) missingFirewallRefs(ctx context.Context, repair func(ctx context.Context, vm ClusterResource, group string) bool) (frozen, skipped []string, failed error) {
 	groups, err := c.ListFirewallGroups(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -243,7 +251,10 @@ func (c *Client) missingFirewallRefs(ctx context.Context) (frozen, skipped []str
 	slices.SortFunc(vms, func(a, b ClusterResource) int {
 		return cmp.Or(cmp.Compare(a.Node, b.Node), cmp.Compare(a.VMID, b.VMID))
 	})
-	type missing struct{ node, name, line string }
+	type missing struct {
+		vm         ClusterResource
+		name, line string
+	}
 	var groupRefs, setRefs []missing
 	for _, vm := range vms {
 		if vm.Type != "qemu" || vm.NodeDown {
@@ -258,7 +269,7 @@ func (c *Client) missingFirewallRefs(ctx context.Context) (frozen, skipped []str
 		}
 		for _, r := range rules {
 			if r.Type == "group" && !heldGroup[r.Action] {
-				groupRefs = append(groupRefs, missing{vm.Node, r.Action, fmt.Sprintf("VM %d (%s) names the security group %s", vm.VMID, vm.Name, r.Action)})
+				groupRefs = append(groupRefs, missing{vm, r.Action, fmt.Sprintf("VM %d (%s) names the security group %s", vm.VMID, vm.Name, r.Action)})
 			}
 		}
 	}
@@ -272,13 +283,13 @@ func (c *Client) missingFirewallRefs(ctx context.Context) (frozen, skipped []str
 	var nodes []string
 	perNode := map[string][]string{}
 	for _, m := range groupRefs {
-		if heldGroup[m.name] {
+		if heldGroup[m.name] || repair != nil && repair(ctx, m.vm, m.name) {
 			continue
 		}
-		if perNode[m.node] == nil {
-			nodes = append(nodes, m.node)
+		if perNode[m.vm.Node] == nil {
+			nodes = append(nodes, m.vm.Node)
 		}
-		perNode[m.node] = append(perNode[m.node], m.line)
+		perNode[m.vm.Node] = append(perNode[m.vm.Node], m.line)
 	}
 	for _, n := range nodes {
 		frozen = append(frozen, "node "+n+" applies no firewall change at all, because a VM there names a security group the cluster does not hold (delete that rule or make the group again): "+strings.Join(perNode[n], ", "))
@@ -296,7 +307,7 @@ func (c *Client) missingFirewallRefs(ctx context.Context) (frozen, skipped []str
 			for _, ref := range []string{r.Source, r.Dest} {
 				name, isSet := strings.CutPrefix(ref, "+")
 				if name = strings.TrimPrefix(name, "dc/"); isSet && !heldSet[name] {
-					setRefs = append(setRefs, missing{"", name, fmt.Sprintf("rule %d of the security group %s names the IP set %s, which the cluster does not hold: Proxmox skips that rule", r.Pos, g.Group, name)})
+					setRefs = append(setRefs, missing{ClusterResource{}, name, fmt.Sprintf("rule %d of the security group %s names the IP set %s, which the cluster does not hold: Proxmox skips that rule", r.Pos, g.Group, name)})
 				}
 			}
 		}
@@ -331,6 +342,12 @@ func (c *Client) AddVMFirewallRule(ctx context.Context, node string, vmid int, r
 // AddVMGroupRule references a security group from the VM's rules.
 func (c *Client) AddVMGroupRule(ctx context.Context, node string, vmid int, group string) error {
 	form := formVals{"type": "group", "action": group, "enable": "1"}.values()
+	return c.post(ctx, vmFirewallPath(node, vmid)+"/rules", form, nil)
+}
+
+// putBackVMGroupRule writes a rule that references a security group as it was read, with all that Proxmox keeps of one.
+func (c *Client) putBackVMGroupRule(ctx context.Context, node string, vmid int, r FirewallRule) error {
+	form := formVals{"type": "group", "action": r.Action, "enable": itoa0(r.Enable), "iface": r.Iface, "comment": r.Comment}.values()
 	return c.post(ctx, vmFirewallPath(node, vmid)+"/rules", form, nil)
 }
 
