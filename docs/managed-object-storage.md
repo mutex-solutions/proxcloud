@@ -441,11 +441,12 @@ none.
   and apply. In `v0.16.0` this could not be undone.
 - **Upgrades with the store on**: the BOM moves the RustFS chart/image and the gateway chart like any other
   pinned chart; the store rolls in place, one deployment per store, its data claim kept (`helm.sh/resource-policy:
-  keep`). From gateway chart 0.3.3 to 0.4.0 no gateway pod is replaced: the two render the same. The BOMs from `0.19.0-rc.1` to `0.19.1` pin
+  keep`). From gateway chart 0.3.3 to 0.4.0 no gateway pod is replaced: the two render the same. The BOMs from `0.19.0-rc.1` to `0.19.0` pin
   0.5.1, which also retries AWS SDK reads. Even from 0.4.2, with the same image, the configuration change replaces
-  the two gateway pods one after the other. New requests can fail for some seconds. A pod of chart 0.3.3 or later finishes the transfers
+  the two gateway pods one after the other. The `0.19.1` BOM pins 0.5.2 with HAProxy 3.2.31, so from `0.19.0` the pods are
+  replaced once more. New requests can fail for some seconds. A pod of chart 0.3.3 or later finishes the transfers
   it holds for up to 295 seconds, one of an older chart for 30; what runs longer is cut, and the client repeats it.
-  From 0.18.x the stores keep running. From 0.17.x both [restart first](managed-services.md#what-stops-and-for-how-long)
+  From 0.18.x and 0.19.0 the stores keep running. From 0.17.x both [restart first](managed-services.md#what-stops-and-for-how-long)
   for their temporary files. An update of the portal alone replaces no pod.
   An upgrade never moves the certificates or re-creates the claims; a mode change is its own apply. A
   second-major RustFS on-disk change would need a step down path its release notes state; read them before moving

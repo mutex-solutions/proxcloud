@@ -223,7 +223,7 @@ func TestStoreTmpDirMoveInThePlan(t *testing.T) {
 		"first enable": func(*Installation) {},
 		"off":          func(in *Installation) { in.Spec.ObjectStore = nil },
 	}
-	for _, release := range []string{"0.16.1", "0.17.1", "0.18.0-rc.1", "0.18.0", "0.18.1"} {
+	for _, release := range []string{"0.16.1", "0.17.1", "0.18.0-rc.1", "0.18.0", "0.18.1", "0.19.0"} {
 		for name, record := range records {
 			in := storeRunInstallation(t)
 			record(in)
@@ -240,7 +240,7 @@ func TestStoreTmpDirMoveInThePlan(t *testing.T) {
 				}
 				continue
 			}
-			// All five gateways roll. Only the stores before 0.18.0-rc.1 need the temporary directory.
+			// All six gateways roll. Only the stores before 0.18.0-rc.1 need the temporary directory.
 			drain := "295 seconds"
 			if release == "0.16.1" {
 				drain = "30 seconds"
@@ -249,7 +249,7 @@ func TestStoreTmpDirMoveInThePlan(t *testing.T) {
 				t.Fatalf("from %s, %s: %+v", release, name, up.Effects)
 			}
 			what := up.Effects[e].What
-			if strings.HasPrefix(release, "0.18.") {
+			if strings.HasPrefix(release, "0.18.") || release == "0.19.0" {
 				if i >= 0 || !strings.HasPrefix(what, "The stores keep running.") {
 					t.Errorf("from %s, %s: unexpected store restart: %s", release, name, what)
 				}

@@ -4602,12 +4602,19 @@ restart in wave 2 as above. In either case, where object storage runs, wave 3 re
 New requests can fail for some seconds (1.8 to 17 seconds in earlier upgrades). The old pod has 295 seconds to finish its
 uploads and downloads after it stops taking new connections. The client must repeat any transfer still open then.
 
-**To 0.19.1 from 0.19.0 or either candidate, to 0.19.0 from either candidate, or to 0.19.0-rc.2 from 0.19.0-rc.1.** Upgrading the portal alone leaves the platform on its own charts.
+**To 0.19.1, with services gateway 0.5.2.** Upgrading the portal alone leaves the platform on its own charts. From 0.19.0 or
+either of its candidates, and with unchanged settings, the platform upgrade changes the release record and, where object
+storage runs, the gateway: wave 3 replaces its two pods one after the other, for the newer HAProxy alone. New requests can
+fail for some seconds (1.8 to 17 seconds in earlier upgrades). The old pod has 295 seconds to finish its uploads and
+downloads; the client must repeat any transfer still open then. Both stores, the container registry and the sandboxes keep
+running. From 0.17.x or 0.18.x the changes to 0.19.0 below apply too, and the gateway pods are replaced once, not twice.
+
+**To 0.19.0 from either candidate, or to 0.19.0-rc.2 from 0.19.0-rc.1.** Upgrading the portal alone leaves the platform on its own charts.
 With unchanged settings the platform upgrade changes only the release record. No platform service restarts.
 
 **To 0.19.0, 0.19.1 or either candidate from 0.17.x or 0.18.x.** These three chart changes apply only where the service runs:
 
-- **Object storage:** gateway 0.5.1 replaces both gateway pods one at a time, even from 0.18.1. New requests can fail
+- **Object storage:** gateway 0.5.1 (0.5.2 in 0.19.1) replaces both gateway pods one at a time, even from 0.18.1. New requests can fail
   for a few seconds. A pod has 295 seconds to finish open transfers. Retry any that are cut. From 0.17.x both stores
   also restart first, as above. From 0.18.x the stores stay up. The gateway now retries unanswered AWS SDK reads too.
 - **Container registry:** from 0.18.x, registry 0.2.0 replaces the single pod running Zot and the front. Retry pushes and pulls
@@ -4802,7 +4809,7 @@ lists every difference. The upgrade is allowed when every difference is one of t
 | platform cluster `platform` (chart `proxcloud-platform`) | chart | The Application moves to the new chart version. ArgoCD syncs what the new chart renders differently of provider RBAC, tenant AppProjects and the MetalLB pool. To 0.1.5 (the 0.17.0 BOM) it renders the same objects: the machines that answer for the load balancer addresses are named by a later run ([Which machines answer for the addresses](#which-machines-answer-for-the-addresses)). To 0.1.9 (the 0.18.0 BOM) it gives the Databases provider rights to delete pods, change or delete volume claims, create MariaDB connections and delete the operator object of a PostgreSQL or MariaDB database |
 | platform cluster `kamaji.image.pullPolicy` | chart | In wave 3, ArgoCD replaces the Kamaji controller pod once. With `IfNotPresent` it uses the pinned image on the node and contacts Docker Hub only if the image is missing. This change restarts no tenant API server, node, database or object store. When the Kamaji chart version changes too, the plan has only the `kamaji` row |
 | platform cluster `etcd.cpu` | chart | No component moves: from the BOM that first names a cluster chart whose control planes request CPU (that of 0.18.0) the customers' etcd requests it too, and its members are replaced for it ([Three members of etcd](#three-members-of-etcd)). A BOM that moves the chart of `kamaji-etcd` as well has only that row |
-| platform cluster `services-gateway` | chart | Only where a run has begun to install object storage. To 0.5.1 the gateway replaces its two pods one at a time ([what stops](#what-stops-and-for-how-long)). The address and certificate stay |
+| platform cluster `services-gateway` | chart | Only where a run has begun to install object storage. To 0.5.1 or 0.5.2 the gateway replaces its two pods one at a time ([what stops](#what-stops-and-for-how-long)). The address and certificate stay |
 | platform cluster `registry` | chart | Only where a run has begun to install the registry. To 0.2.0 its single pod restarts. Retry pushes and pulls once it is back. The volume stays |
 | `sandbox` on the platform or a separate cluster | chart | Only where sandboxes are built. From 0.2.7 to 0.3.0 the node setup, telemetry and template prepull pods restart. The proxy stays up |
 | platform cluster `objectstore.tmpDir` | chart | No component moves: from the BOM that first gives the two object stores a place for temporary files (that of 0.18.0) their pods have the variable `TMPDIR`, and both are replaced once for it ([The size of a large bucket](managed-object-storage.md#the-size-of-a-large-bucket)). In the plan only where a run has begun to install the stores, not where this apply is the first to ask for them |
@@ -5394,9 +5401,10 @@ by either candidate or upgraded to it can still apply settings with their own pi
 functions require `shared`.
 
 After the `v0.19.0` tag, `release/v0.19` keeps its BOM. A platform installed by `v0.19.0` or upgraded to it can
-still apply settings with its own pins. The branch moved to `0.19.1-dev` with the same pins.
+still apply settings with its own pins. The branch moved to `0.19.1-dev`, and then to services gateway 0.5.2.
 
-`v0.19.1` keeps those pins: with unchanged settings, upgrading from `0.19.0` changes only the release record.
+`v0.19.1` keeps all other pins. With unchanged settings, upgrading from `0.19.0` changes the release record and, where
+object storage runs, [the gateway](#what-stops-and-for-how-long).
 [Upgrade the portal first](releases/v0.19.1.md#upgrade), then confirm an installation upgrade with
 `upgrade <name> to 0.19.1`. The development BOM itself is not an upgrade target.
 

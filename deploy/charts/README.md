@@ -107,7 +107,7 @@ Published charts:
   equal; `test/policy` runs its policies through the API server's CEL. The platform BOM pinned 0.1.0 up to 0.12.0,
   0.2.1 in 0.13.0-rc.1, 0.2.2 from 0.13.0 to 0.14.2, 0.2.3 in 0.14.3, 0.2.4 in 0.15.0-rc.1 and 0.2.5 from
   0.15.0-rc.2 to 0.15.3 and 0.2.6 from 0.16.0-rc.1 to 0.16.1; those of 0.17.0-rc.1 to 0.18.1 pin 0.2.7.
-  The BOM of 0.19.0 pins 0.3.0. From 0.2.7 only the node setup, telemetry and template prepull pods roll.
+  The BOMs of 0.19.0 and 0.19.1 pin 0.3.0. From 0.2.7 only the node setup, telemetry and template prepull pods roll.
   [Running sandboxes keep their gVisor](../../docs/managed-sandbox.md#41-sandbox-proxy).
 
   0.2.0 adds what serverless functions need on that cluster, behind `functions.enabled` (default `false`):
@@ -471,7 +471,7 @@ For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump 
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
 the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.7.3`, Kubernetes `0.3.3`, platform
 `0.1.10`, sandbox `0.3.0`, services gateway `0.5.2` and registry `0.2.0`. The gateway and registry can now use an existing cert-manager
-Issuer or ClusterIssuer. Services gateway `0.5.2` takes HAProxy 3.2.31, which a client that stops reading cannot end; `0.5.1` retries the reads of the AWS SDKs too, which `0.4.2` left out; `0.4.2` retries an unanswered
+Issuer or ClusterIssuer. Services gateway `0.5.2` takes HAProxy 3.2.31; `0.5.1` retries the reads of the AWS SDKs too, which `0.4.2` left out; `0.4.2` retries an unanswered
 object read once; `0.4.1` takes a newer build of the HAProxy image, the same HAProxy 3.2.29; `0.4.0` can serve
 pages from buckets without cookies, off by default; `0.3.3` finishes the uploads and
 downloads it holds when a pod is replaced, for up to 295 seconds; `0.3.2` takes the chunked uploads of current AWS
@@ -496,10 +496,10 @@ Database `0.5.3` passes the path-style flag to the Barman base restore command. 
 `spec.configuration.data.restoreAdditionalCommandArgs` (present in plugin `v0.15.1`, absent in `v0.7.0`).
 The split installer packages the checkout's chart and registers that version for a new provider. It skips
 existing providers. The platform BOMs of `v0.19.0` and `v0.19.1` pin Kubernetes `0.3.3` (tenant clusters and a new
-`pc-sandbox`) and `0.2.1` (the platform cluster), database `0.7.3`, platform `0.1.10`, services gateway `0.5.1`, registry `0.2.0` and sandbox `0.3.0`
-by digest; that of 0.17.1 pins Kubernetes `0.2.1` for all three, database `0.6.2`, platform `0.1.5`, services gateway `0.3.3`, no registry and sandbox `0.2.7`.
+`pc-sandbox`) and `0.2.1` (the platform cluster), database `0.7.3`, platform `0.1.10`, registry `0.2.0` and sandbox `0.3.0`
+by digest, and services gateway `0.5.1` in `v0.19.0` and `0.5.2` in `v0.19.1`; that of 0.17.1 pins Kubernetes `0.2.1` for all three, database `0.6.2`, platform `0.1.5`, services gateway `0.3.3`, no registry and sandbox `0.2.7`.
 The BOM of `0.18.1` pins Kubernetes `0.3.2` for new tenant clusters and `pc-sandbox`, platform `0.1.9`, registry `0.1.0` and sandbox `0.2.7`.
-Only the services gateway pin changed from `0.18.0` to `0.18.1`, from `0.4.0` to `0.4.2`.
+Only the services gateway pin changed from `0.18.0` to `0.18.1`, from `0.4.0` to `0.4.2`, and it alone changes from `0.19.0` to `0.19.1`, from `0.5.1` to `0.5.2`.
 Chart versions are independent of the app's version. A published version is never replaced: a
 tag whose version is published with the same content is skipped, one whose version is
 published with other content fails its job. These are release operations, not commands

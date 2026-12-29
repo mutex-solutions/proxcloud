@@ -7,6 +7,164 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-29
+
+A security patch for `v0.19.0`, without a candidate. It fixes seven faults in access control and isolation, which are in
+every release from `v0.4.0` to `v0.19.0`. **The new portal alone does not finish every fix.** Read the
+[steps before the upgrade](docs/releases/v0.19.1.md#before-you-upgrade) and
+[after it](docs/releases/v0.19.1.md#after-the-upgrade).
+
+The app chart, installer pin, Compose default and platform BOM move to `0.19.1` / `v0.19.1`. The build keeps 56 previous
+BOMs, through `0.19.0`. From that version only the services gateway pin changes, from 0.5.1 to 0.5.2 with HAProxy 3.2.31.
+Upgrade the portal first, then the platform. With unchanged settings the platform upgrade replaces the two gateway pods
+one after the other where object storage runs, and restarts nothing else. Without object storage it only records the release.
+
+Six of the faults were reported in private. The [release notes](docs/releases/v0.19.1.md#thanks) and
+[SECURITY.md](SECURITY.md#thanks) name the reporters. The entries below describe the changes as they merged.
+
+### Upgrade notes
+
+- **The first services sync after the update repairs what is there.** Each reference it takes out is one `WARN` log line
+  with the VM and the group. No server restarts. The groups an earlier restore brought back and that still exist stay:
+  check the security groups of servers that were restored. Do not restart the API while a server restore runs; if it
+  happened, check that server's groups too.
+  With the job scheduler off, start the sync with `POST /api/v1/admin/job/external-service/sync`.
+
+- **Sign-in values of a managed Kubernetes cluster are checked.** The upgrade changes no cluster and restarts nothing:
+  a cluster with a value that the check refuses keeps it until its next `SET_OIDC`. An `http` issuer, a client id with
+  a space and an algorithm list with spaces are now refused with `400`.
+  The same holds for the `sso` values of a managed OpenSearch at its next `SET_SSO`.
+- **Known limit:** the cluster chart writes a prefix that ends with a colon, and so its default `oidc:`, as a YAML key and not
+  as an argument. Send both prefixes without a colon at the end, for example `oidc-` ([docs/managed-k8s.md](docs/managed-k8s.md)).
+
+- **The first provider sync after the upgrade changes the firewall rules of every project with a network.** Nothing
+  restarts, and connections that are open stay open. If servers use another service of the Proxmox node on their
+  gateway address, such as NTP, allow it before the upgrade: add an `IN ACCEPT` for the tenant range and that one port
+  to the firewall of each node, whose rules come before the datacenter's. The project's new rules go to the top of the
+  datacenter list, so a rule made by hand there that blocks DNS, DHCP or ping on a gateway stops working: move it to
+  the firewall of each node too. With several API replicas the rules are final once all of them run this version and one
+  provider sync has passed.
+  The job scheduler is off after a new installation: start the sync there with
+  `POST /api/v1/admin/job/external-service/sync`.
+
+- **Custom roles that manage project members.** A role with `project:manage_members` that holds less than a project
+  `OWNER` no longer gives, changes or removes the project role `OWNER`; it still adds and removes a project `MEMBER`. A
+  project `OWNER` and an `OWNER` or `ADMIN` of the organization do it as before. Roles given earlier stay as they are:
+  an organization with such a custom role should look through the owners of its projects once.
+
+- **Another identity provider means removing single sign-on and adding it again.** A saved provider of an organization
+  keeps its protocol, metadata URL, client ID and issuer (SAML: entity ID). Existing providers and linked accounts keep
+  working, and nothing restarts for them. After the new provider is added, people with an account sign in to it once
+  before it is linked. If an organization changed one of these fields earlier and does not know why, remove the provider
+  and add it again. The same goes for a provider that is missing from Keycloak at the time of the upgrade.
+
+- **Installer sites with `mode: split`: run `make upgrade` and then `make backup-key`.** The first lets the portal give each
+  project a backup key of its own, within 15 minutes and without a restart of a database. The second gives the old key,
+  which every database held, a new secret; it stops and changes nothing while a database still needs the old one. See
+  `docs/install.md`, "The key of the backup bucket".
+- **Database providers with an object store of your own:** a note on the provider's page now says when all databases hold one
+  backup key. On RustFS set `config.database.backup.adminApiUrl`, `secret.backupAdminAccessKey` and
+  `secret.backupAdminSecretKey`; the address has to be the store that `config.database.backup.endpoint` names. An address
+  without the two keys is refused. For Ceph RGW, AWS S3 and other stores nothing changes: offer databases there only to
+  projects that may see each other's backups.
+
+- **Every SAML provider of an organization checks signatures.** Within minutes of the upgrade the API turns the check on
+  for each one that has it off. Such a provider can have a certificate: earlier Keycloak versions, also the 26.6.2 that
+  the Helm chart ran before v0.16.1, left the check off when the metadata did not mark the certificate for signing. To
+  find them before the upgrade, open the SAML providers named `org-...` of the customer realm in Keycloak and look for
+  `Validate Signatures` off. Afterwards the API log names each one with its organization and alias:
+  `did not check signatures; the check is turned on`.
+  - A provider keeps working when its identity provider signs with a certificate Keycloak holds for it. When it does not
+    sign, or signs with another key, Keycloak refuses its sign-ins
+    (`Invalid signature in response from identity provider`). The organization turns signing on, publishes the
+    certificate in its metadata and saves the provider again, which reads the metadata again.
+  - A provider without a signing certificate is refused every sign-in, and the API log also says
+    `an organization's SAML provider has no signing certificate` every five minutes. A certificate for encryption only
+    counts as none. The organization publishes the certificate in its metadata and saves the provider again, or removes
+    the provider and adds it again, which also ends the sessions made through it.
+  - Where single sign-on is enforced, a break-glass owner does this.
+  - Sign-ins through a provider that had the check off were not checked for who signed them, and their accounts and
+    sessions stay. Review the members of those organizations.
+
+- **Object storage:** the platform upgrade from 0.19.0 replaces the two gateway pods one at a time. New requests can fail for a few seconds. Repeat any transfer still open when its pod stops after 295 seconds. The stores, the container registry and the sandboxes keep running. Updating the portal alone changes nothing: the gateway gets the fix with the platform upgrade.
+
+### Changed
+
+- **The build keeps the BOM of `0.19.0`** (#1538). Platforms installed by `v0.19.0` or upgraded to it can still apply
+  their settings without `bom_unsupported`. `deploy/platform/previous/0.19.0.yaml` matches the release byte for byte
+  (sha256 `05a1f6367d18604a1b0d161b5607d926c5f85f2b909ecd47d9253b9057209878`). The branch BOM and `PortalVersion`
+  move to `0.19.1-dev`.
+
+### Fixed
+
+- **A database or a user cannot have a name that YAML does not read as text** (`internal/cloud/dbaas/config.go`):
+  `true`, `false`, `yes`, `no`, `on`, `off`, `y`, `n` and `null` answer `400` for PostgreSQL, MariaDB and Valkey. The
+  operator refuses such a name, and with it every later change of the database.
+
+- **A project role taken away stays away** (`internal/platform/project/service.go`, `repo.go`). A change of the members
+  and a move to another organization read and write the locked project, and a rename or a status change no longer writes
+  the members it read earlier.
+- **A project membership is `OWNER` or `MEMBER`.** `POST /api/v1/project/{id}/members` and
+  `POST /api/v1/admin/projects/manage` store `MEMBER` when no role is given and answer `400` to any other name.
+
+- **Two changes of one identity provider at the same time.** They run one after the other. A save that another change
+  overtook answers `409` and changes nothing, and an operator's stop is no longer overwritten by a save in progress.
+
+- **Object storage**. A client that took a burst of a download and then stopped reading could end HAProxy 3.2.29, and with it all connections of that S3 gateway pod. That needs an answer in chunks, and RustFS gave none in our tests: with it we found no request that does this. The gateway now runs HAProxy 3.2.31 (services gateway chart 0.5.2, #1571).
+
+### Security
+
+- **A restored server keeps the security groups it had.** An archive holds the firewall file of its time, which could put
+  the server back into a group it had left or name a group that no longer exists. A node applies no firewall change while
+  a VM on it names a missing group. The portal now sets the server's groups to those it had when the restore began, less
+  any deleted since: while the restore runs, after it also when it failed, and before the server starts. A group rule keeps
+  its settings, so one that is switched off stays off. If the groups cannot be set, the server stays stopped and the
+  answer is `409`. Adding or removing a group of a server answers `409` while it is being restored
+  (`internal/cloud/pve/backup.go`, `firewallsvc.go`).
+- **A volume that a restore brought back dates from the backup, also when a later step of the restore fails.** Before, the
+  same backup could then be refused for that volume (`internal/platform/project/backup_pve.go`).
+- **The services sync takes references to deleted tenant groups out of project VMs.** Before, it only reported them. Groups
+  and VMs the product did not make are still only reported (`internal/cloud/pve/firewall.go`, `internal/cloud/syncjob/job.go`).
+
+- **The OIDC values of a managed Kubernetes cluster are checked before they are stored**
+  (`internal/cloud/kamaji/values.go`, `internal/platform/project/cloud_kamaji.go`), at create and by `SET_OIDC` alike:
+  an `https` URL as the issuer, only the signing algorithms that the Kubernetes API server knows, and no spaces, line
+  breaks or quotes in any value ([docs/managed-k8s.md](docs/managed-k8s.md)). The cluster chart writes them without
+  quotes, so other text could change what is rendered.
+
+- **The `sso` values of a managed OpenSearch are checked the same way** (`internal/platform/project/cloud_dbaas.go`),
+  at create and by `SET_SSO`: each stays one value in the settings of Dashboards.
+
+- **On its own gateway address a project now reaches only DNS, DHCP and ping.** In a simple zone that address belongs
+  to the Proxmox node, and the cluster firewall accepted every port there, ssh and the Proxmox API included.
+  Traffic between the project's own servers and to the internet does not change. The rules reach existing projects
+  with the next provider sync.
+
+- **The project role `OWNER` takes all that it holds** (`internal/platform/project/policy.go`, `service.go`). Adding a
+  project `OWNER`, changing a member to or from `OWNER` and removing an `OWNER` ask the caller for everything a project
+  `OWNER` holds on the project, not for `project:manage_members` alone. Otherwise the answer is `403` with the missing
+  permission in `errors.details`. The console's Members page offers the owner role only to those who may give it.
+
+- **The server behind an organization's identity provider is fixed.** Accounts stay linked to a provider, so
+  `PUT /api/v1/organizations/{id}/sso` answers `409` for another protocol, metadata URL or client ID, and when the
+  metadata behind the same URL names another issuer. The client secret, a renewed certificate of the same issuer, roles,
+  projects and domains can still be saved. Removing the provider ends its links, and the next one gets a new alias.
+  A provider lost from Keycloak is made again only with the issuer it was saved with.
+
+- **Each project's databases have a backup key of their own on the installer's object store.** Before, all of them held the
+  key of the whole backup bucket, and that key could also delete backups under governance retention. Now the portal makes one
+  user for each project. It reaches the folders of that project's databases only and never gets past the retention. Bucket, prefix and the
+  chain of backups stay as they are. The names of other files in the bucket can still be listed, not read
+  (`internal/cloud/dbaas/backup_keys.go`, `internal/cloud/client/objectstore_rustfs.go`,
+  `installer/playbooks/60-register.yml`, `installer/playbooks/47-backup-key.yml`).
+
+- **SAML sign-ins are always checked for a signature.** Metadata without a signing certificate (none, or one for
+  encryption only) answers `400` when it is saved, and **Test** says what is missing. Every SAML provider of
+  an organization has `Validate Signatures` on in Keycloak, and the API turns it on again when it is off. OIDC
+  providers check the signature of the ID token, as before.
+- **Every address in SAML metadata that Keycloak calls is checked when a provider is saved**, the artifact resolution service
+  too: `https`, and no internal address.
+
 ## [0.19.0] - 2026-12-29
 
 The minor release after `v0.18.1`. A site can have several Proxmox locations. Operators can migrate disks from other

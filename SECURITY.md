@@ -43,6 +43,23 @@ release a fix before any public disclosure.
 
 The branch rules are in [CONTRIBUTING.md](CONTRIBUTING.md#release-branches).
 
+## Thanks
+
+These people reported a security fault in private and gave us time to fix it. Thank you.
+
+| Release | Reporter | Report |
+|---|---|---|
+| `v0.19.1` | [@ooclaar](https://github.com/ooclaar) | A role that only manages project members could give the project role `OWNER` |
+| `v0.19.1` | [@ucsurf](https://github.com/ucsurf) | The same fault with project owners |
+| `v0.19.1` | [@ntl-l4nc3r](https://github.com/ntl-l4nc3r) | The same fault with project owners |
+| `v0.19.1` | [@karlbrown87](https://github.com/karlbrown87) | The identity provider of an organization could be changed behind linked accounts |
+| `v0.19.1` | [@karlbrown87](https://github.com/karlbrown87) | Customer servers could reach every port of the Proxmox node on their gateway address in `simple` zones |
+| `v0.19.1` | [@karlbrown87](https://github.com/karlbrown87) | OIDC values of a managed Kubernetes cluster could add objects to its manifests |
+| `v0.19.1` | [@karlbrown87](https://github.com/karlbrown87) | All managed databases on the installer's object store shared one backup key |
+| `v0.19.1` | [@karlbrown87](https://github.com/karlbrown87) | A restore with a deleted security group could stop firewall changes on a node |
+
+To be on this list, report a fault as described under [Reporting a vulnerability](#reporting-a-vulnerability). Tell us if you do not want to be named.
+
 ## Supported versions
 
 ProxCloud is under active development. `v0.19.1` is the current stable release;

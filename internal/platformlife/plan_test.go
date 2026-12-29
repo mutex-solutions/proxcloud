@@ -137,7 +137,7 @@ func thirdPartyRefused(c PlanChange) bool {
 // images, the two tenant charts, the platform chart's three rows, the sandbox chart and the services gateway. It adds workload/registry,
 // pc-platform/etcd.cpu, evictAfterSeconds and objectstore.tmpDir. From 0.17 and 0.18 the Kamaji pull policy changes. From 0.18 the release,
 // both provider images, the tenant cluster chart, the three platform chart rows, evictAfterSeconds, the gateway, registry and sandbox charts change.
-// From either 0.19.0 candidate and from 0.19.0 only the release record changes. None of these upgrades replaces a machine.
+// From either 0.19.0 candidate and from 0.19.0 only the release record and the gateway chart change. None of these upgrades replaces a machine.
 // The plan of the three before 0.17.0-rc.1 is
 // the release, images.clusterctl and images.capmox (from -pc.1), the rows of the cluster and database charts, the eight rows as class chart, the platform chart's three, the services gateway, the sandbox chart, workload/registry and workload/mariadb-operator, which 0.17.0 added (class added from every
 // earlier BOM, rendered only with mariadb in spec.databases.engines; the pair gate holds back moves, not additions). Every
@@ -190,7 +190,7 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	} {
 		switch {
 		case release == "0.19.0-rc.1" || release == "0.19.0-rc.2" || release == "0.19.0":
-			rows[release] = []string{"/release"}
+			rows[release] = []string{"/release", gateway}
 		case strings.HasPrefix(release, "0.18."):
 			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform}, withPullPolicy, []string{gateway, registry, sandbox, evict})
 		case strings.HasPrefix(release, "0.17."):
@@ -250,8 +250,8 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 				(had != nil && (c.Class != ClassChart || c.From != "0.1.0"))) {
 				t.Errorf("%s: want registry 0.2.0 added or upgraded from 0.1.0: %+v", b.Release, c)
 			}
-			if row == gateway && b.Feature(FeatureObjectStore) != nil && (c.Class != ClassChart || c.To != "0.5.1" || c.Blocking != "") {
-				t.Errorf("%s: %s is class %s, %s to %s (%q), want chart to 0.5.1", b.Release, row, c.Class, c.From, c.To, c.Blocking)
+			if row == gateway && b.Feature(FeatureObjectStore) != nil && (c.Class != ClassChart || c.To != "0.5.2" || c.Blocking != "") {
+				t.Errorf("%s: %s is class %s, %s to %s (%q), want chart to 0.5.2", b.Release, row, c.Class, c.From, c.To, c.Blocking)
 			}
 			if from := comp(t, b.BOM, ClusterSeed, ClusterName).Chart.Version; row == "seed/pc-platform" && (c.Class != ClassChart || c.From != from || c.To != "0.2.1" || c.Blocking != "") {
 				t.Errorf("%s: %s is class %s and moves %s to %s (%q), want chart from %s to 0.2.1", b.Release, row, c.Class, c.From, c.To, c.Blocking, from)

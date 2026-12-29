@@ -848,9 +848,12 @@ In `0.19.0-rc.1` through `0.19.1`, `tenantCharts.kubernetes` pins `proxmox-kamaj
 `images.clusterctl` pins the digest published from `proxcloud-clusterctl-v1.14.4-5`. Its Proxmox manifest names that same
 provider build. Only a development BOM may name an older image (`deploy/tests/test_clusterctl_image.py`).
 
-These BOMs pin the published `proxcloud-services-gateway` `0.5.1` (`upgradeFrom` as in `0.18.1`, plus `0.4.2`),
+The three `0.19.0` BOMs, candidates included, pin the published `proxcloud-services-gateway` `0.5.1` (`upgradeFrom` as in `0.18.1`, plus `0.4.2`),
 `proxcloud-registry` `0.2.0` (from `0.1.0`) and `proxcloud-sandbox` `0.3.0` (from `0.1.0` and `0.2.1` through `0.2.7`).
-The sandbox chart carries gVisor 20261225.0, busybox 1.38 and pause 3.10.2. The holds for the three old versions are gone.
+The registry and sandbox pins are those of `0.19.1` too. The sandbox chart carries gVisor 20261225.0, busybox 1.38 and pause 3.10.2. The holds for the three old versions are gone.
+
+The `0.19.1` BOM moves only `proxcloud-services-gateway`, to `0.5.2` (`upgradeFrom` as in `0.19.0`, plus `0.5.1`).
+The tag `proxcloud-services-gateway-v0.5.2` at `27d07d751` published it. It has HAProxy 3.2.31 and the configuration of `0.5.1`.
 
 `make image` / `make push` build/push **only the API**. `make deploy` sets only
 `api.image.tag`; it does not roll matching frontend/sandbox images automatically.
@@ -2990,10 +2993,13 @@ distinguish these runs from the earlier builds. The [checks before the tag](#bef
 apply to the final commit, including the push checks, the upstream comparison and the hand-started nightly run.
 
 After the tag, `release/v0.19` keeps the [previous BOM](#previous-boms) of `0.19.0` and sets the branch BOM and
-`PortalVersion` to `0.19.1-dev`. The chart pins and their `upgradeFrom` lists stay the same.
+`PortalVersion` to `0.19.1-dev`. Then the services gateway moves to `0.5.2`. The other chart pins and `upgradeFrom` lists stay the same.
 
-The `v0.19.1` patch moves the app chart, installer pin and Compose default to `v0.19.1`. The platform BOM changes
-only its `release:` line, and `PortalVersion` stays `0.19.1-dev` until the post-tag pull request. See the
+The `v0.19.1` patch has no candidate. One pull request brings the seven security fixes, which were reported or found in
+private, and the release into `release/v0.19`: this shortens the time between publication and release. It joins both
+change logs and moves the app chart, installer pin and Compose default to `v0.19.1`. The platform BOM changes its
+`release:` line and the services gateway, 0.5.1 to 0.5.2 (#1571). So the platform upgrade replaces the two gateway pods where
+object storage runs. `PortalVersion` stays `0.19.1-dev` until the post-tag pull request. See the
 [release notes](releases/v0.19.1.md).
 
 Not verified on a lab: anything on the published images of `v0.9.0` or `v0.9.1`, the move
@@ -3791,7 +3797,7 @@ image. `go test
   (`TestServicesGatewayMoveChangesOnlyTheConfig`, `services_gateway_test.go`). The test renders the gateway chart of
   every previous BOM and of this one, as published, and the chart in the tree with the values a run writes. Only the pods' image,
   the ConfigMap and its `checksum/config` annotation may differ, and from a chart before 0.3.3 also how a pod stops. The Services with the
-  site's address, the certificates and the issuers stay. From 0.4.2 to 0.5.1 only the config and checksum change:
+  site's address, the certificates and the issuers stay. From 0.4.2 to 0.5.1 only the config and checksum change, from 0.5.1 to 0.5.2 only the image:
   `rollsGateway` must still report a rollout. List a version in `upgradeFrom` of `services-gateway` only while this holds for it. Without the entry every
   platform of a release with that version is refused the move, also one without object storage.
 - **A third-party chart move was read (`TestThirdPartyMoveRenders`).** Every
@@ -3887,9 +3893,9 @@ lists only the release record. There is no seed step or machine replacement. The
 as for the first candidate apart from the release name. Confirm with `upgrade <name> to 0.19.0-rc.2`.
 `TestUpgradeRollsNoMachine` compared all ten allowed pairs. None replaced a machine.
 
-After the `v0.19.0` tag, `release/v0.19` keeps 56 previous BOMs. From `0.19.0` or either candidate to a release
-with the same pins, `Classify` lists only the release record. The other nine plans are unchanged apart from
-the release name. `0.19.1-dev` is not an upgrade target. `TestUpgradeRollsNoMachine` compared all twelve allowed
+After the `v0.19.0` tag, `release/v0.19` keeps 56 previous BOMs, as does `v0.19.1`. From `0.19.0` or either candidate to a release
+with its pins, `Classify` lists the release record and the services gateway. The other nine plans are unchanged apart from
+the release name and the gateway's version. Confirm with `upgrade <name> to 0.19.1`. `0.19.1-dev` is not an upgrade target. `TestUpgradeRollsNoMachine` compared all twelve allowed
 pairs without a machine roll.
 
 The final `v0.19.0` keeps 55 previous BOMs (#1526). Eleven allow a direct upgrade. From `0.19.0-rc.1` or
