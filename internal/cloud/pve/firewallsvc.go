@@ -1166,6 +1166,9 @@ func (p *SecurityGroupSyncProvider) List(ctx context.Context) ([]cloud.CloudReso
 		if err != nil {
 			return nil, err
 		}
+		if rs == nil {
+			return nil, fmt.Errorf("pve: group %s answered without a rule list", g.Group)
+		}
 		rules := []any{}
 		for _, r := range rs {
 			rules = append(rules, listedGroupRule(g.Group, r, own))

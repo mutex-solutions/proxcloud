@@ -60,6 +60,15 @@ const gpuInfo = [{
   ],
 }]
 
+test("the GPU tab says when no card is set apart for Kubernetes nodes", async ({ page }) => {
+  const card = { node: "pve1", mapping: "gpu1", address: "0000:3b:00.0", model: "nvidia-3080", holders: [], problems: [] }
+  await recordCalls(page, { [`GET ${path}/gpu-info`]: [{ region: "az1", gpus: [{ name: "nvidia-3080", total: 1, inUse: 0 }], cards: [card], kubernetes: [] }] })
+  await navigate(page, "/system/cloud-providers/svc-proxmox-01")
+  await page.getByRole("tab", { name: "GPU" }).click()
+  await expect(page.getByText("No card that is set apart for Kubernetes nodes was found.")).toBeVisible()
+  await expect(page.getByRole("table", { name: "GPUs for Kubernetes nodes" })).toHaveCount(0)
+})
+
 test("the dashboard counts the cards for Kubernetes nodes too", async ({ page }) => {
   await recordCalls(page, { [`GET ${path}/gpu-info`]: gpuInfo })
   await navigate(page, "/")
