@@ -35,9 +35,12 @@ var (
 // workerFirewallMu serializes Protect, Remove and the provider sync's pass. Without it a pass that listed a new group
 // could write DROP on a worker after a failed Protect had taken the firewall off and deleted the group, and a pass
 // that got in before Protect's own write would leave Protect nothing to verify.
-// ponytail: one lock for every provider, in this process. A Protect holds it for up to a minute, which a 15-minute
-// sync can wait for. More than one API replica needs a database lock (as the SDN apply has) instead.
+// Keep the process lock for all providers. The inner PostgreSQL lock covers the same provider on other replicas.
 var workerFirewallMu sync.Mutex
+
+func lockWorkerFirewall(ctx context.Context, ps *pve.Service) func() {
+	return ps.WorkLocks.LockSection(ctx, "worker-firewall:"+ps.C.ProviderAddress())
+}
 
 // isClusterGroup reports the security group of one of the project's Kubernetes clusters: the name has the reserved
 // form and the project has that cluster. A tenant's own group of that form (made before the names were reserved) is
@@ -191,6 +194,7 @@ func (h *Handler) ProtectClusterWorkers(ctx context.Context, ks *kamaji.Service,
 	}
 	workerFirewallMu.Lock()
 	defer workerFirewallMu.Unlock()
+	defer lockWorkerFirewall(ctx, ps)()
 	return protectClusterWorkers(ctx, ps, tenant, f, addrs)
 }
 
@@ -275,6 +279,7 @@ func (h *Handler) UnprotectClusterWorkers(ctx context.Context, ks *kamaji.Servic
 	}
 	workerFirewallMu.Lock()
 	defer workerFirewallMu.Unlock()
+	defer lockWorkerFirewall(ctx, ps)()
 	if err := ps.UnsecureClusterWorkers(ctx, f.ProjectID, clusterID); err != nil {
 		return nil, pveVolumeErr(err) // a refusal (a node down, the group on another server) keeps its 409 and its words
 	}
@@ -287,6 +292,7 @@ func (h *Handler) UnprotectClusterWorkers(ctx context.Context, ks *kamaji.Servic
 func (h *Handler) ReconcileWorkerFirewalls(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) error {
 	workerFirewallMu.Lock()
 	defer workerFirewallMu.Unlock()
+	defer lockWorkerFirewall(ctx, ps)()
 	return ps.ReconcileWorkerFirewalls(ctx, func(ctx context.Context, projectID, clusterID string) ([]string, error) {
 		if held, err := h.isClusterGroup(ctx, projectID, pve.WorkerGroupName(clusterID)); err != nil || !held {
 			return nil, err

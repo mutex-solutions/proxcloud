@@ -1,5 +1,7 @@
 # Migration tool v1
 
+For the published CD, see the [artifact pin](repair-cd.json) and [download, verification and deployment instructions](../../docs/cloud-integration.md#set-up-the-linux-repair-cd).
+
 Boot the tool CD as `/dev/sr0`, with no NIC, at least two cores and 4 GiB of RAM. Attach only the copied disks, as `virtio0` through `virtio15` in source order, and use the intended firmware. For Windows attach the publisher's [pinned driver ISO](virtio-win.json) as `/dev/sr1`. The tool verifies the whole CD before use. It does not supply the drivers.
 
 Use guest-exec with three arguments, **not a shell**: `/usr/local/bin/pc-migrate`, `inspect` or `repair`, and one UTF-8 JSON object (4,096 bytes at most). Read one JSON object on stdout (65,536 bytes including LF at most). No extra or duplicate keys. Ignore stderr. See [inspect input](samples/inspect.in.json), [output](samples/inspect.out.json), [repair input](samples/repair.in.json), [output](samples/repair.out.json) and [error](samples/error.json).

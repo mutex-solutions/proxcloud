@@ -91,6 +91,20 @@ func TestMigrationMountedISO(t *testing.T) {
 	}
 }
 
+func TestMigrationRepairRejectsMissingNetworkConfiguration(t *testing.T) {
+	r := migrationRepair{Status: "inspect"}
+	out := strings.Replace(inspectOK, `[{"name":"ens33","addresses":["192.0.2.12"]}]`, `[]`, 1)
+	reason := r.answer(0, out)
+	for _, want := range []string{"no network card configuration", "start it once with one network card", "import it as an image instead"} {
+		if !strings.Contains(reason, want) {
+			t.Errorf("missing %q in %q", want, reason)
+		}
+	}
+	if r.Status != "inspect" {
+		t.Fatalf("accepted a disk without network card configuration: %s", r.Status)
+	}
+}
+
 func TestMigrationToolContract(t *testing.T) {
 	for _, tc := range []struct{ old, bad string }{
 		{`"version":1`, `"version":1,"version":1`},
