@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -17,6 +18,8 @@ import (
 // keep it that way.
 //
 // Fix chart drift HERE only; nothing else in proxcloud knows chart keys.
+
+const apiSourceRanges = "loadBalancerSourceRanges"
 
 // BuildValues renders the full chart values for a cluster. Full values (not a delta) by design:
 // chart-default changes must never silently mutate a customer cluster (plan §9).
@@ -41,11 +44,7 @@ func BuildValues(cfg Config, spec ClusterSpec) map[string]any {
 		cidrs = d.AllowedCIDRs
 	}
 	if len(cidrs) > 0 {
-		src := make([]any, 0, len(cidrs))
-		for _, c := range cidrs {
-			src = append(src, c)
-		}
-		network["loadBalancerSourceRanges"] = src
+		cloud.SetAllowedCIDRs(network, apiSourceRanges, anySlice(cidrs), spec.PlatformCIDRs)
 	}
 	ann := map[string]any{}
 	if fqdn := d.ClusterFQDN(spec.ID); fqdn != "" {

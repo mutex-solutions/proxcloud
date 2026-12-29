@@ -855,8 +855,11 @@ At API level 4, a client with read access can compare these settings without a s
   the field when the platform next verifies their VM and reads its flavor tag.
 - `data.objectLockEnabled` on a bucket is a boolean. The API records it at creation and reads it from the object store
   on a detail refresh. Usage updates keep the last known setting. If it is missing, the setting is unknown, not false.
-- `data.cluster.allowed_cidrs` lists the Kubernetes API server's configured source ranges, including a provider default
-  applied at creation. An empty array means no restriction by source range.
+- `data.cluster.allowed_cidrs` lists only the customer's Kubernetes API source ranges, including a provider default
+  applied at creation. An empty array means no restriction by source address. `data.cluster.platform_access`
+  shows the configured maintenance addresses separately as `{cidrs, reason}`. It is not a live connection check.
+  The project's service list includes `platform_access` for the create form. Send only the customer's `data.allowedCidrs`;
+  create and action requests naming platform fields or `clientAllowedCidrs` return `400`.
 
 **Records of a DNS zone.** `GET /api/v1/project/{id}/cloud/{resourceId}/records` (from v0.18.0, the MCP tool
 `list_dns_records`) reads them from the DNS server: a list of `name`, `type`, `ttl` and `records`, each with `content`
