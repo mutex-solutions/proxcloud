@@ -18,6 +18,13 @@ esac
 [ "$(ls /boot/vmlinuz-[0-9]* | sed 's/.*-//' | sort -u)" = generic ] || {
   echo "nvidia: a kernel other than Ubuntu's generic one is installed:" /boot/vmlinuz-* >&2; exit 1; }
 
+# A Kubernetes node image has the Kubernetes archive too. Nothing here comes from it, so it stays out until the end: apt
+# refuses to go on when its key has expired, as the one in every node image published before 2026-12-29 did that day.
+sources=/etc/apt/sources.list.d
+kube=$(grep -ls 'pkgs\.k8s\.io' "$sources"/*.list "$sources"/*.sources) || :
+trap 'for f in $kube; do mv "$f.off" "$f"; done' EXIT
+for f in $kube; do mv "$f" "$f.off"; done
+
 apt-get update -qq
 # What is there stays as it is: a Kubernetes node image holds every package it has, and a newer curl would need a newer library.
 apt-get -y -qq install --no-upgrade ca-certificates curl gpg

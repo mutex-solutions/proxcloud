@@ -83,6 +83,24 @@ elif name == "apt-get" and "install" in args:
 '''
 
 
+class KubernetesArchive(unittest.TestCase):
+    """The Kubernetes archive of a node image is out of apt's sight while the driver goes in, and back afterwards."""
+
+    def test_left_out_and_put_back(self):
+        part = DRIVER.split("sources=/etc/apt/sources.list.d\n", 1)[1].split("\napt-get update -qq\n", 1)[0]
+        for kube in ("kubernetes.sources", "kubernetes.list", None):
+            for end in (0, 7):
+                with self.subTest(kube=kube, end=end), tempfile.TemporaryDirectory() as d:
+                    Path(d, "ubuntu.sources").write_text("URIs: http://archive.ubuntu.com/ubuntu/\n")
+                    if kube:
+                        Path(d, kube).write_text("URIs: https://pkgs.k8s.io/core:/stable:/v1.36/deb/\n")
+                    before = sorted(os.listdir(d))
+                    script = "set -eu\nsources='%s'\n%s\nls \"$sources\" | grep -v off$\nexit %d\n" % (d, part, end)
+                    run = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
+                    self.assertEqual((run.returncode, run.stdout, run.stderr), (end, "ubuntu.sources\n", ""))
+                    self.assertEqual(sorted(os.listdir(d)), before)
+
+
 class CommandTests(unittest.TestCase):
     """proxcloud-gpu on a machine as nvidia.sh leaves it on each release, with a newer kernel and driver published."""
 
