@@ -19,10 +19,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"regexp"
 	"slices"
@@ -154,13 +152,8 @@ func (p NvidiaPayload) Validate() error {
 // DecodeNvidiaPayload strictly decodes a payload (unknown fields refused).
 func DecodeNvidiaPayload(raw []byte) (NvidiaPayload, error) {
 	var p NvidiaPayload
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&p); err != nil {
+	if err := durablejobs.DecodePayload(raw, &p, 1); err != nil {
 		return p, err
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return p, errors.New("trailing payload")
 	}
 	return p, p.Validate()
 }

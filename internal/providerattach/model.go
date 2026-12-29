@@ -11,11 +11,11 @@
 package providerattach
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"regexp"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 )
 
 // Version is the payload version.
@@ -47,10 +47,8 @@ func (p Payload) Validate() error {
 // DecodePayload decodes and validates a job payload (unknown fields refused).
 func DecodePayload(raw []byte) (Payload, error) {
 	var p Payload
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&p); err != nil {
-		return Payload{}, errBadInput
+	if err := durablejobs.DecodePayload(raw, &p, Version); err != nil {
+		return Payload{}, err
 	}
 	return p, p.Validate()
 }

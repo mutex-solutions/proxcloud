@@ -26,7 +26,9 @@ func (r *Runner) performSmoke(parent context.Context, j *durablejobs.Job) {
 	fence := &jobFence{store: r.Store, job: j, lost: isLost}
 	p, err := DecodeSmokePayload(j.Payload)
 	if err != nil {
-		r.terminalSmoke(parent, j, fence, nil, SmokePayload{}, &Permanent{Code: SmokeInvalidPayload, Message: "the smoke job payload failed validation"})
+		if perm := fence.payloadFailure(parent, r.Log, err); perm != nil {
+			r.terminalSmoke(parent, j, fence, nil, SmokePayload{}, perm)
+		}
 		return
 	}
 	if r.SmokeLock != nil {

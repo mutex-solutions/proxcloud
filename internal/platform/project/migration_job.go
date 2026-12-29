@@ -170,13 +170,35 @@ func (h *Handler) writeMigration(ctx context.Context, m *Migration) error {
 }
 
 func (h *Handler) runMigration(ctx context.Context, j *durablejobs.Job) error {
+	// Only intercept newer envelopes. A broken link must still go through
+	// linkedDisk and the migration's normal cancellation and cleanup.
+	var payload any = &struct{}{}
+	if j.Kind == durablejobs.ServerImport {
+		payload = &fileLinks{}
+	}
+	var payloadTimeout bool
+	if err := durablejobs.DecodePayload(j.Payload, payload, 0); errors.Is(err, durablejobs.ErrNewerPayload) {
+		code, delay := j.PayloadFailure(err, slog.Default())
+		if delay > 0 {
+			return h.serverJobs.Defer(ctx, j, delay, code)
+		}
+		payloadTimeout = true
+	}
+	// Cancellation may take several turns. Keep the job until the migration
+	// has released its files and quota or recorded a cleanup conflict.
+	finish := func() error {
+		if payloadTimeout {
+			return h.serverJobs.Fail(ctx, j, 0, true, durablejobs.PayloadTimeout)
+		}
+		return h.serverJobs.Complete(ctx, j, nil)
+	}
 	id, _, _ := strings.Cut(j.Key, ":")
 	m, err := h.Migration(ctx, id)
 	if err != nil {
 		return err
 	}
 	if m.JobID != j.ID || m.State == "ready" || m.State == "attention" || m.State == "cancelled" || m.State == "live" {
-		return h.serverJobs.Complete(ctx, j, nil)
+		return finish()
 	}
 	before := m.State
 	var saveErr error
@@ -204,8 +226,12 @@ func (h *Handler) runMigration(ctx context.Context, j *durablejobs.Job) error {
 	}}
 	// Never time out a start that may have succeeded. Only handover may follow.
 	expired := time.Since(m.CreatedAt) >= fileServerLimit || (before == "uploading" && time.Since(m.UpdatedAt) > pve.ImportTimeout)
-	if m.Customer != nil && expired && m.ServerID == "" && m.VM.Task.Action != "start" && before != "cancelling" {
-		m.State, m.Reason = "cancelling", errFileTimeout.Error()
+	if (payloadTimeout || m.Customer != nil && expired) && m.ServerID == "" && m.VM.Task.Action != "start" && before != "cancelling" {
+		if m.Customer != nil {
+			m.State, m.Reason = "cancelling", errFileTimeout.Error()
+		} else {
+			m.State, m.Reason = "attention", "The migration timed out waiting for a newer worker"
+		}
 	} else if before == "uploading" && m.Customer != nil {
 		return h.serverJobs.Defer(ctx, j, 3*time.Second, "waiting_for_files")
 	} else if before == "going-live" {
@@ -285,7 +311,7 @@ func (h *Handler) runMigration(ctx context.Context, j *durablejobs.Job) error {
 		return h.serverJobs.Defer(ctx, j, 0, "next_step")
 	}
 	h.auditFileServer(ctx, m)
-	return h.serverJobs.Complete(ctx, j, nil)
+	return finish()
 }
 
 func (h *Handler) migrationStep(ctx context.Context, j *durablejobs.Job, m *Migration, stage *pve.Staging) error {

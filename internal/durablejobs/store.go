@@ -106,6 +106,7 @@ type Job struct {
 	CreatedAt   time.Time       `json:"createdAt"`
 	FinishedAt  *time.Time      `json:"finishedAt,omitempty"`
 	LastError   string          `json:"lastError,omitempty"`
+	ageAtClaim  time.Duration
 }
 
 const columns = `id::text,kind,key,payload,state,attempts,max_attempts,epoch,coalesce(owner::text,''),lease_until,next_at,created_at,finished_at,last_error`
@@ -203,14 +204,15 @@ func (s *Store) Fail(ctx context.Context, j *Job, delay time.Duration, permanent
 	})
 }
 
-// Defer returns an external-kind acquisition to pending after delay WITHOUT spending an attempt:
+// Defer returns an acquisition to pending after delay WITHOUT spending an attempt.
+// DB-only jobs may only wait for a newer worker. External jobs can also wait when
 // the job could not start because a resource lock it needs is busy (e.g. one smoke test per
 // provider), or it is waiting for something outside it (a platform run's stage that checked once
 // and re-observes later, or retries a transient error within its own per-stage budget). None of
 // that is a failure of the job, so only a crash re-claim spends an attempt. Fenced like Fail; code
 // is a fixed classification.
 func (s *Store) Defer(ctx context.Context, j *Job, delay time.Duration, code string) error {
-	if delay < 0 || delay > time.Hour || !ValidCode(code) || !External(j.Kind) {
+	if delay < 0 || delay > time.Hour || !ValidCode(code) || !known(j.Kind) || !External(j.Kind) && code != waitingForWorker {
 		return errors.New("invalid deferral")
 	}
 	return s.db.WithTx(ctx, func(tc context.Context) error {
@@ -339,6 +341,9 @@ func (s *Store) ClaimKinds(ctx context.Context, ttl time.Duration, kinds []strin
 	 lease_until=clock_timestamp()+$2*interval '1 microsecond' FROM picked WHERE j.id=picked.id RETURNING `+prefixedColumns("j"), uuid.NewString(), ttl.Microseconds(), kinds))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
+	}
+	if err == nil {
+		j.ageAtClaim = j.LeaseUntil.Add(-ttl).Sub(j.CreatedAt)
 	}
 	return j, err
 }

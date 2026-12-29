@@ -114,7 +114,9 @@ func (r *NvidiaRunner) perform(parent context.Context, j *durablejobs.Job) (wait
 	fence := &jobFence{store: r.Store, job: j, lost: isLost}
 	p, err := DecodeNvidiaPayload(j.Payload)
 	if err != nil {
-		r.terminal(parent, j, fence, nil, p, &Permanent{Code: SmokeInvalidPayload, Message: "the job payload failed validation"})
+		if perm := fence.payloadFailure(parent, r.Log, err); perm != nil {
+			r.terminal(parent, j, fence, nil, p, perm)
+		}
 		return false
 	}
 	var x *NvidiaExecutor

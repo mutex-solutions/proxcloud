@@ -92,6 +92,23 @@ func (e *Engine) run(ctx context.Context, j *durablejobs.Job) error {
 	if !found {
 		return e.Jobs.Complete(ctx, j, nil)
 	}
+	if err := durablejobs.DecodePayload(j.Payload, &struct{}{}, 0); err != nil && o.Result == "" {
+		code, delay := j.PayloadFailure(err, slog.Default())
+		if delay > 0 {
+			return e.Jobs.Defer(ctx, j, delay, code)
+		}
+		// Close this try without queuing another. As with a cancellation,
+		// tidy must still remove any TXT values left by an earlier worker.
+		if err := e.save(ctx, j, &o, func(_ context.Context, now time.Time) error {
+			if o.Result == "" {
+				o.Result, o.EndedAt, o.Reason = Failed, &now, code
+				o.Message = "The certificate worker could not read the request"
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
 	if o.Result == "" && o.StartedAt != nil { // the run that started it stopped
 		if err := e.again(ctx, j, &o, Stopped, hold{}, false); err != nil {
 			return err
@@ -275,6 +292,9 @@ func (e *Engine) tidy(ctx context.Context, j *durablejobs.Job, o *Order) error {
 	}
 	if pause > 0 {
 		return e.sleep(ctx, j, pause, "txt_left")
+	}
+	if o.Result == Failed && (o.Reason == durablejobs.PayloadTimeout || o.Reason == "invalid_payload") {
+		return e.Jobs.Fail(dctx, j, 0, true, o.Reason)
 	}
 	return e.Jobs.Complete(dctx, j, nil)
 }

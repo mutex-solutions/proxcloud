@@ -383,7 +383,11 @@ func clip(s string) string {
 func (x *acq) execute(ctx context.Context) end {
 	p, err := DecodePayload(x.j.Payload)
 	if err != nil {
-		return end{kind: endFail, code: "invalid_payload"}
+		code, delay := x.j.PayloadFailure(err, x.r.Log)
+		if delay > 0 {
+			return end{kind: endDefer, code: code, delay: delay}
+		}
+		return end{kind: endFail, code: code}
 	}
 	x.runID = p.RunID
 	run, in, sec, err := x.r.State.Load(ctx, p.RunID)

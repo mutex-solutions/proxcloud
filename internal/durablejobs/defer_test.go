@@ -6,9 +6,8 @@ import (
 	"testing"
 )
 
-// Defer is for external-kind acquisitions only (a busy resource lock of the template update runner);
-// a DB-only job is refused before any database access.
-func TestDeferRefusesNonExternalKinds(t *testing.T) {
+// A DB-only job can wait for a newer worker, not for an external resource lock.
+func TestDeferRefusesExternalWaitOnDBJobs(t *testing.T) {
 	s := &Store{}
 	for _, kind := range []string{Billing, Selftest, "unknown"} {
 		if err := s.Defer(context.Background(), &Job{Kind: kind}, 0, "smoke_lock_busy"); err == nil {

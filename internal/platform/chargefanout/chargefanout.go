@@ -4,11 +4,9 @@
 package chargefanout
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"time"
 
 	"github.com/google/uuid"
@@ -52,20 +50,15 @@ func Publish(ctx context.Context, q Enqueuer, lister ProfileLister, unit string,
 	}
 	return n, nil
 }
-func strict(body []byte, out any) error {
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(out); err != nil {
-		return durablejobs.ErrPayload
-	}
-	if err := dec.Decode(new(any)); err != io.EOF {
-		return durablejobs.ErrPayload
-	}
-	return nil
-}
 func Decode(j *durablejobs.Job) (billingjob.Cycle, error) {
 	var c billingjob.Cycle
-	if j.Kind != durablejobs.Billing || strict(j.Payload, &c) != nil || c.Validate() != nil || c.Key() != j.Key {
+	if j.Kind != durablejobs.Billing {
+		return c, durablejobs.ErrPayload
+	}
+	if err := durablejobs.DecodePayload(j.Payload, &c, 1); err != nil {
+		return c, err
+	}
+	if c.Validate() != nil || c.Key() != j.Key {
 		return c, durablejobs.ErrPayload
 	}
 	return c, nil
@@ -92,7 +85,10 @@ func Validate(j *durablejobs.Job) error {
 		return err
 	case durablejobs.Selftest:
 		var p probe
-		if strict(j.Payload, &p) != nil || p.Version != 1 || p.Nonce != j.Key {
+		if err := durablejobs.DecodePayload(j.Payload, &p, 1); err != nil {
+			return err
+		}
+		if p.Version != 1 || p.Nonce != j.Key {
 			return durablejobs.ErrPayload
 		}
 		if _, err := uuid.Parse(p.Nonce); err != nil {

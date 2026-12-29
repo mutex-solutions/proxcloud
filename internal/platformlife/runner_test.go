@@ -44,7 +44,7 @@ func TestDecodePayloadRefusesUnknownFields(t *testing.T) {
 	}
 	e := newEnv(t, RunApply)
 	e.job.Payload = []byte(`{"version":1,"runId":"pr-1","installationId":"` + inID + `","extra":true}`)
-	if end := e.once(); end != "fail:invalid_payload" {
+	if end := e.once(); end != "defer:waiting_for_newer_worker" {
 		t.Fatalf("a job with an unknown payload field: %s", end)
 	}
 	if len(e.pve.writes) != 0 {

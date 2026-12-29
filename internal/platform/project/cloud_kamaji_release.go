@@ -124,7 +124,10 @@ func (r *KamajiReleaseRunner) RunOnce(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	var p kamajiReleasePayload
-	if json.Unmarshal(j.Payload, &p) != nil || p.ServiceID == "" || p.ProjectID == "" || p.ClusterID == "" {
+	if err := durablejobs.DecodePayload(j.Payload, &p, 0); err != nil {
+		return true, j.RejectPayload(ctx, r.Jobs, r.Log, err)
+	}
+	if p.ServiceID == "" || p.ProjectID == "" || p.ClusterID == "" {
 		return true, r.Jobs.Fail(ctx, j, 0, true, "invalid_payload")
 	}
 	work, cancel := context.WithTimeout(ctx, kamajiReleaseLease*3/4)
