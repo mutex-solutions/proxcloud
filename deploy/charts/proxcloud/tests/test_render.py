@@ -138,6 +138,7 @@ class PortalChart(unittest.TestCase):
             ("cnpg.backup.s3.credsSecret=", "cnpg.backup.s3.credsSecret"),
             ("cnpg.backup.s3.endpoint=https://key:secret@backup.example.test", "cnpg.backup.s3.endpoint"),
             ("cnpg.backup.s3.caCertSecret=backup-ca,cnpg.backup.s3.endpoint=http://backup.example.test", "requires HTTPS"),
+            ("cnpg.backup.s3.endpoint=http://backup.example.test", "cnpg.backup.s3.allowInsecureEndpoint"),
             ("cnpg.backup.schedule=10 3 * * *", "six-field"),
             ("cnpg.backup.retentionDays=0", "cnpg.backup.retentionDays"),
         ):
@@ -148,6 +149,10 @@ class PortalChart(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(error, result.stderr)
                 self.assertNotIn("key:secret", result.stderr)
+        docs = yaml.safe_load_all(render(*SECRETS, "--set", configured + ",cnpg.backup.s3.endpoint=http://backup.example.test,"
+                                         "cnpg.backup.s3.allowInsecureEndpoint=true"))
+        store, = (d["spec"] for d in docs if d["kind"] == "ObjectStore")
+        self.assertEqual(store["configuration"]["endpointURL"], "http://backup.example.test")
 
     def test_restore_runbook_allows_the_connections_of_the_ha_preset(self):
         # PostgreSQL pauses recovery for good when the WAL asks for more than the restored cluster allows.

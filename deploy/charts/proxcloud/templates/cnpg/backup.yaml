@@ -22,6 +22,9 @@
 {{- if and $s3.caCertSecret (not (hasPrefix "https://" $s3.endpoint)) }}
 {{- fail "cnpg.backup.s3.caCertSecret requires HTTPS in cnpg.backup.s3.endpoint" }}
 {{- end }}
+{{- if and (hasPrefix "http://" $s3.endpoint) (not $s3.allowInsecureEndpoint) }}
+{{- fail "cnpg.backup.s3.endpoint uses plain HTTP: base backups and WAL of the portal database would cross the network readable. Use HTTPS, or set cnpg.backup.s3.allowInsecureEndpoint=true on a network you trust" }}
+{{- end }}
 {{- $creds := required "cnpg.backup.s3.credsSecret must name an existing Secret" (trim $s3.credsSecret) }}
 apiVersion: barmancloud.cnpg.io/v1
 kind: ObjectStore

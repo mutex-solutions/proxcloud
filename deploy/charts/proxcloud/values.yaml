@@ -457,7 +457,9 @@ cnpg:
     retentionDays: 30
     s3:
       destinationPath: "" # Required when enabled: s3://bucket/prefix, dedicated to this portal
-      endpoint: ""       # Optional for AWS S3; prefer HTTPS for a custom endpoint
+      endpoint: ""       # Optional for AWS S3; HTTPS, see allowInsecureEndpoint
+      # Only for a store on a network you trust: base backups and WAL cross it readable. false refuses an http:// endpoint.
+      allowInsecureEndpoint: false
       credsSecret: ""    # Required existing Secret: ACCESS_KEY_ID and ACCESS_SECRET_KEY
       caCertSecret: ""   # Optional existing Secret: ca.crt (private HTTPS CA)
       pathStyle: false   # Enable for endpoints that require path-style addressing
