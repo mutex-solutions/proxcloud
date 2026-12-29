@@ -56,7 +56,7 @@ func New(kubeconfigYAML string) (*Client, error) {
 	return &Client{rc: rc, http: rc.httpClient()}, nil
 }
 
-// NewPlatform is New for the platform's own cluster, which runs the control planes and the databases of all customers: its
+// NewPlatform is New for a cluster of the platform's own, which runs the control planes or the databases of all customers: its
 // lists may have maxPlatformList. Never for a cluster that a customer administers.
 func NewPlatform(kubeconfigYAML string) (*Client, error) {
 	c, err := New(kubeconfigYAML)

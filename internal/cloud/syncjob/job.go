@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -78,7 +79,7 @@ type Job struct {
 	csiVolumes    func(region, projectID string, es *externalservice.ExternalService) providers.Provider
 	now           func() time.Time
 	log           *slog.Logger
-	// projectTimeout bounds one project's pass in Run (0 = none); runs counts Run calls, for the rotating start.
+	// projectTimeout bounds one project's pass in Run, and syncPlatformAccess in all (0 = none); runs counts Run calls, for the rotating start.
 	projectTimeout time.Duration
 	runs           atomic.Int64
 	// platformVolumes reads the volumes of an installation's platform cluster (databasedisks.go).
@@ -886,36 +887,46 @@ func (j *Job) platformCIDRs(ctx context.Context, es *externalservice.ExternalSer
 
 // Reconcile access of clusters and databases before reading inventory so enabled projects also see the new lists on this
 // pass. It asks the providers, not the projects: a DISABLED project's services keep running, and follow too.
+// All providers at once, together bound like one project: a slow one delays neither the others nor the walk for long.
 func (j *Job) syncPlatformAccess(ctx context.Context) {
 	services, err := j.services.ListByType(ctx, externalservice.TypeCloud)
 	if err != nil {
 		j.log.Error("syncjob: list services for platform access", "err", err)
 		return
 	}
+	if j.projectTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, j.projectTimeout)
+		defer cancel()
+	}
+	var wg sync.WaitGroup
+	defer wg.Wait()
 	for i := range services {
 		es := &services[i]
 		if _, gone := es.DataGoneSince(); gone || !es.IsKamaji() && !es.IsDbaas() {
 			continue
 		}
-		cidrs := j.platformCIDRs(ctx, es)
-		if cidrs == nil {
-			continue
-		}
-		var s interface {
-			SyncPlatformAccess(ctx context.Context, cidrs []string) error
-		}
-		var err error
-		if es.IsKamaji() {
-			s, err = j.kamajiFor(es)
-		} else {
-			s, err = j.dbaasFor(es)
-		}
-		if err == nil {
-			err = s.SyncPlatformAccess(ctx, cidrs)
-		}
-		if err != nil {
-			j.log.Warn("syncjob: reconcile platform access", "serviceId", es.ID, "err", err)
-		}
+		wg.Go(func() {
+			cidrs := j.platformCIDRs(ctx, es)
+			if cidrs == nil {
+				return
+			}
+			var s interface {
+				SyncPlatformAccess(ctx context.Context, cidrs []string) error
+			}
+			var err error
+			if es.IsKamaji() {
+				s, err = j.kamajiFor(es)
+			} else {
+				s, err = j.dbaasFor(es)
+			}
+			if err == nil {
+				err = s.SyncPlatformAccess(ctx, cidrs)
+			}
+			if err != nil {
+				j.log.Warn("syncjob: reconcile platform access; the rest waits for the next run", "serviceId", es.ID, "err", err)
+			}
+		})
 	}
 }
 

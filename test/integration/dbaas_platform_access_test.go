@@ -5,13 +5,19 @@ package integration
 import (
 	"context"
 	"encoding/json"
-	"maps"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/syncjob"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -115,8 +121,153 @@ func (k *scheduledAccessDB) ListApplications(ctx context.Context, ns, selector s
 }
 
 func (k *scheduledAccessDB) MergePatchCR(_ context.Context, _, _, _, _, id string, patch map[string]any) (map[string]any, error) {
-	maps.Copy(databaseNetwork(k.apps[id]), databaseNetwork(patch))
+	applyMergePatch(k.apps[id], patch)
 	return k.apps[id], nil
+}
+
+// applyMergePatch keeps every field of the patch, so a caller that compares the whole object sees one too many.
+func applyMergePatch(obj, patch map[string]any) {
+	for key, v := range patch {
+		cur, isMap := obj[key].(map[string]any)
+		next, merges := v.(map[string]any)
+		switch {
+		case v == nil:
+			delete(obj, key)
+		case isMap && merges:
+			applyMergePatch(cur, next)
+		default:
+			obj[key] = v
+		}
+	}
+}
+
+// A provider that never answers takes the pass over the platform addresses no longer than one project may take: the
+// databases of the provider beside it still get theirs, and the projects are still synced in the same run.
+func TestPlatformAccessPassIsBounded(t *testing.T) {
+	const customer, before, after = "192.0.2.10/32", "192.0.2.20/32", "192.0.2.21/32"
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	db := freshPG(t)
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "pve", "type": externalservice.TypeCloud, "status": externalservice.StatusDisabled,
+		"config": pgdoc.M{"provider": "proxmox", "platformAccess": pgdoc.M{"enabled": true, "cidrs": []string{after}}}})
+	for _, id := range []string{"a-hangs", "db", "z-hangs"} {
+		mustInsert(t, db, "externalService", pgdoc.M{"_id": id, "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
+			"config": pgdoc.M{"provider": "dbaas", "region": "r1", "proxmoxServiceId": "pve", "services": pgdoc.M{"database": pgdoc.M{"r1": true}}}})
+	}
+	mustInsert(t, db, "project", pgdoc.M{"_id": "p1", "status": project.StatusEnabled, "services": []pgdoc.M{{"serviceId": "db"}}})
+	services := externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key"))
+	es, err := services.Get(ctx, "db")
+	if err != nil || es == nil {
+		t.Fatalf("get database provider: %v", err)
+	}
+	spec := dbaas.DatabaseSpec{ID: "pc-d-one", ProjectID: "p1", Engine: dbaas.EnginePostgreSQL, Replicas: 1, AllowedCIDRs: []string{customer}, PlatformCIDRs: []string{before}}
+	app := dbaas.BuildApplication(es.DbaasConfig(), spec, es.ID, "0.7.0", dbaas.BuildValues(es.DbaasConfig(), spec))
+	meta := app["metadata"].(map[string]any)
+	meta["uid"], meta["resourceVersion"] = "uid", "1"
+	app["status"] = map[string]any{"sync": map[string]any{"status": "Synced", "comparedTo": plainCopy(t, app["spec"])}}
+	kube := scheduledAccessDB{&dbKube{apps: map[string]map[string]any{spec.ID: app}}}
+	rows := cloud.NewRepo(db)
+	job := syncjob.New(project.NewRepo(db), services, rows, nil).WithProjectTimeout(2 * time.Second).
+		WithDbaasFactory(func(es *externalservice.ExternalService) (*dbaas.Service, error) {
+			if es.ID != "db" {
+				return dbaas.NewWithAPI(hangingDB{&kube}, es.DbaasConfig(), es.ID), nil
+			}
+			return dbaas.NewWithAPI(&kube, es.DbaasConfig(), es.ID), nil
+		})
+	if _, err := job.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := plainCopy(t, databaseNetwork(app)["allowedCidrs"]), any([]any{customer, after}); !reflect.DeepEqual(got, want) {
+		t.Errorf("the provider beside the hanging ones: allowed %v, want %v", got, want)
+	}
+	if databases, err := rows.FindByProjectAndType(ctx, "p1", cloud.TypeDatabaseCluster); err != nil || len(databases) != 1 {
+		t.Errorf("inventory sync: got %d rows, want 1: %v", len(databases), err)
+	}
+}
+
+type hangingDB struct{ *scheduledAccessDB }
+
+func (hangingDB) ListApplications(ctx context.Context, _, _ string) ([]map[string]any, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// The clients a deployment uses read a provider with more than 8 MiB of Applications. When a write gets no answer, the
+// other writes to that provider wait for the next run; when it is refused, they go on.
+func TestPlatformAccessOnALargeProvider(t *testing.T) {
+	const count, customer, before, after = 480, "192.0.2.10/32", "192.0.2.20/32", "192.0.2.21/32"
+	type syncer interface {
+		SyncPlatformAccess(ctx context.Context, cidrs []string) error
+	}
+	dbCfg := dbaas.Config{ArgoNamespace: "argocd", ChartRepo: "example.test/charts", ChartVersion: "0.7.0"}
+	k8sCfg := kamaji.Config{ArgoNamespace: "argocd", ChartRepo: "example.test/charts", ChartName: "tenant-cluster", ChartVersion: "0.1.10"}
+	for _, kind := range []struct {
+		name string
+		app  func(id string) map[string]any
+		new  func(kubeconfig string) (syncer, error)
+	}{
+		{"databases", func(id string) map[string]any {
+			spec := dbaas.DatabaseSpec{ID: id, ProjectID: "p1", Engine: dbaas.EnginePostgreSQL, Replicas: 1, AllowedCIDRs: []string{customer}, PlatformCIDRs: []string{before}}
+			return dbaas.BuildApplication(dbCfg, spec, "svc", "0.7.0", dbaas.BuildValues(dbCfg, spec))
+		}, func(kc string) (syncer, error) {
+			cfg := dbCfg
+			cfg.Kubeconfig = kc
+			return dbaas.New(cfg, "svc")
+		}},
+		{"clusters", func(id string) map[string]any {
+			spec := kamaji.ClusterSpec{ID: id, ProjectID: "p1", AllowedCIDRs: []string{customer}, PlatformCIDRs: []string{before}}
+			return kamaji.BuildApplication(k8sCfg, spec, "svc", "0.1.10", kamaji.BuildValues(k8sCfg, spec))
+		}, func(kc string) (syncer, error) {
+			cfg := k8sCfg
+			cfg.Kubeconfig = kc
+			return kamaji.New(cfg, "svc")
+		}},
+	} {
+		apps := make([]any, count)
+		for i := range apps {
+			app := plainCopy(t, kind.app(fmt.Sprintf("pc-%d", i))).(map[string]any)
+			meta := app["metadata"].(map[string]any)
+			meta["uid"], meta["resourceVersion"] = "uid", "1"
+			app["status"] = map[string]any{"sync": map[string]any{"status": "Synced", "comparedTo": app["spec"]}, "history": strings.Repeat("x", 20<<10)}
+			apps[i] = app
+		}
+		for _, tt := range []struct {
+			name   string
+			answer func(http.ResponseWriter)
+			writes int64
+			fails  bool
+		}{
+			{"answers", func(w http.ResponseWriter) { _, _ = w.Write([]byte("{}")) }, count, false},
+			{"refuses", func(w http.ResponseWriter) { http.Error(w, "{}", http.StatusConflict) }, count, false},
+			{"gives no answer", func(http.ResponseWriter) { panic(http.ErrAbortHandler) }, 1, true},
+		} {
+			t.Run(kind.name+" "+tt.name, func(t *testing.T) {
+				var writes atomic.Int64
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == http.MethodPatch {
+						writes.Add(1)
+						tt.answer(w)
+						return
+					}
+					from, _ := strconv.Atoi(r.URL.Query().Get("continue"))
+					limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+					to, next := min(from+limit, count), ""
+					if to < count {
+						next = strconv.Itoa(to)
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"metadata": map[string]any{"continue": next}, "items": apps[from:to]})
+				}))
+				defer srv.Close()
+				s, err := kind.new(fmt.Sprintf("{current-context: c, clusters: [{name: c, cluster: {server: %q}}], contexts: [{name: c, context: {cluster: c, user: c}}], users: [{name: c, user: {token: t}}]}", srv.URL))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := s.SyncPlatformAccess(t.Context(), []string{after}); (err != nil) != tt.fails || writes.Load() != tt.writes {
+					t.Errorf("%d writes, want %d, error %v", writes.Load(), tt.writes, err)
+				}
+			})
+		}
+	}
 }
 
 func databaseNetwork(app map[string]any) map[string]any {

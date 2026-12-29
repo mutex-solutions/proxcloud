@@ -2,11 +2,14 @@ package dbaas
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"reflect"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 )
 
 func ClientAllowedCIDRs(network map[string]any) []any {
@@ -29,12 +32,17 @@ func (s *Service) SyncPlatformAccess(ctx context.Context, cidrs []string) error 
 	if err != nil {
 		return err
 	}
-	for _, app := range apps {
+	// In no fixed order: one Application whose write always times out must not keep the ones behind it waiting.
+	for _, i := range rand.Perm(len(apps)) {
+		app := apps[i]
 		id := digStr(app, "metadata", "name")
 		if id == "" || dig(app, "metadata", "deletionTimestamp") != nil {
 			continue
 		}
 		if err := s.syncPlatformAccess(ctx, app, id, cidrs); err != nil {
+			if errors.Is(err, kamajik8s.ErrUnreachable) {
+				return fmt.Errorf("database %s: %w", id, err) // each further write could wait as long
+			}
 			slog.WarnContext(ctx, "dbaas: platform addresses wait for the next sync", "database", id, "err", err)
 		}
 	}

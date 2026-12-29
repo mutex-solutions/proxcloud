@@ -85,7 +85,7 @@ func New(cfg Config, serviceID string) (*Service, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	kc, err := kamajik8s.New(cfg.Kubeconfig)
+	kc, err := kamajik8s.NewPlatform(cfg.Kubeconfig)
 	if err != nil {
 		return nil, fmt.Errorf("dbaas: db-cluster kubeconfig: %w", err)
 	}
