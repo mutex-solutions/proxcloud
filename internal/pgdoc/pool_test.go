@@ -43,4 +43,19 @@ func TestApplyPoolOptions(t *testing.T) {
 	if cfg.MaxConnIdleTime != 5*time.Minute || cfg.MaxConnLifetime != time.Hour {
 		t.Fatalf("idle %s, lifetime %s", cfg.MaxConnIdleTime, cfg.MaxConnLifetime)
 	}
+	if cfg.ConnConfig.ConnectTimeout != 0 || cfg.PingTimeout != 0 {
+		t.Fatalf("connect %s, ping %s without a peer timeout", cfg.ConnConfig.ConnectTimeout, cfg.PingTimeout)
+	}
+	applyPoolOptions(cfg, plain, PoolOptions{PeerTimeout: 10 * time.Second})
+	if cfg.ConnConfig.ConnectTimeout != 5*time.Second || cfg.PingTimeout != 2*time.Second {
+		t.Fatalf("connect %s, ping %s with a peer timeout of 10 s", cfg.ConnConfig.ConnectTimeout, cfg.PingTimeout)
+	}
+	own, err := pgxpool.ParseConfig(plain + "&connect_timeout=30&pool_ping_timeout=7s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyPoolOptions(own, plain, PoolOptions{PeerTimeout: 10 * time.Second})
+	if own.ConnConfig.ConnectTimeout != 30*time.Second || own.PingTimeout != 7*time.Second {
+		t.Fatalf("connect %s, ping %s: the DSN's own values were lost", own.ConnConfig.ConnectTimeout, own.PingTimeout)
+	}
 }

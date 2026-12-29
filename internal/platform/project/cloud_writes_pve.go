@@ -1753,10 +1753,10 @@ func (h *Handler) pveServerEvents(ctx context.Context, es *externalservice.Exter
 
 // pveRefreshServerRow re-reads live VM state into the cached row (best-effort). What the row holds of the VM's
 // identity stays (pve.KeepRowIdentity): this read does not ask for it.
-func (h *Handler) pveRefreshServerRow(ctx context.Context, ps *pve.Service, proj *Project, cr *cloud.CloudResource) {
+func (h *Handler) pveRefreshServerRow(ctx context.Context, ps *pve.Service, proj *Project, cr *cloud.CloudResource) *pve.ClusterResource {
 	vm, err := ps.ResolveVM(ctx, proj.ID, cr.ExternalID)
 	if err != nil || vm == nil || vm.NodeDown { // a down node's row has nothing to refresh from
-		return
+		return nil
 	}
 	stored := cr.Data
 	cr.Data = pve.ServerData(*vm, ps.ServerAddresses(ctx, *vm), nil)
@@ -1767,6 +1767,7 @@ func (h *Handler) pveRefreshServerRow(ctx context.Context, ps *pve.Service, proj
 	if saved, err := h.saveServerRow(ctx, cr, stored); err == nil {
 		*cr = *saved
 	}
+	return vm
 }
 
 // saveServerRow writes a server's row that this request loaded as before: a snapshot or protection another request put on
@@ -2932,6 +2933,7 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 	if cr.Type != cloud.TypeSecurityGroup {
 		return false
 	}
+	var egress bool
 	switch action {
 	case "LIST_RULES":
 		rules := []any{}
@@ -2963,14 +2965,7 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 			h.fail(w, sgBusyRetry(sgRuleErr(err), err, !sgRemoteIsGroup(&rule)))
 			return true
 		}
-		h.pveSyncSecurityGroups(ctx, es, proj, cr.ExternalID)
-		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
-		result := map[string]any{}
-		if rule.Type == "out" {
-			result["warning"] = h.sgEgressNote(ctx, ps, es, proj, cr.ExternalID)
-		}
-		httpx.OK(w, map[string]any{"result": result})
-		return true
+		egress = rule.Type == "out"
 	case "UPDATE_RULE":
 		// The edit of a rule: the new rule is checked as ADD_RULE checks it, then takes the place of the one
 		// listed under ruleId (pve.SGReplaceRule: add, then delete).
@@ -3003,14 +2998,7 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 			h.fail(w, sgBusyRetry(sgRuleErr(err), err, !sgRemoteIsGroup(&rule)))
 			return true
 		}
-		h.pveSyncSecurityGroups(ctx, es, proj, cr.ExternalID)
-		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
-		result := map[string]any{}
-		if rule.Type == "out" {
-			result["warning"] = h.sgEgressNote(ctx, ps, es, proj, cr.ExternalID)
-		}
-		httpx.OK(w, map[string]any{"result": result})
-		return true
+		egress = rule.Type == "out"
 	case "DELETE_RULE":
 		// A position names whatever rule sits there now, so only the listed id is taken: with no id the old
 		// code deleted rule 0.
@@ -3027,12 +3015,16 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 			h.fail(w, sgBusyRetry(pveVolumeErr(err), err, true)) // the delete is the one write (pve.SGDeleteRule)
 			return true
 		}
-		h.pveSyncSecurityGroups(ctx, es, proj, cr.ExternalID)
-		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
-		httpx.OK(w, map[string]any{"result": map[string]any{}})
-		return true
+	default:
+		return false
 	}
-	return false
+	result := map[string]any{"rules": h.pveSyncSecurityGroups(ctx, es, proj, cr.ExternalID)}
+	h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
+	if egress {
+		result["warning"] = h.sgEgressNote(ctx, ps, es, proj, cr.ExternalID)
+	}
+	httpx.OK(w, map[string]any{"result": result})
+	return true
 }
 
 // sgRuleFields are the ADD_RULE keys a Proxmox security group rule can honour.
@@ -3282,17 +3274,22 @@ func sgPort(data map[string]any, key string) (int, *httpx.HTTPError) {
 }
 
 // pveSyncSecurityGroups reconciles the project's SG rows inline (best-effort): every group, or with group set only
-// that one (after a rule write).
-func (h *Handler) pveSyncSecurityGroups(ctx context.Context, es *externalservice.ExternalService, proj *Project, group string) {
+// that one (after a rule write). Return the firewall's list even when saving the row fails. An unreadable
+// list is not an empty group and does not make it safe to repeat the write.
+func (h *Handler) pveSyncSecurityGroups(ctx context.Context, es *externalservice.ExternalService, proj *Project, group string) any {
 	ps, err := h.pveFor(es)
 	if err != nil {
-		return
+		return "unavailable"
 	}
 	sync := ps.SecurityGroupSyncProvider(h.pveRegion(proj, es), proj.ID)
 	sync.Group = group
 	if rows, err := sync.List(ctx); err == nil {
 		h.pveUpsertRows(ctx, es, rows)
+		if group != "" && len(rows) == 1 {
+			return rows[0].Data["securityGroup"].(map[string]any)["security_group_rules"]
+		}
 	}
+	return "unavailable"
 }
 
 // pveCarryRowOnly keeps, over a fresh read from Proxmox, what only the row holds: a volume's label and a security

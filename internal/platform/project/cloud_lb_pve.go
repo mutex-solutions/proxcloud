@@ -303,7 +303,8 @@ func (h *Handler) pveCreateLoadBalancer(w http.ResponseWriter, r *http.Request, 
 		ExternalID: "lb-" + id, ServiceID: es.ID, ProjectID: proj.ID, Region: h.pveRegion(proj, es),
 		Type: cloud.TypeLoadBalancer, CreatedAt: &now, Info: &cloud.Info{CreatedAt: &now, UpdatedAt: &now},
 	}
-	lb := &loadBalancer{ID: id, Name: name, Status: lbStatusBuild, NetworkID: bridge, PublicNetworkID: pn.ID}
+	lb := &loadBalancer{ID: id, Name: name, Status: lbStatusBuild, NetworkID: bridge, PublicNetworkID: pn.ID,
+		FlavorID: strAny(data["flavorId"])}
 	if err := setLBRow(row, lb); err != nil {
 		h.fail(w, err)
 		return
@@ -320,7 +321,7 @@ func (h *Handler) pveCreateLoadBalancer(w http.ResponseWriter, r *http.Request, 
 	}
 	saved, berr := h.pveBuildServer(work, u, proj, es, map[string]any{
 		"name":       "lb-" + name,
-		"flavorId":   strAny(data["flavorId"]),
+		"flavorId":   lb.FlavorID,
 		"imageId":    es.PVELoadBalancerImage(),
 		"networkIds": []any{strAny(data["networkId"])},
 	}, appliance)
@@ -743,6 +744,9 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 	if vm.NodeDown {
 		lb.Status, lb.StatusMessage = lbStatusDown, "The host of this load balancer is down"
 		return nil
+	}
+	if lb.FlavorID == "" { // older single-appliance rows: the pool and balancer tag above identify the VM
+		lb.FlavorID = pve.FlavorOfTags(vm.Tags)
 	}
 	// cluster/resources lags a just-started VM by seconds; what to do here depends on the state itself.
 	if st, err := ps.C.GetVMStatus(ctx, vm.Node, vm.VMID); err != nil {

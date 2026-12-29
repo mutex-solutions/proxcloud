@@ -437,7 +437,10 @@ func TestLBOnOneVMHoldsItsBuildLock(t *testing.T) {
 	if s.personLB(false); taken {
 		t.Fatal("the lock was free while the VM was built")
 	}
-	s.personLBUntil("the create", nil, func(lb *loadBalancer) bool { return lb.Status == lbStatusActive })
+	lb := s.personLBUntil("the create", nil, func(lb *loadBalancer) bool { return lb.Status == lbStatusActive })
+	if lb.FlavorID != "lb-small" {
+		t.Errorf("single appliance flavorId = %q", lb.FlavorID)
+	}
 	s.building()()
 }
 
