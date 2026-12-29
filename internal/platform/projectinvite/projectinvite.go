@@ -579,7 +579,7 @@ func (h *Handler) accept(w http.ResponseWriter, r *http.Request) {
 		if err != nil || p.IsMember(u.Sub) {
 			return httpx.AccessUnchecked(err)
 		}
-		_, err = h.projectSvc.AddMember(tc, projectID, u.Sub, project.RoleMember)
+		_, err = h.projectSvc.AddMember(tc, projectID, u.Sub, project.RoleMember, nil)
 		return err
 	})
 	if err != nil {

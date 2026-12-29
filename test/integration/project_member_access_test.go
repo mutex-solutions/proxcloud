@@ -72,21 +72,21 @@ func TestProjectAccess_OrgOwnerInheritsAndRoleEdit(t *testing.T) {
 	}
 
 	// Role edit: promote a MEMBER to project OWNER, then demote back.
-	if _, err := svc.UpdateMemberRole(ctx, p.ID, "pmember", project.RoleOwner); err != nil {
+	if _, err := svc.UpdateMemberRole(ctx, p.ID, "pmember", project.RoleOwner, nil); err != nil {
 		t.Fatalf("promote member to owner: %v", err)
 	}
 	if upd, _ := svc.GetProjectByID(ctx, p.ID); upd == nil || !upd.IsUserOwner("pmember") {
 		t.Error("pmember should now be a project OWNER")
 	}
-	if _, err := svc.UpdateMemberRole(ctx, p.ID, "pmember", project.RoleMember); err != nil { // 2 owners, demote is fine
+	if _, err := svc.UpdateMemberRole(ctx, p.ID, "pmember", project.RoleMember, nil); err != nil { // 2 owners, demote is fine
 		t.Fatalf("demote back to member: %v", err)
 	}
 	// An unknown role is rejected.
-	if _, err := svc.UpdateMemberRole(ctx, p.ID, "powner", "SUPERUSER"); err == nil {
+	if _, err := svc.UpdateMemberRole(ctx, p.ID, "powner", "SUPERUSER", nil); err == nil {
 		t.Error("an unknown role must be rejected")
 	}
 	// The last remaining owner cannot be demoted.
-	if _, err := svc.UpdateMemberRole(ctx, p.ID, "powner", project.RoleMember); err == nil {
+	if _, err := svc.UpdateMemberRole(ctx, p.ID, "powner", project.RoleMember, nil); err == nil {
 		t.Error("the last remaining project owner must not be demotable")
 	}
 }
