@@ -16,6 +16,13 @@ metadata:
     app.kubernetes.io/component: {{ $comp }}
 spec:
   replicas: {{ $v.replicas }}
+  {{- with $v.strategy }}
+  strategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with $v.progressDeadlineSeconds }}
+  progressDeadlineSeconds: {{ . }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "proxcloud.selector" (dict "ctx" $ "component" $comp) | nindent 6 }}

@@ -1,0 +1,17 @@
+{{- range $comp := tuple "api" "ui" "admin" }}
+{{- with (index $.Values $comp).podDisruptionBudget }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "proxcloud.fullname" $ }}-{{ $comp }}
+  labels:
+    {{- include "proxcloud.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $comp }}
+spec:
+  {{- toYaml . | nindent 2 }}
+  selector:
+    matchLabels:
+      {{- include "proxcloud.selector" (dict "ctx" $ "component" $comp) | nindent 6 }}
+{{- end }}
+{{- end }}

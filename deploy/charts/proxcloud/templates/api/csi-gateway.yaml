@@ -50,10 +50,20 @@ metadata:
 spec:
   secretName: {{ $fullname }}-csi-gateway-tls
   privateKey: {algorithm: ECDSA, size: 256}
-  {{- if regexMatch "^[0-9.]+$|:" $host }}
-  ipAddresses: [{{ $host | quote }}]
-  {{- else }}
-  dnsNames: [{{ $host | quote }}]
+  {{- $ips := list }}
+  {{- $dns := list }}
+  {{- range uniq (prepend (.extraHosts | default list) $host) }}
+    {{- if regexMatch "^[0-9.]+$|:" . }}
+      {{- $ips = append $ips . }}
+    {{- else }}
+      {{- $dns = append $dns . }}
+    {{- end }}
+  {{- end }}
+  {{- with $ips }}
+  ipAddresses: {{ toJson . }}
+  {{- end }}
+  {{- with $dns }}
+  dnsNames: {{ toJson . }}
   {{- end }}
   issuerRef: {name: {{ $fullname }}-csi-gateway, kind: Issuer}
 ---
