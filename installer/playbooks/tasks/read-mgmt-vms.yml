@@ -15,3 +15,10 @@
   ansible.builtin.set_fact:
     pc_mgmt_existing: "{{ own | items2dict(key_name='vmid', value_name='node') }}"
     pc_mgmt_foreign: "{{ guests | difference(own) | map(attribute='vmid') | list }}"
+
+- name: Read the management VM configurations
+  ansible.builtin.uri: {url: "{{ pc_api }}/nodes/{{ item.value }}/qemu/{{ item.key }}/config", timeout: 10}
+  loop: "{{ pc_mgmt_existing | dict2items }}"
+  register: pc_mgmt_configs
+  failed_when: false
+  check_mode: false

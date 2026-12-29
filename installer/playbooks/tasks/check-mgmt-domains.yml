@@ -2,17 +2,11 @@
   when: pc.mgmt.placement == 'pve-vm'
   block:
     - ansible.builtin.include_tasks: read-mgmt-vms.yml
-    - name: Read the management VM disk configurations
-      ansible.builtin.uri: {url: "{{ pc_api }}/nodes/{{ item.value }}/qemu/{{ item.key }}/config", timeout: 10}
-      loop: "{{ pc_mgmt_existing | dict2items }}"
-      register: pc_mgmt_disks
-      failed_when: false
-      check_mode: false
     - name: Record failure domains, using the planned placement only for VMs yet to be made
       vars:
         vm: "{{ pc.mgmt.vm }}"
         nodes: "{{ vm.nodes or pc_nodes }}"
-        live: "{{ pc_mgmt_disks.results | selectattr('item.key', 'eq', item) | first | default({}) }}"
+        live: "{{ pc_mgmt_configs.results | selectattr('item.key', 'eq', item) | first | default({}) }}"
         node: "{{ pc_mgmt_existing.get(item, (nodes[(item - vm.vmid_base) % (nodes | length)] if nodes else '')) }}"
         stores: "{{ (live.json.data | default({}) | pc_mgmt_vm_disks) if live else [vm.storage or pc_default_storage] }}"
       ansible.builtin.set_fact:

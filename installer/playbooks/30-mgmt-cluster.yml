@@ -112,7 +112,9 @@
         msg: >-
           WARNING: k3s on {{ inventory_hostname }} needs a restart for its new version or settings, and etcd would lose its
           quorum meanwhile ({{ pc_k3s_quorum.stdout | default('', true) or 'its members cannot be read' }}). It is not restarted.
-          Bring the other management servers back, or remove the Node of one that is gone for good, and run this again.
+          Bring the other management servers back and run this again. To replace one that is gone for good, remove its Node, put an
+          empty server in its place, run `make mgmt-scale` to join it, then run this again. Removing the Node alone is not enough
+          when it leaves two members: two cannot lose one.
     - name: Leave a server that must not restart now
       when: pc_k3s_quorum.rc | default(0) != 0
       ansible.builtin.meta: end_host

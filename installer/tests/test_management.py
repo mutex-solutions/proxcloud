@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,14 +20,14 @@ sys.path.insert(0, str(INSTALLER / 'filter_plugins'))
 from management import clock_problem, failure_domain_problem, k3s_options, legacy_flags, vm_disks
 
 
-def ansible(directory, hosts, plays, **variables):
+def ansible(directory, hosts, plays, *options, **variables):
     inventory = directory / 'hosts.yml'
     inventory.write_text(yaml.safe_dump({'mgmt': {'hosts': hosts}}, sort_keys=False))
     book = directory / 'test.yml'
     book.write_text(yaml.safe_dump(plays, sort_keys=False))
     (directory / 'vars.yml').write_text(yaml.safe_dump(variables))
     return subprocess.run([str(Path(sys.executable).with_name('ansible-playbook')), '-i', str(inventory),
-                           '-e', '@' + str(directory / 'vars.yml'), str(book)],
+                           '-e', '@' + str(directory / 'vars.yml'), *options, str(book)],
                           cwd=INSTALLER, capture_output=True, text=True,
                           env=dict(os.environ, ANSIBLE_CONFIG=str(INSTALLER / 'ansible.cfg'), PATH=str(directory) + ':' + os.environ['PATH']))
 
@@ -105,18 +106,18 @@ class Preflight(unittest.TestCase):
 
     def test_stage_25_touches_only_its_own_vms(self):
         """A guest that only has the number of a management VM, on any node, gets no write; a management VM that moved is found."""
-        row = {'type': 'qemu', 'vmid': 9001, 'node': 'pve2'}
-        name, writes = '', []
+        rows, names, writes = [], {}, []
 
         class PVE(BaseHTTPRequestHandler):
             def answer(self, data):
-                self.send_response(200)
+                self.send_response(200 if data else 500)
                 self.send_header('Content-Type', 'application/json')
                 self.end_headers()
                 self.wfile.write(json.dumps({'data': data}).encode())
 
             def do_GET(self):
-                self.answer([row] if self.path.startswith('/cluster/resources') else {'name': name} if self.path.endswith('/config')
+                vm = names.get(self.path.split('/')[-2])
+                self.answer(rows if self.path.startswith('/cluster/resources') else vm and {'name': vm} if self.path.endswith('/config')
                             else {'status': 'stopped', 'exitstatus': 'OK'})
 
             def do_POST(self):
@@ -140,7 +141,8 @@ class Preflight(unittest.TestCase):
                                  pc={'pve': {'system_pool': 'system'}, 'mgmt': {'placement': 'pve-vm', 'ssh_common_args': '', 'vm': vm}})
                 for pool, name, said in [('customer', 'pc-mgmt-1', 'taken by a guest outside the pool'), ('system', 'other', 'is named other, not pc-mgmt-1'),
                                          ('system', 'pc-mgmt-1', '')]:
-                    row['pool'] = pool
+                    rows[:] = [{'type': 'qemu', 'vmid': 9001, 'node': 'pve2', 'pool': pool}]
+                    names['9001'] = name
                     writes.clear()
                     result = ansible(Path(tmp), {}, [stage], **variables)
                     out = ' '.join((result.stdout + result.stderr).split())
@@ -148,6 +150,22 @@ class Preflight(unittest.TestCase):
                     self.assertIn(said, out)
                     # Its own clone without settings is an interrupted run: configured, resized and started where it is now.
                     self.assertEqual(writes, [] if said else ['/nodes/pve2/qemu/9001/' + w for w in ('config', 'resize', 'status/start')])
+                # Three servers: the last one is judged before a template is built or the first one is written.
+                vm.update(servers=3, ips=['192.0.2.%d/24' % i for i in (30, 31, 32)])
+                rows[:] = [{'type': 'qemu', 'vmid': 9001 + i, 'node': 'pve%d' % (i + 1), 'pool': 'system'} for i in range(3)]
+                names['9002'] = 'pc-mgmt-2'
+                for name, nodes, said in [('other', 3, 'is named other, not pc-mgmt-3'), ('', 3, 'VM 9003 on pve3 could not be read'),
+                                          ('', 2, '')]:  # its node is down: left alone, and no reason to stop
+                    names['9003'] = name
+                    writes.clear()
+                    variables['pc_nodes'] = ['pve1', 'pve2', 'pve3'][:nodes]
+                    result = ansible(Path(tmp), {}, [stage], **variables)
+                    out = ' '.join((result.stdout + result.stderr).split())
+                    self.assertEqual(result.returncode, 2 if said else 0, out)
+                    self.assertIn(said, out)
+                    self.assertEqual('TASK [Ensure a base template' in out, not said, out)
+                    self.assertEqual(writes, [] if said else ['/nodes/pve%d/qemu/900%d/%s' % (i, i, w) for i in (1, 2)
+                                                              for w in ('config', 'resize', 'status/start')])
             finally:
                 server.shutdown()
                 thread.join()
@@ -265,13 +283,13 @@ class Rollout(unittest.TestCase):
             script(d / 'k3s', K3S)
             script(d / 'curl', CURL)
 
-            def run(version, args='', down=()):
+            def run(version, args='', down=(), **more):
                 (d / 'installed').write_text('')
                 for h in down:
                     (d / ('up-' + h)).unlink()
                 result = ansible(d, {h: lost if h in down else local for h in ('one', 'two', 'three')}, [*probe, stage], pc_gen=tmp,
                                  pc_ver={'k3s': version}, pc_local_registry='',
-                                 pc={'images': {'build': False}, 'mgmt': {'ha': 'off', 'placement': 'ssh', 'k3s_extra_args': args}})
+                                 pc={'images': {'build': False}, 'mgmt': {'ha': 'off', 'placement': 'ssh', 'k3s_extra_args': args}}, **more)
                 for h in down:
                     (d / ('up-' + h)).touch()
                 out = result.stdout + result.stderr
@@ -296,6 +314,20 @@ class Rollout(unittest.TestCase):
             (d / 'up-one').unlink()
             installed, restarted, _, out = run('v3', '--kubelet-arg=a=1')
             self.assertEqual((installed, restarted), ([], []), out)
+            # It is gone for good. Without its Node the other two still cannot lose one, and the warning says what helps.
+            (d / 'up-one').touch()
+            (d / 'nodes').write_text('two two\nthree three\n')
+            installed, restarted, _, out = run('v3', '--kubelet-arg=a=1', down=['one'])
+            self.assertEqual((installed, restarted, out.count('2 of 2 etcd members are ready')), ([], [], 2), out)
+            self.assertIn('put an empty server in its place', out)
+            self.assertNotIn('or remove the Node', out)
+            # An empty server in its place joins, and the others follow.
+            shutil.rmtree(d / 'one')
+            for name in ('up-one', 'version-one'):
+                (d / name).unlink()
+            installed, restarted, _, out = run('v3', '--kubelet-arg=a=1', pc_mgmt_answers={
+                'one': {'state': 'fresh'}, 'two': {'state': 'ready'}, 'three': {'state': 'ready'}})
+            self.assertEqual((installed, restarted), (every, []), out)
 
 
 class ServicesKubeconfig(unittest.TestCase):
@@ -308,6 +340,17 @@ class ServicesKubeconfig(unittest.TestCase):
                 {'ansible.builtin.include_tasks': str(d / 'role.yml')}]}])
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual((d / 'services.kubeconfig').read_text(), 'kube')
+            # No services cluster yet, or no k3s: --check skipped what makes them, so it goes on at once. A real run waits and fails.
+            (d / 'role.yml').write_text((d / 'role.yml').read_text().replace('delay: 20', 'delay: 0'))
+            for answer in ('exit 1', 'exit 0'):
+                script(d / 'k3s', 'echo x >> %s/asked; %s\n' % (tmp, answer))
+                for options, code, asked in ((['--check'], 0, 1), ([], 2, 3)):
+                    (d / 'asked').write_text('')
+                    result = ansible(d, {'other': {'ansible_connection': 'local'}}, [{'hosts': 'mgmt', 'gather_facts': False, 'tasks': [
+                        {'ansible.builtin.include_tasks': str(d / 'role.yml'), 'vars': {'services_kubeconfig_retries': 2}}]}], *options)
+                    self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                    self.assertEqual((d / 'asked').read_text().count('x'), asked)
+                    self.assertEqual((d / 'services.kubeconfig').read_text(), 'kube')
         # make upgrade has no stage 50. The registry and the entry follow stage 55 on the same server.
         for stage, use in (('55-sandbox-cluster.yml', '{{ kc }}'), ('60-register.yml', 'KUBECONFIG=/root/services.kubeconfig')):
             text = (PLAYBOOKS / stage).read_text()

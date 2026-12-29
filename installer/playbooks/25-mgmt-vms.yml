@@ -35,6 +35,22 @@
         fail_msg: >-
           VM ID {{ pc_mgmt_foreign | join(', ') }} is taken by a guest outside the pool {{ pc.pve.system_pool }}, so it is not a management VM
           of this installer. Nothing was changed. Choose another mgmt.vm.vmid_base, or put the VM back into that pool if it is one.
+    # All of them before the first change. A VM on a node that is down cannot be read, and nothing below touches it.
+    - name: Refuse a VM in the pool that is not the management VM of its ID
+      when: item.item.value in pc_nodes
+      vars:
+        name: "pc-mgmt-{{ item.item.key | int - vm_cfg.vmid_base + 1 }}"
+        found: "{{ (item.json | default({}, true)).data | default({}, true) }}"
+      ansible.builtin.assert:
+        that: item.status | default(0) == 200 and found.name | default('') == name
+        fail_msg: >-
+          VM {{ item.item.key }} on {{ item.item.value }}
+          {{ 'could not be read: check whether it moved and run again.' if item.status | default(0) != 200 else
+             'is named ' ~ found.name | default('nothing') ~ ', not ' ~ name ~ ': rename it if it is that VM, else choose another mgmt.vm.vmid_base.' }}
+          Nothing was changed.
+        quiet: true
+      loop: "{{ pc_mgmt_configs.results }}"
+      loop_control: {label: "{{ item.item.key }}"}
     - name: Ensure a base template for each new VM
       when: vm_cfg.vmid_base + item not in pc_mgmt_existing
       ansible.builtin.command:
