@@ -457,6 +457,72 @@ func PodRequests(p map[string]any) (cpuMilli, memBytes int64) {
 	return max(sumCPU, initCPU), max(sumMem, initMem)
 }
 
+// ManagedBuildCapacity requires a measured fit on one secured node. Include
+// init containers, overhead, logs and scratch in the same scheduling budget.
+func ManagedBuildCapacity(nodes, pods []map[string]any) error {
+	type capacity struct{ cpu, mem, disk int64 }
+	free := map[string]*capacity{}
+	for _, n := range nodes {
+		if dig(n, "spec", "unschedulable") == true || !conditionTrue(n, "Ready") || !taintsTolerated(n, map[string]string{TaintSandbox: "NoSchedule"}) {
+			continue
+		}
+		match := true
+		for key, want := range BuildNodeSelector() {
+			if dig(n, "metadata", "labels", key) != want {
+				match = false
+			}
+		}
+		name := digStr(n, "metadata", "name")
+		cpu, c := ParseCPUMilli(dig(n, "status", "allocatable", "cpu"))
+		mem, m := ParseMemBytes(dig(n, "status", "allocatable", "memory"))
+		disk, d := ParseMemBytes(dig(n, "status", "allocatable", "ephemeral-storage"))
+		if match && name != "" && c && m && d {
+			free[name] = &capacity{cpu, mem, disk}
+		}
+	}
+	for _, p := range pods {
+		phase := digStr(p, "status", "phase")
+		f := free[digStr(p, "spec", "nodeName")]
+		if f == nil || phase == "Succeeded" || phase == "Failed" {
+			continue
+		}
+		cpu, mem := PodRequests(p)
+		var disk int64
+		for _, key := range []string{"containers", "initContainers"} {
+			cs, _ := dig(p, "spec", key).([]any)
+			for _, item := range cs {
+				c, _ := item.(map[string]any)
+				v := dig(c, "resources", "requests", "ephemeral-storage")
+				if v == nil {
+					v = dig(c, "resources", "limits", "ephemeral-storage")
+				}
+				n, ok := ParseMemBytes(v)
+				if v != nil && !ok {
+					return ErrNoCapacity
+				}
+				if key == "containers" {
+					disk += n
+				} else {
+					disk = max(disk, n)
+				}
+			}
+		}
+		oCPU, _ := ParseCPUMilli(dig(p, "spec", "overhead", "cpu"))
+		oMem, _ := ParseMemBytes(dig(p, "spec", "overhead", "memory"))
+		oDisk, _ := ParseMemBytes(dig(p, "spec", "overhead", "ephemeral-storage"))
+		f.cpu -= cpu + oCPU
+		f.mem -= mem + oMem
+		f.disk -= disk + oDisk
+	}
+	b := ManagedBuilder()
+	for _, f := range free {
+		if f.cpu >= int64(b.CPU)*1000 && f.mem >= int64(b.MemoryGiB)<<30 && f.disk >= int64(b.DiskGiB)<<30 {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: a build needs 1 CPU, 2 GiB memory and 10 GiB disk on one secured sandbox node", ErrNoCapacity)
+}
+
 // ParseCPUMilli parses a Kubernetes CPU quantity into milli-CPU ("4" → 4000, "500m" → 500,
 // "0.5" → 500). Any suffix it does not know is refused, not guessed.
 func ParseCPUMilli(v any) (int64, bool) {

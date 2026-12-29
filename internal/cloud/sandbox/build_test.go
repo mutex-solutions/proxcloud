@@ -403,3 +403,84 @@ func TestTemplateOfSavedKeepsStartAsRoot(t *testing.T) {
 
 // testRegistry stands in for a provider's config.sandbox.templateRegistry.
 const testRegistry = "registry.example.org/sandbox-templates"
+
+func TestManagedRunPod(t *testing.T) {
+	cfg := Config{Shared: true, Import: ImportConfig{Managed: true}}
+	for _, auth := range []BaseAuth{BaseAuthNone, BaseAuthRegistry} {
+		_, pod := BuildObjects(cfg, BuildRequest{BuildID: "attempt", ProjectID: "project", TemplateID: "template", BaseAuth: auth, Result: &BuildResult{}, ManagedPull: []byte("runtime-password"), ManagedPush: []byte("writer-password")})
+		raw, _ := json.Marshal(pod)
+		for _, bad := range []string{"runtime-password", "writer-password", "registry-build-", "imagePullSecrets", "\"name\":\"fetch\""} {
+			if strings.Contains(string(raw), bad) {
+				t.Fatalf("managed pod contains %q", bad)
+			}
+		}
+		if digStr(pod, "spec", "nodeSelector", LabelNodeGroup) != NodeGroupSandbox || digStr(pod, "spec", "runtimeClassName") != "gvisor" || digStr(pod, "spec", "priorityClassName") != "proxcloud-build" || dig(pod, "spec", "automountServiceAccountToken") != false || dig(pod, "spec", "enableServiceLinks") != false || dig(pod, "spec", "activeDeadlineSeconds") != int64(1800) {
+			t.Fatal("missing confinement")
+		}
+		builder := firstInitContainer(pod, "kaniko")
+		serialized, _ := json.Marshal(builder)
+		if strings.Contains(string(serialized), "secret") || strings.Contains(string(serialized), "/docker\"") || digStr(builder, "resources", "requests", "ephemeral-storage") != "10Gi" {
+			t.Fatal(string(serialized))
+		}
+		if cpu, mem := PodRequests(pod); cpu != 1000 || mem != 2<<30 {
+			t.Fatalf("scheduler sees %d mCPU, %d bytes", cpu, mem)
+		}
+		if strings.Contains(string(raw), "build-attempt-base") != (auth == BaseAuthRegistry) || !strings.Contains(string(raw), "build-attempt-push") {
+			t.Fatal("wrong registry login names")
+		}
+		var scratch int64
+		for _, v := range dig(pod, "spec", "volumes").([]any) {
+			bytes, _ := ParseMemBytes(dig(v.(map[string]any), "emptyDir", "sizeLimit"))
+			scratch += bytes
+		}
+		if scratch <= 0 || scratch >= 10<<30 {
+			t.Fatal("scratch leaves no room for layers and logs")
+		}
+	}
+	if _, err := cfg.BuilderResources(BuildResources{DiskGiB: 9}); err == nil {
+		t.Fatal("managed budget may not be overridden")
+	}
+}
+
+func TestManagedBuildCapacity(t *testing.T) {
+	alloc := map[string]any{"cpu": "2", "memory": "4Gi", "ephemeral-storage": "11Gi"}
+	spec := map[string]any{}
+	nodes := []map[string]any{{"metadata": map[string]any{"name": "worker", "labels": BuildNodeSelector()}, "spec": spec, "status": map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}, "allocatable": alloc}}}
+	request := map[string]any{"cpu": "1", "memory": "2Gi", "ephemeral-storage": "1Gi"}
+	pods := []map[string]any{{"spec": map[string]any{"nodeName": "worker", "initContainers": []any{map[string]any{"resources": map[string]any{"requests": request}}}}}}
+	if err := ManagedBuildCapacity(nodes, pods); err != nil {
+		t.Fatal(err)
+	}
+	for key, tooMuch := range map[string]string{"cpu": "1001m", "memory": "2049Mi", "ephemeral-storage": "1025Mi"} {
+		old := request[key]
+		request[key] = tooMuch
+		if ManagedBuildCapacity(nodes, pods) == nil {
+			t.Fatal(key)
+		}
+		request[key] = old
+	}
+	spec["taints"] = []any{map[string]any{"key": taintUnsecured, "effect": "NoSchedule"}}
+	if ManagedBuildCapacity(nodes, nil) == nil {
+		t.Fatal("unsecured node eligible")
+	}
+	delete(spec, "taints")
+	delete(alloc, "ephemeral-storage")
+	if ManagedBuildCapacity(nodes, nil) == nil {
+		t.Fatal("unknown capacity admitted")
+	}
+}
+
+func TestManagedRunEgress(t *testing.T) {
+	const network, registry = "192.0.2.0/24", "192.0.2.4"
+	render := renderSandboxChart(t, "shared", "--set", "builds.enabled=true,builds.registryAddress="+registry+",guardrail.extraDeny[0]="+network)
+	for _, obj := range yamlDocs(t, render) {
+		if digStr(obj, "metadata", "name") != "build-egress" {
+			continue
+		}
+		if !BuildEgressReady(obj, network, registry) || BuildEgressReady(obj, "198.51.100.0/24", registry) || BuildEgressReady(obj, network, "192.0.2.5") {
+			t.Fatal("build must match the live platform and registry fence")
+		}
+		return
+	}
+	t.Fatal("missing build-egress policy")
+}

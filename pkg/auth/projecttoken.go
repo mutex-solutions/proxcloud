@@ -118,7 +118,7 @@ func projectTokenRoute(r *http.Request, match *chi.Context) (string, string) {
 		"GET /sandbox-paused", "POST /sandbox-paused/{sandboxID}/resume", "DELETE /sandbox-paused/{sandboxID}", "DELETE /registry/tags", "PUT /registry/lifecycle",
 		"GET /sandbox-templates", "GET /sandbox-templates/capabilities", "POST /sandbox-templates/import", "POST /sandbox-templates/{templateId}/aliases",
 		"DELETE /sandbox-templates/{templateId}/aliases", "GET /sandbox-templates/{templateId}/prepare", "POST /sandbox-templates/{templateId}/prepare",
-		"POST /sandbox-templates/{templateId}/builds", "GET /sandbox-templates/{templateId}/builds/{buildId}/logs", "DELETE /sandbox-templates/{templateId}",
+		"POST /sandbox-templates/builds", "POST /sandbox-templates/{templateId}/builds", "GET /sandbox-templates/{templateId}/builds/{buildId}/logs", "DELETE /sandbox-templates/{templateId}",
 		"POST /dns-ownership", "GET /dns-ownership/{ownershipId}", "POST /dns-ownership/{ownershipId}/verify", "DELETE /dns-ownership/{ownershipId}",
 		"POST /dns-lookup", "POST /dns-names/{nameId}/put-back":
 		return id, rbac.ProjectCloudResourceManage

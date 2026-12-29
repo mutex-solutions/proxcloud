@@ -5,6 +5,7 @@ package project
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -90,7 +91,7 @@ func (h *Handler) acquireImportDispatch(ctx context.Context, c *e2bCaller, t *sa
 	}
 	pins, err := store.BeginPins(ctx, op.Operation, refs)
 	if err != nil {
-		h.markImportUnknown(ctx, store, t, b)
+		h.markImportUnknown(ctx, store, t, b, false)
 		return nil, nil, err
 	}
 	err = h.importOperationWrite(ctx, t, b, buildPreparing, func(_ *sandboxTemplateDoc, cb *templateBuild) error {
@@ -98,12 +99,12 @@ func (h *Handler) acquireImportDispatch(ctx context.Context, c *e2bCaller, t *sa
 		return nil
 	})
 	if err != nil {
-		h.markImportUnknown(ctx, store, t, b)
+		h.markImportUnknown(ctx, store, t, b, false)
 		return nil, nil, err
 	}
 	proof, err := store.AuthorizeImportDispatch(ctx, op.Operation, b.Import.Source, b.Import.Destination)
 	if err != nil {
-		h.markImportUnknown(ctx, store, t, b)
+		h.markImportUnknown(ctx, store, t, b, false)
 		return nil, nil, err
 	}
 	err = h.importOperationWrite(ctx, t, b, buildPinned, func(_ *sandboxTemplateDoc, cb *templateBuild) error {
@@ -121,7 +122,37 @@ func (h *Handler) acquireImportDispatch(ctx context.Context, c *e2bCaller, t *sa
 	return store, proof, nil
 }
 
-func (h *Handler) markImportUnknown(ctx context.Context, store *registrypins.Store, t *sandboxTemplateDoc, b *templateBuild) {
+// settleImportWorker closes the worker slot of a managed import past the longest life of a worker. The source and
+// image holds stay. A worker still there by then is stopped first; no node may ever have taken it.
+func (h *Handler) settleImportWorker(ctx context.Context, c *e2bCaller, t *sandboxTemplateDoc, b *templateBuild) {
+	op, since := b.Import.Registry, b.LaunchStartedAt
+	if since == nil {
+		since = b.CreatedAt
+	}
+	if !t.ManagedImport || !importPinActive(*b) || op.State == buildTerminalObserved || since == nil || time.Since(*since) < sandbox.BuildTimeout+buildLaunchGrace {
+		return
+	}
+	st, err := c.ss.ImportPodState(ctx, t.ProjectID, b.BuildID)
+	if err != nil {
+		return // a failed read is no proof
+	}
+	if st != nil && st.Pod.Phase != "Succeeded" && st.Pod.Phase != "Failed" {
+		if st.Pod.Operation == op.Operation.ID && st.Pod.Nonce == op.Operation.Generation {
+			if _, err := c.ss.StopBuild(ctx, t.ProjectID, b.BuildID, registrypins.BuildPodEvidence{UID: st.Pod.UID, Phase: st.Pod.Phase}); err != nil {
+				slog.WarnContext(ctx, "build sync: an import worker past its deadline could not be stopped", "build", b.BuildID, "err", err)
+			}
+		}
+		return
+	}
+	if b.WorkerGone || st != nil && op.State != buildPinUnknown {
+		return // a terminal worker still has its result to settle
+	}
+	if store, err := h.buildPinStore(c.ss.Config()); err == nil && store != nil {
+		h.markImportUnknown(ctx, store, t, b, true)
+	}
+}
+
+func (h *Handler) markImportUnknown(ctx context.Context, store *registrypins.Store, t *sandboxTemplateDoc, b *templateBuild, workerGone bool) {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), buildCompensationTimeout)
 	defer cancel()
 	op := b.Import.Registry
@@ -129,7 +160,7 @@ func (h *Handler) markImportUnknown(ctx context.Context, store *registrypins.Sto
 		return
 	}
 	known, err := store.ImportTerminalKnown(cleanup, op.Operation)
-	if err != nil || known {
+	if err != nil || known && !workerGone {
 		return
 	}
 	pins, err := store.PinsForOperation(cleanup, op.Operation)
@@ -152,11 +183,17 @@ func (h *Handler) markImportUnknown(ctx context.Context, store *registrypins.Sto
 		if err := tx.QueryRow(tc, `SELECT EXISTS(SELECT 1 FROM registry_import_dispatch WHERE operation=$1 AND project_id=$2 AND owner=$3 AND generation=$4 AND host=$5 AND state IN ('terminal','known_no_effect'))`, op.Operation.ID, op.Operation.ProjectID, op.Operation.Owner, op.Operation.Generation, host).Scan(&terminal); err != nil {
 			return err
 		}
-		if terminal {
+		if terminal && !workerGone {
 			return errBuildPinState
+		}
+		if workerGone {
+			if err := h.RevokeRegistryTokens(tc, t.ProjectID, b.BuildID); err != nil {
+				return err
+			}
 		}
 		return h.importOperationWrite(tc, t, b, op.State, func(_ *sandboxTemplateDoc, cb *templateBuild) error {
 			cb.Import.Registry.State, cb.Import.Registry.Pins = buildPinUnknown, pins
+			cb.WorkerGone = workerGone
 			cb.Status, cb.Reason = sandbox.BuildError, "import outcome unknown; operator recovery required"
 			return nil
 		})
@@ -176,7 +213,7 @@ func (h *Handler) compensateImportLaunch(ctx context.Context, store *registrypin
 	defer cancel()
 	op := b.Import.Registry
 	if err := store.CancelUnusedImportDispatch(cleanup, proof, op.Operation); err != nil {
-		h.markImportUnknown(cleanup, store, t, b)
+		h.markImportUnknown(cleanup, store, t, b, false)
 		return
 	}
 	if err := h.importOperationWrite(cleanup, t, b, op.State, func(_ *sandboxTemplateDoc, cb *templateBuild) error {

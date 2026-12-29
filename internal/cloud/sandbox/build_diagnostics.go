@@ -104,6 +104,15 @@ func (s *Service) CaptureBuildLogs(ctx context.Context, projectID, buildID strin
 	return out, nil
 }
 
+// Managed inputs are pod-owned. Never delete a replacement or its inputs.
+func (s *Service) CleanupManagedBuild(ctx context.Context, project, build, uid string) error {
+	api, ok := s.api.(coreUIDDeleter)
+	if !ok || !s.cfg.Import.Managed || uid == "" {
+		return ErrNotFound
+	}
+	return api.DeleteCoreUID(ctx, "pods", BuildNamespace, buildName(build), uid)
+}
+
 // CleanupBuild checks tenant ownership again before archive-authorized deletion.
 func (s *Service) CleanupBuild(ctx context.Context, projectID, buildID string) error {
 	api, ok := s.api.(coreUIDDeleter)

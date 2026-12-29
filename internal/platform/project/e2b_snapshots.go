@@ -125,7 +125,10 @@ func (p *pausedSandbox) leased(now time.Time) bool {
 
 // Named snapshots use the build bucket and builder to assemble the captured layer.
 func (h *Handler) snapshotReason(c *e2bCaller) *templateReason {
-	if reason := h.buildReason(c); reason != nil {
+	if c.ss != nil && c.ss.Config().Import.Managed {
+		return &templateReason{"managed_snapshot_off", "Named snapshots are not available on managed sandbox workers."}
+	}
+	if reason := h.buildReason(context.Background(), c); reason != nil {
 		return reason
 	}
 	if !buildStorageConfigured(c.ss.Config().BuildStorage) {

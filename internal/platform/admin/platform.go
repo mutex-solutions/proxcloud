@@ -250,7 +250,7 @@ func (h *Handler) platformView(r *http.Request, in *platformlife.Installation) (
 	// means 1, and the answer names it (docs/api.md). The stored document is not written.
 	in.Normalize()
 	v := &installationView{Installation: in}
-	if in.Spec.SandboxImports() {
+	if in.Spec.SandboxWorkers() {
 		var provider func(context.Context, string) (*externalservice.ExternalService, error)
 		if h.esSvc != nil {
 			provider = h.esSvc.Get
@@ -572,8 +572,13 @@ func (h *Handler) platformUpdate(w http.ResponseWriter, r *http.Request) {
 		} else {
 			platformlife.KeepSandboxTemplateSwitches(&old.Spec, &next.Spec)
 		}
-		if old.Spec.SandboxImports() != next.Spec.SandboxImports() {
-			next.ResetSandboxImportReadiness()
+		if st := next.Status.Sandbox; st != nil && st.Imports != nil {
+			if old.Spec.SandboxImports() != next.Spec.SandboxImports() {
+				st.Imports.Ready = false
+			}
+			if old.Spec.SandboxBuilds() != next.Spec.SandboxBuilds() {
+				st.Imports.BuildsReady = false
+			}
 		}
 		if why := h.sandboxOffRefused(r.Context(), &old, &next); why != "" {
 			return nil, &invalidInstallation{status: http.StatusConflict, code: "sandbox_provider_live", msg: why, problems: []string{"spec.sandbox.placement"}}
