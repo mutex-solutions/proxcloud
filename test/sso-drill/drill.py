@@ -26,6 +26,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 
 KC = "http://localhost:18082"
 REALM = KC + "/realms/clients"
@@ -676,6 +677,10 @@ def org_rules():
     if not check("the organization verifies %s and enforces its own provider" % ORG_DOMAIN,
                  status == 200 and verified.get("verified") is True and sso.get("enforceSso") is True, "%s %s" % (status, sso)):
         return
+    config = ADMIN_API.idp(sso["alias"])["config"]
+    check("Keycloak checks the signature of the provider's ID tokens with the keys it publishes",
+          (config.get("validateSignature"), config.get("useJwksUrl"), config.get("jwksUrl")) == ("true", "true", ORG_ISS + "/oauth2/v3/certs"),
+          repr({k: config.get(k) for k in ("validateSignature", "useJwksUrl", "jwksUrl")}))
     email = "otto@" + ORG_DOMAIN
     hops, end = sign_in(Browser(), "google", [google("g-otto", email)])
     status, answer = api_user(end["access_token"])
@@ -741,6 +746,80 @@ def org_source_is_fixed():
     hops, end = sign_in(Browser(), new, [identity], type_password(PASSWORD))
     check("after the password the account is linked to the new provider", end["end"] == "signed-in"
           and end["claims"]["sub"] == opal and ADMIN_API.links(opal) == [(new, "o-opal")], "%s %s" % (end["end"], ADMIN_API.links(opal)))
+
+
+def saml_signatures():
+    """Keycloak checks who signed the answers of every organization's SAML provider. An unsigned answer without a
+    sign-in behind it tells: with the check on, Keycloak names the signature; with it off, it goes on to the sign-in."""
+    token = owner_token()
+    org = api("POST", "/organizations", token, {"name": "Drill SAML"})[1]["id"]
+    path = "/organizations/%s/sso" % org
+    alias = api("GET", path, token)[1]["alias"]
+    instance = "/identity-provider/instances/" + alias
+
+    def save(certificates):
+        return api("PUT", path, owner_token(), {"protocol": "saml", "discoveryUrl": ORG_ISS + "/saml/" + certificates,
+                                                "providerName": "Drill SAML", "defaultRole": "MEMBER", "enabled": True})
+
+    def config():
+        rep = ADMIN_API.call("GET", instance, ok=None)
+        return rep.get("config", {})
+
+    def state():
+        c = config()
+        return c.get("validateSignature"), len([x for x in c.get("signingCertificate", "").split(",") if x])
+
+    def unsigned(extra=None):
+        endpoint = REALM + "/broker/" + alias + "/endpoint"
+        answer = ('<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="_drill" Version="2.0" IssueInstant="%s" '
+                  'Destination="%s"><samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/>'
+                  '</samlp:Status></samlp:Response>' % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), endpoint))
+        deflate = zlib.compressobj(9, zlib.DEFLATED, -15)
+        query = {"SAMLResponse": base64.b64encode(deflate.compress(answer.encode()) + deflate.flush()).decode()}
+        status, text = raw("GET", endpoint + "?" + urllib.parse.urlencode(dict(query, **(extra or {}))))
+        return Page(text).text()
+
+    wrong = {"SigAlg": "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256", "Signature": base64.b64encode(b"x" * 256).decode()}
+
+    def refuses():
+        texts = [unsigned(), unsigned(wrong)]
+        return all("invalid signature" in t.lower() for t in texts), " | ".join(t[:120] for t in texts)
+
+    for certificates in ("none", "encryption"):
+        status, answer = save(certificates)
+        check("SAML metadata without a signing certificate (%s) is refused and makes nothing" % certificates,
+              status == 400 and "signing certificate" in str(answer) and not config(),
+              "%s %s, Keycloak has (validateSignature, certificates) %s, answers %s" % (status, str(answer)[:160], state(), refuses()[1]))
+        if status == 200:
+            api("DELETE", path, owner_token())
+            alias = api("GET", path, owner_token())[1]["alias"]
+            instance = "/identity-provider/instances/" + alias
+    for certificates, count in (("signing/signing/encryption", 2), ("any", 1)):
+        status, answer = save(certificates)
+        ok, texts = refuses()
+        check("SAML metadata with %s: saved, and Keycloak refuses an answer without a signature or with a wrong one" % certificates,
+              status == 200 and state() == ("true", count) and ok, "%s %s %s" % (status, state(), texts))
+        api("DELETE", path, owner_token())
+        alias = api("GET", path, owner_token())[1]["alias"]
+        instance = "/identity-provider/instances/" + alias
+
+    save("signing")
+    for name, drop in (("with its certificate", ()), ("without a certificate", ("signingCertificate",))):
+        rep = ADMIN_API.call("GET", instance)
+        rep["config"]["validateSignature"] = "false"
+        for key in drop:
+            del rep["config"][key]
+        ADMIN_API.call("PUT", instance, rep)
+        off, before = refuses()
+        restart_api()
+        on = eventually(lambda: state()[0] == "true")
+        ok, after = refuses()
+        check("an existing SAML provider %s that does not check signatures: the reconcile turns the check on" % name,
+              not off and on and ok, "%s; before %s; after %s" % (state(), before, after))
+    log = subprocess.run(COMPOSE + ["logs", "--no-color", "api"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
+    check("and the API's log names the provider without a certificate",
+          any(alias in line and "no signing certificate" in line for line in log.splitlines()))
+    api("DELETE", path, owner_token())
 
 
 def verify_email_rule():
@@ -1063,7 +1142,7 @@ def killed_realm_job():
 
 SCENARIOS = (pins, new_person, mcp_audience, invited_person, second_provider, other_external_id, no_address, unverified_google,
              password_account, address_is_fixed, console_link, otp_after_social, another_user_in_the_session, org_rules,
-             org_source_is_fixed, verify_email_rule, realm_mail_rule, races, realm_job_again, killed_realm_job)
+             org_source_is_fixed, saml_signatures, verify_email_rule, realm_mail_rule, races, realm_job_again, killed_realm_job)
 
 if __name__ == "__main__":
     setup()
