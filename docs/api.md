@@ -52,8 +52,8 @@ Every answer to an authenticated caller carries the header `X-Proxcloud-Api-Leve
 API can do. It goes up by one with each change a client can depend on and never goes down. A client that needs a
 feature reads the header on its first call and stops, before it writes anything, when the number is lower than the
 level that added the feature. A site that sends no such header is older than level 1. The header describes only the
-replica that answered. During a rolling upgrade, wait until every replica answers at level 4 or higher before
-relying on level 4, even if the first response already says `4`.
+replica that answered. During a rolling upgrade, wait until every replica answers at the level you need
+before relying on it, even if the first response already says so.
 
 | Level | Adds |
 |---|---|
@@ -61,6 +61,7 @@ relying on level 4, even if the first response already says `4`.
 | 2 | `Retry-After` on a network change that met the site's network lock, and on a security group create or a rule add, edit or delete that met a busy firewall before its first write, and on those and a group delete that could not start for the provider's other security group changes ([Error model](#error-model), `409`) |
 | 3 | `GET /api/v1/project/{id}/public-networks` answers a project token of any level |
 | 4 | Live NIC network and security group IDs on server detail reads; load balancer flavor, bucket object lock and cluster allowed CIDRs on resource reads; `result.rules` on security group rule writes |
+| 5 | `LIST_EXTENSIONS`, `ENABLE_EXTENSION` and `DISABLE_EXTENSION` on a managed PostgreSQL database |
 
 The header says nothing about the release, which a project token cannot read. It is absent for an anonymous caller and
 on an answer that refuses the credential itself: a `401`, the `403` of an organization's sign-in rules, and the `403`
@@ -2013,6 +2014,42 @@ From v0.17.0 some actions of a managed database answer `409` and change nothing
 | `RESET_PASSWORD`, `RESET_USER_PASSWORD` (v0.18.0) | an instance of a MariaDB database is not ready, another request is resetting the same password, or the location's access rules do not let the portal check a new password yet |
 | `GET_CONNECTION_INFO` (v0.18.0) | a reset of the password of a MariaDB database is not over, so it is not known which one works. Ask again in a few minutes |
 | `REBUILD_INSTANCE` (v0.18.0) | the instance is the primary, is not there, or nothing says that it cannot follow; the primary changes or is not ready; the location's access rules do not allow it yet |
+
+**PostgreSQL extensions** (API level 5). Use `POST /api/v1/project/{id}/cloud/{resourceId}/action` on a running
+PostgreSQL `DATABASE_CLUSTER`. All three actions require `project:cloud_resource:manage`. Each example is a separate request:
+
+```json
+{"action":"LIST_EXTENSIONS","data":{"database":"app"}}
+```
+
+```json
+{"action":"ENABLE_EXTENSION","data":{"database":"app","name":"earthdistance","dependencies":["cube"]}}
+```
+
+```json
+{"action":"DISABLE_EXTENSION","data":{"database":"app","name":"earthdistance"}}
+```
+
+`data.result` contains `databases` (all logical database names except templates), `database` (the selected name) and
+`extensions` for that database. Each entry has `name`, `description`, `defaultVersion`, `installedVersion` (empty if not
+installed), `missing` (names of required extensions not yet installed) and, if no action is offered, `unavailable` (why).
+An explicit `database` needs no connection to any other database. Only a list can omit `database`; it defaults to the
+connection database, normally `app`, or `postgres` if that database is gone.
+
+Use the exact names returned. Enable uses PostgreSQL's default version and schema, without updating existing installs.
+Supply `dependencies` only for the missing names you approved. PostgreSQL installs those and the extension in one transaction.
+Disable uses `RESTRICT` and leaves prerequisites installed. Removing an extension breaks application calls to its functions,
+types and operators. Successful changes return a fresh list and write an audit event; `extensions` is
+`null` when the change is made but the list could not be read again. The platform uses the cluster's
+`postgres` login, or `app` for trusted extensions when there is no superuser login.
+
+An unsupported engine or malformed request returns `400`, an unknown database or extension `404`. A `409` names a missing
+prerequisite or dependent object, or explains why the cluster or extension is unavailable. `errors.details.reason` is
+`extension_unavailable` with `name` when PostgreSQL reports `55000`. Subsequent lists for that database and login mark
+the extension unavailable until the writer restarts. Changes take the same cluster lock as `UPGRADE`,
+`RESTART` and `UPDATE_SYSTEM_IMAGE`; a concurrent change returns `409`. The lock wait in PostgreSQL is limited to two
+seconds and each statement to eight. On `503` with reason `extensions_unreachable`, ask the operator to check Platform
+addresses. Read the list before retrying: the connection may have failed after the change committed.
 
 From v0.18.0 the portal writes the provider's `config.database.mariadbStagingGi` (GiB, for the copies of one MariaDB backup or
 restore on a machine's disk) into a MariaDB database at create, with `SET_BACKUP`, `CREATE_BACKUP` and `bump-chart`. The runs of a

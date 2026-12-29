@@ -65,7 +65,7 @@ func NewImageRebuilds(ctx context.Context, db *pgdoc.DB, jobs *durablejobs.Store
 	return r, r.rows.Ensure(ctx)
 }
 
-func (s *Service) SetImageRebuilds(r *ImageRebuilds) { s.rebuilds = r }
+func (s *Service) SetImageRebuilds(r *ImageRebuilds) { s.rebuilds, s.actionDB = r, r.rows.DB() }
 
 func (s *Service) rebuildKey(dbID string) string { return s.serviceID + "/" + dbID }
 
@@ -73,16 +73,19 @@ func (s *Service) rebuildKey(dbID string) string { return s.serviceID + "/" + db
 // before the first row exists. The durable row takes over when the request ends.
 // Only the image part of a job holds the database, never an index that is missing.
 func (s *Service) imageChange(ctx context.Context, dbID string) (r imageRebuild, release func(), err error) {
-	if s.rebuilds == nil {
+	if s.actionDB == nil { // standalone service
 		return r, func() {}, nil
 	}
 	id := s.rebuildKey(dbID)
-	release, ok, err := s.rebuilds.rows.DB().TryAdvisoryLock(ctx, "database-image/"+id)
+	release, ok, err := s.actionDB.TryAdvisoryLock(ctx, "database-image/"+id)
 	if err != nil {
 		return r, nil, err
 	}
 	if !ok {
 		return r, nil, conflict("Another database change is in progress. Try again later")
+	}
+	if s.rebuilds == nil {
+		return r, release, nil
 	}
 	if _, err := s.rebuilds.rows.Get(ctx, id, &r); err != nil {
 		release()

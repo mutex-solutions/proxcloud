@@ -7,7 +7,7 @@
 // RESIZE / RESIZE_STORAGE / SCALE_REPLICAS / RESTART / RESET_PASSWORD / SET_ALLOWED_CIDRS /
 // UPGRADE / UPDATE_SYSTEM_IMAGE / SET_AUTOSCALE / SET_SSO / SET_CUSTOM_DOMAIN / MANAGE_ACCESS / RESET_USER_PASSWORD /
 // GET_LOGS / SET_PARAMETERS / SET_READ_ENDPOINT / SET_BACKUP / CREATE_BACKUP / LIST_BACKUPS /
-// SET_INDEX_POLICIES.
+// SET_INDEX_POLICIES / LIST_EXTENSIONS / ENABLE_EXTENSION / DISABLE_EXTENSION.
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import {
@@ -45,6 +45,7 @@ import { Switch } from "@/components/ui/switch"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import { fmtDateTime, timeAgo } from "@/lib/format"
 import { DatabaseBackups, LastGoodBackup } from "./DatabaseBackups"
+import { DatabaseExtensions } from "./DatabaseExtensions"
 import { backupCeiling, backupLocation, closesConnections } from "./backupPolicy"
 import { backUpFirst } from "./backupRuns"
 import { LocationContext, locationName, useListLocation, useLocations, useProjectId, useProjectServices } from "@/lib/hooks"
@@ -1361,6 +1362,7 @@ function DatabaseDetail({
   const [autoscaleOpen, setAutoscaleOpen] = useState(false)
   const autoscaleOn = Number(d.autoscale_enabled) === 1
   const [accessOpen, setAccessOpen] = useState(false)
+  const extensionKey = JSON.stringify([pid, resource.id, resource.externalId, resource.serviceId, resource.region, d.created_at])
   const backupConfigured = backupService?.databaseBackupConfigured === true
   const [paramsOpen, setParamsOpen] = useState(false)
   const backupsOn = d.backup?.enabled === true
@@ -1551,6 +1553,7 @@ function DatabaseDetail({
               {supports(engine, "MANAGE_ACCESS") && (
                 <TabsTrigger value="access">{accessLabel(engine)}</TabsTrigger>
               )}
+              {engine === "postgresql" && <TabsTrigger value="extensions">Extensions</TabsTrigger>}
               {supports(engine, "BACKUP") && backupConfigured && <TabsTrigger value="backups">Backups</TabsTrigger>}
               {paramDefs.length > 0 && <TabsTrigger value="config">Configuration</TabsTrigger>}
               <TabsTrigger value="logs">Logs</TabsTrigger>
@@ -1750,6 +1753,14 @@ function DatabaseDetail({
                   </div>
                 </CardContent>
               </Card>
+            </TabsContent>
+          )}
+
+          {engine === "postgresql" && (
+            <TabsContent value="extensions" className="mt-4">
+              {d.status === "READY" && !d.system_image_updating
+                ? <DatabaseExtensions key={extensionKey} identity={extensionKey} act={act} />
+                : <p role="status" className="text-sm">Extensions are available when the database is ready.</p>}
             </TabsContent>
           )}
 

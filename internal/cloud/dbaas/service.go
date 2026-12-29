@@ -21,6 +21,7 @@ import (
 	"golang.org/x/mod/semver"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -72,7 +73,12 @@ type Service struct {
 	finalizeGrace time.Duration
 	textOrder     textOrderCheck
 	rebuilds      *ImageRebuilds
+	actionDB      *pgdoc.DB
 }
+
+// SetActionDB shares the cluster lock across portal replicas. An Application's
+// resourceVersion alone cannot serialize a SQL change with an image change.
+func (s *Service) SetActionDB(db *pgdoc.DB) { s.actionDB = db }
 
 // New builds a live Service from the provider config.
 func New(cfg Config, serviceID string) (*Service, error) {
