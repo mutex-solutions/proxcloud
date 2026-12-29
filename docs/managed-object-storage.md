@@ -366,7 +366,7 @@ bucket created by an earlier platform candidate is left unused. Enabling object 
 wires no existing database: new databases of an engine with backups have them from their creation, and the owner of an older one
 turns them on, which can restart it
 ([managed-dbaas.md](managed-dbaas.md#backups-and-restore)). An installer-registered provider (an operator store)
-is unchanged and keeps its own `cnpg-backups` bucket and `backups` prefix.
+is unchanged and keeps its own `cnpg-backups` bucket and `backups` prefix, with a key for each project from v0.19.1.
 
 ## Capacity on the system group
 

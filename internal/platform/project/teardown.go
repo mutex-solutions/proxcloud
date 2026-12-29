@@ -275,18 +275,19 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 			if nerr := ds.RemoveProjectNamespace(ctx, p.ID); nerr != nil {
 				slog.Warn("teardown: dbaas namespace", "project", p.ID, "serviceId", svcID, "err", nerr)
 				dbaasPending++
-			} else if bf := es.DbaasConfig().Backup; bf.PlatformManaged && h.dbaasCreds != nil {
-				// Every database of the project is gone: revoke the project's limited backup user on the internal
+			} else if bf := es.DbaasConfig().Backup; (bf.PlatformManaged || bf.LimitedKeys) && h.dbaasCreds != nil {
+				// Every database of the project is gone: revoke the project's limited backup user on the backup
 				// store, then its row — fail closed like the ceph leg (the row stays until the store user is gone).
 				admin := client.ObjectStoreConfig{
 					S3Endpoint: bf.AdminEndpoint, AdminURL: bf.AdminEndpoint, Region: bf.Region,
 					AdminAccessKey: bf.AdminAccessKey, AdminSecretKey: bf.AdminSecretKey, CABundle: bf.CACert,
 				}
-				if rerr := client.RemoveProjectBackupUser(ctx, admin, p.ID); rerr != nil {
+				user := client.BackupProjectUser(p.ID)
+				if bf.LimitedKeys {
+					user = client.SharedBackupUser(p.ID, svcID)
+				}
+				if rerr := h.dbaasCreds.Revoke(ctx, admin, p.ID, svcID, user); rerr != nil {
 					slog.Error("teardown: remove dbaas backup user", "project", p.ID, "serviceId", svcID, "err", rerr)
-					dbaasCredFailed = true
-				} else if derr := h.dbaasCreds.Delete(ctx, p.ID, svcID); derr != nil {
-					slog.Error("teardown: delete dbaas backup credential row", "project", p.ID, "serviceId", svcID, "err", derr)
 					dbaasCredFailed = true
 				}
 			}

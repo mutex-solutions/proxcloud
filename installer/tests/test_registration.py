@@ -355,6 +355,121 @@ class NodesWithGPUsTests(unittest.TestCase):
         self.assertEqual(f.CAPMOX_GIVES_GPUS, int(re.search(r"^const capmoxGivesGPUs = (\d+)$", go, re.M)[1]))
 
 
+class BackupKeyTests(unittest.TestCase):
+    """The database provider of the installer's object store: stage 60 lets the portal make a key for each project, and make backup-key
+    changes the old one, with a kubectl that lists Secrets and backups, a portal and a store."""
+    STORE = {"mode": "vm", "endpoint": "https://s3.example.test", "internalEndpoint": "http://192.0.2.5:9000"}
+    CREATED = next(item for item in TASKS["Register the managed-service providers"]["loop"] if item["config"]["provider"] == "dbaas")
+    ROTATE = yaml.safe_load((INSTALLER / "playbooks/47-backup-key.yml").read_text())[0]
+    OLD, NEW = "pc-db-p1/pc-d-aaaaaaa1-backup-s3 Y25wZy1iYWNrdXBzLXN2Yw==", "pc-db-p1/pc-d-aaaaaaa1-backup-s3 Y25wZy1iYWNrdXAtcDEtZGIx"
+
+    @staticmethod
+    def row(id="db-1", endpoint="http://192.0.2.5:9000", bucket="cnpg-backups", provider="dbaas", config=None, **backup):
+        return {"id": id, "name": "Renamed", "type": "CLOUD", "config": {"provider": provider, **(config or {}), "database": {
+            "lbAddressPool": "services", "engines": {"postgresql": {"versions": ["17"], "default": "17"}},
+            "backup": {"endpoint": endpoint, "bucket": bucket, "prefix": "backups", **backup}}}}
+
+    def run_tasks(self, tasks, rows, secrets="", backups="", recoveries="", old_secret="old-secret"):
+        """(exit code, PUTs to the portal, calls to the store, the secret file afterwards, output)"""
+        puts, calls = [], []
+
+        class Server(BaseHTTPRequestHandler):
+            def do(self):
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                answer = b"{}"
+                if self.path.startswith("/api/v1/"):
+                    if self.command == "PUT":
+                        puts.append((self.path, json.loads(raw)))
+                    answer = json.dumps({"data": rows}).encode()
+                else:
+                    calls.append((self.command, self.path, raw.decode()))
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(answer)))
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(answer)
+            do_GET = do_PUT = do_POST = do_HEAD = do
+            log_message = lambda *a: None  # noqa: E731
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Server)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        url = "http://127.0.0.1:%d" % srv.server_port
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "object-store.json").write_text(json.dumps({**self.STORE, "internalEndpoint": url}))
+            (root / "admin-api-key.json").write_text('{"id": "pk", "secretKey": "NOT-IN-ANY-ANSWER"}')
+            (root / "rustfs-cnpg-secret").write_text(old_secret + "\n")
+            (root / "kubectl").write_text('#!/bin/sh\n[ "$KUBECONFIG" = /root/services.kubeconfig ] || exit 1\ncase "$*" in *" secrets "*) printf "%s\\n" "$SECRETS";; *" backups.postgresql.cnpg.io "*) printf "%s\\n" "$BACKUPS";; *" pods -l cnpg.io/jobRole=full-recovery "*) printf "%s\\n" "$RECOVERIES";; *) exit 1;; esac\n')
+            (root / "kubectl").chmod(0o755)
+            for row in rows:
+                backup = row["config"]["database"]["backup"]
+                backup.update({k: url for k in ("endpoint", "adminApiUrl") if backup.get(k) == "http://192.0.2.5:9000"})
+            for script in ("files", "tasks"):
+                (root / script).symlink_to(INSTALLER / "playbooks" / script)
+            play = {"hosts": "localhost", "connection": "local", "gather_facts": False,
+                    "environment": {"PATH": f"{root}:/usr/bin:/bin", "SECRETS": secrets, "BACKUPS": backups, "RECOVERIES": recoveries},
+                    "vars": {**self.ROTATE["vars"], "pc": {"mode": "split", "provider": {"name": "Fixture"}, "namespace": "x", "object_store": {"mode": "vm"}},
+                             "pc_svc_api": url + "/api/v1", "pc_gen": str(root), "pc_services": {"json": {"data": rows}}, "pc_backup_key_retries": 0, "key_held_seconds": 0,
+                             "pc_rustfs_access_key": "root", "pc_rustfs_secret_key": "root-secret", "pc_alnum": "chars=ascii_letters,digits length=32"},
+                    "tasks": tasks}
+            (root / "play.yml").write_text(yaml.safe_dump([play]))
+            result = subprocess.run([str(Path(sys.executable).with_name("ansible-playbook")), "-i", "localhost,", str(root / "play.yml")],
+                                    cwd=INSTALLER, capture_output=True, text=True, timeout=120,
+                                    env={"ANSIBLE_CONFIG": str(INSTALLER / "ansible.cfg"), "PATH": "/usr/bin:/bin", "HOME": directory})
+            secret = (root / "rustfs-cnpg-secret").read_text().strip()
+        output = " ".join((result.stdout + result.stderr).split())
+        for private in ("root-secret", "old-secret", "NOT-IN-ANY-ANSWER", *([secret] if secret != old_secret else [])):
+            self.assertNotIn(private, output)
+        return result.returncode, puts, calls, secret, output, url
+
+    def test_a_new_site_registers_the_admin_api(self):
+        backup, secret = self.CREATED["config"]["database"]["backup"], self.CREATED["secret"]
+        self.assertEqual(backup["adminApiUrl"], backup["endpoint"])
+        self.assertEqual({k for k in secret if k.startswith("backupAdmin")}, {"backupAdminAccessKey", "backupAdminSecretKey"})
+
+    def test_the_rows_of_this_store(self):
+        rows = [self.row(), self.row("public", endpoint="https://s3.example.test/"), self.row("elsewhere", endpoint="https://s3.other.test"),
+                self.row("bucket", bucket="other"), self.row("platform", platformManaged=True), self.row("k8s", provider="kamaji"),
+                {"id": "bare", "config": {"provider": "dbaas"}}, {"id": "empty"}]
+        self.assertEqual([r["id"] for r in f.store_backup_providers(rows, self.STORE)], ["db-1", "public"])
+
+    def test_an_upgraded_site_gets_the_admin_api_once(self):
+        task = [TASKS["Let the portal make a backup key for each project"]]
+        code, puts, _, _, output, url = self.run_tasks(task, [self.row(), self.row("other", endpoint="https://s3.other.test")])
+        self.assertEqual(code, 0, output)
+        self.assertEqual(puts, [("/api/v1/admin/service/db-1", {
+            "config": {"database": {"lbAddressPool": "services", "engines": {"postgresql": {"versions": ["17"], "default": "17"}},
+                                    "backup": {"endpoint": url, "bucket": "cnpg-backups", "prefix": "backups", "adminApiUrl": url}}},
+            "secret": {"backupAdminAccessKey": "root", "backupAdminSecretKey": "root-secret"}})])
+        code, puts, _, _, output, _ = self.run_tasks(task, [self.row(adminApiUrl="http://192.0.2.5:9000")])
+        self.assertEqual((code, puts), (0, []), output)
+
+    def rotate(self, rows, **found):
+        skip = ("Find the API", "Note the API's address")
+        return self.run_tasks([t for t in copy.deepcopy(self.ROTATE["tasks"]) if t["name"] not in skip], rows, **found)
+
+    def test_the_old_key_is_changed_when_nobody_holds_it(self):
+        code, puts, calls, secret, output, _ = self.rotate([self.row(adminApiUrl="http://192.0.2.5:9000")], secrets=self.NEW, backups="pc-db-p1/b1 completed",
+                                                      recoveries="pc-db-p1/pc-d-aaaaaaa2-1-full-recovery-x Succeeded")
+        self.assertEqual(code, 0, output)
+        self.assertRegex(secret, r"^[A-Za-z0-9]{32}$")
+        self.assertEqual(puts, [("/api/v1/admin/service/db-1", {"secret": {"backupSecretKey": secret}})])
+        self.assertEqual([json.loads(body)["secretKey"] for method, path, body in calls if path == "/rustfs/admin/v3/add-user?accessKey=cnpg-backups-svc"], [secret])
+
+    def test_nothing_changes_while_the_old_key_is_needed(self):
+        ready = [self.row(adminApiUrl="http://192.0.2.5:9000")]
+        for rows, found, why in ((ready, {"secrets": self.NEW + "\n" + self.OLD}, "still hold the old key, and nothing was changed: pc-db-p1/pc-d-aaaaaaa1-backup-s3."),
+                                 (ready, {"secrets": self.NEW, "backups": "pc-db-p1/b1 completed\npc-db-p1/b2 running"}, "are not over: pc-db-p1/b2."),
+                                 (ready, {"secrets": self.NEW, "recoveries": "pc-db-p1/pc-d-aaaaaaa2-1-full-recovery-x Running"}, "are not over: pc-db-p1/pc-d-aaaaaaa2-1-full-recovery-x."),
+                                 ([self.row()], {"secrets": self.NEW}, "Run make upgrade first")):
+            code, puts, calls, secret, output, _ = self.rotate(copy.deepcopy(rows), **found)
+            self.assertNotEqual(code, 0, output)
+            self.assertIn(why, output)
+            self.assertEqual((puts, calls, secret), ([], [], "old-secret"))
+
+
 class StageRenderTests(unittest.TestCase):
 
     def render(self, directory, site=None, row=None, pin=PIN, rows=None):

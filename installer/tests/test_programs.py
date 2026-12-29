@@ -210,7 +210,7 @@ class ManagementHostTests(unittest.TestCase):
                 elif hosts.startswith("mgmt") and book != "00-preflight.yml":  # which only looks, and runs before the VMs are there
                     checked.add(target)
                     self.assertTrue(known, "make %s: %s" % (target, book))
-        self.assertEqual(checked, {"install", "templates", "upgrade", "services", "add-node", "mgmt-scale"})
+        self.assertEqual(checked, {"install", "templates", "upgrade", "services", "add-node", "mgmt-scale", "backup-key"})
 
 
 if __name__ == "__main__":
