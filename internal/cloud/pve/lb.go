@@ -906,9 +906,13 @@ var haproxyInstall = lbInstallScript("haproxy socat iproute2")
 // more, each reloads systemd, the first one waited behind them all, and so did dpkg, whose packages start their
 // services: an install of 20 seconds took ten minutes and every change waited for it. flock's own process
 // holds the lock (-o), so nothing the install starts can keep it.
+//
+// The install waits up to an hour for dpkg's lock. The guest's own upgrade (unattended-upgrades) holds it for minutes and
+// does not run under a name the line looks for: apt-get gave up at once then, and each install ended with nothing installed
+// until one was started after the upgrade.
 func lbInstallScript(packages string) string {
 	return "flock -n -o /run/proxcloud-lb-install.lock sh -c '" + lbNoSSH +
-		"pgrep -x apt-get >/dev/null || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq " + packages + "; }'"
+		"pgrep -x apt-get >/dev/null || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq -oDPkg::Lock::Timeout=3600 " + packages + "; }'"
 }
 
 // lbReadyScript answers 0 when an appliance can take a config: dpkg has every package installed and configured, and

@@ -408,7 +408,7 @@ func TestLVSInstallUpgradesNothing(t *testing.T) {
 			t.Errorf("the install line of a UDP listener names %s, which apt would upgrade on an appliance in use: %s", p, lvsInstall)
 		}
 	}
-	if !strings.Contains(lvsInstall, "install -y -qq --no-upgrade nftables;") {
+	if !strings.Contains(lvsInstall, " --no-upgrade nftables;") {
 		t.Errorf("the install line of a UDP listener: %s", lvsInstall)
 	}
 }
