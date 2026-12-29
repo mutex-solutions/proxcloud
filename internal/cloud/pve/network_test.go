@@ -1,6 +1,7 @@
 package pve
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -470,6 +471,204 @@ func isolationFakeNodes(t *testing.T, rules []FirewallRule, extra map[string]fun
 	return &Service{C: c, ServiceID: "svc", PoolPrefix: "pc-"}, &rules, &writes
 }
 
+// blanketGateway is a project's rule set up to v0.19.0: its subnets reached every port of their own gateways.
+func blanketGateway(projectID, own string) []FirewallRule {
+	c := isolationComment + ":" + projectID
+	return []FirewallRule{
+		{Type: "forward", Action: "ACCEPT", Source: own, Dest: own, Enable: 1, Comment: c},
+		{Type: "in", Action: "ACCEPT", Source: own, Dest: own, Enable: 1, Comment: c},
+	}
+}
+
+// A gateway address is an address of the node: of the node's ports a project reaches DNS and DHCP on its own gateways,
+// and ping. Its machines reach each other on every port, which is the forward chain.
+func TestProjectReachesOnlyGatewayServices(t *testing.T) {
+	const vm, gw, gw2 = "10.100.1.10", "10.100.1.1", "10.100.0.1"
+	sandbox := []string{"10.110.0.0/24"}
+	rules := append(projectIsolationRules("p1", []string{"10.100.0.0/24", "10.100.1.0/24"}),
+		isolationRules("10.100.0.0/16", []string{"192.0.2.0/24", "198.51.100.0/24"}, sandbox, isolationComment, "192.0.2.41:9000")...)
+	for _, c := range []struct {
+		chain string
+		packet
+		want string
+	}{
+		{"in", packet{"DNS", vm, gw, "udp", 53}, "allow"},
+		{"in", packet{"DNS over TCP", vm, gw, "tcp", 53}, "allow"},
+		{"in", packet{"DHCP renewal", vm, gw, "udp", 67}, "allow"},
+		{"in", packet{"ping", vm, gw, "icmp", 0}, "allow"},
+		{"in", packet{"ping, the project's other gateway", vm, gw2, "icmp", 0}, "allow"},
+		{"in", packet{"DNS, another project's gateway", vm, "10.100.9.1", "udp", 53}, "drop"},
+		{"in", packet{"ping, another project's gateway", vm, "10.100.9.1", "icmp", 0}, "drop"},
+		{"in", packet{"DNS, a management address", vm, "192.0.2.11", "udp", 53}, "drop"},
+		{"in", packet{"API, a management address", vm, "192.0.2.11", "tcp", 8006}, "drop"},
+		{"in", packet{"DNS, a blocked network", vm, "198.51.100.1", "udp", 53}, "drop"},
+		{"in", packet{"DNS, the sandbox gateway", vm, "10.110.0.1", "udp", 53}, "drop"},
+		{"in", packet{"DNS, from a sandbox machine", "10.110.0.10", gw, "udp", 53}, "drop"},
+		// No rule of the portal decides an address request: a machine without an address sends it as 0.0.0.0.
+		{"in", packet{"DHCP request", "0.0.0.0", "255.255.255.255", "udp", 67}, "pass"},
+		{"forward", packet{"machine to machine", vm, "10.100.0.10", "tcp", 8006}, "allow"},
+		{"forward", packet{"machine to machine", vm, "10.100.0.10", "udp", 4789}, "allow"},
+		{"forward", packet{"another project's machine", vm, "10.100.9.10", "tcp", 22}, "drop"},
+		{"forward", packet{"internet", vm, "1.1.1.1", "tcp", 443}, "pass"},
+	} {
+		if got := hostChain(rules, c.chain, c.packet); got != c.want {
+			t.Errorf("%s: %s (%s %d to %s): %s, want %s", c.chain, c.what, c.proto, c.port, c.dst, got, c.want)
+		}
+	}
+	for _, g := range []string{gw, gw2} {
+		for _, port := range []int{22, 111, 3128, 4444, 5900, 8006, 60000} {
+			for _, proto := range []string{"tcp", "udp"} {
+				if got := hostChain(rules, "in", packet{"", vm, g, proto, port}); got != "drop" {
+					t.Errorf("%s %d on %s: %s, want drop", proto, port, g, got)
+				}
+			}
+		}
+	}
+}
+
+// afterWrite calls check after every request to PVE that is not a read.
+type afterWrite struct {
+	http.RoundTripper
+	check func(string)
+}
+
+func (a afterWrite) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := a.RoundTripper.RoundTrip(r)
+	if r.Method != http.MethodGet {
+		a.check(r.Method)
+	}
+	return resp, err
+}
+
+// A project made before the rule gets it from the next reconcile: the exact list, with the sandbox and blocked rules and
+// the ones made by hand where they were, and after no single write is wanted traffic without its ACCEPT.
+func TestReconcileIsolationNarrowsTheGatewayOfAnExistingProject(t *testing.T) {
+	const own, pool, vm = "10.100.0.0/24,10.100.1.0/24", "10.100.0.0/16", "10.100.1.10"
+	blocked, sandbox := []string{"198.51.100.0/24"}, []string{"10.110.0.0/24"}
+	drops := isolationRules(pool, []string{"192.0.2.0/24", "198.51.100.0/24"}, sandbox, isolationComment, "192.0.2.41:9000")
+	ntp := FirewallRule{Type: "in", Action: "ACCEPT", Proto: "udp", Source: pool, DPort: "123", Enable: 1, Comment: "ops ntp"}
+	ssh := FirewallRule{Type: "in", Action: "ACCEPT", Proto: "tcp", Source: "192.0.2.0/24", DPort: "22", Enable: 1, Comment: "ops ssh"}
+	p2 := blanketGateway("p2", "10.100.5.0/24")
+	before := blanketGateway("p1", own)
+	srv, rules, writes := isolationFake(t, slices.Concat([]FirewallRule{ntp}, before, p2, drops, []FirewallRule{ssh}))
+	srv.C.http.Transport = afterWrite{cmp.Or(srv.C.http.Transport, http.DefaultTransport), func(method string) {
+		for _, p := range []packet{{"DNS", vm, "10.100.1.1", "udp", 53}, {"DNS over TCP", vm, "10.100.1.1", "tcp", 53},
+			{"DHCP renewal", vm, "10.100.1.1", "udp", 67}, {"ping", vm, "10.100.1.1", "icmp", 0}} {
+			if got := hostChain(*rules, "in", p); got != "allow" {
+				t.Errorf("write %d (%s): %s is %s", *writes, method, p.what, got)
+			}
+		}
+		if got := hostChain(*rules, "forward", packet{"", vm, "10.100.0.10", "tcp", 5432}); got != "allow" {
+			t.Errorf("write %d (%s): machine to machine is %s", *writes, method, got)
+		}
+	}}
+	reconcile := func() {
+		t.Helper()
+		if err := srv.ReconcileIsolation(context.Background(), "p1", pool, blocked, sandbox, "192.0.2.41:9000"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reconcile()
+	gw := func(proto, dport string) FirewallRule {
+		return FirewallRule{Type: "in", Action: "ACCEPT", Proto: proto, Source: own, Dest: own, DPort: dport, Enable: 1, Comment: isolationComment + ":p1"}
+	}
+	want := slices.Concat([]FirewallRule{gw("icmp", ""), gw("tcp", "53"), gw("udp", "53,67"), ntp, before[0]}, p2, drops, []FirewallRule{ssh})
+	if !slices.EqualFunc(*rules, want, sameLiveRule) {
+		t.Fatalf("rules:\n%+v\nwant:\n%+v", *rules, want)
+	}
+	if *writes != 4 {
+		t.Errorf("%d writes, want 3 rules in and 1 out", *writes)
+	}
+	reconcile()
+	if *writes != 4 {
+		t.Errorf("%d writes on an up-to-date rule set", *writes-4)
+	}
+}
+
+// The provider's address range may change while a project keeps a network of the former one. No provider-wide DROP names
+// that network, so the project's own rules close its gateway, on the path of the sync, with no moment without DNS.
+func TestReconcileIsolationInventoryClosesTheGatewayOfARetainedNetwork(t *testing.T) {
+	const pool, oldVM, newVM, oldGW, newGW = "10.200.0.0/16", "10.100.1.10", "10.200.1.10", "10.100.1.1", "10.200.1.1"
+	drops := isolationRules(pool, []string{"192.0.2.0/24"}, nil, isolationComment)
+	for _, cidrs := range [][]string{{"10.100.1.0/24"}, {"10.100.1.0/24", "10.200.1.0/24"}} {
+		srv, rules, writes := isolationFake(t, append(blanketGateway("p1", strings.Join(cidrs, ",")), drops...))
+		paths := [][2]string{{oldVM, oldGW}}
+		if len(cidrs) > 1 {
+			paths = append(paths, [][2]string{{newVM, newGW}, {oldVM, newGW}, {newVM, oldGW}}...)
+		}
+		wanted := func(when string) {
+			for _, p := range paths {
+				for _, k := range []packet{{"DNS", p[0], p[1], "udp", 53}, {"DNS over TCP", p[0], p[1], "tcp", 53},
+					{"DHCP renewal", p[0], p[1], "udp", 67}, {"ping", p[0], p[1], "icmp", 0}} {
+					if got := hostChain(*rules, "in", k); got != "allow" {
+						t.Errorf("%v, %s: %s from %s to %s is %s", cidrs, when, k.what, p[0], p[1], got)
+					}
+				}
+			}
+		}
+		srv.C.http.Transport = afterWrite{cmp.Or(srv.C.http.Transport, http.DefaultTransport), func(m string) { wanted("after a " + m) }}
+		reconcile := func() {
+			t.Helper()
+			if err := srv.ReconcileIsolationInventory(context.Background(), "p1", pool, nil, nil, cidrs); err != nil {
+				t.Fatal(err)
+			}
+			wanted("reconciled")
+			for _, p := range paths {
+				for _, port := range []int{1, 22, 52, 54, 66, 68, 111, 3128, 8006, 65535} {
+					for _, proto := range []string{"tcp", "udp"} {
+						if got := hostChain(*rules, "in", packet{"", p[0], p[1], proto, port}); got != "drop" {
+							t.Errorf("%v: %s %d from %s to %s: %s, want drop", cidrs, proto, port, p[0], p[1], got)
+						}
+					}
+				}
+				if got := hostChain(*rules, "in", packet{"", p[0], p[1], "tcp", 67}); got != "drop" {
+					t.Errorf("%v: tcp 67: %s, want drop", cidrs, got)
+				}
+			}
+		}
+		reconcile()
+		done := *writes
+		reconcile()
+		if *writes != done {
+			t.Errorf("%v: %d writes on an up-to-date rule set", cidrs, *writes-done)
+		}
+		// Each rule switched off by hand comes back, on top of the others, and changes no verdict there.
+		for i := range *rules {
+			if (*rules)[i].Comment == isolationComment+":p1" && (*rules)[i].Action == "DROP" {
+				(*rules)[i].Enable = 0
+				reconcile()
+			}
+		}
+	}
+}
+
+// A rule that still names a subnet the project gave back goes before anything is added: the range may be another
+// project's next. One that names only subnets the project has stays until its replacement is in place.
+func TestSetProjectIsolationOrderOfWrites(t *testing.T) {
+	for _, c := range []struct {
+		name, had, first string
+	}{
+		{"a subnet given back", "10.100.1.0/24,10.100.2.0/24", "DELETE"},
+		{"a subnet added", "10.100.1.0/24", "POST"},
+	} {
+		srv, rules, _ := isolationFake(t, blanketGateway("p1", c.had))
+		var methods []string
+		srv.C.http.Transport = afterWrite{cmp.Or(srv.C.http.Transport, http.DefaultTransport), func(m string) { methods = append(methods, m) }}
+		cidrs := []string{"10.100.1.0/24"}
+		if c.first == "POST" {
+			cidrs = append(cidrs, "10.100.3.0/24")
+		}
+		if err := srv.setProjectIsolation(context.Background(), "p1", "10.100.0.0/16", cidrs); err != nil {
+			t.Fatal(err)
+		}
+		want := projectIsolationRules("p1", cidrs)
+		slices.Reverse(want)
+		if methods[0] != c.first || !slices.EqualFunc(*rules, want, sameLiveRule) {
+			t.Errorf("%s: writes %v, rules:\n%+v\nwant:\n%+v", c.name, methods, *rules, want)
+		}
+	}
+}
+
 func TestReconcileIsolationBuildsAndKeepsOrder(t *testing.T) {
 	ops := FirewallRule{Type: "in", Action: "ACCEPT", Dest: "10.9.9.9", Comment: "ops"}
 	other := projectIsolationRules("p2", []string{"10.100.5.0/24"})[0]
@@ -480,11 +679,13 @@ func TestReconcileIsolationBuildsAndKeepsOrder(t *testing.T) {
 	const blocked = "192.0.2.0/24,198.51.100.0/24"
 	var got []string
 	for _, r := range *rules {
-		got = append(got, r.Type+" "+r.Action+" "+r.Source+" "+r.Dest+" "+r.Comment)
+		got = append(got, r.Type+" "+r.Action+" "+r.Source+" "+r.Dest+" "+strings.TrimLeft(r.Proto+r.DPort+" ", " ")+r.Comment)
 	}
 	own := "10.100.0.0/24,10.100.1.0/24"
 	want := []string{
-		"in ACCEPT " + own + " " + own + " proxcloud:isolation:p1",
+		"in ACCEPT " + own + " " + own + " icmp proxcloud:isolation:p1",
+		"in ACCEPT " + own + " " + own + " tcp53 proxcloud:isolation:p1",
+		"in ACCEPT " + own + " " + own + " udp53,67 proxcloud:isolation:p1",
 		"forward ACCEPT " + own + " " + own + " proxcloud:isolation:p1",
 		"forward ACCEPT 10.100.5.0/24 10.100.5.0/24 proxcloud:isolation:p2",
 		"forward DROP 10.100.0.0/16 10.100.0.0/16 proxcloud:isolation",
@@ -516,7 +717,7 @@ func TestReconcileIsolationRepairsDisabledRules(t *testing.T) {
 	own := "10.100.0.0/24,10.100.1.0/24"
 	want := append(projectIsolationRules("p1", strings.Split(own, ",")),
 		isolationRules("10.100.0.0/16", []string{"192.0.2.0/24"}, nil, isolationComment)...)
-	for _, off := range []int{0, 3} { // a project ACCEPT, a provider DROP
+	for _, off := range []int{0, 5} { // a project ACCEPT, a provider DROP
 		current := slices.Clone(want)
 		current[off].Enable = 0
 		srv, rules, writes := isolationFake(t, current)
@@ -632,7 +833,7 @@ func TestDeleteClusterRuleByIdentity(t *testing.T) {
 	ops := FirewallRule{Type: "in", Action: "ACCEPT", Dest: "10.9.9.9", Comment: "ops"}
 	stale := projectIsolationRules("p1", []string{"10.100.1.0/24"})
 	srv, rules, _ := isolationFake(t, append([]FirewallRule{ops}, stale...))
-	if err := srv.setProjectIsolation(context.Background(), "p1", nil); err != nil {
+	if err := srv.setProjectIsolation(context.Background(), "p1", "10.100.0.0/16", nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(*rules) != 1 || (*rules)[0].Comment != "ops" {
