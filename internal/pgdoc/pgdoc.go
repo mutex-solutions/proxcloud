@@ -315,7 +315,9 @@ func (d *DB) advisoryLock(ctx context.Context, key string, try bool, pool **pgxp
 				if err := RequirePrimary(ctx, c); err != nil {
 					return err
 				}
-				_, err := c.Exec(ctx, "SELECT set_config('lock_timeout', '0', false), set_config('statement_timeout', '0', false)")
+				// By name from pg_settings: an older server does not have them all.
+				_, err := c.Exec(ctx, `SELECT set_config(name, '0', false) FROM pg_settings
+					WHERE name IN ('lock_timeout', 'statement_timeout', 'transaction_timeout', 'idle_session_timeout')`)
 				return err
 			}
 		}

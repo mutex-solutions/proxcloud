@@ -117,13 +117,15 @@ func TestSharedProviderSections(t *testing.T) {
 				}
 				cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSharedProviderSections$")
 				cmd.Env = append(os.Environ(), "TEST_SHARED_SECTION="+section, "TEST_SECTION_ENDPOINT="+srv.URL+"/")
-				// A site's own limit on waiting for locks must not let the second replica in.
+				// A site's own time limits must not let the second replica in.
 				dsn, err := url.Parse(db.Pool.Config().ConnString())
 				if err != nil {
 					t.Fatal(err)
 				}
 				params := dsn.Query()
-				params.Set("lock_timeout", "250ms")
+				for _, name := range []string{"lock_timeout", "statement_timeout", "transaction_timeout"} {
+					params.Set(name, "250ms")
+				}
 				dsn.RawQuery = params.Encode()
 				cmd.Stdin = strings.NewReader(dsn.String())
 				go func() {

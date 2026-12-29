@@ -1,4 +1,4 @@
-## 2026-12-29: Share four critical sections across API replicas
+## 2026-12-29: Share three critical sections across API replicas
 
 **What changed:** `pgdoc.DB.LockSection` takes a PostgreSQL advisory lock per Proxmox API address for worker firewalls, per RustFS admin endpoint for policy changes, and per database for mail template seeding. Lock errors are logged without stopping work.
 
