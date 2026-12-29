@@ -27,7 +27,7 @@ func TestServerLimitsAndPoolSettings(t *testing.T) {
 		if c.Server.ShutdownDelay != 5*time.Second || c.Server.ShutdownGrace != 16*time.Minute {
 			t.Fatalf("shutdown = %s, %s", c.Server.ShutdownDelay, c.Server.ShutdownGrace)
 		}
-		if c.DB.MaxConns != 0 || c.DB.MaxConnIdleTime != 5*time.Minute || c.DB.MaxConnLifetime != time.Hour || c.Jobs.SyncProjectTimeout != 5*time.Minute {
+		if c.DB.MaxConns != 0 || c.DB.MaxConnIdleTime != 5*time.Minute || c.DB.MaxConnLifetime != time.Hour || c.DB.PeerTimeout != 0 || c.Jobs.SyncProjectTimeout != 5*time.Minute {
 			t.Fatalf("pool = %+v, sync project timeout = %s", c.DB, c.Jobs.SyncProjectTimeout)
 		}
 	})
@@ -36,7 +36,7 @@ func TestServerLimitsAndPoolSettings(t *testing.T) {
 		for k, v := range map[string]string{
 			"PROXCLOUD_PROJECT_TOKEN_MAX_DAYS": "0", "PROXCLOUD_SERVER_MAX_BODY_BYTES": "0", "PROXCLOUD_SERVER_WRITE_RATE_PER_MINUTE": "0", "PROXCLOUD_SERVER_WRITE_BURST": "7",
 			"PROXCLOUD_SERVER_SHUTDOWN_DELAY": "0s", "PROXCLOUD_SERVER_SHUTDOWN_GRACE": "90s",
-			"PROXCLOUD_DB_MAX_CONNS": "50", "PROXCLOUD_DB_MAX_CONN_IDLE_TIME": "1m", "PROXCLOUD_DB_MAX_CONN_LIFETIME": "30m",
+			"PROXCLOUD_DB_MAX_CONNS": "50", "PROXCLOUD_DB_MAX_CONN_IDLE_TIME": "1m", "PROXCLOUD_DB_MAX_CONN_LIFETIME": "30m", "PROXCLOUD_DB_PEER_TIMEOUT": "10s",
 			"PROXCLOUD_JOBS_SYNC_PROJECT_TIMEOUT": "0",
 		} {
 			t.Setenv(k, v)
@@ -48,13 +48,13 @@ func TestServerLimitsAndPoolSettings(t *testing.T) {
 		if c.Server.ProjectTokenMaxDays != 0 || c.Server.MaxBodyBytes != 0 || c.Server.WriteRatePerMinute != 0 || c.Server.WriteBurst != 7 || c.Server.ShutdownDelay != 0 || c.Server.ShutdownGrace != 90*time.Second {
 			t.Fatalf("server = %+v", c.Server)
 		}
-		if c.DB.MaxConns != 50 || c.DB.MaxConnIdleTime != time.Minute || c.DB.MaxConnLifetime != 30*time.Minute || c.Jobs.SyncProjectTimeout != 0 {
+		if c.DB.MaxConns != 50 || c.DB.MaxConnIdleTime != time.Minute || c.DB.MaxConnLifetime != 30*time.Minute || c.DB.PeerTimeout != 10*time.Second || c.Jobs.SyncProjectTimeout != 0 {
 			t.Fatalf("pool = %+v, sync project timeout = %s", c.DB, c.Jobs.SyncProjectTimeout)
 		}
 	})
 	for k, v := range map[string]string{
 		"PROXCLOUD_PROJECT_TOKEN_MAX_DAYS": "366", "PROXCLOUD_SERVER_MAX_BODY_BYTES": "-1", "PROXCLOUD_SERVER_WRITE_RATE_PER_MINUTE": "many", "PROXCLOUD_DB_MAX_CONNS": "-5",
-		"PROXCLOUD_SERVER_SHUTDOWN_GRACE": "3h", "PROXCLOUD_SERVER_SHUTDOWN_DELAY": "-1s", "PROXCLOUD_DB_MAX_CONN_LIFETIME": "soon",
+		"PROXCLOUD_SERVER_SHUTDOWN_GRACE": "3h", "PROXCLOUD_SERVER_SHUTDOWN_DELAY": "-1s", "PROXCLOUD_DB_MAX_CONN_LIFETIME": "soon", "PROXCLOUD_DB_PEER_TIMEOUT": "1s",
 	} {
 		t.Run("refused "+k+"="+v, func(t *testing.T) {
 			base(t)
