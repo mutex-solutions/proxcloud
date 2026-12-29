@@ -12,6 +12,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/metrics"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/truenas"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -211,9 +212,10 @@ func (e *ExternalService) IsObjectStore() bool { return e.IsCephS3() || e.IsRust
 
 // ObjectClient builds the object-store client for this provider, scoped to one project user. Empty project
 // keys give an admin-only client.
-func (e *ExternalService) ObjectClient(ctx context.Context, region, projectAccess, projectSecret, uid string) (*client.Client, error) {
+func (e *ExternalService) ObjectClient(ctx context.Context, region, projectAccess, projectSecret, uid string, db *pgdoc.DB) (*client.Client, error) {
 	cfg := e.CephConfig(region, projectAccess, projectSecret, uid)
 	if e.IsRustFS() {
+		cfg.PolicyLock = db.LockSection
 		return client.NewRustFS(ctx, cfg)
 	}
 	return client.NewCephS3(ctx, cfg)

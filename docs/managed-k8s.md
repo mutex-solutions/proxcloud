@@ -2965,9 +2965,9 @@ finishes it: the group and the firewall stay, unverified, and no later sync or P
 Protect sees a protected cluster and never goes back). The same holds when the way back in step 4 failed; the 409
 says so. In both cases look at the nodes, and use **Remove the worker firewall** if one is not Ready.
 
-Protect, Remove and the sync's pass run one at a time (a lock in the API process), so a sync cannot write on a worker
-while a Protect is going back. With more than one API replica that lock does not reach the other replicas; the
-Docker Compose install runs one.
+Protect, Remove and the sync's pass run one at a time in each API process. They also take a PostgreSQL
+session lock for the provider's API address so a sync on another replica waits while Protect rolls back.
+If the lock connection fails, the API logs a warning and continues under the process lock only.
 
 **Remove** switches the VM firewall off on every worker (`enable=0`), takes the group reference off each and deletes
 the group. It refuses with 409, having written nothing, when a worker VM is on a Proxmox node that is down (its
