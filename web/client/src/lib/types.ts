@@ -475,6 +475,7 @@ type SandboxTemplateReason = { code: string; message: string }
 export type SandboxTemplateCapabilities = {
   buildEnabled?: boolean
   buildReason?: SandboxTemplateReason
+  baseBuildReason?: SandboxTemplateReason
   snapshotCaptureEnabled?: boolean
   snapshotCaptureReason?: SandboxTemplateReason
   managedImport?: boolean

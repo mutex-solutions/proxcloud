@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -142,7 +143,7 @@ func (h *Handler) acquireBuildPins(ctx context.Context, c *e2bCaller, t *sandbox
 		// A lost commit response is not permission to reacquire or dispatch. The
 		// exact-operation lookup may recover receipts, but this request stops.
 		_, _ = store.PinsForOperation(context.WithoutCancel(ctx), op.Operation)
-		h.markBuildPinUnknown(context.WithoutCancel(ctx), store, t, b, op)
+		h.markBuildPinUnknown(context.WithoutCancel(ctx), store, t, b, op, false)
 		return nil, err
 	}
 	op.Pins = pins
@@ -200,24 +201,32 @@ func (h *Handler) acquireBuildPins(ctx context.Context, c *e2bCaller, t *sandbox
 func (h *Handler) failBuildBeforeDispatch(ctx context.Context, store *registrypins.Store, t *sandboxTemplateDoc, b *templateBuild, op *buildRegistryOperation, cause error) {
 	// Persist the non-dispatch decision BEFORE releasing exact pending receipts.
 	if err := h.buildRegistryWrite(ctx, t, b.BuildID, op.Operation, op.State, func(_ *sandboxTemplateDoc, cb *templateBuild) error {
-		cb.Registry.State = buildPinFailed
 		cb.Registry.Pins = op.Pins
-		cb.Status = sandbox.BuildError
-		cb.Reason = "build refused before dispatch"
+		refuseBuild(cb)
 		return nil
 	}); err != nil {
 		return
 	}
-	for _, p := range op.Pins {
+	releaseUnusedPins(ctx, store, op.Pins)
+	_ = cause // never persist user/credential-bearing error payloads
+}
+func refuseBuild(b *templateBuild) {
+	now := time.Now().UTC()
+	b.Registry.State, b.Status, b.Reason = buildPinFailed, sandbox.BuildError, "build refused before dispatch"
+	b.FinishedAt, b.CancelRequested = &now, false
+}
+func releaseUnusedPins(ctx context.Context, store *registrypins.Store, pins []registrypins.Pin) {
+	for _, p := range pins {
 		if p.State == registrypins.Pending && p.BindingUID == "" {
 			_, _ = store.ReleaseKnownNoEffect(ctx, p)
 		}
 	}
-	_ = cause // never persist user/credential-bearing error payloads
 }
-func (h *Handler) markBuildPinUnknown(ctx context.Context, store *registrypins.Store, t *sandboxTemplateDoc, b *templateBuild, op *buildRegistryOperation) {
-	if known, e := store.BuildTerminalKnown(ctx, op.Operation); e != nil || known {
-		return
+func (h *Handler) markBuildPinUnknown(ctx context.Context, store *registrypins.Store, t *sandboxTemplateDoc, b *templateBuild, op *buildRegistryOperation, workerGone bool) {
+	if !workerGone {
+		if known, err := store.BuildTerminalKnown(ctx, op.Operation); err != nil || known {
+			return
+		}
 	}
 	pins, err := store.PinsForOperation(ctx, op.Operation)
 	if err == nil {
@@ -239,14 +248,27 @@ func (h *Handler) markBuildPinUnknown(ctx context.Context, store *registrypins.S
 		if e = tx.QueryRow(tc, `SELECT EXISTS(SELECT 1 FROM registry_build_dispatch WHERE operation=$1 AND project_id=$2 AND owner=$3 AND generation=$4 AND host=$5 AND state IN ('terminal','known_no_effect'))`, op.Operation.ID, op.Operation.ProjectID, op.Operation.Owner, op.Operation.Generation, host).Scan(&terminal); e != nil {
 			return e
 		}
-		if terminal {
+		if terminal && !workerGone {
 			return errBuildPinState
 		}
 		return h.buildRegistryWrite(tc, t, b.BuildID, op.Operation, op.State, func(_ *sandboxTemplateDoc, cb *templateBuild) error {
+			if workerGone && cb.WorkerGone {
+				return errBuildPinState
+			}
 			cb.Registry.State = buildPinUnknown
 			cb.Registry.Pins = op.Pins
 			cb.Status = sandbox.BuildError
 			cb.Reason = "registry reference outcome unknown; operator recovery required"
+			if workerGone {
+				// Retain the image holds. Close only the worker reservation, atomically with revocation.
+				if err := h.RevokeRegistryTokens(tc, t.ProjectID, b.BuildID); err != nil {
+					return err
+				}
+				now := time.Now().UTC()
+				cb.WorkerGone = true
+				cb.FinishedAt, cb.CancelRequested = &now, false
+				cb.Reason = "The build worker disappeared before its outcome could be confirmed. Start a new build."
+			}
 			return nil
 		})
 	})
@@ -281,6 +303,10 @@ func (h *Handler) authorizeBuildDispatch(ctx context.Context, store *registrypin
 		return nil
 	})
 	if err != nil {
+		// Authorization committed but we never handed the proof to a worker.
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), buildCompensationTimeout)
+		defer cancel()
+		_ = store.CancelUnusedDispatch(cleanup, proof, op.Operation)
 		return nil, err
 	}
 	op.State = buildDispatching
@@ -331,6 +357,9 @@ func (h *Handler) observeBuildPins(ctx context.Context, store *registrypins.Stor
 		}
 	}
 	if err = h.buildRegistryWrite(ctx, t, b.BuildID, op.Operation, buildDispatching, func(_ *sandboxTemplateDoc, cb *templateBuild) error {
+		if cb.Registry.PodUID != "" && cb.Registry.PodUID != st.Pod.UID {
+			return errBuildPinState
+		}
 		cb.Registry.PodUID = st.Pod.UID
 		cb.Registry.Pins = ps
 		return nil
@@ -368,8 +397,13 @@ func (h *Handler) finishPinnedBuild(ctx context.Context, c *e2bCaller, t *sandbo
 	} else if b.Registry.State != buildTerminalObserved {
 		return errBuildPinState
 	}
-	if st.Pod.Phase != "Succeeded" && st.Pod.Phase != "Failed" {
+	if !st.Pod.Terminal() {
 		return nil
+	}
+	if c.ss.Config().Import.Managed {
+		if err := h.RevokeRegistryTokens(ctx, t.ProjectID, b.BuildID); err != nil {
+			return err
+		}
 	}
 	op := b.Registry
 	if op.State == buildDispatching {
@@ -383,15 +417,21 @@ func (h *Handler) finishPinnedBuild(ctx context.Context, c *e2bCaller, t *sandbo
 					return errBuildPinState
 				}
 				fb.Image = strings.TrimRight(c.ss.Config().TemplateRegistry, "/") + "/" + t.ProjectID + "/" + t.ID + "@" + st.Digest
-				if ft.Tags == nil {
-					ft.Tags = map[string]string{}
-				}
-				for _, tag := range fb.Tags {
-					ft.Tags[tag] = fb.BuildID
+				if ft.ManagedBuild && fb.CancelRequested {
+					// A push may win the race with cancellation. Preserve its
+					// immutable receipt but never publish this generation.
+					fb.Status, fb.Reason = sandbox.BuildError, "build cancelled"
+				} else {
+					if ft.Tags == nil {
+						ft.Tags = map[string]string{}
+					}
+					for _, tag := range fb.Tags {
+						ft.Tags[tag] = fb.BuildID
+					}
 				}
 			}
 			now := time.Now().UTC()
-			fb.FinishedAt = &now
+			fb.FinishedAt, fb.CancelRequested = &now, false
 			fb.Registry.TerminalPhase = st.Pod.Phase
 			fb.Registry.State = buildTerminalObserved
 			return nil
@@ -413,6 +453,12 @@ func (h *Handler) finishPinnedBuild(ctx context.Context, c *e2bCaller, t *sandbo
 		adoptBuild(t, b, fresh)
 		return nil
 	}
+	if fresh.ManagedBuild && fb.Status == sandbox.BuildError {
+		if err := h.retireBuildRepository(ctx, c.ss.Config(), fresh); err != nil {
+			return err
+		}
+	}
+	bindDest := fb.Status == sandbox.BuildReady || fresh.ManagedBuild && st.Pod.Phase == "Succeeded" && fb.Image != ""
 	ps, err := store.PinsForOperation(ctx, op.Operation)
 	if err != nil {
 		return err
@@ -422,13 +468,13 @@ func (h *Handler) finishPinnedBuild(ctx context.Context, c *e2bCaller, t *sandbo
 			return errBuildPinState
 		}
 		if p.State == registrypins.Bound {
-			if p.RequestedRef != op.Destination || fb.Status != sandbox.BuildReady || p.Ref != fb.Image || p.BindingUID != "template:"+t.ID+":"+b.BuildID || p.BindingGeneration != op.Operation.Generation {
+			if p.RequestedRef != op.Destination || !bindDest || p.Ref != fb.Image || p.BindingUID != "template:"+t.ID+":"+b.BuildID || p.BindingGeneration != op.Operation.Generation {
 				return errBuildPinState
 			}
 			continue
 		}
 		if p.State == registrypins.Released {
-			if (p.RequestedRef == op.Destination && fb.Status == sandbox.BuildReady) || p.BindingUID != st.Pod.UID || p.BindingGeneration != op.Operation.Generation || p.Ref != p.RequestedRef {
+			if (p.RequestedRef == op.Destination && bindDest) || p.BindingUID != st.Pod.UID || p.BindingGeneration != op.Operation.Generation || p.Ref != p.RequestedRef {
 				return errBuildPinState
 			}
 			continue
@@ -436,7 +482,7 @@ func (h *Handler) finishPinnedBuild(ctx context.Context, c *e2bCaller, t *sandbo
 		if p.State != registrypins.Pending {
 			return errBuildPinState
 		}
-		if p.RequestedRef == op.Destination && fb.Status == sandbox.BuildReady {
+		if p.RequestedRef == op.Destination && bindDest {
 			ps[i], err = store.ObserveBinding(ctx, p, registrypins.BindingEvidence{UID: "template:" + t.ID + ":" + b.BuildID, Generation: fb.Registry.Operation.Generation, DigestRef: fb.Image})
 		} else {
 			ps[i], err = store.ReleaseBuildTerminal(ctx, p, st.Pod)
@@ -457,6 +503,49 @@ func (h *Handler) finishPinnedBuild(ctx context.Context, c *e2bCaller, t *sandbo
 	return err
 }
 
+// A managed worker cannot start without its recipe and push secret. Both wait
+// for RecordUID to commit on this same row. Fence a late create response there
+// and close only the exact, still unobserved dispatch. Absence alone isn't proof.
+// A launch that stopped before its dispatch was saved is still PINNED: leaving that
+// state on this row, under the lock of the authorizer, refuses a delayed one.
+func (h *Handler) cancelUnprovisionedBuild(ctx context.Context, store *registrypins.Store, t *sandboxTemplateDoc, b *templateBuild) {
+	db := h.sbTemplates.DB()
+	op := b.Registry.Operation
+	host, _, _ := strings.Cut(b.Registry.Destination, "/")
+	err := db.WithTx(ctx, func(tc context.Context) error {
+		if err := db.LockXact(tc, "registry-ref:"+host); err != nil {
+			return err
+		}
+		tx, err := db.Tx(tc)
+		if err != nil {
+			return err
+		}
+		return h.buildRegistryWrite(tc, t, b.BuildID, op, b.Registry.State, func(cur *sandboxTemplateDoc, cb *templateBuild) error {
+			if !cur.ManagedBuild || cb.Registry.PodUID != "" {
+				return errBuildPinState
+			}
+			tag, err := tx.Exec(tc, `UPDATE registry_build_dispatch SET state='known_no_effect',epoch=epoch+1,updated_at=clock_timestamp()
+				WHERE operation=$1 AND project_id=$2 AND owner=$3 AND generation=$4 AND host=$5 AND base_ref=$6 AND destination_ref=$7
+				AND state IN ('authorized','known_no_effect') AND pod_uid=''`, op.ID, op.ProjectID, op.Owner, op.Generation, host, cb.Registry.Base, cb.Registry.Destination)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() != 1 && cb.Registry.State != buildPinned {
+				return errBuildPinState
+			}
+			refuseBuild(cb)
+			return h.RevokeRegistryTokens(tc, cur.ProjectID, cb.BuildID)
+		})
+	})
+	if err != nil {
+		return
+	}
+	// The template's JSON copy is not a live pin receipt.
+	if pins, err := store.PinsForOperation(ctx, op); err == nil {
+		releaseUnusedPins(ctx, store, pins)
+	}
+}
+
 // recoverPinnedBuild never redispatches. PREPARING/PINNED receipts can be read
 // after a lost attach return, but only an explicitly observed dispatch proceeds.
 func (h *Handler) recoverPinnedBuild(ctx context.Context, c *e2bCaller, t *sandboxTemplateDoc, b *templateBuild) {
@@ -468,6 +557,10 @@ func (h *Handler) recoverPinnedBuild(ctx context.Context, c *e2bCaller, t *sandb
 		return
 	}
 	if b.Registry.State == buildPreparing || b.Registry.State == buildPinned {
+		if t.ManagedBuild && b.LaunchStartedAt != nil && time.Since(*b.LaunchStartedAt) >= buildLaunchGrace {
+			h.cancelUnprovisionedBuild(ctx, store, t, b)
+			return
+		}
 		pins, e := store.PinsForOperation(ctx, b.Registry.Operation)
 		if e == nil {
 			b.Registry.Pins = pins
@@ -483,12 +576,56 @@ func (h *Handler) recoverPinnedBuild(ctx context.Context, c *e2bCaller, t *sandb
 		_ = h.finishPinnedBuild(ctx, c, t, b, st, b.Logs)
 		return
 	}
-	if b.Registry.State != buildDispatching {
+	op := b.Registry
+	managed := c.ss.Config().Import.Managed
+	if t.ManagedBuild && b.LaunchStartedAt != nil && (op.State == buildPinFailed && op.PodUID == "" ||
+		op.State == buildPinUnknown && (b.WorkerGone || time.Since(*b.LaunchStartedAt) >= sandbox.BuildTimeout+buildLaunchGrace)) {
+		// Nothing of this attempt may run any more. A late or reappearing worker occupies the slot until it is stopped,
+		// however late it comes: no deadline runs for one that no node took.
+		st, err := c.ss.BuildPodState(ctx, t.ProjectID, b.BuildID)
+		if err != nil {
+			return
+		}
+		if st != nil && !st.Pod.Terminal() {
+			if st.Pod.Operation == op.Operation.ID && st.Pod.Nonce == op.Operation.Generation && st.Pod.BaseRef == op.Base && st.Pod.DestinationRef == op.Destination {
+				if _, err := c.ss.StopBuild(ctx, t.ProjectID, b.BuildID, st.Pod); err != nil {
+					slog.WarnContext(ctx, "build sync: a worker that came too late could not be stopped", "build", b.BuildID, "err", err)
+				}
+			}
+		} else if op.State == buildPinUnknown && !b.WorkerGone {
+			h.markBuildPinUnknown(ctx, store, t, b, op, true)
+		}
+		return
+	}
+	if op.State != buildDispatching {
 		return
 	}
 	st, err := c.ss.BuildPodState(ctx, t.ProjectID, b.BuildID)
 	if err != nil || st == nil {
-		h.markBuildPinUnknown(context.WithoutCancel(ctx), store, t, b, b.Registry)
+		// Polling can overlap dispatch. Never infer non-execution from a failed read.
+		if managed {
+			if err != nil || b.LaunchStartedAt == nil {
+				return
+			}
+			age := time.Since(*b.LaunchStartedAt)
+			if t.ManagedBuild && op.PodUID == "" {
+				if age >= buildLaunchGrace {
+					h.cancelUnprovisionedBuild(ctx, store, t, b)
+				}
+				return
+			}
+			if age < sandbox.BuildTimeout+buildLaunchGrace {
+				return
+			}
+			h.markBuildPinUnknown(ctx, store, t, b, op, t.ManagedBuild)
+		} else {
+			h.markBuildPinUnknown(context.WithoutCancel(ctx), store, t, b, op, false)
+		}
+		return
+	}
+	if t.ManagedBuild && b.Registry.PodUID != "" && b.Registry.PodUID != st.Pod.UID {
+		_ = h.RevokeRegistryTokens(ctx, t.ProjectID, b.BuildID)
+		h.markBuildPinUnknown(context.WithoutCancel(ctx), store, t, b, b.Registry, false)
 		return
 	}
 	if st.Pod.Phase == "Succeeded" || st.Pod.Phase == "Failed" {
@@ -496,7 +633,17 @@ func (h *Handler) recoverPinnedBuild(ctx context.Context, c *e2bCaller, t *sandb
 		return
 	}
 	if err = h.observeBuildPins(ctx, store, t, b, st); err != nil {
-		h.markBuildPinUnknown(context.WithoutCancel(ctx), store, t, b, b.Registry)
+		if !c.ss.Config().Import.Managed {
+			h.markBuildPinUnknown(context.WithoutCancel(ctx), store, t, b, b.Registry, false)
+		}
+		return
+	}
+	if c.ss.Config().Import.Managed && (b.CancelRequested || b.LaunchStartedAt != nil && time.Since(*b.LaunchStartedAt) > sandbox.BuildTimeout) {
+		_ = h.RevokeRegistryTokens(ctx, t.ProjectID, b.BuildID)
+		if stopped, err := c.ss.StopBuild(ctx, t.ProjectID, b.BuildID, st.Pod); err == nil && stopped {
+			st.Pod.Phase, st.Status, st.Reason = registrypins.BuildUnscheduled, sandbox.BuildError, "build stopped before scheduling"
+			_ = h.finishPinnedBuild(ctx, c, t, b, st, b.Logs)
+		}
 	}
 }
 
@@ -536,10 +683,12 @@ func (h *Handler) cleanupRetiredPins(ctx context.Context, ss *sandbox.Service, t
 					continue
 				}
 				if p.State == registrypins.Bound && p.RequestedRef == op.Destination && p.Ref == old.Image && p.BindingUID == "template:"+t.ID+":"+old.BuildID && p.BindingGeneration == op.Operation.Generation {
-					if held, e := h.retainedBuildReference(ctx, ss.Config(), t.ID, old.BuildID, p.Ref); e != nil {
-						return e
-					} else if held {
-						return errBuildPinState
+					if !t.ManagedBuild {
+						if held, e := h.retainedBuildReference(ctx, ss.Config(), t.ID, old.BuildID, p.Ref); e != nil {
+							return e
+						} else if held {
+							return errBuildPinState
+						}
 					}
 					_, e = store.ReleaseBinding(ctx, p, registrypins.BindingEvidence{UID: p.BindingUID, Generation: op.Operation.Generation, DigestRef: old.Image})
 				} else if p.State == registrypins.Pending && op.State == buildPinFailed {
@@ -665,25 +814,24 @@ func buildPinActive(b templateBuild) bool {
 	return importPinActive(b) || b.Registry != nil && b.Registry.State != buildPinFinished && b.Registry.State != buildPinFailed
 }
 func buildPinSDKStatus(b *templateBuild) string {
+	state := ""
 	if b.Import != nil && b.Import.Registry != nil {
-		switch b.Import.Registry.State {
-		case buildPreparing, buildPinned:
-			return sandbox.BuildWaiting
-		case buildDispatching, buildTerminalObserved:
-			return sandbox.BuildBuilding
-		case buildPinUnknown, buildPinFailed:
-			return sandbox.BuildError
-		}
+		state = b.Import.Registry.State
+	} else if b.Registry != nil {
+		state = b.Registry.State
 	}
-	if b.Registry != nil {
-		switch b.Registry.State {
-		case buildPreparing, buildPinned:
-			return sandbox.BuildWaiting
-		case buildDispatching, buildTerminalObserved:
-			return sandbox.BuildBuilding
-		case buildPinUnknown, buildPinFailed:
-			return sandbox.BuildError
+	switch state {
+	case buildPreparing, buildPinned:
+		return sandbox.BuildWaiting
+	case buildTerminalObserved:
+		if b.Status == sandbox.BuildError {
+			return b.Status // only the handoff of the pins can still be open
 		}
+		return sandbox.BuildBuilding
+	case buildDispatching:
+		return sandbox.BuildBuilding
+	case buildPinUnknown, buildPinFailed:
+		return sandbox.BuildError
 	}
 	return b.Status
 }

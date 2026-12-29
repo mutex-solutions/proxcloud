@@ -27,13 +27,13 @@ func TestTemplateBuildRequiresManagedBindingToChangeAdmission(t *testing.T) {
 	h := &Handler{}
 	legacy := es.SandboxConfig()
 	caller := &e2bCaller{es: es, ss: sandbox.NewWithAPI(nil, legacy, es.ID)}
-	if !legacy.Import.AllowAnonymous || !buildsOn(legacy) || h.buildReason(caller) != nil {
+	if !legacy.Import.AllowAnonymous || !buildsOn(legacy) || h.buildReason(t.Context(), caller) != nil {
 		t.Fatal("installation ownership changed the legacy template configuration")
 	}
 	settings["templateRegistryId"], settings["importWorkerImage"] = "registry", "worker"
 	managed := es.SandboxConfig()
 	caller.ss = sandbox.NewWithAPI(nil, managed, es.ID)
-	if reason := h.buildReason(caller); !managed.Import.Managed || managed.Import.AllowAnonymous || buildsOn(managed) || reason == nil || reason.Code != "managed_builds_off" {
+	if reason := h.buildReason(t.Context(), caller); !managed.Import.Managed || managed.Import.AllowAnonymous || buildsOn(managed) || reason == nil || reason.Code != "managed_builds_off" {
 		t.Fatal("published binding did not switch to managed import-only mode")
 	}
 }

@@ -360,7 +360,7 @@ func (h *Handler) createSandboxResource(ctx context.Context, proj *Project, es *
 	if imports := ss.Config().Import; imports.Managed && imports.RegistryID != "" && spec.Custom != nil {
 		cfg := ss.Config()
 		if strings.HasPrefix(spec.Custom.Image, cfg.TemplateRegistry+"/") {
-			es, err := h.managedTemplateRegistry(ctx, proj, es, cfg, false)
+			es, err := h.managedTemplateRegistry(ctx, proj, es, cfg, templatePull)
 			if err != nil {
 				return nil, err
 			}

@@ -60,3 +60,24 @@ func (c BuildConfig) Resources(r BuildResources) (BuildResources, error) {
 	}
 	return r, nil
 }
+
+// ManagedBuilder is a single fixed budget, independent of the sandbox started later.
+func ManagedBuilder() BuildConfig {
+	return BuildConfig{CPU: 1, MemoryGiB: 2, DiskGiB: 10, MaxCPU: 1, MaxMemoryGiB: 2, MaxDiskGiB: 10, MaxConcurrent: 1}
+}
+
+func (cfg Config) BuilderResources(r BuildResources) (BuildResources, error) {
+	if !cfg.Import.Managed {
+		return cfg.Build.Resources(r)
+	}
+	b := ManagedBuilder()
+	size, err := b.Resources(r)
+	if err != nil || size.MemoryGiB != b.MemoryGiB || size.DiskGiB != b.DiskGiB {
+		return r, badBuild("managed builds use 1 CPU, 2 GiB memory and 10 GiB disk")
+	}
+	return size, nil
+}
+
+func BuildNodeSelector() map[string]any {
+	return map[string]any{LabelNodeGroup: NodeGroupSandbox, "kubernetes.io/os": "linux", "kubernetes.io/arch": "amd64"}
+}

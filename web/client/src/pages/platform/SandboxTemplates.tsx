@@ -36,6 +36,7 @@ function TemplateReasons({ caps }: { caps: SandboxTemplateCapabilities }) {
   const reasons = new Map<string, string[]>()
   for (const [action, message] of [
     ["Build", caps.buildEnabled === false && caps.buildReason?.message],
+    ["Build from base", caps.baseBuildReason?.message],
     ["Import", (!caps.importEnabled || caps.trustedWorkerAvailable === false) && (caps.importReason?.message ?? legacyImportReason)],
     ["Snapshot", caps.snapshotCaptureEnabled === false && caps.snapshotCaptureReason?.message],
   ] as const) {
@@ -52,7 +53,7 @@ function TemplateReasons({ caps }: { caps: SandboxTemplateCapabilities }) {
 // may carry across a project switch, even when this tab is used outside SandboxesPage.
 // scope is the location an import goes to; what is done with a template runs on the template's own.
 type Props = { pid: string; scope?: CloudScope; disabledServiceId?: string }
-export function TemplatesTab(props: Props) { return <ProjectTemplates key={props.pid} {...props} /> }
+export function TemplatesTab(props: Props) { return <ProjectTemplates key={JSON.stringify([props.pid, props.scope?.serviceId])} {...props} /> }
 
 function ProjectTemplates({ pid, scope, disabledServiceId }: Props) {
   const serviceId = scope?.serviceId ?? disabledServiceId
@@ -97,20 +98,21 @@ function ProjectTemplates({ pid, scope, disabledServiceId }: Props) {
   }, [])
   const closeAction = () => setAction(null)
   const closeImport = () => setImportOpen(false)
+  const [buildOpen, setBuildOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
   const [toDelete, setToDelete] = useState<ProjectSandboxTemplate | null>(null)
   const revokeAccess = useCallback(() => {
     if (!mounted.current) return
     deniedRef.current = true
     setAccessRevoked(true)
-    setImportOpen(false); setAction(null); setToDelete(null)
+    setImportOpen(false); setBuildOpen(false); setAction(null); setToDelete(null)
     // A refetch error retains prior React Query data. Only a permission denial
     // clears these protected caches; transient capability failures keep history.
     for (const prefix of ["sandbox-templates", "sandbox-template-capabilities", "sandbox-template-coverage", "sandbox-template-logs"]) {
       // Removal cancels prior query observers before clearing their retained data.
       qc.removeQueries({ queryKey: [prefix, pid] })
     }
-  }, [qc, pid, setAccessRevoked, setImportOpen, setAction, setToDelete])
+  }, [qc, pid, setAccessRevoked, setImportOpen, setBuildOpen, setAction, setToDelete])
   const permissionDenied = accessRevoked || templateAccessDenied(list.error) || templateAccessDenied(capabilities.error)
   useEffect(() => { if (permissionDenied && !accessRevoked) revokeAccess() }, [permissionDenied, accessRevoked, revokeAccess])
   const invalidate = () => { void qc.invalidateQueries({ queryKey: ["sandbox-templates", pid] }) }
@@ -172,6 +174,9 @@ function ProjectTemplates({ pid, scope, disabledServiceId }: Props) {
       },
     },
   ], [caps, deleting, resetDelete, rememberOpener, setAction, setToDelete, pid, serviceId])
+  const buildButton = scope && caps?.managedImport && caps.buildEnabled && !own && (
+    <Button onFocus={rememberOpener} onClick={(event) => { actionOpenerId.current = null; opener.current = event.currentTarget; setBuildOpen(true) }} disabled={!!caps.baseBuildReason}><Hammer aria-hidden="true" /> Build</Button>
+  )
   const importButton = <Button onFocus={rememberOpener} onClick={(event) => { actionOpenerId.current = null; opener.current = event.currentTarget; setImportOpen(true) }} disabled={!canImport}><Import aria-hidden="true" /> Import image digest</Button>
 
   if (permissionDenied) return <p className="text-sm text-destructive-text" role="alert">Project cloud resource management permission required. Template details and controls are no longer available. Reload after your access has been restored.</p>
@@ -180,20 +185,21 @@ function ProjectTemplates({ pid, scope, disabledServiceId }: Props) {
     <div className="grid gap-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <p className="max-w-2xl text-sm text-muted-foreground">Project templates, imported image digests and named snapshots. Start a sandbox by primary name or alias. Build tags select an artifact; aliases are separate names for the template.</p>
-        <div className="flex flex-wrap gap-2"><Button variant="outline" disabled={list.isFetching || capabilities.isFetching} onClick={() => { void list.refetch(); if (capabilities.isEnabled) void capabilities.refetch() }} aria-label="Refresh templates"><RefreshCw aria-hidden="true" /></Button>{importButton}</div>
+        <div className="flex flex-wrap gap-2"><Button variant="outline" disabled={list.isFetching || capabilities.isFetching} onClick={() => { void list.refetch(); if (capabilities.isEnabled) void capabilities.refetch() }} aria-label="Refresh templates"><RefreshCw aria-hidden="true" /></Button>{buildButton}{importButton}</div>
       </div>
       {capabilities.isLoading ? <p className="text-xs text-muted-foreground" role="status">Loading location capabilities…</p>
         : capabilities.error ? <p className="text-sm text-destructive-text" role="alert">Location capabilities are unavailable. Import and new builds are disabled; existing details remain accessible. <Button variant="outline" size="sm" onClick={() => void capabilities.refetch()}>Retry capabilities</Button></p>
           : search && !serviceId ? <p className="text-xs text-muted-foreground" role="status">Choose a provider that supports E2B to import an image.</p>
             : caps && (!own || own === serviceId) ? <TemplateReasons caps={caps} /> : null}
       {list.data?.some((template) => templateBusy(template)) && <p className="text-xs text-muted-foreground">Templates with active builds are busy. Alias changes and new builds are disabled until the active operation finishes.</p>}
-      {list.data && list.data.length === 0 ? <EmptyState icon={Layers} title="No templates yet" hint={caps && caps.buildEnabled !== false ? "Build a template with the E2B SDK or CLI." : undefined} action={canImport && importButton} />
+      {list.data && list.data.length === 0 ? <EmptyState icon={Layers} title="No templates yet" hint={caps && caps.buildEnabled !== false ? "Build a template with the E2B SDK or CLI." : undefined} action={buildButton || (canImport && importButton)} />
         : <DataTable columns={columns} data={list.data ?? []} isLoading={list.isLoading} error={list.error as Error | null} />}
+      {buildOpen && caps && scope && <SandboxTemplateBuildDialog pid={pid} serviceId={scope.serviceId} capabilities={caps} onClose={() => setBuildOpen(false)} onCloseAutoFocus={restoreFocus} onAccessDenied={revokeAccess} onBuilt={() => { setBuildOpen(false); invalidate() }} />}
       {importOpen && caps && <SandboxTemplateImport pid={pid} scope={scope} capabilities={caps} onClose={closeImport} onCloseAutoFocus={restoreFocus} onImported={invalidate} />}
       {selected && action?.type === "builds" && <SandboxTemplateBuildsDialog key={selected.id} pid={pid} template={selected} onClose={closeAction} onCloseAutoFocus={restoreFocus} onAccessDenied={revokeAccess} />}
       {selected && action?.type === "aliases" && <SandboxTemplateAliases key={selected.id} pid={pid} template={selected} onClose={closeAction} onCloseAutoFocus={restoreFocus} onAccessDenied={revokeAccess} />}
       {selected && action?.type === "prepare" && <SandboxTemplatePrepare key={selected.id} pid={pid} template={selected} capabilities={caps} onClose={closeAction} onCloseAutoFocus={restoreFocus} onAccessDenied={revokeAccess} />}
-      {selected && action?.type === "build" && caps && <SandboxTemplateBuildDialog key={selected.id} pid={pid} template={selected} capabilities={caps} onClose={closeAction} onCloseAutoFocus={restoreFocus} onAccessDenied={revokeAccess} onBuilt={() => { closeAction(); invalidate() }} />}
+      {selected && action?.type === "build" && caps && <SandboxTemplateBuildDialog key={selected.id} pid={pid} template={selected} serviceId={selected.serviceId} capabilities={caps} onClose={closeAction} onCloseAutoFocus={restoreFocus} onAccessDenied={revokeAccess} onBuilt={() => { closeAction(); invalidate() }} />}
       <Dialog open={!!toDelete} onOpenChange={(open) => { if (!open) { setToDelete(null); del.reset() } }}>
         <DialogContent onCloseAutoFocus={restoreFocus}>
           <DialogHeader><DialogTitle>Delete {toDelete?.kind === "snapshot" ? "snapshot" : "template"}?</DialogTitle><DialogDescription>{toDelete ? `"${toDelete.name}" and all its aliases and builds are removed. New sandboxes can no longer start from it; running ones keep running.` : ""}{toDelete?.kind !== "snapshot" && caps?.managedImport ? " The image is retained in your registry quota and is not billed once no template refers to it." : ""}</DialogDescription></DialogHeader>

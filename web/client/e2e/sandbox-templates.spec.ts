@@ -286,3 +286,35 @@ test("managed digest imports hide caller credentials", async ({ page }) => {
   await expect(dialog).not.toBeVisible()
   await expect(page.getByText("managed-agent", { exact: true })).toBeVisible()
 })
+
+test("an empty managed project builds from the selected provider's base", async ({ page }) => {
+  await templates(page)
+  await page.evaluate(async () => {
+    const { setMockHandler } = await import(/* @vite-ignore */ "/src/lib/api.ts" as string)
+    const { dispatch } = await import(/* @vite-ignore */ "/src/mocks/router.ts" as string)
+    let provider = ""
+    setMockHandler(async (path: string, opts: { cloud?: { serviceId: string }; headers?: Record<string, string>; body?: { name: string } }) => {
+      if (path.endsWith("/sandbox-templates")) return { data: [] }
+      if (path.endsWith("/sandbox-templates/builds")) {
+        if (!provider || opts.headers?.["x-service-id"] !== provider || opts.body?.name !== "first-build") throw new Error("Wrong base or provider")
+        return { data: { templateID: "first", buildID: "attempt" } }
+      }
+      const response = await dispatch(path, opts)
+      if (path.endsWith("/capabilities")) {
+        provider = opts.cloud?.serviceId ?? ""
+        Object.assign(response.data, { managedImport: true, buildEnabled: true, importEnabled: false })
+      }
+      return response
+    })
+  })
+  await page.getByRole("button", { name: "Refresh templates" }).click()
+  const build = page.getByRole("button", { name: "Build", exact: true })
+  await expect(build).toHaveCount(2)
+  await build.last().click()
+  const dialog = page.getByRole("dialog", { name: "New build" })
+  await expect(dialog.getByLabel("Base template")).toHaveValue("base")
+  await dialog.getByLabel("New template name", { exact: true }).fill("first-build")
+  await dialog.getByLabel("RUN command 1").fill("echo ready")
+  await dialog.getByRole("button", { name: "Start build" }).click()
+  await expect(dialog).not.toBeVisible()
+})

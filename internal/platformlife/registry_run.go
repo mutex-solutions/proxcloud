@@ -363,12 +363,12 @@ func (x *acq) registerRegistry(ctx context.Context) error {
 // itself. Meanwhile the release gate takes a machine with the rules it had (pve.CheckSandboxFence), so functions and
 // sandboxes start all the while.
 func (x *acq) registrySandboxes(ctx context.Context) (opened bool, err error) {
-	if !x.in.Spec.SandboxImports() && (x.in.importStatus() == nil || x.in.Spec.sandboxMode() == "") && (x.in.Status.Registry.Sandboxes || x.in.Spec.functions() == nil) {
+	if !x.in.Spec.SandboxWorkers() && (x.in.importStatus() == nil || x.in.Spec.sandboxMode() == "") && (x.in.Status.Registry.Sandboxes || x.in.Spec.functions() == nil) {
 		return false, nil
 	}
 	if x.r.FenceSandbox == nil {
-		if x.in.Spec.SandboxImports() {
-			return false, waiting(CodeSandboxAccessFailed, "Template imports require the sandbox machine firewall check.")
+		if x.in.Spec.SandboxWorkers() {
+			return false, waiting(CodeSandboxAccessFailed, "Template imports and builds require the sandbox machine firewall check.")
 		}
 		return false, nil
 	}

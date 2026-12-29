@@ -929,9 +929,16 @@ func (c *Client) CanI(ctx context.Context, check AccessCheck) (bool, error) {
 // CreateCore creates (never applies/upserts) a namespaced object. Together with ReplaceCore's
 // resourceVersion check this supports bounded multi-replica controllers without a CRI client.
 func (c *Client) CreateCore(ctx context.Context, plural string, obj map[string]any) error {
-	meta, _ := obj["metadata"].(map[string]any)
-	_, err := c.do(ctx, http.MethodPost, corePath(plural, strValue(meta["namespace"])), nil, obj, "")
+	_, err := c.CreateCoreUID(ctx, plural, obj)
 	return err
+}
+
+// CreateCoreUID returns the server-assigned identity for a subsequent independent read.
+func (c *Client) CreateCoreUID(ctx context.Context, plural string, obj map[string]any) (string, error) {
+	meta, _ := obj["metadata"].(map[string]any)
+	out, err := c.do(ctx, http.MethodPost, corePath(plural, strValue(meta["namespace"])), nil, obj, "")
+	created, _ := out["metadata"].(map[string]any)
+	return strValue(created["uid"]), err
 }
 func strValue(v any) string { s, _ := v.(string); return s }
 
@@ -961,6 +968,18 @@ func (c *Client) DeleteCoreUID(ctx context.Context, plural, ns, name, uid string
 		return errors.New("delete core requires UID")
 	}
 	return c.deleteIf(ctx, corePath(plural, ns), name, map[string]any{"uid": uid})
+}
+
+// DeleteUnscheduledPod must win against scheduling. Unlike normal cleanup, a
+// 404 is not success: only an acknowledged deletion at this revision is proof.
+func (c *Client) DeleteUnscheduledPod(ctx context.Context, ns, name, uid, revision string) error {
+	if uid == "" || revision == "" {
+		return errors.New("missing pod identity or revision")
+	}
+	_, err := c.do(ctx, http.MethodDelete, corePath("pods", ns)+"/"+url.PathEscape(name), nil, map[string]any{
+		"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": map[string]any{"uid": uid, "resourceVersion": revision},
+	}, "")
+	return err
 }
 
 // DeleteCoreRevision deletes the object only as it was read: after any change since then the answer is a 409 (Conflict).

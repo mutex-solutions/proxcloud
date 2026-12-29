@@ -29,6 +29,8 @@ The compatibility document at `https://api.<E2B_DOMAIN>/openapi.json` describes 
 
 The SDK/CLI template build flow is separate from the browser's intentionally narrow RUN-only form. The supported build flow requests a template/build with `POST /v3/templates`, uploads required contexts, then starts the build with `POST /v2/templates/{templateID}/builds/{buildID}`. Query `GET /templates/{templateID}/builds/{buildID}/status` for status and logs. Use the deployment's OpenAPI document for supported steps and upload limits.
 
+For managed RUN builds, skip the upload step. Use the SDK's default base (`e2bdev/base:latest`), or name a digest-pinned built-in or ready project template with `fromTemplate`. For example, after reserving the name with `POST /v3/templates`, send `{"fromTemplate":"base","steps":[{"type":"RUN","args":["echo ready > /opt/build-marker"]}]}` to the build endpoint. The same limits apply to `Template.build` and `e2b template build`. Arbitrary images, registry credentials, COPY and file uploads are refused. Managed builds need no object store and do not enable named snapshots.
+
 Template **aliases** are project-scoped alternate names; **tags** select a build artifact. Use `name[:tag]` or the appropriate template ID to start a sandbox. The primary name is immutable. Names and IDs resolve only to your project's templates. Named snapshots may appear alongside templates.
 
 ### Import a CI-built immutable image

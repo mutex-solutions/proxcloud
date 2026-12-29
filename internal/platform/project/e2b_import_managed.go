@@ -17,9 +17,17 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/sandboxproxy"
 )
 
+type templateAccess int
+
+const (
+	templatePull templateAccess = iota
+	templateImportAccess
+	templateBuildAccess
+)
+
 // managedTemplateRegistry checks the complete binding. Pulls need the binding
 // but not new-work admission; turning imports off must not break cold starts.
-func (h *Handler) managedTemplateRegistry(ctx context.Context, p *Project, sb *externalservice.ExternalService, cfg sandbox.Config, admit bool) (*externalservice.ExternalService, error) {
+func (h *Handler) managedTemplateRegistry(ctx context.Context, p *Project, sb *externalservice.ExternalService, cfg sandbox.Config, access templateAccess) (*externalservice.ExternalService, error) {
 	denied := registryDenied("This project needs both the sandbox and its paired registry in this location")
 	installation := sb.OwningInstallation()
 	if installation == "" || !cfg.Shared || cfg.Import.RegistryID == "" || h.regTokens == nil || !p.HasService(sb.ID) || !p.HasService(cfg.Import.RegistryID) {
@@ -34,11 +42,16 @@ func (h *Handler) managedTemplateRegistry(ctx context.Context, p *Project, sb *e
 		return nil, denied
 	}
 	where := pgdoc.M{"_id": installation, "status.providers.sandbox": sb.ID, "status.providers.registry": es.ID}
-	if admit {
+	if access != templatePull {
 		if es.IsDisabled() || sb.SandboxImportProblem() != "" {
 			return nil, denied
 		}
-		where["spec.sandbox.templates.imports.enabled"], where["status.sandbox.imports.ready"], where["status.sandbox.imports.worker"] = true, true, cfg.Import.WorkerImage
+		where["status.sandbox.imports.worker"] = cfg.Import.WorkerImage
+		if access == templateBuildAccess {
+			where["spec.sandbox.templates.builds.enabled"], where["status.sandbox.imports.buildsReady"] = true, true
+		} else {
+			where["spec.sandbox.templates.imports.enabled"], where["status.sandbox.imports.ready"] = true, true
+		}
 	}
 	ok, err := h.regTokens.DB().C("platformInstallation").Exists(ctx, where)
 	if err != nil {
@@ -54,7 +67,7 @@ func (h *Handler) managedImportAdmission(ctx context.Context, c *e2bCaller) (*ex
 	if c.user == nil || c.readOnly || !c.user.ServiceAccount && h.policy.RequireProjectPermission(ctx, c.user.Sub, c.proj, rbac.ProjectCloudResourceRead) != nil {
 		return nil, &templateReason{"registry_read", "Imports require permission to read the project's registry."}
 	}
-	es, err := h.managedTemplateRegistry(ctx, c.proj, c.es, c.ss.Config(), true)
+	es, err := h.managedTemplateRegistry(ctx, c.proj, c.es, c.ss.Config(), templateImportAccess)
 	if err != nil {
 		return nil, &templateReason{"managed_import_closed", errManagedImportClosed.Error()}
 	}
@@ -84,20 +97,36 @@ func (h *Handler) issueImportAuth(ctx context.Context, es *externalservice.Exter
 	if inPlace {
 		return nil
 	}
-	host, _, _ := strings.Cut(req.Source, "/")
-	src, _ := registryReference(host, req.Source)
-	dest, _ := registryReference(host, req.Destination)
+	req.ManagedSource, req.ManagedPush, err = h.issueAttemptAuth(ctx, es.ID, req.ProjectID, req.BuildID, req.Source, req.Destination)
+	return err
+}
+
+// A public base needs no login. Otherwise issue a separate read-only parent
+// login and a writer restricted to exactly this attempt's repository and tag.
+func (h *Handler) issueAttemptAuth(ctx context.Context, registryID, project, build, source, destination string) ([]byte, []byte, error) {
+	host, _, _ := strings.Cut(destination, "/")
+	dest, ok := registryReference(host, destination)
+	if !ok || dest.tag != build {
+		return nil, nil, errBuildPinState
+	}
 	expires := time.Now().Add(sandbox.BuildTimeout + buildLaunchTimeout)
-	srcToken, err := h.IssueTemplateRegistryToken(ctx, req.ProjectID, es.ID, src.repository, "", expires, req.BuildID)
-	if err != nil {
-		return err
+	var pull []byte
+	if source != "" {
+		src, ok := registryReference(host, source)
+		if !ok || !digestRe.MatchString(src.digest) {
+			return nil, nil, errBuildPinState
+		}
+		token, err := h.IssueTemplateRegistryToken(ctx, project, registryID, src.repository, "", expires, build)
+		if err != nil {
+			return nil, nil, err
+		}
+		pull = registryDockerAuth(host, "import", token)
 	}
-	dstToken, err := h.IssueTemplateRegistryToken(ctx, req.ProjectID, es.ID, dest.repository, dest.tag, expires, req.BuildID)
+	token, err := h.IssueTemplateRegistryToken(ctx, project, registryID, dest.repository, dest.tag, expires, build)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	req.ManagedSource, req.ManagedPush = registryDockerAuth(host, "import", srcToken), registryDockerAuth(host, "import", dstToken)
-	return nil
+	return pull, registryDockerAuth(host, "import", token), nil
 }
 
 // The intent is recorded under the same lock as manual and lifecycle deletes.
@@ -129,7 +158,7 @@ func (h *Handler) holdImportSource(ctx context.Context, c *e2bCaller, es *extern
 		if err := refuseNewUsage(current); err != nil {
 			return err
 		}
-		if _, err := h.managedTemplateRegistry(ctx, current, c.es, c.ss.Config(), true); err != nil {
+		if _, err := h.managedTemplateRegistry(ctx, current, c.es, c.ss.Config(), templateImportAccess); err != nil {
 			return err
 		}
 		err = h.importOperationWrite(ctx, t, b, buildPreparing, func(_ *sandboxTemplateDoc, cb *templateBuild) error {
@@ -198,45 +227,50 @@ func (h *Handler) releaseImportSource(ctx context.Context, t *sandboxTemplateDoc
 	})
 }
 
-// Do not delete tokens, images or sandbox evidence while an accepted import
-// may still run. The usual build sync also settles these operations.
-func (h *Handler) settleImportsBeforeTeardown(ctx context.Context, p *Project) error {
+// Keep worker evidence and pins through project teardown until the normal
+// build sync has settled all accepted operations.
+func (h *Handler) settleTemplateWorkersBeforeTeardown(ctx context.Context, p *Project) error {
 	if h.sbTemplates == nil || h.regTokens == nil {
 		return nil
 	}
 	var templates []sandboxTemplateDoc
-	if err := h.sbTemplates.Find(ctx, pgdoc.M{"projectId": p.ID, "managedImport": true}, &templates); err != nil {
+	if err := h.sbTemplates.Find(ctx, pgdoc.M{"projectId": p.ID, "$or": []pgdoc.M{{"managedImport": true}, {"managedBuild": true}}}, &templates); err != nil {
 		return err
 	}
 	for i := range templates {
 		t := &templates[i]
 		for j := range t.Builds {
 			b := &t.Builds[j]
-			if b.Import == nil || b.Import.Registry == nil {
+			if !unsettledWorker(b) {
 				continue
 			}
 			id := b.BuildID
-			if importPinActive(*b) || b.Import.Registry.SourceHold != nil {
-				// Read the worker on its original provider, not through templateService's new-usage gate.
-				es, err := h.esSvc.Get(ctx, t.ServiceID)
-				if err != nil {
-					return err
-				}
-				if !es.IsSandbox() || !p.HasService(es.ID) || h.sandboxFor == nil {
-					return errBuildPinState
-				}
-				ss, err := h.sandboxFor(es)
-				if err != nil {
-					return err
-				}
-				h.syncImport(ctx, &e2bCaller{proj: p, es: es, ss: ss}, t, b)
+			// Teardown must not erase the worker before positive terminal proof.
+			es, err := h.esSvc.Get(ctx, t.ServiceID)
+			if err != nil {
+				return err
 			}
-			if current := t.build(id); current != nil && (importPinActive(*current) || current.Import.Registry.SourceHold != nil) {
-				return fmt.Errorf("sandbox import %s is unsettled (%s)", id, current.Import.Registry.State)
+			if !es.IsSandbox() || !p.HasService(es.ID) || h.sandboxFor == nil {
+				return errBuildPinState
+			}
+			ss, err := h.sandboxFor(es)
+			if err != nil {
+				return err
+			}
+			if b.Registry != nil {
+				h.recordBuildCancellation(ctx, t, b)
+			}
+			h.syncBuildPod(ctx, &e2bCaller{proj: p, es: es, ss: ss}, t, b, false)
+			if current := t.build(id); current != nil && unsettledWorker(current) {
+				return fmt.Errorf("sandbox template worker %s is unsettled", id)
 			}
 		}
 	}
 	return nil
+}
+
+func unsettledWorker(b *templateBuild) bool {
+	return buildPinActive(*b) || b.Import != nil && b.Import.Registry != nil && b.Import.Registry.SourceHold != nil
 }
 
 func (h *Handler) importRegistryNeeds(ctx context.Context, host, project string) ([]registryNeed, error) {
