@@ -225,12 +225,12 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 		return nil, err
 	}
 	if spec.Engine == EnginePostgreSQL && spec.RestoreFrom != nil {
-		_, release, err := s.imageChange(ctx, spec.RestoreFrom.SourceID)
+		rebuild, release, err := s.imageChange(ctx, spec.RestoreFrom.SourceID)
 		if err != nil {
 			return nil, err
 		}
 		defer release()
-		base, maxConnections, err := s.restoreSourceSettings(ctx, *spec.RestoreFrom)
+		base, maxConnections, err := s.restoreSourceSettings(ctx, *spec.RestoreFrom, rebuild)
 		if err != nil {
 			return nil, err
 		}
@@ -314,7 +314,7 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 // Of the settings PostgreSQL compares during recovery ("Hot Standby", Administrator's Overview), max_connections is the
 // only one a customer can change (engineParams). It is the value set last: the log may hold a higher one that was
 // lowered again since the base backup, and recovery then still pauses.
-func (s *Service) restoreSourceSettings(ctx context.Context, from RestoreSource) (osBase, maxConnections string, err error) {
+func (s *Service) restoreSourceSettings(ctx context.Context, from RestoreSource, rebuild imageRebuild) (osBase, maxConnections string, err error) {
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, from.SourceID)
 	if err != nil {
 		return "", "", fmt.Errorf("dbaas: read the source database: %w", err)
@@ -322,9 +322,14 @@ func (s *Service) restoreSourceSettings(ctx context.Context, from RestoreSource)
 	if app == nil {
 		return "", "", httpx.NewError(http.StatusConflict, http.StatusConflict, "restore: the source database is gone")
 	}
-	base, err := s.restoreOSBase(ctx, app, from)
-	if err != nil {
-		return "", "", err
+	// Once the hold expires, a restore can start before the worker has cleared the old order and advanced the cutoff.
+	// Until that checkpoint even a target after the initial check still needs the old image.
+	base := ""
+	if rebuild.Phase != "wait" || rebuild.UID != digStr(app, "metadata", "uid") {
+		base, err = s.restoreOSBase(ctx, app, from)
+		if err != nil {
+			return "", "", err
+		}
 	}
 	if base != "" && !chartReadsOSBase(s.cfg.ChartVersion) {
 		return "", "", errChartWithoutOSBase
@@ -364,7 +369,7 @@ func (s *Service) restoreOSBase(ctx context.Context, source map[string]any, from
 	if err != nil {
 		return "", err
 	}
-	if old, _ := systemImageState(source, pods); old {
+	if old, _, _ := systemImageState(source, pods); old {
 		return "", conflict("restore: the system image of the source database is being updated. Wait until it is, or restore to a time before " + since.Format(time.RFC3339))
 	}
 	return base, nil

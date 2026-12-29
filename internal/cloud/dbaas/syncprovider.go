@@ -103,7 +103,7 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 			d["system_image_updating"], d["notice"] = true, systemImageUpdating
 		}
 		if engine == EnginePostgreSQL && s.rebuilds != nil {
-			if err := s.rebuildStatus(ctx, app, data["database"].(map[string]any)); err != nil {
+			if err := s.rebuildStatus(ctx, app, data["database"].(map[string]any), readPods); err != nil {
 				return nil, err
 			}
 		}

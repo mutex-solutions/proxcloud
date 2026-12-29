@@ -59,6 +59,8 @@ const (
 	ServerPower = "pve.server.power/v1"
 	// ImageRebuild must restore the saved indexes even after repeated crashes.
 	ImageRebuild = "dbaas.image.rebuild/v1"
+	// A due rollout check clears old indexes before any other rebuild job starts a potentially long step.
+	ImageWait = "image_wait"
 	// CertificateIssue is one try to get a certificate from an ACME authority (internal/acme), key = the id of its row in
 	// certificateOrder. External-effect kind: the row says what was started before it is started, and a run that finds
 	// what a stopped run left ends that try and queues the next one under a job of its own. It waits through Defer.
@@ -337,9 +339,9 @@ func (s *Store) ClaimKinds(ctx context.Context, ttl time.Duration, kinds []strin
 	}
 	j, err := scan(s.db.Pool.QueryRow(ctx, `WITH picked AS (
 	 SELECT id FROM durable_job WHERE kind=ANY($3) AND (attempts<max_attempts OR kind=$4) AND ((state='pending' AND next_at<=clock_timestamp()) OR (state='running' AND lease_until<=clock_timestamp()))
-	 ORDER BY next_at,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
+	 ORDER BY (kind=$4 AND last_error=$5) DESC,next_at,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
 	 UPDATE durable_job j SET state='running',attempts=attempts+1,epoch=epoch+1,owner=$1,
-	 lease_until=clock_timestamp()+$2*interval '1 microsecond' FROM picked WHERE j.id=picked.id RETURNING `+prefixedColumns("j"), uuid.NewString(), ttl.Microseconds(), kinds, ImageRebuild))
+	 lease_until=clock_timestamp()+$2*interval '1 microsecond' FROM picked WHERE j.id=picked.id RETURNING `+prefixedColumns("j"), uuid.NewString(), ttl.Microseconds(), kinds, ImageRebuild, ImageWait))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

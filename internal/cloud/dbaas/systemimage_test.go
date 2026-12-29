@@ -68,7 +68,7 @@ func oldDatabase(t *testing.T) (*Service, *fakeAPI, map[string]any, DatabaseSpec
 
 // instancePod is one instance as CloudNativePG labels it; pulled false is an image the node cannot download.
 func instancePod(api *fakeAPI, spec DatabaseSpec, name, role, image string, pulled bool) {
-	status := map[string]any{"name": "postgres", "imageID": "sha256:1"}
+	status := map[string]any{"name": "postgres", "imageID": "sha256:1", "state": map[string]any{"running": map[string]any{}}}
 	if !pulled {
 		status = map[string]any{"name": "postgres", "state": map[string]any{"waiting": map[string]any{"reason": "ImagePullBackOff"}}}
 	}
@@ -132,7 +132,7 @@ func TestUpdateSystemImage(t *testing.T) {
 		return s.PatchDatabaseAction(ctx, spec.ID, "UPGRADE", func(map[string]any) error { return errAutoscaleNoop })
 	}
 	base := func(target string) (string, error) {
-		osBase, maxConnections, err := s.restoreSourceSettings(ctx, RestoreSource{SourceID: spec.ID, TargetTime: target})
+		osBase, maxConnections, err := s.restoreSourceSettings(ctx, RestoreSource{SourceID: spec.ID, TargetTime: target}, imageRebuild{})
 		if err == nil && maxConnections != "200" {
 			t.Errorf("restore to %q: max_connections %q", target, maxConnections)
 		}
@@ -448,8 +448,8 @@ func TestImageRebuildOwes(t *testing.T) {
 	failing.Failure, out.Failure = "the disk is full", "the disk is full"
 	gone.failed(errTableGone)
 	r := imageRebuild{UID: "u", Phase: "create", Indexes: []imageIndex{built, failing, gone, out}, LeftOut: []IndexName{out.IndexName}}
-	if !built.owes("old") || built.owes("new") || !failing.owes("new") || gone.owes("new") {
-		t.Error("an index counts on one image only")
+	if built.pending() || !failing.pending() || gone.pending() {
+		t.Error("only the failed build should still be pending")
 	}
 	names := func(list []imageIndex) (n string) {
 		for _, ix := range list {
@@ -471,9 +471,40 @@ func TestImageRebuildOwes(t *testing.T) {
 			t.Errorf("%+v: owed %q, gone %q", tc, names(owed), names(gone))
 		}
 	}
+	r.Switched = time.Now()
 	for phase, holds := range map[string]bool{"": false, "drop": true, "switch": true, "wait": true, "create": false, "done": false} {
 		if r.Phase = phase; r.imagePart() != holds {
 			t.Errorf("%q holds: %t", phase, !holds)
 		}
 	}
+}
+
+func TestImageRebuildAllInstances(t *testing.T) {
+	_, api, app, spec := oldDatabase(t)
+	appValues(app)["instances"] = 2
+	image := frozenPostgresImages["17"]
+	instancePod(api, spec, "one", "primary", image, true)
+	check := func(want bool) {
+		t.Helper()
+		pods, _ := api.ListPods(t.Context(), NamespaceFor(spec.ProjectID), "")
+		if _, _, all := systemImageState(app, pods); all != want {
+			t.Fatalf("all = %t: %v", all, pods)
+		}
+	}
+	check(false) // missing replica
+	instancePod(api, spec, "two", "replica", image, false)
+	check(false) // still pulling
+	instancePod(api, spec, "two", "replica", newPostgresImages["17"], true)
+	check(false) // still rolling back
+	instancePod(api, spec, "two", "replica", image, true)
+	check(true)
+	status := dig(api.pods[key(NamespaceFor(spec.ProjectID), "two")], "status", "containerStatuses").([]any)[0].(map[string]any)
+	status["imageID"] = "sha256:2"
+	check(false) // same tag, different contents
+	status["imageID"] = "sha256:1"
+	status["image"] = newPostgresImages["17"]
+	check(false) // the spec has changed but the running container has not
+	status["image"] = image
+	delete(status, "state")
+	check(false) // pulled but not running
 }

@@ -29,20 +29,33 @@ const (
 
 type rebuildAPI struct {
 	*systemImageAPI
-	image string
+	image, replica string
 }
 
 func (a *rebuildAPI) ListPods(context.Context, string, string) ([]map[string]any, error) {
-	return []map[string]any{{
-		"metadata": map[string]any{"labels": map[string]any{"cnpg.io/cluster": rebuildID, "cnpg.io/podRole": "instance", "cnpg.io/instanceRole": "primary"}},
-		"spec":     map[string]any{"containers": []any{map[string]any{"name": "postgres", "image": a.image}}},
-		"status":   map[string]any{"containerStatuses": []any{map[string]any{"name": "postgres", "imageID": a.image}}},
-	}}, nil
+	var pods []map[string]any
+	for role, image := range map[string]string{"primary": a.image, "replica": a.replica} {
+		if image != "" {
+			pods = append(pods, map[string]any{
+				"metadata": map[string]any{"labels": map[string]any{"cnpg.io/cluster": rebuildID, "cnpg.io/podRole": "instance", "cnpg.io/instanceRole": role}},
+				"spec":     map[string]any{"containers": []any{map[string]any{"name": "postgres", "image": image}}},
+				"status":   map[string]any{"containerStatuses": []any{map[string]any{"name": "postgres", "imageID": image, "image": image, "state": map[string]any{"running": map[string]any{}}}}},
+			})
+		}
+	}
+	return pods, nil
 }
 
-// EnsureNamespace ends a restore that nothing refused before.
+func (a *rebuildAPI) ListApplications(context.Context, string, string) ([]map[string]any, error) {
+	return []map[string]any{a.app}, nil
+}
+
 func (a *rebuildAPI) EnsureNamespace(context.Context, string, map[string]string, map[string]string) error {
-	return errors.New("restored")
+	return nil
+}
+func (a *rebuildAPI) ApplyNetworkPolicy(context.Context, map[string]any) error { return nil }
+func (a *rebuildAPI) ApplySecret(context.Context, string, string, map[string]string, map[string]string, map[string]string) error {
+	return nil
 }
 
 type rebuildRig struct {
@@ -179,7 +192,6 @@ func (r *rebuildRig) portal(query string, args ...any) {
 func (r *rebuildRig) step() string {
 	r.t.Helper()
 	r.portal(`UPDATE durable_job SET next_at=clock_timestamp() WHERE state='pending'`)
-	r.portal(`UPDATE "databaseImageRebuild" SET doc=doc||'{"Again":"0001-01-01T00:00:00Z"}'`)
 	q, _ := r.worker()
 	if _, err := q.RunOnce(r.t.Context()); err != nil {
 		r.t.Fatalf("worker: %v", err)
@@ -264,14 +276,14 @@ func (r *rebuildRig) upgrade() error {
 	return r.svc().PatchDatabaseAction(r.t.Context(), rebuildID, "UPGRADE", func(map[string]any) error { return nil })
 }
 
-func (r *rebuildRig) restore() error {
+func (r *rebuildRig) restore(at string) error {
 	cfg, target := r.cfg, r.spec
 	cfg.Engines = map[string]dbaas.EngineOffer{dbaas.EnginePostgreSQL: {Versions: []string{"18"}, Replicas: []int{1}}}
 	cfg.Backup = dbaas.BackupConfig{Bucket: "backups", Endpoint: "https://store.invalid"}
 	q, _ := r.worker()
 	svc := dbaas.NewWithAPI(r.api, cfg, "svc")
 	svc.SetImageRebuilds(q)
-	target.ID, target.RestoreFrom = "pc-d-aabbccdd", &dbaas.RestoreSource{SourceID: rebuildID}
+	target.ID, target.RestoreFrom = "pc-d-aabbccdd", &dbaas.RestoreSource{SourceID: rebuildID, TargetTime: at}
 	_, err := svc.CreateDatabase(r.t.Context(), target)
 	return err
 }
@@ -280,7 +292,7 @@ func (r *rebuildRig) restore() error {
 func (r *rebuildRig) holds(want bool) {
 	r.t.Helper()
 	update := r.svc().UpdateSystemImage(r.t.Context(), "p1", rebuildID)
-	for action, err := range map[string]error{"upgrade": r.upgrade(), "restore": r.restore(), "update": update} {
+	for action, err := range map[string]error{"upgrade": r.upgrade(), "restore": r.restore(""), "update": update} {
 		if got := err != nil && strings.Contains(err.Error(), "Wait until the update of the system image is over"); got != want {
 			r.t.Errorf("%s held: %t, want %t (%v) in %s", action, got, want, err, r.row())
 		}
@@ -401,16 +413,23 @@ func TestImageRebuildKilledAtEachStep(t *testing.T) {
 	if err != nil || len(missing) != 1 || !strings.HasPrefix(missing[0]["definition"], "CREATE INDEX search_parts_words") {
 		t.Fatalf("missing: %v, %v", missing, err)
 	}
+	// A later minor release while one index is missing must not undo a finished build.
+	const built = "SELECT 'threads_search'::regclass::oid"
+	oid := r.sql("postgres", built)
+	r.api.image = strings.Replace(rebuildNew, "098d", "aaaa", 1)
 	r.sql("postgres", wrapper)
 	if err := r.svc().RetryIndexes(t.Context(), "p1", rebuildID); err != nil {
 		t.Fatal(err)
 	}
 	var due bool
-	if err := r.db.Pool.QueryRow(t.Context(), `SELECT next_at<=clock_timestamp() AND (doc->>'Again') LIKE '0001%' FROM durable_job j JOIN "databaseImageRebuild" r ON j.id::text=r.doc->>'JobID'`).Scan(&due); err != nil || !due {
+	if err := r.db.Pool.QueryRow(t.Context(), `SELECT next_at<=clock_timestamp() FROM durable_job WHERE state='pending'`).Scan(&due); err != nil || !due {
 		t.Fatalf("not due after Create again: %v", err)
 	}
 	if row := r.until("done", r.crash); strings.Count(row, " true") != 3 {
 		t.Fatal(row)
+	}
+	if r.sql("postgres", built) != oid {
+		t.Error("the minor image change replaced a finished index")
 	}
 	if after := searches(); after != before {
 		t.Fatalf("before\n%s\nafter\n%s", before, after)
@@ -429,63 +448,219 @@ func TestImageRebuildIsNeeded(t *testing.T) {
 	r.sound(false)
 }
 
-// The rollout fails or takes too long: the old image gets the indexes, and the new one gets them again when it comes.
+func (r *rebuildRig) late() {
+	r.portal(`UPDATE "databaseImageRebuild" SET doc=doc||jsonb_build_object('Switched', now()-interval '31 minutes')`)
+}
+
+func (r *rebuildRig) page() map[string]any {
+	r.t.Helper()
+	rows, err := r.svc().SyncProvider("r", "p1").List(r.t.Context())
+	if err != nil || len(rows) != 1 {
+		r.t.Fatalf("page: %d rows, %v", len(rows), err)
+	}
+	return rows[0].Data["database"].(map[string]any)
+}
+
+// A failed sync can still arrive. Neither the timeout nor Leave it out can put the old order on the new image.
 func TestImageRebuildLateImage(t *testing.T) {
 	r := newRebuildRig(t)
 	r.sql("postgres", orders+ordersIndex)
 	r.approve()
 	r.until("wait", r.step)
 	r.api.app["status"].(map[string]any)["operationState"] = map[string]any{"phase": "Failed", "syncResult": map[string]any{"source": r.api.app["spec"].(map[string]any)["source"]}}
-	if row := r.step(); !strings.HasPrefix(row, "wait") {
-		t.Fatalf("does not wait: %s", row)
+	r.late()
+	r.holds(false)
+	for range 3 {
+		if row := r.crash(); !strings.HasPrefix(row, "wait") || r.indexes("postgres", "w") != "0" {
+			t.Fatal(row)
+		}
 	}
-	r.portal(`UPDATE "databaseImageRebuild" SET doc=doc||jsonb_build_object('Switched', now()-interval '31 minutes')`)
-	r.crash()
-	for range 4 {
-		r.crash()
+	page := r.page()
+	if msg, _ := page["system_image_error"].(string); !strings.Contains(msg, "public.w_icu") || !strings.Contains(msg, "operator") || page["can_leave_index_out"] == true {
+		t.Fatal(page)
 	}
-	if row := r.row(); !strings.HasPrefix(row, "create | The new system image does not run") || !strings.Contains(row, "w_icu true") {
-		t.Fatalf("not built on the old image, or ended there: %s", row)
+	r.sql("postgres", ordersIndex)
+	var refusal *httpx.HTTPError
+	if err := r.svc().LeaveIndexOut(t.Context(), "p1", rebuildID, dbaas.IndexName{Database: "postgres", Name: "public.w_icu"}); !errors.As(err, &refusal) || refusal.Status != 409 {
+		t.Fatalf("left out before the rollout: %v", err)
 	}
-	r.sound(true)
 	r.move(rebuildNew)
-	r.sound(false) // until the job sees the image
-	if row := r.until("done", r.crash); !strings.HasPrefix(row, "done |  |") {
-		t.Fatal(row)
+	r.until("create", r.crash)
+	if r.indexes("postgres", "w") != "0" {
+		t.Fatal("old index survived until the create phase")
 	}
+	r.until("done", r.crash)
 	r.sound(true)
 }
 
-// The operator takes the change back: the job ends on the old image, without a second build.
+// The operator takes the change back: the job ends on the old image.
 func TestImageRebuildTakenBack(t *testing.T) {
 	r := newRebuildRig(t)
 	r.sql("postgres", orders+ordersIndex)
 	r.approve()
 	r.until("wait", r.step)
-	back := func() {
-		delete(r.api.app["metadata"].(map[string]any)["annotations"].(map[string]any), "proxcloud.io/os-base-since")
-		delete(r.api.app["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)["valuesObject"].(map[string]any)["postgresql"].(map[string]any), "osBase")
+	delete(r.api.app["metadata"].(map[string]any)["annotations"].(map[string]any), "proxcloud.io/os-base-since")
+	delete(r.api.app["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)["valuesObject"].(map[string]any)["postgresql"].(map[string]any), "osBase")
+	r.api.replica = rebuildNew
+	r.late()
+	if row := r.step(); !strings.HasPrefix(row, "wait") || r.indexes("postgres", "w") != "0" {
+		t.Fatalf("built before rollback finished: %s", row)
 	}
-	back()
+	r.api.replica = ""
 	if row := r.until("done", r.crash); !strings.Contains(row, "taken back") {
 		t.Fatal(row)
 	}
 	r.sound(true)
 }
 
-// The application makes its index itself while the database still runs the old image, as many do at their start.
-func TestImageRebuildIndexMadeDuringWait(t *testing.T) {
+// The primary ran the new image for a while, the application made its index there, and then the change was taken back.
+func TestImageRebuildTakenBackAfterTheNewImageRan(t *testing.T) {
 	r := newRebuildRig(t)
 	r.sql("postgres", orders+ordersIndex)
 	r.approve()
 	r.until("wait", r.step)
+	r.move(rebuildNew)
 	r.sql("postgres", ordersIndex)
+	delete(r.api.app["metadata"].(map[string]any)["annotations"].(map[string]any), "proxcloud.io/os-base-since")
+	delete(r.api.app["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)["valuesObject"].(map[string]any)["postgresql"].(map[string]any), "osBase")
+	r.move(rebuildOld)
+	r.until("create", r.crash)
+	if r.indexes("postgres", "w") != "0" {
+		t.Fatal("the index made on the other image survived")
+	}
+	r.until("done", r.crash)
+	r.sound(true)
+}
+
+// A replica upgraded first must never replay a build in the primary's old order.
+func TestImageRebuildMixedInstances(t *testing.T) {
+	r := newRebuildRig(t)
+	r.sql("postgres", orders+ordersIndex)
+	r.approve()
+	r.until("wait", r.step)
+	r.docker("exec", r.name, "sh", "-ec", `echo 'hostssl replication postgres all scram-sha-256' >>/pg/pg_hba.conf`)
+	r.sql("postgres", `SELECT pg_reload_conf()`)
+	replica := r.name + "-2"
+	r.docker("run", "-d", "--name", replica, "--network", r.name, "--user", "26", "-e", "PGPASSWORD=test", "--entrypoint", "/bin/sh", rebuildNew, "-ec",
+		`export PATH=/usr/lib/postgresql/18/bin:$PATH; umask 077; pg_basebackup -h `+r.api.host+` -U postgres -R -D /tmp/data -c fast; exec postgres -D /tmp/data -k /tmp`)
+	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-fv", replica).Run() })
+	r.sql("postgres", `SET statement_timeout='60s'; DO $$ BEGIN WHILE NOT EXISTS (SELECT FROM pg_stat_replication WHERE state='streaming') LOOP
+		PERFORM pg_stat_clear_snapshot(), pg_sleep(0.1); END LOOP; END $$`)
+	r.api.replica = rebuildNew
+	r.api.app["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)["valuesObject"].(map[string]any)["instances"] = 2
+	r.late()
+	for range 5 {
+		r.step()
+	}
+	// Wait for the replica to replay a write made after all the worker steps.
+	r.sql("postgres", "CREATE TABLE replayed (id int)")
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(200 * time.Millisecond) {
+		out, err := exec.Command("docker", "exec", replica, "/usr/lib/postgresql/18/bin/psql", "-h", "/tmp", "-U", "postgres", "-qAtXc",
+			`SELECT pg_is_in_recovery(), to_regclass('w_icu') IS NULL, count(*) FROM w WHERE to_regclass('replayed') IS NOT NULL`).Output()
+		if err == nil && strings.HasSuffix(strings.TrimSpace(string(out)), "|197920") {
+			if !strings.HasPrefix(string(out), "t|t|") || r.indexes("postgres", "w") != "0" {
+				t.Fatalf("mixed instances: %s, %s", out, r.row())
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no replay: %s %v: %s", out, err, r.docker("logs", replica))
+		}
+	}
+}
+
+// The restore cutoff must follow the last possible old-image build, not the first clean check.
+func TestImageRebuildRestoreIntoWindow(t *testing.T) {
+	r := newRebuildRig(t)
+	r.sql("postgres", orders+ordersIndex)
+	r.approve()
+	r.until("wait", r.step)
+	r.late()
+	r.sql("postgres", ordersIndex)
+	r.sql("postgres", "SELECT pg_sleep(1)") // past the initial cutoff, rounded up to a second
+	at := r.sql("postgres", `SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`)
+	check := func(target, want string) {
+		t.Helper()
+		if err := r.restore(target); err != nil {
+			t.Fatal(err)
+		}
+		values := r.api.applied["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)["valuesObject"].(map[string]any)
+		pg, _ := values["postgresql"].(map[string]any)
+		if got, _ := pg["osBase"].(string); got != want {
+			t.Fatalf("restore to %s: osBase %q, want %q", target, got, want)
+		}
+		r.api.applied = nil
+	}
+	check(at, "")
+	r.move(rebuildNew)
+	r.until("create", r.crash)
+	if r.indexes("postgres", "w") != "0" {
+		t.Fatal("cutoff advanced before the last drop")
+	}
+	r.until("done", r.step)
+	check(at, "")
+	check("", dbaas.PostgresOSBase)
+	r.sound(true)
+}
+
+// Even a renamed index must go when its old OID is in the saved row.
+func TestImageRebuildRenamedThenImage(t *testing.T) {
+	r := newRebuildRig(t)
+	r.sql("postgres", orders+ordersIndex)
+	r.approve()
+	r.until("wait", r.step)
+	r.late()
+	r.step()
+	if r.indexes("postgres", "w") != "0" {
+		t.Fatal("late rollout left an index to rename")
+	}
+	// Stand in for a saved OID from an earlier worker. Both the old OID and the original name are now live.
+	r.sql("postgres", ordersIndex)
+	r.portal(`UPDATE "databaseImageRebuild" SET doc=jsonb_set(doc,'{Indexes,0,OID}',to_jsonb($1::text::bigint))`, r.sql("postgres", `SELECT 'w_icu'::regclass::oid`))
+	r.sql("postgres", `ALTER INDEX w_icu RENAME TO "w better"; `+ordersIndex)
+	r.move(rebuildNew)
+	// Another job has been due longer. The cleanup must win the next acquisition.
+	other, err := r.jobs.Enqueue(t.Context(), durablejobs.ImageRebuild, "other", []byte(`"other"`), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.portal(`UPDATE durable_job SET next_at=clock_timestamp()-interval '1 minute' WHERE id=$1`, other)
+	q, _ := r.worker()
+	r.portal(`UPDATE durable_job SET next_at=clock_timestamp() WHERE id<>$1`, other)
+	if _, err := q.RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r.adopt()
+	r.portal(`DELETE FROM durable_job WHERE id=$1`, other)
+	if r.indexes("postgres", "w") != "0" {
+		t.Fatal("a renamed or recreated index survived the move")
+	}
+	r.until("done", r.step)
+	r.sound(true)
+}
+
+// A long-lived snapshot holds up CREATE INDEX CONCURRENTLY but not an ordinary CREATE INDEX by the owner.
+func TestImageRebuildMadeByHandUnderLongQueries(t *testing.T) {
+	r := newRebuildRig(t)
+	r.sql("postgres", orders+ordersIndex+`; COMMENT ON INDEX w_icu IS 'before'`)
+	r.approve()
+	r.until("wait", r.step)
+	r.move(rebuildNew)
+	r.until("create", r.step)
+	go func() {
+		_, _ = r.try("postgres", "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1; SELECT pg_sleep(30); COMMIT")
+	}()
+	r.sql("postgres", `SET statement_timeout='10s'; DO $$ BEGIN WHILE NOT EXISTS (SELECT FROM pg_stat_activity WHERE wait_event='PgSleep') LOOP
+		PERFORM pg_stat_clear_snapshot(), pg_sleep(0.1); END LOOP; END $$`)
+	if row := r.step(); !strings.Contains(row, "timed out") {
+		t.Fatal(row)
+	}
+	r.sql("postgres", `DROP INDEX IF EXISTS w_icu; `+ordersIndex)
 	const oid = "SELECT 'w_icu'::regclass::oid"
 	made := r.sql("postgres", oid)
-	r.move(rebuildNew)
-	r.until("done", r.step)
-	if made == r.sql("postgres", oid) {
-		t.Error("the index of the old image was taken as rebuilt")
+	r.until("done", r.crash)
+	if got := r.sql("postgres", oid+", obj_description('w_icu'::regclass,'pg_class')"); got != made+"|before" {
+		t.Fatalf("manual index %s replaced or comment lost: %s", made, got)
 	}
 	r.sound(true)
 }
@@ -556,7 +731,17 @@ func TestImageRebuildLeaveOut(t *testing.T) {
 			if err := r.svc().LeaveIndexOut(t.Context(), "p1", rebuildID, dbaas.IndexName{Database: "postgres", Name: "public.nothing"}); err == nil {
 				t.Error("an index that is not missing was left out")
 			}
-			if err := r.svc().LeaveIndexOut(t.Context(), "p1", rebuildID, dbaas.IndexName{Database: "postgres", Name: "public.x_f"}); err != nil {
+			name := dbaas.IndexName{Database: "postgres", Name: "public.x_f"}
+			r.api.replica = rebuildOld
+			var refusal *httpx.HTTPError
+			if err := r.svc().LeaveIndexOut(t.Context(), "p1", rebuildID, name); !errors.As(err, &refusal) || refusal.Status != 409 || r.page()["can_leave_index_out"] == true {
+				t.Fatalf("leave offered during a rollout: %v", err)
+			}
+			r.api.replica = ""
+			if r.page()["can_leave_index_out"] != true {
+				t.Fatal("cannot leave out a failed index after rollout")
+			}
+			if err := r.svc().LeaveIndexOut(t.Context(), "p1", rebuildID, name); err != nil {
 				t.Fatal(err)
 			}
 			row := r.crash()

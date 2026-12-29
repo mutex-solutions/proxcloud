@@ -557,7 +557,7 @@ test("an old system image: the dialog says what stops, a refusal stays in it, an
 test("system image rebuild requires the exact latest index list, then offers recovery", async ({ page }) => {
   const [service, row] = grown({ notice: "Older image", system_image_update: true })
   const first = { database: "app", name: "public.search", table: "public.posts", size: 8192 }
-  const second = { ...first, database: "other" }
+  const second = { ...first, database: "other", noRows: true }
   let checks = 0
   const { sent } = await serve(page, service, row, ({ action }) => {
     if (action === "GET_INDEX_DEFINITIONS") return { result: [{ ...first, definition: "CREATE INDEX search ON public.posts (word)" }] }
@@ -586,6 +586,7 @@ test("system image rebuild requires the exact latest index list, then offers rec
   await tick.check()
   await submit.click()
   await expect(dialog).toContainText("other.public.search")
+  await expect(dialog).toContainText("No matching rows were available")
   await expect(tick).not.toBeChecked()
   await expect(submit).toBeDisabled()
   await tick.check()
@@ -594,6 +595,9 @@ test("system image rebuild requires the exact latest index list, then offers rec
   expect(sent[3]).toEqual({ action: "UPDATE_SYSTEM_IMAGE", data: { rebuildIndexes: [{ database: "app", name: first.name }, { database: "other", name: second.name }] } })
   await page.reload()
   await expect(page.getByText("Index app.public.search is missing: the disk is full")).toBeVisible()
+  await expect(page.getByRole("button", { name: /Leave out/ })).toHaveCount(0)
+  Object.assign(row.data.database, { system_image_updating: false, can_leave_index_out: true })
+  await page.reload()
   await page.getByRole("button", { name: "Show definitions" }).click()
   await expect(page.getByText("CREATE INDEX search ON public.posts (word)")).toBeVisible()
   await page.getByRole("button", { name: "Create again" }).click()

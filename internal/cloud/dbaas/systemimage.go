@@ -25,7 +25,7 @@ import (
 // systemimage.go: UPDATE_SYSTEM_IMAGE moves a PostgreSQL database from the Debian 11 images to PostgresOSBase, same
 // major, same data directory. ProxCloud looks into every logical database first and writes one change to the
 // Application. When the owner opts in, a durable job (systemimage_job.go) removes ordinary indexes before that change and
-// builds them again on the image that runs then.
+// builds them again only once all instances run the requested image.
 //
 // Collation C, which every database of this platform is made with, sorts by byte on any Debian release. What is stored in
 // an order or with a function that is not proven to be as independent (glibc, ICU, time zones, libm, libxml2, and whatever
@@ -134,7 +134,7 @@ func (s *Service) updateSystemImage(ctx context.Context, projectID, dbID string,
 		if !reflect.DeepEqual(seen(app), checked) || dig(app, "metadata", "deletionTimestamp") != nil {
 			return conflict("This database was changed while ProxCloud looked into it. Try again")
 		}
-		values, meta := appValues(app), app["metadata"].(map[string]any)
+		values := appValues(app)
 		block, _ := values["postgresql"].(map[string]any)
 		if block == nil {
 			block = map[string]any{}
@@ -142,14 +142,19 @@ func (s *Service) updateSystemImage(ctx context.Context, projectID, dbID string,
 		}
 		block["osBase"] = PostgresOSBase
 		dig(app, "spec", "source").(map[string]any)["targetRevision"] = chart
-		annotations, _ := meta["annotations"].(map[string]any)
-		if annotations == nil {
-			annotations = map[string]any{}
-			meta["annotations"] = annotations
-		}
-		annotations[osBaseSinceAnnotation] = since.UTC().Format(time.RFC3339)
+		setOSBaseSince(app, since)
 		return nil
 	})
+}
+
+func setOSBaseSince(app map[string]any, at time.Time) {
+	meta := app["metadata"].(map[string]any)
+	annotations, _ := meta["annotations"].(map[string]any)
+	if annotations == nil {
+		annotations = map[string]any{}
+		meta["annotations"] = annotations
+	}
+	annotations[osBaseSinceAnnotation] = at.UTC().Format(time.RFC3339Nano)
 }
 
 // systemImageChart is the chart the database takes with the newer image, or why it does not take the image now. The
@@ -275,30 +280,52 @@ func (s *Service) noBackupRuns(ctx context.Context, projectID, dbID string) erro
 }
 
 // systemImageState says how far UPDATE_SYSTEM_IMAGE is, from the pods of the database's namespace: whether an instance
-// runs another image than the Application asks for, and the id of the image the primary has started. The Application says
-// neither: it is Synced as soon as CloudNativePG has its order.
-func systemImageState(app map[string]any, pods []map[string]any) (old bool, primary string) {
+// runs another image than the Application asks for, the primary image ID, and whether all instances run the same requested image.
+// The last check is stricter: a missing replica or a pod that has only pulled its image is not enough to start a build.
+func systemImageState(app map[string]any, pods []map[string]any) (old bool, primary string, all bool) {
 	id, moved := digStr(app, "metadata", "name"), postgresOSBase(app) != ""
+	var spec, imageID string
+	running, primaries := 0, 0
+	all = true
 	for _, pod := range pods {
 		labels, _ := dig(pod, "metadata", "labels").(map[string]any)
 		if labels["cnpg.io/cluster"] != id || labels["cnpg.io/podRole"] != "instance" {
 			continue
 		}
+		var image, pulled string
 		containers, _ := dig(pod, "spec", "containers").([]any)
 		for _, c := range containers {
-			if c, _ := c.(map[string]any); c["name"] == "postgres" && strings.Contains(digStr(c, "image"), "-"+PostgresOSBase) != moved {
-				old = true
+			if c, _ := c.(map[string]any); c["name"] == "postgres" {
+				image = digStr(c, "image")
+				old = old || strings.Contains(image, "-"+PostgresOSBase) != moved
 			}
 		}
 		statuses, _ := dig(pod, "status", "containerStatuses").([]any)
 		for _, c := range statuses {
-			// The kubelet knows the image's id once it has pulled it.
-			if c, _ := c.(map[string]any); c["name"] == "postgres" && digStr(c, "imageID") != "" && labels["cnpg.io/instanceRole"] == "primary" {
-				primary = digStr(c, "imageID")
+			if c, _ := c.(map[string]any); c["name"] == "postgres" {
+				pulled = digStr(c, "imageID")
+				// During an in-place pod update the spec may already name the next image. Compare tags when
+				// the runtime reports one (it may report only a digest).
+				actual, _, _ := strings.Cut(digStr(c, "image"), "@")
+				tag, _, _ := strings.Cut(image, "@")
+				if strings.Contains(actual, "postgresql:") && actual != tag {
+					all = false
+				}
+				if labels["cnpg.io/instanceRole"] == "primary" {
+					primary = pulled
+					primaries++
+				}
+				all = all && dig(c, "state", "running") != nil
 			}
 		}
+		if running == 0 {
+			spec, imageID = image, pulled
+		}
+		all = all && image == spec && pulled != "" && pulled == imageID
+		running++
 	}
-	return old, primary
+	return old, primary, all && !old && primaries == 1 && running == intAt(appValues(app), "instances") &&
+		strings.Contains(spec, ":"+digStr(appValues(app), "engineVersion")+".")
 }
 
 // movedSystemImage reports a database that took UPDATE_SYSTEM_IMAGE, whether or not the instances have followed.
@@ -309,7 +336,7 @@ func movedSystemImage(app map[string]any) bool {
 // systemImageShown reports that the page of a database that took the update says that it runs. A primary that is away long
 // after the update is down for another reason, unless its machine cannot download the image.
 func systemImageShown(app map[string]any, pods []map[string]any) bool {
-	old, primary := systemImageState(app, pods)
+	old, primary, _ := systemImageState(app, pods)
 	if old || primary != "" {
 		return old
 	}
@@ -336,7 +363,7 @@ func (s *Service) systemImageUpdates(ctx context.Context, app map[string]any) (b
 		return false, nil
 	}
 	pods, err := s.api.ListPods(ctx, digStr(app, "spec", "destination", "namespace"), "")
-	old, primary := systemImageState(app, pods)
+	old, primary, _ := systemImageState(app, pods)
 	return old || primary == "", err
 }
 
@@ -466,21 +493,21 @@ func (check *imageCheck) try(ctx context.Context, info ConnInfo, roots *x509.Cer
 		return err
 	}
 	defer conn.Close(ctx)
-	check.indexes = slices.DeleteFunc(check.indexes, func(ix imageIndex) bool {
-		if err != nil || ix.Database != database {
-			return false
+	for i := range check.indexes {
+		ix := &check.indexes[i]
+		if ix.Database != database {
+			continue
 		}
-		failure := tryIndex(ctx, conn, ix)
-		if failure != nil && conn.IsClosed() {
-			err = failure
+		if err := tryIndex(ctx, conn, ix); err != nil {
+			if conn.IsClosed() {
+				return err
+			}
+			check.blockers = append(check.blockers, ix.Reason+", which ProxCloud could not create again: "+indexFailure(err).reason)
+			ix.Eligible = false
 		}
-		if failure == nil || err != nil {
-			return false
-		}
-		check.blockers = append(check.blockers, ix.Reason+", which ProxCloud could not create again: "+indexFailure(failure).reason)
-		return true
-	})
-	return err
+	}
+	check.indexes = slices.DeleteFunc(check.indexes, func(ix imageIndex) bool { return !ix.Eligible })
+	return nil
 }
 
 // printable bounds a name or a message the customer's server chose.

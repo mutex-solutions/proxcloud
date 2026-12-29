@@ -28,9 +28,7 @@ type imageRebuild struct {
 
 	Phase    string // drop, switch, wait (the image part), create, done
 	Reason   string
-	Image    string    // the running image the pass over the indexes is for
 	Switched time.Time // when the Application got the new image
-	Again    time.Time // no build before that
 	Next     int
 	Retries  int
 	Indexes  []imageIndex
@@ -39,23 +37,15 @@ type imageRebuild struct {
 	LeftOut []IndexName `json:",omitempty"`
 }
 
-// imageWait is how long the indexes stay away for a new image that does not come. Then they are built on the old one,
-// so that searches work, and once more when it comes. Until that is found out (imagePoll) and the old ones are dropped,
-// the new image would search them in the wrong order: that is why this is long.
+// The hold expires; the wait for all instances never does.
 const (
 	imageWait = 30 * time.Minute
 	imagePoll = 15 * time.Second
 )
 
-const (
-	imageNotStarted = "The new system image does not run on every instance yet. ProxCloud creates the indexes on the image that runs, and once more when the new one does. Your platform operator can see what holds it."
-	imageTakenBack  = "The system image was not changed, or the change was taken back."
-)
-
 func (r *imageRebuild) leftOut(ix imageIndex) bool { return slices.Contains(r.LeftOut, ix.IndexName) }
 
-// owes reports that the job has not built this index on image.
-func (ix imageIndex) owes(image string) bool { return ix.End == "" && !(ix.Done && ix.Image == image) }
+func (ix imageIndex) pending() bool { return !ix.Done && ix.End == "" }
 
 // failed notes how a step ended, and reports a failure.
 func (ix *imageIndex) failed(err error) bool {
@@ -106,7 +96,7 @@ func (s *Service) imageChange(ctx context.Context, dbID string) (r imageRebuild,
 }
 
 func (r *imageRebuild) imagePart() bool {
-	return r.Phase == "drop" || r.Phase == "switch" || r.Phase == "wait"
+	return r.Phase == "drop" || r.Phase == "switch" || r.Phase == "wait" && time.Since(r.Switched) < imageWait
 }
 
 // owed are the indexes an earlier job still has to bring back. It could build one between the look and the change of the
@@ -119,6 +109,7 @@ func (r *imageRebuild) owed(uid string, found []imageIndex) (owed, gone []imageI
 		if ix.End == indexGone {
 			gone = append(gone, ix)
 		} else if r.Phase != "done" && !ix.Done {
+			ix.Image = "" // the next job must clear the name again
 			owed = append(owed, ix)
 		}
 	}
@@ -131,14 +122,8 @@ func (s *Service) queueRebuild(ctx context.Context, projectID, dbID string, app 
 		digStr(app, "metadata", "labels", LabelProject) != projectID || digStr(app, "metadata", "labels", LabelService) != s.serviceID {
 		return conflict("ProxCloud cannot start an index rebuild for this database")
 	}
-	image, asked, err := s.runningImage(ctx, app, projectID, dbID)
-	if err != nil || !asked {
+	if _, _, err := s.runningImage(ctx, app, projectID, dbID); err != nil {
 		return conflict(imageNotReady)
-	}
-	for i := range indexes {
-		if indexes[i].Image == "" { // not one of an earlier job
-			indexes[i].Image = image
-		}
 	}
 	// Those that cannot come back stay on the page, and are not touched.
 	r := imageRebuild{ID: s.rebuildKey(dbID), ServiceID: s.serviceID, ProjectID: projectID, Database: dbID, UID: uid, Version: digStr(appValues(app), "engineVersion"),
@@ -150,10 +135,11 @@ func (s *Service) queueRebuild(ctx context.Context, projectID, dbID string, app 
 				return err
 			}
 		}
-		r.JobID, err = s.rebuilds.jobs.EnqueueTx(tc, durablejobs.ImageRebuild, pgdoc.NewID(), payload, 20)
+		id, err := s.rebuilds.jobs.EnqueueTx(tc, durablejobs.ImageRebuild, pgdoc.NewID(), payload, 20)
 		if err != nil {
 			return err
 		}
+		r.JobID = id
 		return s.rebuilds.rows.Upsert(tc, r.ID, &r)
 	})
 }
@@ -176,7 +162,7 @@ func (s *Service) endRebuild(ctx context.Context, projectID, dbID string) error 
 	})
 }
 
-func (s *Service) rebuildStatus(ctx context.Context, app, d map[string]any) error {
+func (s *Service) rebuildStatus(ctx context.Context, app, d map[string]any, pods func() []map[string]any) error {
 	var r imageRebuild
 	ok, err := s.rebuilds.rows.Get(ctx, s.rebuildKey(digStr(app, "metadata", "name")), &r)
 	if err != nil || !ok || r.UID != digStr(app, "metadata", "uid") {
@@ -189,6 +175,17 @@ func (s *Service) rebuildStatus(ctx context.Context, app, d map[string]any) erro
 	case r.imagePart():
 		delete(d, "system_image_update")
 		d["system_image_updating"], d["notice"] = true, systemImageUpdating
+	case r.Phase == "wait":
+		var names []string
+		for _, ix := range r.Indexes {
+			if ix.pending() {
+				names = append(names, ix.Database+"."+ix.Name)
+			}
+		}
+		d["index_rebuild"] = true
+		if len(names) != 0 {
+			d["system_image_error"] = "Searches are slower without " + strings.Join(names, ", ") + " until every instance runs the requested image; your platform operator can see what is delaying the update."
+		}
 	case r.Phase == "create":
 		d["index_rebuild"] = true
 		if d["system_image_updating"] != true && d["system_image_update"] != true {
@@ -201,6 +198,8 @@ func (s *Service) rebuildStatus(ctx context.Context, app, d map[string]any) erro
 	}
 	if len(missing) > 0 {
 		d["missing_indexes"] = missing
+		_, _, all := systemImageState(app, pods())
+		d["can_leave_index_out"] = all
 	}
 	return nil
 }
@@ -214,7 +213,7 @@ func (r *imageRebuild) missing() (missing []imageIndex) {
 	return missing
 }
 
-func (s *Service) missingIndexes(ctx context.Context, projectID, dbID string) (r imageRebuild, missing []imageIndex, err error) {
+func (s *Service) missingIndexes(ctx context.Context, projectID, dbID string, leaving bool) (r imageRebuild, missing []imageIndex, err error) {
 	if s.rebuilds != nil {
 		if _, err := s.rebuilds.rows.Get(ctx, s.rebuildKey(dbID), &r); err != nil {
 			return r, nil, err
@@ -230,13 +229,22 @@ func (s *Service) missingIndexes(ctx context.Context, projectID, dbID string) (r
 	if digStr(app, "metadata", "uid") != r.UID || dig(app, "metadata", "deletionTimestamp") != nil {
 		return r, nil, conflict("The database has changed")
 	}
+	if leaving {
+		pods, err := s.api.ListPods(ctx, digStr(app, "spec", "destination", "namespace"), "")
+		if err != nil {
+			return r, nil, err
+		}
+		if _, _, all := systemImageState(app, pods); !all {
+			return r, nil, conflict("Wait until every instance runs the requested system image")
+		}
+	}
 	return r, missing, nil
 }
 
 // MissingIndexes serves only the project management action. Never put DDL
 // (which can include literals in a predicate) in a synced resource or the log.
 func (s *Service) MissingIndexes(ctx context.Context, projectID, dbID string) ([]map[string]string, error) {
-	_, missing, err := s.missingIndexes(ctx, projectID, dbID)
+	_, missing, err := s.missingIndexes(ctx, projectID, dbID, false)
 	var result []map[string]string
 	for _, ix := range missing {
 		result = append(result, map[string]string{"database": ix.Database, "name": ix.Name, "definition": ix.Definition})
@@ -246,11 +254,8 @@ func (s *Service) MissingIndexes(ctx context.Context, projectID, dbID string) ([
 
 // RetryIndexes has the job try the missing indexes now.
 func (s *Service) RetryIndexes(ctx context.Context, projectID, dbID string) error {
-	r, _, err := s.missingIndexes(ctx, projectID, dbID)
+	r, _, err := s.missingIndexes(ctx, projectID, dbID, false)
 	if err != nil {
-		return err
-	}
-	if _, err := s.rebuilds.rows.SetFieldsOne(ctx, pgdoc.M{"id": r.ID, "JobID": r.JobID}, pgdoc.M{"Again": time.Time{}}, nil); err != nil {
 		return err
 	}
 	return s.rebuilds.jobs.WakeImageRebuild(ctx, r.JobID)
@@ -258,7 +263,7 @@ func (s *Service) RetryIndexes(ctx context.Context, projectID, dbID string) erro
 
 // LeaveIndexOut ends a missing index: the job no longer tries it, and the page no longer names it.
 func (s *Service) LeaveIndexOut(ctx context.Context, projectID, dbID string, name IndexName) error {
-	r, missing, err := s.missingIndexes(ctx, projectID, dbID)
+	r, missing, err := s.missingIndexes(ctx, projectID, dbID, true)
 	if err != nil {
 		return err
 	}
@@ -332,8 +337,8 @@ func (q *ImageRebuilds) RunOnce(ctx context.Context) (bool, error) {
 			return work.Err()
 		}
 		save := func(tc context.Context) error {
-			ok, err := q.rows.SetByID(tc, id, pgdoc.M{"Phase": r.Phase, "Reason": r.Reason, "Image": r.Image, "Switched": r.Switched,
-				"Again": r.Again, "Next": r.Next, "Retries": r.Retries, "Indexes": r.Indexes}, nil)
+			ok, err := q.rows.SetByID(tc, id, pgdoc.M{"Phase": r.Phase, "Reason": r.Reason, "Switched": r.Switched,
+				"Next": r.Next, "Retries": r.Retries, "Indexes": r.Indexes}, nil)
 			if err == nil && !ok {
 				return durablejobs.ErrLeaseLost
 			}
@@ -345,12 +350,16 @@ func (q *ImageRebuilds) RunOnce(ctx context.Context) (bool, error) {
 		if err := q.jobs.Checkpoint(work, j, save); err != nil {
 			return err
 		}
-		return q.jobs.Defer(work, j, delay, "index_rebuild")
+		code := "index_rebuild"
+		if r.Phase == "wait" {
+			code = durablejobs.ImageWait
+		}
+		return q.jobs.Defer(work, j, delay, code)
 	})
 }
 
 func (r *imageRebuild) step(ctx context.Context, s *Service, app map[string]any) time.Duration {
-	image, asked, imageErr := s.runningImage(ctx, app, r.ProjectID, r.Database)
+	image, _, imageErr := s.runningImage(ctx, app, r.ProjectID, r.Database)
 	switch r.Phase {
 	case "drop":
 		if imageErr == nil {
@@ -397,86 +406,92 @@ func (r *imageRebuild) step(ctx context.Context, s *Service, app map[string]any)
 		}
 		r.Phase, r.Switched = "wait", time.Now()
 	case "wait":
-		if (imageErr != nil || !asked) && time.Since(r.Switched) < imageWait {
+		if imageErr != nil {
 			return imagePoll
 		}
-		r.Phase = "create"
+		// Clear every name before starting even one potentially long build, also when the change was taken back: the
+		// application can have made an index while the other image ran. A failed drop must be retried first.
+		ready := true
+		for i := range r.Indexes {
+			ix := &r.Indexes[i]
+			if !ix.pending() || ix.Image == image {
+				continue
+			}
+			if ix.failed(s.changeIndex(ctx, r.ProjectID, r.Database, ix, image, clearIndex, false)) && ix.pending() {
+				ready = false
+			}
+		}
+		if !ready {
+			return imagePoll
+		}
+		if postgresOSBase(app) != "" {
+			if !r.markCleared(ctx, s, app, image) {
+				return imagePoll
+			}
+			r.Reason = ""
+		} else if r.Reason == "" {
+			r.Reason = "The system image was not changed, or the change was taken back."
+		}
+		r.Phase, r.Next = "create", 0
 	case "create":
 		if imageErr != nil {
 			return imagePoll
 		}
-		return r.create(ctx, s, app, image, asked)
+		return r.create(ctx, s, image)
 	}
 	return 0
 }
 
 // stop gives up before the change of the image: what was dropped, or may be, is created again.
 func (r *imageRebuild) stop(reason string) {
-	r.Phase, r.Reason = "create", reason
-	r.Indexes = slices.DeleteFunc(r.Indexes, func(ix imageIndex) bool { return !ix.Dropped })
+	r.Phase, r.Reason, r.Next = "create", reason, 0
+	r.Indexes = slices.DeleteFunc(r.Indexes, func(ix imageIndex) bool { return !ix.Dropped && ix.End == "" })
 }
 
-// create builds what the job owes on the image that runs, and ends only on the one the Application asks for.
-func (r *imageRebuild) create(ctx context.Context, s *Service, app map[string]any, image string, asked bool) time.Duration {
-	switch moved := movedSystemImage(app); {
-	case moved && asked:
-		r.Reason = ""
-	case moved:
-		r.Reason = imageNotStarted
-	case r.Reason == "" || r.Reason == imageNotStarted:
-		r.Reason = imageTakenBack
+// The original check predates anything recreated during the rollout. A physical restore to that interval needs the
+// old image. Record the database clock after all drops and before the first build, even after a lost patch reply.
+func (r *imageRebuild) markCleared(ctx context.Context, s *Service, app map[string]any, image string) bool {
+	current, at, err := s.runningImage(ctx, app, r.ProjectID, r.Database)
+	since, _ := time.Parse(time.RFC3339, digStr(app, "metadata", "annotations", osBaseSinceAnnotation))
+	if err != nil || current != image || at.Before(since) {
+		return false
 	}
-	if r.Image != image {
-		r.Image, r.Next, r.Retries, r.Again = image, 0, 0, time.Time{}
-	}
-	change := func(ix *imageIndex, step int, analyze bool) bool {
-		return !ix.failed(s.changeIndex(ctx, r.ProjectID, r.Database, ix, image, step, analyze))
-	}
-	// What another image left goes first, all of it: a build can take hours, and until then a search would use it.
+	return s.PatchDatabaseApp(ctx, r.Database, func(live map[string]any) error {
+		if digStr(live, "metadata", "uid") != r.UID || postgresOSBase(live) != PostgresOSBase || dig(live, "metadata", "deletionTimestamp") != nil ||
+			digStr(live, "metadata", "resourceVersion") != digStr(app, "metadata", "resourceVersion") {
+			return conflict("The database has changed")
+		}
+		setOSBaseSince(live, at)
+		return nil
+	}) == nil
+}
+
+func (r *imageRebuild) create(ctx context.Context, s *Service, image string) time.Duration {
 	for i := range r.Indexes {
 		ix := &r.Indexes[i]
-		if out := r.leftOut(*ix); ix.owes(image) && (out || ix.Image != image) && change(ix, clearIndex, false) && out {
+		if ix.pending() && r.leftOut(*ix) && !ix.failed(s.changeIndex(ctx, r.ProjectID, r.Database, ix, image, dropInvalid, false)) {
 			ix.End = indexLeftOut
-		}
-		if ctx.Err() != nil {
-			return 0
 		}
 	}
 	// A failed index does not hold the others back. Each pass attempts every
 	// missing index once, then backs off without spending the job's attempts.
-	if wait := time.Until(r.Again); wait > 0 {
-		return r.pause(wait, asked)
-	}
 	for r.Next < len(r.Indexes) {
 		ix := &r.Indexes[r.Next]
 		r.Next++
-		if !ix.owes(image) || r.leftOut(*ix) {
+		if !ix.pending() || r.leftOut(*ix) {
 			continue
 		}
 		last := !slices.ContainsFunc(r.Indexes[r.Next:], func(o imageIndex) bool {
-			return o.owes(image) && o.Database == ix.Database && o.TableOID == ix.TableOID
+			return o.pending() && o.Database == ix.Database && o.TableOID == ix.TableOID
 		})
-		change(ix, buildIndex, last)
+		ix.failed(s.changeIndex(ctx, r.ProjectID, r.Database, ix, image, buildIndex, last))
 		return 0
 	}
 	r.Next = 0
-	if slices.ContainsFunc(r.Indexes, func(ix imageIndex) bool { return ix.owes(image) }) {
+	if slices.ContainsFunc(r.Indexes, imageIndex.pending) {
 		r.Retries = min(r.Retries+1, 9)
-		wait := min(time.Hour, 15*time.Second<<(r.Retries-1))
-		r.Again = time.Now().Add(wait)
-		return r.pause(wait, asked)
-	}
-	if !asked {
-		return imagePoll
+		return min(time.Hour, 15*time.Second<<(r.Retries-1))
 	}
 	r.Phase = "done"
 	return 0
-}
-
-// pause is short while the image can still change: its indexes must not wait for the next try of another one.
-func (r *imageRebuild) pause(wait time.Duration, asked bool) time.Duration {
-	if !asked {
-		wait = min(wait, imagePoll)
-	}
-	return min(wait, time.Hour)
 }

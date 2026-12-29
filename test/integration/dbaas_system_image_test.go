@@ -142,6 +142,7 @@ CREATE TABLE empty (t text);
 CREATE TABLE filled (t text); CREATE INDEX b_rows ON filled USING gin (words(t)); CREATE INDEX b_pred ON filled (t) WHERE words(t) IS NULL; INSERT INTO filled VALUES ('Red blue');
 CREATE TABLE late (t text); CREATE INDEX b_late ON late USING gin (words(t)) WHERE t < 'b'; INSERT INTO late SELECT 'x' FROM generate_series(1, 5000); INSERT INTO late VALUES ('a');
 CREATE TABLE fine (t text NOT NULL); CREATE INDEX ok_partial ON fine (number(t)) WHERE t ~ '^[0-9]+$'; CREATE INDEX ok_null ON fine (no_null(t), long_text(t)); INSERT INTO fine VALUES ('Red blue'), ('7');
+CREATE INDEX ok_empty ON fine (no_null(t)) WHERE t = '0';
 CREATE FUNCTION cmp(text, text) RETURNS int LANGUAGE sql IMMUTABLE AS $$ SELECT 0 $$;
 CREATE OPERATOR CLASS own_ops FOR TYPE text USING btree AS OPERATOR 1 <, OPERATOR 2 <=, OPERATOR 3 =, OPERATOR 4 >=, OPERATOR 5 >, FUNCTION 1 cmp(text, text);
 CREATE INDEX b_opclass ON filled (t own_ops);
@@ -262,11 +263,19 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/tls.crt -c ss
 				text := err.Error()
 				if e, ok := err.(*httpx.HTTPError); ok && e.Details != nil {
 					raw, _ := json.Marshal(e.Details)
-					var details struct{ Indexes []struct{ Reason string } }
+					var details struct {
+						Indexes []struct {
+							Name, Reason string
+							NoRows       bool
+						}
+					}
 					if err := json.Unmarshal(raw, &details); err != nil {
 						t.Fatal(err)
 					}
 					for _, ix := range details.Indexes {
+						if ix.Name == "bad.ok_empty" && !ix.NoRows {
+							t.Error("empty sample was not reported")
+						}
 						text += "; " + ix.Reason
 					}
 				}
@@ -301,13 +310,20 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/tls.crt -c ss
 				psql("SET search_path = bad, public; CREATE INDEX b_strict ON empty (strict_sql(t))")
 				tried = append(tried, "b_strict")
 			}
+			if major == "16" {
+				// All matching rows are past block 1000. The unqualified call in words fails with the job's search path.
+				psql(`SET search_path = bad, public; CREATE TABLE threads (t text, open boolean);
+					INSERT INTO threads SELECT repeat('red blue ', 20)||'x', i > 190000 FROM generate_series(1,200000) i;
+					CREATE INDEX b_tail ON threads USING gin (words(t)) WHERE open`)
+				tried = append(tried, "b_tail")
+			}
 			text := refused("system image")
 			for _, name := range tried {
 				if !regexp.MustCompile(name + ` \([^;]*in postgres`).MatchString(strings.Split(text, ". Drop the indexes")[0]) {
 					t.Errorf("%s is no blocker: %s", name, text)
 				}
 			}
-			for _, name := range []string{"ok_partial", "ok_null"} {
+			for _, name := range []string{"ok_partial", "ok_null", "ok_empty"} {
 				if !regexp.MustCompile(`; index bad\.` + name).MatchString(strings.Split(text, "uses collation C")[1]) {
 					t.Errorf("%s cannot be rebuilt: %s", name, text)
 				}

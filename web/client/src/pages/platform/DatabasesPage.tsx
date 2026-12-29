@@ -52,7 +52,7 @@ import type { CloudResource, DatabaseEngineOffer, DatabaseLimits, Location, Proj
 
 type Db = Record<string, any>
 type IndexName = { database: string; name: string }
-type ImagePreview = { reason: string; indexes: (IndexName & { table: string; size: number })[] }
+type ImagePreview = { reason: string; indexes: (IndexName & { table: string; size: number; noRows?: boolean })[] }
 type MissingIndex = IndexName & { reason: string; ended: boolean }
 
 // An instance that does not follow its primary, as the row names it (dbaas/instances.go).
@@ -1485,13 +1485,15 @@ function DatabaseDetail({
                   {sql && <pre className="overflow-auto whitespace-pre-wrap break-all text-xs">{sql}</pre>}
                   <div className="flex flex-wrap gap-2">
                     {sql && <Button size="sm" variant="outline" onClick={() => void copyText(sql)}>Copy definition</Button>}
-                    <Button size="sm" variant="outline" aria-label={`Leave out ${database}.${name}`} onClick={() => leaveOut.mutate({ database, name })} disabled={leaveOut.isPending}>Leave it out</Button>
+                    {d.can_leave_index_out === true && (
+                      <Button size="sm" variant="outline" aria-label={`Leave out ${database}.${name}`} onClick={() => leaveOut.mutate({ database, name })} disabled={leaveOut.isPending}>Leave it out</Button>
+                    )}
                   </div>
                 </div>
               )
             })}
             {missing.some((i) => !i.ended) && <p>ProxCloud tries again by itself. You can close this page.</p>}
-            <p>Copy the definition of an index you still want before you leave it out: ProxCloud does not show it again.</p>
+            {d.can_leave_index_out === true && <p>Copy the definition before you leave an index out. ProxCloud will no longer show it.</p>}
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="outline" onClick={() => definitions.mutate()} disabled={definitions.isPending}>Show definitions</Button>
               {missing.some((i) => !i.ended) && <Button size="sm" onClick={() => retryIndexes.mutate()} disabled={retryIndexes.isPending}>Create again</Button>}
@@ -2406,14 +2408,17 @@ function SystemImageDialog({ replicas, backupsOn, onClose, onSubmit }: {
           <div className="space-y-2 text-sm">
             <p>{canRebuild ? "Indexes to rebuild" : "These indexes can be rebuilt once you resolve the blockers above:"}</p>
             <ul className="max-h-48 space-y-1 overflow-auto break-words font-mono text-xs">
-              {indexes.map(({ database, name, table, size }) => (
-                <li key={JSON.stringify([database, name])}>{database}.{name} on {table} ({size.toLocaleString()} bytes)</li>
+              {indexes.map(({ database, name, table, size, noRows }) => (
+                <li key={JSON.stringify([database, name])}>
+                  {database}.{name} on {table} ({size.toLocaleString()} bytes)
+                  {noRows && <span className="block font-sans">No matching rows were available to test this index.</span>}
+                </li>
               ))}
             </ul>
             {canRebuild && (
               <label className="flex items-start gap-2">
                 <input type="checkbox" checked={approved} onChange={(e) => setApproved(e.target.checked)} disabled={update.isPending} className="mt-1" />
-                Rebuild these indexes for me. ProxCloud removes them now and creates them again after the update. Your data stays; searches that use them are slower until then.
+                Rebuild these indexes for me. ProxCloud removes them now and recreates them only when every instance runs the requested image. Your data stays; searches that use these indexes are slower until then.
               </label>
             )}
           </div>

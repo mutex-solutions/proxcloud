@@ -24,6 +24,7 @@ type indexPreview struct {
 	Table  string `json:"table"`
 	Reason string `json:"reason"`
 	Size   int64  `json:"size"`
+	NoRows bool   `json:"noRows,omitempty"`
 }
 
 // imageIndex comes from systemimage_index.sql, not the client. pg_get_indexdef
@@ -37,9 +38,7 @@ type imageIndex struct {
 	Statistics                          []int
 	Comment                             *string
 
-	// Image is the running image (runningImage) on which the job last removed what was there under the name. OID is then
-	// the index the job built on it, and Done says that this one was checked. Before the first drop Image and OID are the
-	// original's.
+	// OID starts with the original. Image records where the name was cleared, then where the new OID was verified.
 	Image   string
 	Done    bool
 	Dropped bool   // or possibly dropped
@@ -94,62 +93,66 @@ func indexFailure(err error) *indexError {
 	return &indexError{reason: serverError(err)}
 }
 
-// runningImage names what decides the order of an index: the image of the primary and, from the server itself, its build
-// and collations. asked reports that every instance runs the image the Application asks for.
-func (s *Service) runningImage(ctx context.Context, app map[string]any, projectID, dbID string) (image string, asked bool, err error) {
+// runningImage requires a complete rollout. The server, not the portal, supplies the restore clock and collation versions.
+func (s *Service) runningImage(ctx context.Context, app map[string]any, projectID, dbID string) (image string, at time.Time, err error) {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	pods, err := s.api.ListPods(ctx, digStr(app, "spec", "destination", "namespace"), "")
 	if err != nil {
-		return "", false, err
+		return "", at, err
 	}
-	old, primary := systemImageState(app, pods)
-	if primary == "" {
-		return "", false, errors.New("no primary instance runs")
+	_, primary, all := systemImageState(app, pods)
+	if !all {
+		return "", at, errors.New("not all instances run the requested image")
 	}
 	info, roots, err := s.imageAccess(ctx, projectID, dbID)
 	if err != nil {
-		return "", false, err
+		return "", at, err
 	}
 	conn, err := imageConnection(ctx, info, roots, dbID+"-rw", "postgres", false)
 	if err != nil {
-		return "", false, err
+		return "", at, err
 	}
 	defer conn.Close(ctx)
-	server, err := serverImage(ctx, conn)
-	return primary + " " + server, !old, err
+	server, at, err := serverImage(ctx, conn)
+	return primary + " " + server, at, err
 }
 
-func serverImage(ctx context.Context, conn *pgx.Conn) (server string, err error) {
+func serverImage(ctx context.Context, conn *pgx.Conn) (server string, at time.Time, err error) {
 	err = conn.QueryRow(ctx, `SELECT concat_ws(' ', version(), 'collations', (SELECT string_agg(DISTINCT pg_collation_actual_version(oid), ',')
-		FROM pg_collation WHERE oid < 16384 AND collname IN ('und-x-icu', 'en_US.utf8')))`).Scan(&server)
-	return server, err
+		FROM pg_collation WHERE oid < 16384 AND collname IN ('und-x-icu', 'en_US.utf8'))), clock_timestamp()`).Scan(&server, &at)
+	return server, at, err
 }
 
-// tryIndex evaluates the predicate and the expressions as the job's CREATE INDEX will, each on up to 100 rows (those of
-// a partial index from the first 1000 blocks). The planner resolves the body of an SQL function also without a row. Only on rows
-// that are there: a made-up row of nulls can take the server down, in a function that does not expect them.
-func tryIndex(ctx context.Context, conn *pgx.Conn, ix imageIndex) error {
-	var tries [2]string
+// Evaluate the predicate itself, then the expressions on matching rows. Prefer the partial index to scanning the table:
+// all its rows might be at the far end. Never invent a row of nulls for a function that may not accept them.
+func tryIndex(ctx context.Context, conn *pgx.Conn, ix *imageIndex) error {
+	var predicate, expressions string
 	if err := conn.QueryRow(ctx, `SELECT format('SELECT pg_column_size(ROW(%1$s)) FROM ONLY %3$s LIMIT 100', pred, exprs, $2::text),
-			format('SELECT pg_column_size(ROW(%2$s)) FROM ONLY %3$s WHERE %1$s AND ctid < ''(1000,0)'' LIMIT 100', pred, exprs, $2::text)
+			format('SELECT pg_column_size(ROW(%2$s)) FROM ONLY %3$s WHERE %1$s LIMIT 100', pred, exprs, $2::text)
 		FROM (SELECT coalesce('('||pg_get_expr(indpred, indrelid)||')', 'true') AS pred, coalesce(pg_get_expr(indexprs, indrelid), 'NULL') AS exprs
-			FROM pg_index WHERE indexrelid = $1) i`, ix.OID, ix.Table).Scan(&tries[0], &tries[1]); err != nil {
+			FROM pg_index WHERE indexrelid = $1) i`, ix.OID, ix.Table).Scan(&predicate, &expressions); err != nil {
 		return err
 	}
-	for _, sql := range tries {
-		if err := conn.PgConn().ExecParams(ctx, sql, nil, nil, nil, nil).Read().Err; err != nil {
+	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if err := conn.PgConn().ExecParams(ctx, predicate, nil, nil, nil, nil).Read().Err; err != nil {
 			return err
 		}
-	}
-	return nil
+		if _, err := tx.Exec(ctx, "SET LOCAL enable_seqscan = off"); err != nil {
+			return err
+		}
+		result := conn.PgConn().ExecParams(ctx, expressions, nil, nil, nil, nil).Read()
+		ix.NoRows = len(result.Rows) == 0
+		return result.Err
+	})
 }
 
 // The steps of changeIndex. Each can run twice.
 const (
 	dropOriginal = iota // the index the customer agreed to
-	clearIndex          // what is there from another image, or half built
-	buildIndex          // clearIndex, then the index anew
+	clearIndex          // what might be there from another image
+	dropInvalid         // leave out an index without removing a valid repair
+	buildIndex          // create or verify a build on this image
 )
 
 // changeIndex is one restartable external step on the running image. Use one extended-protocol statement at a time:
@@ -166,7 +169,7 @@ func (s *Service) changeIndex(ctx context.Context, projectID, dbID string, ix *i
 		return err
 	}
 	defer conn.Close(ctx)
-	if server, err := serverImage(ctx, conn); err != nil {
+	if server, _, err := serverImage(ctx, conn); err != nil {
 		return err
 	} else if !strings.HasSuffix(image, " "+server) {
 		return &indexError{reason: "the image has changed meanwhile"}
@@ -200,6 +203,24 @@ func (s *Service) changeIndex(ctx context.Context, projectID, dbID string, ix *i
 		}
 		return &live, nil
 	}
+	// A rename does not change the OID. Clear that index too, but never a constraint or an index on another table.
+	if step == clearIndex && ix.OID != 0 {
+		var other imageIndex
+		err := conn.QueryRow(ctx, `SELECT to_jsonb(ix) FROM (`+indexSQL+`) ix WHERE ix.oid=$1 AND ix.name<>$2`, ix.OID, ix.Name).Scan(&other)
+		if err == nil {
+			if other.Building {
+				return &indexError{reason: "another session is building it"}
+			}
+			if !other.Eligible || other.TableOID != ix.TableOID {
+				return errNameTaken
+			}
+			if err := exec("DROP INDEX CONCURRENTLY " + pgx.Identifier{other.Schema, other.Relation}.Sanitize()); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+	}
 	live, err := read()
 	if err != nil {
 		return err
@@ -214,18 +235,15 @@ func (s *Service) changeIndex(ctx context.Context, projectID, dbID string, ix *i
 		// An interruption can leave this very index invalid during DROP.
 		return exec("DROP INDEX CONCURRENTLY " + name)
 	}
-	// Only an index that the job built on this image is proven to be in its order. Never remove one with a different
-	// definition, owner or dependency.
-	if live != nil && (!live.Valid || ix.Image != image || step == buildIndex && live.OID != ix.OID) {
+	// Once the name was cleared, a matching valid index is already in this image's order, even if made by hand.
+	if live != nil && (!live.Valid || step == clearIndex) {
 		if err := exec("DROP INDEX CONCURRENTLY " + name); err != nil {
 			return err
 		}
 		live = nil
 	}
-	if ix.Image != image {
-		ix.Image, ix.OID, ix.Done = image, 0, false
-	}
-	if step == clearIndex {
+	if step != buildIndex {
+		ix.Image, ix.OID = image, 0
 		return nil
 	}
 	if live == nil {
@@ -245,8 +263,8 @@ func (s *Service) changeIndex(ctx context.Context, projectID, dbID string, ix *i
 		if !live.Valid {
 			return &indexError{reason: "the new index is not valid"}
 		}
-		ix.OID = live.OID
 	}
+	ix.Image, ix.OID = image, live.OID
 	for col, target := range ix.Statistics {
 		if live.Statistics[col] != target {
 			if err := exec(fmt.Sprintf("ALTER INDEX %s ALTER COLUMN %d SET STATISTICS %d", name, col+1, target)); err != nil {

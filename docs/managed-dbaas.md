@@ -1370,8 +1370,9 @@ All of these answer `409` and change nothing. They are decided on the database's
   [would not grow](#a-larger-disk-for-mysql).
 - **`UPGRADE` waits until a system image update is over**, that is until no instance runs the old image and the primary runs
   the new one. So on a database whose image was updated it also waits while the primary is away for another reason.
-  When the update rebuilds indexes, `UPGRADE`, another `UPDATE_SYSTEM_IMAGE` and a restore from the database also wait from the
-  moment it is accepted, 30 minutes at most after the change of the image. An index that is missing holds none of them.
+  A rebuild job also holds `UPGRADE`, another `UPDATE_SYSTEM_IMAGE` and a restore from acceptance until every instance runs
+  the requested image, for at most 30 minutes after the request for that image. After that the job keeps waiting without
+  rebuilding or holding these actions. An index that fails to build holds none of them.
   `UPDATE_SYSTEM_IMAGE` itself has [its own list](managed-postgresql-version-baseline.md#update-in-place-the-owner).
 - **A MariaDB database with several instances is not restarted before chart 0.6.2 is on the cluster**: `RESTART`,
   `RESIZE` and `SET_PARAMETERS` are refused (`UPGRADE` always is, with `400`), and the autoscale tick leaves its CPU and

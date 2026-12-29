@@ -2013,6 +2013,7 @@ which can take 30 seconds. The row has `database.system_image_update: true` whil
 
 If only ordinary indexes need rebuilding, the first call returns `409` with `errors.details.reason: "indexes_need_rebuild"`.
 `errors.details.indexes` lists `database` (logical database), `name` and `table` (schema-qualified), `size` (bytes) and `reason`.
+`noRows: true` means there were no matching rows on which to test the index expressions.
 With any blocker, the reason is `system_image_blocked`: the message names the blockers, and `indexes` lists the indexes
 that could be rebuilt separately. No confirmation can override a blocker. An index whose predicate or expression fails when
 ProxCloud tries it is a blocker, with the reason.
@@ -2024,14 +2025,16 @@ After approval, send **all and only** the returned `database` and `name` pairs, 
 ```
 
 Malformed lists return `400`. A changed set, even an empty one, returns `409` with the new list. On acceptance a durable
-job saves the definitions, drops the indexes, checks again, changes the image, and creates the indexes on the image that runs then.
-While it works on the image (30 minutes at most after the change), `UPGRADE`, another image update and a restore from this
-database return `409`. A missing index holds none of them. Deleting the database ends the job.
+job saves the definitions, drops the indexes, checks again and requests the new image. It builds nothing until every instance
+runs the requested image, even if the rollout takes hours. If the operator reverses the change, it waits for the old image instead.
+The job holds `UPGRADE`, another image update and a restore from this database (`409`) for at most 30 minutes after requesting
+the image. The usual readiness checks still apply. A missing index holds none of these actions. Deleting the database ends the job.
 
 The row then has these fields, each only while it applies:
 
 - `database.index_rebuild: true` while the job creates indexes, or waits for an image that is late.
-- `database.system_image_error`: why the update stopped, or that the new image does not run on every instance yet.
+- `database.system_image_error`: why the update stopped or, after 30 minutes, which indexes are waiting for the rollout.
+- `database.can_leave_index_out`: whether all instances run the requested image when there are missing indexes.
 - `database.missing_indexes`: the indexes that are not there (`database`, `name`, `reason`, `ended`). With `ended: false` the job
   tries again with increasing delays. With `ended: true` it cannot: the table, the column or the logical database is gone, or
   something else has the name.
@@ -2041,7 +2044,7 @@ Three actions go with them, under the same project management permission. Each a
 - `GET_INDEX_DEFINITIONS` with empty `data` returns `database`, `name` and `definition` of each missing index in `result`.
 - `RETRY_INDEX_REBUILD` with empty `data` has the job try now.
 - `LEAVE_INDEX_OUT` with `database` and `name` in `data` gives an index up. The row no longer names it, and its definition is
-  no longer returned.
+  no longer returned. The action checks the instances again and returns `409` if any is not running the requested image.
 
 Every `409` has changed nothing
 ([what is checked, and what to do](managed-postgresql-version-baseline.md#update-in-place-the-owner)):

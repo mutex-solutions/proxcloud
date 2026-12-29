@@ -95,8 +95,10 @@ What follows from the rule:
   0.5.0 it takes the last patch release on Debian 11, as 0.5.1 did.
 - A **restore** is a physical copy: the new database takes the base of its source. When the source was updated in place, a
   restore to a time before the update takes the old image, as the database was then, with the notice and the button; a
-  restore to a later time, or without one, takes the new image. While an instance of the source still runs the old image,
-  only a time before the update is taken (`409` otherwise). When the source is gone, or the provider pins a chart older
+  restore to a later time, or without one, takes the new image. If ProxCloud rebuilds indexes, the cutoff is the database's
+  time after the last old index was removed, before the first build. Until then a restore that the job allows takes the old image.
+  Without a rebuild, while an instance still runs the old image, only a time before the update is taken (`409` otherwise).
+  When the source is gone, or the provider pins a chart older
   than the source needs, the restore is refused with `409`.
 - `UPGRADE` to a newer major stays on the Debian release the database has. It waits (`409`) while a system image is updated.
 - A database on Debian 13 cannot be pinned back to a chart before 0.6.0 (`409`).
@@ -137,29 +139,29 @@ same address. PostgreSQL 14 has no newer image, so it is not offered there.
    part of a constraint, on a partition or partitioned table, owned by an extension, needed by another object, or built with an
    operator class of your own.
 
-   ProxCloud first tries the predicate and the expressions of each index on up to 100 rows, with an empty `search_path`, as
-   it will create them. One that fails is a blocker with the reason, and nothing is dropped. The usual cause is a function that calls
-   another without its schema: write `public.clean(…)`, or give the function a `SET search_path`. An empty table has no rows to
-   try, so there only the body of an SQL function is checked.
+   ProxCloud tries the predicate and expressions on up to 100 rows each, with the empty `search_path` it uses to create
+   indexes. For a partial index it looks for rows that match the predicate, even at the end of the table. The dialog says
+   when there are no such rows to test. A failed check blocks the update. If a function calls another without its schema,
+   use `public.clean(…)`, for example, or give the function a `SET search_path`.
 
-   ProxCloud saves the definitions, storage options, column statistics targets and comments, and drops the indexes concurrently.
-   It then checks every logical database again and changes the image only if nothing remains. **An index counts as rebuilt only when
-   ProxCloud itself built it on the image that runs.** One that your application made again before the restart is dropped and
-   built once more. After the last index of a table ProxCloud runs `ANALYZE` on it. No maintenance window is imposed on top of
-   the normal restart. Searches may be slower while indexes are missing.
+   ProxCloud saves the definitions, storage options, column statistics targets and comments, then drops the indexes concurrently.
+   It checks every logical database again and changes the image only if nothing blocks it. **The indexes stay absent until every
+   instance runs the requested image.** Searches may be slower, but a replica cannot use an index built in the old order.
+   If the check stops the update or the operator takes it back, ProxCloud waits for every instance to run the old image instead.
 
-   **When the check stops the update or the operator takes the change back,** the indexes are created on the old image, and that is the end.
-   **When the new image does not run on every instance after 30 minutes,** they are created on the image that runs, so that searches
-   work, and once more when the new one does. In that case searches through these indexes can miss rows from the start of
-   the new image until ProxCloud has seen it and dropped them, normally within half a minute. The page says that the new image is late.
+   **After 30 minutes** the page names the missing indexes and directs you to your operator. The job keeps waiting but releases
+   its hold on restores, major upgrades and other image updates. The [usual checks](managed-dbaas.md#actions-a-database-does-not-take-now)
+   still apply. Do not change the schema during the rollout. Deleting the database ends the job.
 
-   A major upgrade, another image update and a restore from this database wait (`409`) while ProxCloud works on the image, not
-   for a missing index. Keep schema changes on hold until then. Deleting the database ends the job.
+   On the new image ProxCloud removes any copies it finds under the approved names or saved object IDs before it starts building.
+   After that, if you create a matching, valid index yourself, ProxCloud keeps it, restores its statistics targets and comment,
+   and runs `ANALYZE` after the last index on the table. It removes an invalid build before trying again.
 
    You can close the page. After a restart the job resumes from its saved steps. If a build fails, the page names the missing
    index and the reason, and the others are built. Fix the cause, for example by growing storage, then use **Create again** or wait for the
-   automatic retries. **Show definitions** lets you copy the SQL, and **Leave it out** gives the index up. An index that cannot come
-   back, because its table, column or logical database is gone or something else has its name, is shown as not rebuilt. When an
+   automatic retries. **Show definitions** lets you copy the SQL. **Leave it out** gives up on that index and is available only
+   while all instances run the requested image. If the table, column or logical database is gone or something else has the
+   name, the page shows the index as not rebuilt. When an
    index with that name is there from before the update, run `REINDEX INDEX CONCURRENTLY` on it: it can have the order of the old image.
 3. **Nothing found: one change of the database's Application** (`postgresql.osBase`), and the provider's chart in the same change
    when it is newer. CloudNativePG restarts the database on the new image: one instance is away until it runs, with several the
