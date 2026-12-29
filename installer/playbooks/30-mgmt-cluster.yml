@@ -14,6 +14,20 @@
       register: pc_k3s_have
       changed_when: false
       failed_when: false
+    # Ubuntu 26.04 sets this to 1. Since its kernel 7.0.0-42 the processes of one container then cannot signal each other
+    # under containerd's own profile, and PostgreSQL, the portal's database, hangs at its first connection (Launchpad
+    # 2172640). The node images set the same (images/k8s-build-config.py, which also says when it can go).
+    - name: Let the processes of one container signal each other
+      ansible.builtin.shell: |
+        set -eu
+        v=/proc/sys/kernel/apparmor_restrict_unprivileged_unconfined f=/etc/sysctl.d/90-proxcloud-apparmor-stack.conf
+        [ "$(cat "$v" 2>/dev/null || echo 0)" != 0 ] || exit 0  # no such setting, or off already
+        printf '%s\n' '# ProxCloud: Launchpad 2172640, see images/README.md' 'kernel.apparmor_restrict_unprivileged_unconfined = 0' > "$f"
+        chmod 0644 "$f"
+        echo 0 > "$v"
+        echo changed
+      register: pc_apparmor_stack
+      changed_when: "'changed' in pc_apparmor_stack.stdout | default('')"
     - name: Configure the local registry
       when: pc.images.build
       block:
