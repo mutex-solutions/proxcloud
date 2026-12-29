@@ -564,11 +564,11 @@ func (s *Service) BuildPodState(ctx context.Context, projectID, buildID string) 
 	if err != nil || pod == nil {
 		return nil, err
 	}
-	if digStr(pod, "metadata", "labels", LabelProject) != projectID {
-		return nil, nil
-	}
 	if s.cfg.Import.Managed && !s.ownsManagedBuild(pod, projectID, buildID) {
 		return nil, ErrNotFound
+	}
+	if digStr(pod, "metadata", "labels", LabelProject) != projectID {
+		return nil, nil
 	}
 	return buildStateOf(pod), nil
 }

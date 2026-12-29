@@ -204,7 +204,7 @@ func (s *Service) StopBuild(ctx context.Context, project, build string, expected
 	if err != nil {
 		return false, err
 	}
-	if !s.ownsManagedBuild(pod, project, build) || buildStateOf(pod).Pod != expected {
+	if !s.ownsManagedBuild(pod, project, build) && !s.ownsImport(pod, project, build) || buildStateOf(pod).Pod != expected {
 		return false, ErrNotFound
 	}
 	rev := digStr(pod, "metadata", "resourceVersion")

@@ -15,6 +15,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/registrypins"
 )
 
 // buildCluster adds the build pods of sbx-build to the in-memory cluster.
@@ -146,7 +147,21 @@ type managedBuildCluster struct {
 	*buildCluster
 	secrets                    map[string]string
 	reject, replace, failInput bool
-	createTimeout              bool
+	createTimeout, readError   bool
+}
+
+func (c *managedBuildCluster) GetSecretData(ctx context.Context, ns, name string) (map[string][]byte, error) {
+	if name == "sandbox-import-worker" {
+		return map[string][]byte{"image": []byte("ghcr.io/example/worker@sha256:" + strings.Repeat("d", 64))}, nil
+	}
+	return c.sbxCluster.GetSecretData(ctx, ns, name)
+}
+
+func (c *managedBuildCluster) GetCore(ctx context.Context, plural, ns, name string) (map[string]any, error) {
+	if c.readError && plural == "pods" && ns == sandbox.BuildNamespace {
+		return nil, &kamajik8s.APIError{Status: 503}
+	}
+	return c.buildCluster.GetCore(ctx, plural, ns, name)
 }
 
 func (c *managedBuildCluster) ListNamespaces(context.Context, string) ([]map[string]any, error) {
@@ -415,15 +430,7 @@ func TestManagedRunCreateTimeout(t *testing.T) {
 	bc.createTimeout = false
 	reconcileExpired := func(id string) {
 		t.Helper()
-		var doc pgdoc.M
-		templates := f.db.C("sandbox_templates")
-		if ok, err := templates.Get(t.Context(), id, &doc); err != nil || !ok {
-			t.Fatal("load build", err)
-		}
-		doc["builds"].([]any)[0].(map[string]any)["launchStartedAt"] = time.Now().Add(-2 * sandbox.BuildTimeout)
-		if ok, err := templates.Replace(t.Context(), id, doc); err != nil || !ok {
-			t.Fatal("age build", err)
-		}
+		ageBuild(t, f, id, 2*sandbox.BuildTimeout)
 		f.h.SyncSandboxBuilds(t.Context())
 		f.h.SyncSandboxBuilds(t.Context())
 	}
@@ -454,6 +461,222 @@ func TestManagedRunCreateTimeout(t *testing.T) {
 	reconcileExpired(id)
 	if got := loadBuildPinDoc(t, f, id).Builds[0].Registry.State; got != "unknown" {
 		t.Fatalf("lost an observed worker: got %q, want a hold", got)
+	}
+}
+
+func editBuild(t *testing.T, f *sbxFixture, id string, edit func(map[string]any)) {
+	t.Helper()
+	var doc pgdoc.M
+	templates := f.db.C("sandbox_templates")
+	if ok, err := templates.Get(t.Context(), id, &doc); err != nil || !ok {
+		t.Fatal("load build", err)
+	}
+	edit(doc["builds"].([]any)[0].(map[string]any))
+	if ok, err := templates.Replace(t.Context(), id, doc); err != nil || !ok {
+		t.Fatal("save build", err)
+	}
+}
+
+func ageBuild(t *testing.T, f *sbxFixture, id string, age time.Duration) {
+	t.Helper()
+	editBuild(t, f, id, func(b map[string]any) {
+		b["createdAt"], b["launchStartedAt"] = time.Now().Add(-age), time.Now().Add(-age)
+	})
+}
+
+// Every way to lose an attempt must give the installation's one place back to the other projects.
+func TestManagedRunLostAttemptReleasesSlot(t *testing.T) {
+	const recipe = `{"steps":[{"type":"RUN","args":["true"]}]}`
+	launch := func(t *testing.T, f *sbxFixture, key, name string) (id, attempt string, code int) {
+		t.Helper()
+		id, attempt = requestBuild(t, f, key, name)
+		code, _ = f.e2b(key, "POST", "/v2/templates/"+id+"/builds/"+attempt, recipe)
+		return id, attempt, code
+	}
+	exec := func(t *testing.T, f *sbxFixture, sql string) {
+		t.Helper()
+		if _, err := f.db.Pool.Exec(t.Context(), sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pins := func(t *testing.T, f *sbxFixture) (states string) {
+		t.Helper()
+		if err := f.db.Pool.QueryRow(t.Context(), `SELECT string_agg(DISTINCT state, ',') FROM registry_pin WHERE project_id=$1`, managedProjectA).Scan(&states); err != nil {
+			t.Fatal(err)
+		}
+		return states
+	}
+	const refuse = `CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'failpoint'; END $$;`
+
+	t.Run("stopped before dispatch", func(t *testing.T) {
+		f, bc, a, b := newManagedBuildFixture(t)
+		id, attempt := requestBuild(t, f, a, "stopped")
+		// Neither the dispatch nor the refusal is saved: what a stop of the portal after the reservation leaves.
+		exec(t, f, refuse+`CREATE TRIGGER refuse BEFORE INSERT ON registry_build_dispatch FOR EACH ROW EXECUTE FUNCTION refuse();
+			CREATE TRIGGER refuse BEFORE UPDATE ON sandbox_templates FOR EACH ROW WHEN (NEW.doc->'builds'->0->'registryOperation'->>'state'='pre_dispatch_failed') EXECUTE FUNCTION refuse()`)
+		code, _ := f.e2b(a, "POST", "/v2/templates/"+id+"/builds/"+attempt, recipe)
+		exec(t, f, `DROP FUNCTION refuse CASCADE`)
+		f.h.SyncSandboxBuilds(t.Context())
+		op := loadBuildPinDoc(t, f, id).Builds[0].Registry
+		if code == 202 || len(bc.pods) != 0 || op.State != "pinned" {
+			t.Fatalf("fixture: %d %s", code, op.State)
+		}
+		if _, _, code := launch(t, f, b, "early"); code == 202 {
+			t.Fatal("a fresh reservation did not hold the place")
+		}
+		ageBuild(t, f, id, 2*time.Minute)
+		f.h.SyncSandboxBuilds(t.Context())
+		if got := pins(t, f); got != "released" {
+			t.Errorf("pins of an attempt that never started: %s", got)
+		}
+		store, err := registrypins.New(f.db, regHost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.AuthorizeBuildDispatch(t.Context(), op.Operation, op.Base, op.Destination); err == nil {
+			t.Error("a delayed request could still dispatch the attempt")
+		}
+		if _, _, code := launch(t, f, b, "next"); code != 202 {
+			t.Fatal("place still taken", code)
+		}
+	})
+	t.Run("pins failed", func(t *testing.T) {
+		f, _, a, b := newManagedBuildFixture(t)
+		exec(t, f, refuse+`CREATE TRIGGER refuse BEFORE INSERT ON registry_pin FOR EACH ROW EXECUTE FUNCTION refuse()`)
+		id, _, code := launch(t, f, a, "pins")
+		exec(t, f, `DROP FUNCTION refuse CASCADE`)
+		if got := loadBuildPinDoc(t, f, id).Builds[0].Registry.State; code == 202 || got != "unknown" {
+			t.Fatalf("fixture: %d %s", code, got)
+		}
+		if _, _, code := launch(t, f, b, "next"); code != 202 {
+			t.Fatal("an attempt without a reservation took the place", code)
+		}
+	})
+	t.Run("no digest", func(t *testing.T) {
+		f, bc, a, b := newManagedBuildFixture(t)
+		id, attempt, code := launch(t, f, a, "no-digest")
+		if code != 202 {
+			t.Fatal(code)
+		}
+		bc.pods["build-"+attempt]["status"] = map[string]any{"phase": "Succeeded"}
+		f.h.SyncSandboxBuilds(t.Context())
+		delete(bc.pods, "build-"+attempt)
+		f.h.SyncSandboxBuilds(t.Context())
+		if code, body := f.e2b(a, "GET", "/templates/"+id+"/builds/"+attempt+"/status", ""); code != 200 || !strings.Contains(body, `"status":"error"`) || !strings.Contains(body, "digest was not reported") {
+			t.Errorf("status: %d %s", code, body)
+		}
+		if got := pins(t, f); got != "pending" {
+			t.Errorf("the image that may exist lost its pin: %s", got)
+		}
+		if _, _, code := launch(t, f, b, "next"); code != 202 {
+			t.Fatal("place still taken", code)
+		}
+	})
+	t.Run("import", func(t *testing.T) {
+		f, bc, _, b := newManagedBuildFixture(t)
+		if _, err := f.db.C("platformInstallation").SetByID(t.Context(), "site", pgdoc.M{"spec.sandbox.templates.imports": pgdoc.M{"enabled": true}, "status.sandbox.imports.ready": true}, nil); err != nil {
+			t.Fatal(err)
+		}
+		source := regHost + "/t/" + managedProjectA + "/" + strings.Repeat("c", 20) + "@sha256:" + strings.Repeat("d", 64)
+		code, body := f.do(sbxA, "POST", "/project/"+managedProjectA+"/sandbox-templates/import?serviceId=sbx", `{"name":"lost","source":"`+source+`"}`)
+		var out struct {
+			Data struct{ TemplateID, BuildID string }
+		}
+		if code != 202 || json.Unmarshal([]byte(body), &out) != nil {
+			t.Fatalf("import: %d %s", code, body)
+		}
+		name := "build-" + out.Data.BuildID
+		pod := bc.pods[name]
+		held := func(why string) {
+			t.Helper()
+			f.h.SyncSandboxBuilds(t.Context())
+			if _, _, code := launch(t, f, b, why); code == 202 {
+				t.Fatal("admitted another project: " + why)
+			}
+		}
+		delete(bc.pods, name)
+		held("early")
+		ageBuild(t, f, out.Data.TemplateID, 2*sandbox.BuildTimeout)
+		bc.readError = true
+		held("api-unavailable")
+		bc.readError = false
+		f.h.SyncSandboxBuilds(t.Context())
+		if got := pins(t, f); got != "unknown" {
+			t.Errorf("a lost import must keep its image pin: %s", got)
+		}
+		bc.pods[name] = pod // its create comes through after all, and no node takes it
+		if _, _, code := launch(t, f, b, "late"); code == 202 {
+			t.Fatal("live late worker did not block admission")
+		}
+		f.h.SyncSandboxBuilds(t.Context())
+		if _, _, code := launch(t, f, b, "next"); code != 202 {
+			t.Fatal("place still taken", code)
+		}
+	})
+}
+
+func TestManagedRunMissingObservedWorkerReleasesSlot(t *testing.T) {
+	f, bc, a, b := newManagedBuildFixture(t)
+	const recipe = `{"steps":[{"type":"RUN","args":["true"]}]}`
+	id, attempt := requestBuild(t, f, a, "missing")
+	launch := "/v2/templates/" + id + "/builds/" + attempt
+	if code, body := f.e2b(a, "POST", launch, recipe); code != 202 {
+		t.Fatalf("launch: %d %s", code, body)
+	}
+	name := "build-" + attempt
+	pod := bc.pods[name]
+	delete(bc.pods, name) // worker removed before a terminal observation could be saved
+	launchOther := func(template string) (int, string) {
+		t.Helper()
+		otherID, other := requestBuild(t, f, b, template)
+		return f.e2b(b, "POST", "/v2/templates/"+otherID+"/builds/"+other, recipe)
+	}
+	assertHeld := func(template, state string) {
+		t.Helper()
+		f.h.SyncSandboxBuilds(t.Context())
+		if got := loadBuildPinDoc(t, f, id).Builds[0].Registry.State; got != state {
+			t.Fatalf("changed %s without proof: %s", state, got)
+		}
+		if code, _ := launchOther(template); code == 202 {
+			t.Fatal("admitted another project without proof")
+		}
+	}
+	assertHeld("early", "dispatching")
+	ageBuild(t, f, id, 2*sandbox.BuildTimeout)
+	// Old reconciles could mark pins unknown and diagnostics could set FinishedAt,
+	// neither of which proves that the slot can be released.
+	editBuild(t, f, id, func(b map[string]any) {
+		b["registryOperation"].(map[string]any)["state"] = "unknown"
+		b["status"], b["finishedAt"] = sandbox.BuildError, time.Now()
+	})
+	bc.readError = true
+	assertHeld("api-unavailable", "unknown")
+	bc.readError = false
+	f.h.SyncSandboxBuilds(t.Context())
+	if code, body := f.e2b(a, "GET", "/templates/"+id+"/builds/"+attempt+"/status", ""); code != 200 || !strings.Contains(body, `"status":"error"`) || !strings.Contains(body, "worker disappeared") {
+		t.Errorf("missing worker status: %d %s", code, body)
+	}
+	if n, err := f.db.C("registry_tokens").Count(t.Context(), pgdoc.M{"refId": attempt}); err != nil || n != 0 {
+		t.Errorf("attempt logins were not revoked: %d %v", n, err)
+	}
+	var pin string
+	if err := f.db.Pool.QueryRow(t.Context(), `SELECT state FROM registry_pin WHERE project_id=$1`, managedProjectA).Scan(&pin); err != nil || pin != "unknown" {
+		t.Fatalf("missing worker must keep its image pin: %q %v", pin, err)
+	}
+	if code, _ := f.e2b(a, "POST", launch, recipe); code != 409 || len(bc.pods) != 0 {
+		t.Fatal("old attempt could be replayed", code)
+	}
+	bc.pods[name] = pod
+	if code, _ := launchOther("late"); code == 202 {
+		t.Fatal("live late worker did not block admission")
+	}
+	f.h.SyncSandboxBuilds(t.Context())
+	if bc.pods[name] != nil {
+		t.Error("late worker was not stopped")
+		delete(bc.pods, name)
+	}
+	if code, body := launchOther("next"); code != 202 {
+		t.Fatalf("another project could not use the slot: %d %s", code, body)
 	}
 }
 
@@ -515,15 +738,7 @@ func TestManagedRunLateWorkerReleasesSlot(t *testing.T) {
 	if code, body := f.e2b(a, "POST", launch, recipe); code < 400 || cluster.pending == nil || len(bc.pods) != 0 {
 		t.Fatalf("expected create timeout: %d %s", code, body)
 	}
-	var doc pgdoc.M
-	templates := f.db.C("sandbox_templates")
-	if ok, err := templates.Get(t.Context(), id, &doc); err != nil || !ok {
-		t.Fatalf("load build: %v", err)
-	}
-	doc["builds"].([]any)[0].(map[string]any)["launchStartedAt"] = time.Now().Add(-2 * sandbox.BuildTimeout)
-	if ok, err := templates.Replace(t.Context(), id, doc); err != nil || !ok {
-		t.Fatalf("age build: %v", err)
-	}
+	ageBuild(t, f, id, 2*sandbox.BuildTimeout)
 	f.h.SyncSandboxBuilds(t.Context())
 	if got := loadBuildPinDoc(t, f, id).Builds[0].Registry.State; got != "pre_dispatch_failed" {
 		t.Fatalf("expected first reconcile to fence and settle build: %q", got)
@@ -534,6 +749,8 @@ func TestManagedRunLateWorkerReleasesSlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	cluster.late = false
+	// The reconcile may itself have been away for longer than a day.
+	ageBuild(t, f, id, 25*time.Hour)
 	f.h.SyncSandboxBuilds(t.Context())
 	f.h.SyncSandboxBuilds(t.Context())
 	id, attempt = requestBuild(t, f, b, "next")

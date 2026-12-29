@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
@@ -141,14 +142,14 @@ func TestSandboxImportPairReadiness(t *testing.T) {
 		}
 		return &externalservice.ExternalService{ID: id, Status: str(provider, "status"), Config: provider["config"].(map[string]any)}, nil
 	}
-	err := x.publishSandboxImportPair(t.Context(), ids, reg, sb)
+	err := x.publishSandboxImportPair(t.Context(), ids, reg, sb, false)
 	_, after, _ := e.state.snapshot()
 	if err == nil || !strings.Contains(err.Error(), "registry provider is disabled") || after.importStatus().Ready ||
 		str(row, "status") != "DISABLED" || str(row, "config", "registry", "templateSandboxId") != ids.Sandbox {
 		t.Fatalf("disabled registry should retain the binding without readiness: %+v, %v", row, err)
 	}
 	row["status"] = "PUBLIC"
-	if err := x.publishSandboxImportPair(t.Context(), ids, reg, sb); err != nil {
+	if err := x.publishSandboxImportPair(t.Context(), ids, reg, sb, false); err != nil {
 		t.Fatal(err)
 	}
 	_, after, _ = e.state.snapshot()
@@ -182,7 +183,7 @@ func TestSandboxImportPairReadiness(t *testing.T) {
 		if check := after.sandboxImportCheck(t.Context(), nil, e.r.Provider); check.Status != CheckWarn || !strings.Contains(check.Message, tc.want) {
 			t.Errorf("%s changed after Apply: %+v", tc.key, check)
 		}
-		err := x.publishSandboxImportPair(t.Context(), ids, reg, sb)
+		err := x.publishSandboxImportPair(t.Context(), ids, reg, sb, false)
 		_, blocked, _ := e.state.snapshot()
 		if err == nil || !strings.Contains(err.Error(), tc.want) || blocked.importStatus().Ready || !reflect.DeepEqual(tc.fields[tc.key], tc.value) {
 			t.Fatalf("Apply ignored or changed %s: %v", tc.key, err)
@@ -268,17 +269,119 @@ func TestSandboxImportProbeRequiresPinnedWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := x.probeSandboxImport(t.Context(), client, cfg); err == nil {
+	if err := x.probeSandboxImport(t.Context(), client, cfg, false); err == nil {
 		t.Fatal("probe passed before it ran")
 	}
-	if err := x.probeSandboxImport(t.Context(), client, cfg); err == nil {
+	if err := x.probeSandboxImport(t.Context(), client, cfg, false); err == nil {
 		t.Fatal("a passing registry challenge hid the worker pull failure")
 	}
 	mu.Lock()
 	pulled = true
 	mu.Unlock()
-	if err := x.probeSandboxImport(t.Context(), client, cfg); err != nil {
+	if err := x.probeSandboxImport(t.Context(), client, cfg, false); err != nil {
 		t.Fatalf("worker execution and registry challenge should pass: %v", err)
+	}
+}
+
+func TestSandboxImportsReadyWhileRunWaitsForCapacity(t *testing.T) {
+	bom, err := Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	registryAnswers(t, time.Now().AddDate(0, 1, 0), nil)
+	const address = "192.0.2.4"
+	worker := bom.Images.SandboxImport
+	var ca []byte
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/portal:6443")
+		switch path {
+		case seedNS + sandboxNamespace + "/secrets/" + sandboxPortalToken, seedNS + sandboxNamespace + "/secrets/" + sandboxFirewallToken:
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string][]byte{"ca.crt": ca, "token": []byte("fixture-only")}})
+		case "/api/v1/nodes":
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{map[string]any{
+				"metadata": map[string]any{"name": "worker", "labels": sandbox.BuildNodeSelector()},
+				"status": map[string]any{"allocatable": map[string]any{"cpu": "500m", "memory": "1Gi", "ephemeral-storage": "20Gi"},
+					"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}},
+			}}})
+		case "/api/v1/pods":
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		case "/apis/cilium.io/v2/namespaces/" + sandbox.BuildNamespace + "/ciliumnetworkpolicies/build-egress":
+			_, _ = w.Write([]byte(`{"specs":[{"egress":[{"toCIDR":["` + address + `/32"],"toPorts":[{"ports":[{"port":"443","protocol":"TCP"}]}]}]}]}`))
+		case seedNS + sandbox.PrepullNamespace + "/secrets/sandbox-import-worker":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string][]byte{"image": []byte(worker)}})
+		case seedNS + sandbox.BuildNamespace + "/pods":
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		case seedNS + sandbox.BuildNamespace + "/pods/import-check-pr-1":
+			_, _ = w.Write([]byte(`{"spec":{"containers":[{"name":"worker","image":"` + worker + `"}]},"status":{"phase":"Failed","containerStatuses":[{"name":"check","state":{"terminated":{"exitCode":0}}},{"name":"worker","state":{"terminated":{"exitCode":1,"message":"expected project, immutable source, destination and operator policy"}}}]}}`))
+		default:
+			t.Errorf("unexpected API request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	ca = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	cfg, err := kamajik8s.BuildKubeconfig("fixture", srv.URL, ca, "fixture-only")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wl, err := kamajik8s.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := newEnv(t, RunApply)
+	ids := &ProviderIDs{Registry: "svc-registry", Sandbox: "svc-sandbox"}
+	on := true
+	e.mutate(func(_ *Run, in *Installation, sec *Secrets) {
+		in.Spec.Clusters[0].Endpoint = strings.TrimPrefix(srv.URL, "https://") + "/portal"
+		in.Spec.Sandbox, in.Spec.Registry = sharedSandbox(), withRegistry()
+		in.Spec.Registry.Address = address
+		in.Spec.Sandbox.Templates = &SandboxTemplateSpec{Imports: &SandboxTemplateSwitch{Enabled: &on}, Builds: &SandboxTemplateSwitch{Enabled: &on}}
+		in.Status.Sandbox, in.Status.Registry, in.Status.Providers = &SandboxStatus{}, &RegistryStatus{}, ids
+		sec.Registry = &RegistrySecrets{}
+	})
+	run, in, sec := e.state.snapshot()
+	es, err := e.r.Provider(t.Context(), in.ServiceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	providers := map[string]*externalservice.ExternalService{}
+	e.r.Provider = func(_ context.Context, id string) (*externalservice.ExternalService, error) {
+		return providers[id], nil
+	}
+	e.r.Register = func(_ context.Context, body map[string]any) (string, error) {
+		id := "svc-" + str(body, "config", "provider")
+		providers[id] = &externalservice.ExternalService{ID: id, Status: "PUBLIC", Config: body["config"].(map[string]any)}
+		return id, nil
+	}
+	x := &acq{r: e.r, j: e.job, lost: func() bool { return false }, runID: run.ID, run: run, in: in, sec: sec, es: es, full: bom.BOM}
+	if check := in.sandboxImportCheck(t.Context(), wl, e.r.Provider); check.Status != CheckWarn {
+		t.Errorf("preflight blocked digest imports: %+v", check)
+	}
+	for pass := range 2 {
+		if err := x.prepareSandboxImports(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if pass > 0 && !x.in.importStatus().Ready {
+			t.Error("preparing a later pass closed imports")
+		}
+		err := x.registerSandboxImports(t.Context(), wl)
+		if err == nil || !strings.Contains(err.Error(), "Sandbox build capacity:") {
+			t.Fatalf("expected RUN capacity wait, got %v", err)
+		}
+		if st := x.in.importStatus(); !st.Ready || st.BuildsReady {
+			t.Errorf("pass %d: want only imports ready, got %+v", pass+1, st)
+		}
+	}
+	x.in.Spec.Sandbox.Templates.Imports = nil
+	if check := x.in.sandboxImportCheck(t.Context(), wl, e.r.Provider); check.Status != CheckFail {
+		t.Errorf("RUN-only preflight should still fail: %+v", check)
+	}
+	e.r.Register = func(context.Context, map[string]any) (string, error) {
+		t.Fatal("RUN-only registration published without capacity")
+		return "", nil
+	}
+	if err := x.registerSandboxImports(t.Context(), wl); err == nil || !strings.Contains(err.Error(), "Sandbox build capacity:") {
+		t.Fatalf("RUN-only registration should still wait: %v", err)
 	}
 }
 

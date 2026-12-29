@@ -79,6 +79,7 @@ type templateBuild struct {
 	Diagnostics     *buildDiagnostics      `json:"diagnostics,omitempty"`
 	LaunchStartedAt *time.Time             `json:"launchStartedAt,omitempty"`
 	CancelRequested bool                   `json:"cancelRequested,omitempty"`
+	WorkerGone      bool                   `json:"workerGone,omitempty"` // no worker can run any more; no proof about image pins
 	BuildID         string                 `json:"buildID"`
 	Status          string                 `json:"status"`
 	From            string                 `json:"from,omitempty"`
@@ -988,7 +989,7 @@ func (h *Handler) e2bTemplateBuild(w http.ResponseWriter, r *http.Request) {
 		if e := pinStore.CancelUnusedDispatch(dctx, buildProof, bl.Registry.Operation); e == nil {
 			h.failBuildBeforeDispatch(dctx, pinStore, t, bl, bl.Registry, err)
 		} else if !cfg.Import.Managed {
-			h.markBuildPinUnknown(dctx, pinStore, t, bl, bl.Registry)
+			h.markBuildPinUnknown(dctx, pinStore, t, bl, bl.Registry, false)
 		}
 	}
 
@@ -1007,7 +1008,7 @@ func (h *Handler) e2bTemplateBuild(w http.ResponseWriter, r *http.Request) {
 			if cfg.Import.Managed {
 				h.recordBuildCancellation(ctx, t, bl)
 			} else {
-				h.markBuildPinUnknown(context.WithoutCancel(ctx), pinStore, t, bl, bl.Registry)
+				h.markBuildPinUnknown(context.WithoutCancel(ctx), pinStore, t, bl, bl.Registry, false)
 			}
 			e2bFail(w, e)
 			return

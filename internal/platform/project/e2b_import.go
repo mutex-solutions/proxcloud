@@ -428,9 +428,7 @@ func (h *Handler) workerAdmission(ctx context.Context, c *e2bCaller, excludeBuil
 	}
 	for _, t := range all {
 		for _, b := range t.Builds {
-			// A RUN candidate without a launch reservation has not taken a
-			// slot. Two simultaneous candidates must not reject each other.
-			if managed && b.Registry != nil && b.LaunchStartedAt == nil && (b.Registry.State == buildPreparing || b.Registry.State == buildPinned) {
+			if managed && !holdsWorkerSlot(&b) {
 				continue
 			}
 			if buildPinActive(b) || b.CancelRequested && !buildTerminal(&b) || b.Status == sandbox.BuildBuilding || b.Status == sandbox.BuildWaiting && b.Import != nil {
@@ -445,10 +443,29 @@ func (h *Handler) workerAdmission(ctx context.Context, c *e2bCaller, excludeBuil
 	return nil
 }
 
+// holdsWorkerSlot is false once the attempt cannot have a worker. Its image pins
+// can outlive the slot, and a live late pod still counts on its own.
+func holdsWorkerSlot(b *templateBuild) bool {
+	if b.WorkerGone {
+		return false
+	}
+	switch {
+	case b.Import != nil && b.Import.Registry != nil:
+		// An import takes the slot with its record. UNKNOWN before the launch was saved can never dispatch.
+		state := b.Import.Registry.State
+		return state != buildTerminalObserved && (state != buildPinUnknown || b.LaunchStartedAt != nil)
+	case b.Registry != nil:
+		// A RUN candidate takes it with its launch reservation. Two simultaneous candidates must not reject each other.
+		return b.Registry.State != buildTerminalObserved && b.LaunchStartedAt != nil
+	}
+	return true
+}
+
 var errImportConflict = errors.New("import alias conflict")
 var errManagedImportClosed = errors.New("Imports are off or not ready for this project. The operator must apply the import setting, and both services must be attached in this location.")
 
 func (h *Handler) syncImport(ctx context.Context, c *e2bCaller, t *sandboxTemplateDoc, b *templateBuild) []string {
+	h.settleImportWorker(ctx, c, t, b)
 	op := b.Import.Registry
 	if op != nil && op.State == buildPinFailed && op.SourceHold != nil {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), buildCompensationTimeout)
@@ -464,7 +481,7 @@ func (h *Handler) syncImport(ctx context.Context, c *e2bCaller, t *sandboxTempla
 	if op.State == buildPreparing || op.State == buildPinned {
 		if op.RegistryID != "" && b.CreatedAt != nil && time.Since(*b.CreatedAt) > sandbox.BuildTimeout+5*time.Minute {
 			if store, err := h.buildPinStore(c.ss.Config()); err == nil && store != nil {
-				h.markImportUnknown(ctx, store, t, b)
+				h.markImportUnknown(ctx, store, t, b, false)
 			}
 		}
 		return b.Logs
@@ -479,7 +496,7 @@ func (h *Handler) syncImport(ctx context.Context, c *e2bCaller, t *sandboxTempla
 			// A timeout or absent worker is ambiguous, never known no-effect.
 			if b.CreatedAt != nil && time.Since(*b.CreatedAt) > sandbox.BuildTimeout+5*time.Minute {
 				if store, err := h.buildPinStore(c.ss.Config()); err == nil && store != nil {
-					h.markImportUnknown(ctx, store, t, b)
+					h.markImportUnknown(ctx, store, t, b, false)
 				}
 			}
 			return b.Logs

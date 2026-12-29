@@ -130,8 +130,12 @@ func (x *acq) prepareSandboxImports(ctx context.Context) error {
 		}
 	}
 	next := SandboxImportStatus{Worker: x.full.Images.SandboxImport, Address: x.in.Spec.Registry.Address}
-	if st := x.in.importStatus(); st != nil && *st == next {
-		return nil
+	if st := x.in.importStatus(); st != nil {
+		// Keep proven import admission while Apply checks RUN capacity again.
+		next.Ready = st.Ready && x.in.Spec.SandboxImports() && st.Worker == next.Worker && st.Address == next.Address
+		if *st == next {
+			return nil
+		}
 	}
 	return x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Sandbox.Imports = &next })
 }
@@ -139,13 +143,13 @@ func (x *acq) prepareSandboxImports(ctx context.Context) error {
 // Use the portal identity for the probe, not the workload admin. One gVisor
 // pod proves the worker can run and the registry answers on the same fenced
 // node. A fresh run uses fresh evidence.
-func (x *acq) probeSandboxImport(ctx context.Context, wl *kamajik8s.Client, portal string) error {
+func (x *acq) probeSandboxImport(ctx context.Context, wl *kamajik8s.Client, portal string, buildsReady bool) error {
 	st := x.in.importStatus()
 	policy, err := wl.GetCR(ctx, "cilium.io", "v2", "ciliumnetworkpolicies", sandbox.BuildNamespace, "build-egress")
 	if err != nil || !importRegistryEgress(policy, st.Address) {
 		return fmt.Errorf("the sandbox build egress policy does not open the registry IPv4 address on TCP 443")
 	}
-	if x.in.Spec.SandboxBuilds() && !sandbox.BuildEgressReady(policy, x.in.Spec.Network.Prefix, st.Address) {
+	if buildsReady && !sandbox.BuildEgressReady(policy, x.in.Spec.Network.Prefix, st.Address) {
 		return fmt.Errorf("the sandbox build egress policy does not exclude the platform networks")
 	}
 	api, err := kamajik8s.New(portal)
@@ -267,10 +271,17 @@ func (x *acq) registerSandboxImports(ctx context.Context, wl *kamajik8s.Client) 
 	if err != nil {
 		return err
 	}
+	var buildWait error
 	if x.in.Spec.SandboxBuilds() {
 		if err := checkBuildCapacity(ctx, wl); err != nil {
-			return waiting(CodeComponentUnhealthy, "Sandbox build capacity: %s", clip(err.Error()))
+			buildWait = waiting(CodeComponentUnhealthy, "Sandbox build capacity: %s", clip(err.Error()))
+			if !x.in.Spec.SandboxImports() {
+				return buildWait
+			}
 		}
+	}
+	buildsReady := x.in.Spec.SandboxBuilds() && buildWait == nil
+	if buildsReady {
 		// A separate quota leaves the pinned chart's objects under Helm ownership.
 		quota := object("v1", "ResourceQuota", sandbox.BuildNamespace, "template-disk")
 		quota["spec"] = map[string]any{"hard": map[string]any{"requests.ephemeral-storage": "10Gi", "limits.ephemeral-storage": "10Gi"}}
@@ -278,7 +289,7 @@ func (x *acq) registerSandboxImports(ctx context.Context, wl *kamajik8s.Client) 
 			return err
 		}
 	}
-	if err := x.probeSandboxImport(ctx, wl, portal); err != nil {
+	if err := x.probeSandboxImport(ctx, wl, portal, buildsReady); err != nil {
 		return waiting(CodeComponentUnhealthy, "Sandbox %s readiness: %s", x.in.Spec.sandboxTemplateText("import", "template"), clip(err.Error()))
 	}
 	sb, err := SandboxProviderBody(x.renderInput(), x.in.ServiceID, portal)
@@ -289,8 +300,11 @@ func (x *acq) registerSandboxImports(ctx context.Context, wl *kamajik8s.Client) 
 	cfg["templateRegistry"], cfg["templateRegistryId"], cfg["importWorkerImage"] = x.in.Spec.Registry.Host+"/t", ids.Registry, st.Worker
 	reg := RegistryProviderBody(x.renderInput(), x.sec.Registry, x.in.Status.Registry.Sandboxes && x.in.Spec.functions() != nil)
 	reg["config"].(map[string]any)["registry"].(map[string]any)["templateSandboxId"] = ids.Sandbox
-	if err := x.publishSandboxImportPair(ctx, ids, reg, sb); err != nil {
+	if err := x.publishSandboxImportPair(ctx, ids, reg, sb, buildsReady); err != nil {
 		return err
+	}
+	if buildWait != nil {
+		return buildWait // keep the live probe result for the next pass of this run
 	}
 	if api, err := kamajik8s.New(portal); err == nil {
 		name := "import-check-" + x.run.ID
@@ -304,7 +318,7 @@ func (x *acq) registerSandboxImports(ctx context.Context, wl *kamajik8s.Client) 
 	return x.note(ctx, StageItem{ID: "sandbox-imports", State: "done", Message: actions + " are ready for projects with both providers attached."})
 }
 
-func (x *acq) publishSandboxImportPair(ctx context.Context, ids *ProviderIDs, reg, sb map[string]any) error {
+func (x *acq) publishSandboxImportPair(ctx context.Context, ids *ProviderIDs, reg, sb map[string]any, buildsReady bool) error {
 	for _, pair := range []struct {
 		id   string
 		body map[string]any
@@ -324,7 +338,7 @@ func (x *acq) publishSandboxImportPair(ctx context.Context, ids *ProviderIDs, re
 	why := x.in.SandboxImportPairProblem(ctx, x.r.Provider)
 	if err := x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) {
 		in.Status.Sandbox.Imports.Ready = why == "" && in.Spec.SandboxImports()
-		in.Status.Sandbox.Imports.BuildsReady = why == "" && in.Spec.SandboxBuilds()
+		in.Status.Sandbox.Imports.BuildsReady = why == "" && buildsReady && in.Spec.SandboxBuilds()
 	}); err != nil {
 		return err
 	}
@@ -403,7 +417,12 @@ func (in *Installation) sandboxImportCheck(ctx context.Context, wl *kamajik8s.Cl
 	}
 	if in.Spec.SandboxBuilds() {
 		if err := checkBuildCapacity(ctx, wl); err != nil {
-			row.Status, row.Message = CheckFail, "RUN builds need a secured sandbox node with 1 free CPU, 2 GiB memory and 10 GiB disk."
+			row.Message = "RUN builds need a secured sandbox node with 1 free CPU, 2 GiB memory and 10 GiB disk."
+			if in.Spec.SandboxImports() {
+				row.Message += " Apply can still prepare digest imports."
+			} else {
+				row.Status = CheckFail
+			}
 			return row
 		}
 	}
