@@ -10,6 +10,7 @@
     vm_cfg: "{{ pc.mgmt.vm }}"
     vm_nodes: "{{ vm_cfg.nodes or pc_nodes }}"
     server_indexes: "{{ range(vm_cfg.servers) | list }}"
+    vm_node: "{{ pc_mgmt_existing.get(vm_cfg.vmid_base + item, vm_nodes[item % (vm_nodes | length)]) }}"
   tasks:
     - name: Skip unless the placement is pve-vm
       ansible.builtin.meta: end_play
@@ -21,12 +22,24 @@
         that:
           - vm_cfg.ips | length == vm_cfg.servers
           - vm_cfg.gateway | length > 0
-          - vm_cfg.servers == 1 or vm_nodes | length >= 3
-        fail_msg: mgmt.vm needs one CIDR per server in ips, a gateway, and three Proxmox nodes for three servers (etcd members on different nodes).
-    - name: Ensure a base template per node
+          - vm_nodes | length > 0
+        fail_msg: mgmt.vm needs one CIDR per server in ips, a gateway, and at least one Proxmox node.
+    - ansible.builtin.include_tasks: tasks/read-mgmt-vms.yml
+    - name: Require live placement before creating any VM
+      ansible.builtin.assert:
+        that: pc_mgmt_resources.status | default(0) == 200
+        fail_msg: Cannot read the cluster VM list; refusing to guess where the management VMs are.
+    - name: Refuse a VM ID that another guest has
+      ansible.builtin.assert:
+        that: pc_mgmt_foreign | length == 0
+        fail_msg: >-
+          VM ID {{ pc_mgmt_foreign | join(', ') }} is taken by a guest outside the pool {{ pc.pve.system_pool }}, so it is not a management VM
+          of this installer. Nothing was changed. Choose another mgmt.vm.vmid_base, or put the VM back into that pool if it is one.
+    - name: Ensure a base template for each new VM
+      when: vm_cfg.vmid_base + item not in pc_mgmt_existing
       ansible.builtin.command:
         argv: >-
-          {{ ['python3', pc_repo_root ~ '/images/build.py', 'base', '--os', vm_cfg.os, '--node', vm_nodes[item],
+          {{ ['python3', pc_repo_root ~ '/images/build.py', 'base', '--os', vm_cfg.os, '--node', vm_node,
               '--storage', vm_cfg.storage or pc_default_storage, '--import-storage', pc_import_storage,
               '--bridge', vm_cfg.bridge, '--vlan', vm_cfg.vlan | string] }}
       environment:
@@ -36,14 +49,16 @@
       changed_when: false
       register: pc_bases
       loop: "{{ server_indexes }}"
-    - name: Create the VM
+    - name: Create or start the VM
+      when: vm_node in pc_nodes
       ansible.builtin.include_tasks: tasks/clone-vm.yml
       vars:
         vm:
           vmid: "{{ vm_cfg.vmid_base + item }}"
           name: "pc-mgmt-{{ item + 1 }}"
-          node: "{{ vm_nodes[item] }}"
-          source_vmid: "{{ pc_bases.results[item].stdout | trim }}"
+          node: "{{ vm_node }}"
+          exists: "{{ vm_cfg.vmid_base + item in pc_mgmt_existing }}"
+          source_vmid: "{{ pc_bases.results[item].stdout | default('') | trim }}"
           storage: "{{ vm_cfg.storage or pc_default_storage }}"
           cores: "{{ vm_cfg.cores }}"
           memory: "{{ vm_cfg.memory }}"
@@ -58,6 +73,7 @@
           tags: proxcloud;proxcloud-mgmt
       loop: "{{ server_indexes }}"
     - name: Add the VMs to the mgmt group
+      when: not groups['mgmt'] | default([])
       ansible.builtin.include_tasks: tasks/mgmt-hosts.yml
 
 - name: Wait for the mgmt VMs
@@ -65,7 +81,11 @@
   gather_facts: false
   tasks:
     - name: Wait for ssh and cloud-init
-      when: pc.mgmt.placement == 'pve-vm'
+      when: >-
+        pc.mgmt.placement == 'pve-vm' and
+        (ansible_host | default(inventory_hostname)) in (pc.mgmt.vm.ips | map('split', '/') | map('first') | list) and
+        pc.mgmt.vm.vmid_base + (pc.mgmt.vm.ips | map('split', '/') | map('first') | list).index(ansible_host | default(inventory_hostname))
+        not in hostvars.localhost.pc_mgmt_existing
       block:
         - name: Wait for ssh
           ansible.builtin.wait_for_connection: {timeout: 300}
@@ -73,3 +93,5 @@
           ansible.builtin.command: cloud-init status --wait
           changed_when: false
           failed_when: false
+
+- import_playbook: mgmt-probe.yml

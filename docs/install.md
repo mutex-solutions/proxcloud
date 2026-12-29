@@ -51,8 +51,8 @@ installer's split path end to end; dated lab reports below remain historical.
 | 05 | `05-storage.yml` | With a NAS: creates `nas-templates`, `nas-capacity`, `nas-backup` over NFS. |
 | 10 | `10-pve-identity.yml` | Roles, users, privilege-separated tokens, ACLs and pools. `mode: split`: also the rows on each PCI mapping of [GPUs for Kubernetes nodes](proxmox-permissions.md#gpus-for-kubernetes-nodes) (from v0.19.0), so run `make upgrade` or `make services` after you made one. |
 | 25 | `25-mgmt-vms.yml` | `placement: pve-vm` only: the management VMs. |
-| 20 | `20-templates.yml` | OS templates through [images/build.py](../images/README.md), from the first management host. |
-| 30 | `30-mgmt-cluster.yml` | k3s, always with `--cluster-init`. |
+| 20 | `20-templates.yml` | OS templates through [images/build.py](../images/README.md), from the selected management host. |
+| 30 | `30-mgmt-cluster.yml` | k3s with embedded etcd: started once, on a site known to be fresh. A new server joins one that answers; a new version or setting goes through the servers one at a time ([rules](#placement-of-the-management-cluster)). |
 | 35 | `35-local-images.yml` | `images.build`: builds images and chart from this checkout, into a registry on the management cluster. A tag already there is not rebuilt. The consoles show the release when the checkout is at its tag with no local change to the image sources, else `X.Y.Z-dev+<commit>`. |
 | 40 | `40-mgmt-platform.yml` | Read-only existing-site migration gate, then ArgoCD and Applications: cert-manager, CloudNativePG, ProxCloud (API, consoles, Keycloak, PostgreSQL durable jobs). No new RabbitMQ. Scheduler/debug off unless explicitly enabled; workers always finish queued work. |
 | 45 | `45-object-store.yml` | The object store, see below. |
@@ -177,7 +177,7 @@ server at a time.
   The pods that keep the templates' images on the nodes are replaced too, for pause 3.10.2. A site without that address has neither.
 
 **Packer 1.16.3 and Helm v3.22.2** (`packer`, `helm`) are for a new installation. A management host that has these programs keeps them: no
-stage replaces `/usr/local/bin/packer` or `/usr/local/bin/helm`. To get the pinned one, delete the file on the first management host. The next
+stage replaces `/usr/local/bin/packer` or `/usr/local/bin/helm`. To get the pinned one, delete the file on the selected management host. The next
 `make templates` installs Packer again, and stage 35 (`images.build`) or stage 50 (split mode) installs Helm.
 
 When one of them or `clusterctl` (split mode, stage 50, the same folder) does not start, delete it as well: before this release a download that broke
@@ -345,10 +345,18 @@ proxcloud:
     vm: {servers: 1, ips: [192.0.2.30/24], gateway: 192.0.2.1}
 ```
 
-The group `mgmt` of the inventory stays empty: every `make` command that works on the VMs takes them from `mgmt.vm.ips`. When you run one playbook by hand, name
-`playbooks/mgmt-hosts.yml` before it. Without that Ansible finds no host, and most stages then do nothing and end without an error.
+Leave the inventory group `mgmt` empty for `pve-vm`: the installer fills it from `mgmt.vm.ips`. When running a management playbook directly, put
+`playbooks/mgmt-hosts.yml` and `playbooks/mgmt-probe.yml` before it to discover and select a server. The VMs go into pool `proxcloud-system`, which the platform token cannot touch. Stage 25 finds them by VM ID, pool and name on whichever node they run, and stops without a change when another guest has one of the IDs.
 
-The VMs go into pool `proxcloud-system`, which the platform token cannot touch. Three servers need three Proxmox nodes (etcd members on different nodes).
+The installer prefers the first healthy k3s API in inventory order and skips unavailable hosts and existing members whose API is not ready. It bootstraps embedded etcd only when every listed server is known empty and there is no record of an existing cluster in `generated/`. Otherwise an empty server must join a healthy member. If none answers, restore the existing cluster before retrying. This selection does not move portal URLs or the non-HA CSI gateway address, which still name the first configured server by default.
+
+`mgmt.ha` defaults to `"off"`; `"on"` is not available yet. Preflight warns rather than blocking a non-HA site if it cannot verify the following:
+
+- Three management VMs on separate Proxmox nodes. Preflight looks up existing VMs and their disks in Proxmox on each run, because placement can change. If two or more VMs use the same shared store, set `mgmt.vm.storage_redundant: true` only if that store can tolerate a storage machine failing. Different storage IDs do not prove that the backends are independent.
+- For `placement: ssh`, three separate physical machines with independent or redundant disk storage. Set `mgmt.failure_domains_confirmed: true` only after verifying both.
+- No more than 250 ms of clock skew between management servers. Use synchronized clocks. An SSH round trip too long to verify the bound is reported separately from measured skew.
+
+Stage 30 writes `/etc/rancher/k3s/config.yaml.d/90-proxcloud.yaml`. Keep installer-managed options in `mgmt.k3s_extra_args` as long flags, for example `--kubelet-arg=node-status-update-frequency=4s`. Stage 30 moves equivalent legacy flags out of the systemd unit without restarting solely for the migration. A changed option or k3s version restarts one server at a time and waits for its local API before continuing. With more than one etcd member, a server restarts only while the others keep the quorum: with one of three down, the run warns, leaves the other two on their running version and settings, and goes on. Bring the server back, or `kubectl delete node` one that is gone for good, and run it again. Do not set conflicting settings in other k3s config files or systemd drop-ins.
 
 ### Storage classes
 
@@ -550,7 +558,7 @@ that reads its own images and the built-in ones only ([managed-sandbox.md §6](m
 3. `make install`, or stages 55 (both), 56 and 60 on an installed site. Stage 55 (registry) runs Zot in
    `sandbox.registry.namespace` with a CA of its own, writes `generated/sandbox-registry-{admin,gc,pull-nodes,key}`
    (the accounts and the key project passwords derive from), copies each pinned image and the release's
-   `proxcloud-sandbox-proxy` in (skopeo on the first mgmt host; `images.pull_secret` if ghcr needs a login) and
+   `proxcloud-sandbox-proxy` in (skopeo on the selected management host; `images.pull_secret` if ghcr needs a login) and
    applies `deploy/sandbox-cluster/registry.yaml`, the prepull and the build namespace `sbx-build`
    (`templates/sandbox-builds.yml.j2`: its egress policy, the registry CA, the portal's and the sync's rights there)
    on the sandbox cluster. Stage 56 runs sandbox-proxy from the copy. Stage 60 gives the Proxmox provider

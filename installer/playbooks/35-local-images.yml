@@ -2,7 +2,7 @@
 # push them to a registry on the mgmt cluster. Stage 40 then runs exactly as with ghcr: same Application,
 # only other URLs. A tag already in the registry is not rebuilt.
 - name: Run a registry on the mgmt cluster
-  hosts: mgmt[0]
+  hosts: "{{ hostvars.localhost.pc_mgmt_target | default('mgmt:&!mgmt', true) }}"
   gather_facts: false
   become: true
   vars:
@@ -38,7 +38,7 @@
   connection: local
   gather_facts: false
   vars:
-    pushed: "{{ hostvars[groups['mgmt'][0]].pc_pushed.status | default(404) == 200 }}"
+    pushed: "{{ hostvars[hostvars.localhost.pc_mgmt_target].pc_pushed.status | default(404) == 200 }}"
     work: "{{ pc_gen }}/build"
     builds:
       - {name: proxcloud-api, context: ".", args: ["-f", "deploy/Dockerfile", "--build-arg", "REVISION={{ pc_build_revision }}"]}
@@ -74,7 +74,7 @@
       changed_when: true
 
 - name: Push to the mgmt cluster
-  hosts: mgmt[0]
+  hosts: "{{ hostvars.localhost.pc_mgmt_target | default('mgmt:&!mgmt', true) }}"
   gather_facts: false
   become: true
   vars:

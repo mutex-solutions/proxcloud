@@ -8,6 +8,12 @@
     status_code: [200, 404, 500]
   register: pc_vm_state
 
+- name: Refuse to clone if a known VM moved or cannot be read
+  when: vm.exists | default(false)
+  ansible.builtin.assert:
+    that: pc_vm_state.status == 200
+    fail_msg: "VM {{ vm.vmid }} could not be read on {{ vm.node }}. Check whether it moved and run again."
+
 - name: Clone the template
   when: pc_vm_state.status != 200
   block:
@@ -31,6 +37,12 @@
 - name: Read the VM configuration
   ansible.builtin.uri: {url: "{{ pc_api }}/nodes/{{ vm.node }}/qemu/{{ vm.vmid }}/config"}
   register: pc_vm_config
+
+- name: Refuse a known VM ID that another VM has
+  when: vm.exists | default(false)
+  ansible.builtin.assert:
+    that: pc_vm_config.json.data.name | default('') == vm.name
+    fail_msg: "VM {{ vm.vmid }} on {{ vm.node }} is named {{ pc_vm_config.json.data.name | default('nothing') }}, not {{ vm.name }}. It was not changed: rename it if it is that VM, else choose another VM ID."
 
 - name: Configure the VM
   when: pc_vm_config.json.data.ciuser is not defined

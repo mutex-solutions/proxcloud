@@ -21,7 +21,7 @@
         pc_sbx_images: "{{ pc_sandbox_pins | pc_sandbox_images(pc_sandbox_registry_host) }}"
 
 - name: Build the sandbox registry
-  hosts: mgmt[0]
+  hosts: "{{ hostvars.localhost.pc_mgmt_target | default('mgmt:&!mgmt', true) }}"
   become: true
   gather_facts: false
   vars:

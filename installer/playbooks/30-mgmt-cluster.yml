@@ -1,14 +1,51 @@
-# Stage 30: k3s. Always --cluster-init, so one server grows to three by joining, with no datastore move.
+# Stage 30: one server starts embedded etcd; any new servers join that same cluster.
 - name: Install k3s
   hosts: mgmt
   become: true
   gather_facts: false
   serial: 1
+  any_errors_fatal: true
   vars:
-    first: "{{ groups['mgmt'][0] }}"
-    args_base: "--cluster-init --write-kubeconfig-mode 600 --tls-san {{ ansible_host }} {{ pc.mgmt.k3s_extra_args }}"
-    args_join: "--server https://{{ hostvars[first].ansible_host }}:6443 --token {{ hostvars[first].pc_k3s_token | default('') }} --write-kubeconfig-mode 600 --tls-san {{ ansible_host }} {{ pc.mgmt.k3s_extra_args }}"
+    lh: "{{ hostvars.localhost }}"
+    pc_k3s_seed: "{{ lh.pc_mgmt_target }}"
+    pc_k3s_state: "{{ lh.pc_mgmt_answers[inventory_hostname].state }}"
+    pc_k3s_bootstrap: "{{ not lh.pc_mgmt_ready and inventory_hostname == pc_k3s_seed }}"
+    pc_k3s_join: "{{ pc_k3s_state == 'fresh' and not pc_k3s_bootstrap }}"
+    pc_k3s_install_due: "{{ not pc_k3s_unit.stat.exists or pc_ver.k3s not in pc_k3s_have.stdout | default('') }}"
+  pre_tasks:
+    - name: Require an answering server and explicit evidence for a new cluster
+      ansible.builtin.assert:
+        that:
+          - pc_k3s_seed | length > 0
+          - pc.mgmt.ha | string | lower in ['off', 'false']
+          - >-
+            lh.pc_mgmt_ready or
+            (lh.pc_mgmt_answers | length == groups['mgmt'] | length and
+             lh.pc_mgmt_answers | dict2items | rejectattr('value.state', 'eq', 'fresh') | length == 0 and
+             (lh.pc_mgmt_bootstrapped | default(false) or
+              ((pc_gen ~ '/mgmt-cluster-initialized') is not file and (pc_gen ~ '/admin-api-key.json') is not file)))
+        fail_msg: >-
+          No healthy management k3s API, not all management servers are known empty, or management HA was requested.
+          Bootstrap is allowed only on a fresh site; bring an existing server back and run again.
+          Management HA (mgmt.ha on) is not available yet.
+        quiet: true
+    - name: Warn that an existing management server is unavailable
+      when: inventory_hostname not in lh.pc_mgmt_answers or pc_k3s_state in ['member', 'configured']
+      ansible.builtin.debug:
+        msg: "WARNING: {{ inventory_hostname }} is unavailable; leaving it untouched in this rollout."
+    - name: Skip unavailable management servers
+      when: inventory_hostname not in lh.pc_mgmt_answers or pc_k3s_state in ['member', 'configured']
+      ansible.builtin.meta: end_host
   tasks:
+    - name: Recheck the embedded datastore on running management members
+      when: pc_k3s_state == 'ready'
+      block:
+        - ansible.builtin.stat: {path: /var/lib/rancher/k3s/server/db/etcd/member}
+          register: pc_k3s_etcd
+        - ansible.builtin.assert:
+            that: pc_k3s_etcd.stat.isdir | default(false)
+            fail_msg: Refusing to change k3s on a running server without its embedded etcd member directory.
+            quiet: true
     - name: Read the installed version
       ansible.builtin.command: k3s --version
       register: pc_k3s_have
@@ -35,11 +72,13 @@
         [ -z "$changed" ] || echo changed
       register: pc_apparmor_stack
       changed_when: "'changed' in pc_apparmor_stack.stdout | default('')"
+    - name: Configure k3s
+      when: not ansible_check_mode
+      ansible.builtin.include_tasks: tasks/k3s-config.yml
+
     - name: Configure the local registry
-      when: pc.images.build
+      when: not ansible_check_mode and pc.images.build
       block:
-        - name: Create the k3s config directory
-          ansible.builtin.file: {path: /etc/rancher/k3s, state: directory, mode: "0755"}
         - name: Mirror the local registry over plain HTTP
           ansible.builtin.copy:
             dest: /etc/rancher/k3s/registries.yaml
@@ -48,8 +87,37 @@
               mirrors:
                 "{{ pc_local_registry }}":
                   endpoint: ["http://{{ pc_local_registry }}"]
+    # Every etcd member counts, also one that no inventory lists any more. Each is asked now: a Node says Ready for a while
+    # after its server died.
+    - name: Check that etcd keeps its quorum while this server restarts
+      when: not ansible_check_mode and pc_k3s_unit.stat.exists and (pc_k3s_install_due or pc_k3s_pending.stat.exists)
+      ansible.builtin.shell: |
+        set -eu
+        members=$(k3s kubectl --request-timeout=10s get nodes -l node-role.kubernetes.io/etcd=true -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.addresses[?(@.type=="InternalIP")].address}{"\n"}{end}')
+        all=0 up=0
+        while read -r name ip _; do
+          all=$((all + 1))
+          if k3s kubectl --server="https://$ip:6443" --request-timeout=10s get --raw /readyz </dev/null >/dev/null 2>&1; then up=$((up + 1)); fi
+        done <<EOF
+        $members
+        EOF
+        echo "$up of $all etcd members are ready"
+        [ "$all" -eq 1 ] || [ $((up - 1)) -gt $((all / 2)) ]
+      register: pc_k3s_quorum
+      changed_when: false
+      failed_when: false
+    - name: Warn that this server keeps its running k3s
+      when: pc_k3s_quorum.rc | default(0) != 0
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: k3s on {{ inventory_hostname }} needs a restart for its new version or settings, and etcd would lose its
+          quorum meanwhile ({{ pc_k3s_quorum.stdout | default('', true) or 'its members cannot be read' }}). It is not restarted.
+          Bring the other management servers back, or remove the Node of one that is gone for good, and run this again.
+    - name: Leave a server that must not restart now
+      when: pc_k3s_quorum.rc | default(0) != 0
+      ansible.builtin.meta: end_host
     - name: Install or upgrade k3s
-      when: pc_ver.k3s not in pc_k3s_have.stdout | default('')
+      when: not ansible_check_mode and pc_k3s_install_due
       # The file is for k3s's containerd: a pulled image is on the disk before it counts as complete, so a power loss leaves
       # none whose files are cut short (images/README.md). It takes effect with the start of k3s that the script does.
       ansible.builtin.shell: |
@@ -62,10 +130,10 @@
         trap 'rm -f "$script"' EXIT
         # Not `curl | sh`: when the download fails sh reads nothing, and that is a success.
         curl -sfL -o "$script" https://get.k3s.io
-        INSTALL_K3S_VERSION={{ pc_ver.k3s | quote }} sh "$script" server {{ args_base if inventory_hostname == first else args_join }}
+        INSTALL_K3S_VERSION={{ pc_ver.k3s | quote }} sh "$script" server
       changed_when: true
       register: pc_k3s_install
-      # A server that joins has the join token in its arguments, and a failed task prints them: the next task speaks instead.
+      # Report the download/start failure in the next task, without dumping the command output.
       no_log: true
       failed_when: false
     - name: Stop when k3s was not installed
@@ -77,32 +145,52 @@
           which is curl's own when https://get.k3s.io did not answer. `journalctl -u k3s` on that server says why a start failed.
           The servers after it are untouched. Run this again when it is repaired.
         quiet: true
+    - name: Reload the converted unit without restarting an unchanged server
+      when: not ansible_check_mode and pc_k3s_install is skipped and pc_k3s_unit_cleaned is changed and not pc_k3s_pending.stat.exists
+      ansible.builtin.systemd_service: {daemon_reload: true}
+    - name: Restart k3s for a pending config change
+      when: not ansible_check_mode and pc_k3s_install is skipped and pc_k3s_pending.stat.exists
+      ansible.builtin.systemd_service: {name: k3s, daemon_reload: true, state: restarted}
+
     # The checks below pass on an old k3s that still runs. This one asks the API server of this machine, before the next
     # server is touched. When it stops here with the new program installed: `systemctl restart k3s`, then run again.
     - name: Wait until this server runs the pinned k3s
       when: not ansible_check_mode  # there nothing was installed and nothing is asked
-      ansible.builtin.command: k3s kubectl get --raw /version
+      ansible.builtin.command: k3s kubectl --request-timeout=10s get --raw /version
       changed_when: false
       register: pc_k3s_runs
       retries: 30
       delay: 10
       until: pc_k3s_runs is succeeded and (pc_k3s_runs.stdout | from_json).gitVersion == pc_ver.k3s
-    - name: Read the join token
-      when: inventory_hostname == first and groups['mgmt'] | length > 1
-      ansible.builtin.slurp: {src: /var/lib/rancher/k3s/server/node-token}
-      register: pc_k3s_token_raw
-      no_log: true
-    - name: Keep the join token
-      when: inventory_hostname == first and groups['mgmt'] | length > 1
-      ansible.builtin.set_fact: {pc_k3s_token: "{{ pc_k3s_token_raw.content | b64decode | trim }}"}
-      no_log: true
-    - name: Wait for the node
-      ansible.builtin.command: k3s kubectl wait --for=condition=Ready node --all --timeout=180s
+    - name: Wait for this server's API to be ready before touching the next server
+      when: not ansible_check_mode
+      ansible.builtin.command: k3s kubectl --request-timeout=10s get --raw /readyz
       changed_when: false
       register: pc_ready
-      retries: 12
+      retries: 30
       delay: 10
       until: pc_ready is succeeded
+    - name: Clear the applied restart request
+      when: not ansible_check_mode
+      ansible.builtin.file: {path: /etc/rancher/k3s/.proxcloud-restart, state: absent}
+    # An etcd member ignores them, so this needs no restart. The next run then finds the file as it would write it.
+    - name: Drop the bootstrap and join settings from the k3s config
+      when: not ansible_check_mode and (pc_k3s_bootstrap or pc_k3s_join)
+      ansible.builtin.lineinfile:
+        path: /etc/rancher/k3s/config.yaml.d/90-proxcloud.yaml
+        regexp: '^(cluster-init|server|token):'
+        state: absent
+      no_log: true
+    - name: Remember that this site has a management cluster
+      when: not ansible_check_mode and inventory_hostname == pc_k3s_seed
+      delegate_to: localhost
+      become: false
+      ansible.builtin.copy: {dest: "{{ pc_gen }}/mgmt-cluster-initialized", content: '', mode: '0600'}
+    - name: Record the successful bootstrap for the remaining batches
+      when: not ansible_check_mode and pc_k3s_bootstrap
+      delegate_to: localhost
+      delegate_facts: true
+      ansible.builtin.set_fact: {pc_mgmt_bootstrapped: true}
     - name: Wait for the bundled ingress
       ansible.builtin.command: k3s kubectl -n kube-system rollout status deploy/traefik --timeout=60s
       changed_when: false
@@ -110,4 +198,4 @@
       retries: 20
       delay: 15
       until: pc_traefik is succeeded
-      when: inventory_hostname == first
+      when: not ansible_check_mode and inventory_hostname == pc_k3s_seed
