@@ -34,8 +34,7 @@ func TestPoolNoticesDeadPrimary(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("needs a route to container addresses: Docker on a Linux host")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
+	ctx := budgetAfterPull(t, "postgres:17-alpine", 5*time.Minute)
 	bg := context.Background() // what a request has: no deadline
 
 	dsn := func(ip string) string {
