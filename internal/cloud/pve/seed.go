@@ -449,6 +449,9 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 			return err
 		}
 	}
+	if err := s.SeedArtifacts.mutation(ctx, artifact, true); err != nil { // still ours after the upload's wait
+		return err
+	}
 	up, err = s.C.SetVMConfig(ctx, node, vmid, map[string]string{slot: artifact.Volume + ",media=cdrom", "digest": cfg.Str("digest")})
 	if err == nil {
 		err = seedTaskID(up, node)

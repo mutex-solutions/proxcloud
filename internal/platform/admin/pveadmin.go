@@ -1021,6 +1021,17 @@ func (h *Handler) proxmoxMigrateServer(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("Proxmox connection failed: "+err.Error()))
 		return
 	}
+	if h.serverRebuilding != nil {
+		busy, err := h.serverRebuilding(r.Context(), es.ID, strconv.Itoa(vmid))
+		if err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+		if busy {
+			httpx.WriteError(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "The server is being rebuilt. Migrate it after the rebuild finishes"))
+			return
+		}
+	}
 	if err := ps.MigrateServer(context.WithoutCancel(r.Context()), vmid, req.Target); err != nil {
 		var ce *pve.ConflictError
 		if errors.As(err, &ce) {

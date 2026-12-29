@@ -68,15 +68,17 @@ func TestBoundOperationsHoldToOneVM(t *testing.T) {
 			return err
 		}, "POST /nodes/pve1/qemu"},
 		"rollback": {func(t *testing.T) *Service {
-			return rebuildCluster(t, `{"name":"current","parent":"s2"},{"name":"s2","snaptime":2}`, false, &[]url.Values{}, &[]string{})
+			return rebuildCluster(t, `{"name":"current","parent":"s2"},{"name":"s2","snaptime":2}`, &[]url.Values{}, &[]string{})
 		}, func(ctx context.Context, s *Service) error {
 			return s.RollbackServerSnapshot(ctx, "p1", "101", "s2", func(string) bool { return false },
 				func(context.Context, VMConfig, VMConfig) error { return nil })
 		}, "POST /nodes/pve1/qemu/101/snapshot/s2/rollback"},
 		"rebuild": {func(t *testing.T) *Service {
-			return rebuildCluster(t, `{"name":"current"}`, false, &[]url.Values{}, &[]string{})
+			f := newRebuildSite(t)
+			f.seed = ""
+			return f.service()
 		}, func(ctx context.Context, s *Service) error {
-			_, err := s.RebuildServer(ctx, RebuildReq{ProjectID: "p1", ServerID: "101", TemplateVMID: 9000, TemplateNode: "pve1", ImageSlug: "new"})
+			_, err := runRebuild(ctx, s, rebuildReq)
 			return err
 		}, "POST /nodes/pve1/qemu/101/config"}, // the detach of the boot disk
 	} {

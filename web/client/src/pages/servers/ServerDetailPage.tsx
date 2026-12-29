@@ -379,6 +379,11 @@ export function ServerDetailPage() {
           This server is being created. Its page fills in once it is ready, usually within a few minutes.
         </p>
       ) : null}
+      {status === "REBUILD" ? (
+        <p className="mb-4 border border-border bg-muted p-3 text-sm" role="status">
+          This server is being rebuilt. Its boot disk is being replaced; other disks are kept.
+        </p>
+      ) : null}
       {serverFault(server) ? (
         <p className="mb-4 border border-destructive/40 bg-destructive/10 p-3 text-sm" role="alert">
           {serverFault(server)}

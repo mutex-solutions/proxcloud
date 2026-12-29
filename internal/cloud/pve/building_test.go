@@ -772,7 +772,7 @@ func TestBuildNames(t *testing.T) {
 	if since, ok := buildingSince(name); !ok || !since.Equal(now) {
 		t.Fatalf("since = %v %v", since, ok)
 	}
-	donor := newRebuildDonorName(now, "101")
+	donor := "pc-img-build-rebuild-1764554400-101"
 	if since, ok := donorSince(donor); !ok || !since.Equal(now) || !ValidVMName(donor) || IsBuildName(donor) {
 		t.Fatalf("donor name %q: since = %v %v", donor, since, ok)
 	}

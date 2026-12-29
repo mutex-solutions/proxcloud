@@ -931,33 +931,26 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
 - **Set password** (`SET_PASSWORD {password, username?}`): the guest agent's `set-user-password`, for
   `username` or the image's default user. The server must be running. 409 when the agent answers with an
   error (no agent yet, no such user) or the token lacks the privilege.
-- **Rebuild** (`REBUILD {imageId}`): swaps the boot disk for a fresh copy of the image and keeps the vmid,
-  NICs, addresses, firewall and data disks. The copy goes on the old disk's storage, because PVE only moves
-  a disk between VMs on one node and storage; the old disk is parked as `unusedN` until the new one is in,
-  and put back on any failure. The disk donor VM is named like an image build for the seconds it exists
-  (`pc-img-build-rebuild-<unix>-<server>`, the time the rebuild began): sync and billing skip it, and a donor the
-  rebuild could not destroy goes with the stale build sweep below. 409 with snapshots on the server, or when the
-  image needs a bigger disk, or has the NVIDIA driver inside and does not go with the server's cards (**The NVIDIA driver image**, below).
-  A rebuild holds the project's lease for its whole run, as a resize does: a delete of the server or a volume
-  change in the project started meanwhile waits for it (409 after a minute). After the donor clone it reads the
-  server again: if its smbios uuid or created stamp changed (PVE gave the vmid to another VM), it answers 409
-  before any change to that VM and destroys only the donor. The same when the server no longer boots from the disk the
-  rebuild began with, since the lease does not hold off an edit in Proxmox. It looks once more after the stop, and the
-  detach carries the config's `digest`, so Proxmox refuses it after a still later edit; the server is started again.
-  When the new disk cannot be moved in, the old one goes back into its slot and into the boot order.
-  The new boot disk is a new volume with a row of its own, and the row of the destroyed one is archived in
-  the same request, also when the rebuild fails after the swap. The same reconcile of the project's VOLUME
-  rows ends a snapshot rollback and a restore, so the rows equal the disks without waiting for the
-  scheduled sync (before v0.8.1 a rebuild left the old row, and on a site that runs no scheduler the quota
-  counted the disk twice for good). A resize refreshes the rows (it adds and updates, nothing is gone).
-  The reconcile needs every VM of the project readable. While one of them is locked (a backup, a snapshot,
-  a migration), offline or unreadable, it does not run: no row is archived, added or updated in that
-  request. A rebuild then still archives the row of the boot disk it destroyed, since it removed that disk
-  itself, but the new boot disk has no row until the next sync; after a rollback or a restore the rows stay
-  as they were. On a site without the scheduler they stay so until the next such action in the project or
-  one provider sync. Not verified on a lab: the tests run against a fake Proxmox API and a real database,
-  and whether the reconcile's proof passes on a real cluster in the seconds after a rebuild changed the
-  server's tags is the first thing to check there (rebuild, then count the volume rows).
+- **Rebuild** (`REBUILD {imageId}`): replaces the boot disk and keeps the VM ID, NICs, addresses, firewall and data disks.
+  The action answers `200` once queued, with the server in `REBUILD`. GET and list show that state until the job settles.
+  Snapshots, an image that needs a bigger disk, and an incompatible NVIDIA image are refused before queuing.
+  A conflicting action such as delete, power, resize, or an attached volume change returns `409` during the rebuild, and
+  so does the operator's migrate. The longer actions on one server also wait for each other, up to a minute; actions on
+  other servers of the project do not.
+  A worker records the original disk, slot and boot order, donor VM and task intent before making changes. A replacement
+  worker checks live VM identity, disk configuration and task state before taking another step. It restores the old
+  disk and boot order if the move failed, and removes the old disk only after the new one is in the boot slot and
+  Proxmox reports the VM running. This checks VM power, not guest readiness. While a task or disk cannot be verified,
+  the job waits rather than making a speculative destructive change. A server that went off again before the old disk
+  was removed is started once more first. When the boot disk or the boot order was edited in Proxmox before the job took
+  the disk off, the edit stays and the job only restores the power state. When HA or an operator moved the server to
+  another node, the job goes on there once the new disk is in, and goes back to the old disk before that.
+  A server started in Proxmox while its boot disk is out is stopped first: that guest did not boot the new disk.
+  A server with a platform seed boots the new disk with a new cloud-init instance-id, and the old disk, if it comes back,
+  with the one it had: another one would run its first-boot setup again. If the old seed cannot be put back because a
+  write to it has no known end, the server is left stopped and the fault says so.
+  Sync and billing skip the job's temporary donor. The worker reconciles volume rows and archives a confirmed deleted
+  boot disk, even if another server is temporarily unreadable. An asynchronous failure appears in `data.server.fault.message`.
 - **Snapshots** (`LIST_/CREATE_/ROLLBACK_/DELETE_SNAPSHOT {name}`): PVE VM snapshots, disk only. 409 when an
   attached disk is on storage without snapshots (capacity class by design). ZFS rolls back to the newest
   snapshot only, so an older one is 409 rather than a failed task. A running server restarts after a rollback.
@@ -1706,7 +1699,7 @@ server behind (`internal/cloud/pve/building.go`):
   project's inventory could be proved. A VM whose node is down, that is locked, or whose config no longer has the
   name (the create finished meanwhile) is left for the next sync. A lock that is still there past the grace gets a
   WARN line on every sync (`still locked past its grace`): a task that died can leave a lock, and only an operator
-  can clear it (`qm unlock <vmid>` once no task is at work on the VM). The sweep takes a rebuild's disk donor the
+  can clear it (`qm unlock <vmid>` once no task is at work on the VM). The sweep takes a legacy rebuild's disk donor the
   same way, by the time in its name (`pc-img-build-rebuild-<unix>-<server>`), with a WARN line and no audit event or
   address release, since a donor holds no address. A tenant cannot make a VM look like a donor: a server name under
   `pc-img-build-`, and a server or image name that under that prefix would read as a donor's
@@ -1718,7 +1711,7 @@ server behind (`internal/cloud/pve/building.go`):
   of the API itself (another 4xx, a plain 500) ends the wait as before. When the wait for the clone still fails, the
   task is stopped and waited for, and the VM is destroyed only if it carries this create's own build name (a clone
   refused because another create took the vmid names that create's VM). While the task is not known to have stopped
-  the VM is left, and the sweep takes it. The same holds for a rebuild's donor clone.
+  the VM is left, and the sweep takes it. A durable rebuild records its donor separately and does not use that sweep.
 - **A VM without the `proxcloud` tag.** The portal tags every VM it makes. A VM of a project pool that has no such
   tag gets a row only if it already has one: every server that had a row before this rule keeps it, whatever its
   tags, and a VM someone puts into a pool by hand is no longer adopted and billed by itself. The services sync logs
@@ -1800,8 +1793,7 @@ left:
 Right before each clone, the first and each one made again, the image is resolved again (`SourceOK`): it must still name
 the same vmid on the same node, and that VM must be a template (`pveCloneSourceErr`). The request resolved the image minutes or an hour before; an image
 deleted since leaves its vmid free, and PVE hands it to the next VM, maybe another project's. Otherwise the create
-fails: its row shows `ERROR` with "Image … is no longer available". A rebuild whose image went meanwhile answers 409
-with the server untouched. A cluster that does not answer is not an image that is gone: the job tries again later, with a
+fails: its row shows `ERROR` with "Image … is no longer available". A queued rebuild whose image disappears before the clone keeps the original disk and records a fault. A cluster that does not answer is not an image that is gone: the job tries again later, with a
 new 15 minutes. A check during which the create's own 15 minutes end is neither: the create ends in `ERROR`.
 
 The row the create answered with becomes the server's in every case, so its id does not change. A build that fails is
@@ -1973,7 +1965,8 @@ Actions on a server: `GET_PROTECTION`, `ENABLE_PROTECTION`, `DISABLE_PROTECTION`
   a job made by hand in the seconds after the pass has read the VM: HA is then on up to one pass before the bill line.
   Any live replication job on a tenant VM counts, including one an operator made by hand.
 - **Operator migrate.** `POST /admin/service/{id}/server/{vmid}/migrate {target}`. Sends only the delta when a replica
-  exists; PVE turns it into an HA request for a managed VM, and the route waits until the VM is on the target.
+  exists; PVE turns it into an HA request for a managed VM, and the route waits until the VM is on the target. `409`
+  while the server is being rebuilt.
 - **After a failover**, the node the VM left keeps its cloud-init volume, because PVE regenerates that volume on start
   and does not replicate it. A later migrate back would abort on "volume already exists", so the route refuses with the
   `pvesm free` to run. Removing it from the API takes `Datastore.Allocate` on the storage, more than the platform token

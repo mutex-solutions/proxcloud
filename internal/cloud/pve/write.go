@@ -1124,7 +1124,7 @@ func (s *Service) Console(ctx context.Context, projectID, externalID string, ser
 }
 
 // imageBuildPrefix names a clone that is not a server: one CreateImage has not converted yet, or the
-// disk donor of a rebuild (newRebuildDonorName). No sync takes it for a server.
+// disk donor of a rebuild (rebuildJobDonor). No sync takes it for a server.
 const imageBuildPrefix = "pc-img-build-"
 
 // CreateImage snapshots a pool VM into a project-owned template (full clone →
@@ -1326,7 +1326,9 @@ func DefaultUserOf(imageSlug string) string {
 	return "root"
 }
 
-// RebuildReq drives RebuildServer.
+// RebuildReq drives PlanRebuild and ResumeRebuild, which replace a server's boot disk with a fresh copy of an image. Its
+// identity (vmid, NICs, addresses, firewall, data disks) stays. PVE moves a disk between VMs only on one node, so the
+// copy lands on the storage the old disk is on; a boot disk with snapshots cannot be moved away from: 409.
 type RebuildReq struct {
 	ProjectID, ServerID string
 	TemplateVMID        int
@@ -1336,220 +1338,11 @@ type RebuildReq struct {
 	// CardsOK says whether the image goes with the cards in the server's config cfg (nil = not asked). It is asked before the
 	// clone, and again on each later look before the old disk goes: its cards can change meanwhile.
 	CardsOK func(ctx context.Context, node string, cfg VMConfig) error
-	// Reseed runs once the new disk is in, before the first boot (nil = PVE's own drive).
-	Reseed func(ctx context.Context, node string, vmid int) error
-}
-
-// RebuildServer replaces a server's boot disk with a fresh copy of an image; its identity (vmid, NICs,
-// addresses, firewall, data disks) stays. The sequence never leaves the VM without a disk: the old one
-// is parked as unusedN while the new one moves in and only removed once it did, and any failure until
-// then puts it back. PVE moves a disk between VMs only on one node and storage, so the copy lands on
-// the storage the old disk is on. A boot disk with snapshots cannot be moved away from: 409.
-// It answers the volid of the old boot disk once that disk is destroyed, also next to an error of a later step, and ""
-// while the old disk still exists: the caller's proof that the volume's row can go.
-//
-// It holds the project's lease, as a resize does: a delete of the server waits for it. Without it a delete could run
-// during the donor clone (minutes), PVE could give the freed vmid to a new VM, and the steps after the clone would
-// stop that VM and destroy its boot disk. The VM's identity is read again after the clone all the same.
-func (s *Service) RebuildServer(ctx context.Context, req RebuildReq) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, createTimeout)
-	defer cancel()
-	if s.HolderOperations != nil {
-		var release func()
-		var err error
-		ctx, release, err = s.beginHolders(ctx, req.ProjectID)
-		if err != nil {
-			return "", err
-		}
-		defer release()
-	}
-	vm, err := s.ResolveVM(ctx, req.ProjectID, req.ServerID)
-	if err != nil {
-		return "", err
-	}
-	if vm == nil {
-		return "", fmt.Errorf("pve: vm %s not found", req.ServerID)
-	}
-	node := vm.Node
-	snaps, err := s.C.ListSnapshots(ctx, node, vm.VMID)
-	if err != nil {
-		return "", err
-	}
-	for _, sn := range snaps {
-		if sn.Name != "current" {
-			return "", conflictf("Delete the snapshots of server %s before rebuilding it", vm.Name)
-		}
-	}
-	cfg, err := s.C.GetVMConfig(ctx, node, vm.VMID)
-	if err == nil {
-		err = sameVM(ctx, vm, cfg) // unchanged below holds the rest to this config
-	}
-	if err == nil && req.CardsOK != nil {
-		err = req.CardsOK(ctx, node, cfg)
-	}
-	if err != nil {
-		return "", err
-	}
-	slot := bootSlot(cfg)
-	if slot == "" {
-		return "", noBootDisk(vm)
-	}
-	oldVal := cfg.Str(slot)
-	oldVol, _, _ := strings.Cut(oldVal, ",")
-	storage, _, _ := strings.Cut(oldVol, ":")
-	oldGiB := 0
-	for _, d := range ParseDisks(cfg) {
-		if d.Slot == slot {
-			oldGiB = d.SizeGiB
-		}
-	}
-
-	// The fresh disk first: nothing has happened to the server if this fails.
-	donorName := newRebuildDonorName(time.Now(), req.ServerID)
-	tmpID, clone, err := s.cloneRetry(ctx, req.TemplateNode, req.TemplateVMID, CloneOpts{
-		Name: donorName, Pool: s.PoolFor(req.ProjectID), Target: nodeIfOther(node, req.TemplateNode), Storage: storage, Full: true,
-	}, req.SourceOK, nil)
-	if err != nil {
-		if clone != "" {
-			err = s.undoClone(ctx, tmpID, clone, donorName, err)
-		}
-		return "", fmt.Errorf("pve rebuild: clone: %w", err)
-	}
-	defer s.destroyBestEffort(context.WithoutCancel(ctx), node, tmpID)
-	donor, err := s.C.GetVMConfig(ctx, node, tmpID)
-	if err != nil {
-		return "", fmt.Errorf("pve rebuild: read the new disk's VM: %w", err)
-	}
-	tmpSlot := bootSlot(donor)
-	if tmpSlot == "" {
-		return "", conflictf("Image %s has no boot disk", req.ImageSlug)
-	}
-	// Still the VM read at the start, and it still boots from that disk: PVE hands a freed vmid out again, the project's
-	// lease does not hold off an edit in Proxmox, and the steps below stop the VM and replace the disk. It answers the
-	// digest of the config it read, so that the detach is refused when one more edit comes in between.
-	unchanged := func() (string, error) {
-		now, err := s.C.GetVMConfig(ctx, node, vm.VMID)
-		if err != nil {
-			return "", fmt.Errorf("pve rebuild: read the server again: %w", err)
-		}
-		if !configsOfOneVM(now, cfg) || bootSlot(now) != slot || now.Str(slot) != oldVal {
-			return "", conflictf("Server %s changed while its new disk was copied, so nothing was changed on it", vm.Name)
-		}
-		if req.CardsOK != nil {
-			if err := req.CardsOK(ctx, node, now); err != nil {
-				return "", err
-			}
-		}
-		return now.Str("digest"), nil
-	}
-	restart := func() {
-		if vm.Status == "running" {
-			rctx := context.WithoutCancel(ctx)
-			if up, err := s.C.StartVM(rctx, node, vm.VMID); err == nil {
-				_ = s.C.WaitTask(rctx, up)
-			}
-		}
-	}
-	digest, err := unchanged()
-	if err != nil {
-		return "", err
-	}
-
-	if vm.PoweredOn() {
-		up, err := s.C.StopVM(ctx, node, vm.VMID)
-		if err == nil {
-			err = s.C.WaitTask(ctx, up)
-		}
-		if err != nil {
-			return "", fmt.Errorf("pve rebuild: stop: %w", err)
-		}
-		if err := s.waitStopped(ctx, vm); err != nil {
-			return "", err
-		}
-		// A stop takes time, and it applies the changes that waited for one, which is a new digest.
-		if digest, err = unchanged(); err != nil {
-			restart()
-			return "", err
-		}
-	}
-	// Removing a disk from its slot parks it as unusedN.
-	up, err := s.C.SetVMConfig(ctx, node, vm.VMID, map[string]string{"digest": digest}, slot)
-	if err != nil { // refused, as after an edit since the last look: nothing was detached
-		restart()
-		return "", fmt.Errorf("pve rebuild: detach: %w", err)
-	}
-	if err := s.C.WaitTask(ctx, up); err != nil {
-		return "", fmt.Errorf("pve rebuild: detach: %w", err)
-	}
-	restore := func() {
-		rctx := context.WithoutCancel(ctx)
-		back := []map[string]string{{slot: oldVal}}
-		if boot := cfg.Str("boot"); strings.Contains(boot, "order=") {
-			back = append(back, map[string]string{"boot": boot}) // PVE takes a detached disk out of the order, and does not put it back
-		}
-		for _, params := range back {
-			if up, err := s.C.SetVMConfig(rctx, node, vm.VMID, params); err == nil {
-				_ = s.C.WaitTask(rctx, up)
-			}
-		}
-		restart()
-	}
-	up, err = s.C.MoveDisk(ctx, node, tmpID, MoveDiskOpts{Disk: tmpSlot, TargetVMID: vm.VMID, TargetDisk: slot})
-	if err == nil {
-		err = s.C.WaitTask(ctx, up)
-	}
-	if err != nil {
-		restore()
-		return "", fmt.Errorf("pve rebuild: move disk: %w", err)
-	}
-
-	cfg, err = s.C.GetVMConfig(ctx, node, vm.VMID)
-	if err != nil {
-		return "", err
-	}
-	var del []string
-	for _, d := range ParseDisks(cfg) {
-		if strings.HasPrefix(d.Slot, "unused") && d.VolID == oldVol {
-			del = append(del, d.Slot)
-		}
-	}
-	var tags []string
-	for _, t := range strings.Split(cfg.Str("tags"), ";") {
-		if t != "" && !strings.HasPrefix(t, tagImagePref) {
-			tags = append(tags, t)
-		}
-	}
-	tags = append(tags, ImageTag(req.ImageSlug))
-	up, err = s.C.SetVMConfig(ctx, node, vm.VMID, map[string]string{"tags": JoinTags(tags...), "boot": "order=" + slot}, del...)
-	if err == nil {
-		err = s.C.WaitTask(ctx, up)
-	}
-	if err != nil {
-		return "", fmt.Errorf("pve rebuild: finish: %w", err)
-	}
-	destroyed := "" // from here the old disk is gone, whatever fails next
-	if len(del) > 0 {
-		destroyed = oldVol
-	}
-	if oldGiB > 0 {
-		if up, rerr := s.C.ResizeDisk(ctx, node, vm.VMID, slot, fmt.Sprintf("%dG", oldGiB)); rerr == nil {
-			_ = s.C.WaitTask(ctx, up)
-		}
-	}
-	if req.Reseed != nil {
-		if err := req.Reseed(ctx, node, vm.VMID); err != nil {
-			return destroyed, fmt.Errorf("pve rebuild: seed: %w", err)
-		}
-	}
-	up, err = s.C.StartVM(ctx, node, vm.VMID)
-	if err == nil {
-		err = s.C.WaitTask(ctx, up)
-	}
-	if err != nil {
-		return destroyed, fmt.Errorf("pve rebuild: start: %w", err)
-	}
-	s.waitUnderHA(ctx, vm, "START")
-	return destroyed, nil
+	// Reseed runs once the new disk is in, before the first boot (nil = PVE's own drive), and with restore once the old
+	// one is back. It can run again after a run that was cut.
+	Reseed func(ctx context.Context, node string, vmid int, restore bool) error
+	// CanStart rechecks project admission just before the worker powers on a VM.
+	CanStart func(context.Context) (bool, error)
 }
 
 // noBootDisk refuses what needs the boot disk of a VM without one (bootSlot). The portal's own servers have one.

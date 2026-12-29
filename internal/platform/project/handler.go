@@ -119,10 +119,11 @@ type Handler struct {
 	pveReservations *PVEReservationRepo
 	// serverJobs and serverBuilds run Proxmox server creates as durable jobs (SetServerJobs, cloud_server_job_pve.go).
 	// nil: a create builds its server inside the request.
-	serverJobs   *durablejobs.Store
-	serverBuilds *pgdoc.Store
-	migrations   *pgdoc.Store
-	fileKeys     *textcrypt.BlobKeys
+	serverJobs     *durablejobs.Store
+	serverBuilds   *pgdoc.Store
+	serverRebuilds *pgdoc.Store
+	migrations     *pgdoc.Store
+	fileKeys       *textcrypt.BlobKeys
 	// powerJobs follows accepted Proxmox power tasks (SetServerPowerJobs, cloud_server_power_job.go). nil: the request
 	// waits for the task.
 	powerJobs powerJobs

@@ -21,6 +21,7 @@ func TestDurableJobPayloads(t *testing.T) {
 		durablejobs.KamajiRelease: &kamajiReleasePayload{},
 		durablejobs.ServerPower:   &serverPowerPayload{},
 		durablejobs.ServerCreate:  &serverJobPayload{},
+		durablejobs.ServerRebuild: &serverRebuildPayload{},
 		durablejobs.Migration:     &struct{}{},
 		durablejobs.ServerImport:  &fileLinks{},
 	} {

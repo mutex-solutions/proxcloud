@@ -250,6 +250,7 @@ func (h *Handler) cloudResourceList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.stampServerEgress(r.Context(), proj.ID, stampRows(out))
+	h.stampServerRebuilds(r.Context(), proj.ID, stampRows(out))
 	showDatabaseDisks(out)
 	if pg.Active {
 		httpx.CursorList(w, out, pg.Limit, next, prev)
@@ -374,6 +375,7 @@ func (h *Handler) cloudGet(w http.ResponseWriter, r *http.Request) {
 	// AFTER the refresh/persist so the computed preview isn't written to the cache.
 	h.attachPricePlan(r.Context(), proj, cr)
 	h.stampServerEgress(r.Context(), proj.ID, []*cloud.CloudResource{cr})
+	h.stampServerRebuilds(r.Context(), proj.ID, []*cloud.CloudResource{cr})
 	cr.ShowDatabaseDisk(time.Now())
 	// Attachments belong only to this reply, after the ordinary refresh has finished writing.
 	if cr.Type == cloud.TypeServer {

@@ -18,8 +18,9 @@ import (
 )
 
 var (
-	ErrSeedCleanupPending   = errors.New("seed cleanup pending")
-	errSeedOperationPending = fmt.Errorf("%w: unfinished seed operation requires reconciliation", ErrSeedCleanupPending)
+	ErrSeedCleanupPending = errors.New("seed cleanup pending")
+	// ErrSeedOperationPending: a write to a seed of the provider has no recorded end, and its holder is gone.
+	ErrSeedOperationPending = fmt.Errorf("%w: unfinished seed operation requires reconciliation", ErrSeedCleanupPending)
 )
 
 // SeedArtifact contains identity and cleanup evidence, never seed payloads or credentials.
@@ -64,6 +65,7 @@ func NewSeedArtifactRepo(db *pgdoc.DB) *SeedArtifactRepo {
 }
 
 type seedLockKey struct{}
+type seedClaimKey struct{}
 type seedSweepLockKey struct{}
 
 // TryCleanup skips a busy provider. The callback can check references and
@@ -76,29 +78,51 @@ func (r *SeedArtifactRepo) TryCleanup(ctx context.Context, service string, fn fu
 			return err
 		}
 		if found {
-			return errSeedOperationPending
+			return ErrSeedOperationPending
 		}
 		return fn(context.WithValue(ctx, seedSweepLockKey{}, service))
 	})
 }
 
 func (r *SeedArtifactRepo) Locked(ctx context.Context, service string, fn func(context.Context) error) error {
+	return r.LockedBy(ctx, service, "", fn)
+}
+
+// LockedBy is Locked for a durable operation. The next run of the same owner takes over the claim of one that died:
+// mutation refuses the first run from then on, and fn has to settle what that run started (SettleSeed).
+func (r *SeedArtifactRepo) LockedBy(ctx context.Context, service, owner string, fn func(context.Context) error) error {
 	if ctx.Value(seedLockKey{}) == service {
 		return fn(ctx)
 	}
 	if ctx.Value(seedSweepLockKey{}) == service {
-		return r.withClaim(ctx, service, fn)
+		return r.withClaim(ctx, service, owner, fn)
 	}
 	if err := r.operations.Ensure(ctx); err != nil {
 		return err
 	}
 	_, err := r.db.WithAdvisoryLock(ctx, "pve-seed:"+service, false, func() error {
-		return r.withClaim(ctx, service, fn)
+		return r.withClaim(ctx, service, owner, fn)
 	})
 	return err
 }
 
-func (r *SeedArtifactRepo) withClaim(ctx context.Context, service string, fn func(context.Context) error) error {
+// DropClaim ends the claim that a dead run of the owner left, once nothing of that run is to be settled any more.
+func (r *SeedArtifactRepo) DropClaim(ctx context.Context, service, owner string) error {
+	left, err := r.operations.Exists(ctx, pgdoc.M{"serviceId": service, "owner": owner})
+	if err != nil || !left {
+		return err
+	}
+	return r.LockedBy(ctx, service, owner, func(context.Context) error { return nil })
+}
+
+// LockedRows is Locked for a change of seed rows alone. Nothing in it writes to Proxmox, so it neither leaves a claim
+// behind nor waits for one that was left.
+func (r *SeedArtifactRepo) LockedRows(ctx context.Context, service string, fn func(context.Context) error) error {
+	_, err := r.db.WithAdvisoryLock(ctx, "pve-seed:"+service, false, func() error { return fn(ctx) })
+	return err
+}
+
+func (r *SeedArtifactRepo) withClaim(ctx context.Context, service, owner string, fn func(context.Context) error) error {
 	// A session lock can disappear with its connection while PVE work is
 	// still running. A non-expiring durable claim prevents a new holder
 	// entering until this exact callback ends or an operator reconciles it.
@@ -115,17 +139,18 @@ func (r *SeedArtifactRepo) withClaim(ctx context.Context, service string, fn fun
 		if err != nil {
 			return err
 		}
-		if found {
-			return errSeedOperationPending
+		if found && (owner == "" || old["owner"] != owner) {
+			return ErrSeedOperationPending
 		}
-		return r.operations.Upsert(ctx, service, pgdoc.M{"claim": claim, "serviceId": service, "startedAt": time.Now().UTC(), "state": "running-or-reconciliation-required"})
+		return r.operations.Upsert(ctx, service, pgdoc.M{"claim": claim, "owner": owner, "serviceId": service, "startedAt": time.Now().UTC(), "state": "running-or-reconciliation-required"})
 	})
 	if err != nil {
 		return err
 	}
 	// The committed claim now fences the callback. Keep recording its progress
 	// through the pool even if the advisory-lock session dies.
-	result := fn(context.WithValue(pgdoc.WithoutAdvisoryLockSession(ctx), seedLockKey{}, service))
+	work := context.WithValue(pgdoc.WithoutAdvisoryLockSession(ctx), seedLockKey{}, service)
+	result := fn(context.WithValue(work, seedClaimKey{}, claim))
 	cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	err = r.db.WithTx(cleanup, func(ctx context.Context) error {
@@ -268,9 +293,56 @@ func (r *SeedArtifactRepo) deferRemoval(ctx context.Context, a *SeedArtifact, re
 	}
 	return fmt.Errorf("%w: %s", ErrSeedCleanupPending, reason)
 }
+
+// mutation records that a write to Proxmox is about to begin, or that its end is known. None begins under a claim
+// that another run took over (LockedBy).
 func (r *SeedArtifactRepo) mutation(ctx context.Context, a *SeedArtifact, pending bool) error {
-	_, err := r.col.SetByID(ctx, a.ID, pgdoc.M{"mutationPending": pending}, nil)
-	return err
+	return r.db.WithTx(ctx, func(ctx context.Context) error {
+		if claim := ctx.Value(seedClaimKey{}); pending && claim != nil {
+			if err := r.db.LockXact(ctx, "pve-seed-claim:"+a.ServiceID); err != nil {
+				return err
+			}
+			var row pgdoc.M
+			if _, err := r.operations.Get(ctx, a.ServiceID, &row); err != nil {
+				return err
+			}
+			if row["claim"] != claim {
+				return fmt.Errorf("seed operation claim changed")
+			}
+		}
+		_, err := r.col.SetByID(ctx, a.ID, pgdoc.M{"mutationPending": pending}, nil)
+		return err
+	})
+}
+
+// SettleSeed ends the writes that a dead run left to the CDs of a seed, where Proxmox shows how they ended. The caller
+// holds the claim, saw no task at work on the VM and took over the CD its config names. A CD that is uploaded but not
+// in the config was not attached: the write of the config carried a digest, so it cannot land after the next one.
+// unknown: an upload whose answer was lost, or another seed's write. An operator has to look at that.
+func (r *SeedArtifactRepo) SettleSeed(ctx context.Context, c *Client, service, server, seedID string) (unknown bool, err error) {
+	var rows []SeedArtifact
+	if err := r.col.Find(ctx, pgdoc.M{"serviceId": service, "serverId": server, "seedId": seedID, "mutationPending": true}, &rows); err != nil {
+		return false, err
+	}
+	for i := range rows {
+		a := &rows[i]
+		if a.State != "uploaded" {
+			if a.UploadTask == "" {
+				continue
+			}
+			st, err := c.TaskStatus(ctx, a.UploadTask)
+			if err != nil {
+				return false, err
+			}
+			if st.Status != "stopped" || st.ExitStatus == "" {
+				return false, ErrRebuildUnsettled
+			}
+		}
+		if err := r.mutation(ctx, a, false); err != nil {
+			return false, err
+		}
+	}
+	return r.ServerMutationUnknown(ctx, service, server)
 }
 func (r *SeedArtifactRepo) uploadStarted(ctx context.Context, a *SeedArtifact, up UPID) error {
 	_, err := r.col.SetByID(ctx, a.ID, pgdoc.M{"uploadTask": up, "vmUuid": a.VMUUID}, nil)

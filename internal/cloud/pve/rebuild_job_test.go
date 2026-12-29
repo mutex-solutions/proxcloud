@@ -1,0 +1,842 @@
+package pve
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// rebuildSite is a Proxmox with server 101 (boot disk, one data disk) and the image 9000. It keeps what each write did,
+// as Proxmox does: a detached disk is parked as unusedN and leaves the boot order, and a stale digest is refused.
+type rebuildSite struct {
+	t  *testing.T
+	mu sync.Mutex
+
+	node, status string
+	cfg          VMConfig
+	digest       int
+	gone         bool // the server was deleted
+
+	next       int // the first id Proxmox calls free
+	other      int // an id another VM has
+	donorID    int
+	donor      VMConfig
+	snapshots  []string
+	donorNode  string
+	seed       string   // the instance-id the server would boot with ("" = it has no seed)
+	boots      []string // "disk seed" of each start
+	did        []string // every change that was accepted
+	exits      map[string]string
+	hold       string // the change whose task runs until release
+	release    func()
+	before     func(change string)      // an edit from outside, right before a change is served
+	served     func(change string) bool // true: the answer to the change is lost
+	refuse     int                      // so many clones are refused by the template's lock
+	noTaskList bool
+}
+
+const (
+	siteOld   = "store:vm-101-disk-0"
+	siteNew   = "store:vm-101-disk-1"
+	siteData  = "store:vm-101-disk-2,size=2G"
+	siteUUID  = "uuid=11111111-1111-4111-8111-111111111111"
+	siteOrder = "order=scsi0;scsi1"
+)
+
+var rebuildReq = RebuildReq{ProjectID: "p1", ServerID: "101", TemplateVMID: 9000, TemplateNode: "pve1", ImageSlug: "new"}
+
+func newRebuildSite(t *testing.T) *rebuildSite {
+	return &rebuildSite{t: t, node: "pve1", status: "running", next: 200, seed: "old", exits: map[string]string{},
+		cfg: VMConfig{"smbios1": siteUUID, "name": "web", "scsi0": siteOld + ",size=8G", "scsi1": siteData, "boot": siteOrder,
+			"tags": "proxcloud;img-old;pc-c-100"}}
+}
+
+func (f *rebuildSite) service() *Service {
+	f.t.Helper()
+	srv := httptest.NewServer(f)
+	f.t.Cleanup(srv.Close)
+	c, err := New(Config{APIURL: srv.URL, TokenID: "t", Secret: "s"})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return &Service{C: c, PoolPrefix: "tp-"}
+}
+
+// request is rebuildReq with a seed that the site boots with.
+func (f *rebuildSite) request() RebuildReq {
+	req := rebuildReq
+	req.Reseed = func(_ context.Context, node string, _ int, restore bool) error {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		want := "new"
+		if restore {
+			want = "old"
+		}
+		if f.seed == want || f.seed == "" {
+			return nil
+		}
+		if node != f.node {
+			f.t.Errorf("seed written on %s, the server is on %s", node, f.node)
+		}
+		if f.exits["seed "+want] != "" {
+			return ErrRebuildSeedFailed
+		}
+		f.seed = want
+		f.did = append(f.did, "seed "+want)
+		if f.served != nil && f.served("seed "+want) {
+			return context.Canceled
+		}
+		return nil
+	}
+	return req
+}
+
+func (f *rebuildSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	p := strings.TrimPrefix(r.URL.Path, "/api2/json")
+	say := func(v any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
+	fail := func(code int, message string) {
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(map[string]any{"message": message, "errors": map[string]string{"vmid": message}})
+	}
+	if r.Method != http.MethodGet && f.before != nil {
+		f.before(f.name(r, p))
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	vm, donor := "/nodes/"+f.node+"/qemu/101", fmt.Sprintf("/nodes/%s/qemu/%d", f.donorNode, f.donorID)
+	// change serves a write: its task ends at once, unless it is held or fails.
+	change := func(effect func()) {
+		name := f.name(r, p)
+		f.did = append(f.did, name)
+		switch {
+		case f.hold == name && f.release == nil:
+			f.release = effect
+		case f.exits[name] == "" || name == "start":
+			effect()
+		}
+		if f.served != nil && f.served(name) {
+			panic(http.ErrAbortHandler) // the answer is lost
+		}
+		say("UPID:pve1:1:2:3:" + strings.ReplaceAll(name, ":", "=") + ":101:u:")
+	}
+	switch {
+	case p == "/cluster/resources":
+		rows := []map[string]any{}
+		if !f.gone {
+			rows = append(rows, map[string]any{"vmid": 101, "type": "qemu", "pool": "tp-p1", "node": f.node, "name": "web"})
+		}
+		if f.donor != nil {
+			rows = append(rows, map[string]any{"vmid": f.donorID, "type": "qemu", "pool": "tp-p1", "node": f.donorNode, "name": f.donor.Str("name")})
+		}
+		say(rows)
+	case p == "/cluster/nextid" && r.Form.Get("vmid") != "":
+		id, _ := strconv.Atoi(r.Form.Get("vmid"))
+		if id == 101 && !f.gone || f.donor != nil && id == f.donorID || id == f.other {
+			fail(http.StatusBadRequest, fmt.Sprintf("VM %d already exists", id))
+			return
+		}
+		say(r.Form.Get("vmid"))
+	case p == "/cluster/nextid":
+		say(strconv.Itoa(f.next))
+	case p == "/cluster/options":
+		say(map[string]any{})
+	case strings.HasSuffix(p, "/tasks"):
+		rows := []NodeTask{}
+		if f.release != nil {
+			rows = append(rows, NodeTask{ID: fmt.Sprintf("%d-scsi0>101-scsi0", f.donorID), Type: "qmmove"})
+		}
+		if f.noTaskList {
+			say(nil)
+			return
+		}
+		say(rows)
+	case strings.Contains(p, "/tasks/UPID"):
+		name := strings.ReplaceAll(strings.Split(p, ":")[5], "=", ":")
+		st := map[string]string{"status": "stopped", "exitstatus": "OK"}
+		if f.release != nil && name == f.hold {
+			st = map[string]string{"status": "running"}
+		} else if exit := f.exits[name]; exit != "" {
+			st["exitstatus"] = exit
+		}
+		say(st)
+	case p == "/nodes/pve1/qemu/9000/clone":
+		if f.refuse > 0 {
+			f.refuse--
+			fail(http.StatusInternalServerError, "can't lock file '/var/lock/qemu-server/lock-9000.conf' - got timeout")
+			return
+		}
+		if r.Form.Get("storage") != "store" {
+			f.t.Errorf("the copy goes to storage %q, not the old disk's", r.Form.Get("storage"))
+		}
+		change(func() {
+			f.donorID, _ = strconv.Atoi(r.Form.Get("newid"))
+			f.donorNode = f.node
+			f.donor = VMConfig{"name": r.Form.Get("name"), "sata0": fmt.Sprintf("store:vm-%d-disk-0,size=4G", f.donorID), "scsi0": "store:vm-0-disk-9,size=1G", "boot": "order=sata0"}
+		})
+	case f.donor != nil && p == donor+"/config":
+		say(f.donor)
+	case f.donor != nil && p == donor+"/move_disk":
+		if r.Form.Get("disk") != "sata0" || f.node != f.donorNode {
+			f.t.Errorf("moved %s from %s to %s", r.Form.Get("disk"), f.donorNode, f.node)
+		}
+		change(func() {
+			if slot := r.Form.Get("target-disk"); f.cfg.Str(slot) != "" || f.status != "stopped" {
+				f.t.Errorf("a disk was moved onto %s of a server that is %s: %v", slot, f.status, f.cfg)
+			} else {
+				f.cfg[slot] = siteNew + ",size=4G"
+			}
+			delete(f.donor, "sata0")
+		})
+	case f.donor != nil && p == donor && r.Method == http.MethodDelete:
+		if r.URL.Query().Has("destroy-unreferenced-disks") {
+			f.t.Error("the donor went with volumes that are not its own")
+		}
+		change(func() { f.donor = nil })
+	case f.gone || !strings.HasPrefix(p, vm+"/"):
+		fail(http.StatusInternalServerError, "Configuration file does not exist: "+r.Method+" "+p)
+	case p == vm+"/status/current":
+		status := map[string]any{"status": f.status, "name": "web"}
+		if f.status == "paused" {
+			status["status"], status["qmpstatus"] = "running", "paused"
+		}
+		say(status)
+	case p == vm+"/snapshot":
+		rows := []map[string]string{{"name": "current"}}
+		for _, name := range f.snapshots {
+			rows = append(rows, map[string]string{"name": name})
+		}
+		say(rows)
+	case p == vm+"/status/stop":
+		change(func() { f.status = "stopped" })
+	case p == vm+"/status/start":
+		change(func() {
+			slot := bootSlot(f.cfg)
+			f.boots = append(f.boots, diskVol(f.cfg.Str(slot))+" "+f.seed)
+			if vol := diskVol(f.cfg.Str(slot)); slot == "" || f.seed != "" && (vol == siteOld && f.seed != "old" || vol == siteNew && f.seed != "new") {
+				f.t.Errorf("started %v with the seed %s", f.cfg, f.seed)
+			}
+			if exit := f.exits["start"]; exit == "" {
+				f.status = "running"
+			} else if diskVol(f.cfg.Str(slot)) == siteNew {
+				return // only the new disk does not start
+			}
+			f.status = "running"
+			delete(f.exits, "start")
+		})
+	case p == vm+"/resize":
+		change(func() {
+			slot := r.Form.Get("disk")
+			f.cfg[slot] = diskVol(f.cfg.Str(slot)) + ",size=" + r.Form.Get("size")
+		})
+	case p == vm+"/config" && r.Method == http.MethodGet:
+		f.cfg["digest"] = strconv.Itoa(f.digest)
+		say(f.cfg)
+	case p == vm+"/config":
+		if r.Form.Get("digest") != strconv.Itoa(f.digest) {
+			fail(http.StatusInternalServerError, "detected modified configuration - file changed by other user? Try again.")
+			return
+		}
+		change(func() { f.write(r) })
+	default:
+		fail(http.StatusInternalServerError, "no fake for "+r.Method+" "+p)
+	}
+}
+
+// name says what a write does: "clone 200", "stop", "detach <volume>", "erase <volume>", "attach <volume>", "set <boot>".
+func (f *rebuildSite) name(r *http.Request, p string) string {
+	f.t.Helper()
+	form := r.Form
+	switch {
+	case strings.HasSuffix(p, "/clone"):
+		return "clone " + form.Get("newid")
+	case strings.HasSuffix(p, "/config"):
+		if slot := form.Get("delete"); strings.HasPrefix(slot, "unused") {
+			return "erase " + f.cfg.Str(slot)
+		} else if slot != "" {
+			return "detach " + diskVol(f.cfg.Str(slot))
+		}
+		for k := range form {
+			if _, disk := diskSlotPrefix(k); disk {
+				return "attach " + diskVol(form.Get(k))
+			}
+		}
+		return "set " + form.Get("boot")
+	case r.Method == http.MethodDelete:
+		return "destroy"
+	}
+	return p[strings.LastIndex(p, "/")+1:]
+}
+
+func (f *rebuildSite) write(r *http.Request) {
+	f.digest++
+	if slot := r.Form.Get("delete"); slot != "" {
+		vol := diskVol(f.cfg.Str(slot))
+		delete(f.cfg, slot)
+		if strings.HasPrefix(slot, "unused") {
+			if vol == siteOld && (f.status != "running" || !strings.HasPrefix(f.cfg.Str(bootSlot(f.cfg)), siteNew)) {
+				f.t.Errorf("the old disk was destroyed while the server is %s: %v", f.status, f.cfg)
+			}
+			return
+		}
+		for n := 0; ; n++ {
+			if free := fmt.Sprintf("unused%d", n); f.cfg.Str(free) == "" {
+				f.cfg[free] = vol
+				break
+			}
+		}
+		order := strings.Split(strings.TrimPrefix(f.cfg.Str("boot"), "order="), ";")
+		f.cfg["boot"] = "order=" + strings.Join(slices.DeleteFunc(order, func(s string) bool { return s == slot }), ";")
+		return
+	}
+	for k := range r.Form {
+		if k == "digest" {
+			continue
+		}
+		f.cfg[k] = r.Form.Get(k)
+		if _, disk := diskSlotPrefix(k); disk {
+			maps.DeleteFunc(f.cfg, func(slot string, v any) bool {
+				return strings.HasPrefix(slot, "unused") && v == diskVol(f.cfg.Str(k))
+			})
+		}
+	}
+}
+
+// runRebuild plans a rebuild and claims it until it is done, each claim with only what the last one saved.
+func runRebuild(ctx context.Context, s *Service, req RebuildReq) (RebuildState, error) {
+	var st RebuildState
+	vm, err := s.ResolveVM(ctx, req.ProjectID, req.ServerID)
+	if err == nil && vm == nil {
+		err = errors.New("no server")
+	}
+	if err == nil {
+		st, err = s.PlanRebuild(ctx, req, vm, "nonce")
+	}
+	if err != nil {
+		return st, err
+	}
+	for range 60 {
+		run := st
+		err := s.ResumeRebuild(ctx, req, &run, func(context.Context) error { st = run; return nil })
+		var ae *APIError // a write that was refused: the next claim looks at what is there
+		if err != nil && !errors.Is(err, ErrRebuildUnsettled) && !errors.As(err, &ae) {
+			return st, err
+		}
+		if st.Step == "done" {
+			if st.Fault != "" {
+				return st, errors.New(st.Fault)
+			}
+			return st, nil
+		}
+	}
+	return st, fmt.Errorf("did not settle: %+v", st)
+}
+
+// settled checks that one set of disks is left and the server is as it was (old) or boots the new disk.
+func (f *rebuildSite) settled(old bool) {
+	f.t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	want, boot, image, seed := siteNew, "order=scsi0", "img-new", "new"
+	if old {
+		want, boot, image, seed = siteOld, siteOrder, "img-old", "old"
+	}
+	if f.donor != nil || f.status != "running" || f.cfg.Str("scsi0") != want+",size=8G" || f.cfg.Str("scsi1") != siteData || f.cfg.Str("unused0")+f.cfg.Str("unused1") != "" ||
+		f.cfg.Str("boot") != boot || !HasTag(f.cfg.Str("tags"), image) || strings.Count(f.cfg.Str("tags"), "img-") != 1 || !HasTag(f.cfg.Str("tags"), "pc-c-100") || f.seed != seed {
+		f.t.Fatalf("server %s, seed %s, donor %v: %v after %v", f.status, f.seed, f.donor, f.cfg, f.did)
+	}
+}
+
+func TestDurableRebuildDonorIsHiddenButNotSwept(t *testing.T) {
+	name := rebuildJobDonor("c1fad42f49c8c1fad42f49c8")
+	if !ReservedName(name) || !ValidVMName(name) {
+		t.Fatal("donor could enter inventory")
+	}
+	if _, swept := donorSince(name); swept {
+		t.Fatal("inventory sweep could destroy a live rebuild donor")
+	}
+	if ReservedName("rjob-worker") {
+		t.Fatal("an ordinary name was taken from the tenants")
+	}
+}
+
+func TestRebuildServer(t *testing.T) {
+	t.Run("swaps the disk, retags, drops the old disk", func(t *testing.T) {
+		f := newRebuildSite(t)
+		if st, err := runRebuild(t.Context(), f.service(), f.request()); err != nil || !st.OldRemoved || st.NewDisk != siteNew {
+			t.Fatalf("%+v, %v", st, err)
+		}
+		f.settled(false)
+		want := []string{"clone 200", "stop", "detach " + siteOld, "move_disk", "set order=scsi0", "resize", "seed new", "start", "erase " + siteOld, "destroy"}
+		if !slices.Equal(f.did, want) {
+			t.Fatalf("did %v\nwant %v", f.did, want)
+		}
+	})
+	t.Run("a paused server stops before its disk is detached", func(t *testing.T) {
+		f := newRebuildSite(t)
+		f.status = "paused"
+		if _, err := runRebuild(t.Context(), f.service(), f.request()); err != nil || f.did[1] != "stop" {
+			t.Fatal(err, f.did)
+		}
+		f.settled(false)
+	})
+	t.Run("a boot disk on another slot", func(t *testing.T) {
+		f := newRebuildSite(t)
+		f.cfg = VMConfig{"smbios1": siteUUID, "virtio0": siteOld + ",size=8G", "virtio1": siteData, "boot": "order=virtio0", "tags": "pc-moved"}
+		if _, err := runRebuild(t.Context(), f.service(), f.request()); err != nil {
+			t.Fatal(err)
+		}
+		if f.cfg.Str("virtio0") != siteNew+",size=8G" || f.cfg.Str("virtio1") != siteData || f.cfg.Str("boot") != "order=virtio0" || !HasTag(f.cfg.Str("tags"), TagMoved) {
+			t.Fatal(f.cfg)
+		}
+	})
+	t.Run("snapshots refuse it before anything happens", func(t *testing.T) {
+		f := newRebuildSite(t)
+		f.snapshots = []string{"s1"}
+		var ce *ConflictError
+		if _, err := runRebuild(t.Context(), f.service(), f.request()); !errors.As(err, &ce) || len(f.did) != 0 {
+			t.Fatalf("want a conflict and nothing done, got %v, %v", err, f.did)
+		}
+	})
+}
+
+// The worker dies at every step, each time at another moment: once the step is recorded and nothing was sent, once the
+// change was made and its answer is lost, and once the next worker saw it and could not record that.
+func TestRebuildSurvivesCuts(t *testing.T) {
+	forward := []string{"stop", "detach", "move", "configure", "resize", "seed", "start", "remove-old", "donor-cleanup"}
+	back := []string{"restore-detach", "restore-disk", "restore-boot", "restore-seed", "restore-start", "restore-cleanup", "donor-cleanup"}
+	for _, step := range append([]string{"clone"}, forward...) {
+		t.Run(step, func(t *testing.T) { cutRebuild(t, newRebuildSite(t), step).settled(false) })
+	}
+	for _, step := range back {
+		t.Run("failed start/"+step, func(t *testing.T) {
+			f := newRebuildSite(t)
+			f.exits["start"] = "start failed"
+			cutRebuild(t, f, step).settled(true)
+		})
+	}
+	for _, step := range []string{"restore-disk", "restore-boot", "restore-start"} {
+		t.Run("failed move/"+step, func(t *testing.T) {
+			f := newRebuildSite(t)
+			f.exits["move_disk"] = "storage full"
+			cutRebuild(t, f, step).settled(true)
+		})
+	}
+}
+
+func cutRebuild(t *testing.T, f *rebuildSite, cut string) *rebuildSite {
+	t.Helper()
+	s, req := f.service(), f.request()
+	vm, err := s.ResolveVM(t.Context(), "p1", "101")
+	if err != nil || vm == nil {
+		t.Fatal(vm, err)
+	}
+	journal, err := s.PlanRebuild(t.Context(), req, vm, "nonce")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cancel context.CancelFunc
+	var early, lost, late bool
+	var made []string
+	f.served = func(change string) bool { // under f.mu, while the worker waits for the answer
+		if journal.Step != cut {
+			return false
+		}
+		made = append(made, change)
+		if lost {
+			return false
+		}
+		lost = true
+		cancel()
+		return true
+	}
+	for round := 0; round < 60 && journal.Step != "done"; round++ {
+		var ctx context.Context
+		ctx, cancel = context.WithCancel(t.Context())
+		st := journal
+		err := s.ResumeRebuild(ctx, req, &st, func(ctx context.Context) error {
+			switch {
+			case ctx.Err() != nil:
+				return ctx.Err()
+			case !early && st.Step == cut && journal.Step != cut:
+				early, journal = true, st
+				cancel()
+				return context.Canceled
+			case lost && !late && journal.Step == cut:
+				late = true
+				cancel()
+				return context.Canceled
+			}
+			journal = st
+			return nil
+		})
+		dead := ctx.Err() != nil // the lost answer shows as a canceled request or as an EOF
+		cancel()
+		if err != nil && !dead && !errors.Is(err, ErrRebuildUnsettled) {
+			t.Fatal(err)
+		}
+	}
+	if journal.Step != "done" || !late || !early && cut != "clone" || len(made) != 1 {
+		t.Fatalf("%s made %v, cuts %t %t %t: %+v", cut, made, early, lost, late, journal)
+	}
+	return f
+}
+
+func TestRebuildPutsTheOldDiskBack(t *testing.T) {
+	for change, exit := range map[string]string{"move_disk": "storage full", "start": "no space", "resize": "failed", "set order=scsi0": "failed", "seed new": "failed"} {
+		t.Run(change, func(t *testing.T) {
+			f := newRebuildSite(t)
+			f.exits[change] = exit
+			if st, err := runRebuild(t.Context(), f.service(), f.request()); err == nil || st.Step != "done" || st.OldRemoved {
+				t.Fatalf("%+v, %v", st, err)
+			}
+			f.settled(true)
+		})
+	}
+	// Its first-boot setup would run again on its data.
+	t.Run("but does not start it with the new disk's seed", func(t *testing.T) {
+		f := newRebuildSite(t)
+		f.exits["start"], f.exits["seed old"] = "no space", "failed"
+		st, err := runRebuild(t.Context(), f.service(), f.request())
+		if err == nil || st.Step != "done" || !strings.Contains(err.Error(), "left stopped") || f.status != "stopped" || f.cfg.Str("scsi0") != siteOld+",size=8G" || len(f.boots) != 1 {
+			t.Fatalf("%v: %s %v after %v", err, f.status, f.cfg, f.did)
+		}
+	})
+}
+
+// While the move runs nothing else is done, whether its answer came or not.
+func TestRebuildWaitsForARunningMove(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		t.Run(fmt.Sprintf("answer lost %t", lost), func(t *testing.T) {
+			f := newRebuildSite(t)
+			f.hold = "move_disk"
+			s, req := f.service(), f.request()
+			vm, _ := s.ResolveVM(t.Context(), "p1", "101")
+			st, err := s.PlanRebuild(t.Context(), req, vm, "nonce")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.served = func(change string) bool { return lost && change == "move_disk" }
+			claim := func() {
+				run := st
+				_ = s.ResumeRebuild(t.Context(), req, &run, func(context.Context) error { st = run; return nil })
+			}
+			for range 10 {
+				claim()
+			}
+			if st.Step != "move" || f.did[len(f.did)-1] != "move_disk" {
+				t.Fatalf("%+v after %v", st, f.did)
+			}
+			f.release()
+			f.release, f.hold = nil, ""
+			for range 10 {
+				claim()
+			}
+			if st.Step != "done" || st.Fault != "" {
+				t.Fatalf("%+v", st)
+			}
+			f.settled(false)
+		})
+	}
+}
+
+// A guest that went off again has not proven its new disk. It is started again before the old disk goes.
+func TestRebuildKeepsTheOldDiskOfAServerThatWentOff(t *testing.T) {
+	f := newRebuildSite(t)
+	s, req := f.service(), f.request()
+	vm, _ := s.ResolveVM(t.Context(), "p1", "101")
+	st, err := s.PlanRebuild(t.Context(), req, vm, "nonce")
+	if err != nil {
+		t.Fatal(err)
+	}
+	off := false
+	for range 30 {
+		ctx, cut := context.WithCancel(t.Context())
+		run := st
+		_ = s.ResumeRebuild(ctx, req, &run, func(context.Context) error {
+			st = run
+			if st.Step == "remove-old" && !off {
+				off = true
+				f.mu.Lock()
+				f.status = "stopped"
+				f.mu.Unlock()
+				cut()
+				return context.Canceled
+			}
+			return nil
+		})
+		cut()
+	}
+	if !off || st.Step != "done" || len(f.boots) != 2 {
+		t.Fatalf("%+v, boots %v", st, f.boots)
+	}
+	f.settled(false)
+}
+
+// The donor clone of a rebuild queues on the template's clone lock as a create does.
+func TestRebuildWaitsForTheCloneLock(t *testing.T) {
+	f := newRebuildSite(t)
+	f.refuse = 5
+	if _, err := runRebuild(t.Context(), f.service(), f.request()); err != nil || f.refuse != 0 {
+		t.Fatal(err)
+	}
+	f.settled(false)
+}
+
+// A rebuild's donor is cloned as a server is: a vmid another create took, or one a volume stands under, costs it a second
+// clone, not the rebuild. Any other failure of the clone ends the rebuild before the server is touched.
+func TestRebuildTakesAFreshVMIDWhenItsCloneTaskLostIt(t *testing.T) {
+	lost := takenVMID(199)
+	lost["a cloud-init drive that a failed clone left"] = "clone failed: " + fmt.Sprintf(leftOn["lvm"], 199)
+	for name, exit := range lost {
+		t.Run(name, func(t *testing.T) {
+			f := newRebuildSite(t)
+			f.next, f.exits["clone 199"] = 199, exit
+			f.served = func(change string) bool {
+				if change == "clone 199" && !strings.HasPrefix(exit, "clone failed") {
+					f.other, f.next = 199, 200
+				}
+				return false
+			}
+			if _, err := runRebuild(t.Context(), f.service(), f.request()); err != nil {
+				t.Fatal(err, f.did)
+			}
+			if !slices.Equal(f.did[:3], []string{"clone 199", "clone 200", "stop"}) {
+				t.Fatal(f.did)
+			}
+			f.settled(false)
+		})
+	}
+	untouched := func(t *testing.T, f *rebuildSite, req RebuildReq) {
+		t.Helper()
+		if st, err := runRebuild(t.Context(), f.service(), req); err == nil || st.Step != "done" || !slices.Equal(f.did, []string{"clone 199"}) {
+			t.Fatalf("%v, did %v; want one clone and the server untouched", err, f.did)
+		}
+		f.settled(true)
+	}
+	t.Run("the image went away meanwhile", func(t *testing.T) {
+		f := newRebuildSite(t)
+		f.next, f.exits["clone 199"] = 199, takenVMID(199)["its clone runs"]
+		req, checks := f.request(), 0
+		req.SourceOK = func(context.Context) error {
+			f.other = 199 // on another node, so its config is not to be had on this one
+			if checks++; checks == 2 {
+				return errors.New("the image is no longer available")
+			}
+			return nil
+		}
+		untouched(t, f, req)
+	})
+	t.Run("clone failed", func(t *testing.T) {
+		f := newRebuildSite(t)
+		f.next, f.exits["clone 199"] = 199, "clone failed: storage full"
+		untouched(t, f, f.request())
+	})
+}
+
+// PVE hands a freed vmid to the next VM, which may be another project's: the rebuild must not stop it, write its config
+// or move a disk in. Either mark alone tells the VMs apart: a VM made before the created stamp has only its uuid.
+func TestRebuildLeavesAVMThatTookTheVMIDAlone(t *testing.T) {
+	const otherUUID = "uuid=22222222-2222-4222-8222-222222222222"
+	for name, other := range map[string]VMConfig{
+		"both":       {"smbios1": otherUUID, "tags": "img-other;pc-c-200;proxcloud"},
+		"uuid only":  {"smbios1": otherUUID, "tags": "img-other;pc-c-100;proxcloud"},
+		"stamp only": {"smbios1": siteUUID, "tags": "img-other;pc-c-200;proxcloud"},
+		"deleted":    nil,
+	} {
+		for _, at := range []string{"clone 200", "stop", "detach " + siteOld} {
+			t.Run(name+"/"+at, func(t *testing.T) {
+				f := newRebuildSite(t)
+				f.served = func(change string) bool {
+					if change == at {
+						f.gone, f.cfg = other == nil, maps.Clone(other)
+						if other != nil {
+							f.cfg["scsi0"] = "store:vm-101-disk-0,size=32G"
+						}
+					}
+					return false
+				}
+				st, err := runRebuild(t.Context(), f.service(), f.request())
+				after := f.did[slices.Index(f.did, at)+1:]
+				if err == nil || st.Step != "done" || !slices.Equal(after, []string{"destroy"}) || f.donor != nil {
+					t.Fatalf("%v, then %v; want only the donor destroyed", err, after)
+				}
+			})
+		}
+	}
+}
+
+// The project's lease does not hold off an edit in Proxmox. When the VM no longer boots from the disk the rebuild chose,
+// the rebuild must leave that disk and the edit alone. So it must when the VM got a card that the image does not go with.
+// The detach carries the digest of the config it was decided on, for an edit still later.
+func TestRebuildStopsWhenTheBootDiskChanged(t *testing.T) {
+	order := func(f *rebuildSite) { f.cfg["boot"] = "order=scsi1;scsi0" }
+	disk := func(f *rebuildSite) { f.cfg["scsi0"] = "store:vm-101-disk-7,size=8G" }
+	card := func(f *rebuildSite) { f.cfg["hostpci0"] = "mapping=old" }
+	for _, tt := range []struct {
+		name, at string
+		edit     func(*rebuildSite)
+		power    []string // what the rebuild did to the server
+	}{
+		{"the boot order, during the clone", "clone 200", order, nil},
+		{"the disk, during the clone", "clone 200", disk, nil},
+		{"a card, during the clone", "clone 200", card, nil},
+		{"the boot order, during the stop", "stop", order, []string{"stop", "start"}},
+		{"the disk, during the stop", "stop", disk, []string{"stop", "start"}},
+		{"a card, during the stop", "stop", card, []string{"stop", "start"}},
+		{"after the last look", "detach " + siteOld, order, []string{"stop", "start"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newRebuildSite(t)
+			var want VMConfig
+			f.before = func(change string) {
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				if change == tt.at && want == nil {
+					tt.edit(f)
+					f.digest++
+					want = maps.Clone(f.cfg)
+				}
+			}
+			req := f.request()
+			req.CardsOK = func(_ context.Context, _ string, cfg VMConfig) error {
+				if cfg.Str("hostpci0") != "" {
+					return conflictf("the image does not go with the card")
+				}
+				return nil
+			}
+			st, err := runRebuild(t.Context(), f.service(), req)
+			did := slices.DeleteFunc(slices.Clone(f.did), func(c string) bool { return c == "clone 200" || c == "destroy" })
+			delete(f.cfg, "digest")
+			delete(want, "digest")
+			if err == nil || st.Step != "done" || !slices.Equal(did, tt.power) || !maps.Equal(f.cfg, want) || f.status != "running" || f.donor != nil {
+				t.Fatalf("%v, did %v: %s %v\nwant %v", err, did, f.status, f.cfg, want)
+			}
+		})
+	}
+}
+
+// HA, or an operator in Proxmox, moves the server to another node: the rebuild goes on there once the new disk is in, and
+// goes back before that, since the donor's disk cannot follow.
+func TestRebuildFollowsAServerThatMoved(t *testing.T) {
+	for at, back := range map[string]bool{"stop": true, "detach " + siteOld: true, "move_disk": false, "seed new": false, "start": false, "erase " + siteOld: false} {
+		t.Run(at, func(t *testing.T) {
+			f := newRebuildSite(t)
+			f.served = func(change string) bool {
+				if change == at {
+					f.node = "pve2"
+				}
+				return false
+			}
+			st, err := runRebuild(t.Context(), f.service(), f.request())
+			if (err != nil) != back || st.Step != "done" || st.Node != "pve2" && at != "erase "+siteOld {
+				t.Fatalf("%+v, %v after %v", st, err, f.did)
+			}
+			f.settled(back)
+		})
+	}
+	t.Run("while it goes back", func(t *testing.T) {
+		f := newRebuildSite(t)
+		f.exits["move_disk"] = "storage full"
+		f.served = func(change string) bool {
+			if change == "attach "+siteOld {
+				f.node = "pve2"
+			}
+			return false
+		}
+		if _, err := runRebuild(t.Context(), f.service(), f.request()); err == nil {
+			t.Fatal("want the move's failure")
+		}
+		f.settled(true)
+	})
+}
+
+// HA, or an operator in Proxmox, starts the server while its boot disk is out: that guest never booted the new disk. The
+// rebuild stops it, and goes on where the new disk is in, else back.
+func TestRebuildStopsAServerThatWasStarted(t *testing.T) {
+	for _, tt := range []struct {
+		name, at, exit, node string
+		back                 bool
+	}{
+		{"once the move is done", "move_disk", "", "pve1", false},
+		{"once the move is done, on another node", "move_disk", "", "pve2", false},
+		{"once the move failed", "move_disk", "storage full", "pve1", true},
+		{"before the move", "detach " + siteOld, "", "pve1", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newRebuildSite(t)
+			f.exits["move_disk"] = tt.exit
+			f.served = func(change string) bool {
+				if change == tt.at {
+					f.status, f.node = "running", tt.node
+				}
+				return false
+			}
+			st, err := runRebuild(t.Context(), f.service(), f.request())
+			if (err != nil) != tt.back || st.Step != "done" {
+				t.Fatalf("%+v, %v after %v", st, err, f.did)
+			}
+			if i := slices.Index(f.did, tt.at); f.did[i+1] != "stop" || len(f.boots) != 1 {
+				t.Fatalf("boots %v, did %v; want a stop after %s", f.boots, f.did, tt.at)
+			}
+			f.settled(tt.back)
+		})
+	}
+}
+
+// A node that does not list its tasks says nothing about a write whose answer was lost.
+func TestRebuildWaitsForTheTaskList(t *testing.T) {
+	f := newRebuildSite(t)
+	f.noTaskList = true
+	if st, err := runRebuild(t.Context(), f.service(), f.request()); st.Step != "stop" || !slices.Equal(f.did, []string{"clone 200"}) {
+		t.Fatalf("%+v, %v after %v", st, err, f.did)
+	}
+}
+
+// While a write of the rebuild is on its way, no volume action of the project runs.
+func TestRebuildHoldsTheProjectLease(t *testing.T) {
+	f := newRebuildSite(t)
+	s := f.service()
+	store := busyStore{newMemHolder(), make(chan struct{}, 1)}
+	s.ServiceID, s.HolderOperations = "s", store
+	s.HolderBudgets = HolderBudgets{Acquire: 10 * time.Second, DB: time.Second, Renew: time.Hour}
+	var got atomic.Bool
+	acquired := make(chan error, 1)
+	var once sync.Once
+	f.before = func(string) {
+		once.Do(func() {
+			go func() {
+				_, end, err := s.beginHolders(context.Background(), "p1")
+				got.Store(true)
+				if err == nil {
+					end()
+				}
+				acquired <- err
+			}()
+			select {
+			case <-store.busy:
+			case <-acquired:
+			}
+			if got.Load() {
+				t.Error("another action had the project while the donor was cloned")
+			}
+		})
+	}
+	if _, err := runRebuild(t.Context(), s, f.request()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-acquired; err != nil {
+		t.Fatal(err)
+	}
+}

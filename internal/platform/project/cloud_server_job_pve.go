@@ -113,7 +113,7 @@ type serverJobPayload struct {
 // record table is created here: the request writes it inside a transaction.
 func (h *Handler) SetServerJobs(ctx context.Context, jobs *durablejobs.Store, db *pgdoc.DB) error {
 	if jobs == nil {
-		h.serverJobs, h.serverBuilds, h.migrations = nil, nil, nil
+		h.serverJobs, h.serverBuilds, h.serverRebuilds, h.migrations = nil, nil, nil, nil
 		return nil
 	}
 	builds := db.C("pveServerBuild")
@@ -122,6 +122,17 @@ func (h *Handler) SetServerJobs(ctx context.Context, jobs *durablejobs.Store, db
 	}
 	h.migrations = db.C("pveMigration")
 	if err := h.migrations.Ensure(ctx); err != nil {
+		return err
+	}
+	if h.audit != nil {
+		// The rebuild's audit insert joins its completion transaction. A new
+		// installation must not try to lazily create this table inside it.
+		if err := db.C("auditEvent").Ensure(ctx); err != nil {
+			return err
+		}
+	}
+	h.serverRebuilds = db.C("pveServerRebuild")
+	if err := h.serverRebuilds.Ensure(ctx); err != nil {
 		return err
 	}
 	h.serverJobs, h.serverBuilds = jobs, builds
@@ -322,6 +333,25 @@ func (r *ServerJobRunner) Run(ctx context.Context) {
 			}
 		}
 	})
+	if r.Handler.serverRebuilds != nil {
+		workers.Go(func() {
+			for ctx.Err() == nil {
+				did, err := r.runRebuildOnce(ctx)
+				if err != nil && ctx.Err() == nil {
+					r.Log.Warn("server rebuild runner", "err", err)
+				}
+				if did && err == nil {
+					continue
+				}
+				t := time.NewTimer(r.Poll)
+				select {
+				case <-ctx.Done():
+					t.Stop()
+				case <-t.C:
+				}
+			}
+		})
+	}
 	for range r.Workers {
 		workers.Go(func() {
 			for ctx.Err() == nil {
