@@ -135,6 +135,11 @@ each of these databases (`smartShutdownTimeout`, 180 to 5 seconds, without a res
 minute and not over three. A stage goes on when that fails: stage 40 shows an ignored error, stage 50 a line with
 `WARNING`. **No drill covers this path.**
 
+**Ubuntu 26.04 on the management servers.** From v0.20.0 stage 30 sets the kernel setting
+`kernel.apparmor_restrict_unprivileged_unconfined` to `0` on each of them, in `/etc/sysctl.d/90-proxcloud-apparmor-stack.conf`. Without it
+PostgreSQL cannot start there on kernel 7.0.0-42 or later ([why](managed-services.md#known-issue-no-postgresql-database-on-a-node-image-built-before-2026-11-16)).
+A container that runs already keeps its old label: delete a database pod that hangs at its start, and it comes up.
+
 **k3s v1.35.12+k3s1** (`k3s`, was v1.35.10+k3s1) is on the management cluster. Stage 30 of `make upgrade` moves it, one
 server at a time.
 
