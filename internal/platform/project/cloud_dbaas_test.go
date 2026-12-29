@@ -548,9 +548,27 @@ func TestDbaasUpdateSystemImageRoute(t *testing.T) {
 		code, text := http.StatusBadRequest, "does not support UPDATE_SYSTEM_IMAGE"
 		if engine == dbaas.EnginePostgreSQL {
 			code, text = http.StatusConflict, "is not applied yet"
+			for _, bad := range []any{nil, true, []any{}, []any{"index"}, []any{map[string]any{"database": "db", "name": "i", "definition": "sql"}}} {
+				if w := callReadInvariantAction(t, h, p, es, cr, "UPDATE_SYSTEM_IMAGE", map[string]any{"rebuildIndexes": bad}); w.Code != 400 || a.applies != 0 {
+					t.Errorf("invalid rebuildIndexes %v: %d %s", bad, w.Code, w.Body)
+				}
+			}
 		}
 		if w := callReadInvariantAction(t, h, p, es, cr, "UPDATE_SYSTEM_IMAGE", nil); w.Code != code || a.applies != 0 || !strings.Contains(w.Body.String(), text) {
 			t.Errorf("%s: %d %s", engine, w.Code, w.Body)
+		}
+		name := map[string]any{"database": "db", "name": "public.i"}
+		for action, answers := range map[string]map[int]map[string]any{
+			"GET_INDEX_DEFINITIONS": {409: nil}, "RETRY_INDEX_REBUILD": {409: nil}, "LEAVE_INDEX_OUT": {409: name, 400: {"database": "db"}},
+		} {
+			for code, data := range answers {
+				if engine != dbaas.EnginePostgreSQL {
+					code = 400
+				}
+				if w := callReadInvariantAction(t, h, p, es, cr, action, data); w.Code != code {
+					t.Errorf("%s %s %v: %d %s", engine, action, data, w.Code, w.Body)
+				}
+			}
 		}
 	}
 }

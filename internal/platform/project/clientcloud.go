@@ -213,9 +213,9 @@ func (h *Handler) projectServices(w http.ResponseWriter, r *http.Request) {
 				dto["location"] = at
 			}
 		}
-		if es.IsDbaas() {
+		if es.IsDbaas() || es.IsKamaji() {
 			if cidrs, err := h.esSvc.PlatformCIDRs(r.Context(), es); err == nil {
-				dto["platform_access"] = dbaas.PlatformAccess(cidrs)
+				dto["platform_access"] = cloud.PlatformAccess(cidrs)
 			}
 		}
 		if es.IsKamaji() {

@@ -12,7 +12,9 @@ A first cluster needs two things from you: a **name** and, for its node group, a
 
 - **Network.** The worker nodes run on one of your project's networks and get fixed addresses there, 24 of them reserved. When your project has exactly one network that can hold them, the form has it selected. When it has none, **Create a network for this cluster** makes one with the defaults of **Network → Networks** and selects it. A network that hands out addresses by DHCP cannot hold a cluster's nodes: the form marks the ones it knows of, and the create is refused with "Worker nodes need a network without DHCP" for any such network, marked or not. The form cannot tell before it makes a network whether your site gives new networks DHCP: when the one it made turns out to have it, the form says so and names it, so that you can delete it. When every network of your project has DHCP, a new one would be the same, and only your operator can change that.
 - **Node group.** One group named `workers` with one node. Flavors that exceed your quota cannot be picked. **Autoscale** is off; see [Autoscaling](#autoscaling).
-- **Add-ons, allowed API CIDRs and OIDC** are optional.
+- **Add-ons, Allowed API CIDRs and OIDC** are optional. Leave the source ranges blank to use the location's default.
+  If it has none, any source address can reach the API, but Kubernetes still checks who you are and what you can do.
+  On restricted clusters, your operator's maintenance addresses are allowed separately from your list.
 
 The network needs a way to the internet (the default of a new network), and the nodes must reach the cluster's own API address, which your operator provides.
 
@@ -155,7 +157,7 @@ A cluster made before its location had block volumes does not get them by itself
 
 - If the cluster has a default StorageClass already, the console asks a second time, because a block class becomes the default. Existing volumes stay as they are. A later claim that names no class gets a block volume, and one that asks for ReadWriteMany then stays Pending: name the class `shared-file` in it.
 - If the cluster has a StorageClass or a CSI driver of the same name, the platform refuses and names it. Remove or rename it first.
-- If you limited the API with **Allowed API CIDRs**, the platform may not be able to read the cluster. Ask your operator, who can turn block volumes on for you.
+- If the portal cannot reach the Kubernetes API, ask your operator to check routing and **Platform addresses**. You do not need to change **Allowed API CIDRs**.
 - A claim that already waits without a class gets a volume as soon as the class appears, and it is billed from then.
 - A cluster on an old platform version is refused: apply **Platform update available** on its page first. That can replace its nodes one after another, and requests to the cluster's API can fail for some seconds.
 
@@ -179,7 +181,7 @@ The platform writes a login that can only pull into the namespace, as the Secret
 - **To end it, revoke its access token.** The list names it after the cluster and the namespace, with the cluster's ID below for clusters of the same name. You need the right to manage API credentials to see the list and to revoke. New pulls then fail within 5 minutes; pods that run go on. Deleting the cluster ends it too. Deleting the Secret alone does not.
 - **Pressing it again for a namespace makes a new login and ends the old one.** A copy of the Secret you made in another namespace stops working then. If the console says that the old login could not be ended, press it once more.
 - **A Secret of that name that you made yourself is left as it is**, and the console says so. Rename or delete yours first.
-- If you limited the API with **Allowed API CIDRs**, the platform may not be able to reach the cluster. Then make a token that may only pull yourself and create the Secret with `kubectl create secret docker-registry`.
+- If the portal cannot reach the Kubernetes API, ask your operator to check routing and **Platform addresses**. You can also make a pull-only token and create the Secret yourself with `kubectl create secret docker-registry`.
 
 ## Platform update
 

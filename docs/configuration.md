@@ -194,7 +194,7 @@ log. How a client is moved: [auth.md](auth.md#tokens-issued-for-mcp).
 ### Cloud providers
 
 **Platform setup → Network → Platform addresses** is a per-location setting on the Proxmox provider.
-Use the portal's source addresses as seen by the database load balancer, after any translation. For example,
+Use the portal's source addresses as seen by the database and Kubernetes API load balancers, after any translation. For example,
 `PUT /api/v1/admin/service/{id}` with `{"config":{"platformAccess":{"enabled":true,"cidrs":["192.0.2.20/32"]}}}`
 sets this block alone. Supply up to eight IPv4 addresses or canonical networks from `/24` to `/32`. A bare address
 becomes a `/32`. The switch defaults to on. Tenant pools, public networks, load balancer ranges, known tenant legs
@@ -205,7 +205,8 @@ or the seed's API sources if those are empty, only when the setting is absent. A
 The page shows the source of an automatic value; the audit log records imports and edits. Review those sources on
 upgrade, especially if they include administrators' workstations. Save `cidrs: []` to keep the list empty, or set
 `enabled: false` with the list to stop adding it. Existing [databases](managed-dbaas.md#networking-on-proxmox)
-follow at the next sync, not immediately. No customer server or security group changes.
+and [Kubernetes clusters](managed-k8s.md#kubernetes-api-access) follow at the next sync, not immediately.
+No customer server or security group changes.
 
 Proxmox VE clusters, Ceph RGW stores and the managed K8s/DBaaS management
 clusters are **not** configured through env. They are external-service records

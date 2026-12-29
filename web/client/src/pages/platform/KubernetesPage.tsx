@@ -12,6 +12,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import { toast } from "sonner"
 import { AlertTriangle, ArrowLeft, Boxes, CheckCircle2, Circle, Download, Loader2, MoreHorizontal, Plus, RefreshCw, Settings2, Trash2 } from "lucide-react"
+import { MaintenanceAccess } from "@/components/maintenance-access"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable } from "@/components/data-table"
 import { sortableHeader } from "@/components/data-table-headers"
@@ -502,7 +503,7 @@ function useKubernetesData(pid: string) {
   )
 
   return {
-    kLocs, kScope, clusters,
+    kLocs, kScope, clusters, services,
     versionsFor, variantsFor, platformVersionFor, blockVolumesFor, haFor, rowServiceId, rowScope,
     invalidate, patchCluster,
   }
@@ -584,7 +585,7 @@ export default function KubernetesPage() {
   const pid = useProjectId()
   const navigate = useNavigate()
   const {
-    kLocs, kScope, clusters, versionsFor, variantsFor, platformVersionFor, blockVolumesFor, haFor, rowServiceId, rowScope, invalidate,
+    kLocs, kScope, clusters, services, versionsFor, variantsFor, platformVersionFor, blockVolumesFor, haFor, rowServiceId, rowScope, invalidate,
   } = useKubernetesData(pid)
   const { data, isLoading, isError, error, refetch, isFetching } = clusters
 
@@ -781,6 +782,7 @@ export default function KubernetesPage() {
           platformVersion={platformVersionFor(createLoc?.serviceId)}
           blockVolumes={blockVolumesFor(createLoc?.serviceId)}
           haOffer={haFor(createLoc?.serviceId)}
+          platformAccess={services.data?.find((s) => s.id === createLoc?.serviceId)?.platform_access}
           variantsForVersion={(v) => variantsFor(createLoc?.serviceId, v)}
           flavors={createFlavorOptions}
          
@@ -1096,7 +1098,7 @@ function ClusterLoadBalancer({ pid, computeScope, mode, gatewayFabric, view, rel
 
 // ── create/edit form ─────────────────────────────────────────────────────────
 function ClusterFormDialog({
-  title, submitLabel, versions, platformVersion, blockVolumes, haOffer, variantsForVersion, flavors, networks, networksLoading, onCreateNetwork, locations, workersHere, locKey, onLocKey, onClose, onSubmit,
+  title, submitLabel, versions, platformVersion, blockVolumes, haOffer, platformAccess, variantsForVersion, flavors, networks, networksLoading, onCreateNetwork, locations, workersHere, locKey, onLocKey, onClose, onSubmit,
 }: {
   workersHere: boolean
   title: string
@@ -1105,6 +1107,7 @@ function ClusterFormDialog({
   platformVersion: string
   blockVolumes?: BlockVolumes
   haOffer?: HAOffer
+  platformAccess?: ProjectService["platform_access"]
   variantsForVersion: (version: string) => string[]
   flavors: FlavorOption[]
   networks: NetworkOption[]
@@ -1353,7 +1356,12 @@ function ClusterFormDialog({
               value={allowedCidrs}
               onChange={(e) => setAllowedCidrs(e.target.value)}
               placeholder="203.0.113.0/24, 198.51.100.7/32"
+              aria-describedby="k8s-cidrs-help"
             />
+            <p id="k8s-cidrs-help" className="text-xs text-muted-foreground">
+              Leave blank to use the location's default. If it has none, any source address can reach the API.
+            </p>
+            <MaintenanceAccess access={platformAccess} />
           </div>
 
           <button type="button" className="text-left text-sm font-medium text-primary hover:underline" onClick={() => setOidcOpen(!oidcOpen)}>
@@ -1849,6 +1857,13 @@ function ClusterDetail({
               </>
             ) : null}
           </p>
+
+          {Array.isArray(c.allowed_cidrs) && (
+            <div className="space-y-1 text-sm">
+              <div>Allowed API CIDRs: <span className="break-words font-mono">{c.allowed_cidrs.join(", ") || "no restriction"}</span></div>
+              <MaintenanceAccess access={c.platform_access} />
+            </div>
+          )}
 
           <div className="flex flex-wrap gap-2">
             <Button size="sm" onClick={() => kubeconfig.mutate()} disabled={kubeconfig.isPending}>
