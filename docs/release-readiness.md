@@ -559,9 +559,9 @@ live DigitalOcean or deSEC accounts and volume growth on Kubernetes 1.37.
 3.2.31. Where object storage runs, the platform upgrade replaces the two gateway pods one after the other, and restarts
 nothing else. Read the steps [before](releases/v0.19.1.md#before-you-upgrade) and [after the upgrade](releases/v0.19.1.md#after-the-upgrade).
 When it was prepared, six fixes had run on test sites with builds of the fixes, each after `v0.19.0` had shown the fault there.
-The check of SAML signatures had run in the sign-in drill with a real Keycloak. Six upgrades under load ran on a build of the
-release's code, three from `0.19.0` and one each from `0.18.1`, `0.17.1` and `0.17.0`: of 728,081 acknowledged records none was missing or
-changed. The images of `v0.19.1` and `make backup-key` on an installer site had not run. See [what was tried](releases/v0.19.1.md#verified-on-test-sites).
+The check of SAML signatures had run in the sign-in drill with a real Keycloak. Six upgrades under load ran with a build of the
+release's API and the consoles of `v0.19.0`, three from `0.19.0` and one each from `0.18.1`, `0.17.1` and `0.17.0`: of 728,081 acknowledged records none was missing or
+changed. The images of `v0.19.1`, its two consoles and `make backup-key` on an installer site had not run. See [what was tried](releases/v0.19.1.md#verified-on-test-sites).
 
 ## Intentional safety holds and operational defaults
 

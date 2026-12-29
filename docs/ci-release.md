@@ -3002,7 +3002,7 @@ change logs and moves the app chart, installer pin and Compose default to `v0.19
 object storage runs. `PortalVersion` stays `0.19.1-dev` until the post-tag pull request. The catalog serial floor stays
 `20261225060900`, although `python3 images/vm_catalog.py floor` printed `20261229084837` on 2026-12-29: a higher floor would refuse
 the older catalog that a site has pinned, and a security patch should not change that. Before the pull request, six upgrades
-under load ran on a build of the same code, three from `0.19.0` and one each from `0.18.1`, `0.17.1` and `0.17.0`. See the
+under load ran with an API of the same code and the consoles of `v0.19.0`, three from `0.19.0` and one each from `0.18.1`, `0.17.1` and `0.17.0`. See the
 [release notes](releases/v0.19.1.md#verified-on-test-sites).
 
 Not verified on a lab: anything on the published images of `v0.9.0` or `v0.9.1`, the move
