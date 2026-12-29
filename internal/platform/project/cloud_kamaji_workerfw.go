@@ -179,7 +179,6 @@ type workerNodes interface {
 // watches every node that was Ready renew its Lease; when one does not, the firewall is taken off again and the
 // answer says so. Running it on a protected cluster brings stragglers in and reports.
 func (h *Handler) ProtectClusterWorkers(ctx context.Context, ks *kamaji.Service, clusterID string) (*WorkerFirewallReport, error) {
-	wait := ctx
 	ctx = context.WithoutCancel(ctx) // a browser leaving must not stop the watch, and with it the way back
 	ps, f, addrs, err := h.workerFirewallTarget(ctx, ks, clusterID)
 	if err != nil {
@@ -195,10 +194,7 @@ func (h *Handler) ProtectClusterWorkers(ctx context.Context, ks *kamaji.Service,
 	}
 	workerFirewallMu.Lock()
 	defer workerFirewallMu.Unlock()
-	defer lockWorkerFirewall(wait, ps)()
-	if err := wait.Err(); err != nil {
-		return nil, err
-	}
+	defer lockWorkerFirewall(ctx, ps)()
 	return protectClusterWorkers(ctx, ps, tenant, f, addrs)
 }
 
@@ -276,7 +272,6 @@ func protectClusterWorkers(ctx context.Context, ps *pve.Service, tenant workerNo
 
 // UnprotectClusterWorkers takes the firewall off a cluster's workers and deletes its group.
 func (h *Handler) UnprotectClusterWorkers(ctx context.Context, ks *kamaji.Service, clusterID string) (*WorkerFirewallReport, error) {
-	wait := ctx
 	ctx = context.WithoutCancel(ctx)
 	ps, f, addrs, err := h.workerFirewallTarget(ctx, ks, clusterID)
 	if err != nil {
@@ -284,10 +279,7 @@ func (h *Handler) UnprotectClusterWorkers(ctx context.Context, ks *kamaji.Servic
 	}
 	workerFirewallMu.Lock()
 	defer workerFirewallMu.Unlock()
-	defer lockWorkerFirewall(wait, ps)()
-	if err := wait.Err(); err != nil {
-		return nil, err
-	}
+	defer lockWorkerFirewall(ctx, ps)()
 	if err := ps.UnsecureClusterWorkers(ctx, f.ProjectID, clusterID); err != nil {
 		return nil, pveVolumeErr(err) // a refusal (a node down, the group on another server) keeps its 409 and its words
 	}

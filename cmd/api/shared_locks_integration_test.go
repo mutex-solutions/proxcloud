@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -116,7 +117,15 @@ func TestSharedProviderSections(t *testing.T) {
 				}
 				cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSharedProviderSections$")
 				cmd.Env = append(os.Environ(), "TEST_SHARED_SECTION="+section, "TEST_SECTION_ENDPOINT="+srv.URL+"/")
-				cmd.Stdin = strings.NewReader(db.Pool.Config().ConnString())
+				// A site's own limit on waiting for locks must not let the second replica in.
+				dsn, err := url.Parse(db.Pool.Config().ConnString())
+				if err != nil {
+					t.Fatal(err)
+				}
+				params := dsn.Query()
+				params.Set("lock_timeout", "250ms")
+				dsn.RawQuery = params.Encode()
+				cmd.Stdin = strings.NewReader(dsn.String())
 				go func() {
 					out, err := cmd.CombinedOutput()
 					if err != nil {
@@ -128,6 +137,7 @@ func TestSharedProviderSections(t *testing.T) {
 					awaitEntry()
 				} else {
 					waitInviteDB(t, db, waitingForSection)
+					time.Sleep(600 * time.Millisecond) // past its lock_timeout
 					if len(entered) != 0 {
 						t.Fatal("second replica reached the provider while the first was inside")
 					}

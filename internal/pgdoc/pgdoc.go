@@ -125,12 +125,13 @@ func (d *DB) Ping(ctx context.Context) error {
 
 func (d *DB) Close(ctx context.Context) error {
 	d.lockMu.Lock()
-	pools := []*pgxpool.Pool{d.lockPool, d.sectionPool}
+	lp, sp := d.lockPool, d.sectionPool
 	d.lockMu.Unlock()
-	for _, p := range pools {
-		if p != nil {
-			p.Close()
-		}
+	if lp != nil {
+		lp.Close()
+	}
+	if sp != nil {
+		go sp.Close() // waits for sections that outlive their request; they do not hold up the end of the process
 	}
 	d.Pool.Close()
 	return nil
@@ -309,6 +310,15 @@ func (d *DB) advisoryLock(ctx context.Context, key string, try bool, pool **pgxp
 	if *pool == nil {
 		cfg := d.Pool.Config()
 		cfg.MinConns, cfg.MinIdleConns, cfg.MaxConns = 0, 0, limit
+		if pool == &d.sectionPool { // a site's limits are for statements: waiting for another replica is no failure
+			cfg.AfterConnect = func(ctx context.Context, c *pgx.Conn) error {
+				if err := RequirePrimary(ctx, c); err != nil {
+					return err
+				}
+				_, err := c.Exec(ctx, "SELECT set_config('lock_timeout', '0', false), set_config('statement_timeout', '0', false)")
+				return err
+			}
+		}
 		lp, err := pgxpool.NewWithConfig(ctx, cfg)
 		if err != nil {
 			d.lockMu.Unlock()
