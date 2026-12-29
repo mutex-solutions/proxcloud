@@ -7,14 +7,13 @@ import (
 	"slices"
 )
 
-// ClientAllowedCIDRs uses presence, not length: an explicit empty list is open. Before
-// platform access, every entry in allowedCidrs belonged to the customer.
+// ClientAllowedCIDRs is the customer's own list. Before platform access every entry of allowedCidrs was the customer's.
+// So is an entry beside an empty customer list: SetAllowedCIDRs never writes that, an older portal or an edit by hand does.
 func ClientAllowedCIDRs(network map[string]any) []any {
-	list, ok := network["clientAllowedCidrs"]
-	if !ok {
-		list = network["allowedCidrs"]
+	if own, _ := network["clientAllowedCidrs"].([]any); len(own) > 0 {
+		return own
 	}
-	cidrs, _ := list.([]any)
+	cidrs, _ := network["allowedCidrs"].([]any)
 	return cidrs
 }
 
