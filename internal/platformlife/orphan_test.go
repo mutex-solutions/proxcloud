@@ -304,8 +304,8 @@ func TestRollTowardAKeptCandidateGoesOn(t *testing.T) {
 			t.Errorf("0.10.0 in a roll toward %s under %s: to %s, carried %v, want carried to this build's", mid.Release, cur.Release, to.Release, up.Carried)
 		}
 	}
-	if cur.Kubernetes.Version == "1.36.8" && seen != 12 {
-		t.Errorf("%d kept BOMs with this build's Kubernetes pins, want 0.16.0-rc.1, 0.16.0, 0.16.1, 0.17.0-rc.1, 0.17.0, 0.17.1, 0.18.0-rc.1, 0.18.0, 0.18.1, 0.19.0-rc.1, 0.19.0-rc.2 and 0.19.0", seen)
+	if cur.Kubernetes.Version == "1.36.8" && seen != 13 {
+		t.Errorf("%d kept BOMs with this build's Kubernetes pins, want 0.16.0-rc.1, 0.16.0, 0.16.1, 0.17.0-rc.1, 0.17.0, 0.17.1, 0.18.0-rc.1, 0.18.0, 0.18.1, 0.19.0-rc.1, 0.19.0-rc.2, 0.19.0 and 0.20.0-drill.3", seen)
 	}
 }
 

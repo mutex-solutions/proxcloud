@@ -163,7 +163,7 @@ func TestFunctionsNeedTheChartThisBuildPins(t *testing.T) {
 			t.Errorf("this build's BOM (%+v) refuses spec.sandbox.functions: %v", ref, probs)
 		}
 	}
-	takes := map[string]bool{"0.13.0-rc.1": true, "0.13.0-rc.2": true, "0.13.0": true, "0.14.0-rc.1": true, "0.14.0": true, "0.14.1-rc.1": true, "0.14.1": true, "0.14.2": true, "0.14.3": true, "0.15.0-rc.1": true, "0.15.0-rc.2": true, "0.15.0": true, "0.15.1": true, "0.15.2-rc.1": true, "0.15.2": true, "0.15.3-rc.1": true, "0.15.3": true, "0.16.0-rc.1": true, "0.16.0": true, "0.16.1": true, "0.17.0-rc.1": true, "0.17.0": true, "0.17.1": true, "0.18.0-rc.1": true, "0.18.0": true, "0.18.1": true, "0.19.0-rc.1": true, "0.19.0-rc.2": true, "0.19.0": true}
+	takes := map[string]bool{"0.13.0-rc.1": true, "0.13.0-rc.2": true, "0.13.0": true, "0.14.0-rc.1": true, "0.14.0": true, "0.14.1-rc.1": true, "0.14.1": true, "0.14.2": true, "0.14.3": true, "0.15.0-rc.1": true, "0.15.0-rc.2": true, "0.15.0": true, "0.15.1": true, "0.15.2-rc.1": true, "0.15.2": true, "0.15.3-rc.1": true, "0.15.3": true, "0.16.0-rc.1": true, "0.16.0": true, "0.16.1": true, "0.17.0-rc.1": true, "0.17.0": true, "0.17.1": true, "0.18.0-rc.1": true, "0.18.0": true, "0.18.1": true, "0.19.0-rc.1": true, "0.19.0-rc.2": true, "0.19.0": true, "0.20.0-drill.3": true}
 	for release, sha := range previousSHA256 {
 		in.Status.BOM = &BOMRef{Release: release, SHA256: sha}
 		if probs := in.SandboxProblems(); (len(probs) == 0) != takes[release] {

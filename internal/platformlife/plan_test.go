@@ -186,9 +186,11 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 		"0.12.0-rc.1", "0.12.0-rc.2", "0.12.0-rc.3", "0.12.0", "0.13.0-rc.1", "0.13.0-rc.2", "0.13.0", "0.14.0-rc.1", "0.14.0",
 		"0.14.1-rc.1", "0.14.1", "0.14.2", "0.14.3",
 		"0.15.0-rc.1", "0.15.0-rc.2", "0.15.0", "0.15.1", "0.15.2-rc.1", "0.15.2", "0.15.3-rc.1", "0.15.3",
-		"0.16.0-rc.1", "0.16.0", "0.16.1", "0.17.0-rc.1", "0.17.0", "0.17.1", "0.18.0-rc.1", "0.18.0", "0.18.1", "0.19.0-rc.1", "0.19.0-rc.2", "0.19.0",
+		"0.16.0-rc.1", "0.16.0", "0.16.1", "0.17.0-rc.1", "0.17.0", "0.17.1", "0.18.0-rc.1", "0.18.0", "0.18.1", "0.19.0-rc.1", "0.19.0-rc.2", "0.19.0", "0.20.0-drill.3",
 	} {
 		switch {
+		case release == "0.20.0-drill.3":
+			rows[release] = []string{"/release"}
 		case release == "0.19.0-rc.1" || release == "0.19.0-rc.2" || release == "0.19.0":
 			rows[release] = []string{"/release", "workload/kamaji-crds", "workload/kamaji"}
 		case strings.HasPrefix(release, "0.18."):
@@ -277,6 +279,8 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 		want := moves
 		if strings.HasPrefix(b.Release, "0.17.") || strings.HasPrefix(b.Release, "0.18.") || b.Release == "0.19.0-rc.1" || b.Release == "0.19.0-rc.2" || b.Release == "0.19.0" { // only the Kamaji chart pair moves
 			want = []string{"workload/kamaji-crds", "workload/kamaji"}
+		} else if b.Release == "0.20.0-drill.3" {
+			want = nil
 		}
 		if !slices.Equal(moved, want) {
 			t.Errorf("%s to %s moves the third-party rows %q, want %q", b.Release, cur.Release, moved, want)
