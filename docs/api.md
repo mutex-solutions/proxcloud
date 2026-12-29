@@ -52,8 +52,8 @@ Every answer to an authenticated caller carries the header `X-Proxcloud-Api-Leve
 API can do. It goes up by one with each change a client can depend on and never goes down. A client that needs a
 feature reads the header on its first call and stops, before it writes anything, when the number is lower than the
 level that added the feature. A site that sends no such header is older than level 1. The header describes only the
-replica that answered. During a rolling upgrade, wait until every replica answers at level 4 or higher before
-relying on level 4, even if the first response already says `4`.
+replica that answered. During a rolling upgrade, wait until every replica answers at the level you need
+before relying on it, even if the first response already says so.
 
 | Level | Adds |
 |---|---|
@@ -61,6 +61,7 @@ relying on level 4, even if the first response already says `4`.
 | 2 | `Retry-After` on a network change that met the site's network lock, and on a security group create or a rule add, edit or delete that met a busy firewall before its first write, and on those and a group delete that could not start for the provider's other security group changes ([Error model](#error-model), `409`) |
 | 3 | `GET /api/v1/project/{id}/public-networks` answers a project token of any level |
 | 4 | Live NIC network and security group IDs on server detail reads; load balancer flavor, bucket object lock and cluster allowed CIDRs on resource reads; `result.rules` on security group rule writes |
+| 5 | `LIST_EXTENSIONS`, `ENABLE_EXTENSION` and `DISABLE_EXTENSION` on a managed PostgreSQL database |
 
 The header says nothing about the release, which a project token cannot read. It is absent for an anonymous caller and
 on an answer that refuses the credential itself: a `401`, the `403` of an organization's sign-in rules, and the `403`
@@ -854,8 +855,11 @@ At API level 4, a client with read access can compare these settings without a s
   the field when the platform next verifies their VM and reads its flavor tag.
 - `data.objectLockEnabled` on a bucket is a boolean. The API records it at creation and reads it from the object store
   on a detail refresh. Usage updates keep the last known setting. If it is missing, the setting is unknown, not false.
-- `data.cluster.allowed_cidrs` lists the Kubernetes API server's configured source ranges, including a provider default
-  applied at creation. An empty array means no restriction by source range.
+- `data.cluster.allowed_cidrs` lists only the customer's Kubernetes API source ranges, including a provider default
+  applied at creation. An empty array means no restriction by source address. `data.cluster.platform_access`
+  shows the configured maintenance addresses separately as `{cidrs, reason}`. It is not a live connection check.
+  The project's service list includes `platform_access` for the create form. Send only the customer's `data.allowedCidrs`;
+  create and action requests naming platform fields or `clientAllowedCidrs` return `400`.
 
 **Records of a DNS zone.** `GET /api/v1/project/{id}/cloud/{resourceId}/records` (from v0.18.0, the MCP tool
 `list_dns_records`) reads them from the DNS server: a list of `name`, `type`, `ttl` and `records`, each with `content`
@@ -2014,6 +2018,42 @@ From v0.17.0 some actions of a managed database answer `409` and change nothing
 | `GET_CONNECTION_INFO` (v0.18.0) | a reset of the password of a MariaDB database is not over, so it is not known which one works. Ask again in a few minutes |
 | `REBUILD_INSTANCE` (v0.18.0) | the instance is the primary, is not there, or nothing says that it cannot follow; the primary changes or is not ready; the location's access rules do not allow it yet |
 
+**PostgreSQL extensions** (API level 5). Use `POST /api/v1/project/{id}/cloud/{resourceId}/action` on a running
+PostgreSQL `DATABASE_CLUSTER`. All three actions require `project:cloud_resource:manage`. Each example is a separate request:
+
+```json
+{"action":"LIST_EXTENSIONS","data":{"database":"app"}}
+```
+
+```json
+{"action":"ENABLE_EXTENSION","data":{"database":"app","name":"earthdistance","dependencies":["cube"]}}
+```
+
+```json
+{"action":"DISABLE_EXTENSION","data":{"database":"app","name":"earthdistance"}}
+```
+
+`data.result` contains `databases` (all logical database names except templates), `database` (the selected name) and
+`extensions` for that database. Each entry has `name`, `description`, `defaultVersion`, `installedVersion` (empty if not
+installed), `missing` (names of required extensions not yet installed) and, if no action is offered, `unavailable` (why).
+An explicit `database` needs no connection to any other database. Only a list can omit `database`; it defaults to the
+connection database, normally `app`, or `postgres` if that database is gone.
+
+Use the exact names returned. Enable uses PostgreSQL's default version and schema, without updating existing installs.
+Supply `dependencies` only for the missing names you approved. PostgreSQL installs those and the extension in one transaction.
+Disable uses `RESTRICT` and leaves prerequisites installed. Removing an extension breaks application calls to its functions,
+types and operators. Successful changes return a fresh list and write an audit event; `extensions` is
+`null` when the change is made but the list could not be read again. The platform uses the cluster's
+`postgres` login, or `app` for trusted extensions when there is no superuser login.
+
+An unsupported engine or malformed request returns `400`, an unknown database or extension `404`. A `409` names a missing
+prerequisite or dependent object, or explains why the cluster or extension is unavailable. `errors.details.reason` is
+`extension_unavailable` with `name` when PostgreSQL reports `55000`. Subsequent lists for that database and login mark
+the extension unavailable until the writer restarts. Changes take the same cluster lock as `UPGRADE`,
+`RESTART` and `UPDATE_SYSTEM_IMAGE`; a concurrent change returns `409`. The lock wait in PostgreSQL is limited to two
+seconds and each statement to eight. On `503` with reason `extensions_unreachable`, ask the operator to check Platform
+addresses. Read the list before retrying: the connection may have failed after the change committed.
+
 From v0.18.0 the portal writes the provider's `config.database.mariadbStagingGi` (GiB, for the copies of one MariaDB backup or
 restore on a machine's disk) into a MariaDB database at create, with `SET_BACKUP`, `CREATE_BACKUP` and `bump-chart`. The runs of a
 managed-services platform keep the key at half of the disk of its machines. To change it by hand, send the whole `config.database` back
@@ -2041,9 +2081,45 @@ The project's service list includes `platform_access` for the create form. Write
 The operator sets [Platform addresses](configuration.md#cloud-providers) on the location, not on each database.
 
 From v0.18.0 `{"action": "UPDATE_SYSTEM_IMAGE"}` moves a PostgreSQL database made on Debian 11 to the image on Debian 13, same
-major version, in place. It takes no `data` and answers `{"result": "UPDATING"}`. It first looks into every logical database,
+major version, in place. Start with empty `data`. A successful request answers `{"result": "UPDATING"}`. It first looks into every logical database,
 which can take 30 seconds. The row has `database.system_image_update: true` while the action is for this database, and
 `database.system_image_updating: true` until no instance runs the old image and the primary runs the new one. Another engine answers `400`.
+
+If only ordinary indexes need rebuilding, the first call returns `409` with `errors.details.reason: "indexes_need_rebuild"`.
+`errors.details.indexes` lists `database` (logical database), `name` and `table` (schema-qualified), `size` (bytes) and `reason`.
+`noRows: true` means there were no matching rows on which to test the index expressions.
+With any blocker, the reason is `system_image_blocked`: the message names the blockers, and `indexes` lists the indexes
+that could be rebuilt separately. No confirmation can override a blocker. An index whose predicate or expression fails when
+ProxCloud tries it is a blocker, with the reason.
+
+After approval, send **all and only** the returned `database` and `name` pairs, without changing quoting. For example:
+
+```json
+{"action":"UPDATE_SYSTEM_IMAGE","data":{"rebuildIndexes":[{"database":"app","name":"public.threads_search"}]}}
+```
+
+Malformed lists return `400`. A changed set, even an empty one, returns `409` with the new list. On acceptance a durable
+job saves the definitions, drops the indexes, checks again and requests the new image. It builds nothing until every instance
+runs the requested image, even if the rollout takes hours. If the operator reverses the change, it waits for the old image instead.
+The job holds `UPGRADE`, another image update and a restore from this database (`409`) for at most 30 minutes after requesting
+the image. While it waits longer than that, a restore needs a `targetTime` that has passed. The usual readiness checks still apply. A missing index holds none of these actions. Deleting the database ends the job.
+
+The row then has these fields, each only while it applies:
+
+- `database.index_rebuild: true` while the job creates indexes, or waits for an image that is late.
+- `database.system_image_error`: why the update stopped or, after 30 minutes, which indexes are waiting for the rollout.
+- `database.can_leave_index_out`: whether all instances run the requested image when there are missing indexes.
+- `database.missing_indexes`: the indexes that are not there (`database`, `name`, `reason`, `ended`). With `ended: false` the job
+  tries again with increasing delays. With `ended: true` it cannot: the table, the column or the logical database is gone, or
+  something else has the name.
+
+Three actions go with them, under the same project management permission. Each answers `409` when no index is missing.
+
+- `GET_INDEX_DEFINITIONS` with empty `data` returns `database`, `name` and `definition` of each missing index in `result`.
+- `RETRY_INDEX_REBUILD` with empty `data` has the job try now.
+- `LEAVE_INDEX_OUT` with `database` and `name` in `data` gives an index up. The row no longer names it, and its definition is
+  no longer returned. The action checks the instances again and returns `409` if any is not running the requested image.
+
 Every `409` has changed nothing
 ([what is checked, and what to do](managed-postgresql-version-baseline.md#update-in-place-the-owner)):
 

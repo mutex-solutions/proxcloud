@@ -389,8 +389,9 @@ sequenceDiagram
   `RESIZE {cpu,memoryGiB}`, `RESIZE_STORAGE {storageGiB}` (grow-only), `SCALE_REPLICAS {replicas}`
   ([several instances on a small site](#several-instances-on-a-small-site)),
   `UPGRADE {version}` (catalog-gated, upward-only vs live values; off for valkey and mariadb),
-  `UPDATE_SYSTEM_IMAGE` (postgresql only: a database on Debian 11 to the image on Debian 13, same major, after a
-  [look into every logical database](managed-postgresql-version-baseline.md#update-in-place-the-owner)),
+  `UPDATE_SYSTEM_IMAGE {rebuildIndexes?}` (postgresql only: a database on Debian 11 to the image on Debian 13, same major, after a
+  [look into every logical database](managed-postgresql-version-baseline.md#update-in-place-the-owner)), with
+  `GET_INDEX_DEFINITIONS`, `RETRY_INDEX_REBUILD` and `LEAVE_INDEX_OUT {database, name}` for the indexes it could not create again,
   `RESTART`, `REBUILD_INSTANCE {instance}` (postgresql and ferretdb:
   [an instance that does not follow its primary](#an-instance-that-does-not-follow-its-primary)),
   `RESET_PASSWORD` (returned once), `SET_ALLOWED_CIDRS`, `SET_SSO` (opensearch only:
@@ -1380,6 +1381,9 @@ All of these answer `409` and change nothing. They are decided on the database's
   [would not grow](#a-larger-disk-for-mysql).
 - **`UPGRADE` waits until a system image update is over**, that is until no instance runs the old image and the primary runs
   the new one. So on a database whose image was updated it also waits while the primary is away for another reason.
+  A rebuild job also holds `UPGRADE`, another `UPDATE_SYSTEM_IMAGE` and a restore from acceptance until every instance runs
+  the requested image, for at most 30 minutes after the request for that image. After that the job keeps waiting without
+  rebuilding or holding these actions. An index that fails to build holds none of them.
   `UPDATE_SYSTEM_IMAGE` itself has [its own list](managed-postgresql-version-baseline.md#update-in-place-the-owner).
 - **A MariaDB database with several instances is not restarted before chart 0.6.2 is on the cluster**: `RESTART`,
   `RESIZE` and `SET_PARAMETERS` are refused (`UPGRADE` always is, with `400`), and the autoscale tick leaves its CPU and

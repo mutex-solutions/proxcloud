@@ -283,7 +283,7 @@ func TestDbaasReservedAccessFields(t *testing.T) {
 	h, a, p, es, cr := readInvariantFixture(dbaas.EnginePostgreSQL, 3, false)
 	markDatabaseApplied(a.app)
 	for _, field := range []string{"platform_access", "platformAccess", "platformCidrs", "clientAllowedCidrs"} {
-		if err := databaseEnvelope([]byte(`{"` + field + `":null,"data":{}}`)); err == nil {
+		if err := accessEnvelope([]byte(`{"` + field + `":null,"data":{}}`)); err == nil {
 			t.Fatalf("accepted %s beside data", field)
 		}
 		data := map[string]any{field: nil, "allowedCidrs": []any{}}

@@ -21,6 +21,7 @@ import (
 	"golang.org/x/mod/semver"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -71,7 +72,13 @@ type Service struct {
 	serviceID     string
 	finalizeGrace time.Duration
 	textOrder     textOrderCheck
+	rebuilds      *ImageRebuilds
+	actionDB      *pgdoc.DB
 }
+
+// SetActionDB shares the cluster lock across portal replicas. An Application's
+// resourceVersion alone cannot serialize a SQL change with an image change.
+func (s *Service) SetActionDB(db *pgdoc.DB) { s.actionDB = db }
 
 // New builds a live Service from the provider config.
 func New(cfg Config, serviceID string) (*Service, error) {
@@ -224,7 +231,12 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 		return nil, err
 	}
 	if spec.Engine == EnginePostgreSQL && spec.RestoreFrom != nil {
-		base, maxConnections, err := s.restoreSourceSettings(ctx, *spec.RestoreFrom)
+		rebuild, release, err := s.imageChange(ctx, spec.RestoreFrom.SourceID)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		base, maxConnections, err := s.restoreSourceSettings(ctx, *spec.RestoreFrom, rebuild)
 		if err != nil {
 			return nil, err
 		}
@@ -308,7 +320,7 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 // Of the settings PostgreSQL compares during recovery ("Hot Standby", Administrator's Overview), max_connections is the
 // only one a customer can change (engineParams). It is the value set last: the log may hold a higher one that was
 // lowered again since the base backup, and recovery then still pauses.
-func (s *Service) restoreSourceSettings(ctx context.Context, from RestoreSource) (osBase, maxConnections string, err error) {
+func (s *Service) restoreSourceSettings(ctx context.Context, from RestoreSource, rebuild imageRebuild) (osBase, maxConnections string, err error) {
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, from.SourceID)
 	if err != nil {
 		return "", "", fmt.Errorf("dbaas: read the source database: %w", err)
@@ -316,9 +328,19 @@ func (s *Service) restoreSourceSettings(ctx context.Context, from RestoreSource)
 	if app == nil {
 		return "", "", httpx.NewError(http.StatusConflict, http.StatusConflict, "restore: the source database is gone")
 	}
-	base, err := s.restoreOSBase(ctx, app, from)
-	if err != nil {
-		return "", "", err
+	// Once the hold expires, a restore can start before the worker has cleared the old order and advanced the cutoff.
+	// Until that checkpoint even a target after the initial check still needs the old image.
+	base := ""
+	if rebuild.Phase == "wait" && rebuild.UID == digStr(app, "metadata", "uid") {
+		// Without an end, recovery reads the archive as far as it goes by then: the rebuilt indexes would be on the old image.
+		if target, err := time.Parse(time.RFC3339, from.TargetTime); err != nil || target.After(time.Now()) {
+			return "", "", conflict("restore: the system image of the source database is being updated. Restore to a time that has passed, or wait until the update is over")
+		}
+	} else {
+		base, err = s.restoreOSBase(ctx, app, from)
+		if err != nil {
+			return "", "", err
+		}
 	}
 	if base != "" && !chartReadsOSBase(s.cfg.ChartVersion) {
 		return "", "", errChartWithoutOSBase
@@ -358,7 +380,7 @@ func (s *Service) restoreOSBase(ctx context.Context, source map[string]any, from
 	if err != nil {
 		return "", err
 	}
-	if old, _ := systemImageState(source, pods); old {
+	if old, _, _ := systemImageState(source, pods); old {
 		return "", conflict("restore: the system image of the source database is being updated. Wait until it is, or restore to a time before " + since.Format(time.RFC3339))
 	}
 	return base, nil
@@ -514,6 +536,9 @@ func (s *Service) DeleteDatabase(ctx context.Context, projectID, dbID string) er
 		}
 		s.endSync(ctx, app, dbID)
 		s.deleteEngineObject(ctx, app, NamespaceFor(projectID), dbID)
+	}
+	if app == nil || digStr(appValues(app), "engine") == EnginePostgreSQL {
+		return s.endRebuild(ctx, projectID, dbID)
 	}
 	return nil
 }

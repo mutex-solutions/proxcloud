@@ -69,6 +69,24 @@ If the page still says that the disk is full some minutes later, open the dialog
 
 To grow before that happens, turn on **Autoscale** with a largest storage size, where your location measures the disks.
 
+## PostgreSQL extensions
+
+Open the PostgreSQL cluster, choose **Extensions**, then choose the **logical database** your application uses. An extension enabled in `app` is not enabled in `postgres` or in another database. **Refresh** also shows changes you made with SQL.
+
+- **Enable** installs the version and schema PostgreSQL chooses. For example, look for `vector` for vector search or `pg_trgm` for text similarity. The list depends on the running image. If `earthdistance` needs `cube`, select the checkbox to install both, or cancel and enable `cube` separately.
+- **Disable** removes the extension’s functions, types and operators. Applications that use them will break. Check your application first and make a backup. PostgreSQL refuses to remove an extension if other objects depend on it. For example, a column of type `vector` must be migrated before you can disable `vector`. The message names the objects PostgreSQL found. It cannot identify queries in your application.
+
+These changes need no restart. Replicas follow the writer, and restoring a backup brings back the extensions as they were then. With the `app` login only trusted extensions are available, and you cannot remove one owned by another role. Extensions that must load when PostgreSQL starts, such as `pg_stat_statements` and `pgaudit`, are not available yet.
+
+If the platform cannot reach the database, ask your operator to check **Platform addresses**. You can also connect to the writer under **Connection**, select the right database in your SQL client and check its current state:
+
+```sql
+SELECT name, default_version, installed_version
+FROM pg_available_extensions ORDER BY name;
+```
+
+To enable `pg_trgm`, run `CREATE EXTENSION IF NOT EXISTS "pg_trgm";`. To disable it after checking your application, run `DROP EXTENSION "pg_trgm" RESTRICT;`. If PostgreSQL refuses, resolve the dependency instead of forcing removal.
+
 ## MariaDB
 
 Some things work differently for a MariaDB database:

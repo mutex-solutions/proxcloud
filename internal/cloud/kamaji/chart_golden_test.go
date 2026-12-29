@@ -22,6 +22,11 @@ const goldenHelm = "v3.21.4"
 // helmTemplate renders the cluster chart with one values document, as ArgoCD does for an Application.
 func helmTemplate(t *testing.T, release, namespace, values string) string {
 	t.Helper()
+	return helmTemplateChart(t, "../../../deploy/charts/proxmox-kamaji-cluster", release, namespace, values)
+}
+
+func helmTemplateChart(t *testing.T, chart, release, namespace, values string) string {
+	t.Helper()
 	helm, err := exec.LookPath("helm")
 	if err != nil {
 		if os.Getenv("CI") != "" {
@@ -33,7 +38,7 @@ func helmTemplate(t *testing.T, release, namespace, values string) string {
 	if err := os.WriteFile(f, []byte(values), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command(helm, "template", release, "../../../deploy/charts/proxmox-kamaji-cluster", "-n", namespace, "-f", f).CombinedOutput()
+	out, err := exec.Command(helm, "template", release, chart, "-n", namespace, "-f", f).CombinedOutput()
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, out)
 	}

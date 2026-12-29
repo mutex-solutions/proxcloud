@@ -170,6 +170,12 @@ func (h *Handler) dbaasDelete(ctx context.Context, es *externalservice.ExternalS
 	return h.cloud.DeleteAndArchive(ctx, cr, time.Now().UTC())
 }
 
+func indexName(fields map[string]any) (dbaas.IndexName, bool) {
+	database, _ := fields["database"].(string)
+	name, _ := fields["name"].(string)
+	return dbaas.IndexName{Database: database, Name: name}, len(fields) == 2 && database != "" && name != ""
+}
+
 // dbaasAction serves the per-database actions; reports whether it handled the request
 // (kamajiAction precedent). Engine-gated via dbaas.Capabilities — the engine is read off the
 // LIVE values, never the cache. Actions:
@@ -182,8 +188,10 @@ func (h *Handler) dbaasDelete(ctx context.Context, es *externalservice.ExternalS
 //     the location's placement (dbaas.Service.SetInstances)
 //   - UPGRADE {version}        → engine version bump (catalog-gated, upward-only vs LIVE
 //     values); the operator rolls the pods, the LB ingress IP never changes
-//   - UPDATE_SYSTEM_IMAGE {}   → postgresql only: the image on a newer Debian release, same major, after a look into
-//     every logical database (dbaas/systemimage.go)
+//   - UPDATE_SYSTEM_IMAGE {rebuildIndexes?}   → postgresql only: the image on a newer Debian release, same major, after a look into
+//     every logical database (dbaas/systemimage.go); the index lists come back from the 409 of the first call
+//   - GET_INDEX_DEFINITIONS / RETRY_INDEX_REBUILD / LEAVE_INDEX_OUT {database,name} → the indexes that update could not
+//     create again
 //   - RESTART {}               → stamps values.restartedAt; the chart maps it per engine
 //   - REBUILD_INSTANCE {instance} → postgresql/ferretdb: builds one instance that cannot follow its primary again
 //     (dbaas.Service.RebuildInstance, which refuses every other instance with 409)
@@ -192,6 +200,7 @@ func (h *Handler) dbaasDelete(ctx context.Context, es *externalservice.ExternalS
 //   - MANAGE_ACCESS {databases,users,roles?,expected?} → declarative logical databases / users (new
 //     passwords returned once)
 //   - RESET_USER_PASSWORD {username} → rotates a customer-created user's password, returned once
+//   - LIST_EXTENSIONS / ENABLE_EXTENSION / DISABLE_EXTENSION → one logical PostgreSQL database
 //   - GET_LOGS {lines?}        → tail of every pod's engine log
 //   - SET_PARAMETERS {parameters} → whole desired runtime-settings set (allowlisted)
 //   - SET_READ_ENDPOINT {enabled} → second, read-only endpoint
@@ -205,7 +214,7 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 	if !es.IsDbaas() || cr.Type != cloud.TypeDatabaseCluster {
 		return false
 	}
-	if err := databaseAccessFields(data); err != nil {
+	if err := reservedAccessFields(data); err != nil {
 		h.fail(w, httpx.BadRequest(err.Error()))
 		return true
 	}
@@ -243,7 +252,8 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 	}
 
 	switch action {
-	case "RESIZE", "RESIZE_STORAGE", "SCALE_REPLICAS", "RESTART", "RESET_PASSWORD", "UPGRADE", "UPDATE_SYSTEM_IMAGE", "SET_SSO", "SET_CUSTOM_DOMAIN", "SET_AUTOSCALE", "MANAGE_ACCESS", "SET_INDEX_POLICIES", "SET_READ_ENDPOINT", "SET_PARAMETERS", "REBUILD_INSTANCE":
+	case "RESIZE", "RESIZE_STORAGE", "SCALE_REPLICAS", "RESTART", "RESET_PASSWORD", "UPGRADE", "UPDATE_SYSTEM_IMAGE", "SET_SSO", "SET_CUSTOM_DOMAIN", "SET_AUTOSCALE", "MANAGE_ACCESS", "SET_INDEX_POLICIES", "SET_READ_ENDPOINT", "SET_PARAMETERS", "REBUILD_INSTANCE",
+		"LIST_EXTENSIONS", "ENABLE_EXTENSION", "DISABLE_EXTENSION":
 		if msg := dbaas.ActionRefusal(engine, action); msg != "" {
 			h.fail(w, httpx.BadRequest(msg))
 			return true
@@ -264,6 +274,32 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			h.fail(w, httpx.BadRequest("this location has no backup object store configured"))
 			return true
 		}
+	case "GET_INDEX_DEFINITIONS", "RETRY_INDEX_REBUILD", "LEAVE_INDEX_OUT":
+		if !known["UPDATE_SYSTEM_IMAGE"] {
+			h.fail(w, httpx.BadRequest("This engine has no system image update"))
+			return true
+		}
+		var indexes []map[string]string
+		var err error
+		switch action {
+		case "GET_INDEX_DEFINITIONS":
+			indexes, err = ds.MissingIndexes(r.Context(), proj.ID, cr.ExternalID)
+		case "RETRY_INDEX_REBUILD":
+			err = ds.RetryIndexes(r.Context(), proj.ID, cr.ExternalID)
+		case "LEAVE_INDEX_OUT":
+			name, ok := indexName(data)
+			if !ok {
+				h.fail(w, httpx.BadRequest("LEAVE_INDEX_OUT needs only database and name"))
+				return true
+			}
+			err = ds.LeaveIndexOut(r.Context(), proj.ID, cr.ExternalID, name)
+		}
+		if err != nil {
+			h.fail(w, err)
+			return true
+		}
+		httpx.OK(w, map[string]any{"result": indexes})
+		return true
 	case "RESET_USER_PASSWORD":
 		// Rotating a customer-created user's password is part of the same mechanism as
 		// declaring that user, so it rides MANAGE_ACCESS rather than owning a capability key.
@@ -390,7 +426,24 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 		return true
 
 	case "UPDATE_SYSTEM_IMAGE":
-		if err := ds.UpdateSystemImage(r.Context(), proj.ID, cr.ExternalID); err != nil {
+		var approved []dbaas.IndexName
+		if raw, present := data["rebuildIndexes"]; present {
+			list, ok := raw.([]any)
+			if !ok || len(list) == 0 {
+				h.fail(w, httpx.BadRequest("rebuildIndexes must list the indexes to rebuild"))
+				return true
+			}
+			for _, item := range list {
+				fields, _ := item.(map[string]any)
+				name, ok := indexName(fields)
+				if !ok {
+					h.fail(w, httpx.BadRequest("Each index needs only database and name"))
+					return true
+				}
+				approved = append(approved, name)
+			}
+		}
+		if err := ds.UpdateSystemImage(r.Context(), proj.ID, cr.ExternalID, approved...); err != nil {
 			h.fail(w, err)
 			return true
 		}
@@ -600,6 +653,15 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			return true
 		}
 		httpx.OK(w, map[string]any{"result": "UPDATING", "credentials": created, "backupStarted": backedUp})
+		return true
+
+	case "LIST_EXTENSIONS", "ENABLE_EXTENSION", "DISABLE_EXTENSION":
+		result, err := ds.Extensions(r.Context(), proj.ID, cr.ExternalID, action, data)
+		if err != nil {
+			h.fail(w, err)
+			return true
+		}
+		httpx.OK(w, map[string]any{"result": result})
 		return true
 
 	case "GET_LOGS":
@@ -938,7 +1000,7 @@ func dbaasWhole(v any) int {
 // Strict on what it reads (numbers must be whole numbers; the sizes' range is DatabaseSpec.Validate's); unknown keys
 // are ignored except for reserved maintenance fields.
 func dbaasSpecFromData(projectID string, d map[string]any) (dbaas.DatabaseSpec, error) {
-	if err := databaseAccessFields(d); err != nil {
+	if err := reservedAccessFields(d); err != nil {
 		return dbaas.DatabaseSpec{}, err
 	}
 	name, nerr := displayName(d["name"], "database")
@@ -1233,43 +1295,6 @@ func validateCustomDomainTLS(domain, certPEM, keyPEM string) error {
 	}
 	if time.Now().After(leaf.NotAfter) {
 		return fmt.Errorf("certificate expired %s", leaf.NotAfter.Format(time.RFC3339))
-	}
-	return nil
-}
-
-// Do not silently ignore maintenance fields beside data in the generic cloud envelope.
-func databaseEnvelope(body []byte) error {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(body, &fields); err != nil {
-		return err
-	}
-	for key := range fields {
-		if err := databaseAccessField(key); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func databaseAccessField(key string) error {
-	switch strings.ToLower(strings.ReplaceAll(key, "_", "")) {
-	case "platformaccess", "platformaccesssource", "platformcidrs", "platformallowedcidrs", "clientallowedcidrs", "effectiveallowedcidrs":
-		return fmt.Errorf("%s is read-only. Use allowedCidrs for your own addresses", key)
-	}
-	return nil
-}
-
-// The customer writes only allowedCidrs, including on a restore.
-func databaseAccessFields(data map[string]any) error {
-	for key, value := range data {
-		if err := databaseAccessField(key); err != nil {
-			return err
-		}
-		if nested, ok := value.(map[string]any); ok {
-			if err := databaseAccessFields(nested); err != nil {
-				return err
-			}
-		}
 	}
 	return nil
 }

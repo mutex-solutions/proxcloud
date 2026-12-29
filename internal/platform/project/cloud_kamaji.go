@@ -98,6 +98,11 @@ func (h *Handler) kamajiCreate(w http.ResponseWriter, r *http.Request, u *user.U
 		return
 	}
 	defer release()
+	spec.PlatformCIDRs, err = h.esSvc.PlatformCIDRs(ctx, es)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
 	ctx, releaseImages := kamajiHoldImages(kamajiReadOnce(ctx))
 	defer releaseImages()
 	unhold, err := h.kamajiAdmitCluster(ctx, proj, compute, ks, &spec)
@@ -213,6 +218,8 @@ func (h *Handler) failKubeconfig(w http.ResponseWriter, cr *cloud.CloudResource,
 	h.fail(w, err)
 }
 
+const clusterAccessHint = "Your operator can add the portal's address under Platform setup, Network, Platform addresses. You do not need to change Allowed API CIDRs."
+
 // kamajiAction serves the per-cluster actions; reports whether it handled the request
 // (bucketSettingsAction precedent). Actions:
 //   - GET_KUBECONFIG          → {result:{kubeconfig}} — fetched on demand, never stored (plan D5)
@@ -233,6 +240,10 @@ func (h *Handler) failKubeconfig(w http.ResponseWriter, cr *cloud.CloudResource,
 func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, action string, data map[string]any) bool {
 	if !es.IsKamaji() || cr.Type != cloud.TypeKubernetesCluster {
 		return false
+	}
+	if err := reservedAccessFields(data); err != nil {
+		h.fail(w, httpx.BadRequest(err.Error()))
+		return true
 	}
 	if h.kamajiFor == nil {
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "managed kubernetes is not configured")
@@ -758,6 +769,9 @@ func (h *Handler) refreshKamajiProvider(ctx context.Context, projectID string, e
 //	{name, version, ha, oidc:{issuerUrl,clientId,...}, allowedCidrs:[...],
 //	 nodeGroups:[{name, flavorId, count|min/max+autoscale, labels, taints}]}
 func kamajiSpecFromData(projectID string, d map[string]any) (kamaji.ClusterSpec, error) {
+	if err := reservedAccessFields(d); err != nil {
+		return kamaji.ClusterSpec{}, err
+	}
 	name, nerr := displayName(d["name"], "cluster")
 	spec := kamaji.ClusterSpec{
 		ID:          newClusterID(),

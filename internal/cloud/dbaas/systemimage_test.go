@@ -57,18 +57,18 @@ func oldDatabase(t *testing.T) (*Service, *fakeAPI, map[string]any, DatabaseSpec
 	api.ops = nil
 
 	s := NewWithAPI(api, postgresTestConfig("0.6.2"), "svc")
-	s.textOrder = func(_ context.Context, conn ConnInfo, _ *x509.CertPool, serverName, version string) ([]string, time.Time, error) {
+	s.textOrder = func(_ context.Context, conn ConnInfo, _ *x509.CertPool, serverName, version string) (imageCheck, time.Time, error) {
 		if conn.Password != superuserSecret || conn.Host != "127.0.0.1" || serverName != spec.ID+"-rw" || version != "17" {
 			t.Errorf("the check got %s@%s, %s, %s", conn.Username, conn.Host, serverName, version)
 		}
-		return nil, time.Date(2026, 12, 1, 10, 0, 1, 0, time.UTC), nil
+		return imageCheck{}, time.Date(2026, 12, 1, 10, 0, 1, 0, time.UTC), nil
 	}
 	return s, api, app, spec
 }
 
 // instancePod is one instance as CloudNativePG labels it; pulled false is an image the node cannot download.
 func instancePod(api *fakeAPI, spec DatabaseSpec, name, role, image string, pulled bool) {
-	status := map[string]any{"name": "postgres", "imageID": "sha256:1"}
+	status := map[string]any{"name": "postgres", "imageID": "sha256:1", "state": map[string]any{"running": map[string]any{}}}
 	if !pulled {
 		status = map[string]any{"name": "postgres", "state": map[string]any{"waiting": map[string]any{"reason": "ImagePullBackOff"}}}
 	}
@@ -132,7 +132,7 @@ func TestUpdateSystemImage(t *testing.T) {
 		return s.PatchDatabaseAction(ctx, spec.ID, "UPGRADE", func(map[string]any) error { return errAutoscaleNoop })
 	}
 	base := func(target string) (string, error) {
-		osBase, maxConnections, err := s.restoreSourceSettings(ctx, RestoreSource{SourceID: spec.ID, TargetTime: target})
+		osBase, maxConnections, err := s.restoreSourceSettings(ctx, RestoreSource{SourceID: spec.ID, TargetTime: target}, imageRebuild{})
 		if err == nil && maxConnections != "200" {
 			t.Errorf("restore to %q: max_connections %q", target, maxConnections)
 		}
@@ -194,8 +194,8 @@ func TestUpdateSystemImageRefuses(t *testing.T) {
 	}
 	check := func(found []string, err error) func(*Service, *fakeAPI, map[string]any, DatabaseSpec) {
 		return func(s *Service, _ *fakeAPI, _ map[string]any, _ DatabaseSpec) {
-			s.textOrder = func(context.Context, ConnInfo, *x509.CertPool, string, string) ([]string, time.Time, error) {
-				return found, time.Now(), err
+			s.textOrder = func(context.Context, ConnInfo, *x509.CertPool, string, string) (imageCheck, time.Time, error) {
+				return imageCheck{blockers: found}, time.Now(), err
 			}
 		}
 	}
@@ -238,9 +238,9 @@ func TestUpdateSystemImageRefuses(t *testing.T) {
 			status("phase", phaseDiskFull)(s, api, app, spec)
 		}, "Grow the storage first"},
 		"disk full meanwhile": {func(s *Service, api *fakeAPI, app map[string]any, spec DatabaseSpec) {
-			s.textOrder = func(context.Context, ConnInfo, *x509.CertPool, string, string) ([]string, time.Time, error) {
+			s.textOrder = func(context.Context, ConnInfo, *x509.CertPool, string, string) (imageCheck, time.Time, error) {
 				status("phase", phaseDiskFull)(s, api, app, spec)
-				return nil, time.Now(), nil
+				return imageCheck{}, time.Now(), nil
 			}
 		}, "Grow the storage first"},
 		"is restored":       {status("phase", "Setting up primary"), "only while the database is ready"},
@@ -267,17 +267,17 @@ func TestUpdateSystemImageRefuses(t *testing.T) {
 		"backup complete":   {backup("completed", time.Minute), ""},
 		"backup left there": {backup("pending", 25*time.Hour), ""},
 		"changed meanwhile": {func(s *Service, _ *fakeAPI, app map[string]any, _ DatabaseSpec) {
-			s.textOrder = func(context.Context, ConnInfo, *x509.CertPool, string, string) ([]string, time.Time, error) {
+			s.textOrder = func(context.Context, ConnInfo, *x509.CertPool, string, string) (imageCheck, time.Time, error) {
 				both(app, func(source map[string]any) {
 					dig(source, "helm", "valuesObject").(map[string]any)["engineVersion"] = "18"
 				})
-				return nil, time.Now(), nil
+				return imageCheck{}, time.Now(), nil
 			}
 		}, "changed while"},
 		"made again meanwhile": {func(s *Service, _ *fakeAPI, app map[string]any, _ DatabaseSpec) {
-			s.textOrder = func(context.Context, ConnInfo, *x509.CertPool, string, string) ([]string, time.Time, error) {
+			s.textOrder = func(context.Context, ConnInfo, *x509.CertPool, string, string) (imageCheck, time.Time, error) {
 				app["metadata"].(map[string]any)["uid"] = "another"
-				return nil, time.Now(), nil
+				return imageCheck{}, time.Now(), nil
 			}
 		}, "changed while"},
 	} {
@@ -379,12 +379,12 @@ func TestSystemImageCheckKeepsThePassword(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
 	defer slog.SetDefault(before)
 	for name, check := range map[string]textOrderCheck{
-		"nobody listens": func(ctx context.Context, conn ConnInfo, roots *x509.CertPool, serverName, version string) ([]string, time.Time, error) {
+		"nobody listens": func(ctx context.Context, conn ConnInfo, roots *x509.CertPool, serverName, version string) (imageCheck, time.Time, error) {
 			conn.Port = 1
 			return pgTextOrder(ctx, conn, roots, serverName, version)
 		},
-		"the server refuses": func(_ context.Context, conn ConnInfo, _ *x509.CertPool, _, _ string) ([]string, time.Time, error) {
-			return nil, time.Time{}, &pgconn.PgError{Code: "28P01", Message: "you sent " + conn.Password}
+		"the server refuses": func(_ context.Context, conn ConnInfo, _ *x509.CertPool, _, _ string) (imageCheck, time.Time, error) {
+			return imageCheck{}, time.Time{}, &pgconn.PgError{Code: "28P01", Message: "you sent " + conn.Password}
 		},
 	} {
 		s, _, _, spec := oldDatabase(t)
@@ -417,4 +417,95 @@ type staleAPI struct {
 func (f *staleAPI) ApplyApplication(_ context.Context, app map[string]any) error {
 	f.applied = app
 	return &kamajik8s.APIError{Status: 409, Message: "the object has been modified"}
+}
+
+func TestImageRebuildConsent(t *testing.T) {
+	a := IndexName{Database: "one", Name: `"odd.schema"."search"`}
+	b := IndexName{Database: "two", Name: a.Name}
+	check := imageCheck{indexes: []imageIndex{{indexPreview: indexPreview{IndexName: a}}, {indexPreview: indexPreview{IndexName: b}}}}
+	if err := check.refusal([]IndexName{b, a}); err != nil {
+		t.Fatal(err)
+	}
+	for _, names := range [][]IndexName{nil, {a}, {a, a}, {a, b, b}, {b, {Database: "one", Name: "search"}}} {
+		if err := check.refusal(names); !isConflict(err) {
+			t.Errorf("approved %v: %v", names, err)
+		}
+	}
+	if err := (imageCheck{}).refusal([]IndexName{a}); !isConflict(err) {
+		t.Errorf("stale consent on a clean database: %v", err)
+	}
+	check.blockers = []string{"unique index"}
+	if err := check.refusal([]IndexName{a, b}); !isConflict(err) || !strings.Contains(err.Error(), "unique index") {
+		t.Errorf("mixed blockers: %v", err)
+	}
+}
+
+func TestImageRebuildOwes(t *testing.T) {
+	name := func(n string) imageIndex {
+		return imageIndex{indexPreview: indexPreview{IndexName: IndexName{"app", n}}}
+	}
+	built, failing, gone, out := name("built"), name("failing"), name("gone"), name("out")
+	built.Done, built.Image = true, "new"
+	failing.Failure, out.Failure = "the disk is full", "the disk is full"
+	gone.failed(errTableGone)
+	r := imageRebuild{UID: "u", Phase: "create", Indexes: []imageIndex{built, failing, gone, out}, LeftOut: []IndexName{out.IndexName}}
+	if built.pending() || !failing.pending() || gone.pending() {
+		t.Error("only the failed build should still be pending")
+	}
+	names := func(list []imageIndex) (n string) {
+		for _, ix := range list {
+			n += ix.Name + " "
+		}
+		return n
+	}
+	if got := names(r.missing()); got != "failing gone " {
+		t.Errorf("missing: %s", got)
+	}
+	// The next update takes over what is still owed, unless its own look found it.
+	for _, tc := range []struct {
+		uid, phase string
+		found      []imageIndex
+		owed, gone string
+	}{{"u", "create", nil, "failing ", "gone "}, {"u", "create", []imageIndex{failing, gone}, "", ""}, {"u", "done", nil, "", "gone "}, {"other", "create", nil, "", ""}} {
+		r.Phase = tc.phase
+		if owed, gone := r.owed(tc.uid, tc.found); names(owed) != tc.owed || names(gone) != tc.gone {
+			t.Errorf("%+v: owed %q, gone %q", tc, names(owed), names(gone))
+		}
+	}
+	r.Switched = time.Now()
+	for phase, holds := range map[string]bool{"": false, "drop": true, "switch": true, "wait": true, "create": false, "done": false} {
+		if r.Phase = phase; r.imagePart() != holds {
+			t.Errorf("%q holds: %t", phase, !holds)
+		}
+	}
+}
+
+func TestImageRebuildAllInstances(t *testing.T) {
+	_, api, app, spec := oldDatabase(t)
+	appValues(app)["instances"] = 2
+	image := frozenPostgresImages["17"]
+	instancePod(api, spec, "one", "primary", image, true)
+	check := func(want bool) {
+		t.Helper()
+		pods, _ := api.ListPods(t.Context(), NamespaceFor(spec.ProjectID), "")
+		if _, _, all := systemImageState(app, pods); all != want {
+			t.Fatalf("all = %t: %v", all, pods)
+		}
+	}
+	check(false) // missing replica
+	instancePod(api, spec, "two", "replica", image, false)
+	check(false) // still pulling
+	instancePod(api, spec, "two", "replica", newPostgresImages["17"], true)
+	check(false) // still rolling back
+	instancePod(api, spec, "two", "replica", image, true)
+	check(true)
+	status := dig(api.pods[key(NamespaceFor(spec.ProjectID), "two")], "status", "containerStatuses").([]any)[0].(map[string]any)
+	status["imageID"] = "sha256:2"
+	check(false) // same tag, different contents
+	status["imageID"] = "sha256:1"
+	status["image"] = newPostgresImages["17"]
+	check(false) // the spec has changed but the running container has not
+	status["image"] = image
+	delete(status, "state")
+	check(false) // pulled but not running
 }

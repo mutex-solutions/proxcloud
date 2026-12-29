@@ -119,6 +119,18 @@ Seed-file twin of the form: `deploy/seed/external-service-dev.json`
 | Control plane requests | `config.cluster.controlPlaneRequests` | Written by a managed platform whose `kamaji` node group autoscales, not by hand. A save of the provider keeps it, also from a page that was opened before the run. `true`: the control plane of a new cluster states the CPU and memory it needs (135m and 640Mi per replica, and from cluster chart 0.2.2 5m for the konnectivity server), so that a machine more is added when none has room. Read by cluster chart 0.2.0 and later. |
 | Namespace placement | `config.namespacePlacement` | Optional, API only: `{nodeSelector, tolerations}`. A `pc-*` namespace gets the `scheduler.alpha.kubernetes.io/node-selector` and `…/defaultTolerations` annotations and the label `proxcloud.io/platform-role: kamaji`, so the API server puts new tenant control-plane pods there on that node group. They are stamped when the namespace is next ensured: a project's first attach to the provider, or a new cluster create. Nothing in the sync ensures a namespace again, so a project attached before the key was set keeps its namespace as it is until then, and pods already running are not moved. Needs the `PodNodeSelector` and `PodTolerationRestriction` admission plugins on the management cluster's API server; without them the annotations do nothing. Absent: nothing is stamped. A selector that is not label keys and values, or a toleration the API server would refuse, is refused when the provider is built: the API server checks the annotation on every pod create, so it would refuse every pod there. |
 
+### Kubernetes API access
+
+**Allowed API CIDRs** are the customer's source ranges. Leaving them blank at creation uses the provider's default
+(`config.cluster.allowedCidrs`); with no default, the API is unrestricted by source address. For a restricted cluster,
+ProxCloud also allows the location's [Platform addresses](configuration.md#cloud-providers) for updates and checks.
+They do not replace any customer entry, and Kubernetes authentication and authorization still apply.
+
+Existing clusters pick up changes, including removals, on the next services sync after an ongoing operation or earlier
+change finishes. The sync changes only the API Service's source ranges. It does not change the chart pin, replace a
+worker or restart the API server. An open cluster stays open. If the portal cannot reach a restricted cluster, check
+routing and **Platform setup → Network → Platform addresses**, not the customer's list.
+
 ### Which Proxmox a cluster is on
 
 A Kubernetes provider with `config.cluster.pveApiUrl` holds one Proxmox API address, so its clusters have their workers on
@@ -356,7 +368,7 @@ Secret `proxcloud-registry` into that namespace, over the control plane's addres
 cluster's admin kubeconfig, as it reads StorageClasses. It writes on that request only, touches no other object, and never
 a Secret of that name without the label `app.kubernetes.io/managed-by: proxcloud`.
 
-- An API allowlist that leaves the portal out makes the request fail after 10 seconds, with a message that says so.
+- If the portal cannot reach the API, the request fails after 10 seconds. Check routing and [Platform addresses](#kubernetes-api-access).
 - The nodes pull from the registry's own address: they need to resolve its host name and to reach it on port 443.
 - Deleting the cluster ends the login at once. Deleting the Secret in the cluster does not: the token stays in the project's
   list until it is revoked, or until the next request for that namespace.
@@ -1827,8 +1839,8 @@ reason it cannot be done is a 409 that names it too, and nothing is written then
 - **Claims that wait.** A claim without a class that is Pending, in a cluster without a default class, gets a volume as
   soon as the class appears, and it is billed from then.
 - **The cluster has a StorageClass of the same name, or proxmox-csi installed by its owner.** Remove or rename it first.
-- **The cluster's API does not answer the portal**, usually because of its API allowlist: the portal reads the
-  StorageClasses at the control plane's LoadBalancer address and waits 10 seconds. The operator may send
+- **The cluster's API does not answer the portal:** the portal reads the StorageClasses at the control plane's
+  load balancer address and waits 10 seconds. Check routing and [Platform addresses](#kubernetes-api-access). The operator may send
   `skipClusterCheck=true`; a class or driver of the same name in the cluster then stops the add-on (look at the
   cluster's `HelmChartProxy`). The customer is told to ask the operator.
 
@@ -2663,7 +2675,7 @@ It needs what a new cluster needs (the portal's gateway URL and CA, a listener c
 project's own workers; the dry run too writes the token's rows on the cluster's pool and stores, or Proxmox would hide
 the disks) and a Kubernetes provider pinned to chart 0.1.7 or later, which the cluster is bumped onto. The
 portal reads the tenant API through the cluster's Kamaji admin kubeconfig, at the control plane's LoadBalancer
-address: a cluster whose API allowlist leaves the portal out cannot be moved until it is added.
+address. If the portal cannot reach the API, check routing and [Platform addresses](#kubernetes-api-access) before trying again.
 
 1. **Adopt.** The portal reads the cluster's PersistentVolumes of driver `csi.proxmox.sinextra.dev`, those of every
    other cluster of the provider, and the services cluster's own (Kamaji etcd, the registry and DBaaS use the same

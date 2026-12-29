@@ -2,6 +2,9 @@ package kamaji
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
+	"reflect"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
@@ -102,6 +105,67 @@ func (p *ClusterSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, 
 	return out, nil
 }
 
+// SyncPlatformAccess updates existing clusters independently of inventory: disabling a project or offering does
+// not stop its Kubernetes API. An empty list removes the maintenance grants.
+func (s *Service) SyncPlatformAccess(ctx context.Context, cidrs []string) error {
+	apps, err := s.api.ListApplications(ctx, s.cfg.ArgoNamespace, LabelService+"="+s.serviceID+","+LabelManagedBy+"="+ManagedByValue)
+	if err != nil {
+		return err
+	}
+	for _, app := range apps {
+		id := digStr(app, "metadata", "name")
+		if id == "" || dig(app, "metadata", "deletionTimestamp") != nil {
+			continue
+		}
+		if err := s.syncPlatformAccess(ctx, app, id, cidrs); err != nil {
+			slog.WarnContext(ctx, "kamaji: platform addresses wait for the next sync", "cluster", id, "err", err)
+		}
+	}
+	return ctx.Err()
+}
+
+// Use a revision-checked merge patch, not PatchClusterApp: a full apply also updates worker repair settings.
+// The lock excludes other portal writers; the resourceVersion excludes a sync or delete that started after List.
+func (s *Service) syncPlatformAccess(ctx context.Context, app map[string]any, id string, cidrs []string) error {
+	source := dig(app, "spec", "source")
+	network, _ := dig(app, "spec", "source", "helm", "valuesObject", "kamajiControlPlane", "network").(map[string]any)
+	stored, _ := network[apiSourceRanges].([]any)
+	if len(stored) == 0 {
+		return nil // never restrict an open cluster or rewrite an unreadable list
+	}
+	next := map[string]any{}
+	cloud.SetAllowedCIDRs(next, apiSourceRanges, cloud.ClientAllowedCIDRs(network, apiSourceRanges), cidrs)
+	if reflect.DeepEqual(stored, next[apiSourceRanges]) {
+		return nil
+	}
+	phase := digStr(app, "status", "operationState", "phase")
+	if app["operation"] != nil || phase == "Running" || phase == "Terminating" {
+		return nil
+	}
+	// Synced can still describe the source from before the last edit.
+	compared := digStr(app, "status", "sync", "status") == "Synced" && reflect.DeepEqual(source, dig(app, "status", "sync", "comparedTo", "source"))
+	if !compared && !(phase == "Succeeded" && reflect.DeepEqual(source, dig(app, "status", "operationState", "syncResult", "source"))) {
+		return nil
+	}
+	uid, rv := digStr(app, "metadata", "uid"), digStr(app, "metadata", "resourceVersion")
+	if uid == "" || rv == "" || rv == "0" || !managedBy(app) || digStr(app, "metadata", "labels", LabelProject) == "" ||
+		digStr(app, "metadata", "labels", LabelService) != s.serviceID {
+		return fmt.Errorf("missing application identity or revision")
+	}
+	release, acquired, err := s.lockApp(ctx, id, 0)
+	if err != nil || !acquired {
+		return err
+	}
+	defer release()
+	values := map[string]any{"kamajiControlPlane": map[string]any{"network": next}}
+	patch := map[string]any{
+		"metadata": map[string]any{"uid": uid, "resourceVersion": rv},
+		"spec":     map[string]any{"source": map[string]any{"helm": map[string]any{"valuesObject": values}}},
+	}
+	_, err = s.api.MergePatchCR(ctx, "argoproj.io", "v1alpha1", "applications", s.cfg.ArgoNamespace, id, patch)
+	return err
+}
+
 // addonParts reads the namespace's HelmChartProxies and ClusterResourceSets, keyed Kind/name, for
 // readyPastResourceSet.
 func (s *Service) addonParts(ctx context.Context, ns string) (map[string]map[string]any, error) {
@@ -158,12 +222,14 @@ func clusterData(app, tcp map[string]any, mds []map[string]any) map[string]any {
 	} else if replicas, ok := dig(values, "kamajiControlPlane", "replicas").(int); ok {
 		c["cp_replicas"] = replicas
 	}
-	// The effective list includes the provider default as it was when the cluster was created.
-	cidrs, _ := dig(values, "kamajiControlPlane", "network", "loadBalancerSourceRanges").([]any)
+	// The customer's list includes a provider default applied at creation, never a newer one.
+	network, _ := dig(values, "kamajiControlPlane", "network").(map[string]any)
+	cidrs := cloud.ClientAllowedCIDRs(network, apiSourceRanges)
 	if cidrs == nil {
 		cidrs = []any{}
 	}
 	c["allowed_cidrs"] = cidrs
+	c["platform_access"] = cloud.ConfiguredPlatformAccess(cidrs, network[apiSourceRanges])
 	// The vnet of the workers, read back off the values. Immutable after create.
 	if bridge := digStr(values, "proxmox", "network", "bridge"); bridge != "" {
 		c["network_id"] = bridge

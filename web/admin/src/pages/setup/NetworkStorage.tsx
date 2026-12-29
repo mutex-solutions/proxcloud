@@ -317,21 +317,21 @@ function PlatformAddresses({ serviceId, cfg }: { serviceId: string; cfg: Doc }) 
       <legend className="px-1 text-sm font-medium">Platform addresses</legend>
       <label className="flex items-center gap-2 text-sm">
         <Checkbox checked={enabled} onCheckedChange={(on) => setEnabled(on === true)} />
-        Allow ProxCloud maintenance access to managed databases in this location
+        Allow ProxCloud maintenance access to managed databases and Kubernetes APIs in this location
       </label>
       <div className="grid gap-2">
         <Label htmlFor="platform-addresses">Portal source addresses</Label>
         <Input id="platform-addresses" className="font-mono" placeholder="192.0.2.20/32" value={addresses}
           onChange={(e) => setAddresses(e.target.value)} aria-invalid={invalid} aria-describedby="platform-addresses-help" />
         <p id="platform-addresses-help" className={invalid ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
-          Enter up to eight IPv4 addresses or subnets (/24 to /32), separated by commas. Use the addresses databases see
+          Enter up to eight IPv4 addresses or subnets (/24 to /32), separated by commas. Use the addresses the service sees
           when the portal connects. Never use a tenant address or shared NAT. Clearing the list keeps it empty.
         </p>
         {cfg.platformAccessSource && <p className="text-xs text-muted-foreground">Filled from the {cfg.platformAccessSource}. Check that only the portal uses these addresses.</p>}
       </div>
       <p className="text-sm text-muted-foreground">
-        Changes, including removals, reach existing databases on the next sync after any pending change finishes.
-        Open databases stay open. Read endpoints and dashboards share this list. A password is still required.
+        Changes, including removals, reach existing services on the next sync after any pending change finishes.
+        Open services stay open. Database read endpoints and dashboards share this list. Sign-in is still required.
       </p>
       <div className="flex justify-end">
         <Button onClick={() => save.mutate()} disabled={invalid || save.isPending}>{save.isPending ? "Saving…" : "Save platform addresses"}</Button>

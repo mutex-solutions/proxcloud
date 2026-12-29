@@ -361,8 +361,23 @@ func run() error {
 	projectH.SetDbaasCreds(dbaasCredRepo)
 	// Dbaas Managed Databases — enables dbaas provisioning + the DATABASE_CLUSTER write surface
 	// (Application CRs on the provider's DB cluster).
+	imageRebuilds, err := dbaas.NewImageRebuilds(ctx, pg, jobStore)
+	if err != nil {
+		return fmt.Errorf("database index rebuilds: %w", err)
+	}
 	dbaasServiceFor := func(es *externalservice.ExternalService) (*dbaas.Service, error) {
-		return es.DbaasService(dbaasCredRepo)
+		ds, err := es.DbaasService(dbaasCredRepo)
+		if err == nil {
+			ds.SetImageRebuilds(imageRebuilds)
+		}
+		return ds, err
+	}
+	imageRebuilds.Provider = func(ctx context.Context, id string) (*dbaas.Service, error) {
+		es, err := esSvc.Get(ctx, id)
+		if err != nil || es == nil || !es.IsDbaas() {
+			return nil, err
+		}
+		return dbaasServiceFor(es)
 	}
 	projectH.SetDbaas(dbaasServiceFor)
 	// Sandboxes — enables sandbox provisioning and the SANDBOX surface (Sandbox CRs on the provider's sandbox cluster).
@@ -1144,6 +1159,11 @@ func run() error {
 	krDone := make(chan struct{})
 	go func() { defer close(krDone); krRunner.Run(krCtx) }()
 	defer func() { stopKR(); <-krDone }()
+	// A system image rebuild must finish even when the maintenance scheduler is off.
+	imageCtx, stopImages := context.WithCancel(ctx)
+	imageDone := make(chan struct{})
+	go func() { defer close(imageDone); imageRebuilds.Run(imageCtx) }()
+	defer func() { stopImages(); <-imageDone }()
 	// A server create on Proxmox answers 202 and builds in a durable job (cloud_server_job_pve.go), always on. At a stop
 	// the runner cancels its builds and returns once they did (within the shutdown grace, below); the next process
 	// resumes their jobs.

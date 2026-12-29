@@ -257,6 +257,7 @@ func (j *Job) RunWithResult(ctx context.Context, serviceID string) (int, bool, e
 			j.log.Warn("syncjob: could not fill platform addresses", "err", err)
 		}
 	}
+	j.syncKamajiPlatformAccess(ctx)
 	projects, err := j.projects.AllEnabled(ctx)
 	if err != nil {
 		return 0, false, err
@@ -873,6 +874,42 @@ func (j *Job) reconcileIsolation(ctx context.Context, ps *pve.Service, p *projec
 	}
 }
 
+// An empty list removes maintenance entries. A failed read leaves them alone until the next sync.
+func (j *Job) platformCIDRs(ctx context.Context, es *externalservice.ExternalService) []string {
+	cidrs, err := j.services.PlatformCIDRs(ctx, es)
+	if err != nil {
+		j.log.Warn("syncjob: could not read platform addresses", "serviceId", es.ID, "err", err)
+		return nil
+	}
+	return append([]string{}, cidrs...)
+}
+
+// Reconcile access before reading inventory so enabled projects also see the new lists on this pass.
+func (j *Job) syncKamajiPlatformAccess(ctx context.Context) {
+	services, err := j.services.ListByType(ctx, externalservice.TypeCloud)
+	if err != nil {
+		j.log.Error("syncjob: list services for Kubernetes platform access", "err", err)
+		return
+	}
+	for i := range services {
+		es := &services[i]
+		if _, gone := es.DataGoneSince(); !es.IsKamaji() || gone {
+			continue
+		}
+		cidrs := j.platformCIDRs(ctx, es)
+		if cidrs == nil {
+			continue
+		}
+		ks, err := j.kamajiFor(es)
+		if err == nil {
+			err = ks.SyncPlatformAccess(ctx, cidrs)
+		}
+		if err != nil {
+			j.log.Warn("syncjob: reconcile Kubernetes platform access", "serviceId", es.ID, "err", err)
+		}
+	}
+}
+
 // syncKamajiService reconciles the project's KUBERNETES_CLUSTER resources off the kamaji
 // management cluster (Applications labelled with the project id, enriched from the TCP +
 // MachineDeployments). The project-label filter is the leak-guard: only this project's
@@ -936,11 +973,7 @@ func (j *Job) syncDbaasService(ctx context.Context, p *project.Project, es *exte
 		return 0
 	}
 	sync := ds.SyncProvider(region, p.ID)
-	if cidrs, err := j.services.PlatformCIDRs(ctx, es); err != nil {
-		j.log.Warn("syncjob: could not read platform addresses", "serviceId", es.ID, "err", err)
-	} else {
-		sync.PlatformCIDRs = append([]string{}, cidrs...) // empty removes the platform rules; nil is read-only
-	}
+	sync.PlatformCIDRs = j.platformCIDRs(ctx, es)
 	st, err := providers.Reconcile(ctx, sync, j.cloud, es.ID, j.now())
 	if err != nil {
 		j.log.Error("syncjob: reconcile dbaas databases", "project", p.ID, "serviceId", es.ID, "region", region, "err", err)
