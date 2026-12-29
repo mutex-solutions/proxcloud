@@ -375,6 +375,7 @@ func (s *Service) systemImageUpdates(ctx context.Context, app map[string]any) (b
 }
 
 var errConnectTimeout = errors.New("database connection timed out")
+var errEnoughNamed = errors.New("enough objects to refuse")
 var errOtherMajor = errors.New("the server runs another major version than the database asks for")
 
 func imageConnection(ctx context.Context, info ConnInfo, roots *x509.CertPool, serverName, database string, write bool) (*pgx.Conn, error) {
@@ -418,7 +419,9 @@ func pgTextOrder(ctx context.Context, info ConnInfo, roots *x509.CertPool, serve
 			if n > 1000 {
 				return errors.New("too many rows")
 			}
-			if err := row(rows); err != nil {
+			if err := row(rows); err == errEnoughNamed {
+				return nil
+			} else if err != nil {
 				return err
 			}
 		}
@@ -476,6 +479,9 @@ func pgTextOrder(ctx context.Context, info ConnInfo, roots *x509.CertPool, serve
 				found.indexes = append(found.indexes, *ix)
 			} else if object != nil {
 				found.blockers = append(found.blockers, printable(*object)+" in "+printable(database))
+				if len(found.blockers) > maxNamed { // no list of indexes helps now; do not keep all a customer's server can name
+					return errEnoughNamed
+				}
 			}
 			return nil
 		}); err != nil {
@@ -483,6 +489,9 @@ func pgTextOrder(ctx context.Context, info ConnInfo, roots *x509.CertPool, serve
 		}
 		if !looked {
 			return imageCheck{}, at, errors.New("the check gave no answer")
+		}
+		if len(found.blockers) > maxNamed {
+			break
 		}
 		if len(found.indexes) > 1000 {
 			return imageCheck{}, at, errors.New("too many indexes")

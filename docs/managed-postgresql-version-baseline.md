@@ -96,7 +96,7 @@ What follows from the rule:
 - A **restore** is a physical copy: the new database takes the base of its source. When the source was updated in place, a
   restore to a time before the update takes the old image, as the database was then, with the notice and the button; a
   restore to a later time, or without one, takes the new image. If ProxCloud rebuilds indexes, the cutoff is the database's
-  time after the last old index was removed, before the first build. Until then a restore that the job allows takes the old image.
+  time after the last old index was removed, before the first build. Until then a restore that the job allows takes the old image, and only to a time that has passed.
   Without a rebuild, while an instance still runs the old image, only a time before the update is taken (`409` otherwise).
   When the source is gone, or the provider pins a chart older
   than the source needs, the restore is refused with `409`.

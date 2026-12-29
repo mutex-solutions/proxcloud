@@ -592,6 +592,12 @@ func TestImageRebuildRestoreIntoWindow(t *testing.T) {
 		r.api.applied = nil
 	}
 	check(at, "")
+	// Recovery to the end of the archive could bring the indexes that the job builds on the new image to the old one.
+	for _, open := range []string{"", time.Now().Add(time.Hour).UTC().Format(time.RFC3339)} {
+		if err := r.restore(open); err == nil || !strings.Contains(err.Error(), "a time that has passed") {
+			t.Fatalf("restore to %q while the image is awaited: %v", open, err)
+		}
+	}
 	r.move(rebuildNew)
 	r.until("create", r.crash)
 	if r.indexes("postgres", "w") != "0" {
@@ -900,5 +906,14 @@ CREATE TABLE s (w text); INSERT INTO s SELECT (i%3)||'-'||i FROM generate_series
 	r.until("done", r.step)
 	if after := r.sql("postgres", known); before != "s_g s_h" || after != before {
 		t.Errorf("statistics before %q, after %q", before, after)
+	}
+}
+
+// A database with more objects than the check reads is refused with some names, not with an error.
+func TestImageRebuildManyBlockers(t *testing.T) {
+	r := newRebuildRig(t)
+	r.sql("postgres", `CREATE TABLE many (t text COLLATE "en-x-icu"); DO $$ BEGIN FOR i IN 1..1100 LOOP EXECUTE format('CREATE UNIQUE INDEX many_%s ON many (t)', i); END LOOP; END $$`)
+	if err := r.svc().UpdateSystemImage(t.Context(), "p1", rebuildID); err == nil || !strings.Contains(err.Error(), "; and more") {
+		t.Fatal(err)
 	}
 }

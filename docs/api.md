@@ -2099,7 +2099,7 @@ Malformed lists return `400`. A changed set, even an empty one, returns `409` wi
 job saves the definitions, drops the indexes, checks again and requests the new image. It builds nothing until every instance
 runs the requested image, even if the rollout takes hours. If the operator reverses the change, it waits for the old image instead.
 The job holds `UPGRADE`, another image update and a restore from this database (`409`) for at most 30 minutes after requesting
-the image. The usual readiness checks still apply. A missing index holds none of these actions. Deleting the database ends the job.
+the image. While it waits longer than that, a restore needs a `targetTime` that has passed. The usual readiness checks still apply. A missing index holds none of these actions. Deleting the database ends the job.
 
 The row then has these fields, each only while it applies:
 

@@ -331,7 +331,12 @@ func (s *Service) restoreSourceSettings(ctx context.Context, from RestoreSource,
 	// Once the hold expires, a restore can start before the worker has cleared the old order and advanced the cutoff.
 	// Until that checkpoint even a target after the initial check still needs the old image.
 	base := ""
-	if rebuild.Phase != "wait" || rebuild.UID != digStr(app, "metadata", "uid") {
+	if rebuild.Phase == "wait" && rebuild.UID == digStr(app, "metadata", "uid") {
+		// Without an end, recovery reads the archive as far as it goes by then: the rebuilt indexes would be on the old image.
+		if target, err := time.Parse(time.RFC3339, from.TargetTime); err != nil || target.After(time.Now()) {
+			return "", "", conflict("restore: the system image of the source database is being updated. Restore to a time that has passed, or wait until the update is over")
+		}
+	} else {
 		base, err = s.restoreOSBase(ctx, app, from)
 		if err != nil {
 			return "", "", err
