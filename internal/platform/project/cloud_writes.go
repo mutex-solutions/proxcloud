@@ -683,8 +683,8 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 		h.zoneConnect(w, r, u, proj, es, req)
 		return
 	}
-	if req.Type == cloud.TypeDatabaseCluster {
-		if err := databaseEnvelope(head); err != nil {
+	if req.Type == cloud.TypeDatabaseCluster || req.Type == cloud.TypeKubernetesCluster {
+		if err := accessEnvelope(head); err != nil {
 			h.fail(w, httpx.BadRequest(err.Error()))
 			return
 		}
@@ -1013,12 +1013,49 @@ type cloudActionRequest struct {
 	Data   map[string]any `json:"data"`
 }
 
+// Do not silently ignore maintenance fields beside data in the generic cloud envelope.
+func accessEnvelope(body []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return err
+	}
+	for key := range fields {
+		if err := reservedAccessField(key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func reservedAccessField(key string) error {
+	switch strings.ToLower(strings.ReplaceAll(key, "_", "")) {
+	case "platformaccess", "platformaccesssource", "platformcidrs", "platformallowedcidrs", "clientallowedcidrs", "effectiveallowedcidrs", "loadbalancersourceranges":
+		return fmt.Errorf("%s is read-only. Use allowedCidrs for your own addresses", key)
+	}
+	return nil
+}
+
+// The customer writes only allowedCidrs, including on a restore.
+func reservedAccessFields(data map[string]any) error {
+	for key, value := range data {
+		if err := reservedAccessField(key); err != nil {
+			return err
+		}
+		if nested, ok := value.(map[string]any); ok {
+			if err := reservedAccessFields(nested); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // Only database SET_BACKUP needs the original JSON number. A float64 round
 // trip can turn a fraction just over the retention limit into exactly 30.
 // Leave all other actions on the ordinary decoder (in particular parameters
 // and sizes, whose adapters consume float64 values).
 func decodeCloudAction(r io.Reader, resourceType string, req *cloudActionRequest) error {
-	if resourceType != cloud.TypeDatabaseCluster {
+	if resourceType != cloud.TypeDatabaseCluster && resourceType != cloud.TypeKubernetesCluster {
 		return json.NewDecoder(r).Decode(req)
 	}
 	// Decode the entire envelope normally first. This preserves the existing
@@ -1028,10 +1065,10 @@ func decodeCloudAction(r io.Reader, resourceType string, req *cloudActionRequest
 	if err := json.NewDecoder(io.TeeReader(r, &body)).Decode(req); err != nil {
 		return err
 	}
-	if err := databaseEnvelope(body.Bytes()); err != nil {
+	if err := accessEnvelope(body.Bytes()); err != nil {
 		return err
 	}
-	if _, numeric := req.Data["retentionDays"].(float64); req.Action != "SET_BACKUP" || !numeric {
+	if _, numeric := req.Data["retentionDays"].(float64); resourceType != cloud.TypeDatabaseCluster || req.Action != "SET_BACKUP" || !numeric {
 		return nil
 	}
 	var exact cloudActionRequest

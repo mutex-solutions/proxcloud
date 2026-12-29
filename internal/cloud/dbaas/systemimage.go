@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,15 +19,18 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // systemimage.go: UPDATE_SYSTEM_IMAGE moves a PostgreSQL database from the Debian 11 images to PostgresOSBase, same
 // major, same data directory. ProxCloud looks into every logical database first and writes one change to the
-// Application; ArgoCD and CloudNativePG do the rest, so nothing here has to survive a restart of the portal.
+// Application. When the owner opts in, a durable job (systemimage_job.go) removes ordinary indexes before that change and
+// builds them again only once all instances run the requested image.
 //
 // Collation C, which every database of this platform is made with, sorts by byte on any Debian release. What is stored in
 // an order or with a function that is not proven to be as independent (glibc, ICU, time zones, libm, libxml2, and whatever
-// the customer wrote) is refused by name, not repaired: between the switch and the end of a REINDEX a query misses rows and
+// the customer wrote) must not be carried across: between the switch and the end of a REINDEX a query misses rows and
 // a unique index takes duplicates, and a REINDEX repairs neither partitions nor a CHECK. The proven things are on lists
 // (systemimage_objects.sql), so what nobody thought of is refused too: a wrong answer would come without an error.
 
@@ -38,6 +42,7 @@ const (
 	systemImageNotice   = "This database runs an older system image that gets no more fixes. Use Update system image on the database's page to get them; the major version of PostgreSQL stays the same."
 	systemImageUpdating = "The system image is being updated. Do not create tables or indexes until this message is gone."
 	notAppliedYet       = "An earlier change of this database is not applied yet. Wait until it is, then try again"
+	imageNotReady       = "The system image is updated only while the database is ready. Wait until it is, then try again"
 	unreadableDatabase  = "ProxCloud could not look into this database, so nothing was changed. Contact your operator."
 	unreachableDatabase = "ProxCloud could not reach this database. Your operator can add the portal's address under Platform setup, Network, Platform addresses. You do not need to change Allowed CIDRs."
 )
@@ -58,11 +63,21 @@ const maxNamed = 20
 var databasesSQL string
 
 //go:embed systemimage_objects.sql
-var objectsSQL string
+var objectsTemplate string
+
+//go:embed systemimage_index.sql
+var indexSQL string
+
+var objectsSQL = strings.Replace(objectsTemplate, "/* index metadata */", indexSQL, 1)
+
+type imageCheck struct {
+	blockers []string
+	indexes  []imageIndex
+}
 
 // textOrderCheck names what a server stores that may depend on its operating system, first of all a text order, and the moment
 // it looked, on the server's clock. An error means that it does not know.
-type textOrderCheck func(ctx context.Context, conn ConnInfo, roots *x509.CertPool, serverName, version string) (found []string, at time.Time, err error)
+type textOrderCheck func(ctx context.Context, conn ConnInfo, roots *x509.CertPool, serverName, version string) (found imageCheck, at time.Time, err error)
 
 // hasOldSystemImage reports a database UPDATE_SYSTEM_IMAGE is for, on a provider whose chart has the newer image.
 func hasOldSystemImage(app map[string]any, providerChart string) bool {
@@ -72,18 +87,26 @@ func hasOldSystemImage(app map[string]any, providerChart string) bool {
 }
 
 // UpdateSystemImage serves UPDATE_SYSTEM_IMAGE.
-func (s *Service) UpdateSystemImage(ctx context.Context, projectID, dbID string) error {
-	release, err := s.imageChange(ctx, dbID)
+func (s *Service) UpdateSystemImage(ctx context.Context, projectID, dbID string, approved ...IndexName) error {
+	earlier, release, err := s.imageChange(ctx, dbID)
 	if err != nil {
 		return err
 	}
 	defer release()
+	return s.updateSystemImage(ctx, projectID, dbID, approved, "", earlier)
+}
+
+// Only the worker supplies a UID: it must look again after the drops, never queue another rebuild.
+func (s *Service) updateSystemImage(ctx context.Context, projectID, dbID string, approved []IndexName, uid string, earlier imageRebuild) error {
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, dbID)
 	if err != nil {
 		return err
 	}
 	if app == nil {
 		return fmt.Errorf("dbaas: database %s not found", dbID)
+	}
+	if uid != "" && digStr(app, "metadata", "uid") != uid || dig(app, "metadata", "deletionTimestamp") != nil {
+		return conflict("The database has changed")
 	}
 	if _, err := s.systemImageChart(ctx, app, dbID); err != nil {
 		return err
@@ -92,7 +115,7 @@ func (s *Service) UpdateSystemImage(ctx context.Context, projectID, dbID string)
 		return []any{digStr(app, "metadata", "uid"), plainJSON(dig(app, "spec", "source"))}
 	}
 	checked, values := seen(app), appValues(app)
-	since, err := s.checkSystemImage(ctx, projectID, dbID, digStr(values, "engineVersion"))
+	indexes, since, err := s.checkSystemImage(ctx, projectID, dbID, digStr(values, "engineVersion"), approved)
 	if err != nil {
 		return err
 	}
@@ -101,15 +124,19 @@ func (s *Service) UpdateSystemImage(ctx context.Context, projectID, dbID string)
 			return err
 		}
 	}
+	owed, gone := earlier.owed(digStr(app, "metadata", "uid"), indexes)
+	if indexes = append(owed, indexes...); len(indexes) > 0 {
+		return s.queueRebuild(ctx, projectID, dbID, app, indexes, gone, earlier)
+	}
 	return s.PatchDatabaseApp(ctx, dbID, func(app map[string]any) error {
 		chart, err := s.systemImageChart(ctx, app, dbID)
 		if err != nil {
 			return err
 		}
-		if !reflect.DeepEqual(seen(app), checked) {
+		if !reflect.DeepEqual(seen(app), checked) || dig(app, "metadata", "deletionTimestamp") != nil {
 			return conflict("This database was changed while ProxCloud looked into it. Try again")
 		}
-		values, meta := appValues(app), app["metadata"].(map[string]any)
+		values := appValues(app)
 		block, _ := values["postgresql"].(map[string]any)
 		if block == nil {
 			block = map[string]any{}
@@ -117,14 +144,19 @@ func (s *Service) UpdateSystemImage(ctx context.Context, projectID, dbID string)
 		}
 		block["osBase"] = PostgresOSBase
 		dig(app, "spec", "source").(map[string]any)["targetRevision"] = chart
-		annotations, _ := meta["annotations"].(map[string]any)
-		if annotations == nil {
-			annotations = map[string]any{}
-			meta["annotations"] = annotations
-		}
-		annotations[osBaseSinceAnnotation] = since.UTC().Format(time.RFC3339)
+		setOSBaseSince(app, since)
 		return nil
 	})
+}
+
+func setOSBaseSince(app map[string]any, at time.Time) {
+	meta := app["metadata"].(map[string]any)
+	annotations, _ := meta["annotations"].(map[string]any)
+	if annotations == nil {
+		annotations = map[string]any{}
+		meta["annotations"] = annotations
+	}
+	annotations[osBaseSinceAnnotation] = at.UTC().Format(time.RFC3339Nano)
 }
 
 // systemImageChart is the chart the database takes with the newer image, or why it does not take the image now. The
@@ -153,7 +185,7 @@ func (s *Service) systemImageChart(ctx context.Context, app map[string]any, dbID
 	case !changeApplied(app):
 		return "", conflict(notAppliedYet)
 	case digStr(app, "status", "health", "status") != "Healthy" || digStr(c, "status", "phase") != phaseHealthy || int(ready) < intAt(appValues(app), "instances"):
-		return "", conflict("The system image is updated only while the database is ready. Wait until it is, then try again")
+		return "", conflict(imageNotReady)
 	}
 	chart := digStr(app, "spec", "source", "targetRevision")
 	if next := s.cfg.ChartVersion; !s.ownStore(app, dbID) && ValidateUpgradePath(chart, next) == nil && !parametersArrive(app, c, next) {
@@ -178,13 +210,12 @@ func (s *Service) imageAccess(ctx context.Context, projectID, dbID string) (Conn
 	return conn, roots, err
 }
 
-// checkSystemImage looks into the database, and refuses when something in it is stored in a way the new image
-// changes, or when it cannot tell. The password goes into the connection and nowhere else.
-func (s *Service) checkSystemImage(ctx context.Context, projectID, dbID, version string) (time.Time, error) {
+// checkSystemImage does not accept a subset, a duplicate or a stale confirmation, even if the database is now clean.
+func (s *Service) checkSystemImage(ctx context.Context, projectID, dbID, version string, approved []IndexName) ([]imageIndex, time.Time, error) {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	conn, roots, err := s.imageAccess(ctx, projectID, dbID)
-	var found []string
+	var found imageCheck
 	var at time.Time
 	message := unreadableDatabase
 	if err == nil {
@@ -195,25 +226,49 @@ func (s *Service) checkSystemImage(ctx context.Context, projectID, dbID, version
 		}
 	}
 	if errors.Is(err, errOtherMajor) {
-		return time.Time{}, conflict(notAppliedYet)
+		return nil, time.Time{}, conflict(notAppliedYet)
 	}
 	if err != nil {
 		slog.WarnContext(ctx, "dbaas: the system image was not updated, the check of the text order failed", "database", dbID, "error", serverError(err))
-		return time.Time{}, conflict(message)
+		return nil, time.Time{}, conflict(message)
+	}
+	if err := found.refusal(approved); err != nil {
+		return nil, time.Time{}, err
+	}
+	return found.indexes, at, nil
+}
+
+func (check imageCheck) refusal(approved []IndexName) error {
+	found := check.blockers
+	indexes := make([]indexPreview, 0, len(check.indexes))
+	expected := make(map[IndexName]bool, len(check.indexes))
+	for _, ix := range check.indexes {
+		indexes = append(indexes, ix.indexPreview)
+		expected[ix.IndexName] = true
 	}
 	if len(found) > 0 {
 		list := strings.Join(found[:min(len(found), maxNamed)], "; ")
 		if len(found) > maxNamed {
 			list += "; and more"
 		}
-		return time.Time{}, conflict("Nothing was changed. The new image sorts text by other rules, has other time zone data and rounds some mathematical functions differently. These depend on that, or ProxCloud cannot judge them: " + list +
-			". Drop the indexes, constraints and generated columns among them, update the system image, and create them again when the page no longer says that the update runs. " +
-			"Stop your application's writes while a unique index or a constraint is missing. " +
-			"Take a table out of a publication that filters its rows, and let every subscriber copy it again when you put it back. " +
-			"Where a time zone has a new name, use that name. " +
-			"A partitioned table, a type that a column uses, or a logical database with a collation of its own, must be copied into a new database that uses collation C")
+		return httpx.NewError(409, 409, "Nothing was changed. The new image sorts text by other rules, has other time zone data and rounds some mathematical functions differently. These depend on that, or ProxCloud cannot judge them: "+list+
+			". Drop the indexes, constraints and generated columns among them, update the system image, and create them again when the page no longer says that the update runs. "+
+			"Stop your application's writes while a unique index or a constraint is missing. "+
+			"Take a table out of a publication that filters its rows, and let every subscriber copy it again when you put it back. "+
+			"Where a time zone has a new name, use that name. "+
+			"A partitioned table, a type that a column uses, or a logical database with a collation of its own, must be copied into a new database that uses collation C").WithDetails(map[string]any{"reason": "system_image_blocked", "indexes": indexes})
 	}
-	return at, nil
+	for _, name := range approved {
+		delete(expected, name)
+	}
+	if len(approved) != len(indexes) || len(expected) != 0 {
+		msg := "Nothing was changed. Review the indexes that need rebuilding before updating."
+		if len(indexes) == 0 {
+			msg = "The list changed. No indexes need rebuilding now. Check again to update."
+		}
+		return httpx.NewError(409, 409, msg).WithDetails(map[string]any{"reason": "indexes_need_rebuild", "indexes": indexes})
+	}
+	return nil
 }
 
 // noBackupRuns refuses while a backup runs: the restart would end it. One left behind for a day does not count.
@@ -232,30 +287,52 @@ func (s *Service) noBackupRuns(ctx context.Context, projectID, dbID string) erro
 }
 
 // systemImageState says how far UPDATE_SYSTEM_IMAGE is, from the pods of the database's namespace: whether an instance
-// still runs the old image, and whether the primary has started the new one. The Application says neither: it is Synced
-// as soon as CloudNativePG has its order.
-func systemImageState(app map[string]any, pods []map[string]any) (old, started bool) {
-	id, base := digStr(app, "metadata", "name"), "-"+postgresOSBase(app)
+// runs another image than the Application asks for, the primary image ID, and whether all instances run the same requested image.
+// The last check is stricter: a missing replica or a pod that has only pulled its image is not enough to start a build.
+func systemImageState(app map[string]any, pods []map[string]any) (old bool, primary string, all bool) {
+	id, moved := digStr(app, "metadata", "name"), postgresOSBase(app) != ""
+	var spec, imageID string
+	running, primaries := 0, 0
+	all = true
 	for _, pod := range pods {
 		labels, _ := dig(pod, "metadata", "labels").(map[string]any)
 		if labels["cnpg.io/cluster"] != id || labels["cnpg.io/podRole"] != "instance" {
 			continue
 		}
+		var image, pulled string
 		containers, _ := dig(pod, "spec", "containers").([]any)
 		for _, c := range containers {
-			if c, _ := c.(map[string]any); c["name"] == "postgres" && !strings.Contains(digStr(c, "image"), base) {
-				old = true
+			if c, _ := c.(map[string]any); c["name"] == "postgres" {
+				image = digStr(c, "image")
+				old = old || strings.Contains(image, "-"+PostgresOSBase) != moved
 			}
 		}
 		statuses, _ := dig(pod, "status", "containerStatuses").([]any)
 		for _, c := range statuses {
-			// The kubelet knows the image's id once it has pulled it.
-			if c, _ := c.(map[string]any); c["name"] == "postgres" && digStr(c, "imageID") != "" && labels["cnpg.io/instanceRole"] == "primary" {
-				started = true
+			if c, _ := c.(map[string]any); c["name"] == "postgres" {
+				pulled = digStr(c, "imageID")
+				// During an in-place pod update the spec may already name the next image. Compare tags when
+				// the runtime reports one (it may report only a digest).
+				actual, _, _ := strings.Cut(digStr(c, "image"), "@")
+				tag, _, _ := strings.Cut(image, "@")
+				if strings.Contains(actual, "postgresql:") && actual != tag {
+					all = false
+				}
+				if labels["cnpg.io/instanceRole"] == "primary" {
+					primary = pulled
+					primaries++
+				}
+				all = all && dig(c, "state", "running") != nil
 			}
 		}
+		if running == 0 {
+			spec, imageID = image, pulled
+		}
+		all = all && image == spec && pulled != "" && pulled == imageID
+		running++
 	}
-	return old, started
+	return old, primary, all && !old && primaries == 1 && running == intAt(appValues(app), "instances") &&
+		strings.Contains(spec, ":"+digStr(appValues(app), "engineVersion")+".")
 }
 
 // movedSystemImage reports a database that took UPDATE_SYSTEM_IMAGE, whether or not the instances have followed.
@@ -266,8 +343,8 @@ func movedSystemImage(app map[string]any) bool {
 // systemImageShown reports that the page of a database that took the update says that it runs. A primary that is away long
 // after the update is down for another reason, unless its machine cannot download the image.
 func systemImageShown(app map[string]any, pods []map[string]any) bool {
-	old, started := systemImageState(app, pods)
-	if old || started {
+	old, primary, _ := systemImageState(app, pods)
+	if old || primary != "" {
 		return old
 	}
 	since, err := time.Parse(time.RFC3339, digStr(app, "metadata", "annotations", osBaseSinceAnnotation))
@@ -293,11 +370,12 @@ func (s *Service) systemImageUpdates(ctx context.Context, app map[string]any) (b
 		return false, nil
 	}
 	pods, err := s.api.ListPods(ctx, digStr(app, "spec", "destination", "namespace"), "")
-	old, started := systemImageState(app, pods)
-	return old || !started, err
+	old, primary, _ := systemImageState(app, pods)
+	return old || primary == "", err
 }
 
 var errConnectTimeout = errors.New("database connection timed out")
+var errEnoughNamed = errors.New("enough objects to refuse")
 var errOtherMajor = errors.New("the server runs another major version than the database asks for")
 
 func imageConnection(ctx context.Context, info ConnInfo, roots *x509.CertPool, serverName, database string, write bool) (*pgx.Conn, error) {
@@ -313,13 +391,16 @@ func imageConnection(ctx context.Context, info ConnInfo, roots *x509.CertPool, s
 		"default_transaction_read_only": "on", "statement_timeout": "25s", "jit": "off"} // compiling takes ten times as long as the query
 	if write {
 		cfg.RuntimeParams["default_transaction_read_only"] = "off"
+		cfg.RuntimeParams["default_tablespace"] = ""
+		cfg.RuntimeParams["statement_timeout"] = "30min"
+		cfg.RuntimeParams["lock_timeout"] = "5s"
 	}
 	return pgx.ConnectConfig(ctx, cfg)
 }
 
 // pgTextOrder is the textOrderCheck of a live server. The server is the customer's: its certificate is verified, its
 // answers are bounded, and nothing of the portal's own environment (PG* variables) reaches it.
-func pgTextOrder(ctx context.Context, info ConnInfo, roots *x509.CertPool, serverName, version string) (found []string, at time.Time, err error) {
+func pgTextOrder(ctx context.Context, info ConnInfo, roots *x509.CertPool, serverName, version string) (found imageCheck, at time.Time, err error) {
 	query := func(database, sql string, row func(pgx.Rows) error, args ...any) error {
 		conn, err := imageConnection(ctx, info, roots, serverName, database, false)
 		if err != nil {
@@ -338,7 +419,9 @@ func pgTextOrder(ctx context.Context, info ConnInfo, roots *x509.CertPool, serve
 			if n > 1000 {
 				return errors.New("too many rows")
 			}
-			if err := row(rows); err != nil {
+			if err := row(rows); err == errEnoughNamed {
+				return nil
+			} else if err != nil {
 				return err
 			}
 		}
@@ -356,45 +439,95 @@ func pgTextOrder(ctx context.Context, info ConnInfo, roots *x509.CertPool, serve
 		}
 		switch {
 		case setting != nil:
-			found = append(found, printable(*setting))
+			found.blockers = append(found.blockers, printable(*setting))
 		case !byteOrder:
-			found = append(found, "the logical database "+printable(name))
+			found.blockers = append(found.blockers, "the logical database "+printable(name))
 		case !open:
-			found = append(found, "the logical database "+printable(name)+" (it takes no connections, so it cannot be checked)")
+			found.blockers = append(found.blockers, "the logical database "+printable(name)+" (it takes no connections, so it cannot be checked)")
 		default:
 			databases = append(databases, name)
 		}
 		return nil
 	}, goneZones)
 	if err != nil {
-		return nil, at, err
+		return imageCheck{}, at, err
 	}
 	if strconv.Itoa(major) != version {
-		return nil, at, errOtherMajor
+		return imageCheck{}, at, errOtherMajor
 	}
+	var metadataBytes int
 	for _, database := range databases {
 		looked := false
 		if err := query(database, objectsSQL, func(rows pgx.Rows) error {
 			var object *string // null in the row that brings the time
 			looked = true
-			if err := rows.Scan(&object, &at); err != nil {
+			var ix *imageIndex
+			if err := rows.Scan(&object, &at, &ix); err != nil {
 				return err
 			}
-			if object != nil {
-				found = append(found, printable(*object)+" in "+printable(database))
+			// The per-message limit is not a bound on the complete stored plan.
+			metadataBytes += len(rows.RawValues()[2])
+			if metadataBytes > 8<<20 {
+				return errors.New("too much index metadata")
+			}
+			if ix != nil {
+				if object == nil || ix.Definition == "" || ix.Name == "" || ix.Table == "" || ix.OID == 0 || ix.DBOID == 0 || ix.TableOID == 0 || !ix.Valid || !ix.Eligible {
+					return errors.New("incomplete index metadata")
+				}
+				ix.Database = database
+				ix.Reason = printable(*object) + " in " + printable(database)
+				found.indexes = append(found.indexes, *ix)
+			} else if object != nil {
+				found.blockers = append(found.blockers, printable(*object)+" in "+printable(database))
+				if len(found.blockers) > maxNamed { // no list of indexes helps now; do not keep all a customer's server can name
+					return errEnoughNamed
+				}
 			}
 			return nil
 		}); err != nil {
-			return nil, at, err
+			return imageCheck{}, at, err
 		}
 		if !looked {
-			return nil, at, errors.New("the check gave no answer")
+			return imageCheck{}, at, errors.New("the check gave no answer")
 		}
-		if len(found) > maxNamed {
+		if len(found.blockers) > maxNamed {
 			break
+		}
+		if len(found.indexes) > 1000 {
+			return imageCheck{}, at, errors.New("too many indexes")
+		}
+		if err := found.try(ctx, info, roots, serverName, database); err != nil {
+			return imageCheck{}, at, err
 		}
 	}
 	return found, at, nil
+}
+
+// try makes an index of the database that the job could not create again a blocker, before anything is dropped.
+func (check *imageCheck) try(ctx context.Context, info ConnInfo, roots *x509.CertPool, serverName, database string) error {
+	if !slices.ContainsFunc(check.indexes, func(ix imageIndex) bool { return ix.Database == database }) {
+		return nil
+	}
+	conn, err := imageConnection(ctx, info, roots, serverName, database, false)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(ctx)
+	for i := range check.indexes {
+		ix := &check.indexes[i]
+		if ix.Database != database {
+			continue
+		}
+		if err := tryIndex(ctx, conn, ix); err != nil {
+			if conn.IsClosed() {
+				return err
+			}
+			check.blockers = append(check.blockers, ix.Reason+", which ProxCloud could not create again: "+indexFailure(err).reason)
+			ix.Eligible = false
+		}
+	}
+	check.indexes = slices.DeleteFunc(check.indexes, func(ix imageIndex) bool { return !ix.Eligible })
+	return nil
 }
 
 // printable bounds a name or a message the customer's server chose.

@@ -51,6 +51,7 @@ type K8sAPI interface {
 	ListMachineDeployments(ctx context.Context, ns, labelSelector string) ([]map[string]any, error)
 	ListCRs(ctx context.Context, group, version, plural, ns, labelSelector string) ([]map[string]any, error)
 	ListCRsAllNamespaces(ctx context.Context, group, version, plural, labelSelector string) ([]map[string]any, error)
+	MergePatchCR(ctx context.Context, group, version, plural, ns, name string, patch map[string]any) (map[string]any, error)
 	DeleteCR(ctx context.Context, group, version, plural, ns, name string) error
 	ListPersistentVolumes(ctx context.Context) ([]map[string]any, error)
 }

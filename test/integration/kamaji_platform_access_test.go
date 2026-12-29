@@ -1,0 +1,141 @@
+//go:build integration
+
+package integration
+
+import (
+	"context"
+	"encoding/json"
+	"maps"
+	"net/http"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/syncjob"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
+	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
+)
+
+func TestKubernetesPlatformCIDRs(t *testing.T) {
+	r := newQuotaRig(t, pgdoc.M{"servers": 3})
+	services := r.db.C("externalService")
+	if _, err := services.SetByID(t.Context(), "pve", pgdoc.M{"config.platformAccess": pgdoc.M{"cidrs": []string{"192.0.2.20/32"}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// The same region alone does not make this a maintenance address of the Kubernetes provider.
+	if code, body := r.call(http.MethodGet, "/project/p1/service", ""); code != 200 || strings.Contains(body, "192.0.2.20/32") {
+		t.Fatalf("unbound provider: %d %s", code, body)
+	}
+	if _, err := services.SetByID(t.Context(), "k8s", pgdoc.M{"config.cluster.proxmoxServiceId": "pve", "config.argocd.chartVersion": "0.1.10"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := r.call(http.MethodGet, "/project/p1/service", ""); code != 200 || !strings.Contains(body, `"platform_access":{"cidrs":["192.0.2.20/32"]`) {
+		t.Fatalf("bound provider: %d %s", code, body)
+	}
+	const create = `{"type":"KUBERNETES_CLUSTER","data":{"name":"one","version":"1.35.10","networkId":"v1","allowedCidrs":["192.0.2.10/32"],
+		"nodeGroups":[{"name":"workers","flavorId":"s2-medium","count":1,"rootVolumeGiB":30}]}}`
+	for _, bad := range []string{strings.Replace(create, `"type"`, `"platform_access":{},"type"`, 1),
+		strings.Replace(create, `"name"`, `"clientAllowedCidrs":[],"name"`, 1)} {
+		if code, body := r.call(http.MethodPost, "/project/p1/cloud", bad); code != 400 || len(r.kube.apps) != 0 {
+			t.Fatalf("reserved create field: %d %s", code, body)
+		}
+	}
+	code, body := r.call(http.MethodPost, "/project/p1/cloud", create)
+	var made struct{ Data cloud.CloudResource }
+	if err := json.Unmarshal([]byte(body), &made); err != nil || code != 200 || !strings.Contains(body, `"allowed_cidrs":["192.0.2.10/32"]`) ||
+		!strings.Contains(body, `"platform_access":{"cidrs":["192.0.2.20/32"]`) {
+		t.Fatalf("create: %d %s (%v)", code, body, err)
+	}
+	for _, action := range []string{`{"action":"SET_OIDC","platformCidrs":[]}`, `{"action":"SET_OIDC","data":{"network":{"platformAccess":{}}}}`} {
+		if code, body := r.call(http.MethodPost, "/project/p1/cloud/"+made.Data.ID+"/action", action); code != 400 {
+			t.Fatalf("reserved action field: %d %s", code, body)
+		}
+	}
+	if code, body := r.setGroups(t, made.Data.ID, 2); code != 200 {
+		t.Fatalf("edit: %d %s", code, body)
+	}
+	app, _ := r.kube.GetApplication(t.Context(), "", made.Data.ExternalID)
+	raw, _ := json.Marshal(app)
+	if !strings.Contains(string(raw), `"clientAllowedCidrs":["192.0.2.10/32"]`) ||
+		!strings.Contains(string(raw), `"loadBalancerSourceRanges":["192.0.2.10/32","192.0.2.20/32"]`) {
+		t.Fatalf("edit lost the customer's list or maintenance access: %s", raw)
+	}
+}
+
+func TestScheduledKubernetesPlatformAccessRemoval(t *testing.T) {
+	for _, tt := range []struct {
+		name, projectStatus string
+		offered             bool
+	}{
+		{"enabled", project.StatusEnabled, true},
+		{"project disabled", project.StatusDisabled, true},
+		{"offering disabled", project.StatusEnabled, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, db := t.Context(), freshPG(t)
+			mustInsert(t, db, "externalService", pgdoc.M{"_id": "pve", "type": externalservice.TypeCloud, "status": externalservice.StatusDisabled,
+				"config": pgdoc.M{"provider": "proxmox", "platformAccess": pgdoc.M{"enabled": true, "cidrs": []string{}}}})
+			mustInsert(t, db, "externalService", pgdoc.M{"_id": "k8s", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
+				"config": pgdoc.M{"provider": "kamaji", "region": "r1", "cluster": pgdoc.M{"proxmoxServiceId": "pve"},
+					"services": pgdoc.M{"kubernetes": pgdoc.M{"r1": tt.offered}}}})
+			mustInsert(t, db, "project", pgdoc.M{"_id": "p1", "status": tt.projectStatus, "services": []pgdoc.M{{"serviceId": "k8s"}}})
+			services := externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key"))
+			es, err := services.Get(ctx, "k8s")
+			if err != nil || es == nil {
+				t.Fatalf("get Kubernetes provider: %v", err)
+			}
+			cfg := es.KamajiConfig()
+			const id, customer, removed = "pc-c-one", "192.0.2.10/32", "192.0.2.20/32"
+			spec := kamaji.ClusterSpec{ID: id, ProjectID: "p1", AllowedCIDRs: []string{customer}, PlatformCIDRs: []string{removed}}
+			app := kamaji.BuildApplication(cfg, spec, es.ID, "0.1.10", kamaji.BuildValues(cfg, spec))
+			meta := app["metadata"].(map[string]any)
+			meta["uid"], meta["resourceVersion"] = "uid", "1"
+			app["status"] = pgdoc.M{"sync": pgdoc.M{"status": "Synced", "comparedTo": app["spec"]}, "health": pgdoc.M{"status": "Healthy"}}
+			kube := scheduledAccessKube{quotaKube: newQuotaKube()}
+			if err := kube.ApplyApplication(ctx, app); err != nil {
+				t.Fatal(err)
+			}
+			rows := cloud.NewRepo(db)
+			job := syncjob.New(project.NewRepo(db), services, rows, nil).WithKamajiFactory(func(es *externalservice.ExternalService) (*kamaji.Service, error) {
+				return kamaji.NewWithAPI(&kube, es.KamajiConfig(), es.ID), nil
+			})
+			if _, err := job.Run(ctx); err != nil {
+				t.Fatal(err)
+			}
+			got := accessNetwork(kube.apps[id])
+			if want := []any{customer}; !reflect.DeepEqual(got["loadBalancerSourceRanges"], want) || !reflect.DeepEqual(got["clientAllowedCidrs"], want) {
+				t.Fatalf("expected only the customer CIDR after sync, got %v", got)
+			}
+			clusters, err := rows.FindByProjectAndType(ctx, "p1", cloud.TypeKubernetesCluster)
+			wantRows := 0
+			if tt.offered && tt.projectStatus == project.StatusEnabled {
+				wantRows = 1
+			}
+			if err != nil || len(clusters) != wantRows {
+				t.Fatalf("inventory sync: got %d rows, want %d: %v", len(clusters), wantRows, err)
+			}
+		})
+	}
+}
+
+type scheduledAccessKube struct{ *quotaKube }
+
+func (*scheduledAccessKube) ListSecretsAllNamespaces(context.Context, string) ([]map[string]any, error) {
+	return nil, nil
+}
+
+func (k *scheduledAccessKube) MergePatchCR(_ context.Context, _, _, _, _, id string, patch map[string]any) (map[string]any, error) {
+	maps.Copy(accessNetwork(k.apps[id]), accessNetwork(patch))
+	return k.apps[id], nil
+}
+
+func accessNetwork(app map[string]any) map[string]any {
+	for _, key := range []string{"spec", "source", "helm", "valuesObject", "kamajiControlPlane", "network"} {
+		app = app[key].(map[string]any)
+	}
+	return app
+}

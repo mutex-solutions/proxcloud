@@ -95,8 +95,10 @@ What follows from the rule:
   0.5.0 it takes the last patch release on Debian 11, as 0.5.1 did.
 - A **restore** is a physical copy: the new database takes the base of its source. When the source was updated in place, a
   restore to a time before the update takes the old image, as the database was then, with the notice and the button; a
-  restore to a later time, or without one, takes the new image. While an instance of the source still runs the old image,
-  only a time before the update is taken (`409` otherwise). When the source is gone, or the provider pins a chart older
+  restore to a later time, or without one, takes the new image. If ProxCloud rebuilds indexes, the cutoff is the database's
+  time after the last old index was removed, before the first build. Until then a restore that the job allows takes the old image, and only to a time that has passed.
+  Without a rebuild, while an instance still runs the old image, only a time before the update is taken (`409` otherwise).
+  When the source is gone, or the provider pins a chart older
   than the source needs, the restore is refused with `409`.
 - `UPGRADE` to a newer major stays on the Debian release the database has. It waits (`409`) while a system image is updated.
 - A database on Debian 13 cannot be pinned back to a chart before 0.6.0 (`409`).
@@ -123,12 +125,44 @@ same address. PostgreSQL 14 has no newer image, so it is not offered there.
    columns, row filters of publications, and the types of all these may use only what is
    [proven](#what-passes-and-what-is-refused) not to depend on the operating system. A `TimeZone` setting of a database or a
    role must be an offset or a name that both images know, and no other session may be building an index at that moment.
-2. **Something else found: nothing is changed**, and the answer (`409`) names up to 20 objects, each with the reason.
-   Drop the indexes, constraints and generated columns, update, and create them again when the page no longer says that the
+2. **Something else found: nothing is changed yet.** The dialog lists the objects that block the update (up to 20, with
+   reasons) separately from indexes ProxCloud can rebuild. A single blocker stops the whole update. For the blockers,
+   drop the indexes, constraints and generated columns, update, and create them again when the page no longer says that the
    update runs. Stop the application's writes while a unique index or a constraint is missing: PostgreSQL refuses to create
    it again over duplicates. Take a table with a row filter out of its publication and run `ALTER SUBSCRIPTION … REFRESH PUBLICATION`
    at each subscriber; after the update empty the table there, put it back and refresh again, which copies it. A partitioned
    table, a type that a column uses, and a logical database with a collation of its own must be [copied](#copy-into-a-new-database). An operator who can stop the application can also [reindex](#update-in-place-with-a-reindex-the-operator).
+
+   **Only rebuildable indexes left?** Check **Rebuild these indexes for me** and press **Update and rebuild**. Review the
+   database, index, table and size of each entry. If the list changes you must confirm again. Only a valid, ready, ordinary
+   index in the default tablespace owned by the connection role qualifies. It cannot be unique, clustered, a replica identity,
+   part of a constraint, on a partition or partitioned table, owned by an extension, needed by another object, or built with an
+   operator class of your own.
+
+   ProxCloud tries the predicate and expressions on up to 100 rows each, with the empty `search_path` it uses to create
+   indexes. For a partial index it looks for rows that match the predicate, even at the end of the table. The dialog says
+   when there are no such rows to test. A failed check blocks the update. If a function calls another without its schema,
+   use `public.clean(…)`, for example, or give the function a `SET search_path`.
+
+   ProxCloud saves the definitions, storage options, column statistics targets and comments, then drops the indexes concurrently.
+   It checks every logical database again and changes the image only if nothing blocks it. **The indexes stay absent until every
+   instance runs the requested image.** Searches may be slower, but a replica cannot use an index built in the old order.
+   If the check stops the update or the operator takes it back, ProxCloud waits for every instance to run the old image instead.
+
+   **After 30 minutes** the page names the missing indexes and directs you to your operator. The job keeps waiting but releases
+   its hold on restores, major upgrades and other image updates. The [usual checks](managed-dbaas.md#actions-a-database-does-not-take-now)
+   still apply. Do not change the schema during the rollout. Deleting the database ends the job.
+
+   On the new image ProxCloud removes any copies it finds under the approved names or saved object IDs before it starts building.
+   After that, if you create a matching, valid index yourself, ProxCloud keeps it, restores its statistics targets and comment,
+   and runs `ANALYZE` after the last index on the table. It removes an invalid build before trying again.
+
+   You can close the page. After a restart the job resumes from its saved steps. If a build fails, the page names the missing
+   index and the reason, and the others are built. Fix the cause, for example by growing storage, then use **Create again** or wait for the
+   automatic retries. **Show definitions** lets you copy the SQL. **Leave it out** gives up on that index and is available only
+   while all instances run the requested image. If the table, column or logical database is gone or something else has the
+   name, the page shows the index as not rebuilt. When an
+   index with that name is there from before the update, run `REINDEX INDEX CONCURRENTLY` on it: it can have the order of the old image.
 3. **Nothing found: one change of the database's Application** (`postgresql.osBase`), and the provider's chart in the same change
    when it is newer. CloudNativePG restarts the database on the new image: one instance is away until it runs, with several the
    replicas go first. From chart 0.6.2 one of them then takes over; before, the primary restarts in place, and its machine
@@ -177,6 +211,7 @@ the update, or give another time without an error.
 
 **A restore without a time soon after the update** replays the archive to its end, which can lie some minutes back. When
 that is before the drop of an index in step 2, the copy has the index on Debian 13: drop it there and create it again.
+A restore to a point between a drop and a rebuild can lack that index. Recreate it on the copy.
 
 **When the new image cannot be pulled**, a database of one instance is away and one of several keeps its old primary. The
 page goes on saying that the update runs. Make the image available and the update goes on by itself. **While no instance has
@@ -195,7 +230,8 @@ kubectl -n argocd patch application <database id> --type json \
 #### What passes and what is refused
 
 The look has lists of what is proven, not of what is known to break, because a miss gives wrong answers without an error. The
-price is that harmless things are refused too, among them every function of your own.
+price is that harmless things are flagged too, among them every function of your own. The right column cannot be carried
+across unchanged. When the only use is in an eligible index, the dialog offers to rebuild that index instead.
 
 | Passes | Refused, with the reason in the answer |
 |---|---|

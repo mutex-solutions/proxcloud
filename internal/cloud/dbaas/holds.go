@@ -21,7 +21,7 @@ import (
 // take it.
 func (s *Service) PatchDatabaseAction(ctx context.Context, dbID, action string, mutate func(values map[string]any) error) error {
 	if action == "UPGRADE" || action == "RESTART" {
-		release, err := s.imageChange(ctx, dbID)
+		_, release, err := s.imageChange(ctx, dbID)
 		if err != nil {
 			return err
 		}

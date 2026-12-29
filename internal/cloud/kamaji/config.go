@@ -492,8 +492,9 @@ type ClusterSpec struct {
 	// OIDC is the customer-supplied issuer config (chart oidc.* block): issuerUrl, clientId,
 	// usernameClaim, usernamePrefix, groupsClaim, groupsPrefix, signingAlgs. Empty issuerUrl = disabled.
 	OIDC map[string]string
-	// AllowedCIDRs restricts API-server LB ingress (LB source ranges — plan Phase 2a). Empty = open.
-	AllowedCIDRs []string
+	// AllowedCIDRs overrides the provider default. PlatformCIDRs comes only from the location.
+	AllowedCIDRs  []string
+	PlatformCIDRs []string
 	// Addons are the customer's picks off the curated ClusterAddons menu (unknown names are
 	// rejected). nil/empty = the chart's own defaults, which match the menu's defaults.
 	Addons     map[string]bool

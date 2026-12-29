@@ -110,7 +110,7 @@ func (s *Service) Extensions(ctx context.Context, projectID, dbID, action string
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	if change {
-		release, err := s.imageChange(ctx, dbID)
+		_, release, err := s.imageChange(ctx, dbID)
 		if err != nil {
 			return result, err
 		}
