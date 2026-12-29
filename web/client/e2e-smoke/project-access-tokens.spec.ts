@@ -252,7 +252,7 @@ for (const permission of ["iam:manage", "iam:*", "*", "project owner"]) {
 test("giving up the project owner role hides service accounts without another probe", async ({ page }) => {
   const data = access([], "OWNER")
   const self = { sub: "u1", email: "me@example.com", role: "OWNER" }
-  data["/project/p1/members"] = [self, { ...member, role: "OWNER" }]
+  data["/project/p1/members"] = [self, { sub: "boss", email: "boss@example.com", role: "OWNER" }, member]
   data["/project"][0].memberships = data["/project/p1/members"]
   const calls = await open(page, undefined, data)
   await expect(serviceTab(page)).toBeVisible()
@@ -266,3 +266,45 @@ test("giving up the project owner role hides service accounts without another pr
   await expect(dialog).not.toContainText(/service account/i)
   expect(calls.filter((c) => c.includes("service-accounts"))).toEqual([`GET ${servicePath}`])
 })
+
+// The organization role ADMIN as GET /organizations/{id}/roles expands it.
+const adminHolds = ["read", "update", "manage_members", "manage_roles"].map((k) => `organization:${k}`).concat(
+  ["create", "update", "delete", "manage_members", "cloud_resource:read", "cloud_resource:manage", "cloud_resource:api_access"].map((k) => `project:${k}`),
+  ["read", "create", "update", "delete", "read_invoices", "download_invoices", "manage_payment_methods", "add_funds", "read_transactions"].map((k) => `billing_profile:${k}`),
+  "iam:manage")
+for (const { name, permissions, role, may } of [
+  { name: "project:manage_members alone", permissions: ["organization:read", "project:manage_members"], role: "MEMBER", may: false },
+  { name: "project:*", permissions: ["project:*"], role: "MEMBER", may: false },
+  { name: "all but one permission", permissions: adminHolds.filter((p) => p !== "billing_profile:add_funds"), role: "MEMBER", may: false },
+  { name: "each permission by its name", permissions: adminHolds, role: "MEMBER", may: true },
+  { name: "families of permissions", permissions: ["organization:*", "project:*", "billing_profile:*", "iam:*"], role: "MEMBER", may: true },
+  { name: "the project role OWNER", permissions: [], role: "OWNER", may: true },
+]) {
+  test(`${name}: the project role Owner is ${may ? "" : "not "}offered`, async ({ page }) => {
+    const data: Record<string, unknown> = access(permissions, role)
+    const boss = { sub: "boss", email: "boss@example.com", role: "OWNER" }
+    const left = { sub: "left", email: "left@example.com", role: "OWNER" }
+    data["/project/p1/members"] = [boss, left, member]
+    data["/organizations/org/members"] = [boss, member, { sub: "new", email: "new@example.com", role: "MEMBER" }]
+    data["/organizations/org/roles"] = [{ id: "ADMIN", name: "ADMIN", builtIn: true, permissions: adminHolds, expandedPermissions: adminHolds }]
+    await open(page, undefined, data)
+    await page.getByRole("tab", { name: "Members" }).click()
+    const owner = page.getByRole("option", { name: "Owner" })
+    await expect(page.getByLabel(`Project role for ${boss.email}`)).toBeEnabled({ enabled: may })
+    await page.getByLabel(`Project role for ${member.email}`).click()
+    await expect(page.getByRole("option", { name: "Member" })).toBeVisible()
+    await expect(owner).toHaveCount(may ? 1 : 0)
+    await page.keyboard.press("Escape")
+    // An owner in the organization is made a member first; one who left it is removed by whoever may give the role.
+    for (const { email, enabled } of [{ email: boss.email, enabled: false }, { email: left.email, enabled: may }]) {
+      await button(page, `Actions for ${email}`).last().click()
+      const remove = page.getByRole("menuitem", { name: "Remove" })
+      await expect(remove).toHaveText(may && email === boss.email ? "Remove (set the role to Member first)" : "Remove")
+      await expect(remove).toBeEnabled({ enabled })
+      await page.keyboard.press("Escape")
+    }
+    await button(page, "Add to project").click()
+    await page.getByRole("dialog").getByLabel("Role").click()
+    await expect(owner).toHaveCount(may ? 1 : 0)
+  })
+}
