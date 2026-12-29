@@ -20,6 +20,13 @@ import (
 // PatchDatabaseAction is PatchDatabaseValues for a customer's action: refused with 409 while the database does not
 // take it.
 func (s *Service) PatchDatabaseAction(ctx context.Context, dbID, action string, mutate func(values map[string]any) error) error {
+	if action == "UPGRADE" || action == "RESTART" {
+		release, err := s.imageChange(ctx, dbID)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 	return s.PatchDatabaseApp(ctx, dbID, func(app map[string]any) error {
 		values := appValues(app)
 		if values == nil {
