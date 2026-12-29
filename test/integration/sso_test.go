@@ -46,6 +46,8 @@ type fakeKeycloak struct {
 	users     map[string]*fakeKCUser
 	puts      int         // instance writes
 	issuer    string      // the issuer or entity ID the parsed metadata names; "" is https://customer.test
+	noCert    bool        // the parsed SAML metadata names no signing certificate
+	artifact  string      // the address for artifacts in imported SAML metadata
 	onImport  func()      // runs while a metadata document is read
 	onMapper  func() bool // runs once a save wrote the instance, before it writes the mapper; false refuses the mapper
 }
@@ -158,7 +160,14 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 			if f.onImport != nil {
 				f.onImport()
 			}
-			_ = json.NewEncoder(w).Encode(map[string]string{key: issuer, endpoint: "https://customer.test/t"})
+			out := map[string]string{key: issuer, endpoint: "https://customer.test/t"}
+			if key == "idpEntityId" { // as Keycloak 26.8.4: the check of signatures is on only with a certificate
+				if out["validateSignature"] = strconv.FormatBool(!f.noCert); !f.noCert {
+					out["signingCertificate"] = "MIIa,MIIb"
+				}
+				out["artifactResolutionServiceUrl"] = f.artifact
+			}
+			_ = json.NewEncoder(w).Encode(out)
 		case strings.HasSuffix(r.URL.Path, "/mappers"):
 			if r.Method == http.MethodGet {
 				_, _ = w.Write([]byte(`[]`))
@@ -1102,6 +1111,68 @@ func TestSSOProviderSourceIsFixed(t *testing.T) {
 				t.Fatalf("added again: %+v %v", again, err)
 			}
 		})
+	}
+}
+
+// Keycloak checks who signed the answers of every SAML provider: metadata without a signing certificate is refused, and
+// the reconcile turns the check on for an instance without it, also when that instance has no certificate and so
+// refuses every sign-in from then on.
+func TestSSOSAMLSignaturesAreChecked(t *testing.T) {
+	e := newSSOEnv(t)
+	ctx := context.Background()
+	id := e.org(t, "Acme", "owner")
+	actor := &user.User{Sub: "actor"}
+	req := sso.PutRequest{Protocol: "saml", DiscoveryURL: e.kc.URL + "/realms/x/.well-known/openid-configuration", Enabled: true}
+
+	e.kc.noCert = true
+	_, err := e.svc.Put(ctx, actor, id, req)
+	wantStatus(t, err, http.StatusBadRequest)
+	if !strings.Contains(err.Error(), "signing certificate") || len(e.kc.instances) != 0 {
+		t.Fatalf("%v, instances %v", err, e.kc.instances)
+	}
+	if res := e.svc.Test(ctx, actor, id, "saml", req.DiscoveryURL); res.OK || !strings.Contains(res.Error, "signing certificate") {
+		t.Fatalf("the test of the same metadata: %+v", res)
+	}
+	e.kc.noCert, e.kc.artifact = false, "ftp://customer.test/artifact" // Keycloak calls it at a sign-in, as it does the others
+	_, err = e.svc.Put(ctx, actor, id, req)
+	wantStatus(t, err, http.StatusBadRequest)
+	e.kc.artifact = ""
+	if res := e.svc.Test(ctx, actor, id, "saml", req.DiscoveryURL); !res.OK {
+		t.Fatalf("the test of metadata with a certificate: %+v", res)
+	}
+	p, err := e.svc.Put(ctx, actor, id, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := func() map[string]any { return e.kc.instances[p.Alias]["config"].(map[string]any) }
+	if cfg()["validateSignature"] != "true" || cfg()["signingCertificate"] != "MIIa,MIIb" {
+		t.Fatalf("saved: %v", cfg())
+	}
+
+	for _, certificate := range []string{"MIIa,MIIb", ""} {
+		cfg()["validateSignature"], cfg()["signingCertificate"] = "false", certificate
+		if err := e.svc.Reconcile(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if cfg()["validateSignature"] != "true" || cfg()["signingCertificate"] != certificate || cfg()["idpEntityId"] == nil {
+			t.Fatalf("certificate %q after the reconcile: %v", certificate, cfg())
+		}
+		puts := e.kc.puts
+		if err := e.svc.Reconcile(ctx); err != nil || e.kc.puts != puts {
+			t.Fatalf("certificate %q: written again (%v)", certificate, err)
+		}
+	}
+
+	// A save of that provider: refused while the metadata names no certificate, and the check stays on.
+	e.kc.noCert = true
+	_, err = e.svc.Put(ctx, actor, id, req)
+	wantStatus(t, err, http.StatusBadRequest)
+	if cfg()["validateSignature"] != "true" {
+		t.Fatalf("after the refusal: %v", cfg())
+	}
+	e.kc.noCert = false
+	if _, err := e.svc.Put(ctx, actor, id, req); err != nil || cfg()["signingCertificate"] != "MIIa,MIIb" {
+		t.Fatalf("saved with a certificate: %v %v", err, cfg())
 	}
 }
 

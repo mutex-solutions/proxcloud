@@ -438,6 +438,16 @@ func issuerKey(protocol string) string {
 	return "issuer"
 }
 
+// signingCertificate is the field of a SAML instance with the certificates its answers are checked against, separated
+// by commas. Keycloak checks nothing unless validateSignature is "true", which its metadata import sets only when the
+// metadata names a certificate or asks for signed requests; with the check on and no certificate it refuses every answer.
+const signingCertificate = "signingCertificate"
+
+const noSigningCert = "names no signing certificate, which is needed to check who signed a sign-in. " +
+	"Publish the certificate in the metadata of your identity provider and try again"
+
+func hasSigningCert(v string) bool { return strings.Trim(v, ", \t\r\n") != "" }
+
 // metadata reads and checks what stands behind the provider's metadata URL, as the configuration of a Keycloak instance.
 // The tenant's server decides how long that takes, so it runs outside Repo.exclusive.
 func (s *Service) metadata(ctx context.Context, p *Provider) (map[string]string, error) {
@@ -456,9 +466,12 @@ func (s *Service) metadata(ctx context.Context, p *Provider) (map[string]string,
 	if imported[issuerKey(p.Protocol)] == "" {
 		return nil, httpx.BadRequest("Identity provider metadata names no issuer or entity ID")
 	}
+	if p.Protocol == protoSAML && !hasSigningCert(imported[signingCertificate]) {
+		return nil, httpx.BadRequest("Identity provider metadata " + noSigningCert)
+	}
 	// These are the URLs Keycloak will call at login, chosen by the tenant through the document.
 	for _, key := range []string{"authorizationUrl", "tokenUrl", "userInfoUrl", "jwksUrl", "logoutUrl",
-		"singleSignOnServiceUrl", "singleLogoutServiceUrl"} {
+		"singleSignOnServiceUrl", "singleLogoutServiceUrl", "artifactResolutionServiceUrl"} {
 		if v := imported[key]; v != "" {
 			if err := s.fetch.checkURL(ctx, v); err != nil {
 				return nil, httpx.BadRequest("Identity provider metadata: " + key + ": " + err.Error())
@@ -544,6 +557,7 @@ func representation(p *Provider, imported map[string]string, secret, firstLogin 
 		cfg[k] = v
 	}
 	cfg["syncMode"], cfg[showInAccount] = "FORCE", whenLinked
+	cfg["validateSignature"] = "true"
 	if p.Protocol == protoSAML {
 		cfg["nameIDPolicyFormat"] = "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress"
 		cfg["principalType"] = "SUBJECT"
@@ -554,7 +568,6 @@ func representation(p *Provider, imported map[string]string, secret, firstLogin 
 		cfg["defaultScope"] = p.Scopes
 		cfg["pkceEnabled"] = "true"
 		cfg["pkceMethod"] = "S256"
-		cfg["validateSignature"] = "true"
 		cfg["useJwksUrl"] = "true"
 	}
 	return map[string]any{
@@ -630,8 +643,12 @@ func (s *Service) Test(ctx context.Context, actor *user.User, orgID, protocol, r
 			return TestResult{Error: err.Error()}
 		}
 		if protocol == protoSAML {
-			if !strings.Contains(string(doc), "EntityDescriptor") {
+			imported, err := s.kc.ImportConfig(ctx, protoSAML, doc)
+			if err != nil || len(imported) == 0 {
 				return TestResult{Error: "not SAML metadata"}
+			}
+			if !hasSigningCert(imported[signingCertificate]) {
+				return TestResult{Error: "the metadata " + noSigningCert}
 			}
 			return TestResult{OK: true}
 		}
@@ -1041,7 +1058,9 @@ func (s *Service) OperatorReleaseDomain(ctx context.Context, actorSub, raw strin
 
 // syncInstance makes the instance's enabled match the database and, with firstLogin the realm job's flow,
 // moves an instance still on another flow (made before the realm had it) onto it. Never back. It also takes the
-// instance off the account console's list of providers to link.
+// instance off the account console's list of providers to link, and turns a SAML instance's check of signatures on.
+// One without a certificate has nothing to check with, so Keycloak then refuses its sign-ins: the log says so until
+// the provider is saved with metadata that names one.
 func (s *Service) syncInstance(ctx context.Context, p *Provider, firstLogin string) error {
 	rep, found, err := s.kc.GetIdP(ctx, p.Alias)
 	if err != nil {
@@ -1053,8 +1072,17 @@ func (s *Service) syncInstance(ctx context.Context, p *Provider, firstLogin stri
 	move := firstLogin == flowFirstLogin && rep["firstBrokerLoginFlowAlias"] != flowFirstLogin
 	cfg := cfgOf(rep)
 	hide := cfg != nil && cfg[showInAccount] != whenLinked
-	if rep["enabled"] == p.Active() && !move && !hide {
+	unchecked := p.Protocol == protoSAML && cfg != nil && cfg["validateSignature"] != "true"
+	if p.Protocol == protoSAML && p.Active() && !hasSigningCert(str(cfg[signingCertificate])) {
+		s.log.Error("sso: an organization's SAML provider has no signing certificate, so Keycloak refuses its sign-ins: save it again "+
+			"once its metadata names one, or remove it", "alias", p.Alias, "organization", p.OrganizationID)
+	}
+	if rep["enabled"] == p.Active() && !move && !hide && !unchecked {
 		return nil
+	}
+	if unchecked {
+		s.log.Warn("sso: an organization's SAML provider did not check signatures; the check is turned on", "alias", p.Alias, "organization", p.OrganizationID)
+		cfg["validateSignature"] = "true"
 	}
 	rep["enabled"] = p.Active()
 	if hide { // made before the platform set it
