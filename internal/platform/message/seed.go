@@ -246,6 +246,11 @@ func SystemTemplates() []MessageTemplate {
 // SeedSystemTemplates creates any missing system templates (create-if-absent by key).
 // Idempotent; safe to run at every startup.
 func SeedSystemTemplates(ctx context.Context, repo *Repo, log *slog.Logger) {
+	// Keep the seed key distinct from the transaction lock used by Store.Ensure.
+	if err := repo.col.Ensure(ctx); err != nil && log != nil {
+		log.Warn("seed message templates: ensure table", "err", err)
+	}
+	defer repo.col.DB().LockSection(ctx, "seed:message-templates")()
 	created := 0
 	for _, tmpl := range SystemTemplates() {
 		exists, err := repo.ExistsByKey(ctx, tmpl.Key)
