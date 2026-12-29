@@ -1270,7 +1270,11 @@ func newEnv(t *testing.T, kind string) *env {
 	t.Helper()
 	e := &env{t: t, pve: newFakePVE(t), jobs: &fakeJobs{}, state: &fakeState{}, imports: &fakeImports{dead: map[string]bool{}}, logs: &bytes.Buffer{}}
 	ts := httptest.NewServer(http.HandlerFunc(e.pve.serve))
-	t.Cleanup(ts.Close)
+	t.Cleanup(func() {
+		if e.pve.left == nil { // the client passes a number over by the server's address: a later fake must not get this one
+			ts.Close()
+		}
+	})
 	es := &externalservice.ExternalService{ID: "svc-pve", Type: externalservice.TypeCloud,
 		Config: map[string]any{"provider": "proxmox", "apiUrl": ts.URL, "tokenId": "proxcloud@pve!platform"},
 		Secret: map[string]any{"tokenSecret": "portal-secret-0000"}}

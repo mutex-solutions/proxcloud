@@ -49,7 +49,11 @@ func newProbeEnv(t *testing.T) *probeEnv {
 		Tags: "pc-img-ubuntu-2604;pc-public;pc-v-202611161812;proxcloud"}}
 	f.probe = e
 	ts := httptest.NewServer(http.HandlerFunc(f.serve))
-	t.Cleanup(ts.Close)
+	t.Cleanup(func() {
+		if f.left == nil { // the client passes a number over by the server's address: a later fake must not get this one
+			ts.Close()
+		}
+	})
 	c, err := pve.New(pve.Config{APIURL: ts.URL, TokenID: pve.DefaultPlatformTokenID, Secret: "s"})
 	if err != nil {
 		t.Fatal(err)

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -259,6 +260,7 @@ func TestGPUCreateParams(t *testing.T) {
 
 // gpuSite is a cluster with mappings and VMs: "<node>/<vmid>" → its hostpci values.
 type gpuSite struct {
+	mu    sync.Mutex // guards reads and hang
 	maps  map[string][]string
 	vms   map[string][]string
 	reads []string
@@ -318,9 +320,12 @@ func (g *gpuSite) service(t *testing.T) *Service {
 	for id, devs := range g.vms {
 		node, vmid, _ := strings.Cut(id, "/")
 		routes["GET /api2/json/nodes/"+node+"/qemu/"+vmid+"/config"] = func(w http.ResponseWriter, r *http.Request) {
+			g.mu.Lock()
 			g.reads = append(g.reads, id)
+			hang := g.hang
+			g.mu.Unlock()
 			if devs == nil {
-				if g.hang {
+				if hang {
 					<-r.Context().Done()
 					return
 				}
@@ -469,13 +474,18 @@ func TestGPUCardsOfADeadNode(t *testing.T) {
 		hang  bool
 		reads int
 	}{{"answers 595", nil, false, 1}, {"never answers", nil, true, 1}, {"is listed as offline", []string{"n1"}, true, 0}} {
+		site.mu.Lock() // the client gave up on a read whose handler may still run
 		site.reads, site.off, site.hang = nil, tt.off, tt.hang
+		site.mu.Unlock()
 		cards, err := site.service(t).GPUCards(context.Background(), "p40", p40s, nil)
 		if err != nil || !slices.Equal(summary(cards), []string{"n1 gpu1 taken", "n2 gpu2"}) || !cards[0].NodeDown {
 			t.Errorf("a node that %s: %v %v", tt.name, summary(cards), err)
 		}
-		if len(site.reads) != tt.reads {
-			t.Errorf("a node that %s: %d of its VMs were read, want %d", tt.name, len(site.reads), tt.reads)
+		site.mu.Lock()
+		reads := len(site.reads)
+		site.mu.Unlock()
+		if reads != tt.reads {
+			t.Errorf("a node that %s: %d of its VMs were read, want %d", tt.name, reads, tt.reads)
 		}
 	}
 }
