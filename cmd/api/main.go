@@ -362,7 +362,11 @@ func run() error {
 	// Dbaas Managed Databases — enables dbaas provisioning + the DATABASE_CLUSTER write surface
 	// (Application CRs on the provider's DB cluster).
 	dbaasServiceFor := func(es *externalservice.ExternalService) (*dbaas.Service, error) {
-		return es.DbaasService(dbaasCredRepo)
+		ds, err := es.DbaasService(dbaasCredRepo)
+		if err == nil {
+			ds.SetActionDB(pg)
+		}
+		return ds, err
 	}
 	projectH.SetDbaas(dbaasServiceFor)
 	// Sandboxes — enables sandbox provisioning and the SANDBOX surface (Sandbox CRs on the provider's sandbox cluster).

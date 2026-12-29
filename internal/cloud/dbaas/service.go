@@ -21,6 +21,7 @@ import (
 	"golang.org/x/mod/semver"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -71,6 +72,25 @@ type Service struct {
 	serviceID     string
 	finalizeGrace time.Duration
 	textOrder     textOrderCheck
+	actionDB      *pgdoc.DB
+}
+
+// SetActionDB shares the cluster lock across portal replicas. An Application's
+// resourceVersion alone cannot serialize a SQL change with an image change.
+func (s *Service) SetActionDB(db *pgdoc.DB) { s.actionDB = db }
+
+func (s *Service) imageChange(ctx context.Context, dbID string) (func(), error) {
+	if s.actionDB == nil { // standalone service
+		return func() {}, nil
+	}
+	release, ok, err := s.actionDB.TryAdvisoryLock(ctx, "database-image/"+s.serviceID+"/"+dbID)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, conflict("Another database change is in progress. Try again later")
+	}
+	return release, nil
 }
 
 // New builds a live Service from the provider config.
