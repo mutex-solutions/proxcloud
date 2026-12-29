@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"strconv"
@@ -236,7 +237,7 @@ func (s *Service) DeleteProjectSecurityGroups(ctx context.Context, projectID str
 				return err
 			}
 			for _, vm := range vms {
-				if err := s.dropGroupRefs(ctx, vm.Node, vm.VMID, func(group string) bool { _, owned := groups[group]; return owned }); err != nil {
+				if err := s.dropGroupRefs(ctx, vm.Node, vm.VMID, func(r FirewallRule) bool { _, owned := groups[r.Action]; return owned }); err != nil {
 					return fmt.Errorf("pve: VM %d (%s): %w", vm.VMID, vm.Name, err)
 				}
 			}
@@ -264,17 +265,17 @@ func (s *Service) DeleteProjectSecurityGroups(ctx context.Context, projectID str
 	})
 }
 
-// dropGroupRefs deletes every rule of a VM's firewall that references a group match selects, one at a time: a delete
+// dropGroupRefs deletes every rule of a VM's firewall that references a group and match selects (as groupRules gives it), one at a time: a delete
 // changes the list's digest, so the list is read again before the next. The bound is for a Proxmox that answers a
 // delete and keeps the rule.
-func (s *Service) dropGroupRefs(ctx context.Context, node string, vmid int, match func(group string) bool) error {
+func (s *Service) dropGroupRefs(ctx context.Context, node string, vmid int, match func(r FirewallRule) bool) error {
 	const passes = 64
 	for range passes {
 		rules, err := s.C.ListVMFirewallRules(ctx, node, vmid)
 		if err != nil {
 			return err
 		}
-		i := slices.IndexFunc(rules, func(r FirewallRule) bool { return r.Type == "group" && match(r.Action) })
+		i := slices.IndexFunc(rules, func(r FirewallRule) bool { return slices.ContainsFunc(groupRules([]FirewallRule{r}), match) })
 		if i < 0 {
 			return nil
 		}
@@ -283,6 +284,92 @@ func (s *Service) dropGroupRefs(ctx context.Context, node string, vmid int, matc
 		}
 	}
 	return fmt.Errorf("pve: vm %d still references a group of its project after %d deletes", vmid, passes)
+}
+
+// groupRules are the rules of a VM that name a group, in their order, without what only the list they were read from
+// gives them.
+func groupRules(rules []FirewallRule) []FirewallRule {
+	var out []FirewallRule
+	for _, r := range rules {
+		if r.Type == "group" {
+			r.Pos, r.Digest = 0, ""
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// setServerGroups makes the VM's rules that name a group those of groups whose group the cluster holds, each with its
+// settings: one that is switched off stays so. Rules that name no group stay as they are. It takes the lock of a group
+// delete, so a group it names is not deleted meanwhile. It goes on when the caller's request has ended: the file must not
+// be left naming a group that is gone.
+func (s *Service) setServerGroups(ctx context.Context, vm *ClusterResource, groups []FirewallRule) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), opTimeout)
+	defer cancel()
+	return s.fwLocked(ctx, func(ctx context.Context) error {
+		held, err := s.C.ListFirewallGroups(ctx)
+		if err != nil {
+			return err
+		}
+		want := slices.DeleteFunc(slices.Clone(groups), func(r FirewallRule) bool {
+			return !slices.ContainsFunc(held, func(g FirewallGroup) bool { return g.Group == r.Action })
+		})
+		if err := s.dropGroupRefs(ctx, vm.Node, vm.VMID, func(r FirewallRule) bool { return !slices.Contains(want, r) }); err != nil {
+			return err
+		}
+		rules, err := s.C.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
+		if err != nil {
+			return err
+		}
+		have := groupRules(rules)
+		for _, r := range slices.Backward(want) { // each new rule lands on top
+			if !slices.Contains(have, r) {
+				if err := s.C.putBackVMGroupRule(ctx, vm.Node, vm.VMID, r); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// tenantGroupID is the form of the ids CreateSecurityGroup makes.
+var tenantGroupID = regexp.MustCompile(`^g[0-9a-z]{7}$`)
+
+// CheckFirewall is the sync's Client.FirewallNotEnforcing. A VM in a project's pool that names a missing group of this
+// product loses that reference, so its node applies firewall changes again, and is not part of the answer.
+func (s *Service) CheckFirewall(ctx context.Context) (reason, warning string, err error) {
+	return s.C.firewallNotEnforcing(ctx, s.dropMissingGroup)
+}
+
+// dropMissingGroup takes the reference of vm to group out and answers whether it did. What the product did not make
+// stays: a VM outside the project pools, and a group with another form of id. So does everything while the cluster holds
+// no group of the product at all: that is a lost firewall file, and once it is back the references are right again.
+func (s *Service) dropMissingGroup(ctx context.Context, vm ClusterResource, group string) bool {
+	if project, ok := strings.CutPrefix(vm.Pool, s.PoolPrefix); !ok || project == "" || !tenantGroupID.MatchString(group) {
+		return false
+	}
+	dropped := false
+	err := s.fwLocked(ctx, func(ctx context.Context) error {
+		groups, err := s.C.ListFirewallGroups(ctx)
+		if err != nil {
+			return err
+		}
+		ours := func(g FirewallGroup) bool { _, _, ok := aliasProject(g.Comment); return ok }
+		if !slices.ContainsFunc(groups, ours) || slices.ContainsFunc(groups, func(g FirewallGroup) bool { return g.Group == group }) {
+			return nil
+		}
+		dropped = true
+		return s.dropGroupRefs(ctx, vm.Node, vm.VMID, func(r FirewallRule) bool { return r.Action == group })
+	})
+	if err != nil {
+		slog.Error("pve firewall: a VM names a security group that is gone, and the reference stays", "vmid", vm.VMID, "node", vm.Node, "group", group, "err", err)
+		return false
+	}
+	if dropped {
+		slog.Warn("pve firewall: took a reference to a security group that is gone out of a VM", "vmid", vm.VMID, "node", vm.Node, "group", group)
+	}
+	return dropped
 }
 
 // SGAddRule appends a rule to an owned group. A remote made with RemoteGroupRef is resolved first (ensureRuleRemote).
@@ -367,8 +454,8 @@ func (s *Service) afterRuleGone(ctx context.Context, projectID string, r Firewal
 // sameGroupRule: two rules say the same thing, wherever they sit in the group (every field SecurityGroupRuleID
 // fingerprints).
 func sameGroupRule(a, b FirewallRule) bool {
-	a.Pos, a.Digest, a.Enable = 0, "", 0
-	b.Pos, b.Digest, b.Enable = 0, "", 0
+	a.Pos, a.Digest, a.Enable, a.Iface = 0, "", 0, ""
+	b.Pos, b.Digest, b.Enable, b.Iface = 0, "", 0, ""
 	return a == b
 }
 
@@ -494,6 +581,11 @@ func (s *Service) attachGroup(ctx context.Context, projectID, serverExtID, group
 	if err := refuseAppliance(vm); err != nil {
 		return err
 	}
+	release, err := s.lockServerGroups(ctx, vm, 0)
+	if err != nil {
+		return err
+	}
+	defer release()
 	set, named, err := s.memberSetOf(ctx, projectID, groupID)
 	if err != nil {
 		return err
@@ -919,6 +1011,11 @@ func (s *Service) detachGroup(ctx context.Context, projectID, serverExtID, group
 			return errWorkerGroups()
 		}
 	}
+	release, err := s.lockServerGroups(ctx, vm, 0)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if set, named, err := s.memberSetOf(ctx, projectID, groupID); err != nil {
 		return err
 	} else if named && s.MemberAddrs != nil {

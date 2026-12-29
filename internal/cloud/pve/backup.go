@@ -398,7 +398,8 @@ func nicMACs(cfg VMConfig) map[string]string {
 // RestoreServerBackup replaces a pool VM's disks and config with an archive of it; a running VM comes back running.
 // Past the POST there is no way back: PVE has destroyed the disks, so a failed task leaves the VM cut down (restoreCutDown)
 // and only another restore helps, which restoreConflict lets through. guard runs before the server stops and again once it has, since a stop can take
-// minutes and a disk added meanwhile would go too. It answers with when the archive was taken.
+// minutes and a disk added meanwhile would go too. It answers with when the archive was taken once the server has the
+// archive's disks, also with an error of a later step, and with the zero time when it does not have them.
 func (s *Service) RestoreServerBackup(ctx context.Context, projectID, externalID, store, volid string, guard RestoreGuard) (time.Time, error) {
 	if s.SeedArtifacts == nil {
 		return s.restoreServerBackup(ctx, projectID, externalID, store, volid, guard)
@@ -424,6 +425,12 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 	if HasTag(vm.Tags, tagProtected) {
 		return time.Time{}, conflictf("Server %s is protected, and its replica would not follow a restore. Remove the protection first", vm.Name)
 	}
+	// Held to the end, also past the end of ctx: a group added or removed in between would be undone without a word.
+	release, err := s.lockServerGroups(context.WithoutCancel(ctx), vm, firewallLockWait)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer release()
 	owned, err := s.ownBackup(ctx, projectID, externalID, store, volid)
 	if err != nil {
 		return time.Time{}, err
@@ -431,7 +438,7 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 	archivedAt := time.Unix(owned.CreatedAt, 0)
 	backup, err := s.C.BackupConfig(ctx, vm.Node, volid)
 	if err != nil {
-		return archivedAt, backupDenied(err, store)
+		return time.Time{}, backupDenied(err, store)
 	}
 	var tagsBefore string
 	check := func() error {
@@ -453,7 +460,7 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 		return nil
 	}
 	if err := check(); err != nil {
-		return archivedAt, err
+		return time.Time{}, err
 	}
 	running := vm.Status == "running"
 	restart := func() {
@@ -469,17 +476,24 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 			err = s.C.WaitTask(ctx, up)
 		}
 		if err != nil {
-			return archivedAt, fmt.Errorf("pve restore: stop: %w", err)
+			return time.Time{}, fmt.Errorf("pve restore: stop: %w", err)
 		}
 		if err := check(); err != nil {
 			restart()
-			return archivedAt, err
+			return time.Time{}, err
 		}
 	}
 	if err := s.purgeRestoreLeftovers(ctx, vm); err != nil {
 		restart()
-		return archivedAt, err
+		return time.Time{}, err
 	}
+	// Which groups a server is in stands in its firewall file alone, and the restore replaces that file.
+	rules, err := s.C.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
+	if err != nil {
+		restart()
+		return time.Time{}, err
+	}
+	groups := groupRules(rules)
 	recoveryProof := s.BackupRestoreProof
 	if owned.proof != "" || s.BackupRestoreProof != "" {
 		cur, err := s.C.GetVMConfigCurrent(ctx, vm.Node, vm.VMID)
@@ -488,7 +502,7 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 		}
 		if err != nil {
 			restart()
-			return archivedAt, err
+			return time.Time{}, err
 		}
 		retry := missingRestoreUUID(cur)
 		if owned.proof != "" {
@@ -497,14 +511,14 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 			if archived == uuid.Nil || s.backupProof(projectID, vm.VMID, owned, archived) != owned.proof ||
 				(archived != current && !(retry && s.BackupRestoreProof == owned.proof)) {
 				restart()
-				return archivedAt, notFoundf("This server has no backup %s", volid)
+				return time.Time{}, notFoundf("This server has no backup %s", volid)
 			}
 		}
 		// On a cut-down VM a stamped restore attempt need not discard the previous recovery option.
 		if s.SaveBackupRestoreProof != nil && (owned.proof != "" || !retry) {
 			if err := s.SaveBackupRestoreProof(ctx, owned.proof); err != nil {
 				restart()
-				return archivedAt, err
+				return time.Time{}, err
 			}
 			recoveryProof = owned.proof
 		}
@@ -513,14 +527,19 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 	if err != nil {
 		// Refused before it began: the disks are intact, so the server goes back to how it was.
 		restart()
-		return archivedAt, backupDenied(err, store)
+		return time.Time{}, backupDenied(err, store)
 	}
-	if err := s.C.WaitTask(ctx, up); err != nil {
+	err = s.waitKeepingGroups(ctx, vm, up, groups)
+	groupsErr := s.setServerGroups(ctx, vm, groups)
+	if groupsErr != nil { // the sync still takes out a group that is gone (CheckFirewall)
+		slog.Error("pve restore: security groups not set", "project", projectID, "vmid", vm.VMID, "rules", groups, "err", groupsErr)
+	}
+	if err != nil {
 		slog.Error("pve restore: task failed", "project", projectID, "vmid", vm.VMID, "archive", volid, "err", err)
 		if perr := s.purgeRestoreLeftovers(ctx, vm); perr != nil { // the retry tries again, or the server's delete takes them
 			slog.Warn("pve restore: leftovers stay", "project", projectID, "vmid", vm.VMID, "err", perr)
 		}
-		return archivedAt, conflictf("The restore of server %s failed and its disks are gone. Restore a backup again, or delete the server", vm.Name)
+		return time.Time{}, conflictf("The restore of server %s failed and its disks are gone. Restore a backup again, or delete the server", vm.Name)
 	}
 	if recoveryProof != "" && s.SaveBackupRestoreProof != nil {
 		if err := s.SaveBackupRestoreProof(ctx, ""); err != nil {
@@ -528,6 +547,9 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 		}
 	}
 	tagErr := s.keepProtectionTags(ctx, vm, tagsBefore)
+	if groupsErr != nil {
+		return archivedAt, conflictf("Server %s was restored, but its security groups could not be set, so it is stopped. Check its security groups, then start it", vm.Name)
+	}
 	if running {
 		su, err := s.C.StartVM(ctx, vm.Node, vm.VMID)
 		if err == nil {
@@ -541,6 +563,32 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 		return archivedAt, fmt.Errorf("pve restore: protection tags: %w", tagErr)
 	}
 	return archivedAt, nil
+}
+
+// restoreGroupsEvery is how often a running restore is held to the server's groups (a variable so tests can shrink it).
+var restoreGroupsEvery = 5 * time.Second
+
+// waitKeepingGroups waits for a restore task and meanwhile keeps the server's group rules at groups. Proxmox writes the
+// archive's firewall file as the task begins, and the disks can take hours: a missing group named there would stop the
+// firewall changes of the node for as long.
+func (s *Service) waitKeepingGroups(ctx context.Context, vm *ClusterResource, up UPID, groups []FirewallRule) error {
+	waiting, done := context.WithCancel(ctx)
+	var watch sync.WaitGroup
+	watch.Go(func() {
+		for sleepCtx(waiting, restoreGroupsEvery) {
+			rules, err := s.C.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
+			if err == nil && !slices.Equal(groupRules(rules), groups) {
+				err = s.setServerGroups(ctx, vm, groups)
+			}
+			if err != nil {
+				slog.Warn("pve restore: security groups not set yet", "vmid", vm.VMID, "err", err)
+			}
+		}
+	})
+	err := s.C.WaitTask(ctx, up)
+	done()
+	watch.Wait() // a write under way ends before the caller's own
+	return err
 }
 
 // ownBackup is the ownership check of the actions that take a volid.
