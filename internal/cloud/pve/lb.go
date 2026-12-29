@@ -141,8 +141,9 @@ const (
 	lbMaxPools     = 20
 	lbMaxMembers   = 50
 	// LBMaxConfig is what a config may render to. PVE's file-write takes 60 KiB of content in a POST of at most
-	// 64 KiB, and form encoding grows this text by about a tenth.
-	LBMaxConfig = 45 << 10
+	// 64 KiB, and form encoding grows this text by about a tenth. The bytes above 45 KiB are for the lines that v0.20
+	// added to a cluster's config (lbClusterChecks): one that fitted before still fits.
+	LBMaxConfig = 45<<10 + 64
 )
 
 var (
@@ -469,11 +470,11 @@ const haproxyKeepalive = `  option clitcpka
 
 // lbClusterChecks makes the balancer of a Kubernetes cluster look at its workers every second. HAProxy takes a member
 // new to its config for healthy until a check of it fails, and a check waits for its connection as long as the interval,
-// 2 s at most: with a worker whose node port does not answer yet, connections went there for up to 4.4 s after the
-// reload, and now for up to 1.4 s (measured on 3.0 and 3.2). Three failures in a row, so that one slow answer takes
-// nobody out. HAProxy adds the line to the one above it, which stays for the image's boot mark. A pool with a figure of
-// its own writes all three itself and is as before.
-const lbClusterChecks = "  default-server inter 1s fall 3\n"
+// 2 s at most: a worker whose node port does not answer yet got connections for about 4.5 s after the reload, and now
+// gets them for 1.5 to 2 s (measured on 3.0 and 3.2). Three failures in a row, so that one slow answer takes nobody out,
+// and 3 s for the answer of an HTTP check, as before: without the line it would be the interval. HAProxy adds this to
+// the default-server line above it, which stays for the image's boot mark. A pool with figures of its own writes them.
+const lbClusterChecks = "  default-server inter 1s fall 3\n  timeout check 3s\n"
 
 // LBConfigsBefore is config as earlier releases rendered it: v0.18 and v0.19 without the line of the clusters' checks,
 // v0.17 and earlier also without the keepalive lines. A site without the services sync
