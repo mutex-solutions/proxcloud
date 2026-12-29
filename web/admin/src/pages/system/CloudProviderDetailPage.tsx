@@ -1822,8 +1822,8 @@ function KubernetesGpus({ regions }: { regions: GpuRegionCapacity[] }) {
         </CardHeader>
         <CardContent>
           <p className="text-sm text-muted-foreground">
-            No card is set apart for Kubernetes nodes, so customers see no GPU flavor for a node group. A card serves either servers or
-            Kubernetes. The guide "Kubernetes clusters" says how to set cards apart.
+            No card that is set apart for Kubernetes nodes was found. Without one, no node group can have a GPU. A card serves either
+            servers or Kubernetes. The guide "Kubernetes clusters" says how to set cards apart.
           </p>
         </CardContent>
       </Card>

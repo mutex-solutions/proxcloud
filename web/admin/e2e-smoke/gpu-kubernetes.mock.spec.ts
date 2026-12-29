@@ -65,7 +65,7 @@ test("the GPU tab says when no card is set apart for Kubernetes nodes", async ({
   await recordCalls(page, { [`GET ${path}/gpu-info`]: [{ region: "az1", gpus: [{ name: "nvidia-3080", total: 1, inUse: 0 }], cards: [card], kubernetes: [] }] })
   await navigate(page, "/system/cloud-providers/svc-proxmox-01")
   await page.getByRole("tab", { name: "GPU" }).click()
-  await expect(page.getByText("No card is set apart for Kubernetes nodes, so customers see no GPU flavor for a node group.")).toBeVisible()
+  await expect(page.getByText("No card that is set apart for Kubernetes nodes was found.")).toBeVisible()
   await expect(page.getByRole("table", { name: "GPUs for Kubernetes nodes" })).toHaveCount(0)
 })
 

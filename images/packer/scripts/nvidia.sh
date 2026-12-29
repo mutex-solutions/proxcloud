@@ -18,16 +18,22 @@ esac
 [ "$(ls /boot/vmlinuz-[0-9]* | sed 's/.*-//' | sort -u)" = generic ] || {
   echo "nvidia: a kernel other than Ubuntu's generic one is installed:" /boot/vmlinuz-* >&2; exit 1; }
 
-# A Kubernetes node image has the Kubernetes archive too. Nothing here comes from it, so it stays out until the end: apt
-# refuses to go on when its key has expired, as the one in every node image published before 2026-12-29 did that day.
-sources=/etc/apt/sources.list.d
-kube=$(grep -ls 'pkgs\.k8s\.io' "$sources"/*.list "$sources"/*.sources) || :
-trap 'for f in $kube; do mv "$f.off" "$f"; done' EXIT
-for f in $kube; do mv "$f" "$f.off"; done
+# A Kubernetes node image has the Kubernetes archive too. Nothing here comes from it, so apt does not see it: apt refuses to
+# go on when its key has expired, as the one in every node image published before 2026-12-29 did that day. The files of the
+# machine stay as they are; apt reads a copy of the others, taken anew at each call.
+sources=$(mktemp -d)
+trap 'rm -rf "$sources"' EXIT
+apt() {
+  rm -f "$sources"/*
+  for f in /etc/apt/sources.list.d/*; do
+    [ ! -f "$f" ] || grep -q 'pkgs\.k8s\.io' "$f" || cp "$f" "$sources/"
+  done
+  apt-get -o Dir::Etc::sourceparts="$sources" "$@"
+}
 
-apt-get update -qq
+apt update -qq
 # What is there stays as it is: a Kubernetes node image holds every package it has, and a newer curl would need a newer library.
-apt-get -y -qq install --no-upgrade ca-certificates curl gpg
+apt -y -qq install --no-upgrade ca-certificates curl gpg
 # NVIDIA's repository is for the toolkit alone. Its key must be exactly the one key with NVIDIA's fingerprint.
 install -d -m 0755 /etc/apt/keyrings
 curl -fsSL --proto '=https' https://nvidia.github.io/libnvidia-container/gpgkey -o /etc/apt/keyrings/nvidia-container-toolkit.asc
@@ -43,16 +49,16 @@ URIs: https://nvidia.github.io/libnvidia-container/stable/deb/amd64/
 Suites: /
 Signed-By: /etc/apt/keyrings/nvidia-container-toolkit.asc
 END
-apt-get update -qq
+apt update -qq
 df -Pk /
-apt-get -y -qq install --no-install-recommends "linux-modules-nvidia-$BRANCH-generic" "nvidia-headless-no-dkms-$BRANCH" "nvidia-utils-${BRANCH%-open}"
+apt -y -qq install --no-install-recommends "linux-modules-nvidia-$BRANCH-generic" "nvidia-headless-no-dkms-$BRANCH" "nvidia-utils-${BRANCH%-open}"
 # The toolkit's unit that lists the cards for container engines fails at every boot of a machine without one.
 install -d -m 0755 /etc/systemd/system/nvidia-cdi-refresh.service.d
 cat > /etc/systemd/system/nvidia-cdi-refresh.service.d/card.conf <<'END'
 [Service]
 ExecCondition=/bin/sh -c 'grep -qx 0x10de /sys/bus/pci/devices/*/vendor'
 END
-apt-get -y -qq install "nvidia-container-toolkit=$TOOLKIT" "nvidia-container-toolkit-base=$TOOLKIT" "libnvidia-container-tools=$TOOLKIT" "libnvidia-container1=$TOOLKIT"
+apt -y -qq install "nvidia-container-toolkit=$TOOLKIT" "nvidia-container-toolkit-base=$TOOLKIT" "libnvidia-container-tools=$TOOLKIT" "libnvidia-container1=$TOOLKIT"
 df -Pk /
 
 cat > /usr/local/sbin/proxcloud-gpu <<'END'
