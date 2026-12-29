@@ -695,6 +695,7 @@ func (r *rustfsBackend) CreateBucket(ctx context.Context, o CreateBucketOpts) (m
 		return nil, err
 	}
 	d := bucketData(BackendRustFS, o.Name, 0, 0)
+	d["objectLockEnabled"] = o.ObjectLockEnabled
 	if quota > 0 {
 		d["quotaBytes"] = quota
 	}

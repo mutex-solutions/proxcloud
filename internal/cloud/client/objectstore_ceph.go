@@ -443,7 +443,9 @@ func (b *cephBackend) CreateBucket(ctx context.Context, o CreateBucketOpts) (map
 		}
 		return nil, err
 	}
-	return bucketData(BackendCephS3, o.Name, 0, 0), nil
+	d := bucketData(BackendCephS3, o.Name, 0, 0)
+	d["objectLockEnabled"] = o.ObjectLockEnabled
+	return d, nil
 }
 
 // getBucket reads one bucket's stats via Admin Ops (admin keys) → DataBucket. It goes through

@@ -11,7 +11,7 @@ import (
 )
 
 // objectstore.go = what every object-store backend implements. A bucket's externalId == the bucket name.
-// Bucket data = {bucketName, objectCount, sizeInGb, sizeInBytes, quotaBytes?, storageBackend, pastUsage?, usageCountedAt?},
+// Bucket data = {bucketName, objectCount, sizeInGb, sizeInBytes, quotaBytes?, storageBackend, objectLockEnabled?, pastUsage?, usageCountedAt?},
 // KeepLastUsage resolves usageUnknown, quotaUnknown and usageIfOlder against the previous row.
 
 // objectBackend is the bucket surface. cephBackend talks to RGW; rustfsBackend reuses its plain-S3 data plane
@@ -47,6 +47,7 @@ type objectBackend interface {
 	OpenObject(ctx context.Context, bucket, objectName string) (*ObjectStream, error)
 
 	// Configuration.
+	stampObjectLock(ctx context.Context, bucket string, data map[string]any)
 	GetBucketSettings(ctx context.Context, bucket string) (*BucketSettings, error)
 	SetBucketVersioning(ctx context.Context, bucket string, enabled bool) error
 	SetObjectLockDefaults(ctx context.Context, bucket, mode string, days int32) error
@@ -68,6 +69,15 @@ type objectBackend interface {
 	GetBucketWebsite(ctx context.Context, bucket string) (*BucketWebsite, error)
 	EnableBucketWebsite(ctx context.Context, bucket, indexDoc, errorDoc string) (*BucketWebsite, error)
 	DisableBucketWebsite(ctx context.Context, bucket string) error
+}
+
+// GetBucketDetails adds a best-effort settings read to the usage and ownership checks in GetBucket.
+func (c *Client) GetBucketDetails(ctx context.Context, name string) (map[string]any, error) {
+	d, err := c.GetBucket(ctx, name)
+	if err == nil && d != nil {
+		c.stampObjectLock(ctx, name, d)
+	}
+	return d, err
 }
 
 // ObjectCaps says what the backend offers, so the UI hides the rest. The API enforces it too: a backend
@@ -132,6 +142,10 @@ const pastUsageKept = 96
 func KeepLastUsage(old, fresh map[string]any) { keepLastUsage(old, fresh, time.Now().UTC()) }
 
 func keepLastUsage(old, fresh map[string]any, now time.Time) {
+	// The usage sync has no project S3 client. Keep the creation setting until a detail read says otherwise.
+	if locked, ok := old["objectLockEnabled"].(bool); ok && fresh["objectLockEnabled"] == nil {
+		fresh["objectLockEnabled"] = locked
+	}
 	keepUnknownUsage(old, fresh)
 	past, _ := old["pastUsage"].([]any)
 	changed := slices.ContainsFunc(usageKeys, func(k string) bool { return usageNumber(old[k]) != usageNumber(fresh[k]) })

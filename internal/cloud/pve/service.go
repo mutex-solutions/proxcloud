@@ -243,9 +243,10 @@ func SpreadGroupSlug(name string) string {
 	return s
 }
 
-func FlavorTag(slug string) string  { return tagFlavorPref + slug }
-func ImageTag(slug string) string   { return tagImagePref + slug }
-func ProfileTag(slug string) string { return tagProfilePref + slug }
+func FlavorOfTags(tags string) string { return TagValue(tags, tagFlavorPref) }
+func FlavorTag(slug string) string    { return tagFlavorPref + slug }
+func ImageTag(slug string) string     { return tagImagePref + slug }
+func ProfileTag(slug string) string   { return tagProfilePref + slug }
 
 // CreatedTag is a VM's identity stamp (pc-c-<unix>), written by the portal at create. Together with
 // the vmid it tells two VMs apart: PVE hands out the lowest free vmid again, and without the stamp a
@@ -307,7 +308,7 @@ func MapVMStatus(status, lock string) string {
 // (root_disk_gb → 0 in the instance billing resource), so disk pricing follows the
 // storage profile instead of the flavor.
 func ServerData(r ClusterResource, addresses map[string]any, gpuSpecs map[string]any) map[string]any {
-	flavorSlug := TagValue(r.Tags, tagFlavorPref)
+	flavorSlug := FlavorOfTags(r.Tags)
 	imageSlug := TagValue(r.Tags, tagImagePref)
 	if addresses == nil {
 		addresses = map[string]any{}

@@ -592,8 +592,8 @@ func TestRustFSCreateBucketWithItsNameStillInThePolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cc.CreateBucket(context.Background(), CreateBucketOpts{Name: "photos"}); err != nil {
-		t.Fatal(err)
+	if data, err := cc.CreateBucket(context.Background(), CreateBucketOpts{Name: "photos", ObjectLockEnabled: true}); err != nil || data["objectLockEnabled"] != true {
+		t.Fatalf("object lock on create: %v, %v", data, err)
 	}
 	if n := strings.Count(policy, `"arn:aws:s3:::photos"`); n != 1 || !strings.Contains(policy, `"arn:aws:s3:::other"`) {
 		t.Errorf("photos is %d times in the policy, want once and other kept: %s", n, policy)

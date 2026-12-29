@@ -83,6 +83,37 @@ elif name == "apt-get" and "install" in args:
 '''
 
 
+class KubernetesArchive(unittest.TestCase):
+    """apt does not see the Kubernetes archive of a node image while the driver goes in, and no file of the machine moves."""
+
+    def test_apt_reads_the_other_sources(self):
+        part = "sources=$(mktemp -d)\n" + DRIVER.split("sources=$(mktemp -d)\n", 1)[1].split("\napt update -qq\n", 1)[0]
+        for kube in ("kubernetes.sources", "kubernetes.list", None):
+            for end in (0, 100):
+                with self.subTest(kube=kube, end=end), tempfile.TemporaryDirectory() as d:
+                    etc, tmp, fake = Path(d, "etc"), Path(d, "tmp"), Path(d, "bin/apt-get")
+                    for made in (etc, tmp, fake.parent):
+                        made.mkdir()
+                    fake.write_text('#!/bin/sh\nls "${2#*=}"\necho "$1 $3 $4"\nexit %d\n' % end)
+                    fake.chmod(0o755)
+                    (etc / "ubuntu.sources").write_text("URIs: http://archive.ubuntu.com/ubuntu/\n")
+                    if kube:
+                        (etc / kube).write_text("URIs: https://pkgs.k8s.io/core:/stable:/v1.36/deb/\n")
+                    before = sorted(os.listdir(etc))
+                    script = ("set -eu\n%s\napt update -qq\necho > '%s/nvidia.sources'\napt install x\n"
+                              % (part.replace("/etc/apt/sources.list.d", str(etc)), etc))
+                    run = subprocess.run(["sh", "-c", script], capture_output=True, text=True,
+                                         env=dict(os.environ, TMPDIR=str(tmp), PATH="%s:%s" % (fake.parent, os.environ["PATH"])))
+                    want = "ubuntu.sources\n-o update -qq\n"
+                    if end == 0:
+                        want, before = want + "nvidia.sources\nubuntu.sources\n-o install x\n", sorted(before + ["nvidia.sources"])
+                    self.assertEqual((run.returncode, run.stdout, run.stderr), (end, want, ""))
+                    self.assertEqual((sorted(os.listdir(etc)), os.listdir(tmp)), (before, []))
+
+    def test_every_call_of_the_script_goes_that_way(self):
+        body = DRIVER.split("\napt update -qq\n", 1)[1].split("cat > /usr/local/sbin/proxcloud-gpu", 1)[0]
+        self.assertNotRegex(body, r"(?m)^\s*apt-get ")
+
 class CommandTests(unittest.TestCase):
     """proxcloud-gpu on a machine as nvidia.sh leaves it on each release, with a newer kernel and driver published."""
 
@@ -294,7 +325,7 @@ class ScriptTests(unittest.TestCase):
     def test_a_node_image_whose_packages_are_all_held(self):
         # image-builder holds every package of a node image. apt then refuses `install curl` as soon as a newer curl needs a
         # newer library: "Unable to satisfy dependencies", seen on ubuntu-2604-k8s-1.35.12.
-        self.assertRegex(DRIVER, r"(?m)^apt-get -y -qq install --no-upgrade ca-certificates curl gpg$")
+        self.assertRegex(DRIVER, r"(?m)^apt -y -qq install --no-upgrade ca-certificates curl gpg$")
 
     def test_one_script_for_both_releases_and_the_hold_last(self):
         for slug in SLUGS:
@@ -307,7 +338,7 @@ class ScriptTests(unittest.TestCase):
         for script in (DRIVER, SERVER, COMMAND):
             self.assertRegex(script, r"(?m)\A#!/bin/sh\n(?:#.*\n)+set -eu$")
         # Prebuilt modules only: nothing is compiled, in the build or at a kernel update.
-        self.assertNotRegex(DRIVER, r"(?m)^apt-get .*(nvidia-dkms|nvidia-headless-\$|build-essential|linux-headers)")
+        self.assertNotRegex(DRIVER, r"(?m)^apt .*(nvidia-dkms|nvidia-headless-\$|build-essential|linux-headers)")
         self.assertIn('BRANCH=${NVIDIA_BRANCH:-620-server-open}\n', DRIVER)
         # The toolkit: a pinned version, from a repository whose key is checked before apt reads it.
         self.assertRegex(DRIVER, r"(?m)^TOOLKIT=\$\{NVIDIA_TOOLKIT:-[0-9]+\.[0-9]+\.[0-9]+-1\}$")
@@ -322,7 +353,7 @@ class ScriptTests(unittest.TestCase):
 
     def test_another_ubuntu_or_kernel_is_refused(self):
         system = DRIVER[DRIVER.index('case "$ID $VERSION_ID" in'):DRIVER.index("esac") + 4]
-        flavour = DRIVER[DRIVER.index('[ "$(ls /boot/vmlinuz-[0-9]*'):DRIVER.index("apt-get update")]  # before anything is installed
+        flavour = DRIVER[DRIVER.index('[ "$(ls /boot/vmlinuz-[0-9]*'):DRIVER.index("# A Kubernetes node image")]  # before anything is installed
         for os_id, version, want in (("ubuntu", "24.04", 0), ("ubuntu", "26.04", 0), ("ubuntu", "22.04", 1), ("debian", "13", 1)):
             got = subprocess.run(["sh", "-eu", "-c", "ID=%s VERSION_ID=%s PRETTY_NAME=it\n%s" % (os_id, version, system)], capture_output=True, text=True)
             self.assertEqual(got.returncode, want, (os_id, version, got.stderr))
