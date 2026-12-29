@@ -1,5 +1,5 @@
 # make install: every stage is idempotent, re-running is a no-op.
-# 25 precedes 20 because the Packer build runs from the first mgmt host.
+# 25 precedes 20 because the Packer build runs from the selected management host.
 - import_playbook: 00-preflight.yml
 - import_playbook: 05-storage.yml
 - import_playbook: 10-pve-identity.yml

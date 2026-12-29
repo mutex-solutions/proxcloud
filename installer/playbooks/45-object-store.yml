@@ -180,7 +180,7 @@
   import_playbook: 45-truenas-app.yml
 
 - name: Publish the endpoint
-  hosts: mgmt[0]
+  hosts: "{{ hostvars.localhost.pc_mgmt_target | default('mgmt:&!mgmt', true) }}"
   become: true
   gather_facts: false
   vars:

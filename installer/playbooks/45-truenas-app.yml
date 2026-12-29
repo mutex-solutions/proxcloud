@@ -1,9 +1,9 @@
 # object_store.mode=truenas-app: the community catalog app (its image tag is pinned by the catalog
-# version), on the NAS pool. Driven from the first mgmt host, which reaches the NAS.
+# version), on the NAS pool. Driven from the selected management host, which reaches the NAS.
 # ponytail: the REST API is deprecated from TrueNAS 25.04 and removed in 26; move this to the WebSocket
 # JSON-RPC client when the NAS is on 26.
 - name: Install RustFS on TrueNAS
-  hosts: mgmt[0]
+  hosts: "{{ hostvars.localhost.pc_mgmt_target | default('mgmt:&!mgmt', true) }}"
   gather_facts: false
   module_defaults:
     ansible.builtin.uri:

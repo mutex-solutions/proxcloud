@@ -26,7 +26,7 @@
     pc_arp_zones: "{{ hostvars.localhost.pc_zones.json.data | default([], true) }}"
 
 - name: Register with the portal
-  hosts: mgmt[0]
+  hosts: "{{ hostvars.localhost.pc_mgmt_target | default('mgmt:&!mgmt', true) }}"
   become: true
   gather_facts: false
   vars:
@@ -590,6 +590,9 @@
       loop_control: {label: "{{ item.slug }}"}
 
     # mode=split: the two providers that write Applications to the services cluster.
+    - name: Get the kubeconfig of the services cluster
+      when: pc.mode == 'split'
+      ansible.builtin.include_tasks: tasks/services-kubeconfig.yml
     - name: Read the portal's identity on the services cluster
       when: pc.mode == 'split'
       ansible.builtin.shell: |
@@ -721,7 +724,7 @@
           If this site has GPUs for Kubernetes nodes, correct that and run make upgrade again. Nothing else depends on it.
 
 - name: Retire the PVE API forward
-  hosts: mgmt[0]
+  hosts: "{{ hostvars.localhost.pc_mgmt_target | default('mgmt:&!mgmt', true) }}"
   become: true
   gather_facts: false
   tasks:

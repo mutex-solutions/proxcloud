@@ -54,6 +54,8 @@ pc_defaults:
 
   mgmt:
     placement: ssh               # ssh = hosts in the inventory group mgmt | pve-vm = VMs created here
+    ha: "off"                   # "on" is reserved; management HA is not available yet
+    failure_domains_confirmed: false  # SSH: operator confirms three physical hosts and independent or redundant storage
     k3s_extra_args: ""
     # For the VMs the installer creates (mgmt with pve-vm, the RustFS VM):
     ssh_public_key: ""           # default ~/.ssh/id_rsa.pub, else id_ed25519.pub
@@ -66,6 +68,7 @@ pc_defaults:
       memory: 8192
       disk: 60
       storage: ""                # default: the default profile's storage
+      storage_redundant: false   # operator confirms shared storage tolerates loss of a storage machine
       bridge: vmbr0
       vlan: 0
       vmid_base: 9001

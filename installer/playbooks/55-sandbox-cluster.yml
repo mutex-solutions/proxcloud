@@ -316,7 +316,7 @@
       changed_when: false
 
 - name: Build the sandbox cluster
-  hosts: mgmt[0]
+  hosts: "{{ hostvars.localhost.pc_mgmt_target | default('mgmt:&!mgmt', true) }}"
   become: true
   gather_facts: false
   vars:
@@ -326,6 +326,8 @@
     - name: Skip unless the sandbox is on and its network is there
       ansible.builtin.meta: end_play
       when: not pc_sandbox_on or hostvars.localhost.pc_sbx_skip | default(false)
+    - name: Get the kubeconfig of the services cluster
+      ansible.builtin.include_tasks: tasks/services-kubeconfig.yml
     - name: Apply the cluster on the services cluster
       ansible.builtin.command:
         cmd: "{{ kc }} apply -f -"

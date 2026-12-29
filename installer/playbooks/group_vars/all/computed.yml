@@ -23,7 +23,7 @@ pc_rustfs_secret_key: "{{ lookup('ansible.builtin.password', pc_gen ~ '/rustfs-s
 pc_key_candidates: ["{{ lookup('env', 'HOME') }}/.ssh/id_rsa.pub", "{{ lookup('env', 'HOME') }}/.ssh/id_ed25519.pub"]
 pc_ssh_public_key: "{{ pc.mgmt.ssh_public_key or lookup('ansible.builtin.file', pc_key_candidates | select('file') | first) }}"
 
-# Portal URLs.
+# Stable portal URLs; the management server selected for Ansible is independent of these.
 pc_first_mgmt_ip: "{{ hostvars[groups['mgmt'][0]].ansible_host | default(groups['mgmt'][0]) if groups['mgmt'] | default([]) else '' }}"
 pc_domain: "{{ pc.ingress.domain or (pc_first_mgmt_ip ~ '.sslip.io') }}"
 pc_scheme: "{{ 'http' if pc.ingress.tls == 'none' else 'https' }}"

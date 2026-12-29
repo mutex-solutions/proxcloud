@@ -194,7 +194,7 @@
       changed_when: false
 
 - name: Run sandbox-proxy and its certificate
-  hosts: mgmt[0]
+  hosts: "{{ hostvars.localhost.pc_mgmt_target | default('mgmt:&!mgmt', true) }}"
   become: true
   gather_facts: false
   vars:
