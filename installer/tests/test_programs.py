@@ -55,6 +55,39 @@ class K3sTests(unittest.TestCase):
             self.assertEqual([p.name for p in Path(d).iterdir() if p.name not in ("curl", "out", "rancher")], [])  # nothing left behind
             return code, Path(d, "out").read_text() if Path(d, "out").exists() else ""
 
+    def test_postgresql_can_signal_on_ubuntu_2604(self):
+        names = list(self.tasks)
+        task = "Let the processes of one container signal each other"
+        self.assertLess(names.index(task), names.index("Install or upgrade k3s"))  # a running container keeps its label
+        line = "kernel.apparmor_restrict_unprivileged_unconfined = 0\n"
+        # Value now, drop-in before: what the step says, and whether the value lasts over a boot.
+        for before, saved, out in (("1\n", "", "changed\n"), ("0\n", "", "changed\n"), ("0\n", line, ""), ("1\n", line, "changed\n"), (None, "", "")):
+            with tempfile.TemporaryDirectory() as d:
+                value, conf = Path(d, "value"), Path(d, "stack.conf")
+                if before is not None:
+                    value.write_text(before)
+                if saved:
+                    conf.write_text(saved)
+                run = self.signal_step(task, value, conf)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (0, out, ""))
+                self.assertEqual(conf.exists(), before is not None)
+                if before is not None:
+                    self.assertIn(line, conf.read_text())
+                    self.assertEqual(value.read_text().strip(), "0")
+        # A kernel setting that cannot be written stops the stage and leaves no file behind.
+        with tempfile.TemporaryDirectory() as d:
+            conf = Path(d, "stack.conf")
+            run = self.signal_step(task, Path("/proc/version"), conf)
+            self.assertEqual((run.returncode, run.stdout, conf.exists()), (1, "", False))
+            self.assertIn("does not let the installer write", run.stderr)
+
+    def signal_step(self, task, value, conf):
+        shell = self.tasks[task]["ansible.builtin.shell"]
+        shell = shell.replace("/proc/sys/kernel/apparmor_restrict_unprivileged_unconfined", str(value))
+        shell = shell.replace("/etc/sysctl.d/90-proxcloud-apparmor-stack.conf", str(conf))
+        self.assertNotIn("/etc/", shell)  # the machine that runs this test keeps its own
+        return subprocess.run(["/bin/sh", "-c", shell], capture_output=True, text=True)
+
     def test_a_failed_download_fails_the_stage(self):
         self.assertEqual(self.install("exit 22\n"), (22, ""))
         # Half a script with a failure is not run either.

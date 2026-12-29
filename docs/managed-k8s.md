@@ -21,7 +21,7 @@ cluster's API, and Kamaji runs the cluster's control plane as pods there
 > **Block volumes (proxmox-csi) come through the CSI gateway**, which keeps every PVE credential out of the tenant
 > cluster: a new cluster gets them when the portal runs the gateway (on in the installer's split mode), the compute
 > provider holds its token and the Kubernetes provider pins chart 0.1.7 or later. Without the gateway a cluster gets
-> no block volumes: see [section 9](#9-how-a-cluster-lands-on-proxmox). [Node groups with GPUs](#gpu-node-groups) have not run with a card yet. [Autoscaling](#autoscaling-a-node-group) ran once on a test site. Not run: the
+> no block volumes: see [section 9](#9-how-a-cluster-lands-on-proxmox). [Node groups with GPUs](#gpu-node-groups) ran with one card on a test site; scaling and a cluster upgrade have not been tried with a card. [Autoscaling](#autoscaling-a-node-group) ran once on a test site. Not run: the
 > installer's split mode end to end, and a NAS the workers reach without SNAT (the lab has none).
 
 Code: `internal/cloud/kamaji` (config, values builder, Application builder,
@@ -2963,9 +2963,9 @@ finishes it: the group and the firewall stay, unverified, and no later sync or P
 Protect sees a protected cluster and never goes back). The same holds when the way back in step 4 failed; the 409
 says so. In both cases look at the nodes, and use **Remove the worker firewall** if one is not Ready.
 
-Protect, Remove and the sync's pass run one at a time (a lock in the API process), so a sync cannot write on a worker
-while a Protect is going back. With more than one API replica that lock does not reach the other replicas; the
-Docker Compose install runs one.
+Protect, Remove and the sync's pass run one at a time in each API process. They also take a PostgreSQL
+session lock for the provider's API address so a sync on another replica waits while Protect rolls back.
+If the lock connection fails, the API logs a warning and continues under the process lock only.
 
 **Remove** switches the VM firewall off on every worker (`enable=0`), takes the group reference off each and deletes
 the group. It refuses with 409, having written nothing, when a worker VM is on a Proxmox node that is down (its

@@ -2488,6 +2488,9 @@ lasts); `list-canned-policies` needs `bucket=` next to `format=json`. Any bucket
 project policies when that name is created, so an owner who deleted a bucket directly through a key granted
 by a custom policy cannot reach the next owner's bucket. The sync leaves such a bucket out of its list and does not
 write the policy: a policy written from a list that is a moment old would take away a bucket created since.
+Project provisioning, bucket creation, removal from a policy and quota changes take a PostgreSQL session lock
+inside the process lock. The key is the store's admin endpoint, not the project. Without the lock session only
+the process lock remains; the API logs a warning and continues.
 
 Bucket billing rules choose their basis through the priced attribute: `size_gb` (used, the default in the
 seed) or `quota_gb` (allocated; the used size for a bucket without a quota). Both backends fill it.

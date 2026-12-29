@@ -314,6 +314,70 @@ func vmRowUUID(cr *cloud.CloudResource) string {
 	id, _ := d[vmUUIDKey].(string)
 	return id
 }
+
+// ReadServerAttachments reads only for a server detail response. ResolveVM has already checked
+// the pool; the UUID prevents a stale row from following a reused VMID.
+func (s *Service) ReadServerAttachments(ctx context.Context, row *cloud.CloudResource, vm *ClusterResource) (networks, groups any) {
+	const unavailable = "unavailable"
+	expected := vmRowUUID(row)
+	if vm == nil || expected == "" {
+		return unavailable, unavailable
+	}
+	// A pending SMBIOS change is not proof of the VM's current identity.
+	matchesCurrent := func() bool {
+		cfg, err := s.C.GetVMConfigCurrent(ctx, vm.Node, vm.VMID)
+		return err == nil && vmConfigUUID(cfg) == expected
+	}
+	if !matchesCurrent() {
+		return unavailable, unavailable
+	}
+	cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID) // configured values, including pending changes
+	if err != nil || vmConfigUUID(cfg) != expected || restoreCutDown(cfg) {
+		return unavailable, unavailable
+	}
+	var ids any = unavailable
+	nics := map[string]string{}
+	keys := nicKeys(cfg)
+	for _, key := range keys {
+		if bridge := nicBridge(cfg.Str(key)); bridge != "" {
+			nics[key] = bridge
+		}
+	}
+	if len(nics) == len(keys) {
+		ids = nics
+	}
+
+	rules, err := s.C.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
+	// Recheck identity even on a firewall error: a reused VMID invalidates the NICs too.
+	if !matchesCurrent() {
+		return unavailable, unavailable
+	}
+	if err != nil || rules == nil {
+		return ids, unavailable
+	}
+	refs := []string{}
+	for _, rule := range rules {
+		switch rule.Type {
+		case "": // not a rule this can read: it could be a group
+			return ids, unavailable
+		case "group":
+			refs = append(refs, rule.Action)
+		}
+	}
+	if len(refs) != 0 {
+		own, err := s.projectGroups(ctx, row.ProjectID)
+		if err != nil {
+			return ids, unavailable
+		}
+		for _, ref := range refs {
+			if _, ok := own[ref]; !ok {
+				return ids, unavailable
+			}
+		}
+	}
+	return ids, refs
+}
+
 func vmUUIDChanged(old, fresh *cloud.CloudResource) bool {
 	a, b := vmRowUUID(old), vmRowUUID(fresh)
 	return a != "" && b != "" && a != b

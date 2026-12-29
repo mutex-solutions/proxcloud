@@ -406,6 +406,21 @@ func TestTaintRoundTrip(t *testing.T) {
 	}
 }
 
+func TestClusterAllowedCIDRs(t *testing.T) {
+	cfg, spec := testCfg(), testSpec()
+	defaults, custom := spec.AllowedCIDRs[:1], spec.AllowedCIDRs
+	for _, tt := range []struct{ defaults, requested, want []string }{
+		{defaults, custom, custom}, {defaults, nil, defaults}, {nil, nil, nil},
+	} {
+		cfg.Defaults.AllowedCIDRs, spec.AllowedCIDRs = tt.defaults, tt.requested
+		app := BuildApplication(cfg, spec, "svc-1", "", BuildValues(cfg, spec))
+		c := clusterData(app, nil, nil)["cluster"].(map[string]any)
+		if !reflect.DeepEqual(c["allowed_cidrs"], anySlice(tt.want)) {
+			t.Fatalf("allowed_cidrs = %#v, want %#v", c["allowed_cidrs"], anySlice(tt.want))
+		}
+	}
+}
+
 func TestBuildApplication(t *testing.T) {
 	cfg := testCfg()
 	spec := testSpec()

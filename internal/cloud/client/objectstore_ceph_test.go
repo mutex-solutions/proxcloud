@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	smithyhttp "github.com/aws/smithy-go/transport/http"
@@ -203,6 +204,45 @@ func TestCephListBucketsStats(t *testing.T) {
 	}
 }
 
+func TestBucketObjectLockReadback(t *testing.T) {
+	for _, tt := range []struct {
+		status int
+		xml    string
+		want   any
+	}{
+		{200, `<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled></ObjectLockConfiguration>`, true},
+		{404, `<Error><Code>ObjectLockConfigurationNotFoundError</Code></Error>`, false},
+		{403, `<Error><Code>AccessDenied</Code></Error>`, nil},
+	} {
+		admin := (&mockRGW{}).handler(t)
+		var lockReads atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Has("object-lock") {
+				lockReads.Add(1)
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.xml))
+				return
+			}
+			admin.ServeHTTP(w, r)
+		}))
+		t.Cleanup(srv.Close)
+		cc := newTestCeph(t, srv.URL, true)
+		usage, err := cc.GetBucket(context.Background(), "b1")
+		if err != nil || usage["sizeInBytes"] != int64(1073741824) || lockReads.Load() != 0 {
+			t.Fatalf("usage read contacted object lock or lost usage: %v, %v (lock reads %d)", usage, err, lockReads.Load())
+		}
+		b, err := cc.GetBucketDetails(context.Background(), "b1")
+		if err != nil || b["objectLockEnabled"] != tt.want || lockReads.Load() != 1 {
+			t.Fatalf("object lock on %d: %v, %v (lock reads %d)", tt.status, b, err, lockReads.Load())
+		}
+		KeepLastUsage(b, usage)
+		if usage["objectLockEnabled"] != tt.want {
+			t.Fatalf("object lock after usage sync: %v", usage)
+		}
+	}
+}
+
 func TestCephGetBucket(t *testing.T) {
 	m := &mockRGW{}
 	srv := httptest.NewServer(m.handler(t))
@@ -337,7 +377,7 @@ func TestCephCreateBucket(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateBucket: %v", err)
 	}
-	if data["bucketName"] != "b1" || data["sizeInBytes"].(int64) != 0 {
+	if data["bucketName"] != "b1" || data["sizeInBytes"].(int64) != 0 || data["objectLockEnabled"] != false {
 		t.Fatalf("fresh bucket data = %v", data)
 	}
 	if data["storageBackend"] != BackendCephS3 {

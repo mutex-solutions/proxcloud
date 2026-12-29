@@ -135,7 +135,7 @@ func run() error {
 	stopPlatformRuns := func() {}
 
 	// PostgreSQL: the primary datastore.
-	pg, err := pgdoc.ConnectWith(ctx, cfg.DB.URL, pgdoc.PoolOptions{MaxConns: cfg.DB.MaxConns, MaxConnIdleTime: cfg.DB.MaxConnIdleTime, MaxConnLifetime: cfg.DB.MaxConnLifetime})
+	pg, err := pgdoc.ConnectWith(ctx, cfg.DB.URL, pgdoc.PoolOptions{MaxConns: cfg.DB.MaxConns, MaxConnIdleTime: cfg.DB.MaxConnIdleTime, MaxConnLifetime: cfg.DB.MaxConnLifetime, PeerTimeout: cfg.DB.PeerTimeout})
 	if err != nil {
 		return fmt.Errorf("postgres: %w", err)
 	}
@@ -434,6 +434,7 @@ func run() error {
 		if err != nil {
 			return nil, err
 		}
+		s.WorkLocks = pg
 		s.HolderOperations = holderOps
 		s.SeedArtifacts = pve.NewSeedArtifactRepo(pg)
 		// Security group writes: one writer per provider, and the addresses a group's members are known by.

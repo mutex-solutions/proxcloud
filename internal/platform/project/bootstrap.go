@@ -381,7 +381,7 @@ func (h *Handler) BootstrapCephOnto(ctx context.Context, p *Project, es *externa
 	}
 	uid := es.RGWUIDFor(p.ID) // uidPrefix + projectId — the one derivation
 	// Admin-keyed client (no project keys yet) drives the Admin Ops user create + quota.
-	adminCC, err := es.ObjectClient(ctx, region, "", "", uid)
+	adminCC, err := es.ObjectClient(ctx, region, "", "", uid, h.svc.repo.col.DB())
 	if err != nil {
 		return fmt.Errorf("bootstrap ceph: build admin client: %w", err)
 	}
