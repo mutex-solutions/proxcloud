@@ -164,6 +164,15 @@ const ALLOWED_CIDRS_HELP =
   "own. Ask your operator which addresses reach the database and allow each translated IPv4 address as a " +
   "/32. Other customers may share those addresses, so keep the database password secret."
 
+function MaintenanceAccess({ access }: { access?: ProjectService["platform_access"] }) {
+  if (!access?.cidrs.length) return null
+  return (
+    <p className="break-words text-xs text-muted-foreground">
+      ProxCloud maintenance access: {access.cidrs.join(", ")}. {access.reason}
+    </p>
+  )
+}
+
 function database(r: CloudResource): Db {
   return (r.data?.database as Db) ?? {}
 }
@@ -555,6 +564,7 @@ function ProjectDatabases({ pid }: { pid: string }) {
           checkingRestore={checkingRestore}
           initialRestore={initialRestore}
           engines={createEngines}
+          platformAccess={createSvc?.platform_access}
           limits={createSvc?.databaseLimits}
           storageClasses={createSvc?.databaseStorageClasses}
           maxReplicas={createSvc?.databaseMaxNewReplicas}
@@ -721,11 +731,12 @@ export function DatabaseClusterDetailPage() {
 const CLUSTER_DEFAULT_STORAGE = "__cluster-default__"
 
 function DatabaseFormDialog({
-  engines, limits, storageClasses, maxReplicas, placementNote, restoreSources, checkingRestore, initialRestore, pid, scope, locations, locKey, onLocKey, onClose, onSubmit,
+  engines, limits, storageClasses, maxReplicas, placementNote, platformAccess, restoreSources, checkingRestore, initialRestore, pid, scope, locations, locKey, onLocKey, onClose, onSubmit,
 }: {
   engines: Record<string, DatabaseEngineOffer>
   limits?: DatabaseLimits
   storageClasses?: string[]
+  platformAccess?: ProjectService["platform_access"]
   maxReplicas?: number // databaseMaxNewReplicas
   // What several instances do not survive at the location (databasePlacementNote).
   placementNote?: string
@@ -1261,6 +1272,7 @@ function DatabaseFormDialog({
               onChange={(e) => setAllowedCidrs(e.target.value)}
               placeholder="192.0.2.0/24, 198.51.100.7/32"
             />
+            <MaintenanceAccess access={platformAccess} />
             <p className="text-xs text-muted-foreground">
               {ALLOWED_CIDRS_HELP}
             </p>
@@ -1635,6 +1647,7 @@ function DatabaseDetail({
                 <dl className="grid gap-x-8 gap-y-3 text-sm sm:grid-cols-2">
                   <DbRow k="Allowed CIDRs" v={((d.allowed_cidrs as string[]) ?? []).join(", ") || "no restriction"} mono />
                 </dl>
+                <MaintenanceAccess access={d.platform_access} />
                 <div className="flex flex-wrap gap-2">
                   <Button size="sm" onClick={() => conn.mutate()} disabled={conn.isPending || !!connInfo}>
                     {conn.isPending ? "Fetching\u2026" : "Show connection info"}
@@ -1961,6 +1974,7 @@ function DatabaseDetail({
       {cidrsOpen && (
         <CidrsDialog
           initial={((d.allowed_cidrs as string[]) ?? []).join(", ")}
+          platformAccess={d.platform_access}
           onClose={() => setCidrsOpen(false)}
           onSubmit={async (allowedCidrs) => {
             await act("SET_ALLOWED_CIDRS", { allowedCidrs })
@@ -2420,9 +2434,10 @@ function ScaleReplicasDialog({
 }
 
 function CidrsDialog({
-  initial, onClose, onSubmit,
+  initial, platformAccess, onClose, onSubmit,
 }: {
   initial: string
+  platformAccess?: ProjectService["platform_access"]
   onClose: () => void
   onSubmit: (allowedCidrs: string[]) => Promise<void>
 }) {
@@ -2445,6 +2460,7 @@ function CidrsDialog({
             placeholder="192.0.2.0/24, 198.51.100.7/32"
             aria-label="Allowed CIDRs"
           />
+          <MaintenanceAccess access={platformAccess} />
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>

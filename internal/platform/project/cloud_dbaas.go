@@ -85,6 +85,11 @@ func (h *Handler) dbaasCreate(w http.ResponseWriter, r *http.Request, u *user.Us
 			return
 		}
 	}
+	spec.PlatformCIDRs, err = h.esSvc.PlatformCIDRs(r.Context(), es)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
 	data, err := ds.CreateDatabase(r.Context(), spec)
 	if err != nil {
 		h.fail(w, err)
@@ -199,6 +204,10 @@ func (h *Handler) dbaasDelete(ctx context.Context, es *externalservice.ExternalS
 func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, action string, data map[string]any) bool {
 	if !es.IsDbaas() || cr.Type != cloud.TypeDatabaseCluster {
 		return false
+	}
+	if err := databaseAccessFields(data); err != nil {
+		h.fail(w, httpx.BadRequest(err.Error()))
+		return true
 	}
 	if h.dbaasFor == nil {
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "managed databases are not configured")
@@ -858,16 +867,21 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			h.fail(w, httpx.BadRequest(err.Error()))
 			return true
 		}
-		err := ds.PatchDatabaseValues(r.Context(), cr.ExternalID, func(values map[string]any) error {
+		platform, err := h.esSvc.PlatformCIDRs(r.Context(), es)
+		if err != nil {
+			h.fail(w, err)
+			return true
+		}
+		err = ds.PatchDatabaseAction(r.Context(), cr.ExternalID, action, func(values map[string]any) error {
 			network, _ := values["network"].(map[string]any)
 			if network == nil {
 				return fmt.Errorf("dbaas: database %s: values carry no network block", cr.ExternalID)
 			}
-			cidrs, err := dbaasCIDRs(data["allowedCidrs"], network["allowedCidrs"])
+			cidrs, err := dbaasCIDRs(data["allowedCidrs"], dbaas.ClientAllowedCIDRs(network))
 			if err != nil {
 				return httpx.BadRequest(err.Error())
 			}
-			network["allowedCidrs"] = cidrs
+			dbaas.SetAllowedCIDRs(network, cidrs, platform)
 			return nil
 		})
 		if err != nil {
@@ -922,8 +936,11 @@ func dbaasWhole(v any) int {
 //	 restoreFrom?: {sourceDatabaseId, targetTime?, backupName?}}
 //
 // Strict on what it reads (numbers must be whole numbers; the sizes' range is DatabaseSpec.Validate's); unknown keys
-// are ignored like every other create body.
+// are ignored except for reserved maintenance fields.
 func dbaasSpecFromData(projectID string, d map[string]any) (dbaas.DatabaseSpec, error) {
+	if err := databaseAccessFields(d); err != nil {
+		return dbaas.DatabaseSpec{}, err
+	}
 	name, nerr := displayName(d["name"], "database")
 	spec := dbaas.DatabaseSpec{
 		ID:           newDatabaseID(),
@@ -1216,6 +1233,43 @@ func validateCustomDomainTLS(domain, certPEM, keyPEM string) error {
 	}
 	if time.Now().After(leaf.NotAfter) {
 		return fmt.Errorf("certificate expired %s", leaf.NotAfter.Format(time.RFC3339))
+	}
+	return nil
+}
+
+// Do not silently ignore maintenance fields beside data in the generic cloud envelope.
+func databaseEnvelope(body []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return err
+	}
+	for key := range fields {
+		if err := databaseAccessField(key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func databaseAccessField(key string) error {
+	switch strings.ToLower(strings.ReplaceAll(key, "_", "")) {
+	case "platformaccess", "platformaccesssource", "platformcidrs", "platformallowedcidrs", "clientallowedcidrs", "effectiveallowedcidrs":
+		return fmt.Errorf("%s is read-only. Use allowedCidrs for your own addresses", key)
+	}
+	return nil
+}
+
+// The customer writes only allowedCidrs, including on a restore.
+func databaseAccessFields(data map[string]any) error {
+	for key, value := range data {
+		if err := databaseAccessField(key); err != nil {
+			return err
+		}
+		if nested, ok := value.(map[string]any); ok {
+			if err := databaseAccessFields(nested); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

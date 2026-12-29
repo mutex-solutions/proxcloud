@@ -279,17 +279,40 @@ func TestDbaasReadInvariantSetAndCreateKeep400AndRepairIsNotGlobal(t *testing.T)
 	}
 }
 
+func TestDbaasReservedAccessFields(t *testing.T) {
+	h, a, p, es, cr := readInvariantFixture(dbaas.EnginePostgreSQL, 3, false)
+	markDatabaseApplied(a.app)
+	for _, field := range []string{"platform_access", "platformAccess", "platformCidrs", "clientAllowedCidrs"} {
+		if err := databaseEnvelope([]byte(`{"` + field + `":null,"data":{}}`)); err == nil {
+			t.Fatalf("accepted %s beside data", field)
+		}
+		data := map[string]any{field: nil, "allowedCidrs": []any{}}
+		if _, err := dbaasSpecFromData(p.ID, data); err == nil || !strings.Contains(err.Error(), "read-only") {
+			t.Fatalf("create with %s: %v", field, err)
+		}
+		if w := callReadInvariantAction(t, h, p, es, cr, "SET_ALLOWED_CIDRS", data); w.Code != 400 || a.applies != 0 {
+			t.Fatalf("edit with %s: %d, %d applies", field, w.Code, a.applies)
+		}
+	}
+	a.app["operation"] = map[string]any{"sync": map[string]any{}}
+	if w := callReadInvariantAction(t, h, p, es, cr, "SET_ALLOWED_CIDRS", map[string]any{"allowedCidrs": []any{}}); w.Code != 409 || a.applies != 0 {
+		t.Fatalf("busy: %d, %d applies", w.Code, a.applies)
+	}
+}
+
 // SET_ALLOWED_CIDRS against the database's live values (a fake that keeps the Application as the API server would):
 // a new entry with host bits is a 400 before anything is applied, and a database stored with such an entry before the
 // rule takes its own list back, alone or with one more network, without the entry being rewritten.
 func TestDbaasSetAllowedCIDRsFollowsKubernetes136(t *testing.T) {
 	h, a, p, es, cr := readInvariantFixture(dbaas.EnginePostgreSQL, float64(3), false)
 	set := func(cidrs ...any) *httptest.ResponseRecorder {
+		markDatabaseApplied(a.app)
 		return callReadInvariantAction(t, h, p, es, cr, "SET_ALLOWED_CIDRS", map[string]any{"allowedCidrs": cidrs})
 	}
 	if w := set("192.0.2.0/24", "192.168.0.5/24"); w.Code != 400 || a.applies != 0 || !strings.Contains(w.Body.String(), "allowedCidrs: 192.168.0.5/24 has host bits set: use 192.168.0.0/24") {
 		t.Fatalf("a new entry with host bits: %d %s, %d applies", w.Code, w.Body, a.applies)
 	}
+	delete(readInvariantValues(a.app)["network"].(map[string]any), "clientAllowedCidrs")
 	readInvariantValues(a.app)["network"].(map[string]any)["allowedCidrs"] = []any{"192.168.0.5/24"} // stored before the rule
 	if w := set("192.168.0.5/24"); w.Code != 200 {
 		t.Fatalf("the stored list sent back: %d %s", w.Code, w.Body)

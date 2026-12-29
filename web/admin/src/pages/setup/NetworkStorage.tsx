@@ -90,6 +90,7 @@ export function NetworkStep({ step, serviceId, seedUrl, peers }: { step?: SetupS
       <ProviderGate serviceId={serviceId} q={q}>
         {/* Each form remounts only when the block it edits changes, so saving one keeps the other's unsaved edits. */}
         <NetworkForm key={`network-${JSON.stringify(cfg.network ?? {})}`} serviceId={serviceId} cfg={cfg} peers={peers} />
+        <PlatformAddresses key={`${serviceId}-${JSON.stringify(cfg.platformAccess)}`} serviceId={serviceId} cfg={cfg} />
         <SeedsForm key={`seeds-${JSON.stringify(cfg.metadata ?? {})}`} serviceId={serviceId} cfg={cfg} seedUrl={seedUrl} />
       </ProviderGate>
     </StepCard>
@@ -292,6 +293,50 @@ function NetworkForm({ serviceId, cfg, peers: others }: { serviceId: string; cfg
         <Button onClick={() => save.mutate()} disabled={!ready || save.isPending}>{save.isPending ? "Saving…" : "Save network"}</Button>
       </div>
     </div>
+  )
+}
+
+function PlatformAddresses({ serviceId, cfg }: { serviceId: string; cfg: Doc }) {
+  const invalidate = useInvalidateSetup()
+  const [enabled, setEnabled] = useState(cfg.platformAccess?.enabled !== false)
+  const [addresses, setAddresses] = useState<string>((cfg.platformAccess?.cidrs ?? []).join(", "))
+  const cidrs = list(addresses)
+  const invalid = cidrs.length > 8 || cidrs.some((entry) => (cidr4(entry.includes("/") ? entry : `${entry}/32`, true)?.bits ?? 0) < 24)
+  const save = useMutation({
+    mutationFn: () => apiFetch(`/admin/service/${serviceId}`, {
+      method: "PUT", body: { config: { platformAccess: { enabled, cidrs } } },
+    }),
+    onSuccess: () => {
+      toast.success("Platform addresses saved")
+      invalidate(serviceId)
+    },
+    onError: (e) => toast.error(errMsg(e)),
+  })
+  return (
+    <fieldset className="grid gap-3 border p-3" disabled={save.isPending}>
+      <legend className="px-1 text-sm font-medium">Platform addresses</legend>
+      <label className="flex items-center gap-2 text-sm">
+        <Checkbox checked={enabled} onCheckedChange={(on) => setEnabled(on === true)} />
+        Allow ProxCloud maintenance access to managed databases in this location
+      </label>
+      <div className="grid gap-2">
+        <Label htmlFor="platform-addresses">Portal source addresses</Label>
+        <Input id="platform-addresses" className="font-mono" placeholder="192.0.2.20/32" value={addresses}
+          onChange={(e) => setAddresses(e.target.value)} aria-invalid={invalid} aria-describedby="platform-addresses-help" />
+        <p id="platform-addresses-help" className={invalid ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+          Enter up to eight IPv4 addresses or subnets (/24 to /32), separated by commas. Use the addresses databases see
+          when the portal connects. Never use a tenant address or shared NAT. Clearing the list keeps it empty.
+        </p>
+        {cfg.platformAccessSource && <p className="text-xs text-muted-foreground">Filled from the {cfg.platformAccessSource}. Check that only the portal uses these addresses.</p>}
+      </div>
+      <p className="text-sm text-muted-foreground">
+        Changes, including removals, reach existing databases on the next sync after any pending change finishes.
+        Open databases stay open. Read endpoints and dashboards share this list. A password is still required.
+      </p>
+      <div className="flex justify-end">
+        <Button onClick={() => save.mutate()} disabled={invalid || save.isPending}>{save.isPending ? "Saving…" : "Save platform addresses"}</Button>
+      </div>
+    </fieldset>
   )
 }
 

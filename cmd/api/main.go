@@ -2685,6 +2685,9 @@ func fillProviders(services *externalservice.Service, auditSvc *audit.Service, d
 	if len(open) > 0 {
 		log.Warn("startup: with several Proxmox providers it cannot be told which one these providers belong to (docs/cloud-integration.md, Several Proxmox clusters)", "providers", open)
 	}
+	if err := services.FillPlatformAccess(ctx, auditSvc.Log); err != nil {
+		log.Warn("startup: could not fill platform addresses", "err", err)
+	}
 	for _, f := range append(regions, locations...) {
 		log.Info("startup: provider field written", "serviceId", f.ServiceID, "name", f.Name, "field", f.Field, "value", f.Value)
 	}

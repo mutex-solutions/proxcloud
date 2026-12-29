@@ -252,6 +252,18 @@ func (f *fakeAPI) MergePatchCR(_ context.Context, _, _, plural, ns, name string,
 	if plural != "applications" || app == nil {
 		return nil, &kamajik8s.APIError{Status: 404, Message: "not found"}
 	}
+	if network, ok := appValues(patch)["network"].(map[string]any); ok {
+		for _, field := range []string{"uid", "resourceVersion"} {
+			if got := digStr(patch, "metadata", field); got == "" || got != digStr(app, "metadata", field) {
+				return nil, &kamajik8s.APIError{Status: 409, Message: "stale application"}
+			}
+		}
+		f.ops = append(f.ops, "ranges:"+name)
+		for field, value := range network {
+			appValues(app)["network"].(map[string]any)[field] = value
+		}
+		return app, nil
+	}
 	f.ops = append(f.ops, "finalizers:"+name)
 	app["metadata"].(map[string]any)["finalizers"] = dig(patch, "metadata", "finalizers")
 	return app, nil
@@ -553,8 +565,8 @@ func TestBuildValues(t *testing.T) {
 			t.Errorf("%s: storage = %v", engine, st)
 		}
 		net := v["network"].(map[string]any)
-		if len(net) != 1 {
-			t.Errorf("%s: network carries only allowedCidrs, got %v", engine, net)
+		if len(net) != 2 || !reflect.DeepEqual(net["clientAllowedCidrs"], net["allowedCidrs"]) {
+			t.Errorf("%s: expected matching client and effective lists, got %v", engine, net)
 		}
 		if cidrs := net["allowedCidrs"].([]any); len(cidrs) != 1 || cidrs[0] != "10.1.0.0/24" {
 			t.Errorf("%s: allowedCidrs = %v", engine, net["allowedCidrs"])

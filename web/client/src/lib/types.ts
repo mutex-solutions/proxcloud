@@ -140,6 +140,7 @@ export type ProjectService = {
   // create form validates against (0/absent = unbounded), and the optional StorageClass
   // allowlist (present only when configured; absent = the cluster default only).
   databaseEngines?: Record<string, DatabaseEngineOffer>
+  platform_access?: { cidrs: string[]; reason: string }
   databasePlatformVersion?: string
   databaseLimits?: DatabaseLimits
   databaseStorageClasses?: string[]

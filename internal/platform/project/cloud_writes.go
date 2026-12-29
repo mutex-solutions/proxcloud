@@ -669,6 +669,12 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 		h.zoneConnect(w, r, u, proj, es, req)
 		return
 	}
+	if req.Type == cloud.TypeDatabaseCluster {
+		if err := databaseEnvelope(head); err != nil {
+			h.fail(w, httpx.BadRequest(err.Error()))
+			return
+		}
+	}
 	// dbaasSpecFromData and checkRestore validate the source before any write.
 	if req.Type != cloud.TypeDatabaseCluster || req.Data["restoreFrom"] == nil {
 		if err := requireOffer(es, createOffer[req.Type]); err != nil {
@@ -1006,6 +1012,9 @@ func decodeCloudAction(r io.Reader, resourceType string, req *cloudActionRequest
 	// values. Re-read only when we need the exact numeric token.
 	var body bytes.Buffer
 	if err := json.NewDecoder(io.TeeReader(r, &body)).Decode(req); err != nil {
+		return err
+	}
+	if err := databaseEnvelope(body.Bytes()); err != nil {
 		return err
 	}
 	if _, numeric := req.Data["retentionDays"].(float64); req.Action != "SET_BACKUP" || !numeric {

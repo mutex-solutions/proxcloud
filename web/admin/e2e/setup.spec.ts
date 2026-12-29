@@ -183,6 +183,24 @@ test("Connect of a saved provider shows the live checks", async ({ page }) => {
 
 const storedPublic = [{ id: "net-ext-01", name: "Internet", cidr: "203.0.113.0/24", gateway: "203.0.113.1", ranges: ["203.0.113.10-203.0.113.200"] }]
 
+test("Network saves platform addresses separately from tenant settings", async ({ page }) => {
+  await page.goto("/setup?tab=network")
+  const form = page.getByRole("group", { name: "Platform addresses" })
+  const input = form.getByLabel("Portal source addresses")
+  const enabled = form.getByRole("checkbox")
+  const save = form.getByRole("button", { name: "Save platform addresses" })
+  await expect(enabled).toBeChecked()
+  await recordCalls(page)
+  await input.fill("192.0.2.0/23")
+  await expect(save).toBeDisabled()
+  await input.fill("192.0.2.20/32")
+  await enabled.click()
+  await save.click()
+  await expect.poll(() => calls(page, "PUT", "/admin/service/svc-proxmox-01")).toHaveLength(1)
+  const [put] = await calls(page, "PUT", "/admin/service/svc-proxmox-01")
+  expect(put.body).toEqual({ config: { platformAccess: { enabled: false, cidrs: ["192.0.2.20/32"] } } })
+})
+
 test("Network save sends the whole block and keeps the stored public networks", async ({ page }) => {
   await page.goto("/setup?tab=network")
   await expect(page.getByRole("button", { name: "Save network" })).toBeEnabled()

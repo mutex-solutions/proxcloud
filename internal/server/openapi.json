@@ -63,6 +63,20 @@
    }
   },
   "schemas": {
+   "DatabasePlatformAccess": {
+    "type": "object", "readOnly": true, "required": ["cidrs", "reason"],
+    "properties": {
+     "cidrs": {"type": "array", "items": {"type": "string"}, "examples": [["192.0.2.20/32"]]},
+     "reason": {"type": "string", "examples": ["Configured for updates and checks. Changes may take time to apply."]}
+    }
+   },
+   "DatabaseAccess": {
+    "type": "object",
+    "properties": {
+     "allowed_cidrs": {"type": "array", "items": {"type": "string"}, "description": "Customer entries only. Absent or empty means unrestricted.", "examples": [["192.0.2.10/32"]]},
+     "platform_access": {"$ref": "#/components/schemas/DatabasePlatformAccess"}
+    }
+   },
    "ApiError": {
     "description": "One error: its HTTP status as code and an i18n message key.",
     "properties": {
@@ -3892,7 +3906,7 @@
   },
   "/api/v1/project/{id}/cloud": {
    "post": {
-    "description": "For SERVER, a location offering serverImport accepts data.import instead of imageId: disks (1 to 16 items, each with format qcow2 or vmdk, url or uploadBytes, optional checksum), firmware (bios or uefi) and start (default true). Upload files to the returned server id in disk order.",
+    "description": "For SERVER, a location offering serverImport accepts data.import instead of imageId: disks (1 to 16 items, each with format qcow2 or vmdk, url or uploadBytes, optional checksum), firmware (bios or uefi) and start (default true). Upload files to the returned server id in disk order. For DATABASE_CLUSTER create and restore, data.allowedCidrs takes only customer CIDRs. An empty list stays open; otherwise the location adds maintenance access separately. Platform fields are read-only (400).",
     "operationId": "postProjectByIdCloud",
     "parameters": [
      {
@@ -3989,6 +4003,7 @@
     ]
    },
    "get": {
+    "description": "For DATABASE_CLUSTER, data.database contains the customer list and separate maintenance access.",
     "operationId": "getProjectByIdCloudByResourceId",
     "parameters": [
      {
@@ -4010,7 +4025,11 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Cloud resource, including the access lists for a managed database.",
+      "content": {"application/json": {"schema": {"allOf": [
+       {"$ref": "#/components/schemas/CustomHttpResponse"},
+       {"type": "object", "properties": {"data": {"type": "object", "properties": {"data": {"type": "object", "properties": {"database": {"$ref": "#/components/schemas/DatabaseAccess"}}}}}}}
+      ]}}}
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -4026,6 +4045,7 @@
   },
   "/api/v1/project/{id}/cloud/{resourceId}/action": {
    "post": {
+    "description": "DATABASE_CLUSTER SET_ALLOWED_CIDRS replaces only customer data.allowedCidrs. Platform fields are refused (400). An earlier change or running sync returns 409. If UPDATE_SYSTEM_IMAGE cannot connect (409), the operator checks Platform addresses.",
     "operationId": "postProjectByIdCloudByResourceIdAction",
     "parameters": [
      {
@@ -5776,6 +5796,7 @@
   },
   "/api/v1/project/{id}/resource": {
    "post": {
+    "description": "DATABASE_CLUSTER rows contain data.database.allowed_cidrs (customer entries only) and read-only data.database.platform_access {cidrs, reason}.",
     "operationId": "postProjectByIdResource",
     "parameters": [
      {
@@ -7047,6 +7068,7 @@
   },
   "/api/v1/project/{projectId}/service": {
    "get": {
+    "description": "A managed database provider includes read-only platform_access {cidrs, reason} for the create and restore form.",
     "operationId": "getProjectByProjectIdService",
     "parameters": [
      {
@@ -7750,6 +7772,23 @@
   }
  ],
  "x-admin-paths": {
+  "/api/v1/admin/service/{id}": {
+   "put": {
+    "summary": "Update a provider (admin:service:manage)",
+    "description": "On a Proxmox location, set the complete config.platformAccess block. Empty cidrs stays empty. Existing databases pick up changes, including removals, at the next eligible services sync.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {
+     "type": "object", "properties": {"config": {"type": "object", "properties": {"platformAccess": {
+      "type": "object", "required": ["cidrs"], "additionalProperties": false,
+      "properties": {
+       "enabled": {"type": "boolean", "default": true},
+       "cidrs": {"type": "array", "maxItems": 8, "items": {"type": "string"}, "description": "IPv4 addresses or canonical /24 to /32 networks dedicated to the portal.", "examples": [["192.0.2.20/32"]]}
+      }
+     }}}}
+    }}}},
+    "responses": {"200": {"$ref": "#/components/responses/Success"}, "400": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
   "/api/v1/admin/service/{id}/k8s-clusters/{clusterId}/bump-chart": {
    "post": {
     "summary": "Apply the provider's current chart to one cluster (admin:service:manage)",

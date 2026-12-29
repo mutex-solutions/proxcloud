@@ -271,7 +271,8 @@ type DatabaseSpec struct {
 	// StorageClass picks off Config.StorageClasses; "" = the DB cluster's default class.
 	StorageClass string
 	// AllowedCIDRs restricts LB ingress (loadBalancerSourceRanges). Empty = open.
-	AllowedCIDRs []string
+	AllowedCIDRs  []string
+	PlatformCIDRs []string `json:"-"` // resolved by the portal for the destination location, never customer input
 	// BetaAck acknowledges a beta engine (valkey): required true when the engine's offer is
 	// flagged Beta, so nobody lands on a pre-GA operator by accident.
 	BetaAck bool

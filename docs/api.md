@@ -2006,6 +2006,15 @@ holds. From chart 0.7.0 on a changed figure makes a new backup object, which tak
 If a run changes the backup settings while `PUT /api/v1/admin/service/{id}` saves a database provider, an unrelated
 edit keeps the run's settings. A conflicting backup edit returns `409`. Read the provider again before saving.
 
+For `DATABASE_CLUSTER`, send only the customer's `data.allowedCidrs` on create, restore or `SET_ALLOWED_CIDRS`.
+An empty list allows all sources. `data.database.allowed_cidrs` returns only customer entries (omitted when empty).
+A restore does not copy the list of its source.
+
+`data.database.platform_access` shows the configured maintenance addresses, not a live connection check. For example:
+`{"cidrs":["192.0.2.20/32"],"reason":"Configured for updates and checks. Changes may take time to apply."}`.
+The project's service list includes `platform_access` for the create form. Writes naming platform fields or `clientAllowedCidrs` return `400`.
+The operator sets [Platform addresses](configuration.md#cloud-providers) on the location, not on each database.
+
 From v0.18.0 `{"action": "UPDATE_SYSTEM_IMAGE"}` moves a PostgreSQL database made on Debian 11 to the image on Debian 13, same
 major version, in place. It takes no `data` and answers `{"result": "UPDATING"}`. It first looks into every logical database,
 which can take 30 seconds. The row has `database.system_image_update: true` while the action is for this database, and
@@ -2016,7 +2025,8 @@ Every `409` has changed nothing
 | HTTP | Text begins with |
 |---|---|
 | 409 | `Nothing was changed. The new image sorts text by other rules`: the objects and settings that depend on that, or cannot be judged, are named |
-| 409 | `ProxCloud could not look into this database`: often Allowed CIDRs without the address ProxCloud comes from |
+| 409 | `ProxCloud could not reach this database`: ask the operator to check Platform addresses and routing, not the customer to change Allowed CIDRs |
+| 409 | `ProxCloud could not look into this database`: the operator can check the API log |
 | 409 | `This database already has the newer system image, or is moving to it` |
 | 409 | `The disk of this database is full`: grow the storage first |
 | 409 | `The backup … is not complete`, `The system image is updated only while the database is ready`, `An earlier change of this database is not applied yet`, `This database was changed while ProxCloud looked into it` |
