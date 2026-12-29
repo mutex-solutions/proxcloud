@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"math/big"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -22,6 +23,7 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // The look UPDATE_SYSTEM_IMAGE takes into a database, against real servers of every major it is for, over TLS as
@@ -126,6 +128,24 @@ var systemImageDisguisedNamed = []string{"b_cast (function atan(double precision
 	"b_west on the domain public.earth (function atan(", "not_3d on the domain public.earth (", "not_point on the domain public.earth (", "on_surface on the domain public.earth (",
 	"table bad.z in publication b_pub (function timezone(", "the logical database postgres (time zone Posix/Asia/Tokyo, use Asia/Tokyo)",
 	"the role app (time zone Posix/Asia/Calcutta, use Asia/Kolkata)", "the role postgres (time zone CET-1CEST)"}
+
+// Indexes that the job must be able to create again, with its own search path.
+const systemImageTried = `
+CREATE SCHEMA bad; SET search_path = bad, public;
+CREATE FUNCTION clean(text) RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT lower($1) $$;
+CREATE FUNCTION words(text) RETURNS tsvector LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN RETURN array_to_tsvector(string_to_array(clean($1), ' ')); END $$;
+CREATE FUNCTION strict_sql(text) RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $$ SELECT clean($1) $$;
+CREATE FUNCTION number(text) RETURNS int LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN RETURN $1::int; END $$;
+CREATE FUNCTION no_null(text) RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN IF $1 IS NULL THEN RAISE 'null'; END IF; RETURN $1; END $$;
+CREATE FUNCTION long_text(text) RETURNS int LANGUAGE internal IMMUTABLE AS 'textlen'; -- a null would end the server
+CREATE TABLE empty (t text);
+CREATE TABLE filled (t text); CREATE INDEX b_rows ON filled USING gin (words(t)); CREATE INDEX b_pred ON filled (t) WHERE words(t) IS NULL; INSERT INTO filled VALUES ('Red blue');
+CREATE TABLE late (t text); CREATE INDEX b_late ON late USING gin (words(t)) WHERE t < 'b'; INSERT INTO late SELECT 'x' FROM generate_series(1, 5000); INSERT INTO late VALUES ('a');
+CREATE TABLE fine (t text NOT NULL); CREATE INDEX ok_partial ON fine (number(t)) WHERE t ~ '^[0-9]+$'; CREATE INDEX ok_null ON fine (no_null(t), long_text(t)); INSERT INTO fine VALUES ('Red blue'), ('7');
+CREATE FUNCTION cmp(text, text) RETURNS int LANGUAGE sql IMMUTABLE AS $$ SELECT 0 $$;
+CREATE OPERATOR CLASS own_ops FOR TYPE text USING btree AS OPERATOR 1 <, OPERATOR 2 <=, OPERATOR 3 =, OPERATOR 4 >=, OPERATOR 5 >, FUNCTION 1 cmp(text, text);
+CREATE INDEX b_opclass ON filled (t own_ops);
+`
 
 // Both came with a later major.
 const systemImageCtype = `CREATE DATABASE bad_ctype TEMPLATE template0 LOCALE_PROVIDER builtin BUILTIN_LOCALE 'C.UTF-8' LC_CTYPE 'en_US.utf8';`
@@ -239,7 +259,18 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/tls.crt -c ss
 				if err == nil || !strings.Contains(err.Error(), want) || api.applied != nil {
 					t.Fatalf("got %v, applied %v, want %q", err, api.applied, want)
 				}
-				return err.Error()
+				text := err.Error()
+				if e, ok := err.(*httpx.HTTPError); ok && e.Details != nil {
+					raw, _ := json.Marshal(e.Details)
+					var details struct{ Indexes []struct{ Reason string } }
+					if err := json.Unmarshal(raw, &details); err != nil {
+						t.Fatal(err)
+					}
+					for _, ix := range details.Indexes {
+						text += "; " + ix.Reason
+					}
+				}
+				return text
 			}
 			refused("could not look into this database") // a server the CA of this database did not sign
 			api.secrets[id+"-ca"]["ca.crt"] = []byte(certPEM(ca))
@@ -262,8 +293,28 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/tls.crt -c ss
 			psql("DROP SCHEMA bad CASCADE;" + systemImageDisguised)
 			named(systemImageDisguisedNamed)
 
+			// An index that only the search path of the customer's own sessions can build is not one to drop. Nothing is
+			// wrong with a predicate that skips what the expression refuses, or with a function that takes no null.
+			psql("DROP SCHEMA bad CASCADE; ALTER DOMAIN earth DROP CONSTRAINT IF EXISTS b_west; ALTER DATABASE postgres RESET timezone; ALTER ROLE app RESET timezone; ALTER ROLE postgres RESET timezone;" + systemImageTried)
+			tried := []string{"b_rows", "b_pred", "b_late", "b_opclass"}
+			if major < "17" { // later ones refuse to create it
+				psql("SET search_path = bad, public; CREATE INDEX b_strict ON empty (strict_sql(t))")
+				tried = append(tried, "b_strict")
+			}
+			text := refused("system image")
+			for _, name := range tried {
+				if !regexp.MustCompile(name + ` \([^;]*in postgres`).MatchString(strings.Split(text, ". Drop the indexes")[0]) {
+					t.Errorf("%s is no blocker: %s", name, text)
+				}
+			}
+			for _, name := range []string{"ok_partial", "ok_null"} {
+				if !regexp.MustCompile(`; index bad\.` + name).MatchString(strings.Split(text, "uses collation C")[1]) {
+					t.Errorf("%s cannot be rebuilt: %s", name, text)
+				}
+			}
+
 			// Clean, but another session has not finished the build of an index.
-			psql("DROP SCHEMA bad CASCADE; ALTER DOMAIN earth DROP CONSTRAINT IF EXISTS b_west; ALTER DATABASE postgres RESET timezone; ALTER ROLE app RESET timezone; ALTER ROLE postgres RESET timezone")
+			psql("DROP SCHEMA bad CASCADE")
 			go func() {
 				_, _, _ = c.Exec(ctx, []string{"psql", "-U", "postgres", "-qXc", `BEGIN; CREATE INDEX ON ok_s.u (icu); SELECT pg_sleep(600)`})
 			}()

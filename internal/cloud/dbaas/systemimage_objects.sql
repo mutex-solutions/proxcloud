@@ -88,10 +88,15 @@ WITH RECURSIVE proven AS ( -- objects of the extensions that store by byte or nu
     WHERE cfgparser >= 16384 OR EXISTS (SELECT FROM pg_ts_config_map JOIN pg_ts_dict d ON d.oid = mapdict JOIN pg_ts_template l ON l.oid = dicttemplate
       WHERE mapcfg = c.oid AND NOT (l.oid < 16384 AND tmplname IN ('simple', 'snowball') OR ('pg_ts_template'::regclass, l.oid) IN (SELECT cls, obj FROM proven)))
 ), found AS (
-  SELECT pg_describe_object(cls, obj, 0) || coalesce(' on the domain ' || (SELECT contypid::regtype FROM pg_constraint WHERE cls = tableoid AND oid = obj AND contypid <> 0), '') || ' (' || string_agg(why, ', ' ORDER BY why) || ')' AS object FROM named GROUP BY cls, obj
-  UNION ALL SELECT 'an index that another session is building on ' || relation::regclass || ' (wait for it)' FROM pg_locks
+  SELECT pg_describe_object(cls, obj, 0) || coalesce(' on the domain ' || (SELECT contypid::regtype FROM pg_constraint WHERE cls = tableoid AND oid = obj AND contypid <> 0), '') || ' (' || string_agg(why, ', ' ORDER BY why) || ')' AS object, CASE WHEN cls = 'pg_class'::regclass THEN obj END AS idx FROM named GROUP BY cls, obj
+  UNION ALL SELECT 'an index that another session is building on ' || relation::regclass || ' (wait for it)', NULL FROM pg_locks
     WHERE locktype = 'relation' AND mode = 'ShareLock' AND pid IS DISTINCT FROM pg_backend_pid()
       AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-  ORDER BY 1 LIMIT 21
+  UNION ALL SELECT 'an index that another session is building on ' || coalesce(relid::regclass::text, 'a table') || ' (wait for it)', NULL
+    FROM pg_stat_progress_create_index WHERE datname = current_database() AND pid <> pg_backend_pid()
 )
-SELECT object, date_trunc('second', clock_timestamp()) + interval '1 second' FROM (SELECT NULL AS object UNION ALL SELECT object FROM found) o
+SELECT object, date_trunc('second', clock_timestamp()) + interval '1 second',
+       CASE WHEN ix.eligible AND ix.valid THEN to_jsonb(ix) END
+FROM (SELECT NULL AS object, NULL::oid AS idx UNION ALL SELECT object, idx FROM found) o
+LEFT JOIN (/* index metadata */) ix ON ix.oid = o.idx::bigint
+ORDER BY object

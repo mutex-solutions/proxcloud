@@ -57,6 +57,8 @@ const (
 	// writes its failure on the server's row (project.ServerPowerRunner). External-effect kind, never replayed: the tenant
 	// runs the action again. Waiting goes through Defer, so no cleanup pass is needed and a crash spends an attempt.
 	ServerPower = "pve.server.power/v1"
+	// ImageRebuild must restore the saved indexes even after repeated crashes.
+	ImageRebuild = "dbaas.image.rebuild/v1"
 	// CertificateIssue is one try to get a certificate from an ACME authority (internal/acme), key = the id of its row in
 	// certificateOrder. External-effect kind: the row says what was started before it is started, and a run that finds
 	// what a stopped run left ends that try and queues the next one under a job of its own. It waits through Defer.
@@ -122,7 +124,7 @@ func known(kind string) bool { return kind == Billing || kind == Selftest || Ext
 // Worker refuses to register them.
 func External(kind string) bool {
 	return kind == TemplateUpdateVM || kind == ProviderAttach || kind == TemplateUpdateSmoke || kind == TemplateUpdateSandbox || kind == TemplateUpdateNvidia ||
-		kind == PlatformRun || kind == KamajiRelease || kind == ServerCreate || kind == Migration || kind == ServerImport || kind == ServerPower || kind == CertificateIssue
+		kind == PlatformRun || kind == KamajiRelease || kind == ServerCreate || kind == Migration || kind == ServerImport || kind == ServerPower || kind == ImageRebuild || kind == CertificateIssue
 }
 
 // ClaimDeadKinds are the kinds ClaimDead re-acquires for a cleanup: the template update runner's
@@ -327,16 +329,17 @@ func (s *Store) ClaimKinds(ctx context.Context, ttl time.Duration, kinds []strin
 		return nil, errors.New("positive lease required")
 	}
 	// Bound crash poison recovery too: the final crashed acquisition becomes dead.
-	_, err := s.db.Pool.Exec(ctx, `WITH expired AS (SELECT id FROM durable_job WHERE kind=ANY($1) AND state='running' AND lease_until<=clock_timestamp() AND attempts>=max_attempts ORDER BY lease_until LIMIT 100 FOR UPDATE SKIP LOCKED)
-	 UPDATE durable_job j SET state='dead',owner=NULL,lease_until=NULL,finished_at=clock_timestamp(),last_error='lease_expired' FROM expired WHERE j.id=expired.id`, kinds)
+	// A rebuild is compensating work: never strand a dropped index in the dead queue.
+	_, err := s.db.Pool.Exec(ctx, `WITH expired AS (SELECT id FROM durable_job WHERE kind=ANY($1) AND kind<>$2 AND state='running' AND lease_until<=clock_timestamp() AND attempts>=max_attempts ORDER BY lease_until LIMIT 100 FOR UPDATE SKIP LOCKED)
+	 UPDATE durable_job j SET state='dead',owner=NULL,lease_until=NULL,finished_at=clock_timestamp(),last_error='lease_expired' FROM expired WHERE j.id=expired.id`, kinds, ImageRebuild)
 	if err != nil {
 		return nil, err
 	}
 	j, err := scan(s.db.Pool.QueryRow(ctx, `WITH picked AS (
-	 SELECT id FROM durable_job WHERE kind=ANY($3) AND attempts<max_attempts AND ((state='pending' AND next_at<=clock_timestamp()) OR (state='running' AND lease_until<=clock_timestamp()))
+	 SELECT id FROM durable_job WHERE kind=ANY($3) AND (attempts<max_attempts OR kind=$4) AND ((state='pending' AND next_at<=clock_timestamp()) OR (state='running' AND lease_until<=clock_timestamp()))
 	 ORDER BY next_at,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
 	 UPDATE durable_job j SET state='running',attempts=attempts+1,epoch=epoch+1,owner=$1,
-	 lease_until=clock_timestamp()+$2*interval '1 microsecond' FROM picked WHERE j.id=picked.id RETURNING `+prefixedColumns("j"), uuid.NewString(), ttl.Microseconds(), kinds))
+	 lease_until=clock_timestamp()+$2*interval '1 microsecond' FROM picked WHERE j.id=picked.id RETURNING `+prefixedColumns("j"), uuid.NewString(), ttl.Microseconds(), kinds, ImageRebuild))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -427,6 +430,24 @@ func (s *Store) Retry(ctx context.Context, j *Job, delay time.Duration, permanen
 		}
 		return err
 	})
+}
+
+// EndImageRebuildTx releases pending work and invalidates a running acquisition when the managed database has been
+// deleted, even if its provider goes away too, or when another job takes the rest over.
+func (s *Store) EndImageRebuildTx(ctx context.Context, id string) error {
+	tx, err := s.db.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE durable_job SET state='succeeded',owner=NULL,lease_until=NULL,finished_at=clock_timestamp(),last_error='ended'
+ WHERE id=$1 AND kind=$2 AND state IN ('pending','running')`, id, ImageRebuild)
+	return err
+}
+
+// WakeImageRebuild shortens a retry delay without taking a running job's lease.
+func (s *Store) WakeImageRebuild(ctx context.Context, id string) error {
+	_, err := s.db.Pool.Exec(ctx, `UPDATE durable_job SET next_at=clock_timestamp() WHERE id=$1 AND kind=$2 AND state='pending'`, id, ImageRebuild)
+	return err
 }
 
 // Get reads one job. Inside the caller's WithTx it reads on that transaction: a second pool connection taken

@@ -71,6 +71,7 @@ type Service struct {
 	serviceID     string
 	finalizeGrace time.Duration
 	textOrder     textOrderCheck
+	rebuilds      *ImageRebuilds
 }
 
 // New builds a live Service from the provider config.
@@ -224,6 +225,11 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 		return nil, err
 	}
 	if spec.Engine == EnginePostgreSQL && spec.RestoreFrom != nil {
+		_, release, err := s.imageChange(ctx, spec.RestoreFrom.SourceID)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
 		base, maxConnections, err := s.restoreSourceSettings(ctx, *spec.RestoreFrom)
 		if err != nil {
 			return nil, err
@@ -514,6 +520,9 @@ func (s *Service) DeleteDatabase(ctx context.Context, projectID, dbID string) er
 		}
 		s.endSync(ctx, app, dbID)
 		s.deleteEngineObject(ctx, app, NamespaceFor(projectID), dbID)
+	}
+	if app == nil || digStr(appValues(app), "engine") == EnginePostgreSQL {
+		return s.endRebuild(ctx, projectID, dbID)
 	}
 	return nil
 }

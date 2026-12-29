@@ -165,6 +165,12 @@ func (h *Handler) dbaasDelete(ctx context.Context, es *externalservice.ExternalS
 	return h.cloud.DeleteAndArchive(ctx, cr, time.Now().UTC())
 }
 
+func indexName(fields map[string]any) (dbaas.IndexName, bool) {
+	database, _ := fields["database"].(string)
+	name, _ := fields["name"].(string)
+	return dbaas.IndexName{Database: database, Name: name}, len(fields) == 2 && database != "" && name != ""
+}
+
 // dbaasAction serves the per-database actions; reports whether it handled the request
 // (kamajiAction precedent). Engine-gated via dbaas.Capabilities — the engine is read off the
 // LIVE values, never the cache. Actions:
@@ -177,8 +183,10 @@ func (h *Handler) dbaasDelete(ctx context.Context, es *externalservice.ExternalS
 //     the location's placement (dbaas.Service.SetInstances)
 //   - UPGRADE {version}        → engine version bump (catalog-gated, upward-only vs LIVE
 //     values); the operator rolls the pods, the LB ingress IP never changes
-//   - UPDATE_SYSTEM_IMAGE {}   → postgresql only: the image on a newer Debian release, same major, after a look into
-//     every logical database (dbaas/systemimage.go)
+//   - UPDATE_SYSTEM_IMAGE {rebuildIndexes?}   → postgresql only: the image on a newer Debian release, same major, after a look into
+//     every logical database (dbaas/systemimage.go); the index lists come back from the 409 of the first call
+//   - GET_INDEX_DEFINITIONS / RETRY_INDEX_REBUILD / LEAVE_INDEX_OUT {database,name} → the indexes that update could not
+//     create again
 //   - RESTART {}               → stamps values.restartedAt; the chart maps it per engine
 //   - REBUILD_INSTANCE {instance} → postgresql/ferretdb: builds one instance that cannot follow its primary again
 //     (dbaas.Service.RebuildInstance, which refuses every other instance with 409)
@@ -255,6 +263,32 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 			h.fail(w, httpx.BadRequest("this location has no backup object store configured"))
 			return true
 		}
+	case "GET_INDEX_DEFINITIONS", "RETRY_INDEX_REBUILD", "LEAVE_INDEX_OUT":
+		if !known["UPDATE_SYSTEM_IMAGE"] {
+			h.fail(w, httpx.BadRequest("This engine has no system image update"))
+			return true
+		}
+		var indexes []map[string]string
+		var err error
+		switch action {
+		case "GET_INDEX_DEFINITIONS":
+			indexes, err = ds.MissingIndexes(r.Context(), proj.ID, cr.ExternalID)
+		case "RETRY_INDEX_REBUILD":
+			err = ds.RetryIndexes(r.Context(), proj.ID, cr.ExternalID)
+		case "LEAVE_INDEX_OUT":
+			name, ok := indexName(data)
+			if !ok {
+				h.fail(w, httpx.BadRequest("LEAVE_INDEX_OUT needs only database and name"))
+				return true
+			}
+			err = ds.LeaveIndexOut(r.Context(), proj.ID, cr.ExternalID, name)
+		}
+		if err != nil {
+			h.fail(w, err)
+			return true
+		}
+		httpx.OK(w, map[string]any{"result": indexes})
+		return true
 	case "RESET_USER_PASSWORD":
 		// Rotating a customer-created user's password is part of the same mechanism as
 		// declaring that user, so it rides MANAGE_ACCESS rather than owning a capability key.
@@ -381,7 +415,24 @@ func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Proj
 		return true
 
 	case "UPDATE_SYSTEM_IMAGE":
-		if err := ds.UpdateSystemImage(r.Context(), proj.ID, cr.ExternalID); err != nil {
+		var approved []dbaas.IndexName
+		if raw, present := data["rebuildIndexes"]; present {
+			list, ok := raw.([]any)
+			if !ok || len(list) == 0 {
+				h.fail(w, httpx.BadRequest("rebuildIndexes must list the indexes to rebuild"))
+				return true
+			}
+			for _, item := range list {
+				fields, _ := item.(map[string]any)
+				name, ok := indexName(fields)
+				if !ok {
+					h.fail(w, httpx.BadRequest("Each index needs only database and name"))
+					return true
+				}
+				approved = append(approved, name)
+			}
+		}
+		if err := ds.UpdateSystemImage(r.Context(), proj.ID, cr.ExternalID, approved...); err != nil {
 			h.fail(w, err)
 			return true
 		}

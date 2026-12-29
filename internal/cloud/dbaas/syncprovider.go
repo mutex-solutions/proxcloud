@@ -102,6 +102,11 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 			d := data["database"].(map[string]any)
 			d["system_image_updating"], d["notice"] = true, systemImageUpdating
 		}
+		if engine == EnginePostgreSQL && s.rebuilds != nil {
+			if err := s.rebuildStatus(ctx, app, data["database"].(map[string]any)); err != nil {
+				return nil, err
+			}
+		}
 		// From the live Cluster: how long a planned restart waits for open connections (a platform upgrade sets it without
 		// a new chart; absent, the console says 180), and how many instances are ready beside `replicas`, the ones asked
 		// for. Best effort, once per project: absent means not known.

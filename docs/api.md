@@ -2007,9 +2007,42 @@ If a run changes the backup settings while `PUT /api/v1/admin/service/{id}` save
 edit keeps the run's settings. A conflicting backup edit returns `409`. Read the provider again before saving.
 
 From v0.18.0 `{"action": "UPDATE_SYSTEM_IMAGE"}` moves a PostgreSQL database made on Debian 11 to the image on Debian 13, same
-major version, in place. It takes no `data` and answers `{"result": "UPDATING"}`. It first looks into every logical database,
+major version, in place. Start with empty `data`. A successful request answers `{"result": "UPDATING"}`. It first looks into every logical database,
 which can take 30 seconds. The row has `database.system_image_update: true` while the action is for this database, and
 `database.system_image_updating: true` until no instance runs the old image and the primary runs the new one. Another engine answers `400`.
+
+If only ordinary indexes need rebuilding, the first call returns `409` with `errors.details.reason: "indexes_need_rebuild"`.
+`errors.details.indexes` lists `database` (logical database), `name` and `table` (schema-qualified), `size` (bytes) and `reason`.
+With any blocker, the reason is `system_image_blocked`: the message names the blockers, and `indexes` lists the indexes
+that could be rebuilt separately. No confirmation can override a blocker. An index whose predicate or expression fails when
+ProxCloud tries it is a blocker, with the reason.
+
+After approval, send **all and only** the returned `database` and `name` pairs, without changing quoting. For example:
+
+```json
+{"action":"UPDATE_SYSTEM_IMAGE","data":{"rebuildIndexes":[{"database":"app","name":"public.threads_search"}]}}
+```
+
+Malformed lists return `400`. A changed set, even an empty one, returns `409` with the new list. On acceptance a durable
+job saves the definitions, drops the indexes, checks again, changes the image, and creates the indexes on the image that runs then.
+While it works on the image (30 minutes at most after the change), `UPGRADE`, another image update and a restore from this
+database return `409`. A missing index holds none of them. Deleting the database ends the job.
+
+The row then has these fields, each only while it applies:
+
+- `database.index_rebuild: true` while the job creates indexes, or waits for an image that is late.
+- `database.system_image_error`: why the update stopped, or that the new image does not run on every instance yet.
+- `database.missing_indexes`: the indexes that are not there (`database`, `name`, `reason`, `ended`). With `ended: false` the job
+  tries again with increasing delays. With `ended: true` it cannot: the table, the column or the logical database is gone, or
+  something else has the name.
+
+Three actions go with them, under the same project management permission. Each answers `409` when no index is missing.
+
+- `GET_INDEX_DEFINITIONS` with empty `data` returns `database`, `name` and `definition` of each missing index in `result`.
+- `RETRY_INDEX_REBUILD` with empty `data` has the job try now.
+- `LEAVE_INDEX_OUT` with `database` and `name` in `data` gives an index up. The row no longer names it, and its definition is
+  no longer returned.
+
 Every `409` has changed nothing
 ([what is checked, and what to do](managed-postgresql-version-baseline.md#update-in-place-the-owner)):
 

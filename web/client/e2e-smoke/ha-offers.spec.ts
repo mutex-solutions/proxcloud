@@ -11,7 +11,7 @@ const at = { serviceId: "svc", region: "r1" }
 type Sent = { action: string; data: unknown }
 
 // serve answers the console's calls for one resource and one service; answer decides each action.
-async function serve(page: Page, service: object, row: { type: string; data: object }, answer: (sent: Sent) => { status?: number; message?: string; warning?: string } = () => ({})) {
+async function serve(page: Page, service: object, row: { type: string; data: object }, answer: (sent: Sent) => { status?: number; message?: string; warning?: string; details?: unknown; result?: unknown } = () => ({})) {
   const sent: Sent[] = [], priced: unknown[] = []
   const pricing: { answer: "rated" | "no price" | "unratable" | "failed" | Promise<void> } = { answer: "rated" }
   await page.addInitScript(([key, user]) => { sessionStorage.setItem(key, user) }, [
@@ -22,7 +22,7 @@ async function serve(page: Page, service: object, row: { type: string; data: obj
   await page.route(`${API}/**`, async (route) => {
     const request = route.request(), path = request.url().slice(API.length)
     const ok = (data: unknown) => route.fulfill({ headers: CORS, json: { data } })
-    const refuse = (status: number, message: string) => route.fulfill({ status, headers: CORS, json: { errors: { code: status, message } } })
+    const refuse = (status: number, message: string, details?: unknown) => route.fulfill({ status, headers: CORS, json: { errors: { code: status, message, details } } })
     const resource = { id: "x1", ...at, projectId: "p1", externalId: "pc-x-1", ...row }
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: CORS })
     if (path === "/user") return ok({ id: "u-1", sub: "u-1", email: "pat@example.com" })
@@ -47,10 +47,10 @@ async function serve(page: Page, service: object, row: { type: string; data: obj
     }
     if (path === "/project/p1/cloud/x1/action") {
       const body = request.postDataJSON() as Sent
-      if (!["SET_HA", "SCALE_REPLICAS", "UPGRADE", "UPDATE_SYSTEM_IMAGE", "REBUILD_INSTANCE", "SET_AUTOSCALE", "RESIZE_STORAGE"].includes(body.action)) return ok({ result: null })
+      if (!["SET_HA", "SCALE_REPLICAS", "UPGRADE", "UPDATE_SYSTEM_IMAGE", "GET_INDEX_DEFINITIONS", "RETRY_INDEX_REBUILD", "LEAVE_INDEX_OUT", "REBUILD_INSTANCE", "SET_AUTOSCALE", "RESIZE_STORAGE"].includes(body.action)) return ok({ result: null })
       sent.push(body)
-      const { status, message, warning } = answer(body)
-      return status ? refuse(status, message ?? "") : ok({ result: "UPDATING", warning })
+      const { status, message, warning, details, result } = answer(body)
+      return status ? refuse(status, message ?? "", details) : ok({ result: result ?? "UPDATING", warning })
     }
     return refuse(404, "not found")
   })
@@ -552,6 +552,58 @@ test("an old system image: the dialog says what stops, a refusal stays in it, an
   await expect(dialog).toContainText("Where the database then hands over to one of them, nobody could write for 10 and 18 seconds on two test sites")
   await expect(dialog).toContainText("Where it does not hand over yet, nobody can write until the primary is back")
   await expect(dialog).toContainText("A restore to a time before the update opens on the old image")
+})
+
+test("system image rebuild requires the exact latest index list, then offers recovery", async ({ page }) => {
+  const [service, row] = grown({ notice: "Older image", system_image_update: true })
+  const first = { database: "app", name: "public.search", table: "public.posts", size: 8192 }
+  const second = { ...first, database: "other" }
+  let checks = 0
+  const { sent } = await serve(page, service, row, ({ action }) => {
+    if (action === "GET_INDEX_DEFINITIONS") return { result: [{ ...first, definition: "CREATE INDEX search ON public.posts (word)" }] }
+    if (action === "RETRY_INDEX_REBUILD") return {}
+    if (action === "LEAVE_INDEX_OUT") {
+      Object.assign(row.data.database, { missing_indexes: (row.data.database as { missing_indexes: object[] }).missing_indexes.slice(1) })
+      return {}
+    }
+    if (++checks === 1) return { status: 409, message: "Unique index blocks the change", details: { reason: "system_image_blocked", indexes: [first] } }
+    if (checks <= 3) return { status: 409, message: "Confirm rebuild", details: { reason: "indexes_need_rebuild", indexes: checks === 2 ? [first] : [first, second] } }
+    Object.assign(row.data.database, { system_image_update: false, system_image_updating: true, missing_indexes: [{ ...first, reason: "the disk is full", ended: false }, { ...second, reason: "a column it uses is gone", ended: true }] })
+    return {}
+  })
+  await page.goto("/p/p1/databases/x1")
+  await page.getByRole("button", { name: "Update system image" }).click()
+  const dialog = page.getByRole("dialog", { name: "Update system image" })
+  const check = dialog.getByRole("button", { name: "Check and update" })
+  const tick = dialog.getByRole("checkbox", { name: /Rebuild these indexes/ })
+  const submit = dialog.getByRole("button", { name: "Update and rebuild" })
+  await check.click()
+  await expect(dialog).toContainText("Unique index blocks")
+  await expect(dialog).toContainText("app.public.search on public.posts")
+  await expect(tick).toHaveCount(0)
+  await check.click()
+  await expect(submit).toBeDisabled()
+  await tick.check()
+  await submit.click()
+  await expect(dialog).toContainText("other.public.search")
+  await expect(tick).not.toBeChecked()
+  await expect(submit).toBeDisabled()
+  await tick.check()
+  await submit.click()
+  await expect(dialog).toHaveCount(0)
+  expect(sent[3]).toEqual({ action: "UPDATE_SYSTEM_IMAGE", data: { rebuildIndexes: [{ database: "app", name: first.name }, { database: "other", name: second.name }] } })
+  await page.reload()
+  await expect(page.getByText("Index app.public.search is missing: the disk is full")).toBeVisible()
+  await page.getByRole("button", { name: "Show definitions" }).click()
+  await expect(page.getByText("CREATE INDEX search ON public.posts (word)")).toBeVisible()
+  await page.getByRole("button", { name: "Create again" }).click()
+  await expect.poll(() => sent.at(-1)?.action).toBe("RETRY_INDEX_REBUILD")
+  // One that cannot come back is not tried again, only put away.
+  await expect(page.getByText("Index other.public.search was not rebuilt: a column it uses is gone")).toBeVisible()
+  await page.getByRole("button", { name: "Leave out app.public.search" }).click()
+  await expect(page.getByText("Index app.public.search is missing")).toHaveCount(0)
+  expect(sent.at(-1)).toEqual({ action: "LEAVE_INDEX_OUT", data: { database: "app", name: first.name } })
+  await expect(page.getByRole("button", { name: "Create again" })).toHaveCount(0)
 })
 
 // What the drills of the engines showed (docs/managed-dbaas.md, "What was tried of the other engines"): the page, the

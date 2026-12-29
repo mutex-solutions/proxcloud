@@ -123,12 +123,44 @@ same address. PostgreSQL 14 has no newer image, so it is not offered there.
    columns, row filters of publications, and the types of all these may use only what is
    [proven](#what-passes-and-what-is-refused) not to depend on the operating system. A `TimeZone` setting of a database or a
    role must be an offset or a name that both images know, and no other session may be building an index at that moment.
-2. **Something else found: nothing is changed**, and the answer (`409`) names up to 20 objects, each with the reason.
-   Drop the indexes, constraints and generated columns, update, and create them again when the page no longer says that the
+2. **Something else found: nothing is changed yet.** The dialog lists the objects that block the update (up to 20, with
+   reasons) separately from indexes ProxCloud can rebuild. A single blocker stops the whole update. For the blockers,
+   drop the indexes, constraints and generated columns, update, and create them again when the page no longer says that the
    update runs. Stop the application's writes while a unique index or a constraint is missing: PostgreSQL refuses to create
    it again over duplicates. Take a table with a row filter out of its publication and run `ALTER SUBSCRIPTION … REFRESH PUBLICATION`
    at each subscriber; after the update empty the table there, put it back and refresh again, which copies it. A partitioned
    table, a type that a column uses, and a logical database with a collation of its own must be [copied](#copy-into-a-new-database). An operator who can stop the application can also [reindex](#update-in-place-with-a-reindex-the-operator).
+
+   **Only rebuildable indexes left?** Check **Rebuild these indexes for me** and press **Update and rebuild**. Review the
+   database, index, table and size of each entry. If the list changes you must confirm again. Only a valid, ready, ordinary
+   index in the default tablespace owned by the connection role qualifies. It cannot be unique, clustered, a replica identity,
+   part of a constraint, on a partition or partitioned table, owned by an extension, needed by another object, or built with an
+   operator class of your own.
+
+   ProxCloud first tries the predicate and the expressions of each index on up to 100 rows, with an empty `search_path`, as
+   it will create them. One that fails is a blocker with the reason, and nothing is dropped. The usual cause is a function that calls
+   another without its schema: write `public.clean(…)`, or give the function a `SET search_path`. An empty table has no rows to
+   try, so there only the body of an SQL function is checked.
+
+   ProxCloud saves the definitions, storage options, column statistics targets and comments, and drops the indexes concurrently.
+   It then checks every logical database again and changes the image only if nothing remains. **An index counts as rebuilt only when
+   ProxCloud itself built it on the image that runs.** One that your application made again before the restart is dropped and
+   built once more. After the last index of a table ProxCloud runs `ANALYZE` on it. No maintenance window is imposed on top of
+   the normal restart. Searches may be slower while indexes are missing.
+
+   **When the check stops the update or the operator takes the change back,** the indexes are created on the old image, and that is the end.
+   **When the new image does not run on every instance after 30 minutes,** they are created on the image that runs, so that searches
+   work, and once more when the new one does. In that case searches through these indexes can miss rows from the start of
+   the new image until ProxCloud has seen it and dropped them, normally within half a minute. The page says that the new image is late.
+
+   A major upgrade, another image update and a restore from this database wait (`409`) while ProxCloud works on the image, not
+   for a missing index. Keep schema changes on hold until then. Deleting the database ends the job.
+
+   You can close the page. After a restart the job resumes from its saved steps. If a build fails, the page names the missing
+   index and the reason, and the others are built. Fix the cause, for example by growing storage, then use **Create again** or wait for the
+   automatic retries. **Show definitions** lets you copy the SQL, and **Leave it out** gives the index up. An index that cannot come
+   back, because its table, column or logical database is gone or something else has its name, is shown as not rebuilt. When an
+   index with that name is there from before the update, run `REINDEX INDEX CONCURRENTLY` on it: it can have the order of the old image.
 3. **Nothing found: one change of the database's Application** (`postgresql.osBase`), and the provider's chart in the same change
    when it is newer. CloudNativePG restarts the database on the new image: one instance is away until it runs, with several the
    replicas go first. From chart 0.6.2 one of them then takes over; before, the primary restarts in place, and its machine
@@ -176,6 +208,7 @@ the update, or give another time without an error.
 
 **A restore without a time soon after the update** replays the archive to its end, which can lie some minutes back. When
 that is before the drop of an index in step 2, the copy has the index on Debian 13: drop it there and create it again.
+A restore to a point between a drop and a rebuild can lack that index. Recreate it on the copy.
 
 **When the new image cannot be pulled**, a database of one instance is away and one of several keeps its old primary. The
 page goes on saying that the update runs. Make the image available and the update goes on by itself. **While no instance has
@@ -194,7 +227,8 @@ kubectl -n argocd patch application <database id> --type json \
 #### What passes and what is refused
 
 The look has lists of what is proven, not of what is known to break, because a miss gives wrong answers without an error. The
-price is that harmless things are refused too, among them every function of your own.
+price is that harmless things are flagged too, among them every function of your own. The right column cannot be carried
+across unchanged. When the only use is in an eligible index, the dialog offers to rebuild that index instead.
 
 | Passes | Refused, with the reason in the answer |
 |---|---|
