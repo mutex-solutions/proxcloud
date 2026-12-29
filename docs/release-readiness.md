@@ -1,6 +1,7 @@
 # Current support boundaries and first-release readiness
 
-The stable pins target `v0.19.1` on `release/v0.19`; verify publication before pulling it. `main` is at `0.20.0-dev`.
+The current stable release is `v0.19.1` (tag 2026-12-29, `9ca37b2db` on `release/v0.19`). The branch keeps its BOM and
+carries `0.19.2-dev` with the same pins. `main` is at `0.20.0-dev`.
 The previous stable release, `v0.19.0` (`8572dc073`), had the same product code as `v0.19.0-rc.2` (`68c97cf8d`).
 The `v0.18` branch ended with the `v0.19.0` tag. Read the [v0.18.1 upgrade notes](releases/v0.18.1.md#upgrade)
 before installing again after a Remove: earlier charges can still run.
@@ -28,8 +29,8 @@ commit.
 
 - Source on `main`, public development container images on GHCR, the
   `v0.4.0-rc.1`, `v0.7.0-rc.1`, `v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2`, `v0.14.0-rc.1`, `v0.14.1-rc.1`, `v0.15.0-rc.1`, `v0.15.0-rc.2`, `v0.15.2-rc.1`, `v0.15.3-rc.1`, `v0.16.0-rc.1`, `v0.17.0-rc.1`, `v0.18.0-rc.1`, `v0.19.0-rc.1`, `v0.19.0-rc.2` prereleases and the stable releases `v0.4.0`, `v0.5.0`, `v0.5.1`, `v0.5.2`,
-  `v0.6.0`, `v0.7.0`, `v0.8.0`, `v0.8.1`, `v0.8.2`, `v0.9.0`, `v0.9.1`, `v0.10.0`, `v0.10.1`, `v0.10.2`, `v0.11.0`, `v0.11.1`, `v0.12.0`, `v0.13.0`, `v0.14.0`, `v0.14.1`, `v0.14.2`, `v0.14.3`, `v0.15.0`, `v0.15.1`, `v0.15.2`, `v0.15.3`, `v0.16.0`, `v0.16.1`, `v0.17.0`, `v0.17.1`, `v0.18.0`, `v0.18.1` and `v0.19.0` (images and app charts of the same versions). The
-  app chart `0.19.1`, appVersion and installer BOM `v0.19.1`, Compose default `v0.19.1` and platform BOM `0.19.1` name the patch release pins.
+  `v0.6.0`, `v0.7.0`, `v0.8.0`, `v0.8.1`, `v0.8.2`, `v0.9.0`, `v0.9.1`, `v0.10.0`, `v0.10.1`, `v0.10.2`, `v0.11.0`, `v0.11.1`, `v0.12.0`, `v0.13.0`, `v0.14.0`, `v0.14.1`, `v0.14.2`, `v0.14.3`, `v0.15.0`, `v0.15.1`, `v0.15.2`, `v0.15.3`, `v0.16.0`, `v0.16.1`, `v0.17.0`, `v0.17.1`, `v0.18.0`, `v0.18.1`, `v0.19.0` and `v0.19.1` (images and app charts of the same versions). The
+  app chart `0.19.1`, appVersion and installer BOM `v0.19.1`, Compose default `v0.19.1` and platform BOM `0.19.1` at the tag name the current stable release.
   Verify they are pullable before using `images.build: false`; a source pin is not proof that a registry artifact exists.
 - The installer defaults to `images.build: true`, building the API and two
   consoles plus app chart from the checkout. A source/local-registry installation
@@ -599,7 +600,7 @@ The owner decided on 2026-11-12 to release `v0.4.0` as stable, and on 2026-11-13
 that the next release is the stable `v0.5.0`, each with a narrowly scoped core and
 explicitly held features; neither need claim every managed service. Those decisions
 are not evidence of publication or installation. The releases `v0.5.1`, `v0.5.2` and `v0.6.0` (2026-11-14),
-`v0.7.0` (2026-11-15), `v0.8.0` (2026-11-17), `v0.8.1` and `v0.8.2` (2026-11-18), `v0.9.0` and `v0.9.1` (2026-11-19), `v0.10.0` (2026-11-20), `v0.10.1` and `v0.10.2` (2026-11-21), `v0.11.0` (2026-11-22), `v0.11.1` (2026-11-26), `v0.12.0` (2026-11-29), `v0.13.0` (2026-12-03), `v0.14.0` (2026-12-04), `v0.14.1` (2026-12-06), `v0.14.2` (2026-12-07), `v0.14.3` (2026-12-10), `v0.15.0` (2026-12-12), `v0.15.1` (2026-12-15), `v0.15.2` (2026-12-16), `v0.15.3` (2026-12-18), `v0.16.0` (2026-12-22), `v0.16.1` (2026-12-22), `v0.17.0` (2026-12-24), `v0.17.1` (2026-12-24), `v0.18.0` and `v0.18.1` (2026-12-27) and `v0.19.0` (2026-12-29) follow the same gate. The `v0.19.1` patch uses it too. For every release:
+`v0.7.0` (2026-11-15), `v0.8.0` (2026-11-17), `v0.8.1` and `v0.8.2` (2026-11-18), `v0.9.0` and `v0.9.1` (2026-11-19), `v0.10.0` (2026-11-20), `v0.10.1` and `v0.10.2` (2026-11-21), `v0.11.0` (2026-11-22), `v0.11.1` (2026-11-26), `v0.12.0` (2026-11-29), `v0.13.0` (2026-12-03), `v0.14.0` (2026-12-04), `v0.14.1` (2026-12-06), `v0.14.2` (2026-12-07), `v0.14.3` (2026-12-10), `v0.15.0` (2026-12-12), `v0.15.1` (2026-12-15), `v0.15.2` (2026-12-16), `v0.15.3` (2026-12-18), `v0.16.0` (2026-12-22), `v0.16.1` (2026-12-22), `v0.17.0` (2026-12-24), `v0.17.1` (2026-12-24), `v0.18.0` and `v0.18.1` (2026-12-27) and `v0.19.0` and `v0.19.1` (2026-12-29) follow the same gate. For every release:
 
 1. Review the exact release commit for the release and its supported core surface
    and explicit experimental/held features. The version is not published until
