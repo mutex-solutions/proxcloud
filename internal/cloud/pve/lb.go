@@ -467,11 +467,23 @@ const haproxyKeepalive = `  option clitcpka
   srvtcpka-cnt 3
 `
 
-// LBConfigBefore is config as v0.17 and earlier rendered it, without the keepalive lines. A site without the services sync
+// lbClusterChecks makes the balancer of a Kubernetes cluster look at its workers every second. HAProxy takes a member
+// new to its config for healthy until a check of it fails, and a check waits for its connection as long as the interval,
+// 2 s at most: with a worker whose node port does not answer yet, connections went there for up to 4.4 s after the
+// reload, and now for up to 1.4 s (measured on 3.0 and 3.2). Three failures in a row, so that one slow answer takes
+// nobody out. HAProxy adds the line to the one above it, which stays for the image's boot mark. A pool with a figure of
+// its own writes all three itself and is as before.
+const lbClusterChecks = "  default-server inter 1s fall 3\n"
+
+// LBConfigsBefore is config as earlier releases rendered it: v0.18 and v0.19 without the line of the clusters' checks,
+// v0.17 and earlier also without the keepalive lines. A site without the services sync
 // runs its balancers on that until their next change, and what such an appliance serves is the same for its clients:
 // what asks whether a certificate is in service there takes either. A release that changes the config of every balancer
 // again has to say here how it was before.
-func LBConfigBefore(config string) string { return strings.Replace(config, haproxyKeepalive, "", 1) }
+func LBConfigsBefore(config string) []string {
+	v019 := strings.Replace(config, lbClusterChecks, "", 1)
+	return []string{v019, strings.Replace(v019, haproxyKeepalive, "", 1)}
+}
 
 // lbBackends names each pool's backend. A reload carries a member's state over by the names of its backend and of
 // the member, so a backend's name must not move when another pool comes or goes (it was the pool's place, p0, p1,
@@ -512,11 +524,13 @@ func RenderHAProxy(s LBSpec) string { return RenderHAProxyOn(s, nil) }
 // pair does: the standby binds addresses it does not hold (ip_nonlocal_bind), so a switch needs no reload. It works
 // from a stored row, so it trusts nothing a validation would have caught: a value off the lists or an unparsable
 // address is left out.
-func RenderHAProxyOn(s LBSpec, vips []string) string { return renderHAProxy(s, vips, "60s") }
+func RenderHAProxyOn(s LBSpec, vips []string) string { return renderHAProxy(s, vips, "60s", "") }
 
 // RenderClusterHAProxy renders the config of a Kubernetes cluster's balancer: each listener binds its Service's own
 // address, and connections may stay idle for an hour.
-func RenderClusterHAProxy(s LBSpec, vips []string) string { return renderHAProxy(s, vips, "1h") }
+func RenderClusterHAProxy(s LBSpec, vips []string) string {
+	return renderHAProxy(s, vips, "1h", lbClusterChecks)
+}
 
 // lbBackendMode is the HAProxy mode of a pool's backend. A protocol off the list (a stored row no validation saw)
 // is plain TCP.
@@ -548,7 +562,7 @@ func lbFrontendMode(l LBListener, p LBPool) (mode string, ok bool) {
 // renderHAProxy writes one frontend per listener, named by its port and never by its pool, that ends in its
 // default_backend: what chooses another pool later (a rule of a layer 7 listener) goes above that line and moves
 // nothing. A field at its default writes no line, so a config from before the field keeps its bytes.
-func renderHAProxy(s LBSpec, vips []string, idle string) string {
+func renderHAProxy(s LBSpec, vips []string, idle, checks string) string {
 	var binds []string
 	for _, v := range vips {
 		if a, err := netip.ParseAddr(v); err == nil && a.Is4() {
@@ -565,6 +579,7 @@ func renderHAProxy(s LBSpec, vips []string, idle string) string {
 	}
 	b.WriteString(global)
 	fmt.Fprintf(&b, haproxyTimeouts, idle)
+	b.WriteString(checks)
 	idx := map[string]int{}
 	for i, p := range s.Pools {
 		idx[p.Name] = i

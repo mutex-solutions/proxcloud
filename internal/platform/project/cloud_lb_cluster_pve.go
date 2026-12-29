@@ -1086,9 +1086,10 @@ func (h *Handler) lbClusterDesired(ctx context.Context, es *externalservice.Exte
 	// overwriting the old listeners, recover only files this appliance confirmed.
 	if len(project) != 0 && len(lb.Cluster.ProjectCerts) == 0 && lb.HasTLS() {
 		old := lbRender(lb)
+		known := append([]string{old}, pve.LBConfigsBefore(old)...)
 		for i := range lb.Appliances {
 			a := &lb.Appliances[i]
-			if a.TLSBindings == nil && (a.HAProxyHash == lbHash(old) || a.HAProxyHash == lbHash(pve.LBConfigBefore(old))) {
+			if a.TLSBindings == nil && slices.ContainsFunc(known, func(c string) bool { return a.HAProxyHash == lbHash(c) }) {
 				_, a.TLSBindings = lbClusterBindings(lb, a, old)
 			}
 		}
