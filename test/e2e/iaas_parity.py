@@ -76,11 +76,11 @@ def fault(row):
 
 
 def settle(row):
-    """The row once its server is built or its build failed: a server create answers 202 with the row in BUILD."""
+    """The row once its server is built or rebuilt, or that failed: a create answers with the row in BUILD, a rebuild in REBUILD."""
     end = time.time() + BUILD_TIMEOUT
-    while server_status(row) == "BUILD":
+    while server_status(row) in ("BUILD", "REBUILD"):
         if time.time() > end:
-            raise SystemExit(f"server {row['id']} still BUILD after {BUILD_TIMEOUT} s")
+            raise SystemExit(f"server {row['id']} still {server_status(row)} after {BUILD_TIMEOUT} s")
         time.sleep(POLL)
         status, cur = call("GET", f"/project/{PID}/cloud/{row['id']}")
         if status == 200:
@@ -217,6 +217,7 @@ def run():
     _, before = call("GET", f"/project/{PID}/cloud/{a['id']}")
     st, res = action(a["id"], "REBUILD", imageId=IMAGE2)
     check("rebuild", st == 200, (st, res))
+    settle({"id": a["id"], "data": {"server": {"status": "REBUILD"}}})
     _, after = call("GET", f"/project/{PID}/cloud/{a['id']}")
     check("same server, new image", after["externalId"] == before["externalId"] and after["data"]["server"]["image"]["id"] == IMAGE2, after["data"]["server"].get("image"))
     if SSH:
