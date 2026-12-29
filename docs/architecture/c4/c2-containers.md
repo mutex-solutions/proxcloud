@@ -12,7 +12,6 @@ Status legend and maintenance rule: [README.md](README.md).
 ```mermaid
 flowchart TB
   classDef impl fill:#e6f4ea,stroke:#1e7e34,color:#0b3d1a
-  classDef planned fill:#f2f2f2,stroke:#8a8a8a,stroke-dasharray:5 5,color:#555555
 
   browser["Browsers, MCP clients, SigV4 callers"]:::impl
 
@@ -32,7 +31,7 @@ flowchart TB
   end
 
   pve["Proxmox VE API :8006"]:::impl
-  s3off["Off-site S3 backups"]:::planned
+  s3off["Operator-provided S3 backup store"]:::impl
 
   browser --> gw
   gw --> webc
@@ -49,7 +48,7 @@ flowchart TB
   api -->|"API token"| pve
   api -->|"CSI gateway token of csi@pve, made by the API"| pve
   capi -.->|"services cluster VMs"| pve
-  pg -.->|"WAL archive"| s3off
+  pg -.->|"CNPG Barman Cloud: base backups and WAL, opt-in"| s3off
 ```
 
 ArgoCD is not deployed by the ProxCloud chart. The managed Kubernetes and DBaaS
@@ -61,6 +60,9 @@ management cluster, the services cluster, as VMs through Cluster API.
 The API and durable workers always use the **writable primary** (`-rw` for CNPG).
 The optional reader is for history/metrics only; empty means primary fallback,
 configured failure means 503 for those reads. It is never a queue/finance endpoint.
+An opt-in Barman Cloud sidecar handles physical backups and WAL, not the API.
+[Restore into a separate cluster](../../portal-database-backup.md#restore-into-a-separate-cluster)
+and check the data with SQL only: an API pod would start its workers on the copy.
 Mail keeps its existing SMTP path until the separate durable outbox is wired.
 Existing deployments follow the [drain/reconcile and retain runbook](../../postgres-jobs-migration.md):
 Helm needs a prior stored retained manifest, Argo needs live `Prune=false,Delete=false`;

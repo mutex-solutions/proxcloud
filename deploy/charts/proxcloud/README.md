@@ -260,6 +260,10 @@ builds into its Secret or takes whole from `api.existingSecret` /
 `externalPostgresql.existingSecret`. `cnpg.keycloak` adds a role and database
 for the bundled Keycloak.
 
+**Optional backups**: `cnpg.backup.enabled` adds S3 base backups and WAL archiving
+with the platform's pinned Barman Cloud plugin. Supply an existing credentials
+Secret, not S3 credentials in values. See the [backup and restore runbook](../../../docs/portal-database-backup.md).
+
 **Optional reader**: `PROXCLOUD_DB_READ_URL` serves history/metrics reads only.
 Missing/empty means primary fallback; a configured reader failure returns 503 for
 those reads. `cnpg.statusReadReplica` explicitly opts into `-ro` generation, never
