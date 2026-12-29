@@ -4602,10 +4602,10 @@ restart in wave 2 as above. In either case, where object storage runs, wave 3 re
 New requests can fail for some seconds (1.8 to 17 seconds in earlier upgrades). The old pod has 295 seconds to finish its
 uploads and downloads after it stops taking new connections. The client must repeat any transfer still open then.
 
-**To 0.19.0 from either candidate, or to 0.19.0-rc.2 from 0.19.0-rc.1.** Upgrading the portal alone leaves the platform on its own charts.
+**To 0.19.1 from 0.19.0 or either candidate, to 0.19.0 from either candidate, or to 0.19.0-rc.2 from 0.19.0-rc.1.** Upgrading the portal alone leaves the platform on its own charts.
 With unchanged settings the platform upgrade changes only the release record. No platform service restarts.
 
-**To 0.19.0 or either candidate from 0.17.x or 0.18.x.** These three chart changes apply only where the service runs:
+**To 0.19.0, 0.19.1 or either candidate from 0.17.x or 0.18.x.** These three chart changes apply only where the service runs:
 
 - **Object storage:** gateway 0.5.1 replaces both gateway pods one at a time, even from 0.18.1. New requests can fail
   for a few seconds. A pod has 295 seconds to finish open transfers. Retry any that are cut. From 0.17.x both stores
@@ -5394,8 +5394,11 @@ by either candidate or upgraded to it can still apply settings with their own pi
 functions require `shared`.
 
 After the `v0.19.0` tag, `release/v0.19` keeps its BOM. A platform installed by `v0.19.0` or upgraded to it can
-still apply settings with its own pins. The branch moves to `0.19.1-dev` with the same pins. A release with those
-pins changes only the release record from `0.19.0`. The development BOM itself is not an upgrade target.
+still apply settings with its own pins. The branch moved to `0.19.1-dev` with the same pins.
+
+`v0.19.1` keeps those pins: with unchanged settings, upgrading from `0.19.0` changes only the release record.
+[Upgrade the portal first](releases/v0.19.1.md#upgrade), then confirm an installation upgrade with
+`upgrade <name> to 0.19.1`. The development BOM itself is not an upgrade target.
 
 "Moves" means that the Application's target is the new chart version and ArgoCD has compared the
 cluster with it. ArgoCD starts a sync only for an Application that is out of sync, and a hook is

@@ -1,12 +1,11 @@
 # Current support boundaries and first-release readiness
 
-Status snapshot: **2026-12-29**. The current stable release is `v0.19.0` (`8572dc073` on `release/v0.19`).
-Its product code is unchanged from `v0.19.0-rc.2`, tagged at `68c97cf8d`. The branch keeps the release BOM and
-carries `0.19.1-dev` with the same pins. `main` is at `0.20.0-dev`.
-The previous stable release is `v0.18.1` (`cf407cadb` on `release/v0.18`). That branch ended with the `v0.19.0` tag.
-Read its [upgrade notes](releases/v0.18.1.md#upgrade) before installing again after a Remove:
+The stable pins target `v0.19.1` on `release/v0.19`; verify publication before pulling it. `main` is at `0.20.0-dev`.
+The previous stable release, `v0.19.0` (`8572dc073`), had the same product code as `v0.19.0-rc.2` (`68c97cf8d`).
+The `v0.18` branch ended with the `v0.19.0` tag. Read the [v0.18.1 upgrade notes](releases/v0.18.1.md#upgrade)
+before installing again after a Remove:
 earlier charges can still run.
-The `0.19.0` BOM pins services gateway 0.5.1, registry 0.2.0 and sandbox 0.3.0, as both candidates did. The published charts
+The `0.19.1` BOM keeps the `0.19.0` pins: services gateway 0.5.1, registry 0.2.0 and sandbox 0.3.0. The published charts
 were compared with the installed versions using Helm. That does not verify a [live upgrade](managed-services.md#what-stops-and-for-how-long).
 This is an evidence summary, not a release announcement or a production SLA.
 `v0.4.0-rc.1` (tag 2026-11-11) was published as a non-latest prerelease, `v0.4.0` (tag 2026-11-12)
@@ -31,13 +30,13 @@ commit.
 - Source on `main`, public development container images on GHCR, the
   `v0.4.0-rc.1`, `v0.7.0-rc.1`, `v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2`, `v0.14.0-rc.1`, `v0.14.1-rc.1`, `v0.15.0-rc.1`, `v0.15.0-rc.2`, `v0.15.2-rc.1`, `v0.15.3-rc.1`, `v0.16.0-rc.1`, `v0.17.0-rc.1`, `v0.18.0-rc.1`, `v0.19.0-rc.1`, `v0.19.0-rc.2` prereleases and the stable releases `v0.4.0`, `v0.5.0`, `v0.5.1`, `v0.5.2`,
   `v0.6.0`, `v0.7.0`, `v0.8.0`, `v0.8.1`, `v0.8.2`, `v0.9.0`, `v0.9.1`, `v0.10.0`, `v0.10.1`, `v0.10.2`, `v0.11.0`, `v0.11.1`, `v0.12.0`, `v0.13.0`, `v0.14.0`, `v0.14.1`, `v0.14.2`, `v0.14.3`, `v0.15.0`, `v0.15.1`, `v0.15.2`, `v0.15.3`, `v0.16.0`, `v0.16.1`, `v0.17.0`, `v0.17.1`, `v0.18.0`, `v0.18.1` and `v0.19.0` (images and app charts of the same versions). The
-  app chart `0.19.0`, appVersion and installer BOM `v0.19.0`, Compose default `v0.19.0` and platform BOM `0.19.0` at the tag name the current stable release.
+  app chart `0.19.1`, appVersion and installer BOM `v0.19.1`, Compose default `v0.19.1` and platform BOM `0.19.1` name the patch release pins.
   Verify they are pullable before using `images.build: false`; a source pin is not proof that a registry artifact exists.
 - The installer defaults to `images.build: true`, building the API and two
   consoles plus app chart from the checkout. A source/local-registry installation
   is a different path from pulling a released chart with `images.build: false`.
-- Five images have a CI publication path: API, customer console, admin console,
-  sandbox proxy and sandbox runtime. The local-image installer stage builds only
+- Six images have a CI publication path: API, customer console, admin console,
+  sandbox proxy, sandbox runtime and sandbox import. The local-image installer stage builds only
   the first three; sandbox images require separately available, compatible pins.
 - The installer minimum is **PVE 9.2**, with the documented network, firewall and
   storage prerequisites. Controlled OS-template canaries ran on a PVE 9.2 host;
@@ -557,6 +556,8 @@ When it was prepared, neither the final images nor the move from a candidate to 
 Not tested either: an upgrade from `0.16.x` or `0.18.0`, a real ESXi host, GPU node groups with physical cards,
 live DigitalOcean or deSEC accounts and volume growth on Kubernetes 1.37.
 
+`v0.19.1` is a patch of `v0.19.0` with identical platform component pins. See its [upgrade steps](releases/v0.19.1.md#upgrade).
+
 ## Intentional safety holds and operational defaults
 
 - **Managed sandbox saved lifecycle is held.** Pause, saved resume, paused
@@ -593,7 +594,7 @@ The owner decided on 2026-11-12 to release `v0.4.0` as stable, and on 2026-11-13
 that the next release is the stable `v0.5.0`, each with a narrowly scoped core and
 explicitly held features; neither need claim every managed service. Those decisions
 are not evidence of publication or installation. The releases `v0.5.1`, `v0.5.2` and `v0.6.0` (2026-11-14),
-`v0.7.0` (2026-11-15), `v0.8.0` (2026-11-17), `v0.8.1` and `v0.8.2` (2026-11-18), `v0.9.0` and `v0.9.1` (2026-11-19), `v0.10.0` (2026-11-20), `v0.10.1` and `v0.10.2` (2026-11-21), `v0.11.0` (2026-11-22), `v0.11.1` (2026-11-26), `v0.12.0` (2026-11-29), `v0.13.0` (2026-12-03), `v0.14.0` (2026-12-04), `v0.14.1` (2026-12-06), `v0.14.2` (2026-12-07), `v0.14.3` (2026-12-10), `v0.15.0` (2026-12-12), `v0.15.1` (2026-12-15), `v0.15.2` (2026-12-16), `v0.15.3` (2026-12-18), `v0.16.0` (2026-12-22), `v0.16.1` (2026-12-22), `v0.17.0` (2026-12-24), `v0.17.1` (2026-12-24), `v0.18.0` and `v0.18.1` (2026-12-27) and `v0.19.0` (2026-12-29) follow the same gate. For every release:
+`v0.7.0` (2026-11-15), `v0.8.0` (2026-11-17), `v0.8.1` and `v0.8.2` (2026-11-18), `v0.9.0` and `v0.9.1` (2026-11-19), `v0.10.0` (2026-11-20), `v0.10.1` and `v0.10.2` (2026-11-21), `v0.11.0` (2026-11-22), `v0.11.1` (2026-11-26), `v0.12.0` (2026-11-29), `v0.13.0` (2026-12-03), `v0.14.0` (2026-12-04), `v0.14.1` (2026-12-06), `v0.14.2` (2026-12-07), `v0.14.3` (2026-12-10), `v0.15.0` (2026-12-12), `v0.15.1` (2026-12-15), `v0.15.2` (2026-12-16), `v0.15.3` (2026-12-18), `v0.16.0` (2026-12-22), `v0.16.1` (2026-12-22), `v0.17.0` (2026-12-24), `v0.17.1` (2026-12-24), `v0.18.0` and `v0.18.1` (2026-12-27) and `v0.19.0` (2026-12-29) follow the same gate. The `v0.19.1` patch uses it too. For every release:
 
 1. Review the exact release commit for the release and its supported core surface
    and explicit experimental/held features. The version is not published until
@@ -612,11 +613,13 @@ are not evidence of publication or installation. The releases `v0.5.1`, `v0.5.2`
    next to the complete `CHANGELOG.md` section, joined from the change log fragments
    ([release notes](ci-release.md#release-notes),
    [change log fragments](ci-release.md#change-log-fragments)).
-4. Require successful tests for the exact release commit (`main`'s own runs of
-   `test.yml`, `docker.yml` and `security-scan.yml` on it: the tag step waits for
-   them, the merging steps do not), the `--release` run of `bom-verify.yml` on the
-   release pull request's head, and a newest nightly run of `test.yml` that is
-   green or named by a triage verdict (the tag's workflows refuse otherwise:
+4. Require successful tests for the exact release commit: the push runs of
+   `test.yml`, `docker.yml`, `security-scan.yml` and `bom-upstream.yml` on its release
+   branch (the commit need not be on `main`), the `--release` run of `bom-verify.yml`
+   on the release pull request's head, and at least one completed run of `test.yml`
+   started by hand on the release branch at that commit. Every such run must be
+   green on its first attempt or named by a triage verdict of its own: a newer
+   green run clears no red one (the tag's workflows refuse otherwise:
    [the nightly run](ci-release.md#the-nightly-run)). Then verify **all** image
    and chart publication jobs, package visibility and anonymous pulls. The current
    image and Helm workflows are independent; image completion alone is not chart

@@ -1086,7 +1086,7 @@ drain above: a stream through a replaced replica that is still open about 125 s 
 (`TestSandboxChartMoveFrom025Through027`), and from older charts what the moves above change. Not run on
 a cluster.
 
-**The move from chart 0.2.7 to 0.3.0.** The platform BOMs of 0.19.0-rc.1 to 0.19.0 pin 0.3.0. It includes the changes in 0.2.8:
+**The move from chart 0.2.7 to 0.3.0.** The platform BOMs of 0.19.0-rc.1 to 0.19.1 pin 0.3.0. It includes the changes in 0.2.8:
 gVisor 20261225.0 (was 20261116.0), busybox 1.38 and pause 3.10.2. The setup script, the containerd settings,
 the proxy and the runtime image are those of 0.2.7. The new `builds.enabled` setting stays off. Neither placement
 creates the `sbx-build` namespace or grants build permissions. Leave builds off on existing separate clusters.
