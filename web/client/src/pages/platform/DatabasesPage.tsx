@@ -7,7 +7,7 @@
 // RESIZE / RESIZE_STORAGE / SCALE_REPLICAS / RESTART / RESET_PASSWORD / SET_ALLOWED_CIDRS /
 // UPGRADE / UPDATE_SYSTEM_IMAGE / SET_AUTOSCALE / SET_SSO / SET_CUSTOM_DOMAIN / MANAGE_ACCESS / RESET_USER_PASSWORD /
 // GET_LOGS / SET_PARAMETERS / SET_READ_ENDPOINT / SET_BACKUP / CREATE_BACKUP / LIST_BACKUPS /
-// SET_INDEX_POLICIES.
+// SET_INDEX_POLICIES / LIST_EXTENSIONS / ENABLE_EXTENSION / DISABLE_EXTENSION.
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import {
@@ -20,6 +20,7 @@ import { toast } from "sonner"
 import {
   ArrowLeft, Check, Copy, DatabaseZap, Eye, EyeOff, Loader2, MoreHorizontal, Plus, RefreshCw, Settings2, Trash2,
 } from "lucide-react"
+import { MaintenanceAccess } from "@/components/maintenance-access"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable } from "@/components/data-table"
 import { sortableHeader } from "@/components/data-table-headers"
@@ -45,12 +46,16 @@ import { Switch } from "@/components/ui/switch"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
 import { fmtDateTime, timeAgo } from "@/lib/format"
 import { DatabaseBackups, LastGoodBackup } from "./DatabaseBackups"
+import { DatabaseExtensions } from "./DatabaseExtensions"
 import { backupCeiling, backupLocation, closesConnections } from "./backupPolicy"
 import { backUpFirst } from "./backupRuns"
 import { LocationContext, locationName, useListLocation, useLocations, useProjectId, useProjectServices } from "@/lib/hooks"
 import type { CloudResource, DatabaseEngineOffer, DatabaseLimits, Location, ProjectService } from "@/lib/types"
 
 type Db = Record<string, any>
+type IndexName = { database: string; name: string }
+type ImagePreview = { reason: string; indexes: (IndexName & { table: string; size: number; noRows?: boolean })[] }
+type MissingIndex = IndexName & { reason: string; ended: boolean }
 
 // An instance that does not follow its primary, as the row names it (dbaas/instances.go).
 type StuckInstance = { name: string; since: string; reason: string; rebuild: boolean }
@@ -163,15 +168,6 @@ const ALLOWED_CIDRS_HELP =
   "translate it elsewhere. When that happens, the database sees the translated address, not your server's " +
   "own. Ask your operator which addresses reach the database and allow each translated IPv4 address as a " +
   "/32. Other customers may share those addresses, so keep the database password secret."
-
-function MaintenanceAccess({ access }: { access?: ProjectService["platform_access"] }) {
-  if (!access?.cidrs.length) return null
-  return (
-    <p className="break-words text-xs text-muted-foreground">
-      ProxCloud maintenance access: {access.cidrs.join(", ")}. {access.reason}
-    </p>
-  )
-}
 
 function database(r: CloudResource): Db {
   return (r.data?.database as Db) ?? {}
@@ -302,7 +298,7 @@ function useDatabasesData(pid: string) {
     // the first warning. Poll at the job's interval while the page is visible.
     refetchInterval: (query) => {
       const rows = (query.state.data ?? []).map(database)
-      if (rows.some((d) => !dbSettled(d) || fewerReady(d) != null || d.system_image_updating === true)) return 15000
+      if (rows.some((d) => !dbSettled(d) || fewerReady(d) != null || d.system_image_updating === true || d.index_rebuild === true)) return 15000
       return rows.length ? DISK_READ_MS : false
     },
   })
@@ -1358,6 +1354,7 @@ function DatabaseDetail({
   const [autoscaleOpen, setAutoscaleOpen] = useState(false)
   const autoscaleOn = Number(d.autoscale_enabled) === 1
   const [accessOpen, setAccessOpen] = useState(false)
+  const extensionKey = JSON.stringify([pid, resource.id, resource.externalId, resource.serviceId, resource.region, d.created_at])
   const backupConfigured = backupService?.databaseBackupConfigured === true
   const [paramsOpen, setParamsOpen] = useState(false)
   const backupsOn = d.backup?.enabled === true
@@ -1378,6 +1375,22 @@ function DatabaseDetail({
       body: { action, data: data ?? {} },
       cloud: scope,
     })
+
+  const retryIndexes = useMutation({
+    mutationFn: () => act("RETRY_INDEX_REBUILD"),
+    onSuccess: () => toast.success("Index rebuild requested"),
+    onError: (e: Error) => toast.error(e.message),
+  })
+  const missing = (d.missing_indexes ?? []) as MissingIndex[]
+  const leaveOut = useMutation({
+    mutationFn: ({ database, name }: IndexName) => act("LEAVE_INDEX_OUT", { database, name }),
+    onSuccess: (_, left) => onPatch({ missing_indexes: missing.filter((i) => i.database !== left.database || i.name !== left.name) }),
+    onError: (e: Error) => toast.error(e.message),
+  })
+  const definitions = useMutation({
+    mutationFn: async () => (await act("GET_INDEX_DEFINITIONS")).result as (IndexName & { definition: string })[],
+    onError: (e: Error) => toast.error(e.message),
+  })
 
   // Connection info is fetched on demand and kept only in this mutation's local state —
   // it carries the live password and must never land in the query cache.
@@ -1467,6 +1480,33 @@ function DatabaseDetail({
           </div>
         )}
 
+        {d.system_image_error && <p role="alert" className="break-words border border-warning/40 bg-warning/10 p-3 text-sm">{d.system_image_error}</p>}
+        {missing.length > 0 && (
+          <div className="space-y-2 border border-warning/40 bg-warning/10 p-3 text-sm" role="status">
+            {missing.map(({ database, name, reason, ended }) => {
+              const sql = definitions.data?.find((i) => i.database === database && i.name === name)?.definition
+              return (
+                <div key={JSON.stringify([database, name])} className="space-y-1 break-words">
+                  <p>Index {database}.{name} {ended ? "was not rebuilt" : "is missing"}: {reason}</p>
+                  {sql && <pre className="overflow-auto whitespace-pre-wrap break-all text-xs">{sql}</pre>}
+                  <div className="flex flex-wrap gap-2">
+                    {sql && <Button size="sm" variant="outline" onClick={() => void copyText(sql)}>Copy definition</Button>}
+                    {d.can_leave_index_out === true && (
+                      <Button size="sm" variant="outline" aria-label={`Leave out ${database}.${name}`} onClick={() => leaveOut.mutate({ database, name })} disabled={leaveOut.isPending}>Leave it out</Button>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+            {missing.some((i) => !i.ended) && <p>ProxCloud tries again by itself. You can close this page.</p>}
+            {d.can_leave_index_out === true && <p>Copy the definition before you leave an index out. ProxCloud will no longer show it.</p>}
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" onClick={() => definitions.mutate()} disabled={definitions.isPending}>Show definitions</Button>
+              {missing.some((i) => !i.ended) && <Button size="sm" onClick={() => retryIndexes.mutate()} disabled={retryIndexes.isPending}>Create again</Button>}
+            </div>
+          </div>
+        )}
+
         {stuck.map((i) => (
           <div key={i.name} className="flex flex-wrap items-center justify-between gap-3 border border-warning/40 bg-warning/10 p-3 text-sm" role="status">
             <p className="min-w-0 flex-1 basis-64">
@@ -1505,6 +1545,7 @@ function DatabaseDetail({
               {supports(engine, "MANAGE_ACCESS") && (
                 <TabsTrigger value="access">{accessLabel(engine)}</TabsTrigger>
               )}
+              {engine === "postgresql" && <TabsTrigger value="extensions">Extensions</TabsTrigger>}
               {supports(engine, "BACKUP") && backupConfigured && <TabsTrigger value="backups">Backups</TabsTrigger>}
               {paramDefs.length > 0 && <TabsTrigger value="config">Configuration</TabsTrigger>}
               <TabsTrigger value="logs">Logs</TabsTrigger>
@@ -1707,6 +1748,14 @@ function DatabaseDetail({
             </TabsContent>
           )}
 
+          {engine === "postgresql" && (
+            <TabsContent value="extensions" className="mt-4">
+              {d.status === "READY" && !d.system_image_updating
+                ? <DatabaseExtensions key={extensionKey} identity={extensionKey} act={act} />
+                : <p role="status" className="text-sm">Extensions are available when the database is ready.</p>}
+            </TabsContent>
+          )}
+
           {supports(engine, "BACKUP") && backupConfigured && (
             <TabsContent value="backups" className="mt-4">
               <DatabaseBackups pid={pid} resource={resource} scope={backupScope} service={backupService} offered={backupOffered} />
@@ -1796,9 +1845,9 @@ function DatabaseDetail({
           replicas={replicas}
           backupsOn={backupsOn}
           onClose={() => setImageOpen(false)}
-          onSubmit={async () => {
-            await act("UPDATE_SYSTEM_IMAGE")
-            onPatch({ system_image_update: false, system_image_updating: true, status: "PROGRESSING", notice: "The system image is being updated. Do not create tables or indexes until this message is gone." })
+          onSubmit={async (rebuildIndexes) => {
+            await act("UPDATE_SYSTEM_IMAGE", rebuildIndexes ? { rebuildIndexes } : {})
+            onPatch({ system_image_update: false, system_image_updating: true, system_image_error: undefined, status: "PROGRESSING", notice: "The system image is being updated. Do not create tables or indexes until this message is gone." })
             toast.success("System image update started")
             setImageOpen(false)
           }}
@@ -2314,9 +2363,19 @@ function SystemImageDialog({ replicas, backupsOn, onClose, onSubmit }: {
   replicas: number
   backupsOn: boolean
   onClose: () => void
-  onSubmit: () => Promise<void>
+  onSubmit: (indexes?: IndexName[]) => Promise<void>
 }) {
-  const update = useMutation({ mutationFn: onSubmit })
+  const [preview, setPreview] = useState<ImagePreview>()
+  const [approved, setApproved] = useState(false)
+  const indexes = preview?.indexes ?? []
+  const canRebuild = preview?.reason === "indexes_need_rebuild" && indexes.length > 0
+  const update = useMutation({
+    mutationFn: () => onSubmit(canRebuild && approved ? indexes.map(({ database, name }) => ({ database, name })) : undefined),
+    onError: (e: Error) => {
+      setApproved(false)
+      setPreview(e instanceof ApiError && e.status === 409 ? e.details as ImagePreview : undefined)
+    },
+  })
   return (
     <Dialog open onOpenChange={(o) => !o && !update.isPending && onClose()}>
       <DialogContent className="max-h-[85vh] overflow-y-auto">
@@ -2331,7 +2390,8 @@ function SystemImageDialog({ replicas, backupsOn, onClose, onSubmit }: {
           <li>
             ProxCloud first looks into every logical database. When an index, a constraint or a generated column uses
             something that is not proven to give the same result on the new image, such as a function of your own, it names it
-            and changes nothing.
+            and changes nothing. For ordinary indexes that ProxCloud can create again, you can approve a rebuild here.
+            Unique indexes, constraints and partitioned tables still need your attention.
           </li>
           <li>
             The new image does not know some old names of time zones, such as Asia/Saigon or US/Eastern. An application that
@@ -2361,10 +2421,29 @@ function SystemImageDialog({ replicas, backupsOn, onClose, onSubmit }: {
           <li>You cannot go back to the old image, only restore a backup from before the update into a new database.</li>
         </ul>
         {update.isError && <p role="alert" className="text-sm break-words text-destructive">{update.error.message}</p>}
+        {indexes.length > 0 && (
+          <div className="space-y-2 text-sm">
+            <p>{canRebuild ? "Indexes to rebuild" : "These indexes can be rebuilt once you resolve the blockers above:"}</p>
+            <ul className="max-h-48 space-y-1 overflow-auto break-words font-mono text-xs">
+              {indexes.map(({ database, name, table, size, noRows }) => (
+                <li key={JSON.stringify([database, name])}>
+                  {database}.{name} on {table} ({size.toLocaleString()} bytes)
+                  {noRows && <span className="block font-sans">No matching rows were available to test this index.</span>}
+                </li>
+              ))}
+            </ul>
+            {canRebuild && (
+              <label className="flex items-start gap-2">
+                <input type="checkbox" checked={approved} onChange={(e) => setApproved(e.target.checked)} disabled={update.isPending} className="mt-1" />
+                Rebuild these indexes for me. ProxCloud removes them now and recreates them only when every instance runs the requested image. Your data stays; searches that use these indexes are slower until then.
+              </label>
+            )}
+          </div>
+        )}
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={update.isPending}>Cancel</Button>
-          <Button onClick={() => update.mutate()} disabled={update.isPending}>
-            {update.isPending ? "Checking…" : "Check and update"}
+          <Button onClick={() => update.mutate()} disabled={update.isPending || (canRebuild && !approved)}>
+            {update.isPending ? "Checking…" : canRebuild ? "Update and rebuild" : "Check and update"}
           </Button>
         </DialogFooter>
       </DialogContent>

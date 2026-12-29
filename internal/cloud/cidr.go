@@ -37,3 +37,49 @@ func CanonicalCIDR(c string) string {
 	}
 	return c
 }
+
+// ClientAllowedCIDRs is the customer's own list. Legacy Applications have only the list the chart reads.
+// An entry beside an empty customer list also belongs to the customer: SetAllowedCIDRs never writes that combination.
+func ClientAllowedCIDRs(network map[string]any, key string) []any {
+	if own, _ := network["clientAllowedCidrs"].([]any); len(own) > 0 {
+		return own
+	}
+	cidrs, _ := network[key].([]any)
+	return cidrs
+}
+
+// SetAllowedCIDRs keeps the two lists together. The chart reads only the effective list at key.
+func SetAllowedCIDRs(network map[string]any, key string, client []any, platform []string) {
+	effective := slices.Clone(client)
+	if len(client) > 0 {
+		for _, c := range platform {
+			if !slices.Contains(effective, any(c)) {
+				effective = append(effective, c)
+			}
+		}
+	}
+	network["clientAllowedCidrs"], network[key] = client, effective
+}
+
+// PlatformAccess is read-only in the project service catalog and on a managed database or cluster.
+func PlatformAccess(cidrs []string) map[string]any {
+	if cidrs == nil {
+		cidrs = []string{}
+	}
+	return map[string]any{"cidrs": cidrs, "reason": "Configured for updates and checks. Changes may take time to apply."}
+}
+
+// ConfiguredPlatformAccess reports the Application's maintenance entries, not a newer setting still waiting for sync.
+func ConfiguredPlatformAccess(client []any, stored any) map[string]any {
+	var platform []string
+	effective, _ := stored.([]any)
+	// SetAllowedCIDRs appends to the complete client list, in order. A legacy list has no suffix.
+	if len(client) != 0 && len(effective) > len(client) {
+		for _, entry := range effective[len(client):] {
+			if c, ok := entry.(string); ok {
+				platform = append(platform, c)
+			}
+		}
+	}
+	return PlatformAccess(platform)
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"reflect"
 	"strings"
 	"testing"
@@ -409,6 +410,7 @@ func TestTaintRoundTrip(t *testing.T) {
 func TestClusterAllowedCIDRs(t *testing.T) {
 	cfg, spec := testCfg(), testSpec()
 	defaults, custom := spec.AllowedCIDRs[:1], spec.AllowedCIDRs
+	spec.PlatformCIDRs = []string{custom[0], "192.0.2.20/32"}
 	for _, tt := range []struct{ defaults, requested, want []string }{
 		{defaults, custom, custom}, {defaults, nil, defaults}, {nil, nil, nil},
 	} {
@@ -417,6 +419,16 @@ func TestClusterAllowedCIDRs(t *testing.T) {
 		c := clusterData(app, nil, nil)["cluster"].(map[string]any)
 		if !reflect.DeepEqual(c["allowed_cidrs"], anySlice(tt.want)) {
 			t.Fatalf("allowed_cidrs = %#v, want %#v", c["allowed_cidrs"], anySlice(tt.want))
+		}
+		var want []any
+		platform := []string{}
+		if len(tt.want) != 0 {
+			want = append(anySlice(tt.want), "192.0.2.20/32")
+			platform = append(platform, "192.0.2.20/32")
+		}
+		effective, _ := dig(app, "spec", "source", "helm", "valuesObject", "kamajiControlPlane", "network", "loadBalancerSourceRanges").([]any)
+		if !reflect.DeepEqual(effective, want) || !reflect.DeepEqual(dig(c, "platform_access", "cidrs"), platform) {
+			t.Fatalf("allowed %v: source ranges %v, platform access %v", tt.want, effective, c["platform_access"])
 		}
 	}
 }
@@ -464,6 +476,8 @@ type fakeAPI struct {
 	deleteErr  map[string]error             // name → what DeleteCR answers for that object alone
 	annotated  map[string]map[string]string // ns/name → annotations
 
+	patch       map[string]any
+	patchErr    error
 	beforeApply func() // runs once, when an Application apply arrives
 	getAppErr   error  // an Application cannot be read
 }
@@ -601,6 +615,19 @@ func (f *fakeAPI) DeleteSecret(_ context.Context, ns, name string) error {
 	f.deleted = append(f.deleted, "secret:"+ns+"/"+name)
 	return nil
 }
+func (f *fakeAPI) MergePatchCR(_ context.Context, group, version, plural, ns, name string, patch map[string]any) (map[string]any, error) {
+	if group != "argoproj.io" || version != "v1alpha1" || plural != "applications" || f.apps[ns+"/"+name] == nil {
+		return nil, errors.New("wrong merge patch target")
+	}
+	f.patch = patch
+	app := f.apps[ns+"/"+name]
+	if f.patchErr == nil {
+		keys := []string{"spec", "source", "helm", "valuesObject", "kamajiControlPlane", "network"}
+		maps.Copy(dig(app, keys...).(map[string]any), dig(patch, keys...).(map[string]any))
+	}
+	return app, f.patchErr
+}
+
 func (f *fakeAPI) ApplyApplication(_ context.Context, app map[string]any) error {
 	meta := app["metadata"].(map[string]any)
 	key := meta["namespace"].(string) + "/" + meta["name"].(string)

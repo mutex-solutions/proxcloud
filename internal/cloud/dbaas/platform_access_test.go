@@ -78,9 +78,9 @@ func TestPlatformAccessSyncAndSystemImage(t *testing.T) {
 	}
 	// The check still needs the writer and its credentials. Model the source filter at the dial boundary.
 	check := s.textOrder
-	s.textOrder = func(ctx context.Context, conn ConnInfo, roots *x509.CertPool, name, version string) ([]string, time.Time, error) {
+	s.textOrder = func(ctx context.Context, conn ConnInfo, roots *x509.CertPool, name, version string) (imageCheck, time.Time, error) {
 		if !slices.Contains(network["allowedCidrs"].([]any), any(portalIP)) {
-			return nil, time.Time{}, &net.OpError{Op: "dial", Err: errors.New("timed out")}
+			return imageCheck{}, time.Time{}, &net.OpError{Op: "dial", Err: errors.New("timed out")}
 		}
 		return check(ctx, conn, roots, name, version)
 	}
