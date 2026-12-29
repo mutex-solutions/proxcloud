@@ -25,7 +25,8 @@ covers read endpoints, OpenSearch Dashboards and Kafka listeners. An empty custo
 The Application stores the customer list in `network.clientAllowedCidrs` and the effective list in `network.allowedCidrs`,
 which the chart uses for `loadBalancerSourceRanges`. Without the first key, all existing entries belong to the customer.
 Create, restore into a new database and **SET_ALLOWED_CIDRS** use the destination location's current addresses. The regular
-sync updates existing databases without changing their chart or restarting pods. It waits out a running sync or an earlier
+services sync updates existing databases without changing their chart or restarting pods. It also reaches the databases of
+disabled projects, which keep running: only these lists change there. It waits out a running sync or an earlier
 change. Removal and switch-off take effect at the next eligible sync; an address the customer also allowed stays allowed.
 Do not run older API writers alongside this release: they read the combined list as the customer's.
 

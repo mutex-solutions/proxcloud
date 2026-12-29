@@ -257,7 +257,7 @@ func (j *Job) RunWithResult(ctx context.Context, serviceID string) (int, bool, e
 			j.log.Warn("syncjob: could not fill platform addresses", "err", err)
 		}
 	}
-	j.syncKamajiPlatformAccess(ctx)
+	j.syncPlatformAccess(ctx)
 	projects, err := j.projects.AllEnabled(ctx)
 	if err != nil {
 		return 0, false, err
@@ -884,28 +884,37 @@ func (j *Job) platformCIDRs(ctx context.Context, es *externalservice.ExternalSer
 	return append([]string{}, cidrs...)
 }
 
-// Reconcile access before reading inventory so enabled projects also see the new lists on this pass.
-func (j *Job) syncKamajiPlatformAccess(ctx context.Context) {
+// Reconcile access of clusters and databases before reading inventory so enabled projects also see the new lists on this
+// pass. It asks the providers, not the projects: a DISABLED project's services keep running, and follow too.
+func (j *Job) syncPlatformAccess(ctx context.Context) {
 	services, err := j.services.ListByType(ctx, externalservice.TypeCloud)
 	if err != nil {
-		j.log.Error("syncjob: list services for Kubernetes platform access", "err", err)
+		j.log.Error("syncjob: list services for platform access", "err", err)
 		return
 	}
 	for i := range services {
 		es := &services[i]
-		if _, gone := es.DataGoneSince(); !es.IsKamaji() || gone {
+		if _, gone := es.DataGoneSince(); gone || !es.IsKamaji() && !es.IsDbaas() {
 			continue
 		}
 		cidrs := j.platformCIDRs(ctx, es)
 		if cidrs == nil {
 			continue
 		}
-		ks, err := j.kamajiFor(es)
+		var s interface {
+			SyncPlatformAccess(ctx context.Context, cidrs []string) error
+		}
+		var err error
+		if es.IsKamaji() {
+			s, err = j.kamajiFor(es)
+		} else {
+			s, err = j.dbaasFor(es)
+		}
 		if err == nil {
-			err = ks.SyncPlatformAccess(ctx, cidrs)
+			err = s.SyncPlatformAccess(ctx, cidrs)
 		}
 		if err != nil {
-			j.log.Warn("syncjob: reconcile Kubernetes platform access", "serviceId", es.ID, "err", err)
+			j.log.Warn("syncjob: reconcile platform access", "serviceId", es.ID, "err", err)
 		}
 	}
 }
@@ -972,9 +981,7 @@ func (j *Job) syncDbaasService(ctx context.Context, p *project.Project, es *exte
 		j.log.Error("syncjob: build dbaas client", "project", p.ID, "serviceId", es.ID, "region", region, "err", err)
 		return 0
 	}
-	sync := ds.SyncProvider(region, p.ID)
-	sync.PlatformCIDRs = j.platformCIDRs(ctx, es)
-	st, err := providers.Reconcile(ctx, sync, j.cloud, es.ID, j.now())
+	st, err := providers.Reconcile(ctx, ds.SyncProvider(region, p.ID), j.cloud, es.ID, j.now())
 	if err != nil {
 		j.log.Error("syncjob: reconcile dbaas databases", "project", p.ID, "serviceId", es.ID, "region", region, "err", err)
 	}

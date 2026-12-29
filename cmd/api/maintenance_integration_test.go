@@ -119,6 +119,10 @@ type upkeepCluster struct {
 	sweeps *atomic.Int32
 }
 
+func (upkeepCluster) ListApplications(context.Context, string, string) ([]map[string]any, error) {
+	return nil, nil
+}
+
 func (c upkeepCluster) ListSecretsAllNamespaces(context.Context, string) ([]map[string]any, error) {
 	c.sweeps.Add(1)
 	return nil, nil

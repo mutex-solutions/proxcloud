@@ -205,7 +205,8 @@ or the seed's API sources if those are empty, only when the setting is absent. A
 The page shows the source of an automatic value; the audit log records imports and edits. Review those sources on
 upgrade, especially if they include administrators' workstations. Save `cidrs: []` to keep the list empty, or set
 `enabled: false` with the list to stop adding it. Existing [databases](managed-dbaas.md#networking-on-proxmox)
-and [Kubernetes clusters](managed-k8s.md#kubernetes-api-access) follow at the next sync, not immediately.
+and [Kubernetes clusters](managed-k8s.md#kubernetes-api-access) follow at the next services sync, not immediately. This
+includes those of disabled projects and of a service that is no longer offered, because they keep running.
 No customer server or security group changes.
 
 Proxmox VE clusters, Ceph RGW stores and the managed K8s/DBaaS management

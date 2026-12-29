@@ -126,8 +126,8 @@ Seed-file twin of the form: `deploy/seed/external-service-dev.json`
 ProxCloud also allows the location's [Platform addresses](configuration.md#cloud-providers) for updates and checks.
 They do not replace any customer entry, and Kubernetes authentication and authorization still apply.
 
-Existing clusters pick up changes, including removals, on the next services sync after an ongoing operation or earlier
-change finishes. The sync changes only the API Service's source ranges. It does not change the chart pin, replace a
+Existing clusters, also those of disabled projects, pick up changes, including removals, on the next services sync after
+an ongoing operation or earlier change finishes. The sync changes only the API Service's source ranges. It does not change the chart pin, replace a
 worker or restart the API server. An open cluster stays open. If the portal cannot reach a restricted cluster, check
 routing and **Platform setup → Network → Platform addresses**, not the customer's list.
 
