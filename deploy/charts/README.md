@@ -470,8 +470,8 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
 the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.7.3`, Kubernetes `0.3.3`, platform
-`0.1.10`, sandbox `0.3.0`, services gateway `0.5.1` and registry `0.2.0`. The gateway and registry can now use an existing cert-manager
-Issuer or ClusterIssuer. Services gateway `0.5.1` retries the reads of the AWS SDKs too, which `0.4.2` left out; `0.4.2` retries an unanswered
+`0.1.10`, sandbox `0.3.0`, services gateway `0.5.2` and registry `0.2.0`. The gateway and registry can now use an existing cert-manager
+Issuer or ClusterIssuer. Services gateway `0.5.2` takes HAProxy 3.2.31, which a client that stops reading cannot end; `0.5.1` retries the reads of the AWS SDKs too, which `0.4.2` left out; `0.4.2` retries an unanswered
 object read once; `0.4.1` takes a newer build of the HAProxy image, the same HAProxy 3.2.29; `0.4.0` can serve
 pages from buckets without cookies, off by default; `0.3.3` finishes the uploads and
 downloads it holds when a pod is replaced, for up to 295 seconds; `0.3.2` takes the chunked uploads of current AWS
