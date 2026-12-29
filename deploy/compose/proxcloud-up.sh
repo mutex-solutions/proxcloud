@@ -773,6 +773,13 @@ EOF
   else
     env_del MIGRATION_ISO_DIR
   fi
+  # A site's own files stay, after ours, so that their settings win.
+  for value in $(env_get COMPOSE_FILE | tr : ' '); do
+    case "$value" in
+      compose.yaml | compose.cluster-gateway.yaml | compose.migration-iso.yaml) ;;
+      *) compose_files+=":$value" ;;
+    esac
+  done
   env_set COMPOSE_FILE "$compose_files"
 
   # Secrets: generated once, never regenerated, never printed.

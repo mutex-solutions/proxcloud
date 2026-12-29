@@ -927,6 +927,23 @@ class ScriptDryRunTests(unittest.TestCase):
         self.assertNotIn("MIGRATION_ISO_DIR", values)
         self.assertEqual(values["COMPOSE_FILE"], "compose.yaml:compose.cluster-gateway.yaml")
 
+    def test_install_keeps_the_sites_own_compose_files(self):
+        install = Install(self)
+        base = (*BASE, "--tls", "internal")
+        self.assertEqual(install.install(*base).returncode, 0)
+        install.adopt()
+        env = install.dir / ".env"
+        env.write_text(env.read_text().replace("COMPOSE_FILE=compose.yaml", "COMPOSE_FILE=compose.yaml:compose.site.yaml:site/proxy.yaml"))
+        (install.dir / "compose.site.yaml").write_text("services: {}\n")
+        (install.dir / "site").mkdir()
+        (install.dir / "site/proxy.yaml").write_text("services: {}\n")
+        for args, files in ((("--migration-iso-dir", str(install.dir)), "compose.yaml:compose.migration-iso.yaml:compose.site.yaml:site/proxy.yaml"),
+                            (("--no-migration-iso-dir",), "compose.yaml:compose.site.yaml:site/proxy.yaml")):
+            result = install.run("install", "--dry-run", *base, *args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(read_env(install.dir)["COMPOSE_FILE"], files)
+            install.adopt()
+
     def test_cluster_gateway_publishes_on_its_address_and_is_kept_until_turned_off(self):
         install = Install(self)
         result = install.install(*BASE, "--tls", "internal", *GATEWAY, "--cluster-gateway", "192.0.2.7")

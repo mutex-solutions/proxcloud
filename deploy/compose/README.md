@@ -610,7 +610,7 @@ Written by the script; change them by re-running `install` with flags.
 | `CERTIFICATES_TEST_DIRECTORY` | Optional, written by hand: the directory of a test authority beside it, for example `https://acme-staging-v02.api.letsencrypt.org/directory`. No client trusts its certificates |
 | `CLUSTER_GATEWAY_ADDRESS` | The address of the gateway listener (`--cluster-gateway`); absent when it is off |
 | `MIGRATION_ISO_DIR` | Host directory for verifying the repair CD (`--migration-iso-dir`); absent when not mounted |
-| `COMPOSE_FILE` | `compose.yaml`, plus `compose.cluster-gateway.yaml` for the gateway and `compose.migration-iso.yaml` for the repair CD directory when enabled |
+| `COMPOSE_FILE` | `compose.yaml`, plus `compose.cluster-gateway.yaml` for the gateway and `compose.migration-iso.yaml` for the repair CD directory when enabled. Files of your own that you add here are kept |
 | `PORTAL_CERT_SHA256` | TLS mode `internal`: the fingerprint of Traefik's certificate. Derived; a new value recreates Traefik |
 | `PG_PASSWORD`, `KEYCLOAK_DB_PASSWORD`, `KC_ADMIN_PASSWORD`, `SSO_CLIENT_SECRET`, `ENCRYPTION_KEY` | Generated secrets. The two database passwords only take effect when the database is first created |
 
