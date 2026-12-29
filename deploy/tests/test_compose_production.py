@@ -896,6 +896,37 @@ class ScriptDryRunTests(unittest.TestCase):
         self.assertNotIn("PROXCLOUD_CSI_GATEWAY_ADDR", api)
         self.assertEqual(values["COMPOSE_FILE"], "compose.yaml")
 
+    def test_migration_iso_mount_survives_install_and_upgrade(self):
+        install = Install(self)
+        base = (*BASE, "--tls", "internal")
+        path = str(install.dir / "iso")
+        bad = install.install(*base, "--migration-iso-dir", "relative/iso")
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("needs an absolute path", bad.stderr)
+        result = install.install(*base, *GATEWAY, "--cluster-gateway", "192.0.2.7", "--migration-iso-dir", path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for args in (("install", "--dry-run", *base), ("upgrade", "v9.9.9", "--dry-run")):
+            install.adopt()
+            result = install.run(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            values = read_env(install.dir)
+            self.assertEqual(values["MIGRATION_ISO_DIR"], path)
+            self.assertEqual(values["COMPOSE_FILE"], "compose.yaml:compose.cluster-gateway.yaml:compose.migration-iso.yaml")
+        model = self.compose_model(install, "internal")
+        if model is not None:
+            target = "/var/lib/proxcloud/migration"
+            (mount,) = [v for v in model["services"]["api"]["volumes"] if v["target"] == target]
+            self.assertEqual((mount["type"], mount["source"], mount["read_only"]), ("bind", path, True))
+            self.assertFalse(mount["bind"].get("create_host_path", False))
+            self.assertFalse(any(v["target"] == target for name, service in model["services"].items()
+                                 if name != "api" for v in service.get("volumes", [])))
+        install.adopt()
+        result = install.run("install", "--dry-run", *base, "--no-migration-iso-dir")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        values = read_env(install.dir)
+        self.assertNotIn("MIGRATION_ISO_DIR", values)
+        self.assertEqual(values["COMPOSE_FILE"], "compose.yaml:compose.cluster-gateway.yaml")
+
     def test_cluster_gateway_publishes_on_its_address_and_is_kept_until_turned_off(self):
         install = Install(self)
         result = install.install(*BASE, "--tls", "internal", *GATEWAY, "--cluster-gateway", "192.0.2.7")

@@ -367,6 +367,11 @@ was down.
   it over the same L2 with no route added; `--no-cluster-gateway` removes the listener and the two
   `.env` entries and keeps the volume.
 
+- **`--migration-iso-dir <absolute-path>`** mounts a dedicated host directory read-only on the API at
+  `/var/lib/proxcloud/migration` so it can verify the repair CD when Proxmox does not report its SHA-256.
+  See [how to fetch and lay out the repair CD](../../docs/cloud-integration.md#set-up-the-linux-repair-cd).
+  Install reruns and upgrades keep the mount; `--no-migration-iso-dir` removes it.
+
 ### VM catalog mode
 
 Since v0.15.2 the API reads the signed VM catalog on `ghcr.io` (`follow`, the default), from which the operator
@@ -604,7 +609,8 @@ Written by the script; change them by re-running `install` with flags.
 | `CERTIFICATES_LETSENCRYPT` | Optional, written by hand: `true` lets customers get certificates from Let's Encrypt through the portal, which renews them ([how](../../docs/configuration.md#certificates-the-portal-gets)). It accepts the subscriber agreement of Let's Encrypt. `false` when absent |
 | `CERTIFICATES_TEST_DIRECTORY` | Optional, written by hand: the directory of a test authority beside it, for example `https://acme-staging-v02.api.letsencrypt.org/directory`. No client trusts its certificates |
 | `CLUSTER_GATEWAY_ADDRESS` | The address of the gateway listener (`--cluster-gateway`); absent when it is off |
-| `COMPOSE_FILE` | `compose.yaml`, plus `compose.cluster-gateway.yaml` with the gateway listener |
+| `MIGRATION_ISO_DIR` | Host directory for verifying the repair CD (`--migration-iso-dir`); absent when not mounted |
+| `COMPOSE_FILE` | `compose.yaml`, plus `compose.cluster-gateway.yaml` for the gateway and `compose.migration-iso.yaml` for the repair CD directory when enabled |
 | `PORTAL_CERT_SHA256` | TLS mode `internal`: the fingerprint of Traefik's certificate. Derived; a new value recreates Traefik |
 | `PG_PASSWORD`, `KEYCLOAK_DB_PASSWORD`, `KC_ADMIN_PASSWORD`, `SSO_CLIENT_SECRET`, `ENCRYPTION_KEY` | Generated secrets. The two database passwords only take effect when the database is first created |
 

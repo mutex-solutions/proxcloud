@@ -12,11 +12,13 @@ You need `admin:service:read` to see the page. To change a copy you also need `a
 
 ### Optional Linux repair
 
+[Download and verify the published repair CD](https://github.com/mutex-solutions/proxcloud/blob/main/docs/cloud-integration.md#set-up-the-linux-repair-cd). That guide also shows how to mount it with Docker Compose or Helm.
+
 On **System > Cloud providers**, open the Proxmox provider. On **Connection**, find **Migration repair CD** under **Proxmox resources**. Put the CD on the provider's ISO store (`config.isoStorage`, default `local`). In `config.migration`, set `toolISO` to the file name and `toolISOSHA256` to its 64-digit SHA-256 in hex. Save the block. Save `{}` to skip repair for new copies. Existing copies keep their settings. Do not replace the CD while a copy uses it.
 
 If Proxmox does not list the digest, mount the ISO directory read-only on every API worker at `/var/lib/proxcloud/migration/<serviceId>/<node>/<store>`. For shared storage use `shared` in place of the node.
 
-Repair needs Linux, a clean file system, the first disk as boot disk and one network card. It does not support Windows. The CD boots without a network card, inspects the guest, sets the disk driver and network, and disables cloud-init. It does not boot the copied system.
+Repair needs Linux, a clean file system, the first disk as boot disk and one configured network card. If a cloud image has never booted, start it once with one network card, shut it down and export the disk again, or import it as an image instead. Repair does not support Windows. The CD boots without a network card, inspects the guest, sets the disk driver and network, and disables cloud-init. It does not boot the copied system.
 
 ## Make a copy
 

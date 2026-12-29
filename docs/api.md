@@ -142,7 +142,7 @@ The project must be active and attached to an enabled provider. The record holds
 
 `checking` and `copying` lead to `ready`: a stopped VM in the migration pool, not a running project server. Check `vm.disks` for the target volumes and `disks` for each copy task ID and result. Without a repair ISO, `repair.status` is `skipped`. Changing the provider does not turn repair on for an existing job.
 
-**Optional Linux repair.** Put the [repair CD](../images/migrate/CONTRACT.md) on the provider's `config.isoStorage` (default `local`). Set `config.migration.toolISO` to its file name and `config.migration.toolISOSHA256` to its 64-digit SHA-256 in hex. Do not replace that file while a job uses it. If the node's ISO listing has no `sha256`, mount the same ISO directory read-only on every API worker at `/var/lib/proxcloud/migration/<serviceId>/<node>/<store>` (use `shared` instead of `<node>` for shared storage). The worker checks the ISO before creating the VM and again before booting the CD. A bad digest at the first check puts the job in `attention` without allocating disks.
+**Optional Linux repair.** Download and verify the [published Linux repair CD](cloud-integration.md#set-up-the-linux-repair-cd), then put it on the provider's `config.isoStorage` (default `local`). Set `config.migration.toolISO` to its file name and `config.migration.toolISOSHA256` to its 64-digit SHA-256 in hex. Do not replace that file while a job uses it. If the node's ISO listing has no `sha256`, mount the same ISO directory read-only on every API worker at `/var/lib/proxcloud/migration/<serviceId>/<node>/<store>` (use `shared` instead of `<node>` for shared storage). The worker checks the ISO before creating the VM and again before booting the CD. A bad digest at the first check puts the job in `attention` without allocating disks.
 
 With the ISO set, include `network` in the POST body. Supply a free IPv4 `address` from the target network's static pool, `prefix` (1–30), `gateway` on the same subnet, and optionally `dns` (up to three IPv4 addresses) and `mac` (lowercase unicast). On /28 or larger subnets, the first nine host addresses are reserved. The job generates a MAC if omitted. It records the settings in `repair.network` for the final VM. This step does not reserve the address or attach a card.
 
@@ -349,7 +349,7 @@ exposed to brute force: prefer a normal user (it gets `sudo`). The console shows
 
 ### Servers from disk files
 
-Enable **Servers from disk files** under the Proxmox provider's **New resources** after setting up the import store and [Linux repair CD](#operator-disk-migrations). This is off by default, even if operators already use the CD. Check `serverImport` in the location's `/init` features. Turning it off stops new requests, not work in progress.
+Enable **Servers from disk files** under the Proxmox provider's **New resources** after setting up the import store and [Linux repair CD](cloud-integration.md#set-up-the-linux-repair-cd). This is off by default, even if operators already use the CD. Check `serverImport` in the location's `/init` features. Turning it off stops new requests, not work in progress.
 
 Use the same project permission, location headers and `Idempotency-Key` as for a server from an image. Send `POST /api/v1/project/{id}/cloud` with `data.import` instead of `imageId`:
 
