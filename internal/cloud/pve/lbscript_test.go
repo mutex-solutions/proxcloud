@@ -84,6 +84,38 @@ func udp(g *lbguesttest.Guest, servers ...string) {
 	g.Stub("active", "haproxy\nkeepalived\n"+lvsService+"\n")
 }
 
+// HAProxy matches names, even when the endpoint changed. Exercise the state filter with the renderer's actual
+// syntax, including a worker before its healthy peer, a separate check port and a non-default weight.
+func TestHAProxyReloadState(t *testing.T) {
+	const header = "1\n# be_id be_name srv_id srv_name ...\n"
+	const up = "5 p-web 1 m101p80 10.0.0.1 2 0 3 4 9 6 3 3 6 0 0 0 - 80 - 0 0 - - 0\n"
+	const added = "0 p-web 0 n10.0.0.2p81 10.0.0.2 0 0 7 7 0 1 0 0 6 0 0 0 - 81 -\n"
+	down := strings.Replace(up, " 2 0 3 4 ", " 0 0 3 4 ", 1)
+	drain := strings.Replace(up, " 2 0 3 4 ", " 2 8 3 4 ", 1)
+	other := strings.Replace(up, "p-web", "p-other", 1)
+	moved := strings.Replace(added, " 10.0.0.2 0 ", " 10.0.0.3 2 ", 1)
+	port := strings.Replace(added, " - 81 -", " - 82 -", 1)
+	g := lbguesttest.New(t)
+	for _, tc := range []struct{ name, check, saved, want string }{
+		{"add", "https", up, up + added},
+		{"same name, new address", "tcp", moved + up, up + added},
+		{"same name, new port", "tcp", port + up, up + added},
+		{"all replaced", "tcp", moved, ""},
+		{"down here, UP elsewhere", "tcp", down + other, down + other},
+		{"draining", "tcp", drain, drain},
+		{"unchecked", "none", up, up},
+		{"already down", "tcp", up + added, up + added},
+	} {
+		s := LBSpec{Pools: []LBPool{{Name: "web", HealthCheck: &LBHealthCheck{Type: tc.check, Port: 8080}, ProxyProtocol: true,
+			Members: []LBMember{{Node: true, Address: "10.0.0.2", Port: 81, Weight: 7}, {ServerID: "101", Address: "10.0.0.1", Port: 80, Weight: 4}}}}}
+		g.Write(haproxyConfig+".new", RenderClusterHAProxy(s, nil))
+		g.Write(haproxyState+".new", header+tc.saved)
+		if exit, out, stderr := g.Run("sh", "F="+haproxyConfig+"\nS="+haproxyState+"\n"+haproxyReloadState); exit != 0 || out != header+tc.want {
+			t.Errorf("%s: exit %d (%s), got\n%swant\n%s", tc.name, exit, stderr, out, header+tc.want)
+		}
+	}
+}
+
 // The state read's script, run as the text it is, in the shell of the appliance's images (dash) and in bash: what it
 // answers for the appliance that holds the address must not depend on whether the pair has a UDP listener. In
 // v0.11.1-rc.1 it did (drill Q1-2): lvsserving()'s loop variable was v, the script's own answer to "holds the

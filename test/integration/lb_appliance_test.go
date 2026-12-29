@@ -545,13 +545,17 @@ echo $(( ($(date +%s%N) - t0) / 1000000 ))`)
 			redispatched := func() string {
 				return g.run(ctx, `echo "show stat" | socat - /run/haproxy/admin.sock | awk -F, 'NR==1{for(i=1;i<=NF;i++) if($i=="wredis") c=i} $1=="p-tcp" && $2=="BACKEND"{print $c}'`)
 			}
-			for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(500 * time.Millisecond) { // the steps before restarted HAProxy
-				if st := state(); st.State == "MASTER" && st.HoldsVIP {
-					break
-				} else if time.Now().After(deadline) {
-					t.Fatalf("the appliance does not hold the address: %+v", st)
+			waitMaster := func() { // after restarting HAProxy the appliance may need to reclaim the address
+				t.Helper()
+				for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(500 * time.Millisecond) {
+					if st := state(); st.State == "MASTER" && st.HoldsVIP {
+						return
+					} else if time.Now().After(deadline) {
+						t.Fatalf("the appliance does not hold the address: %+v", st)
+					}
 				}
 			}
+			waitMaster()
 			if _, err := ps.PushPairHAProxy(ctx, "n1", 100, pve.RenderHAProxyOn(members(true), []string{vip})); err != nil {
 				t.Fatalf("push the pool of two members: %v", err)
 			}
@@ -612,6 +616,78 @@ echo $(( ($(date +%s%N) - t0) / 1000000 ))`)
 			if got := says(members(true)); got != "201 UP, 202 UP" {
 				t.Fatalf("a HAProxy started from nothing read a state: %s", got)
 			}
+
+			step("5b adding a member under traffic", 2*time.Minute)
+			waitMaster()
+			// Remove the silent member and add it back. The control reloads the very same two-member config
+			// with just the running process's snapshot. Time each connection inside the guest, not Docker exec.
+			one := members(true)
+			one.Pools[1].Members = one.Pools[1].Members[:1]
+			for _, how := range []string{"control", "apply"} {
+				if _, err := ps.PushPairHAProxy(ctx, "n1", 100, pve.RenderHAProxyOn(one, []string{vip})); err != nil {
+					t.Fatal(err)
+				}
+				if got := says(one); got != "201 UP" {
+					t.Fatalf("before %s: %s", how, got)
+				}
+				g.run(ctx, `set -e
+rm -f /run/requests
+systemd-run -q --unit=lb-client-`+how+` sh -c 'while :; do
+  start=$(date +%s%N)
+  if reply=$(timeout 8 socat -u TCP4:`+vip+`:8082 -) && [ "$reply" = ok ]; then
+    echo $(( $(date +%s%N) - start ))
+  else echo lost; fi
+  sleep 0.1
+done > /run/requests'
+until [ -s /run/requests ]; do sleep 0.1; done`)
+				if how == "control" {
+					g.run(ctx, `set -e
+echo "show servers state" | socat -t5 - /run/haproxy/admin.sock > /var/lib/haproxy/server-state
+cp /etc/haproxy/haproxy.cfg.old /etc/haproxy/haproxy.cfg.new
+`+lbRC1Apply)
+				} else if _, err := ps.PushPairHAProxy(ctx, "n1", 100, pve.RenderHAProxyOn(members(true), []string{vip})); err != nil {
+					t.Fatal(err)
+				}
+				if got := says(members(true)); how == "apply" && got != "201 UP, 202 DOWN" {
+					t.Fatalf("just added: %s\n%s", got, g.run(ctx, "cat /var/lib/haproxy/server-state"))
+				}
+				samples := strings.Fields(g.run(ctx, "sleep 6; systemctl stop lb-client-"+how+" && cat /run/requests"))
+				slow := 0
+				for _, sample := range samples {
+					ns, err := strconv.ParseInt(sample, 10, 64)
+					if err != nil || ns < 0 {
+						t.Fatalf("%s: request %q, samples: %v", how, sample, samples)
+					}
+					if time.Duration(ns) > time.Second {
+						slow++
+					}
+				}
+				retries := redispatched()
+				t.Logf("%s: %d of %d requests took over a second, %s redispatched", how, slow, len(samples), retries)
+				if how == "control" {
+					if slow == 0 || retries == "" || retries == "0" {
+						t.Fatal("the control did not show a slow request retried on the healthy member")
+					}
+				} else if slow != 0 || len(samples) < 10 || retries != "0" {
+					t.Fatalf("adding a member: unexpected request times (ns): %v", samples)
+				}
+			}
+			// No more reloads: the checks alone must bring it into service when it starts answering.
+			g.run(ctx, "ip addr add 10.0.0.12/32 dev lo && systemd-run -q --unit=lb-test-new socat TCP-LISTEN:18080,bind=10.0.0.12,fork,reuseaddr SYSTEM:'echo ok'")
+			for deadline := time.Now().Add(30 * time.Second); says(members(true)) != "201 UP, 202 UP"; time.Sleep(500 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("the new member never came up after it started answering")
+				}
+			}
+			g.run(ctx, "systemctl stop lb-test-new && ip addr del 10.0.0.12/32 dev lo")
+
+			// Replace the entire pool. The UP rows of removed members must not make the sole replacement wait.
+			one.Pools[1].Members[0].ServerID = "203"
+			one.Pools[1].HealthCheck = &pve.LBHealthCheck{Type: "tcp", Interval: 60, Rise: 2}
+			if _, err := ps.PushPairHAProxy(ctx, "n1", 100, pve.RenderHAProxyOn(one, []string{vip})); err != nil {
+				t.Fatal(err)
+			}
+			requests("only new members", 1)
 			g.run(ctx, "systemctl stop lb-test-member")
 
 			step("6 a single appliance", 3*time.Minute)

@@ -416,8 +416,8 @@ func lbSourceRanges(in []string) ([]string, string) {
 // HAProxy is reloaded (drill N3-8 of v0.11.0: 2.2 to 10.3 s of lost requests at a reload or a node change):
 //   - server-state-file with load-server-state-from-file: a reload starts every member UP unless it is told what the
 //     member was; the apply saves "show servers state" there just before it reloads (haproxyReload), and HAProxy
-//     finds a member again by its backend's and its own name (src/server_state.c, "be_name srv_name"). A member new
-//     to the config still starts UP: "init-state down" needs HAProxy 3.1, and Debian 13 ships 3.0.
+//     finds a member again by its backend's and its own name (src/server_state.c, "be_name srv_name"). Where a
+//     member stays UP, haproxyReloadState starts new members DOWN, also on HAProxy 3.0 which lacks init-state.
 //   - option redispatch 1 with retries: a connection a member does not take is tried on another member at once, so
 //     a member that just went away costs a request the connect timeout, not its answer. Only the connect is tried
 //     again, never a request that was sent.
@@ -765,6 +765,41 @@ const (
 	// haproxyState is where an apply saves what every member is (UP, DOWN) for the reload that follows. It stays on
 	// disk: a boot reads the state of the last apply, and a member that was DOWN then needs its two good checks.
 	haproxyState = "/var/lib/haproxy/server-state"
+	// haproxyReloadState reads the rendered config, then the running process's v1 state. Only a checked pool
+	// keeping a usable member can wait for new ones to pass their checks. Match the endpoint too: a server name
+	// can outlive its address, and HAProxy even restores the service port from field 19. Never leave two rows
+	// under one name (the first wins).
+	//
+	// HAProxy 3.0 and 3.2, src/server_state.c: the global file matches by names, not numeric IDs. Write only
+	// the 20 required fields, so optional overrides (such as the check port) come from the config. State 0 is
+	// STOPPED, not maintenance: check status 1 (INI), health 0, checks configured and enabled (2+4).
+	haproxyReloadState = `awk '
+FILENAME==ARGV[1] {
+  if ($1=="backend") pool=$2
+  if ($1=="server" && $4=="check") {
+    k=pool " " $2
+    endpoint[k]=$3
+    for (i=5; i<NF; i++) if ($i=="weight") weight[k]=$(i+1)
+  }
+  next
+}
+{
+  k=$2 " " $4
+  if (k in endpoint) {
+    if ($5 ":" $19 != endpoint[k]) next
+    if (($6==1 || $6==2) && $7==0 && $8>0) up[$2]=1
+    delete endpoint[k]
+  }
+  print
+}
+END {
+  for (k in endpoint) {
+    split(k,name," ")
+    if (!up[name[1]]) continue
+    split(endpoint[k],addr,":")
+    print 0,name[1],0,name[2],addr[1],0,0,weight[k],weight[k],0,1,0,0,6,0,0,0,"-",addr[2],"-"
+  }
+}' $F.new $S.new`
 	// lbServingFn defines serving(): HAProxy is active and listens on every TCP bind line of the config on disk; it
 	// prints what is missing otherwise. A master with a worker is not enough: the package's own first start runs
 	// the package's config, with no listener of the product's (drill N2-2: a pair refused connections for 458 s
@@ -801,8 +836,9 @@ const (
 	//
 	// Before the check, the members' state is saved for the reload (haproxyGlobal). A HAProxy that does not answer
 	// has no state to keep: the file goes, and HAProxy starts every member UP, as it does without one (a missing
-	// file is a notice to it, src/server_state.c). The save can never fail the apply. The file's time is set when
-	// it goes in: a pair's track script does not ask for its listeners while HAProxy loads it (lbpair.go).
+	// file is a notice to it, src/server_state.c). Keep the unmodified snapshot for a rollback, or if preparing
+	// the new members fails. The config's time is set when it goes in: a pair's track script does not ask for its
+	// listeners while HAProxy loads it (lbpair.go).
 	//
 	// HAProxy is enabled as well as started. An image that carries the packages has the unit switched off
 	// (images/packer/scripts/lb-packages.sh: a customer's server made from the same image must run no HAProxy), and a
@@ -815,12 +851,15 @@ const (
 	haproxyReload = lbNoSSH + lbPkgGateHAProxy + `set -e
 F=` + haproxyConfig + `
 S=` + haproxyState + `
-if echo "show servers state" | socat -t5 - /run/haproxy/admin.sock > $S.new 2>/dev/null && [ "$(head -n1 $S.new)" = 1 ]; then mv $S.new $S; else rm -f $S $S.new; fi
 chown root:root $F.new
 chmod 0644 $F.new
-haproxy -c -q -f $F.new
-cp $F $F.old
-mv $F.new $F
+if echo "show servers state" | socat -t5 - /run/haproxy/admin.sock > $S.new 2>/dev/null && [ "$(head -n1 $S.new)" = 1 ]; then
+  ` + haproxyReloadState + ` > $S.next && mv $S.next $S || { rm -f $S.next; mv $S.new $S; }
+else
+  rm -f $S $S.new
+fi
+restorestate() { [ ! -f $S.new ] || mv $S.new $S; }
+haproxy -c -q -f $F.new && cp $F $F.old && mv $F.new $F || { restorestate; exit 1; }
 ` + lbServingFn + `swap() {
   touch $F
   systemctl is-enabled -q haproxy 2>/dev/null || systemctl enable -q haproxy >/dev/null 2>&1 || :
@@ -839,7 +878,14 @@ mv $F.new $F
     sleep 0.5
   done
 }
-swap || { mv $F.old $F; swap || :; pkgsettled haproxy || exit ` + lbBusyExitText + `; exit 1; }
+swap || {
+  mv $F.old $F
+  restorestate
+  swap || :
+  pkgsettled haproxy || exit ` + lbBusyExitText + `
+  exit 1
+}
+rm -f $S.new
 ` + lbCertPrune + `chmod 0644 $F $F.old
 [ "$(stat -c %a:%U:%G $F)" = 644:root:root ]`
 	guestTimeout = 30 * time.Second

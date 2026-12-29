@@ -2016,7 +2016,9 @@ cluster with one or two workers, clients outside the cluster; a sample, not a pr
   until two checks fail: 22 of 44 requests failed in 4.4 s. A removed worker left the config 14 s after its Node was
   gone, but its VM had stopped before: 52 requests failed in 10.3 s. **From v0.11.1** a node is sent once it is Ready,
   and a connection a member does not take is tried on another member after a connect timeout of 2 s
-  (`option redispatch 1`). For early removal, see **Worker replacement and scale-down** below.
+  (`option redispatch 1`). **From v0.20.0** a checked HAProxy pool that keeps a healthy member waits for new workers
+  to pass its checks: a Ready node may not yet answer on the node port. A pool of entirely new workers still serves
+  immediately. For early removal, see **Worker replacement and scale-down** below.
 - **A member that is down is tried again after every reload** (rc.2, twice). With a policy `Local` Service on a
   cluster where one node has no local endpoint, each change of another Service of the cluster cost that Service 11 to
   12 requests in 2.2 to 2.4 s: a reload starts every member as up. A dead node across a reload was not run. **From
