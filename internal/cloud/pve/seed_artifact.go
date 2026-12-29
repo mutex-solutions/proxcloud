@@ -106,6 +106,15 @@ func (r *SeedArtifactRepo) LockedBy(ctx context.Context, service, owner string, 
 	return err
 }
 
+// DropClaim ends the claim that a dead run of the owner left, once nothing of that run is to be settled any more.
+func (r *SeedArtifactRepo) DropClaim(ctx context.Context, service, owner string) error {
+	left, err := r.operations.Exists(ctx, pgdoc.M{"serviceId": service, "owner": owner})
+	if err != nil || !left {
+		return err
+	}
+	return r.LockedBy(ctx, service, owner, func(context.Context) error { return nil })
+}
+
 // LockedRows is Locked for a change of seed rows alone. Nothing in it writes to Proxmox, so it neither leaves a claim
 // behind nor waits for one that was left.
 func (r *SeedArtifactRepo) LockedRows(ctx context.Context, service string, fn func(context.Context) error) error {

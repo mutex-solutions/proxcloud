@@ -308,6 +308,11 @@ func (h *Handler) runRebuildJob(ctx context.Context, j *durablejobs.Job) error {
 	}); err != nil {
 		return err
 	}
+	if h.seeds != nil { // a run died in its seed write, and the server was gone before the next one
+		if err := h.seeds.artifacts.DropClaim(ctx, es.ID, b.seedOwner()); err != nil {
+			return err
+		}
+	}
 	row, err := h.cloud.FindByID(ctx, b.ID)
 	if err != nil {
 		return err
@@ -435,6 +440,9 @@ func (h *Handler) rejectRebuild(ctx context.Context, j *durablejobs.Job, cause e
 	return jobs.Fail(ctx, j, 0, true, code)
 }
 
+// seedOwner names the rebuild in its claim on the provider's seed writes.
+func (b *serverRebuild) seedOwner() string { return "rebuild:" + b.JobID }
+
 // reseedRebuild gives the server the seed of the new disk, or with restore that of the old one: cloud-init runs the
 // tenant's user-data again under another instance-id. A run can be cut anywhere in it, so what is there is read first:
 // the seed's row, and the CD the VM's config names. A URL seed is a row alone.
@@ -505,9 +513,9 @@ func (h *Handler) reseedRebuild(ctx context.Context, ps *pve.Service, es *extern
 		return err
 	}
 	if cd.InstanceID == want && seed.InstanceID == want && seed.ISO == cd.Volume && !cd.MutationPending {
-		return nil
+		return repo.DropClaim(ctx, es.ID, b.seedOwner()) // the run that wrote it can have died before it let go
 	}
-	err = repo.LockedBy(ctx, es.ID, "rebuild:"+b.JobID, func(ctx context.Context) error {
+	err = repo.LockedBy(ctx, es.ID, b.seedOwner(), func(ctx context.Context) error {
 		if seed, err = h.seeds.ForServer(ctx, es.ID, b.ProjectID, b.ExternalID); err != nil || seed == nil {
 			return err
 		}

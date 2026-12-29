@@ -155,7 +155,8 @@ changed nothing ends with a fault on the server and its audit event (`newer_work
 pending with `rebuild_pending`, looked at every five minutes, and its server stays locked: only a worker of that release
 can finish or undo it.
 The seed CD of a rebuild is written under the provider's seed claim. The claim names the rebuild, so its next run takes
-over the claim of a run that died, once Proxmox shows how that run's writes ended. An upload whose answer was lost stays
+over the claim of a run that died, once Proxmox shows how that run's writes ended. A claim that is still there when the
+seed is already in place, or when the rebuild ends, is dropped. An upload whose answer was lost stays
 fenced for the operator, and the rebuild goes back to the old disk.
 
 `pve.server.power/v1` follows one Proxmox power task a server action answered at acceptance

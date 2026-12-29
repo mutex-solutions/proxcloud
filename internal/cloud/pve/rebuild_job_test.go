@@ -481,8 +481,9 @@ func cutRebuild(t *testing.T, f *rebuildSite, cut string) *rebuildSite {
 			journal = st
 			return nil
 		})
+		dead := ctx.Err() != nil // the lost answer shows as a canceled request or as an EOF
 		cancel()
-		if err != nil && !errors.Is(err, ErrRebuildUnsettled) && !errors.Is(err, context.Canceled) {
+		if err != nil && !dead && !errors.Is(err, ErrRebuildUnsettled) {
 			t.Fatal(err)
 		}
 	}
@@ -759,6 +760,39 @@ func TestRebuildFollowsAServerThatMoved(t *testing.T) {
 		}
 		f.settled(true)
 	})
+}
+
+// HA, or an operator in Proxmox, starts the server while its boot disk is out: that guest never booted the new disk. The
+// rebuild stops it, and goes on where the new disk is in, else back.
+func TestRebuildStopsAServerThatWasStarted(t *testing.T) {
+	for _, tt := range []struct {
+		name, at, exit, node string
+		back                 bool
+	}{
+		{"once the move is done", "move_disk", "", "pve1", false},
+		{"once the move is done, on another node", "move_disk", "", "pve2", false},
+		{"once the move failed", "move_disk", "storage full", "pve1", true},
+		{"before the move", "detach " + siteOld, "", "pve1", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newRebuildSite(t)
+			f.exits["move_disk"] = tt.exit
+			f.served = func(change string) bool {
+				if change == tt.at {
+					f.status, f.node = "running", tt.node
+				}
+				return false
+			}
+			st, err := runRebuild(t.Context(), f.service(), f.request())
+			if (err != nil) != tt.back || st.Step != "done" {
+				t.Fatalf("%+v, %v after %v", st, err, f.did)
+			}
+			if i := slices.Index(f.did, tt.at); f.did[i+1] != "stop" || len(f.boots) != 1 {
+				t.Fatalf("boots %v, did %v; want a stop after %s", f.boots, f.did, tt.at)
+			}
+			f.settled(tt.back)
+		})
+	}
 }
 
 // A node that does not list its tasks says nothing about a write whose answer was lost.

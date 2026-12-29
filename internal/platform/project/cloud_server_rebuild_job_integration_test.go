@@ -274,8 +274,15 @@ func TestServerRebuildOfANewerRelease(t *testing.T) {
 		t.Fatalf("a server without its disk was let go: %v", err)
 	}
 	fake.set(func(f *buildFake) { delete(f.vms, 101) })
+	h.seeds = NewSeedRepo(db, textcrypt.New("k"))
+	if err := db.C("pveSeedOperation").Upsert(ctx, "svc", pgdoc.M{"claim": "dead", "owner": "rebuild:" + b.JobID, "serviceId": "svc"}); err != nil {
+		t.Fatal(err)
+	}
 	if j := run(b.JobID, `payload=payload-'version'`); j.State != "succeeded" {
 		t.Fatalf("the worker that reads it did not take it: %+v", j)
+	}
+	if n, err := db.C("pveSeedOperation").Count(ctx, pgdoc.M{}); n != 0 || err != nil {
+		t.Fatalf("the ended rebuild left %d claims on the seed writes, %v", n, err)
 	}
 }
 
@@ -486,6 +493,22 @@ func TestRebuildSeedGenerations(t *testing.T) {
 		generation(t, h, site, "iid-new")
 		if n, err := db.C("pveSeedOperation").Count(ctx, pgdoc.M{}); n != 0 || err != nil {
 			t.Fatalf("%d claims left, %v", n, err)
+		}
+	})
+	t.Run("this rebuild's run died after its seed write, with the claim", func(t *testing.T) {
+		h, ps, site, b := setup(t, seedModeISO)
+		for _, restore := range []bool{false, true} {
+			if err := h.reseedRebuild(ctx, ps, es, b, "pve1", 101, restore); err != nil {
+				t.Fatal(err)
+			}
+			deadClaim(t, "rebuild:job-1")
+			if err := h.reseedRebuild(ctx, ps, es, b, "pve1", 101, restore); err != nil {
+				t.Fatal(err)
+			}
+			generation(t, h, site, map[bool]string{false: "iid-new", true: "iid-old"}[restore])
+			if err := h.seeds.artifacts.Locked(ctx, "svc", func(context.Context) error { return nil }); err != nil {
+				t.Fatalf("the provider's next seed write: %v", err)
+			}
 		}
 	})
 	for _, lose := range []string{"upload", "attach"} {

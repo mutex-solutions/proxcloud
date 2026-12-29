@@ -945,6 +945,7 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   was removed is started once more first. When the boot disk or the boot order was edited in Proxmox before the job took
   the disk off, the edit stays and the job only restores the power state. When HA or an operator moved the server to
   another node, the job goes on there once the new disk is in, and goes back to the old disk before that.
+  A server started in Proxmox while its boot disk is out is stopped first: that guest did not boot the new disk.
   A server with a platform seed boots the new disk with a new cloud-init instance-id, and the old disk, if it comes back,
   with the one it had: another one would run its first-boot setup again. If the old seed cannot be put back because a
   write to it has no known end, the server is left stopped and the fault says so.

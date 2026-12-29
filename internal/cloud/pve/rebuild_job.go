@@ -465,7 +465,7 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 		}
 		return config(map[string]string{}, st.Slot)
 	case "move":
-		if vm.PoweredOn() || unused(oldVol) == "" {
+		if unused(oldVol) == "" {
 			return ErrRebuildUnsettled
 		}
 		d, err := donor()
@@ -475,6 +475,9 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 		if st.Pending {
 			if d != nil && !configHasVolume(d, st.DonorDisk) && current != "" &&
 				strings.HasPrefix(current, storage+":") && strings.Contains(current, "vm-"+itoa(st.VMID)+"-") {
+				if vm.PoweredOn() { // started meanwhile: a guest that is on now proves nothing about the new disk
+					return stop() // Pending stays set: the next claim finds the landed move again
+				}
 				st.NewDisk = current
 				return next(rebuildBoot)
 			}
@@ -483,7 +486,7 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 			}
 			return ErrRebuildUnsettled // neither a landed move nor an intact source is proved
 		}
-		if current != "" || d == nil || diskVol(d.Str(st.DonorSlot)) != st.DonorDisk {
+		if vm.PoweredOn() || current != "" || d == nil || diskVol(d.Str(st.DonorSlot)) != st.DonorDisk {
 			return failed()
 		}
 		return submit(func() (UPID, error) {
@@ -592,6 +595,9 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 			}
 			if current != "" || unused(oldVol) == "" {
 				return ErrRebuildUnsettled
+			}
+			if vm.PoweredOn() { // started without a boot disk
+				return s.retryRebuildStep(st, next, stop)
 			}
 			return s.retryRebuildStep(st, next, func() error { return config(map[string]string{st.Slot: st.OldDisk}) })
 		case "restore-boot":
