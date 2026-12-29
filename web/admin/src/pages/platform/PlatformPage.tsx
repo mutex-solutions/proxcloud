@@ -396,6 +396,11 @@ function SandboxProviderItem({ id, label, row, installation, canManage }: { id: 
           ? installation.sandboxImportProblem ?? (sb?.imports?.ready && live ? "ready for projects with both services attached." : sb?.imports ? "prepared, waiting for readiness checks." : "requested, not yet prepared.")
           : "off; existing template pulls stay available."}</p>
       ) : null}
+      {installation.spec.sandbox?.templates?.builds ? (
+        <p className="text-sm text-muted-foreground">RUN builds: {installation.spec.sandbox.templates.builds.enabled
+          ? installation.sandboxImportProblem ?? (sb?.imports?.buildsReady && live ? "ready for projects with both services attached." : sb?.imports ? "prepared, waiting for readiness checks." : "requested, not yet prepared.")
+          : "off; existing template pulls stay available."}</p>
+      ) : null}
       {installation.schedulerNote ? <span><State state="warn" className="mr-2" />The job scheduler is off, so this provider cannot be set live: no sync would fence a new sandbox machine or watch its firewall.</span> : null}
       <span className="flex flex-wrap items-center gap-2">
         <Button variant="outline" size="sm" disabled={!canManage || gates.isPending} onClick={() => gates.mutate()}>{gates.isPending ? "Checking the gates…" : "Check the release gates"}</Button>

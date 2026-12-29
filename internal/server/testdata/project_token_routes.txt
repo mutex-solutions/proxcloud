@@ -514,6 +514,7 @@
 /api/v1/project/{id}/sandbox-paused/{sandboxID}/resume POST:manage
 /api/v1/project/{id}/sandbox-templates GET:manage=list_sandbox_templates
 /api/v1/project/{id}/sandbox-templates/capabilities GET:manage
+/api/v1/project/{id}/sandbox-templates/builds POST:manage
 /api/v1/project/{id}/sandbox-templates/import POST:manage
 /api/v1/project/{id}/sandbox-templates/{templateId} DELETE:manage
 /api/v1/project/{id}/sandbox-templates/{templateId}/aliases DELETE:manage POST:manage

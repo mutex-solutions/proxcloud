@@ -6353,6 +6353,36 @@
     ]
    }
   },
+  "/api/v1/project/{id}/sandbox-templates/builds": {
+   "post": {
+    "description": "Builds the first template of a project from the built-in base of the selected sandbox service, on a managed platform where the operator offers builds. Later builds start from a template of the project: POST /api/v1/project/{id}/sandbox-templates/{templateId}/builds.",
+    "operationId": "postProjectByIdSandboxTemplatesBuilds",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "$ref": "#/components/responses/Success"
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   }
+  },
   "/api/v1/project/{id}/sandbox-templates/import": {
    "post": {
     "operationId": "postProjectByIdSandboxTemplatesImport",

@@ -45,7 +45,7 @@ export type SandboxSpec = Partial<SandboxMachines> & {
   // PROXCLOUD_SELF_API_BASE_URL), portalCA the certificate it trusts for that (empty: a publicly trusted one). Offered
   // only by a release whose BOM pins a sandbox chart that has the function objects (bomOffersFunctions).
   functions?: { enabled: boolean; portalURL?: string; portalCA?: string }
-  templates?: { imports?: { enabled?: boolean } }
+  templates?: { imports?: { enabled?: boolean }; builds?: { enabled?: boolean } }
 }
 export type Attach = "all" | "new" | "none"
 export const ATTACH_LABEL: Record<Attach, string> = {
@@ -83,7 +83,7 @@ export type Installation = {
     sandbox?: { placement: string; nodeRange: string; proxyAddress: string; count: number; certificate?: string; builtAt?: string
       autoscale?: BuiltAutoscale // the same for the separate sandbox cluster; count is then the maximum
       functions?: { portalURL: string; portalCA?: string; tokenVersion: string }
-      imports?: { worker: string; address: string; ready: boolean } }
+      imports?: { worker: string; address: string; ready: boolean; buildsReady?: boolean } }
     tenantsAttach?: Attach // the choice the last run applied
     registryAttach?: Attach // the same for the registry's provider, which can come with a later run
     argocdUrl?: string // where the platform cluster's ArgoCD answers, once a run saw its Service hold the address
@@ -300,6 +300,7 @@ export type SandboxForm = {
   tlsMode: "selfsigned" | "secret"
   functions: FunctionsForm
   imports?: boolean
+  builds?: boolean
 }
 // The Functions tick under Sandboxes. stored: the settings read from the API hold a functions block, so the form
 // sends one back also when the tick is off (a block without it would keep the stored one).
@@ -588,7 +589,10 @@ function sandboxSpec(sb: SandboxForm): SandboxSpec | undefined {
     ...(dns.length ? { dns } : {}),
     ...(sb.placement === "separate" ? { system: groupSpec(sb.system) } : {}),
     ...functionsSpec(sb.functions),
-    ...(sb.imports !== undefined ? { templates: { imports: { enabled: sb.imports } } } : {}),
+    ...(sb.imports !== undefined || sb.builds !== undefined ? { templates: {
+      ...(sb.imports !== undefined ? { imports: { enabled: sb.imports } } : {}),
+      ...(sb.builds !== undefined ? { builds: { enabled: sb.builds } } : {}),
+    } } : {}),
   }
 }
 
@@ -634,6 +638,7 @@ function sandboxForm(sb?: SandboxSpec): SandboxForm {
     nodeRange: sb.nodeRange ?? "", proxyAddress: sb.proxyAddress ?? "", domain: sb.domain ?? "", dns: (sb.dns ?? []).join(", "), accept: true,
     tlsMode: sb.tls?.mode === "secret" ? "secret" : "selfsigned",
     imports: sb.templates?.imports?.enabled,
+    builds: sb.templates?.builds?.enabled,
     functions: { enabled: sb.functions?.enabled === true, portalURL: sb.functions?.portalURL ?? "", portalCA: sb.functions?.portalCA ?? "", stored: !!sb.functions },
   }
 }

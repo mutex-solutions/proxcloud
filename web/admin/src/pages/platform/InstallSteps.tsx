@@ -320,13 +320,18 @@ function SandboxSettings({ value, onChange, nodes, problems, canManage, built, s
       {on && importsOffered ? (
         <div className="space-y-2 border p-3" role="group" aria-label="Sandbox templates">
           <p className="font-medium text-sm">Sandbox templates</p>
-          {value.placement === "separate" ? <p className="text-sm text-muted-foreground">Digest imports require shared placement. Existing separate platforms are not migrated.</p> : (
+          {value.placement === "separate" ? <p className="text-sm text-muted-foreground">Digest imports and RUN builds require shared placement. Existing separate platforms are not migrated.</p> : (
             <>
               <div className="flex items-start gap-2">
                 <Checkbox id="sbxImports" checked={value.imports === true} disabled={!canManage || (!registryEnabled && !value.imports)} aria-describedby="sbxImports-hint" onCheckedChange={(v) => set({ imports: v === true })} />
                 <Label htmlFor="sbxImports">Allow imports from the project registry</Label>
               </div>
-              <p id="sbxImports-hint" className="text-sm text-muted-foreground">{!registryEnabled ? "Enable the container registry on this installation first. " : "Run Check and Apply before new imports can start. "}Turning imports off keeps existing templates and their image pulls. RUN builds are not available here.</p>
+              <p id="sbxImports-hint" className="text-sm text-muted-foreground">{!registryEnabled ? "Enable the container registry on this installation first. " : "Run Check and Apply before new imports can start. "}Turning imports off keeps existing templates and their image pulls.</p>
+              <div className="flex items-start gap-2">
+                <Checkbox id="sbxBuilds" checked={value.builds === true} disabled={!canManage || (!registryEnabled && !value.builds)} aria-describedby="sbxBuilds-hint" onCheckedChange={(v) => set({ builds: v === true })} />
+                <Label htmlFor="sbxBuilds">Allow template builds with RUN steps</Label>
+              </div>
+              <p id="sbxBuilds-hint" className="text-sm text-muted-foreground">Customer commands can run as root inside gVisor on shared sandbox nodes. One build runs at a time per installation, with 1 vCPU, 2 GiB memory and 10 GiB disk. Run Check and Apply before building. Imports are optional. COPY and named snapshots stay off.</p>
             </>
           )}
         </div>
@@ -786,7 +791,7 @@ export function SettingsStep({ installation, live, serviceId, multiple, canManag
       {bomOffersSandboxes(bom.data) || form.sandbox.placement !== "" ? (
         <SandboxSettings value={form.sandbox} onChange={(sandbox) => setForm({ ...form, sandbox })} nodes={nodes} problems={problems} canManage={canManage}
           built={installation?.status.sandbox} schedulerOff={!!installation?.schedulerNote} functionsOffered={bomOffersFunctions(bom.data) || form.sandbox.functions.stored}
-          importsOffered={!!bom.data?.images?.sandboxImport || form.sandbox.imports !== undefined} registryEnabled={form.registry.enabled}
+          importsOffered={!!bom.data?.images?.sandboxImport || form.sandbox.imports !== undefined || form.sandbox.builds !== undefined} registryEnabled={form.registry.enabled}
           installationId={installation?.id} certificate={installation?.certificates?.sandbox} autoscale={autoscale} />
       ) : null}
 

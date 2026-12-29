@@ -79,23 +79,22 @@ Registry credentials are used for this request only. They are not stored and do 
 
 ## Build a new template
 
-**POST `/{baseTemplateID}/builds`** accepts:
+**POST `/builds`** starts from the selected managed sandbox provider's built-in `base`. Send `x-service-id` or `?serviceId=` even with a single service. It does not require a project template ID. Check `buildEnabled` and `baseBuildReason` on `/capabilities`: a missing pinned base prevents this route but does not prevent building from a ready project template.
+
+**POST `/{baseTemplateID}/builds`** starts from a ready project template. Both routes accept:
 
 ```json
 {
   "name": "my-agent-with-tools",
   "cpuCount": 1,
   "memoryMB": 2048,
-  "steps": [{ "type": "RUN", "args": ["python -m pip install numpy"] }],
-  "buildCpu": 4,
-  "buildMemoryGiB": 16,
-  "buildDiskGiB": 80
+  "steps": [{ "type": "RUN", "args": ["python -m pip install numpy"] }]
 }
 ```
 
 `startCmd` and `readyCmd` are optional. A RUN step's optional second argument names its user (`args:[command,user]`); the console's form uses the default RUN user. It allows at most 64 steps; the backend accepts at most 100. There is no console COPY/ENV/upload or arbitrary raw-base editor.
 
-The server resolves this project's ready base artifact and creates a **new template** with a distinct primary name. Runtime size and builder CPU/memory/disk are independent. It returns **202** `{templateID,buildID,status:"building"}`. Closing the dialog does not cancel accepted work.
+Managed builds use fixed `buildCpu: 1`, `buildMemoryGiB: 2`, `buildDiskGiB: 10`; omit these fields to use the defaults. Other installations can accept different builder sizes within their advertised limits. The server creates a **new template** with a distinct primary name. Runtime size and builder CPU/memory/disk are independent. It returns **202** `{templateID,buildID,status:"building"}`. Closing the dialog does not cancel accepted work.
 
 ## Build diagnostics and logs
 

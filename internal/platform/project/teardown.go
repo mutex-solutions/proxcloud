@@ -83,7 +83,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	if err != nil {
 		return err
 	}
-	if err := h.settleImportsBeforeTeardown(ctx, p); err != nil {
+	if err := h.settleTemplateWorkersBeforeTeardown(ctx, p); err != nil {
 		return err
 	}
 	// Functions first, as a whole (their namespace on every sandbox location, their records, their rows): they run

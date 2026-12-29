@@ -490,6 +490,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Delete("/project/{id}/sandbox-templates/{templateId}/aliases", h.consoleTemplateAliases)
 	r.Get("/project/{id}/sandbox-templates/{templateId}/prepare", h.consoleTemplatePrepare)
 	r.Post("/project/{id}/sandbox-templates/{templateId}/prepare", h.consoleTemplatePrepare)
+	r.Post("/project/{id}/sandbox-templates/builds", h.consoleTemplateBuild)
 	r.Post("/project/{id}/sandbox-templates/{templateId}/builds", h.consoleTemplateBuild)
 	r.Get("/project/{id}/sandbox-templates/{templateId}/builds/{buildId}/logs", h.consoleTemplateLogs)
 	r.Delete("/project/{id}/sandbox-templates/{templateId}", h.consoleTemplateDelete)

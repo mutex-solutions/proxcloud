@@ -358,7 +358,7 @@ func (in *Installation) sandboxSiteProblems(site Site) []string {
 // SandboxProblems is why the installation's BOM, or this release, cannot build spec.sandbox, or nil. The record alone cannot say it, so
 // Validate does not: the save and the Check's spec row both ask here, as for ControlPlaneCountProblems.
 func (in *Installation) SandboxProblems() []string {
-	if in.Spec.sandboxMode() == "" && !in.Spec.SandboxImports() {
+	if in.Spec.sandboxMode() == "" && !in.Spec.SandboxWorkers() {
 		return nil
 	}
 	bom := (*BOM)(nil)
@@ -429,7 +429,7 @@ func KeepSandbox(old, next *Spec) {
 	KeepSandboxTemplateSwitches(old, next)
 }
 
-// Also preserve the import switch in draft saves, without changing how drafts
+// Also preserve the template switches in draft saves, without changing how drafts
 // handle omitted sandbox settings that never had a template switch.
 func KeepSandboxTemplateSwitches(old, next *Spec) {
 	if old.Sandbox == nil || old.Sandbox.Templates == nil {
@@ -443,8 +443,15 @@ func KeepSandboxTemplateSwitches(old, next *Spec) {
 		return
 	}
 	t := next.Sandbox.Templates
-	if t == nil || t.Imports == nil || t.Imports.Enabled == nil {
+	if t == nil {
 		next.Sandbox.Templates = old.Sandbox.Templates
+		return
+	}
+	if t.Imports == nil || t.Imports.Enabled == nil {
+		t.Imports = old.Sandbox.Templates.Imports
+	}
+	if t.Builds == nil || t.Builds.Enabled == nil {
+		t.Builds = old.Sandbox.Templates.Builds
 	}
 }
 

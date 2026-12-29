@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -31,6 +32,7 @@ type consoleTemplateCapabilities struct {
 	Runtime                consoleRuntimeCapabilities `json:"runtime"`
 	Build                  consoleBuildCapabilities   `json:"build"`
 	BuildEnabled           bool                       `json:"buildEnabled"`
+	BaseBuildReason        *templateReason            `json:"baseBuildReason,omitempty"`
 	BuildReason            *templateReason            `json:"buildReason,omitempty"`
 	ImportReason           *templateReason            `json:"importReason,omitempty"`
 	SnapshotCaptureReason  *templateReason            `json:"snapshotCaptureReason,omitempty"`
@@ -43,12 +45,14 @@ type consoleTemplateCapabilities struct {
 	SavedLifecycleReason   string                     `json:"savedLifecycleReason"`
 }
 
+var missingBuildBase = &templateReason{"base_missing", "This location has no public built-in base pinned by digest. Ask your operator to add it or build from a ready project template."}
+
 func (h *Handler) consoleTemplateCapabilities(w http.ResponseWriter, r *http.Request) {
 	c, ok := h.resolveConsoleCaller(w, r, true)
 	if !ok {
 		return
 	}
-	build, imp, snapshot := h.buildReason(c), h.importReason(r.Context(), c), h.snapshotReason(c)
+	build, imp, snapshot := h.buildReason(r.Context(), c), h.importReason(r.Context(), c), h.snapshotReason(c)
 	var cfg sandbox.Config
 	var worker, warming bool
 	if c.ss == nil {
@@ -63,12 +67,19 @@ func (h *Handler) consoleTemplateCapabilities(w http.ResponseWriter, r *http.Req
 		available, err := c.ss.WarmingAvailable(r.Context())
 		warming = err == nil && available
 	}
+	var baseReason *templateReason
+	if cfg.Import.Managed && build == nil {
+		cfg.Build = sandbox.ManagedBuilder()
+		if !managedBuiltin(cfg, cfg.Templates["base"]) {
+			baseReason = missingBuildBase
+		}
+	}
 	cpu, memory := templateSize(0, 0)
 	httpx.OK(w, consoleTemplateCapabilities{
 		Runtime: consoleRuntimeCapabilities{CPU: cpu, MemoryGiB: memory, MaxCPU: cfg.Limits.MaxCPU, MaxMemoryGiB: cfg.Limits.MaxMemoryGiB},
 		Build: consoleBuildCapabilities{CPU: cfg.Build.CPU, MemoryGiB: cfg.Build.MemoryGiB, DiskGiB: cfg.Build.DiskGiB,
 			MaxCPU: cfg.Build.MaxCPU, MaxMemoryGiB: cfg.Build.MaxMemoryGiB, MaxDiskGiB: cfg.Build.MaxDiskGiB, MaxConcurrent: cfg.Build.MaxConcurrent},
-		BuildEnabled: build == nil, BuildReason: build,
+		BuildEnabled: build == nil, BuildReason: build, BaseBuildReason: baseReason,
 		ManagedImport: cfg.Import.Managed, ImportEnabled: imp == nil, ImportReason: imp, TrustedWorkerAvailable: worker,
 		SnapshotCaptureEnabled: snapshot == nil, SnapshotCaptureReason: snapshot,
 		WarmingEnabled:        warming,
@@ -111,7 +122,7 @@ func (h *Handler) consoleTemplatePrepare(w http.ResponseWriter, r *http.Request)
 // The console deliberately exposes a small, context-free recipe, not the full
 // SDK build surface. In particular there is no COPY upload capability, arbitrary
 // base image/registry configuration, or ENV editor. Runtime and builder sizes
-// stay separate. The route chooses an existing project-owned base template.
+// stay separate. The collection route uses the selected provider's built-in base.
 type consoleBuildRequest struct {
 	Name     string              `json:"name"`
 	CPUCount int                 `json:"cpuCount"`
@@ -143,7 +154,11 @@ func decodeConsoleBuild(w http.ResponseWriter, r *http.Request) (*consoleBuildRe
 		return nil, false
 	}
 	for _, step := range b.Steps {
-		if step.Type != "RUN" || len(step.Args) < 1 || len(step.Args) > 2 || len(step.Args[0]) > 32<<10 || step.FilesHash != "" || step.Force {
+		if step.Type == "COPY" || step.FilesHash != "" {
+			httpx.Err(w, http.StatusBadRequest, http.StatusBadRequest, managedCopyUnavailable)
+			return nil, false
+		}
+		if step.Type != "RUN" || len(step.Args) < 1 || len(step.Args) > 2 || len(step.Args[0]) > 32<<10 || step.Force {
 			httpx.Err(w, http.StatusBadRequest, http.StatusBadRequest, "only bounded RUN commands with an optional user are supported")
 			return nil, false
 		}
@@ -168,8 +183,18 @@ func (h *Handler) consoleTemplateBuild(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	t := h.consoleTemplate(w, r, c)
-	if t == nil {
+	from := "base"
+	if chi.URLParam(r, "templateId") != "" {
+		t := h.consoleTemplate(w, r, c)
+		if t == nil {
+			return
+		}
+		from = t.ID
+	} else if !c.ss.Config().Import.Managed {
+		httpx.Err(w, 404, 404, "managed builds are not available here")
+		return
+	} else if named, err := namedService(r, c.proj); err != nil || named != c.es.ID {
+		httpx.Err(w, 400, 400, "select the sandbox service for this build")
 		return
 	}
 	b, ok := decodeConsoleBuild(w, r)
@@ -181,13 +206,17 @@ func (h *Handler) consoleTemplateBuild(w http.ResponseWriter, r *http.Request) {
 		httpx.Err(w, status, status, msg)
 		return
 	}
-	if reason := h.buildReason(c); reason != nil {
+	if reason := h.buildReason(r.Context(), c); reason != nil {
 		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, reason.Message)
+		return
+	}
+	if from == "base" && !managedBuiltin(c.ss.Config(), c.ss.Config().Templates["base"]) {
+		httpx.Err(w, http.StatusBadRequest, http.StatusBadRequest, missingBuildBase.Message)
 		return
 	}
 	// Preflight the core base/render validators before creating a reservation.
 	// The launch handler re-resolves the base to preserve its scope/admission rules.
-	base, err := h.resolveBase(r.Context(), c, "", t.ID, nil)
+	base, err := h.resolveBase(r.Context(), c, "", from, nil)
 	if err == nil {
 		_, err = sandbox.RenderDockerfile(base.Ref, b.Steps)
 	}
@@ -236,7 +265,7 @@ func (h *Handler) consoleTemplateBuild(w http.ResponseWriter, r *http.Request) {
 		Steps        []sandbox.BuildStep `json:"steps"`
 		StartCmd     string              `json:"startCmd"`
 		ReadyCmd     string              `json:"readyCmd"`
-	}{t.ID, b.Steps, b.StartCmd, b.ReadyCmd})
+	}{from, b.Steps, b.StartCmd, b.ReadyCmd})
 	response = captureConsoleE2B(consoleE2BRequest(r, c, accepted.TemplateID, accepted.BuildID, launch), h.e2bTemplateBuildLocked)
 	if response.statusCode() >= 400 {
 		// Pre-launch failures (storage/admission/base revalidation) leave an

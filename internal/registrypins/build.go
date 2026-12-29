@@ -44,6 +44,7 @@ type proofState struct{ used atomic.Bool }
 type BuildProof struct {
 	operation, nonce, project, base, dest string
 	state                                 *proofState // shallow copies share the sole use/cancel bit
+	rejected                              *atomic.Bool
 }
 
 func (s *Store) AuthorizeBuildDispatch(ctx context.Context, op Operation, base, dest string) (*BuildProof, error) {
@@ -111,7 +112,7 @@ func (s *Store) AuthorizeBuildDispatch(ctx context.Context, op Operation, base, 
 	if err != nil {
 		return nil, err
 	}
-	return &BuildProof{operation: op.ID, nonce: op.Generation, project: op.ProjectID, base: base, dest: dest, state: &proofState{}}, nil
+	return &BuildProof{operation: op.ID, nonce: op.Generation, project: op.ProjectID, base: base, dest: dest, state: &proofState{}, rejected: &atomic.Bool{}}, nil
 }
 
 // Consume is intentionally DB/network-free: pins committed before the caller's
@@ -123,10 +124,31 @@ func (p *BuildProof) Consume(project, base, dest string) (operation, nonce strin
 	return p.operation, p.nonce, nil
 }
 
-// CancelUnusedDispatch is the only positive pre-dispatch cancellation. Invalidating
-// the shared opaque envelope precedes the DB CAS; ambiguity retains the hold.
+// ErrBuildRejected is a positive admission refusal of a create-only request,
+// not a conflict, lost response or a failure after the pod was created.
+var ErrBuildRejected = errors.New("the cluster refused the build worker")
+
+// Create consumes exactly once. Only a definite rejection of that very call
+// can subsequently cancel the dispatch. No copy can retry a rejected create.
+func (p *BuildProof) Create(project, base, dest string, create func(operation, nonce string) error) error {
+	op, nonce, err := p.Consume(project, base, dest)
+	if err != nil {
+		return err
+	}
+	err = create(op, nonce)
+	if err == ErrBuildRejected {
+		p.rejected.Store(true)
+	}
+	return err
+}
+
+// CancelUnusedDispatch burns the shared envelope before the durable CAS. A
+// successful or ambiguous create can never take this no-effect path.
 func (s *Store) CancelUnusedDispatch(ctx context.Context, p *BuildProof, op Operation) error {
-	if p == nil || p.state == nil || p.operation != op.ID || p.nonce != op.Generation || p.project != op.ProjectID || !p.state.used.CompareAndSwap(false, true) {
+	if p == nil || p.state == nil || p.operation != op.ID || p.nonce != op.Generation || p.project != op.ProjectID {
+		return ErrConflict
+	}
+	if !p.state.used.CompareAndSwap(false, true) && (p.rejected == nil || !p.rejected.CompareAndSwap(true, false)) {
 		return ErrConflict
 	}
 	return s.transaction(ctx, func(tc context.Context, tx pgx.Tx) error {
@@ -213,7 +235,7 @@ func (s *Store) RecordBuildPod(ctx context.Context, op Operation, e BuildPodEvid
 		}
 		state := "observed"
 		phase := ""
-		if e.Phase == "Succeeded" || e.Phase == "Failed" {
+		if e.Terminal() {
 			state, phase = "terminal", e.Phase
 		}
 		if d.State == "terminal" {
@@ -247,9 +269,16 @@ func (s *Store) BuildTerminalKnown(ctx context.Context, op Operation) (bool, err
 	return known, err
 }
 
-// BuildPodEvidence is independently read from a live pod, not synthesized from a
-// receipt. Only Succeeded/Failed are terminal; timeout/absence/Unknown are not.
+// BuildUnscheduled is a successful UID and resourceVersion conditional deletion
+// of an unassigned pod, not expiry, a missing pod or an API timeout.
+const BuildUnscheduled = "DeletedBeforeScheduling"
+
+// BuildPodEvidence is independently observed, never synthesized from a receipt.
 type BuildPodEvidence struct{ UID, Operation, Nonce, BaseRef, DestinationRef, Phase string }
+
+func (e BuildPodEvidence) Terminal() bool {
+	return e.Phase == "Succeeded" || e.Phase == "Failed" || e.Phase == BuildUnscheduled
+}
 
 func (s *Store) observePod(p Pin, e BuildPodEvidence) error {
 	if !identityRE.MatchString(e.UID) || e.Operation != p.Operation.ID || e.Nonce != p.Generation {
@@ -288,7 +317,7 @@ func (s *Store) ObserveBuildPod(ctx context.Context, p Pin, e BuildPodEvidence) 
 // after the same pod positively reports terminal. It cannot release UNKNOWN or
 // replace a known-failure/registry-outcome hold with a guessed no-effect result.
 func (s *Store) ReleaseBuildTerminal(ctx context.Context, p Pin, e BuildPodEvidence) (Pin, error) {
-	if p.State != Pending || p.BindingUID == "" || (e.Phase != "Succeeded" && e.Phase != "Failed") {
+	if p.State != Pending || p.BindingUID == "" || !e.Terminal() {
 		return Pin{}, ErrConflict
 	}
 	if err := s.observePod(p, e); err != nil {

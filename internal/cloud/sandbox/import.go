@@ -69,6 +69,7 @@ func ImportObjects(cfg Config, worker string, req ImportRequest) map[string]any 
 		spec := pod["spec"].(map[string]any)
 		delete(spec, "imagePullSecrets")
 		spec["priorityClassName"] = "proxcloud-build"
+		spec["nodeSelector"] = BuildNodeSelector()
 	}
 	return pod
 }
@@ -212,12 +213,26 @@ func (s *Service) StartImport(ctx context.Context, req ImportRequest) error {
 		}
 	}
 	for _, auth := range auths {
-		err = s.api.ApplyCore(ctx, "secrets", map[string]any{"apiVersion": "v1", "kind": "Secret", "type": "kubernetes.io/dockerconfigjson", "metadata": map[string]any{"name": auth.name, "namespace": BuildNamespace, "labels": map[string]any{LabelManagedBy: ManagedByValue, LabelService: s.serviceID, LabelProject: req.ProjectID, LabelBuild: req.BuildID}, "ownerReferences": []any{map[string]any{"apiVersion": "v1", "kind": "Pod", "name": buildName(req.BuildID), "uid": uid}}}, "data": map[string]any{".dockerconfigjson": base64.StdEncoding.EncodeToString(auth.config)}})
+		err = s.workerSecret(ctx, s.api.ApplyCore, req.ProjectID, req.BuildID, uid, auth.name, auth.config)
 		if err != nil {
 			return fmt.Errorf("sandbox: import credential outcome is uncertain: %w", err)
 		}
 	}
 	return ctx.Err()
+}
+
+func (s *Service) workerSecret(ctx context.Context, write func(context.Context, string, map[string]any) error, project, build, uid, name string, config []byte) error {
+	return write(ctx, "secrets", map[string]any{
+		"apiVersion": "v1", "kind": "Secret", "type": "kubernetes.io/dockerconfigjson",
+		"metadata": map[string]any{"name": name, "namespace": BuildNamespace,
+			"labels":          map[string]any{LabelManagedBy: ManagedByValue, LabelService: s.serviceID, LabelProject: project, LabelBuild: build},
+			"ownerReferences": workerOwner(build, uid)},
+		"data": map[string]any{".dockerconfigjson": base64.StdEncoding.EncodeToString(config)},
+	})
+}
+
+func workerOwner(build, uid string) []any {
+	return []any{map[string]any{"apiVersion": "v1", "kind": "Pod", "name": buildName(build), "uid": uid}}
 }
 
 func (s *Service) ownsImport(pod map[string]any, project, build string) bool {

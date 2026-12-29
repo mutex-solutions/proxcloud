@@ -12,9 +12,10 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
-// Only the import switch is implemented. An omitted switch is not an opt-out.
+// Imports and RUN share infrastructure, never consent. Omission preserves each switch.
 type SandboxTemplateSpec struct {
 	Imports *SandboxTemplateSwitch `json:"imports,omitempty"`
+	Builds  *SandboxTemplateSwitch `json:"builds,omitempty"`
 }
 
 type SandboxTemplateSwitch struct {
@@ -22,9 +23,10 @@ type SandboxTemplateSwitch struct {
 }
 
 type SandboxImportStatus struct {
-	Worker  string `json:"worker"`
-	Address string `json:"address"`
-	Ready   bool   `json:"ready"`
+	Worker      string `json:"worker"`
+	Address     string `json:"address"`
+	Ready       bool   `json:"ready"`
+	BuildsReady bool   `json:"buildsReady,omitempty"`
 }
 
 func (s Spec) SandboxImports() bool {
@@ -35,6 +37,24 @@ func (s Spec) SandboxImports() bool {
 	return enabled != nil && *enabled
 }
 
+func (s Spec) SandboxBuilds() bool {
+	if s.Sandbox == nil || s.Sandbox.Templates == nil {
+		return false
+	}
+	v := s.Sandbox.Templates.Builds
+	return v != nil && v.Enabled != nil && *v.Enabled
+}
+
+// Keep the import-only responses until the operator sets the RUN switch.
+func (s Spec) sandboxTemplateText(importOnly, withBuilds string) string {
+	if s.Sandbox == nil || s.Sandbox.Templates == nil || s.Sandbox.Templates.Builds == nil || s.Sandbox.Templates.Builds.Enabled == nil {
+		return importOnly
+	}
+	return withBuilds
+}
+
+func (s Spec) SandboxWorkers() bool { return s.SandboxImports() || s.SandboxBuilds() }
+
 func (in *Installation) importStatus() *SandboxImportStatus {
 	if in.Status.Sandbox == nil {
 		return nil
@@ -44,30 +64,31 @@ func (in *Installation) importStatus() *SandboxImportStatus {
 
 // A later opt-in must pass Apply even if the old pull binding is still usable.
 func (in *Installation) ResetSandboxImportReadiness() {
-	if v := in.importStatus(); v != nil && v.Ready {
+	if v := in.importStatus(); v != nil && (v.Ready || v.BuildsReady) {
 		next, imports := *in.Status.Sandbox, *v
-		imports.Ready = false
+		imports.Ready, imports.BuildsReady = false, false
 		next.Imports = &imports
 		in.Status.Sandbox = &next
 	}
 }
 
 func (in *Installation) sandboxImportProblem(b *BOM) string {
-	if !in.Spec.SandboxImports() && (in.importStatus() == nil || in.Spec.sandboxMode() == "") {
+	if !in.Spec.SandboxWorkers() && (in.importStatus() == nil || in.Spec.sandboxMode() == "") {
 		return ""
 	}
+	actions := in.Spec.sandboxTemplateText("Template imports", "Template imports and builds")
 	if in.Spec.sandboxMode() != SandboxShared {
-		return "Template imports require shared sandbox placement; existing separate platforms are not migrated."
+		return actions + " require shared sandbox placement; existing separate platforms are not migrated."
 	}
 	if !in.Spec.Registry.enabled() || b.Feature(FeatureRegistry) == nil {
-		return "Template imports require the managed project registry on this installation."
+		return actions + " require the managed project registry on this installation."
 	}
 	c := b.Feature(FeatureSandbox)
 	if c == nil {
 		return "The installed BOM has no sandbox chart."
 	}
 	if !versionAtLeast(c.Chart.Version, "0.3.0") {
-		return "Template imports require sandbox chart 0.3.0 or newer."
+		return actions + " require sandbox chart 0.3.0 or newer."
 	}
 	ref := b.Images.SandboxImport
 	image, digest, _ := strings.Cut(ref, "@")
@@ -77,12 +98,16 @@ func (in *Installation) sandboxImportProblem(b *BOM) string {
 	}
 	a, err := netip.ParseAddr(in.Spec.Registry.Address)
 	if err != nil || !a.Is4() || !a.IsGlobalUnicast() || a.As4()[0] == 0 {
-		return "Template imports require one unicast registry IPv4 address."
+		return actions + " require one unicast registry IPv4 address."
 	}
 	return ""
 }
 
 const manualRegistryRefusal = "Managed imports cannot replace the sandbox provider's manually set config.sandbox.templateRegistry."
+
+func (s Spec) manualRegistryRefusal() string {
+	return s.sandboxTemplateText(manualRegistryRefusal, "Managed templates cannot replace the sandbox provider's manually set config.sandbox.templateRegistry.")
+}
 
 func manualTemplateRegistry(cfg map[string]any) bool {
 	return str(cfg, "sandbox", "templateRegistry") != "" && str(cfg, "sandbox", "templateRegistryId") == ""
@@ -92,21 +117,25 @@ func (x *acq) prepareSandboxImports(ctx context.Context) error {
 	if why := x.in.sandboxImportProblem(x.full); why != "" {
 		return permanent(CodeSandboxRefused, "%s", why)
 	}
-	if !x.in.Spec.SandboxImports() && x.in.importStatus() == nil {
+	if !x.in.Spec.SandboxWorkers() && x.in.importStatus() == nil {
 		return nil
 	}
-	if id := sandboxProviderID(x.in); x.in.Spec.SandboxImports() && id != "" {
+	if id := sandboxProviderID(x.in); x.in.Spec.SandboxWorkers() && id != "" {
 		sb, err := x.r.Provider(ctx, id)
 		if err != nil {
 			return err
 		}
 		if sb != nil && manualTemplateRegistry(sb.Config) {
-			return permanent(CodeSandboxRefused, "%s", manualRegistryRefusal)
+			return permanent(CodeSandboxRefused, "%s", x.in.Spec.manualRegistryRefusal())
 		}
 	}
 	next := SandboxImportStatus{Worker: x.full.Images.SandboxImport, Address: x.in.Spec.Registry.Address}
-	if st := x.in.importStatus(); st != nil && *st == next {
-		return nil
+	if st := x.in.importStatus(); st != nil {
+		// Keep proven import admission while Apply checks RUN capacity again.
+		next.Ready = st.Ready && x.in.Spec.SandboxImports() && st.Worker == next.Worker && st.Address == next.Address
+		if *st == next {
+			return nil
+		}
 	}
 	return x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Sandbox.Imports = &next })
 }
@@ -114,11 +143,14 @@ func (x *acq) prepareSandboxImports(ctx context.Context) error {
 // Use the portal identity for the probe, not the workload admin. One gVisor
 // pod proves the worker can run and the registry answers on the same fenced
 // node. A fresh run uses fresh evidence.
-func (x *acq) probeSandboxImport(ctx context.Context, wl *kamajik8s.Client, portal string) error {
+func (x *acq) probeSandboxImport(ctx context.Context, wl *kamajik8s.Client, portal string, buildsReady bool) error {
 	st := x.in.importStatus()
 	policy, err := wl.GetCR(ctx, "cilium.io", "v2", "ciliumnetworkpolicies", sandbox.BuildNamespace, "build-egress")
 	if err != nil || !importRegistryEgress(policy, st.Address) {
 		return fmt.Errorf("the sandbox build egress policy does not open the registry IPv4 address on TCP 443")
+	}
+	if buildsReady && !sandbox.BuildEgressReady(policy, x.in.Spec.Network.Prefix, st.Address) {
+		return fmt.Errorf("the sandbox build egress policy does not exclude the platform networks")
 	}
 	api, err := kamajik8s.New(portal)
 	if err != nil {
@@ -152,11 +184,11 @@ func (x *acq) probeSandboxImport(ctx context.Context, wl *kamajik8s.Client, port
 		pod = object("v1", "Pod", sandbox.BuildNamespace, name)
 		pod["metadata"].(map[string]any)["labels"] = map[string]any{sandbox.LabelImport: "true", probeLabel: "true"}
 		host := x.in.Spec.Registry.Host
-		resources := map[string]any{"requests": map[string]any{"cpu": "100m", "memory": "128Mi"}}
+		resources := map[string]any{"requests": map[string]any{"cpu": "100m", "memory": "128Mi", "ephemeral-storage": "16Mi"}, "limits": map[string]any{"ephemeral-storage": "16Mi"}}
 		security := map[string]any{"runAsUser": 65532, "runAsNonRoot": true, "readOnlyRootFilesystem": true, "allowPrivilegeEscalation": false, "capabilities": map[string]any{"drop": []any{"ALL"}}}
 		pod["spec"] = map[string]any{
 			"runtimeClassName": sandbox.Config{}.WithDefaults().RuntimeClass, "automountServiceAccountToken": false, "enableServiceLinks": false,
-			"nodeSelector":  map[string]any{"kubernetes.io/os": "linux", "kubernetes.io/arch": "amd64"},
+			"nodeSelector":  sandbox.BuildNodeSelector(),
 			"restartPolicy": "Never", "priorityClassName": "proxcloud-build", "activeDeadlineSeconds": int64(90),
 			"containers": []any{map[string]any{
 				"name": "check", "image": base, "imagePullPolicy": "Always", "command": []any{"/bin/sh", "-ec"},
@@ -225,7 +257,7 @@ func importRegistryEgress(policy map[string]any, address string) bool {
 // Publish the pair only after registration and the live checks. The project
 // path consults the installation's Ready bit, never a provider form alone.
 func (x *acq) registerSandboxImports(ctx context.Context, wl *kamajik8s.Client) error {
-	if !x.in.Spec.SandboxImports() {
+	if !x.in.Spec.SandboxWorkers() {
 		return nil
 	}
 	st, ids := x.in.importStatus(), x.in.Status.Providers
@@ -239,8 +271,26 @@ func (x *acq) registerSandboxImports(ctx context.Context, wl *kamajik8s.Client) 
 	if err != nil {
 		return err
 	}
-	if err := x.probeSandboxImport(ctx, wl, portal); err != nil {
-		return waiting(CodeComponentUnhealthy, "Sandbox import readiness: %s", clip(err.Error()))
+	var buildWait error
+	if x.in.Spec.SandboxBuilds() {
+		if err := checkBuildCapacity(ctx, wl); err != nil {
+			buildWait = waiting(CodeComponentUnhealthy, "Sandbox build capacity: %s", clip(err.Error()))
+			if !x.in.Spec.SandboxImports() {
+				return buildWait
+			}
+		}
+	}
+	buildsReady := x.in.Spec.SandboxBuilds() && buildWait == nil
+	if buildsReady {
+		// A separate quota leaves the pinned chart's objects under Helm ownership.
+		quota := object("v1", "ResourceQuota", sandbox.BuildNamespace, "template-disk")
+		quota["spec"] = map[string]any{"hard": map[string]any{"requests.ephemeral-storage": "10Gi", "limits.ephemeral-storage": "10Gi"}}
+		if err := wl.ApplyResourceQuota(ctx, quota); err != nil {
+			return err
+		}
+	}
+	if err := x.probeSandboxImport(ctx, wl, portal, buildsReady); err != nil {
+		return waiting(CodeComponentUnhealthy, "Sandbox %s readiness: %s", x.in.Spec.sandboxTemplateText("import", "template"), clip(err.Error()))
 	}
 	sb, err := SandboxProviderBody(x.renderInput(), x.in.ServiceID, portal)
 	if err != nil {
@@ -250,8 +300,11 @@ func (x *acq) registerSandboxImports(ctx context.Context, wl *kamajik8s.Client) 
 	cfg["templateRegistry"], cfg["templateRegistryId"], cfg["importWorkerImage"] = x.in.Spec.Registry.Host+"/t", ids.Registry, st.Worker
 	reg := RegistryProviderBody(x.renderInput(), x.sec.Registry, x.in.Status.Registry.Sandboxes && x.in.Spec.functions() != nil)
 	reg["config"].(map[string]any)["registry"].(map[string]any)["templateSandboxId"] = ids.Sandbox
-	if err := x.publishSandboxImportPair(ctx, ids, reg, sb); err != nil {
+	if err := x.publishSandboxImportPair(ctx, ids, reg, sb, buildsReady); err != nil {
 		return err
+	}
+	if buildWait != nil {
+		return buildWait // keep the live probe result for the next pass of this run
 	}
 	if api, err := kamajik8s.New(portal); err == nil {
 		name := "import-check-" + x.run.ID
@@ -261,10 +314,11 @@ func (x *acq) registerSandboxImports(ctx context.Context, wl *kamajik8s.Client) 
 			}
 		}
 	}
-	return x.note(ctx, StageItem{ID: "sandbox-imports", State: "done", Message: "Digest imports are ready for projects with both providers attached."})
+	actions := x.in.Spec.sandboxTemplateText("Digest imports", "Requested template actions")
+	return x.note(ctx, StageItem{ID: "sandbox-imports", State: "done", Message: actions + " are ready for projects with both providers attached."})
 }
 
-func (x *acq) publishSandboxImportPair(ctx context.Context, ids *ProviderIDs, reg, sb map[string]any) error {
+func (x *acq) publishSandboxImportPair(ctx context.Context, ids *ProviderIDs, reg, sb map[string]any, buildsReady bool) error {
 	for _, pair := range []struct {
 		id   string
 		body map[string]any
@@ -282,7 +336,10 @@ func (x *acq) publishSandboxImportPair(ctx context.Context, ids *ProviderIDs, re
 	}
 	// Adoption preserves operator status, so the desired bodies are not enough.
 	why := x.in.SandboxImportPairProblem(ctx, x.r.Provider)
-	if err := x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Sandbox.Imports.Ready = why == "" }); err != nil {
+	if err := x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) {
+		in.Status.Sandbox.Imports.Ready = why == "" && in.Spec.SandboxImports()
+		in.Status.Sandbox.Imports.BuildsReady = why == "" && buildsReady && in.Spec.SandboxBuilds()
+	}); err != nil {
 		return err
 	}
 	if why != "" {
@@ -296,7 +353,7 @@ func (x *acq) publishSandboxImportPair(ctx context.Context, ids *ProviderIDs, re
 func (in *Installation) SandboxImportPairProblem(ctx context.Context, provider func(context.Context, string) (*externalservice.ExternalService, error)) string {
 	st, ids := in.importStatus(), in.Status.Providers
 	if ids == nil || ids.Sandbox == "" {
-		return "The sandbox and registry providers are not both registered for imports."
+		return "The sandbox and registry providers are not both registered for " + in.Spec.sandboxTemplateText("imports.", "template work.")
 	}
 	if provider == nil {
 		return "The sandbox and registry provider pair could not be read."
@@ -306,20 +363,20 @@ func (in *Installation) SandboxImportPairProblem(ctx context.Context, provider f
 		return "The sandbox provider could not be confirmed for this installation."
 	}
 	if manualTemplateRegistry(sb.Config) {
-		return manualRegistryRefusal
+		return in.Spec.manualRegistryRefusal()
 	}
 	if why := sb.SandboxImportProblem(); why != "" {
 		return why
 	}
 	if ids.Registry == "" || !in.Spec.Registry.enabled() {
-		return "Template imports require a registered project registry."
+		return in.Spec.sandboxTemplateText("Template imports", "Template imports and builds") + " require a registered project registry."
 	}
 	reg, err := provider(ctx, ids.Registry)
 	if err != nil || reg == nil || !reg.IsRegistry() || reg.OwningInstallation() != in.ID {
 		return "The project registry provider could not be confirmed for this installation."
 	}
 	if reg.IsDisabled() {
-		return "The project registry provider is disabled; enable it under Cloud providers to admit sandbox imports."
+		return "The project registry provider is disabled; enable it under Cloud providers to admit sandbox " + in.Spec.sandboxTemplateText("imports.", "template work.")
 	}
 	if st == nil {
 		return "Apply must prepare the sandbox import worker and registry binding."
@@ -332,34 +389,61 @@ func (in *Installation) SandboxImportPairProblem(ctx context.Context, provider f
 	return ""
 }
 
+func checkBuildCapacity(ctx context.Context, wl *kamajik8s.Client) error {
+	nodes, err := wl.ListNodes(ctx)
+	if err != nil {
+		return err
+	}
+	pods, err := wl.ListPodsAllNamespaces(ctx, "")
+	if err != nil {
+		return err
+	}
+	return sandbox.ManagedBuildCapacity(nodes, pods)
+}
+
 func (in *Installation) sandboxImportCheck(ctx context.Context, wl *kamajik8s.Client, provider func(context.Context, string) (*externalservice.ExternalService, error)) *Check {
 	st := in.importStatus()
 	row := &Check{ID: "sandbox-imports", Status: CheckWarn}
-	if !in.Spec.SandboxImports() {
+	if !in.Spec.SandboxWorkers() {
 		if st == nil {
 			return nil
 		}
-		row.Status, row.Message = CheckOK, "Imports are off; installed infrastructure and existing image pulls are retained."
+		row.Status, row.Message = CheckOK, in.Spec.sandboxTemplateText("Imports", "Imports and builds")+" are off; installed infrastructure and existing image pulls are retained."
 		return row
+	}
+	if in.Spec.SandboxBuilds() && wl == nil {
+		row.Message = "RUN builds requested. Apply must confirm the capacity of a secured sandbox node."
+		return row
+	}
+	if in.Spec.SandboxBuilds() {
+		if err := checkBuildCapacity(ctx, wl); err != nil {
+			row.Message = "RUN builds need a secured sandbox node with 1 free CPU, 2 GiB memory and 10 GiB disk."
+			if in.Spec.SandboxImports() {
+				row.Message += " Apply can still prepare digest imports."
+			} else {
+				row.Status = CheckFail
+			}
+			return row
+		}
 	}
 	if why := in.SandboxImportPairProblem(ctx, provider); why != "" {
 		row.Message = why
-		if why == manualRegistryRefusal {
+		if why == in.Spec.manualRegistryRefusal() {
 			row.Status = CheckFail
 		}
 		return row
 	}
-	if wl != nil {
+	if wl != nil && !in.Spec.SandboxBuilds() {
 		nodes, err := wl.ListNodes(ctx)
 		if err != nil || !slices.ContainsFunc(nodes, importNodeReady) {
 			row.Message = "No ready, fenced sandbox worker could be confirmed; Apply will not admit imports without one."
 			return row
 		}
 	}
-	if st.Ready {
-		row.Status, row.Message = CheckOK, "Imports requested, prepared and ready."
+	if (!in.Spec.SandboxImports() || st.Ready) && (!in.Spec.SandboxBuilds() || st.BuildsReady) {
+		row.Status, row.Message = CheckOK, in.Spec.sandboxTemplateText("Imports requested, prepared and ready.", "Requested template actions are prepared and ready.")
 	} else {
-		row.Message = "Imports requested and prepared; awaiting node capacity and registry checks in Apply."
+		row.Message = in.Spec.sandboxTemplateText("Imports", "Template actions") + " requested and prepared; awaiting node capacity and registry checks in Apply."
 	}
 	return row
 }
@@ -377,15 +461,19 @@ func importNodeReady(node map[string]any) bool {
 }
 
 func (in *Installation) sandboxImportChanges(b *BOM) []PlanChange {
-	if in.importStatus() == nil && !in.Spec.SandboxImports() {
+	if in.importStatus() == nil && !in.Spec.SandboxWorkers() {
 		return nil
 	}
-	row := PlanChange{Cluster: ClusterName, Name: "sandbox-imports", Class: ClassChart, Stage: stageRegister, To: "off", Impact: "Close new imports. Keep prepared infrastructure and image pulls."}
+	actions := in.Spec.sandboxTemplateText("imports", "imports and builds")
+	row := PlanChange{Cluster: ClusterName, Name: "sandbox-imports", Class: ClassChart, Stage: stageRegister, To: "off", Impact: "Close new " + actions + ". Keep prepared infrastructure and image pulls."}
 	if why := in.sandboxImportProblem(b); why != "" {
 		row.Class, row.Blocking = ClassRefused, why
-	} else if in.Spec.SandboxImports() {
+	} else if in.Spec.SandboxWorkers() {
 		row.To = "ready"
 		row.Impact = "Verify sbx-build, scoped RBAC, gVisor placement and the registry at " + in.Spec.Registry.Address + ":443. Publish admission after both providers are registered."
+	}
+	if in.Spec.SandboxBuilds() {
+		row.Impact += " Allow one RUN build per installation. Customer commands can run as root inside gVisor on shared sandbox nodes. Reserve 1 CPU, 2 GiB memory and 10 GiB disk."
 	}
 	return []PlanChange{row}
 }

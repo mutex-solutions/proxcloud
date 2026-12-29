@@ -222,6 +222,9 @@ func (h *Handler) registryTemplates(ctx context.Context, p *Project, es *externa
 
 // RevokeRegistryTokens deletes the logins issued for a build attempt.
 func (h *Handler) RevokeRegistryTokens(ctx context.Context, projectID, attemptID string) error {
+	if err := h.regTokens.Ensure(ctx); err != nil { // no login was ever issued here: the delete would fail the caller's transaction
+		return err
+	}
 	_, err := h.regTokens.DeleteMany(ctx, pgdoc.M{"projectId": projectID, "kind": registry.KindBuild, "refId": attemptID})
 	return err
 }
