@@ -880,8 +880,8 @@ class KubernetesTests(unittest.TestCase):
                 initial["vms"]["9200"] = {"name": os_slug + "-kube-v1.35.10" if existing else "packer-old",
                                           "node": "test-node", "template": 1 if existing else 0,
                                           "net0": "virtio=02:00:00:00:00:01,bridge=test-bridge,tag=29,firewall=1,mtu=1450"}
-            if (extra_env or {}).get("K8S_REBUILD"):
-                initial["vms"]["9100"] = initial["vms"].pop("9200")
+            if existing and (extra_env or {}).get("K8S_REBUILD") == "true":
+                initial["vms"]["9100"] = dict(initial["vms"].pop("9200"), tags="proxcloud;pc-k8s;pc-k8s-1-35-10")
             state.write_text(json.dumps(initial))
             curl_stub = r'''#!/usr/bin/env python3
 import json, os, re, sys
@@ -901,6 +901,8 @@ data = None
 match = re.search(r'/nodes/([^/]+)/qemu/(\d+)', url)
 if '/cluster/resources?' in url:
     data = [dict(v, vmid=int(k)) for k, v in s['vms'].items()]
+    if os.environ.get('FAIL') == 'list-after-rename' and any('-old-' in v['name'] for v in s['vms'].values()):
+        path.write_text(json.dumps(s)); sys.exit(22)
     if s.get('made'):
         n = s.get('discovery_reads', 0); s['discovery_reads'] = n + 1
         mode = os.environ.get('DISCOVERY', '')
@@ -947,9 +949,10 @@ elif url.endswith('/config'):
                 path.write_text(json.dumps(s)); sys.exit(22)
             if os.environ.get('FAIL') != 'readback':
                 vm.pop('net0', None)
-        if 'name' in params and os.environ.get('FAIL') != 'rename-lag':
-            vm['name'] = params['name']
-        if 'tags' in params:
+        if 'name' in params:
+            if os.environ.get('FAIL') != 'rename-lag':
+                vm['name'], vm['tags'] = params['name'], params['tags']
+        elif 'tags' in params:
             assert 'net0' not in vm, 'publication inherited build NIC'
             vm['tags'] = params['tags']
 else:
@@ -1171,8 +1174,8 @@ else:
         result, state = self.run_pipeline(existing=True, extra_env={'K8S_REBUILD': 'true'})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertRegex(state['vms']['9100']['name'], r'^ubuntu-2604-kube-v1\.35\.10-old-[0-9]{14}$')
-        self.assertIn('net0', state['vms']['9100'])  # only its name changed
-        self.assertNotIn('tags', state['vms']['9100'])
+        self.assertIn('net0', state['vms']['9100'])  # its hardware is untouched
+        self.assertEqual(state['vms']['9100']['tags'], 'proxcloud')  # no portal takes it for a node template
         self.assertEqual(sum('make' in e for e in state['events']), 1)
         self.assertEqual(state['vms']['9200']['name'], 'ubuntu-2604-kube-v1.35.10')
 
@@ -1181,6 +1184,16 @@ else:
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('still has its name', result.stderr)
         self.assertFalse(any('make' in e for e in state['events']))
+
+    def test_rebuild_stops_when_the_list_cannot_be_read(self):
+        result, state = self.run_pipeline(existing=True, fail='list-after-rename', extra_env={'K8S_REBUILD': 'true'})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any('make' in e or e.get('url', '').endswith('/clone') for e in state['events']))
+
+    def test_rebuild_after_a_rename_that_was_not_followed_by_a_build(self):
+        result, state = self.run_pipeline(extra_env={'K8S_REBUILD': 'true'})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sum('make' in e for e in state['events']), 1)
 
     def test_failed_cleanup_or_readback_prevents_clone_and_publish(self):
         for fail in ('cleanup','readback'):

@@ -178,16 +178,17 @@ finish_run() {
 trap finish_run EXIT
 
 # K8S_REBUILD=true: the same version once more, for an image whose content aged (the key of the Kubernetes archive ended on
-# 2026-12-29). The old template keeps its disk and its tags and gets another name; nothing of it goes into the new one.
+# 2026-12-29). The old template keeps its disk. It gets another name, and loses the tags by which a portal takes a node template.
 if [ "${K8S_REBUILD:-false}" = true ]; then
   for node in $PVE_NODES; do
     existing="$(vmid_of "$name" "$node")"
     [ -n "$existing" ] || continue
-    pve -X PUT --data-urlencode "name=$name-old-$(date -u +%Y%m%d%H%M%S)" "$api/nodes/$node/qemu/$existing/config" >/dev/null
+    pve -X PUT --data-urlencode "name=$name-old-$(date -u +%Y%m%d%H%M%S)" --data-urlencode "tags=proxcloud" "$api/nodes/$node/qemu/$existing/config" >/dev/null
     deadline=$((SECONDS + 120)) # the cluster's list follows some seconds later, and the build looks there
-    until [ -z "$(vmid_of "$name" "$node")" ]; do
+    while [ -n "$existing" ]; do
       (( SECONDS < deadline )) || { echo 'The renamed old template still has its name in the cluster list' >&2; exit 1; }
       sleep 5
+      existing="$(vmid_of "$name" "$node")" # a list that cannot be read ends the build here
     done
   done
 fi
