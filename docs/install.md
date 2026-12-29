@@ -486,8 +486,14 @@ make backup-key INVENTORY=inventory/mysite   # a new secret for cnpg-backups-svc
 
 `make backup-key` waits up to 20 minutes until no Secret on the services cluster has the old key. It stops and changes nothing
 while one has it, or while a PostgreSQL backup or recovery runs, and names them. Then it writes a new `generated/rustfs-cnpg-secret`, sets it on the store
-and on the provider, and takes the right to bypass the retention from that user. It can be run again. It looks at the services cluster only: if you registered
-another database cluster on this store, check that one first with the command in the linked section.
+and on the provider, and takes the right to bypass the retention from that user. It can be run again.
+
+The new keys come from a [maintenance job](jobs-scheduling.md#maintenance-jobs) every 15 minutes. With `jobs.maintenance_enabled: false`, or
+while the database provider is `DISABLED`, no database gets one, and the command stops after its 20 minutes.
+
+The command looks at the services cluster only, and there at PostgreSQL backups and recoveries. If you registered another database cluster on
+this store, check that one first with the command in the linked section. With MariaDB or MySQL databases on this store, check first that their
+binlog archiving uses the new key.
 
 ## Sandbox cluster (split mode)
 

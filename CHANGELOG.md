@@ -28,7 +28,8 @@ Six of the faults were reported in private. The [release notes](docs/releases/v0
   with the VM and the group. No server restarts. The groups an earlier restore brought back and that still exist stay:
   check the security groups of servers that were restored. Do not restart the API while a server restore runs; if it
   happened, check that server's groups too.
-  With the job scheduler off, start the sync with `POST /api/v1/admin/job/external-service/sync`.
+  With the job scheduler off, start the sync with `POST /api/v1/admin/job/external-service/sync` and an Admin API key
+  ([docs/jobs-scheduling.md](docs/jobs-scheduling.md#operator-job-api)).
 
 - **Sign-in values of a managed Kubernetes cluster are checked.** The upgrade changes no cluster and restarts nothing:
   a cluster with a value that the check refuses keeps it until its next `SET_OIDC`. An `http` issuer, a client id with
@@ -45,7 +46,9 @@ Six of the faults were reported in private. The [release notes](docs/releases/v0
   the firewall of each node too. With several API replicas the rules are final once all of them run this version and one
   provider sync has passed.
   The job scheduler is off after a new installation: start the sync there with
-  `POST /api/v1/admin/job/external-service/sync`.
+  `POST /api/v1/admin/job/external-service/sync` and an Admin API key. Its `202` does not prove that every project got its
+  rules. Check from a server in a `simple` zone that SSH and port 8006 on the gateway address no longer answer. If they
+  do, run the sync again and read the API log.
 
 - **Custom roles that manage project members.** A role with `project:manage_members` that holds less than a project
   `OWNER` no longer gives, changes or removes the project role `OWNER`; it still adds and removes a project `MEMBER`. A
@@ -60,12 +63,17 @@ Six of the faults were reported in private. The [release notes](docs/releases/v0
 
 - **Installer sites with `mode: split`: run `make upgrade` and then `make backup-key`.** The first lets the portal give each
   project a backup key of its own, within 15 minutes and without a restart of a database. The second gives the old key,
-  which every database held, a new secret; it stops and changes nothing while a database still needs the old one. See
+  which every database held, a new secret; it stops and changes nothing while a database still needs the old one. The
+  maintenance jobs have to be on (the default) and the database provider enabled, or no database gets its new key. With
+  MariaDB or MySQL databases on this store, first check that their archiving uses the new key. See
   `docs/install.md`, "The key of the backup bucket".
 - **Database providers with an object store of your own:** a note on the provider's page now says when all databases hold one
   backup key. On RustFS set `config.database.backup.adminApiUrl`, `secret.backupAdminAccessKey` and
   `secret.backupAdminSecretKey`; the address has to be the store that `config.database.backup.endpoint` names. An address
-  without the two keys is refused. For Ceph RGW, AWS S3 and other stores nothing changes: offer databases there only to
+  without the two keys is refused. The old key stays valid until you change it. Wait until no database holds it and no
+  backup or recovery that began before is running, then give that user a new secret on the store and on the provider
+  (`secret.backupSecretKey`), as [docs/managed-dbaas.md](docs/managed-dbaas.md#one-key-for-each-project-on-an-operators-store)
+  describes. For Ceph RGW, AWS S3 and other stores nothing changes: offer databases there only to
   projects that may see each other's backups.
 
 - **Every SAML provider of an organization checks signatures.** Within minutes of the upgrade the API turns the check on

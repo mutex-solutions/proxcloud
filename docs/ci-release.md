@@ -2999,8 +2999,11 @@ The `v0.19.1` patch has no candidate. One pull request brings the seven security
 private, and the release into `release/v0.19`: this shortens the time between publication and release. It joins both
 change logs and moves the app chart, installer pin and Compose default to `v0.19.1`. The platform BOM changes its
 `release:` line and the services gateway, 0.5.1 to 0.5.2 (#1571). So the platform upgrade replaces the two gateway pods where
-object storage runs. `PortalVersion` stays `0.19.1-dev` until the post-tag pull request. See the
-[release notes](releases/v0.19.1.md).
+object storage runs. `PortalVersion` stays `0.19.1-dev` until the post-tag pull request. The catalog serial floor stays
+`20261225060900`, although `python3 images/vm_catalog.py floor` printed `20261229084837` on 2026-12-29: a higher floor would refuse
+the older catalog that a site has pinned, and a security patch should not change that. Before the pull request, six upgrades
+under load ran on a build of the same code, three from `0.19.0` and one each from `0.18.1`, `0.17.1` and `0.17.0`. See the
+[release notes](releases/v0.19.1.md#verified-on-test-sites).
 
 Not verified on a lab: anything on the published images of `v0.9.0` or `v0.9.1`, the move
 of a platform from a candidate's BOM to that of `0.9.0`, and any move to that of `0.9.1`.
@@ -3024,7 +3027,7 @@ which has its pins); anything on the published images of `v0.14.1`, and any move
 from `0.14.0` to `0.14.1-rc.1`, which has its pins); anything on the published images of `v0.14.2`, and any move to
 the BOM `0.14.2` when its pull request was opened; anything on the published images of `v0.14.3`, any move to the BOM
 `0.14.3`, and image adoption on a platform with placement `shared` under sandbox chart 0.2.3, when its release commit
-was prepared; anything of `v0.15.0-rc.1` and any move to the BOM `0.15.0-rc.1` when its pull request was opened; anything of `v0.16.0-rc.1` and any move to the BOM `0.16.0-rc.1` when its pull request was opened; anything of `v0.17.0-rc.1` and any move to the BOM `0.17.0-rc.1` when its pull request was opened (nine sites moved to it before its tag); anything on the images of `v0.17.0` and any move to the BOM `0.17.0` when its pull request was opened (six platforms moved to it before its tag, on CI's images of its commit); anything on the images of `v0.17.1` when its pull request was opened (one site moved its portal and its platform to it before its tag, on CI's images of its commit); anything on the final images of `v0.18.0` and the move from `0.18.0-rc.1` to `0.18.0` when the release was prepared; the images of `v0.18.1` at preparation time; the images of `v0.19.0-rc.2` and any upgrade to its BOM at preparation time; the final images of `v0.19.0` and the move from a candidate to `0.19.0` when the release was prepared; the images of `v0.19.1` and the move from `0.19.0` to `0.19.1` at preparation time;
+was prepared; anything of `v0.15.0-rc.1` and any move to the BOM `0.15.0-rc.1` when its pull request was opened; anything of `v0.16.0-rc.1` and any move to the BOM `0.16.0-rc.1` when its pull request was opened; anything of `v0.17.0-rc.1` and any move to the BOM `0.17.0-rc.1` when its pull request was opened (nine sites moved to it before its tag); anything on the images of `v0.17.0` and any move to the BOM `0.17.0` when its pull request was opened (six platforms moved to it before its tag, on CI's images of its commit); anything on the images of `v0.17.1` when its pull request was opened (one site moved its portal and its platform to it before its tag, on CI's images of its commit); anything on the final images of `v0.18.0` and the move from `0.18.0-rc.1` to `0.18.0` when the release was prepared; the images of `v0.18.1` at preparation time; the images of `v0.19.0-rc.2` and any upgrade to its BOM at preparation time; the final images of `v0.19.0` and the move from a candidate to `0.19.0` when the release was prepared; the images of `v0.19.1` at preparation time;
 anything of `v0.15.0-rc.2` and any move to the BOM `0.15.0-rc.2` when its pull request was opened (the lab moved from
 `0.14.3` to `0.15.0-rc.1`, which has its pins but the sandbox chart 0.2.4), a running sandbox through the move of the
 sandbox chart to 0.2.4, and sandbox chart 0.2.5 on a cluster at that time; anything on the published images of
