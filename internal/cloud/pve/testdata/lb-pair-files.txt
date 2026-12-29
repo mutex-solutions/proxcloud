@@ -1,7 +1,25 @@
+/etc/needrestart/conf.d/proxcloud-lb.conf
+$nrconf{override_rc}{qr(^(keepalived|proxcloud-lvs)\.service$)} = 0;
+/etc/needrestart/restart.d/haproxy.service
+#!/bin/sh
+grep -q ' /usr/.*(deleted)$' /proc/$(systemctl show -p MainPID --value haproxy.service)/maps || exit 0
+S=/var/lib/haproxy/server-state
+if echo "show servers state" | socat -t5 - /run/haproxy/admin.sock > $S.$$ 2>/dev/null && [ "$(head -n1 $S.$$)" = 1 ]; then mv $S.$$ $S; else rm -f $S $S.$$; fi
+systemctl reload haproxy.service
 /etc/sysctl.d/90-proxcloud-lb.conf
 net.ipv4.ip_nonlocal_bind = 1
 net.ipv4.conf.all.rp_filter = 2
 net.ipv4.conf.default.rp_filter = 2
+/etc/systemd/network/05-proxcloud-lb.network
+[Match]
+Name=ens19
+
+[Link]
+Unmanaged=yes
+/etc/systemd/networkd.conf.d/proxcloud-lb.conf
+[Network]
+ManageForeignRoutes=no
+ManageForeignRoutingPolicyRules=no
 /etc/systemd/system/keepalived.service.d/proxcloud.conf
 [Service]
 ExecStartPre=/usr/sbin/ip link set dev ens19 up
@@ -22,3 +40,7 @@ ss -Hltn | awk '{print $4}' | grep -qxF -e "$b"
 /usr/local/sbin/proxcloud-lb-notify
 #!/bin/sh
 echo "$3" > /run/proxcloud-lb.state.$$ && mv -f /run/proxcloud-lb.state.$$ /run/proxcloud-lb.state
+/usr/sbin/policy-rc.d
+#!/bin/sh
+case "$1 $2" in keepalived*restart) [ "$(cat /run/proxcloud-lb.state 2>/dev/null)" != MASTER ] || exit 101 ;; esac
+exit 0

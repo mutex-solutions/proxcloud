@@ -344,7 +344,7 @@ about 41 minutes, 30 of them the nine real-guest load balancer tests):
   | `udp-a` | `^TestLBApplianceUDP$` | | `TestLBApplianceUDP` (285) |
   | `udp-b` | `^TestLB.*UDP` | `UDPStopStart\|^TestLBApplianceUDP$` | `TestLBApplianceUDPChanges` (269), `TestLBApplianceUDPClientBeforeListener` (125) |
   | `other-a` | `^TestLBApplianceServesWhatIsRecorded$` | | `TestLBApplianceServesWhatIsRecorded` (301) |
-  | `other-b` | `^TestLB` | `UDP\|^TestLBApplianceServesWhatIsRecorded$` | `TestLBFirstApplianceServesAlone` (145), `TestLBApplianceTLS` (138), `TestLBPairConfigsPassTheirChecks` (25), `TestLBApplianceOfAPreparedImage` (74), `TestLBSingleApplianceInstalls` (21), `TestLBStepsEndTheirLoops` (0, it starts no guest) |
+  | `other-b` | `^TestLB` | `UDP\|^TestLBApplianceServesWhatIsRecorded$` | `TestLBFirstApplianceServesAlone` (145), `TestLBApplianceTLS` (138), `TestLBPairConfigsPassTheirChecks` (25), `TestLBApplianceOfAPreparedImage` (74), `TestLBSingleApplianceInstalls` (21), `TestLBStepsEndTheirLoops` (0, it starts no guest), `TestLBUpgradesLeaveTheHolder` (130 on 2026-12-29) |
 
   A shard of one test names it anchored at both ends, and the shard of the rest skips it by the
   same anchored name, so a new guest test lands in exactly one shard whatever its name: one with

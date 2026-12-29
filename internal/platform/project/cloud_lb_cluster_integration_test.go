@@ -295,6 +295,103 @@ func TestLBClusterStateConverges(t *testing.T) {
 		check("lost the alternative", false)
 		nodes[1].Drain.Ready = true
 		check("alternative recovered", true)
+		// The removal is stored while a pass that knows nothing of it is at the standby: the appliance that holds the
+		// address does not get the leaving worker, and the standby loses it with the next pass.
+		drained, err := store.State(ctx, "c1")
+		if err != nil || len(drained.DrainMembers) == 0 {
+			t.Fatalf("the state: %+v %v", drained, err)
+		}
+		before := *drained
+		before.DrainMembers = nil
+		if err := store.PutState(ctx, &before); err != nil {
+			t.Fatal(err)
+		}
+		has := func(vm string) bool {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return strings.Contains(f.guests[vm].loaded, worker1+":30080 check")
+		}
+		reloads := func() int {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return len(slices.DeleteFunc(slices.Clone(f.log), func(l string) bool { return l != "302 haproxy reload" }))
+		}
+		pass := func() {
+			t.Helper()
+			for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+				if ran, err := lbClusterTry(ctx, h, "c1"); err != nil || time.Now().After(deadline) {
+					t.Fatalf("pass: %v", err)
+				} else if ran {
+					return
+				}
+			}
+		}
+		n := reloads()
+		f.mu.Lock()
+		f.during = map[string]func(){"301": func() {
+			if err := store.PutState(ctx, drained); err != nil {
+				t.Error(err)
+			}
+		}}
+		f.mu.Unlock()
+		if pass(); !has("301") || has("302") || reloads() != n {
+			t.Fatalf("a removal stored during the standby's push: the leaving worker is on the standby %v, on the holder %v, whose HAProxy was reloaded %d times", has("301"), has("302"), reloads()-n)
+		}
+		if lb := read(); lb.Status != lbStatusActive || lb.Cluster.Services[0].State != lbgw.StateReady {
+			t.Fatalf("the balancer between the two passes: %s %q %+v", lb.Status, lb.StatusMessage, lb.Cluster.Services)
+		}
+		if pass(); has("301") || has("302") {
+			t.Fatal("the next pass left the leaving worker on an appliance")
+		}
+		// The removal is stored after a pass read the state and withdrawn before that pass ends, by PUTs that find
+		// nothing due: both appliances get the narrowed pools and no stored state names a removal. The converge
+		// brings the worker back by itself, long before lbPassEvery.
+		if err := store.PutState(ctx, &before); err != nil {
+			t.Fatal(err)
+		}
+		if pass(); !restored() {
+			t.Fatal("the full pools are not back")
+		}
+		gate := make(chan struct{})
+		f.mu.Lock()
+		written := len(f.files)
+		f.gate = gate
+		f.during = map[string]func(){"302": func() {
+			if err := store.PutState(ctx, &before); err != nil {
+				t.Error(err)
+			}
+		}}
+		f.mu.Unlock()
+		go h.lbClusterConverge(ctx, "c1", true)
+		for deadline, held := time.Now().Add(30*time.Second), false; !held; time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("no pass reached its reads")
+			}
+			f.mu.Lock()
+			held = f.gated > 0
+			f.mu.Unlock()
+		}
+		if err := store.PutState(ctx, drained); err != nil {
+			t.Fatal(err)
+		}
+		f.mu.Lock()
+		f.gate = nil
+		f.mu.Unlock()
+		close(gate)
+		for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+			f.mu.Lock()
+			files := slices.Clone(f.files[written:])
+			f.mu.Unlock()
+			if len(files) >= 4 && restored() {
+				if strings.Contains(files[0], worker1+":30080 check") || strings.Contains(files[1], worker1+":30080 check") {
+					t.Fatalf("the pass did not narrow the pools:\n%s", strings.Join(files, "\n"))
+				}
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("a removal withdrawn during the pass that applied it: %d configs written, the full pools are back %v", len(files), restored())
+			}
+		}
 		nodes[0].Drain, nodes[1].Drain = nil, nil
 		check("older controller during deletion", false)
 	})

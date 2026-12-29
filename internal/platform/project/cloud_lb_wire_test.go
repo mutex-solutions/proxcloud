@@ -115,7 +115,8 @@ var lbGuestLVSFiles = []string{"/etc/keepalived/lvs.conf", "/etc/proxcloud-lb/lv
 
 // keepalived's config and its support files (pve's lbPairFiles).
 var lbGuestPairFiles = []string{"/etc/keepalived/keepalived.conf", "/usr/local/sbin/proxcloud-lb-check", "/usr/local/sbin/proxcloud-lb-notify",
-	"/etc/sysctl.d/90-proxcloud-lb.conf", "/etc/systemd/system/keepalived.service.d/proxcloud.conf"}
+	"/etc/sysctl.d/90-proxcloud-lb.conf", "/etc/systemd/system/keepalived.service.d/proxcloud.conf", "/etc/systemd/network/05-proxcloud-lb.network",
+	"/etc/systemd/networkd.conf.d/proxcloud-lb.conf", "/etc/needrestart/conf.d/proxcloud-lb.conf", "/etc/needrestart/restart.d/haproxy.service", "/usr/sbin/policy-rc.d"}
 
 // moveIn is an apply moving in the files the agent wrote beside their place, as <path>.new: every file of the
 // product's reaches its place by a rename (drill Q1-o2 of v0.11.1).
@@ -243,6 +244,8 @@ type pairWire struct {
 	// meet, for an appliance, makes its HAProxy apply wait until its UDP apply has been asked for: two pushes that
 	// are made one after the other never meet (the apply says so after 5 s and goes on).
 	meet map[string]chan struct{}
+	// during, for an appliance, runs once while its next HAProxy apply is at work.
+	during map[string]func()
 }
 
 type lbRun struct {
@@ -378,6 +381,12 @@ func (f *pairWire) exec(vm string, g *lbGuest, cmd string) lbRun {
 			case <-time.After(5 * time.Second):
 				f.t.Errorf("%s: its UDP push was not asked for while its HAProxy push was at work: the two are made one after the other", vm)
 			}
+			f.mu.Lock()
+		}
+		if do := f.during[vm]; do != nil {
+			delete(f.during, vm)
+			f.mu.Unlock()
+			do()
 			f.mu.Lock()
 		}
 		f.log = append(f.log, vm+" haproxy reload")
