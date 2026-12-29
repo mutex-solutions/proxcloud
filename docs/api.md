@@ -788,6 +788,13 @@ volume is under way, or the project's disks cannot be listed after the delete.
 `?deleteVolumes=true` destroys the data volumes with the server. If a volume
 cannot be kept the server is not deleted.
 
+**Proxmox server rebuild.** `REBUILD` with `data.imageId` answers `200` with the usual `data.result` server
+resource when the request is accepted. `data.server.status` on that resource is `REBUILD`; GET and list show
+it until the job finishes. Poll the server rather than keeping the action request open. Validation errors
+still use their existing HTTP statuses. While the job runs, delete and conflicting actions answer `409`.
+After a failed job, the server's `data.server.fault.message` describes what happened. The reported power
+state is not a guest health check.
+
 **A machine of a Kubernetes cluster is not deleted as a server (from v0.18.0).** The workers of a project's clusters are
 servers of the project. Deleting one there would take the node away without the cluster's knowledge, and nothing would
 replace it. The delete answers `409` and changes nothing, and so do the three actions that give the VM another disk,

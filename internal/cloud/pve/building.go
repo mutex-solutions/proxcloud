@@ -42,12 +42,8 @@ const buildNamePrefix = cloud.BuildNamePrefix
 
 var buildNameRe = regexp.MustCompile(`^pc-build-([0-9]{9,12})-[0-9a-f]{12}$`)
 
+// rebuildDonorRe is the disk donor of a rebuild by a release before v0.20.0, which the stale sweep still takes.
 var rebuildDonorRe = regexp.MustCompile(`^pc-img-build-rebuild-([0-9]{9,12})-.`)
-
-// newRebuildDonorName names the disk donor of a rebuild of serverID that begins now.
-func newRebuildDonorName(now time.Time, serverID string) string {
-	return imageBuildPrefix + "rebuild-" + strconv.FormatInt(now.Unix(), 10) + "-" + serverID
-}
 
 // ErrBuilding is ResolveVM refusing a VM whose create has not finished. It wraps ErrNotInProject: it is nobody's
 // server yet. The API tells the two apart, and answers this one as "still being created, try again".

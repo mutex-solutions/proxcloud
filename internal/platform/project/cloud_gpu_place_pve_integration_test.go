@@ -21,6 +21,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
@@ -49,6 +50,7 @@ type gpuFake struct {
 	cloned                      func()   // runs once, when a template is cloned
 	did                         []string // what was done to VMs: "POST 101/status/stop"
 	clones                      int      // how many were asked for
+	rebuildDonor                string
 }
 
 // cutDown is the hostpci0 of a VM that a restore works on, or a failed one left: its config says nothing.
@@ -99,6 +101,9 @@ func (f *gpuFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		say("200")
 	case p == "/nodes/pve1/qemu/9000/clone":
 		f.clones++
+		if name := r.FormValue("name"); strings.HasPrefix(name, "pc-img-build-rjob-") {
+			f.rebuildDonor = name
+		}
 		if f.cloned != nil {
 			f.cloned()
 			f.cloned = nil
@@ -109,6 +114,13 @@ func (f *gpuFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/nodes/pve1/qemu/101/snapshot/s1/config":
 		say(map[string]any{"scsi0": "local:vm-disk-0,size=10G", "hostpci0": f.back})
 	case p == "/nodes/pve1/qemu/101/snapshot/s1/rollback":
+		say(upid)
+	case f.rebuildDonor != "" && p == "/nodes/pve1/qemu/200/config":
+		say(map[string]any{"name": f.rebuildDonor, "scsi0": "local:vm-200-disk-0,size=10G"})
+	case r.Method == http.MethodGet && p == "/nodes/pve1/qemu/200/config" && r.URL.Query().Get("current") == "1":
+		w.WriteHeader(http.StatusNotFound)
+	case r.Method == http.MethodDelete && p == "/nodes/pve1/qemu/200" && f.rebuildDonor != "":
+		f.rebuildDonor = ""
 		say(upid)
 	case r.Method == http.MethodDelete && p == "/nodes/pve1/qemu/101":
 		delete(f.vms, 101)
@@ -418,15 +430,51 @@ func TestNvidiaImageAndItsCards(t *testing.T) {
 		}
 		return err
 	}
+	serverRows := map[string]*cloud.CloudResource{}
+	for _, id := range []string{"101", "102"} {
+		row, err := g.h.cloud.Insert(ctx, &cloud.CloudResource{ExternalID: id, Type: cloud.TypeServer, ProjectID: "p1", ServiceID: "svc", Data: map[string]any{"server": map[string]any{"status": "ACTIVE"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		serverRows[id] = row
+	}
 	rebuild := func(server, image string) error {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodPost, "/", nil)
-		cr := &cloud.CloudResource{ExternalID: server, Type: cloud.TypeServer, ProjectID: "p1", ServiceID: "svc", Data: map[string]any{}}
+		cr := serverRows[server]
 		g.h.pveAction(w, r, &user.User{Sub: "alice"}, g.proj, g.es, cr, "REBUILD", map[string]any{"imageId": image})
-		if w.Code == http.StatusOK {
+		if w.Code != http.StatusOK {
+			return httpx.NewError(w.Code, w.Code, w.Body.String())
+		}
+		var late bool
+		set(func() { late = fake.cloned != nil })
+		if !late {
+			if _, err := g.h.serverRebuilds.DeleteByID(ctx, cr.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := g.db.Pool.Exec(ctx, `DELETE FROM durable_job WHERE kind=$1`, durablejobs.ServerRebuild); err != nil {
+				t.Fatal(err)
+			}
 			return nil
 		}
-		return httpx.NewError(w.Code, w.Code, w.Body.String())
+		runner := &ServerJobRunner{Handler: g.h, Jobs: g.h.serverJobs, Lease: time.Minute}
+		for range 4 {
+			if _, err := runner.runRebuildOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := g.db.Pool.Exec(ctx, `UPDATE durable_job SET next_at=clock_timestamp() WHERE kind=$1`, durablejobs.ServerRebuild); err != nil {
+				t.Fatal(err)
+			}
+		}
+		fresh, err := g.h.cloud.FindByID(ctx, cr.ID)
+		if err != nil || fresh == nil {
+			t.Fatalf("finished rebuild: %v", err)
+		}
+		status, _ := fresh.Data["server"].(map[string]any)
+		if fault, ok := status["fault"].(map[string]any); ok {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict, strAny(fault["message"]))
+		}
+		return nil
 	}
 	check := func(what string, err error, status int, says string) {
 		t.Helper()
@@ -514,13 +562,13 @@ func TestNvidiaImageAndItsCards(t *testing.T) {
 
 		// While the new disk is copied the mapping gets another card, or the server another mapping.
 		set(func() { good(); fake.cloned = func() { fake.id = p40 } })
-		check("rebuild, another card in the mapping", rebuild("101", driver), http.StatusConflict, old)
+		check("rebuild, another card in the mapping", rebuild("101", driver), http.StatusConflict, "no longer compatible")
 		untouched("rebuild, another card in the mapping", true)
 		set(func() {
 			good()
 			fake.cloned = func() { fake.vms[101] = "mapping=gpu-04,pcie=1"; fake.ids = []string{p40} }
 		})
-		check("rebuild, another mapping", rebuild("101", driver), http.StatusConflict, old)
+		check("rebuild, another mapping", rebuild("101", driver), http.StatusConflict, "no longer compatible")
 		untouched("rebuild, another mapping", true)
 
 		// A create reads the mappings before the placement and for it, and the card can change before either read or after.

@@ -93,7 +93,7 @@ test is never replayed (`409`): a new one is started from Template updates, and 
 with the NVIDIA driver. A template
 import or sandbox mirror is replayed only when its receipt shows it died mid-flight.
 `Store.ClaimDead` re-acquires dead jobs for cleanup only for the kinds with a dead-job
-pass (`ClaimDeadKinds`: import, smoke, driver image, sandbox, server create — not the bulk attach).
+pass (`ClaimDeadKinds`: import, smoke, driver image, sandbox, server create and rebuild — not the bulk attach).
 
 `kamaji.release/v1` releases one deleted tenant Kubernetes cluster
 (docs/managed-k8s.md, "Deletion and orphan finalization"). The cluster's delete queues
@@ -141,6 +141,22 @@ second time. A job that died without ending its create (`lease_expired` on its l
 attempt) is ended by the runner's dead-job pass, once a lease: `Store.ClaimDead`, the
 row in `ERROR`, the reservation, record and `Idempotency-Key` released, last result
 `cleaned_up`. Never replayed (`409`): the tenant creates the server again.
+
+`pve.server.rebuild/v1` uses the server worker with a separate rebuild journal. The action atomically queues
+its job and records the source image and target VM identity. Before each Proxmox mutation, the worker checkpoints
+its intent under the current job lease, then records the returned task ID when present. Replacement workers
+observe live state before resuming the swap or restoring the old disk and boot order. The journal blocks conflicting
+actions even between claims. The audit result and removal of the active journal commit with job acknowledgement.
+Do not start rebuilds while older API replicas without the rebuild worker still serve traffic. Drain rebuild jobs
+before rolling back to such a release. A journal with an
+unverifiable Proxmox task is not safe to clear by age alone.
+A payload of a newer release waits 24 hours for a worker that reads it, as for every kind. After that a rebuild that has
+changed nothing ends with a fault on the server and its audit event (`newer_worker_timeout`). One that has begun stays
+pending with `rebuild_pending`, looked at every five minutes, and its server stays locked: only a worker of that release
+can finish or undo it.
+The seed CD of a rebuild is written under the provider's seed claim. The claim names the rebuild, so its next run takes
+over the claim of a run that died, once Proxmox shows how that run's writes ended. An upload whose answer was lost stays
+fenced for the operator, and the rebuild goes back to the old disk.
 
 `pve.server.power/v1` follows one Proxmox power task a server action answered at acceptance
 ([api.md](api.md), "Server power actions answer at acceptance", `cloud_server_power_job.go`). The request queues it

@@ -694,6 +694,7 @@ func run() error {
 	// mapped cards present.
 	adminH.SetProxmox(pveWithHolderLock)
 	adminH.SetGPUHolds(projectH.GPUHolds)
+	adminH.SetServerRebuilding(projectH.ServerRebuilding)
 	adminH.SetKubernetesGPUHolds(projectH.KubernetesGPUHolds)
 	adminH.SetProjectGPUsHeld(projectH.ProjectGPUsHeld)
 	// Public Admin API (/admin-api/v1 — SigV4 hmac_keys or the admin-api OIDC realm).

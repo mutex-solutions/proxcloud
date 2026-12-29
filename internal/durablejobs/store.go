@@ -48,7 +48,8 @@ const (
 	// each run records its clone (build name, then vmid) through Checkpoint before going on, and the next run removes
 	// or takes what a run that stopped left. Never replayed: a failed create shows ERROR and the tenant creates again.
 	// A job that died without ending its create (lease_expired) is ended by the runner's dead-job pass (ClaimDead).
-	ServerCreate = "pve.server.create/v1"
+	ServerCreate  = "pve.server.create/v1"
+	ServerRebuild = "pve.server.rebuild/v1"
 	// Migration copies import volumes to a stopped VM in the staging pool.
 	Migration = "pve.migration/v1"
 	// Older migration workers cannot handle links, uploads or automatic handover.
@@ -123,16 +124,16 @@ func known(kind string) bool { return kind == Billing || kind == Selftest || Ext
 // Worker refuses to register them.
 func External(kind string) bool {
 	return kind == TemplateUpdateVM || kind == ProviderAttach || kind == TemplateUpdateSmoke || kind == TemplateUpdateSandbox || kind == TemplateUpdateNvidia ||
-		kind == PlatformRun || kind == KamajiRelease || kind == ServerCreate || kind == Migration || kind == ServerImport || kind == ServerPower || kind == CertificateIssue
+		kind == PlatformRun || kind == KamajiRelease || kind == ServerCreate || kind == ServerRebuild || kind == Migration || kind == ServerImport || kind == ServerPower || kind == CertificateIssue
 }
 
 // ClaimDeadKinds are the kinds ClaimDead re-acquires for a cleanup: the template update runner's
 // (its dead-job pass cleans their Proxmox leftovers), the sandbox mirror runner's (its dead-job
 // pass deletes the job's worker pods and restores a pin the DaemonSets never ran), the driver image runner's (its dead-job
 // pass removes what was not published) and the server
-// create runner's (its dead-job pass fails the create and releases what it held). A dead bulk
-// attach (ProviderAttach) is deliberately not one: it has no cleanup pass.
-var ClaimDeadKinds = []string{TemplateUpdateVM, TemplateUpdateSmoke, TemplateUpdateSandbox, TemplateUpdateNvidia, ServerCreate}
+// create runner's (its dead-job pass fails the create and releases what it held). A rebuild
+// reclaims an expired last attempt so a detached disk is not abandoned. A dead bulk attach (ProviderAttach) is deliberately not one: it has no cleanup pass.
+var ClaimDeadKinds = []string{TemplateUpdateVM, TemplateUpdateSmoke, TemplateUpdateSandbox, TemplateUpdateNvidia, ServerCreate, ServerRebuild}
 
 // Checkpoint commits fn (DB-only writes: a step receipt) only while j's acquisition still owns an
 // unexpired lease, exactly like Complete but without acknowledging the job. A runner calls it

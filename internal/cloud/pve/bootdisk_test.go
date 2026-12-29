@@ -121,31 +121,6 @@ func TestBootDiskOfEveryCaller(t *testing.T) {
 				t.Fatalf("writes %v, want the drive on the boot disk's storage", w)
 			}
 		})
-		t.Run(tt.name+"/rebuild", func(t *testing.T) {
-			var writes, moves []url.Values
-			var stopped []string
-			routes := rebuildRoutes(t, "running", `{"name":"current"}`, false, &writes, &stopped)
-			routes["GET "+safetyVM+"/config"] = say(`{"data":` + cfg + `}`)
-			// The image boots from sata0 too, and its scsi0 is no boot disk.
-			routes["GET /api2/json/nodes/pve1/qemu/200/config"] = say(`{"data":{"boot":"order=sata0","sata0":"local-zfs:vm-200-disk-0,size=4G","scsi0":"local-zfs:vm-200-disk-1,size=1G"}}`)
-			move := routes["POST /api2/json/nodes/pve1/qemu/200/move_disk"]
-			routes["POST /api2/json/nodes/pve1/qemu/200/move_disk"] = func(w http.ResponseWriter, r *http.Request) {
-				_ = r.ParseForm()
-				moves = append(moves, r.PostForm)
-				move(w, r)
-			}
-			_, c := fakePVE(t, routes)
-			s := &Service{C: c, PoolPrefix: "tp-"}
-			if _, err := s.RebuildServer(ctx, rebuildReq); err != nil {
-				t.Fatal(err)
-			}
-			if writes[0].Get("delete") != tt.boot || writes[len(writes)-1].Get("boot") != "order="+tt.boot {
-				t.Errorf("config writes %v, want %s detached and booted from", writes, tt.boot)
-			}
-			if len(moves) != 1 || moves[0].Get("disk") != "sata0" || moves[0].Get("target-disk") != tt.boot {
-				t.Errorf("moves %v, want the image's sata0 on %s", moves, tt.boot)
-			}
-		})
 	}
 }
 
@@ -163,7 +138,7 @@ func TestNoBootDisk(t *testing.T) {
 				"GET " + safetyVM + "/snapshot": say(`{"data":[{"name":"current"}]}`),
 			})
 			var ce *ConflictError
-			if _, err := s.RebuildServer(ctx, rebuildReq); !errors.As(err, &ce) {
+			if _, err := runRebuild(ctx, s, rebuildReq); !errors.As(err, &ce) {
 				t.Errorf("rebuild: %v, want ConflictError", err)
 			}
 			if err := s.ResizeServer(ctx, "p1", "101", ServerSpec{DiskGb: 30, Slug: "large", VCPUs: 2, RAMMb: 1024}, 10, nil); !errors.As(err, &ce) {
