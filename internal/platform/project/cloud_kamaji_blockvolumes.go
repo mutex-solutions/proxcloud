@@ -61,7 +61,7 @@ const (
 	tenantReadWait = 10 * time.Second
 
 	blockVolumesCustomerOff    = "Block volumes are not available for this cluster. Ask your platform operator."
-	blockVolumesCustomerUnread = "The portal cannot read this cluster: its API allowlist may leave the portal out. Ask your platform operator."
+	blockVolumesCustomerUnread = "The portal cannot read this cluster: its API allowlist may leave the portal out. " + clusterAccessHint
 	// blockVolumesNone is what a project reads about a Kubernetes location without block volumes. %s: " with Kubernetes
 	// <versions>" where only those have none, else "".
 	blockVolumesNone = "Clusters%s at this location get no block volumes. A PersistentVolumeClaim stays Pending unless the cluster has another StorageClass. Ask your platform operator."
@@ -172,7 +172,7 @@ func (h *Handler) enableBlockVolumes(ctx context.Context, es *externalservice.Ex
 		}
 		if err != nil {
 			return nil, &blockRefusal{customer: blockVolumesCustomerUnread, cause: err,
-				operator: "The cluster's API did not answer the portal, so its StorageClasses could not be read. Its API allowlist may leave the portal out. " +
+				operator: "The cluster's API did not answer the portal, so its StorageClasses could not be read. Check routing and Platform setup, Network, Platform addresses. " +
 					"Send skipClusterCheck=true to go on without this check; a StorageClass or CSI driver of the same name in the cluster then stops the add-on."}
 		}
 		if taken != "" {

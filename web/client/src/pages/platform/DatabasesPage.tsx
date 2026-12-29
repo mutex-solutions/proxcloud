@@ -20,6 +20,7 @@ import { toast } from "sonner"
 import {
   ArrowLeft, Check, Copy, DatabaseZap, Eye, EyeOff, Loader2, MoreHorizontal, Plus, RefreshCw, Settings2, Trash2,
 } from "lucide-react"
+import { MaintenanceAccess } from "@/components/maintenance-access"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { DataTable } from "@/components/data-table"
 import { sortableHeader } from "@/components/data-table-headers"
@@ -163,15 +164,6 @@ const ALLOWED_CIDRS_HELP =
   "translate it elsewhere. When that happens, the database sees the translated address, not your server's " +
   "own. Ask your operator which addresses reach the database and allow each translated IPv4 address as a " +
   "/32. Other customers may share those addresses, so keep the database password secret."
-
-function MaintenanceAccess({ access }: { access?: ProjectService["platform_access"] }) {
-  if (!access?.cidrs.length) return null
-  return (
-    <p className="break-words text-xs text-muted-foreground">
-      ProxCloud maintenance access: {access.cidrs.join(", ")}. {access.reason}
-    </p>
-  )
-}
 
 function database(r: CloudResource): Db {
   return (r.data?.database as Db) ?? {}

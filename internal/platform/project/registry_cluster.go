@@ -355,8 +355,7 @@ func unfinished(msg string, cause error) error {
 }
 
 func clusterUnread(cause error) error {
-	return conflict("The portal cannot reach this cluster. It may still be starting, or its API allowlist leaves the portal out. " +
-		"Try again later, or ask your platform operator").WithCause(cause)
+	return conflict("The portal cannot reach this cluster. If it is still starting, try again later. " + clusterAccessHint).WithCause(cause)
 }
 
 // dropClusterRegistryTokens tidies up after a cluster's delete. The token service refuses these tokens already

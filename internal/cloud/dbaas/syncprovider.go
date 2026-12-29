@@ -378,18 +378,7 @@ func databaseData(app map[string]any, source *databaseSource) map[string]any {
 	if len(client) > 0 {
 		d["allowed_cidrs"] = client
 	}
-	// Report the Application's maintenance entries, not a newer setting still waiting for sync.
-	var platform []string
-	effective, _ := network["allowedCidrs"].([]any)
-	// SetAllowedCIDRs appends to the complete client list, in order. A legacy list has no suffix.
-	if len(client) != 0 && len(effective) > len(client) {
-		for _, entry := range effective[len(client):] {
-			if c, ok := entry.(string); ok {
-				platform = append(platform, c)
-			}
-		}
-	}
-	d["platform_access"] = PlatformAccess(platform)
+	d["platform_access"] = cloud.ConfiguredPlatformAccess(client, network["allowedCidrs"])
 	if block := source.backupData(app, values); block != nil {
 		d["backup"] = block
 	}

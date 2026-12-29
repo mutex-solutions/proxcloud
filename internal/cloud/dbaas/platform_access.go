@@ -4,38 +4,16 @@ import (
 	"context"
 	"fmt"
 	"reflect"
-	"slices"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 )
 
-// ClientAllowedCIDRs is the customer's own list. Before platform access every entry of allowedCidrs was the customer's.
-// So is an entry beside an empty customer list: SetAllowedCIDRs never writes that, an older portal or an edit by hand does.
 func ClientAllowedCIDRs(network map[string]any) []any {
-	if own, _ := network["clientAllowedCidrs"].([]any); len(own) > 0 {
-		return own
-	}
-	cidrs, _ := network["allowedCidrs"].([]any)
-	return cidrs
+	return cloud.ClientAllowedCIDRs(network, "allowedCidrs")
 }
 
-// SetAllowedCIDRs keeps the two lists together. All chart versions consume only allowedCidrs.
 func SetAllowedCIDRs(network map[string]any, client []any, platform []string) {
-	effective := slices.Clone(client)
-	if len(client) > 0 {
-		for _, c := range platform {
-			if !slices.Contains(effective, any(c)) {
-				effective = append(effective, c)
-			}
-		}
-	}
-	network["clientAllowedCidrs"], network["allowedCidrs"] = client, effective
-}
-
-// PlatformAccess is read-only in the project service catalog and on a database.
-func PlatformAccess(cidrs []string) map[string]any {
-	if cidrs == nil {
-		cidrs = []string{}
-	}
-	return map[string]any{"cidrs": cidrs, "reason": "Configured for updates and checks. Changes may take time to apply."}
+	cloud.SetAllowedCIDRs(network, "allowedCidrs", client, platform)
 }
 
 func accessBusy(app map[string]any) bool {
