@@ -163,7 +163,7 @@ func TestRenderHAProxyKeepsRequests(t *testing.T) {
 	}
 	// The apply saves the state before it checks and reloads, and a save that fails leaves no file behind.
 	save, check := strings.Index(haproxyReload, "show servers state"), strings.Index(haproxyReload, "haproxy -c")
-	if save < 0 || check < save || !strings.Contains(haproxyReload, "> $S.new") || !strings.Contains(haproxyReload, "rm -f $S $S.new") {
+	if save < 0 || check < save || !strings.Contains(haproxyReload, "> $S.$$") || !strings.Contains(haproxyReload, "rm -f $S $S.$$") {
 		t.Errorf("the apply does not save the members' state before its reload:\n%s", haproxyReload)
 	}
 }

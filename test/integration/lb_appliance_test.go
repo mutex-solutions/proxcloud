@@ -650,6 +650,8 @@ echo $(( ($(date +%s%N) - t0) / 1000000 ))`)
 				"/etc/haproxy/haproxy.cfg": "644", "/etc/haproxy/haproxy.cfg.old": "644", "/etc/keepalived/keepalived.conf": "644",
 				"/etc/sysctl.d/90-proxcloud-lb.conf": "644", "/etc/systemd/system/keepalived.service.d/proxcloud.conf": "644",
 				"/usr/local/sbin/proxcloud-lb-check": "755", "/usr/local/sbin/proxcloud-lb-notify": "755",
+				"/etc/systemd/network/05-proxcloud-lb.network": "644", "/etc/systemd/networkd.conf.d/proxcloud-lb.conf": "644",
+				"/etc/needrestart/conf.d/proxcloud-lb.conf": "644", "/etc/needrestart/restart.d/haproxy.service": "755", "/usr/sbin/policy-rc.d": "755",
 			}
 			for path, mode := range want {
 				if got := g.run(ctx, "stat -c %a:%U:%G "+path); got != fmt.Sprintf("%s:root:root", mode) {
@@ -658,10 +660,10 @@ echo $(( ($(date +%s%N) - t0) / 1000000 ))`)
 			}
 			// Each of them was moved in from <path>.new by its apply: none is left behind, and what is in place is
 			// what the product renders (the track and notify scripts of this build, whole).
-			if got := g.run(ctx, "ls /etc/haproxy/*.new /etc/keepalived/*.new /etc/sysctl.d/*.new /etc/systemd/system/keepalived.service.d/*.new /usr/local/sbin/*.new 2>/dev/null | wc -l"); got != "0" {
+			if got := g.run(ctx, "ls /etc/haproxy/*.new /etc/keepalived/*.new /etc/sysctl.d/*.new /etc/systemd/system/keepalived.service.d/*.new /usr/local/sbin/*.new /etc/systemd/network/*.new /etc/systemd/networkd.conf.d/*.new /etc/needrestart/*/*.new /usr/sbin/*.new 2>/dev/null | wc -l"); got != "0" {
 				t.Errorf("%s files written beside their place were not moved in:\n%s", got, g.run(ctx, "ls -l /etc/haproxy /etc/keepalived /etc/sysctl.d /etc/systemd/system/keepalived.service.d /usr/local/sbin"))
 			}
-			if got := g.run(ctx, "cat /etc/keepalived/keepalived.conf; for f in /etc/sysctl.d/90-proxcloud-lb.conf /etc/systemd/system/keepalived.service.d/proxcloud.conf /usr/local/sbin/proxcloud-lb-check /usr/local/sbin/proxcloud-lb-notify; do echo $f; cat $f; done"); got != strings.TrimSpace(keepalived+pve.LBPairFilesDigest("lo")) {
+			if got := g.run(ctx, "cat /etc/keepalived/keepalived.conf; for f in /etc/needrestart/conf.d/proxcloud-lb.conf /etc/needrestart/restart.d/haproxy.service /etc/sysctl.d/90-proxcloud-lb.conf /etc/systemd/network/05-proxcloud-lb.network /etc/systemd/networkd.conf.d/proxcloud-lb.conf /etc/systemd/system/keepalived.service.d/proxcloud.conf /usr/local/sbin/proxcloud-lb-check /usr/local/sbin/proxcloud-lb-notify /usr/sbin/policy-rc.d; do echo $f; cat $f; done"); got != strings.TrimSpace(keepalived+pve.LBPairFilesDigest("lo")) {
 				t.Errorf("keepalived's config and support files on the guest are not the ones the product renders:\n%s", got)
 			}
 			// The notify script writes keepalived's state by a rename too: no temporary file stays beside it, but for one

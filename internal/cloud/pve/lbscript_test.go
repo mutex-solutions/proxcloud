@@ -361,7 +361,7 @@ func TestPushesMoveEveryFileIn(t *testing.T) {
 			placed("keepalived's push", "/etc/keepalived/keepalived.conf", conf, 0o644)
 			for path, content := range lbPairFiles("pub0") {
 				mode := os.FileMode(0o644)
-				if path == lbCheckScript || path == lbNotifyScript {
+				if strings.HasPrefix(content, "#!/bin/sh\n") {
 					mode = 0o755
 				}
 				placed("keepalived's push", path, content, mode)
@@ -413,7 +413,7 @@ func TestNotifyScriptWritesTheStateByARename(t *testing.T) {
 // the upgrade that carries it: one reload of keepalived each, the standby first. Change it knowingly, and say so in
 // the release's upgrade note. v0.11.1-rc.2 changed the track script (it asks HAProxy's master again during a
 // reload, drill Q1-o1) and the notify script (it writes the state by a rename); the sysctl file and the unit drop-in
-// are those of v0.11.0.
+// are those of v0.11.0. v0.20.0 added the five files that keep the image's own upgrades off the holder.
 func TestLBPairFilesGolden(t *testing.T) {
 	golden(t, "lb-pair-files.txt", LBPairFilesDigest("ens19"))
 	files := lbPairFiles("ens19")

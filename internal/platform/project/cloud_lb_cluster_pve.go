@@ -60,6 +60,41 @@ func lbDrainMembers(st *lbgw.State) map[string][]string {
 	return st.DrainMembers
 }
 
+// lbDrainLate takes the leaving workers out of the pools a pass is about to push, when the portal stored their removal
+// after the pass read its state: a pass brings both appliances their config one after the other, and the worker that
+// leaves as another one joins was in the pools for two passes, some ten seconds into its drain. It only narrows, and only
+// while nothing else of the state changed. The pass then pushed what no stored state may name any more: a removal
+// withdrawn before its end left the pools narrowed until lbPassEvery. So a pass that narrowed is never settled, and it
+// asks for the next one itself, which reads the state anew.
+func (h *Handler) lbDrainLate(ctx context.Context, lb *loadBalancer) (narrowed bool) {
+	if lb.Cluster == nil || lb.Cluster.applying == nil {
+		return false
+	}
+	st, err := h.lbGW.State(ctx, lb.Cluster.ID)
+	if err != nil || len(lbDrainMembers(st)) == 0 {
+		return false
+	}
+	drain := st.DrainMembers
+	st.DrainMembers = lb.Cluster.applying.DrainMembers
+	if lbStateDigest(st) != lbStateDigest(lb.Cluster.applying) {
+		return false
+	}
+	for uid, keep := range drain {
+		for i := range lb.Pools {
+			p := &lb.Pools[i]
+			left := slices.DeleteFunc(slices.Clone(p.Members), func(m pve.LBMember) bool { return !slices.Contains(keep, m.Address) })
+			if strings.HasPrefix(p.Name, lbClusterPoolPrefix(uid)) && len(left) < len(p.Members) {
+				p.Members, narrowed = left, true
+			}
+		}
+	}
+	if narrowed {
+		lb.Cluster.late = true
+		h.lbChanged.Store(lb.Cluster.ID, struct{}{})
+	}
+	return narrowed
+}
+
 // lbDrainExpire runs lbDrainTTL after a PUT that narrowed a pool. If no PUT renewed the removal, it starts the
 // pass that ends it: the digest changed, so the pass is due.
 // ponytail: this process's timer. After a restart the stale pool stands until the next PUT or the services sync
@@ -128,6 +163,9 @@ type lbCluster struct {
 	// confirmed files may stay on the affected listener.
 	heldCerts   map[string]bool
 	heldApplied bool // the holder confirmed every other listener in this pass
+	// applying is the state this pass brings the appliances (lbDrainLate).
+	applying *lbgw.State
+	late     bool // lbDrainLate took a worker out in this pass
 	// Releasing are the addresses of Services gone from the state. They are held until no appliance serves them any
 	// more (loadBalancer.settled), so the pool never hands out an address a keepalived may still announce.
 	Releasing []string `json:"releasing,omitempty"`
@@ -764,7 +802,7 @@ func lbBuildFault(err error) string {
 
 // lbClusterApply brings the row in line with the state and the appliances with the row, under the row's lock. settled
 // says that it left nothing for a next pass: the balancer is ACTIVE, every Service has its answer (ready or refused),
-// no address waits to be given back, and no appliance waits for a change. waiting is the pair apply's word that one
+// no address waits to be given back, no appliance waits for a change, and no pool was narrowed late (lbDrainLate). waiting is the pair apply's word that one
 // does (loadBalancer.waiting).
 func (h *Handler) lbClusterApply(ctx context.Context, es *externalservice.ExternalService, proj *Project, ext string, st *lbgw.State) (settled, waiting bool, err error) {
 	ctx, release, ok, err := h.lbLock(ctx, ext, lbLockWait)
@@ -784,6 +822,7 @@ func (h *Handler) lbClusterApply(ctx context.Context, es *externalservice.Extern
 	if err != nil || lb.Cluster == nil || cr.ProjectID != proj.ID {
 		return false, false, err
 	}
+	lb.Cluster.applying = st
 	was, _ := json.Marshal(lb)
 	ready := map[string]bool{} // the Services the row had ready
 	for _, s := range lb.Cluster.Services {
@@ -903,7 +942,7 @@ func (h *Handler) lbClusterApply(ctx context.Context, es *externalservice.Extern
 	if serr := h.lbSave(ctx, cr, lb); serr != nil && err == nil {
 		err = serr
 	}
-	settled = err == nil && lb.Status == lbStatusActive && len(lb.Cluster.Releasing) == 0 && !lb.waiting &&
+	settled = err == nil && lb.Status == lbStatusActive && len(lb.Cluster.Releasing) == 0 && !lb.waiting && !lb.Cluster.late &&
 		!slices.ContainsFunc(lb.Cluster.Services, func(s lbClusterSvc) bool { return s.State == lbgw.StateBuilding })
 	if errors.Is(err, errLBProjectOff) { // the state is applied after the resume
 		return false, false, nil
@@ -1174,6 +1213,12 @@ func (h *Handler) lbClusterDesired(ctx context.Context, es *externalservice.Exte
 	return nil
 }
 
+// lbClusterPoolPrefix opens the name of every pool of the Service with this UID; its node port follows.
+func lbClusterPoolPrefix(uid string) string {
+	sum := sha256.Sum256([]byte(uid))
+	return "s" + hex.EncodeToString(sum[:4]) + "-"
+}
+
 // lbClusterServiceSpec adds Service w to spec: a listener on its address per port to a pool of the workers' node
 // port, TCP ports in HAProxy and UDP ports in LVS (pve.RenderLVS). Policy Local is checked over HTTP on
 // healthCheckNodePort, which kube-proxy answers 200 only with a local endpoint, for TCP and UDP ports alike; a check
@@ -1204,10 +1249,9 @@ func lbClusterServiceSpecTLS(spec pve.LBSpec, w lbgw.Service, vip string, nodes 
 	if w.Nodes != nil {                // the Service's node selector; only the cluster's own workers count (C11)
 		nodes = slices.DeleteFunc(slices.Clone(nodes), func(n string) bool { return !slices.Contains(*w.Nodes, n) })
 	}
-	uid := sha256.Sum256([]byte(w.UID))
 	for _, p := range w.Ports {
 		udp := p.Protocol == "UDP"
-		pool := pve.LBPool{Name: "s" + hex.EncodeToString(uid[:4]) + "-" + strconv.Itoa(p.NodePort), Protocol: "tcp", Algorithm: cmp.Or(o.Method, "roundrobin")}
+		pool := pve.LBPool{Name: lbClusterPoolPrefix(w.UID) + strconv.Itoa(p.NodePort), Protocol: "tcp", Algorithm: cmp.Or(o.Method, "roundrobin")}
 		l := pve.LBListener{Port: p.Port, SourceRanges: w.SourceRanges, VIP: vip, ConnectionLimit: o.ConnectionLimit}
 		switch {
 		case udp:
