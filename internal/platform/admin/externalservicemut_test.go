@@ -679,6 +679,23 @@ func TestSaveKeepsGPUNodeGroupsOfAnInstallation(t *testing.T) {
 	}
 }
 
+func TestSaveKeepsTemplateRegistryOnlyAfterBinding(t *testing.T) {
+	row := func(sandbox map[string]any) map[string]any {
+		return map[string]any{"provider": "sandbox", "platformInstallationId": "installation", "sandbox": sandbox}
+	}
+	stored := map[string]any{"templateRegistry": "old.example.org/t"}
+	saved := map[string]any{"templateRegistry": "new.example.org/t"}
+	keepRunOwned(row(stored), row(saved))
+	if saved["templateRegistry"] != "new.example.org/t" {
+		t.Fatal("legacy template registry is no longer editable")
+	}
+	stored["templateRegistryId"] = "registry"
+	keepRunOwned(row(stored), row(saved))
+	if saved["templateRegistry"] != "old.example.org/t" || saved["templateRegistryId"] != "registry" {
+		t.Fatal("provider save overwrote the run-owned binding")
+	}
+}
+
 // The connection test of a PowerDNS provider changes nothing, so the audit log has no CREATE event of it.
 func TestDNSTestIsNotAudited(t *testing.T) {
 	if !auditSkip("/api/v1/admin/service/s/test-dns") {

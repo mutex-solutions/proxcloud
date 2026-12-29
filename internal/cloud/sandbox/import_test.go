@@ -152,3 +152,49 @@ func TestImportVerifiedResultRequiresFrozenRefs(t *testing.T) {
 		t.Fatal("forged verification accepted", st, r, err)
 	}
 }
+
+func TestManagedImportUsesAttemptOwnedCredentials(t *testing.T) {
+	cfg, f, req := importFixture()
+	cfg.Import.Managed = true
+	cfg.Import.WorkerImage = "ghcr.io/example/proxcloud-sandbox-import@" + importDigest
+	ctx := context.Background()
+	s := NewWithAPI(&warmFake{fakeAPI: f}, cfg, "svc")
+	if _, err := s.ImportWorker(ctx); err == nil {
+		t.Fatal("accepted installer worker on a managed provider")
+	}
+	f.secrets[PrepullNamespace+"/sandbox-import-worker"]["image"] = []byte(cfg.Import.WorkerImage)
+	req.Source = "registry.example.test/" + warmProject + "/app@" + importDigest
+	req.Destination += ":b1"
+	req.ManagedPull, req.ManagedSource, req.ManagedPush = []byte("runtime pull"), []byte("attempt source"), []byte("attempt push")
+	req.DockerConfig = []byte("caller credential")
+	if err := s.StartImport(ctx, req); err == nil {
+		t.Fatal("accepted caller credentials")
+	}
+	req.DockerConfig = nil
+	if err := s.StartImport(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	pod := f.core["pods/"+BuildNamespace+"/build-b1"]
+	if dig(pod, "spec", "imagePullSecrets") != nil || digStr(pod, "spec", "priorityClassName") != "proxcloud-build" {
+		t.Fatal("managed worker used a kubelet login or the wrong priority", pod)
+	}
+	for _, kind := range []string{"source", "push", "pull"} {
+		secret := f.core["secrets/"+BuildNamespace+"/build-b1-"+kind]
+		refs, _ := dig(secret, "metadata", "ownerReferences").([]any)
+		if len(refs) != 1 || digStr(refs[0].(map[string]any), "uid") != digStr(pod, "metadata", "uid") {
+			t.Fatalf("%s Secret was not owned by the live pod", kind)
+		}
+	}
+	if f.core["secrets/"+NamespaceFor(warmProject)+"/"+TemplatePullSecret] == nil {
+		t.Fatal("first import did not create the runtime pull Secret")
+	}
+	req.BuildID = "b2"
+	req.Source = warmRegistry + "/" + warmProject + "/" + importTemplateID + "@" + importDigest
+	req.Destination = strings.Split(req.Source, "@")[0]
+	if err := s.StartImport(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if f.core["secrets/"+BuildNamespace+"/build-b2-pull"] == nil || f.core["secrets/"+BuildNamespace+"/build-b2-push"] != nil || f.core["secrets/"+BuildNamespace+"/build-b2-source"] != nil {
+		t.Fatal("in-place verification got more than a read-only Secret")
+	}
+}

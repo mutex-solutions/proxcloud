@@ -54,6 +54,22 @@ import (
 // IsSandbox reports whether this is a sandbox provider (config.provider == "sandbox").
 func (e *ExternalService) IsSandbox() bool { return e.Provider() == "sandbox" }
 
+// SandboxImportProblem checks the live provider for new managed imports, never for existing image pulls.
+func (e *ExternalService) SandboxImportProblem() string {
+	sb, _ := e.Config["sandbox"].(map[string]any)
+	switch {
+	case e.IsDisabled():
+		return "The sandbox provider is disabled; enable it under Cloud providers to admit imports."
+	case !e.Offered("sandbox"):
+		return "The sandbox provider does not offer sandboxes at this location."
+	case sb["envd"] != true:
+		return "Template imports require envd to be enabled on the sandbox provider."
+	case strings.TrimSpace(str(sb["domain"])) == "":
+		return "Template imports require a domain for envd on the sandbox provider."
+	}
+	return ""
+}
+
 // SandboxOffSinceKey is the key of config.sandbox a platform run writes on its sandbox provider when it has switched
 // sandboxes off, with the time (RFC 3339), and takes away when it builds them again (SandboxOffSince).
 const SandboxOffSinceKey = "offSince"
@@ -183,6 +199,11 @@ func (e *ExternalService) SandboxConfig() sandbox.Config {
 	decode("build", &build)
 	decode("warming", &warming)
 	decode("import", &imports)
+	// Ownership predates managed imports. Only a run-published binding changes the import mode.
+	if id := str(sb["templateRegistryId"]); id != "" && e.OwningInstallation() != "" {
+		imports.Managed, imports.RegistryID, imports.WorkerImage = true, id, str(sb["importWorkerImage"])
+		imports.SourceRepositories, imports.AllowAnonymous = nil, false
+	}
 	// The functions block as it is written: enabled, the idle bounds, the per-function caps, the floor
 	// (minInstances, maxMinInstances) and the default quota of a project. Nothing else is read from it.
 	var functions sandbox.FunctionsConfig

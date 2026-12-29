@@ -238,7 +238,7 @@ func (x *acq) renderInput() RenderInput {
 	if sb := sp.Sandbox; sp.sandboxMode() != "" {
 		rs := &RenderSandbox{Mode: sb.Placement, NodeRange: sb.NodeRange, PlatformPrefix: prefix.String(), DNS: sp.sandboxDNS(), ProxyAddress: sb.ProxyAddress, Domain: sb.Domain, Registry: x.in.registryOpening()}
 		if st := x.in.Status.Sandbox; st != nil {
-			rs.ChartVersion, rs.Autoscaler = st.ChartVersion, st.Autoscaler
+			rs.ChartVersion, rs.Autoscaler, rs.Imports = st.ChartVersion, st.Autoscaler, st.Imports
 		}
 		if rs.Mode == SandboxSeparate {
 			for _, g := range sp.sandboxGroups() {
@@ -3063,7 +3063,10 @@ func (x *acq) register(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	return x.registerRegistry(ctx)
+	if err := x.registerRegistry(ctx); err != nil {
+		return err
+	}
+	return x.registerSandboxImports(ctx, wl)
 }
 
 // actor is who the run acts for: the operator who started it, else the run itself.
@@ -3235,8 +3238,8 @@ var providerOwned = [][]string{{"argocd"}, {"namespacePlacement"}, {"cluster", "
 	{"database", "engines", "postgresql", "replicas"}, // [1] before 0.17 where the dbaas group spans fewer than three PVE nodes
 	// Each key by itself: the operator's nodeSelector and tolerations are in the same block.
 	{"database", "scheduling", "zoneKey"}, {"database", "scheduling", "antiAffinity"}, {"database", "scheduling", "machines"},
-	{"sandbox", "mode"}, {"sandbox", "domain"},
-	{"registry", "host"}, {"registry", "defaultQuotaGiB"}, {"registry", "functions"}}
+	{"sandbox", "mode"}, {"sandbox", "domain"}, {"sandbox", "templateRegistry"}, {"sandbox", "templateRegistryId"}, {"sandbox", "importWorkerImage"},
+	{"registry", "host"}, {"registry", "defaultQuotaGiB"}, {"registry", "functions"}, {"registry", "templateSandboxId"}}
 
 // AdoptProvider finds among the stored provider rows the one a stage 10 body adopts, the row of the body's
 // config.provider that carries its marker, and rewrites the owned keys on it. nil = there is none: create it. Two rows
@@ -3265,6 +3268,10 @@ func AdoptProvider(rows []map[string]any, body map[string]any) (map[string]any, 
 	}
 	if found == nil {
 		return nil, nil
+	}
+	// The operator could have set a registry after preparation. Check the locked row before changing it.
+	if str(body, "config", "sandbox", "templateRegistryId") != "" && manualTemplateRegistry(found["config"].(map[string]any)) {
+		return nil, fmt.Errorf("%w: %s", ErrProviderConflict, manualRegistryRefusal)
 	}
 	if was := str(found, "config", providerStatusBefore); was != "" { // a run took it away
 		// A sandbox provider stays disabled: it goes live only through its release gates, never through a run.

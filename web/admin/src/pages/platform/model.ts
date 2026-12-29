@@ -45,6 +45,7 @@ export type SandboxSpec = Partial<SandboxMachines> & {
   // PROXCLOUD_SELF_API_BASE_URL), portalCA the certificate it trusts for that (empty: a publicly trusted one). Offered
   // only by a release whose BOM pins a sandbox chart that has the function objects (bomOffersFunctions).
   functions?: { enabled: boolean; portalURL?: string; portalCA?: string }
+  templates?: { imports?: { enabled?: boolean } }
 }
 export type Attach = "all" | "new" | "none"
 export const ATTACH_LABEL: Record<Attach, string> = {
@@ -81,7 +82,8 @@ export type Installation = {
     // token's Secret is in the cluster and again after the apply that took functions away.
     sandbox?: { placement: string; nodeRange: string; proxyAddress: string; count: number; certificate?: string; builtAt?: string
       autoscale?: BuiltAutoscale // the same for the separate sandbox cluster; count is then the maximum
-      functions?: { portalURL: string; portalCA?: string; tokenVersion: string } }
+      functions?: { portalURL: string; portalCA?: string; tokenVersion: string }
+      imports?: { worker: string; address: string; ready: boolean } }
     tenantsAttach?: Attach // the choice the last run applied
     registryAttach?: Attach // the same for the registry's provider, which can come with a later run
     argocdUrl?: string // where the platform cluster's ArgoCD answers, once a run saw its Service hold the address
@@ -91,6 +93,7 @@ export type Installation = {
     objectStore?: { tlsMode?: string; tlsCa?: string; tlsCaSum?: string }
   }
   schedulerNote?: string // set while the job scheduler is off: what tenants miss and the command that turns it on
+  sandboxImportProblem?: string
   lastRunId?: string
   rev: number
   credentials: { capi?: { tokenId: string }; csi?: { tokenId: string } }
@@ -167,6 +170,7 @@ export type BOM = {
   release: string; sha256: string
   kubernetes: { version: string; nodeImage: { package: string; tag: string; digest: string } }
   seed: { image: { package: string; tag: string; digest: string } }
+  images?: { sandboxImport?: string }
   tenantCharts?: { database?: { version: string } } // what the provider pins for new databases
   components: { name: string; cluster: string; group?: string; feature?: string; chart: { version: string; digest?: string } }[]
 }
@@ -295,6 +299,7 @@ export type SandboxForm = {
   nodeRange: string; proxyAddress: string; domain: string; dns: string; accept: boolean
   tlsMode: "selfsigned" | "secret"
   functions: FunctionsForm
+  imports?: boolean
 }
 // The Functions tick under Sandboxes. stored: the settings read from the API hold a functions block, so the form
 // sends one back also when the tick is off (a block without it would keep the stored one).
@@ -583,6 +588,7 @@ function sandboxSpec(sb: SandboxForm): SandboxSpec | undefined {
     ...(dns.length ? { dns } : {}),
     ...(sb.placement === "separate" ? { system: groupSpec(sb.system) } : {}),
     ...functionsSpec(sb.functions),
+    ...(sb.imports !== undefined ? { templates: { imports: { enabled: sb.imports } } } : {}),
   }
 }
 
@@ -627,6 +633,7 @@ function sandboxForm(sb?: SandboxSpec): SandboxForm {
     placement: sb.placement, machines: g(sb, e.machines), system: g(sb.system, e.system),
     nodeRange: sb.nodeRange ?? "", proxyAddress: sb.proxyAddress ?? "", domain: sb.domain ?? "", dns: (sb.dns ?? []).join(", "), accept: true,
     tlsMode: sb.tls?.mode === "secret" ? "secret" : "selfsigned",
+    imports: sb.templates?.imports?.enabled,
     functions: { enabled: sb.functions?.enabled === true, portalURL: sb.functions?.portalURL ?? "", portalCA: sb.functions?.portalCA ?? "", stored: !!sb.functions },
   }
 }

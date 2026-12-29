@@ -265,6 +265,11 @@ func (d registryLifecycle) decide(s lifecycleSnapshot) (lifecyclePlan, error) {
 				plan.held["platform tag"]++
 				continue
 			case slices.ContainsFunc(s.needs, func(n registryNeed) bool {
+				return n.importAttempt != "" && (n.of(repo, t.registryTag, im) || n.repository == repo && im.partial)
+			}):
+				plan.held["sandbox import"]++
+				continue
+			case slices.ContainsFunc(s.needs, func(n registryNeed) bool {
 				return n.of(repo, t.registryTag, im) || n.repository == repo && n.digest != "" && im.partial
 			}):
 				plan.held["function"]++

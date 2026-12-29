@@ -1318,7 +1318,7 @@ var runOwnedConfig = [][]string{{"migration", "customerFiles"}, {"notOffered"}, 
 
 // installationConfig are more such keys, on the row of a managed-services installation: a run writes that the site can give nodes
 // GPUs, once its Cluster API provider for Proxmox can. On another site the installer or the operator says so (externalServiceGPUNodeGroups).
-var installationConfig = [][]string{{"cluster", "gpuNodeGroups"}}
+var installationConfig = [][]string{{"cluster", "gpuNodeGroups"}, {"sandbox", "templateRegistry"}, {"sandbox", "templateRegistryId"}, {"sandbox", "importWorkerImage"}, {"registry", "templateSandboxId"}}
 
 // runsWrite reports the config of a provider that the runs of a managed-services installation still write
 // (platformlife.OwnsProvider). One that the operator pointed at a cluster or store of his own keeps the marker, and no run
@@ -1747,10 +1747,12 @@ func keepRunOwned(stored, cfg map[string]any) {
 		from, to, key := stored, cfg, path[len(path)-1]
 		if len(path) == 2 {
 			from, _ = stored[path[0]].(map[string]any)
+			if key == "templateRegistry" && str(from["templateRegistryId"]) == "" {
+				continue // A legacy registry stays operator-owned until a run binds it.
+			}
 			block, ok := cfg[path[0]].(map[string]any)
-			if !ok && path[0] == "network" && from[key] != nil {
-				// Clearing tenant settings is not a request to remove the peer fence.
-				block = ensureMap(cfg, "network")
+			if !ok && from[key] != nil && (path[0] == "network" || path[0] == cfg["provider"]) {
+				block = ensureMap(cfg, path[0])
 			} else if !ok {
 				continue // the save took the block away, or it never had one
 			}

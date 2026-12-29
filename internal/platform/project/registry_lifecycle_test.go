@@ -186,6 +186,16 @@ func TestRegistryLifecycleOrder(t *testing.T) {
 	}
 }
 
+func TestRegistryLifecycleHoldsImportSource(t *testing.T) {
+	d := lifeDoc(lifecycleRule{Tags: "*", OlderThanDays: new(1)})
+	d.Policies[0].Protect = []string{"stable"}
+	s := lifeSnapshot(lifeTag("stable", 2*lifeDay))
+	s.needs = []registryNeed{{repository: lifeRepo, digest: lifeDigest, importAttempt: "attempt"}}
+	if plan := lifePlan(t, d, s); len(plan.remove) != 0 || plan.held["sandbox import"] != 1 {
+		t.Fatalf("held source entered the deletion plan: %+v", plan)
+	}
+}
+
 func TestRegistryLifecycleDates(t *testing.T) {
 	age := lifecycleRule{Tags: "*", OlderThanDays: new(7)}
 	idle := lifecycleRule{Tags: "*", NotPulledDays: new(7)}

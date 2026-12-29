@@ -11,8 +11,32 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/sandboximport"
 )
+
+func TestTemplateBuildRequiresManagedBindingToChangeAdmission(t *testing.T) {
+	settings := map[string]any{
+		"mode": sandbox.ModeShared, "templateRegistry": "registry.example.org/t",
+		"buildStorage": map[string]any{"endpoint": "https://storage.example.org", "bucket": "builds"},
+		"import":       map[string]any{"allowAnonymous": true},
+	}
+	es := &externalservice.ExternalService{ID: "svc", Config: map[string]any{
+		"provider": "sandbox", "platformInstallationId": "installation", "sandbox": settings,
+	}, Secret: map[string]any{"buildStorageAccessKey": "fixture-key", "buildStorageSecretKey": "fixture-secret"}}
+	h := &Handler{}
+	legacy := es.SandboxConfig()
+	caller := &e2bCaller{es: es, ss: sandbox.NewWithAPI(nil, legacy, es.ID)}
+	if !legacy.Import.AllowAnonymous || !buildsOn(legacy) || h.buildReason(caller) != nil {
+		t.Fatal("installation ownership changed the legacy template configuration")
+	}
+	settings["templateRegistryId"], settings["importWorkerImage"] = "registry", "worker"
+	managed := es.SandboxConfig()
+	caller.ss = sandbox.NewWithAPI(nil, managed, es.ID)
+	if reason := h.buildReason(caller); !managed.Import.Managed || managed.Import.AllowAnonymous || buildsOn(managed) || reason == nil || reason.Code != "managed_builds_off" {
+		t.Fatal("published binding did not switch to managed import-only mode")
+	}
+}
 
 func TestConsolePortView(t *testing.T) {
 	doc := &sandboxTemplateDoc{ID: "t1", Name: "web", CPU: 2, MemoryGiB: 4,

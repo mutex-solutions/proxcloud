@@ -214,9 +214,9 @@ function SandboxCertificate({ installationId, stored, canManage }: { installatio
 // stay. Shown only for a release whose BOM has the sandbox chart, or when the stored settings already hold a block.
 // functionsOffered: the BOM pins a sandbox chart with the function objects, or the stored block already names
 // functions; without it nothing of functions is on the page and nothing of them is sent.
-function SandboxSettings({ value, onChange, nodes, problems, canManage, built, schedulerOff, functionsOffered, installationId, certificate, autoscale }: {
+function SandboxSettings({ value, onChange, nodes, problems, canManage, built, schedulerOff, functionsOffered, importsOffered, registryEnabled, installationId, certificate, autoscale }: {
   value: SandboxForm; onChange: (v: SandboxForm) => void; nodes: string[]; problems: Problem[]; canManage: boolean
-  built?: NonNullable<Installation["status"]["sandbox"]>; schedulerOff: boolean; functionsOffered: boolean
+  built?: NonNullable<Installation["status"]["sandbox"]>; schedulerOff: boolean; functionsOffered: boolean; importsOffered: boolean; registryEnabled: boolean
   installationId?: string; certificate?: OperatorCertificate; autoscale: AutoscaleSite
 }) {
   const on = value.placement === "shared" || value.placement === "separate"
@@ -316,6 +316,20 @@ function SandboxSettings({ value, onChange, nodes, problems, canManage, built, s
             {acceptProblem ? <p id="sbxAccept-error" className="mt-1 text-xs text-destructive">{acceptProblem.message}</p> : null}
           </AlertDescription>
         </Alert>
+      ) : null}
+      {on && importsOffered ? (
+        <div className="space-y-2 border p-3" role="group" aria-label="Sandbox templates">
+          <p className="font-medium text-sm">Sandbox templates</p>
+          {value.placement === "separate" ? <p className="text-sm text-muted-foreground">Digest imports require shared placement. Existing separate platforms are not migrated.</p> : (
+            <>
+              <div className="flex items-start gap-2">
+                <Checkbox id="sbxImports" checked={value.imports === true} disabled={!canManage || (!registryEnabled && !value.imports)} aria-describedby="sbxImports-hint" onCheckedChange={(v) => set({ imports: v === true })} />
+                <Label htmlFor="sbxImports">Allow imports from the project registry</Label>
+              </div>
+              <p id="sbxImports-hint" className="text-sm text-muted-foreground">{!registryEnabled ? "Enable the container registry on this installation first. " : "Run Check and Apply before new imports can start. "}Turning imports off keeps existing templates and their image pulls. RUN builds are not available here.</p>
+            </>
+          )}
+        </div>
       ) : null}
       {on && functionsOffered && value.placement === "separate" ? (
         // This release offers functions with placement shared only (platformlife.separateFunctionsRefused): no tick here.
@@ -772,6 +786,7 @@ export function SettingsStep({ installation, live, serviceId, multiple, canManag
       {bomOffersSandboxes(bom.data) || form.sandbox.placement !== "" ? (
         <SandboxSettings value={form.sandbox} onChange={(sandbox) => setForm({ ...form, sandbox })} nodes={nodes} problems={problems} canManage={canManage}
           built={installation?.status.sandbox} schedulerOff={!!installation?.schedulerNote} functionsOffered={bomOffersFunctions(bom.data) || form.sandbox.functions.stored}
+          importsOffered={!!bom.data?.images?.sandboxImport || form.sandbox.imports !== undefined} registryEnabled={form.registry.enabled}
           installationId={installation?.id} certificate={installation?.certificates?.sandbox} autoscale={autoscale} />
       ) : null}
 

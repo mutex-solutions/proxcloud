@@ -15,10 +15,12 @@ import (
 )
 
 type importRegistryOperation struct {
-	Operation registrypins.Operation          `json:"operation"`
-	State     string                          `json:"state"`
-	Pins      []registrypins.Pin              `json:"pins,omitempty"`
-	Pod       *registrypins.ImportPodEvidence `json:"pod,omitempty"`
+	RegistryID string                          `json:"registryId,omitempty"`
+	Operation  registrypins.Operation          `json:"operation"`
+	State      string                          `json:"state"`
+	SourceHold *importSourceHold               `json:"sourceHold,omitempty"`
+	Pins       []registrypins.Pin              `json:"pins,omitempty"`
+	Pod        *registrypins.ImportPodEvidence `json:"pod,omitempty"`
 }
 
 func importPinActive(b templateBuild) bool {
@@ -73,6 +75,13 @@ func (h *Handler) acquireImportDispatch(ctx context.Context, c *e2bCaller, t *sa
 	op := b.Import.Registry
 	host, _, _ := strings.Cut(c.ss.Config().TemplateRegistry, "/")
 	refs := []string{b.Import.Destination}
+	if c.ss.Config().Import.Managed {
+		inPlace, err := c.ss.Config().ImportPolicy().Source(b.Import.Source, t.ProjectID)
+		hold := op.SourceHold
+		if err != nil || !inPlace && (hold == nil || !hold.Confirmed || hold.RegistryID != c.ss.Config().Import.RegistryID || hold.Host+"/"+hold.Repository+"@"+hold.Digest != b.Import.Source) {
+			return nil, nil, errBuildPinState
+		}
+	}
 	if ref, err := registrypins.ParseRef(host, b.Import.Source); err == nil {
 		if ref.Project != t.ProjectID {
 			return nil, nil, registrypins.ErrScope
@@ -220,7 +229,11 @@ func (h *Handler) finishImportPins(ctx context.Context, c *e2bCaller, t *sandbox
 		if evidence.UID == "" || evidence.Operation != op.Operation.ID || evidence.Nonce != op.Operation.Generation || evidence.Source != b.Import.Source || evidence.Destination != b.Import.Destination || (evidence.Phase != "Succeeded" && evidence.Phase != "Failed") {
 			return errBuildPinState
 		}
-		if err := store.RecordImportPod(ctx, op.Operation, evidence); err != nil {
+		record := store.RecordImportPod
+		if t.ManagedImport {
+			record = store.RecordManagedImportTerminal
+		}
+		if err := record(ctx, op.Operation, evidence); err != nil {
 			return err
 		}
 		pins, err := store.PinsForOperation(ctx, op.Operation)
@@ -330,8 +343,11 @@ func (h *Handler) retireImportPins(ctx context.Context, ss *sandbox.Service, t *
 			if p.State != registrypins.Bound {
 				return errBuildPinState
 			}
-			if held, err := h.retainedBuildReference(ctx, ss.Config(), t.ID, b.BuildID, p.Ref); err != nil || held {
-				return errors.Join(errBuildPinState, err)
+			// Each managed alias has its own bound receipt, and physical template deletion is held.
+			if !t.ManagedImport {
+				if held, err := h.retainedBuildReference(ctx, ss.Config(), t.ID, b.BuildID, p.Ref); err != nil || held {
+					return errors.Join(errBuildPinState, err)
+				}
 			}
 			if _, err := store.ReleaseBinding(ctx, p, registrypins.BindingEvidence{UID: p.BindingUID, Generation: p.BindingGeneration, DigestRef: p.Ref}); err != nil {
 				return err
@@ -357,7 +373,7 @@ func (h *Handler) freezeTemplateDeletion(ctx context.Context, t *sandboxTemplate
 			return sandbox.ErrNotFound
 		}
 		for _, b := range cur.Builds {
-			if buildPinActive(b) || b.Status == sandbox.BuildBuilding && t.Kind != "snapshot" || b.CancelRequested {
+			if b.Import != nil && b.Import.Registry != nil && b.Import.Registry.SourceHold != nil || buildPinActive(b) || b.Status == sandbox.BuildBuilding && t.Kind != "snapshot" || b.CancelRequested {
 				return errBuildPinState
 			}
 		}
