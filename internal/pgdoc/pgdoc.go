@@ -109,7 +109,7 @@ func applyPoolOptions(cfg *pgxpool.Config, dsn string, opts PoolOptions) {
 // applyPeerTimeout ends connections to a server that went away without closing them: a machine that lost power, a cut
 // network. The kernel's own timers take 150 s for a connection that waits and about 15 minutes for one that sent.
 // It measures silence on the wire, not a statement: one that runs for an hour on a server that answers keeps its
-// connection. A connect_timeout or a pool_ping_timeout in the DSN wins. The lock pools copy the config, so they have it too.
+// connection. A connect_timeout or a pool_ping_timeout above 0 in the DSN wins. The lock pools copy the config, so they have it too.
 func applyPeerTimeout(cfg *pgxpool.Config, d time.Duration) {
 	if cfg.ConnConfig.ConnectTimeout <= 0 {
 		cfg.ConnConfig.ConnectTimeout = d / 2

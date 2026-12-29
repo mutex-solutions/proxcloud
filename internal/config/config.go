@@ -477,8 +477,8 @@ func (c *Config) Validate() error {
 	if c.Server.ShutdownDelay < 0 || c.Server.ShutdownDelay > 5*time.Minute || c.Server.ShutdownGrace < 0 || c.Server.ShutdownGrace > 2*time.Hour {
 		return fmt.Errorf("invalid shutdown settings: PROXCLOUD_SERVER_SHUTDOWN_DELAY must be 0..5m and PROXCLOUD_SERVER_SHUTDOWN_GRACE 0..2h")
 	}
-	if c.DB.PeerTimeout != 0 && c.DB.PeerTimeout < 5*time.Second {
-		return fmt.Errorf("invalid duration: PROXCLOUD_DB_PEER_TIMEOUT must be 0 (off) or at least 5s")
+	if c.DB.PeerTimeout != 0 && (c.DB.PeerTimeout < 5*time.Second || c.DB.PeerTimeout > 5*time.Minute) {
+		return fmt.Errorf("invalid duration: PROXCLOUD_DB_PEER_TIMEOUT must be 0 (off) or from 5s to 5m")
 	}
 	if c.Jobs.SyncProjectTimeout < 0 || c.DB.MaxConnIdleTime < 0 || c.DB.MaxConnLifetime < 0 {
 		return fmt.Errorf("invalid duration: PROXCLOUD_JOBS_SYNC_PROJECT_TIMEOUT, PROXCLOUD_DB_MAX_CONN_IDLE_TIME and PROXCLOUD_DB_MAX_CONN_LIFETIME must not be negative")

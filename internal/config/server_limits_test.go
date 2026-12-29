@@ -52,6 +52,13 @@ func TestServerLimitsAndPoolSettings(t *testing.T) {
 			t.Fatalf("pool = %+v, sync project timeout = %s", c.DB, c.Jobs.SyncProjectTimeout)
 		}
 	})
+	t.Run("refused a peer timeout past the kernel's range", func(t *testing.T) {
+		base(t)
+		t.Setenv("PROXCLOUD_DB_PEER_TIMEOUT", "24h")
+		if c, err := Load(); err == nil && c.Validate() == nil {
+			t.Fatal("24h was accepted")
+		}
+	})
 	for k, v := range map[string]string{
 		"PROXCLOUD_PROJECT_TOKEN_MAX_DAYS": "366", "PROXCLOUD_SERVER_MAX_BODY_BYTES": "-1", "PROXCLOUD_SERVER_WRITE_RATE_PER_MINUTE": "many", "PROXCLOUD_DB_MAX_CONNS": "-5",
 		"PROXCLOUD_SERVER_SHUTDOWN_GRACE": "3h", "PROXCLOUD_SERVER_SHUTDOWN_DELAY": "-1s", "PROXCLOUD_DB_MAX_CONN_LIFETIME": "soon", "PROXCLOUD_DB_PEER_TIMEOUT": "1s",
