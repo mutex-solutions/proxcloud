@@ -848,7 +848,8 @@ At API level 4, a client with read access can compare these settings without a s
   `{"net0":"private","net1":"public"}`. It includes pending NIC changes, not the NICs still running until reboot.
   `securityGroupIds` lists the project's groups referenced by the VM firewall. Both fields use external IDs, not row
   IDs. An empty map or array means none. `"unavailable"` means the API could not read or verify the value now; read
-  the server again before comparing it. A missing or mismatched VM UUID makes both fields unavailable.
+  the server again before comparing it. The VM's current SMBIOS UUID must match the stored UUID; a matching pending
+  SMBIOS edit alone is not enough. If the API cannot verify the VM's identity, both fields are unavailable.
 - `data.loadbalancer.flavorId` is the flavor slug for both single appliances and pairs. Older single appliances gain
   the field when the platform next verifies their VM and reads its flavor tag.
 - `data.objectLockEnabled` on a bucket is a boolean. The API records it at creation and reads it from the object store

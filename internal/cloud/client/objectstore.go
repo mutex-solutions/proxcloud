@@ -47,6 +47,7 @@ type objectBackend interface {
 	OpenObject(ctx context.Context, bucket, objectName string) (*ObjectStream, error)
 
 	// Configuration.
+	stampObjectLock(ctx context.Context, bucket string, data map[string]any)
 	GetBucketSettings(ctx context.Context, bucket string) (*BucketSettings, error)
 	SetBucketVersioning(ctx context.Context, bucket string, enabled bool) error
 	SetObjectLockDefaults(ctx context.Context, bucket, mode string, days int32) error
@@ -68,6 +69,15 @@ type objectBackend interface {
 	GetBucketWebsite(ctx context.Context, bucket string) (*BucketWebsite, error)
 	EnableBucketWebsite(ctx context.Context, bucket, indexDoc, errorDoc string) (*BucketWebsite, error)
 	DisableBucketWebsite(ctx context.Context, bucket string) error
+}
+
+// GetBucketDetails adds a best-effort settings read to the usage and ownership checks in GetBucket.
+func (c *Client) GetBucketDetails(ctx context.Context, name string) (map[string]any, error) {
+	d, err := c.GetBucket(ctx, name)
+	if err == nil && d != nil {
+		c.stampObjectLock(ctx, name, d)
+	}
+	return d, err
 }
 
 // ObjectCaps says what the backend offers, so the UI hides the rest. The API enforces it too: a backend

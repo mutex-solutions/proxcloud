@@ -454,9 +454,7 @@ func (b *cephBackend) GetBucket(ctx context.Context, name string) (map[string]an
 	if err != nil {
 		return nil, err
 	}
-	d := st.bucketData()
-	b.stampObjectLock(ctx, name, d)
-	return d, nil
+	return st.bucketData(), nil
 }
 
 // listBuckets lists the project user's buckets WITH stats (Admin Ops, admin keys) — the sync/billing meter.

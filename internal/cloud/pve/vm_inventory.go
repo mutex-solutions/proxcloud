@@ -323,6 +323,14 @@ func (s *Service) ReadServerAttachments(ctx context.Context, row *cloud.CloudRes
 	if vm == nil || expected == "" {
 		return unavailable, unavailable
 	}
+	// A pending SMBIOS change is not proof of the VM's current identity.
+	matchesCurrent := func() bool {
+		cfg, err := s.C.GetVMConfigCurrent(ctx, vm.Node, vm.VMID)
+		return err == nil && vmConfigUUID(cfg) == expected
+	}
+	if !matchesCurrent() {
+		return unavailable, unavailable
+	}
 	cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID) // configured values, including pending changes
 	if err != nil || vmConfigUUID(cfg) != expected || restoreCutDown(cfg) {
 		return unavailable, unavailable
@@ -340,16 +348,19 @@ func (s *Service) ReadServerAttachments(ctx context.Context, row *cloud.CloudRes
 	}
 
 	rules, err := s.C.ListVMFirewallRules(ctx, vm.Node, vm.VMID)
+	// Recheck identity even on a firewall error: a reused VMID invalidates the NICs too.
+	if !matchesCurrent() {
+		return unavailable, unavailable
+	}
 	if err != nil || rules == nil {
 		return ids, unavailable
 	}
-	// The firewall endpoint does not carry a UUID. Check again after the read in case the VMID was reused.
-	if after, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID); err != nil || vmConfigUUID(after) != expected {
-		return unavailable, unavailable
-	}
 	refs := []string{}
 	for _, rule := range rules {
-		if rule.Type == "group" {
+		switch rule.Type {
+		case "": // not a rule this can read: it could be a group
+			return ids, unavailable
+		case "group":
 			refs = append(refs, rule.Action)
 		}
 	}

@@ -346,7 +346,7 @@ func (h *Handler) cloudGet(w http.ResponseWriter, r *http.Request) {
 			}
 		case es.IsObjectStore() && cr.Type == cloud.TypeBucket:
 			if cc, ok := h.tryTenantClient(r.Context(), proj, cr.ServiceID); ok {
-				h.refreshBucketCache(r.Context(), cc, cr)
+				h.refreshBucket(r.Context(), cr, cc.GetBucketDetails)
 			}
 		case es.IsKamaji() && cr.Type == cloud.TypeKubernetesCluster:
 			// The list's read-through: without it the row is as old as the last services sync, and a node group
@@ -1606,9 +1606,13 @@ func strMap(v any) map[string]string {
 	return out
 }
 
-// refreshBucketCache re-fetches the bucket's live size/count and persists the updated cache doc
-// (a resource sync after a mutating object action). Best-effort, no-op for a nil cr.
+// refreshBucketCache updates usage after a mutation without reading bucket settings.
 func (h *Handler) refreshBucketCache(ctx context.Context, cc *client.Client, cr *cloud.CloudResource) {
+	h.refreshBucket(ctx, cr, cc.GetBucket)
+}
+
+// refreshBucket updates the bucket cache on a best-effort basis.
+func (h *Handler) refreshBucket(ctx context.Context, cr *cloud.CloudResource, readBucket func(context.Context, string) (map[string]any, error)) {
 	if cr == nil {
 		return
 	}
@@ -1618,7 +1622,7 @@ func (h *Handler) refreshBucketCache(ctx context.Context, cc *client.Client, cr 
 	if err != nil || before == nil || before.ProjectID != cr.ProjectID || before.ServiceID != cr.ServiceID || before.ExternalID != cr.ExternalID {
 		return
 	}
-	b, err := cc.GetBucket(ctx, cr.ExternalID)
+	b, err := readBucket(ctx, cr.ExternalID)
 	if err != nil || b == nil {
 		return
 	}

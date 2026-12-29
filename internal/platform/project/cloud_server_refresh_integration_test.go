@@ -28,6 +28,7 @@ func TestServerDetailReadsAttachmentsWithoutCachingThem(t *testing.T) {
 	const other = "d30166a5-3c1e-4b6f-9d55-0f6d3a1b2c4f"
 	const unavailable = "unavailable"
 	var step atomic.Int32
+	var firewallRead atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mode := step.Load()
 		switch r.Method + " " + r.URL.Path {
@@ -36,21 +37,29 @@ func TestServerDetailReadsAttachmentsWithoutCachingThem(t *testing.T) {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
-			fmt.Fprint(w, `{"data":[{"type":"qemu","vmid":101,"node":"pve1","name":"web","pool":"pc-p1","status":"stopped"}]}`)
+			fmt.Fprint(w, `{"data":[{"type":"qemu","vmid":101,"node":"pve1","name":"web","pool":"pc-p1","status":"running"}]}`)
 		case "GET /api2/json/nodes/pve1/qemu/101/status/current":
-			fmt.Fprint(w, `{"data":{"status":"stopped","name":"web"}}`)
+			fmt.Fprint(w, `{"data":{"status":"running","name":"web"}}`)
+		case "GET /api2/json/nodes/pve1/qemu/101/agent/network-get-interfaces":
+			fmt.Fprint(w, `{"data":{"result":[]}}`)
 		case "GET /api2/json/nodes/pve1/qemu/101/config":
 			id, bridge := uuid, "private"
-			if mode == 1 && r.URL.Query().Get("current") != "1" {
+			current := r.URL.Query().Get("current") == "1"
+			if mode == 1 && !current {
 				bridge = "pending"
 			}
-			if mode == 2 {
+			if mode == 2 || current && (mode == 5 || mode == 6 && firewallRead.Load()) {
 				id = other
 			}
 			fmt.Fprintf(w, `{"data":{"name":"web","smbios1":"uuid=%s","net0":"virtio,bridge=%s","net1":"virtio,bridge=public"}}`, id, bridge)
 		case "GET /api2/json/nodes/pve1/qemu/101/firewall/rules":
-			if mode == 3 {
+			firewallRead.Store(true)
+			if mode == 3 || mode == 6 {
 				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if mode == 7 { // a rule without a type, and none at all
+				fmt.Fprint(w, `{"data":[{"type":"in","action":"ACCEPT"},{"pos":1,"action":"gweb"},null]}`)
 				return
 			}
 			fmt.Fprint(w, `{"data":[{"type":"in","action":"ACCEPT"},{"type":"group","action":"gweb"}]}`)
@@ -85,16 +94,20 @@ func TestServerDetailReadsAttachmentsWithoutCachingThem(t *testing.T) {
 		{"different UUID", unavailable, unavailable},
 		{"firewall unavailable", liveNICs, unavailable},
 		{"Proxmox unavailable", unavailable, unavailable},
+		{"only pending UUID matches", unavailable, unavailable},
+		{"current UUID changed during failed firewall read", unavailable, unavailable},
+		{"unreadable firewall rule", liveNICs, unavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			step.Store(int32(i))
+			firewallRead.Store(false)
 			body := powerGet(t, h, row.ID)
 			var env struct{ Data cloud.CloudResource }
 			if err := json.Unmarshal([]byte(body), &env); err != nil {
 				t.Fatalf("detail: %v: %s", err, body)
 			}
 			server, _ := env.Data.Data["server"].(map[string]any)
-			if !reflect.DeepEqual(server["networkIds"], tc.nics) || !reflect.DeepEqual(server["securityGroupIds"], tc.sgs) || server["status"] != "SHUTOFF" {
+			if !reflect.DeepEqual(server["networkIds"], tc.nics) || !reflect.DeepEqual(server["securityGroupIds"], tc.sgs) || server["status"] != "ACTIVE" {
 				t.Fatalf("detail: %v", server)
 			}
 			stored, err := h.cloud.FindByID(ctx, row.ID)

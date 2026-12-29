@@ -845,9 +845,7 @@ func (r *rustfsBackend) GetBucket(ctx context.Context, name string) (map[string]
 	if err != nil {
 		return nil, err
 	}
-	d := r.data(name, r.usage(ctx), quota)
-	r.stampObjectLock(ctx, name, d)
-	return d, nil
+	return r.data(name, r.usage(ctx), quota), nil
 }
 
 // ListBuckets is the sync/billing read. A bucket whose quota cannot be read still lists, with its usage flagged

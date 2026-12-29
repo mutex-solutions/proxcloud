@@ -1,7 +1,7 @@
 ## 2026-12-29: resource settings on project reads
 
 **What changed**
-- API level 4 reads configured NICs and firewall group IDs for a server detail response after its regular row refresh. It checks the VM's SMBIOS UUID and does not store either field. Security group rule changes return the firewall's updated list.
+- API level 4 reads configured NICs and firewall group IDs for a server detail response after its regular row refresh. It verifies the VM's current SMBIOS UUID separately from the pending NIC configuration and does not store either field. Security group rule changes return the firewall's updated list.
 - Single-appliance load balancers keep the flavor slug. Cluster rows show the source ranges saved in the application. Bucket detail reads check object lock with the project's S3 client; usage updates keep the last known setting.
 
 **Why**
