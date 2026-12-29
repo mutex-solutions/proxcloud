@@ -1628,6 +1628,8 @@ leave out what is known to be in another one (`400` for any other id). What is o
 or that names no Proxmox service, stays in both. The lists of keys and of functions ignore a named service: go by the
 `serviceId` of each entry ([managed-sandbox.md](managed-sandbox.md#51-keys)).
 
+**Managed sandbox builds.** `POST /project/{id}/sandbox-templates/builds` requires an explicit sandbox service (`x-service-id` or `?serviceId=`) and uses its pinned built-in `base`, including in an empty project. `POST /project/{id}/sandbox-templates/{templateId}/builds` uses a ready template in this project. Both take `{"name":"my-tools","steps":[{"type":"RUN","args":["echo ready > /opt/build-marker"]}]}` and return `202` with `data.{templateID,buildID,status}`. A name or alias already in use returns `409`. Read `GET /project/{id}/sandbox-templates/{templateId}/builds/{buildId}/logs?logsOffset=0` for progress. `capabilities` reports `buildEnabled`, `buildReason` and, when the collection route lacks a usable base, `baseBuildReason`. Managed builds use 1 CPU, 2 GiB memory and 10 GiB disk for at most 30 minutes. COPY and uploads are refused.
+
 Functions: `/api/v1/project/{id}/functions` (list, create), `/functions/{fn}` (get, `PATCH`, `DELETE`),
 `/functions/{fn}/deployments`, `/functions/{fn}/rollback` (`{deploymentId, registryAuth?}`),
 `/functions/{fn}/action` (`{action: suspend|resume}`), `/functions/{fn}/logs?tail=` and `POST
@@ -2829,6 +2831,7 @@ are several, `errors.details.problems`.
   `placement: off` (or an emptied placement) on a platform with built sandboxes is refused while the sandbox provider
   a run registered (`status.providers.sandbox`) is not DISABLED: `409 sandbox_provider_live`, problems
   `["spec.sandbox.placement"]`.
+  `spec.sandbox.templates.builds.enabled` admits RUN builds; `spec.sandbox.templates.imports.enabled` admits digest imports. Both default to false, preserve omitted settings independently and require shared placement and a paired registry. Apply records the worker and address in `status.sandbox.imports`; `buildsReady` and `ready` report RUN and import readiness respectively. An explicit false stops new work without removing existing pull access.
   `spec.sandbox.functions` (`{enabled, portalURL, portalCA}`: [managed-services.md](managed-services.md#functions-on-the-sandbox-machines))
   asks a run for the function side of the sandboxes. `enabled: true` is refused while the installation's BOM pins a
   sandbox chart older than 0.2.0 (`400 invalid_installation`, "pins sandbox chart 0.1.0, which has no functions"):

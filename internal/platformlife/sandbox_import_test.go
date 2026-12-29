@@ -59,6 +59,9 @@ func TestSandboxImportSwitchAndRender(t *testing.T) {
 	in.Status.Sandbox = &SandboxStatus{Imports: &SandboxImportStatus{Address: "192.0.2.4", Worker: bom.Images.SandboxImport, Ready: true}}
 	in.Spec = off
 	in.ResetSandboxImportReadiness()
+	if check := in.sandboxImportCheck(t.Context(), nil, nil); check == nil || check.Status != CheckOK || check.Message != "Imports are off; installed infrastructure and existing image pulls are retained." {
+		t.Fatalf("import-only check changed: %+v", check)
+	}
 	values := sandboxChartValues(RenderInput{Sandbox: &RenderSandbox{Imports: in.Status.Sandbox.Imports}})
 	if in.Status.Sandbox.Imports.Ready || dig(values, "builds", "enabled") != true || str(values, "builds", "importWorkerImage") != bom.Images.SandboxImport {
 		t.Fatalf("off discarded prepared resources or stayed ready: %v", values)
@@ -152,7 +155,7 @@ func TestSandboxImportPairReadiness(t *testing.T) {
 	if !after.importStatus().Ready {
 		t.Fatal("enabled adopted registry did not become ready")
 	}
-	if check := after.sandboxImportCheck(t.Context(), nil, e.r.Provider); check.Status != CheckOK || !strings.Contains(check.Message, "prepared and ready") {
+	if check := after.sandboxImportCheck(t.Context(), nil, e.r.Provider); check.Status != CheckOK || check.Message != "Imports requested, prepared and ready." {
 		t.Fatalf("enabled registry not ready: %+v", check)
 	}
 	row["status"] = "DISABLED"
@@ -276,5 +279,27 @@ func TestSandboxImportProbeRequiresPinnedWorker(t *testing.T) {
 	mu.Unlock()
 	if err := x.probeSandboxImport(t.Context(), client, cfg); err != nil {
 		t.Fatalf("worker execution and registry challenge should pass: %v", err)
+	}
+}
+
+func TestSandboxRunSwitchIndependentOfImports(t *testing.T) {
+	on, off := true, false
+	old := Spec{Sandbox: &SandboxSpec{Placement: SandboxShared, Templates: &SandboxTemplateSpec{Builds: &SandboxTemplateSwitch{Enabled: &on}}}}
+	next := Spec{Sandbox: &SandboxSpec{Placement: SandboxShared, Templates: &SandboxTemplateSpec{Imports: &SandboxTemplateSwitch{Enabled: &off}}}}
+	KeepSandboxTemplateSwitches(&old, &next)
+	if !next.SandboxBuilds() || next.SandboxImports() || !next.SandboxWorkers() {
+		t.Fatal("an import edit changed RUN admission")
+	}
+	both := Spec{Sandbox: &SandboxSpec{Placement: SandboxShared, Templates: &SandboxTemplateSpec{Imports: &SandboxTemplateSwitch{Enabled: &on}}}}
+	KeepSandboxTemplateSwitches(&next, &both)
+	offRun := Spec{Sandbox: &SandboxSpec{Placement: SandboxShared, Templates: &SandboxTemplateSpec{Builds: &SandboxTemplateSwitch{Enabled: &off}}}}
+	KeepSandboxTemplateSwitches(&both, &offRun)
+	if offRun.SandboxBuilds() || !offRun.SandboxImports() {
+		t.Fatal("explicit RUN opt-out changed imports")
+	}
+	in := Installation{Spec: next}
+	in.Spec.Sandbox.Placement = SandboxSeparate
+	if why := in.sandboxImportProblem(nil); !strings.Contains(why, "shared") {
+		t.Fatalf("separate placement: %s", why)
 	}
 }

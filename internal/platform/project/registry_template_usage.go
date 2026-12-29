@@ -23,6 +23,9 @@ type retiredImportRepo struct {
 // still in the measured quota. No storage is removed here.
 func (h *Handler) rememberRetiredImports(ctx context.Context, cfg sandbox.Config, t *sandboxTemplateDoc) error {
 	if !t.ManagedImport {
+		if cfg.Import.Managed {
+			return h.retireBuildRepository(ctx, cfg, t)
+		}
 		return nil
 	}
 	host, _, _ := strings.Cut(cfg.TemplateRegistry, "/")
@@ -46,6 +49,20 @@ func (h *Handler) rememberRetiredImports(ctx context.Context, cfg sandbox.Config
 		}
 	}
 	return nil
+}
+
+// Failed pushes can leave partial layers. The whole physical repository is
+// retained-only only while no ready template or in-flight writer references it.
+func (h *Handler) retireBuildRepository(ctx context.Context, cfg sandbox.Config, t *sandboxTemplateDoc) error {
+	id := cfg.Import.RegistryID
+	if id == "" || !registry.TemplateRepo(t.ProjectID, "t/"+t.ProjectID+"/"+t.ID) {
+		return errBuildPinState
+	}
+	rows := h.sbTemplates.DB().C("registry_template_retirement")
+	if err := rows.Ensure(ctx); err != nil {
+		return err
+	}
+	return rows.Upsert(ctx, id+"/"+t.ProjectID+"/"+t.ID, retiredImportRepo{id, t.ProjectID, t.ID, time.Now().UTC()})
 }
 
 func measuredTemplateBytes(project string, used int64, shares map[string]int64, retired, live map[string]bool) (template, retained int64, err error) {
@@ -100,6 +117,9 @@ func (h *Handler) registryTemplateUsage(ctx context.Context, host, registryID, p
 				}
 				if buildPinActive(b) {
 					mark(b.From)
+					if b.Registry != nil {
+						mark(b.Registry.Destination)
+					}
 					if b.Import != nil {
 						mark(b.Import.Destination)
 					}

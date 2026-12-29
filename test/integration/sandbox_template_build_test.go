@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -138,5 +139,405 @@ func TestTemplateConcurrentBuildLimit(t *testing.T) {
 	bc.pmu.Unlock()
 	if n > 2 {
 		t.Fatalf("%d build pods started concurrently for one project, limit is 2", n)
+	}
+}
+
+type managedBuildCluster struct {
+	*buildCluster
+	secrets                    map[string]string
+	reject, replace, failInput bool
+	createTimeout              bool
+}
+
+func (c *managedBuildCluster) ListNamespaces(context.Context, string) ([]map[string]any, error) {
+	return nil, nil
+}
+func (c *managedBuildCluster) GetCR(ctx context.Context, g, v, p, ns, name string) (map[string]any, error) {
+	if name != "build-egress" {
+		return c.sbxCluster.GetCR(ctx, g, v, p, ns, name)
+	}
+	return map[string]any{"specs": []any{
+		map[string]any{"egress": []any{
+			map[string]any{"toEndpoints": []any{map[string]any{"matchLabels": map[string]any{"k8s:io.kubernetes.pod.namespace": "kube-system", "k8s:k8s-app": "kube-dns"}}}, "toPorts": []any{map[string]any{"ports": []any{map[string]any{"port": "53", "protocol": "ANY"}}}}},
+			map[string]any{"toCIDR": []any{"192.0.2.4/32"}, "toPorts": []any{map[string]any{"ports": []any{map[string]any{"port": "443", "protocol": "TCP"}}}}},
+			map[string]any{"toEndpoints": []any{map[string]any{"matchLabels": map[string]any{"k8s:io.kubernetes.pod.namespace": "registry", "k8s:app": "proxcloud-registry"}}}, "toPorts": []any{map[string]any{"ports": []any{map[string]any{"port": "8443", "protocol": "TCP"}}}}},
+		}, "egressDeny": []any{map[string]any{"toEntities": []any{"host", "remote-node", "kube-apiserver"}}, map[string]any{}}},
+		map[string]any{"egress": []any{map[string]any{"toCIDRSet": []any{map[string]any{"cidr": "0.0.0.0/0", "except": []any{"192.0.2.0/24", "192.0.2.4/32", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16"}}}}}},
+	}}, nil
+}
+func (c *managedBuildCluster) CreateCoreUID(ctx context.Context, kind string, obj map[string]any) (string, error) {
+	if c.reject {
+		return "", &kamajik8s.APIError{Status: 403}
+	}
+	if c.createTimeout {
+		return "", context.DeadlineExceeded
+	}
+	err := c.CreateCore(ctx, kind, obj)
+	if c.replace {
+		return "original-worker", err
+	}
+	return obj["metadata"].(map[string]any)["uid"].(string), err
+}
+func (c *managedBuildCluster) CreateCore(ctx context.Context, kind string, obj map[string]any) error {
+	meta := obj["metadata"].(map[string]any)
+	name := meta["name"].(string)
+	if kind == "pods" {
+		meta["uid"] = "uid-" + name
+		meta["resourceVersion"] = "1"
+		obj["status"] = map[string]any{"phase": "Pending"}
+		return c.ApplyCore(ctx, kind, obj)
+	}
+	if c.failInput {
+		return context.Canceled
+	}
+	owner := meta["ownerReferences"].([]any)[0].(map[string]any)
+	if kind == "secrets" {
+		c.pmu.Lock()
+		defer c.pmu.Unlock()
+		c.secrets[name] = owner["uid"].(string)
+	}
+	return nil
+}
+func (c *managedBuildCluster) MergePatchCore(context.Context, string, string, string, map[string]any) error {
+	return nil
+}
+func (c *managedBuildCluster) DeleteUnscheduledPod(_ context.Context, _, name, uid, rev string) error {
+	c.pmu.Lock()
+	defer c.pmu.Unlock()
+	if c.pods[name] == nil || uid != "uid-"+name || rev != "1" {
+		return sandbox.ErrNotFound
+	}
+	delete(c.pods, name)
+	return nil
+}
+func (c *managedBuildCluster) PodLogPrefix(context.Context, string, string, string, int) (string, bool, error) {
+	return "build output\n", false, nil
+}
+
+const managedProjectA = "aaaaaaaaaaaaaaaaaaaaaaaa"
+const managedProjectB = "bbbbbbbbbbbbbbbbbbbbbbbb"
+
+func newManagedBuildFixture(t *testing.T) (*sbxFixture, *managedBuildCluster, string, string) {
+	r := newRegFixture(t)
+	f := r.sbxFixture
+	f.enableE2B()
+	wireRuntimeCreateFixture(t, f)
+	f.h.SetSandboxTemplates(f.db.C("sandbox_templates"))
+	f.h.SetSandboxBuildPins(f.db)
+	f.h.SetSandboxGates(gatesHold)
+	bc := &managedBuildCluster{buildCluster: &buildCluster{sbxCluster: f.cluster, pods: map[string]map[string]any{}}, secrets: map[string]string{}}
+	bc.nodes = []map[string]any{{"metadata": map[string]any{"name": "worker", "labels": sandbox.BuildNodeSelector()}, "status": map[string]any{"allocatable": map[string]any{"cpu": "4", "memory": "8Gi", "ephemeral-storage": "20Gi"}, "conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}}}
+	f.h.SetSandbox(func(es *externalservice.ExternalService) (*sandbox.Service, error) {
+		return sandbox.NewWithAPI(bc, es.SandboxConfig(), es.ID), nil
+	})
+	worker := "ghcr.io/example/worker@sha256:" + strings.Repeat("d", 64)
+	mustInsert(t, f.db, "platformInstallation", pgdoc.M{"_id": "site", "status": pgdoc.M{"providers": pgdoc.M{"registry": "reg", "sandbox": "sbx"}, "sandbox": pgdoc.M{"imports": pgdoc.M{"worker": worker, "buildsReady": true}}}, "spec": pgdoc.M{"registry": pgdoc.M{"address": "192.0.2.4"}, "network": pgdoc.M{"prefix": "192.0.2.0/24"}, "sandbox": pgdoc.M{"templates": pgdoc.M{"builds": pgdoc.M{"enabled": true}}}}})
+	for id, fields := range map[string]pgdoc.M{
+		"reg": {"config.registry.templateSandboxId": "sbx"},
+		"sbx": {"config.sandbox.mode": "shared", "config.sandbox.templateRegistry": regHost + "/t", "config.sandbox.templateRegistryId": "reg", "config.sandbox.importWorkerImage": worker, "config.sandbox.templates.base.image": "ghcr.io/example/base:v1@sha256:" + strings.Repeat("e", 64)},
+	} {
+		fields["config.platformInstallationId"] = "site"
+		if ok, err := f.db.C("externalService").SetByID(t.Context(), id, fields, nil); err != nil || !ok {
+			t.Fatal(err)
+		}
+	}
+	// The managed template policy requires real project IDs, not fixture aliases.
+	for short, id := range map[string]string{"pa": managedProjectA, "pb": managedProjectB} {
+		var doc pgdoc.M
+		if ok, err := f.db.C("project").Get(t.Context(), short, &doc); err != nil || !ok {
+			t.Fatal(err)
+		}
+		doc["_id"] = id
+		mustInsert(t, f.db, "project", doc)
+	}
+	return f, bc, f.mintKey(sbxA, managedProjectA), f.mintKey(sbxB, managedProjectB)
+}
+
+func TestManagedRunFirstBuildAndChild(t *testing.T) {
+	f, bc, key, _ := newManagedBuildFixture(t)
+	const root = "/project/" + managedProjectA + "/sandbox-templates"
+	const recipe = `{"name":"first","steps":[{"type":"RUN","args":["echo ready"]}]}`
+	if code, body := f.do(sbxA, "GET", root+"/capabilities?serviceId=sbx", ""); code != 200 || !strings.Contains(body, `"buildEnabled":true`) || !strings.Contains(body, `"importEnabled":false`) || !strings.Contains(body, `"snapshotCaptureEnabled":false`) {
+		t.Fatalf("capabilities: %d %s", code, body)
+	}
+	if code, _ := f.do(sbxA, "POST", root+"/builds?serviceId=reg", recipe); code != 400 {
+		t.Fatal("wrong service accepted", code)
+	}
+	code, body := f.do(sbxA, "POST", root+"/builds?serviceId=sbx", recipe)
+	var response struct {
+		Data struct{ TemplateID, BuildID string }
+	}
+	if code != 202 || json.Unmarshal([]byte(body), &response) != nil {
+		t.Fatalf("first build: %d %s", code, body)
+	}
+	id, b := response.Data.TemplateID, response.Data.BuildID
+	if code, _ := f.do(sbxA, "POST", root+"/builds?serviceId=sbx", recipe); code != 409 {
+		t.Fatal("overwrote existing template", code)
+	}
+	if len(bc.secrets) != 1 || bc.secrets["build-"+b+"-push"] != "uid-build-"+b {
+		t.Fatalf("wrong public-base secrets: %v", bc.secrets)
+	}
+	status := func(id, b string) string {
+		code, body := f.e2b(key, "GET", "/templates/"+id+"/builds/"+b+"/status", "")
+		if code != 200 {
+			t.Fatalf("status: %d %s", code, body)
+		}
+		return body
+	}
+	bc.pods["build-"+b]["status"] = map[string]any{"phase": "Succeeded", "containerStatuses": []any{map[string]any{"name": "push", "state": map[string]any{"terminated": map[string]any{"message": "sha256:" + strings.Repeat("a", 64), "exitCode": 0}}}}}
+	if got := status(id, b); !strings.Contains(got, `"status":"ready"`) || !strings.Contains(got, "build output") {
+		t.Fatal(got)
+	}
+	if n, err := f.db.C("registry_tokens").Count(t.Context(), pgdoc.M{"refId": b}); err != nil || n != 0 {
+		t.Fatalf("attempt tokens after settlement: %d %v", n, err)
+	}
+	if _, err := f.db.C("platformInstallation").SetByID(t.Context(), "site", pgdoc.M{"spec.sandbox.templates.builds.enabled": false}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := f.e2b(key, "POST", "/sandboxes", `{"templateID":"first","timeout":60}`); code != 201 {
+		t.Fatalf("cold start after opt-out: %d %s", code, body)
+	}
+	if code, body := f.do(sbxA, "GET", root+"/"+id+"/builds/"+b+"/logs", ""); code != 200 || !strings.Contains(body, "build output") {
+		t.Fatalf("logs after opt-out: %d %s", code, body)
+	}
+	if _, err := f.db.C("platformInstallation").SetByID(t.Context(), "site", pgdoc.M{"spec.sandbox.templates.builds.enabled": true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	child, attempt := requestBuild(t, f, key, "child")
+	launch := "/v2/templates/" + child + "/builds/" + attempt
+	if code, body := f.e2b(key, "GET", "/templates/"+child+"/files/abcdefgh", ""); code != 503 || !strings.Contains(body, "COPY") {
+		t.Fatal(code, body)
+	}
+	for _, bad := range []string{`{"steps":[{"type":"COPY"}]}`, `{"steps":[{"type":"RUN","args":["true"],"filesHash":"abcdefgh"}]}`, `{"fromImage":"private.example.org/app:latest"}`, `{"fromTemplate":"first","fromImageRegistry":{}}`} {
+		if code, body := f.e2b(key, "POST", launch, bad); code != 400 {
+			t.Fatal(code, body)
+		}
+	}
+	if code, body := f.e2b(key, "POST", launch, `{"fromTemplate":"first","steps":[{"type":"RUN","args":["true"]}]}`); code != 202 {
+		t.Fatalf("child: %d %s", code, body)
+	}
+	for _, suffix := range []string{"base", "push"} {
+		if bc.secrets["build-"+attempt+"-"+suffix] != "uid-build-"+attempt {
+			t.Fatal("missing dedicated " + suffix + " secret")
+		}
+	}
+	bc.pods["build-"+attempt]["status"] = map[string]any{"phase": "Failed", "reason": "DeadlineExceeded"}
+	if got := status(child, attempt); !strings.Contains(got, "DeadlineExceeded") {
+		t.Fatal(got)
+	}
+	if n, err := f.db.C("registry_tokens").Count(t.Context(), pgdoc.M{"refId": attempt}); err != nil || n != 0 {
+		t.Fatalf("tokens after deadline: %d %v", n, err)
+	}
+	id, b = requestBuild(t, f, key, "next")
+	if code, body := f.e2b(key, "POST", "/v2/templates/"+id+"/builds/"+b, `{"fromImage":"e2bdev/base:latest","steps":[{"type":"RUN","args":["true"]}]}`); code != 202 {
+		t.Fatal("slot not released", code, body)
+	}
+}
+
+func TestManagedRunSiteReservation(t *testing.T) {
+	f, bc, a, b := newManagedBuildFixture(t)
+	start := make(chan struct{})
+	done := make(chan int, 2)
+	for _, key := range []string{a, b} {
+		id, attempt := requestBuild(t, f, key, "app")
+		go func() {
+			<-start
+			code, _ := f.e2b(key, "POST", "/v2/templates/"+id+"/builds/"+attempt, `{"fromImage":"e2bdev/base","steps":[{"type":"RUN","args":["echo test"]}]}`)
+			done <- code
+		}()
+	}
+	close(start)
+	one, two := <-done, <-done
+	if len(bc.pods) != 1 || (one == 202) == (two == 202) {
+		t.Fatalf("concurrent projects: %d %d workers=%d", one, two, len(bc.pods))
+	}
+}
+
+func TestManagedRunRefusalsAndCancellation(t *testing.T) {
+	f, bc, key, _ := newManagedBuildFixture(t)
+	set := func(on bool) {
+		t.Helper()
+		if ok, err := f.db.C("platformInstallation").SetByID(t.Context(), "site", pgdoc.M{"spec.sandbox.templates.builds.enabled": on}, nil); err != nil || !ok {
+			t.Fatal(err)
+		}
+	}
+	launch := func(id, b string) int {
+		code, _ := f.e2b(key, "POST", "/v2/templates/"+id+"/builds/"+b, `{"steps":[{"type":"RUN","args":["true"]}]}`)
+		return code
+	}
+	id, b := requestBuild(t, f, key, "off")
+	set(false)
+	if code := launch(id, b); code != 503 || len(bc.pods) != 0 {
+		t.Fatal("started after opt-out", code)
+	}
+	if code, _ := f.e2b(key, "POST", "/v3/templates", `{"name":"closed"}`); code != 503 {
+		t.Fatal("reserved after opt-out", code)
+	}
+	set(true)
+	bc.reject = true
+	if code := launch(id, b); code != 503 {
+		t.Fatal("cluster admission rejection", code)
+	}
+	bc.reject = false
+	bc.failInput = true
+	id, b = requestBuild(t, f, key, "cancel")
+	if code := launch(id, b); code == 202 || len(bc.pods) != 1 {
+		t.Fatal("expected interrupted worker setup", code)
+	}
+	bc.failInput = false
+	f.h.SyncSandboxBuilds(t.Context())
+	if len(bc.pods) != 0 {
+		t.Fatal("unscheduled cancellation was not reconciled")
+	}
+	if n, err := f.db.C("registry_tokens").Count(t.Context(), pgdoc.M{}); err != nil || n != 0 {
+		t.Fatalf("tokens after cancellation: %d %v", n, err)
+	}
+	bc.replace = true
+	id, b = requestBuild(t, f, key, "replacement")
+	if code := launch(id, b); code == 202 || len(bc.pods) != 1 || len(bc.secrets) != 0 {
+		t.Fatal("credentials reached a replacement worker or stale slot blocked a new attempt", code)
+	}
+	f.h.SyncSandboxBuilds(t.Context())
+	if len(bc.pods) != 1 {
+		t.Fatal("removed a replacement worker")
+	}
+}
+
+func TestManagedRunCreateTimeout(t *testing.T) {
+	f, bc, a, b := newManagedBuildFixture(t)
+	id, attempt := requestBuild(t, f, a, "first")
+	const recipe = `{"steps":[{"type":"RUN","args":["true"]}]}`
+	launch := "/v2/templates/" + id + "/builds/" + attempt
+	bc.createTimeout = true
+	if code, body := f.e2b(a, "POST", launch, recipe); code < 400 || len(bc.pods) != 0 {
+		t.Fatalf("expected a timeout before worker creation: %d %s", code, body)
+	}
+	bc.createTimeout = false
+	reconcileExpired := func(id string) {
+		t.Helper()
+		var doc pgdoc.M
+		templates := f.db.C("sandbox_templates")
+		if ok, err := templates.Get(t.Context(), id, &doc); err != nil || !ok {
+			t.Fatal("load build", err)
+		}
+		doc["builds"].([]any)[0].(map[string]any)["launchStartedAt"] = time.Now().Add(-2 * sandbox.BuildTimeout)
+		if ok, err := templates.Replace(t.Context(), id, doc); err != nil || !ok {
+			t.Fatal("age build", err)
+		}
+		f.h.SyncSandboxBuilds(t.Context())
+		f.h.SyncSandboxBuilds(t.Context())
+	}
+	reconcileExpired(id)
+	var dispatch, pin string
+	err := f.db.Pool.QueryRow(t.Context(), `SELECT d.state, p.state FROM registry_build_dispatch d
+		JOIN registry_pin p USING (operation) WHERE d.project_id=$1`, managedProjectA).Scan(&dispatch, &pin)
+	if err != nil || dispatch != "known_no_effect" || pin != "released" {
+		t.Fatalf("timeout settlement: dispatch=%q pin=%q err=%v", dispatch, pin, err)
+	}
+	if code, _ := f.e2b(a, "POST", launch, recipe); code != 409 || len(bc.pods) != 0 {
+		t.Fatal("timed-out attempt could be replayed", code)
+	}
+	if n, err := f.db.C("registry_tokens").Count(t.Context(), pgdoc.M{"refId": attempt}); err != nil || n != 0 {
+		t.Fatalf("tokens after timeout: %d %v", n, err)
+	}
+	id, attempt = requestBuild(t, f, b, "next")
+	if code, body := f.e2b(b, "POST", "/v2/templates/"+id+"/builds/"+attempt, recipe); code != 202 {
+		t.Fatalf("next project blocked: %d %s", code, body)
+	}
+	f.h.SetRegistryHTTPForTest(&http.Client{Transport: registryStub(func(string) string { return `{"repositories":[]}` })})
+	if err := f.h.TeardownProject(t.Context(), managedProjectA); err != nil {
+		t.Fatal("teardown after timeout", err)
+	}
+
+	// The same absence after inputs were supplied cannot prove non-execution.
+	delete(bc.pods, "build-"+attempt)
+	reconcileExpired(id)
+	if got := loadBuildPinDoc(t, f, id).Builds[0].Registry.State; got != "unknown" {
+		t.Fatalf("lost an observed worker: got %q, want a hold", got)
+	}
+}
+
+func TestManagedRunMissingBaseAndReadiness(t *testing.T) {
+	f, bc, key, _ := newManagedBuildFixture(t)
+	const root = "/project/" + managedProjectA + "/sandbox-templates"
+	if _, err := f.db.C("externalService").SetByID(t.Context(), "sbx", pgdoc.M{"config.sandbox.templates.base.image": "example.org/base:latest"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := f.do(sbxA, "GET", root+"/capabilities?serviceId=sbx", ""); code != 200 || !strings.Contains(body, "base_missing") || !strings.Contains(body, `"buildEnabled":true`) {
+		t.Fatal(code, body)
+	}
+	const recipe = `{"name":"new-app","steps":[{"type":"RUN","args":["true"]}]}`
+	if code, body := f.do(sbxA, "POST", root+"/builds?serviceId=sbx", recipe); code != 400 || !strings.Contains(body, "pinned by digest") {
+		t.Fatal(code, body)
+	}
+	if _, err := f.db.C("platformInstallation").SetByID(t.Context(), "site", pgdoc.M{"status.sandbox.imports.buildsReady": false, "status.sandbox.imports.ready": true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	code, body := f.do(sbxA, "GET", root+"/capabilities?serviceId=sbx", "")
+	var caps struct {
+		Data struct{ BuildReason struct{ Message string } }
+	}
+	if code != 200 || json.Unmarshal([]byte(body), &caps) != nil || caps.Data.BuildReason.Message == "" {
+		t.Fatal(code, body)
+	}
+	if code, body := f.e2b(key, "POST", "/v3/templates", `{"name":"new-app"}`); code != 503 || !strings.Contains(body, caps.Data.BuildReason.Message) {
+		t.Fatal(code, body)
+	}
+	if len(bc.pods) != 0 {
+		t.Fatal("import readiness admitted a build")
+	}
+}
+
+// The worker's create times out, the attempt is settled, and then the worker appears after all.
+type lateBuildCluster struct {
+	*managedBuildCluster
+	pending map[string]any
+	late    bool
+}
+
+func (c *lateBuildCluster) CreateCoreUID(ctx context.Context, kind string, obj map[string]any) (string, error) {
+	if c.late && kind == "pods" {
+		c.pending = obj
+		return "", context.DeadlineExceeded
+	}
+	return c.managedBuildCluster.CreateCoreUID(ctx, kind, obj)
+}
+
+func TestManagedRunLateWorkerReleasesSlot(t *testing.T) {
+	f, bc, a, b := newManagedBuildFixture(t)
+	cluster := &lateBuildCluster{managedBuildCluster: bc, late: true}
+	f.h.SetSandbox(func(es *externalservice.ExternalService) (*sandbox.Service, error) {
+		return sandbox.NewWithAPI(cluster, es.SandboxConfig(), es.ID), nil
+	})
+	id, attempt := requestBuild(t, f, a, "first")
+	const recipe = `{"steps":[{"type":"RUN","args":["true"]}]}`
+	launch := "/v2/templates/" + id + "/builds/" + attempt
+	if code, body := f.e2b(a, "POST", launch, recipe); code < 400 || cluster.pending == nil || len(bc.pods) != 0 {
+		t.Fatalf("expected create timeout: %d %s", code, body)
+	}
+	var doc pgdoc.M
+	templates := f.db.C("sandbox_templates")
+	if ok, err := templates.Get(t.Context(), id, &doc); err != nil || !ok {
+		t.Fatalf("load build: %v", err)
+	}
+	doc["builds"].([]any)[0].(map[string]any)["launchStartedAt"] = time.Now().Add(-2 * sandbox.BuildTimeout)
+	if ok, err := templates.Replace(t.Context(), id, doc); err != nil || !ok {
+		t.Fatalf("age build: %v", err)
+	}
+	f.h.SyncSandboxBuilds(t.Context())
+	if got := loadBuildPinDoc(t, f, id).Builds[0].Registry.State; got != "pre_dispatch_failed" {
+		t.Fatalf("expected first reconcile to fence and settle build: %q", got)
+	}
+	// The apiserver publishes the original create after the timeout and after
+	// the application fenced the recipe. No containers start on this pending pod.
+	if err := bc.CreateCore(t.Context(), "pods", cluster.pending); err != nil {
+		t.Fatal(err)
+	}
+	cluster.late = false
+	f.h.SyncSandboxBuilds(t.Context())
+	f.h.SyncSandboxBuilds(t.Context())
+	id, attempt = requestBuild(t, f, b, "next")
+	if code, body := f.e2b(b, "POST", "/v2/templates/"+id+"/builds/"+attempt, recipe); code != 202 {
+		t.Fatalf("another project cannot build after a fenced late pod remained pending: %d %s; pods=%d secrets=%d", code, body, len(bc.pods), len(bc.secrets))
 	}
 }

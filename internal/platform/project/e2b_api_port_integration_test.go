@@ -452,7 +452,11 @@ func TestManagedImportAdmissionDoesNotControlColdPulls(t *testing.T) {
 	}
 	assert := func(admit, want bool) {
 		t.Helper()
-		if _, err := h.managedTemplateRegistry(ctx, p, sb, cfg, admit); (err == nil) != want {
+		access := templatePull
+		if admit {
+			access = templateImportAccess
+		}
+		if _, err := h.managedTemplateRegistry(ctx, p, sb, cfg, access); (err == nil) != want {
 			t.Fatalf("admit=%t, want allowed=%t: %v", admit, want, err)
 		}
 	}

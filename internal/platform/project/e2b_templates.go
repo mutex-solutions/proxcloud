@@ -102,6 +102,7 @@ type templateBuild struct {
 
 type sandboxTemplateDoc struct {
 	ManagedImport bool              `json:"managedImport,omitempty"`
+	ManagedBuild  bool              `json:"managedBuild,omitempty"`
 	ID            string            `json:"id"`
 	ProjectID     string            `json:"projectId"`
 	ServiceID     string            `json:"serviceId,omitempty"` // the sandbox provider it is on (sandbox_location.go)
@@ -175,17 +176,22 @@ func (c *e2bCaller) templatesOff() *templateReason {
 	return nil
 }
 
-const managedBuildsUnavailable = "Managed template builds and build context uploads are not available in this release."
+const managedCopyUnavailable = "COPY and file uploads are not supported here. Use RUN steps without files."
+
+var managedBuildsOff = &templateReason{"managed_builds_off", "RUN builds are off or not ready for this project. The operator must apply the build setting, and both services must be attached in this location."}
 
 var buildStorageMissing = &templateReason{"build_storage", "Build storage is not configured at this location. Ask your operator to set it up."}
 
-func (h *Handler) buildReason(c *e2bCaller) *templateReason {
+func (h *Handler) buildReason(ctx context.Context, c *e2bCaller) *templateReason {
 	if reason := c.templatesOff(); reason != nil {
 		return reason
 	}
 	cfg := c.ss.Config()
 	if cfg.Import.Managed {
-		return &templateReason{"managed_builds_off", managedBuildsUnavailable}
+		if _, err := h.managedBuildRegistry(ctx, c); err != nil {
+			return managedBuildsOff
+		}
+		return nil
 	}
 	if _, err := h.buildPinStore(cfg); err != nil {
 		return &templateReason{"build_registry", "The template registry setting is invalid. Ask your operator to check it."}
@@ -281,6 +287,7 @@ func (t *sandboxTemplateDoc) rememberRetiredBuild(b templateBuild) {
 // Builds are never removed except by trimming.
 func mergeConcurrent(t, cur *sandboxTemplateDoc) {
 	t.Deleting = cur.Deleting
+	t.ManagedBuild = t.ManagedBuild || cur.ManagedBuild
 	t.Aliases = append([]string(nil), cur.Aliases...)
 	t.ServiceID = cmp.Or(cur.ServiceID, t.ServiceID) // stamped meanwhile (StampSandboxRecords)
 	t.RetiredBuilds = cur.RetiredBuilds
@@ -367,7 +374,15 @@ func (h *Handler) e2bTemplateRequest(w http.ResponseWriter, r *http.Request) {
 	if !h.templatesOn(w) {
 		return
 	}
-	if reason := h.buildReason(c); reason != nil {
+	if c.ss.Config().Import.Managed {
+		// The request holds the project name lock. Order its reservation
+		// with a concurrent opt-out, just as for launch.
+		if err := h.sbTemplates.DB().LockXact(r.Context(), "platform-run:"+c.es.OwningInstallation()); err != nil {
+			e2bFail(w, err)
+			return
+		}
+	}
+	if reason := h.buildReason(r.Context(), c); reason != nil {
 		e2bErr(w, http.StatusServiceUnavailable, reason.Message)
 		return
 	}
@@ -407,7 +422,7 @@ func (h *Handler) e2bTemplateRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	buildResources, err := c.ss.Config().Build.Resources(b.BuildResources)
+	buildResources, err := c.ss.Config().BuilderResources(b.BuildResources)
 	if err != nil {
 		e2bErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -441,6 +456,10 @@ func (h *Handler) e2bTemplateRequest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	t.CPU, t.MemoryGiB = cpu, mem
+	if c.ss.Config().Import.Managed {
+		t.ManagedBuild = true
+		t.UploadToken = ""
+	}
 	if len(b.Tags) == 0 {
 		b.Tags = []string{"default"}
 	}
@@ -670,7 +689,7 @@ func (h *Handler) e2bTemplateFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if c.ss.Config().Import.Managed {
-		e2bErr(w, http.StatusServiceUnavailable, managedBuildsUnavailable)
+		e2bErr(w, http.StatusServiceUnavailable, managedCopyUnavailable)
 		return
 	}
 	bs, err := buildStorage(c.ss.Config())
@@ -747,7 +766,7 @@ func (h *Handler) e2bTemplateUpload(w http.ResponseWriter, r *http.Request) {
 	var bs *buildStore
 	if err == nil {
 		if ss.Config().Import.Managed {
-			e2bErr(w, http.StatusServiceUnavailable, managedBuildsUnavailable)
+			e2bErr(w, http.StatusServiceUnavailable, managedCopyUnavailable)
 			return
 		}
 		bs, err = buildStorage(ss.Config())
@@ -836,9 +855,17 @@ func (h *Handler) e2bTemplateBuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := c.ss.Config()
-	if reason := h.buildReason(c); reason != nil {
+	if reason := h.buildReason(r.Context(), c); reason != nil {
 		e2bErr(w, http.StatusServiceUnavailable, reason.Message)
 		return
+	}
+	if cfg.Import.Managed {
+		for _, step := range b.Steps {
+			if step.Type == "COPY" || step.FilesHash != "" {
+				e2bErr(w, http.StatusBadRequest, managedCopyUnavailable)
+				return
+			}
+		}
 	}
 	base, err := h.resolveBase(ctx, c, b.FromImage, b.FromTemplate, b.FromImageRegistry)
 	if err != nil {
@@ -916,14 +943,32 @@ func (h *Handler) e2bTemplateBuild(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	launchCtx, cancelLaunch := context.WithTimeout(ctx, buildLaunchTimeout)
-	err = h.withSandboxStart(launchCtx, c.es.ID, func(startCtx context.Context) error {
-		return c.ss.StartBuild(startCtx, sandbox.BuildRequest{
-			ProjectID: t.ProjectID, TemplateID: t.ID, BuildID: bl.BuildID, Image: templateImage(cfg, t, bl.BuildID), Result: res,
-			CPU: bl.BuildResources.CPU, MemoryGiB: bl.BuildResources.MemoryGiB, DiskGiB: bl.BuildResources.DiskGiB,
-			Base: base.Ref, BaseAuth: base.Auth, BaseDockerConfig: base.DockerConfig, Pins: buildProof,
-			FetchURL: func(hash string) string { return fetch[hash] },
-		})
-	})
+	req := sandbox.BuildRequest{
+		ProjectID: t.ProjectID, TemplateID: t.ID, BuildID: bl.BuildID, Image: templateImage(cfg, t, bl.BuildID), Result: res,
+		CPU: bl.BuildResources.CPU, MemoryGiB: bl.BuildResources.MemoryGiB, DiskGiB: bl.BuildResources.DiskGiB,
+		Base: base.Ref, BaseAuth: base.Auth, BaseDockerConfig: base.DockerConfig, Pins: buildProof,
+		FetchURL: func(hash string) string { return fetch[hash] },
+	}
+	if cfg.Import.Managed {
+		req.RecordUID = func(uid string) error {
+			// Keep the create UID even if the next cluster read or input write
+			// fails and the rotation transaction rolls back.
+			err := h.buildRegistryWrite(launchCtx, t, bl.BuildID, bl.Registry.Operation, buildDispatching, func(_ *sandboxTemplateDoc, cb *templateBuild) error {
+				if cb.CancelRequested || cb.Registry.PodUID != "" && cb.Registry.PodUID != uid {
+					return errBuildPinState
+				}
+				cb.Registry.PodUID = uid
+				return nil
+			})
+			if err == nil {
+				bl.Registry.PodUID = uid
+			}
+			return err
+		}
+		err = h.launchManagedBuild(launchCtx, c, req, base, b.FromImage, b.FromTemplate)
+	} else {
+		err = h.withSandboxStart(launchCtx, c.es.ID, func(startCtx context.Context) error { return c.ss.StartBuild(startCtx, req) })
+	}
 	if err == nil {
 		err = launchCtx.Err()
 	}
@@ -931,9 +976,18 @@ func (h *Handler) e2bTemplateBuild(w http.ResponseWriter, r *http.Request) {
 	if pinStore != nil && err != nil {
 		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), buildCompensationTimeout)
 		defer cancel()
+		if cfg.Import.Managed {
+			_ = h.RevokeRegistryTokens(dctx, t.ProjectID, bl.BuildID)
+		}
+		if cfg.Import.Managed && errors.Is(err, sandbox.ErrBadBuild) {
+			err = e2bStatusErr{http.StatusBadRequest, err.Error()}
+		}
+		if cfg.Import.Managed && errors.Is(err, registrypins.ErrBuildRejected) {
+			err = e2bStatusErr{http.StatusServiceUnavailable, "The cluster could not admit the build. Try again later."}
+		}
 		if e := pinStore.CancelUnusedDispatch(dctx, buildProof, bl.Registry.Operation); e == nil {
 			h.failBuildBeforeDispatch(dctx, pinStore, t, bl, bl.Registry, err)
-		} else {
+		} else if !cfg.Import.Managed {
 			h.markBuildPinUnknown(dctx, pinStore, t, bl, bl.Registry)
 		}
 	}
@@ -950,7 +1004,11 @@ func (h *Handler) e2bTemplateBuild(w http.ResponseWriter, r *http.Request) {
 			e = h.observeBuildPins(ctx, pinStore, t, bl, st)
 		}
 		if e != nil {
-			h.markBuildPinUnknown(context.WithoutCancel(ctx), pinStore, t, bl, bl.Registry)
+			if cfg.Import.Managed {
+				h.recordBuildCancellation(ctx, t, bl)
+			} else {
+				h.markBuildPinUnknown(context.WithoutCancel(ctx), pinStore, t, bl, bl.Registry)
+			}
 			e2bFail(w, e)
 			return
 		}
@@ -1303,9 +1361,17 @@ func (h *Handler) deleteTemplate(ctx context.Context, ss *sandbox.Service, t *sa
 			_ = ss.DeleteImport(ctx, b.BuildID)
 			continue
 		}
-		_ = ss.DeleteBuild(ctx, b.BuildID) // running or finished: no pod outlives its template
+		if t.ManagedBuild {
+			if b.Registry != nil && b.Registry.PodUID != "" {
+				if err := ss.CleanupManagedBuild(ctx, t.ProjectID, b.BuildID, b.Registry.PodUID); err != nil {
+					return err
+				}
+			}
+		} else {
+			_ = ss.DeleteBuild(ctx, b.BuildID)
+		}
 	}
-	if bs, err := buildStorage(ss.Config()); err == nil {
+	if bs, err := buildStorage(ss.Config()); !ss.Config().Import.Managed && err == nil {
 		bs.deletePrefix(ctx, t.ProjectID+"/"+t.ID+"/")
 	}
 	_, err := h.sbTemplates.DeleteOne(ctx, pgdoc.M{"_id": t.ID, "projectId": t.ProjectID})

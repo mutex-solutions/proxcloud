@@ -9,7 +9,7 @@ package sandbox
 //	push        (trusted)    crane pushes the tarball to the template registry; only it mounts the push secret
 //
 // The customer's RUN steps execute inside the kaniko container, which has finished before the
-// push container starts and never sees the registry secret. That secret is the project's own build account
+// push container starts and never sees the registry secret. Managed workers get an expiring one-tag login; installers use the project's build account
 // (BuildSecretFor: reads library/** and t/<project>/**, writes t/<project>/** only), written into sbx-build by the
 // registry's account sync, so a build cannot write another project's templates or the built-in library/ images.
 
@@ -246,8 +246,11 @@ type BuildRequest struct {
 	Base string
 	// BaseAuth says which credential `base` pulls with; BaseDockerConfig is the user's
 	// dockerconfigjson for BaseAuthUser (put in a Secret owned by the pod, never stored).
-	BaseAuth         BaseAuth
-	BaseDockerConfig []byte
+	BaseAuth                        BaseAuth
+	BaseDockerConfig                []byte
+	RecordUID                       func(string) error // persist the create response before exposing any managed inputs
+	PlatformPrefix, RegistryAddress string
+	ManagedPull, ManagedPush        []byte // runtime kubelet identity and attempt-only writer
 	// Required for production internal-template destinations. Minted only from
 	// committed pins after the owner won its durable single-dispatch CAS.
 	Pins             *registrypins.BuildProof
@@ -311,7 +314,7 @@ func BuildObjects(cfg Config, req BuildRequest) (cm, pod map[string]any) {
 		"metadata": map[string]any{"name": name, "namespace": BuildNamespace, "labels": labels},
 		"data":     map[string]any{"Dockerfile": req.Result.Dockerfile, "fetch.list": fetch.String()},
 	}
-	r, _ := cfg.Build.Resources(BuildResources{CPU: req.CPU, MemoryGiB: req.MemoryGiB, DiskGiB: req.DiskGiB})
+	r, _ := cfg.BuilderResources(BuildResources{CPU: req.CPU, MemoryGiB: req.MemoryGiB, DiskGiB: req.DiskGiB})
 	disk := fmt.Sprintf("%dGi", r.DiskGiB)
 	res := map[string]any{"cpu": strconv.Itoa(r.CPU), "memory": fmt.Sprintf("%dGi", r.MemoryGiB), "ephemeral-storage": disk}
 	small := map[string]any{"cpu": "100m", "memory": "128Mi", "ephemeral-storage": disk}
@@ -339,20 +342,27 @@ echo "pulling base image $R@$D"
 crane pull --platform linux/amd64 --format=oci "$R@$D" "/cache/$D"
 { echo "FROM $R@$D"; tail -n +2 /config/Dockerfile; } > /pinned/Dockerfile
 `
+	push, parent := BuildSecretFor(req.ProjectID), BuildSecretFor(req.ProjectID)
+	workspace, output, cache := disk, disk, disk
+	if cfg.Import.Managed {
+		push, parent = importAttemptSecret(req.BuildID, "push"), baseSecretName(req.BuildID)
+		// The 10 GiB pod limit includes these volumes, writable layers and logs.
+		workspace, output, cache = "1Mi", "3Gi", "3Gi"
+	}
 	baseMounts := []any{mount("config", "/config"), mount("base-cache", "/cache"), mount("pinned", "/pinned"), mount("registry-ca", "/registry-ca")}
 	volumes := []any{
 		registryTrustVolume,
 		map[string]any{"name": "config", "configMap": map[string]any{"name": name}},
-		map[string]any{"name": "workspace", "emptyDir": map[string]any{"sizeLimit": disk}},
-		map[string]any{"name": "out", "emptyDir": map[string]any{"sizeLimit": disk}},
-		map[string]any{"name": "base-cache", "emptyDir": map[string]any{"sizeLimit": disk}},
+		map[string]any{"name": "workspace", "emptyDir": map[string]any{"sizeLimit": workspace}},
+		map[string]any{"name": "out", "emptyDir": map[string]any{"sizeLimit": output}},
+		map[string]any{"name": "base-cache", "emptyDir": map[string]any{"sizeLimit": cache}},
 		map[string]any{"name": "pinned", "emptyDir": map[string]any{"sizeLimit": "1Mi"}},
 		map[string]any{"name": "push-secret", "secret": map[string]any{
-			"secretName": BuildSecretFor(req.ProjectID),
+			"secretName": push,
 			"items":      []any{map[string]any{"key": ".dockerconfigjson", "path": "config.json"}},
 		}},
 	}
-	if secret := map[BaseAuth]string{BaseAuthRegistry: BuildSecretFor(req.ProjectID), BaseAuthUser: baseSecretName(req.BuildID)}[req.BaseAuth]; secret != "" {
+	if secret := map[BaseAuth]string{BaseAuthRegistry: parent, BaseAuthUser: baseSecretName(req.BuildID)}[req.BaseAuth]; secret != "" {
 		baseMounts = append(baseMounts, mount("base-secret", "/docker"))
 		volumes = append(volumes, map[string]any{"name": "base-secret", "secret": map[string]any{
 			"secretName": secret,
@@ -429,6 +439,29 @@ crane pull --platform linux/amd64 --format=oci "$R@$D" "/cache/$D"
 			obj["metadata"].(map[string]any)["annotations"] = map[string]any{AnnotationBuildOperation: req.operation, AnnotationBuildNonce: req.nonce, AnnotationBuildBase: req.Base, AnnotationBuildDest: req.Image}
 		}
 	}
+	if cfg.Import.Managed {
+		spec := pod["spec"].(map[string]any)
+		spec["priorityClassName"], spec["nodeSelector"] = "proxcloud-build", BuildNodeSelector()
+		// No contexts or signed URLs. Only the trusted base stage reads the recipe.
+		init := spec["initContainers"].([]any)[1:]
+		spec["initContainers"] = init
+		builder := init[1].(map[string]any)
+		builder["resources"].(map[string]any)["requests"] = res
+		// Kubelet injects the API service even with service links disabled.
+		var env []any
+		for _, key := range []string{"KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT", "KUBERNETES_SERVICE_PORT_HTTPS", "KUBERNETES_PORT", "KUBERNETES_PORT_443_TCP", "KUBERNETES_PORT_443_TCP_ADDR", "KUBERNETES_PORT_443_TCP_PORT", "KUBERNETES_PORT_443_TCP_PROTO"} {
+			env = append(env, map[string]any{"name": key, "value": ""})
+		}
+		builder["env"] = env
+		builder["securityContext"] = map[string]any{"allowPrivilegeEscalation": false}
+		meta := pod["metadata"].(map[string]any)
+		annotations, _ := meta["annotations"].(map[string]any)
+		if annotations == nil {
+			annotations = map[string]any{}
+			meta["annotations"] = annotations
+		}
+		annotations["kubernetes.io/egress-bandwidth"] = fmt.Sprintf("%dM", cfg.EgressMbps)
+	}
 	return cm, pod
 }
 
@@ -438,11 +471,20 @@ func mount(name, at string) map[string]any { return map[string]any{"name": name,
 // registry's account sync derives the project's accounts from it and writes the build Secret the pod mounts, so a
 // project's first build waits up to one sync pass (30 s) for that volume.
 func (s *Service) StartBuild(ctx context.Context, req BuildRequest) error {
-	r, err := s.cfg.Build.Resources(BuildResources{CPU: req.CPU, MemoryGiB: req.MemoryGiB, DiskGiB: req.DiskGiB})
+	r, err := s.cfg.BuilderResources(BuildResources{CPU: req.CPU, MemoryGiB: req.MemoryGiB, DiskGiB: req.DiskGiB})
 	if err != nil {
 		return err
 	}
 	req.CPU, req.MemoryGiB, req.DiskGiB = r.CPU, r.MemoryGiB, r.DiskGiB
+	if s.cfg.Import.Managed {
+		if !s.cfg.Shared || s.cfg.RuntimeClass != "gvisor" || req.RecordUID == nil || req.Pins == nil || req.Result == nil || len(req.Result.Hashes) != 0 || req.BaseAuth == BaseAuthUser || (req.BaseAuth == BaseAuthRegistry) != (len(req.BaseDockerConfig) > 0) || len(req.ManagedPush) == 0 || len(req.ManagedPull) == 0 {
+			return badBuild("invalid managed build request")
+		}
+		if err := s.SetManagedTemplatePull(ctx, req.ProjectID, req.ManagedPull); err != nil {
+			return err
+		}
+		return s.startManagedBuild(ctx, req)
+	}
 	if s.requireBuildPins || req.Pins != nil {
 		op, nonce, err := req.Pins.Consume(req.ProjectID, req.Base, req.Image)
 		if err != nil {
@@ -524,6 +566,9 @@ func (s *Service) BuildPodState(ctx context.Context, projectID, buildID string) 
 	}
 	if digStr(pod, "metadata", "labels", LabelProject) != projectID {
 		return nil, nil
+	}
+	if s.cfg.Import.Managed && !s.ownsManagedBuild(pod, projectID, buildID) {
+		return nil, ErrNotFound
 	}
 	return buildStateOf(pod), nil
 }
@@ -708,7 +753,7 @@ func firstInitContainer(pod map[string]any, name string) map[string]any {
 }
 
 // buildPods lists pods of the build namespace: every list there goes through it. The namespace exists only on a
-// cluster that builds: the installer's registry step makes it, a managed platform's sandbox chart does not, and on a
+// cluster that builds: the installer registry step or an opted-in managed platform makes it, and on a
 // shared cluster the portal's identity holds no right in a namespace it did not bind. "No pods" is a 404, or a 403
 // while a read of the namespace itself (a right the identity holds cluster-wide in both modes) says it does not exist.
 // A 403 in a build namespace that exists stays an error, and so does every other failure: the list is broken, not
@@ -758,13 +803,17 @@ func (s *Service) ListBuilds(ctx context.Context, projectID string) (map[string]
 // ActiveBuildWorkers is admission-only, not billing. Imports and snapshot assembly
 // count alongside Kaniko workers, including pods not yet assigned a phase.
 func (s *Service) ActiveBuildWorkers(ctx context.Context, projectID string) (map[string]bool, error) {
-	pods, err := s.buildPods(ctx, LabelManagedBy+"="+ManagedByValue+","+LabelProject+"="+projectID)
+	selector := LabelManagedBy + "=" + ManagedByValue
+	if !s.cfg.Import.Managed {
+		selector += "," + LabelProject + "=" + projectID
+	}
+	pods, err := s.buildPods(ctx, selector)
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]bool{}
 	for _, pod := range pods {
-		if digStr(pod, "metadata", "labels", LabelManagedBy) != ManagedByValue || digStr(pod, "metadata", "labels", LabelProject) != projectID {
+		if digStr(pod, "metadata", "labels", LabelManagedBy) != ManagedByValue || !s.cfg.Import.Managed && digStr(pod, "metadata", "labels", LabelProject) != projectID {
 			continue
 		}
 		phase := digStr(pod, "status", "phase")

@@ -70,6 +70,17 @@ An in-place verification uses only the project pull identity. Disabling imports
 closes new requests without removing the binding used for existing template pulls.
 Without a run-published binding, installer-style imports and builds remain unchanged.
 
+### Managed RUN builds
+
+```text
+SDK, CLI or console → resolve pinned built-in or project parent → pin parent and destination
+  → reserve the installation slot → recheck the applied switch, provider pair and capacity
+  → gVisor pod: base (optional parent login) → RUN (no login) → prepare → push (one tag)
+  → observe terminal UID and nonce → revoke logins → bind digest or release failed attempt
+```
+
+The shared build namespace and project pull identity survive either admission switch turning off. The managed disk quota supplements the chart quota. A worker requests its whole temporary disk budget, including writable layers, cache, output and logs. Only a running build container starts the compute clock. Retained-only registry repositories count toward quota but not billing.
+
 ## Concurrent mutation and safe representations
 
 New template reservations, imports and alias edits share the project name lock.

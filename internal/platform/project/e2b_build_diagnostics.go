@@ -214,7 +214,11 @@ func (h *Handler) cleanupBuildArchive(ctx context.Context, c *e2bCaller, t *sand
 	if !buildCanCleanup(b, now) || b.Registry != nil && b.Registry.State != buildPinFinished && b.Registry.State != buildPinFailed {
 		return
 	}
-	if err := c.ss.CleanupBuild(ctx, t.ProjectID, b.BuildID); err != nil {
+	if t.ManagedBuild {
+		if b.Registry != nil && b.Registry.PodUID != "" && c.ss.CleanupManagedBuild(ctx, t.ProjectID, b.BuildID, b.Registry.PodUID) != nil {
+			return
+		}
+	} else if err := c.ss.CleanupBuild(ctx, t.ProjectID, b.BuildID); err != nil {
 		return
 	}
 	var saved *sandboxTemplateDoc
@@ -265,6 +269,12 @@ func (h *Handler) captureBuildArchive(ctx context.Context, c *e2bCaller, t *sand
 	st, stateErr := c.ss.BuildPodState(ctx, t.ProjectID, b.BuildID)
 	var stages []sandbox.BuildLogStage
 	var captureErr error
+	if st != nil && c.ss.Config().Import.Managed && b.Registry != nil {
+		op := b.Registry
+		if st.Pod.UID == "" || op.PodUID != "" && st.Pod.UID != op.PodUID || st.Pod.Operation != op.Operation.ID || st.Pod.Nonce != op.Operation.Generation || st.Pod.BaseRef != op.Base || st.Pod.DestinationRef != op.Destination {
+			return
+		}
+	}
 	if st != nil {
 		stages, captureErr = c.ss.CaptureBuildLogs(ctx, t.ProjectID, b.BuildID)
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/registrypins"
 	"github.com/mutex-solutions/proxcloud/internal/sandboximport"
@@ -414,19 +415,31 @@ func (h *Handler) workerAdmission(ctx context.Context, c *e2bCaller, excludeBuil
 	for id, live := range observed {
 		active[id] = live
 	}
+	where, limit := c.templates(), c.ss.Config().WithDefaults().Build.MaxConcurrent
+	managed := c.ss.Config().Import.Managed
+	if managed {
+		// One registered sandbox service per installation. Both reservation
+		// paths hold platform-run across this read and their durable claim.
+		where, limit = pgdoc.M{"serviceId": c.es.ID}, 1
+	}
 	var all []sandboxTemplateDoc
-	if err := h.sbTemplates.Find(ctx, c.templates(), &all); err != nil {
+	if err := h.sbTemplates.Find(ctx, where, &all); err != nil {
 		return err
 	}
 	for _, t := range all {
 		for _, b := range t.Builds {
-			if buildPinActive(b) || importPinActive(b) || b.CancelRequested || b.Status == sandbox.BuildBuilding || b.Status == sandbox.BuildWaiting && b.Import != nil {
+			// A RUN candidate without a launch reservation has not taken a
+			// slot. Two simultaneous candidates must not reject each other.
+			if managed && b.Registry != nil && b.LaunchStartedAt == nil && (b.Registry.State == buildPreparing || b.Registry.State == buildPinned) {
+				continue
+			}
+			if buildPinActive(b) || b.CancelRequested && !buildTerminal(&b) || b.Status == sandbox.BuildBuilding || b.Status == sandbox.BuildWaiting && b.Import != nil {
 				active[b.BuildID] = true
 			}
 		}
 	}
 	delete(active, excludeBuildID)
-	if len(active) >= c.ss.Config().WithDefaults().Build.MaxConcurrent {
+	if len(active) >= limit {
 		return sandbox.ErrQuotaExceeded
 	}
 	return nil

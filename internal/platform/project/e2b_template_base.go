@@ -156,6 +156,10 @@ func (h *Handler) resolveBase(ctx context.Context, c *e2bCaller, fromImage, from
 		return nil, errBase("set either fromImage or fromTemplate, not both")
 	}
 	cfg := c.ss.Config()
+	noRegistry := len(rawRegistry) == 0 || string(rawRegistry) == "null"
+	if cfg.Import.Managed && !noRegistry {
+		return nil, errBase("managed builds do not accept registry credentials")
+	}
 	onRegistry := func(ref string) sandbox.BaseAuth {
 		own := registryHost(strings.TrimRight(cfg.TemplateRegistry, "/") + "/x")
 		if own != "" && registryHost(ref) == own {
@@ -163,21 +167,24 @@ func (h *Handler) resolveBase(ctx context.Context, c *e2bCaller, fromImage, from
 		}
 		return sandbox.BaseAuthNone
 	}
-	builtin := func(bt sandbox.Template) *buildBase {
+	builtin := func(bt sandbox.Template) (*buildBase, error) {
+		if cfg.Import.Managed && !managedBuiltin(cfg, bt) {
+			return nil, errBase("managed builds require a public built-in pinned by digest")
+		}
 		// A child of a built-in keeps its runtime settings, like a child of a project template.
 		return &buildBase{Ref: bt.Image, Auth: onRegistry(bt.Image),
-			Parent: &templateBuild{StartCmd: bt.Start(), ReadyCmd: bt.ReadyCmd, User: bt.User, Workdir: bt.Workdir, StartAsRoot: bt.StartAsRoot}}
+			Parent: &templateBuild{StartCmd: bt.Start(), ReadyCmd: bt.ReadyCmd, User: bt.User, Workdir: bt.Workdir, StartAsRoot: bt.StartAsRoot}}, nil
 	}
 	if fromTemplate != "" {
 		if bt, ok := cfg.Templates[fromTemplate]; ok {
-			return builtin(bt), nil
+			return builtin(bt)
 		}
 		name, tag := splitNameTag(fromTemplate)
 		t, err := h.loadTemplate(ctx, c.templates(), name)
 		if err != nil {
 			return nil, err
 		}
-		if t == nil || t.Internal {
+		if t == nil || t.Internal || t.Deleting {
 			return nil, errBase("%s", h.unknownTemplate(ctx, c, fromTemplate))
 		}
 		var bl *templateBuild
@@ -190,15 +197,22 @@ func (h *Handler) resolveBase(ctx context.Context, c *e2bCaller, fromImage, from
 		if bl == nil || buildPinSDKStatus(bl) != sandbox.BuildReady || !strings.HasPrefix(bl.Image, own) {
 			return nil, errBase("template '%s' has no ready build", fromTemplate)
 		}
+		if cfg.Import.Managed {
+			if inPlace, err := cfg.ImportPolicy().Source(bl.Image, c.proj.ID); err != nil || !inPlace {
+				return nil, errBase("a ready project image pinned by digest is required")
+			}
+		}
 		return &buildBase{Ref: bl.Image, Auth: sandbox.BaseAuthRegistry, Parent: bl, ParentTemplateID: t.ID}, nil
 	}
 	// No base given, or E2B's own base image (what the SDK's Template() / from_base_image() sends): the location's
 	// "base" template, which is that image plus the ProxCloud conventions.
-	noRegistry := len(rawRegistry) == 0 || string(rawRegistry) == "null"
 	if fromImage == "" || fromImage == defaultBaseImage || fromImage == "e2bdev/base" {
 		if bt, ok := cfg.Templates["base"]; ok && noRegistry {
-			return builtin(bt), nil
+			return builtin(bt)
 		}
+	}
+	if cfg.Import.Managed {
+		return nil, errBase("use a pinned built-in or a ready project template with fromTemplate; arbitrary images are not allowed")
 	}
 	if fromImage == "" {
 		fromImage = defaultBaseImage
@@ -238,4 +252,17 @@ func inheritFromParent(bl *templateBuild, parent *templateBuild, childStart, chi
 	if childStart == "" && childReady == "" {
 		bl.StartCmd, bl.ReadyCmd, bl.StartAsRoot = parent.StartCmd, parent.ReadyCmd, parent.StartAsRoot
 	}
+}
+
+func managedBuiltin(cfg sandbox.Config, bt sandbox.Template) bool {
+	_, digest, ok := strings.Cut(bt.Image, "@")
+	if !ok || !digestRe.MatchString(digest) {
+		return false
+	}
+	host, _, _ := strings.Cut(cfg.TemplateRegistry, "/")
+	if registryHost(bt.Image) == host {
+		return false
+	}
+	_, err := parseCallerImage(bt.Image)
+	return err == nil
 }

@@ -62,9 +62,15 @@ Coverage is a point-in-time observation, **not a startup latency guarantee or SL
 
 ### Build with independent budgets
 
+On a managed platform, choose your sandbox location, then **Templates → Build**. This works even if the project has no templates. The first build uses that location's built-in `base`. If it is missing, ask the operator to add the pinned base. The project needs both sandboxes and the paired registry in this location, but does not need a bucket or a previous import.
+
+Enter a new name, for example `my-tools`, and add a RUN command such as `echo ready > /opt/build-marker`. Choose **Start build**. Open **Builds and logs** to follow it. Once it is ready, start a sandbox by the new name and run `cat /opt/build-marker`. Never put credentials in commands or output: both can appear in the logs.
+
+Managed builds share one worker slot per installation. A build gets 1 vCPU, 2 GiB memory and 10 GiB temporary disk for up to 30 minutes. If busy, retry later. Compute usage starts with the first running build container, not while waiting for a node. Images use project registry quota. After deletion, retained images still count against quota but are not billed when no template refers to them. COPY, file uploads and named snapshots are not enabled by this feature.
+
 From a ready project template, choose **New build**, enter a **new template name**, and add ordered **RUN command** steps. The base name and aliases cannot be reused. The server selects the ready base artifact; the console does not accept a raw base-image editor, COPY uploads or ENV steps.
 
-Set runtime size separately from **Builder vCPU**, **Builder memory (GiB)** and **Builder disk (GiB)**. Defaults, maximums and concurrency limits come from the location. The disk budget covers compressed base data, the expanded filesystem and output together. The console supports up to 64 RUN steps; the backend contract permits at most 100. Use the SDK/CLI for advanced recipes supported by your location.
+On installations with adjustable builders, set runtime size separately from **Builder vCPU**, **Builder memory (GiB)** and **Builder disk (GiB)**. Defaults, maximums and concurrency limits come from the location. The disk budget covers compressed base data, the expanded filesystem and output together. The console supports up to 64 RUN steps; the backend contract permits at most 100. Use the SDK/CLI for advanced recipes supported by your location.
 
 Closing or cancelling this dialog does not stop an accepted build. There is no console worker-cancellation endpoint or button.
 
