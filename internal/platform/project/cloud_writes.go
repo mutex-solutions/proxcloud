@@ -168,7 +168,7 @@ func (h *Handler) cephClientForProject(ctx context.Context, es *externalservice.
 	if cred == nil {
 		return nil, fmt.Errorf("project is not provisioned on the ceph object-store service")
 	}
-	return es.ObjectClient(ctx, region, cred.AccessKey, cred.SecretKey, cred.RGWUID)
+	return es.ObjectClient(ctx, region, cred.AccessKey, cred.SecretKey, cred.RGWUID, h.cloud.DB())
 }
 
 // cloudResourceList handles POST /api/v1/project/{id}/resource?type=

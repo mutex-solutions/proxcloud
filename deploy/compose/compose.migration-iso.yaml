@@ -1,0 +1,10 @@
+# Optional repair CD directory. proxcloud-up.sh install --migration-iso-dir adds this file to COMPOSE_FILE.
+services:
+  api:
+    volumes:
+      - type: bind
+        source: ${MIGRATION_ISO_DIR:?run ./proxcloud-up.sh install --migration-iso-dir}
+        target: /var/lib/proxcloud/migration
+        read_only: true
+        bind:
+          create_host_path: false

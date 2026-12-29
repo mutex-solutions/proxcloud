@@ -367,7 +367,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 					rgwUID = cred.RGWUID
 				}
 			}
-			adminCC, cerr := es.ObjectClient(ctx, region, "", "", rgwUID)
+			adminCC, cerr := es.ObjectClient(ctx, region, "", "", rgwUID, h.cloud.DB())
 			if cerr != nil {
 				// Could not even build the admin client → cloud credentials are NOT revoked. Keep every
 				// local credential record so a re-run / operator can still revoke, and report the failure.

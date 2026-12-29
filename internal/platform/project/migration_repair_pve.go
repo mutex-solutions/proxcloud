@@ -336,6 +336,8 @@ func (r *migrationRepair) answer(exit int, out string) string {
 			return "The guest file system is dirty"
 		case i.BootDisk == nil || *i.BootDisk != 0:
 			return "The first disk is not a confirmed boot disk"
+		case len(i.NICs) == 0:
+			return "Guest repair found no network card configuration. If this cloud image has never booted, start it once with one network card, shut it down and export the disk again, or import it as an image instead"
 		case len(i.NICs) != 1:
 			return "Guest repair needs exactly one network card"
 		}

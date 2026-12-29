@@ -219,6 +219,14 @@ sequenceDiagram
 Relay acceptance is not inbox delivery and stable Message-ID does not provide exactly-once SMTP.
 [Safety limits and local test evidence](../../mail-outbox-safety-limits.md).
 
+## Cross-replica critical sections
+
+| PostgreSQL session lock | Scope and lifetime |
+|---|---|
+| `pgdoc.DB.LockSection` | Inside the worker firewall mutex, per configured Proxmox API address; inside the RustFS policy mutex, per admin endpoint; once per database for `message.SeedSystemTemplates`, after table creation. |
+
+These locks do not fence work. A lock session failure is logged, not propagated to the request. No provider call or business write runs on that session.
+
 ## Holder operation fencing (R1)
 
 **Why:** PVE tasks outlive HTTP cancellation and PostgreSQL session loss does not
@@ -1003,7 +1011,7 @@ The same staging worker as below reserves an address before repair, removes temp
 
 ### Operator disk copies
 
-`project.RunMigrations` claims `pve.migration/v1`. The `pveMigration` record holds the revision, staging identity, source metadata and task receipts. `pve.Staging` checks the pool, VM and disks before each change. `migrationPending` counts the store's remaining bytes and recent copies under the pool and store lock. For UEFI, the first copy task creates the variables disk and records it with the guest disks. When the provider names a repair CD and its SHA-256, `migration_repair_pve.go` verifies it before staging and again before boot. It runs `inspect` and `repair` through the guest agent. The record holds the command intent, process ID and result. `pve.Staging` shuts down the isolated VM and verifies that the CD and its boot settings are gone.
+`project.RunMigrations` claims `pve.migration/v1`. The `pveMigration` record holds the revision, staging identity, source metadata and task receipts. `pve.Staging` checks the pool, VM and disks before each change. `migrationPending` counts the store's remaining bytes and recent copies under the pool and store lock. For UEFI, the first copy task creates the variables disk and records it with the guest disks. When the provider names a repair CD and its SHA-256, `migration_repair_pve.go` verifies it before staging and again before boot. If Proxmox does not report a digest, the API reads the ISO from the operator's read-only mount at `/var/lib/proxcloud/migration`. The optional Compose mount persists across install reruns and upgrades; Helm uses the API's extra volumes and mounts. It runs `inspect` and `repair` through the guest agent. The record holds the command intent, process ID and result. `pve.Staging` shuts down the isolated VM and verifies that the CD and its boot settings are gone.
 
 At `ready` the copy waits outside the project pool. `GoLiveMigration` reserves a private address and CPU and memory quota. For a repaired guest, the address must be free and the subnet must match `repair.network`. The worker uses the same MAC and checks the network again before configuring the VM. It optionally starts the VM in staging. It checks each row’s type and VM UUID under the external ID lock and transfers quota to the server and disk rows in one checkpoint. That checkpoint also drops any outbound policy from the previous VM with that number. The sampler keeps pending rows without asking the staging node to prove the project inventory. The worker locks the project row for the pool change so a disable cannot pass it. After the move, the worker or the first project action verifies both pools and the VM UUID. It commits `live`, clears `pendingMigration` and stamps `handedOverAt` on the server and disks together. Live and archived meters start at that receipt. Rows without it keep their original billing dates.
 

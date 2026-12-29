@@ -58,6 +58,8 @@ install (default) is idempotent: it asks only for what is missing, keeps the sec
                                cluster's nodes reach; published there only, with a certificate the API makes
                                itself. Off unless managed services are turned on (above). Needs ProxCloud
                                v0.11.0 or later, or a dev-<sha> build
+  --migration-iso-dir <path>    mount an absolute host directory read-only for migration CD verification
+  --no-migration-iso-dir       remove that mount; without either flag the path in .env is kept
   --no-maintenance             stop the portal's own upkeep, which charges nothing and is on by default:
                                to start a restored database (README.md, Restore)
   --maintenance                start it again
@@ -320,7 +322,7 @@ internal_tls() {
 compose() {
   local drop=(-u COMPOSE_FILE -u COMPOSE_ENV_FILES -u ACME_CA_SERVER -u TEMPLATE_UPDATES_VM_ENABLED
     -u JOBS_SCHEDULER_ENABLED -u JOBS_MAINTENANCE_ENABLED -u PLATFORM_ENABLED -u CLUSTER_GATEWAY_ADDRESS -u ACME_DNS_DISABLE_ANS_CHECKS
-    -u CERTIFICATES_LETSENCRYPT -u CERTIFICATES_TEST_DIRECTORY \
+    -u CERTIFICATES_LETSENCRYPT -u CERTIFICATES_TEST_DIRECTORY -u MIGRATION_ISO_DIR \
     -u ACME_DNS_DELAY_BEFORE_CHECKS -u UPDATE_CHECK -u TEMPLATE_UPDATES_CATALOG -u TEMPLATE_UPDATES_CATALOG_DIGEST -u TEMPLATE_UPDATES_CATALOG_REGISTRY) key
   while IFS= read -r key; do
     drop+=(-u "$key")
@@ -545,7 +547,7 @@ say_update_check() {
 
 cmd_install() {
   local domain missing="" key value previous_project previous_version recorded_operator token="" operator_email
-  local previous_gateway
+  local previous_gateway migration_iso_dir compose_files=compose.yaml
 
   # Nothing is written before every input is validated and guard_project has passed: a run that
   # stops early leaves no .env behind.
@@ -591,6 +593,13 @@ cmd_install() {
   previous_gateway="$(env_get CLUSTER_GATEWAY_ADDRESS)"
   CLUSTER_GATEWAY="$(first "$F_CLUSTER_GATEWAY" "$previous_gateway")"
   [ "$CLUSTER_GATEWAY" != off ] || CLUSTER_GATEWAY=""
+  migration_iso_dir="$(first "$F_MIGRATION_ISO_DIR" "$(env_get MIGRATION_ISO_DIR)")"
+  [ "$migration_iso_dir" != off ] || migration_iso_dir=""
+  if [ -n "$migration_iso_dir" ]; then
+    [[ "$migration_iso_dir" =~ ^/[A-Za-z0-9_./-]+$ ]] \
+      || die "--migration-iso-dir needs an absolute path with letters, digits, slashes, dots, underscores or hyphens"
+    [ "$DRY_RUN" = 1 ] || [ -d "$migration_iso_dir" ] || die "migration ISO directory does not exist: $migration_iso_dir"
+  fi
   NO_ANS_CHECKS="$(first "$F_NO_ANS_CHECKS" "$(env_get ACME_DNS_DISABLE_ANS_CHECKS)" false)"
 
   ACME_EMAIL="$(first "$F_ACME_EMAIL" "${PROXCLOUD_ACME_EMAIL:-}" "$(env_get ACME_EMAIL)")"
@@ -751,15 +760,27 @@ EOF
   local delay=0s
   [ "$NO_ANS_CHECKS" != true ] || delay=60s
   env_set ACME_DNS_DELAY_BEFORE_CHECKS "$delay"
-  # The gateway's publish, environment and certificate volume are one more Compose file; COMPOSE_FILE in .env
-  # names the model's files, so every command of this script and a plain "docker compose" here agree.
+  # Record the optional files so the installer, upgrade and plain "docker compose" use the same model.
   if [ -n "$CLUSTER_GATEWAY" ]; then
     env_set CLUSTER_GATEWAY_ADDRESS "$CLUSTER_GATEWAY"
-    env_set COMPOSE_FILE compose.yaml:compose.cluster-gateway.yaml
+    compose_files+=:compose.cluster-gateway.yaml
   else
     env_del CLUSTER_GATEWAY_ADDRESS
-    env_set COMPOSE_FILE compose.yaml
   fi
+  if [ -n "$migration_iso_dir" ]; then
+    env_set MIGRATION_ISO_DIR "$migration_iso_dir"
+    compose_files+=:compose.migration-iso.yaml
+  else
+    env_del MIGRATION_ISO_DIR
+  fi
+  # A site's own files stay, after ours, so that their settings win.
+  for value in $(env_get COMPOSE_FILE | tr : ' '); do
+    case "$value" in
+      compose.yaml | compose.cluster-gateway.yaml | compose.migration-iso.yaml) ;;
+      *) compose_files+=":$value" ;;
+    esac
+  done
+  env_set COMPOSE_FILE "$compose_files"
 
   # Secrets: generated once, never regenerated, never printed.
   for key in $SECRET_KEYS; do
@@ -939,6 +960,7 @@ DRY_RUN=0 ASSUME_YES=0 PURGE=0 POSITIONAL=""
 F_DOMAIN="" F_APP_HOST="" F_ADMIN_HOST="" F_API_HOST="" F_AUTH_HOST="" F_TLS="" F_ACME_EMAIL=""
 F_CF_TOKEN_FILE="" F_OPERATOR_EMAIL="" F_VERSION="" F_HTTP_PORT="" F_HTTPS_PORT="" F_PROJECT=""
 F_TEMPLATE_UPDATES="" F_SCHEDULER="" F_MAINTENANCE="" F_MANAGED="" F_CLUSTER_GATEWAY="" F_NO_ANS_CHECKS=""
+F_MIGRATION_ISO_DIR=""
 PROJECT="" URL_PORT="" TLS_MODE="" PULL_VERSION="" INSTALL_OPTIONS=""
 
 while [ $# -gt 0 ]; do
@@ -957,6 +979,7 @@ while [ $# -gt 0 ]; do
     --managed-services) F_MANAGED=true; INSTALL_OPTIONS="$INSTALL_OPTIONS $1"; shift; continue ;;
     --no-managed-services) F_MANAGED=false; INSTALL_OPTIONS="$INSTALL_OPTIONS $1"; shift; continue ;;
     --no-cluster-gateway) F_CLUSTER_GATEWAY=off; INSTALL_OPTIONS="$INSTALL_OPTIONS $1"; shift; continue ;;
+    --no-migration-iso-dir) F_MIGRATION_ISO_DIR=off; INSTALL_OPTIONS="$INSTALL_OPTIONS $1"; shift; continue ;;
     --acme-dns-disable-ans-checks) F_NO_ANS_CHECKS=true; INSTALL_OPTIONS="$INSTALL_OPTIONS $1"; shift; continue ;;
     --no-acme-dns-disable-ans-checks) F_NO_ANS_CHECKS=false; INSTALL_OPTIONS="$INSTALL_OPTIONS $1"; shift; continue ;;
     --*=*) set -- "${1%%=*}" "${1#*=}" "${@:2}"; continue ;;
@@ -980,6 +1003,7 @@ while [ $# -gt 0 ]; do
     --https-port) F_HTTPS_PORT=$2 ;;
     --project-name) F_PROJECT=$2 ;;
     --cluster-gateway) F_CLUSTER_GATEWAY=$2 ;;
+    --migration-iso-dir) [[ "$2" == /* ]] || die "$1 needs an absolute path"; F_MIGRATION_ISO_DIR=$2 ;;
     *) die "unknown option '$1' (see --help)" ;;
   esac
   INSTALL_OPTIONS="$INSTALL_OPTIONS $1"

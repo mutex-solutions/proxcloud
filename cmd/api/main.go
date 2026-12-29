@@ -434,6 +434,7 @@ func run() error {
 		if err != nil {
 			return nil, err
 		}
+		s.WorkLocks = pg
 		s.HolderOperations = holderOps
 		s.SeedArtifacts = pve.NewSeedArtifactRepo(pg)
 		// Security group writes: one writer per provider, and the addresses a group's members are known by.

@@ -470,7 +470,7 @@ switch is under its own signing region (`config.region`) is, also one of Managed
 Use **System → Migration** to copy disks to a Proxmox provider that is already set up. This is an offline copy, not a live move. Shut down the source and disable automatic restarts. Keep a backup and do not change the disk files during the copy. The repair CD has smoke tests with disposable QEMU guests; that does not certify every guest layout.
 
 1. Put the disks on an active Proxmox store that accepts `import` files and that the destination node can read. Use 1–16 distinct raw, qcow2 or vmdk files with no backing file, up to 200 GiB each of virtual size. **ESXi import sources are beta.** The [connect script and ESXi account permissions](proxmox-permissions.md#esxi-import-sources) cover a read-only source in Proxmox. Listing VMs, reading metadata and copying a whole disk with that account worked on a standalone ESXi host. Keep the source off until every disk is copied. The portal's copy job does not accept an ESXi store directly; provide exported disk files on an import store instead.
-2. Optional: put the [repair CD](../images/migrate/CONTRACT.md) on the provider's ISO store and set **Connection → Proxmox resources → Migration repair CD** to the CD file name (`toolISO`) and its SHA-256 (`toolISOSHA256`). The copy boots the CD without a network card to repair the Linux boot and network settings, then removes it and stops the VM. Use a clean Linux guest with one network card and the boot disk first. Windows repair is not supported. Remove the settings (save `{}`) to skip repair on new copies; existing copies keep their settings. See the [API guide](api.md#operator-disk-migrations) if the ISO listing does not return the digest.
+2. Optional: [set up the Linux repair CD](#set-up-the-linux-repair-cd). The copy boots the CD without a network card to repair the Linux boot and network settings, then removes it and stops the VM. Use a clean Linux guest with one configured network card and the boot disk first. If a cloud image has never booted, start it once with one network card, shut it down and export the disk again, or import it as an image instead. Windows repair is not supported.
 3. Choose **New copy**. Select an enabled provider and an active project attached to it, the target node and disk store, and the source firmware (BIOS or UEFI). List disk volume IDs in boot order. For repair, supply a free static IPv4 address, prefix and gateway for the intended network. Start the copy. It holds server and disk quota but does not bill the project. It leaves the VM stopped in `proxcloud-migration`, not in the project pool.
 4. When the copy is `ready`, choose **Go live**. Give it an unused name, an active CPU flavor and one private network with a static IPv4 pool and no DHCP on this provider. The repaired address must still be free and match that subnet. Without repair, configure the address the portal assigns in the guest. Clear **Start server** to hand it over stopped. Server and disk charges start when the portal confirms handover. Time in staging is free. Migration does not attach a public card; plan separately for public access.
 
@@ -479,6 +479,77 @@ Before **Go live**, **Cancel** removes the staged copy, not the source. Wait for
 Before a downgrade, finish or cancel all open copies. If the pool move was refused, restore project and provider access and check pool permissions. Open the copy, choose **Retry** and wait for `live`. This retries only the handover, not the copy or start. You cannot cancel a handover or retry a VM identity conflict. After `live` there is no migration undo button. Stop and verify the new server is off before returning to the source, and recover any writes made after the move separately.
 
 See the [console instructions](../web/admin/src/docs/content/platform-admin/cloud/migration.md) and [API details](api.md#operator-disk-migrations).
+
+### Set up the Linux repair CD
+
+The public `ghcr.io/mutex-solutions/proxcloud-migrate` artifact contains `pc-migrate.iso`, `packages.tsv`, `sbom.cdx.json` and `SHA256SUMS`. Use the immutable reference and ISO SHA-256 in [the repair CD pin](../images/migrate/repair-cd.json), not a registry tag. The [tool contract](../images/migrate/CONTRACT.md) describes what it does to a guest.
+
+From the repository root, read the pin with `jq` and create an empty download directory. Verify the provenance with the GitHub CLI (sign in to GitHub if prompted). Stop if any command fails.
+
+```sh
+ref=$(jq -er .ref images/migrate/repair-cd.json)
+iso_sha=$(jq -er .sha256 images/migrate/repair-cd.json)
+download=$(mktemp -d)
+gh attestation verify "oci://$ref" --repo mutex-solutions/proxcloud \
+  --signer-workflow mutex-solutions/proxcloud/.github/workflows/migration-tool.yml \
+  --source-ref refs/heads/main
+```
+
+With ORAS, pull the whole bundle:
+
+```sh
+oras pull "$ref" --output "$download"
+```
+
+Without ORAS, use `curl` and `jq` to fetch just the ISO. The registry token below is anonymous. Check the manifest against its pinned digest and confirm it names the pinned ISO before fetching the blob.
+
+```sh
+repo=${ref%@*}
+digest=${ref#*@}
+repo=${repo#ghcr.io/}
+base="https://ghcr.io/v2/$repo"
+token=$(curl -fsS --get --data-urlencode "scope=repository:$repo:pull" https://ghcr.io/token | jq -er .token)
+curl -fsS -H "Authorization: Bearer $token" \
+  -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+  "$base/manifests/$digest" -o "$download/manifest.json"
+printf '%s  %s\n' "${digest#sha256:}" "$download/manifest.json" | sha256sum --check --strict &&
+  jq -e --arg digest "sha256:$iso_sha" \
+    'any(.layers[]; .digest == $digest and .annotations["org.opencontainers.image.title"] == "pc-migrate.iso")' \
+    "$download/manifest.json" >/dev/null &&
+  curl -fsSL -H "Authorization: Bearer $token" \
+    "$base/blobs/sha256:$iso_sha" -o "$download/pc-migrate.iso"
+```
+
+Verify the file with the pinned SHA-256 either way:
+
+```sh
+printf '%s  %s\n' "$iso_sha" "$download/pc-migrate.iso" | sha256sum --check --strict
+```
+
+1. Upload the verified ISO to the provider's Proxmox ISO store (`config.isoStorage`, default `local`), on each eligible node if the store is local. Where the Proxmox ISO listing does not return `sha256`, also make the same file available read-only to **every API worker** at `/var/lib/proxcloud/migration/<serviceId>/<node>/<store>/pc-migrate.iso`. Here `<serviceId>` is the provider ID, `<node>` is the Proxmox node (use `shared` for a shared store), and `<store>` is its ISO storage ID. The API process must be able to traverse the directories and read the file.
+   - **Docker Compose:** Put the file at `<host-directory>/<serviceId>/<node>/<store>/pc-migrate.iso`. From `deploy/compose`, rerun `./proxcloud-up.sh install --migration-iso-dir <absolute-host-directory>`. The mount is read-only and stays configured on reruns and upgrades. If you previously added a custom override for this mount, switch to the installer flag.
+   - **Helm:** Mount a volume containing the same directory tree at `/var/lib/proxcloud/migration` with `api.extraVolumes` and `api.extraVolumeMounts`. For example, for a PVC readable by all API replicas:
+
+     ```yaml
+     api:
+       extraVolumes:
+         - name: migration-iso
+           persistentVolumeClaim:
+             claimName: migration-iso
+       extraVolumeMounts:
+         - name: migration-iso
+           mountPath: /var/lib/proxcloud/migration
+           readOnly: true
+     ```
+
+2. On **System → Cloud providers → Connection → Proxmox resources → Migration repair CD**, set `config.migration.toolISO` to `pc-migrate.iso` and `config.migration.toolISOSHA256` to the `sha256` from the pin (64 hex digits, without the `sha256:` prefix). Paste this JSON if configuring repair for the first time:
+
+   ```sh
+   jq -n --arg sha "$iso_sha" '{toolISO: "pc-migrate.iso", toolISOSHA256: $sha}'
+   ```
+
+   Do not overwrite an ISO while jobs use it. To change the CD, publish the new file under a different name first and keep the old one until its jobs finish. Save `{}` to skip repair on new operator copies; existing copies keep their settings.
+3. For customer imports, also set the provider's `config.importStorage` to an active store that accepts `import` files. Keep **Servers** and compute sync enabled, and turn on **Servers from disk files** under **New resources** (sets `config.migration.customerFiles` to `true`). Setting up the CD alone does not offer customer imports.
 
 ## The Proxmox client layer
 
@@ -2417,6 +2488,9 @@ lasts); `list-canned-policies` needs `bucket=` next to `format=json`. Any bucket
 project policies when that name is created, so an owner who deleted a bucket directly through a key granted
 by a custom policy cannot reach the next owner's bucket. The sync leaves such a bucket out of its list and does not
 write the policy: a policy written from a list that is a moment old would take away a bucket created since.
+Project provisioning, bucket creation, removal from a policy and quota changes take a PostgreSQL session lock
+inside the process lock. The key is the store's admin endpoint, not the project. Without the lock session only
+the process lock remains; the API logs a warning and continues.
 
 Bucket billing rules choose their basis through the priced attribute: `size_gb` (used, the default in the
 seed) or `quota_gb` (allocated; the used size for a bucket without a quota). Both backends fill it.

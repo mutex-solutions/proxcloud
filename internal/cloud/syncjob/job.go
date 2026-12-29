@@ -92,7 +92,7 @@ func New(projects *project.Repo, services *externalservice.Service, cloudRepo *c
 	return &Job{
 		projects: projects, services: services, cloud: cloudRepo,
 		cephClientFor: func(ctx context.Context, es *externalservice.ExternalService, region, projectID string) (*client.Client, error) {
-			return es.ObjectClient(ctx, region, "", "", es.RGWUIDFor(projectID))
+			return es.ObjectClient(ctx, region, "", "", es.RGWUIDFor(projectID), nil)
 		},
 		kamajiFor: func(es *externalservice.ExternalService) (*kamaji.Service, error) {
 			return kamaji.New(es.KamajiConfig(), es.ID)

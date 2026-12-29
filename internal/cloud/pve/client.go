@@ -70,6 +70,10 @@ type Client struct {
 	http  *http.Client
 }
 
+// ProviderAddress is the configured primary, not the last node that answered. Two API
+// replicas can be using different failover nodes for the same provider.
+func (c *Client) ProviderAddress() string { return c.bases[0] }
+
 // lastGood remembers per endpoint list which one answered last. A Client lives for one request, and without this each
 // of them would wait out a dial to the dead node first.
 var lastGood sync.Map
