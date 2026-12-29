@@ -20,12 +20,19 @@
     - name: Let the processes of one container signal each other
       ansible.builtin.shell: |
         set -eu
-        v=/proc/sys/kernel/apparmor_restrict_unprivileged_unconfined f=/etc/sysctl.d/90-proxcloud-apparmor-stack.conf
-        [ "$(cat "$v" 2>/dev/null || echo 0)" != 0 ] || exit 0  # no such setting, or off already
-        printf '%s\n' '# ProxCloud: Launchpad 2172640, see images/README.md' 'kernel.apparmor_restrict_unprivileged_unconfined = 0' > "$f"
-        chmod 0644 "$f"
-        echo 0 > "$v"
-        echo changed
+        v=/proc/sys/kernel/apparmor_restrict_unprivileged_unconfined f=/etc/sysctl.d/90-proxcloud-apparmor-stack.conf changed=
+        [ -e "$v" ] || exit 0  # a kernel without the setting
+        if [ "$(cat "$v")" != 0 ]; then
+          (echo 0 > "$v") 2>/dev/null || { echo "This server does not let the installer write $v. Set it to 0 on the machine that owns the kernel, then run this again." >&2; exit 1; }
+          changed=1
+        fi
+        # Also where the value is 0 now: somebody may have set it by hand, and the next boot brings the default back.
+        if ! grep -qxs 'kernel.apparmor_restrict_unprivileged_unconfined = 0' "$f"; then
+          printf '%s\n' '# ProxCloud: Launchpad 2172640, see images/README.md' 'kernel.apparmor_restrict_unprivileged_unconfined = 0' > "$f"
+          chmod 0644 "$f"
+          changed=1
+        fi
+        [ -z "$changed" ] || echo changed
       register: pc_apparmor_stack
       changed_when: "'changed' in pc_apparmor_stack.stdout | default('')"
     - name: Configure the local registry
