@@ -33,7 +33,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"net/netip"
@@ -230,13 +229,8 @@ func (p SmokePayload) Validate() error {
 // DecodeSmokePayload strictly decodes a smoke payload (unknown fields refused).
 func DecodeSmokePayload(raw []byte) (SmokePayload, error) {
 	var p SmokePayload
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&p); err != nil {
+	if err := durablejobs.DecodePayload(raw, &p, 1); err != nil {
 		return p, err
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return p, errors.New("trailing payload")
 	}
 	return p, p.Validate()
 }

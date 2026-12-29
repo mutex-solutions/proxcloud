@@ -33,6 +33,11 @@ func (s *Service) PatchDatabaseAction(ctx context.Context, dbID, action string, 
 			return fmt.Errorf("dbaas: database %s: application carries no values", dbID)
 		}
 		switch action {
+		case "SET_ALLOWED_CIDRS":
+			if accessBusy(app) {
+				return conflict(notAppliedYet)
+			}
+			return mutate(values)
 		case "RESTART", "RESIZE", "SET_PARAMETERS", "UPGRADE":
 			if mariaDBHeld(app) {
 				return conflict("This restarts a MariaDB database with several instances, which can lose writes until database chart 0.6.2 or later is fully applied. Ask your platform operator to move the database to it, or wait if that was just done")

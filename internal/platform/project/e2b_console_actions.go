@@ -34,6 +34,7 @@ type consoleTemplateCapabilities struct {
 	BuildReason            *templateReason            `json:"buildReason,omitempty"`
 	ImportReason           *templateReason            `json:"importReason,omitempty"`
 	SnapshotCaptureReason  *templateReason            `json:"snapshotCaptureReason,omitempty"`
+	ManagedImport          bool                       `json:"managedImport"`
 	ImportEnabled          bool                       `json:"importEnabled"`
 	TrustedWorkerAvailable bool                       `json:"trustedWorkerAvailable"`
 	WarmingEnabled         bool                       `json:"warmingEnabled"`
@@ -47,7 +48,7 @@ func (h *Handler) consoleTemplateCapabilities(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	build, imp, snapshot := h.buildReason(c), h.importReason(c), h.snapshotReason(c)
+	build, imp, snapshot := h.buildReason(c), h.importReason(r.Context(), c), h.snapshotReason(c)
 	var cfg sandbox.Config
 	var worker, warming bool
 	if c.ss == nil {
@@ -68,7 +69,7 @@ func (h *Handler) consoleTemplateCapabilities(w http.ResponseWriter, r *http.Req
 		Build: consoleBuildCapabilities{CPU: cfg.Build.CPU, MemoryGiB: cfg.Build.MemoryGiB, DiskGiB: cfg.Build.DiskGiB,
 			MaxCPU: cfg.Build.MaxCPU, MaxMemoryGiB: cfg.Build.MaxMemoryGiB, MaxDiskGiB: cfg.Build.MaxDiskGiB, MaxConcurrent: cfg.Build.MaxConcurrent},
 		BuildEnabled: build == nil, BuildReason: build,
-		ImportEnabled: imp == nil, ImportReason: imp, TrustedWorkerAvailable: worker,
+		ManagedImport: cfg.Import.Managed, ImportEnabled: imp == nil, ImportReason: imp, TrustedWorkerAvailable: worker,
 		SnapshotCaptureEnabled: snapshot == nil, SnapshotCaptureReason: snapshot,
 		WarmingEnabled:        warming,
 		SavedLifecycleEnabled: sandbox.SavedLifecycleAvailable(cfg), SavedLifecycleReason: sandbox.ErrManagedSavedStartHeld.Error(),

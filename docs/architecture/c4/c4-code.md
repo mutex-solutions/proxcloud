@@ -219,6 +219,14 @@ sequenceDiagram
 Relay acceptance is not inbox delivery and stable Message-ID does not provide exactly-once SMTP.
 [Safety limits and local test evidence](../../mail-outbox-safety-limits.md).
 
+## Cross-replica critical sections
+
+| PostgreSQL session lock | Scope and lifetime |
+|---|---|
+| `pgdoc.DB.LockSection` | Inside the worker firewall mutex, per configured Proxmox API address; inside the RustFS policy mutex, per admin endpoint; once per database for `message.SeedSystemTemplates`, after table creation. |
+
+These locks do not fence work. A lock session failure is logged, not propagated to the request. No provider call or business write runs on that session.
+
 ## Holder operation fencing (R1)
 
 **Why:** PVE tasks outlive HTTP cancellation and PostgreSQL session loss does not
@@ -666,6 +674,7 @@ Invariants:
 | `Service.SetIPFilter` | `firewallsvc.go:295` | Makes an ipfilter set hold exactly the given CIDRs; a changed set is dropped and rebuilt (fail closed) |
 | `defaultGroupRules`, `EnsureDefaultSecurityGroup` | `firewallsvc.go:351`, `:361` | Project `default` group: ingress from `cidrPool` only (other tenants are already dropped by the isolation rules) |
 | `Service.ServerSecurityGroups` | `firewallsvc.go:386` | Resolve the user's group names or ids to owned groups; none given means the default group |
+| `Handler.cloudGet`, `Service.ReadServerAttachments` | `internal/platform/project/cloud_writes.go`, `internal/cloud/pve/vm_inventory.go` | Server detail only: after the ordinary row refresh, read configured NICs and firewall rules from Proxmox. Check the VM's UUID and group ownership; return `unavailable` when a value cannot be verified. Do not write attachment IDs to the row. |
 | `pvePublicNetworkAction` | `internal/platform/project/cloud_network_pve.go` | `ATTACH_PUBLIC_NETWORK` / `DETACH_PUBLIC_NETWORK` on a server |
 | `PublicIPRepo.Allocate`, `allocatePublicIP`, `pickPublicIP` | `internal/platform/project/publicip_pve.go:75`, `:101`, `:125` | Lowest free address of the network's pool; insert with primary key `serviceId/networkId/ip`, retry on a duplicate |
 | `Client.ManagementBridges` | `internal/cloud/pve/cluster.go:85` | Bridges carrying a node's own IP or gateway; a public network on one is refused |

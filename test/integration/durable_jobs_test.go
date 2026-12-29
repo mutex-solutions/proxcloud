@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/acme"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/chargefanout"
@@ -331,6 +332,93 @@ func TestDurableJobsRealWorkersSelftestAndPoison(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("worker did not cancel gracefully")
+	}
+}
+
+func TestDurableJobsNewerPayloadHandoff(t *testing.T) {
+	ctx := t.Context()
+	db, q := queueFixture(t)
+	const nonce = "127e47e5-93be-457e-8b20-50902991c188"
+	id, err := q.Enqueue(ctx, durablejobs.Selftest, nonce, []byte(`{"version":1,"nonce":"`+nonce+`","extra":true}`), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &durablejobs.Worker{Store: q, Handlers: map[string]durablejobs.Handler{durablejobs.Selftest: chargefanout.SelftestHandler}, Concurrency: 1, Poll: 10 * time.Millisecond, Lease: time.Minute}
+	work, stop := context.WithCancel(ctx)
+	defer stop()
+	done := make(chan error, 1)
+	go func() { done <- w.Run(work) }()
+	waitFor(t, "older worker to release the job", func() bool {
+		j, err := q.Get(ctx, id)
+		return err == nil && j.Epoch == 1 && j.State == "pending"
+	})
+	stop()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	j, err := q.Get(ctx, id)
+	if err != nil || j.Attempts != 0 || j.LeaseUntil != nil || j.Owner != "" || j.FinishedAt != nil || j.LastError != "waiting_for_newer_worker" {
+		t.Fatalf("not returned: %+v %v", j, err)
+	}
+	newer := durablejobs.New(db)
+	if got, err := newer.Claim(ctx, time.Minute); err != nil || got != nil {
+		t.Fatalf("immediately claimable: %+v %v", got, err)
+	}
+	if _, err := db.Pool.Exec(ctx, `UPDATE durable_job SET next_at=clock_timestamp() WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	got := claimJob(t, newer, time.Minute)
+	if got.ID != id || got.Attempts != 1 || got.Epoch != 2 || string(got.Payload) != string(j.Payload) {
+		t.Fatalf("handoff: %+v", got)
+	}
+	if err := newer.Complete(ctx, got, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDurableJobsNewerPayloadTimeout(t *testing.T) {
+	ctx := t.Context()
+	db, q := queueFixture(t)
+	e := acme.Engine{DB: db, Jobs: q, Lease: time.Minute, Authorities: []acme.Authority{{ID: "test"}}}
+	if err := e.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ask := acme.Ask{CertificateID: "cert", Owner: "project", Authority: "test", Names: []string{"example.org"}}
+	order, err := e.Start(ctx, ask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	if err := db.Pool.QueryRow(ctx, `UPDATE durable_job SET payload='{"version":2}', created_at=clock_timestamp()-interval '24 hours' WHERE key=$1 RETURNING id::text`, order.ID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if did, err := e.RunOnce(ctx); !did || err != nil {
+		t.Fatalf("claim: %t %v", did, err)
+	}
+	// The certificate sweep normally replays dead jobs. It must not restart this wait.
+	if err := e.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	j, err := q.Get(ctx, id)
+	if err != nil || j.State != "dead" || j.LastError != durablejobs.PayloadTimeout || j.FinishedAt == nil {
+		t.Fatalf("gave up: %+v %v", j, err)
+	}
+	orders := db.C("certificateOrder")
+	var ended acme.Order
+	if ok, err := orders.Get(ctx, order.ID, &ended); err != nil || !ok || ended.Result != acme.Failed || ended.EndedAt == nil || ended.Reason != j.LastError {
+		t.Fatalf("order did not fail with its job: %+v %v", ended, err)
+	}
+	if next, err := e.Start(ctx, ask); err != nil || next.ID == order.ID {
+		t.Fatalf("retry did not start a new order: %+v %v", next, err)
+	}
+	if _, err := orders.SetByID(ctx, order.ID, pgdoc.M{"endedAt": time.Now().Add(-31 * 24 * time.Hour)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := orders.Get(ctx, order.ID, &ended); err != nil || ok {
+		t.Fatalf("expired order still held by dead job: %v %v", ok, err)
 	}
 }
 

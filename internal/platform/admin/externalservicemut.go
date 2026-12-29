@@ -356,6 +356,13 @@ func (h *Handler) createExternalService(ctx context.Context, body map[string]any
 	}
 	answers := takeAnswers(doc)
 	cfg, _ := doc["config"].(map[string]any)
+	delete(cfg, "platformAccessSource")
+	if _, supplied := cfg["platformAccess"]; supplied {
+		if err := h.esSvc.NormalizePlatformAccess(ctx, &externalservice.ExternalService{Config: cfg}); err != nil {
+			return nil, httpx.BadRequest(err.Error())
+		}
+		audit.RecordSnapshots(ctx, pgdoc.M{}, pgdoc.M{"config.platformAccess": cfg["platformAccess"]})
+	}
 	if cfg["provider"] == "proxmox" {
 		n, _ := cfg["network"].(map[string]any)
 		delete(n, "peerBlockedCidrs")
@@ -619,6 +626,10 @@ func (h *Handler) applyServiceConnectionBody(req *http.Request, doc pgdoc.M) *ht
 	if herr := kindChangeErr(c, stored); herr != nil {
 		return herr
 	}
+	delete(c, "platformAccessSource")
+	if _, supplied := c["platformAccess"]; supplied && c["platformAccess"] == nil {
+		return httpx.BadRequest("To clear Platform addresses, send an empty cidrs array")
+	}
 	delete(c, platformlife.ProviderMarker) // the console sends it back as it read it; only a run sets it
 	keepOmitted(c, stored)
 	for _, k := range answerKeys { // for serviceFieldSet, which takes them out of the doc again
@@ -642,6 +653,11 @@ func (h *Handler) applyServiceConnectionBody(req *http.Request, doc pgdoc.M) *ht
 		was := maps.Clone(cfg)
 		for k, v := range c {
 			cfg[k] = v
+		}
+		if hasKey(c, "platformAccess") && !reflect.DeepEqual(was["platformAccess"], cfg["platformAccess"]) {
+			if err := h.esSvc.NormalizePlatformAccess(req.Context(), &externalservice.ExternalService{ID: chi.URLParam(req, "id"), Config: cfg}); err != nil {
+				return httpx.BadRequest(err.Error())
+			}
 		}
 		if hasKey(c, "nvidiaDriver") && cfg["provider"] == "proxmox" {
 			if err := externalservice.NvidiaDriverErr(cfg); err != nil {
@@ -1318,7 +1334,7 @@ var runOwnedConfig = [][]string{{"migration", "customerFiles"}, {"notOffered"}, 
 
 // installationConfig are more such keys, on the row of a managed-services installation: a run writes that the site can give nodes
 // GPUs, once its Cluster API provider for Proxmox can. On another site the installer or the operator says so (externalServiceGPUNodeGroups).
-var installationConfig = [][]string{{"cluster", "gpuNodeGroups"}}
+var installationConfig = [][]string{{"cluster", "gpuNodeGroups"}, {"sandbox", "templateRegistry"}, {"sandbox", "templateRegistryId"}, {"sandbox", "importWorkerImage"}, {"registry", "templateSandboxId"}}
 
 // runsWrite reports the config of a provider that the runs of a managed-services installation still write
 // (platformlife.OwnsProvider). One that the operator pointed at a cluster or store of his own keeps the marker, and no run
@@ -1334,11 +1350,11 @@ const statusBeforeRemove = "platformStatusBeforeRemove"
 // FillLocations).
 var filledConfig = [][]string{{"region"}, {externalservice.ProxmoxServiceIDKey}, {"cluster", externalservice.ProxmoxServiceIDKey}, {"sandbox", externalservice.ProxmoxServiceIDKey}}
 
-// switchConfig are the keys of a provider's config that decide whether customers get GPUs on nodes, and the image with the NVIDIA
-// driver on GeForce cards. A save that leaves one as it read it takes the one the row has by then, or it would open again what
+// switchConfig are the operator's GPU and maintenance access switches. A save that leaves one as it read it
+// takes the one the row has by then, or it would open again what
 // somebody closed meanwhile. Two keys of config.nvidiaDriver have rules of their own for a save that changes the block
 // (keepNvidiaDriver).
-var switchConfig = [][]string{{"nvidiaDriver"}, {"cluster", "gpuNodeGroups"}}
+var switchConfig = [][]string{{"nvidiaDriver"}, {"cluster", "gpuNodeGroups"}, {"platformAccess"}}
 
 var errSandboxCatalogChanged = httpx.NewError(http.StatusConflict, http.StatusConflict,
 	"The sandbox templates changed. Reload the provider and review the list before saving again.")
@@ -1545,6 +1561,11 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 		keepRunOwned(stored, cfg)
 		keepFilled(stored, cfg, was.filled)
 		keepNvidiaDriver(stored, cfg, was.geforce)
+		keepField(stored, cfg, "platformAccessSource")
+		if !reflect.DeepEqual(stored["platformAccess"], cfg["platformAccess"]) {
+			delete(cfg, "platformAccessSource")
+			audit.RecordSnapshots(ctx, pgdoc.M{"config.platformAccess": stored["platformAccess"]}, pgdoc.M{"config.platformAccess": cfg["platformAccess"]})
+		}
 		if status, ok := now["status"]; ok && str(doc["status"]) == was.status { // a run may have disabled the provider since
 			doc["status"] = status
 		}
@@ -1747,10 +1768,12 @@ func keepRunOwned(stored, cfg map[string]any) {
 		from, to, key := stored, cfg, path[len(path)-1]
 		if len(path) == 2 {
 			from, _ = stored[path[0]].(map[string]any)
+			if key == "templateRegistry" && str(from["templateRegistryId"]) == "" {
+				continue // A legacy registry stays operator-owned until a run binds it.
+			}
 			block, ok := cfg[path[0]].(map[string]any)
-			if !ok && path[0] == "network" && from[key] != nil {
-				// Clearing tenant settings is not a request to remove the peer fence.
-				block = ensureMap(cfg, "network")
+			if !ok && from[key] != nil && (path[0] == "network" || path[0] == cfg["provider"]) {
+				block = ensureMap(cfg, path[0])
 			} else if !ok {
 				continue // the save took the block away, or it never had one
 			}

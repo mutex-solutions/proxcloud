@@ -4,10 +4,14 @@ package project
 
 import (
 	"context"
+	"errors"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
@@ -53,5 +57,81 @@ func TestDatabaseStorageClassOfItsOwnLocation(t *testing.T) {
 		if (msg != "") != tc.refused || tc.refused && !strings.Contains(msg, "does not allow databases") {
 			t.Errorf("%s: %q, refused %v", tc.name, msg, tc.refused)
 		}
+	}
+}
+
+func TestDatabasePlatformAddressesByLocation(t *testing.T) {
+	ctx := t.Context()
+	db, _ := serverJobDB(ctx, t, nil)
+	services := db.C("externalService")
+	s := externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("k"))
+	for _, id := range []string{"east", "west"} {
+		if _, err := services.InsertOne(ctx, pgdoc.M{"_id": id, "config": pgdoc.M{"provider": "proxmox"}}); err != nil {
+			t.Fatal(err)
+		}
+		spec := pgdoc.M{"seed": pgdoc.M{"apiSources": []string{"192.0.2.30/32"}}, "network": pgdoc.M{"gateway": "192.0.2.1"}, "clusters": []pgdoc.M{{"metallbRange": "192.0.2.160-192.0.2.190"}}}
+		if id == "east" {
+			spec["objectStore"] = pgdoc.M{"enabled": true, "adminSources": []string{"192.0.2.20/32"}}
+		}
+		if _, err := db.C("platformInstallation").InsertOne(ctx, pgdoc.M{"_id": "pi-" + id, "serviceId": id, "spec": spec, "status": pgdoc.M{"phase": "ready"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := services.InsertOne(ctx, pgdoc.M{"_id": "shares", "config": pgdoc.M{"provider": "truenas", "proxmoxServiceId": "east", "snatSources": []string{"192.0.2.2"}}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, address := range []string{"192.0.2.1", "192.0.2.2", "192.0.2.170"} {
+		es := &externalservice.ExternalService{ID: "east", Config: pgdoc.M{"provider": "proxmox", "platformAccess": pgdoc.M{"cidrs": []any{address}}}}
+		if err := s.NormalizePlatformAccess(ctx, es); err == nil {
+			t.Fatalf("accepted %s", address)
+		}
+	}
+	if err := s.FillPlatformAccess(ctx, func(context.Context, audit.AuditEvent) error { return errors.New("audit failed") }); err == nil {
+		t.Fatal("import without audit")
+	}
+	var logged []string
+	fill := func() {
+		t.Helper()
+		if err := s.FillPlatformAccess(ctx, func(_ context.Context, ev audit.AuditEvent) error {
+			if ev.Changes[0].Field != "config.platformAccess" {
+				t.Fatal(ev.Changes)
+			}
+			logged = append(logged, ev.ResourceID)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fill()
+	h, a, project, provider, cr := readInvariantFixture("postgresql", 3, false)
+	h.esSvc = s
+	provider.Config["proxmoxServiceId"] = "west"
+	check := func(want ...string) {
+		t.Helper()
+		if got, err := s.PlatformCIDRs(ctx, provider); err != nil || !slices.Equal(got, want) {
+			t.Fatalf("addresses: %v, %v; want %v", got, err, want)
+		}
+	}
+	check("192.0.2.30/32")
+	provider.Config["platformInstallationId"] = "pi-east"
+	check("192.0.2.20/32")
+	for _, client := range []string{"192.0.2.10/32", "192.0.2.11/32"} {
+		markDatabaseApplied(a.app)
+		w := callReadInvariantAction(t, h, project, provider, cr, "SET_ALLOWED_CIDRS", map[string]any{"allowedCidrs": []any{client}})
+		n := readInvariantValues(a.app)["network"].(map[string]any)
+		if w.Code != 200 || !reflect.DeepEqual(n["clientAllowedCidrs"], []any{client}) || !reflect.DeepEqual(n["allowedCidrs"], []any{client, "192.0.2.20/32"}) {
+			t.Fatalf("edit: %d %s, %v", w.Code, w.Body, n)
+		}
+	}
+	for _, block := range []pgdoc.M{{"enabled": false, "cidrs": []string{"192.0.2.20/32"}}, {"enabled": true, "cidrs": []string{}}} {
+		if _, err := services.SetByID(ctx, "east", pgdoc.M{"config.platformAccess": block}, nil); err != nil {
+			t.Fatal(err)
+		}
+		fill()
+		check()
+	}
+	slices.Sort(logged)
+	if !slices.Equal(logged, []string{"east", "west"}) {
+		t.Fatalf("imports audited: %v", logged)
 	}
 }

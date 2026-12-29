@@ -46,7 +46,7 @@ func TestBucketRefreshKeepsLaterChanges(t *testing.T) {
 	}
 	emptied := time.Now().UTC().Add(-10 * time.Minute).Format(time.RFC3339)
 	meanwhile := *begun
-	meanwhile.Data = map[string]any{"name": "b1", "sizeInBytes": 0.0, "objectCount": 0.0,
+	meanwhile.Data = map[string]any{"name": "b1", "sizeInBytes": 0.0, "objectCount": 0.0, "objectLockEnabled": true,
 		"pastUsage": []any{map[string]any{"until": emptied, "sizeInBytes": 100.0, "objectCount": 1.0}}}
 	if _, err := h.cloud.Insert(ctx, &meanwhile); err != nil {
 		t.Fatal(err)
@@ -98,6 +98,9 @@ func TestBucketRefreshKeepsLaterChanges(t *testing.T) {
 	row, err := h.cloud.FindByID(ctx, begun.ID)
 	if err != nil || row == nil {
 		t.Fatal(row, err)
+	}
+	if row.Data["objectLockEnabled"] != true {
+		t.Fatalf("usage refresh lost the last known object lock setting: %v", row.Data)
 	}
 	past, _ := row.Data["pastUsage"].([]any)
 	if len(past) != 2 {

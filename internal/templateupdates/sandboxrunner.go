@@ -115,7 +115,9 @@ func (r *SandboxRunner) retire(parent context.Context, j *durablejobs.Job) {
 	fence := &jobFence{store: r.Store, job: j, lost: isLost}
 	p, err := DecodeSandboxPayload(j.Payload)
 	if err != nil {
-		r.terminal(parent, j, fence, nil, SandboxPayload{}, &Permanent{Code: "invalid_payload", Message: "the job payload failed validation"})
+		if perm := fence.payloadFailure(parent, r.Log, err); perm != nil {
+			r.terminal(parent, j, fence, nil, SandboxPayload{}, perm)
+		}
 		return
 	}
 	rec, err := r.Receipts.Load(work, j.ID)
@@ -173,7 +175,9 @@ func (r *SandboxRunner) perform(parent context.Context, j *durablejobs.Job) {
 	fence := &jobFence{store: r.Store, job: j, lost: isLost}
 	p, err := DecodeSandboxPayload(j.Payload)
 	if err != nil {
-		r.terminal(parent, j, fence, nil, SandboxPayload{}, &Permanent{Code: "invalid_payload", Message: "the job payload failed validation"})
+		if perm := fence.payloadFailure(parent, r.Log, err); perm != nil {
+			r.terminal(parent, j, fence, nil, SandboxPayload{}, perm)
+		}
 		return
 	}
 	x, err := r.Build(work, p)

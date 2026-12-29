@@ -51,13 +51,16 @@ envelope (`pkg/httpx/response.go`):
 Every answer to an authenticated caller carries the header `X-Proxcloud-Api-Level`: one whole number for what this
 API can do. It goes up by one with each change a client can depend on and never goes down. A client that needs a
 feature reads the header on its first call and stops, before it writes anything, when the number is lower than the
-level that added the feature. A site that sends no such header is older than level 1.
+level that added the feature. A site that sends no such header is older than level 1. The header describes only the
+replica that answered. During a rolling upgrade, wait until every replica answers at level 4 or higher before
+relying on level 4, even if the first response already says `4`.
 
 | Level | Adds |
 |---|---|
 | 1 | The header itself |
 | 2 | `Retry-After` on a network change that met the site's network lock, and on a security group create or a rule add, edit or delete that met a busy firewall before its first write, and on those and a group delete that could not start for the provider's other security group changes ([Error model](#error-model), `409`) |
 | 3 | `GET /api/v1/project/{id}/public-networks` answers a project token of any level |
+| 4 | Live NIC network and security group IDs on server detail reads; load balancer flavor, bucket object lock and cluster allowed CIDRs on resource reads; `result.rules` on security group rule writes |
 
 The header says nothing about the release, which a project token cannot read. It is absent for an anonymous caller and
 on an answer that refuses the credential itself: a `401`, the `403` of an organization's sign-in rules, and the `403`
@@ -580,7 +583,13 @@ whose new rule went in and whose old rule could not be removed says so in its ow
 The rule actions and a group delete first wait up to 30 seconds for the provider's other security group changes.
 When that wait runs out, `ADD_RULE`, `UPDATE_RULE`, `DELETE_RULE` and a group delete answer `409` with `Another
 firewall change is running. Try again in a moment` and `Retry-After: 5`, whatever the rule: the request had not
-started. After a rule add, edit or delete the cache row of that group alone is read again.
+started.
+
+After a rule add, edit or delete the API reads that group again. At API level 4 the successful action returns `result.rules`, the
+firewall's list in `LIST_RULES` format, even if the cache write failed. Use the new rule IDs for the next change.
+`[]` means the group is empty. `"unavailable"` means the write succeeded but the API could not read the list back.
+Treat a missing `rules` field like `"unavailable"`. In either case, read the group rather than repeating the write.
+The egress `result.warning` is unchanged.
 
 `GET /api/v1/admin/service/{id}/firewall-size` (`admin:service:read`, a Proxmox provider; `400` for another kind,
 `502` when Proxmox cannot be read) answers `{"lines": n, "warnAbove": 5000}`: the rules and IP set entries of the
@@ -831,6 +840,22 @@ the provider cannot be read, the answer is the cached row, with `200`. A Kuberne
 a database that is gone from its cluster is archived by that read and answers `404`
 (`Resource not found`), once its row is two minutes old. Every other type answers the cached
 row. A resource of another project answers `404` before any provider is asked.
+
+At API level 4, a client with read access can compare these settings without a separate action:
+
+- Read the individual server to get `data.server.networkIds` and `data.server.securityGroupIds`. Lists and action
+  responses do not carry these fields. `networkIds` maps NIC slots to configured network IDs, for example
+  `{"net0":"private","net1":"public"}`. It includes pending NIC changes, not the NICs still running until reboot.
+  `securityGroupIds` lists the project's groups referenced by the VM firewall. Both fields use external IDs, not row
+  IDs. An empty map or array means none. `"unavailable"` means the API could not read or verify the value now; read
+  the server again before comparing it. The VM's current SMBIOS UUID must match the stored UUID; a matching pending
+  SMBIOS edit alone is not enough. If the API cannot verify the VM's identity, both fields are unavailable.
+- `data.loadbalancer.flavorId` is the flavor slug for both single appliances and pairs. Older single appliances gain
+  the field when the platform next verifies their VM and reads its flavor tag.
+- `data.objectLockEnabled` on a bucket is a boolean. The API records it at creation and reads it from the object store
+  on a detail refresh. Usage updates keep the last known setting. If it is missing, the setting is unknown, not false.
+- `data.cluster.allowed_cidrs` lists the Kubernetes API server's configured source ranges, including a provider default
+  applied at creation. An empty array means no restriction by source range.
 
 **Records of a DNS zone.** `GET /api/v1/project/{id}/cloud/{resourceId}/records` (from v0.18.0, the MCP tool
 `list_dns_records`) reads them from the DNS server: a list of `name`, `type`, `ttl` and `records`, each with `content`
@@ -2006,6 +2031,15 @@ holds. From chart 0.7.0 on a changed figure makes a new backup object, which tak
 If a run changes the backup settings while `PUT /api/v1/admin/service/{id}` saves a database provider, an unrelated
 edit keeps the run's settings. A conflicting backup edit returns `409`. Read the provider again before saving.
 
+For `DATABASE_CLUSTER`, send only the customer's `data.allowedCidrs` on create, restore or `SET_ALLOWED_CIDRS`.
+An empty list allows all sources. `data.database.allowed_cidrs` returns only customer entries (omitted when empty).
+A restore does not copy the list of its source.
+
+`data.database.platform_access` shows the configured maintenance addresses, not a live connection check. For example:
+`{"cidrs":["192.0.2.20/32"],"reason":"Configured for updates and checks. Changes may take time to apply."}`.
+The project's service list includes `platform_access` for the create form. Writes naming platform fields or `clientAllowedCidrs` return `400`.
+The operator sets [Platform addresses](configuration.md#cloud-providers) on the location, not on each database.
+
 From v0.18.0 `{"action": "UPDATE_SYSTEM_IMAGE"}` moves a PostgreSQL database made on Debian 11 to the image on Debian 13, same
 major version, in place. Start with empty `data`. A successful request answers `{"result": "UPDATING"}`. It first looks into every logical database,
 which can take 30 seconds. The row has `database.system_image_update: true` while the action is for this database, and
@@ -2052,7 +2086,8 @@ Every `409` has changed nothing
 | HTTP | Text begins with |
 |---|---|
 | 409 | `Nothing was changed. The new image sorts text by other rules`: the objects and settings that depend on that, or cannot be judged, are named |
-| 409 | `ProxCloud could not look into this database`: often Allowed CIDRs without the address ProxCloud comes from |
+| 409 | `ProxCloud could not reach this database`: ask the operator to check Platform addresses and routing, not the customer to change Allowed CIDRs |
+| 409 | `ProxCloud could not look into this database`: the operator can check the API log |
 | 409 | `This database already has the newer system image, or is moving to it` |
 | 409 | `The disk of this database is full`: grow the storage first |
 | 409 | `The backup … is not complete`, `The system image is updated only while the database is ready`, `An earlier change of this database is not applied yet`, `This database was changed while ProxCloud looked into it` |

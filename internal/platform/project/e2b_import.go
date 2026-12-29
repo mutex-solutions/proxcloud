@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/registrypins"
 	"github.com/mutex-solutions/proxcloud/internal/sandboximport"
 )
@@ -62,15 +63,15 @@ func importKey(b importTemplateRequest, cpu, mem int) string {
 	return hex.EncodeToString(s[:])
 }
 func validateImportRequest(b *importTemplateRequest, project string, cfg sandbox.Config) error {
-	policy := sandboximport.Policy{TemplateRegistry: cfg.TemplateRegistry, SourceRepositories: cfg.Import.SourceRepositories, AllowAnonymous: cfg.Import.AllowAnonymous}
+	policy := cfg.ImportPolicy()
 	canonical, err := policy.Source(b.Source, project)
 	if err != nil {
 		return err
 	}
-	if canonical && b.Registry != nil {
+	if (cfg.Import.Managed || canonical) && b.Registry != nil {
 		return errors.New("managed project images use runtime pull verification; do not supply registry credentials")
 	}
-	if !canonical && b.Registry == nil && !cfg.Import.AllowAnonymous {
+	if !cfg.Import.Managed && !canonical && b.Registry == nil && !cfg.Import.AllowAnonymous {
 		return errors.New("approved external sources require explicit registry credentials")
 	}
 	if b.Registry != nil && (b.Registry.Username == "" || b.Registry.Password == "") {
@@ -124,9 +125,14 @@ func importWorkerReason(err error) *templateReason {
 	return &templateReason{"worker_unavailable", "The import worker is not ready yet. Try again in a minute."}
 }
 
-func (h *Handler) importReason(c *e2bCaller) *templateReason {
+func (h *Handler) importReason(ctx context.Context, c *e2bCaller) *templateReason {
 	if reason := c.templatesOff(); reason != nil {
 		return reason
+	}
+	if c.ss.Config().Import.Managed {
+		if _, reason := h.managedImportAdmission(ctx, c); reason != nil {
+			return reason
+		}
 	}
 	if c.ss.ValidateImportPolicy() != nil {
 		return &templateReason{"import_policy", "The import settings are invalid at this location. Ask your operator to check them."}
@@ -151,11 +157,16 @@ func (h *Handler) e2bTemplateImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Check the location before validating the source: a missing registry is not a bad digest.
-	if reason := h.importReason(c); reason != nil {
-		e2bErr(w, http.StatusServiceUnavailable, reason.Message)
+	if reason := h.importReason(ctx, c); reason != nil {
+		code := http.StatusServiceUnavailable
+		if reason.Code == "registry_read" {
+			code = http.StatusForbidden
+		}
+		e2bErr(w, code, reason.Message)
 		return
 	}
-	if err := validateImportRequest(&b, c.proj.ID, c.ss.Config()); err != nil {
+	cfg := c.ss.Config()
+	if err := validateImportRequest(&b, c.proj.ID, cfg); err != nil {
 		e2bErr(w, 400, err.Error())
 		return
 	}
@@ -167,6 +178,8 @@ func (h *Handler) e2bTemplateImport(w http.ResponseWriter, r *http.Request) {
 		e2bErr(w, http.StatusServiceUnavailable, importWorkerReason(err).Message)
 		return
 	}
+	inPlace, _ := cfg.ImportPolicy().Source(b.Source, c.proj.ID)
+	var paired *externalservice.ExternalService
 	active, err := c.ss.ActiveBuildWorkers(r.Context(), c.proj.ID)
 	if err != nil {
 		e2bFail(w, err)
@@ -185,6 +198,16 @@ func (h *Handler) e2bTemplateImport(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := h.sbTemplates.DB().LockXact(ctx, "sandbox-registry-references"); err != nil {
 			return err
+		}
+		if cfg.Import.Managed {
+			if err := h.sbTemplates.DB().LockXact(ctx, "platform-run:"+c.es.OwningInstallation()); err != nil {
+				return err
+			}
+			var reason *templateReason
+			paired, reason = h.managedImportAdmission(ctx, c)
+			if reason != nil {
+				return errManagedImportClosed
+			}
 		}
 		var all []sandboxTemplateDoc
 		if err := h.sbTemplates.Find(ctx, c.templates(), &all); err != nil {
@@ -249,18 +272,17 @@ func (h *Handler) e2bTemplateImport(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			id := newTemplateID()
-			policy := sandboximport.Policy{TemplateRegistry: c.ss.Config().TemplateRegistry, SourceRepositories: c.ss.Config().Import.SourceRepositories, AllowAnonymous: c.ss.Config().Import.AllowAnonymous}
-			canonical, err := policy.Source(b.Source, c.proj.ID)
-			if err != nil {
-				return err
-			}
 			buildID := uuid.NewString()
 			dest := strings.TrimRight(c.ss.Config().TemplateRegistry, "/") + "/" + c.proj.ID + "/" + id + ":" + buildID
-			if canonical {
+			if inPlace {
 				dest = strings.Split(b.Source, "@")[0]
 			}
 			t = &sandboxTemplateDoc{ID: id, ProjectID: c.proj.ID, ServiceID: c.es.ID, Name: b.Name, CPU: cpu, MemoryGiB: mem, Tags: map[string]string{}, CreatedAt: &now, UpdatedAt: &now}
 			bb := templateBuild{BuildID: buildID, Status: sandbox.BuildWaiting, From: b.Source, User: b.User, Workdir: b.Workdir, StartCmd: b.StartCmd, ReadyCmd: b.ReadyCmd, CreatedAt: &now, Import: &templateImport{Source: b.Source, Destination: dest, Key: key, Registry: &importRegistryOperation{Operation: registrypins.Operation{ID: uuid.NewString(), ProjectID: c.proj.ID, Owner: "import:" + id + ":" + buildID, Generation: uuid.NewString()}, State: buildPreparing}}}
+			if paired != nil {
+				bb.Import.Registry.RegistryID = paired.ID
+				t.ManagedImport = true
+			}
 			t.Builds = []templateBuild{bb}
 			bl = &t.Builds[0]
 			created = true
@@ -294,6 +316,8 @@ func (h *Handler) e2bTemplateImport(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		switch {
+		case errors.Is(err, errManagedImportClosed):
+			e2bErr(w, 503, errManagedImportClosed.Error())
 		case errors.Is(err, errImportConflict):
 			e2bErr(w, 409, "name or alias already identifies a different template/settings")
 		case errors.Is(err, sandbox.ErrQuotaExceeded):
@@ -305,30 +329,76 @@ func (h *Handler) e2bTemplateImport(w http.ResponseWriter, r *http.Request) {
 	}
 	if created {
 		var dc []byte
-		managed, _ := (sandboximport.Policy{TemplateRegistry: c.ss.Config().TemplateRegistry, SourceRepositories: c.ss.Config().Import.SourceRepositories, AllowAnonymous: c.ss.Config().Import.AllowAnonymous}).Source(b.Source, c.proj.ID)
-		if !managed {
+		if !inPlace && paired == nil {
 			dc = []byte(`{"auths":{}}`)
 		}
 		if b.Registry != nil {
 			host, _, _ := strings.Cut(b.Source, "/")
 			dc, _ = json.Marshal(map[string]any{"auths": map[string]any{host: map[string]string{"auth": base64.StdEncoding.EncodeToString([]byte(b.Registry.Username + ":" + b.Registry.Password))}}})
 		}
+		if paired != nil && !inPlace {
+			if err := h.holdImportSource(ctx, c, paired, t, bl); err != nil {
+				_ = h.importOperationWrite(context.WithoutCancel(ctx), t, bl, buildPreparing, func(_ *sandboxTemplateDoc, cb *templateBuild) error {
+					cb.Import.Registry.State, cb.Status, cb.Reason = buildPinFailed, sandbox.BuildError, "ordinary source could not be held; no worker was dispatched"
+					return nil
+				})
+				e2bErr(w, 503, "The source digest could not be held in the project registry")
+				return
+			}
+		}
 		store, proof, err := h.acquireImportDispatch(r.Context(), c, t, bl)
 		if err != nil {
 			e2bFail(w, err)
 			return
 		}
+		req := sandbox.ImportRequest{ProjectID: t.ProjectID, TemplateID: t.ID, BuildID: bl.BuildID, Source: b.Source, Destination: bl.Import.Destination, DockerConfig: dc, Pins: proof}
 		launch, cancel := context.WithTimeout(r.Context(), buildLaunchTimeout)
-		err = h.withSandboxStart(launch, c.es.ID, func(ctx context.Context) error {
-			return c.ss.StartImport(ctx, sandbox.ImportRequest{ProjectID: t.ProjectID, TemplateID: t.ID, BuildID: bl.BuildID, Source: b.Source, Destination: bl.Import.Destination, DockerConfig: dc, Pins: proof})
-		})
+		if paired != nil {
+			err = h.issueImportAuth(launch, paired, &req, inPlace)
+		}
+		if err == nil {
+			err = h.withSandboxStart(launch, c.es.ID, func(ctx context.Context) error {
+				if paired == nil {
+					return c.ss.StartImport(ctx, req)
+				}
+				return h.sbTemplates.DB().WithTx(ctx, func(ctx context.Context) error {
+					if err := h.sbTemplates.DB().LockXact(ctx, "platform-run:"+c.es.OwningInstallation()); err != nil {
+						return err
+					}
+					cur, err := h.esSvc.Get(ctx, c.es.ID)
+					if err != nil {
+						return err
+					}
+					if cur.IsDisabled() || cur.OwningInstallation() != c.es.OwningInstallation() || cur.SandboxConfig().Import.WorkerImage != cfg.Import.WorkerImage || cur.SandboxConfig().Import.RegistryID != cfg.Import.RegistryID {
+						return errManagedImportClosed
+					}
+					current, err := h.svc.GetProjectByID(ctx, t.ProjectID)
+					if err != nil {
+						return err
+					}
+					if err := refuseNewUsage(current); err != nil {
+						return err
+					}
+					fresh := *c
+					fresh.es, fresh.proj = cur, current
+					if _, reason := h.managedImportAdmission(ctx, &fresh); reason != nil {
+						return errManagedImportClosed
+					}
+					return c.ss.StartImport(ctx, req)
+				})
+			})
+		}
 		if err == nil {
 			err = launch.Err()
 		}
 		cancel()
 		if err != nil {
 			h.compensateImportLaunch(r.Context(), store, proof, t, bl)
-			e2bErr(w, 503, "trusted import worker outcome could not be confirmed")
+			if errors.Is(err, errManagedImportClosed) {
+				e2bErr(w, 503, errManagedImportClosed.Error())
+			} else {
+				e2bErr(w, 503, "trusted import worker outcome could not be confirmed")
+			}
 			return
 		}
 	}
@@ -363,10 +433,27 @@ func (h *Handler) workerAdmission(ctx context.Context, c *e2bCaller, excludeBuil
 }
 
 var errImportConflict = errors.New("import alias conflict")
+var errManagedImportClosed = errors.New("Imports are off or not ready for this project. The operator must apply the import setting, and both services must be attached in this location.")
 
 func (h *Handler) syncImport(ctx context.Context, c *e2bCaller, t *sandboxTemplateDoc, b *templateBuild) []string {
 	op := b.Import.Registry
-	if op == nil || op.State == buildPinUnknown || op.State == buildPreparing || op.State == buildPinned {
+	if op != nil && op.State == buildPinFailed && op.SourceHold != nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), buildCompensationTimeout)
+		defer cancel()
+		if h.RevokeRegistryTokens(cleanup, t.ProjectID, b.BuildID) == nil {
+			_ = h.releaseImportSource(cleanup, t, b)
+		}
+		return b.Logs
+	}
+	if op == nil || op.State == buildPinUnknown {
+		return b.Logs
+	}
+	if op.State == buildPreparing || op.State == buildPinned {
+		if op.RegistryID != "" && b.CreatedAt != nil && time.Since(*b.CreatedAt) > sandbox.BuildTimeout+5*time.Minute {
+			if store, err := h.buildPinStore(c.ss.Config()); err == nil && store != nil {
+				h.markImportUnknown(ctx, store, t, b)
+			}
+		}
 		return b.Logs
 	}
 	if op.State != buildPinFinished {
@@ -390,9 +477,21 @@ func (h *Handler) syncImport(ctx context.Context, c *e2bCaller, t *sandboxTempla
 	}
 	if b.Import.Registry.State == buildPinFinished {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		if b.Import.Registry.SourceHold != nil {
+			if err := h.RevokeRegistryTokens(cleanup, t.ProjectID, b.BuildID); err != nil {
+				cancel()
+				return b.Logs
+			}
+			if err := h.releaseImportSource(cleanup, t, b); err != nil {
+				cancel()
+				return b.Logs
+			}
+		}
 		_ = c.ss.DeleteImport(cleanup, b.BuildID)
 		cancel()
-		h.warmTemplate(ctx, c, t, b)
+		if !t.ManagedImport || !c.proj.Deleting() {
+			h.warmTemplate(ctx, c, t, b)
+		}
 	}
 	return b.Logs
 }

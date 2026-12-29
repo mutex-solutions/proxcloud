@@ -23,6 +23,7 @@ const (
 type ImportRequest struct {
 	ProjectID, TemplateID, BuildID, Source, Destination string
 	DockerConfig                                        []byte
+	ManagedPull, ManagedSource, ManagedPush             []byte
 	Pins                                                *registrypins.ImportProof
 	operation, nonce                                    string
 }
@@ -33,7 +34,7 @@ func importPullSecret(project string) string { return "registry-import-pull-" + 
 // Invalid policy yields no pod; StartImport validates and reports the error first.
 func ImportObjects(cfg Config, worker string, req ImportRequest) map[string]any {
 	cfg = cfg.WithDefaults()
-	policy := sandboximport.Policy{TemplateRegistry: cfg.TemplateRegistry, SourceRepositories: cfg.Import.SourceRepositories, AllowAnonymous: cfg.Import.AllowAnonymous}
+	policy := cfg.ImportPolicy()
 	raw, err := policy.JSON()
 	if err != nil {
 		return nil
@@ -42,11 +43,15 @@ func ImportObjects(cfg Config, worker string, req ImportRequest) map[string]any 
 	if err != nil || policy.Destination(req.Source, req.ProjectID, req.Destination) != nil {
 		return nil
 	}
-	volumes := []any{registryTrustVolume, map[string]any{"name": "pull-secret", "secret": map[string]any{"secretName": importPullSecret(req.ProjectID), "items": []any{map[string]any{"key": ".dockerconfigjson", "path": "config.json"}}}}}
+	pullName, sourceName, pushName := importPullSecret(req.ProjectID), baseSecretName(req.BuildID), BuildSecretFor(req.ProjectID)
+	if cfg.Import.Managed {
+		pullName, sourceName, pushName = importAttemptSecret(req.BuildID, "pull"), importAttemptSecret(req.BuildID, "source"), importAttemptSecret(req.BuildID, "push")
+	}
+	volumes := []any{registryTrustVolume, map[string]any{"name": "pull-secret", "secret": map[string]any{"secretName": pullName, "items": []any{map[string]any{"key": ".dockerconfigjson", "path": "config.json"}}}}}
 	ro := func(name, path string) map[string]any { m := mount(name, path); m["readOnly"] = true; return m }
 	mounts := []any{ro("pull-secret", "/pull"), ro("registry-ca", "/registry-ca")}
 	if !managed {
-		for _, v := range []struct{ name, secret, path string }{{"source-secret", baseSecretName(req.BuildID), "/source"}, {"push-secret", BuildSecretFor(req.ProjectID), "/push"}} {
+		for _, v := range []struct{ name, secret, path string }{{"source-secret", sourceName, "/source"}, {"push-secret", pushName, "/push"}} {
 			volumes = append(volumes, map[string]any{"name": v.name, "secret": map[string]any{"secretName": v.secret, "items": []any{map[string]any{"key": ".dockerconfigjson", "path": "config.json"}}}})
 			mounts = append(mounts, ro(v.name, v.path))
 		}
@@ -54,16 +59,24 @@ func ImportObjects(cfg Config, worker string, req ImportRequest) map[string]any 
 	labels := map[string]any{LabelManagedBy: ManagedByValue, LabelService: cfg.Region, LabelProject: req.ProjectID, LabelTemplateID: req.TemplateID, LabelBuild: req.BuildID, LabelImport: "true"}
 	// service identity is stamped by StartImport; region is not an ownership authority.
 	delete(labels, LabelService)
-	return map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]any{"name": buildName(req.BuildID), "namespace": BuildNamespace, "labels": labels, "annotations": map[string]any{AnnotationImportOperation: req.operation, AnnotationImportNonce: req.nonce, AnnotationImportSource: req.Source, AnnotationImportDestination: req.Destination}}, "spec": map[string]any{
+	pod := map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]any{"name": buildName(req.BuildID), "namespace": BuildNamespace, "labels": labels, "annotations": map[string]any{AnnotationImportOperation: req.operation, AnnotationImportNonce: req.nonce, AnnotationImportSource: req.Source, AnnotationImportDestination: req.Destination}}, "spec": map[string]any{
 		"runtimeClassName": cfg.RuntimeClass, "nodeSelector": map[string]any{"kubernetes.io/os": "linux", "kubernetes.io/arch": "amd64"}, "restartPolicy": "Never", "automountServiceAccountToken": false, "enableServiceLinks": false, "activeDeadlineSeconds": int64(BuildTimeout.Seconds()), "terminationGracePeriodSeconds": int64(5),
 		"imagePullSecrets": []any{map[string]any{"name": importPullSecret(req.ProjectID)}},
 		"securityContext":  map[string]any{"runAsNonRoot": true, "runAsUser": int64(65532), "runAsGroup": int64(65532), "seccompProfile": map[string]any{"type": "RuntimeDefault"}},
 		"containers":       []any{map[string]any{"name": "import", "image": worker, "command": []any{"/sandbox-import"}, "args": []any{req.ProjectID, req.Source, req.Destination, raw}, "env": []any{registryTrustEnv}, "volumeMounts": mounts, "resources": map[string]any{"requests": map[string]any{"cpu": "100m", "memory": "128Mi", "ephemeral-storage": "16Mi"}, "limits": map[string]any{"cpu": "1", "memory": "512Mi", "ephemeral-storage": "64Mi"}}, "securityContext": map[string]any{"readOnlyRootFilesystem": true, "allowPrivilegeEscalation": false, "capabilities": map[string]any{"drop": []any{"ALL"}}}}}, "volumes": volumes,
 	}}
+	if cfg.Import.Managed {
+		spec := pod["spec"].(map[string]any)
+		delete(spec, "imagePullSecrets")
+		spec["priorityClassName"] = "proxcloud-build"
+	}
+	return pod
 }
 
+func importAttemptSecret(build, kind string) string { return buildName(build) + "-" + kind }
+
 // ValidateImportPolicy checks the location's settings without looking up the worker.
-func (s *Service) ValidateImportPolicy() error { return s.importPolicy().Validate() }
+func (s *Service) ValidateImportPolicy() error { return s.cfg.ImportPolicy().Validate() }
 
 func (s *Service) ImportWorker(ctx context.Context) (string, error) {
 	if err := s.ValidateImportPolicy(); err != nil {
@@ -76,6 +89,12 @@ func (s *Service) ImportWorker(ctx context.Context) (string, error) {
 	image := strings.TrimSpace(string(sec["image"]))
 	repo, d, ok := strings.Cut(image, "@")
 	host, _, _ := strings.Cut(s.cfg.TemplateRegistry, "/")
+	if s.cfg.Import.Managed {
+		if !ok || !digestReImport(d) || image != s.cfg.Import.WorkerImage {
+			return "", badBuild("the import worker does not match the installed BOM")
+		}
+		return image, ctx.Err()
+	}
 	if !ok || repo != host+"/library/proxcloud-sandbox-import" || !digestReImport(d) {
 		return "", badBuild("digest imports require an operator-owned digest-pinned sandbox-system/sandbox-import-worker image")
 	}
@@ -95,14 +114,18 @@ func (s *Service) StartImport(ctx context.Context, req ImportRequest) error {
 	if err != nil {
 		return err
 	}
-	if err = s.importPolicy().Destination(req.Source, req.ProjectID, req.Destination); err != nil {
+	if err = s.cfg.ImportPolicy().Destination(req.Source, req.ProjectID, req.Destination); err != nil {
 		return badBuild("%s", err)
 	}
 	if !validName(req.TemplateID) || !validName(req.BuildID) {
 		return badBuild("invalid import identity")
 	}
 	host, _, _ := strings.Cut(req.Source, "/")
-	if !managed {
+	if s.cfg.Import.Managed {
+		if len(req.ManagedPull) == 0 || !managed && (len(req.ManagedSource) == 0 || len(req.ManagedPush) == 0) {
+			return badBuild("managed import credentials are unavailable")
+		}
+	} else if !managed {
 		// No omitted credential file may fall back to a platform robot.
 		if len(req.DockerConfig) == 0 {
 			return badBuild("external import requires an explicit source auth document")
@@ -125,37 +148,74 @@ func (s *Service) StartImport(ctx context.Context, req ImportRequest) error {
 			return fmt.Errorf("sandbox: committed import pins required: %w", err)
 		}
 	}
-	if err = s.ensureTenantNamespace(ctx, req.ProjectID); err != nil {
-		return err
-	}
-	if _, err = s.copyProjectPullSecret(ctx, req.ProjectID, BuildNamespace, importPullSecret(req.ProjectID)); err != nil {
-		return err
+	if s.cfg.Import.Managed {
+		if err := s.SetManagedTemplatePull(ctx, req.ProjectID, req.ManagedPull); err != nil {
+			return err
+		}
+	} else {
+		if err = s.ensureTenantNamespace(ctx, req.ProjectID); err != nil {
+			return err
+		}
+		if _, err = s.copyProjectPullSecret(ctx, req.ProjectID, BuildNamespace, importPullSecret(req.ProjectID)); err != nil {
+			return err
+		}
 	}
 	pod := ImportObjects(s.cfg, worker, req)
 	if pod == nil {
 		return badBuild("invalid import worker configuration")
 	}
 	pod["metadata"].(map[string]any)["labels"].(map[string]any)[LabelService] = s.serviceID
-	if err = s.api.ApplyCore(ctx, "pods", pod); err != nil {
+	create := s.api.ApplyCore
+	if s.cfg.Import.Managed {
+		api, ok := s.api.(interface {
+			CreateCore(context.Context, string, map[string]any) error
+		})
+		if !ok {
+			return badBuild("create-only import dispatch is unavailable")
+		}
+		create = api.CreateCore
+	}
+	if err = create(ctx, "pods", pod); err != nil {
 		return fmt.Errorf("sandbox: import dispatch outcome is uncertain: %w", err)
 	}
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	if managed {
+	if managed && !s.cfg.Import.Managed {
 		return nil
 	}
 	live, err := s.api.GetCore(ctx, "pods", BuildNamespace, buildName(req.BuildID))
-	if err != nil || !s.ownsImport(live, req.ProjectID, req.BuildID) || digStr(live, "metadata", "annotations", AnnotationImportOperation) != req.operation || digStr(live, "metadata", "annotations", AnnotationImportNonce) != req.nonce || digStr(live, "metadata", "annotations", AnnotationImportSource) != req.Source || digStr(live, "metadata", "annotations", AnnotationImportDestination) != req.Destination {
+	if err != nil || !s.ownsImport(live, req.ProjectID, req.BuildID) || digStr(live, "metadata", "labels", LabelTemplateID) != req.TemplateID || digStr(live, "metadata", "annotations", AnnotationImportOperation) != req.operation || digStr(live, "metadata", "annotations", AnnotationImportNonce) != req.nonce || digStr(live, "metadata", "annotations", AnnotationImportSource) != req.Source || digStr(live, "metadata", "annotations", AnnotationImportDestination) != req.Destination {
 		return fmt.Errorf("sandbox: import worker identity is unavailable")
 	}
 	uid := digStr(live, "metadata", "uid")
 	if uid == "" {
 		return fmt.Errorf("sandbox: import worker UID is unavailable")
 	}
-	err = s.api.ApplyCore(ctx, "secrets", map[string]any{"apiVersion": "v1", "kind": "Secret", "type": "kubernetes.io/dockerconfigjson", "metadata": map[string]any{"name": baseSecretName(req.BuildID), "namespace": BuildNamespace, "labels": map[string]any{LabelManagedBy: ManagedByValue, LabelService: s.serviceID, LabelProject: req.ProjectID, LabelBuild: req.BuildID}, "ownerReferences": []any{map[string]any{"apiVersion": "v1", "kind": "Pod", "name": buildName(req.BuildID), "uid": uid}}}, "data": map[string]any{".dockerconfigjson": base64.StdEncoding.EncodeToString(req.DockerConfig)}})
-	if err != nil {
-		return fmt.Errorf("sandbox: import source credential outcome is uncertain: %w", err)
+	auths := []struct {
+		name   string
+		config []byte
+	}{{baseSecretName(req.BuildID), req.DockerConfig}}
+	if s.cfg.Import.Managed {
+		auths = []struct {
+			name   string
+			config []byte
+		}{{importAttemptSecret(req.BuildID, "pull"), req.ManagedPull}}
+		if !managed {
+			auths = append(auths, struct {
+				name   string
+				config []byte
+			}{importAttemptSecret(req.BuildID, "source"), req.ManagedSource}, struct {
+				name   string
+				config []byte
+			}{importAttemptSecret(req.BuildID, "push"), req.ManagedPush})
+		}
+	}
+	for _, auth := range auths {
+		err = s.api.ApplyCore(ctx, "secrets", map[string]any{"apiVersion": "v1", "kind": "Secret", "type": "kubernetes.io/dockerconfigjson", "metadata": map[string]any{"name": auth.name, "namespace": BuildNamespace, "labels": map[string]any{LabelManagedBy: ManagedByValue, LabelService: s.serviceID, LabelProject: req.ProjectID, LabelBuild: req.BuildID}, "ownerReferences": []any{map[string]any{"apiVersion": "v1", "kind": "Pod", "name": buildName(req.BuildID), "uid": uid}}}, "data": map[string]any{".dockerconfigjson": base64.StdEncoding.EncodeToString(auth.config)}})
+		if err != nil {
+			return fmt.Errorf("sandbox: import credential outcome is uncertain: %w", err)
+		}
 	}
 	return ctx.Err()
 }

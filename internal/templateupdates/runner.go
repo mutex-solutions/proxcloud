@@ -38,6 +38,24 @@ func (f *jobFence) Checkpoint(ctx context.Context, fn func(context.Context) erro
 	return f.store.Checkpoint(ctx, f.job, fn)
 }
 
+// A newer worker must see the original receipts. Write a failure only if the
+// payload is broken or the wait has expired.
+func (f *jobFence) payloadFailure(parent context.Context, log *slog.Logger, err error) *Permanent {
+	code, delay := f.job.PayloadFailure(err, log)
+	if delay > 0 {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 10*time.Second)
+		defer cancel()
+		if err := f.store.Defer(ctx, f.job, delay, code); err != nil && !errors.Is(err, durablejobs.ErrLeaseLost) {
+			log.Warn("template job deferral failed", "job", f.job.ID)
+		}
+		return nil
+	}
+	if code == durablejobs.PayloadTimeout {
+		return &Permanent{Code: code, Message: "the job still needs a newer worker after 24 hours"}
+	}
+	return &Permanent{Code: code, Message: "the job payload failed validation"}
+}
+
 // ExecutorFactory builds the executor for a payload at run time: the provider's PVE client and a
 // GitHub client from the CURRENT integration token (tokens never enter payloads or receipts).
 type ExecutorFactory func(ctx context.Context, p VMPayload) (*Executor, error)
@@ -155,7 +173,9 @@ func (r *Runner) perform(parent context.Context, j *durablejobs.Job) {
 	fence := &jobFence{store: r.Store, job: j, lost: isLost}
 	p, err := DecodeVMPayload(j.Payload)
 	if err != nil {
-		r.terminal(parent, j, fence, nil, VMPayload{}, &Permanent{Code: "invalid_payload", Message: "the job payload failed validation"})
+		if perm := fence.payloadFailure(parent, r.Log, err); perm != nil {
+			r.terminal(parent, j, fence, nil, VMPayload{}, perm)
+		}
 		return
 	}
 	x, err := r.Build(work, p)

@@ -187,9 +187,10 @@ same address. PostgreSQL 14 has no newer image, so it is not offered there.
 
 Take a backup first and wait until it is complete. The update is refused (`409`, nothing changed) also when:
 
-- ProxCloud cannot look: it connects to port 5432 of the database's load balancer address, so **Allowed CIDRs** must
-  include the address it comes from, and the API needs a route to the load balancer range. The API log has the cause
-  (`the check of the text order failed`), without credentials;
+- ProxCloud cannot connect to port 5432 of the writer's load balancer. The operator should check the route and the
+  portal's source address under **Platform setup → Network → Platform addresses** for this location. Wait for the
+  next services sync and retry. The customer does not need to edit **Allowed CIDRs**. If the connection succeeds
+  but the check fails, the API log has the cause (`the check of the text order failed`), without credentials;
 - a logical database takes no connections (`ALLOW_CONNECTIONS false`);
 - the database is not ready: it is restored, scaled, restarted or upgraded, or an instance is away. This is asked of
   ArgoCD and of the database's `Cluster`, before the look and after it;

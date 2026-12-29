@@ -1,0 +1,65 @@
+# HA preview only. Use three separate hosts and a namespace dedicated to this release.
+# Supply the site's secrets and URLs separately. Helm replaces lists: keep the timeout
+# below if your site also sets api.extraEnv. See README.md before adding API replicas.
+api:
+  replicas: 3
+  extraEnv:
+    - name: PROXCLOUD_DB_PEER_TIMEOUT
+      value: 10s
+  strategy: &rolling
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 0, maxUnavailable: 1}
+  # Allow for a 16-minute drain followed by a 30-minute startup.
+  progressDeadlineSeconds: 3600
+  podDisruptionBudget: {maxUnavailable: 1}
+  affinity:
+    podAntiAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - topologyKey: kubernetes.io/hostname
+          labelSelector:
+            matchLabels: {app.kubernetes.io/component: api}
+
+ui:
+  replicas: 3
+  strategy: *rolling
+  progressDeadlineSeconds: 3600
+  podDisruptionBudget: {maxUnavailable: 1}
+  affinity:
+    podAntiAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - topologyKey: kubernetes.io/hostname
+          labelSelector:
+            matchLabels: {app.kubernetes.io/component: ui}
+
+admin:
+  replicas: 3
+  strategy: *rolling
+  progressDeadlineSeconds: 3600
+  podDisruptionBudget: {maxUnavailable: 1}
+  affinity:
+    podAntiAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - topologyKey: kubernetes.io/hostname
+          labelSelector:
+            matchLabels: {app.kubernetes.io/component: admin}
+
+cnpg:
+  instances: 3
+  synchronous:
+    method: any
+    number: 1
+    dataDurability: required
+    failoverQuorum: true
+  parameters:
+    max_connections: "300"
+  affinity:
+    enablePodAntiAffinity: true
+    podAntiAffinityType: required
+    topologyKey: kubernetes.io/hostname
+  primaryUpdateMethod: switchover
+  # Set the same timeouts on the CloudNativePG operator separately.
+  env:
+    - name: HTTP2_READ_IDLE_TIMEOUT_SECONDS
+      value: "3"
+    - name: HTTP2_PING_TIMEOUT_SECONDS
+      value: "3"

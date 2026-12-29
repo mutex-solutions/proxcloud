@@ -582,14 +582,18 @@ func askRegistry(ctx context.Context, c *http.Client, host string) (ends time.Ti
 // registryVolumeUse is the registry's volume as the front measures it (GET /usage). FreeShare, 0 to 1, is what stops pushes
 // when it is low: of the bytes or of the inodes, whichever has less left.
 type registryVolumeUse struct {
-	SizeBytes int64    `json:"sizeBytes"`
-	FreeBytes int64    `json:"freeBytes"`
-	FreeShare *float64 `json:"freeShare"`
+	Templates  map[string]map[string]int64 `json:"-"`
+	MeasuredAt time.Time                   `json:"-"`
+	SizeBytes  int64                       `json:"sizeBytes"`
+	FreeBytes  int64                       `json:"freeBytes"`
+	FreeShare  *float64                    `json:"freeShare"`
 }
 
 func registryUsed(ctx context.Context, c *http.Client, host string, keys *RegistrySecrets) (registryVolumeUse, error) {
 	var u struct {
-		Volume registryVolumeUse `json:"volume"`
+		Volume     registryVolumeUse           `json:"volume"`
+		Templates  map[string]map[string]int64 `json:"templates"`
+		MeasuredAt time.Time                   `json:"measuredAt"`
 	}
 	key, err := keys.key()
 	if err != nil {
@@ -612,6 +616,7 @@ func registryUsed(ctx context.Context, c *http.Client, host string, keys *Regist
 	if err := json.NewDecoder(io.LimitReader(res.Body, 16<<20)).Decode(&u); res.StatusCode != http.StatusOK || err != nil || u.Volume.SizeBytes <= 0 || u.Volume.FreeShare == nil {
 		return u.Volume, fmt.Errorf("https://%s/usage answers %d without the volume's size", host, res.StatusCode)
 	}
+	u.Volume.Templates, u.Volume.MeasuredAt = u.Templates, u.MeasuredAt
 	return u.Volume, nil
 }
 
@@ -726,6 +731,31 @@ func (p Preflight) registryChecks(ctx context.Context, in *Installation) []Check
 	case err != nil:
 		volume.Status, volume.Message = CheckWarn, "How full the registry's volume is could not be read: "+clip(err.Error())+"."
 	default:
+		if p.RegistryProjectDeleted != nil && len(use.Templates) > 0 {
+			var orphan int64
+			unread := false
+			for project, repos := range use.Templates {
+				deleted, err := p.RegistryProjectDeleted(ctx, project)
+				if err != nil {
+					unread = true
+					break
+				}
+				if deleted {
+					for _, bytes := range repos {
+						if bytes < 0 || bytes > use.SizeBytes-orphan {
+							unread = true
+							break
+						}
+						orphan += bytes
+					}
+				}
+			}
+			if unread {
+				out = append(out, Check{ID: "registry-retained", Status: CheckWarn, Message: "Retained template capacity could not be classified."})
+			} else if orphan > 0 {
+				out = append(out, Check{ID: "registry-retained", Status: CheckWarn, Message: fmt.Sprintf("Deleted projects still occupy %d bytes of template storage (measured %s). Those projects are not billed; no space has been reclaimed.", orphan, use.MeasuredAt.UTC().Format(time.RFC3339))})
+			}
+		}
 		free := float64(use.FreeBytes) / float64(use.SizeBytes)
 		volume.Message = fmt.Sprintf("%.0f %% of the registry's %d GiB are in use.", 100-free*100, st.SizeGiB)
 		if *use.FreeShare < 0.2 {

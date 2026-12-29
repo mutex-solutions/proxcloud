@@ -95,10 +95,15 @@ func (w *Worker) perform(ctx context.Context, j *Job) {
 	}
 	// Do not persist arbitrary handler errors: provider/DB errors could contain
 	// secrets. The queue stores a fixed classification and logs ID/kind only.
-	w.Log.Warn("durable job failed", "id", j.ID, "kind", j.Kind, "attempt", j.Attempts)
 	retry, done := context.WithTimeout(ctx, 5*time.Second)
 	defer done()
-	if e := w.Store.Retry(retry, j, Backoff(j.Attempts), errors.Is(err, ErrPayload)); e != nil && !errors.Is(e, ErrLeaseLost) {
+	if errors.Is(err, ErrNewerPayload) {
+		err = j.RejectPayload(retry, w.Store, w.Log, err)
+	} else {
+		w.Log.Warn("durable job failed", "id", j.ID, "kind", j.Kind, "attempt", j.Attempts)
+		err = w.Store.Retry(retry, j, Backoff(j.Attempts), errors.Is(err, ErrPayload))
+	}
+	if err != nil && !errors.Is(err, ErrLeaseLost) {
 		w.Log.Warn("job retry failed", "id", j.ID)
 	}
 }

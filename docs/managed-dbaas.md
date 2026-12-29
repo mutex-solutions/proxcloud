@@ -15,8 +15,19 @@ No tenant network is involved. The chart's `<id>-lb` LoadBalancer Service gets i
 `metallb.universe.tf/address-pool` on every tenant-facing LB Service: `<id>-lb`, the PostgreSQL
 `<id>-ro-lb`, the OpenSearch `<id>-dash-lb`, and the Strimzi bootstrap + per-broker Services of
 Kafka). The pool is a routable services subnet that tenants reach over their normal egress.
-The only network filter in front of a database is the client's `allowedCidrs`, rendered as
-`loadBalancerSourceRanges`. Leave the pool empty and MetalLB picks from any auto-assign pool.
+Leave the pool empty and MetalLB picks from any auto-assign pool.
+
+When a customer restricts **Allowed CIDRs**, the load balancer allows those networks **and** the location's
+[Platform addresses](configuration.md#cloud-providers) for maintenance. For example, with `192.0.2.10/32` for the
+application and `192.0.2.20/32` for the portal, both can reach the port. Both still need credentials. The same filter
+covers read endpoints, OpenSearch Dashboards and Kafka listeners. An empty customer list stays open to all sources.
+
+The Application stores the customer list in `network.clientAllowedCidrs` and the effective list in `network.allowedCidrs`,
+which the chart uses for `loadBalancerSourceRanges`. Without the first key, all existing entries belong to the customer.
+Create, restore into a new database and **SET_ALLOWED_CIDRS** use the destination location's current addresses. The regular
+sync updates existing databases without changing their chart or restarting pods. It waits out a running sync or an earlier
+change. Removal and switch-off take effect at the next eligible sync; an address the customer also allowed stays allowed.
+Do not run older API writers alongside this release: they read the combined list as the customer's.
 
 **What `allowedCidrs` can and cannot isolate.** The filter sees the source address a connection
 arrives with at the load balancer, which is the tenant's own address only when nothing translates

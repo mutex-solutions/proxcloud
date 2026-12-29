@@ -25,7 +25,11 @@ func (p *RegistryProvider) Type() string { return cloud.TypeRegistry }
 func (p *RegistryProvider) GetBillingInformation(_ context.Context, bc billingapi.BillingContext, cr *cloud.CloudResource) ([]*billingapi.BillingResource, error) {
 	sizes := registrySizes(cr.Data["sizes"])
 	if len(sizes) == 0 {
-		sizes = []registrySize{{gb: sizeGB(cr.Data["usedBytes"])}}
+		bytes, ok := cr.Data["billableBytes"]
+		if !ok {
+			bytes = cr.Data["usedBytes"]
+		}
+		sizes = []registrySize{{gb: sizeGB(bytes)}}
 	}
 	var size float64
 	var past []billingapi.PastValues

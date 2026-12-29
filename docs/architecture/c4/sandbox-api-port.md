@@ -55,6 +55,21 @@ image is built or copied. External copy uses an operator-approved exact reposito
 and caller-owned source credentials, writing a unique current-project destination
 build tag before verifying the resulting digest with runtime pull credentials.
 
+### Managed platform opt-in
+
+```text
+Operator enables imports → platform Apply tests the pinned worker and registry from one gVisor pod
+  → Apply binds the providers → Check and the console confirm the pair and that the registry is enabled
+Project with both providers attached → API checks binding and registry-read access
+  → holds ordinary source digest against lifecycle deletion → dispatches the pinned worker
+  → worker uses separate source, write and verification credentials → settlement releases the hold
+```
+
+A copy may only read an ordinary digest from the project's own paired registry.
+An in-place verification uses only the project pull identity. Disabling imports
+closes new requests without removing the binding used for existing template pulls.
+Without a run-published binding, installer-style imports and builds remain unchanged.
+
 ## Concurrent mutation and safe representations
 
 New template reservations, imports and alias edits share the project name lock.

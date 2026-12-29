@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
 // Service wraps a Client with the per-provider identity (serviceID) and the
@@ -23,6 +25,8 @@ type Service struct {
 	// BackupRestoreProof is the last verified legacy restore on this server row, not a provider-wide value.
 	BackupRestoreProof     string
 	SaveBackupRestoreProof func(context.Context, string) error
+	// WorkLocks coordinates worker firewall changes across API replicas.
+	WorkLocks *pgdoc.DB
 	// HolderLock serialises holder use per project across API replicas (ShedLock.Wait). Nil = no lock: tools and tests.
 	HolderLock func(ctx context.Context, name string, atMostFor, wait time.Duration) (release func(), acquired bool, err error)
 	// HolderOperations is mandatory in cmd/api; nil retains standalone tool compatibility.
@@ -239,9 +243,10 @@ func SpreadGroupSlug(name string) string {
 	return s
 }
 
-func FlavorTag(slug string) string  { return tagFlavorPref + slug }
-func ImageTag(slug string) string   { return tagImagePref + slug }
-func ProfileTag(slug string) string { return tagProfilePref + slug }
+func FlavorOfTags(tags string) string { return TagValue(tags, tagFlavorPref) }
+func FlavorTag(slug string) string    { return tagFlavorPref + slug }
+func ImageTag(slug string) string     { return tagImagePref + slug }
+func ProfileTag(slug string) string   { return tagProfilePref + slug }
 
 // CreatedTag is a VM's identity stamp (pc-c-<unix>), written by the portal at create. Together with
 // the vmid it tells two VMs apart: PVE hands out the lowest free vmid again, and without the stamp a
@@ -303,7 +308,7 @@ func MapVMStatus(status, lock string) string {
 // (root_disk_gb → 0 in the instance billing resource), so disk pricing follows the
 // storage profile instead of the flavor.
 func ServerData(r ClusterResource, addresses map[string]any, gpuSpecs map[string]any) map[string]any {
-	flavorSlug := TagValue(r.Tags, tagFlavorPref)
+	flavorSlug := FlavorOfTags(r.Tags)
 	imageSlug := TagValue(r.Tags, tagImagePref)
 	if addresses == nil {
 		addresses = map[string]any{}

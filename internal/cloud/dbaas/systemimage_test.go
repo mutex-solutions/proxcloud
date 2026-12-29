@@ -216,11 +216,12 @@ func TestUpdateSystemImageRefuses(t *testing.T) {
 		change func(*Service, *fakeAPI, map[string]any, DatabaseSpec)
 		want   string // "" = taken
 	}{
-		"clean":         {func(*Service, *fakeAPI, map[string]any, DatabaseSpec) {}, ""},
-		"found":         {check([]string{"index public.i (collation en-x-icu) in app"}, nil), "index public.i (collation en-x-icu) in app. Drop"},
-		"found many":    {check(many, nil), "; and more"},
-		"no look":       {check(nil, errors.New("connection refused")), "could not look into this database"},
-		"another major": {check(nil, errOtherMajor), "not applied yet"},
+		"clean":              {func(*Service, *fakeAPI, map[string]any, DatabaseSpec) {}, ""},
+		"found":              {check([]string{"index public.i (collation en-x-icu) in app"}, nil), "index public.i (collation en-x-icu) in app. Drop"},
+		"found many":         {check(many, nil), "; and more"},
+		"no look":            {check(nil, errors.New("query failed")), "could not look into this database"},
+		"connection timeout": {check(nil, errConnectTimeout), unreachableDatabase},
+		"another major":      {check(nil, errOtherMajor), "not applied yet"},
 		"no CA": {func(_ *Service, api *fakeAPI, _ map[string]any, spec DatabaseSpec) {
 			delete(api.secretData, key(NamespaceFor(spec.ProjectID), spec.ID+"-ca"))
 		}, "could not look into"},

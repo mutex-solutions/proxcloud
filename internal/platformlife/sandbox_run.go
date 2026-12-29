@@ -143,7 +143,7 @@ func (x *acq) sandboxAccess(ctx context.Context, seed *kamajik8s.Client) error {
 	next := SandboxStatus{Placement: want, NodeRange: sb.NodeRange, ProxyAddress: sb.ProxyAddress, Count: sb.ceiling(), Nodes: slices.Clone(sb.Nodes)}
 	if built != nil {
 		next.Autoscale, next.Autoscaler = built.Autoscale, built.Autoscaler
-		next.ChartVersion, next.Certificate, next.BuiltAt, next.Functions = built.ChartVersion, built.Certificate, built.BuiltAt, built.Functions
+		next.ChartVersion, next.Certificate, next.BuiltAt, next.Functions, next.Imports = built.ChartVersion, built.Certificate, built.BuiltAt, built.Functions, built.Imports
 	}
 	if want == SandboxSeparate {
 		next.SystemCount, next.SystemNodes = sb.System.ceiling(), slices.Clone(sb.System.Nodes)
@@ -158,6 +158,9 @@ func (x *acq) sandboxAccess(ctx context.Context, seed *kamajik8s.Client) error {
 		if err := x.save(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Sandbox = &next }); err != nil {
 			return err
 		}
+	}
+	if err := x.prepareSandboxImports(ctx); err != nil {
+		return err
 	}
 	// The provider's sandbox network and pool before any sandbox machine exists, and with them the isolation rules of
 	// the range, written here and read back (sandboxIsolation): no machine is made behind rules that are not there,

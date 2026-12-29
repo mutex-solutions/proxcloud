@@ -5,6 +5,7 @@ package project
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
@@ -145,7 +147,12 @@ func TestImportPortConcurrentAliasesTerminalBindingAndUnknownHold(t *testing.T) 
 	}
 	source := "registry.example.org/t/" + project + "/" + strings.Repeat("c", 20) + "@sha256:" + strings.Repeat("d", 64)
 	api := &portImportAPI{pods: map[string]map[string]any{}}
-	caller := &e2bCaller{proj: &Project{ID: project, Status: StatusEnabled}, es: &externalservice.ExternalService{ID: "svc"}, ss: sandbox.NewWithAPI(api, sandbox.Config{TemplateRegistry: "registry.example.org/t"}, "svc")}
+	// An installation that never opted in still uses its separately configured registry.
+	es := &externalservice.ExternalService{ID: "svc", Config: map[string]any{
+		"provider": "sandbox", "platformInstallationId": "installation",
+		"sandbox": map[string]any{"mode": "separate", "templateRegistry": "registry.example.org/t"},
+	}}
+	caller := &e2bCaller{proj: &Project{ID: project, Status: StatusEnabled}, es: es, ss: sandbox.NewWithAPI(api, es.SandboxConfig(), es.ID)}
 	request := func(name, source string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", "/templates/import", strings.NewReader(fmt.Sprintf(`{"name":%q,"source":%q}`, name, source)))
 		r = r.WithContext(context.WithValue(ctx, e2bCtxKey{}, caller))
@@ -333,4 +340,146 @@ func TestImportPortConcurrentAliasesTerminalBindingAndUnknownHold(t *testing.T) 
 	if unknown.Builds[0].Import.Registry.State != buildPinUnknown {
 		t.Fatal("deadline cleared UNKNOWN")
 	}
+}
+
+func (a *portImportAPI) GetNamespace(context.Context, string) (map[string]any, error) {
+	return nil, nil
+}
+func (a *portImportAPI) ApplyCR(context.Context, string, string, string, map[string]any) error {
+	return nil
+}
+func (a *portImportAPI) CreateCore(ctx context.Context, resource string, obj map[string]any) error {
+	return a.ApplyCore(ctx, resource, obj)
+}
+
+func TestManagedImportSettlesDuringProjectDeletion(t *testing.T) {
+	h, ctx, _ := consoleSessionFixture(t)
+	db := h.sbTemplates.DB()
+	if err := registrypins.EnsureSchema(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	h.sbBuildPinsDB, h.regTokens = db, db.C("registry_tokens")
+	api := &portImportAPI{pods: map[string]map[string]any{}}
+	worker, _ := api.GetSecretData(ctx, sandbox.PrepullNamespace, "sandbox-import-worker")
+	cfg := sandbox.Config{Shared: true, TemplateRegistry: "registry.example.org/t", Import: sandbox.ImportConfig{Managed: true, RegistryID: "registry", WorkerImage: string(worker["image"])}}
+	ss := sandbox.NewWithAPI(api, cfg, "svc")
+	h.sandboxFor = func(*externalservice.ExternalService) (*sandbox.Service, error) { return ss, nil }
+	p := &Project{ID: strings.Repeat("b", 24), Status: StatusEnabled, Services: []any{map[string]any{"serviceId": ss.ServiceID()}}}
+	if err := db.C("project").Upsert(ctx, p.ID, p); err != nil {
+		t.Fatal(err)
+	}
+	digest := "sha256:" + strings.Repeat("d", 64)
+	dest := cfg.TemplateRegistry + "/" + p.ID + "/" + strings.Repeat("c", 20)
+	source := dest + "@" + digest
+	op := registrypins.Operation{ID: uuid.NewString(), ProjectID: p.ID, Owner: "import:template:build", Generation: uuid.NewString()}
+	imp := &templateImport{Source: source, Destination: dest, Registry: &importRegistryOperation{Operation: op, State: buildPreparing, RegistryID: cfg.Import.RegistryID}}
+	doc := &sandboxTemplateDoc{ID: newTemplateID(), ServiceID: ss.ServiceID(), ProjectID: p.ID, ManagedImport: true, Builds: []templateBuild{{BuildID: uuid.NewString(), Import: imp}}}
+	if err := h.sbTemplates.Upsert(ctx, doc.ID, doc); err != nil {
+		t.Fatal(err)
+	}
+	store, proof, err := h.acquireImportDispatch(ctx, &e2bCaller{ss: ss}, doc, &doc.Builds[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ss.StartImport(ctx, sandbox.ImportRequest{ProjectID: p.ID, TemplateID: doc.ID, BuildID: doc.Builds[0].BuildID, Source: source, Destination: dest, ManagedPull: []byte(`{"auths":{}}`), Pins: proof}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.C("project").SetByID(ctx, p.ID, pgdoc.M{"status": StatusDeleteInProgress}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.templateService(ctx, doc); !errors.Is(err, ErrProjectDeleting) {
+		t.Fatalf("new work was not refused: %v", err)
+	}
+	if _, err := store.AuthorizeImportDispatch(ctx, op, source, dest); !errors.Is(err, registrypins.ErrScope) {
+		t.Fatalf("deleting project passed the dispatch gate: %v", err)
+	}
+	if err := h.TeardownProject(ctx, p.ID); err == nil || !strings.Contains(err.Error(), "unsettled") || api.deletes != 0 {
+		t.Fatalf("teardown did not wait for the running import: %v", err)
+	}
+	api.result = &sandboximport.Result{Source: source, Image: source, SourceDigest: digest, DestinationDigest: digest, ConfigDigest: digest, Platform: "linux/amd64"}
+	state, err := ss.ImportPodState(ctx, p.ID, doc.Builds[0].BuildID)
+	if err != nil || state == nil {
+		t.Fatalf("missing terminal pod: %v", err)
+	}
+	if err := store.RecordImportPod(ctx, op, state.Pod); !errors.Is(err, registrypins.ErrScope) {
+		t.Fatalf("legacy imports gained a deletion exception: %v", err)
+	}
+	if err := h.TeardownProject(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := h.svc.GetProjectByID(ctx, p.ID); err != nil || got.Status != StatusDeleted || api.starts != 1 || api.deletes != 1 {
+		t.Fatalf("settled project: %+v, %v; starts=%d deletes=%d", got, err, api.starts, api.deletes)
+	}
+}
+
+func TestManagedImportAdmissionDoesNotControlColdPulls(t *testing.T) {
+	ctx := t.Context()
+	pgc, err := tcpostgres.Run(ctx, "postgres:17-alpine", tcpostgres.WithDatabase("import_scope"), tcpostgres.WithUsername("u"), tcpostgres.WithPassword("p"), tcpostgres.BasicWaitStrategies())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = testcontainers.TerminateContainer(pgc) })
+	dsn, err := pgc.ConnectionString(ctx, "sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := pgdoc.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close(context.Background()) })
+	save := func(table, id string, doc any) {
+		t.Helper()
+		if err := db.C(table).Upsert(ctx, id, doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := &Handler{regTokens: db.C("registry_tokens"), esSvc: externalservice.NewService(externalservice.NewRepo(db), nil)}
+	const host = "registry.example.org"
+	worker := "ghcr.io/example/proxcloud-sandbox-import@sha256:" + strings.Repeat("a", 64)
+	registryCfg := map[string]any{"host": host, "templateSandboxId": "sandbox"}
+	es := &externalservice.ExternalService{ID: "registry", Status: "PUBLIC", Config: map[string]any{"provider": "registry", "platformInstallationId": "installation", "registry": registryCfg}}
+	save("externalService", es.ID, es)
+	settings := map[string]any{"mode": "shared", "envd": true, "domain": "sandbox.example.org", "templateRegistry": host + "/t", "templateRegistryId": es.ID, "importWorkerImage": worker}
+	sb := &externalservice.ExternalService{ID: "sandbox", Status: "PUBLIC", Config: map[string]any{"provider": "sandbox", "platformInstallationId": "installation", "sandbox": settings}}
+	cfg := sb.SandboxConfig()
+	p := &Project{ID: "project", Status: StatusEnabled, Services: []any{map[string]any{"serviceId": sb.ID, "region": "here"}, map[string]any{"serviceId": es.ID, "region": "here"}}}
+	set := func(enabled, ready bool, ref string) {
+		save("platformInstallation", "installation", pgdoc.M{
+			"spec":   pgdoc.M{"sandbox": pgdoc.M{"templates": pgdoc.M{"imports": pgdoc.M{"enabled": enabled}}}},
+			"status": pgdoc.M{"providers": pgdoc.M{"registry": es.ID, "sandbox": sb.ID}, "sandbox": pgdoc.M{"imports": pgdoc.M{"worker": ref, "ready": ready}}},
+		})
+	}
+	assert := func(admit, want bool) {
+		t.Helper()
+		if _, err := h.managedTemplateRegistry(ctx, p, sb, cfg, admit); (err == nil) != want {
+			t.Fatalf("admit=%t, want allowed=%t: %v", admit, want, err)
+		}
+	}
+	set(true, true, worker)
+	assert(true, true)
+	sb.Config["notOffered"] = []string{"sandbox"}
+	assert(true, false)
+	assert(false, true)
+	delete(sb.Config, "notOffered")
+	settings["envd"] = false
+	assert(true, false)
+	assert(false, true)
+	settings["envd"] = true
+	es.Status = "DISABLED"
+	save("externalService", es.ID, es)
+	assert(true, false)
+	assert(false, true)
+	es.Status = "PUBLIC"
+	save("externalService", es.ID, es)
+	set(true, true, worker+"-mismatch")
+	assert(true, false)
+	set(true, false, worker)
+	assert(true, false)
+	set(false, true, worker)
+	assert(true, false)
+	assert(false, true)
+	registryCfg["templateSandboxId"] = "other-sandbox"
+	save("externalService", es.ID, es)
+	assert(false, false)
 }

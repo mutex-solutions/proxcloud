@@ -73,7 +73,9 @@ function Usage({ registry }: { registry: Registry }) {
           ? "Quota reached: a push is refused until there is space. Delete images; the space of broken uploads comes back by itself within about an hour. The quota does not stop pulls."
           : `${fmtBytes(quotaBytes - usedBytes)} remaining`}
         {` · counted ${timeAgo(measuredAt)}`}
+        {registry.usageStale ? " · measurement is stale" : ""}
       </p>
+      {!!registry.templateBytes && <p className="text-muted-foreground">Sandbox templates: {fmtBytes(registry.templateBytes)}. {!!registry.retainedTemplateBytes && <>{fmtBytes(registry.retainedTemplateBytes)} retained after deletion (counts toward quota, not billed).</>}</p>}
     </div>
   )
 }
@@ -98,13 +100,14 @@ function TagList({ pid, target, repository, onDelete }: { pid: string; target: R
       )}
       <ul aria-label="Tags" className="divide-y">
         {tags.data.map((tag) => {
-          const kept = keptByPlatform(repository, tag.name)
+          const kept = keptByPlatform(repository, tag.name) || !!tag.importHolds?.length
           const functions = tag.usedBy?.length ? `for function ${tag.usedBy.join(", ")}` : ""
           return (
             <li key={tag.name} className="py-3 first:pt-0 last:pb-0">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <h3 className="font-medium wrap-anywhere">{tag.name}</h3>
+                  {!!tag.importHolds?.length && <p className="text-xs text-muted-foreground">Held by sandbox import {tag.importHolds.join(", ")}</p>}
                   {(kept || functions) && (
                     <p className="text-xs text-muted-foreground">{kept ? `Kept by the platform ${functions}` : `Needed ${functions}`}</p>
                   )}

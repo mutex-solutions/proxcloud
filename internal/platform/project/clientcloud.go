@@ -213,6 +213,11 @@ func (h *Handler) projectServices(w http.ResponseWriter, r *http.Request) {
 				dto["location"] = at
 			}
 		}
+		if es.IsDbaas() {
+			if cidrs, err := h.esSvc.PlatformCIDRs(r.Context(), es); err == nil {
+				dto["platform_access"] = dbaas.PlatformAccess(cidrs)
+			}
+		}
 		if es.IsKamaji() {
 			dto["kubernetesBlockVolumes"] = h.projectBlockVolumes(r.Context(), p, es)
 			dto["kubernetesHA"] = h.kamajiHA(r.Context(), es)

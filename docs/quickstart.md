@@ -322,7 +322,8 @@ install can build them (off by default, not verified on a lab), see [managed-ser
    Before publication the builder sanitizes the guest, verifies the exact temporary seed is detached/deleted and
    removes the build NIC. Detailed logs/seed files are private (directory `0700`, files `0600`); cancellation or
    host loss can bypass cleanup and requires owner-checked recovery. Static mode refuses old same-name templates
-   without in-guest cleanup proof. Do not enable a competing DHCP server to work around a failed build. If you
+   without in-guest cleanup proof; `K8S_REBUILD=true` (the input **rebuild** of the workflow) renames the old one and
+   builds the version again. Do not enable a competing DHCP server to work around a failed build. If you
    intentionally choose `dhcp`, see its distinct network/HTTP requirements in
    [images/README.md](../images/README.md#dhcp-mode-explicit-legacy-option).
 

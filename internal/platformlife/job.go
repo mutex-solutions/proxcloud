@@ -5,7 +5,6 @@ package platformlife
 // load and fenced write the runner uses.
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -46,9 +45,10 @@ var (
 // DecodePayload decodes a job payload; an unknown field or a missing id is refused.
 func DecodePayload(raw []byte) (Payload, error) {
 	var p Payload
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&p); err != nil || p.Version != 1 || p.RunID == "" || p.InstallationID == "" {
+	if err := durablejobs.DecodePayload(raw, &p, 1); err != nil {
+		return Payload{}, err
+	}
+	if p.Version != 1 || p.RunID == "" || p.InstallationID == "" {
 		return Payload{}, errInvalidInput
 	}
 	return p, nil

@@ -308,6 +308,28 @@ func TestImportPostgresCopyPinSetAndExactTerminalEvidence(t *testing.T) {
 	}
 }
 
+// A project that goes away between the permission and the worker's start: the unused permission and its hold can go,
+// or the deletion would wait for a worker that never ran.
+func TestImportPostgresCancelWhileProjectIsDeleted(t *testing.T) {
+	ctx := context.Background()
+	db, a, b := importPGFixture(t)
+	op := importPGOperation()
+	ps := importPGPins(t, a, op, importTestSource)
+	p := importPGAuthorize(t, a, op, importTestSource, importTestRepo)
+	if _, err := db.Pool.Exec(ctx, `UPDATE project SET doc = doc || '{"status":"DELETE_IN_PROGRESS"}' WHERE id=$1`, op.ProjectID); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.CancelUnusedImportDispatch(ctx, p, op); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ReleaseKnownNoEffect(ctx, ps[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.AuthorizeImportDispatch(ctx, importPGOperation(), importTestSource, importTestRepo); err == nil {
+		t.Fatal("a deleting project was allowed a new import")
+	}
+}
+
 func TestImportPostgresCancelCopiesRacesAndUnknownHold(t *testing.T) {
 	ctx := context.Background()
 	db, a, b := importPGFixture(t)

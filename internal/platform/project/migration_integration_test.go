@@ -777,6 +777,14 @@ func TestMigrationJob(t *testing.T) {
 			t.Fatal(held, err)
 		}
 	})
+	const expireNewerPayload = `UPDATE durable_job SET payload='{"version":2}', created_at=clock_timestamp()-interval '24 hours' WHERE id=$1`
+	t.Run("operator can cancel after newer payload timeout", func(t *testing.T) {
+		start(t, req)
+		sql(t, expireNewerPayload, m.JobID)
+		advance(t, "attention")
+		action(t, false)
+		advance(t, "cancelled")
+	})
 	t.Run("file imports only and bounded virtual size", func(t *testing.T) {
 		start(t, req)
 		f.storeType = "esxi"
@@ -2384,7 +2392,7 @@ func TestMigrationJob(t *testing.T) {
 			bills(t, 0)
 		})
 	}
-	for _, scenario := range []string{"default start", "stopped", "dirty", "huge disk", "short upload", "timeout", "internal link", "mixed sources", "slow link", "refused move", "refused start", "failed start", "compute disabled", "delayed start", "lost copy reply", "disk quota"} {
+	for _, scenario := range []string{"default start", "stopped", "dirty", "huge disk", "short upload", "timeout", "newer payload timeout", "internal link", "mixed sources", "slow link", "refused move", "refused start", "failed start", "compute disabled", "delayed start", "lost copy reply", "disk quota"} {
 		t.Run("customer files "+scenario, func(t *testing.T) {
 			sql(t, `TRUNCATE "pvePublicIp", "pveMigration",durable_job,stop_after; DELETE FROM "cloudResource" WHERE doc->>'type'!='NETWORK'`)
 			h = newHandler(t)
@@ -2534,6 +2542,11 @@ func TestMigrationJob(t *testing.T) {
 				f.fault = "cancel upload"
 			}
 			switch scenario {
+			case "newer payload timeout":
+				if err := upload("p", 0, "disk"); err != nil {
+					t.Fatal(err)
+				}
+				sql(t, expireNewerPayload, m.JobID)
 			case "timeout":
 				name := strings.TrimPrefix(m.Disks[0].Source, "files:import/")
 				f.uploads[name] = true
@@ -2676,6 +2689,11 @@ func TestMigrationJob(t *testing.T) {
 				}
 				if scenario == "dirty" && !strings.Contains(m.Reason, "dirty") {
 					t.Fatal(m.Reason)
+				}
+				if scenario == "newer payload timeout" {
+					if j, err := jobs.Get(ctx, m.JobID); err != nil || j.State != "dead" || j.LastError != durablejobs.PayloadTimeout {
+						t.Fatal(j, err)
+					}
 				}
 				if scenario == "timeout" && m.Reason != errFileTimeout.Error() {
 					t.Fatal(m.Reason)

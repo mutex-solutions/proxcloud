@@ -363,7 +363,13 @@ func (x *acq) registerRegistry(ctx context.Context) error {
 // itself. Meanwhile the release gate takes a machine with the rules it had (pve.CheckSandboxFence), so functions and
 // sandboxes start all the while.
 func (x *acq) registrySandboxes(ctx context.Context) (opened bool, err error) {
-	if x.in.Status.Registry.Sandboxes || x.in.Spec.functions() == nil || x.r.FenceSandbox == nil {
+	if !x.in.Spec.SandboxImports() && (x.in.importStatus() == nil || x.in.Spec.sandboxMode() == "") && (x.in.Status.Registry.Sandboxes || x.in.Spec.functions() == nil) {
+		return false, nil
+	}
+	if x.r.FenceSandbox == nil {
+		if x.in.Spec.SandboxImports() {
+			return false, waiting(CodeSandboxAccessFailed, "Template imports require the sandbox machine firewall check.")
+		}
 		return false, nil
 	}
 	if s := x.run.Stages[x.si]; s.StartedAt != nil && s.Deadline != nil {
@@ -377,6 +383,9 @@ func (x *acq) registrySandboxes(ctx context.Context) (opened bool, err error) {
 		return false, err
 	}
 	if err := x.r.FenceSandbox(ctx, x.in.ServiceID); err != nil {
+		if x.in.importStatus() != nil {
+			return false, waiting(CodeSandboxAccessFailed, "The firewall of the sandbox machines does not open the registry everywhere yet, so new template imports cannot open: %s. Existing sandbox and function settings are unchanged.", clip(err.Error()))
+		}
 		return false, waiting(CodeSandboxAccessFailed, "The firewall of the sandbox machines does not open the registry everywhere yet, so functions cannot run its images: %s. Functions and sandboxes start as before.", clip(err.Error()))
 	}
 	return true, x.record(ctx, func(_ *Run, in *Installation, _ *Secrets) { in.Status.Registry.Sandboxes = true })
@@ -385,7 +394,7 @@ func (x *acq) registrySandboxes(ctx context.Context) (opened bool, err error) {
 // registryOpening is the address the firewall of the sandbox machines opens for the registry, "" for none.
 func (in *Installation) registryOpening() string {
 	st := in.Status.Registry
-	if !st.registered() || !st.Sandboxes && in.Spec.functions() == nil {
+	if !st.registered() || !st.Sandboxes && in.Spec.functions() == nil && in.importStatus() == nil {
 		return ""
 	}
 	return st.Address

@@ -96,7 +96,8 @@ type SandboxSpec struct {
 	System *SandboxMachines `json:"system,omitempty"`
 	// Functions is the function side of the sandboxes (sandbox_functions.go): nil or not enabled builds none of it.
 	// A PUT for an installed platform whose block names none keeps the stored one (KeepSandbox).
-	Functions *SandboxFunctions `json:"functions,omitempty"`
+	Functions *SandboxFunctions    `json:"functions,omitempty"`
+	Templates *SandboxTemplateSpec `json:"templates,omitempty"`
 }
 
 // SandboxTLS says where sandbox-proxy's wildcard certificate comes from: selfsigned (the run makes one; also what an
@@ -133,7 +134,8 @@ type SandboxStatus struct {
 	// BuiltAt: every sandbox machine ran once. Until then an upgrade run lets new machine templates of the group through.
 	BuiltAt *time.Time `json:"builtAt,omitempty"`
 	// Functions is what a run built of spec.sandbox.functions (sandbox_functions.go); nil = nothing.
-	Functions *FunctionsStatus `json:"functions,omitempty"`
+	Functions *FunctionsStatus     `json:"functions,omitempty"`
+	Imports   *SandboxImportStatus `json:"imports,omitempty"`
 }
 
 var domainRE = regexp.MustCompile(`^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\.)+[a-z]([-a-z0-9]{0,61}[a-z0-9])?$`)
@@ -356,7 +358,7 @@ func (in *Installation) sandboxSiteProblems(site Site) []string {
 // SandboxProblems is why the installation's BOM, or this release, cannot build spec.sandbox, or nil. The record alone cannot say it, so
 // Validate does not: the save and the Check's spec row both ask here, as for ControlPlaneCountProblems.
 func (in *Installation) SandboxProblems() []string {
-	if in.Spec.sandboxMode() == "" {
+	if in.Spec.sandboxMode() == "" && !in.Spec.SandboxImports() {
 		return nil
 	}
 	bom := (*BOM)(nil)
@@ -371,6 +373,9 @@ func (in *Installation) SandboxProblems() []string {
 			return nil
 		}
 		bom = cur.BOM
+	}
+	if why := in.sandboxImportProblem(bom); why != "" {
+		return []string{why}
 	}
 	if bom.Feature(FeatureSandbox) == nil {
 		// A platform that an earlier release installed, under a build that offers sandboxes: the upgrade comes first.
@@ -420,6 +425,26 @@ func KeepSandbox(old, next *Spec) {
 	}
 	if next.Sandbox.Functions == nil && old.Sandbox != nil && next.sandboxMode() != "" {
 		next.Sandbox.Functions = old.Sandbox.Functions
+	}
+	KeepSandboxTemplateSwitches(old, next)
+}
+
+// Also preserve the import switch in draft saves, without changing how drafts
+// handle omitted sandbox settings that never had a template switch.
+func KeepSandboxTemplateSwitches(old, next *Spec) {
+	if old.Sandbox == nil || old.Sandbox.Templates == nil {
+		return
+	}
+	if next.Sandbox == nil {
+		next.Sandbox = old.Sandbox
+		return
+	}
+	if next.sandboxMode() == "" {
+		return
+	}
+	t := next.Sandbox.Templates
+	if t == nil || t.Imports == nil || t.Imports.Enabled == nil {
+		next.Sandbox.Templates = old.Sandbox.Templates
 	}
 }
 
@@ -638,6 +663,7 @@ type RenderSandbox struct {
 	// Registry is the address of the platform's registry that the machines' firewall opens, "" for none
 	// (Installation.registryOpening).
 	Registry string
+	Imports  *SandboxImportStatus
 }
 
 func anyList(in []string) []any {
@@ -679,6 +705,9 @@ func sandboxChartValues(in RenderInput) map[string]any {
 		"proxy":     map[string]any{"address": in.Sandbox.ProxyAddress, "domain": in.Sandbox.Domain},
 		"guardrail": map[string]any{"extraDeny": []any{in.Sandbox.PlatformPrefix}},
 		"prepull":   sandboxPrepullRefs(),
+	}
+	if st := in.Sandbox.Imports; st != nil {
+		v["builds"] = map[string]any{"enabled": true, "registryAddress": st.Address, "importWorkerImage": st.Worker}
 	}
 	if f := in.Sandbox.Functions; f != nil && f.TokenVersion != "" {
 		v["functions"] = map[string]any{"enabled": true, "wakeURL": f.WakeURL, "portalCA": f.PortalCA, "wakeTokenVersion": f.TokenVersion}

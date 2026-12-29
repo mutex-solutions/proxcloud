@@ -81,7 +81,10 @@ func (r *ServerPowerRunner) RunOnce(ctx context.Context) (did bool, err error) {
 		return false, err
 	}
 	var p serverPowerPayload
-	if json.Unmarshal(j.Payload, &p) != nil || p.ServiceID == "" || p.ProjectID == "" || p.RowID == "" || p.ExternalID == "" || p.UPID == "" {
+	if err := durablejobs.DecodePayload(j.Payload, &p, 0); err != nil {
+		return true, j.RejectPayload(ctx, r.Jobs, r.Log, err)
+	}
+	if p.ServiceID == "" || p.ProjectID == "" || p.RowID == "" || p.ExternalID == "" || p.UPID == "" {
 		return true, r.Jobs.Fail(ctx, j, 0, true, "invalid_payload")
 	}
 	h := r.Handler

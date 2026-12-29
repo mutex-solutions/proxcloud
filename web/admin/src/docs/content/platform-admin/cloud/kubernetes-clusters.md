@@ -116,7 +116,7 @@ Things to know:
 
 ## Node groups with GPUs
 
-From v0.19.0 a customer can pick a flavor with an NVIDIA GPU for a node group. Nobody can until you set cards apart for it. It has not run with a card yet. You need, in this order:
+From v0.19.0 a customer can pick a flavor with an NVIDIA GPU for a node group. Nobody can until you set cards apart for it. A node group with one card ran on a test site; more cards, scaling and a cluster upgrade have not been tried with a card. You need, in this order:
 
 1. The Proxmox provider for Cluster API (CAPMOX) at `v0.9.2-pc.5` or later on the services cluster. An older build ignores the cards, and the nodes come without them, so ProxCloud refuses such a group while the platform run or, without managed services, this release brings an older build. An upgrade of managed services brings the build and then writes `"gpuNodeGroups": true` in the `cluster` block of the Kubernetes provider. On a site of the installer `make services` brings the build, and the `make upgrade` after it writes the key. If the new build does not run yet, it writes nothing and says so: run `make upgrade` again. On a site made by hand look at the build that runs, then call `PUT /api/v1/admin/service/<Kubernetes provider>/gpu-node-groups` with `{}`.
 2. Cluster chart 0.3.3 or later on the Kubernetes provider. A cluster that exists takes its platform update first. With managed services every platform run sets the version to the one of its release: wait for a release that brings both.

@@ -47,6 +47,11 @@ on:
       - 'deploy/platform/platform-bom.yaml'  # pins the RustFS image the services gateway is tested with
       - '.github/workflows/helm.yml'  # the registry chart's tests run its publish step
       - '.github/scripts/install_helm.sh'
+      # The chart's tests render the values that these pages show.
+      - 'web/*/src/docs/content/**'
+      - 'docs/cloud-integration.md'
+      - 'docs/postgres-jobs-migration.md'
+      - 'installer/**'
 
 # Two runs never publish the same tag side by side: a version is checked, then pushed.
 concurrency:
@@ -162,10 +167,11 @@ jobs:
             helm template test "$GATEWAY_CHART_DIR" -n services-gateway -f "$f" >/dev/null
           done
 
-      - name: Test the proxcloud-services-gateway chart
+      - name: Test the portal and services gateway charts
         run: |
           set -euo pipefail
-          python3 -m venv /tmp/gwv && /tmp/gwv/bin/pip install -q pyyaml boto3==1.45.6
+          python3 -m venv /tmp/gwv && /tmp/gwv/bin/pip install -q pyyaml jinja2 boto3==1.45.6
+          /tmp/gwv/bin/python -B "$CHART_DIR/tests/test_render.py" -v
           /tmp/gwv/bin/python -B "$GATEWAY_CHART_DIR/tests/test_render.py" -v
 
       # The rendered config on the chart's HAProxy image in front of the BOM's RustFS image, both pulled by digest

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"reflect"
 	"slices"
 	"strconv"
@@ -42,7 +43,8 @@ const (
 	systemImageUpdating = "The system image is being updated. Do not create tables or indexes until this message is gone."
 	notAppliedYet       = "An earlier change of this database is not applied yet. Wait until it is, then try again"
 	imageNotReady       = "The system image is updated only while the database is ready. Wait until it is, then try again"
-	unreadableDatabase  = "ProxCloud could not look into this database, so nothing was changed. It connects to the database's own address: if you set Allowed CIDRs, they must include the address ProxCloud comes from. Your platform operator knows that address, and can see in the log what else went wrong"
+	unreadableDatabase  = "ProxCloud could not look into this database, so nothing was changed. Contact your operator."
+	unreachableDatabase = "ProxCloud could not reach this database. Your operator can add the portal's address under Platform setup, Network, Platform addresses. You do not need to change Allowed CIDRs."
 )
 
 // goneZones are the names of time zones in the Debian 11 images that the Debian 13 images leave out (Debian's
@@ -215,15 +217,20 @@ func (s *Service) checkSystemImage(ctx context.Context, projectID, dbID, version
 	conn, roots, err := s.imageAccess(ctx, projectID, dbID)
 	var found imageCheck
 	var at time.Time
+	message := unreadableDatabase
 	if err == nil {
 		found, at, err = s.textOrder(ctx, conn, roots, dbID+"-rw", version)
+		var network *net.OpError
+		if errors.Is(err, errConnectTimeout) || errors.As(err, &network) && network.Op == "dial" {
+			message = unreachableDatabase
+		}
 	}
 	if errors.Is(err, errOtherMajor) {
 		return nil, time.Time{}, conflict(notAppliedYet)
 	}
 	if err != nil {
 		slog.WarnContext(ctx, "dbaas: the system image was not updated, the check of the text order failed", "database", dbID, "error", serverError(err))
-		return nil, time.Time{}, conflict(unreadableDatabase)
+		return nil, time.Time{}, conflict(message)
 	}
 	if err := found.refusal(approved); err != nil {
 		return nil, time.Time{}, err
@@ -367,6 +374,7 @@ func (s *Service) systemImageUpdates(ctx context.Context, app map[string]any) (b
 	return old || primary == "", err
 }
 
+var errConnectTimeout = errors.New("database connection timed out")
 var errOtherMajor = errors.New("the server runs another major version than the database asks for")
 
 func imageConnection(ctx context.Context, info ConnInfo, roots *x509.CertPool, serverName, database string, write bool) (*pgx.Conn, error) {
@@ -395,6 +403,9 @@ func pgTextOrder(ctx context.Context, info ConnInfo, roots *x509.CertPool, serve
 	query := func(database, sql string, row func(pgx.Rows) error, args ...any) error {
 		conn, err := imageConnection(ctx, info, roots, serverName, database, false)
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) || pgconn.Timeout(err) {
+				return errors.Join(errConnectTimeout, err)
+			}
 			return err
 		}
 		defer conn.Close(ctx)

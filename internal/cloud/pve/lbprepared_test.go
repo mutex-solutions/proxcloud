@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -138,7 +139,9 @@ func TestPreparedImageKnowsAPortalsConfiguration(t *testing.T) {
 		portal[f] = string(raw)
 	}
 	for name, config := range portal {
-		portal[name+", as v0.17 rendered it"] = LBConfigBefore(config)
+		for i, before := range LBConfigsBefore(config) {
+			portal[fmt.Sprintf("%s, as an earlier release rendered it (%d)", name, i)] = before
+		}
 	}
 	// The package's own file has tabs and no such line (haproxy 3.0 of Debian 13 and 3.2 of Ubuntu 26.04).
 	const stock = "global\n\tlog /dev/log\tlocal0\n\tuser haproxy\n\tdaemon\n\ndefaults\n\tlog\tglobal\n\tmode\thttp\n        timeout connect 5000\n"
