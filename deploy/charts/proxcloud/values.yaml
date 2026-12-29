@@ -40,6 +40,11 @@ api:
     pullPolicy: IfNotPresent
 
   replicas: 1
+  # Optional Deployment rollout settings. Empty leaves the Kubernetes defaults in place.
+  strategy: {}
+  progressDeadlineSeconds: null
+  # Set minAvailable or maxUnavailable to create a budget for this Deployment.
+  podDisruptionBudget: {}
 
   # App (public API) and management (probes + operator triggers) listeners.
   # These are the binary's built-in defaults. If you change them you must
@@ -215,6 +220,8 @@ api:
     # certificate, which a CA made here signs; the controllers get that CA, not the system roots. Empty: made from
     # service.loadBalancerIP and port. Set it for a DNS name, a NodePort, or an address given by an annotation.
     url: ""
+    # Additional DNS names or IP addresses (no ports) on the server certificate, not the CA.
+    extraHosts: []
     service:
       # Its own Service, never the Ingress: the port is not for the Internet. Local keeps the caller's address,
       # which the NetworkPolicy below checks.
@@ -258,6 +265,10 @@ ui:
     tag: ""
     pullPolicy: IfNotPresent
   replicas: 1
+  # Rollout and disruption settings as for api.
+  strategy: {}
+  progressDeadlineSeconds: null
+  podDisruptionBudget: {}
   port: 80
   # Browser-facing API URL baked into the SPA runtime config. Empty derives
   # <api.selfUrls.api>/api/v1 (or a relative /api/v1 when that is unset too).
@@ -291,6 +302,10 @@ admin:
     tag: ""
     pullPolicy: IfNotPresent
   replicas: 1
+  # Rollout and disruption settings as for api.
+  strategy: {}
+  progressDeadlineSeconds: null
+  podDisruptionBudget: {}
   port: 80
   apiUrl: ""
   # As ui.allowInsecureAuth and ui.cspConnectSrc, for the operator console.
@@ -406,6 +421,13 @@ cnpg:
   installOperator: false
   clusterName: ""   # defaults to <fullname>-pg; the app connects to <name>-rw:5432
   instances: 1
+  # CloudNativePG Cluster spec.postgresql. Quote parameter values: PostgreSQL takes strings.
+  synchronous: {}
+  parameters: {}
+  # Cluster spec fields. env is for PostgreSQL instances, not the operator.
+  affinity: {}
+  primaryUpdateMethod: ""
+  env: []
   # Explicit opt-in ONLY for status/history/metrics reads; requires instances >= 2.
   # Derives a db-read-url at <cluster>-ro with the same credentials. Jobs/billing stay on -rw.
   # With api.existingSecret, put the optional db-read-url in that Secret yourself instead.

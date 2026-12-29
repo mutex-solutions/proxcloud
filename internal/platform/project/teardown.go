@@ -83,6 +83,9 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	if err != nil {
 		return err
 	}
+	if err := h.settleImportsBeforeTeardown(ctx, p); err != nil {
+		return err
+	}
 	// Functions first, as a whole (their namespace on every sandbox location, their records, their rows): they run
 	// customer code and bill by the minute. Where that fails their rows stay and the deletion job retries.
 	functionsLeft := false

@@ -159,7 +159,7 @@ func (s *Service) PrepareImage(ctx context.Context, projectID string, t Template
 		return out, nil
 	}
 	repo, d := splitRef(t.Image)
-	if !s.importPolicy().ManagedRepository(repo, projectID) || len(d) != 71 || !strings.HasPrefix(d, "sha256:") {
+	if !s.cfg.ImportPolicy().ManagedRepository(repo, projectID) || len(d) != 71 || !strings.HasPrefix(d, "sha256:") {
 		return nil, badBuild("warming requires a project-owned immutable template digest")
 	}
 	if _, err := hex.DecodeString(strings.TrimPrefix(d, "sha256:")); err != nil {
@@ -499,7 +499,7 @@ func (s *Service) validWarmEntries(es []warmEntry) []warmEntry {
 	})
 	capEntries := min(c.MaxImages, c.MaxTotalGiB/c.MaxImageGiB)
 	for _, e := range es {
-		managed, err := s.importPolicy().Source(e.Image, e.ProjectID)
+		managed, err := s.cfg.ImportPolicy().Source(e.Image, e.ProjectID)
 		if err != nil || !managed || !e.ExpiresAt.After(now) || e.SizeBytes < 0 || e.SizeBytes > int64(c.MaxImageGiB)<<30 || e.ReservedGiB > c.MaxImageGiB || e.ReservedGiB < 1 || (e.GPU != "" && !s.cfg.hasGPUModel(e.GPU)) {
 			continue
 		}

@@ -29,6 +29,10 @@ Enter the API URL, the token ID and secret, and how to trust the certificate. Pi
 
 The tenant network settings, as a form: the zone kind (simple, VLAN or EVPN) and its id, the CIDR range tenant subnets are carved from (set it once: subnets outside a later range lose the rule that separates them), the exit nodes, an optional public network on a bridge that is not any node's management bridge, and the networks tenants must not reach. Saving keeps every other stored network setting.
 
+**Platform addresses** lets the portal reach managed databases for updates and checks. Enter up to eight IPv4 addresses or networks from `/24` to `/32` as the databases see them. Use dedicated portal addresses only, never a tenant pool, public network, load balancer address, tenant leg or shared NAT. Check any translation outside ProxCloud. The initial list comes from the managed object store's admin sources, otherwise the seed's API sources. Check it before relying on it. Clearing and saving keeps it empty.
+
+A restricted database also allows these addresses on its read endpoint and dashboards. A password is still required. Existing databases pick up changes, including removals and switch-off, on the next sync after any pending change finishes. Open databases stay open. An address the customer also allows stays allowed.
+
 **Server seeds** says how a new server on a network with DHCP gets its hostname, password and SSH keys. A server that cannot get them boots with the template's hostname, no password and no guest agent, and nothing reports it, so the step needs attention until you choose (it does not block going live):
 
 - **By URL from** the API address shown: tenant servers download their seed from it. Choose this only when they can reach that address and trust its certificate. When the API has no base URL and the provider sets no seed URL, this choice is disabled: every seed goes on an ISO.

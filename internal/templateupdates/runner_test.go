@@ -168,9 +168,21 @@ func TestRunnerRetryableFailureReschedules(t *testing.T) {
 	}
 }
 
+func TestRunnerDefersNewerPayloadBeforeAnyWork(t *testing.T) {
+	r, jobs, pv, rec := runnerFixture(t)
+	jobs.job.Payload = []byte(`{"version":2}`)
+	if _, err := r.RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := rec.Load(t.Context(), testJob)
+	if !jobs.deferred || jobs.failCode != "waiting_for_newer_worker" || got == nil || got.Step != StepQueued || got.Epoch != 0 || len(pv.calls) != 0 {
+		t.Fatalf("jobs=%+v receipt=%+v calls=%v", jobs, got, pv.calls)
+	}
+}
+
 func TestRunnerInvalidPayloadIsPermanent(t *testing.T) {
 	r, jobs, _, _ := runnerFixture(t)
-	jobs.job.Payload = []byte(`{"version":2}`)
+	jobs.job.Payload = []byte(`{"version":1}`)
 	if _, err := r.RunOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}

@@ -101,6 +101,7 @@ type templateBuild struct {
 }
 
 type sandboxTemplateDoc struct {
+	ManagedImport bool              `json:"managedImport,omitempty"`
 	ID            string            `json:"id"`
 	ProjectID     string            `json:"projectId"`
 	ServiceID     string            `json:"serviceId,omitempty"` // the sandbox provider it is on (sandbox_location.go)
@@ -174,6 +175,8 @@ func (c *e2bCaller) templatesOff() *templateReason {
 	return nil
 }
 
+const managedBuildsUnavailable = "Managed template builds and build context uploads are not available in this release."
+
 var buildStorageMissing = &templateReason{"build_storage", "Build storage is not configured at this location. Ask your operator to set it up."}
 
 func (h *Handler) buildReason(c *e2bCaller) *templateReason {
@@ -181,6 +184,9 @@ func (h *Handler) buildReason(c *e2bCaller) *templateReason {
 		return reason
 	}
 	cfg := c.ss.Config()
+	if cfg.Import.Managed {
+		return &templateReason{"managed_builds_off", managedBuildsUnavailable}
+	}
 	if _, err := h.buildPinStore(cfg); err != nil {
 		return &templateReason{"build_registry", "The template registry setting is invalid. Ask your operator to check it."}
 	}
@@ -193,7 +199,7 @@ func (h *Handler) buildReason(c *e2bCaller) *templateReason {
 
 // buildsOn: this location can build (a template registry and a build bucket).
 func buildsOn(cfg sandbox.Config) bool {
-	return cfg.TemplateRegistry != "" && cfg.BuildStorage.Bucket != "" && cfg.BuildStorage.Endpoint != ""
+	return !cfg.Import.Managed && cfg.TemplateRegistry != "" && cfg.BuildStorage.Bucket != "" && cfg.BuildStorage.Endpoint != ""
 }
 
 // loadTemplate finds a template by id, name or alias among the records of (ofLocation: a name is one location's).
@@ -663,6 +669,10 @@ func (h *Handler) e2bTemplateFile(w http.ResponseWriter, r *http.Request) {
 		e2bFail(w, err)
 		return
 	}
+	if c.ss.Config().Import.Managed {
+		e2bErr(w, http.StatusServiceUnavailable, managedBuildsUnavailable)
+		return
+	}
 	bs, err := buildStorage(c.ss.Config())
 	if err != nil {
 		e2bErr(w, http.StatusServiceUnavailable, buildStorageMissing.Message)
@@ -736,6 +746,10 @@ func (h *Handler) e2bTemplateUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	var bs *buildStore
 	if err == nil {
+		if ss.Config().Import.Managed {
+			e2bErr(w, http.StatusServiceUnavailable, managedBuildsUnavailable)
+			return
+		}
 		bs, err = buildStorage(ss.Config())
 		if err != nil {
 			e2bErr(w, http.StatusServiceUnavailable, buildStorageMissing.Message)
@@ -1261,6 +1275,9 @@ func (h *Handler) deleteTemplate(ctx context.Context, ss *sandbox.Service, t *sa
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if err := h.freezeTemplateDeletion(ctx, t); err != nil {
+		return err
+	}
+	if err := h.rememberRetiredImports(ctx, ss.Config(), t); err != nil {
 		return err
 	}
 	if err := h.retireImportPins(ctx, ss, t); err != nil {

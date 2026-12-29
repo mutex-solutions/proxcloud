@@ -21,7 +21,7 @@ cluster's API, and Kamaji runs the cluster's control plane as pods there
 > **Block volumes (proxmox-csi) come through the CSI gateway**, which keeps every PVE credential out of the tenant
 > cluster: a new cluster gets them when the portal runs the gateway (on in the installer's split mode), the compute
 > provider holds its token and the Kubernetes provider pins chart 0.1.7 or later. Without the gateway a cluster gets
-> no block volumes: see [section 9](#9-how-a-cluster-lands-on-proxmox). [Node groups with GPUs](#gpu-node-groups) have not run with a card yet. [Autoscaling](#autoscaling-a-node-group) ran once on a test site. Not run: the
+> no block volumes: see [section 9](#9-how-a-cluster-lands-on-proxmox). [Node groups with GPUs](#gpu-node-groups) ran with one card on a test site; scaling and a cluster upgrade have not been tried with a card. [Autoscaling](#autoscaling-a-node-group) ran once on a test site. Not run: the
 > installer's split mode end to end, and a NAS the workers reach without SNAT (the lab has none).
 
 Code: `internal/cloud/kamaji` (config, values builder, Application builder,
@@ -2016,7 +2016,8 @@ cluster with one or two workers, clients outside the cluster; a sample, not a pr
   until two checks fail: 22 of 44 requests failed in 4.4 s. A removed worker left the config 14 s after its Node was
   gone, but its VM had stopped before: 52 requests failed in 10.3 s. **From v0.11.1** a node is sent once it is Ready,
   and a connection a member does not take is tried on another member after a connect timeout of 2 s
-  (`option redispatch 1`). For early removal, see **Worker replacement and scale-down** below.
+  (`option redispatch 1`). **From v0.20.0** a cluster's balancer checks its workers every second, not every three: a
+  worker whose node port does not answer yet gets connections for 1.5 to 2 s after it joined, not 4.5. For early removal, see **Worker replacement and scale-down** below.
 - **A member that is down is tried again after every reload** (rc.2, twice). With a policy `Local` Service on a
   cluster where one node has no local endpoint, each change of another Service of the cluster cost that Service 11 to
   12 requests in 2.2 to 2.4 s: a reload starts every member as up. A dead node across a reload was not run. **From
@@ -2342,7 +2343,8 @@ purpose:
 3. **Which Services are owned.** Class `proxcloud.io/lb`, and in default mode also no class; OCCM owns only
    Services without a class.
 4. **The health check is on by default**; OCCM's is off (`create-monitor` false) unless asked for.
-5. **Other defaults.** A check every 3 s, 2 good checks up, 2 bad ones down, and an idle timeout of an hour;
+5. **Other defaults.** A check every second, 2 good checks up, 3 bad ones down (a Service that sets one of the figures
+   gets 3 s, 2 and 2 for the others), and an idle timeout of an hour;
    OCCM: 5 s, 3 s timeout, 1 up, 3 down, and 50 s. The annotations set OCCM's figures.
 6. **TLS.** OCCM's `default-tls-container-ref` names a container of its secret store, which does not exist here.
    Here `proxcloud.io/lb-certificate` names project certificates, or `proxcloud.io/lb-tls-secret` names

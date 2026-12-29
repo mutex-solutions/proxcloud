@@ -6,7 +6,7 @@ import (
 )
 
 // values.go — the SINGLE source of truth for the `database-cluster` chart values contract
-// (deploy/charts/database-cluster). Every key BuildValues emits is a key the chart reads;
+// (deploy/charts/database-cluster). Only clientAllowedCidrs is for the portal alone;
 // TestBuildValues pins all of them per engine, so a rename on either side is a test failure,
 // not a silently ignored value (the kamaji values.go lesson). No credentials in values, EVER —
 // the Application CR is readable by anyone with argocd read; passwords ride in Secrets only.
@@ -25,7 +25,8 @@ func BuildValues(cfg Config, spec DatabaseSpec) map[string]any {
 	}
 	// The LB address comes from MetalLB in a services subnet tenants reach over their normal
 	// egress — no tenant network is involved. Isolation is loadBalancerSourceRanges.
-	network := map[string]any{"allowedCidrs": cidrs}
+	network := map[string]any{}
+	SetAllowedCIDRs(network, cidrs, spec.PlatformCIDRs)
 	if cfg.LBAddressPool != "" {
 		network["addressPool"] = cfg.LBAddressPool
 	}

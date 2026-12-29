@@ -461,10 +461,11 @@ func (e *Engine) RunOnce(ctx context.Context) (did bool, err error) {
 }
 
 // Sweep starts over with orders whose job is dead (its runs stopped too often), since nothing else would ever look at them
-// again, and removes the rows nobody needs: 30 days after the end of the try and of its certificate.
+// again. Replaying a payload failure would restart the same job on every sweep. It also removes the rows nobody
+// needs: 30 days after the end of the try and of its certificate.
 func (e *Engine) Sweep(ctx context.Context) error {
-	rows, err := e.DB.Pool.Query(ctx, `SELECT j.id::text FROM durable_job j JOIN "`+orderTable+`" o ON o.id=j.key WHERE j.kind=$1 AND j.state='dead' LIMIT 100`,
-		durablejobs.CertificateIssue)
+	rows, err := e.DB.Pool.Query(ctx, `SELECT j.id::text FROM durable_job j JOIN "`+orderTable+`" o ON o.id=j.key WHERE j.kind=$1 AND j.state='dead'
+	 AND j.last_error NOT IN ('invalid_payload', $2) LIMIT 100`, durablejobs.CertificateIssue, durablejobs.PayloadTimeout)
 	if err != nil {
 		return err
 	}
@@ -480,6 +481,7 @@ func (e *Engine) Sweep(ctx context.Context) error {
 	}
 	_, err = e.DB.Pool.Exec(ctx, `DELETE FROM "`+orderTable+`" o WHERE (doc->>'endedAt')::timestamptz < clock_timestamp()-interval '30 days'
 	 AND coalesce((doc->>'notAfter')::timestamptz < clock_timestamp()-interval '30 days', true)
-	 AND NOT EXISTS (SELECT 1 FROM durable_job j WHERE j.kind=$1 AND j.key=o.id AND j.state<>'succeeded')`, durablejobs.CertificateIssue)
+	 AND NOT EXISTS (SELECT 1 FROM durable_job j WHERE j.kind=$1 AND j.key=o.id AND j.state<>'succeeded'
+	 AND NOT (j.state='dead' AND j.last_error IN ('invalid_payload', $2)))`, durablejobs.CertificateIssue, durablejobs.PayloadTimeout)
 	return err
 }

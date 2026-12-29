@@ -67,7 +67,9 @@ type Preflight struct {
 	// StoreACME is the sealed gateway ACME solver token (Secrets.StoreACME), for the spec and tls rows.
 	StoreACME *StoreACME
 	// Registry are the registry's keys and token (Secrets.Registry), for the spec row and to read how full its volume is.
-	Registry *RegistrySecrets
+	Registry               *RegistrySecrets
+	RegistryProjectDeleted func(ctx context.Context, project string) (bool, error)
+	Provider               func(ctx context.Context, id string) (*externalservice.ExternalService, error)
 }
 
 // providerDisabled is what the isolation row adds for a disabled provider: its messages send the operator to a
@@ -434,6 +436,9 @@ func (p Preflight) Run(ctx context.Context) []Check {
 		c.Message += "\n" + pve.KubeMintShadowed
 	}
 
+	if c := in.sandboxImportCheck(ctx, p.Workload, p.Provider); c != nil {
+		out = append(out, *c)
+	}
 	if c := p.sandboxCheck(ctx); c != nil {
 		out = append(out, *c)
 	}

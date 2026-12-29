@@ -262,3 +262,27 @@ test("reports the reason for each unavailable action and keeps other actions usa
     await page.keyboard.press("Escape")
   }
 })
+
+test("managed digest imports hide caller credentials", async ({ page }) => {
+  await templates(page)
+  await page.evaluate(async () => {
+    const { setMockHandler } = await import(/* @vite-ignore */ "/src/lib/api.ts" as string)
+    const { dispatch } = await import(/* @vite-ignore */ "/src/mocks/router.ts" as string)
+    setMockHandler(async (path: string, opts: { body?: { registry?: unknown } }) => {
+      if (path.endsWith("/templates/import") && opts.body?.registry) throw new Error("Unexpected caller credentials")
+      const response = await dispatch(path, opts)
+      if (path.endsWith("/capabilities")) Object.assign(response.data, { managedImport: true })
+      return response
+    })
+  })
+  await page.getByRole("button", { name: "Refresh templates" }).click()
+  await page.getByRole("button", { name: "Import image digest", exact: true }).first().click()
+  const dialog = page.getByRole("dialog")
+  await expect(dialog.getByText(/No credentials are needed/)).toBeVisible()
+  await expect(dialog.getByRole("switch", { name: "Private registry" })).toHaveCount(0)
+  await dialog.getByLabel("Image digest", { exact: true }).fill(source)
+  await dialog.getByLabel("Template name", { exact: true }).fill("managed-agent")
+  await dialog.getByRole("button", { name: "Import image", exact: true }).click()
+  await expect(dialog).not.toBeVisible()
+  await expect(page.getByText("managed-agent", { exact: true })).toBeVisible()
+})

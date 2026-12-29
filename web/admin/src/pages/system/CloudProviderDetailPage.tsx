@@ -304,7 +304,7 @@ function ProxmoxConfigCard({ id, provider }: TabProps) {
     { key: "network", label: "Network", hint: '{"defaultZone":"overlay","zones":{"overlay":{"kind":"evpn","peers":["10.0.0.1"],"exitNodes":["pve1"]}},"cidrPool":"10.100.0.0/16","isolation":"shared","publicNetworks":[{"id":"vmbr1","name":"Internet","cidr":"203.0.113.0/24","gateway":"203.0.113.1","ranges":["203.0.113.10-203.0.113.200"]}]}' },
     { key: "storageProfiles", label: "Storage profiles", hint: '{"std":{"label":"Local NVMe (ZFS)","storages":{"*":"local-zfs"},"snapshots":true,"thin":true,"replication":true},"capacity":{"label":"Capacity HDD (NFS)","storages":{"*":"nas-capacity"},"shared":true,"liveMigrate":true}}' },
     { key: "templates", label: "OS templates (optional: tagged templates are discovered; vmid + node pins one, the rest overlays)", hint: '{"ubuntu-24.04":{"name":"Ubuntu 24.04","minDiskGb":10}}' },
-    { key: "gpus", label: "GPU mappings", hint: '{"<pci-mapping-id>":{"alias":"nvidia-4090"}}' },
+    { key: "gpus", label: "GPU mappings", hint: '{"<pci-mapping-id>":{"alias":"nvidia-4090"},"k8s-<pci-mapping-id>":{"alias":"nvidia-4090","kubernetes":true}}' },
     { key: "migration", label: "Migration repair CD", hint: '{"toolISO":"repair.iso","toolISOSHA256":"<64 hex digits>"} or {} to skip Linux repair for new copies' },
     { key: "metadata", label: "Server seeds (user-data delivery)", hint: '{"url":"https://api.example.com","isoStorage":"nas-templates","forceIso":false,"vendorData":"#cloud-config\\n..."}' },
   ]
@@ -1813,7 +1813,21 @@ function heldBy(p: GpuPool): string[] {
 // The cards set apart for the nodes of Kubernetes clusters (config.gpus, "kubernetes": true). No server gets one.
 function KubernetesGpus({ regions }: { regions: GpuRegionCapacity[] }) {
   const pools = regions.flatMap((r) => r.kubernetes ?? [])
-  if (pools.length === 0) return null
+  if (pools.length === 0 && !regions.some((r) => r.cards?.length)) return null
+  if (pools.length === 0)
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-eyebrow">GPUs for Kubernetes nodes</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <p className="text-sm text-muted-foreground">
+            No card that is set apart for Kubernetes nodes was found. Without one, no node group can have a GPU. A card serves either
+            servers or Kubernetes. The guide "Kubernetes clusters" says how to set cards apart.
+          </p>
+        </CardContent>
+      </Card>
+    )
   return (
     <Card>
       <CardHeader>

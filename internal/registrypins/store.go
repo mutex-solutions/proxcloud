@@ -140,6 +140,10 @@ func (s *Store) transaction(ctx context.Context, fn func(context.Context, pgx.Tx
 // remains the caller's job; this core exposes no user-facing API. Lock ordering is
 // registry namespace -> project row -> pin/intent rows. Never lock a project first.
 func (s *Store) lockProject(ctx context.Context, projectID string) error {
+	return s.lockProjectState(ctx, projectID, false)
+}
+
+func (s *Store) lockProjectState(ctx context.Context, projectID string, settling bool) error {
 	var p struct {
 		Status string `json:"status"`
 	}
@@ -147,7 +151,8 @@ func (s *Store) lockProject(ctx context.Context, projectID string) error {
 	if err != nil {
 		return err
 	}
-	if !found || (p.Status != "ENABLED" && p.Status != "DISABLED") {
+	deleting := p.Status == "SCHEDULED_FOR_DELETION" || p.Status == "DELETE_IN_PROGRESS"
+	if !found || (p.Status != "ENABLED" && p.Status != "DISABLED" && !(settling && deleting)) {
 		return ErrScope
 	}
 	return nil

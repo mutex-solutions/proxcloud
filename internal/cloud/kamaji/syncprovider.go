@@ -158,6 +158,12 @@ func clusterData(app, tcp map[string]any, mds []map[string]any) map[string]any {
 	} else if replicas, ok := dig(values, "kamajiControlPlane", "replicas").(int); ok {
 		c["cp_replicas"] = replicas
 	}
+	// The effective list includes the provider default as it was when the cluster was created.
+	cidrs, _ := dig(values, "kamajiControlPlane", "network", "loadBalancerSourceRanges").([]any)
+	if cidrs == nil {
+		cidrs = []any{}
+	}
+	c["allowed_cidrs"] = cidrs
 	// The vnet of the workers, read back off the values. Immutable after create.
 	if bridge := digStr(values, "proxmox", "network", "bridge"); bridge != "" {
 		c["network_id"] = bridge

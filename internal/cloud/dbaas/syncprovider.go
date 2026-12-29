@@ -2,6 +2,7 @@ package dbaas
 
 import (
 	"context"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -14,10 +15,11 @@ import (
 // arrow pointing dbaas→cloud only). One Application = one cached resource; the LB Service
 // enriches it with the tenant-side endpoint.
 type DatabaseSyncProvider struct {
-	svc       *Service
-	region    string
-	projectID string
-	unread    map[string]bool // databases whose writer Service the last List could not read
+	PlatformCIDRs []string // nil for a read-through, non-nil for the regular sync (empty removes grants)
+	svc           *Service
+	region        string
+	projectID     string
+	unread        map[string]bool // databases whose writer Service the last List could not read
 }
 
 // SyncProvider builds the read-sync provider for one project (syncjob leg).
@@ -82,6 +84,11 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 			continue
 		}
 		values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
+		if p.PlatformCIDRs != nil {
+			if err := p.syncPlatformAccess(ctx, app); err != nil {
+				slog.WarnContext(ctx, "dbaas: platform addresses wait for the next sync", "database", id, "err", err)
+			}
+		}
 		readerHost := ""
 		if EffectiveReadEndpoint(engine, values["instances"], dig(values, "network", "readEndpoint")) {
 			readerHost = s.readHost(ctx, ns, id, engine, host)
@@ -366,9 +373,23 @@ func databaseData(app map[string]any, source *databaseSource) map[string]any {
 	} else {
 		d["autoscale_enabled"] = 0
 	}
-	if cidrs, ok := dig(values, "network", "allowedCidrs").([]any); ok && len(cidrs) > 0 {
-		d["allowed_cidrs"] = cidrs
+	network, _ := values["network"].(map[string]any)
+	client := ClientAllowedCIDRs(network)
+	if len(client) > 0 {
+		d["allowed_cidrs"] = client
 	}
+	// Report the Application's maintenance entries, not a newer setting still waiting for sync.
+	var platform []string
+	effective, _ := network["allowedCidrs"].([]any)
+	// SetAllowedCIDRs appends to the complete client list, in order. A legacy list has no suffix.
+	if len(client) != 0 && len(effective) > len(client) {
+		for _, entry := range effective[len(client):] {
+			if c, ok := entry.(string); ok {
+				platform = append(platform, c)
+			}
+		}
+	}
+	d["platform_access"] = PlatformAccess(platform)
 	if block := source.backupData(app, values); block != nil {
 		d["backup"] = block
 	}

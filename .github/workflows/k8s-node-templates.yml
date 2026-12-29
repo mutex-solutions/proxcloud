@@ -21,6 +21,11 @@ on:
         type: choice
         options: [static, dhcp]
         default: static
+      rebuild:
+        description: "Build a version again that is there already: the old template gets another name"
+        type: boolean
+        required: false
+        default: false
       environment:
         description: "Build target: the GitHub environment whose secrets the build uses, one per Proxmox cluster"
         type: choice
@@ -150,4 +155,5 @@ jobs:
         env:
           PVE_TOKEN_ID: ${{ secrets.PVE_TOKEN_ID }}
           PVE_TOKEN_SECRET: ${{ secrets.PVE_TOKEN_SECRET }}
+          K8S_REBUILD: ${{ inputs.rebuild && 'true' || 'false' }}
         run: images/k8s-node-template.sh

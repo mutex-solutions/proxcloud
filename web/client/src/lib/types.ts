@@ -140,6 +140,7 @@ export type ProjectService = {
   // create form validates against (0/absent = unbounded), and the optional StorageClass
   // allowlist (present only when configured; absent = the cluster default only).
   databaseEngines?: Record<string, DatabaseEngineOffer>
+  platform_access?: { cidrs: string[]; reason: string }
   databasePlatformVersion?: string
   databaseLimits?: DatabaseLimits
   databaseStorageClasses?: string[]
@@ -368,6 +369,9 @@ export type Registry = {
   state: "READY" | "UNAVAILABLE"
   usedBytes: number
   measuredAt?: string
+  templateBytes?: number
+  retainedTemplateBytes?: number
+  usageStale?: boolean
   quotaGiB: number
   functions: boolean // the project's functions can run its images
 }
@@ -380,6 +384,7 @@ export type RegistryTag = {
   sizeBytes: number | null
   createdAt: string | null
   usedBy?: string[]
+  importHolds?: string[]
   pullsSince?: string // absent without a recent activity report
   pushedAt?: string
   firstSeen?: boolean // pushedAt is when the portal first saw this tag
@@ -472,6 +477,7 @@ export type SandboxTemplateCapabilities = {
   buildReason?: SandboxTemplateReason
   snapshotCaptureEnabled?: boolean
   snapshotCaptureReason?: SandboxTemplateReason
+  managedImport?: boolean
   importEnabled: boolean
   importReason?: SandboxTemplateReason
   trustedWorkerAvailable?: boolean

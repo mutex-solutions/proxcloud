@@ -139,7 +139,7 @@ func (s *Service) Extensions(ctx context.Context, projectID, dbID, action string
 	if err != nil && !errors.As(err, &refusal) {
 		slog.WarnContext(ctx, "dbaas: cannot read PostgreSQL extensions", "database", dbID, "error", serverError(err))
 		err = httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable,
-			"ProxCloud could not reach the database or confirm its extensions. Check Allowed CIDRs and the current list before trying again.").WithDetails(map[string]string{"reason": "extensions_unreachable"})
+			"ProxCloud could not reach the database or confirm its extensions. Read the list again before you repeat a change. If this stays, your operator can check Platform addresses under Platform setup, Network.").WithDetails(map[string]string{"reason": "extensions_unreachable"})
 	}
 	return result, err
 }

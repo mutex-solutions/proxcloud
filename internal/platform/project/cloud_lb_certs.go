@@ -435,7 +435,10 @@ func lbGensSeen(seen, gens map[string]int) bool {
 // delivery does not end while the page still asks for another try.
 func lbCertsSeen(lb *loadBalancer, gens map[string]int) (total, current, gone int, holderBehind bool) {
 	config := lbRender(lb)
-	want := []string{lbHash(config), lbHash(pve.LBConfigBefore(config))}
+	want := []string{lbHash(config)}
+	for _, before := range pve.LBConfigsBefore(config) {
+		want = append(want, lbHash(before))
+	}
 	if !lb.HA {
 		if lb.Status == lbStatusActive && slices.Contains(want, lb.AppliedHash) && lbGensSeen(lb.CertGenerations, gens) {
 			current = 1

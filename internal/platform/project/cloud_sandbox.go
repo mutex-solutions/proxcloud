@@ -357,6 +357,22 @@ func (h *Handler) createSandboxResource(ctx context.Context, proj *Project, es *
 	caller := spec
 	frozen := sandbox.CloneCreateSpec(*spec)
 	spec = &frozen
+	if imports := ss.Config().Import; imports.Managed && imports.RegistryID != "" && spec.Custom != nil {
+		cfg := ss.Config()
+		if strings.HasPrefix(spec.Custom.Image, cfg.TemplateRegistry+"/") {
+			es, err := h.managedTemplateRegistry(ctx, proj, es, cfg, false)
+			if err != nil {
+				return nil, err
+			}
+			auth, err := managedTemplatePull(es, proj.ID)
+			if err != nil {
+				return nil, err
+			}
+			if err := ss.SetManagedTemplatePull(ctx, proj.ID, auth); err != nil {
+				return nil, err
+			}
+		}
+	}
 	// The advisory capacity check runs before any runtime pin is committed: a request that cannot
 	// fit refuses with 409 and leaves no owner, pin or hold behind. One that waits for a machine the autoscaler adds
 	// passes, and its pin stays in state unknown when the wait ends with 503. The scheduler stays the authority.

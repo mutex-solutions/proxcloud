@@ -232,16 +232,25 @@ func (h *Handler) registryGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view := struct {
-		Host       string `json:"host"`
-		Prefix     string `json:"prefix"`
-		State      string `json:"state"`
-		UsedBytes  int64  `json:"usedBytes"`
-		MeasuredAt any    `json:"measuredAt,omitempty"`
-		QuotaGiB   int64  `json:"quotaGiB"`
-		Functions  bool   `json:"functions"` // the project's functions can run its images
+		Host                  string `json:"host"`
+		Prefix                string `json:"prefix"`
+		State                 string `json:"state"`
+		UsedBytes             int64  `json:"usedBytes"`
+		TemplateBytes         any    `json:"templateBytes,omitempty"`
+		RetainedTemplateBytes any    `json:"retainedTemplateBytes,omitempty"`
+		UsageStale            bool   `json:"usageStale,omitempty"`
+		MeasuredAt            any    `json:"measuredAt,omitempty"`
+		QuotaGiB              int64  `json:"quotaGiB"`
+		Functions             bool   `json:"functions"` // the project's functions can run its images
 	}{Host: cfg.Host, Prefix: p.ID, State: "READY", QuotaGiB: cfg.QuotaBytes >> 30, Functions: cfg.Functions}
 	if row != nil {
 		view.UsedBytes, view.MeasuredAt = registryUsedBytes(row), row.Data["measuredAt"]
+		view.TemplateBytes, view.RetainedTemplateBytes = row.Data["templateBytes"], row.Data["retainedTemplateBytes"]
+		if raw, ok := view.MeasuredAt.(string); ok {
+			if at, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+				view.UsageStale = time.Since(at) > 15*time.Minute
+			}
+		}
 	}
 	ping, cancel := context.WithTimeout(ctx, registryPingTimeout)
 	defer cancel()
@@ -281,13 +290,14 @@ func (h *Handler) SyncRegistryUsage(ctx context.Context) {
 }
 
 func (h *Handler) syncRegistryUsage(ctx context.Context, es *externalservice.ExternalService) error {
-	reg, _, err := h.registryClient(es)
+	reg, cfg, err := h.registryClient(es)
 	if err != nil {
 		return err
 	}
 	var usage struct {
-		MeasuredAt time.Time        `json:"measuredAt"`
-		Projects   map[string]int64 `json:"projects"`
+		MeasuredAt time.Time                   `json:"measuredAt"`
+		Projects   map[string]int64            `json:"projects"`
+		Templates  map[string]map[string]int64 `json:"templates"`
 	}
 	if _, err := reg.getJSON(ctx, "/usage", "", &usage); err != nil {
 		return err
@@ -302,10 +312,32 @@ func (h *Handler) syncRegistryUsage(ctx context.Context, es *externalservice.Ext
 	// The size is billed from at on, not from when it was measured: that can be minutes ago, on the other side of an hour that
 	// is charged already, and a charge that runs late has to find the sizes that one on time found. So at is read when the
 	// row can be written, with the lock held: whoever waits for that lock can wait past the end of an hour.
+	// Validate the whole sample before storing any sizes. Unknown repositories
+	// are still charged; only positively retired, unreferenced shares are excluded.
+	for project, shares := range usage.Templates {
+		if _, _, err := measuredTemplateBytes(project, usage.Projects[project], shares, nil, nil); err != nil {
+			return err
+		}
+	}
+	for _, used := range usage.Projects {
+		if used < 0 {
+			return errors.New("negative registry byte count")
+		}
+	}
+	type shares struct{ template, retained int64 }
+	classified := map[string]shares{}
+	for id, repos := range usage.Templates {
+		t, r, err := h.registryTemplateUsage(ctx, cfg.Host, es.ID, id, usage.MeasuredAt, usage.Projects[id], repos)
+		if err != nil {
+			return err
+		}
+		classified[id] = shares{t, r}
+	}
 	data := func(projectID string, before map[string]any, at time.Time) map[string]any {
-		used := usage.Projects[projectID]
-		return map[string]any{"name": "Container registry", "usedBytes": used, "measuredAt": usage.MeasuredAt.UTC().Format(time.RFC3339),
-			"sizes": billingresource.RegistrySizes(before["sizes"], used, at)}
+		used, s := usage.Projects[projectID], classified[projectID]
+		return map[string]any{"name": "Container registry", "usedBytes": used, "measuredAt": usage.MeasuredAt.UTC().Format(time.RFC3339Nano),
+			"templateBytes": s.template, "retainedTemplateBytes": s.retained, "billableBytes": used - s.retained,
+			"sizes": billingresource.RegistrySizes(before["sizes"], used-s.retained, at)}
 	}
 	rows, err := h.cloud.FindByServiceAndType(ctx, es.ID, cloud.TypeRegistry)
 	if err != nil {
@@ -323,6 +355,11 @@ func (h *Handler) syncRegistryUsage(ctx context.Context, es *externalservice.Ext
 			var row cloud.CloudResource
 			if found, err := db.C("cloudResource").GetForUpdate(ctx, rows[i].ID, &row); err != nil || !found {
 				return err
+			}
+			if raw, ok := row.Data["measuredAt"].(string); ok {
+				if last, err := time.Parse(time.RFC3339Nano, raw); err == nil && usage.MeasuredAt.Before(last) {
+					return nil
+				}
 			}
 			at := clock().UTC()
 			row.Data, row.UpdatedAt = data(row.ProjectID, row.Data, at), &at
@@ -349,7 +386,7 @@ func (h *Handler) newRegistryRow(ctx context.Context, es *externalservice.Extern
 	return db.WithTx(ctx, func(ctx context.Context) error {
 		var p Project
 		found, err := db.C("project").GetForUpdate(ctx, projectID, &p)
-		if err != nil || !found || !p.HasService(es.ID) || p.Status == StatusDeleteInProgress || p.Status == StatusDeleted {
+		if err != nil || !found || !p.HasService(es.ID) || p.Deleting() {
 			return err
 		}
 		if current, err := h.esSvc.LockBillingProvider(ctx, es); err != nil || !current {
@@ -582,7 +619,7 @@ func (h *Handler) registryImage(ctx context.Context, reg *ociRegistry, repo, dig
 
 // registryNeed is an image of the project's registry that a deployment of a function needs: by its tag, or by a digest
 // (then tag is "").
-type registryNeed struct{ repository, tag, digest, function string }
+type registryNeed struct{ repository, tag, digest, function, importAttempt string }
 
 // of reports that the need is for this tag, or for the image it names or a part of it (a rollback names one platform's).
 func (n registryNeed) of(repository string, tag registryTag, im registryImage) bool {
@@ -595,8 +632,9 @@ func (n registryNeed) of(repository string, tag registryTag, im registryImage) b
 // registryNeeds are the images that the project's functions need: what serves or is being rolled out is pulled at every
 // start by the reference it was deployed with, and each deployment that served can be rolled back to (rollbackImage).
 func (h *Handler) registryNeeds(ctx context.Context, host, projectID string) ([]registryNeed, error) {
-	if h.fns == nil || h.fnDeps == nil {
-		return nil, nil
+	out, err := h.importRegistryNeeds(ctx, host, projectID)
+	if err != nil || h.fns == nil || h.fnDeps == nil {
+		return out, err
 	}
 	var fns []functionDoc
 	var deps []functionDeployment
@@ -610,7 +648,6 @@ func (h *Handler) registryNeeds(ctx context.Context, host, projectID string) ([]
 	for i := range fns {
 		names[fns[i].ID] = fns[i].Name
 	}
-	var out []registryNeed
 	for i := range deps {
 		images := []string{rollbackImage(&deps[i])}
 		if deps[i].State != depSuperseded {
@@ -669,12 +706,13 @@ func (h *Handler) registryTags(w http.ResponseWriter, r *http.Request) {
 	}
 	type view struct {
 		registryTagDates
-		image     registryImage
-		Name      string     `json:"name"`
-		Digest    string     `json:"digest"`
-		SizeBytes *int64     `json:"sizeBytes"`
-		CreatedAt *time.Time `json:"createdAt"`
-		UsedBy    []string   `json:"usedBy,omitempty"`
+		image       registryImage
+		Name        string     `json:"name"`
+		Digest      string     `json:"digest"`
+		SizeBytes   *int64     `json:"sizeBytes"`
+		CreatedAt   *time.Time `json:"createdAt"`
+		UsedBy      []string   `json:"usedBy,omitempty"`
+		ImportHolds []string   `json:"importHolds,omitempty"`
 	}
 	tags, err := reg.tagged(ctx, repo)
 	if isOCIStatus(err, http.StatusNotFound) {
@@ -694,11 +732,16 @@ func (h *Handler) registryTags(w http.ResponseWriter, r *http.Request) {
 				v := view{Name: tag.name, Digest: tag.digest, SizeBytes: im.size, CreatedAt: im.created, image: im}
 				for _, n := range needs {
 					if n.of(repo, tag, im) {
-						v.UsedBy = append(v.UsedBy, n.function)
+						if n.importAttempt == "" {
+							v.UsedBy = append(v.UsedBy, n.function)
+						} else {
+							v.ImportHolds = append(v.ImportHolds, n.importAttempt)
+						}
 					}
 				}
 				slices.Sort(v.UsedBy)
 				v.UsedBy = slices.Compact(v.UsedBy)
+				slices.Sort(v.ImportHolds)
 				out[i] = v
 				return nil
 			})
@@ -818,6 +861,9 @@ func (h *Handler) deleteRegistryTag(ctx context.Context, es *externalservice.Ext
 		return "", false, false, registryDown(err)
 	}
 	for _, n := range needs {
+		if n.importAttempt != "" && (n.of(repo, tag, im) || im.partial && n.repository == repo) {
+			return "", false, false, conflict("Sandbox import " + n.importAttempt + " is holding this image. Nothing was deleted")
+		}
 		if n.of(repo, tag, im) {
 			return "", false, false, conflict("Function " + n.function +
 				" needs this image: it runs it, or can be rolled back to it. Nothing was deleted")
@@ -882,6 +928,11 @@ func (h *Handler) cleanRegistryImage(ctx context.Context, reg *ociRegistry, host
 	}
 	named := func(digest string) bool {
 		return slices.ContainsFunc(tags, func(t registryTag) bool { return t.digest == digest })
+	}
+	if slices.ContainsFunc(needs, func(n registryNeed) bool {
+		return n.importAttempt != "" && n.repository == c.Repository && slices.Contains(c.Digests, n.digest)
+	}) {
+		return false, nil
 	}
 	if !named(c.Digests[0]) && !slices.ContainsFunc(needs, func(n registryNeed) bool {
 		return n.repository == c.Repository && slices.Contains(c.Digests, n.digest)

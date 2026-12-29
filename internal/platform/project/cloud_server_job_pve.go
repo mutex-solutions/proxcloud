@@ -404,7 +404,10 @@ func (r *ServerJobRunner) CleanupDead(ctx context.Context) (did bool, err error)
 // runServerJob is one run of a server create.
 func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *durablejobs.Job) error {
 	var p serverJobPayload
-	if json.Unmarshal(j.Payload, &p) != nil || p.BuildID == "" || h.serverBuilds == nil {
+	if err := durablejobs.DecodePayload(j.Payload, &p, 0); err != nil {
+		return j.RejectPayload(ctx, jobs, slog.Default(), err)
+	}
+	if p.BuildID == "" || h.serverBuilds == nil {
 		return jobs.Fail(ctx, j, 0, true, "invalid_payload")
 	}
 	var b pveServerBuild

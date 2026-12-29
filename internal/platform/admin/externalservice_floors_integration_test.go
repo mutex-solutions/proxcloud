@@ -20,6 +20,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -164,6 +165,29 @@ func TestProviderSaveKeepsWhatARunWrote(t *testing.T) {
 		}
 		return doc["config"].(map[string]any)
 	}
+	t.Run("operator clears imported platform addresses", func(t *testing.T) {
+		cfg := pgdoc.M{"provider": "proxmox", "platformAccessSource": "seed API sources", "platformAccess": pgdoc.M{"cidrs": []string{"192.0.2.20/32"}, "enabled": true}}
+		if err := h.repo.InsertDocKeepID(ctx, externalServiceCollection, pgdoc.M{"_id": "location", "name": "location", "config": cfg}); err != nil {
+			t.Fatal(err)
+		}
+		captured, event := audit.WithSnapshotCapture(ctx)
+		w := send(captured, "location", strings.NewReader(`{"config":{"platformAccess":{"cidrs":[],"enabled":false}}}`))
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"cidrs":[]`) || strings.Contains(w.Body.String(), "platformAccessSource") {
+			t.Fatalf("clear: %d %s", w.Code, w.Body)
+		}
+		var fields []string
+		for _, change := range event.Changes() {
+			fields = append(fields, change.Field)
+		}
+		for _, key := range []string{"config.platformAccess.cidrs", "config.platformAccess.enabled"} {
+			if !slices.Contains(fields, key) {
+				t.Fatalf("missing %s in audit fields: %v", key, fields)
+			}
+		}
+		if w := send(ctx, "location", strings.NewReader(`{"config":{"platformAccess":null}}`)); w.Code != http.StatusBadRequest {
+			t.Fatalf("null setting: %d %s", w.Code, w.Body)
+		}
+	})
 	t.Run("stale sandbox catalog", func(t *testing.T) {
 		const original = `{"base":{"image":"old","cpu":1}}`
 		const updated = `{"base":{"image":"new","startCmd":"start"},"custom":{"image":"mine"}}`

@@ -252,6 +252,11 @@ func (j *Job) Run(ctx context.Context) (int, error) {
 // Proxmox provider ready for setup. Never infer that from the stored checks: a scheduled run writes them too.
 func (j *Job) RunWithResult(ctx context.Context, serviceID string) (int, bool, error) {
 	ctx = withRunAnswers(withInventoryFailures(ctx))
+	if j.audit != nil {
+		if err := j.services.FillPlatformAccess(ctx, j.audit.Log); err != nil {
+			j.log.Warn("syncjob: could not fill platform addresses", "err", err)
+		}
+	}
 	projects, err := j.projects.AllEnabled(ctx)
 	if err != nil {
 		return 0, false, err
@@ -930,7 +935,13 @@ func (j *Job) syncDbaasService(ctx context.Context, p *project.Project, es *exte
 		j.log.Error("syncjob: build dbaas client", "project", p.ID, "serviceId", es.ID, "region", region, "err", err)
 		return 0
 	}
-	st, err := providers.Reconcile(ctx, ds.SyncProvider(region, p.ID), j.cloud, es.ID, j.now())
+	sync := ds.SyncProvider(region, p.ID)
+	if cidrs, err := j.services.PlatformCIDRs(ctx, es); err != nil {
+		j.log.Warn("syncjob: could not read platform addresses", "serviceId", es.ID, "err", err)
+	} else {
+		sync.PlatformCIDRs = append([]string{}, cidrs...) // empty removes the platform rules; nil is read-only
+	}
+	st, err := providers.Reconcile(ctx, sync, j.cloud, es.ID, j.now())
 	if err != nil {
 		j.log.Error("syncjob: reconcile dbaas databases", "project", p.ID, "serviceId", es.ID, "region", region, "err", err)
 	}

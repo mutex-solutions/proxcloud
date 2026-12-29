@@ -200,7 +200,9 @@ complete production set: `installer/playbooks/templates/app-proxcloud.yml.j2`.
 | `api.billing.{provider,url,token,timeout,callbackToken}` | `native` | `external` hands rating to a separate billing service ([`docs/configuration.md`](../../../docs/configuration.md)). |
 | `api.mail.{from,businessName}`, `api.mail.smtp.{host,port,username,existingSecret,passwordKey}` | off | Bootstrap SMTP gateway; operators can also set mail in the console. |
 | `api.csiGateway.{enabled,url,allowedCIDRs,service.*}` | off | Listener for tenant clusters' proxmox-csi controllers ([`docs/managed-k8s.md`](../../../docs/managed-k8s.md)); needs cert-manager. Off: no Kubernetes cluster gets block volumes. To turn it on, set `enabled`, `service.loadBalancerIP` (a free address of your load balancer that the platform's nodes reach) and `allowedCIDRs`; an empty `url` is made from that address and `port`. `allowedCIDRs` are the platform's nodes (the Check's row `block-volumes` names them); empty refuses everyone. The Proxmox token it uses is made by the portal: by the install of managed services, or with **Turn on block volumes** on the Proxmox provider's page. |
-| `api.replicas` | `1` | API replicas (jobs are fleet-locked, so more than one is safe). |
+| `api.csiGateway.extraHosts` | `[]` | Additional DNS names and IP addresses on the gateway's server certificate. The URL and CA stay the same. |
+| `api.replicas` | `1` | Keep one API replica in production. See [what replicas share](#multiple-replicas-preview). |
+| `strategy`, `progressDeadlineSeconds`, `podDisruptionBudget` under `api`, `ui` or `admin` | unset | Deployment rollout settings and an optional disruption budget (`minAvailable` or `maxUnavailable`) for that component. |
 | `api.image.{repository,tag}`, `ui.image.*`, `admin.image.*` | `ghcr.io/mutex-solutions/proxcloud-{api,web,admin}`, appVersion | Images. |
 | `api.ingress`, `ui.ingress`, `admin.ingress` | off | Per-component Ingress (`enabled`, `className`, `host`, `path`, `annotations`, `tls`). |
 | `gateway.{enabled,parentRefs,hostnames.*}` | off | Gateway API HTTPRoutes instead of Ingress. |
@@ -209,6 +211,8 @@ complete production set: `installer/playbooks/templates/app-proxcloud.yml.j2`.
 | `auth.sso.{enabled,clientSecret,reservedDomains}` | off | Per-organization single sign-on. |
 | `cnpg.{enabled,installOperator,instances,storage.*,existingSecret}` | on, operator present | CloudNativePG `Cluster`; API/queue/finance always connect to `-rw`. |
 | `cnpg.statusReadReplica` | `false` | Opt-in status/history/metrics reader at `-ro`, requires `instances >= 2`; never worker/finance input. |
+| `cnpg.synchronous`, `cnpg.parameters` | unset | Passed to the Cluster's `spec.postgresql`. Quote parameter values. |
+| `cnpg.affinity`, `cnpg.primaryUpdateMethod`, `cnpg.env` | unset | Passed to the Cluster's `spec`. The environment applies to instances, not the operator. |
 | `postgresql.enabled` | `false` | bitnami PostgreSQL subchart instead. |
 | `postgresql.auth.{username,password,database}` | `proxcloud`, — (required), `proxcloud` | Database owner, for CloudNativePG and bitnami alike. |
 | `externalPostgresql.*` | — | Your own PostgreSQL (`host`, … or `existingSecret` with the full DSN). |
@@ -228,6 +232,22 @@ Run after fetching chart dependencies; requires Helm, Docker Compose, PyYAML,
 Jinja2 and `ansible-playbook` on PATH. It covers broker-free defaults, explicit
 legacy retention, optional-reader compatibility, and pre-apply refusal of invalid
 worker/replica settings, unknown/RBAC errors and old Argo source formats.
+
+## Multiple replicas (preview)
+
+Keep one API replica in production. Replicas share durable jobs through PostgreSQL.
+Since #1546 they also take PostgreSQL locks for worker firewall changes, RustFS
+policy updates and system mail template seeding. If a lock session fails, work
+continues without that protection. Customer image uploads have no shared lock
+across replicas or with template uploads. Write rate limits apply per pod.
+Another pod cannot resume an interrupted rebuild, image capture or load
+balancer create.
+
+[`values-ha.yaml`](values-ha.yaml) is a preview for three hosts, not a failover
+guarantee. It spreads three replicas of each Deployment and three PostgreSQL
+instances across hosts. Writes wait for one standby. Use an API image that reads
+`PROXCLOUD_DB_PEER_TIMEOUT` and a CloudNativePG operator that supports
+`failoverQuorum`. The chart does not change the operator or Kubernetes timers.
 
 ## Datastores
 

@@ -2,6 +2,14 @@
 
 **Platform → Databases** lists your managed databases. This page says what one and several instances do when something fails. Which engines your location offers, and with how many instances, is on the create form. Most of this page is about PostgreSQL and MariaDB. **Kafka, OpenSearch, Valkey, FerretDB and MySQL differ: read [Other engines](#other-engines) before you create one.**
 
+## Allowed CIDRs
+
+Enter only the sources your applications connect from. Leave the field empty to allow all sources. A restore into a new database does not copy the list of its source: enter it again.
+
+**ProxCloud maintenance access** shows the addresses your operator configured for updates and checks. Changes may take time to apply. These settings also cover read endpoints and dashboards. You still need a password.
+
+If **Update system image** says ProxCloud could not reach the database, ask your operator to check **Platform addresses** and the route to the database. You do not need to change your list.
+
 ## One instance or several
 
 - **One instance** is one copy on one machine. If that machine fails, the database is away until the instance runs again on its disk. Nothing takes over.
@@ -70,7 +78,7 @@ Open the PostgreSQL cluster, choose **Extensions**, then choose the **logical da
 
 These changes need no restart. Replicas follow the writer, and restoring a backup brings back the extensions as they were then. With the `app` login only trusted extensions are available, and you cannot remove one owned by another role. Extensions that must load when PostgreSQL starts, such as `pg_stat_statements` and `pgaudit`, are not available yet.
 
-If the platform cannot reach the database, check **Allowed CIDRs** with your operator. You can also connect to the writer under **Connection**, select the right database in your SQL client and check its current state:
+If the platform cannot reach the database, ask your operator to check **Platform addresses**. You can also connect to the writer under **Connection**, select the right database in your SQL client and check its current state:
 
 ```sql
 SELECT name, default_version, installed_version

@@ -18,6 +18,7 @@ type JobStore interface {
 	Checkpoint(ctx context.Context, j *durablejobs.Job, fn func(context.Context) error) error
 	Complete(ctx context.Context, j *durablejobs.Job, fn func(context.Context) error) error
 	Fail(ctx context.Context, j *durablejobs.Job, delay time.Duration, permanent bool, code string) error
+	Defer(ctx context.Context, j *durablejobs.Job, delay time.Duration, code string) error
 }
 
 // Outcomes the Attach function answers (project.Attach* constants, mirrored so this package needs no project import).
@@ -148,7 +149,11 @@ func (r *Runner) perform(parent context.Context, j *durablejobs.Job) {
 	defer stopHB()
 	p, err := DecodePayload(j.Payload)
 	if err != nil {
-		r.fail(parent, j, isLost, true, "invalid_payload")
+		ctx, done := context.WithTimeout(context.WithoutCancel(parent), 10*time.Second)
+		defer done()
+		if err := j.RejectPayload(ctx, r.Store, r.Log, err); err != nil && !errors.Is(err, durablejobs.ErrLeaseLost) {
+			r.Log.Warn("provider attach: could not give the job back", "job", j.ID)
+		}
 		return
 	}
 	a := &acquisition{r: r, j: j, lost: isLost, runID: p.RunID}
@@ -160,17 +165,17 @@ func (r *Runner) perform(parent context.Context, j *durablejobs.Job) {
 	default:
 		// A database hiccup (never a provider error: those are per-project results). Retry the job; its attempts are bounded.
 		r.Log.Warn("provider attach: attempt failed", "job", j.ID, "attempt", j.Attempts)
-		r.fail(parent, j, isLost, false, "retryable")
+		r.retry(parent, j, isLost)
 	}
 }
 
-func (r *Runner) fail(parent context.Context, j *durablejobs.Job, isLost func() bool, permanent bool, code string) {
+func (r *Runner) retry(parent context.Context, j *durablejobs.Job, isLost func() bool) {
 	if isLost() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 10*time.Second)
 	defer cancel()
-	if err := r.Store.Fail(ctx, j, durablejobs.Backoff(j.Attempts), permanent, code); err != nil && !errors.Is(err, durablejobs.ErrLeaseLost) {
+	if err := r.Store.Fail(ctx, j, durablejobs.Backoff(j.Attempts), false, "retryable"); err != nil && !errors.Is(err, durablejobs.ErrLeaseLost) {
 		r.Log.Warn("provider attach: could not record the failure", "job", j.ID)
 	}
 }

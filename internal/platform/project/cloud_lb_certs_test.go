@@ -37,7 +37,7 @@ func TestLBApplyWithoutCertificateStore(t *testing.T) {
 func TestLBCertStateOn(t *testing.T) {
 	spec := pve.LBSpec{Listeners: []pve.LBListener{{Port: 443, Protocol: "https", Pool: "web", Certificates: []string{"c1"}, CertFiles: []string{strings.Repeat("a", 64)}}},
 		Pools: []pve.LBPool{{Name: "web", Protocol: "http"}}}
-	now, before := lbHash(pve.RenderHAProxy(spec)), lbHash(pve.LBConfigBefore(pve.RenderHAProxy(spec)))
+	now, before := lbHash(pve.RenderHAProxy(spec)), lbHash(pve.LBConfigsBefore(pve.RenderHAProxy(spec))[1])
 	app := func(state, hash string, holds bool, reason string) lbAppliance {
 		return lbAppliance{ServerID: "301", State: state, HAProxyHash: hash, HoldsVIP: holds, Reason: reason}
 	}

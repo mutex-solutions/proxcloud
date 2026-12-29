@@ -174,12 +174,13 @@ func (s *Store) AuthorizeImportDispatch(ctx context.Context, op Operation, sourc
 
 // CancelUnusedImportDispatch invalidates the SAME opaque envelope atomically
 // BEFORE attempting the DB CAS. A used/lost/ambiguous proof cannot clear a hold.
+// It starts nothing, so it also works for a project that is being deleted.
 func (s *Store) CancelUnusedImportDispatch(ctx context.Context, p *ImportProof, op Operation) error {
 	if !op.valid() || p == nil || p.state == nil || p.operation != op.ID || p.nonce != op.Generation || p.project != op.ProjectID || p.owner != op.Owner || p.host != s.host || !p.state.used.CompareAndSwap(false, true) {
 		return ErrConflict
 	}
 	return s.transaction(ctx, func(tc context.Context, tx pgx.Tx) error {
-		if err := s.lockProject(tc, op.ProjectID); err != nil {
+		if err := s.lockProjectState(tc, op.ProjectID, true); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(tc, `UPDATE registry_import_dispatch SET state='known_no_effect',epoch=epoch+1,updated_at=clock_timestamp() WHERE operation=$1 AND project_id=$2 AND owner=$3 AND generation=$4 AND host=$5 AND source_ref=$6 AND destination_ref=$7 AND state='authorized' AND pod_uid=''`, op.ID, op.ProjectID, op.Owner, op.Generation, s.host, p.source, p.destination)
@@ -291,11 +292,23 @@ func validImportPod(op Operation, e ImportPodEvidence) bool {
 // and UID. Repeated same-envelope Running after terminal is a no-op; conflicting
 // UID/refs/terminal outcomes fail closed. UNKNOWN cannot be reopened.
 func (s *Store) RecordImportPod(ctx context.Context, op Operation, e ImportPodEvidence) error {
+	return s.recordImportPod(ctx, op, e, false)
+}
+
+// RecordManagedImportTerminal lets teardown settle only the exact managed dispatch already on record.
+func (s *Store) RecordManagedImportTerminal(ctx context.Context, op Operation, e ImportPodEvidence) error {
+	if e.Phase != "Succeeded" && e.Phase != "Failed" {
+		return ErrConflict
+	}
+	return s.recordImportPod(ctx, op, e, true)
+}
+
+func (s *Store) recordImportPod(ctx context.Context, op Operation, e ImportPodEvidence, settling bool) error {
 	if !validImportPod(op, e) {
 		return ErrConflict
 	}
 	return s.transaction(ctx, func(tc context.Context, tx pgx.Tx) error {
-		if err := s.lockProject(tc, op.ProjectID); err != nil {
+		if err := s.lockProjectState(tc, op.ProjectID, settling); err != nil {
 			return err
 		}
 		d, err := s.importDispatch(tc, tx, op)

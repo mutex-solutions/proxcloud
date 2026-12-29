@@ -31,11 +31,12 @@ export function SandboxTemplateImport({ pid, scope, capabilities, onClose, onClo
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   const clearCredentials = () => { setUsername(""); setPassword("") }
   const close = () => { clearCredentials(); onClose() }
+  const managed = capabilities.managedImport === true
   const enabled = capabilities.importEnabled && capabilities.trustedWorkerAvailable !== false
   const valid = enabled && validImageSource(source.trim()) && templateNamePattern.test(name.trim()) &&
     validSize(cpu, capabilities.runtime.maxCpu) && validSize(memory, capabilities.runtime.maxMemoryGiB) &&
     validCommand(start) && validCommand(ready) && validRuntimeUser(user) && validWorkdir(workdir) &&
-    (!privateRegistry || validRegistryCredentials(username, password))
+    (managed || !privateRegistry || validRegistryCredentials(username, password))
 
   // Deliberately not a React Query mutation: credentials must never enter its variables,
   // cache or retained error objects. Only a generic status-derived error reaches the UI.
@@ -48,7 +49,7 @@ export function SandboxTemplateImport({ pid, scope, capabilities, onClose, onClo
         body: { source: source.trim(), name: name.trim(), cpuCount: Number(cpu), memoryMB: Number(memory) * 1024,
           ...(user ? { user } : {}), ...(workdir ? { workdir } : {}),
           ...(start ? { startCmd: start } : {}), ...(ready ? { readyCmd: ready } : {}),
-          ...(privateRegistry ? { registry: { username, password } } : {}) },
+          ...(!managed && privateRegistry ? { registry: { username, password } } : {}) },
       })
       // The server may finish after the dialog closes or the project changes. Invalidate the
       // captured project's list regardless; only component state and notifications need a mount.
@@ -72,14 +73,14 @@ export function SandboxTemplateImport({ pid, scope, capabilities, onClose, onClo
       <DialogContent onCloseAutoFocus={onCloseAutoFocus} className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Import image digest</DialogTitle>
-          <DialogDescription>Import an immutable linux/amd64 image into this project. Image tags and other architectures are not supported. Closing this dialog clears credentials but does not stop an accepted import.</DialogDescription>
+          <DialogDescription>Import an immutable linux/amd64 image into this project. Image tags and other architectures are not supported. Closing this dialog does not stop an accepted import.</DialogDescription>
         </DialogHeader>
         <form className="grid gap-4" onSubmit={(e) => { e.preventDefault(); void submit() }}>
           <fieldset className="grid gap-4" disabled={pending || !enabled}>
             <div className="grid gap-2">
               <Label htmlFor="import-source">Image digest</Label>
               <Input id="import-source" value={source} onChange={(e) => setSource(e.target.value)} placeholder="registry.example.com/approved/image@sha256:…" autoComplete="off" spellCheck={false} required aria-describedby="import-digest-help" />
-              <p id="import-digest-help" className="text-xs text-muted-foreground">Use repository@sha256 followed by 64 lowercase hexadecimal characters from an operator-approved registry. The server enforces approved origins and exact repositories for this project, platform and access; valid syntax does not grant permission. No URL schemes or tags.</p>
+              <p id="import-digest-help" className="text-xs text-muted-foreground">Use repository@sha256 followed by 64 lowercase hexadecimal characters {managed ? "from this project's registry in the selected location. No credentials are needed. A copy keeps the source and can add up to 30 GiB of compressed image data plus registry metadata. The measured storage charge depends on how much data is already shared. Verifying an existing template image in place does not copy it." : "from an operator-approved registry. The server enforces approved origins and exact repositories for this project and location."} No URL schemes or tags.</p>
               {source && !validImageSource(source.trim()) && <p className="text-xs text-destructive-text" role="status">Enter a repository and immutable sha256 digest, not a URL or image tag.</p>}
             </div>
             <div className="grid gap-2">
@@ -104,8 +105,8 @@ export function SandboxTemplateImport({ pid, scope, capabilities, onClose, onClo
                 <div className="grid gap-2"><Label htmlFor="import-ready">Ready command</Label><Input id="import-ready" value={ready} onChange={(e) => setReady(e.target.value)} maxLength={32768} /></div>
               </div>
             </details>
-            <div className="flex items-center gap-3"><Switch id="import-private" checked={privateRegistry} onCheckedChange={(checked) => { setPrivateRegistry(checked); clearCredentials() }} /><Label htmlFor="import-private">Private registry</Label></div>
-            {privateRegistry && <div className="grid gap-3 border p-3">
+            {!managed && <div className="flex items-center gap-3"><Switch id="import-private" checked={privateRegistry} onCheckedChange={(checked) => { setPrivateRegistry(checked); clearCredentials() }} /><Label htmlFor="import-private">Private registry</Label></div>}
+            {!managed && privateRegistry && <div className="grid gap-3 border p-3">
               <div className="grid gap-2"><Label htmlFor="import-username">Registry username</Label><Input id="import-username" autoComplete="off" value={username} maxLength={1024} onChange={(e) => setUsername(e.target.value)} required /></div>
               <div className="grid gap-2"><Label htmlFor="import-password">Registry password</Label><Input id="import-password" type="password" autoComplete="new-password" value={password} maxLength={32768} onChange={(e) => setPassword(e.target.value)} required /></div>
               <p className="text-xs text-muted-foreground">Sent only with this import request; not saved in browser storage. Cleared on close or success. Never put credentials in the image reference or commands.</p>

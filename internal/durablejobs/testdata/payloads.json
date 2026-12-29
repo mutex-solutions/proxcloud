@@ -1,0 +1,58 @@
+{
+  "billing.charge/v1": {
+    "key": "profile-1|hour|2026-12-01T12:00:00Z",
+    "payload": {"version": 1, "profileId": "profile-1", "timeUnit": "hour", "cycleAt": "2026-12-01T12:00:00Z"}
+  },
+  "selftest/v1": {
+    "key": "127e47e5-93be-457e-8b20-50902991c188",
+    "payload": {"version": 1, "nonce": "127e47e5-93be-457e-8b20-50902991c188"}
+  },
+  "providerattach.run/v1": {"payload": {"version": 1, "runId": "run-1", "serviceId": "provider-1"}},
+  "platform.run/v1": {"payload": {"version": 1, "runId": "pr-1", "installationId": "pi-1"}},
+  "templateupdate.vm/v1": {
+    "payload": {
+      "version": 1, "package": "proxcloud-vm-debian-13", "tag": "debian-13-os-20261111000000-aaaaaaaaaaaa",
+      "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "diskDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "diskBytes": 4096, "virtualSizeBytes": 21474836480,
+      "os": "debian-13", "variant": "os", "buildVersion": "20261111000000",
+      "serviceId": "provider-1", "node": "node1", "importStorage": "imports", "diskStorage": "disks",
+      "publish": false, "minVCPU": 2, "minMemoryMiB": 2048
+    }
+  },
+  "templateupdate.smoke/v1": {
+    "payload": {
+      "version": 1, "importId": "127e47e5-93be-457e-8b20-50902991c188",
+      "package": "proxcloud-vm-debian-13", "tag": "debian-13-os-20261111000000-aaaaaaaaaaaa",
+      "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "os": "debian-13", "variant": "os", "buildVersion": "20261111000000",
+      "serviceId": "provider-1", "node": "node1", "templateVmid": 9300, "diskStorage": "disks",
+      "network": {"bridge": "vmbr0", "vlan": 29}
+    }
+  },
+  "templateupdate.sandbox/v1": {
+    "payload": {
+      "version": 1, "action": "mirror", "serviceId": "provider-1", "name": "base",
+      "registry": "registry.example.org", "tag": "20261112-9d00563",
+      "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  },
+  "templateupdate.nvidia/v1": {
+    "payload": {
+      "version": 1, "serviceId": "provider-1", "node": "node1", "os": "ubuntu-2604", "variant": "os",
+      "baseVmid": 9300, "baseName": "pc-ghcr-ubuntu-2604-os-20261220000000-aaaaaaaaaaaa",
+      "baseVersion": "202612200000", "buildVersion": "202612210000"
+    }
+  },
+  "kamaji.release/v1": {"payload": {"serviceId": "provider-1", "projectId": "project-1", "clusterId": "cluster-1"}},
+  "pve.server.create/v1": {"payload": {"buildId": "build-1"}},
+  "pve.server.power/v1": {
+    "payload": {
+      "serviceId": "provider-1", "projectId": "project-1", "rowId": "row-1",
+      "externalId": "101", "upid": "UPID:node1:00000001:00000002:00000003:qmstart:101:operator@pve:", "verb": "start"
+    }
+  },
+  "pve.server.import/v1": {"payload": {"key": "", "blob": ""}},
+  "pve.migration/v1": {"payload": {}},
+  "certificate.issue/v1": {"payload": {}}
+}

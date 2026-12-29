@@ -189,7 +189,7 @@ For identity, point `auth.*.issuer` at your IdP — see [How Identity Works](/do
 
 ```yaml
 api:
-  replicas: 3
+  replicas: 1 # keep one: several API copies are a preview, see the chart's README
 ui:
   replicas: 3
 admin:
@@ -198,7 +198,7 @@ admin:
 
 For the datastore, either give the CloudNativePG cluster replicas (`cnpg.instances: 3`) or point `externalPostgresql.*` at a managed/HA PostgreSQL that has its own backup and failover.
 
-Scale each workload manually with `api.replicas` / `ui.replicas` / `admin.replicas`; the chart ships no HorizontalPodAutoscaler.
+Scale the consoles manually with `ui.replicas` / `admin.replicas`; the chart ships no HorizontalPodAutoscaler.
 
 ## Once it's installed
 

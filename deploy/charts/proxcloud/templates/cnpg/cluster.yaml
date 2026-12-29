@@ -18,6 +18,28 @@ metadata:
     app.kubernetes.io/component: postgresql
 spec:
   instances: {{ .Values.cnpg.instances }}
+  {{- with .Values.cnpg.primaryUpdateMethod }}
+  primaryUpdateMethod: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.cnpg.affinity }}
+  affinity:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.cnpg.env }}
+  env:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- if or .Values.cnpg.synchronous .Values.cnpg.parameters }}
+  postgresql:
+    {{- with .Values.cnpg.synchronous }}
+    synchronous:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    {{- with .Values.cnpg.parameters }}
+    parameters:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+  {{- end }}
   # A planned restart closes the portal's own connections after 5 seconds. CloudNativePG's default is 180, and it takes
   # no new connection meanwhile.
   smartShutdownTimeout: 5

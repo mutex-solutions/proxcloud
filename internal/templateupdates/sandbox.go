@@ -14,9 +14,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"io"
 	"regexp"
 	"strings"
 	"time"
@@ -89,13 +87,8 @@ func (p SandboxPayload) Validate() error {
 // DecodeSandboxPayload strictly decodes a payload (unknown fields refused).
 func DecodeSandboxPayload(raw []byte) (SandboxPayload, error) {
 	var p SandboxPayload
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&p); err != nil {
+	if err := durablejobs.DecodePayload(raw, &p, 1); err != nil {
 		return p, err
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return p, errors.New("trailing payload")
 	}
 	return p, p.Validate()
 }

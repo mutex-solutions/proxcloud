@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,6 +40,8 @@ type PoolOptions struct {
 	// pool follows a failover or a changed address instead of holding connections for the life of the process.
 	MaxConnIdleTime time.Duration
 	MaxConnLifetime time.Duration
+	// PeerTimeout is how long a server that stopped answering on the wire keeps a connection. 0 = the kernel's timers.
+	PeerTimeout time.Duration
 }
 
 // DefaultMaxConns is the primary pool's size when neither the options nor the DSN say one. pgx's own default is the
@@ -98,6 +101,27 @@ func applyPoolOptions(cfg *pgxpool.Config, dsn string, opts PoolOptions) {
 	if opts.MaxConnLifetime > 0 {
 		cfg.MaxConnLifetime = opts.MaxConnLifetime
 	}
+	if opts.PeerTimeout > 0 {
+		applyPeerTimeout(cfg, opts.PeerTimeout)
+	}
+}
+
+// applyPeerTimeout ends connections to a server that went away without closing them: a machine that lost power, a cut
+// network. The kernel's own timers take 150 s for a connection that waits and about 15 minutes for one that sent.
+// It measures silence on the wire, not a statement: one that runs for an hour on a server that answers keeps its
+// connection. A connect_timeout or a pool_ping_timeout above 0 in the DSN wins. The lock pools copy the config, so they have it too.
+func applyPeerTimeout(cfg *pgxpool.Config, d time.Duration) {
+	if cfg.ConnConfig.ConnectTimeout <= 0 {
+		cfg.ConnConfig.ConnectTimeout = d / 2
+	}
+	if cfg.PingTimeout <= 0 { // the pool's check of a connection that was idle for over a second
+		cfg.PingTimeout = d / 5
+	}
+	dialer := &net.Dialer{
+		KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: d / 2, Interval: d / 5, Count: 3},
+		Control:         userTimeout(d),
+	}
+	cfg.ConnConfig.DialFunc = dialer.DialContext
 }
 
 // ensureTimeFn installs pgdoc_ts(text) → timestamptz, an IMMUTABLE cast used by

@@ -230,6 +230,8 @@ type installationView struct {
 	Live *platformlife.LiveState `json:"live,omitempty"`
 	// SchedulerNote is platformlife.SchedulerOffNote while the job scheduler is off, else absent.
 	SchedulerNote string `json:"schedulerNote,omitempty"`
+	// SandboxImportProblem is read from the providers, never stored on the installation.
+	SandboxImportProblem string `json:"sandboxImportProblem,omitempty"`
 	// SiteChanges is in the answer of a save only: what the save wrote into the provider's network config.
 	SiteChanges *siteChanges `json:"siteChanges,omitempty"`
 }
@@ -248,6 +250,18 @@ func (h *Handler) platformView(r *http.Request, in *platformlife.Installation) (
 	// means 1, and the answer names it (docs/api.md). The stored document is not written.
 	in.Normalize()
 	v := &installationView{Installation: in}
+	if in.Spec.SandboxImports() {
+		var provider func(context.Context, string) (*externalservice.ExternalService, error)
+		if h.esSvc != nil {
+			provider = h.esSvc.Get
+		}
+		v.SandboxImportProblem = in.SandboxImportPairProblem(r.Context(), provider)
+		if v.SandboxImportProblem != "" {
+			current := *in
+			current.ResetSandboxImportReadiness()
+			v.Installation = &current
+		}
+	}
 	if !h.jobsScheduler {
 		v.SchedulerNote = platformlife.SchedulerOffNote
 	}
@@ -555,6 +569,11 @@ func (h *Handler) platformUpdate(w http.ResponseWriter, r *http.Request) {
 			platformlife.KeepDatabases(&old.Spec, &next.Spec)
 			platformlife.KeepRegistry(&old.Spec, &next.Spec)
 			platformlife.KeepAutoscale(&old.Spec, &next.Spec)
+		} else {
+			platformlife.KeepSandboxTemplateSwitches(&old.Spec, &next.Spec)
+		}
+		if old.Spec.SandboxImports() != next.Spec.SandboxImports() {
+			next.ResetSandboxImportReadiness()
 		}
 		if why := h.sandboxOffRefused(r.Context(), &old, &next); why != "" {
 			return nil, &invalidInstallation{status: http.StatusConflict, code: "sandbox_provider_live", msg: why, problems: []string{"spec.sandbox.placement"}}
@@ -849,7 +868,14 @@ func (h *Handler) PlatformPreflight(ctx context.Context, in *platformlife.Instal
 		sec = &platformlife.Secrets{}
 	}
 	pf := platformlife.Preflight{Installation: in, Site: platformlife.SiteOf(es), Allow: es.PVESandboxEndpoints(), Certificates: sec.Certificates, StoreACME: sec.StoreACME, Registry: sec.Registry,
-		Portal: portal, ProviderDisabled: es.IsDisabled(), SchedulerOff: !h.jobsScheduler}
+		Portal: portal, ProviderDisabled: es.IsDisabled(), SchedulerOff: !h.jobsScheduler, Provider: h.esSvc.Get}
+	pf.RegistryProjectDeleted = func(ctx context.Context, id string) (bool, error) {
+		var project struct {
+			Status string `json:"status"`
+		}
+		found, err := h.repo.c("project").Get(ctx, id, &project)
+		return !found || project.Status == "DELETED", err
+	}
 	pf.MintStores, pf.MintZones = platformlife.MintScopeOf(es)
 	if in.Status.Seed != nil && len(in.Status.Clusters) > 0 {
 		pf.Seed, pf.Workload = platformlife.RollClients(ctx, in, sec)

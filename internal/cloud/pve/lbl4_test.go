@@ -362,9 +362,25 @@ func TestListenerProtocolsShareOneModel(t *testing.T) {
 	}
 }
 
-// LBConfigBefore is, to the byte, what v0.17.1 rendered: the sums are of its own goldens. With another text the
-// certificates of every balancer would read as not confirmed after an update.
-func TestLBConfigBeforeIsThatOfV017(t *testing.T) {
+// LBConfigsBefore is, to the byte, what v0.19.0 and v0.17.1 rendered: the sums are of their own goldens. With another
+// text the certificates of every balancer would read as not confirmed after an update.
+func TestLBConfigsBefore(t *testing.T) {
+	for file, want := range map[string]string{
+		"lb-cluster.cfg":      "6e1eb935d08045a5aadd183250a24e30459105003494a4179a507c20dc64d047",
+		"lb-l4-cluster.cfg":   "d1a2c29e38c62e58bfd2804502da9d981a3a856ef1b581f25fe5dceb44dde0df",
+		"lb-k8s-services.cfg": "12748ad2048964e99efdd9ef9c1d454f18e5c850bd136dbb2d7167f0c042b20c",
+	} {
+		now, err := os.ReadFile("testdata/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(now), "\n  default-server inter 3s fall 2 rise 2\n"+lbClusterChecks) {
+			t.Errorf("%s: a cluster's balancer does not check every second", file)
+		}
+		if got := fmt.Sprintf("%x", sha256.Sum256([]byte(LBConfigsBefore(string(now))[0]))); got != want {
+			t.Errorf("%s: %s, want %s", file, got, want)
+		}
+	}
 	for file, want := range map[string]string{
 		"lb-legacy.cfg":  "d5f19f186f17de33c8577bd0bf936823564836a23381de5c77053c0c2121b88c",
 		"lb-l4.cfg":      "b983fe266b947ca3cf5911c40e764da7ab07785d40347eb215476735f0c5f8f3",
@@ -375,7 +391,7 @@ func TestLBConfigBeforeIsThatOfV017(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := fmt.Sprintf("%x", sha256.Sum256([]byte(LBConfigBefore(string(now))))); got != want {
+		if got := fmt.Sprintf("%x", sha256.Sum256([]byte(LBConfigsBefore(string(now))[1]))); got != want {
 			t.Errorf("%s: %s, want %s", file, got, want)
 		}
 	}

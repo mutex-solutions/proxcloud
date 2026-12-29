@@ -65,10 +65,11 @@ func TestKamajiReleaseRunner(t *testing.T) {
 		"finished at the end of its life": {payload, kamajiReleaseLifetime + time.Hour, true, nil, "complete", 1},
 		"gave up":                         {payload, kamajiReleaseLifetime + time.Hour, false, nil, "fail cascade_not_finished permanent=true", 1},
 		"gave up on an error":             {payload, kamajiReleaseLifetime + time.Hour, false, down, "fail cascade_not_finished permanent=true", 1},
+		"new field":                       {`{"clusterId":"pc-c-a","projectId":"p1","serviceId":"k8s","extra":true}`, time.Minute, true, nil, "defer waiting_for_newer_worker", 0},
 		"payload of another shape":        {`{"clusterId":"pc-c-a"}`, time.Minute, true, nil, "fail invalid_payload permanent=true", 0},
 	} {
 		t.Run(name, func(t *testing.T) {
-			q := &releaseJobs{job: &durablejobs.Job{ID: "j1", Kind: durablejobs.KamajiRelease, Payload: []byte(tc.payload), CreatedAt: time.Now().Add(-tc.age)}}
+			q := &releaseJobs{job: &durablejobs.Job{ID: "j1", Kind: durablejobs.KamajiRelease, Payload: []byte(tc.payload), Epoch: 1, CreatedAt: time.Now().Add(-tc.age)}}
 			looks := 0
 			r := &KamajiReleaseRunner{Jobs: q, Log: slog.Default(), Finalize: func(_ context.Context, service, project, cluster string) (bool, error) {
 				looks++
