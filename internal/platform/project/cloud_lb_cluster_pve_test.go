@@ -3,6 +3,7 @@ package project
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
@@ -144,6 +146,199 @@ func TestLBClusterStaleDrainRestoresPool(t *testing.T) {
 	if stale := lbStateDigest(st); stale == fresh {
 		t.Fatal("the digest of a removal that ran out is the one of the removal")
 	}
+}
+
+// A worker's node ports may be silent for some seconds after its Node is Ready: it joins a pool that somebody else
+// serves lbJoinWait later. Every put is a controller's request on the fake clock, on top of the state of the last one.
+func TestLBClusterWorkerJoin(t *testing.T) {
+	const w1, w2, w3 = "192.0.2.11", "192.0.2.12", "192.0.2.13"
+	type cluster struct {
+		t        *testing.T
+		st       *lbgw.State
+		nodes    []lbgw.Node
+		deleting map[string]bool
+		since    map[string]time.Time
+		services []lbgw.Service
+	}
+	members := func(c *cluster, uid string) (got []string) {
+		room := lbClusterRoom{nodes: c.st.Nodes, has: map[string]lbgw.Service{}}
+		for _, s := range c.st.Services {
+			if s.UID == uid {
+				room.svcs, room.has[uid] = []lbClusterSvc{{UID: uid}}, s
+			}
+		}
+		spec, _ := room.spec(lbDrainMembers(c.st))
+		for _, m := range spec.Pools[0].Members {
+			got = append(got, m.Address)
+		}
+		return got
+	}
+	expect := func(c *cluster, when string, want ...string) {
+		c.t.Helper()
+		if got := members(c, "web"); !slices.Equal(got, want) {
+			c.t.Fatalf("%s: members %v, want %v", when, got, want)
+		}
+	}
+	put := func(c *cluster) {
+		now := time.Now()
+		st := &lbgw.State{ID: "c1", Services: slices.Clone(c.services), UpdatedAt: &now}
+		for _, n := range c.nodes {
+			st.Nodes = append(st.Nodes, n.Address)
+		}
+		lbDrainWorkers(st, c.nodes, c.deleting)
+		lbJoinWorkers(st, c.st, c.nodes, c.deleting, c.since)
+		raw, err := json.Marshal(st) // as the store keeps it
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		c.st = &lbgw.State{}
+		if err := json.Unmarshal(raw, c.st); err != nil {
+			c.t.Fatal(err)
+		}
+	}
+	add := func(c *cluster, name, ip string, readyFor time.Duration) {
+		c.nodes = append(c.nodes, lbgw.Node{Name: name, Address: ip, Drain: &lbgw.DrainHint{Ready: true}})
+		c.deleting[name], c.since[name] = false, time.Now().Add(-readyFor)
+	}
+	run := func(name string, f func(t *testing.T, c *cluster)) {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := &cluster{t: t, deleting: map[string]bool{}, since: map[string]time.Time{},
+					services: []lbgw.Service{{UID: "web", Ports: []lbgw.Port{{Port: 80, NodePort: 30080}}}}}
+				add(c, "w1", w1, time.Hour)
+				put(c)
+				expect(c, "first state", w1)
+				f(t, c)
+			})
+		})
+	}
+	run("for 15 s, without another PUT", func(t *testing.T, c *cluster) {
+		add(c, "w2", w2, 2*time.Second)
+		put(c)
+		expect(c, "Ready for 2 s", w1)
+		if !slices.Equal(c.st.Nodes, []string{w1, w2}) {
+			t.Fatalf("the state lost the worker: %v", c.st.Nodes)
+		}
+		narrowed := lbStateDigest(c.st)
+		time.Sleep(10 * time.Second)
+		put(c) // the controller sends a changed state twice
+		expect(c, "10 s later", w1)
+		if lbStateDigest(c.st) != narrowed {
+			t.Error("the same state again starts a pass")
+		}
+		time.Sleep(5 * time.Second)
+		expect(c, "15 s later", w1, w2)
+		if lbStateDigest(c.st) == narrowed {
+			t.Error("no pass is due at the end of the wait")
+		}
+		c.since["w2"] = time.Now() // a reboot
+		put(c)
+		expect(c, "a member whose Ready condition changed", w1, w2)
+	})
+	run("each worker its own wait", func(t *testing.T, c *cluster) {
+		add(c, "w2", w2, 0)
+		put(c)
+		time.Sleep(14 * time.Second)
+		add(c, "w3", w3, 0)
+		put(c)
+		expect(c, "one second before w2 is due", w1)
+		time.Sleep(time.Second)
+		expect(c, "w2 is due", w1, w2)
+		time.Sleep(14 * time.Second)
+		expect(c, "w3 is due", w1, w2, w3)
+	})
+	run("clocks that differ", func(t *testing.T, c *cluster) {
+		add(c, "w2", w2, -time.Hour)
+		put(c)
+		expect(c, "a time an hour ahead", w1)
+		time.Sleep(lbJoinWait)
+		expect(c, "15 s after the worker was first sent", w1, w2)
+		add(c, "w3", w3, 0)
+		delete(c.since, "w3")
+		put(c)
+		expect(c, "Cluster API has not seen the new worker's Ready", w1, w2)
+	})
+	run("Ready for long", func(t *testing.T, c *cluster) {
+		add(c, "w2", w2, lbJoinWait)
+		put(c)
+		expect(c, "a node labelled in again", w1, w2)
+	})
+	run("NotReady before it joined, then the other one leaves", func(t *testing.T, c *cluster) {
+		add(c, "w2", w2, 0)
+		put(c)
+		time.Sleep(time.Second)
+		c.nodes[1].Drain.Ready = false
+		delete(c.since, "w2")
+		put(c)
+		expect(c, "w1 serves", w1)
+		time.Sleep(11 * time.Second)
+		c.nodes = c.nodes[1:]
+		put(c)
+		expect(c, "w1 is gone", w2)
+	})
+	run("a selector kept for a held change", func(t *testing.T, c *cluster) {
+		c.services[0].Nodes = &[]string{w1, w2}
+		add(c, "w2", w2, 0)
+		put(c)
+		expect(c, "w1 serves", w1)
+		c.services = c.st.Services // what lbClusterTLS keeps
+		c.nodes = c.nodes[1:]
+		put(c)
+		expect(c, "w1 is gone", w2)
+	})
+	run("per Service", func(t *testing.T, c *cluster) {
+		ports := c.services[0].Ports
+		c.services = append(c.services, lbgw.Service{UID: "new", Ports: ports, Nodes: &[]string{w2}},
+			lbgw.Service{UID: "local", Ports: ports, ExternalTrafficPolicy: "Local"},
+			lbgw.Service{UID: "both", Ports: ports, ExternalTrafficPolicy: "Local"})
+		c.nodes[0].Drain.Local = []string{"both"}
+		add(c, "w2", w2, 0)
+		put(c)
+		for uid, want := range map[string][]string{"web": {w1}, "new": {w2}, "local": {w1, w2}, "both": {w1}} {
+			if got := members(c, uid); !slices.Equal(got, want) {
+				t.Errorf("%s: members %v, want %v", uid, got, want)
+			}
+		}
+		c.nodes[0].Drain.Local = []string{"both", "local"}
+		put(c)
+		if got := members(c, "local"); !slices.Equal(got, []string{w1, w2}) {
+			t.Errorf("a member was taken out again: %v", got)
+		}
+	})
+	run("beside a worker that leaves", func(t *testing.T, c *cluster) {
+		add(c, "w3", w3, time.Hour)
+		put(c)
+		add(c, "w2", w2, 0)
+		c.deleting["w1"] = true
+		put(c)
+		expect(c, "w1 leaves, w2 waits", w3)
+		time.Sleep(lbJoinWait)
+		expect(c, "w2 is due", w3, w2)
+	})
+	// Nobody who serves for sure: the new worker joins at once.
+	for name, f := range map[string]func(c *cluster){
+		"NotReady":          func(c *cluster) { c.nodes[0].Drain.Ready = false },
+		"as new":            func(c *cluster) { c.since["w1"] = time.Now().Add(-10 * time.Second) },
+		"no Ready time":     func(c *cluster) { delete(c.since, "w1") },
+		"older controller":  func(c *cluster) { c.nodes[0].Drain, c.nodes[1].Drain = nil, nil },
+		"pool not known":    func(c *cluster) { c.st = nil },
+		"Machines not read": func(c *cluster) { c.deleting, c.since = nil, nil },
+	} {
+		run("at once: "+name, func(t *testing.T, c *cluster) {
+			add(c, "w2", w2, 0)
+			f(c)
+			put(c)
+			expect(c, name, w1, w2)
+		})
+	}
+	run("at once: the only other one leaves", func(t *testing.T, c *cluster) {
+		add(c, "w2", w2, 0)
+		put(c)
+		expect(c, "w1 serves", w1)
+		c.deleting["w1"] = true
+		put(c)
+		expect(c, "w1 leaves", w2)
+	})
 }
 
 // A tenant's edit or delete of a cluster's balancer answers 409; its own balancers are untouched by the guard.
@@ -421,6 +616,7 @@ func TestLBClusterRefusedServiceKeepsItsAddress(t *testing.T) {
 	}
 	const vip = "203.0.113.9"
 	var drain map[string][]string
+	var joining map[string]map[string]time.Time
 	run := func(keep string, kept int) *lbCluster {
 		t.Helper()
 		s := big
@@ -432,7 +628,7 @@ func TestLBClusterRefusedServiceKeepsItsAddress(t *testing.T) {
 			lb.Cluster.Kept = append(lb.Cluster.Kept, "203.0.113."+strconv.Itoa(100+i))
 		}
 		now := time.Now()
-		st := &lbgw.State{ID: "c1", Services: []lbgw.Service{s}, Nodes: nodes, DrainMembers: drain, UpdatedAt: &now}
+		st := &lbgw.State{ID: "c1", Services: []lbgw.Service{s}, Nodes: nodes, DrainMembers: drain, Joining: joining, UpdatedAt: &now}
 		if err := (&Handler{}).lbClusterDesired(t.Context(), &externalservice.ExternalService{}, &Project{ID: "p1"}, lb, st); err != nil {
 			t.Fatal(err)
 		}
@@ -449,6 +645,14 @@ func TestLBClusterRefusedServiceKeepsItsAddress(t *testing.T) {
 	}
 	if c := run("false", 0); len(c.Kept) != 0 || !slices.Equal(c.Releasing, []string{vip}) {
 		t.Errorf("asked not to: kept %v, given back %v", c.Kept, c.Releasing)
+	}
+	// Nor may a worker that waits to join: the config is measured with it in, as it will be.
+	joining = map[string]map[string]time.Time{big.UID: {}}
+	for _, ip := range nodes[1:] {
+		joining[big.UID][ip] = time.Now().Add(time.Minute)
+	}
+	if c := run("false", 0); !slices.Equal(c.Releasing, []string{vip}) {
+		t.Errorf("a Service that cannot fit got in while workers wait: %+v", c)
 	}
 	// A temporarily smaller pool must not make room for a Service that cannot fit once the drain ends.
 	drain = map[string][]string{big.UID: nodes[:1]}

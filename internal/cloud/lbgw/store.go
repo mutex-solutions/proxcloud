@@ -51,6 +51,9 @@ type State struct {
 	// Keep it separate from Service.Nodes: a held TLS change reuses the previous selector.
 	// It counts only while UpdatedAt is recent: a controller that went silent cannot report a failed alternative.
 	DrainMembers map[string][]string `json:"drainMembers,omitempty"`
+	// Joining is until when a worker new to the pools stays out of a Service's: Service UID, address, time. Apart
+	// from Nodes and Service.Nodes for the same reason, and so that the room is measured with the worker in.
+	Joining map[string]map[string]time.Time `json:"joining,omitempty"`
 	// CertHashes are the hashes of the Secrets the cluster's Services name, in the last request and in Services:
 	// the certificates the portal keeps for the cluster. A hash, never a certificate.
 	CertHashes []string `json:"certHashes,omitempty"`

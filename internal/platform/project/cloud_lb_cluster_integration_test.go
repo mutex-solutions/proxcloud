@@ -238,6 +238,56 @@ func TestLBClusterStateConverges(t *testing.T) {
 		t.Fatal("the cluster's provider reads no balancer")
 	}
 
+	t.Run("WorkerJoin", func(t *testing.T) {
+		kube := &lbKube{}
+		h.SetKamaji(func(es *externalservice.ExternalService) (*kamaji.Service, error) {
+			return kamaji.NewWithAPI(kube, es.KamajiConfig(), es.ID), nil
+		})
+		defer h.SetKamaji(nil)
+		all := nodes
+		defer func() { nodes, all[0].Drain, all[1].Drain = all, nil, nil }()
+		for name, readyFor := range map[string]time.Duration{"w1": time.Hour, "w2": 2 * time.Second} {
+			kube.machines = append(kube.machines, map[string]any{
+				"metadata": map[string]any{"labels": map[string]any{"cluster.x-k8s.io/cluster-name": "c1", "proxcloud.io/node-group": "workers"}},
+				"status": map[string]any{"nodeRef": map[string]any{"name": name}, "conditions": []any{map[string]any{
+					"type": "NodeReady", "status": "True", "lastTransitionTime": time.Now().Add(-readyFor).UTC().Format(time.RFC3339)}}},
+			})
+		}
+		loaded := func(want bool) bool {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			for _, guest := range f.guests {
+				if !strings.Contains(guest.loaded, worker1+":30080 check") || strings.Contains(guest.loaded, worker2+":30080 check") != want {
+					return false
+				}
+			}
+			return true
+		}
+		within := func(what string, want bool) {
+			t.Helper()
+			for deadline := time.Now().Add(30 * time.Second); !loaded(want); time.Sleep(50 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatalf("%s\n%s", what, strings.Join(f.log, "\n"))
+				}
+			}
+		}
+		nodes = all[:1]
+		state(svc("a", 80, 30080))
+		within("one worker", false)
+		all[0].Drain, all[1].Drain = &lbgw.DrainHint{Ready: true}, &lbgw.DrainHint{Ready: true}
+		nodes = all
+		state(svc("a", 80, 30080))
+		st, err := store.State(ctx, "c1")
+		if err != nil || len(st.Joining["a"]) != 1 || !slices.Equal(st.Nodes, []string{worker1, worker2}) {
+			t.Fatalf("state %+v, %v", st, err)
+		}
+		time.Sleep(time.Until(st.Joining["a"][worker2]) - time.Second)
+		if !loaded(false) {
+			t.Fatal("the new worker joined before its wait was over")
+		}
+		within("no pass at the end of the wait", true) // and no PUT
+	})
+
 	t.Run("WorkerDrain", func(t *testing.T) {
 		// Both Nodes still exist, Ready. Only the Machine says that one is leaving.
 		kube := &lbKube{}

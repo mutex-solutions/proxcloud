@@ -538,12 +538,21 @@ func TestWorkerDeletions(t *testing.T) {
 	old["metadata"].(map[string]any)["deletionTimestamp"] = ago(0) // before the VM or Node is gone
 	api.crs = map[string][]map[string]any{"machines": {old, live, other, machine("c", "w", "pending", "Provisioning", 1)}}
 	s := NewWithAPI(api, testCfg(), "svc-1")
-	got, err := s.WorkerDeletions(t.Context(), "p1", "c")
+	since := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	for i, m := range []map[string]any{old, live} {
+		cond := condition("NodeReady", []string{"Unknown", "True"}[i], "x", 0)
+		cond["lastTransitionTime"] = since.Format(time.RFC3339)
+		m["status"].(map[string]any)["conditions"] = []any{cond}
+	}
+	got, ready, err := s.WorkerDeletions(t.Context(), "p1", "c")
+	if !maps.Equal(ready, map[string]time.Time{"node-b": since}) {
+		t.Fatalf("Ready since %v", ready)
+	}
 	if err != nil || !maps.Equal(got, map[string]bool{"node-a": true, "node-b": false}) {
 		t.Fatalf("worker deletions = %v, %v", got, err)
 	}
 	api.crsErr = errors.New("unavailable")
-	if got, err := s.WorkerDeletions(t.Context(), "p1", "c"); err == nil || got != nil {
+	if got, _, err := s.WorkerDeletions(t.Context(), "p1", "c"); err == nil || got != nil {
 		t.Fatalf("a failed list is not a deletion signal: %v, %v", got, err)
 	}
 }

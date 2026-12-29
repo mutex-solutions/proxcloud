@@ -485,19 +485,24 @@ const SandboxNamespace = "pc-sandbox"
 
 // WorkerDeletions reports the deletion state of each worker Machine by its tenant Node name.
 // A missing Node is not proof of a replacement that can serve traffic.
-func (s *Service) WorkerDeletions(ctx context.Context, projectID, clusterID string) (map[string]bool, error) {
+// readySince is when each Node that is Ready became so, without the ones whose time cannot be read.
+func (s *Service) WorkerDeletions(ctx context.Context, projectID, clusterID string) (deleting map[string]bool, readySince map[string]time.Time, err error) {
 	machines, err := s.api.ListCRs(ctx, capiGroup, capiVersion, "machines", NamespaceFor(projectID), labelClusterName+"="+clusterID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	out := map[string]bool{}
+	deleting, readySince = map[string]bool{}, map[string]time.Time{}
 	for _, m := range machines {
 		name := digStr(m, "status", "nodeRef", "name")
 		if name != "" && digStr(m, "metadata", "labels", labelClusterName) == clusterID && digStr(m, "metadata", "labels", labelNodeGroup) != "" {
-			out[name] = dig(m, "metadata", "deletionTimestamp") != nil
+			deleting[name] = dig(m, "metadata", "deletionTimestamp") != nil
+			ready := condOf(m, "NodeReady")
+			if at := parseTime(digStr(ready, "lastTransitionTime")); ready["status"] == "True" && !at.IsZero() {
+				readySince[name] = at
+			}
 		}
 	}
-	return out, nil
+	return deleting, readySince, nil
 }
 
 // Worker is one worker machine of a tenant cluster, by the name of its server, and whether its kubelet reports to the

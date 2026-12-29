@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -49,23 +50,41 @@ const (
 	// lbDrainTTL is how long an early removal stands without a new PUT: three of the controller's 30-second
 	// resyncs. Only the controller sees the staying worker fail, so its silence ends the removal.
 	lbDrainTTL = 90 * time.Second
+	// lbJoinWait is how long a worker that just became Ready stays out of the pools another worker serves: its
+	// node ports may not answer yet. In the upgrade tests of #1508 they answered 12.4 s after Ready at the latest.
+	lbJoinWait = 15 * time.Second
 )
 
 // lbDrainMembers is the state's early removal while the controller still reports. After lbDrainTTL every pass
-// renders the usual pools again, a forced one and the first after a restart too.
+// renders the usual pools again, a forced one and the first after a restart too. Workers whose wait to join is not
+// over (lbJoinWorkers) are left out as well.
 func lbDrainMembers(st *lbgw.State) map[string][]string {
 	if st == nil || st.UpdatedAt == nil || time.Since(*st.UpdatedAt) > lbDrainTTL {
 		return nil
 	}
-	return st.DrainMembers
+	members := maps.Clone(st.DrainMembers)
+	for uid, until := range st.Joining {
+		all, ok := members[uid]
+		if !ok {
+			all = st.Nodes
+		}
+		keep := slices.DeleteFunc(slices.Clone(all), func(ip string) bool { return time.Now().Before(until[ip]) })
+		if len(keep) == len(all) {
+			continue
+		}
+		if members == nil {
+			members = map[string][]string{}
+		}
+		members[uid] = keep
+	}
+	return members
 }
 
-// lbDrainExpire runs lbDrainTTL after a PUT that narrowed a pool. If no PUT renewed the removal, it starts the
-// pass that ends it: the digest changed, so the pass is due.
+// lbDrainExpire runs lbDrainTTL after a PUT that narrowed a pool, and when the wait of a new worker ends. If the narrowing is over, the digest changed and the pass that ends it is due.
 // ponytail: this process's timer. After a restart the stale pool stands until the next PUT or the services sync
 // (15 minutes). Keep the deadline on the state's row, with a sweep, if that gap ever matters.
 func (h *Handler) lbDrainExpire(ctx context.Context, clusterID string) {
-	if st, err := h.lbGW.State(ctx, clusterID); err == nil && st != nil && len(st.DrainMembers) != 0 && lbDrainMembers(st) == nil {
+	if st, err := h.lbGW.State(ctx, clusterID); err == nil && st != nil && h.lbPassDue(clusterID, lbStateDigest(st)) {
 		h.lbClusterConverge(ctx, clusterID, false)
 	}
 }
@@ -248,16 +267,16 @@ func (h *Handler) lbClusterSettings(ctx context.Context, cred *lbgw.Credential, 
 
 // A cordon prompts a check, never an eviction. Only the portal has access to the
 // management API. Scope the list to the credential, not anything in the PUT.
-func (h *Handler) lbWorkerDeletions(ctx context.Context, cred *lbgw.Credential) (map[string]bool, error) {
+func (h *Handler) lbWorkerDeletions(ctx context.Context, cred *lbgw.Credential) (deleting map[string]bool, readySince map[string]time.Time, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	es, err := h.esSvc.Get(ctx, cred.KubernetesServiceID)
 	if err != nil || es == nil || !es.IsKamaji() {
-		return nil, err
+		return nil, nil, err
 	}
 	ks, err := h.kamajiFor(es)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	return ks.WorkerDeletions(ctx, cred.ProjectID, cred.ID)
 }
@@ -292,6 +311,43 @@ func lbDrainWorkers(st *lbgw.State, nodes []lbgw.Node, deleting map[string]bool)
 				st.DrainMembers = map[string][]string{}
 			}
 			st.DrainMembers[s.UID] = keep
+		}
+	}
+}
+
+// lbJoinWorkers keeps a worker the last state did not have, and that has not been Ready for lbJoinWait, out of a
+// Service's pools for that long while another member serves: Ready for longer, staying and, for Local, with a ready
+// endpoint. A worker that joined once never waits again, whatever its Ready condition does.
+func lbJoinWorkers(st, last *lbgw.State, nodes []lbgw.Node, deleting map[string]bool, readySince map[string]time.Time) {
+	if last == nil || len(last.Nodes) == 0 { // the present pool is not known
+		return
+	}
+	now := time.Now().UTC()
+	for _, s := range st.Services {
+		wait, serves := map[string]time.Time{}, false
+		for _, n := range nodes {
+			if n.Drain == nil || !slices.Contains(st.Nodes, n.Address) || s.Nodes != nil && !slices.Contains(*s.Nodes, n.Address) {
+				continue
+			}
+			since, ready := readySince[n.Name]
+			until := last.Joining[s.UID][n.Address]
+			// The controller sends a worker within seconds of its Ready, maybe before Cluster API has seen that. So
+			// the wait counts from here, and no clock but the portal's sets its length.
+			if !slices.Contains(last.Nodes, n.Address) && (!ready || now.Sub(since) < lbJoinWait) {
+				until = now.Add(lbJoinWait)
+			}
+			if until.After(now) {
+				wait[n.Address] = until
+			} else if ready && now.Sub(since) >= lbJoinWait && n.Drain.Ready && !deleting[n.Name] &&
+				(s.ExternalTrafficPolicy != "Local" || slices.Contains(n.Drain.Local, s.UID)) {
+				serves = true
+			}
+		}
+		if serves && len(wait) != 0 {
+			if st.Joining == nil {
+				st.Joining = map[string]map[string]time.Time{}
+			}
+			st.Joining[s.UID] = wait
 		}
 	}
 }
@@ -347,12 +403,13 @@ func (h *Handler) LBClusterState(ctx context.Context, cred *lbgw.Credential, ser
 		}
 	}
 	var deleting map[string]bool
+	var readySince map[string]time.Time
 	if h.kamajiFor != nil && len(services) != 0 && len(accepted) > 1 && slices.ContainsFunc(nodes, func(n lbgw.Node) bool {
-		return n.Drain != nil && n.Drain.Cordoned && slices.Contains(accepted, n.Address)
+		return n.Drain != nil && slices.Contains(accepted, n.Address)
 	}) {
 		// Outside the room lock. An older installation or an unavailable API
 		// must not block unrelated changes or turn a cordon into a removal.
-		if deleting, err = h.lbWorkerDeletions(ctx, cred); err != nil {
+		if deleting, readySince, err = h.lbWorkerDeletions(ctx, cred); err != nil {
 			slog.Warn("load balancer: cannot check worker deletions", "cluster", cred.ID, "err", err)
 		}
 	}
@@ -367,6 +424,11 @@ func (h *Handler) LBClusterState(ctx context.Context, cred *lbgw.Credential, ser
 		}
 		if len(deleting) > 0 {
 			lbDrainWorkers(st, nodes, deleting)
+			last, err := h.lbGW.State(ctx, cred.ID)
+			if err != nil {
+				return err
+			}
+			lbJoinWorkers(st, last, nodes, deleting, readySince)
 		}
 		if st.KeepGone, err = h.lbClusterKeepGone(ctx, cred.ID, lb, st.Services, gone); err != nil {
 			return err
@@ -396,6 +458,9 @@ func (h *Handler) LBClusterState(ctx context.Context, cred *lbgw.Credential, ser
 	}
 	if len(st.DrainMembers) != 0 {
 		time.AfterFunc(lbDrainTTL+time.Second, func() { h.lbDrainExpire(context.WithoutCancel(ctx), cred.ID) })
+	}
+	if len(st.Joining) != 0 {
+		time.AfterFunc(lbJoinWait, func() { h.lbDrainExpire(context.WithoutCancel(ctx), cred.ID) })
 	}
 	var kept []string // the addresses the cluster keeps, and the ones the next pass keeps for it
 	if lb != nil && lb.Cluster != nil {

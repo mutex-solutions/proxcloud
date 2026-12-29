@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/lbgw"
@@ -162,6 +163,53 @@ func TestCordonPromptsMachineCheck(t *testing.T) {
 	if n := turn(); n[0].Drain != nil || n[1].Drain != nil {
 		t.Fatal("uncordon left drain hints behind")
 	}
+}
+
+// The portal decides how long a new worker waits (#1508). The controller always sends every node and every selected
+// address, and tells for a while who else is Ready.
+func TestReadyChangeSendsHints(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		at := func(n map[string]any, status string, d time.Duration) map[string]any {
+			ready(n, status)["status"].(map[string]any)["conditions"].([]any)[0].(map[string]any)["lastTransitionTime"] = time.Now().Add(d).UTC().Format(time.RFC3339)
+			return n
+		}
+		w1 := at(node("w1", "192.0.2.11", map[string]any{"pool": "a"}), "True", -time.Hour)
+		w2 := node("w2", "192.0.2.12", map[string]any{"pool": "a"})
+		f := &fakeTenant{services: map[string]map[string]any{}, nodes: []map[string]any{w1}}
+		f.add("shop", "web", "u-1", "", lbSpec(Class, tcp(80, 30080)))
+		annotate(f.svc("shop", "web"), "proxcloud.io/lb-node-selector", "pool=a")
+		g := &gatewayFake{}
+		ready2(g)
+		c := controller{api: f, put: g.put, log: quiet(), interval: time.Minute, resync: time.Minute}
+		turn := func(when string, hints bool, want ...string) {
+			t.Helper()
+			if err := c.turn(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := addresses(g.last); !slices.Equal(got, want) || !slices.Equal(*g.last.Services[0].Nodes, want) {
+				t.Fatalf("%s: nodes %v, selected %v, want %v", when, got, *g.last.Services[0].Nodes, want)
+			}
+			for _, n := range g.last.Nodes {
+				if (n.Drain != nil) != hints {
+					t.Fatalf("%s: hints %+v of %s", when, n.Drain, n.Name)
+				}
+			}
+		}
+		turn("one worker", false, "192.0.2.11")
+		f.nodes = append(f.nodes, at(w2, "True", 0))
+		turn("a new worker", true, "192.0.2.11", "192.0.2.12")
+		time.Sleep(time.Second)
+		at(w2, "False", 0)
+		turn("NotReady again", true, "192.0.2.11", "192.0.2.12")
+		time.Sleep(joinHints)
+		turn("later", false, "192.0.2.11", "192.0.2.12")
+		at(w2, "True", time.Hour)
+		turn("a clock an hour ahead", false, "192.0.2.11", "192.0.2.12")
+		ready(w2, "True")
+		turn("no time", false, "192.0.2.11", "192.0.2.12")
+		f.nodes = f.nodes[1:]
+		turn("the other one is gone", false, "192.0.2.12")
+	})
 }
 
 // The previous portal speaks protocol 2 and decodes Nodes strictly. Keep the

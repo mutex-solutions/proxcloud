@@ -63,6 +63,10 @@ const (
 	resyncEvery = 30 * time.Second
 	debounce    = time.Second
 	component   = "proxcloud-lb-controller"
+	// joinHints is how long after a change of a Node's Ready condition the drain hints go with the nodes. The portal
+	// keeps a new worker out of the pools for 15 s and needs to know who else serves. Twice that, because
+	// the time is the kubelet's clock.
+	joinHints = 30 * time.Second
 	// authGrace is how long the gateway may refuse the controller's credential before the Services are told. The
 	// operator's "Enable load balancer controller" replaces the credential, and the old one stops at once, while the
 	// kubelet writes the new one into the controller's Secret volume at its next sync of the pod: up to a minute and
@@ -76,7 +80,7 @@ func main() {
 	gatewayDir := flag.String("gateway-dir", "/etc/lb-gateway", "the gateway Secret: token (lb@proxcloud!<id>=<secret>) and ca.crt")
 	defaultClass := flag.Bool("default", false, "also own the Services of type LoadBalancer without a class")
 	interval := flag.Duration("interval", 10*time.Second, "time between two turns; with -watch, between two turns while the portal is still building or a turn failed")
-	watch := flag.Bool("watch", false, "watch the cluster's Services, Nodes, the TLS Secrets its Services name and, while a worker drains, EndpointSlices, and take a turn within a second of a change")
+	watch := flag.Bool("watch", false, "watch the cluster's Services, Nodes, the TLS Secrets its Services name and, while a worker drains or joins, EndpointSlices, and take a turn within a second of a change")
 	flag.Parse()
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	if !strings.HasPrefix(*gatewayURL, "https://") {
@@ -106,7 +110,7 @@ func main() {
 // What differs is when the next one comes.
 //
 // Watching: within debounce of a change of a Service, a Node or a Secret a Service names (and of an EndpointSlice
-// while a worker drains, watchEndpoints), and at the latest when the
+// while a worker drains or joins, watchEndpoints), and at the latest when the
 // state last sent is due again (turn: resync after a state the portal had, interval after one it had not). The
 // watches say only that something changed (kamajik8s.WatchServices): an event
 // that is lost, a stream that is down or an API server that forbids the watch costs time, never a wrong state.
@@ -486,7 +490,7 @@ func (c *controller) turn(ctx context.Context) error {
 		req.Services = append(req.Services, s.wire)
 		owned = append(owned, s)
 	}
-	c.drainHints(ctx, req)
+	c.drainHints(ctx, req, slices.ContainsFunc(nodeItems, justReady))
 	c.follow(req)
 	// A state equal to the one the portal last answered is not sent again before the resync: a Node's heartbeat
 	// is a list and no request. The last answer then stands for it, and the rest of the turn runs as after a send,
@@ -894,8 +898,9 @@ func readNodes(items []map[string]any, members map[string]bool) ([]lbgw.Node, ma
 // trigger a PUT even though the member addresses have not changed. The portal
 // checks Machine deletionTimestamp: outdated-revision can mark a whole group
 // and is absent on a plain scale-down or Replace.
-func (c *controller) drainHints(ctx context.Context, req *lbgw.Request) {
-	if len(req.Services) == 0 || len(req.Nodes) < 2 || !slices.ContainsFunc(req.Nodes, func(n lbgw.Node) bool { return n.Drain.Cordoned }) {
+// joining: a worker's Ready condition just changed, so the portal may have to keep it out for a moment.
+func (c *controller) drainHints(ctx context.Context, req *lbgw.Request, joining bool) {
+	if len(req.Services) == 0 || len(req.Nodes) < 2 || !joining && !slices.ContainsFunc(req.Nodes, func(n lbgw.Node) bool { return n.Drain.Cordoned }) {
 		for i := range req.Nodes {
 			req.Nodes[i].Drain = nil
 		}
@@ -914,7 +919,7 @@ func (c *controller) drainHints(ctx context.Context, req *lbgw.Request) {
 	}
 	// A Ready node alone cannot serve a Local Service. Without the list,
 	// leave those Services alone and let the others drain as usual.
-	// ponytail: every EndpointSlice of the cluster, each turn while a node is cordoned and a Service is Local.
+	// ponytail: every EndpointSlice of the cluster, each turn while a node is cordoned or joins and a Service is Local.
 	// List by Service if a large cluster shows it.
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -955,7 +960,7 @@ func (c *controller) drainHints(ctx context.Context, req *lbgw.Request) {
 // watchEndpoints keeps a watch of EndpointSlices for as long as the turns read them. A Local Service can lose its
 // last endpoint on the staying worker while both Nodes stay Ready: only this watch tells the controller before
 // the resync.
-// ponytail: every EndpointSlice event of the cluster is a turn while a node is cordoned and a Service is Local,
+// ponytail: every EndpointSlice event of the cluster is a turn while a node is cordoned or joins and a Service is Local,
 // capped by the debounce. Wake only for the Local Services' slices if a large cluster shows it.
 func (c *controller) watchEndpoints(on bool) {
 	switch {
@@ -1055,6 +1060,16 @@ func nodeReady(status map[string]any) bool {
 		}
 	}
 	return false
+}
+
+// justReady: the node's Ready condition changed within joinHints. A time that cannot be read is no change.
+func justReady(node map[string]any) bool {
+	status, _ := node["status"].(map[string]any)
+	return slices.ContainsFunc(list(status["conditions"]), func(c any) bool {
+		m, _ := c.(map[string]any)
+		at, err := time.Parse(time.RFC3339, str(m["lastTransitionTime"]))
+		return err == nil && str(m["type"]) == "Ready" && time.Since(at).Abs() < joinHints
+	})
 }
 
 // hasIngress: the Service's status already names address.

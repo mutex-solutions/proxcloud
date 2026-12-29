@@ -2016,7 +2016,8 @@ cluster with one or two workers, clients outside the cluster; a sample, not a pr
   until two checks fail: 22 of 44 requests failed in 4.4 s. A removed worker left the config 14 s after its Node was
   gone, but its VM had stopped before: 52 requests failed in 10.3 s. **From v0.11.1** a node is sent once it is Ready,
   and a connection a member does not take is tried on another member after a connect timeout of 2 s
-  (`option redispatch 1`). For early removal, see **Worker replacement and scale-down** below.
+  (`option redispatch 1`). From v0.20.0 a new worker also waits 15 seconds before it joins. For that and for early
+  removal, see **A new worker joins after 15 seconds** and **Worker replacement and scale-down** below.
 - **A member that is down is tried again after every reload** (rc.2, twice). With a policy `Local` Service on a
   cluster where one node has no local endpoint, each change of another Service of the cluster cost that Service 11 to
   12 requests in 2.2 to 2.4 s: a reload starts every member as up. A dead node across a reload was not run. **From
@@ -2061,7 +2062,7 @@ second one of the `proxcloud-api` image: no image, tag or workflow of its own.
 - A turn lists every Service and Node and PUTs the whole state, so a PUT never comes from a half-filled cache. When a
   turn comes depends on the cluster's chart.
   - **From chart 0.1.19 (`--watch`)** the controller watches the Services, the Nodes and the TLS Secrets its Services
-    name (and the EndpointSlices while a worker drains, see **Worker replacement and scale-down**), and a turn comes
+    name (and the EndpointSlices while a worker drains or joins, see **Worker replacement and scale-down**), and a turn comes
     one second after a change: a new Service, a changed port or annotation, a node that joins
     or leaves, a Service that is deleted is at the portal within 2 seconds. The watch is a trigger and nothing more:
     it says that something changed, the turn lists everything and decides from the list. An event that is lost, a
@@ -2107,6 +2108,28 @@ second one of the `proxcloud-api` image: no image, tag or workflow of its own.
   controller that starts takes every node it finds for a member, Ready or not, so a restart takes no member out of
   a balancer, and a node that joins in that very turn is sent before it is Ready. The oldest Service is sent first,
   so a full balancer refuses the newest of the Services that have no address yet.
+- **A new worker joins after 15 seconds.** The node ports of a new worker can stay silent for some seconds after its
+  Node is Ready, and HAProxy takes a new member for healthy until its first checks fail. A connection sent there
+  waited two seconds before another worker got it. So when the portal first hears of a worker, it keeps the worker
+  out of a Service's pools for 15 seconds and then adds it, without waiting for another update. The controller sends
+  a worker within seconds of its Ready.
+
+  A worker waits only while another one in the same pools serves: its Node has been Ready for at least 15 seconds and
+  its Machine is not being deleted. With `externalTrafficPolicy: Local` it must also have a ready endpoint for all the
+  Service's ports. If there is no such worker at an update, the new one joins at once, as before v0.20.0. The same
+  applies if the portal cannot read the Machines. A group with one worker therefore gains little: its old worker
+  starts to drain about two seconds after the new one is Ready. If the only other worker fails without notice during
+  the wait, the Service has no working member until the 15 seconds are over.
+
+  A worker that is already a member stays one when its Ready condition changes, for example after a reboot. A worker
+  that was Ready for longer before the portal heard of it, such as a node whose exclusion label was removed, does not
+  wait. The portal measures the wait with its own clock. The room of the balancer is always measured with the waiting
+  workers in it. If the portal restarts during a wait, the worker joins at the controller's next update.
+
+  In 26 upgrade test runs with 52 new workers, HAProxy found nine of them silent at first. All answered within
+  12.4 seconds of Ready. Update both the portal and the cluster's controller for this. With an older portal a new
+  worker joins as before. An older controller reports what the wait needs at most while a worker is cordoned, so
+  outside of that a new worker joins as before too. See #1508.
 - **Worker replacement and scale-down.** When Cluster API cordons a worker to drain it, the controller sends the
   change even if the addresses have not changed. The portal checks the cluster's Machines on the management cluster.
   It takes a worker out of a Service's pools early only when its Machine has a deletion timestamp and another Ready

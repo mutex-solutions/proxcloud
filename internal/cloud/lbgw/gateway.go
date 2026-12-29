@@ -171,7 +171,7 @@ type Node struct {
 	Drain   *DrainHint `json:"drain,omitempty"`
 }
 
-// DrainHint is sent for each member while a node is cordoned. Only the portal can
+// DrainHint is sent for each member while a node is cordoned or has just become Ready. Only the portal can
 // confirm a Machine deletion. Local lists Service UIDs with a ready endpoint here.
 type DrainHint struct {
 	Cordoned bool     `json:"cordoned,omitempty"`
