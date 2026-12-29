@@ -8,6 +8,8 @@
 //   - an IdP may only assert emails in its own organization's verified domains (Guard);
 //   - a person stays bound to the IdP that first provisioned them, so another IdP that got linked
 //     to the same Keycloak user cannot reach their ProxCloud account (Guard);
+//   - the server behind a provider's alias is fixed: another protocol, metadata URL, client ID or issuer needs
+//     a new provider with a new alias, to which no account is linked yet (Put);
 //   - SSO never grants OWNER/ADMIN or a role that can manage members or roles, checked when
 //     configured and again when used;
 //   - enforce-SSO blocks every other way in, except for at most two named break-glass owners.
@@ -32,6 +34,7 @@ type Provider struct {
 	DiscoveryURL      string            `json:"discoveryUrl,omitempty"` // OIDC discovery or SAML metadata
 	ClientID          string            `json:"clientId,omitempty"`
 	ClientSecretEnc   string            `json:"clientSecretEnc,omitempty"` // textcrypt; never returned
+	Issuer            string            `json:"issuer,omitempty"`          // OIDC issuer or SAML entity ID, from the first save on
 	Scopes            string            `json:"scopes,omitempty"`          // OIDC scopes requested from the IdP
 	ProviderName      string            `json:"providerName,omitempty"`
 	DefaultRole       string            `json:"defaultRole,omitempty"`
@@ -50,6 +53,20 @@ type Provider struct {
 
 // Configured reports whether the provider is more than a draft.
 func (p *Provider) Configured() bool { return p.Protocol != "" }
+
+// sameSource reports whether a save may put this protocol, metadata URL and client ID behind the alias: anything on a
+// draft, only the stored ones on a configured provider. SAML has no client ID.
+func (p *Provider) sameSource(protocol, discoveryURL, clientID string) bool {
+	return !p.Configured() ||
+		p.Protocol == protocol && p.DiscoveryURL == discoveryURL && (protocol == protoSAML || p.ClientID == clientID)
+}
+
+func (p *Provider) savedAt() time.Time {
+	if p.UpdatedAt == nil {
+		return time.Time{}
+	}
+	return *p.UpdatedAt
+}
 
 // Active reports whether logins through this provider are currently allowed.
 func (p *Provider) Active() bool { return p.Configured() && p.Enabled && !p.OperatorDisabled }
@@ -139,6 +156,32 @@ func (r *Repo) SaveProvider(ctx context.Context, p *Provider) error {
 	now := time.Now().UTC()
 	p.UpdatedAt = &now
 	_, err := r.providers.Replace(ctx, p.ID, p)
+	return err
+}
+
+// setIssuer records the issuer of a provider saved before issuers were stored. A recorded one never changes.
+func (r *Repo) setIssuer(ctx context.Context, id, issuer string) error {
+	_, err := r.providers.SetFieldsOne(ctx, pgdoc.M{"_id": id, "issuer": nil}, pgdoc.M{"issuer": issuer}, nil)
+	return err
+}
+
+// exclusive runs fn, a change of the organization's provider in Keycloak and the database, with no other one of the
+// same alias running on any replica, and hands it the provider stored now (nil: none). With try it answers
+// errSaving instead of waiting for another one.
+func (r *Repo) exclusive(ctx context.Context, orgID, alias string, try bool, fn func(stored *Provider) error) error {
+	acquired, err := r.providers.DB().WithAdvisoryLock(ctx, "sso-provider:"+alias, try, func() error {
+		stored, err := r.ProviderForOrg(ctx, orgID)
+		if err != nil {
+			return err
+		}
+		if stored != nil && stored.Alias != alias { // removed and added again
+			stored = nil
+		}
+		return fn(stored)
+	})
+	if err == nil && !acquired {
+		return errSaving
+	}
 	return err
 }
 

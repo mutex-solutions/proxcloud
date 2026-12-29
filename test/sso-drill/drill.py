@@ -668,10 +668,11 @@ def org_rules():
         json.dump({domain["recordName"].rstrip(".").lower(): [domain["recordValue"]]}, txt)
     status, verified = api("POST", "/organizations/%s/sso/domains/%s/verify" % (S["org"], ORG_DOMAIN), token)
     owner = ADMIN_API.user("olga@" + MAIL)["id"]
-    status, sso = api("PUT", "/organizations/%s/sso" % S["org"], token, {
+    S["sso"] = {
         "protocol": "oidc", "discoveryUrl": ORG_ISS + "/.well-known/openid-configuration", "clientId": "drill-org",
         "clientSecret": secrets.token_hex(16), "providerName": "Orgco SSO", "defaultRole": "MEMBER", "autoProvision": True,
-        "trustEmail": True, "enabled": True, "enforceSso": True, "breakGlassSubs": [owner]})
+        "trustEmail": True, "enabled": True, "enforceSso": True, "breakGlassSubs": [owner]}
+    status, sso = api("PUT", "/organizations/%s/sso" % S["org"], token, S["sso"])
     if not check("the organization verifies %s and enforces its own provider" % ORG_DOMAIN,
                  status == 200 and verified.get("verified") is True and sso.get("enforceSso") is True, "%s %s" % (status, sso)):
         return
@@ -703,6 +704,43 @@ def org_rules():
           and not mail and not confirm and ADMIN_API.links(squatter) == []
           and not ADMIN_API.linked(sso["alias"], "o-oscar") and not ADMIN_API.call("GET", "")["smtpServer"],
           "flow %r, pages %s, end %r, links %s" % (flow, pages, end.get("text", "")[:80], ADMIN_API.links(squatter)))
+
+
+def org_source_is_fixed():
+    """An organization's provider keeps the server its accounts were linked to. Removed and added again, it has no links,
+    and an account is linked to the new one only after a sign-in to that account."""
+    path, email = "/organizations/%s/sso" % S["org"], "opal@" + ORG_DOMAIN
+    other = dict(S["sso"], discoveryUrl=ORG_ISS + "/b/.well-known/openid-configuration")
+    identity = {"sub": "o-opal", "email": email, "email_verified": True, "name": "Opal"}
+    opal = ADMIN_API.make_user(email, True)
+    old = api("GET", path, owner_token())[1]["alias"]
+    hops, end = sign_in(Browser(), old, [identity], type_password(PASSWORD))
+    check("control: an account is linked to the organization's provider after its password",
+          end["end"] == "signed-in" and ADMIN_API.links(opal) == [(old, "o-opal")], "%s %s" % (end["end"], ADMIN_API.links(opal)))
+
+    status, answer = api("PUT", path, owner_token(), other)
+    issuer = ADMIN_API.idp(old)["config"].get("issuer")
+    check("another metadata URL is refused and changes nothing in Keycloak", status == 409 and issuer == ORG_ISS,
+          "%s %s, issuer %s" % (status, answer, issuer))
+    status, answer = api("PUT", path, owner_token(), dict(S["sso"], clientSecret=secrets.token_hex(16)))
+    hops, end = sign_in(Browser(), old, [identity])
+    check("a new client secret is saved and the account still signs in", status == 200 and end["end"] == "signed-in"
+          and end["claims"]["sub"] == opal, "%s %s" % (status, end["end"]))
+
+    status, answer = api("DELETE", path, owner_token())
+    check("removing the provider removes its links", status == 200 and ADMIN_API.links(opal) == [],
+          "%s %s, links %s" % (status, answer, ADMIN_API.links(opal)))
+    status, answer = api("PUT", path, owner_token(), other)
+    new = answer.get("alias")
+    check("added again with another issuer it has a new alias", status == 200 and new != old
+          and ADMIN_API.idp(new)["config"].get("issuer") == ORG_ISS + "/b", "%s %s" % (status, answer))
+    hops, end = sign_in(Browser(), new, [identity])
+    check("the same person at the new provider, address trusted: Keycloak asks for the account's password and links nothing",
+          end["end"] == "page" and end["text"].count("Password") and ADMIN_API.links(opal) == []
+          and not ADMIN_API.linked(new, "o-opal"), "%r, links %s" % (end.get("text", end["end"])[:80], ADMIN_API.links(opal)))
+    hops, end = sign_in(Browser(), new, [identity], type_password(PASSWORD))
+    check("after the password the account is linked to the new provider", end["end"] == "signed-in"
+          and end["claims"]["sub"] == opal and ADMIN_API.links(opal) == [(new, "o-opal")], "%s %s" % (end["end"], ADMIN_API.links(opal)))
 
 
 def verify_email_rule():
@@ -1025,7 +1063,7 @@ def killed_realm_job():
 
 SCENARIOS = (pins, new_person, mcp_audience, invited_person, second_provider, other_external_id, no_address, unverified_google,
              password_account, address_is_fixed, console_link, otp_after_social, another_user_in_the_session, org_rules,
-             verify_email_rule, realm_mail_rule, races, realm_job_again, killed_realm_job)
+             org_source_is_fixed, verify_email_rule, realm_mail_rule, races, realm_job_again, killed_realm_job)
 
 if __name__ == "__main__":
     setup()
