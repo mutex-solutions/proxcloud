@@ -880,6 +880,8 @@ class KubernetesTests(unittest.TestCase):
                 initial["vms"]["9200"] = {"name": os_slug + "-kube-v1.35.10" if existing else "packer-old",
                                           "node": "test-node", "template": 1 if existing else 0,
                                           "net0": "virtio=02:00:00:00:00:01,bridge=test-bridge,tag=29,firewall=1,mtu=1450"}
+            if (extra_env or {}).get("K8S_REBUILD"):
+                initial["vms"]["9100"] = initial["vms"].pop("9200")
             state.write_text(json.dumps(initial))
             curl_stub = r'''#!/usr/bin/env python3
 import json, os, re, sys
@@ -945,6 +947,8 @@ elif url.endswith('/config'):
                 path.write_text(json.dumps(s)); sys.exit(22)
             if os.environ.get('FAIL') != 'readback':
                 vm.pop('net0', None)
+        if 'name' in params and os.environ.get('FAIL') != 'rename-lag':
+            vm['name'] = params['name']
         if 'tags' in params:
             assert 'net0' not in vm, 'publication inherited build NIC'
             vm['tags'] = params['tags']
@@ -1161,6 +1165,21 @@ else:
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Static build refuses existing same-name templates', result.stderr)
         self.assertEqual(len(state['events']), 1)
+        self.assertFalse(any('make' in e for e in state['events']))
+
+    def test_rebuild_renames_the_old_template_and_builds(self):
+        result, state = self.run_pipeline(existing=True, extra_env={'K8S_REBUILD': 'true'})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(state['vms']['9100']['name'], r'^ubuntu-2604-kube-v1\.35\.10-old-[0-9]{14}$')
+        self.assertIn('net0', state['vms']['9100'])  # only its name changed
+        self.assertNotIn('tags', state['vms']['9100'])
+        self.assertEqual(sum('make' in e for e in state['events']), 1)
+        self.assertEqual(state['vms']['9200']['name'], 'ubuntu-2604-kube-v1.35.10')
+
+    def test_rebuild_stops_when_the_old_name_stays(self):
+        result, state = self.run_pipeline(existing=True, fail='rename-lag', extra_env={'K8S_REBUILD': 'true'})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('still has its name', result.stderr)
         self.assertFalse(any('make' in e for e in state['events']))
 
     def test_failed_cleanup_or_readback_prevents_clone_and_publish(self):

@@ -177,11 +177,26 @@ finish_run() {
 }
 trap finish_run EXIT
 
+# K8S_REBUILD=true: the same version once more, for an image whose content aged (the key of the Kubernetes archive ended on
+# 2026-12-29). The old template keeps its disk and its tags and gets another name; nothing of it goes into the new one.
+if [ "${K8S_REBUILD:-false}" = true ]; then
+  for node in $PVE_NODES; do
+    existing="$(vmid_of "$name" "$node")"
+    [ -n "$existing" ] || continue
+    pve -X PUT --data-urlencode "name=$name-old-$(date -u +%Y%m%d%H%M%S)" "$api/nodes/$node/qemu/$existing/config" >/dev/null
+    deadline=$((SECONDS + 120)) # the cluster's list follows some seconds later, and the build looks there
+    until [ -z "$(vmid_of "$name" "$node")" ]; do
+      (( SECONDS < deadline )) || { echo 'The renamed old template still has its name in the cluster list' >&2; exit 1; }
+      sleep 5
+    done
+  done
+fi
+
 if [ "$PVE_BUILD_NETWORK_MODE" = static ]; then
   for node in $PVE_NODES; do
     existing="$(vmid_of "$name" "$node")"
     if [ -n "$existing" ]; then
-      echo 'Static build refuses existing same-name templates without guest cleanup proof; use an explicitly reviewed new version/rebuild' >&2
+      echo 'Static build refuses existing same-name templates without guest cleanup proof; use a new version, or K8S_REBUILD=true to rename the old one and build again' >&2
       exit 1
     fi
   done
