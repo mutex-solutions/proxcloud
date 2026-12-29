@@ -383,10 +383,13 @@ sequenceDiagram
   `RESTART`, `REBUILD_INSTANCE {instance}` (postgresql and ferretdb:
   [an instance that does not follow its primary](#an-instance-that-does-not-follow-its-primary)),
   `RESET_PASSWORD` (returned once), `SET_ALLOWED_CIDRS`, `SET_SSO` (opensearch only:
-  Dashboards OIDC against a **public** IdP client — no client secret is ever stored),
+  Dashboards OIDC against a **public** IdP client — no client secret is ever stored; from v0.19.1 its three URLs must be
+  full `http` or `https` URLs, and no value may have a line break, a quote or a space, but for the single spaces between the
+  words of `scope`; the `sso` of a create is checked alike),
   `SET_AUTOSCALE` (below), and the day-2 set: `MANAGE_ACCESS {databases, users, roles?, expected?}`
   (declarative logical databases and users for postgresql / mariadb / valkey (users only) /
-  opensearch; new passwords are returned once; with `expected: {databases, users}`, the lists as they were read, a change over other
+  opensearch; from v0.19.1 `true`, `false`, `yes`, `no`, `on`, `off`, `y`, `n` and `null` are no names, except on opensearch;
+  new passwords are returned once; with `expected: {databases, users}`, the lists as they were read, a change over other
   lists is a `409`), `RESET_USER_PASSWORD {username}`,
   `GET_LOGS {lines?}` (tail of every pod's engine log), `SET_PARAMETERS {parameters}` (the
   whole desired runtime-settings set, allowlisted per engine in `parameters.go`; a request

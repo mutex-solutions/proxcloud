@@ -81,6 +81,15 @@ var reservedIdents = map[string]bool{
 	"default": true,
 }
 
+// yamlWords are names that YAML reads as true, false or nothing. The chart writes a database's and a user's name without
+// quotes, and the operators refuse a name that is not text, so every later change of the database would be refused with it.
+// The names of OpenSearch are always part of a longer one.
+var yamlWords = map[string]bool{"true": true, "false": true, "yes": true, "no": true, "on": true, "off": true, "y": true, "n": true, "null": true}
+
+func reservedIdent(engine, name string) bool {
+	return reservedIdents[name] || yamlWords[name] && engine != EngineOpenSearch
+}
+
 // MarkerSecretName is the per-database marker secret (DB-cluster side only): the durable record
 // that a database exists, which outlives the Application. FinalizeOrphans keys on it to reap the
 // auth secret and GC the namespace once the delete cascade is gone (the kamaji cloud-credentials
@@ -870,7 +879,7 @@ func ValidateAccess(engine string, dbs []DBDatabase, users []DBUser, roles []OSR
 		switch {
 		case !ValidIdent(u.Name):
 			return fmt.Errorf("user %q: names must be lower-case, start with a letter and use only letters, digits and underscores (max 31)", u.Name)
-		case reservedIdents[u.Name]:
+		case reservedIdent(engine, u.Name):
 			return fmt.Errorf("user %q is reserved", u.Name)
 		case names[u.Name]:
 			return fmt.Errorf("user %q is listed twice", u.Name)
@@ -891,7 +900,7 @@ func ValidateAccess(engine string, dbs []DBDatabase, users []DBUser, roles []OSR
 		switch {
 		case !ValidIdent(d.Name):
 			return fmt.Errorf("database %q: names must be lower-case, start with a letter and use only letters, digits and underscores (max 31)", d.Name)
-		case reservedIdents[d.Name]:
+		case reservedIdent(engine, d.Name):
 			return fmt.Errorf("database %q is reserved", d.Name)
 		case dbNames[d.Name]:
 			return fmt.Errorf("database %q is listed twice", d.Name)
