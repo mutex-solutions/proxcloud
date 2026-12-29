@@ -60,25 +60,31 @@ func lbDrainMembers(st *lbgw.State) map[string][]string {
 	return st.DrainMembers
 }
 
-// lbDrainLate takes the leaving workers out of the pools a pass is about to push, when the portal stored their removal
-// after the pass read its state: a pass brings both appliances their config one after the other, and the worker that
-// leaves as another one joins was in the pools for two passes, some ten seconds into its drain. It only narrows, and only
-// while nothing else of the state changed. The pass then pushed what no stored state may name any more: a removal
-// withdrawn before its end left the pools narrowed until lbPassEvery. So a pass that narrowed is never settled, and it
-// asks for the next one itself, which reads the state anew.
-func (h *Handler) lbDrainLate(ctx context.Context, lb *loadBalancer) (narrowed bool) {
+// lbDrainLate takes the leaving workers out of the pools a pass is about to push to an appliance, when the portal stored
+// their removal after the pass read its state: a pass brings both appliances their config one after the other, and the
+// worker that leaves as another one joins was in the pools for two passes, some ten seconds into its drain. It narrows
+// the pools the pass began with, each time anew, and only while nothing else of the state changed: a removal withdrawn
+// while the standby took it does not reach the holder. An appliance may have got what no stored state names any more,
+// and that stood until lbPassEvery. So a pass that narrowed is never settled, and it asks for the next one itself, which
+// reads the state anew. The answer is whether the pools may differ from those of the appliance before.
+func (h *Handler) lbDrainLate(ctx context.Context, lb *loadBalancer) bool {
 	if lb.Cluster == nil || lb.Cluster.applying == nil {
 		return false
 	}
+	if lb.Cluster.pools == nil {
+		lb.Cluster.pools = lb.Pools
+	}
+	lb.Pools = slices.Clone(lb.Cluster.pools)
 	st, err := h.lbGW.State(ctx, lb.Cluster.ID)
 	if err != nil || len(lbDrainMembers(st)) == 0 {
-		return false
+		return lb.Cluster.late
 	}
 	drain := st.DrainMembers
 	st.DrainMembers = lb.Cluster.applying.DrainMembers
 	if lbStateDigest(st) != lbStateDigest(lb.Cluster.applying) {
-		return false
+		return lb.Cluster.late
 	}
+	narrowed := false
 	for uid, keep := range drain {
 		for i := range lb.Pools {
 			p := &lb.Pools[i]
@@ -92,7 +98,7 @@ func (h *Handler) lbDrainLate(ctx context.Context, lb *loadBalancer) (narrowed b
 		lb.Cluster.late = true
 		h.lbChanged.Store(lb.Cluster.ID, struct{}{})
 	}
-	return narrowed
+	return lb.Cluster.late
 }
 
 // lbDrainExpire runs lbDrainTTL after a PUT that narrowed a pool. If no PUT renewed the removal, it starts the
@@ -165,7 +171,8 @@ type lbCluster struct {
 	heldApplied bool // the holder confirmed every other listener in this pass
 	// applying is the state this pass brings the appliances (lbDrainLate).
 	applying *lbgw.State
-	late     bool // lbDrainLate took a worker out in this pass
+	pools    []pve.LBPool // as this pass began to push them
+	late     bool         // lbDrainLate took a worker out in this pass
 	// Releasing are the addresses of Services gone from the state. They are held until no appliance serves them any
 	// more (loadBalancer.settled), so the pool never hands out an address a keepalived may still announce.
 	Releasing []string `json:"releasing,omitempty"`

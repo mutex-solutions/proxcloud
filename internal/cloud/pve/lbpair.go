@@ -195,11 +195,12 @@ func lbPairFiles(publicIface string) map[string]string {
 		lbNetworkdNIC:  "[Match]\nName=" + publicIface + "\n\n[Link]\nUnmanaged=yes\n",
 		lbNetworkdConf: "[Network]\nManageForeignRoutes=no\nManageForeignRoutingPolicyRules=no\n",
 		// The packages are upgraded by the image's own timers, and what an upgrade does to a running service is said
-		// here. HAProxy's own package reloads it. needrestart (Ubuntu) restarts whatever still runs a library that was
-		// replaced: HAProxy is reloaded instead, which runs the new files and lets open connections end by themselves,
-		// and only while its master runs old ones, or an old worker with an open connection would bring a reload at
-		// every run of apt. keepalived and the UDP service, which is keepalived too, are left alone. keepalived's own
-		// package restarts it, which moves the addresses: not on the appliance that holds them.
+		// here. HAProxy's own package reloads it. needrestart restarts whatever still runs a library that was replaced (on
+		// Ubuntu; on Debian it only lists that, unless its automatic mode is set): HAProxy is reloaded instead, which runs
+		// the new files and lets open connections end by themselves, and only while its master runs old ones, or an old
+		// worker with an open connection would bring a reload at every run of apt. keepalived and the UDP service, which is
+		// keepalived too, are left alone. keepalived's own package restarts it, which moves the addresses: not on the
+		// appliance that holds them.
 		// ponytail: the holder runs the keepalived of before until its next boot or a replace of the pair. Restart it
 		// from a pass, once the address has moved for another reason, if a fix in keepalived ever has to be in at once.
 		lbRestartHAProxy: "#!/bin/sh\ngrep -q ' /usr/.*(deleted)$' /proc/$(systemctl show -p MainPID --value haproxy.service)/maps || exit 0\n" +

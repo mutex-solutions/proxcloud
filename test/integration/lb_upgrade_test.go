@@ -50,10 +50,11 @@ EOF`
 //
 // networkd runs before the product's first push and has the public NIC, as on a pair of an earlier release. Shown: the
 // push itself moves nothing, and networkd restarted after it leaves state, address, rule, table and the connection;
-// needrestart after a new libssl gives a reload, once, and HAProxy runs the new library; the scripts dpkg runs at an
-// upgrade of HAProxy and of keepalived restart neither. Then the controls, each without the product's file: needrestart
-// restarts HAProxy and cuts the connection, keepalived's package restarts it where the appliance is not the holder, and
-// networkd takes the address away.
+// the distribution's own apt hook after a new libssl gives a reload on Ubuntu, once, and HAProxy runs the new library;
+// Debian's hook only lists what runs old files when nobody answers it, and there needrestart's automatic mode gives that
+// reload; the scripts dpkg runs at an upgrade of HAProxy and of keepalived restart neither. Then the controls, each
+// without the product's file: needrestart restarts HAProxy and cuts the connection, keepalived's package restarts it
+// where the appliance is not the holder, and networkd takes the address away.
 func TestLBUpgradesLeaveTheHolder(t *testing.T) {
 	for _, image := range []string{"debian:trixie", "ubuntu:26.04"} {
 		t.Run(image, func(t *testing.T) {
@@ -133,7 +134,10 @@ func TestLBUpgradesLeaveTheHolder(t *testing.T) {
 				reloads = `echo 'show proc' | socat - /run/haproxy-master.sock | awk '$2=="master"{print $3}'`
 				// A library of HAProxy's is replaced as dpkg replaces one: a new file under the name. Then what apt runs at its end.
 				newLib = `l=$(awk '/libssl/{print $6; exit}' /proc/$(systemctl show -p MainPID --value haproxy)/maps); cp $l $l.new && mv $l.new $l && grep -q "$l (deleted)" /proc/$(systemctl show -p MainPID --value haproxy)/maps`
-				apt    = "DEBIAN_FRONTEND=noninteractive needrestart -r a 2>&1"
+				// The image's own hook, as an unattended upgrade ends with it (needrestart's dpkg hook leaves the mark), and
+				// needrestart in the automatic mode an operator may choose.
+				hook   = `mkdir -p /run/needrestart && touch /run/needrestart/unpacked && DEBIAN_FRONTEND=noninteractive sh -c "$(apt-config dump DPkg::Post-Invoke | sed -n 's/^DPkg::Post-Invoke:: "\(.*\)";$/\1/p')" 2>&1`
+				auto   = "DEBIAN_FRONTEND=noninteractive needrestart -r a 2>&1"
 				oldLib = "grep -c 'libssl.*(deleted)' /proc/$(systemctl show -p MainPID --value haproxy)/maps || true"
 				open   = "systemctl reset-failed lb-kept 2>/dev/null; systemctl stop lb-kept 2>/dev/null; systemd-run -q --unit=lb-kept sh -c 'exec ip netns exec pub perl /root/kept > /root/kept.log 2>&1'; sleep 1; systemctl is-active lb-kept"
 			)
@@ -171,6 +175,15 @@ func TestLBUpgradesLeaveTheHolder(t *testing.T) {
 
 			g.run(ctx, newLib)
 			had := g.run(ctx, reloads)
+			apt := hook
+			if image == "debian:trixie" {
+				said := g.run(ctx, hook)
+				kept("Debian's hook after a new library")
+				if now := g.run(ctx, reloads); now != had || !strings.Contains(said, "haproxy.service") {
+					t.Fatalf("Debian's hook is to list HAProxy and leave it alone (docs/cloud-integration.md says so): %s reloads, then %s\n%s", had, now, said)
+				}
+				apt = auto
+			}
 			said := g.run(ctx, apt)
 			until("HAProxy still runs the library that was replaced:\n"+said, `[ "$(`+oldLib+`)" = 0 ]`)
 			kept("needrestart after a new library")

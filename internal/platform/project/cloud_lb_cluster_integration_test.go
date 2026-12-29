@@ -344,54 +344,65 @@ func TestLBClusterStateConverges(t *testing.T) {
 			t.Fatal("the next pass left the leaving worker on an appliance")
 		}
 		// The removal is stored after a pass read the state and withdrawn before that pass ends, by PUTs that find
-		// nothing due: both appliances get the narrowed pools and no stored state names a removal. The converge
-		// brings the worker back by itself, long before lbPassEvery.
-		if err := store.PutState(ctx, &before); err != nil {
-			t.Fatal(err)
-		}
-		if pass(); !restored() {
-			t.Fatal("the full pools are not back")
-		}
-		gate := make(chan struct{})
-		f.mu.Lock()
-		written := len(f.files)
-		f.gate = gate
-		f.during = map[string]func(){"302": func() {
+		// nothing due, while the standby (301) or the holder (302) takes the narrowed pools. An appliance not yet
+		// pushed does not get them. The converge brings the worker back by itself, long before lbPassEvery.
+		for _, at := range []string{"301", "302"} {
 			if err := store.PutState(ctx, &before); err != nil {
-				t.Error(err)
+				t.Fatal(err)
 			}
-		}}
-		f.mu.Unlock()
-		go h.lbClusterConverge(ctx, "c1", true)
-		for deadline, held := time.Now().Add(30*time.Second), false; !held; time.Sleep(20 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatal("no pass reached its reads")
+			if pass(); !restored() {
+				t.Fatal("the full pools are not back")
 			}
+			gate, n := make(chan struct{}), reloads()
 			f.mu.Lock()
-			held = f.gated > 0
-			f.mu.Unlock()
-		}
-		if err := store.PutState(ctx, drained); err != nil {
-			t.Fatal(err)
-		}
-		f.mu.Lock()
-		f.gate = nil
-		f.mu.Unlock()
-		close(gate)
-		for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-			f.mu.Lock()
-			files := slices.Clone(f.files[written:])
-			f.mu.Unlock()
-			if len(files) >= 4 && restored() {
-				if strings.Contains(files[0], worker1+":30080 check") || strings.Contains(files[1], worker1+":30080 check") {
-					t.Fatalf("the pass did not narrow the pools:\n%s", strings.Join(files, "\n"))
+			written := len(f.files)
+			f.gate = gate
+			f.during = map[string]func(){at: func() {
+				if err := store.PutState(ctx, &before); err != nil {
+					t.Error(err)
 				}
-				break
+			}}
+			f.mu.Unlock()
+			go h.lbClusterConverge(ctx, "c1", true)
+			for deadline, held := time.Now().Add(30*time.Second), false; !held; time.Sleep(20 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("no pass reached its reads")
+				}
+				f.mu.Lock()
+				held = f.gated > 0
+				f.mu.Unlock()
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("a removal withdrawn during the pass that applied it: %d configs written, the full pools are back %v", len(files), restored())
+			if err := store.PutState(ctx, drained); err != nil {
+				t.Fatal(err)
+			}
+			f.mu.Lock()
+			f.gate = nil
+			f.mu.Unlock()
+			close(gate)
+			narrow := map[string]int{"301": 1, "302": 2}[at] // the appliances that got the narrowed pools, and then the full ones
+			for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+				f.mu.Lock()
+				files := slices.Clone(f.files[written:])
+				f.mu.Unlock()
+				if len(files) >= 2*narrow && restored() {
+					for i, file := range files {
+						if strings.Contains(file, worker1+":30080 check") != (i >= narrow) {
+							t.Fatalf("withdrawn while %s took the removal: config %d of the pass and the one after it:\n%s", at, i, file)
+						}
+					}
+					if at == "301" && reloads() != n {
+						t.Fatal("withdrawn before the holder's turn: the holder was given another config all the same")
+					}
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("a removal withdrawn while %s took it: %d configs written, the full pools are back %v", at, len(files), restored())
+				}
 			}
 		}
+		// A pass that left the two appliances with different members also started the retries, which this package's tests
+		// space an hour apart (cloud_lb_wire_test.go): without its entry that loop ends, and the steps below get their own.
+		h.lbRetries.Delete("lbc-c1")
 		nodes[0].Drain, nodes[1].Drain = nil, nil
 		check("older controller during deletion", false)
 	})

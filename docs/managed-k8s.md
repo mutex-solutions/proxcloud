@@ -2142,9 +2142,12 @@ second one of the `proxcloud-api` image: no image, tag or workflow of its own.
 
   Update both the portal and the cluster's controller for early removal. No chart change is required. With only
   one side updated, pools follow the previous rules. Cluster API does not wait for the appliances to reload.
-  An early removal that is stored while the portal is updating the appliances goes to each one that has not been
-  updated yet, so the appliance that holds the address does not wait for the next round. It is still not certain to be
-  in place before the first pod on the worker ends.
+  An early removal that is stored while the portal is updating the appliances also goes to each one that has not been
+  updated yet, if nothing else in the cluster's Services or workers changed since that round began. If something did,
+  such as a worker that joined, the removal waits for the next round. A removal that arrives between the two appliances
+  reaches the one that holds the address first and the standby in the next round; every other change goes to the standby
+  first. A removal that was withdrawn meanwhile is not sent to the appliances that are left. None of this makes it
+  certain that a removal is in place before the first pod on the worker ends.
   If the VM stops first, a new connection can still wait two seconds before HAProxy retries another worker.
   In worker upgrade tests with about 2,000 to 2,700 new connections per run, 11 or 12 missed the 1.5-second
   deadline in each of seven runs before the change. With early removal, seven missed it in one run and none in

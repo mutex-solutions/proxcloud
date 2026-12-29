@@ -813,7 +813,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 	}
 	plans := map[*lbAppliance]target{}
 	for _, a := range order {
-		if h.lbDrainLate(ctx, lb) { // the appliance before this one has the rest of the config already, and takes this next
+		if h.lbDrainLate(ctx, lb) { // the appliance before this one may have other members, and takes the stored ones next
 			haproxy = lbRender(lb)
 			hhash, lvs = lbHash(haproxy), pve.RenderLVS(lb.LBSpec, lb.VIPs)
 		}
