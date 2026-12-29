@@ -94,10 +94,13 @@ func portIn(list string, port int) bool {
 
 // forwardChain is the node's forward chain on one packet: the first enabled forward rule that matches decides, and a
 // packet no rule matches passes.
-func forwardChain(rules []FirewallRule, p packet) string {
+func forwardChain(rules []FirewallRule, p packet) string { return hostChain(rules, "forward", p) }
+
+// hostChain is forwardChain for either chain of the node: "in" is what is sent to an address of the node itself.
+func hostChain(rules []FirewallRule, chain string, p packet) string {
 	src, dst := netip.MustParseAddr(p.src), netip.MustParseAddr(p.dst)
 	for _, r := range rules {
-		if r.Enable == 1 && r.Type == "forward" && (r.Proto == "" || r.Proto == p.proto) && inList(r.Source, src) && inList(r.Dest, dst) && portIn(r.DPort, p.port) {
+		if r.Enable == 1 && r.Type == chain && (r.Proto == "" || r.Proto == p.proto) && inList(r.Source, src) && inList(r.Dest, dst) && portIn(r.DPort, p.port) {
 			return map[bool]string{true: "allow", false: "drop"}[r.Action == "ACCEPT"]
 		}
 	}
