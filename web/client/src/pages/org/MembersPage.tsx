@@ -37,7 +37,7 @@ type Member = { sub: string; firstName?: string; lastName?: string; email?: stri
 // GET /project/{id}/members → project.ProjectUser.
 type ProjectMember = { userId?: string; sub: string; firstName?: string; lastName?: string; email?: string; role?: string }
 
-type OrgRole = { id: string; name: string; builtIn: boolean }
+type OrgRole = { id: string; name: string; expandedPermissions: string[]; builtIn: boolean }
 
 // GET /project-invites/project/{pid} → the pending invitations the caller may see: all of them for a project
 // admin, their own otherwise. Each carries its link: mailConfigured says only whether a mail was handed to a
@@ -75,6 +75,10 @@ function memberName(m: { firstName?: string; lastName?: string }, fallback = "�
   return [m.firstName, m.lastName].filter(Boolean).join(" ") || fallback
 }
 
+// rbac.Matches of the API: whether one of the granted patterns covers the permission.
+const holds = (granted: string[] = [], key: string) =>
+  granted.some((p) => p === "*" || p === key || (p.endsWith(":*") && key.startsWith(p.slice(0, -1))))
+
 export default function MembersPage() {
   const pid = useProjectId()
   const sub = useAuth().user?.profile.sub
@@ -107,6 +111,20 @@ export default function MembersPage() {
     (orgIAM && p.organizationId === org?.id) || p.memberships?.some((m) => m.sub === sub && m.role === "OWNER")
   ))
   const canManage = managed.some((p) => p.id === pid)
+  // Role options = built-ins + this org's custom roles (GET /organizations/{id}/roles).
+  const { data: roles } = useQuery({
+    queryKey: ["org-roles", org?.id],
+    queryFn: () => apiFetch<OrgRole[]>(`/organizations/${org?.id}/roles`),
+    enabled: !!org?.id,
+  })
+  // Whether the signed-in person may give, change and take away the project role OWNER here: a project OWNER holds what
+  // the organization role ADMIN does. The API decides (project.Policy.OwnerCheck).
+  const here = projectsError ? undefined : allProjects?.find((p) => p.id === pid)
+  const mayOwn = !!here && !!sub && (
+    !!here.memberships?.some((m) => m.sub === sub && m.role === "OWNER")
+    || (!orgError && !!org && here.organizationId === org.id
+      && !!roles?.find((r) => r.builtIn && r.name === "ADMIN")?.expandedPermissions.every((key) => holds(org.currentUserPermissions, key)))
+  )
   const accounts = useQuery({
     queryKey: ["service-accounts", pid, sub],
     queryFn: () => apiFetch<ServiceAccount[]>(`/project/${pid}/service-accounts`),
@@ -148,8 +166,8 @@ export default function MembersPage() {
         </p>
       )}
       <TabsContent value="members">
-        <Members key={`${pid}:${sub}`} org={org} members={members} isLoading={orgLoading || isLoading} err={orgError ?? error}
-          orgProjects={orgProjects} managed={unavailable ? managed.filter((p) => p.id !== pid) : managed} />
+        <Members key={`${pid}:${sub}`} org={org} roles={roles} members={members} isLoading={orgLoading || isLoading} err={orgError ?? error}
+          mayOwn={mayOwn} orgProjects={orgProjects} managed={unavailable ? managed.filter((p) => p.id !== pid) : managed} />
       </TabsContent>
       {visibleAccounts && (
         <TabsContent value="accounts">
@@ -166,18 +184,12 @@ export default function MembersPage() {
   )
 }
 
-function Members({ org, members, isLoading, err, orgProjects, managed }: {
-  org?: Organization; members?: Member[]; isLoading: boolean; err: Error | null; orgProjects: Project[]; managed: Project[]
+function Members({ org, roles, members, isLoading, err, mayOwn, orgProjects, managed }: {
+  org?: Organization; roles?: OrgRole[]; members?: Member[]; isLoading: boolean; err: Error | null; mayOwn: boolean; orgProjects: Project[]; managed: Project[]
 }) {
   const pid = useProjectId()
   const qc = useQueryClient()
   const viewer = useAuth().user?.profile.sub
-  // Role options = built-ins + this org's custom roles (GET /organizations/{id}/roles).
-  const { data: roles } = useQuery({
-    queryKey: ["org-roles", org?.id],
-    queryFn: () => apiFetch<OrgRole[]>(`/organizations/${org?.id}/roles`),
-    enabled: !!org?.id,
-  })
   const roleNames = useMemo(() => roles?.map((r) => r.name) ?? ["OWNER", "ADMIN", "MEMBER"], [roles])
 
   // Project members for THIS project.
@@ -491,14 +503,14 @@ function Members({ org, members, isLoading, err, orgProjects, managed }: {
             <Select
               value={m.role ?? ""}
               onValueChange={(role) => changeProjectRoleMutate({ sub: m.sub, role })}
-              disabled={changeProjectRolePending}
+              disabled={changeProjectRolePending || (m.role === "OWNER" && !mayOwn)}
             >
               <SelectTrigger className="h-8 w-32" size="sm" aria-label={`Project role for ${m.email ?? m.sub}`}>
                 <SelectValue placeholder="Set role" />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="MEMBER">{roleLabel("MEMBER")}</SelectItem>
-                <SelectItem value="OWNER">{roleLabel("OWNER")}</SelectItem>
+                {mayOwn || m.role === "OWNER" ? <SelectItem value="OWNER">{roleLabel("OWNER")}</SelectItem> : null}
               </SelectContent>
             </Select>
           )
@@ -510,6 +522,8 @@ function Members({ org, members, isLoading, err, orgProjects, managed }: {
         enableSorting: false,
         cell: ({ row }) => {
           const m = row.original
+          // The API removes an owner only once they left the organization; any other is made a member first.
+          const demoteFirst = m.role === "OWNER" && mayOwn && !!members?.some((o) => o.sub === m.sub)
           return (
             <div className="text-right" onClick={(e) => e.stopPropagation()}>
               <DropdownMenu>
@@ -519,8 +533,12 @@ function Members({ org, members, isLoading, err, orgProjects, managed }: {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  <DropdownMenuItem variant="destructive" onClick={() => setPmRemoving(m)}>
-                    <Trash2 className="size-4" /> Remove
+                  <DropdownMenuItem
+                    variant="destructive"
+                    disabled={demoteFirst || (m.role === "OWNER" && !mayOwn)}
+                    onClick={() => setPmRemoving(m)}
+                  >
+                    <Trash2 className="size-4" /> {demoteFirst ? "Remove (set the role to Member first)" : "Remove"}
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -530,7 +548,7 @@ function Members({ org, members, isLoading, err, orgProjects, managed }: {
       },
     ],
     // mutate is referentially stable; setPmRemoving is a stable setter.
-    [changeProjectRoleMutate, changeProjectRolePending],
+    [members, mayOwn, changeProjectRoleMutate, changeProjectRolePending],
   )
 
   return (
@@ -949,7 +967,7 @@ function Members({ org, members, isLoading, err, orgProjects, managed }: {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="MEMBER">{roleLabel("MEMBER")}</SelectItem>
-                  <SelectItem value="OWNER">{roleLabel("OWNER")}</SelectItem>
+                  {mayOwn ? <SelectItem value="OWNER">{roleLabel("OWNER")}</SelectItem> : null}
                 </SelectContent>
               </Select>
             </div>

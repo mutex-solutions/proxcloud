@@ -142,6 +142,10 @@ func TestRepresentationNeverAutoLinks(t *testing.T) {
 	if cfg["clientSecret"] != "s3cret" || cfg["syncMode"] != "FORCE" || cfg["showInAccountConsole"] != "WHEN_LINKED" || cfg["validateSignature"] != "true" || cfg["tokenUrl"] != "https://x/t" {
 		t.Fatalf("cfg: %v", cfg)
 	}
+	saml := representation(&Provider{Alias: "org-2", Protocol: protoSAML}, map[string]string{"validateSignature": "false"}, "", flowFirstLogin)
+	if saml["config"].(map[string]string)["validateSignature"] != "true" {
+		t.Fatalf("a SAML provider that does not check signatures: %v", saml)
+	}
 	p.OperatorDisabled = true
 	if representation(p, nil, "s", flowFirstLogin)["enabled"] != false {
 		t.Fatal("an operator-disabled provider must be off in Keycloak")

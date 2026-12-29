@@ -1254,6 +1254,23 @@ are due are still deleted, the API log has a warning with the cluster's id, and 
 of that cluster tries again. Not deleted with the MachineDeployment: the removed group's machine and bootstrap
 templates and its MachineHealthCheck, which select nothing and go with the cluster.
 
+**Sign-in with OIDC.** `oidc` of a create and of `SET_OIDC` has `issuerUrl`, `clientId`, `usernameClaim`, `usernamePrefix`,
+`groupsClaim`, `groupsPrefix` and `signingAlgs`; an empty `issuerUrl` turns sign-in off. From v0.19.1 the portal checks each
+value and answers `400` with the name of the field, before anything is written:
+
+- `issuerUrl`: an `https` URL of at most 2048 characters without a user, a query or a fragment, as the API server asks.
+  `clientId` is required with it.
+- `clientId`, the claims and the prefixes: at most 256 letters, digits and characters of `._~:/?&=%+,@#-`, without spaces,
+  starting with a letter, a digit or one of `._/`. Only a prefix may end with a colon. `usernamePrefix` may be `-`, by which
+  the API server adds none.
+- Send both prefixes, and none with a colon at its end, for example `oidc-`. The cluster chart up to 0.3.3 writes a prefix
+  that ends with a colon, and so its own default `oidc:`, as a YAML key and not as an argument of the API server.
+- `signingAlgs`: a comma-separated list, without spaces, of at most nine of `RS256`, `RS384`, `RS512`, `ES256`, `ES384`,
+  `ES512`, `PS256`, `PS384` and `PS512`.
+
+A cluster that has another value keeps it and runs on; the check is made at the next `SET_OIDC` only. A `SET_OIDC` without
+`signingAlgs` keeps the stored list when the API server knows all of it, and otherwise goes back to `RS256`.
+
 **Two changes of one cluster.** Every change of a cluster reads its Application and writes all of it back. From
 v0.15.0 the read and the write are one step under a lock of the cluster (`k8s-app-<provider id>-<cluster id>`, a row of
 the `shedLock` table, so it holds across API replicas): `UPGRADE`, `SET_NODE_GROUPS`, `SET_HA`, `SET_OIDC`, `SET_ADDONS`,

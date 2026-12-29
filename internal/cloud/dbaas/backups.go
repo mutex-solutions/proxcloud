@@ -88,9 +88,10 @@ func wiredStore(app map[string]any) map[string]any {
 }
 
 // mariaDBFiles lists the backups of one database in the store that s3 names, newest first. The platform's own store is
-// asked at its admin address with its root key, as for a project's backup user; an operator's at its endpoint with its
-// keys. A provider that was moved to another store since says nothing about a database that was not: that one is asked for
-// with the keys the database itself has. A private CA is in the Secret that the database reads it from.
+// asked at its admin address with its root key, as for a project's backup user, and so is an operator's with LimitedKeys;
+// any other at its endpoint with its keys. A provider that was moved to another store since says nothing about a database
+// that was not: that one is asked for with the keys the database itself has. A private CA is in the Secret that the
+// database reads it from.
 func (s *Service) mariaDBFiles(ctx context.Context, projectID, dbID string, s3 map[string]any) ([]storedBackup, error) {
 	b, ns := s.cfg.Backup, NamespaceFor(projectID)
 	store := client.ObjectStoreConfig{S3Endpoint: b.Endpoint, Region: b.Region, ProjectAccessKey: b.AccessKey, ProjectSecretKey: b.SecretKey, CABundle: b.CACert}
@@ -105,7 +106,7 @@ func (s *Service) mariaDBFiles(ctx context.Context, projectID, dbID string, s3 m
 			ProjectAccessKey: string(keys[BackupCredKeys.AWSAccess]), ProjectSecretKey: string(keys[BackupCredKeys.AWSSecret])}
 		pathStyle, bucket, folder = dig(s3, "pathStyle") != false, digStr(s3, "bucket"), cmp.Or(digStr(s3, "prefix"), "proxcloud")+"/"+dbID+"/"
 		caSecret = digStr(s3, "caCertSecret")
-	} else if b.PlatformManaged {
+	} else if b.PlatformManaged || b.LimitedKeys {
 		store.S3Endpoint, store.ProjectAccessKey, store.ProjectSecretKey, pathStyle = b.AdminEndpoint, b.AdminAccessKey, b.AdminSecretKey, true
 		caSecret = ""
 	}

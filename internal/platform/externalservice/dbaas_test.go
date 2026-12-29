@@ -266,7 +266,32 @@ func TestDbaasServiceListsTheBackupStore(t *testing.T) {
 		t.Error("nothing expires on the platform's own store")
 	}
 	delete(backup, "platformManaged")
-	if cfg := service(backup).Config(); cfg.BackupFiles != nil || cfg.BackupProjects != nil || cfg.ExpireBackups != nil {
+	cfg := service(backup).Config()
+	if cfg.BackupFiles != nil || cfg.BackupProjects != nil || cfg.ExpireBackups != nil {
 		t.Error("an operator's own store is listed, or gets rules")
+	}
+	// With its admin API each project gets a key there, in the operator's bucket.
+	if !cfg.Backup.LimitedKeys || cfg.SharedKey == nil || cfg.BackupKey != nil || cfg.Backup.BucketFor("p1") != "cnpg-backups" {
+		t.Errorf("an operator's store with an admin address: %+v", cfg.Backup)
+	}
+	delete(backup, "adminApiUrl")
+	if cfg := service(backup).Config(); cfg.Backup.LimitedKeys || cfg.SharedKey != nil {
+		t.Errorf("an operator's store without one: %+v", cfg.Backup)
+	}
+}
+
+// The provider says when all its databases hold one backup key, and stops saying it once the portal can make one for each project.
+func TestDbaasNotesTheSharedBackupKey(t *testing.T) {
+	backup := map[string]any{"endpoint": "http://192.0.2.5:9000", "bucket": "cnpg-backups", "prefix": "backups"}
+	cfg := map[string]any{"provider": "dbaas", "database": map[string]any{"backup": backup}}
+	if notes := DbaasConfigNotes(cfg); len(notes) != 1 || !strings.Contains(notes[0], "the databases of all projects hold the same backup key") {
+		t.Errorf("one key for all: %v", notes)
+	}
+	backup["adminApiUrl"] = "http://192.0.2.5:9000"
+	if notes := DbaasConfigNotes(cfg); notes != nil {
+		t.Errorf("a key for each project: %v", notes)
+	}
+	if notes := DbaasConfigNotes(map[string]any{"provider": "dbaas", "database": map[string]any{}}); notes != nil {
+		t.Errorf("no backups: %v", notes)
 	}
 }

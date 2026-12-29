@@ -369,13 +369,14 @@ const (
 )
 
 // checkFirewallEnforced reads, once per sync cycle, whether the provider's site applies firewall rules at all
-// (pve.FirewallNotEnforcing) and stores the answer as config.firewallEnforced {ok, reason, at}: the provider's page
+// (pve.Service.CheckFirewall) and stores the answer as config.firewallEnforced {ok, reason, at}: the provider's page
 // and the tenant's service answer show it. A change of the answer is an ERROR line (INFO when it enforces again) and
 // one audit row; a pass that reads what the last one read writes only the time. A rule of the product's that Proxmox
 // skips is the state's warning (operator only, ok stays true): one WARN line when it changes. A site that cannot be
-// asked keeps its last state: an unreachable Proxmox is not a firewall that is off. Nothing is refused or repaired here.
+// asked keeps its last state: an unreachable Proxmox is not a firewall that is off. Nothing is refused here, and one
+// thing is repaired: a project's VM that names a deleted group of the product loses the reference.
 func (j *Job) checkFirewallEnforced(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) bool {
-	reason, warning, err := ps.C.FirewallNotEnforcing(ctx)
+	reason, warning, err := ps.CheckFirewall(ctx)
 	if err != nil {
 		j.log.Warn("syncjob: read the site's firewall state; the stored state stays", "serviceId", es.ID, "err", err)
 		return false
@@ -965,11 +966,15 @@ func (j *Job) SweepDatabases(ctx context.Context) {
 	})
 }
 
-// ExpireBackups gives the backup buckets on the platform's own store their expiry rules (dbaas.ExpireOldBackups).
+// ExpireBackups gives the backup buckets on the platform's own store their expiry rules (dbaas.ExpireOldBackups), and the
+// databases on an operator's store the key of their project (dbaas.LimitBackupKeys).
 func (j *Job) ExpireBackups(ctx context.Context) {
 	j.eachDbaas(ctx, func(es *externalservice.ExternalService, ds *dbaas.Service) {
 		if err := ds.ExpireOldBackups(ctx); err != nil {
 			j.log.Warn("syncjob: expiry of deleted database backups", "serviceId", es.ID, "err", err)
+		}
+		if err := ds.LimitBackupKeys(ctx); err != nil {
+			j.log.Warn("syncjob: backup keys of the projects", "serviceId", es.ID, "err", err)
 		}
 	})
 }

@@ -383,6 +383,7 @@ Not automated yet: the off-site copy, OTLP metrics, and pointing CloudNativePG a
 | `make mgmt-scale` | After adding servers to the inventory or raising `mgmt.vm.servers`: joins them to etcd. |
 | `make rustfs-upgrade VERSION=x.y.z` | Read the release notes and advisories first, and add the release digest to `versions.yml`. Stops RustFS, takes a VM snapshot, installs the pinned binary, verifies. |
 | `make rustfs-rollback` | Rolls the VM back to that snapshot, binary and data together. Anything written since is lost. |
+| `make backup-key` | Split mode, once after the first `make upgrade` to v0.19.1 or later: [changes the key of the backup bucket](#the-key-of-the-backup-bucket). |
 
 `add-node` needs SSH from the node to an existing member (`pvecm add --use_ssh`). On a 2-node cluster it does not set up the QDevice for you: it needs a machine outside the cluster.
 It also tries the [gateway MAC workaround](cloud-integration.md#gateway-mac-changes-on-simple-zones) on the new node when
@@ -469,6 +470,24 @@ The services subnet must be reachable from tenant networks (it holds the API end
 A re-run of stage 50 from a release that changed the control plane's kubeadm configuration in `services-cluster.yml.j2` (the release with kube-vip's 60 s lease and the kubelet's `node-ip` does) **replaces the services cluster's control plane machine**: Cluster API joins a second control plane VM and then deletes the first. That needs one spare address in the services network's range and room for one more control plane VM on its node while it lasts, and the API address can be away for up to a minute when the old machine's kube-vip does not release it. This roll has not run on a lab.
 
 Stage 50 cannot change the machines of a running cluster: a `ProxmoxMachineTemplate` is immutable, so a changed size, template or pool in `proxcloud.services` fails the apply. The default memory of the control plane machine is 6 GiB (4 GiB before release 0.17.0); a cluster that was built with 4 GiB keeps it, and the stage says so. A re-run of stage 50 that moves Cilium can take more memory than such a machine has ([measured on platform clusters of that size](managed-services.md#memory-of-the-control-plane)), and the stage does not check it. Moving an `allinone` site with a hand-built services cluster onto this stage means rebuilding that cluster.
+
+### The key of the backup bucket
+
+Up to v0.19.0 every database on the services cluster held one key, that of `cnpg-backups-svc`, and it reaches the backups of
+every project. From v0.19.1 stage 60 gives the portal the admin address of the object store, and the portal makes
+[a key for each project](managed-dbaas.md#one-key-for-each-project-on-an-operators-store), for new databases and for those that are
+there. No database restarts. The old key has to be changed once, because customers may have read it:
+
+```bash
+cd installer
+make upgrade    INVENTORY=inventory/mysite   # the new portal, and stage 60
+make backup-key INVENTORY=inventory/mysite   # a new secret for cnpg-backups-svc
+```
+
+`make backup-key` waits up to 20 minutes until no Secret on the services cluster has the old key. It stops and changes nothing
+while one has it, or while a PostgreSQL backup or recovery runs, and names them. Then it writes a new `generated/rustfs-cnpg-secret`, sets it on the store
+and on the provider, and takes the right to bypass the retention from that user. It can be run again. It looks at the services cluster only: if you registered
+another database cluster on this store, check that one first with the command in the linked section.
 
 ## Sandbox cluster (split mode)
 

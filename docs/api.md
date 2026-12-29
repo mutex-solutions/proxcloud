@@ -711,7 +711,9 @@ A group is put on a server and taken off it with the server actions
 data `securityGroup`: the group's id, cache id or name). Both answer `409` on a
 worker node of a Kubernetes cluster (its one group is the cluster's) and on a
 load balancer's server (its rules are the listeners'); the second refusal is
-also made inside `pve.Service.AttachSecurityGroup`, for every caller.
+also made inside `pve.Service.AttachSecurityGroup`, for every caller. From v0.19.1
+both also answer `409` while a restore of the server runs: it ends with the
+groups the server had when it began.
 `REMOVE_SECURITY_GROUP` deletes the server's rule that references the group, by
 position, and sends Proxmox the digest of the rule list that position was read
 from. When the server's rules changed in between (another group was attached)
@@ -1381,7 +1383,11 @@ rules of the product's groups (tenant groups, comment `st:...`; sandbox generati
 
 - A VM whose rule list names a security group the cluster does not hold makes `ok` false, with the node and the VM
   in `reason`. Proxmox then applies no firewall change on that node at all, keeps the node's last rule set and still
-  answers every write with `200` (measured in the v0.14.0 firewall spike).
+  answers every write with `200` (measured in the v0.14.0 firewall spike). From v0.19.1 the check first takes such a
+  reference out when the VM is in a project's pool and the name has the form of a tenant group (`g` and seven lower-case
+  letters or digits): one `WARN` log line, and `ok` is not false for it. It is reported as before when the VM or the
+  name is not the product's, when the delete fails, and while the cluster holds no tenant group at all (a lost
+  firewall file, whose references are right again once it is back).
 - A rule of the product's groups that names an IP set the cluster does not hold is the `warning`: Proxmox skips that
   rule alone, and as every such rule is an ACCEPT it allows nothing until the set is there again. A change of the
   warning is one `WARN` log line; it writes no audit event.
@@ -1391,7 +1397,7 @@ A group or set missing from the first list is looked up once more in a list read
 check reads (a group made and then attached, a set made and then named) is not reported.
 
 A VM or group that cannot be read is an unanswered read, as a node is: without anything found the stored state
-stays. Nothing is refused and nothing is repaired: servers and groups can still be created on such a site.
+stays. Nothing is refused, and nothing else is repaired: servers and groups can still be created on such a site.
 
 A project's console gets the flag without the reason: each Proxmox entry of `GET /api/v1/project/{id}/service`
 carries `firewallEnforced: {"ok": bool, "at": time}` once a sync has read the site, and no such key before.
@@ -3477,7 +3483,8 @@ block and adoption clears a stored one, with its secret keys. Each project's
 backups use its own bucket (`cnpg-backups-<projectId>`) and limited user on the
 internal store, created when its first database needs one. A provider row's `config.database.backup.platformManaged`
 counts only beside `config.platformInstallationId`; an operator row's JSON cannot opt in,
-and an egress fence beside an operator-configured backup store is named in `configNotes` on the row
+and an egress fence beside an operator-configured backup store is named in `configNotes` on the row, and so is an operator's
+store without `config.database.backup.adminApiUrl`, where all databases hold one backup key
 (`Validate` still refuses that provider when built). A body the provider validation refuses fails
 `provider_conflict`; an object-store row refused by its live connection check
 is `ErrObjectStoreUnavailable`, and stage 10 waits and retries it instead. A
@@ -3655,7 +3662,7 @@ A `403` for a missing permission keeps its message and carries in `errors.detail
 | Field | Meaning |
 |---|---|
 | `code` | `permission_missing`: the caller's role does not hold the permission. `not_a_member`: the caller does not see the place, be it as a stranger or as a member of the organization who is not in the project. |
-| `permission`, `description` | The missing key, and the key in words. Where a role would hold more than the caller's own (writing, giving, changing or removing it), the first key the caller lacks. |
+| `permission`, `description` | The missing key, and the key in words. Where a role would hold more than the caller's own (writing, giving, changing or removing it, the project role `OWNER` included), the first key the caller lacks. |
 | `project`, `organization` | Where it is missing. `project` is absent for an action on the organization itself. |
 | `role`, `roleIn` | The caller's own role, and where they have it: `organization`, `project` (a project `OWNER`) or `platform` (an operator, on `/api/v1/admin/**`). |
 | `grantedBy` | The built-in roles of the organization whose holders can give the caller a role with the permission. `ADMIN` is left out when it does not hold the permission, or does not hold all that the caller's role does: only an `OWNER` changes that role. |
