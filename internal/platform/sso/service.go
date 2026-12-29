@@ -1113,6 +1113,9 @@ func (s *Service) Reconcile(ctx context.Context) error {
 				}
 				return s.syncInstance(ctx, stored, firstLogin)
 			})
+			if errors.Is(err, errSaving) { // somebody changes it now: the next pass looks again
+				err = nil
+			}
 		}
 		keep(err)
 	}

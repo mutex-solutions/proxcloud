@@ -16,4 +16,5 @@
 
 - **The first services sync after the update repairs what is there.** Each reference it takes out is one `WARN` log line
   with the VM and the group. No server restarts. The groups an earlier restore brought back and that still exist stay:
-  check the security groups of servers that were restored.
+  check the security groups of servers that were restored. Do not restart the API while a server restore runs; if it
+  happened, check that server's groups too.

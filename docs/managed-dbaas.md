@@ -611,6 +611,7 @@ backup key of that database, so the key must reach the backups of that project o
 - **The old key stays valid until you change it.** On a site of the installer: `make upgrade`, then `make backup-key`
   ([install.md](install.md#the-key-of-the-backup-bucket)). On another RustFS: wait until no Secret has the old access key,
   half a minute more, and until no backup and no recovery (pods with the label `cnpg.io/jobRole=full-recovery`) runs that began before.
+  With MariaDB or MySQL databases, check first that their binlog archiving uses the new key.
   Then give that user a new secret on the store and as `secret.backupSecretKey`.
 
   ```bash

@@ -3,6 +3,9 @@
 - **Sign-in values of a managed Kubernetes cluster are checked.** The upgrade changes no cluster and restarts nothing:
   a cluster with a value that the check refuses keeps it until its next `SET_OIDC`. An `http` issuer, a client id with
   a space and an algorithm list with spaces are now refused with `400`.
+  The same holds for the `sso` values of a managed OpenSearch at its next `SET_SSO`.
+- **Known limit:** the cluster chart writes a prefix that ends with a colon, and so its default `oidc:`, as a YAML key and not
+  as an argument. Send both prefixes without a colon at the end, for example `oidc-` ([docs/managed-k8s.md](docs/managed-k8s.md)).
 
 ### Fixed
 

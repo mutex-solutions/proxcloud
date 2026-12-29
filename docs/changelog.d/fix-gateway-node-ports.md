@@ -5,7 +5,8 @@
   gateway address, such as NTP, allow it before the upgrade: add an `IN ACCEPT` for the tenant range and that one port
   to the firewall of each node, whose rules come before the datacenter's. The project's new rules go to the top of the
   datacenter list, so a rule made by hand there that blocks DNS, DHCP or ping on a gateway stops working: move it to
-  the firewall of each node too.
+  the firewall of each node too. With several API replicas the rules are final once all of them run this version and one
+  provider sync has passed.
 
 ### Security
 

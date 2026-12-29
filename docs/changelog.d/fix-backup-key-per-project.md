@@ -6,7 +6,8 @@
   `docs/install.md`, "The key of the backup bucket".
 - **Database providers with an object store of your own:** a note on the provider's page now says when all databases hold one
   backup key. On RustFS set `config.database.backup.adminApiUrl`, `secret.backupAdminAccessKey` and
-  `secret.backupAdminSecretKey`. For Ceph RGW, AWS S3 and other stores nothing changes: offer databases there only to
+  `secret.backupAdminSecretKey`; the address has to be the store that `config.database.backup.endpoint` names. An address
+  without the two keys is refused. For Ceph RGW, AWS S3 and other stores nothing changes: offer databases there only to
   projects that may see each other's backups.
 
 ### Security

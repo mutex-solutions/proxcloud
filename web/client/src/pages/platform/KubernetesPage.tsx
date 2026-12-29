@@ -1406,7 +1406,7 @@ function OidcFields({
         </div>
         <div className="grid gap-2">
           <Label htmlFor={`${idPrefix}-user-prefix`}>Username prefix</Label>
-          <Input id={`${idPrefix}-user-prefix`} value={value.usernamePrefix} onChange={(e) => set({ usernamePrefix: e.target.value })} placeholder="oidc:" />
+          <Input id={`${idPrefix}-user-prefix`} value={value.usernamePrefix} onChange={(e) => set({ usernamePrefix: e.target.value })} placeholder="oidc-" />
         </div>
         <div className="grid gap-2">
           <Label htmlFor={`${idPrefix}-groups`}>Groups claim</Label>
@@ -1414,7 +1414,7 @@ function OidcFields({
         </div>
         <div className="grid gap-2">
           <Label htmlFor={`${idPrefix}-groups-prefix`}>Groups prefix</Label>
-          <Input id={`${idPrefix}-groups-prefix`} value={value.groupsPrefix} onChange={(e) => set({ groupsPrefix: e.target.value })} placeholder="oidc:" />
+          <Input id={`${idPrefix}-groups-prefix`} value={value.groupsPrefix} onChange={(e) => set({ groupsPrefix: e.target.value })} placeholder="oidc-" />
         </div>
       </div>
     </>

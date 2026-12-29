@@ -4,7 +4,7 @@
   keeps its protocol, metadata URL, client ID and issuer (SAML: entity ID). Existing providers and linked accounts keep
   working, and nothing restarts for them. After the new provider is added, people with an account sign in to it once
   before it is linked. If an organization changed one of these fields earlier and does not know why, remove the provider
-  and add it again.
+  and add it again. The same goes for a provider that is missing from Keycloak at the time of the upgrade.
 
 ### Security
 
