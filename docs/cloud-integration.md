@@ -1200,6 +1200,13 @@ slot per provider for every write under `/cluster/firewall/`, whichever part of
 the product sends it, and sends a write again (three tries, a second apart) when
 Proxmox answers with that timeout, since nothing was written; after the last try
 the caller gets `pve.ErrFirewallBusy`, a `409` "try again" for a tenant. The
+provider's own lock across API replicas (`pve.Service.fwLocked`) answers
+`pve.ErrFirewallLockBusy` when it stays taken, before the change it guards
+starts. The API adds `Retry-After` to either answer only where the code shows
+that nothing was written yet (`sgBusyRetry`,
+`internal/platform/project/cloud_writes_pve.go`): the lock refusal on a rule
+add, edit or delete and on a group delete, and the busy answer when the refused
+write is the first one of the request. The
 slot is per API process. Reads are not held. The site's total is on the
 provider's Quota tab (`GET /api/v1/admin/service/{id}/firewall-size`,
 `pve.Service.FirewallFileLines`), with a warning above

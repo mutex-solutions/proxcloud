@@ -138,6 +138,7 @@ type sgRig struct {
 	router  http.Handler
 	handler *project.Handler
 	rowID   string
+	retry   string // the Retry-After of the last act's answer
 }
 
 func newSGRig(t *testing.T) *sgRig {
@@ -193,6 +194,7 @@ func (g *sgRig) act(action, data string) (int, string) {
 	req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "owner-sub"}))
 	w := httptest.NewRecorder()
 	g.router.ServeHTTP(w, req)
+	g.retry = w.Header().Get("Retry-After")
 	return w.Code, w.Body.String()
 }
 

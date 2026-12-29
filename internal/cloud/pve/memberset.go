@@ -70,6 +70,10 @@ func ruleRemote(r FirewallRule) string {
 
 type fwLockHeld struct{}
 
+// ErrFirewallLockBusy is fwLocked's refusal: the provider's firewall lock stayed with another writer for the whole
+// wait, so fn was not called. From a call that is not inside another fwLocked, nothing of that call's work ran.
+var ErrFirewallLockBusy = &ConflictError{Msg: "Another firewall change is running. Try again in a moment"}
+
 // groupLocks is the provider's firewall lock for a Service built without FirewallLock (no database: the e2e tools,
 // the unit tests): one slot per endpoint list in this process, so the rule above holds there too.
 var groupLocks sync.Map
@@ -96,7 +100,7 @@ func (s *Service) fwLocked(ctx context.Context, fn func(ctx context.Context) err
 		return err
 	}
 	if !acquired {
-		return conflictf("Another firewall change is running. Try again in a moment")
+		return ErrFirewallLockBusy
 	}
 	defer release()
 	return fn(context.WithValue(ctx, fwLockHeld{}, true))

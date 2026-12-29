@@ -750,3 +750,70 @@ func TestHalfDoneJoinAndLeave(t *testing.T) {
 		t.Errorf("after a detach that left the reference: members of web %v, want server app back", got)
 	}
 }
+
+// What the API may call "refused before anything was written" on a rule add, edit or delete (Retry-After: the same
+// request can be sent again). The provider's firewall lock that stays taken is that for all three, whatever the rule:
+// ErrFirewallLockBusy, and nothing was written. Proxmox's own lock timing out (ErrFirewallBusy) is that for a delete
+// and for a rule whose remote is an address range, where the refused write is the first. It is not for a rule whose
+// remote is a group: the group's member set is written before the rule. An edit whose delete meets it answers that
+// the old rule is still there, never ErrFirewallBusy.
+func TestRuleWritesRefusedBeforeAnyWrite(t *testing.T) {
+	pause := clusterFirewallPause
+	clusterFirewallPause = 0
+	t.Cleanup(func() { clusterFirewallPause = pause })
+	ctx := context.Background()
+	g := newMemberRig(t)
+	byRange := FirewallRule{Type: "in", Action: "ACCEPT", Proto: "tcp", DPort: "22", Source: "192.0.2.0/24", Enable: 1}
+	if err := g.s.SGAddRule(ctx, "p1", "gdb", byRange); err != nil {
+		t.Fatal(err)
+	}
+	g.mu.Lock()
+	listed := g.groups["gdb"][0]
+	g.mu.Unlock()
+	listed.Pos = 0
+	ruleID := SecurityGroupRuleID("gdb", listed)
+	edited := byRange
+	edited.DPort = "2222"
+	const rules = "/cluster/firewall/groups/gdb"
+	for _, tt := range []struct {
+		name string
+		busy func(method, path string) bool // nil: the provider's lock stays taken instead
+		do   func() error
+		want error    // errors.Is; nil: a conflict that is neither of the two
+		made []string // the writes that went through
+	}{
+		{"lock taken: add by group", nil, func() error { return g.s.SGAddRule(ctx, "p1", "gdb", fromWeb()) }, ErrFirewallLockBusy, nil},
+		{"lock taken: edit", nil, func() error { return g.s.SGReplaceRule(ctx, "p1", "gdb", ruleID, edited) }, ErrFirewallLockBusy, nil},
+		{"lock taken: delete", nil, func() error { return g.s.SGDeleteRule(ctx, "p1", "gdb", ruleID) }, ErrFirewallLockBusy, nil},
+		{"busy: add by range", func(m, p string) bool { return m == "POST" && p == rules },
+			func() error { return g.s.SGAddRule(ctx, "p1", "gdb", edited) }, ErrFirewallBusy, nil},
+		{"busy: edit by range, the add", func(m, p string) bool { return m == "POST" && p == rules },
+			func() error { return g.s.SGReplaceRule(ctx, "p1", "gdb", ruleID, edited) }, ErrFirewallBusy, nil},
+		{"busy: delete", func(m, _ string) bool { return m == "DELETE" },
+			func() error { return g.s.SGDeleteRule(ctx, "p1", "gdb", ruleID) }, ErrFirewallBusy, nil},
+		{"busy: add by group, the rule", func(m, p string) bool { return m == "POST" && p == rules },
+			func() error { return g.s.SGAddRule(ctx, "p1", "gdb", fromWeb()) }, ErrFirewallBusy,
+			[]string{"POST /cluster/firewall/ipset", "POST /cluster/firewall/ipset/gweb-m"}},
+		// Last: it leaves the new rule beside the old one.
+		{"busy: edit by range, the delete", func(m, _ string) bool { return m == "DELETE" },
+			func() error { return g.s.SGReplaceRule(ctx, "p1", "gdb", ruleID, edited) }, nil, []string{"POST " + rules}},
+	} {
+		lock := g.s.FirewallLock
+		if g.busy = tt.busy; tt.busy == nil {
+			g.s.FirewallLock = func(context.Context, string, time.Duration, time.Duration) (func(), bool, error) {
+				return nil, false, nil
+			}
+		}
+		g.writes = nil
+		err := tt.do()
+		g.s.FirewallLock, g.busy = lock, nil
+		var ce *ConflictError
+		if !errors.As(err, &ce) || (tt.want != nil && !errors.Is(err, tt.want)) ||
+			(tt.want == nil && (errors.Is(err, ErrFirewallBusy) || errors.Is(err, ErrFirewallLockBusy))) {
+			t.Errorf("%s: %v, want %v", tt.name, err, tt.want)
+		}
+		if !slices.Equal(g.writes, tt.made) {
+			t.Errorf("%s: wrote %v, want %v", tt.name, g.writes, tt.made)
+		}
+	}
+}

@@ -544,7 +544,8 @@ func TestSecurityGroupRuleWriteRereadsOnlyItsGroup(t *testing.T) {
 
 // Spike V8: Proxmox answers a write that could not take cluster.fw's lock in time with a 500. The write did not run:
 // it is sent again, and a lock that stays taken is "try again" (409 with its sentence), never the tenant's error and
-// never a broken backend.
+// never a broken backend. A rule add with no group as its remote is one write, so that answer says when (Retry-After):
+// nothing was made. So does a rule action that could not take the provider's own firewall lock, whatever the rule.
 func TestSecurityGroupWriteMeetsAFirewallLockTimeout(t *testing.T) {
 	l := newLimitRig(t)
 	l.fw.mu.Lock()
@@ -561,9 +562,32 @@ func TestSecurityGroupWriteMeetsAFirewallLockTimeout(t *testing.T) {
 	l.fw.mu.Unlock()
 	code, body := l.act("ADD_RULE", `{"protocol":"tcp","portRangeMin":23}`)
 	wantRefusal(t, "a rule add while the lock stays taken", code, body, http.StatusConflict, "The firewall is busy with other changes. Try again in a moment")
+	if l.retry != "5" {
+		t.Fatalf("a rule add refused at its one write: Retry-After %q, want 5", l.retry)
+	}
 	code, body = l.createGroup("busy")
 	wantRefusal(t, "a group create while the lock stays taken", code, body, http.StatusConflict, "The firewall is busy with other changes. Try again in a moment")
 	if creates, adds := l.fw.writes(); creates != 0 || adds != 1 {
 		t.Fatalf("%d group creates and %d rule adds made, want 0 and 1", creates, adds)
+	}
+	l.fw.mu.Lock()
+	l.fw.lockTimeouts = 0
+	l.fw.mu.Unlock()
+	l.ps.FirewallLock = func(context.Context, string, time.Duration, time.Duration) (func(), bool, error) {
+		return nil, false, nil
+	}
+	code, body = l.act("ADD_RULE", `{"protocol":"tcp","portRangeMin":24,"remoteGroupId":"gaaa"}`)
+	wantRefusal(t, "a rule add while the provider's lock stays taken", code, body, http.StatusConflict, "Another firewall change is running. Try again in a moment")
+	if _, adds := l.fw.writes(); l.retry != "5" || adds != 1 {
+		t.Fatalf("a rule add that never started: Retry-After %q and %d rule adds made, want 5 and 1", l.retry, adds)
+	}
+	// A group delete takes the same lock first.
+	req := httptest.NewRequest(http.MethodDelete, "/project/p1/cloud/"+l.rowID, nil)
+	req = req.WithContext(httpx.WithRC(req.Context(), &httpx.RequestContext{Sub: "owner-sub"}))
+	w := httptest.NewRecorder()
+	l.router.ServeHTTP(w, req)
+	wantRefusal(t, "a group delete while the provider's lock stays taken", w.Code, w.Body.String(), http.StatusConflict, "Another firewall change is running. Try again in a moment")
+	if got := w.Header().Get("Retry-After"); got != "5" {
+		t.Fatalf("a group delete that never started: Retry-After %q, want 5", got)
 	}
 }

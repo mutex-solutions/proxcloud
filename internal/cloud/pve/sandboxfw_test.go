@@ -224,6 +224,9 @@ type sandboxFake struct {
 	cluster []FirewallRule
 	// fail makes a call answer 500 without being carried out or recorded (memberset_test.go).
 	fail func(method, path string) bool
+	// busy makes a call answer as Proxmox does when its lock of cluster.fw timed out, without being carried out or
+	// recorded (memberset_test.go).
+	busy func(method, path string) bool
 	// before runs ahead of every call, without mu.
 	before func(method, path string)
 	// onClone runs (under mu) when a VM is cloned: something that happens while a server's clone runs.
@@ -277,6 +280,10 @@ func (f *sandboxFake) serve(w http.ResponseWriter, r *http.Request) {
 	if f.fail != nil && f.fail(r.Method, p) {
 		w.WriteHeader(500)
 		fmt.Fprint(w, `{"errors":{"fake":"made to fail"}}`)
+		return
+	}
+	if f.busy != nil && f.busy(r.Method, p) {
+		lockTimeout(w)
 		return
 	}
 	if r.Method != http.MethodGet {

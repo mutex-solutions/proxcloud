@@ -1154,8 +1154,13 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 			return httpx.NewError(http.StatusConflict, http.StatusConflict, "This security group belongs to a Kubernetes cluster and is deleted with it")
 		}
 		// The service refuses (409) while a VM references the group, naming every one, or a rule of another group
-		// allows its members, under the lock an attach takes (pve.DeleteSecurityGroup).
-		return ps.DeleteSecurityGroup(ctx, proj.ID, cr.ExternalID)
+		// allows its members, under the lock an attach takes (pve.DeleteSecurityGroup). That lock is its first step:
+		// one that stays taken refused the delete before it read or wrote anything. A busy firewall may follow the
+		// delete of a rule.
+		if err := ps.DeleteSecurityGroup(ctx, proj.ID, cr.ExternalID); err != nil {
+			return sgBusyRetry(pveVolumeErr(err), err, false)
+		}
+		return nil
 	case cloud.TypeVolume:
 		if herr := csiVolumeGuard(cr); herr != nil {
 			return herr
@@ -2490,11 +2495,23 @@ func pveVolumeErr(err error) *httpx.HTTPError {
 
 // sgCreateErr maps the error of a security group create. A busy firewall is "try again" (pve.ErrFirewallBusy), not a
 // broken backend, and here it also says when: the create is one write to Proxmox, so the refusal came before anything
-// was made. Other firewall changes are several writes, and a busy answer there may follow one that went through.
+// was made. Other firewall changes are several writes, and a busy answer there may follow one that went through
+// (sgBusyRetry names the rule changes where it cannot).
 func sgCreateErr(err error) *httpx.HTTPError {
-	he := pveVolumeErr(err)
-	if errors.Is(err, pve.ErrFirewallBusy) {
-		he = he.WithRetryAfter(5)
+	return sgBusyRetry(pveVolumeErr(err), err, true)
+}
+
+// sgBusyRetry adds Retry-After to he, the answer of a security group change that failed with err, when the refusal
+// came before the change wrote anything. Two refusals are that. The provider's firewall lock stayed taken
+// (pve.ErrFirewallLockBusy): a rule add, edit or delete and a group delete take that lock before any write, so none
+// of their work started. Only such a caller may use this: elsewhere the lock is taken after other writes (a server
+// create). Or Proxmox kept refusing a write for its own lock (pve.ErrFirewallBusy) and firstWrite holds: the caller
+// knows that the only write which can return that error is the first one of the change. That is so for a group
+// create and a rule delete, and for a rule add or edit unless its remote is a group, whose member set is written
+// before the rule. An edit's later delete answers its own conflict, never that error.
+func sgBusyRetry(he *httpx.HTTPError, err error, firstWrite bool) *httpx.HTTPError {
+	if errors.Is(err, pve.ErrFirewallLockBusy) || (firstWrite && errors.Is(err, pve.ErrFirewallBusy)) {
+		return he.WithRetryAfter(5)
 	}
 	return he
 }
@@ -2943,7 +2960,7 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 			return true
 		}
 		if err != nil {
-			h.fail(w, sgRuleErr(err))
+			h.fail(w, sgBusyRetry(sgRuleErr(err), err, !sgRemoteIsGroup(&rule)))
 			return true
 		}
 		h.pveSyncSecurityGroups(ctx, es, proj, cr.ExternalID)
@@ -2982,7 +2999,8 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 		}
 		if err != nil {
 			h.pveSyncSecurityGroups(ctx, es, proj, cr.ExternalID) // the rule may have been added: the client's refresh shows what is there
-			h.fail(w, sgRuleErr(err))
+			// A busy firewall here is the add's refusal: a delete that fails after it answers "the old one is still there".
+			h.fail(w, sgBusyRetry(sgRuleErr(err), err, !sgRemoteIsGroup(&rule)))
 			return true
 		}
 		h.pveSyncSecurityGroups(ctx, es, proj, cr.ExternalID)
@@ -3006,7 +3024,7 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 			if errors.As(err, &changed) {
 				h.pveSyncSecurityGroups(ctx, es, proj, cr.ExternalID) // so the client's refresh lists the rules as they are
 			}
-			h.fail(w, pveVolumeErr(err))
+			h.fail(w, sgBusyRetry(pveVolumeErr(err), err, true)) // the delete is the one write (pve.SGDeleteRule)
 			return true
 		}
 		h.pveSyncSecurityGroups(ctx, es, proj, cr.ExternalID)
@@ -3024,14 +3042,22 @@ var sgRuleFields = []string{"direction", "protocol", "portRangeMin", "portRangeM
 // anything, although no text of a request becomes a set name: the group is looked up, and the name derived from it.
 var sgGroupRef = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 
+// sgRemote is the far side of a rule: the source of an inbound rule, the destination of an outbound one.
+func sgRemote(rule *pve.FirewallRule) *string {
+	if rule.Type == "out" {
+		return &rule.Dest
+	}
+	return &rule.Source
+}
+
+// sgRemoteIsGroup: the rule allows the members of a group, so writing it also writes that group's member set.
+func sgRemoteIsGroup(rule *pve.FirewallRule) bool { return pve.RemoteGroupOf(*sgRemote(rule)) != "" }
+
 // sgRemoteGroupByRow lets remoteGroupId be the id of the group's row, as ADD_SECURITY_GROUP takes it: the rule then
 // names the group that row stands for. Whether the group is the project's is decided against Proxmox when the rule
 // is written (pve.SGAddRule), not here; the row of a group on another provider is refused (otherLocationErr).
 func (h *Handler) sgRemoteGroupByRow(ctx context.Context, proj *Project, es *externalservice.ExternalService, rule *pve.FirewallRule) *httpx.HTTPError {
-	remote := &rule.Source
-	if rule.Type == "out" {
-		remote = &rule.Dest
-	}
+	remote := sgRemote(rule)
 	ref := pve.RemoteGroupOf(*remote)
 	if ref == "" {
 		return nil
