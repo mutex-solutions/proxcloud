@@ -18,3 +18,4 @@
   with the VM and the group. No server restarts. The groups an earlier restore brought back and that still exist stay:
   check the security groups of servers that were restored. Do not restart the API while a server restore runs; if it
   happened, check that server's groups too.
+  With the job scheduler off, start the sync with `POST /api/v1/admin/job/external-service/sync`.

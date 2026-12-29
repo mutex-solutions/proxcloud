@@ -7,6 +7,8 @@
   datacenter list, so a rule made by hand there that blocks DNS, DHCP or ping on a gateway stops working: move it to
   the firewall of each node too. With several API replicas the rules are final once all of them run this version and one
   provider sync has passed.
+  The job scheduler is off after a new installation: start the sync there with
+  `POST /api/v1/admin/job/external-service/sync`.
 
 ### Security
 
