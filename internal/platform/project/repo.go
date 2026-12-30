@@ -99,6 +99,9 @@ func MoveSourceFilter(orgID string) pgdoc.M {
 // MoveIfStatus writes the new organization and billing profile only if both the status and source still match.
 func (r *Repo) MoveIfStatus(ctx context.Context, p *Project, sourceOrg, expect string) (bool, error) {
 	set := saveFields(p)
+	if p.OrganizationID != sourceOrg {
+		set["vaultTransferId"] = pgdoc.NewID()
+	}
 	set["memberships"] = p.Memberships
 	set["organizationId"] = p.OrganizationID
 	set["billingProfileId"] = p.BillingProfileID

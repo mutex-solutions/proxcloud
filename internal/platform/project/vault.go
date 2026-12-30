@@ -14,6 +14,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platform/sso"
+	"github.com/mutex-solutions/proxcloud/pkg/auth"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -62,6 +63,7 @@ func vaultRights(f rbac.Facts, action string) error {
 		return vault.ErrNotFound
 	}
 	if f.Token != nil || key == "" || !d.Allowed || (action == vaultRestore && !rbac.Decide(f, rbac.VaultRead).Allowed) ||
+		(action == vaultAppCreate && (!rbac.Decide(f, rbac.VaultRead).Allowed || !rbac.Decide(f, rbac.ProjectCloudResourceAPIAcc).Allowed)) ||
 		(action == vaultEnable && !rbac.Decide(f, rbac.ProjectCloudResourceManage).Allowed) {
 		return vault.ErrDenied
 	}
@@ -129,6 +131,9 @@ type vaultAudit struct {
 	attempt, service, item string
 	version                uint64
 	log                    func(context.Context, audit.AuditEvent) error
+	staged                 *stagedVaultApp
+	appSession             *appSessionRow
+	committed              bool
 }
 
 func (a *vaultAudit) record(ctx context.Context, outcome string) error {
@@ -160,8 +165,10 @@ func (a *vaultAudit) finish(w http.ResponseWriter, ctx context.Context, answer v
 	if err != nil || answer == nil {
 		outcome = audit.OutcomeFailure
 	}
-	if e := a.record(ctx, outcome); e != nil {
-		err = e
+	if !a.committed {
+		if e := a.record(ctx, outcome); e != nil {
+			err = e
+		}
 	}
 	if err == nil && answer != nil {
 		httpx.OK(w, answer())
@@ -204,7 +211,7 @@ func (h *Handler) vaultRoute(action string) http.HandlerFunc {
 		switch {
 		case h.vaultGuard == nil || a.log == nil || h.cloud == nil:
 			err = vault.ErrUnavailable
-		case rc.PAT || rc.ProjectToken != nil || rc.SigV4KeyID != "":
+		case auth.IsMCPDispatch(ctx) || rc.PAT || rc.ProjectToken != nil || rc.SigV4KeyID != "":
 			err = vault.ErrDenied
 		default:
 			if err = q.parse(r); err != nil {
@@ -216,6 +223,15 @@ func (h *Handler) vaultRoute(action string) http.HandlerFunc {
 				called = true
 				var e error
 				answer, e = h.runVault(r.WithContext(locked), rc, q, id, &a)
+				if a.staged != nil {
+					if e == nil && answer != nil {
+						e = a.staged.commit(locked, h.cloud.DB(), &a)
+					}
+					if !a.committed {
+						a.staged.discard(locked)
+						return vault.ErrUnavailable
+					}
+				}
 				return e
 			})
 			if err == nil && !called {
@@ -256,6 +272,7 @@ func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultReq
 	if !p.IsEnabled() || p.Deleting() || p.DisabledByOperator || p.OrganizationID == "" {
 		return nil, vault.ErrConflict
 	}
+	q.appEpoch = appEpoch(p)
 	providers, err := h.projectProviders(r, p)
 	if err != nil {
 		return nil, vault.ErrUnavailable
@@ -288,6 +305,9 @@ func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultReq
 	}
 	current, err := h.svc.getProject(ctx, u.Sub, q.project, vaultPermission(q.action))
 	if err != nil || current == nil || current.OrganizationID != p.OrganizationID || !current.IsEnabled() || current.DisabledByOperator {
+		return nil, vault.ErrUnavailable
+	}
+	if q.action == vaultAppCreate && q.appEpoch != appEpoch(current) {
 		return nil, vault.ErrUnavailable
 	}
 	now, err := h.policy.facts(ctx, u.Sub, current)

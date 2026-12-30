@@ -61,8 +61,29 @@ outcome before releasing a response. Audit failure withholds values but cannot
 undo an upstream write. Logs use a fixed label and status only. The private
 edge permits read-only KV metadata and one-version delete/undelete operations
 through the typed client. Two fixed inventory queries refuse a nonempty mount
-before first publication. No permanent purge, customer session issuance, native
-router, reconciliation job or removal path is installed by this slice.
+before first publication. No permanent purge or namespace removal is enabled.
+
+`project/vault_access.go` adds `GET/POST /approles` and `POST /approles/{loginId}/revoke`.
+Only an interactive Vault admin can manage these grants. Creation also requires
+Vault read and cloud API rights. A verified grant journal must advance before
+the portal authorizes issuance or blocks a login. The generated policy permits
+one existing KV leaf, not a prefix. Each grant binds the opaque inventory ID,
+organization, transfer stamp, last suspension and namespace generation. The
+portal limits each binding to 20 outstanding logins. It stores the credential
+accessor, never the SecretID. Success audit and activation share a transaction;
+the SecretID is returned once. A failed or lost result requires inspection and
+revocation, not replay. Replacement means a separate new login in this slice.
+
+`project/vault_native.go` supplies two callbacks for an independently authenticated
+edge. No AppRouter or MCP route accepts a workload login. Both calls recheck
+the attached project, site evidence, native edge witness and namespace. Login
+also checks the live role, credential metadata and five-minute token ceiling.
+The portal stores only a session digest, accessor and grant references, with at
+most 100 live sessions per binding. Each read intersects the current login,
+credential, session and path identity before using the **original app token**.
+Revocation blocks access before upstream cleanup. Missing native evidence or
+grant journal support never falls back to direct access. The callbacks do not
+provide a public listener, CLI tokens, arbitrary policies or automatic rotation.
 
 Loopback mTLS fixtures exercise the contract, not a deployed OpenBao version.
 

@@ -22,6 +22,7 @@ type vaultProvisioner interface {
 }
 
 type vaultProvider struct {
+	db            *pgdoc.DB
 	access        vaultAccess
 	login         vaultProvisioner
 	bindings      vaultBindings
@@ -39,7 +40,7 @@ func (h *Handler) SetVaultRuntime(jobs *platformlife.VaultJobs) {
 	}
 	db := jobs.Store.DB
 	h.vaultProvider = &vaultProvider{
-		access: jobs, login: jobs.Store, bindings: vaultBindingStore{db},
+		db: db, access: jobs, login: jobs.Store, bindings: vaultBindingStore{db},
 		hasInventory: func(ctx context.Context, id string) (bool, error) {
 			return db.C("vault_inventory").Exists(ctx, pgdoc.M{"_id": id})
 		},
@@ -194,6 +195,9 @@ func (v *vaultProvider) run(ctx context.Context, t vaultTarget, q vaultRequest, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	if q.action == vaultAppList || q.action == vaultAppCreate || q.action == vaultAppRevoke {
+		return a.dispatch(ctx, func() (vaultAnswer, error) { return v.manageApps(ctx, t, q, f, a) })
+	}
 	return a.dispatch(ctx, func() (vaultAnswer, error) {
 		var answer vaultAnswer
 		err := v.access.WithVaultAccess(ctx, t.installation, t.service, t.location, t.region, func(locked context.Context, in *platformlife.Installation, growth bool) error {

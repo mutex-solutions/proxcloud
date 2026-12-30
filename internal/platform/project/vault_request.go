@@ -20,26 +20,32 @@ import (
 
 // Fixed operation names are also the only actions recorded in audit events.
 const (
-	vaultOverview = "VAULT_OVERVIEW"
-	vaultEnable   = "VAULT_ENABLE"
-	vaultPaths    = "VAULT_PATHS"
-	vaultVersions = "VAULT_VERSIONS"
-	vaultReveal   = "VAULT_REVEAL"
-	vaultWrite    = "VAULT_WRITE"
-	vaultRestore  = "VAULT_RESTORE"
-	vaultDelete   = "VAULT_DELETE_VERSION"
-	vaultUndo     = "VAULT_UNDELETE_VERSION"
-	vaultKeys     = "VAULT_KEYS"
-	vaultCreate   = "VAULT_CREATE_KEY"
-	vaultRotate   = "VAULT_ROTATE_KEY"
-	vaultEncrypt  = "VAULT_ENCRYPT"
-	vaultDecrypt  = "VAULT_DECRYPT"
+	vaultOverview  = "VAULT_OVERVIEW"
+	vaultEnable    = "VAULT_ENABLE"
+	vaultAppList   = "VAULT_APP_LIST"
+	vaultAppCreate = "VAULT_APP_CREATE"
+	vaultAppRevoke = "VAULT_APP_REVOKE"
+	vaultPaths     = "VAULT_PATHS"
+	vaultVersions  = "VAULT_VERSIONS"
+	vaultReveal    = "VAULT_REVEAL"
+	vaultWrite     = "VAULT_WRITE"
+	vaultRestore   = "VAULT_RESTORE"
+	vaultDelete    = "VAULT_DELETE_VERSION"
+	vaultUndo      = "VAULT_UNDELETE_VERSION"
+	vaultKeys      = "VAULT_KEYS"
+	vaultCreate    = "VAULT_CREATE_KEY"
+	vaultRotate    = "VAULT_ROTATE_KEY"
+	vaultEncrypt   = "VAULT_ENCRYPT"
+	vaultDecrypt   = "VAULT_DECRYPT"
 )
 
 func (h *Handler) vaultRoutes(r chi.Router) {
 	const base = "/project/{id}/vault"
 	r.Get(base, h.vaultRoute(vaultOverview))
 	r.Post(base+"/enable", h.vaultRoute(vaultEnable))
+	r.Get(base+"/approles", h.vaultRoute(vaultAppList))
+	r.Post(base+"/approles", h.vaultRoute(vaultAppCreate))
+	r.Post(base+"/approles/{loginId}/revoke", h.vaultRoute(vaultAppRevoke))
 	r.Get(base+"/secrets", h.vaultRoute(vaultPaths))
 	r.Get(base+"/versions", h.vaultRoute(vaultVersions))
 	r.Post(base+"/reveal", h.vaultRoute(vaultReveal))
@@ -62,7 +68,7 @@ func vaultPermission(action string) string {
 		return rbac.VaultRead
 	case vaultWrite, vaultRestore, vaultDelete, vaultUndo, vaultEncrypt:
 		return rbac.VaultWrite
-	case vaultEnable, vaultCreate, vaultRotate:
+	case vaultEnable, vaultCreate, vaultRotate, vaultAppList, vaultAppCreate, vaultAppRevoke:
 		return rbac.VaultAdmin
 	}
 	return ""
@@ -75,6 +81,9 @@ type vaultRequest struct {
 	fields                             map[string]string
 	plaintext                          []byte
 	ciphertext                         string
+	loginID, appName                   string
+	appEpoch                           string
+	days                               int
 }
 
 func (vaultRequest) String() string   { return "[redacted]" }
@@ -153,6 +162,19 @@ func (q *vaultRequest) parse(r *http.Request) error {
 	read := func(k string, dst any) bool { raw := obj[k]; delete(obj, k); return json.Unmarshal(raw, dst) == nil }
 	switch q.action {
 	case vaultEnable: // empty object only; all binding and installation details are server-derived
+	case vaultAppCreate:
+		q.days = 90
+		if !read("path", &q.path) || !vault.ValidPath(q.path) || !read("name", &q.appName) || !vault.ValidKey(q.appName) {
+			return vault.ErrInvalid
+		}
+		if _, ok := obj["days"]; ok && (!read("days", &q.days) || q.days < 1 || q.days > 365) {
+			return vault.ErrInvalid
+		}
+	case vaultAppRevoke:
+		q.loginID = chi.URLParam(r, "loginId")
+		if !vaultObjectID.MatchString(q.loginID) {
+			return vault.ErrInvalid
+		}
 	case vaultWrite, vaultRestore, vaultReveal, vaultDelete, vaultUndo:
 		if !read("path", &q.path) || !vault.ValidPath(q.path) {
 			return vault.ErrInvalid

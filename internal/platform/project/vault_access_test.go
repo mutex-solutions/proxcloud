@@ -1,0 +1,158 @@
+package project
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/internal/platformlife"
+	"github.com/mutex-solutions/proxcloud/pkg/auth"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
+)
+
+func TestVaultAppRequestAndRights(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		days int
+	}{
+		{`{"name":"orders","path":"shop/db"}`, 90}, {`{"name":"orders","path":"shop/db","days":365}`, 365},
+		{`{"name":"orders","path":"shop/db","days":0}`, 0}, {`{"name":"orders","path":"shop/db","days":366}`, 0},
+		{`{"name":"orders","path":"shop/*"}`, 0}, {`{"name":"orders","path":"shop/db","policy":"admin"}`, 0},
+		{`{"name":"orders","path":"shop/db","roleId":"supplied"}`, 0}, {`{"name":"orders","path":"shop/db","days":null}`, 0},
+	} {
+		r := httptest.NewRequest("POST", "/?serviceId=store&location=pve", strings.NewReader(tc.body))
+		r.Header.Set("Content-Type", "application/json")
+		q := vaultRequest{project: vaultProjectID, action: vaultAppCreate}
+		if err := q.parse(r); (err == nil) != (tc.days > 0) || err == nil && q.days != tc.days {
+			t.Error("invalid grant shape or TTL")
+		}
+	}
+	_, _, _, f := runtimeFixture()
+	for _, keys := range [][]string{{"*"}, {rbac.VaultAdmin}, {rbac.VaultRead, rbac.ProjectCloudResourceAPIAcc}, {rbac.VaultRead, rbac.VaultAdmin}, {rbac.VaultAdmin, rbac.ProjectCloudResourceAPIAcc}, {rbac.VaultRead, rbac.VaultAdmin, rbac.ProjectCloudResourceAPIAcc}} {
+		f.Patterns = keys
+		if (vaultRights(f, vaultAppCreate) == nil) != (len(keys) == 3) {
+			t.Fatal("delegation exceeded source rights")
+		}
+		if (vaultRights(f, vaultAppRevoke) == nil) != slices.Contains(keys, rbac.VaultAdmin) {
+			t.Fatal("revoke admin gate")
+		}
+	}
+	f.Token = &httpx.ProjectToken{Level: "full", ProjectID: vaultProjectID, MembershipID: f.MembershipID}
+	if vaultRights(f, vaultAppCreate) == nil {
+		t.Fatal("project token permitted")
+	}
+}
+
+func TestVaultAppSessionCurrentGrant(t *testing.T) {
+	v, g, owner, _ := runtimeFixture()
+	now := time.Now().UTC()
+	if _, err := resolveVaultBinding(t.Context(), g, g, g.target, owner, true); err != nil {
+		t.Fatal(err)
+	}
+	row, q, err := v.appScope(t.Context(), g.target, owner.Organization, &g.in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &Project{ID: vaultProjectID}
+	l := vaultLogin{ID: vaultRandomID(), Scope: row, Epoch: appEpoch(p), Item: q.Secrets["orders/db"].ID, Path: "orders/db", Name: "orders", Creator: "actor", Credential: vaultRandomID(), State: loginActive, Role: "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa", Accessor: "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb", Days: 90, Expires: now.Add(time.Hour)}
+	const token = "synthetic-session-token"
+	s := appSessionRow{appDigest(token), row, l.ID, l.Credential, l.Item, "synthetic-accessor", now.Add(5 * time.Minute)}
+	if !l.matches(row, q) || !s.allows(l, l.Path, now) || s.allows(l, "orders/cache", now) || s.allows(l, l.Path, s.Expires) {
+		t.Fatal("wrong path or expiry decision")
+	}
+	b, id, err := pgdoc.Marshal(s)
+	if err != nil || strings.Contains(string(b), token) || id == token || len(id) != 64 {
+		t.Fatal("raw token persisted")
+	}
+	out, _ := json.Marshal(l.view(now))
+	for _, secret := range []string{l.Accessor, l.Role, l.Credential, l.Creator, l.Item, row.Namespace.Path} {
+		if strings.Contains(string(out), secret) {
+			t.Fatal("private field exposed")
+		}
+	}
+	for _, mutate := range []func(*vaultLogin){
+		func(l *vaultLogin) { l.Scope.Namespace.Path = "another" }, func(l *vaultLogin) { l.Scope.Owner.Seal = "changed" }, func(l *vaultLogin) { l.Item = vaultRandomID() }, func(l *vaultLogin) { l.Credential = vaultRandomID() }, func(l *vaultLogin) { l.ID = vaultRandomID() }, func(l *vaultLogin) { l.Expires = now }, func(l *vaultLogin) { l.State = loginBlocked }, func(l *vaultLogin) { l.State = loginAuthorized }, func(l *vaultLogin) { l.State = loginPending }, func(l *vaultLogin) { l.State = loginRevoked },
+	} {
+		other := l
+		mutate(&other)
+		if s.allows(other, l.Path, now) {
+			t.Fatal("stale or blocked login revived")
+		}
+	}
+	q.Secrets[l.Path] = vaultSlot{ID: vaultRandomID()}
+	if l.matches(row, q) {
+		t.Fatal("recreated path inherited grant")
+	}
+	p.BillingStoppedAt = &now
+	if appEpoch(p) == l.Epoch {
+		t.Fatal("suspension did not invalidate grant")
+	}
+	before := appEpoch(p)
+	p.VaultTransferID = pgdoc.NewID()
+	if before == appEpoch(p) {
+		t.Fatal("transfer did not invalidate grant")
+	}
+}
+
+type fakeGrantGate struct {
+	*runtimeGateFixture
+	entry platformlife.VaultFenceEntry
+}
+
+func (g *fakeGrantGate) WithVaultGrantChange(ctx context.Context, id, service, location, region string, e platformlife.VaultFenceEntry, prepare, use func(context.Context, *platformlife.Installation, bool) error) error {
+	g.entry = e
+	if err := g.step("journal"); err != nil {
+		return err
+	}
+	if err := prepare(ctx, &g.in, g.growth); err != nil {
+		return err
+	}
+	g.step("unexpected grant")
+	return errors.New("unverified")
+}
+func TestVaultAppRefusesMissingProofAndToolDispatch(t *testing.T) {
+	for _, mode := range []string{"intent", "journal", "no space", "no edge"} {
+		v, g, o, f := runtimeFixture()
+		v.db = &pgdoc.DB{}
+		if _, err := resolveVaultBinding(t.Context(), g, g, g.target, o, true); err != nil {
+			t.Fatal(err)
+		}
+		gate := &fakeGrantGate{runtimeGateFixture: g}
+		v.access = gate
+		g.events = nil
+		g.fail = mode
+		g.growth = mode != "no space"
+		if mode == "intent" {
+			g.fail = "INTENT"
+		}
+		q := vaultRequest{project: g.target.project, service: g.target.service, location: g.target.location, action: vaultAppCreate, path: "orders/db", days: 90, appName: "checkout", appEpoch: "epoch"}
+		a := vaultAudit{attempt: pgdoc.NewID(), service: q.service, event: audit.ClientUserEvent("owner", ""), log: func(_ context.Context, ev audit.AuditEvent) error { return g.step(ev.Outcome) }}
+		a.event.Action, a.event.ProjectID, a.event.OrganizationID = q.action, q.project, o.Organization
+		answer, err := v.run(t.Context(), g.target, q, f, &a)
+		if answer != nil || err == nil || a.staged != nil || slices.Contains(g.events, "login") || slices.Contains(g.events, "unexpected grant") {
+			t.Fatal("missing proof accepted")
+		}
+		if mode == "intent" {
+			if len(g.events) != 1 {
+				t.Fatal("journal before intent")
+			}
+		} else if gate.entry.Action != "create_login" || !vaultObjectID.MatchString(gate.entry.SubjectID) || gate.entry.ProjectID != q.project {
+			t.Fatal("wrong grant journal identity")
+		}
+	}
+	h := &Handler{vaultProvider: &vaultProvider{db: &pgdoc.DB{}}, audit: &audit.Service{}}
+	for _, ctx := range []context.Context{auth.WithMCPDispatch(t.Context()), httpx.WithRC(t.Context(), &httpx.RequestContext{Sub: "user"})} {
+		if _, err := h.VaultAppRead(ctx, "pi-1234abcd", "p-"+vaultProjectID+"-"+vaultProjectID, "dummy", "shop/db", 1); err != vault.ErrDenied {
+			t.Fatal("non-edge caller reached data plane")
+		}
+	}
+}

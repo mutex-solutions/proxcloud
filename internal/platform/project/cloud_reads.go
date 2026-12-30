@@ -1,6 +1,7 @@
 package project
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -187,19 +188,23 @@ type projectProvider struct {
 }
 
 func (h *Handler) projectProviders(r *http.Request, p *Project) ([]projectProvider, error) {
+	return h.projectProvidersContext(r.Context(), p)
+}
+
+func (h *Handler) projectProvidersContext(ctx context.Context, p *Project) ([]projectProvider, error) {
 	var providers []projectProvider
 	if h.esSvc == nil {
 		return nil, nil
 	}
 	for _, id := range p.ServiceIDs() {
-		es, err := h.esSvc.Get(r.Context(), id)
+		es, err := h.esSvc.Get(ctx, id)
 		if errors.Is(err, externalservice.ErrNotFound) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		at, err := h.esSvc.LocationOf(r.Context(), es)
+		at, err := h.esSvc.LocationOf(ctx, es)
 		if err != nil {
 			return nil, err
 		}

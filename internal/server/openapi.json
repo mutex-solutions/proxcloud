@@ -74,6 +74,8 @@
    "OffsetListOffset": {"name": "offset", "in": "query", "description": "Number of rows to skip.", "schema": {"type": "integer", "minimum": 0, "default": 0}}
   },
   "schemas": {
+   "VaultAppLogin": {"type": "object", "properties": {"id": {"type": "string", "pattern": "^[a-f0-9]{24}$"}, "name": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}, "path": {"$ref": "#/components/schemas/VaultPath"}, "state": {"type": "string", "enum": ["pending", "active", "expired", "blocked", "revoked"]}, "expiresAt": {"type": "string", "format": "date-time"}}, "required": ["id", "name", "path", "state"], "additionalProperties": false},
+   "VaultAppCredential": {"type": "object", "properties": {"id": {"type": "string", "pattern": "^[a-f0-9]{24}$"}, "roleId": {"type": "string", "format": "uuid"}, "secretId": {"type": "string", "format": "uuid", "description": "Returned only on successful creation; never cached or listed."}, "namespace": {"type": "string", "pattern": "^p-[a-f0-9]{24}-[a-f0-9]{24}$"}, "expiresAt": {"type": "string", "format": "date-time"}}, "required": ["id", "roleId", "secretId", "namespace", "expiresAt"], "additionalProperties": false},
    "VaultPath": {"type": "string", "maxLength": 256, "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7}$"},
    "VaultFields": {"type": "object", "minProperties": 1, "maxProperties": 64, "propertyNames": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}, "additionalProperties": {"type": "string"}, "description": "String values only. Maximum encoded map size 32 KiB."},
    "VaultVersion": {"type": "object", "required": ["version"], "properties": {"version": {"type": "integer", "minimum": 1}}, "additionalProperties": false},
@@ -8889,6 +8891,36 @@
     "description": "Managed Vault is disabled by default. Interactive customer session only. Requires project:cloud_resource:read. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
     "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultSummary"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/project/{id}/vault/approles": {
+   "get": {
+    "operationId": "listProjectVaultApps",
+    "tags": ["project"],
+    "summary": "List workload logins without credentials",
+    "description": "Interactive Vault admin only. No PAT, project bearer or MCP. Requires a verified managed site and current generation.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
+    "responses": {"200": {"description": "Audited result; no-store", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"type": "object", "properties": {"logins": {"type": "array", "items": {"$ref": "#/components/schemas/VaultAppLogin"}}}, "required": ["logins"], "additionalProperties": false}}, "required": ["data"], "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State or quota conflict"}, "503": {"description": "Evidence, journal, storage, credential or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+   },
+   "post": {
+    "operationId": "createProjectVaultApp",
+    "tags": ["project"],
+    "summary": "Grant read access to one KV secret",
+    "description": "Interactive Vault admin only. No PAT, project bearer or MCP. Requires a verified managed site and current generation. Requires vault:read, project:cloud_resource:api_access and verified native ingress. One read-only existing KV path. A lost response cannot be replayed; inspect and revoke the login before replacing it.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"name": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}, "path": {"$ref": "#/components/schemas/VaultPath"}, "days": {"type": "integer", "minimum": 1, "maximum": 365, "default": 90}}, "required": ["name", "path"], "additionalProperties": false}}}},
+    "responses": {"200": {"description": "Audited result; no-store", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"$ref": "#/components/schemas/VaultAppCredential"}}, "required": ["data"], "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State or quota conflict"}, "503": {"description": "Evidence, journal, storage, credential or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/project/{id}/vault/approles/{loginId}/revoke": {
+   "post": {
+    "operationId": "revokeProjectVaultApp",
+    "tags": ["project"],
+    "summary": "Block the workload login and revoke its sessions",
+    "description": "Interactive Vault admin only. No PAT, project bearer or MCP. Requires a verified managed site and current generation.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}, {"name": "loginId", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false}}}},
+    "responses": {"200": {"description": "Audited result; no-store", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"$ref": "#/components/schemas/VaultAppLogin"}}, "required": ["data"], "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State or quota conflict"}, "503": {"description": "Evidence, journal, storage, credential or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
   "/api/v1/project/{id}/vault/enable": {

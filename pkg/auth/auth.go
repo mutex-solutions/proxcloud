@@ -359,11 +359,15 @@ func WithMCPDispatch(ctx context.Context) context.Context {
 	return context.WithValue(ctx, mcpDispatchKey{}, true)
 }
 
+// IsMCPDispatch lets credential-bearing endpoints reject tool dispatch even
+// when the original user token also authorizes the interactive console.
+func IsMCPDispatch(ctx context.Context) bool { return ctx.Value(mcpDispatchKey{}) != nil }
+
 // azpExempt reports whether the azp binding is skipped for r: the /mcp endpoint itself and the tool
 // calls it dispatches. Everything downstream still applies, including the admin console's own
 // check that an admin token comes from the admin client.
 func azpExempt(r *http.Request) bool {
-	return strings.HasPrefix(r.URL.Path, "/mcp") || r.Context().Value(mcpDispatchKey{}) != nil
+	return strings.HasPrefix(r.URL.Path, "/mcp") || IsMCPDispatch(r.Context())
 }
 
 // azpAllowed reports whether a token's azp claim is acceptable for a realm: no configured client

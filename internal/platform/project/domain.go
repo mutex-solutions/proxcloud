@@ -76,6 +76,8 @@ type Project struct {
 	// which a billing resume must not lift. Both stay on the stored doc; MarshalJSON leaves them out of API answers.
 	StatusBeforeDeletion string `json:"statusBeforeDeletion,omitempty"`
 	DisabledByOperator   bool   `json:"disabledByOperator,omitempty"`
+	// Internal only: a transfer back must not revive a previous owner's app grants.
+	VaultTransferID string `json:"vaultTransferId,omitempty"`
 	// BillingStoppedAt is when the project last left ENABLED (a disable, a billing suspension, a scheduled
 	// deletion): the moment rating stops. Stamped by the status writes (Repo.SaveIfStatus, the operator's status
 	// write) and read by the charge job, which bills what the project ran up to it and nothing after. It is not
