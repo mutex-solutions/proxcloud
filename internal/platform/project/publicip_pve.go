@@ -21,6 +21,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -169,6 +170,11 @@ const lbOwnerPrefix = "lb:"
 // it goes with the balancer's delete or the project's teardown.
 func (p PublicIP) OwnedByLB() bool { return strings.HasPrefix(p.ServerID, lbOwnerPrefix) }
 
+// OwnedByMetal is never a VM or cluster allocation. Only Metal retirement can release it.
+func (p PublicIP) OwnedByMetal() bool {
+	return p.NIC == metal.AddressNIC || strings.HasPrefix(p.ServerID, "metal:")
+}
+
 // IsPublic: a public NIC's address, the billed kind. A net0 row is an address on the project's own
 // vnet (zones without DHCP) and costs nothing.
 func (p PublicIP) IsPublic() bool { return p.NIC == publicNIC }
@@ -276,6 +282,7 @@ func (r *PublicIPRepo) ReleaseProject(ctx context.Context, serviceID, projectID 
 // reallocated. A net0 row has nothing to guard: the export lists the subnet, which network delete guards. Whether a
 // cluster address can be on an export takes the project's providers to tell, so the guard decides that.
 func (r *PublicIPRepo) release(ctx context.Context, filter pgdoc.M) error {
+	filter = pgdoc.M{"$and": []pgdoc.M{filter, {"nic": pgdoc.M{"$ne": metal.AddressNIC}}}}
 	del := func() error {
 		_, err := r.col.DeleteMany(ctx, filter)
 		return err

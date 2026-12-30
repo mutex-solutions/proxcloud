@@ -1,6 +1,6 @@
 # Metal Stage A: operator ledger
 
-This is an offline ledger for preparing a dedicated-machine pilot. It does **not** qualify a site, provision or attach a physical server, allocate a VNet address, open forwarding, turn on power, or authorize going live. Do not attach a server to a project on the strength of a ledger receipt. Proxmox, switch and hardware qualification, live interlocks and IP/network holds are separate work.
+This ledger prepares assignments for a dedicated-machine pilot. An operator can reserve a private VNet address in portal IPAM after a read-only Proxmox check. Neither the binding nor a handover receipt qualifies a site, attaches a server, configures a NIC, opens forwarding, changes power, or authorizes going live.
 
 ## Enable the ledger
 
@@ -22,3 +22,11 @@ Routes below are relative to `/admin-api/v1/metal`. Use the normal Admin API `da
 | `retire` | `returning`; complete matched identity and offline observation, plus `sanitization_refs` with one nonempty report reference for every enrolled disk serial and no extra disks | `retired`; the live project hold ends; this machine is never returned to stock |
 
 An observation is a trusted operator assertion about externally collected proof, not a provider measurement. On missing or conflicting proof, quarantine and keep the lease. There is no timeout, forced release, tenant action, rental, automatic cleanup, or return to stock. Keep pending evidence in the operator's approved system and record only its references. The ledger performs no billing.
+
+## Optional: hold one private IPv4 address
+
+While the lease is `reserved`, `POST /leases/{id}/network` with `project_id`, `generation`, `revision`, `service_id`, `vnet`, `cidr` and `ip`. The VNet is the Proxmox ID, not the display name. Use the existing enabled project, its provider in the machine's site, and a free static host address on its per-project EVPN network. The portal checks VNet ownership, pending changes, subnet, pinned node, provider isolation rules and static pool via read-only calls. It does not check the physical wire, per-port firewall, effective traffic or power. A failure leaves the machine assigned without a new address; either correct the request or quarantine it.
+
+A first success returns `201` with the observed gateway. `GET /leases/{id}/network` or an exact POST retry returns the stored receipt, even after retirement; a different binding conflicts. The receipt is historical evidence, **not** proof of current connectivity or ownership. Check the lease state separately.
+
+The address remains held on return, quarantine, disable and when the API flag is turned off. It blocks VNet deletion and subnet changes; provider deletion and operator changes of provider network/connection identity are fenced. VM orphan cleanup cannot release it. Only evidence-backed permanent retirement releases the matching IPAM row, in the same transaction. If ownership cannot be confirmed, retirement fails: reconcile instead of deleting the IPAM row. Do not roll back any API or cleanup worker to a version without these guards while a binding is open.

@@ -68,7 +68,14 @@ CREATE TABLE IF NOT EXISTS metal_receipts (
   recorded_at timestamptz NOT NULL,
   recorded_by text NOT NULL,
   PRIMARY KEY (lease_id, revision)
-);`)
+);
+CREATE TABLE IF NOT EXISTS metal_network_bindings (
+  lease_id text PRIMARY KEY REFERENCES metal_leases(id),
+  service_id text NOT NULL,
+  vnet text NOT NULL,
+  binding jsonb NOT NULL
+);
+CREATE INDEX IF NOT EXISTS metal_network_provider ON metal_network_bindings (service_id, vnet);`)
 		return err
 	})
 }
@@ -288,6 +295,11 @@ func (s *Store) Advance(ctx context.Context, id string, in Transition, actor str
 		if err != nil {
 			return err
 		}
+		if state == Retired {
+			if err := s.releaseNetwork(ctx, tx, l); err != nil {
+				return err
+			}
+		}
 		out, err = receipt(tx.QueryRow(ctx, `INSERT INTO metal_receipts (lease_id, revision, state, action, evidence_ref, observation, recorded_at, recorded_by)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
 RETURNING revision, state, action, evidence_ref, observation, recorded_at, recorded_by`,
@@ -323,6 +335,10 @@ func (s *Store) Leases(ctx context.Context, marker string, limit int) ([]Lease, 
 
 func (s *Store) Lease(ctx context.Context, id string) (Lease, error) {
 	return lease(s.db.Pool.QueryRow(ctx, leases+` WHERE id=$1`, id))
+}
+
+func (s *Store) Machine(ctx context.Context, id string) (Machine, error) {
+	return machine(s.db.Pool.QueryRow(ctx, machines+` WHERE id=$1`, id))
 }
 
 func (s *Store) Receipts(ctx context.Context, id string, marker int64, limit int) ([]Receipt, error) {

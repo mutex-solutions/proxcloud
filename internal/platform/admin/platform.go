@@ -1601,6 +1601,11 @@ func (h *Handler) PlatformDisable(ctx context.Context, in *platformlife.Installa
 			return false, nil
 		}
 		if in.GaveConnection(h.esSvc.Decrypt(es), sec) {
+			if es.IsProxmox() {
+				if err := h.checkMetalProvider(ctx, id); err != nil {
+					return false, err
+				}
+			}
 			took[id] = providerConnection(row)
 			return platformlife.DisableProvider(row), nil
 		}

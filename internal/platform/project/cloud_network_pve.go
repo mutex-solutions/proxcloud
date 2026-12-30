@@ -259,6 +259,9 @@ func (h *Handler) pveDeleteNetwork(ctx context.Context, w http.ResponseWriter, e
 	}
 	netCfg := es.PVENetworkConfig()
 	return h.withSDNLock(ctx, w, ps, func() error {
+		if err := h.checkMetalVNet(ctx, es.ID, cr.ExternalID); err != nil {
+			return err
+		}
 		if err := h.checkMigrationNetwork(ctx, es.ID, cr.ExternalID); err != nil {
 			return err
 		}
@@ -652,6 +655,9 @@ func (h *Handler) pveSubnetAction(w http.ResponseWriter, r *http.Request, u *use
 		}
 	}
 	if !unchanged && !h.withSDNLock(ctx, w, ps, func() error {
+		if err := h.checkMetalVNet(ctx, es.ID, cr.ExternalID); err != nil {
+			return err
+		}
 		switch action {
 		case "ADD_SUBNET":
 			used, err := ps.SubnetCIDRs(ctx)

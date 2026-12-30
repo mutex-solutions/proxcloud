@@ -89,6 +89,7 @@ type SDNVnet struct {
 	Tag       int    `json:"tag"` // VLAN id / VXLAN VNI
 	VlanAware int    `json:"vlanaware"`
 	State     string `json:"state"`
+	Pending   any    `json:"pending"`
 }
 
 func (c *Client) ListSDNVnets(ctx context.Context) ([]SDNVnet, error) {
@@ -130,6 +131,7 @@ type SDNSubnet struct {
 	Gateway   string `json:"gateway"`
 	SNAT      int    `json:"snat"`
 	State     string `json:"state"`
+	Pending   any    `json:"pending"`
 	DHCPRange []struct {
 		StartAddress string `json:"start-address"`
 		EndAddress   string `json:"end-address"`

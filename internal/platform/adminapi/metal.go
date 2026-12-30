@@ -1,6 +1,7 @@
 package adminapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,6 +16,10 @@ import (
 // wired separately and is never disabled by removing the routes.
 func (h *Handler) SetMetal(store *metal.Store) { h.metal = store }
 
+func (h *Handler) SetMetalBind(f func(context.Context, string, metal.NetworkRequest, string) (metal.NetworkBinding, bool, error)) {
+	h.metalBind = f
+}
+
 func (h *Handler) routeMetal(r chi.Router) {
 	if h.metal == nil {
 		return
@@ -27,6 +32,10 @@ func (h *Handler) routeMetal(r chi.Router) {
 		r.Get("/leases/{id}", h.metalLease)
 		r.Get("/leases/{id}/receipts", h.metalReceipts)
 		r.Post("/leases/{id}/transitions", h.metalAdvance)
+		if h.metalBind != nil {
+			r.Get("/leases/{id}/network", h.metalGetNetwork)
+			r.Post("/leases/{id}/network", h.metalBindNetwork)
+		}
 	})
 }
 
@@ -40,10 +49,35 @@ func metalError(w http.ResponseWriter, err error) bool {
 		apiNotFoundMsg(w, err.Error())
 	case errors.Is(err, metal.ErrConflict):
 		conflict(w, err.Error())
+	case refused(w, err):
 	default:
 		failed(w, err, "Metal ledger unavailable")
 	}
 	return true
+}
+
+func (h *Handler) metalGetNetwork(w http.ResponseWriter, r *http.Request) {
+	b, err := h.metal.Network(r.Context(), chi.URLParam(r, "id"))
+	if !metalError(w, err) {
+		writeEntity(w, b)
+	}
+}
+
+func (h *Handler) metalBindNetwork(w http.ResponseWriter, r *http.Request) {
+	var in metal.NetworkRequest
+	if !metalBody(w, r, &in) {
+		return
+	}
+	b, created, err := h.metalBind(r.Context(), chi.URLParam(r, "id"), in, h.actorEvent(r).Actor.ID)
+	if metalError(w, err) {
+		return
+	}
+	if created {
+		h.logAdmin(r, "UPDATE", "METAL_LEASE", b.LeaseID, "")
+		writeCreated(w, b)
+	} else {
+		writeEntity(w, b)
+	}
 }
 
 // Reject unknown attributes to avoid silently accepting, for example, a BMC

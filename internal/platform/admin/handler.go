@@ -86,11 +86,12 @@ type Handler struct {
 	// projectGPUsHeld answers the GPUs that a project's node groups hold beyond their nodes (SetProjectGPUsHeld; nil: unknown).
 	projectGPUsHeld func(ctx context.Context, projectID string) (map[string]int, error)
 	// serverRebuilding answers whether a server is being rebuilt (SetServerRebuilding; nil: not known).
-	serverRebuilding func(ctx context.Context, serviceID, vmid string) (bool, error)
-	adminIssuer      string
-	adminClientID    string
-	activation       *billing.ActivationService // bp activate/suspend/resume orchestration (nil → 501)
-	projectCloud     *ProjectCloudOps           // live per-project cloud legs (nil → those endpoints stay 501)
+	serverRebuilding  func(ctx context.Context, serviceID, vmid string) (bool, error)
+	adminIssuer       string
+	adminClientID     string
+	activation        *billing.ActivationService // bp activate/suspend/resume orchestration (nil → 501)
+	projectCloud      *ProjectCloudOps           // live per-project cloud legs (nil → those endpoints stay 501)
+	metalProviderHold func(context.Context, string) (string, error)
 	// inviteToProject invites a user to a project (admin user-create projectIds loop).
 	inviteToProject func(ctx context.Context, u *user.User, email, projectID string) error
 	// keycloak makes and removes logins for operator-created users (SetKeycloak; nil = Create

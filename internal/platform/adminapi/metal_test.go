@@ -1,6 +1,7 @@
 package adminapi
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -44,6 +45,40 @@ func TestMetalAdminGateAndOff(t *testing.T) {
 		w := do(tt.on, tt.rc, tt.body)
 		if w.Code != tt.want {
 			t.Fatalf("enabled=%v, body=%s: got %d %s, want %d", tt.on, tt.body, w.Code, w.Body, tt.want)
+		}
+	}
+}
+
+func TestMetalBindRequiresOperator(t *testing.T) {
+	for _, tt := range []struct {
+		enabled, operator bool
+		want              int
+	}{
+		{false, true, 404}, {true, false, 403}, {true, true, 409},
+	} {
+		h := NewHandler(nil, nil, nil, nil, nil, "ops", "control")
+		called := false
+		if tt.enabled {
+			h.SetMetal(metal.New(nil))
+		}
+		h.SetMetalBind(func(_ context.Context, id string, in metal.NetworkRequest, actor string) (metal.NetworkBinding, bool, error) {
+			called = true
+			if id != "l1" || in.IP != "10.4.1.9" || actor == "" {
+				t.Fatalf("binding identity: %q %+v actor=%q", id, in, actor)
+			}
+			return metal.NetworkBinding{}, false, metal.ErrConflict
+		})
+		router := chi.NewRouter()
+		h.Routes(router)
+		r := httptest.NewRequest("POST", "/metal/leases/l1/network", strings.NewReader(`{"ip":"10.4.1.9"}`))
+		rc := &httpx.RequestContext{Sub: "customer", Issuer: "tenant", Azp: "web"}
+		if tt.operator {
+			rc = &httpx.RequestContext{Sub: "operator", Issuer: "ops", Azp: "control"}
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r.WithContext(httpx.WithRC(r.Context(), rc)))
+		if w.Code != tt.want || called != (tt.enabled && tt.operator) {
+			t.Errorf("enabled=%v operator=%v: status=%d called=%v", tt.enabled, tt.operator, w.Code, called)
 		}
 	}
 }

@@ -765,6 +765,9 @@ func (h *Handler) externalServiceDelete(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	err = h.compared(r.Context(), func(ctx context.Context) error {
+		if err := h.checkMetalProvider(ctx, id); err != nil {
+			return err
+		}
 		// In use if another provider belongs to this Proxmox cluster: its link would name nothing. A disabled one counts too.
 		if h.esSvc != nil {
 			names, err := h.esSvc.NamedBy(ctx, id)
@@ -1631,6 +1634,14 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 				} else {
 					m[at.key] = pair[i]
 				}
+			}
+		}
+		before := &externalservice.ExternalService{ID: id, Config: stored, Secret: now["secret"], Status: str(now["status"]), Type: str(now["type"])}
+		after := &externalservice.ExternalService{ID: id, Config: cfg, Secret: doc["secret"], Status: str(doc["status"]), Type: str(doc["type"])}
+		if before.IsProxmox() && (externalservice.RawPVEObservationGeneration(before) != externalservice.RawPVEObservationGeneration(after) ||
+			!reflect.DeepEqual(before.PVENetworkConfig(), after.PVENetworkConfig())) {
+			if err := h.checkMetalProvider(ctx, id); err != nil {
+				return err
 			}
 		}
 		return write(ctx)

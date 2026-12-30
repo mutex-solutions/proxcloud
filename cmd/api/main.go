@@ -502,6 +502,7 @@ func run() error {
 	// SDN applies are cluster-global on PVE and must be serialized platform-wide.
 	projectH.SetSDNLock(lock.New(pg))
 	projectH.SetPublicIPs(publicIPRepo)
+	projectH.SetMetalNetwork(metalStore)
 	// What a server that is still being built holds of its project's quota (pgdoc `pveQuotaReservation`).
 	projectH.SetPVEReservations(project.NewPVEReservationRepo(pg))
 	// Creates that carried an Idempotency-Key (pgdoc `cloudIdempotency`); their bodies' HMAC is keyed from the
@@ -675,6 +676,7 @@ func run() error {
 	// gated live rating run turns it on.
 	// Admin handler (needs esSvc + region + the cloud-client factory for cloud-admin live reads).
 	adminH := admin.NewHandler(admin.NewRepo(pg), catalog.NewRepo(pg), users, addFundsSvc, pricingRepo, billingRepo, cloudRepo, platformconfig.NewRepo(pg), auditSvc, esSvc, cfg.DefaultRegion, cfg.Auth.Admin.IssuerURI, cfg.Auth.Admin.ClientID)
+	adminH.SetMetalProviderHold(metalStore.BlockingProvider)
 	adminH.SetHmacEncryptor(enc)
 	adminH.SetMailOutbox(mailOutbox)
 	adminH.SetValidationCanceler(mailOutbox) // keyless, even producer OFF
@@ -781,6 +783,7 @@ func run() error {
 	adminAPIH := adminapi.NewHandler(pg, orgRepo, users, esSvc, auditSvc, cfg.Auth.AdminAPI.IssuerURI, cfg.Auth.AdminAPI.ClientID)
 	if cfg.MetalAEnabled {
 		adminAPIH.SetMetal(metalStore)
+		adminAPIH.SetMetalBind(projectH.BindMetalNetwork)
 	}
 	if kcAccounts != nil {
 		adminAPIH.SetKeycloak(kcAccounts)

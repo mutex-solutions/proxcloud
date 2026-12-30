@@ -32,6 +32,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
+	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pveflavor"
@@ -113,7 +114,8 @@ type Handler struct {
 	sdnLock *lock.ShedLock
 	// publicIPs allocates Proxmox public-NIC addresses (SetPublicIPs; nil = public
 	// NICs cannot attach).
-	publicIPs *PublicIPRepo
+	publicIPs    *PublicIPRepo
+	metalNetwork *metal.Store
 	// idempotency remembers creates that carried an Idempotency-Key (SetIdempotency; nil = the header is ignored);
 	// idempotencyMAC keys the HMAC of their bodies.
 	idempotency    *pgdoc.Store

@@ -57,6 +57,7 @@ type Handler struct {
 	// (project.Handler.MoveOrganizationBilling). nil → the write alone.
 	moveOrganization func(ctx context.Context, orgID, profileID string, write func(ctx context.Context) error) error
 	metal            *metal.Store // nil: do not expose the Metal operator routes
+	metalBind        func(context.Context, string, metal.NetworkRequest, string) (metal.NetworkBinding, bool, error)
 }
 
 // identityAccounts makes and removes login accounts (sso.KCAdmin).

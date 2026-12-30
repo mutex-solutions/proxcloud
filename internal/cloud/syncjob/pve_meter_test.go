@@ -110,6 +110,8 @@ func TestOrphanIPs(t *testing.T) {
 		{ServerID: "105", NIC: "net1", BeforeRow: true, CreatedAt: at(-time.Minute)},
 		// A load balancer pair's VIP: owned by the balancer, no VM lists it, never an orphan (C1).
 		{ServerID: project.LBAddressOwner("abc"), NIC: "net1", CreatedAt: at(-time.Hour)},
+		// No VM or missing-VM sample can release a Metal hold, even if one owner field is damaged.
+		alloc("metal:lease", "metal", time.Hour), alloc("metal:lease", "net0", time.Hour), alloc("101", "metal", time.Hour),
 	}
 	listed := map[string]bool{"100": true, "103": true, "104": true, "105": true}
 	rows := map[string]*cloud.CloudResource{
