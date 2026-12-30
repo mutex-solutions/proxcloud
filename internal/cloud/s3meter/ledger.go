@@ -64,6 +64,13 @@ func Open(ctx context.Context, db *pgdoc.DB, serviceID string) (*Ledger, error) 
 			return err
 		}
 		_, err = tx.Exec(ctx, `CREATE INDEX IF NOT EXISTS s3_gateway_usage_service_time ON s3_gateway_usage (service_id, started_at)`)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS s3_gateway_cursor (
+			service_id text NOT NULL, source text NOT NULL, seq bigint NOT NULL DEFAULT 0,
+			digest text NOT NULL DEFAULT '', inserted bigint NOT NULL DEFAULT 0, duplicates bigint NOT NULL DEFAULT 0,
+			unattributed bigint NOT NULL DEFAULT 0, skipped bigint NOT NULL DEFAULT 0, PRIMARY KEY(service_id,source))`)
 		return err
 	}); err != nil {
 		return nil, err

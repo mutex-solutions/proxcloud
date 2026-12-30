@@ -27,18 +27,23 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
-	const usage = "usage: s3-meter replay -provider ID < gateway.ndjson | s3-meter report -provider ID -month YYYY-MM"
-	if len(args) == 0 || (args[0] != "replay" && args[0] != "report") {
+	const usage = "usage: s3-meter replay -provider ID < gateway.ndjson | collect -provider ID -source NAME -spool DIR | report -provider ID -month YYYY-MM"
+	if len(args) == 0 || (args[0] != "replay" && args[0] != "report" && args[0] != "collect") {
 		return errors.New(usage)
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	provider := flags.String("provider", "", "managed gateway's external service ID")
 	var month *string
+	var spool, source string
+	if args[0] == "collect" {
+		flags.StringVar(&spool, "spool", "", "trusted directory of complete numbered segments")
+		flags.StringVar(&source, "source", "", "stable source identifier, unique within provider")
+	}
 	if args[0] == "report" {
 		month = flags.String("month", "", "UTC usage month in YYYY-MM")
 	}
-	if err := flags.Parse(args[1:]); err != nil || *provider == "" || flags.NArg() != 0 {
+	if err := flags.Parse(args[1:]); err != nil || *provider == "" || flags.NArg() != 0 || (args[0] == "collect" && (spool == "" || source == "")) {
 		return errors.New(usage)
 	}
 	var start time.Time
@@ -62,6 +67,9 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		return err
 	}
 	enc := json.NewEncoder(out)
+	if args[0] == "collect" {
+		return ledger.Collect(ctx, source, spool, func(c s3meter.Checkpoint) error { return enc.Encode(c) })
+	}
 	if month != nil {
 		report, err := ledger.Monthly(ctx, start)
 		if err != nil {
