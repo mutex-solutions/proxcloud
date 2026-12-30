@@ -85,16 +85,31 @@ func (h *Handler) reconcileListenerVMs(ctx context.Context, s *runners.Store, p 
 	if err != nil {
 		return err
 	}
+	now := time.Now().UTC()
 	for _, v := range vms {
-		if v.State != runners.Removing && !(v.State == runners.Starting && (prepare || p.State == runners.Draining)) {
+		if !runnerListenerVMWork(p, v, prepare, now) {
 			continue
 		}
 		err := h.ReconcileRunnerVM(pgdoc.WithoutAdvisoryLockSession(ctx), p.ProjectID, p.ID, v.ID)
-		if err != nil && !errors.Is(err, runners.ErrVMPending) {
-			return err
+		if errors.Is(err, runners.ErrVMPending) {
+			continue // one unproven generation must not stall other VMs
 		}
+		return err // at most one completed transition in this phase of the pass
 	}
 	return nil
+}
+
+func runnerListenerVMWork(p runners.Pool, v runners.VM, prepare bool, now time.Time) bool {
+	if v.State == runners.Removing || v.State == runners.Starting && (p.State == runners.Draining || prepare && !v.Prepared) {
+		return true
+	}
+	// First classify without mutating this snapshot. The provider reconciler
+	// durably records Expire/LOST under the VM lease before hard-stop/delete.
+	if v.Job != nil {
+		j := *v.Job
+		v.Job = &j
+	}
+	return v.Expire(now)
 }
 
 func (h *Handler) dispatchRunnerSlot(ctx context.Context, s *runners.Store, p runners.Pool, a runners.Admission, set runners.ScaleSet) error {
