@@ -35,8 +35,10 @@ listener, BOM selection, automatic initialization or HA is implied.
 
 `internal/platformlife/vault.go` checks the optional BOM identity and wave,
 and maps a non-secret `RenderVault` to Argo chart values and the private client
-endpoint. `Applications` can render a synthetic preview only: `Spec` does not
-select the feature. Each portal source must be a single IPv4 host within the
+endpoint. `Spec.Vault` selects a component only when explicitly enabled and
+present in the BOM. No shipped BOM includes it. Save, Check and the run gate
+refuse activation: a pin alone cannot stand in for custody or backup readiness.
+Older PUTs retain omitted Vault settings. Each portal source must be a single IPv4 host within the
 store admin fence. The selected BOM counts 1,280 MiB for voter and edge on
 each eligible system node. These are chart requests, not measured capacity,
 live address reservation or evidence that backups are available.

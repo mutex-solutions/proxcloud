@@ -61,6 +61,8 @@ type Spec struct {
 	// Registry is the platform's container registry (registry.go). nil and enabled false mean none; a PUT without the
 	// block for an installed platform keeps the stored one (KeepRegistry).
 	Registry *RegistrySpec `json:"registry,omitempty"`
+	// Vault is single-voter private installation intent, never authority to bootstrap or offer a provider.
+	Vault *VaultSpec `json:"vault,omitempty"`
 	// Access is what the operator opens to named networks. Not fixed: it may be set, changed and cleared on an
 	// installed platform, and the next apply makes it so.
 	Access Access `json:"access,omitzero"`
@@ -798,6 +800,7 @@ func (in *Installation) validate(stored *Spec) error {
 			s.validateObjectStoreAddresses(bad, f, gw, seedAddr, vip, lbs, lbsOK)
 			in.validateStoreGatewayTaken(bad, stored)
 			in.validateRegistry(bad, stored, f, lbs, lbsOK)
+			in.validateVault(bad, c, lbs, lbsOK)
 		}
 	}
 	return errors.Join(errs...)

@@ -261,6 +261,7 @@ func (p Preflight) Run(ctx context.Context) []Check {
 	spec = append(spec, in.SandboxProblems()...)
 	spec = append(spec, in.DatabaseProblems()...)
 	spec = append(spec, in.RegistryProblems()...)
+	spec = append(spec, in.VaultProblems()...)
 	spec = append(spec, in.AutoscaleProblems()...)
 	spec = append(spec, in.StorePagesProblems()...)
 	spec = append(spec, in.SandboxTLSProblems(p.Certificates, time.Now())...)

@@ -1004,6 +1004,9 @@ func (in *Installation) dataRefusal(kind string, approved bool) error {
 	if in.vaultRecorded() {
 		return ErrVaultPreserved
 	}
+	if kind == RunApply && in.Spec.Vault.enabled() {
+		return ErrVaultUnavailable
+	}
 	err := in.storeRefusal(kind, approved)
 	if kind == RunRemove && !approved && (in.Status.Registry != nil || in.registryMade()) {
 		if err == nil {
@@ -1016,6 +1019,9 @@ func (in *Installation) dataRefusal(kind string, approved bool) error {
 
 // dataRefusalCode is the code of a dataRefusal.
 func dataRefusalCode(err error) string {
+	if errors.Is(err, ErrVaultUnavailable) {
+		return CodeStageUnavailable
+	}
 	if errors.Is(err, ErrVaultPreserved) {
 		return CodeVaultPreserved
 	}

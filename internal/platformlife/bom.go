@@ -191,6 +191,9 @@ func (s Spec) enabledFeatures() []string {
 	if s.Registry.enabled() {
 		out = append(out, FeatureRegistry)
 	}
+	if s.Vault.enabled() {
+		out = append(out, FeatureVault)
+	}
 	return out
 }
 

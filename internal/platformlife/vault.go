@@ -19,9 +19,8 @@ const (
 	vaultEdgeMiB   = 256
 )
 
-// RenderVault is the non-secret preview of a private installation. Nothing
-// in Spec selects this feature: custody, backup and runtime checks must precede
-// activation. Bootstrap is an explicit first-install instruction, not inferred
+// RenderVault is the non-secret render input of a private installation.
+// Bootstrap is an explicit first-install instruction, not inferred
 // from missing state, a new pod or an empty volume.
 type RenderVault struct {
 	Host, Address, SealID string
@@ -105,18 +104,8 @@ func vaultChartValues(b *BOM, c Component, in RenderInput) (map[string]any, erro
 		return nil, errors.New("platform: vault needs a dedicated host and address from the workload MetalLB pool")
 	}
 	admin, err := storeAdminSources(in.ObjectStore, in.SeedAPISources)
-	if err != nil || len(v.PortalSources) == 0 || len(v.PortalSources) > 32 {
+	if err != nil || !vaultSourcesOK(v.PortalSources, admin, pool) {
 		return nil, errors.New("platform: vault needs restricted portal sources")
-	}
-	seen := map[netip.Addr]bool{}
-	for _, raw := range v.PortalSources {
-		p, err := netip.ParsePrefix(raw)
-		if err != nil || !p.Addr().Is4() || p.Bits() != 32 || !p.Addr().IsGlobalUnicast() ||
-			p.Addr().As4()[0] == 0 || p.Addr().As4()[0] >= 224 || seen[p.Addr()] || pool.contains(p.Addr()) ||
-			!slices.ContainsFunc(admin, func(s string) bool { a, _ := netip.ParsePrefix(s); return a.Contains(p.Addr()) }) {
-			return nil, errors.New("platform: vault portal sources must be distinct IPv4 /32s inside the store admin fence and outside MetalLB")
-		}
-		seen[p.Addr()] = true
 	}
 	if !slices.ContainsFunc(in.Cluster.NodeGroups, func(g RenderNodeGroup) bool {
 		return g.Name == GroupSystem && g.Count > 0 && g.MemoryMiB >= vaultMemberMiB+vaultEdgeMiB
@@ -127,4 +116,21 @@ func vaultChartValues(b *BOM, c Component, in RenderInput) (map[string]any, erro
 		"enabled": true, "installationID": in.ID, "sealID": v.SealID, "storageClass": "std", "sizeGiB": v.SizeGiB,
 		"bootstrap": v.Bootstrap, "privateHost": v.Host, "address": ip.String(), "portalSources": slices.Clone(v.PortalSources),
 	}, nil
+}
+
+func vaultSourcesOK(sources, admin []string, pool addrRange) bool {
+	if len(sources) == 0 || len(sources) > 32 {
+		return false
+	}
+	seen := map[netip.Addr]bool{}
+	for _, raw := range sources {
+		p, err := netip.ParsePrefix(raw)
+		if err != nil || !p.Addr().Is4() || p.Bits() != 32 || !p.Addr().IsGlobalUnicast() ||
+			p.Addr().As4()[0] == 0 || p.Addr().As4()[0] >= 224 || seen[p.Addr()] || pool.contains(p.Addr()) ||
+			!slices.ContainsFunc(admin, func(s string) bool { a, _ := netip.ParsePrefix(s); return a.Contains(p.Addr()) }) {
+			return false
+		}
+		seen[p.Addr()] = true
+	}
+	return true
 }
