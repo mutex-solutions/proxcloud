@@ -222,7 +222,11 @@ func (h *Handler) ReconcileRunnerScaleSet(ctx context.Context, project, pool str
 }
 
 func (h *Handler) runnerScaleSetSDK(ctx context.Context, p runners.Pool) (*scaleset.Client, runners.Admission, error) {
-	a, err := h.resolveRunner(ctx, p.ProjectID, p.ID, p.Config)
+	return h.runnerScaleSetSDKForVM(ctx, p, nil)
+}
+
+func (h *Handler) runnerScaleSetSDKForVM(ctx context.Context, p runners.Pool, vm *runners.VM) (*scaleset.Client, runners.Admission, error) {
+	a, err := h.resolveRunnerPlacement(ctx, p.ProjectID, p.ID, p.Config, vm)
 	if err != nil {
 		return nil, a, err
 	}

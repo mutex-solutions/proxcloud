@@ -20,7 +20,7 @@ func (h *Handler) runnerRegistrarScope(ctx context.Context, p runners.Pool, v ru
 	if h == nil || h.cloud == nil || h.runnerLinks == nil || h.runnerGate == nil {
 		return runners.RegistrarScope{}, runners.ErrBlocked
 	}
-	sdk, a, err := h.runnerScaleSetSDK(ctx, p)
+	sdk, a, err := h.runnerScaleSetSDKForVM(ctx, p, &v)
 	if err != nil || sdk == nil {
 		return runners.RegistrarScope{}, runners.ErrBlocked
 	}

@@ -1208,18 +1208,6 @@ func run() error {
 		}
 		return chargefanout.Validate(j)
 	})
-	if cfg.Server.GitHubRunnerController {
-		// Nothing in API startup invents release evidence or wires a default
-		// execution adapter. Keep refusal local to this capability while the
-		// other API features remain available.
-		stop, wait, err := startManagedRunnerController(ctx, projectH, projectH.RunnerRuntimeConfigured, log)
-		if err != nil {
-			log.Warn("GitHub runner controller requested but no qualified runtime is configured")
-		} else {
-			stopRunnerController = stop
-			defer func() { stop(); wait() }()
-		}
-	}
 	// Bulk attach of a provider to existing projects (docs/cloud-integration.md): the admin surface enqueues, this runner
 	// attaches each project through the per-project attach path, fenced and resumable.
 	paSvc := providerattach.New(pg, jobStore)
@@ -1346,6 +1334,19 @@ func run() error {
 		return fmt.Errorf("template update sandbox store: %w", err)
 	}
 	adminH.SetTemplateUpdates(tuSvc)
+	if cfg.Server.GitHubRunnerController {
+		// Site and image release evidence are compiled independently of this
+		// switch. Do not partially start or make startup depend on a live API.
+		ready, err := projectH.ConfigureProductionRunnerSite(tuSvc)
+		if err != nil || !ready {
+			log.Warn("GitHub runner controller requested but release evidence or site wiring is unavailable")
+		} else if stop, wait, err := startManagedRunnerController(ctx, projectH, projectH.RunnerRuntimeConfigured, log); err != nil {
+			log.Warn("GitHub runner controller requested but no qualified runtime is configured")
+		} else {
+			stopRunnerController = stop
+			defer func() { stop(); wait() }()
+		}
+	}
 	// ponytail: reads the newest 500 receipts at each sync; a query by provider and variant when a site has more.
 	syncJob.WithNodeTemplates(func(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) error {
 		recs, err := tuSvc.Receipts.Recent(ctx, 500)

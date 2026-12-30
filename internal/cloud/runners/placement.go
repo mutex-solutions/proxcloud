@@ -35,11 +35,29 @@ func (c Candidate) Check(p Pool) error {
 	return err
 }
 
-func (c Candidate) place(p Pool, held []VM) (Placement, error) {
+// CheckWithHolds lets placement try another already qualified node when this
+// store or its create concurrency is reserved. ReserveOne repeats the check
+// under the site's durable cap lock.
+func (c Candidate) CheckWithHolds(p Pool, held []VM) error {
+	_, err := c.place(p, held)
+	return err
+}
+
+func (c Candidate) identity(p Pool) (Placement, error) {
 	image, ok := pve.RunnerTemplate(c.Images, c.Node)
 	store := c.RootStore
+	if !ok || image.DiskGb > p.Size.DiskGiB || store.Storage == "" || !pve.RunnerLinkedStore(store, c.Node) {
+		return Placement{}, ErrBlocked
+	}
+	return Placement{ServiceID: p.ServiceID, Node: c.Node, TemplateID: image.VMID, Version: image.Version, Storage: store.Storage,
+		DiskGiB: p.Size.DiskGiB, VCPUs: p.Size.VCPUs, RAMMiB: p.Size.RAMMiB}, nil
+}
+
+func (c Candidate) place(p Pool, held []VM) (Placement, error) {
+	placement, err := c.identity(p)
+	store := c.RootStore
 	node := store.Nodes[c.Node]
-	if !ok || image.DiskGb > p.Size.DiskGiB || !store.LinkedClone || store.Shared || !store.HasContent("images") || store.Storage == "" || (store.Type != "lvmthin" && store.Type != "zfspool") || !node.Active || c.HeadroomBytes < 0 || node.Avail < c.HeadroomBytes || c.MaxCreating < 1 {
+	if err != nil || c.HeadroomBytes < 0 || node.Avail < c.HeadroomBytes || c.MaxCreating < 1 {
 		return Placement{}, ErrBlocked
 	}
 	available := (node.Avail - c.HeadroomBytes) >> 30
@@ -62,8 +80,7 @@ func (c Candidate) place(p Pool, held []VM) (Placement, error) {
 	if creating >= c.MaxCreating || int64(p.Size.DiskGiB) > available {
 		return Placement{}, ErrBlocked
 	}
-	return Placement{ServiceID: p.ServiceID, Node: c.Node, TemplateID: image.VMID, Version: image.Version, Storage: store.Storage,
-		DiskGiB: p.Size.DiskGiB, VCPUs: p.Size.VCPUs, RAMMiB: p.Size.RAMMiB}, nil
+	return placement, nil
 }
 
 // Pending adds only the difference between the reservation and the matching

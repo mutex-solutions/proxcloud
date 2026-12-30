@@ -1065,9 +1065,11 @@ flowchart LR
   classDef planned fill:#f2f2f2,stroke:#8a8a8a,stroke-dasharray:5 5,color:#555555
   api["Project manager"]:::impl --> preview["preview: flavor and quota only"]:::impl
   api --> gate["RunnerGate: fail closed when absent"]:::impl
+  reviewed["Reviewed S0–S4, OCI pin, import + linked smoke"]:::impl --> gate
+  provider["Current PVE identity, store, firewall and SDN"]:::impl --> gate
   app["Dedicated organization proof and private group"]:::impl --> gate
   gate --> pool["runnerWrite: pool, quota row and audit in one commit"]:::impl
-  pool --> controller["Default-off controller: fair pool passes and control intents"]:::impl
+  pool --> controller["Default-off controller: reviewed admission + isolated leases"]:::impl
   controller --> listener["Listener lease: private scale set, persist, ACK"]:::impl
   listener --> sdk["GitHub Actions scale-set SDK (pinned)"]:::impl
   listener --> hold

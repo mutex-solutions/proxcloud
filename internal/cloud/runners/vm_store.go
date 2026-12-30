@@ -114,7 +114,10 @@ func (s *Store) VerifyVMAdmission(ctx context.Context, p Pool, id string, a Admi
 		if !ok || v.PoolID != p.ID || v.State != Starting || (v.RunnerID != 0 && v.Runtime != HandoffIntent) || !time.Now().Before(v.Deadline) {
 			return ErrBlocked
 		}
-		place, err := a.Candidate.place(*fresh, nil)
+		place, err := a.Candidate.identity(*fresh)
+		if v.VMID == 0 {
+			place, err = a.Candidate.place(*fresh, nil)
+		}
 		if err != nil || v.Placement != place {
 			return ErrBlocked
 		}

@@ -52,7 +52,7 @@ func (h *Handler) ReconcileRunnerVM(ctx context.Context, projectID, poolID, vmID
 			if h.runnerGate == nil || h.pveReservations == nil || h.sdnLock == nil {
 				return runners.ErrBlocked
 			}
-			a, err := h.resolveRunner(ctx, projectID, poolID, p.Config)
+			a, err := h.resolveRunnerPlacement(ctx, projectID, poolID, p.Config, &v)
 			if err != nil || !a.VMQualified {
 				return runners.ErrBlocked
 			}

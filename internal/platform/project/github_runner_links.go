@@ -191,6 +191,10 @@ func (h *Handler) runnerAuthorization(ctx context.Context, p *Project) (*githuba
 }
 
 func (h *Handler) resolveRunner(ctx context.Context, project, pool string, config runners.Config) (runners.Admission, error) {
+	return h.resolveRunnerPlacement(ctx, project, pool, config, nil)
+}
+
+func (h *Handler) resolveRunnerPlacement(ctx context.Context, project, pool string, config runners.Config, placed *runners.VM) (runners.Admission, error) {
 	var a runners.Admission
 	if h.runnerGate == nil || h.runnerLinks == nil || !h.runnerLinks.projects[project] {
 		return a, runners.ErrBlocked
@@ -221,7 +225,11 @@ func (h *Handler) resolveRunner(ctx context.Context, project, pool string, confi
 		return a, runners.ErrBlocked
 	}
 	b := runners.Binding{ProjectID: project, Organization: proof.Organization, Group: config.Group, GroupID: group, InstallationID: proof.InstallationID, AdminVerified: true, PrivateOnly: true, CheckedAt: checked, GrantRevision: row.Revision}
-	a, err = h.runnerGate.ResolveRunner(ctx, project, pool, config, b)
+	if gate, ok := h.runnerGate.(*qualifiedRunnerSite); ok && placed != nil {
+		a, err = gate.resolve(ctx, project, pool, config, b, placed)
+	} else {
+		a, err = h.runnerGate.ResolveRunner(ctx, project, pool, config, b)
+	}
 	a.Binding = b // the site adapter has no authority to choose an installation or group
 	return a, err
 }
