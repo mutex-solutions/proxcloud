@@ -310,6 +310,7 @@ func TestLBFirstInstallIsTriedAgain(t *testing.T) {
 	}{
 		"boots":                     {lbGuest{agentDown: true}, "it is booting"},
 		"installs":                  {lbGuest{}, pve.LBInstallingWhy},
+		"package DNS failed":        {lbGuest{aptDNS: true}, pve.LBPackageDNSWhy},
 		"waits for the guest's apt": {lbGuest{aptRunning: true}, "its package manager is at work on a package the load balancer runs"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -335,12 +336,25 @@ func TestLBFirstInstallIsTriedAgain(t *testing.T) {
 				if err := h.lbApplyLocked(ctx, es, proj, of.cr, one); err != nil || one.Status != of.status || !one.waiting {
 					t.Fatalf("one VM: %v, %s %q, want %s, waiting %v", err, one.Status, one.StatusMessage, of.status, one.waiting)
 				}
+				if c.guest.aptDNS && !strings.Contains(one.StatusMessage, pve.LBPackageDNSWhy) {
+					t.Fatalf("one VM lost the DNS failure: %s %q", one.Status, one.StatusMessage)
+				}
 			}
 			f.set("301", fresh)
-			if err := h.lbApplyLocked(ctx, es, proj, cr, one); err != nil || one.Status != lbStatusActive || one.waiting {
+			if err := h.lbApplyLocked(ctx, es, proj, cr, one); err != nil || one.Status != lbStatusActive || one.waiting || one.StatusMessage != "" {
 				t.Fatalf("one VM once it is ready: %v, %s %q, waiting %v", err, one.Status, one.StatusMessage, one.waiting)
 			}
 		})
+	}
+}
+
+func TestLBPairShowsPackageDNSDuringFirstBuild(t *testing.T) {
+	apps := []lbAppliance{{ServerID: "301", State: lbAppBuilding, Reason: pve.LBPackageDNSWhy}, {ServerID: "302", State: lbAppBuilding, Reason: "it is booting"}}
+	for stuck, want := range map[bool]string{false: lbStatusBuild, true: lbStatusError} {
+		status, msg := lbPairStatus(apps, stuck, false)
+		if status != want || !strings.Contains(msg, "appliance 301: "+pve.LBPackageDNSWhy) || !strings.Contains(msg, "appliance 302: it is booting") {
+			t.Fatalf("stuck=%v: got %s %q, want %s with each appliance's reason", stuck, status, msg, want)
+		}
 	}
 }
 

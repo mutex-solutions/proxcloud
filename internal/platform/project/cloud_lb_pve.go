@@ -857,6 +857,8 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 		switch {
 		case !held:
 			lb.Status, lb.StatusMessage = lbStatusError, err.Error()
+		case lb.AppliedHash == "" && errors.Is(err, pve.ErrLBPackageDNS):
+			lb.Status, lb.StatusMessage = lbInstallDNSStatus(lbStuck(cr), pve.LBPackageDNSWhy)
 		case lbStuck(cr) && lb.AppliedHash == "":
 			lb.Status, lb.StatusMessage = lbStatusError, "The load balancer's VM did not become ready. Its image needs the guest agent, and HAProxy and socat installed or reachable from its repositories."
 		case lb.AppliedHash == "":

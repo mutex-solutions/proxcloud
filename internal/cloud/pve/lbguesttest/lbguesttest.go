@@ -86,7 +86,10 @@ esac`,
 	// questions of one script.
 	"pgrep": `[ -e "$R/stub/pgrep" ]`,
 	// apt-get installs nothing, is listed in stub/apt-calls and leaves a process behind, as a package's script may.
-	"apt-get": `echo "$*" >> "$R/stub/apt-calls"; sleep 3 </dev/null >/dev/null 2>&1 &`,
+	"apt-get": `echo "$*" >> "$R/stub/apt-calls"
+if [ -f "$R/stub/apt-$1-stderr" ]; then cat "$R/stub/apt-$1-stderr" >&2; fi
+if [ -f "$R/stub/apt-$1-fails" ]; then exit 100; fi
+sleep 3 </dev/null >/dev/null 2>&1 &`,
 	"dpkg-query": `for a; do p=$a; done
 f="$R/stub/dpkg-$p"
 [ -e "$f" ] || { printf 'install ok installed'; exit 0; }

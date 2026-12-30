@@ -32,6 +32,7 @@ type lbGuest struct {
 	agentDown  bool   // the VM runs and its agent does not answer
 	packages   string // "unpacked": the binaries exist, dpkg is not done; "installed"
 	aptRunning bool   // a package manager runs in the guest: the image's own apt timer, on packages that are not the appliance's
+	aptDNS     bool   // the preceding install reported a name resolution failure
 	upgrading  bool   // dpkg is at work on HAProxy's own package: its status is not "installed", and dpkg runs
 	haproxy    bool   // the unit is active: the master answers and has a worker
 	file       string // haproxy.cfg
@@ -458,6 +459,9 @@ func (f *pairWire) exec(vm string, g *lbGuest, cmd string) lbRun {
 // apt or dpkg runs. On a machine that cannot run it the fake answers as the script does.
 func (f *pairWire) readyCheck(g *lbGuest, cmd string) lbRun {
 	missing := g.packages != "installed"
+	if missing && g.aptDNS {
+		return lbRun{exit: 75, out: "package-dns\n"}
+	}
 	if !lbguesttest.Available() {
 		switch {
 		case !missing && !g.upgrading && (!g.noNft || !strings.Contains(cmd, "nftables")):

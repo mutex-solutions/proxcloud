@@ -1242,6 +1242,8 @@ func lbHeldWhy(err error) string {
 	switch pve.LBHoldClass(err) {
 	case "package-manager":
 		return "its package manager is at work on a package the load balancer runs"
+	case "package-dns":
+		return pve.LBPackageDNSWhy
 	case "installing":
 		return pve.LBInstallingWhy
 	}
@@ -1318,7 +1320,7 @@ func (h *Handler) lbRetry(key string, pass func(ctx context.Context) (again bool
 // is missing, since everything else the platform's next pass repairs by itself.
 func lbPairStatus(apps []lbAppliance, stuck, replacing bool) (string, string) {
 	up, holders, building, gone, applied := 0, 0, 0, 0, false
-	paused, holderUp := false, false
+	paused, holderUp, packageDNS := false, false, false
 	var reasons []string
 	for _, a := range apps {
 		paused = paused || a.Reason == lbReasonPaused
@@ -1328,6 +1330,7 @@ func lbPairStatus(apps []lbAppliance, stuck, replacing bool) (string, string) {
 			holderUp = holderUp || a.HoldsVIP
 		case lbAppBuilding:
 			building++
+			packageDNS = packageDNS || a.Reason == pve.LBPackageDNSWhy
 		case lbAppGone:
 			gone++
 		}
@@ -1343,6 +1346,8 @@ func lbPairStatus(apps []lbAppliance, stuck, replacing bool) (string, string) {
 	}
 	why := strings.Join(reasons, "; ")
 	switch {
+	case !applied && packageDNS:
+		return lbInstallDNSStatus(stuck, why)
 	case !applied && building > 0 && stuck:
 		return lbStatusError, "The load balancer's VMs did not become ready. Their image needs the guest agent, and HAProxy, socat and keepalived installed or reachable from its repositories through the network's gateway."
 	case !applied && building+up > 0:
@@ -1380,6 +1385,15 @@ func lbPairStatus(apps []lbAppliance, stuck, replacing bool) (string, string) {
 		return lbStatusError, "Both appliances are gone. Replace appliances builds them again, or delete this load balancer."
 	}
 	return lbStatusDown, "No appliance answers (" + why + ")."
+}
+
+// A DNS failure explains a delayed first install; it does not change when we time out or retry.
+func lbInstallDNSStatus(stuck bool, why string) (string, string) {
+	status := lbStatusBuild
+	if stuck {
+		status = lbStatusError
+	}
+	return status, "The load balancer is waiting for packages (" + why + "). Ask the operator to check DNS from the appliance network."
 }
 
 // lbAppliedHash is what a pair's row records when an appliance serves its whole config: the HAProxy config's hash,

@@ -756,18 +756,24 @@ var ErrLBNotReady = errors.New("the appliance is not ready yet")
 var (
 	ErrLBPackageBusy = fmt.Errorf("%w: its package manager is at work on a package the load balancer runs", ErrLBNotReady)
 	ErrLBInstalling  = fmt.Errorf("%w: "+LBInstallingWhy, ErrLBNotReady)
+	ErrLBPackageDNS  = fmt.Errorf("%w: "+LBPackageDNSWhy, ErrLBNotReady)
 )
 
 // LBInstallingWhy is what a tenant reads while an appliance installs: the old way, which every image without the
 // packages still takes.
 const LBInstallingWhy = "it is installing what the load balancer runs: its image does not carry that, so it comes from the distribution's package mirror, which takes minutes"
 
-// LBHoldClass names why a push was not taken, for a log line: "package-manager", "installing" and "guest-agent" are
+// LBPackageDNSWhy reports what apt observed, not which resolver or network caused it.
+const LBPackageDNSWhy = "its package manager could not resolve a name (DNS) while fetching packages"
+
+// LBHoldClass names why a push was not taken, for a log line: "package-manager", "package-dns", "installing" and "guest-agent" are
 // an appliance that could not take it now (ErrLBNotReady), "refused" is one that would not.
 func LBHoldClass(err error) string {
 	switch {
 	case errors.Is(err, ErrLBPackageBusy):
 		return "package-manager"
+	case errors.Is(err, ErrLBPackageDNS):
+		return "package-dns"
 	case errors.Is(err, ErrLBInstalling):
 		return "installing"
 	case errors.Is(err, ErrLBNotReady):
@@ -903,6 +909,10 @@ sshoff || { systemctl disable --now ssh.service ssh.socket >/dev/null 2>&1; syst
 // image: a template published before v0.20.0, another distribution release, an image of the site's own.
 var haproxyInstall = lbInstallScript("haproxy socat iproute2")
 
+// The install runs asynchronously. Keep just a flag for the last failed attempt in the guest's volatile /run,
+// never a mirror URL or raw apt output. A retry replaces that result under the same install lock.
+const lbPackageDNSFlag = "/run/proxcloud-lb-install.dns"
+
 // lbInstallScript is the line that installs an appliance's packages. One runs at a time: while one does, another ends
 // at once and touches nothing. A push starts it whenever the packages are missing and no package manager runs, which
 // is so until apt-get starts, and masking sshd comes before that. Without the lock each push of that time started one
@@ -914,8 +924,17 @@ var haproxyInstall = lbInstallScript("haproxy socat iproute2")
 // does not run under a name the line looks for: apt-get gave up at once then, and each install ended with nothing installed
 // until one was started after the upgrade.
 func lbInstallScript(packages string) string {
-	return "flock -n -o /run/proxcloud-lb-install.lock sh -c '" + lbNoSSH +
-		"pgrep -x apt-get >/dev/null || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq -oDPkg::Lock::Timeout=3600 " + packages + "; }'"
+	return "flock -n -o /run/proxcloud-lb-install.lock sh -c '" + lbNoSSH + `pgrep -x apt-get >/dev/null || {
+  export LC_ALL=C
+  errors=$({ apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq -oDPkg::Lock::Timeout=3600 ` + packages + `; } 2>&1 >/dev/null)
+  result=$?
+  if [ "$result" -ne 0 ] && printf "%s\n" "$errors" | grep -E "^(W|E|Warning|Error): Failed to fetch .* (Temporary failure resolving|Could not resolve) " >/dev/null; then
+    : > ` + lbPackageDNSFlag + `
+  else
+    rm -f ` + lbPackageDNSFlag + `
+  fi
+  exit "$result"
+}'`
 }
 
 // lbReadyScript answers 0 when an appliance can take a config: dpkg has every package installed and configured, and
@@ -938,6 +957,7 @@ func lbInstallScript(packages string) string {
 func lbReadyScript(packages, units string) string {
 	return lbPkgSettledFn +
 		"pkgsettled " + packages + " && command -v ss >/dev/null && systemctl cat " + units + " >/dev/null 2>&1 && exit 0\n" +
+		"[ ! -f " + lbPackageDNSFlag + " ] || echo package-dns\n" +
 		"pgrep -x 'apt-get|apt|dpkg' >/dev/null && exit " + strconv.Itoa(lbBusyExit) + "\nexit 1"
 }
 
@@ -957,17 +977,21 @@ func (s *Service) PushHAProxy(ctx context.Context, node string, vmid int, config
 
 // lbReady installs what an appliance runs when ready says it lacks, and answers ErrLBNotReady meanwhile.
 func (s *Service) lbReady(ctx context.Context, node string, vmid int, ready, install string) error {
-	exit, _, _, err := s.C.GuestRun(ctx, node, vmid, guestTimeout, "sh", "-c", ready)
+	exit, out, _, err := s.C.GuestRun(ctx, node, vmid, guestTimeout, "sh", "-c", ready)
 	if err != nil {
 		if IsForbidden(err) {
 			return conflictf("The provider's API token cannot run commands in the appliance (it needs VM.GuestAgent.Unrestricted)")
 		}
 		return fmt.Errorf("%w: %v", ErrLBNotReady, err)
 	}
+	dns := strings.TrimSpace(out) == "package-dns"
 	switch exit {
 	case 0:
 		return nil
 	case lbBusyExit:
+		if dns {
+			return ErrLBPackageDNS
+		}
 		return ErrLBPackageBusy
 	}
 	// Why this appliance is slow, for the operator: one line for each install that is started.
@@ -976,6 +1000,9 @@ func (s *Service) lbReady(ctx context.Context, node string, vmid int, ready, ins
 		"node", node, "vm", vmid)
 	if _, err := s.C.GuestStart(ctx, node, vmid, "sh", "-c", install); err != nil {
 		return fmt.Errorf("%w: %v", ErrLBNotReady, err)
+	}
+	if dns {
+		return ErrLBPackageDNS
 	}
 	return ErrLBInstalling
 }
