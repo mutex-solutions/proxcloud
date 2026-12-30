@@ -224,16 +224,24 @@ func (s *Service) ProtectableDisks(ctx context.Context, vm *ClusterResource, cfg
 	if hasPassthrough(cfg) {
 		return nil, false, conflictf("A server with a passed-through device cannot be protected")
 	}
-	// HA moves the VM with its config: a seed CD on storage only this node has would stop it starting anywhere else.
-	if vol := seedVolOf(cfg); vol != "" && !caps[slotStorage(vol)].Shared {
-		return nil, false, conflictf("This server's seed CD is on storage %s, which the other node does not have", slotStorage(vol))
+	for slot := range cfg {
+		if _, disk := diskSlotPrefix(slot); !disk {
+			continue
+		}
+		if _, ok := protectionDriveVolume(cfg.Str(slot)); !ok {
+			return nil, false, conflictf("Cannot verify the seed CD configuration in %s", slot)
+		}
+	}
+	// Unlike PVE's regenerated cloud-init CD, each referenced platform seed ISO must be shared.
+	for store := range protectionSeedStores(cfg) {
+		if !caps[store].Shared {
+			return nil, false, conflictf("This server's seed CD is on storage %s, which the other node does not have", store)
+		}
 	}
 	storages = map[string]bool{}
 	var local int
+	// ParseDisks excludes CD media, so every disk it returns counts regardless of its name.
 	for _, d := range ParseDisks(cfg) {
-		if strings.Contains(d.VolID, "cloudinit") {
-			continue // regenerated from the VM config on the node it starts on
-		}
 		c, ok := caps[d.Storage]
 		switch {
 		case ok && c.Type == "zfspool":
@@ -319,6 +327,10 @@ func (s *Service) ReserveMem(ctx context.Context, vms []ClusterResource) (map[st
 // PickProtectionTarget picks the replica node: PickNode over the nodes holding the VM's storages, minus its own. Memory
 // held for clusters (HeldMem) is no room: once their nodes run there, the failover would find none.
 func (s *Service) PickProtectionTarget(ctx context.Context, vm *ClusterResource, storages map[string]bool, diskBytes int64, headroomPct, overcommit float64) (string, error) {
+	return s.pickProtectionTarget(ctx, vm, storages, nil, diskBytes, headroomPct, overcommit)
+}
+
+func (s *Service) pickProtectionTarget(ctx context.Context, vm *ClusterResource, storages, seedStores map[string]bool, diskBytes int64, headroomPct, overcommit float64) (string, error) {
 	nodes, err := s.C.Nodes(ctx)
 	if err != nil {
 		return "", err
@@ -352,6 +364,11 @@ func (s *Service) PickProtectionTarget(ctx context.Context, vm *ClusterResource,
 	if len(allowed) == 0 {
 		return "", conflictf("No other node has room for this server's disks")
 	}
+	if len(seedStores) > 0 {
+		if err := s.filterReplicaSeedNodes(ctx, vm.Node, seedStores, allowed); err != nil {
+			return "", err
+		}
+	}
 	target, err := PickNode(nodes, vms, SchedReq{
 		VCPUs: int(vm.MaxCPU), RAMMb: vm.MaxMem >> 20, OvercommitCPU: overcommit, AllowedNodes: allowed, ReserveMem: held,
 	})
@@ -359,6 +376,24 @@ func (s *Service) PickProtectionTarget(ctx context.Context, vm *ClusterResource,
 		return "", conflictf("No other node has capacity to take this server over")
 	}
 	return target, nil
+}
+
+// protectionTarget completes the read-only placement checks before enable writes anything.
+func (s *Service) protectionTarget(ctx context.Context, vm *ClusterResource, cfg VMConfig, headroomPct, overcommit float64) (string, bool, error) {
+	storages, shared, err := s.ProtectableDisks(ctx, vm, cfg)
+	if err != nil {
+		return "", false, err
+	}
+	var diskBytes int64
+	var seedStores map[string]bool
+	if !shared { // a replica's space; shared disks take none on another node
+		seedStores = protectionSeedStores(cfg)
+		for _, d := range ParseDisks(cfg) {
+			diskBytes += int64(d.SizeGiB) << 30
+		}
+	}
+	target, err := s.pickProtectionTarget(ctx, vm, storages, seedStores, diskBytes, headroomPct, overcommit)
+	return target, shared, err
 }
 
 // EnableProtection starts protection on a VM: replication job, first sync, tag. HA follows in ReconcileProtection.
@@ -398,17 +433,7 @@ func (s *Service) EnableProtection(ctx context.Context, projectID, externalID st
 	if removing {
 		return conflictf("The last protection of this server is still being removed. Try again in a minute")
 	}
-	storages, shared, err := s.ProtectableDisks(ctx, vm, cfg)
-	if err != nil {
-		return err
-	}
-	var diskBytes int64
-	if !shared { // a replica's space; shared disks take none on another node
-		for _, d := range ParseDisks(cfg) {
-			diskBytes += int64(d.SizeGiB) << 30
-		}
-	}
-	target, err := s.PickProtectionTarget(ctx, vm, storages, diskBytes, headroomPct, overcommit)
+	target, shared, err := s.protectionTarget(ctx, vm, cfg, headroomPct, overcommit)
 	if err != nil {
 		return err
 	}

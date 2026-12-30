@@ -202,20 +202,30 @@ func (s *Service) observationSharedDisks(ctx context.Context, current string, cf
 		byID[d.Storage] = d
 	}
 	required := map[string]bool{}
-	for _, d := range ParseDisks(cfg) {
-		if strings.Contains(d.VolID, "cloudinit") {
+	for k, value := range cfg {
+		_, slot := diskSlotPrefix(k)
+		if !slot && k != "efidisk0" && k != "tpmstate0" {
 			continue
 		}
-		required[d.Storage] = true
-	}
-	for k, value := range cfg {
 		text, ok := value.(string)
-		_, slot := diskSlotPrefix(k)
-		if ok && (slot || k == "efidisk0" || k == "tpmstate0") && !strings.HasPrefix(text, "none") {
-			if storage, _, ok := strings.Cut(strings.Split(text, ",")[0], ":"); ok {
-				required[storage] = true
+		if !ok {
+			return false
+		}
+		vol := diskVol(text)
+		if slot {
+			vol, ok = protectionDriveVolume(text)
+			if !ok {
+				return false
 			}
 		}
+		if vol == "none" { // empty drive, not a storage name prefix
+			continue
+		}
+		storage, volume, ok := strings.Cut(vol, ":")
+		if !ok || storage == "" || volume == "" {
+			return false // no positive storage evidence for this dependency
+		}
+		required[storage] = true
 	}
 	if len(required) == 0 || !slices.Contains(nodes, current) {
 		return false

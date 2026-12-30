@@ -330,6 +330,11 @@ func seedCDVolume(raw string) string {
 	return ""
 }
 
+// platformSeedCDVolume recognizes an attached seed filename, not an owned artifact.
+func platformSeedCDVolume(vol string) bool {
+	return ownedSeedRE.MatchString(vol) || legacySeedVolumeRE.MatchString(vol)
+}
+
 // seedMediaOf finds an existing Proxmox cloud-init drive or a ProxCloud seed CD.
 // The seed name identifies the attached media, not ownership for storage cleanup.
 func seedMediaOf(cfg VMConfig) (slot, seed string) {
@@ -339,7 +344,7 @@ func seedMediaOf(cfg VMConfig) (slot, seed string) {
 		if vol == "" {
 			continue
 		}
-		if _, _, _, _, current := ownedSeedVolume(vol); current || legacySeedVolumeRE.MatchString(vol) {
+		if platformSeedCDVolume(vol) {
 			return slot, vol
 		}
 		if nativeSeedVolumeRE.MatchString(vol) {
