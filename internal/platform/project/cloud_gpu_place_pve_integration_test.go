@@ -51,6 +51,7 @@ type gpuFake struct {
 	did                         []string // what was done to VMs: "POST 101/status/stop"
 	clones                      int      // how many were asked for
 	rebuildDonor                string
+	refuse                      string // the path that answers an error
 }
 
 // cutDown is the hostpci0 of a VM that a restore works on, or a failed one left: its config says nothing.
@@ -77,6 +78,10 @@ func (f *gpuFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.did = append(f.did, r.Method+" "+vm)
 	}
 	switch p := strings.TrimPrefix(r.URL.Path, "/api2/json"); {
+	case f.refuse != "" && p == f.refuse:
+		http.Error(w, "no", http.StatusInternalServerError)
+	case p == "/access/permissions":
+		say(map[string]map[string]int{"/vms/101": {"VM.PowerMgmt": 0}, "/vms/102": {"VM.PowerMgmt": 0}})
 	case strings.HasPrefix(p, "/nodes/pve1/tasks/UPID"):
 		if f.fails {
 			say(map[string]any{"status": "stopped", "exitstatus": "no space left"})

@@ -466,13 +466,21 @@ sequenceDiagram
 `PVEProvidersLock` (`admin/peer_fence.go`). Sync uses the saved list without regenerating it.
 See [Several Proxmox clusters](../../cloud-integration.md#several-proxmox-clusters).
 
-1. Two per project, comment `proxcloud:isolation:<projectId>`: `FORWARD ACCEPT` and `IN
-   ACCEPT`, both `source=<project subnets> dest=<project subnets>` (absent when the project
-   has no subnets, since an empty field means "any").
+1. Four per project, comment `proxcloud:isolation:<projectId>`, all `source=<project subnets>
+   dest=<project subnets>` (absent when the project has no subnets, since an empty field means
+   "any"): `FORWARD ACCEPT` on every port, and `IN ACCEPT` for UDP 53 and 67, for TCP 53 and for
+   ICMP. The `IN` rules decide what reaches the project's own gateway addresses, which are addresses of the
+   node wherever Proxmox holds the gateway: DNS, DHCP renewal and ping, and no other port. They do not decide
+   traffic between machines. Proxmox puts the datacenter's `IN` rules into the node's input chain (table
+   `inet proxmox-firewall`, chain `cluster-in`), and a machine's own rules into the table
+   `bridge proxmox-firewall-guests`, which does not read them. A machine without an address asks for one
+   from `0.0.0.0`: no rule of this set matches that, so the node's own rules and input policy decide it.
+   A project with a subnet outside `cidrPool` (a network made under a former pool, which rule 3 does not name)
+   has two more, `IN DROP` for every other TCP and UDP port (`retainedGatewayDrops`).
 2. `FORWARD DROP source=<cidrPool> dest=<cidrPool>`.
 3. `IN DROP source=<cidrPool> dest=<cidrPool>`: a gateway address lives on the node, so
-   pinging another tenant's gateway is input, not forward. The project's own `IN ACCEPT`
-   keeps its own gateways reachable.
+   pinging another tenant's gateway is input, not forward. It also drops what the project's own
+   `IN ACCEPT`s leave out: every other port of the node on the project's own gateways.
 4. `FORWARD DROP source=<cidrPool> dest=<management networks, blockedCidrs, sandboxCidrs>`.
 5. `IN DROP source=<cidrPool> dest=<management networks, blockedCidrs, sandboxCidrs>`: an exit
    node's own addresses are reached through input, not forward.
@@ -583,6 +591,14 @@ Invariants:
 - The rule set is reconciled **before** the SDN apply. If reconcile or apply fails, the
   vnet is unstaged and the apply re-run. New DROPs go in before old rules go, so every
   step fails closed.
+- An `ACCEPT` to replace that names a subnet the project no longer has goes before the new rules are
+  added. One that names only subnets the project has goes after them, so a changed rule set or an added
+  subnet leaves no moment without the `ACCEPT`. This is about the project's rules alone, with the provider-wide
+  DROPs current. When those change (blocked networks, sandbox range, pool), `rebuildIsolation` puts the new
+  DROPs above the ACCEPTs and adds the ACCEPTs on top again last: for these writes traffic inside a project,
+  its DNS and DHCP renewal included, is dropped.
+- A new rule goes to the top of the list, above rules made by hand, whose order among themselves stays. A
+  restriction of a project's DNS, DHCP or ping by hand belongs in the firewall of the nodes, which comes first.
 - Every sync cycle reconciles each project, so a project made before a rule change gets it
   within 15 minutes and a rule deleted or disabled by hand comes back (the compare includes
   `enable`; so does the lookup of a rule to delete, so a disabled copy goes and its enabled twin stays). An

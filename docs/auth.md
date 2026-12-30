@@ -350,6 +350,14 @@ These rules keep the organization and the project role in step
   and take. `ADMIN` and `*` gained `iam:manage`. A manager who covers their previous
   permissions can still revoke them, including pending invitations, but needs `iam:manage`
   to grant them.
+- **The project role `OWNER` takes all that it holds.** `project:manage_members` adds and
+  removes a project `MEMBER`. Giving somebody the project role `OWNER`, changing it or
+  removing its holder also requires that the caller holds on that project everything a
+  project `OWNER` holds (`project.Policy.OwnerCheck`): a project `OWNER`, an `OWNER` or
+  `ADMIN` of the organization, or a custom role with the same permissions. Anybody else
+  gets `403` with the first permission that is missing. The rule is decided on the
+  project as it is stored when the change is written. A project has the roles `OWNER` and
+  `MEMBER` only: adding a member without a role gives `MEMBER`, any other name is `400`.
 - **A project `OWNER` who left can be removed.** `DELETE /project/{id}/members` refuses
   to remove a project `OWNER`, except one who is no longer in the project's organization.
 - **Moving a project is an organization decision.** `PUT /project/{id}/organization`

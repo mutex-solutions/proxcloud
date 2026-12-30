@@ -214,9 +214,6 @@ func (s *lbBuildSite) servers() int {
 	return len(rows)
 }
 
-// fresh is a guest no configuration ever reached.
-func fresh(g *lbGuest) { *g = lbGuest{packages: "installed", haproxy: true} }
-
 func pairActive(lb *loadBalancer) bool { return lb.Status == lbStatusActive && len(lb.Appliances) == 2 }
 
 // A site where a pair lost an appliance from its row: the next pass takes the VM back, and the pair is whole without a new
@@ -466,5 +463,51 @@ func TestLBClusterPairTakesNothingBack(t *testing.T) {
 	s.h.lbClusterConverge(context.Background(), "c1", true)
 	if lb := s.row(); len(lb.Appliances) != 2 || len(s.f.built()) != 2 || s.f.clones != 3 || strings.Contains(logs(), "take back an appliance") {
 		t.Fatalf("the next build: %+v, VMs %+v, %d clones", lb.Appliances, s.f.built(), s.f.clones)
+	}
+}
+
+// The first install of an appliance ends after the time a build has, or runs when a pass of the services sync looks: the
+// platform's own retries bring the configuration, and nobody waits for the next sync. A new balancer that is given up on is
+// one line in the log.
+func TestLBInstallThatOutlastsItsBuild(t *testing.T) {
+	defer func(every time.Duration, tries int) { lbRetryEvery, lbRetryTries = every, tries }(lbRetryEvery, lbRetryTries)
+	lbRetryEvery, lbRetryTries = 200*time.Millisecond, 50
+	const gaveUp = "is not ACTIVE in the time its build has"
+	for name, ha := range map[string]bool{"a pair": true, "one VM": false} {
+		t.Run(name, func(t *testing.T) {
+			logs := lbLogs(t)
+			s := newLBBuildSite(t, 2, "net-1")
+			s.personLB(ha)
+			active := func(lb *loadBalancer) bool { return lb.Status == lbStatusActive }
+			s.personLBUntil("the create", nil, active)
+			es, proj := s.site()
+			vm := map[bool]string{true: "302", false: "301"}[ha]
+			for _, c := range []struct {
+				what string
+				look func()
+				says int
+			}{
+				{"a pass of the sync", s.pass, 0},
+				{"the end of a build's time", func() {
+					ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+					defer cancel()
+					s.h.lbConverge(ctx, es, proj, s.personRow().ExternalID)
+				}, 1},
+			} {
+				s.f.set(vm, func(g *lbGuest) { *g = lbGuest{} })
+				s.rewrite(func(lb *loadBalancer) { // as of before its first configuration
+					if lb.AppliedHash, lb.Status = "", lbStatusBuild; ha {
+						a := &lb.Appliances[1]
+						*a = lbAppliance{ServerID: a.ServerID, Node: a.Node, PrivateIP: a.PrivateIP, State: lbAppBuilding}
+					}
+				})
+				c.look()
+				if lb, err := lbOfRow(s.personRow()); err != nil || active(lb) || strings.Count(logs(), gaveUp) != c.says {
+					t.Fatalf("%s during the install: %v, %s, %d lines %q, want %d", c.what, err, lb.Status, strings.Count(logs(), gaveUp), gaveUp, c.says)
+				}
+				s.f.set(vm, fresh)
+				s.personLBUntil("the install ended after "+c.what, nil, active)
+			}
+		})
 	}
 }

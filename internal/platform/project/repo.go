@@ -55,8 +55,28 @@ func (r *Repo) Insert(ctx context.Context, p *Project) (*Project, error) {
 // providers), so it must not be able to put a status back: status, its deletion fields and disabledByOperator change only
 // through the conditional writes below.
 func (r *Repo) Save(ctx context.Context, p *Project) error {
-	_, err := r.col.SetByID(ctx, p.ID, saveFields(p), nil)
+	set := saveFields(p)
+	set["memberships"] = p.Memberships
+	_, err := r.col.SetByID(ctx, p.ID, set, nil)
 	return err
+}
+
+// rename writes the name alone: the rest of p may be older than the stored project.
+func (r *Repo) rename(ctx context.Context, p *Project, name string) error {
+	now := time.Now().UTC()
+	p.Name, p.UpdatedAt = name, &now
+	_, err := r.col.SetByID(ctx, p.ID, pgdoc.M{"name": name, "updatedAt": now}, nil)
+	return err
+}
+
+// findForUpdate is FindByID that locks the row until the surrounding transaction ends.
+func (r *Repo) findForUpdate(ctx context.Context, id string) (*Project, error) {
+	var p Project
+	found, err := r.col.GetForUpdate(ctx, id, &p)
+	if err != nil || !found {
+		return nil, err
+	}
+	return &p, nil
 }
 
 // SaveIfStatus writes a status change, with the rest of the project: it writes only while the stored status is still expect,
@@ -78,6 +98,7 @@ func MoveSourceFilter(orgID string) pgdoc.M {
 // MoveIfStatus writes the new organization and billing profile only if both the status and source still match.
 func (r *Repo) MoveIfStatus(ctx context.Context, p *Project, sourceOrg, expect string) (bool, error) {
 	set := saveFields(p)
+	set["memberships"] = p.Memberships
 	set["organizationId"] = p.OrganizationID
 	set["billingProfileId"] = p.BillingProfileID
 	return r.saveIfStatus(ctx, p, MoveSourceFilter(sourceOrg), expect, set)
@@ -155,22 +176,22 @@ func (r *Repo) ApplyBillingSuspension(ctx context.Context, id, billingProfileID 
 	return nil, ErrStatusWriteLost
 }
 
-// saveFields is what Save writes. Not the bindings (services) nor the provisioning failures: bindings only grow through
-// AppendBinding (an atomic append) and failures are written by the bootstrap under the project's attach lock
-// (SetProvisionFailures), so a save from a read taken before an attach (a member change, a rename, an activation)
-// cannot drop a binding or a failure recorded meanwhile. Nor the organization and the billing profile, for the same
-// reason: a stale one written back would undo a move, and could point the project at an organization deleted since
-// (MoveIfStatus writes both, ChangeBillingProfile the profile).
+// saveFields is what every write of a whole project holds. Not the memberships: only Save and MoveIfStatus write them, so a
+// status change decided on an earlier read cannot give back a role taken away meanwhile. Not the bindings (services) nor
+// the provisioning failures: bindings only grow through AppendBinding (an atomic append) and failures are written by the
+// bootstrap under the project's attach lock (SetProvisionFailures), so a save from a read taken before an attach (a member
+// change, an activation) cannot drop a binding or a failure recorded meanwhile. Nor the organization and the billing
+// profile, for the same reason: a stale one written back would undo a move, and could point the project at an organization
+// deleted since (MoveIfStatus writes both, ChangeBillingProfile the profile).
 func saveFields(p *Project) pgdoc.M {
 	now := time.Now().UTC()
 	p.UpdatedAt = &now
 	return pgdoc.M{
-		"name":        p.Name,
-		"data":        p.Data,
-		"owner":       p.Owner,
-		"memberships": p.Memberships,
-		"customInfo":  p.CustomInfo,
-		"updatedAt":   now,
+		"name":       p.Name,
+		"data":       p.Data,
+		"owner":      p.Owner,
+		"customInfo": p.CustomInfo,
+		"updatedAt":  now,
 	}
 }
 

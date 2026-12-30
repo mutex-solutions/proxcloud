@@ -43,9 +43,26 @@ release a fix before any public disclosure.
 
 The branch rules are in [CONTRIBUTING.md](CONTRIBUTING.md#release-branches).
 
+## Thanks
+
+These people reported a security fault in private and gave us time to fix it. Thank you.
+
+| Release | Reporter | Report |
+|---|---|---|
+| `v0.19.1` | [@ooclaar](https://github.com/ooclaar) | A role that only manages project members could give the project role `OWNER` |
+| `v0.19.1` | [@ucsurf](https://github.com/ucsurf) | The same fault with project owners |
+| `v0.19.1` | [@ntl-l4nc3r](https://github.com/ntl-l4nc3r) | The same fault with project owners |
+| `v0.19.1` | [@karlbrown87](https://github.com/karlbrown87) | The identity provider of an organization could be changed behind linked accounts |
+| `v0.19.1` | [@karlbrown87](https://github.com/karlbrown87) | Customer servers could reach every port of the Proxmox node on their gateway address in `simple` zones |
+| `v0.19.1` | [@karlbrown87](https://github.com/karlbrown87) | OIDC values of a managed Kubernetes cluster could add objects to its manifests |
+| `v0.19.1` | [@karlbrown87](https://github.com/karlbrown87) | All managed databases on the installer's object store shared one backup key |
+| `v0.19.1` | [@karlbrown87](https://github.com/karlbrown87) | A restore with a deleted security group could stop firewall changes on a node |
+
+To be on this list, report a fault as described under [Reporting a vulnerability](#reporting-a-vulnerability). Tell us if you do not want to be named.
+
 ## Supported versions
 
-ProxCloud is under active development. `v0.19.0` is the current stable release;
+ProxCloud is under active development. `v0.19.1` is the current stable release;
 its tag publishes the app images and chart. Fixes for it land on its release branch,
 `release/v0.19`, ship in a patch release and reach `main` by a merge of that branch;
 only the newest minor gets fixes. There is no support SLA, and live installer and
@@ -56,22 +73,22 @@ relying on them.
 
 | Version / source | Status |
 |------------------|--------|
-| `v0.19.0` | Current stable release; report issues against it; fixes land on `release/v0.19` and ship in a patch release; no SLA |
-| `release/v0.19` | The branch of the current release: `v0.19.0` plus the work of the next release; not a release until tagged; no SLA |
+| `v0.19.1` | Current stable release; report issues against it; fixes land on `release/v0.19` and ship in a patch release; no SLA |
+| `release/v0.19` | The branch of the current release: `v0.19.1` plus the work of the next release; not a release until tagged; no SLA |
 | Current `main` | Development of the next minor; a fix of the current release arrives by the merge of its branch; no stable support/SLA promise |
-| `v0.19.0-rc.2` | Release candidate of `v0.19.0`, replaced by `v0.19.0`, which has its code; not supported; use `v0.19.0` |
-| `v0.19.0-rc.1` | First release candidate of `v0.19.0`, without the fixes of #1514 to #1517; not supported; use `v0.19.0` |
-| `v0.18.0-rc.1` | Release candidate of `v0.18.0`, replaced by `v0.18.0`, which has its code; not supported; use `v0.19.0` |
-| `v0.17.0-rc.1` | Release candidate of `v0.17.0`, replaced by `v0.17.0`, which has its code; not supported; use `v0.19.0` |
-| `v0.18.1` | Previous stable release; no stated backport support; upgrade to `v0.19.0` (see the changelog) |
-| `release/v0.18` | The branch of `v0.18`; ended with `v0.19.0`: it takes no more fixes; upgrade to `v0.19.0` |
-| `release/v0.17` | The branch of `v0.17`; ended with `v0.18.0`: it takes no more fixes; upgrade to `v0.19.0` |
-| `release/v0.16` | The branch of `v0.16`; ended with `v0.17.0`: it takes no more fixes; upgrade to `v0.19.0` |
-| `release/v0.15` | The branch of `v0.15`; ended with `v0.15.3`: it takes no more fixes; upgrade to `v0.19.0` |
-| `release/v0.14` | The branch of `v0.14`; ended with `v0.15.0`: it takes no more fixes; upgrade to `v0.19.0` |
-| `v0.5.0`, `v0.5.1`, `v0.5.2`, `v0.6.0`, `v0.7.0`, `v0.8.0`, `v0.8.1`, `v0.8.2`, `v0.9.0`, `v0.9.1`, `v0.10.0`, `v0.10.1`, `v0.10.2`, `v0.11.0`, `v0.11.1`, `v0.12.0`, `v0.13.0`, `v0.14.0`, `v0.14.1`, `v0.14.2`, `v0.14.3`, `v0.15.0`, `v0.15.1`, `v0.15.2`, `v0.15.3`, `v0.16.0`, `v0.16.1`, `v0.17.0`, `v0.17.1`, `v0.18.0` | Older stable releases; no stated backport support; upgrade to `v0.19.0` |
-| `v0.4.0` | Older stable release; no stated backport support; upgrade to `v0.19.0` (breaking API changes since `v0.4.0`, see the changelog) |
-| `v0.4.0-rc.1`, `v0.7.0-rc.1`, `v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2`, `v0.14.0-rc.1`, `v0.14.1-rc.1`, `v0.15.0-rc.1`, `v0.15.0-rc.2`, `v0.15.2-rc.1`, `v0.15.3-rc.1`, `v0.16.0-rc.1` | Superseded prereleases; upgrade to `v0.19.0` (`v0.16.0-rc.1` has the code of `v0.16.0` before the post-tag pull requests #1076, #1081 and #1084; `v0.15.3-rc.1` has the code of `v0.15.3`; `v0.15.2-rc.1` has the code of `v0.15.2`; `v0.15.0-rc.2` has the code of `v0.15.0`; `v0.15.0-rc.1` lacks the Go 1.27.5 fix of #866) |
+| `v0.19.0-rc.2` | Release candidate of `v0.19.0`, replaced by `v0.19.0`, which has its code; not supported; use `v0.19.1` |
+| `v0.19.0-rc.1` | First release candidate of `v0.19.0`, without the fixes of #1514 to #1517; not supported; use `v0.19.1` |
+| `v0.18.0-rc.1` | Release candidate of `v0.18.0`, replaced by `v0.18.0`, which has its code; not supported; use `v0.19.1` |
+| `v0.17.0-rc.1` | Release candidate of `v0.17.0`, replaced by `v0.17.0`, which has its code; not supported; use `v0.19.1` |
+| `v0.19.0` | Previous stable release; upgrade to `v0.19.1` (see the changelog) |
+| `release/v0.18` | The branch of `v0.18`; ended with `v0.19.0`: it takes no more fixes; upgrade to `v0.19.1` |
+| `release/v0.17` | The branch of `v0.17`; ended with `v0.18.0`: it takes no more fixes; upgrade to `v0.19.1` |
+| `release/v0.16` | The branch of `v0.16`; ended with `v0.17.0`: it takes no more fixes; upgrade to `v0.19.1` |
+| `release/v0.15` | The branch of `v0.15`; ended with `v0.15.3`: it takes no more fixes; upgrade to `v0.19.1` |
+| `release/v0.14` | The branch of `v0.14`; ended with `v0.15.0`: it takes no more fixes; upgrade to `v0.19.1` |
+| `v0.5.0`, `v0.5.1`, `v0.5.2`, `v0.6.0`, `v0.7.0`, `v0.8.0`, `v0.8.1`, `v0.8.2`, `v0.9.0`, `v0.9.1`, `v0.10.0`, `v0.10.1`, `v0.10.2`, `v0.11.0`, `v0.11.1`, `v0.12.0`, `v0.13.0`, `v0.14.0`, `v0.14.1`, `v0.14.2`, `v0.14.3`, `v0.15.0`, `v0.15.1`, `v0.15.2`, `v0.15.3`, `v0.16.0`, `v0.16.1`, `v0.17.0`, `v0.17.1`, `v0.18.0`, `v0.18.1` | Older stable releases; no stated backport support; upgrade to `v0.19.1` |
+| `v0.4.0` | Older stable release; no stated backport support; upgrade to `v0.19.1` (breaking API changes since `v0.4.0`, see the changelog) |
+| `v0.4.0-rc.1`, `v0.7.0-rc.1`, `v0.9.0-rc.1`, `v0.9.0-rc.2`, `v0.10.0-rc.1`, `v0.10.1-rc.1`, `v0.10.1-rc.2`, `v0.10.2-rc.1`, `v0.11.0-rc.1`, `v0.11.0-rc.2`, `v0.11.1-rc.1`, `v0.11.1-rc.2`, `v0.11.1-rc.3`, `v0.11.1-rc.4`, `v0.11.1-rc.5`, `v0.12.0-rc.1`, `v0.12.0-rc.2`, `v0.12.0-rc.3`, `v0.13.0-rc.1`, `v0.13.0-rc.2`, `v0.14.0-rc.1`, `v0.14.1-rc.1`, `v0.15.0-rc.1`, `v0.15.0-rc.2`, `v0.15.2-rc.1`, `v0.15.3-rc.1`, `v0.16.0-rc.1` | Superseded prereleases; upgrade to `v0.19.1` (`v0.16.0-rc.1` has the code of `v0.16.0` before the post-tag pull requests #1076, #1081 and #1084; `v0.15.3-rc.1` has the code of `v0.15.3`; `v0.15.2-rc.1` has the code of `v0.15.2`; `v0.15.0-rc.2` has the code of `v0.15.0`; `v0.15.0-rc.1` lacks the Go 1.27.5 fix of #866) |
 | Older / untagged downstream builds | No stated backport support; report the exact commit |
 
 Every tag from `v0.4.0-rc.1` to `v0.6.0` mounts the unauthenticated job triggers
@@ -91,7 +108,7 @@ parts are replaced when the sandbox templates and the controlled base prototype 
 built, until a release of pip or npm brings a fixed one: in each pip 26.3 that a
 Dockerfile there installs, the part of setuptools 70.3.0 (CVE-2025-47273) with the
 one of setuptools 81.0.0 (`deploy/templates/common/pip-vendored-setuptools.py`), and
-in npm, `tar` 7.5.22 with `tar` 8.1.3 (`deploy/templates/common/npm-tar8/`,
+in npm, `tar` 7.5.22 with `tar` 8.1.5 (`deploy/templates/common/npm-tar8/`,
 [#611](https://github.com/mutex-solutions/proxcloud/issues/611)). Other copies of pip
 stay as their publishers made them, with the part of setuptools 70.3.0 or older, and
 the scan does not list it: the pip 25.0.1 of the `python` template, the pip of Ubuntu

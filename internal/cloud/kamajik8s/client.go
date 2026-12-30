@@ -56,7 +56,7 @@ func New(kubeconfigYAML string) (*Client, error) {
 	return &Client{rc: rc, http: rc.httpClient()}, nil
 }
 
-// NewPlatform is New for the platform's own cluster, which runs the control planes and the databases of all customers: its
+// NewPlatform is New for operator-managed clusters that run customers' control planes or databases. Its
 // lists may have maxPlatformList. Never for a cluster that a customer administers.
 func NewPlatform(kubeconfigYAML string) (*Client, error) {
 	c, err := New(kubeconfigYAML)
@@ -98,7 +98,7 @@ func newInCluster(dir, host, port string) (*Client, error) {
 	return &Client{rc: rc, http: rc.httpClient()}, nil
 }
 
-// ErrUnreachable wraps transport failures (dial, TLS, timeout): the API server never answered.
+// ErrUnreachable wraps transport failures before a complete API response arrives.
 // Callers map it to "service unavailable" instead of an internal error.
 var ErrUnreachable = errors.New("kubernetes api unreachable")
 
@@ -201,7 +201,7 @@ func (c *Client) send(ctx context.Context, method, path string, query url.Values
 	defer res.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(res.Body, int64(most)+1))
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, fmt.Errorf("%w: %w", ErrUnreachable, err)
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		msg := string(raw)

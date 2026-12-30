@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -78,7 +79,7 @@ type Job struct {
 	csiVolumes    func(region, projectID string, es *externalservice.ExternalService) providers.Provider
 	now           func() time.Time
 	log           *slog.Logger
-	// projectTimeout bounds one project's pass in Run (0 = none); runs counts Run calls, for the rotating start.
+	// projectTimeout bounds one project's pass in Run, and syncPlatformAccess in all (0 = none); runs counts Run calls, for the rotating start.
 	projectTimeout time.Duration
 	runs           atomic.Int64
 	// platformVolumes reads the volumes of an installation's platform cluster (databasedisks.go).
@@ -252,12 +253,7 @@ func (j *Job) Run(ctx context.Context) (int, error) {
 // Proxmox provider ready for setup. Never infer that from the stored checks: a scheduled run writes them too.
 func (j *Job) RunWithResult(ctx context.Context, serviceID string) (int, bool, error) {
 	ctx = withRunAnswers(withInventoryFailures(ctx))
-	if j.audit != nil {
-		if err := j.services.FillPlatformAccess(ctx, j.audit.Log); err != nil {
-			j.log.Warn("syncjob: could not fill platform addresses", "err", err)
-		}
-	}
-	j.syncKamajiPlatformAccess(ctx)
+	j.syncPlatformAccess(ctx)
 	projects, err := j.projects.AllEnabled(ctx)
 	if err != nil {
 		return 0, false, err
@@ -375,13 +371,14 @@ const (
 )
 
 // checkFirewallEnforced reads, once per sync cycle, whether the provider's site applies firewall rules at all
-// (pve.FirewallNotEnforcing) and stores the answer as config.firewallEnforced {ok, reason, at}: the provider's page
+// (pve.Service.CheckFirewall) and stores the answer as config.firewallEnforced {ok, reason, at}: the provider's page
 // and the tenant's service answer show it. A change of the answer is an ERROR line (INFO when it enforces again) and
 // one audit row; a pass that reads what the last one read writes only the time. A rule of the product's that Proxmox
 // skips is the state's warning (operator only, ok stays true): one WARN line when it changes. A site that cannot be
-// asked keeps its last state: an unreachable Proxmox is not a firewall that is off. Nothing is refused or repaired here.
+// asked keeps its last state: an unreachable Proxmox is not a firewall that is off. Nothing is refused here, and one
+// thing is repaired: a project's VM that names a deleted group of the product loses the reference.
 func (j *Job) checkFirewallEnforced(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService) bool {
-	reason, warning, err := ps.C.FirewallNotEnforcing(ctx)
+	reason, warning, err := ps.CheckFirewall(ctx)
 	if err != nil {
 		j.log.Warn("syncjob: read the site's firewall state; the stored state stays", "serviceId", es.ID, "err", err)
 		return false
@@ -884,29 +881,53 @@ func (j *Job) platformCIDRs(ctx context.Context, es *externalservice.ExternalSer
 	return append([]string{}, cidrs...)
 }
 
-// Reconcile access before reading inventory so enabled projects also see the new lists on this pass.
-func (j *Job) syncKamajiPlatformAccess(ctx context.Context) {
+// Reconcile access of clusters and databases before reading inventory so enabled projects also see the new lists on this
+// pass. It asks the providers, not the projects: a DISABLED project's services keep running, and follow too.
+// The audited import, provider lookup and parallel updates share one project's time limit.
+func (j *Job) syncPlatformAccess(ctx context.Context) {
+	if j.projectTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, j.projectTimeout)
+		defer cancel()
+	}
+	if j.audit != nil {
+		if err := j.services.FillPlatformAccess(ctx, j.audit.Log); err != nil {
+			j.log.Warn("syncjob: could not fill platform addresses", "err", err)
+		}
+	}
 	services, err := j.services.ListByType(ctx, externalservice.TypeCloud)
 	if err != nil {
-		j.log.Error("syncjob: list services for Kubernetes platform access", "err", err)
+		j.log.Error("syncjob: list services for platform access", "err", err)
 		return
 	}
+	var wg sync.WaitGroup
+	defer wg.Wait()
 	for i := range services {
 		es := &services[i]
-		if _, gone := es.DataGoneSince(); !es.IsKamaji() || gone {
+		if _, gone := es.DataGoneSince(); gone || !es.IsKamaji() && !es.IsDbaas() {
 			continue
 		}
-		cidrs := j.platformCIDRs(ctx, es)
-		if cidrs == nil {
-			continue
-		}
-		ks, err := j.kamajiFor(es)
-		if err == nil {
-			err = ks.SyncPlatformAccess(ctx, cidrs)
-		}
-		if err != nil {
-			j.log.Warn("syncjob: reconcile Kubernetes platform access", "serviceId", es.ID, "err", err)
-		}
+		wg.Go(func() {
+			cidrs := j.platformCIDRs(ctx, es)
+			if cidrs == nil {
+				return
+			}
+			var s interface {
+				SyncPlatformAccess(ctx context.Context, cidrs []string) error
+			}
+			var err error
+			if es.IsKamaji() {
+				s, err = j.kamajiFor(es)
+			} else {
+				s, err = j.dbaasFor(es)
+			}
+			if err == nil {
+				err = s.SyncPlatformAccess(ctx, cidrs)
+			}
+			if err != nil {
+				j.log.Warn("syncjob: reconcile platform access; the rest waits for the next run", "serviceId", es.ID, "err", err)
+			}
+		})
 	}
 }
 
@@ -972,9 +993,7 @@ func (j *Job) syncDbaasService(ctx context.Context, p *project.Project, es *exte
 		j.log.Error("syncjob: build dbaas client", "project", p.ID, "serviceId", es.ID, "region", region, "err", err)
 		return 0
 	}
-	sync := ds.SyncProvider(region, p.ID)
-	sync.PlatformCIDRs = j.platformCIDRs(ctx, es)
-	st, err := providers.Reconcile(ctx, sync, j.cloud, es.ID, j.now())
+	st, err := providers.Reconcile(ctx, ds.SyncProvider(region, p.ID), j.cloud, es.ID, j.now())
 	if err != nil {
 		j.log.Error("syncjob: reconcile dbaas databases", "project", p.ID, "serviceId", es.ID, "region", region, "err", err)
 	}
@@ -1009,11 +1028,15 @@ func (j *Job) SweepDatabases(ctx context.Context) {
 	})
 }
 
-// ExpireBackups gives the backup buckets on the platform's own store their expiry rules (dbaas.ExpireOldBackups).
+// ExpireBackups gives the backup buckets on the platform's own store their expiry rules (dbaas.ExpireOldBackups), and the
+// databases on an operator's store the key of their project (dbaas.LimitBackupKeys).
 func (j *Job) ExpireBackups(ctx context.Context) {
 	j.eachDbaas(ctx, func(es *externalservice.ExternalService, ds *dbaas.Service) {
 		if err := ds.ExpireOldBackups(ctx); err != nil {
 			j.log.Warn("syncjob: expiry of deleted database backups", "serviceId", es.ID, "err", err)
+		}
+		if err := ds.LimitBackupKeys(ctx); err != nil {
+			j.log.Warn("syncjob: backup keys of the projects", "serviceId", es.ID, "err", err)
 		}
 	})
 }

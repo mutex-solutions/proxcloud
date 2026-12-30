@@ -1,7 +1,7 @@
 # Stage 40: ArgoCD (k3s helm-controller), then Applications with inline values: no git server needed and
 # ArgoCD keeps reconciling. Secrets are plain Secrets applied here, so the Applications hold none.
 - name: Deploy the platform
-  hosts: mgmt[0]
+  hosts: "{{ hostvars.localhost.pc_mgmt_target | default('mgmt:&!mgmt', true) }}"
   become: true
   gather_facts: false
   vars:

@@ -1,0 +1,27 @@
+- name: Discover the live VM placement and disks
+  when: pc.mgmt.placement == 'pve-vm'
+  block:
+    - ansible.builtin.include_tasks: read-mgmt-vms.yml
+    - name: Record failure domains, using the planned placement only for VMs yet to be made
+      vars:
+        vm: "{{ pc.mgmt.vm }}"
+        nodes: "{{ vm.nodes or pc_nodes }}"
+        live: "{{ pc_mgmt_configs.results | selectattr('item.key', 'eq', item) | first | default({}) }}"
+        node: "{{ pc_mgmt_existing.get(item, (nodes[(item - vm.vmid_base) % (nodes | length)] if nodes else '')) }}"
+        stores: "{{ (live.json.data | default({}) | pc_mgmt_vm_disks) if live else [vm.storage or pc_default_storage] }}"
+      ansible.builtin.set_fact:
+        pc_mgmt_domains: "{{ pc_mgmt_domains | default([]) + [{'node': node, 'stores': stores}] }}"
+      loop: "{{ range(pc.mgmt.vm.vmid_base, pc.mgmt.vm.vmid_base + pc.mgmt.vm.servers) | list }}"
+
+- name: Check the management failure domains
+  vars:
+    vm_problem: >-
+      {{ 'cannot read management VM placement from the Proxmox API' if pc_mgmt_resources.status | default(0) != 200
+         else 'VM ID ' ~ pc_mgmt_foreign | join(', ') ~ ' is taken by a guest that is not a management VM' if pc_mgmt_foreign
+         else pc_mgmt_domains | pc_mgmt_failure_domain_problem(pc_storage_rows, pc.mgmt.vm.storage_redundant) }}
+    ssh_problem: >-
+      {{ 'need three inventory management hosts' if groups['mgmt'] | default([]) | length != 3
+         else 'set mgmt.failure_domains_confirmed: true only after verifying three physical hosts and independent or redundant storage'
+         if pc.mgmt.failure_domains_confirmed is not true else '' }}
+    problem: "{{ vm_problem if pc.mgmt.placement == 'pve-vm' else ssh_problem }}"
+  ansible.builtin.include_tasks: mgmt-ha-check.yml

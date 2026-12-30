@@ -28,6 +28,7 @@ services:
       - ${DRILL_SRC:?}/fake_idp.py:/drill/fake_idp.py:ro
       - ${DRILL_DIR:?}/sign.key:/drill/sign.key:ro
       - ${DRILL_DIR}/tls.crt:/drill/tls.crt:ro
+      - ${DRILL_DIR}/ca.pem:/drill/ca.pem:ro
       - ${DRILL_DIR}/tls.key:/drill/tls.key:ro
     ports:
       - "127.0.0.1:18443:443"

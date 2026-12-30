@@ -146,8 +146,10 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 			data(map[string]any{"poolid": "pc-p1", "members": members})
 		case len(parts) == 2 && parts[0] == "pools": // the pool of another project: no VM
 			data(map[string]any{"poolid": parts[1], "members": []any{}})
+		case path == "/cluster/ha/resources":
+			data([]any{})
 		case path == "/access/permissions":
-			data(map[string]any{r.URL.Query().Get("path"): map[string]int{"VM.Audit": 1, "Sys.Audit": 1}})
+			data(map[string]any{r.URL.Query().Get("path"): map[string]int{"VM.Audit": 1, "VM.PowerMgmt": 1, "Sys.Audit": 1}})
 		case path == "/storage":
 			data([]map[string]any{{"storage": "local-zfs", "type": "zfspool", "content": "images"}, {"storage": "nas", "type": "zfspool", "content": "images"}})
 		case r.Method == http.MethodGet && len(parts) == 6 && parts[2] == "qemu" && parts[4] == "status":

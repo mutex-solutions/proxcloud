@@ -42,13 +42,16 @@ The invitation email, or the link you copied, is a deep link into the portal (`/
 
 ## Roles and permissions
 
-Every project member has a role, shown and editable through **Set role** on the Members page:
+Every project member has one of two project roles, shown and editable on the Members page:
 
-| Role | Typical rights |
+| Project role | Typical rights |
 |------|----------------|
 | OWNER | Full control: the project, its members, and its resources |
-| ADMIN | Manage resources and everyday settings |
-| MEMBER | Work with the project's cloud resources |
+| MEMBER | Work with the project's cloud resources, as their role in the organization allows |
+
+The role in the organization is a separate one: OWNER, ADMIN, MEMBER or a custom role. An owner or admin of the organization manages all its projects.
+
+Only someone who holds everything a project owner holds can make a member an owner, change an owner's role or remove an owner: a project owner, an owner or admin of the organization, or someone whose custom organization role holds the same permissions. Someone who may only manage the project's members adds and removes regular members; the Members page does not offer them the owner role.
 
 New invitees arrive as a regular member. That lets them create and manage cloud resources, but **not** rename or delete the project, invite anyone else, or remove members — those stay with owners and admins. If your operator has enabled custom roles, you'll find them under **Organization → Roles**. A role's name starts with a letter and holds letters, digits and underscores only; it is stored in upper case (`BILLING_VIEWER`).
 
@@ -60,6 +63,6 @@ A message that you do not have permission says what is missing: the permission, 
 
 ## Removing members
 
-Owners and admins can remove someone from the project whenever needed, via **Remove from project** on the Members page. Removal cuts off project access at once; it does not delete the person's account or touch their membership in other projects.
+Owners and admins can remove a regular member from the project whenever needed, via **Remove from project** on the Members page. Set the role of a project owner to member first; an owner who already left the organization can be removed directly. Removal cuts off project access at once; it does not delete the person's account or touch their membership in other projects.
 
 Every membership change — invites sent, accepted or revoked, members removed, roles changed — is written to **Organization → Audit log**.

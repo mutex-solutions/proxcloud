@@ -26,7 +26,7 @@
     pc_arp_zones: "{{ hostvars.localhost.pc_zones.json.data | default([], true) }}"
 
 - name: Register with the portal
-  hosts: mgmt[0]
+  hosts: "{{ hostvars.localhost.pc_mgmt_target | default('mgmt:&!mgmt', true) }}"
   become: true
   gather_facts: false
   vars:
@@ -590,6 +590,9 @@
       loop_control: {label: "{{ item.slug }}"}
 
     # mode=split: the two providers that write Applications to the services cluster.
+    - name: Get the kubeconfig of the services cluster
+      when: pc.mode == 'split'
+      ansible.builtin.include_tasks: tasks/services-kubeconfig.yml
     - name: Read the portal's identity on the services cluster
       when: pc.mode == 'split'
       ansible.builtin.shell: |
@@ -669,6 +672,7 @@
               storageClasses: [std]
               backup:
                 endpoint: "{{ object_store.internalEndpoint | default(object_store.endpoint) }}"
+                adminApiUrl: "{{ object_store.internalEndpoint | default(object_store.endpoint) }}"  # a key for each project
                 bucket: cnpg-backups
                 prefix: backups
                 region: us-east-1
@@ -679,6 +683,29 @@
             kubeconfig: "{{ kubeconfig }}"
             backupAccessKey: cnpg-backups-svc
             backupSecretKey: "{{ lookup('ansible.builtin.file', pc_gen ~ '/rustfs-cnpg-secret') | trim }}"
+            backupAdminAccessKey: "{{ pc_rustfs_access_key }}"
+            backupAdminSecretKey: "{{ pc_rustfs_secret_key }}"
+      loop_control: {label: "{{ item.name }}"}
+    # Up to v0.19.0 the row had no admin address, and every database held the key of cnpg-backups-svc. With it the portal gives each
+    # project a user of its own, also for the databases that are there, within 15 minutes and without a restart. `make backup-key`
+    # then changes the old key.
+    - name: Let the portal make a backup key for each project
+      when: pc.mode == 'split' and not item.config.database.backup.adminApiUrl | default('')
+      vars:
+        object_store: "{{ lookup('ansible.builtin.file', pc_gen ~ '/object-store.json') | from_json }}"
+        backup: "{{ item.config.database.backup | combine({'adminApiUrl': object_store.internalEndpoint | default(object_store.endpoint)}) }}"
+      proxcloud_api:
+        access_key: "{{ api_key.id }}"
+        secret_key: "{{ api_key.secretKey }}"
+        url: "{{ pc_svc_api }}/admin/service/{{ item.id }}"
+        method: PUT
+        body:
+          config: {database: "{{ item.config.database | combine({'backup': backup}) }}"}
+          secret: {backupAdminAccessKey: "{{ pc_rustfs_access_key }}", backupAdminSecretKey: "{{ pc_rustfs_secret_key }}"}
+      no_log: true
+      loop: >-
+        {{ pc_services.json.data | pc_store_backup_providers(lookup('ansible.builtin.file', pc_gen ~ '/object-store.json') | from_json)
+           if pc.mode == 'split' else [] }}
       loop_control: {label: "{{ item.name }}"}
 
     # Nodes with GPUs (config.cluster.gpuNodeGroups): only a build of the Cluster API provider for Proxmox from -pc.5 on attaches
@@ -721,7 +748,7 @@
           If this site has GPUs for Kubernetes nodes, correct that and run make upgrade again. Nothing else depends on it.
 
 - name: Retire the PVE API forward
-  hosts: mgmt[0]
+  hosts: "{{ hostvars.localhost.pc_mgmt_target | default('mgmt:&!mgmt', true) }}"
   become: true
   gather_facts: false
   tasks:

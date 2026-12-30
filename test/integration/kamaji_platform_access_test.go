@@ -10,12 +10,14 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/syncjob"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
@@ -68,12 +70,15 @@ func TestKubernetesPlatformCIDRs(t *testing.T) {
 
 func TestScheduledKubernetesPlatformAccessRemoval(t *testing.T) {
 	for _, tt := range []struct {
-		name, projectStatus string
-		offered             bool
+		name, projectStatus   string
+		offered               bool
+		slowReply, slowUnlock bool
 	}{
-		{"enabled", project.StatusEnabled, true},
-		{"project disabled", project.StatusDisabled, true},
-		{"offering disabled", project.StatusEnabled, false},
+		{name: "enabled", projectStatus: project.StatusEnabled, offered: true},
+		{name: "patch times out", projectStatus: project.StatusEnabled, offered: true, slowReply: true},
+		{name: "blocked unlock", projectStatus: project.StatusEnabled, offered: true, slowUnlock: true},
+		{name: "project disabled", projectStatus: project.StatusDisabled, offered: true},
+		{name: "offering disabled", projectStatus: project.StatusEnabled},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx, db := t.Context(), freshPG(t)
@@ -95,16 +100,40 @@ func TestScheduledKubernetesPlatformAccessRemoval(t *testing.T) {
 			meta := app["metadata"].(map[string]any)
 			meta["uid"], meta["resourceVersion"] = "uid", "1"
 			app["status"] = pgdoc.M{"sync": pgdoc.M{"status": "Synced", "comparedTo": app["spec"]}, "health": pgdoc.M{"status": "Healthy"}}
-			kube := scheduledAccessKube{quotaKube: newQuotaKube()}
+			kube := scheduledAccessKube{quotaKube: newQuotaKube(), slowReply: tt.slowReply}
 			if err := kube.ApplyApplication(ctx, app); err != nil {
 				t.Fatal(err)
 			}
+			locks := lock.New(db)
+			if tt.slowUnlock {
+				// The first acquisition inserts. Delay only the UPDATE after the patch, past the whole job's deadline.
+				if err := db.C("shedLock").Ensure(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.Pool.Exec(ctx, `CREATE FUNCTION slow_release() RETURNS trigger LANGUAGE plpgsql AS $$
+					BEGIN PERFORM pg_sleep(2.5); RETURN NEW; END $$;
+					CREATE TRIGGER slow_release BEFORE UPDATE ON "shedLock" FOR EACH ROW EXECUTE FUNCTION slow_release()`); err != nil {
+					t.Fatal(err)
+				}
+			}
 			rows := cloud.NewRepo(db)
-			job := syncjob.New(project.NewRepo(db), services, rows, nil).WithKamajiFactory(func(es *externalservice.ExternalService) (*kamaji.Service, error) {
-				return kamaji.NewWithAPI(&kube, es.KamajiConfig(), es.ID), nil
-			})
-			if _, err := job.Run(ctx); err != nil {
+			job := syncjob.New(project.NewRepo(db), services, rows, nil).WithProjectTimeout(time.Second).
+				WithKamajiFactory(func(es *externalservice.ExternalService) (*kamaji.Service, error) {
+					svc := kamaji.NewWithAPI(&kube, es.KamajiConfig(), es.ID)
+					svc.AppLock = locks.HoldWork
+					return svc, nil
+				})
+			run, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			if _, err := job.Run(run); err != nil {
 				t.Fatal(err)
+			}
+			// A timed-out patch still releases its lock. Only a blocked UPDATE leaves the lease to expire.
+			var held bool
+			err = db.Pool.QueryRow(ctx, `SELECT (doc->>'lockUntil')::timestamptz > $1 FROM "shedLock" WHERE id = $2`,
+				locks.Now(ctx), "k8s-app-k8s-"+id).Scan(&held)
+			if err != nil || held != tt.slowUnlock {
+				t.Errorf("application lock held = %v, want %v: %v", held, tt.slowUnlock, err)
 			}
 			got := accessNetwork(kube.apps[id])
 			if want := []any{customer}; !reflect.DeepEqual(got["loadBalancerSourceRanges"], want) || !reflect.DeepEqual(got["clientAllowedCidrs"], want) {
@@ -122,14 +151,21 @@ func TestScheduledKubernetesPlatformAccessRemoval(t *testing.T) {
 	}
 }
 
-type scheduledAccessKube struct{ *quotaKube }
+type scheduledAccessKube struct {
+	*quotaKube
+	slowReply bool
+}
 
 func (*scheduledAccessKube) ListSecretsAllNamespaces(context.Context, string) ([]map[string]any, error) {
 	return nil, nil
 }
 
-func (k *scheduledAccessKube) MergePatchCR(_ context.Context, _, _, _, _, id string, patch map[string]any) (map[string]any, error) {
+func (k *scheduledAccessKube) MergePatchCR(ctx context.Context, _, _, _, _, id string, patch map[string]any) (map[string]any, error) {
 	maps.Copy(accessNetwork(k.apps[id]), accessNetwork(patch))
+	if k.slowReply {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	return k.apps[id], nil
 }
 

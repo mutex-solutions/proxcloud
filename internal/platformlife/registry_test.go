@@ -339,7 +339,7 @@ func TestRegistryAndGatewayPinnedCharts(t *testing.T) {
 		}
 		return objects
 	}
-	was, now := render(old, "0.1.0", "0.4.2"), render(nil, "0.2.0", "0.5.1")
+	was, now := render(old, "0.1.0", "0.4.2"), render(nil, "0.2.0", "0.5.2")
 	const dep = "Deployment/registry"
 	front := func(objects map[string]map[string]any) map[string]any {
 		return dig(objects[dep], "spec", "template", "spec", "containers").([]any)[0].(map[string]any)
@@ -354,7 +354,7 @@ func TestRegistryAndGatewayPinnedCharts(t *testing.T) {
 	}
 	issuer := &StoreTLS{Mode: StoreTLSIssuer, IssuerRef: IssuerRef{Kind: "ClusterIssuer", Name: "site"}}
 	in.Spec.ObjectStore.TLS, in.Spec.Registry.TLS = issuer, issuer
-	render(nil, "0.2.0", "0.5.1")
+	render(nil, "0.2.0", "0.5.2")
 }
 
 // Before its BOM has the registry a platform is refused it, with the way there; a PUT without the block keeps it; what a

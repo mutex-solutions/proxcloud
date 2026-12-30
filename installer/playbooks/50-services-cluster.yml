@@ -2,7 +2,7 @@
 # cluster of PVE VMs; that cluster then runs Kamaji, its own Cluster API (for tenant clusters), ArgoCD, MetalLB,
 # proxmox-csi and the database operators. Every step is idempotent.
 - name: Build the services cluster
-  hosts: mgmt[0]
+  hosts: "{{ hostvars.localhost.pc_mgmt_target | default('mgmt:&!mgmt', true) }}"
   become: true
   gather_facts: false
   vars:
@@ -79,20 +79,9 @@
         apply_name: services cluster
         apply_no_log: true
         manifest: "{{ lookup('ansible.builtin.template', 'templates/services-cluster.yml.j2') }}"
-    - name: Wait for its kubeconfig
-      ansible.builtin.command: k3s kubectl -n pc-services get secret pc-services-kubeconfig -o jsonpath={.data.value}
-      register: pc_kc
-      changed_when: false
-      no_log: true
-      retries: 90
-      delay: 20
-      until: pc_kc.rc == 0 and pc_kc.stdout != ''
-    - name: Keep the kubeconfig on the mgmt host
-      ansible.builtin.copy:
-        dest: /root/services.kubeconfig
-        content: "{{ pc_kc.stdout | b64decode }}"
-        mode: "0600"
-      no_log: true
+    - name: Wait for its kubeconfig and keep it on the management server
+      ansible.builtin.include_tasks: tasks/services-kubeconfig.yml
+      vars: {services_kubeconfig_retries: 90}
     - name: Keep the kubeconfig in the site directory
       ansible.builtin.copy:
         dest: "{{ kube }}"

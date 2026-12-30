@@ -47,7 +47,7 @@ class K3sTests(unittest.TestCase):
         """(exit code, what the installed script wrote) of the install task, with this body as curl."""
         with tempfile.TemporaryDirectory() as d:
             script(Path(d, "curl"), curl)
-            variables = {"pc_ver": {"k3s": NEW}, "inventory_hostname": "a", "first": "a", "args_base": "--cluster-init", "args_join": "--server x"}
+            variables = {"pc_ver": {"k3s": NEW}, "inventory_hostname": "a"}
             shell = Templar(loader=DataLoader(), variables=variables).template(self.tasks["Install or upgrade k3s"]["ansible.builtin.shell"])
             self.assertIn("/var/lib/rancher/", shell)  # the machine that runs this test keeps its own
             env = dict(os.environ, PATH=d + ":" + os.environ["PATH"], OUT=d + "/out", TMPDIR=d)
@@ -94,9 +94,9 @@ class K3sTests(unittest.TestCase):
         half = 'while [ "$1" != -o ]; do shift; done\necho \'echo ran > "$OUT"\' > "$2"\n'
         self.assertEqual(self.install(half + "exit 18\n"), (18, ""))
 
-    def test_the_script_gets_the_version_and_the_arguments(self):
+    def test_the_script_gets_only_the_version_and_the_server_command(self):
         fetch = 'while [ "$1" != -o ]; do shift; done\necho \'echo "$INSTALL_K3S_VERSION $*" > "$OUT"\' > "$2"\n'
-        self.assertEqual(self.install(fetch), (0, NEW + " server --cluster-init\n"))
+        self.assertEqual(self.install(fetch), (0, NEW + " server\n"))
 
     def test_an_old_server_that_is_ready_does_not_pass(self):
         self.assertEqual(self.play["serial"], 1)
@@ -115,9 +115,9 @@ class K3sTests(unittest.TestCase):
         self.assertFalse(passes(1, ""))
 
     def test_a_failure_stops_the_stage_and_does_not_print_the_join_token(self):
-        # The arguments of a server that joins hold the token, and a failed task prints its command.
-        token = [t for t in self.play["tasks"] if "args_join" in str(t) or "pc_k3s_token" in str(t)]
-        self.assertEqual([t["name"] for t in token], ["Install or upgrade k3s", "Read the join token", "Keep the join token"])
+        config = DataLoader().load_from_file(str(PLAYBOOKS / "tasks/k3s-config.yml"))
+        token = [t for t in config + next(t['block'] for t in config if 'block' in t) if 'pc_k3s_token_raw' in str(t) and 'block' not in t]
+        self.assertEqual(len(token), 2)
         for task in token:
             self.assertIs(task.get("no_log"), True, task["name"])
         names = list(self.tasks)
@@ -217,7 +217,7 @@ class ManagementHostTests(unittest.TestCase):
 
     def test_a_dry_run_gets_past_stage_30(self):
         here = {"here": {"ansible_connection": "local", "ansible_become": False, "ansible_host": "192.0.2.30", "ansible_user": "ops"}}
-        code, out, hosts = self.reached(here, "30-mgmt-cluster.yml", args=["--check"], placement="ssh")
+        code, out, hosts = self.reached(here, "mgmt-probe.yml", "30-mgmt-cluster.yml", args=["--check"], placement="ssh")
         self.assertEqual((code, hosts), (0, ["here ops@192.0.2.30"]), out)
 
     def test_a_run_without_a_management_host_is_refused(self):
@@ -240,10 +240,10 @@ class ManagementHostTests(unittest.TestCase):
             for book, hosts in (x for b in re.findall(r"playbooks/([\w-]+\.yml)", books) for x in plays(b)):
                 if book in ("mgmt-hosts.yml", "25-mgmt-vms.yml"):
                     known = True
-                elif hosts.startswith("mgmt") and book != "00-preflight.yml":  # which only looks, and runs before the VMs are there
+                elif (hosts.startswith("mgmt") or "pc_mgmt_target" in hosts) and book not in ("00-preflight.yml", "mgmt-probe.yml"):
                     checked.add(target)
                     self.assertTrue(known, "make %s: %s" % (target, book))
-        self.assertEqual(checked, {"install", "templates", "upgrade", "services", "add-node", "mgmt-scale"})
+        self.assertEqual(checked, {"install", "templates", "upgrade", "services", "add-node", "mgmt-scale", "backup-key"})
 
 
 if __name__ == "__main__":

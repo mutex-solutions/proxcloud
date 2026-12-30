@@ -48,8 +48,12 @@ func TestServerRebuildAdmissionAndRecovery(t *testing.T) {
 	}}
 	var finished bool
 	var denyHA atomic.Bool
+	var writes atomic.Int32
 	admission := rebuildAdmissionSite(fake)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writes.Add(1)
+		}
 		if r.URL.Path == "/api2/json/cluster/ha/resources" && denyHA.Load() {
 			http.Error(w, "cannot read HA", http.StatusForbidden)
 			return
@@ -98,8 +102,13 @@ func TestServerRebuildAdmissionAndRecovery(t *testing.T) {
 	if found, err := h.serverRebuilds.Get(ctx, row.ID, &b); found || err != nil {
 		t.Fatalf("denied rebuild left a journal: %t %v", found, err)
 	}
-	if j, err := jobs.ClaimKinds(ctx, time.Minute, []string{durablejobs.ServerRebuild}); j != nil || err != nil {
-		t.Fatalf("denied rebuild was queued: %+v %v", j, err)
+	var queued int
+	if err := db.Pool.QueryRow(ctx, `SELECT count(*) FROM durable_job WHERE kind=$1`, durablejobs.ServerRebuild).Scan(&queued); err != nil || queued != 0 {
+		t.Fatalf("denied rebuild queued %d jobs: %v", queued, err)
+	}
+	unchanged, err := h.cloud.FindByID(ctx, row.ID)
+	if err != nil || unchanged == nil || unchanged.PowerTask != row.PowerTask || writes.Load() != 0 {
+		t.Fatalf("denied rebuild changed the server or attempted a provider write: %+v %v, writes %d", unchanged, err, writes.Load())
 	}
 	denyHA.Store(false)
 	act("REBUILD", map[string]any{"imageId": "debian"}, http.StatusOK, "REBUILD")
@@ -189,12 +198,19 @@ func TestServerRebuildAdmissionAndRecovery(t *testing.T) {
 	if ok, err := h.serverRebuilds.Replace(ctx, row.ID, &b); !ok || err != nil {
 		t.Fatalf("persist stop step: %v", err)
 	}
+	before := writes.Load()
 	denyHA.Store(true)
 	if did, err := r.runRebuildOnce(ctx); !did || err != nil {
 		t.Fatalf("HA check: %t %v", did, err)
 	}
 	if j, err := jobs.Get(ctx, b.JobID); err != nil || j == nil || j.State != "pending" || j.LastError != "rebuild_ha_stop" || j.Attempts != 0 {
 		t.Fatalf("HA hold not reported: %+v %v", j, err)
+	}
+	if writes.Load() != before {
+		t.Fatal("held rebuild attempted a provider write")
+	}
+	if found, err := h.serverRebuilds.Get(ctx, row.ID, &b); err != nil || !found || b.State.Step != "stop" || b.State.Pending || b.State.Fault != "" {
+		t.Fatalf("HA hold changed the rebuild journal: %+v %v", b.State, err)
 	}
 	if _, err := db.Pool.Exec(ctx, `UPDATE durable_job SET next_at=clock_timestamp() WHERE id=$1`, b.JobID); err != nil {
 		t.Fatal(err)
@@ -216,10 +232,11 @@ func TestServerRebuildAdmissionAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer other.Rollback(context.Background())
 	if tag, err := other.Exec(ctx, `UPDATE "cloudResource" SET doc=jsonb_set(doc,'{data,volume,name}','"named"') WHERE doc->>'externalId'='local:vm-101-disk-0'`); err != nil || tag.RowsAffected() != 1 {
+		_ = other.Rollback(context.Background())
 		t.Fatalf("%v %v", tag, err)
 	}
+	// The goroutine owns the transaction from here. Commit releases it even on error.
 	go func() {
 		for n := 0; n == 0 && ctx.Err() == nil; time.Sleep(5 * time.Millisecond) {
 			_ = db.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks WHERE NOT granted`).Scan(&n)
