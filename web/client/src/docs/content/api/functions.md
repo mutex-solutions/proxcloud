@@ -2,7 +2,7 @@
 
 This reference covers the project routes behind **Platform → Functions**, under the configured ProxCloud API prefix (normally `/api/v1`). The [Functions guide](/docs/guides/functions) describes the controls.
 
-Functions are offered only where the operator has enabled them. A function runs a container image that you name, behind an internal HTTPS URL. Builds from source, hostnames of your own and GPUs are not offered: a request that names one is refused with **400**, not ignored. Public endpoints are not offered yet, so `exposure: "public"` or `publicRateLimit` is refused with **400** as well. A request with any other field these routes do not take, such as `hostname` or `repository`, is refused too. Field names are matched in their exact letter case: `Port` or `Image` is refused.
+Functions are offered only where the operator has enabled them. You can name a container image or, in a project enabled for GitHub Builds, select a connected repository as the source. Field names are matched in their exact letter case: `Port` or `Image` is refused.
 
 ## Basics
 
@@ -26,6 +26,9 @@ Functions are offered only where the operator has enabled them. A function runs 
 | `POST /project/{id}/functions/{fn}/rollback` | roll back to an earlier deployment |
 | `POST /project/{id}/functions/{fn}/action` | `suspend` or `resume` |
 | `GET /project/{id}/functions/{fn}/logs` | logs of the running instances |
+| `GET /project/{id}/functions/{fn}/builds` | newest 20 builds (requires GitHub Builds) |
+| `POST /project/{id}/functions/{fn}/builds` | request the latest branch head; no body; returns `{ "requested": true }` |
+| `GET /project/{id}/functions/{fn}/builds/{build}/log` | archived attempts and stage logs for this build |
 
 ## Where functions are offered
 
@@ -80,7 +83,7 @@ Where functions are not offered, every route that creates or changes something a
 - `cpuMillis`: `250`, `500`, `1000`, `2000`, then whole vCPUs, up to the location's limit. `memoryMi`: `256` up to the limit.
 - `env`: values are blank for a caller who may not manage the project's resources. `PORT` is reserved: it is set from `port`.
 - `maxInstances`: `1` unless the request sets it. `concurrency` is the number of requests in flight one instance is meant to take: a scaling target, not a limit.
-- `status`: `DEPLOYING`, `READY`, `IDLE`, `SUSPENDED` or `FAILED`. `reason`, on a single-function read, says what an unfinished rollout is waiting for.
+- `status`: `BUILDING` while a source-backed function waits for its first image; otherwise `DEPLOYING`, `READY`, `IDLE`, `SUSPENDED` or `FAILED`. A build has its own state, independent of the function that is serving. `reason`, on a single-function read, says what an unfinished rollout is waiting for.
 - `lastError`: why the newest deployment failed. It is one of a fixed set of sentences, never the registry's or the cluster's own text.
 - While `status` is `DEPLOYING` after an update or a rollback, the object still shows the image and configuration that are serving. The deployment being rolled out is the first entry of `GET …/deployments`. A function that has never served shows what its create asked for.
 - `instances`: the instances that are ready now. A suspended function shows `0`, also while its instances are shutting down. A suspend that answered an error may have stopped nothing: the function then shows the instances that still run, until the platform stops them.
@@ -123,6 +126,14 @@ The platform deploys the function with the image the tag names, by digest: withi
 - Whoever can push to the repository decides what the function runs, with its secrets.
 
 ## Create
+
+**GitHub Builds.** With a customer sign-in, `GET /project/{id}/github?purpose=builds` returns this project's granted installations and repositories. Linking alone does not enable builds. Where builds are enabled, a create can replace `image` with `source`; a PATCH can attach or replace `source`. Use the decimal installation ID as a **string** and the repository ID as a **number**:
+
+```json
+{ "source": { "linkId": "12", "repositoryId": 45, "branch": "main", "rootDir": "", "dockerfile": "Dockerfile", "autoDeploy": false } }
+```
+
+Do not include `image`, `registryAuth` or `imageFollow` alongside a chosen source. End any followed tag first. Saving a source requests one build even with `autoDeploy: false`; `true` also watches future branch changes. `source: null` disconnects; a function without an image needs a replacement image in that request. The source readback may include `paused`, `sourceError`, `buildId` and `head`: these are not inputs. Build history may include a verified output `digest` and `deploymentId`. Use the usual rollback route with a **deployment** ID, not a build ID. A successful rollback pauses the source.
 
 In a project that has functions in several locations, name the sandbox service of the new one with the header `x-service-id` or `?serviceId=`; without it the answer is **400** with the ids to choose from. In every other project there is nothing to send.
 
@@ -178,7 +189,7 @@ All functions of all projects share one parent domain. Do not set cookies with t
 | HTTP | When |
 |---|---|
 | 400 | An invalid field, a field the route does not take (`<field>: unknown field`), a field sent twice, a value of the wrong type (`<field>: invalid value`), a number sent as `0`, an empty body, a renamed function, a rollback target that is not `SUPERSEDED`, an unknown action, a name that is both an environment variable and a secret, registry credentials for another registry than the image, a tag that cannot be followed |
-| 400 | `gpu`, a hostname of your own or a source to build from: not offered; so is `exposure: "public"` or `publicRateLimit`: public endpoints are not offered yet |
+| 400 | A repository source is selected in a project without builds, or the selected repository is not connected |
 | 403 | No permission on the project; functions are not offered here (create, update, rollback and the actions); the project or its billing profile cannot be billed |
 | 404 | An unknown function or deployment, or another project's |
 | 409 | The name is already used in the project; a deployment of the function is already in progress; a tag is chosen before a deployment has worked |

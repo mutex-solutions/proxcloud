@@ -42,7 +42,7 @@ export default function GitHubCallback() {
     setSaving(true)
     try {
       await apiFetch("/github/callback", { body: { state, repositoryIds: ids } })
-      setState(""); setMessage("Saved the repository selection. No build was started.")
+      setState(""); setMessage("Saved the project’s repository selection. Check the Builds tab on functions using these repositories for their current status.")
     } catch { setState(""); setMessage("Could not confirm the save. Check the project's repository list before connecting again.") }
   }
   return <main className="mx-auto max-w-xl space-y-4 p-6">

@@ -1,9 +1,27 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { runnerImport } from 'vite'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 const { module: { emptySource, grantedRepos, offersBuilds, sourceBody } } = await runnerImport('./src/lib/function-builds.ts')
+globalThis.window = {}
+const config = { resolve: { alias: { '@': new URL('../src', import.meta.url).pathname } } }
+const { module: { FunctionBuilds, AttemptLogs } } = await runnerImport('./src/pages/platform/FunctionBuilds.tsx', config)
+const { module: { requestBuildChange } } = await runnerImport('./src/pages/platform/useFunctionBuilds.ts', config)
 
 const grant = { purpose: 'builds', installations: [{ id: 12, account: 'demo', repositories: [{ id: 45, full_name: 'demo/api', default_branch: 'stable' }] }] }
+
+test('manual build has no body; source and tag changes use separate function PATCHes', () => {
+  const calls = []
+  const send = (...args) => calls.push(args)
+  const source = { ...emptySource, linkId: '12', repositoryId: 45, branch: 'main' }
+  const base = '/project/project%2Ffixture/functions/fn-1'
+  for (const op of ['manual', 'save', 'disconnect', 'endFollow']) requestBuildChange('project/fixture', 'fn-1', op, source, send)
+  assert.throws(() => requestBuildChange('p', 'fn', 'save', undefined, send))
+  assert.deepEqual(calls, [[base + '/builds', { method: 'POST' }], [base, { method: 'PATCH', body: { source } }],
+    [base, { method: 'PATCH', body: { source: null } }], [base, { method: 'PATCH', body: { imageFollow: null } }]])
+})
 
 test('linking alone never enables creation, and explicit project disable overrides cached history', () => {
   assert.equal(offersBuilds(grant), false)
@@ -22,4 +40,45 @@ test('only the current installation/repository pair can be saved; never echo vie
   assert.equal(sourceBody(grant, { ...source, repositoryId: 1 }), undefined)
   assert.equal(sourceBody(grant, { ...source, branch: ' ' }), undefined)
   assert.deepEqual(grantedRepos({ ...grant, installations: [{ ...grant.installations[0], id: 2 ** 54 }] }), [])
+})
+
+// Render against isolated QueryClients; no API server, GitHub connection or worker.
+function render(component, props, entries = []) {
+  const client = new QueryClient()
+  for (const [key, data] of entries) client.setQueryData(key, data)
+  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(component, props)))
+  client.clear()
+  return html
+}
+
+test('build states stay separate from the serving deployment, and grant loss blocks retry', () => {
+  const source = { ...emptySource, linkId: '12', repositoryId: 45, repository: 'demo/api', branch: 'stable', paused: true }
+  const props = { pid: 'p', fn: { id: 'fn', source, currentDeployment: { id: 'other' } }, grant,
+    history: { data: [{ ...source, id: 'b', state: 'FAILED', trigger: 'manual', commit: 'abc123', reason: '<failed>', digest: 'sha256:fixture', deploymentId: 'd', createdAt: '2026-12-30T12:00:00Z' }] }, refresh: assert.fail, deployments: assert.fail }
+  const html = render(FunctionBuilds, props)
+  assert.match(html, /Resume and build latest/)
+  assert.match(html, /&lt;failed&gt;/)
+  assert.match(html, /sha256:fixture/)
+  assert.match(html, /View deployments/)
+  assert.doesNotMatch(html, / · serving/)
+  const revoked = render(FunctionBuilds, { ...props, grant: { ...grant, installations: [] } })
+  assert.match(revoked, /no longer in the project/)
+  assert.match(revoked, /<button[^>]*disabled[^>]*>Resume and build latest/)
+  const error = render(FunctionBuilds, { ...props, history: { ...props.history, isError: true, error: new Error('Unavailable') } })
+  assert.match(error, /Unavailable/)
+  assert.doesNotMatch(error, /Resume and build latest|sha256:fixture/)
+})
+
+test('attempts distinguish pending, partial loss and truncation, and logs render as text', () => {
+  const key = ['function-build-log', 'p', 'fn', 'b']
+  const html = render(AttemptLogs, { pid: 'p', fn: 'fn', build: 'b' }, [[key, { attempts: [
+    { archived: true, lost: true, stages: [{ phase: 'kaniko', text: '<img src=x>', truncated: true }] },
+    { archived: false, lost: false, stages: null },
+  ] }], [['function-build-log', 'other', 'fn', 'b'], { attempts: [{ archived: true, stages: [{ phase: 'push', text: 'other-project-log' }] }] }]])
+  assert.match(html, /Attempt 2/)
+  assert.match(html, /have not been archived/)
+  assert.match(html, /stage logs were lost/)
+  assert.match(html, /kaniko · truncated/)
+  assert.match(html, /&lt;img src=x&gt;/)
+  assert.doesNotMatch(html, /other-project-log/)
 })

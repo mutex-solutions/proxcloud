@@ -4,7 +4,7 @@
 
 Functions are offered only where your operator has enabled them. If the menu has no **Functions** entry, the project has no location that runs functions: ask your operator.
 
-A function runs an image that you name. The platform does not build images. Where your operator offers the **Container registry**, a function can run the images your project keeps there. A function's URL is **internal**: it answers on the platform's network, not on the public internet. Public URLs, hostnames of your own and GPUs are not offered.
+A function runs an image that you name or, where enabled, builds from a connected GitHub repository. Where your operator offers the **Container registry**, a function can run the images your project keeps there.
 
 ## Before you rely on a function
 
@@ -35,6 +35,14 @@ What your image must do:
 - Serve HTTP on the port you gave, on all interfaces (`0.0.0.0`), not only `localhost`.
 - Start quickly. A deployment that is not ready within about two minutes fails.
 - Keep no state on disk. Files are lost whenever the instance stops, and an instance has 1 GiB of disk for its own files.
+
+## Building from GitHub
+
+Connect your GitHub installation on the Functions page and select the repositories this project may use. The connection and the ability to build are enabled separately. If **New function** offers **Build from a GitHub repository**, choose a repository, branch, build context directory and Dockerfile instead of an image. To attach a source to an existing function, open **Details and deployments → Builds**.
+
+Saving the source requests the current branch head. Leave automatic builds off for a one-time build, or turn them on to deploy later branch changes. Whoever can push to that branch can then change the code that runs with the function’s secrets. Use **Build latest commit** to request the head again; it supersedes older pending builds.
+
+The **Builds** tab lists up to 20 builds. A queued build is not a running deployment. Expand **Show build logs** for archived attempts; missing or truncated logs are marked. After a verified output is available, the build shows its digest; **View deployments** shows the rollout. To restore an earlier image, roll back to a superseded deployment. A successful rollback pauses the source so the branch does not immediately undo it.
 
 ## Tags and digests
 

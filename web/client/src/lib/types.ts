@@ -634,6 +634,8 @@ export type CloudFunction = {
 }
 export type FunctionDeployment = {
   id: string
+  buildId?: string
+  commit?: string
   functionId: string
   seq: number
   image: string

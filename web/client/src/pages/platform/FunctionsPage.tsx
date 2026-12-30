@@ -33,8 +33,10 @@ import { registryHost, serverHost, timeAgo } from "@/lib/format"
 import { useLocations, useProjectId, useProjectServices, useUIMenu } from "@/lib/hooks"
 import type { CloudFunction, FunctionDeployment, FunctionLimits, ProjectService } from "@/lib/types"
 import { ImagePicker } from "@/pages/registry/ImagePicker"
-import { GitHubConnect, useBuildsGrant } from "./GitHubConnect"
+import { GitHubConnect } from "./GitHubConnect"
+import { useBuildHistory, useBuildsGrant } from "./useFunctionBuilds"
 import { BuildSourceFields } from "./BuildSourceFields"
+import { FunctionBuilds } from "./FunctionBuilds"
 import { emptySource, offersBuilds, sourceBody, type SourceChoice } from "@/lib/function-builds"
 import { ownImage, useRegistry } from "@/pages/registry/useRegistry"
 
@@ -770,6 +772,13 @@ function DetailDialog({
 }) {
   const qc = useQueryClient()
   const id = fn?.id
+  const grantQuery = useBuildsGrant(pid)
+  const grant = grantQuery.isSuccess ? grantQuery.data : undefined
+  // For a pre-capability API, probe only a real function in the current project.
+  const legacy = grant?.purpose === "builds" && grant.buildsEnabled === undefined
+  const history = useBuildHistory(pid, id, legacy || (offersBuilds(grant) && tab === "builds"), tab === "builds")
+  const builds = offersBuilds(grant, history.isSuccess && Array.isArray(history.data))
+  const currentTab = tab === "builds" && !builds ? "overview" : tab
   // The single read carries what the list does not: what an unfinished rollout is waiting for.
   const live = useQuery({
     queryKey: ["functions", pid, id],
@@ -838,10 +847,11 @@ function DetailDialog({
           <DialogDescription className="font-mono text-xs">{f?.url}</DialogDescription>
         </DialogHeader>
         {f && (
-          <Tabs value={tab} onValueChange={onTab}>
+          <Tabs value={currentTab} onValueChange={onTab}>
             <TabsList>
               <TabsTrigger value="overview">Overview</TabsTrigger>
               <TabsTrigger value="secrets">Secrets</TabsTrigger>
+              {builds && <TabsTrigger value="builds">Builds</TabsTrigger>}
               <TabsTrigger value="deployments">Deployments</TabsTrigger>
               <TabsTrigger value="logs">Logs</TabsTrigger>
             </TabsList>
@@ -869,7 +879,8 @@ function DetailDialog({
                   {f.instances} running
                   {maxFor > 1 && <span className="text-muted-foreground"> · up to {maxFor}, one for every {f.concurrency} requests in flight</span>}
                 </Field>
-                <Field label="Image"><span className="font-mono text-xs">{f.image}</span></Field>
+                <Field label="Image"><span className="font-mono text-xs">{f.image || "No image deployed yet"}</span></Field>
+                {f.source && <Field label="Build source">{f.source.repository} · {f.source.branch}{f.source.paused && " · paused"}</Field>}
                 <Field label="Followed tag">
                   {f.imageFollow ? <><span className="font-mono text-xs">{f.imageFollow.tag}</span>{f.imageFollow.paused && <span className="text-muted-foreground"> · paused</span>}</> : "—"}
                 </Field>
@@ -902,9 +913,14 @@ function DetailDialog({
                 </Button>
               </div>
             </TabsContent>
+            {builds && grant && <TabsContent value="builds">
+              <FunctionBuilds pid={pid} fn={f} grant={grant} history={history} refresh={() => {
+                changed(); void history.refetch(); void grantQuery.refetch()
+              }} deployments={() => onTab("deployments")} />
+            </TabsContent>}
             <TabsContent value="deployments" className="grid gap-2">
               {!f.source && <FollowTag key={f.image} pid={pid} f={f} onChanged={changed} />}
-              {f.source && <p className="text-sm text-muted-foreground">A successful rollback pauses the build source. Request a build from the Builds tab when you are ready to resume.</p>}
+              {f.source && <p className="text-sm text-muted-foreground">A successful rollback pauses the build source.{builds && " Request a build from the Builds tab when you are ready to resume."}</p>}
               {deployments.error ? (
                 <p className="text-sm text-destructive" role="alert">{(deployments.error as Error).message}</p>
               ) : deployments.isLoading ? (
@@ -922,6 +938,7 @@ function DetailDialog({
                         </span>
                         <span className="truncate font-mono text-xs text-muted-foreground" title={d.image}>{d.image}</span>
                         {d.imageDigest && !d.image.includes("@") && <span className="truncate font-mono text-xs text-muted-foreground" title={d.imageDigest}>ran {d.imageDigest.slice(0, 19)}…</span>}
+                        {d.buildId && <span className="break-all text-xs text-muted-foreground">Build {d.buildId}{d.commit && ` · commit ${d.commit}`}</span>}
                         <span className="text-xs text-muted-foreground">{sizeOf(d)} · port {d.port} · {timeAgo(d.createdAt)}</span>
                         {d.message && <span className="text-xs text-destructive">{d.message}</span>}
                         {d.state === "SUPERSEDED" && otherRegistry(d) && <span className="text-xs text-muted-foreground">In another registry than the stored credentials ({serverHost(f.registryAuth?.server ?? "")}): rolling back removes them. To pull this image with credentials of its own, use Deploy new version.</span>}

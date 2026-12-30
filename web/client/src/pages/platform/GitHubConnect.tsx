@@ -1,13 +1,9 @@
-import { useMutation, useQuery } from "@tanstack/react-query"
+import { useMutation } from "@tanstack/react-query"
 import { Button } from "@/components/ui/button"
 import { apiFetch } from "@/lib/api"
-import type { BuildsGrant } from "@/lib/function-builds"
+import { useBuildsGrant } from "./useFunctionBuilds"
 export type { Installation } from "@/lib/function-builds"
 
-export function useBuildsGrant(pid: string) {
-  return useQuery({ queryKey: ["github-builds", pid], enabled: !!pid, retry: false,
-    queryFn: () => apiFetch<BuildsGrant>(`/project/${encodeURIComponent(pid)}/github?purpose=builds`) })
-}
 export function GitHubConnect({ pid }: { pid: string }) {
   const base = `/project/${encodeURIComponent(pid)}/github`
   const offered = useBuildsGrant(pid)
