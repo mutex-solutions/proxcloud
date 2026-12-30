@@ -118,7 +118,11 @@ func TestOpenAPICloudCoreWireShapes(t *testing.T) {
 		valid, invalid               []string
 	}{
 		{"create returns resource data", "post", "", "200", []string{`{"data":{"id":"bucket","type":"BUCKET","data":{"name":"example"}}}`, `{"data":{"type":"VOLUME","data":{"volume":{"size":1}}}}`}, []string{`{}`, `{"data":[]}`}},
-		{"accepted create still has a row", "post", "", "202", []string{`{"data":{"id":"server","type":"SERVER","data":{"server":{"status":"BUILD"}}}}`, `{"data":{"id":"db","type":"DATABASE_CLUSTER"}}`}, []string{`{}`, `{"data":{"type":"SERVER"}}`, `{"data":{"id":"bucket","type":"BUCKET"}}`}},
+		{"accepted create still has a row", "post", "", "202", []string{
+			`{"data":{"id":"server","type":"SERVER","data":{"server":{"status":"BUILD"}}}}`,
+			`{"data":{"id":"db","type":"DATABASE_CLUSTER"}}`,
+			`{"data":{"id":"row","type":"KUBERNETES_CLUSTER","data":{"cluster":{"id":"pc-c-12345678","status":"CREATE_UNCONFIRMED"}}}}`,
+		}, []string{`{}`, `{"data":{"type":"SERVER"}}`, `{"data":{"type":"KUBERNETES_CLUSTER"}}`, `{"data":{"id":"bucket","type":"BUCKET"}}`}},
 		{"collection actions return a list", "post", "/action", "200", []string{`{"data":{"result":[]}}`, `{"data":{"result":["A warning"]}}`, `{"data":{"result":[{"id":"small"}]}}`}, []string{`{"data":["warning"]}`, `{"data":{"result":true}}`}},
 		{"resource actions return different payloads", "post", "/{resourceId}/action", "200", []string{
 			`{"data":{"result":true}}`, `{"data":{"result":"UPDATING","backupStarted":false,"credentials":{}}}`, `{"data":{"result":[{"name":"one"}]}}`,
