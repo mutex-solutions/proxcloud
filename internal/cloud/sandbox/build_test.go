@@ -8,6 +8,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
+	"github.com/mutex-solutions/proxcloud/pkg/billingapi"
 )
 
 func TestRenderDockerfile(t *testing.T) {
@@ -178,7 +182,7 @@ func TestBuildPollingWaitsForTerminalPodPhase(t *testing.T) {
 	}{
 		{"", BuildWaiting, StatusPending},
 		{"Running", BuildBuilding, StatusRunning},
-		{"Unknown", BuildBuilding, StatusRunning},
+		{"Unknown", BuildBuilding, StatusPending},
 		{"Running", BuildBuilding, StatusRunning},
 		{"Succeeded", BuildReady, StatusDeleted},
 	} {
@@ -214,6 +218,31 @@ func TestBuildPollingWaitsForTerminalPodPhase(t *testing.T) {
 		}
 		if data["status"] != step.usage || str(data["endedAt"]) != wantEnd {
 			t.Errorf("poll %d: usage status %v, endedAt %v; want %q, %q", i, data["status"], data["endedAt"], step.usage, wantEnd)
+		}
+	}
+}
+
+func TestBuildUsageWaitsForConfirmedPhase(t *testing.T) {
+	// A late poll sees a terminated container before Kubernetes reports the pod's final phase.
+	start := time.Date(2026, 11, 6, 6, 0, 0, 0, time.UTC)
+	end := start.Add(2 * time.Minute)
+	push := map[string]any{"name": "push", "state": map[string]any{"terminated": map[string]any{
+		"startedAt": start.Format(time.RFC3339), "finishedAt": end.Format(time.RFC3339), "message": "sha256:" + strings.Repeat("a", 64),
+	}}}
+	provider := billingresource.NewSandboxProvider()
+	for _, phase := range []string{"Unknown", "", "Succeeded"} {
+		pod := map[string]any{"status": map[string]any{"phase": phase, "containerStatuses": []any{push}}}
+		row := &cloud.CloudResource{ID: "b1", Data: buildData(pod)}
+		resources, err := provider.GetBillingInformation(t.Context(), billingapi.BillingContext{}, row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if phase != "Succeeded" {
+			if len(resources) != 0 || row.Data["endedAt"] != nil {
+				t.Errorf("phase %q must not advance billing or end usage: %+v", phase, row.Data)
+			}
+		} else if len(resources) != 1 || resources[0].DeletedAt == nil || !resources[0].DeletedAt.Equal(end) || row.Info == nil || row.Info.CreatedAt == nil || !row.Info.CreatedAt.Equal(start) {
+			t.Errorf("recovered build must be billable for exactly its two confirmed minutes: %+v", row)
 		}
 	}
 }

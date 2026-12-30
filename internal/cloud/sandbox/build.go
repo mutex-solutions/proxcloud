@@ -714,7 +714,11 @@ func buildData(pod map[string]any) map[string]any {
 	started := buildRunningSince(pod)
 	if started != "" {
 		d["runningSince"] = started
-		d["status"] = StatusRunning
+		// Keep the start for catch-up, but don't advance the billing watermark
+		// past a possible earlier finish while the runtime is unconfirmed.
+		if st.Pod.Phase == "Pending" || st.Pod.Phase == "Running" {
+			d["status"] = StatusRunning
+		}
 	}
 	if st.Status == BuildReady || st.Status == BuildError {
 		end := st.FinishedAt
