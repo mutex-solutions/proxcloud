@@ -2373,7 +2373,7 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		h.fail(w, httpx.BadRequest(fmt.Sprintf("Volume type %q is not available on the server's node", slug)))
 		return
 	}
-	slot, err := ps.AddVolume(ctx, proj.ID, serverExt, sizeGiB, storage, es.PVEStorageHeadroomPct())
+	slot, volID, err := ps.AddVolumeReceipt(ctx, proj.ID, serverExt, sizeGiB, storage, es.PVEStorageHeadroomPct())
 	if err != nil {
 		if errors.Is(err, pve.ErrStorageFull) {
 			h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, fmt.Sprintf("Not enough free space for a %d GB volume on the server's storage", sizeGiB)))
@@ -2385,14 +2385,14 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 	// The volid is named server-side; the volume sync provider picks the new disk
 	// up as its own VOLUME row. Reconcile it now so the FE sees it immediately.
 	h.pveSyncVolumes(ctx, es, proj)
-	created := h.pveCreatedVolume(ctx, es, proj, name, func(_ *cloud.CloudResource, vol map[string]any) bool {
-		return intAny(vol["vmid"]) == vm.VMID && strAny(vol["slot"]) == slot
+	created := h.pveCreatedVolume(ctx, es, proj, name, func(cr *cloud.CloudResource, vol map[string]any) bool {
+		return (volID == "" || cr.ExternalID == volID) && intAny(vol["vmid"]) == vm.VMID && strAny(vol["slot"]) == slot
 	})
 	if created != nil && (ps.VolumeIdentity || created.UID != "") && h.verifyVolumeUID(ctx, ps, es, proj, created) != nil {
 		omitVolumeUID(created)
 	}
 	if created == nil {
-		created = h.pveVolumeFallback(es, proj, "", map[string]any{
+		created = h.pveVolumeFallback(es, proj, volID, map[string]any{
 			"name": firstNonEmpty(name, vm.Name+"-"+slot), "size": sizeGiB, "status": "in-use",
 			"volume_type": slug, "availability_zone": vm.Node, "storage": storage, "vmid": vm.VMID, "slot": slot,
 			"attachments": []any{map[string]any{"server_id": strconv.Itoa(vm.VMID), "device": slot}},

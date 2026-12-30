@@ -4,12 +4,38 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"strconv"
 	"strings"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 )
 
 type volumeMovesKey struct{}
+
+func allocatedVolumeID(before map[string]string, slot, request string, cfg VMConfig) (string, bool) {
+	store, size, _ := strings.Cut(request, ":")
+	gb, err := strconv.Atoi(size)
+	if err != nil || gb < 1 || before[slot] != "" {
+		return "", false
+	}
+	after := diskIdentity(cfg)
+	volid := diskVol(after[slot])
+	delete(after, slot)
+	if !maps.Equal(before, after) || isCSIDisk(volid) {
+		return "", false
+	}
+	for _, existing := range before {
+		if diskVol(existing) == volid {
+			return "", false
+		}
+	}
+	for _, d := range ParseDisks(cfg) {
+		if d.Slot == slot && d.Storage == store && d.SizeGiB >= gb {
+			return d.VolID, true
+		}
+	}
+	return "", false
+}
 
 // VolumeMoves contains only rows selected by the caller. Never look up a
 // missing source by slot. Each successful hop advances this request's binding.

@@ -55,6 +55,7 @@ type holderProof struct {
 	Disk       string            `json:"disk,omitempty"`
 	Volume     *cloud.VolumeMove `json:"volume,omitempty"`
 	observed   *KeptVolume       // request-local output only; never part of durable evidence
+	allocated  *string           // exact volid observed at allocation, never persisted as a command
 }
 
 type holderSessionKey struct{}
@@ -605,6 +606,14 @@ func (s *Service) holderEffect(ctx context.Context, p holderProof, failed bool) 
 		return false, nil
 	case "config":
 		for k, v := range p.Params {
+			if p.allocated != nil && !failed {
+				volid, ok := allocatedVolumeID(p.Source.Disks, k, v, cfg)
+				if !ok {
+					return false, nil
+				}
+				*p.allocated = volid
+				continue
+			}
 			if strings.HasPrefix(k, "scsi") && strings.Contains(v, ":") && !strings.Contains(v, "vm-") {
 				store, size, _ := strings.Cut(v, ":")
 				n, _ := strconv.Atoi(size)

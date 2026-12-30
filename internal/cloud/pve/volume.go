@@ -39,6 +39,22 @@ func notFoundf(format string, a ...any) error { return &NotFoundError{Msg: fmt.S
 // keeping headroomPct % free (ErrStorageFull otherwise). Returns the new slot; the volid
 // lands in the next sync (PVE names it server-side).
 func (s *Service) AddVolume(ctx context.Context, projectID, serverExtID string, sizeGiB int, storage string, headroomPct float64) (string, error) {
+	return s.addVolume(ctx, projectID, serverExtID, sizeGiB, storage, headroomPct, nil)
+}
+
+// AddVolumeReceipt returns the volid seen in the successful allocation task's
+// own readback, not the occupant of a later inventory slot. A standalone
+// adapter with no journal cannot supply that proof and returns a blank volid.
+func (s *Service) AddVolumeReceipt(ctx context.Context, projectID, serverExtID string, sizeGiB int, storage string, headroomPct float64) (string, string, error) {
+	var volid string
+	slot, err := s.addVolume(ctx, projectID, serverExtID, sizeGiB, storage, headroomPct, &volid)
+	if err != nil {
+		return slot, "", err
+	}
+	return slot, volid, nil
+}
+
+func (s *Service) addVolume(ctx context.Context, projectID, serverExtID string, sizeGiB int, storage string, headroomPct float64, allocated *string) (string, error) {
 	if s.HolderOperations != nil {
 		var release func()
 		var err error
@@ -89,7 +105,21 @@ func (s *Service) AddVolume(ctx context.Context, projectID, serverExtID string, 
 	if slot == "" {
 		return "", conflictf("Server %s has no free disk slot", serverExtID)
 	}
-	return slot, s.holderConfig(ctx, projectID, vm, map[string]string{slot: fmt.Sprintf("%s:%d", storage, sizeGiB)})
+	params := map[string]string{slot: fmt.Sprintf("%s:%d", storage, sizeGiB)}
+	if allocated == nil || s.HolderOperations == nil {
+		return slot, s.holderConfig(ctx, projectID, vm, params)
+	}
+	p, err := s.holderProofFor(ctx, projectID, "config", vm)
+	if err != nil {
+		return "", err
+	}
+	if p.Source.Disks[slot] != "" {
+		return "", conflictf("The volume slot changed before allocation")
+	}
+	p.Params, p.allocated = params, allocated
+	return slot, s.holderTask(ctx, p, s.HolderBudgets.defaults().Config, func(q context.Context) (UPID, error) {
+		return s.C.SetVMConfig(q, vm.Node, vm.VMID, params)
+	})
 }
 
 // volumeSlot re-resolves a cached volume row's (vmid, slot) against the live VM

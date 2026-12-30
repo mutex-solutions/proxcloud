@@ -19,6 +19,19 @@ func uidProof() holderProof {
 		Volume: &cloud.VolumeMove{RowID: "row", UID: "disk", Service: "svc", Project: "p1", Source: disk, VMID: 101, UUID: "src"}}
 }
 
+func TestVolumeUIDAllocationReceipt(t *testing.T) {
+	before := map[string]string{"scsi0": "z:vm-101-disk-0,size=16G"}
+	cfg := VMConfig{"scsi0": before["scsi0"], "scsi1": "vm-data:vm-101-disk-1,size=8G"}
+	if id, ok := allocatedVolumeID(before, "scsi1", "vm-data:8", cfg); !ok || id != "vm-data:vm-101-disk-1" {
+		t.Fatal(id, ok)
+	}
+	for _, bad := range []VMConfig{{"scsi0": before["scsi0"], "scsi1": before["scsi0"]}, {"scsi1": "z:vm-101-disk-2,size=8G"}, {"scsi0": before["scsi0"], "scsi1": "z:vm-101-disk-2,size=4G"}} {
+		if id, ok := allocatedVolumeID(before, "scsi1", "z:8", bad); ok || id != "" {
+			t.Fatalf("ambiguous receipt %v", bad)
+		}
+	}
+}
+
 func TestVolumeUIDMoveProof(t *testing.T) {
 	p := uidProof()
 	src, dst := VMConfig{"smbios1": "uuid=src"}, VMConfig{"smbios1": "uuid=dst", "unused1": "z:vm-900-disk-0"}
