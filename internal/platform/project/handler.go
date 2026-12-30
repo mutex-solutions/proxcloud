@@ -43,6 +43,10 @@ import (
 )
 
 type Handler struct {
+	vaultGuard    func(context.Context, *httpx.RequestContext) error
+	vaultProvider vaultProvider // nil until verified provisioning and recovery are available
+	vaultRates    vaultRates
+
 	github        *gitHubLinks    // nil until explicitly enabled for named projects
 	buildProjects map[string]bool // additional opt-in; linking alone never polls
 	buildExecutor FunctionBuildExecutor
@@ -511,6 +515,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/project/{id}/registry/lifecycle/runs", h.registryLifecycleRuns)
 	r.Get("/project/{id}/registry/lifecycle/runs/{run}", h.registryLifecycleRuns)
 	r.Get("/project/{id}/registry/image-report", h.registryImageReport)
+	h.vaultRoutes(r)
 	r.Get("/project/{id}/sandbox-templates", h.consoleTemplateList)
 	r.Get("/project/{id}/sandbox-templates/capabilities", h.consoleTemplateCapabilities)
 	r.Post("/project/{id}/sandbox-templates/import", h.consoleTemplateImport)

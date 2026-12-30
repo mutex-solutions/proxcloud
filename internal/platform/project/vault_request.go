@@ -1,0 +1,218 @@
+package project
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
+	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+)
+
+// Fixed operation names are also the only actions recorded in audit events.
+const (
+	vaultOverview = "VAULT_OVERVIEW"
+	vaultPaths    = "VAULT_PATHS"
+	vaultVersions = "VAULT_VERSIONS"
+	vaultReveal   = "VAULT_REVEAL"
+	vaultWrite    = "VAULT_WRITE"
+	vaultRestore  = "VAULT_RESTORE"
+	vaultDelete   = "VAULT_DELETE_VERSION"
+	vaultUndo     = "VAULT_UNDELETE_VERSION"
+	vaultKeys     = "VAULT_KEYS"
+	vaultCreate   = "VAULT_CREATE_KEY"
+	vaultRotate   = "VAULT_ROTATE_KEY"
+	vaultEncrypt  = "VAULT_ENCRYPT"
+	vaultDecrypt  = "VAULT_DECRYPT"
+)
+
+func (h *Handler) vaultRoutes(r chi.Router) {
+	const base = "/project/{id}/vault"
+	r.Get(base, h.vaultRoute(vaultOverview))
+	r.Get(base+"/secrets", h.vaultRoute(vaultPaths))
+	r.Get(base+"/versions", h.vaultRoute(vaultVersions))
+	r.Post(base+"/reveal", h.vaultRoute(vaultReveal))
+	r.Put(base+"/secrets", h.vaultRoute(vaultWrite))
+	r.Post(base+"/versions/restore", h.vaultRoute(vaultRestore))
+	r.Post(base+"/versions/delete", h.vaultRoute(vaultDelete))
+	r.Post(base+"/versions/undelete", h.vaultRoute(vaultUndo))
+	r.Get(base+"/keys", h.vaultRoute(vaultKeys))
+	r.Post(base+"/keys", h.vaultRoute(vaultCreate))
+	r.Post(base+"/keys/{key}/rotate", h.vaultRoute(vaultRotate))
+	r.Post(base+"/keys/{key}/encrypt", h.vaultRoute(vaultEncrypt))
+	r.Post(base+"/keys/{key}/decrypt", h.vaultRoute(vaultDecrypt))
+}
+
+func vaultPermission(action string) string {
+	switch action {
+	case vaultOverview:
+		return rbac.ProjectCloudResourceRead
+	case vaultPaths, vaultVersions, vaultReveal, vaultKeys, vaultDecrypt:
+		return rbac.VaultRead
+	case vaultWrite, vaultRestore, vaultDelete, vaultUndo, vaultEncrypt:
+		return rbac.VaultWrite
+	case vaultCreate, vaultRotate:
+		return rbac.VaultAdmin
+	}
+	return ""
+}
+
+type vaultRequest struct {
+	action, project, service, location string
+	path, key                          string
+	version, cas                       uint64
+	fields                             map[string]string
+	plaintext                          []byte
+	ciphertext                         string
+}
+
+func (vaultRequest) String() string   { return "[redacted]" }
+func (vaultRequest) GoString() string { return "[redacted]" }
+
+var vaultSelector = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
+var vaultObjectID = regexp.MustCompile(`^[a-f0-9]{24}$`)
+
+// Decode a single object with exact, unique member names. In particular a
+// missing/null CAS is not zero and a JSON null is not an empty secret string.
+func vaultObject(data []byte, limit int) (map[string]json.RawMessage, error) {
+	d := json.NewDecoder(bytes.NewReader(data))
+	if t, err := d.Token(); err != nil || t != json.Delim('{') {
+		return nil, vault.ErrInvalid
+	}
+	obj := map[string]json.RawMessage{}
+	for d.More() {
+		t, err := d.Token()
+		k, ok := t.(string)
+		var v json.RawMessage
+		if err != nil || !ok || obj[k] != nil || len(obj) >= limit || d.Decode(&v) != nil || string(v) == "null" {
+			return nil, vault.ErrInvalid
+		}
+		obj[k] = v
+	}
+	if t, err := d.Token(); err != nil || t != json.Delim('}') || d.Decode(new(any)) != io.EOF {
+		return nil, vault.ErrInvalid
+	}
+	return obj, nil
+}
+
+func (q *vaultRequest) parse(r *http.Request) error {
+	params, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || !vaultObjectID.MatchString(q.project) || r.Header.Values("X-Service-Id") != nil {
+		return vault.ErrInvalid
+	}
+	for k := range r.Header {
+		if strings.HasPrefix(strings.ToLower(k), "x-vault-") {
+			return vault.ErrInvalid
+		}
+	}
+	for k, vs := range params {
+		if len(vs) != 1 || (k != "serviceId" && k != "location" && !(q.action == vaultVersions && k == "path")) {
+			return vault.ErrInvalid
+		}
+	}
+	q.service, q.location = params.Get("serviceId"), params.Get("location")
+	if !vaultSelector.MatchString(q.service) || !vaultSelector.MatchString(q.location) || q.service == q.location {
+		return vault.ErrInvalid
+	}
+	if r.Method == http.MethodGet {
+		if r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+			return vault.ErrInvalid
+		}
+		if q.action == vaultVersions {
+			q.path = params.Get("path")
+			if !vault.ValidPath(q.path) {
+				return vault.ErrInvalid
+			}
+		}
+		return nil
+	}
+	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || media != "application/json" || r.Header.Get("Content-Encoding") != "" {
+		return vault.ErrInvalid
+	}
+	const max = 64 << 10
+	data, err := io.ReadAll(io.LimitReader(r.Body, max+1))
+	if err != nil || len(data) > max || !utf8.Valid(data) {
+		return vault.ErrInvalid
+	}
+	obj, err := vaultObject(data, 3)
+	if err != nil {
+		return err
+	}
+	read := func(k string, dst any) bool { raw := obj[k]; delete(obj, k); return json.Unmarshal(raw, dst) == nil }
+	switch q.action {
+	case vaultWrite, vaultRestore, vaultReveal, vaultDelete, vaultUndo:
+		if !read("path", &q.path) || !vault.ValidPath(q.path) {
+			return vault.ErrInvalid
+		}
+		if q.action != vaultWrite && (!read("version", &q.version) || q.version == 0) {
+			return vault.ErrInvalid
+		}
+		if q.action == vaultRestore || q.action == vaultWrite {
+			if !read("cas", &q.cas) || q.cas == ^uint64(0) || (q.action == vaultRestore && q.cas <= q.version) {
+				return vault.ErrInvalid
+			}
+		}
+		if q.action == vaultWrite {
+			values, err := vaultObject(obj["fields"], 64)
+			delete(obj, "fields")
+			if err != nil {
+				return err
+			}
+			q.fields = make(map[string]string, len(values))
+			for k, v := range values {
+				var s string
+				if json.Unmarshal(v, &s) != nil {
+					return vault.ErrInvalid
+				}
+				q.fields[k] = s
+			}
+			if !vault.ValidFields(q.fields) {
+				return vault.ErrInvalid
+			}
+		}
+	case vaultCreate:
+		if !read("name", &q.key) || !vault.ValidKey(q.key) {
+			return vault.ErrInvalid
+		}
+	case vaultRotate, vaultEncrypt, vaultDecrypt:
+		q.key = chi.URLParam(r, "key")
+		if !vault.ValidKey(q.key) {
+			return vault.ErrInvalid
+		}
+		switch q.action {
+		case vaultRotate:
+			if !read("expectedVersion", &q.version) || q.version == 0 {
+				return vault.ErrInvalid
+			}
+		case vaultEncrypt:
+			var s string
+			if !read("plaintext", &s) {
+				return vault.ErrInvalid
+			}
+			q.plaintext, err = base64.StdEncoding.Strict().DecodeString(s)
+			if err != nil || len(q.plaintext) == 0 || len(q.plaintext) > 32<<10 || strings.ContainsAny(s, "\r\n") {
+				return vault.ErrInvalid
+			}
+		case vaultDecrypt:
+			if !read("ciphertext", &q.ciphertext) || !vault.ValidCiphertext(q.ciphertext) {
+				return vault.ErrInvalid
+			}
+		}
+	default:
+		return vault.ErrInvalid
+	}
+	if len(obj) != 0 {
+		return vault.ErrInvalid
+	}
+	return nil
+}

@@ -63,6 +63,8 @@
    }
   },
   "parameters": {
+   "VaultLocation": {"name": "location", "required": true, "schema": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,128}$"}, "in": "query"},
+   "VaultServiceId": {"name": "serviceId", "required": true, "schema": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,128}$"}, "in": "query"},
    "OffsetListLimit": {
     "name": "limit",
     "in": "query",
@@ -72,6 +74,12 @@
    "OffsetListOffset": {"name": "offset", "in": "query", "description": "Number of rows to skip.", "schema": {"type": "integer", "minimum": 0, "default": 0}}
   },
   "schemas": {
+   "VaultPath": {"type": "string", "maxLength": 256, "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7}$"},
+   "VaultFields": {"type": "object", "minProperties": 1, "maxProperties": 64, "propertyNames": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}, "additionalProperties": {"type": "string"}, "description": "String values only. Maximum encoded map size 32 KiB."},
+   "VaultVersion": {"type": "object", "required": ["version"], "properties": {"version": {"type": "integer", "minimum": 1}}, "additionalProperties": false},
+   "VaultKey": {"type": "object", "required": ["name", "latestVersion", "minDecryptionVersion"], "properties": {"name": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}, "latestVersion": {"type": "integer", "minimum": 1}, "minDecryptionVersion": {"type": "integer", "minimum": 1}}, "additionalProperties": false},
+   "VaultHistory": {"type": "object", "required": ["currentVersion", "versions"], "properties": {"currentVersion": {"type": "integer", "minimum": 1}, "versions": {"type": "array", "items": {"type": "object", "required": ["version", "deleted", "destroyed"], "properties": {"version": {"type": "integer", "minimum": 1}, "deleted": {"type": "boolean"}, "destroyed": {"type": "boolean"}}, "additionalProperties": false}}}, "additionalProperties": false},
+   "VaultSummary": {"type": "object", "required": ["state", "serviceId", "location", "secretCount", "keyCount", "secretLimit", "keyLimit", "canRead", "canWrite", "canAdmin"], "properties": {"state": {"type": "string", "enum": ["disabled", "ready"]}, "serviceId": {"type": "string"}, "location": {"type": "string"}, "secretCount": {"type": "integer", "minimum": 0}, "keyCount": {"type": "integer", "minimum": 0}, "secretLimit": {"type": "integer", "minimum": 0}, "keyLimit": {"type": "integer", "minimum": 0}, "canRead": {"type": "boolean"}, "canWrite": {"type": "boolean"}, "canAdmin": {"type": "boolean"}}, "additionalProperties": false},
    "RunnerPoolConfig": {
     "type": "object", "additionalProperties": false,
     "required": ["name", "organization", "serviceId", "flavorId", "max"],
@@ -8250,6 +8258,141 @@
      "401": {"$ref": "#/components/responses/Unauthorized"},
      "default": {"$ref": "#/components/responses/Error"}
     }
+   }
+  },
+  "/api/v1/project/{id}/vault": {
+   "get": {
+    "operationId": "getProjectVault",
+    "tags": ["project"],
+    "summary": "Read Vault status without item names",
+    "description": "Managed Vault is disabled by default. Interactive customer session only. Requires project:cloud_resource:read. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultSummary"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/project/{id}/vault/secrets": {
+   "get": {
+    "operationId": "getProjectVaultSecrets",
+    "tags": ["project"],
+    "summary": "List committed KV paths",
+    "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:read. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["paths"], "properties": {"paths": {"type": "array", "items": {"$ref": "#/components/schemas/VaultPath"}}}, "additionalProperties": false}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+   },
+   "put": {
+    "operationId": "putProjectVaultSecrets",
+    "tags": ["project"],
+    "summary": "Write KV with CAS (zero to create)",
+    "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:write. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["path", "cas", "fields"], "properties": {"path": {"$ref": "#/components/schemas/VaultPath"}, "cas": {"type": "integer", "minimum": 0}, "fields": {"$ref": "#/components/schemas/VaultFields"}}, "additionalProperties": false}}}},
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultVersion"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/project/{id}/vault/versions": {
+   "get": {
+    "operationId": "getProjectVaultVersions",
+    "tags": ["project"],
+    "summary": "Inspect retained KV versions",
+    "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:read. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}, {"name": "path", "in": "query", "required": true, "schema": {"$ref": "#/components/schemas/VaultPath"}}],
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultHistory"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/project/{id}/vault/reveal": {
+   "post": {
+    "operationId": "postProjectVaultReveal",
+    "tags": ["project"],
+    "summary": "Reveal one live KV version",
+    "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:read. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["path", "version"], "properties": {"path": {"$ref": "#/components/schemas/VaultPath"}, "version": {"type": "integer", "minimum": 1}}, "additionalProperties": false}}}},
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["version", "fields"], "properties": {"version": {"type": "integer", "minimum": 1}, "fields": {"$ref": "#/components/schemas/VaultFields"}}, "additionalProperties": false}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/project/{id}/vault/versions/delete": {
+   "post": {
+    "operationId": "postProjectVaultVersionsDelete",
+    "tags": ["project"],
+    "summary": "Soft-delete one KV version",
+    "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:write. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["path", "version"], "properties": {"path": {"$ref": "#/components/schemas/VaultPath"}, "version": {"type": "integer", "minimum": 1}}, "additionalProperties": false}}}},
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultVersion"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/project/{id}/vault/versions/undelete": {
+   "post": {
+    "operationId": "postProjectVaultVersionsUndelete",
+    "tags": ["project"],
+    "summary": "Undelete one KV version",
+    "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:write. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["path", "version"], "properties": {"path": {"$ref": "#/components/schemas/VaultPath"}, "version": {"type": "integer", "minimum": 1}}, "additionalProperties": false}}}},
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultVersion"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/project/{id}/vault/versions/restore": {
+   "post": {
+    "operationId": "postProjectVaultVersionsRestore",
+    "tags": ["project"],
+    "summary": "Copy a live older version with current CAS",
+    "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:read and vault:write. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["path", "version", "cas"], "properties": {"path": {"$ref": "#/components/schemas/VaultPath"}, "version": {"type": "integer", "minimum": 1}, "cas": {"type": "integer", "minimum": 1}}, "additionalProperties": false}}}},
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultVersion"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/project/{id}/vault/keys": {
+   "get": {
+    "operationId": "getProjectVaultKeys",
+    "tags": ["project"],
+    "summary": "List non-exportable Transit key metadata",
+    "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:read. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["keys"], "properties": {"keys": {"type": "array", "items": {"$ref": "#/components/schemas/VaultKey"}}}, "additionalProperties": false}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+   },
+   "post": {
+    "operationId": "postProjectVaultKeys",
+    "tags": ["project"],
+    "summary": "Create an AES-256-GCM96 Transit key",
+    "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:admin. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}}, "additionalProperties": false}}}},
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultKey"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/project/{id}/vault/keys/{key}/rotate": {
+   "post": {
+    "operationId": "postProjectVaultKeysKeyRotate",
+    "tags": ["project"],
+    "summary": "Rotate an existing Transit key",
+    "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:admin. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}, {"name": "key", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["expectedVersion"], "properties": {"expectedVersion": {"type": "integer", "minimum": 1}}, "additionalProperties": false}}}},
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultKey"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/project/{id}/vault/keys/{key}/encrypt": {
+   "post": {
+    "operationId": "postProjectVaultKeysKeyEncrypt",
+    "tags": ["project"],
+    "summary": "Encrypt with an existing Transit key",
+    "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:write. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}, {"name": "key", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["plaintext"], "properties": {"plaintext": {"type": "string", "contentEncoding": "base64", "minLength": 4, "maxLength": 43692, "description": "At most 32768 decoded bytes"}}, "additionalProperties": false}}}},
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["ciphertext"], "properties": {"ciphertext": {"type": "string", "minLength": 1, "maxLength": 49152, "pattern": "^[!-~]+$"}}, "additionalProperties": false}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/project/{id}/vault/keys/{key}/decrypt": {
+   "post": {
+    "operationId": "postProjectVaultKeysKeyDecrypt",
+    "tags": ["project"],
+    "summary": "Decrypt with an existing Transit key",
+    "description": "Managed Vault is disabled by default. Interactive customer session only. Requires vault:read. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}, {"name": "key", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["ciphertext"], "properties": {"ciphertext": {"type": "string", "minLength": 1, "maxLength": 49152, "pattern": "^[!-~]+$"}}, "additionalProperties": false}}}},
+    "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "object", "required": ["plaintext"], "properties": {"plaintext": {"type": "string", "contentEncoding": "base64", "minLength": 4, "maxLength": 43692, "description": "At most 32768 decoded bytes"}}, "additionalProperties": false}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
   "/api/v1/project/{projectId}/service": {

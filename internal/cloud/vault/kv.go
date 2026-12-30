@@ -26,7 +26,8 @@ func ValidPath(path string) bool {
 	return true
 }
 
-func validFields(fields map[string]string) bool {
+// ValidFields lets the portal reject invalid input before reserving a slot.
+func ValidFields(fields map[string]string) bool {
 	if len(fields) == 0 || len(fields) > 64 {
 		return false
 	}
@@ -45,7 +46,7 @@ func validFields(fields map[string]string) bool {
 // Write always sends CAS, including zero for creation. A timeout is ambiguous:
 // callers must settle the version before another attempt.
 func (n Namespace) Write(ctx context.Context, token, path string, cas uint64, fields map[string]string) (uint64, error) {
-	if !ValidPath(path) || cas == ^uint64(0) || !validFields(fields) {
+	if !ValidPath(path) || cas == ^uint64(0) || !ValidFields(fields) {
 		return 0, ErrInvalid
 	}
 	body := struct {
@@ -103,7 +104,7 @@ func (n Namespace) Read(ctx context.Context, token, path string, version uint64)
 		}
 		fields[name] = *value
 	}
-	if !validFields(fields) {
+	if !ValidFields(fields) {
 		return Secret{}, ErrUnavailable
 	}
 	return Secret{Version: current, fields: fields}, nil

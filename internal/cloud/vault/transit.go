@@ -12,6 +12,9 @@ const (
 	maxCiphertext = 48 << 10
 )
 
+// ValidKey accepts one Transit key name, never a path or policy expression.
+func ValidKey(name string) bool { return segment.MatchString(name) }
+
 // Key is public metadata only. The package has no export, backup, deletion
 // or arbitrary key-configuration operation.
 type Key struct {
@@ -114,7 +117,7 @@ func (p Plaintext) Reveal() []byte   { return p.value }
 func (p Plaintext) String() string   { return "[redacted]" }
 func (p Plaintext) GoString() string { return p.String() }
 
-func validCiphertext(s string) bool {
+func ValidCiphertext(s string) bool {
 	return len(s) > 0 && len(s) <= maxCiphertext && strings.IndexFunc(s, func(r rune) bool { return r < '!' || r > '~' }) == -1
 }
 
@@ -128,14 +131,14 @@ func (n Namespace) Encrypt(ctx context.Context, token, name string, plaintext []
 	if err := n.client.call(ctx, http.MethodPost, "transit/encrypt/"+name, n.path, token, map[string][]byte{"plaintext": plaintext}, &result); err != nil {
 		return Ciphertext{}, err
 	}
-	if !validCiphertext(result.Data.Ciphertext) {
+	if !ValidCiphertext(result.Data.Ciphertext) {
 		return Ciphertext{}, ErrUnavailable
 	}
 	return Ciphertext{result.Data.Ciphertext}, nil
 }
 
 func (n Namespace) Decrypt(ctx context.Context, token, name, ciphertext string) (Plaintext, error) {
-	if !segment.MatchString(name) || !validCiphertext(ciphertext) {
+	if !ValidKey(name) || !ValidCiphertext(ciphertext) {
 		return Plaintext{}, ErrInvalid
 	}
 	var result struct{ Data struct{ Plaintext []byte } }

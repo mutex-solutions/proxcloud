@@ -138,11 +138,14 @@ class VaultChart(unittest.TestCase):
 
     def test_private_route_shapes(self):
         allowed = dict(re.findall(r"acl (\w+) url_reg (.+)", self.cfg))
-        self.assertEqual(set(allowed), {"namespaces", "engine", "kv", "kv_history", "key", "rotate", "operation"})
+        self.assertEqual(set(allowed), {"namespaces", "engine", "kv", "kv_history", "kv_metadata", "kv_visibility", "key", "rotate", "operation"})
+        self.assertIn("if child_scope child_name kv_metadata { method GET }", self.cfg)
+        self.assertIn("if child_scope child_name kv_visibility { method POST }", self.cfg)
         for uri in ("/ui/", "/v1/sys/init", "/v1/secret/data/../other", "/v1/secret/data/x%2Fy",
                     "/v1/secret/data/a?version=1&version=2", "/v1/transit/keys/demo/config", "/v1/transit/export/x"):
             self.assertFalse(any(re.fullmatch(pattern, uri) for pattern in allowed.values()))
         for uri in ("/v1/secret/data/shop/db?version=5", "/v1/sys/mounts/secret", "/v1/transit/encrypt/demo",
+                    "/v1/secret/metadata/shop/db", "/v1/secret/delete/shop/db", "/v1/secret/undelete/shop/db",
                     "/v1/sys/namespaces/p-" + "a" * 24 + "-" + "b" * 24):
             self.assertEqual(sum(bool(re.fullmatch(pattern, uri)) for pattern in allowed.values()), 1)
 

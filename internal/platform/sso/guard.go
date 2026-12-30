@@ -49,6 +49,9 @@ func (s *Service) readSnapshot(ctx context.Context, allowStale bool) (*snapshot,
 	if s.snap.cur != nil && time.Since(s.snap.load) < snapshotTTL {
 		return s.snap.cur, nil
 	}
+	if s.repo == nil {
+		return nil, httpx.NewError(503, 503, RefusedUnavailable)
+	}
 	providers, err := s.repo.AllProviders(ctx)
 	var domains []Domain
 	if err == nil {
@@ -137,7 +140,9 @@ func (s *Service) guard(ctx context.Context, rc *httpx.RequestContext, allowStal
 		}
 		state, err := s.realmProvider(ctx, rc.IdP)
 		if err != nil {
-			s.log.Warn("sso: reading the realm's identity provider", "alias", rc.IdP, "err", err)
+			if allowStale {
+				s.log.Warn("sso: reading the realm's identity provider", "alias", rc.IdP, "err", err)
+			}
 			return RefusedUnavailable
 		}
 		if state == realmOff {

@@ -11,7 +11,7 @@ Status legend: [README.md](README.md). Everything on this page is **Implemented*
 ## Managed Vault: private client (dormant)
 
 `internal/cloud/vault` implements a subset of the OpenBao HTTP API. There is
-no installed service, tenant route or default network traffic.
+no installed service, live binding resolver or default network traffic.
 
 | Boundary | Invariant |
 | --- | --- |
@@ -28,7 +28,32 @@ Neither `*` nor `project:*` expands to it, including in delegation checks.
 scope and refuses expired rules on a failed refresh. It does not accept PATs,
 project tokens, service accounts or operator clients.
 
-The caller still owns authorization, audit, lifecycle and reservation of quota.
+`internal/platform/project/vault*.go` registers fixed project operations, not
+a proxy. It accepts one attached service and one attached Proxmox location.
+Both must match the project's region and the managed installation. A disabled
+attachment can show a disabled overview, never a secret. No provider document
+can enable operations: the private resolver is unset. A future resolver must
+independently prove custody, backup, unrolled recovery history, audit health,
+current generation and local storage headroom. Generic project teardown stops
+on a Vault attachment or a remaining Vault resource, not a namespace delete.
+
+The API rechecks visibility, rights, suspension and attachments under the
+`vault:<project>:<service>` advisory lock. A separate 20 requests/second bucket
+applies per project and service **per replica**. The `vault_inventory` document
+must already match the namespace ID and generated path. It contains names and
+opaque IDs, not fields or plaintext. New names reserve slots before dispatch;
+pending names still count against limits and require metadata reconciliation
+after an uncertain write. Updates require CAS, restore requires both read and
+write, and soft deletion does not release a slot. Rotation takes the same lock
+and is limited to once an hour and 100 key versions, with no silent trim.
+
+`vaultAudit` writes intent synchronously before namespace verification and
+outcome before releasing a response. Audit failure withholds values but cannot
+undo an upstream write. Logs use a fixed label and status only. The private
+edge permits read-only KV metadata and one-version delete/undelete operations
+through the typed client. No permanent purge, session issuance, native router,
+reconciliation job, enable or removal path is installed by this slice.
+
 Loopback mTLS fixtures exercise the contract, not a deployed OpenBao version.
 
 The [private one-voter chart](../../../deploy/charts/proxcloud-vault/README.md)

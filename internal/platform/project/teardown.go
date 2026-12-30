@@ -86,6 +86,9 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	if h.svc.repo.metalBlockingLease != nil && p.Status != StatusDeleteInProgress {
 		return fmt.Errorf("project teardown needs a committed delete-in-progress status")
 	}
+	if err := checkNoVaultAttachment(p); err != nil {
+		return err
+	}
 	if err := h.svc.repo.checkNoMetalLease(ctx, projectID); err != nil {
 		return err
 	}
@@ -121,6 +124,11 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	resources, err := h.cloud.FindAllByProjectID(ctx, projectID)
 	if err != nil {
 		return err
+	}
+	// Even a detached or partially provisioned namespace must not be silently
+	// archived by the generic sweep. No destructive adapter exists yet.
+	if slices.ContainsFunc(resources, func(row cloud.CloudResource) bool { return row.Type == cloud.TypeVault }) {
+		return errVaultAttached
 	}
 	// Rows of functions that could not be removed are none of the legs' below: no leg can delete a function, the
 	// sweep would wait on them between its passes, and one archived there would hide instances that still run.

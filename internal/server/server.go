@@ -40,7 +40,12 @@ import (
 var tokenPaths = regexp.MustCompile(`(/(?:nocloud|download|console|(?:project|organization)-invites(?:/accept|/decline)?)/)[^/]+|pct_[^/]+`)
 
 // redactPath is the path as the access log may show it.
-func redactPath(p string) string { return tokenPaths.ReplaceAllString(p, "${1}REDACTED") }
+func redactPath(p string) string {
+	if strings.Contains(p, "/vault/") || strings.HasSuffix(p, "/vault") {
+		return "/vault"
+	}
+	return tokenPaths.ReplaceAllString(p, "${1}REDACTED")
+}
 
 // requestLogger emits one structured access-log line per request (method, path, status, latency,
 // response bytes, request id) so the app's own traffic is visible in the logs — otherwise only
@@ -51,9 +56,16 @@ func requestLogger(log *slog.Logger) func(http.Handler) http.Handler {
 			ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 			start := time.Now()
 			defer func() {
+				path := redactPath(r.URL.Path)
+				if path == "/vault" {
+					// Request IDs may come from the caller. Do not log them or
+					// reveal value lengths through the access log.
+					log.Info("request", "path", path, "status", ww.Status())
+					return
+				}
 				log.Info("request",
 					"method", r.Method,
-					"path", redactPath(r.URL.Path),
+					"path", path,
 					"status", ww.Status(),
 					"bytes", ww.BytesWritten(),
 					"ms", time.Since(start).Milliseconds(),

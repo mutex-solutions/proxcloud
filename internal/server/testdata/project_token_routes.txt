@@ -554,6 +554,17 @@
 /api/v1/project/{id}/service-accounts/{accountId}/registry/tokens/{tokenId} DELETE
 /api/v1/project/{id}/service-accounts/{accountId}/sandbox-api-keys GET POST
 /api/v1/project/{id}/service-accounts/{accountId}/sandbox-api-keys/{keyId} DELETE
+/api/v1/project/{id}/vault GET
+/api/v1/project/{id}/vault/keys GET POST
+/api/v1/project/{id}/vault/keys/{key}/decrypt POST
+/api/v1/project/{id}/vault/keys/{key}/encrypt POST
+/api/v1/project/{id}/vault/keys/{key}/rotate POST
+/api/v1/project/{id}/vault/reveal POST
+/api/v1/project/{id}/vault/secrets GET PUT
+/api/v1/project/{id}/vault/versions GET
+/api/v1/project/{id}/vault/versions/delete POST
+/api/v1/project/{id}/vault/versions/restore POST
+/api/v1/project/{id}/vault/versions/undelete POST
 /api/v1/project/{projectId}/service GET=list_project_services
 /api/v1/project/{projectId}/service/{serviceType} GET
 /api/v1/project/{projectId}/service/{serviceType}/location GET

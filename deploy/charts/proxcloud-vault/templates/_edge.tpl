@@ -51,6 +51,8 @@ frontend private
   acl engine url_reg ^/v1/(sys/mounts/(secret|transit)|secret/config|transit/config/keys)$
   acl kv url_reg ^/v1/secret/data/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7}$
   acl kv_history url_reg ^/v1/secret/data/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7}[?]version=[1-9][0-9]{0,19}$
+  acl kv_metadata url_reg ^/v1/secret/metadata/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7}$
+  acl kv_visibility url_reg ^/v1/secret/(delete|undelete)/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7}$
   acl key url_reg ^/v1/transit/keys/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$
   acl rotate url_reg ^/v1/transit/keys/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}/rotate$
   acl operation url_reg ^/v1/transit/(encrypt|decrypt)/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$
@@ -61,6 +63,8 @@ frontend private
   http-request set-var(txn.route) str(engine) if child_scope child_name engine { method GET POST }
   http-request set-var(txn.route) str(kv) if child_scope child_name kv { method GET POST }
   http-request set-var(txn.route) str(history) if child_scope child_name kv_history { method GET }
+  http-request set-var(txn.route) str(metadata) if child_scope child_name kv_metadata { method GET }
+  http-request set-var(txn.route) str(visibility) if child_scope child_name kv_visibility { method POST }
   http-request set-var(txn.route) str(key) if child_scope child_name key { method GET POST }
   http-request set-var(txn.route) str(rotate) if child_scope child_name rotate { method POST }
   http-request set-var(txn.route) str(transit) if child_scope child_name operation { method POST }

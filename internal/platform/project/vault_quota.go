@@ -1,0 +1,159 @@
+package project
+
+import (
+	"context"
+	"maps"
+	"slices"
+	"sync"
+	"time"
+
+	"golang.org/x/time/rate"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+)
+
+// One budget per service/project per portal replica, not per user, key,
+// namespace generation, or operation. Do not allocate for unverified IDs.
+type vaultRates struct {
+	mu      sync.Mutex
+	buckets map[string]*rate.Limiter
+	swept   time.Time
+}
+
+func (v *vaultRates) allow(id string, now time.Time) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.buckets == nil {
+		v.buckets = map[string]*rate.Limiter{}
+	}
+	if now.Sub(v.swept) >= time.Minute {
+		maps.DeleteFunc(v.buckets, func(_ string, b *rate.Limiter) bool { return b.TokensAt(now) >= float64(b.Burst()) })
+		v.swept = now
+	}
+	if v.buckets[id] == nil {
+		v.buckets[id] = rate.NewLimiter(20, 20)
+	}
+	return v.buckets[id].AllowN(now, 1)
+}
+
+// The provisioning/reconciliation owner must seed a complete, generation-bound
+// inventory. No row is NOT an empty vault. Only metadata goes into PostgreSQL.
+type vaultLedger struct {
+	Binding vault.Binding        `json:"binding"`
+	Secrets map[string]vaultSlot `json:"secrets"`
+	Keys    map[string]vaultSlot `json:"keys"`
+}
+
+type vaultSlot struct {
+	ID        string    `json:"id"`
+	Pending   bool      `json:"pending"`
+	RotatedAt time.Time `json:"rotatedAt,omitempty"`
+}
+
+func (l vaultLedger) valid(b vault.Binding) bool {
+	if l.Binding != b || l.Secrets == nil || l.Keys == nil || len(l.Secrets) > 100 || len(l.Keys) > 10 {
+		return false
+	}
+	ids := map[string]bool{}
+	for _, group := range []struct {
+		items map[string]vaultSlot
+		valid func(string) bool
+	}{{l.Secrets, vault.ValidPath}, {l.Keys, vault.ValidKey}} {
+		for name, s := range group.items {
+			if !group.valid(name) || !vaultObjectID.MatchString(s.ID) || ids[s.ID] {
+				return false
+			}
+			ids[s.ID] = true
+		}
+	}
+	return true
+}
+
+func vaultNames(slots map[string]vaultSlot) []string {
+	names := make([]string, 0, len(slots))
+	for name, s := range slots {
+		if !s.Pending {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+type vaultQuota struct {
+	vaultLedger
+	secretLimit, keyLimit int
+	growth                bool
+	save                  func(context.Context, vaultLedger) error
+}
+
+func loadVaultQuota(ctx context.Context, db *pgdoc.DB, id string, site vaultSite) (*vaultQuota, error) {
+	store := db.C("vault_inventory")
+	var l vaultLedger
+	ok, err := store.Get(ctx, id, &l)
+	if err != nil || !ok || !l.valid(site.binding) || site.secretLimit < 1 || site.secretLimit > 100 || site.keyLimit < 1 || site.keyLimit > 10 {
+		return nil, vault.ErrUnavailable
+	}
+	return &vaultQuota{l, site.secretLimit, site.keyLimit, site.growth, func(ctx context.Context, l vaultLedger) error {
+		if updated, err := store.Replace(ctx, id, l); err != nil || !updated {
+			return vault.ErrUnavailable
+		}
+		return nil
+	}}, nil
+}
+
+// Called only under the service/project session lock. Reserve before the first
+// mutation. A failed dispatch or lost result leaves a durable pending slot:
+// no retry, reallocation or charge until independent metadata reconciliation.
+func (l *vaultQuota) admit(ctx context.Context, q vaultRequest, now time.Time) (vaultSlot, error) {
+	if q.path == "" && q.key == "" {
+		return vaultSlot{}, nil
+	}
+	slots, name, limit := l.Secrets, q.path, l.secretLimit
+	if q.key != "" {
+		slots, name, limit = l.Keys, q.key, l.keyLimit
+	}
+	slot, exists := slots[name]
+	if slot.Pending {
+		return slot, vault.ErrConflict
+	}
+	create := q.action == vaultCreate || (q.action == vaultWrite && q.cas == 0)
+	if !exists && !create {
+		return slot, vault.ErrNotFound
+	}
+	if (create || q.action == vaultWrite || q.action == vaultRestore || q.action == vaultRotate) && !l.growth {
+		return slot, vault.ErrUnavailable
+	}
+	switch {
+	case create:
+		if exists || len(slots) >= limit {
+			return slot, vault.ErrConflict
+		}
+		slot = vaultSlot{ID: pgdoc.NewID(), Pending: true}
+	case q.action == vaultRotate:
+		// Keep at most 100 versions. There is no implicit trim or retry.
+		if q.version >= 100 || (!slot.RotatedAt.IsZero() && now.Sub(slot.RotatedAt) < time.Hour) {
+			return slot, vault.ErrConflict
+		}
+		slot.Pending = true
+		slot.RotatedAt = now
+	default:
+		return slot, nil
+	}
+	slots[name] = slot
+	return slot, l.save(ctx, l.vaultLedger)
+}
+
+func (l *vaultQuota) complete(ctx context.Context, q vaultRequest, slot vaultSlot) error {
+	if !slot.Pending {
+		return nil
+	}
+	slot.Pending = false
+	if q.key != "" {
+		l.Keys[q.key] = slot
+	} else {
+		l.Secrets[q.path] = slot
+	}
+	return l.save(ctx, l.vaultLedger)
+}

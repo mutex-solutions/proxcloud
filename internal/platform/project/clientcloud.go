@@ -208,6 +208,11 @@ func (h *Handler) projectServices(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		dto := externalServiceDto(es)
+		if es.Provider() == "vault" && es.OwningInstallation() != "" && p.ServiceProvider(id) == "vault" {
+			if at, err := h.esSvc.LocationOf(r.Context(), es); err == nil && at != "" && p.ServiceProvider(at) == "proxmox" {
+				dto["location"] = at // discovery only; never evidence of an active binding
+			}
+		}
 		if h.fnBillingExternal { // functions are offered nowhere (functionsOffered): the menu entry hides with the routes
 			delete(dto, "functions")
 		}
@@ -718,6 +723,11 @@ func serverIPv4s(server map[string]any) []string {
 // externalServiceDto maps an ExternalService to the client ExternalServiceDto shape (secret-free):
 // the cloud config the provisioning UI needs (regions/services), id/name/type/status.
 func externalServiceDto(es *externalservice.ExternalService) map[string]any {
+	if es.Provider() == "vault" {
+		// Never project provider configuration or private endpoints, including
+		// the free-form regions/services maps, onto the customer surface.
+		return map[string]any{"id": es.ID, "name": es.Name, "type": es.Type, "status": es.Status, "provider": "vault"}
+	}
 	cfg := es.Config
 	get := func(k string) any { return cfg[k] }
 	dto := map[string]any{

@@ -66,6 +66,19 @@ func TestRequestLoggerHidesMisplacedProjectBearer(t *testing.T) {
 	}
 }
 
+func TestVaultRouteLogLabel(t *testing.T) {
+	var log bytes.Buffer
+	h := requestLogger(slog.New(slog.NewJSONHandler(&log, nil)))(http.NotFoundHandler())
+	for _, suffix := range []string{"", "/keys/private-label/encrypt", "/unmatched/private-label", "/versions?path=private-label"} {
+		r := httptest.NewRequest("POST", "/api/v1/project/private-id/vault"+suffix, strings.NewReader("private-body"))
+		r.Header.Set("Authorization", "Bearer private-header")
+		h.ServeHTTP(httptest.NewRecorder(), r)
+	}
+	if strings.Contains(log.String(), "private-") || strings.Contains(log.String(), "reqid") || strings.Contains(log.String(), "bytes") || strings.Count(log.String(), `"path":"/vault"`) != 4 {
+		t.Error("Vault access logs must use a fixed route label")
+	}
+}
+
 func TestAccessLogRedactsPathTokens(t *testing.T) {
 	for in, want := range map[string]string{
 		"/api/v1/nocloud/abc123/user-data":            "/api/v1/nocloud/REDACTED/user-data",

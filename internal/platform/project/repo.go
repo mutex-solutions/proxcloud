@@ -117,11 +117,14 @@ func (r *Repo) ChangeBillingProfile(ctx context.Context, p *Project, expect stri
 
 // saveIfStatus writes set and the status fields of p where the stored project matches filter and has status expect.
 func (r *Repo) saveIfStatus(ctx context.Context, p *Project, filter pgdoc.M, expect string, set pgdoc.M) (bool, error) {
-	if r.metalBlockingLease != nil && p.Deleting() {
+	if p.Deleting() {
 		var ok bool
 		err := r.col.DB().WithTx(ctx, func(ctx context.Context) error {
 			stored, err := r.findForUpdate(ctx, p.ID)
 			if err != nil || stored == nil || stored.Status != expect {
+				return err
+			}
+			if err := checkNoVaultAttachment(stored); err != nil {
 				return err
 			}
 			if err := r.checkNoMetalLease(ctx, p.ID); err != nil {
@@ -418,10 +421,11 @@ func (r *Repo) Delete(ctx context.Context, id string) error {
 		}
 	}
 	return db.WithTx(ctx, func(ctx context.Context) error {
-		var p struct {
-			OrganizationID string `json:"organizationId"`
-		}
+		var p Project
 		if _, err := r.col.GetForUpdate(ctx, id, &p); err != nil {
+			return err
+		}
+		if err := checkNoVaultAttachment(&p); err != nil {
 			return err
 		}
 		if err := r.checkNoMetalLease(ctx, id); err != nil {

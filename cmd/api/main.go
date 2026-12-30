@@ -795,6 +795,7 @@ func run() error {
 		ssoH = sso.NewHandler(ssoSvc, orgPolicy, users, cfg.Auth.Main.IssuerURI, adminH.Require)
 		authn.SetGuard(ssoSvc.Guard)
 		projectH.SetTokenGuard(ssoSvc.GuardToken)
+		projectH.SetVaultGuard(ssoSvc, cfg.Auth.Main.ClientID) // policy only; no live binding source
 		inviteH.SetSSORule(ssoSvc.OutsideRequiredSSO)
 		acct.SetProvisioner(ssoSvc)
 		orgH.SetMemberRemovedHook(ssoSvc.OnMemberRemoved)

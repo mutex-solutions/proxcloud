@@ -30,4 +30,8 @@ func TestVaultSessionProvenance(t *testing.T) {
 			t.Fatal("unproven source accepted")
 		}
 	}
+	s.snap.load = time.Now().Add(-2 * time.Minute)
+	if s.GuardVault(t.Context(), &base, client) != RefusedUnavailable {
+		t.Fatal("stale snapshot used when rule source is unavailable")
+	}
 }
