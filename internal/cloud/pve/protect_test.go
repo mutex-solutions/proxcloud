@@ -345,6 +345,25 @@ func TestProtectableDisksModes(t *testing.T) {
 	}
 }
 
+func TestProtectableDisksRejectsLocalLegacySeedOnDottedStore(t *testing.T) {
+	_, client := fakePVE(t, fakeRoutes{
+		"GET /api2/json/storage":           say(`{"data":[{"storage":"rbd","type":"rbd","shared":1,"content":"images"},{"storage":"nas.iso","type":"dir","shared":0,"content":"iso"}]}`),
+		"GET /api2/json/cluster/resources": say(`{"data":[]}`),
+	})
+	svc := &Service{C: client}
+	vm := &ClusterResource{VMID: 7, Node: "a"}
+	cfg := VMConfig{"scsi0": "rbd:vm-7-disk-0,size=1G"}
+	if _, shared, err := svc.ProtectableDisks(t.Context(), vm, cfg); err != nil || !shared {
+		t.Fatalf("shared boot disk alone: shared = %v, err = %v", shared, err)
+	}
+	cfg["ide2"] = "nas.iso:iso/pcseed-7-a1b2c3.iso,media=cdrom"
+	var conflict *ConflictError
+	if _, _, err := svc.ProtectableDisks(t.Context(), vm, cfg); !errors.As(err, &conflict) ||
+		!strings.Contains(err.Error(), "seed CD is on storage nas.iso") {
+		t.Fatalf("non-shared seed CD: expected legacy seed CD conflict, got %v", err)
+	}
+}
+
 // Nothing to wait for on shared storage: HA at the first read, no rule, and the state says so.
 func TestReconcileSharedAddsHAAtOnce(t *testing.T) {
 	rbd := map[string]any{"scsi0": "rbd:vm-7-disk-0,size=1G"}

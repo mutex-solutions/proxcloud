@@ -293,10 +293,12 @@ func smbiosWithoutSerial(val string) string {
 	return strings.Join(keep, ",")
 }
 
-const seedSlotStorageRE = `^[A-Za-z][A-Za-z0-9_-]*:`
+// Slot selection accepts dotted storage IDs. The artifact journal keeps its own
+// storage grammar; a recognizable attachment does not grant cleanup authority.
+const seedSlotStorageRE = `^[A-Za-z][A-Za-z0-9._-]*:`
 
 var (
-	nativeSeedVolumeRE = regexp.MustCompile(seedSlotStorageRE + `(?:cloudinit|(?:[0-9]+/)?vm-[0-9]+-cloudinit(?:\.(?:qcow2|raw|vmdk))?)$`)
+	nativeSeedVolumeRE = regexp.MustCompile(seedSlotStorageRE + `(?:cloudinit|(?:[0-9]+/)?(?:vm|base)-[0-9]+-cloudinit(?:\.(?:qcow2|raw|vmdk))?)$`)
 	legacySeedVolumeRE = regexp.MustCompile(seedSlotStorageRE + `iso/` + SeedISOPrefix + `[0-9]+-[a-z0-9]{6}\.iso$`)
 	seedSlotISOVolRE   = regexp.MustCompile(seedSlotStorageRE + `iso/[^/:=]+$`)
 )

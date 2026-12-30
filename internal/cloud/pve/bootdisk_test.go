@@ -219,3 +219,39 @@ func TestFreeSeedSlot(t *testing.T) {
 		t.Errorf("no room: err = %v, writes = %v; want ConflictError and no write", err, writes)
 	}
 }
+
+func TestDropSeedFromClonePreservesNativeTemplateCD(t *testing.T) {
+	const templateCD = "local-zfs:base-9300-cloudinit,media=cdrom"
+	const bootDisk = "local-zfs:vm-101-disk-0,size=10G"
+	for _, tt := range []struct {
+		name, slot, drive string
+		wantReplace       bool
+	}{
+		{"native OS template CD", "ide2", templateCD, false},
+		{"native Kubernetes template CD", "ide0", templateCD, false},
+		{"inherited journaled seed CD", "scsi1", "iso:iso/" + testSeedName + ",media=cdrom", true},
+		{"inherited legacy seed CD on dotted store", "ide0", "nas.iso:iso/pcseed-9300-a1b2c3.iso,media=cdrom", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := json.Marshal(VMConfig{"boot": "order=scsi0", "scsi0": bootDisk, tt.slot: tt.drive})
+			if err != nil {
+				t.Fatal(err)
+			}
+			writes := map[string][]url.Values{}
+			if err := volCluster(t, string(cfg), writes).dropSeedFromClone(t.Context(), "pve1", 101); err != nil {
+				t.Fatal(err)
+			}
+			w := writes["config"]
+			if !tt.wantReplace {
+				if len(writes) != 0 {
+					t.Fatalf("native template CD should be kept without a config write; got %v", writes)
+				}
+				return
+			}
+			if len(writes) != 1 || len(w) != 2 || len(w[0]) != 1 || w[0].Get("delete") != tt.slot ||
+				len(w[1]) != 1 || w[1].Get(tt.slot) != "local-zfs:cloudinit" {
+				t.Fatalf("want only detach and native recreation on %s; got %v", tt.slot, writes)
+			}
+		})
+	}
+}
