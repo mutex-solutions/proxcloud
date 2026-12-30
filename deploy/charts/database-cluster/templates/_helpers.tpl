@@ -469,7 +469,13 @@ which has no replica: there it would only end a replication slot the customer ma
 {{- if and (gt (int .Values.instances) 1) (include "database-cluster.backupEnabled" .) -}}
 {{- $_ := set $defaults "max_slot_wal_keep_size" (printf "%dMB" (max 512 (mul 256 (int .Values.storage.sizeGi)))) -}}
 {{- end -}}
-{{- merge (dict) (.Values.postgresql.parameters | default dict) $defaults | toYaml -}}
+{{- $parameters := merge (dict) (.Values.postgresql.parameters | default dict) $defaults -}}
+{{- if and (eq .Values.engine "postgresql") .Values.postgresql.queryStatistics -}}
+{{- /* CNPG preloads the library AND reconciles its SQL objects from this GUC. An explicit preload alone would
+     still let CNPG drop the SQL objects on restart or failover. Keep the trigger outside the editable parameter map. */ -}}
+{{- $_ := set $parameters "pg_stat_statements.max" "5000" -}}
+{{- end -}}
+{{- toYaml $parameters -}}
 {{- end -}}
 
 {{/*

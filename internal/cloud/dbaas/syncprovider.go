@@ -322,6 +322,9 @@ func databaseData(app map[string]any, source *databaseSource) map[string]any {
 		"index_policies": osList(values, "indexPolicies"),
 		"port":           Port(engine),
 	}
+	if engine == EnginePostgreSQL && queryStatistics(values) {
+		d["query_statistics"] = true // immutable configuration, not observed installation or activity
+	}
 	for key, path := range map[string][]string{
 		"replicas":    {"instances"},
 		"cpu":         {"resources", "cpu"},

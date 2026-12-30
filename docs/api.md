@@ -2066,6 +2066,14 @@ From v0.17.0 some actions of a managed database answer `409` and change nothing
 | `GET_CONNECTION_INFO` (v0.18.0) | a reset of the password of a MariaDB database is not over, so it is not known which one works. Ask again in a few minutes |
 | `REBUILD_INSTANCE` (v0.18.0) | the instance is the primary, is not there, or nothing says that it cannot follow; the primary changes or is not ready; the location's access rules do not allow it yet |
 
+**PostgreSQL query statistics** (v0.20). For a new empty PostgreSQL 18 cluster, send `data.queryStatistics: true` on
+`DATABASE_CLUSTER` create if the provider's `databaseEngines.postgresql.queryStatisticsVersions` includes `"18"`.
+The option requires database chart `0.7.5` or newer, is off by default, and cannot be changed on an existing cluster.
+`data.database.query_statistics: true` reports the saved configuration, not live SQL readiness. Restores inherit the setting
+from the source and reject incompatible charts. Do not set the option in a restore request. Wait until all API replicas are
+on v0.20 before sending the field: earlier versions ignore it. CloudNativePG manages `pg_stat_statements` across connectable
+databases; per-database extension actions do not enable or disable it.
+
 **PostgreSQL extensions** (API level 5). Use `POST /api/v1/project/{id}/cloud/{resourceId}/action` on a running
 PostgreSQL `DATABASE_CLUSTER`. All three actions require `project:cloud_resource:manage`. Each example is a separate request:
 

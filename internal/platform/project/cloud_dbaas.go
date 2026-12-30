@@ -994,7 +994,7 @@ func dbaasWhole(v any) int {
 // dbaasSpecFromData maps the client create body → DatabaseSpec. Body shape:
 //
 //	{name, engine, version, replicas, cpu, memoryGiB, storageGiB, storageClass?,
-//	 allowedCidrs:[...], beta?, readEndpoint?, dashboards?, sso?,
+//	 allowedCidrs:[...], beta?, readEndpoint?, queryStatistics?, dashboards?, sso?,
 //	 restoreFrom?: {sourceDatabaseId, targetTime?, backupName?}}
 //
 // Strict on what it reads (numbers must be whole numbers; the sizes' range is DatabaseSpec.Validate's); unknown keys
@@ -1056,6 +1056,13 @@ func dbaasSpecFromData(projectID string, d map[string]any) (dbaas.DatabaseSpec, 
 			return spec, fmt.Errorf("readEndpoint must be true or false")
 		}
 		spec.ReadEndpoint = b
+	}
+	if raw, has := d["queryStatistics"]; has {
+		b, ok := raw.(bool)
+		if !ok {
+			return spec, fmt.Errorf("queryStatistics must be true or false")
+		}
+		spec.QueryStatistics = b
 	}
 	if raw, has := d["dashboards"]; has && raw != nil {
 		b, ok := raw.(bool)

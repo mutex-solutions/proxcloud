@@ -829,6 +829,16 @@ func externalServiceDto(es *externalservice.ExternalService) map[string]any {
 			}
 			if offer.Closed {
 				entry["closed"] = true
+			} else {
+				var statsVersions []string
+				for _, version := range versions {
+					if dbaas.SupportsQueryStatistics(name, version, dcfg.ChartVersion) {
+						statsVersions = append(statsVersions, version)
+					}
+				}
+				if len(statsVersions) > 0 {
+					entry["queryStatisticsVersions"] = statsVersions
+				}
 			}
 			if name == dbaas.EngineMariaDB && dcfg.Backup.Enabled() {
 				entry["backupDataGiB"] = dcfg.MariaDBBackupDataGi()

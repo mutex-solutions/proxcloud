@@ -132,11 +132,11 @@ func TestUpdateSystemImage(t *testing.T) {
 		return s.PatchDatabaseAction(ctx, spec.ID, "UPGRADE", func(map[string]any) error { return errAutoscaleNoop })
 	}
 	base := func(target string) (string, error) {
-		osBase, maxConnections, err := s.restoreSourceSettings(ctx, RestoreSource{SourceID: spec.ID, TargetTime: target}, imageRebuild{})
-		if err == nil && maxConnections != "200" {
-			t.Errorf("restore to %q: max_connections %q", target, maxConnections)
+		from, err := s.restoreSourceSettings(ctx, RestoreSource{SourceID: spec.ID, TargetTime: target}, imageRebuild{})
+		if err == nil && from.MaxConnections != "200" {
+			t.Errorf("restore to %q: max_connections %q", target, from.MaxConnections)
 		}
-		return osBase, err
+		return from.OSBase, err
 	}
 	markApplied(api, spec.ID)
 	oldImage, newImage := frozenPostgresImages["17"], newPostgresImages["17"]
@@ -534,8 +534,8 @@ func TestSystemImageHoldsWhileOldImageStillRuns(t *testing.T) {
 			}
 			extensions := func() error { return s.extensionsReady(ctx, spec.ProjectID, spec.ID) }
 			restore := func() (string, error) {
-				base, _, err := s.restoreSourceSettings(ctx, RestoreSource{SourceID: spec.ID}, imageRebuild{})
-				return base, err
+				from, err := s.restoreSourceSettings(ctx, RestoreSource{SourceID: spec.ID}, imageRebuild{})
+				return from.OSBase, err
 			}
 			if err := upgrade(); !isConflict(err) {
 				t.Errorf("major upgrade reached the mutation while the old image was running: %v", err)

@@ -6,6 +6,13 @@ deploy/dbaas-cluster/README.md). The operator provisions the `app` database +
 internal/cloud/dbaas/engines.go reads for GET_CONNECTION_INFO.
 */}}
 {{- $name := include "database-cluster.name" . }}
+{{- $queryStatistics := .Values.postgresql.queryStatistics }}
+{{- if not (kindIs "bool" $queryStatistics) }}
+{{- fail "postgresql.queryStatistics must be true or false" }}
+{{- end }}
+{{- if and $queryStatistics (or (ne (toString .Values.engineVersion) "18") (ne .Values.postgresql.osBase "trixie")) }}
+{{- fail "postgresql.queryStatistics requires the PostgreSQL 18 standard-trixie image" }}
+{{- end }}
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:

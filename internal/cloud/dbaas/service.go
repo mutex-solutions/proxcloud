@@ -238,12 +238,13 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 			return nil, err
 		}
 		defer release()
-		base, maxConnections, err := s.restoreSourceSettings(ctx, *spec.RestoreFrom, rebuild)
+		from, err := s.restoreSourceSettings(ctx, *spec.RestoreFrom, rebuild)
 		if err != nil {
 			return nil, err
 		}
-		from := *spec.RestoreFrom
-		from.OSBase, from.MaxConnections = base, maxConnections
+		if from.QueryStatistics && !SupportsQueryStatistics(spec.Engine, spec.Version, s.cfg.ChartVersion) {
+			return nil, conflict("restore: query statistics requires restoring to the source's PostgreSQL 18 major")
+		}
 		spec.RestoreFrom = &from
 	}
 	var rootPassword string
@@ -320,19 +321,19 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 	return databaseData(app, &databaseSource{svc: s, projectID: spec.ProjectID, dbID: spec.ID}), nil
 }
 
-// restoreSourceSettings reads what a restored database must share with its source: the OS base (PostgresOSBase) and
-// max_connections. Without the answer nothing is created, because a guess could open the copy with another sort order.
+// restoreSourceSettings reads what a restored database must share with its source: the OS base (PostgresOSBase),
+// max_connections and the immutable pg_stat_statements opt-in. Without the answer nothing is created.
 //
 // Of the settings PostgreSQL compares during recovery ("Hot Standby", Administrator's Overview), max_connections is the
 // only one a customer can change (engineParams). It is the value set last: the log may hold a higher one that was
 // lowered again since the base backup, and recovery then still pauses.
-func (s *Service) restoreSourceSettings(ctx context.Context, from RestoreSource, rebuild imageRebuild) (osBase, maxConnections string, err error) {
+func (s *Service) restoreSourceSettings(ctx context.Context, from RestoreSource, rebuild imageRebuild) (RestoreSource, error) {
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, from.SourceID)
 	if err != nil {
-		return "", "", fmt.Errorf("dbaas: read the source database: %w", err)
+		return RestoreSource{}, fmt.Errorf("dbaas: read the source database: %w", err)
 	}
 	if app == nil {
-		return "", "", httpx.NewError(http.StatusConflict, http.StatusConflict, "restore: the source database is gone")
+		return RestoreSource{}, conflict("restore: the source database is gone")
 	}
 	// Once the hold expires, a restore can start before the worker has cleared the old order and advanced the cutoff.
 	// Until that checkpoint even a target after the initial check still needs the old image.
@@ -340,25 +341,31 @@ func (s *Service) restoreSourceSettings(ctx context.Context, from RestoreSource,
 	if rebuild.Phase == "wait" && rebuild.UID == digStr(app, "metadata", "uid") {
 		// Without an end, recovery reads the archive as far as it goes by then: the rebuilt indexes would be on the old image.
 		if target, err := time.Parse(time.RFC3339, from.TargetTime); err != nil || target.After(time.Now()) {
-			return "", "", conflict("restore: the system image of the source database is being updated. Restore to a time that has passed, or wait until the update is over")
+			return RestoreSource{}, conflict("restore: the system image of the source database is being updated. Restore to a time that has passed, or wait until the update is over")
 		}
 	} else {
 		base, err = s.restoreOSBase(ctx, app, from)
 		if err != nil {
-			return "", "", err
+			return RestoreSource{}, err
 		}
 	}
 	if base != "" && !chartReadsOSBase(s.cfg.ChartVersion) {
-		return "", "", errChartWithoutOSBase
+		return RestoreSource{}, errChartWithoutOSBase
+	}
+	from.OSBase, from.MaxConnections = base, ""
+	values := appValues(app)
+	from.QueryStatistics = queryStatistics(values)
+	if from.QueryStatistics && (base != PostgresOSBase || !SupportsQueryStatistics(digStr(values, "engine"), digStr(values, "engineVersion"), s.cfg.ChartVersion)) {
+		return RestoreSource{}, conflict("restore: the source has query statistics. Restore needs a compatible PostgreSQL 18 image and database chart 0.7.5 or later")
 	}
 	// Never below the default: without a value of the copy, recovery runs with the one in the base backup, which can be
 	// lower than what the log asks for. Absent or plain digits, never less than PostgreSQL reads: the portal stored 200.0
 	// and 2e2 before v0.15.0, and CloudNativePG fails a restore on them.
 	stored := digStr(app, "spec", "source", "helm", "valuesObject", "postgresql", "parameters", "max_connections")
 	if n, err := strconv.ParseFloat(strings.TrimSpace(stored), 64); err == nil && n <= postgresMaxConnections {
-		maxConnections = strconv.Itoa(int(max(math.Ceil(n), postgresDefaultMaxConnections)))
+		from.MaxConnections = strconv.Itoa(int(max(math.Ceil(n), postgresDefaultMaxConnections)))
 	}
-	return base, maxConnections, nil
+	return from, nil
 }
 
 // restoreOSBase is the OS base a restored database must run on: the source's, or the old one for a time before the source
@@ -1674,8 +1681,17 @@ func (s *Service) PatchDatabaseApp(ctx context.Context, dbID string, mutate func
 		return err
 	}
 	held := s.holdForRepair(ctx, app)
+	statistics := queryStatistics(appValues(app))
 	if err := mutate(app); err != nil {
 		return err
+	}
+	values := appValues(app)
+	if queryStatistics(values) != statistics {
+		return conflict("Query statistics can only be set when creating a new database")
+	}
+	if statistics && (digStr(values, "postgresql", "osBase") != PostgresOSBase ||
+		!SupportsQueryStatistics(digStr(values, "engine"), digStr(values, "engineVersion"), chartOf(app))) {
+		return conflict("This database uses query statistics and cannot move to an incompatible PostgreSQL image or database chart")
 	}
 	if err := held(); err != nil {
 		return err

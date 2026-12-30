@@ -779,6 +779,8 @@ function DatabaseFormDialog({
   const version = preferredVersion && versions.includes(preferredVersion)
     ? preferredVersion
     : offer.default && versions.includes(offer.default) ? offer.default : versions[0] ?? ""
+  const offersQueryStatistics = !restoring && engine === "postgresql" && !!offer.queryStatisticsVersions?.includes(version)
+  const [queryStatistics, setQueryStatistics] = useState(false)
   // OpenSearch only: deploy Dashboards (own private endpoint). Ignored for other engines.
   const [dashboards, setDashboards] = useState(false)
   // Restore-from-backup. A recovered database is a NEW one: these engines take physical
@@ -888,6 +890,7 @@ function DatabaseFormDialog({
           : {}),
         // The server refuses a beta engine without the explicit acknowledgement.
         ...(offer.beta ? { beta: true } : {}),
+        ...(offersQueryStatistics && queryStatistics ? { queryStatistics: true } : {}),
         ...(restoreSource
           ? {
               restoreFrom: {
@@ -916,7 +919,7 @@ function DatabaseFormDialog({
   }
 
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()} hasDraft={!!engineSel || preset !== "S" || !!initialRestore}>
+    <Dialog open onOpenChange={(o) => !o && onClose()} hasDraft={!!engineSel || preset !== "S" || !!initialRestore || queryStatistics}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>Create database</DialogTitle>
@@ -950,6 +953,7 @@ function DatabaseFormDialog({
                   setEngineSel("")
                   setVersionSel("")
                   setStorageClass("")
+                  setQueryStatistics(false)
                 }}
               >
                 <SelectTrigger id="db-location">
@@ -990,6 +994,7 @@ function DatabaseFormDialog({
                     onClick={() => {
                       setEngineSel(e)
                       setVersionSel("")
+                      setQueryStatistics(false)
                     }}
                   >
                     <span className="flex items-center gap-1.5 font-medium">
@@ -1030,6 +1035,7 @@ function DatabaseFormDialog({
                   setPicked(source)
                   setRestoreBackup("")
                   setRestoreTime("")
+                  setQueryStatistics(false)
                 }}
               >
                 <SelectTrigger id="db-restore"><SelectValue /></SelectTrigger>
@@ -1100,7 +1106,7 @@ function DatabaseFormDialog({
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="grid gap-2">
               <Label htmlFor="db-version">Version</Label>
-              <Select value={version} onValueChange={setVersionSel} disabled={restoring}>
+              <Select value={version} onValueChange={(v) => { setVersionSel(v); setQueryStatistics(false) }} disabled={restoring}>
                 <SelectTrigger id="db-version">
                   <SelectValue placeholder={versions.length ? "Pick a version" : "No versions offered"} />
                 </SelectTrigger>
@@ -1149,6 +1155,19 @@ function DatabaseFormDialog({
           {note && (allowedReplicas.length > 1 || replicas === 1) ? (
             <p className="text-xs text-muted-foreground" data-testid="db-instances-note">{note}</p>
           ) : null}
+
+          {offersQueryStatistics && (
+            <div className="flex items-center justify-between gap-3 border p-3">
+              <div>
+                <Label htmlFor="db-query-statistics">PostgreSQL query statistics</Label>
+                <p id="db-query-statistics-help" className="text-xs text-muted-foreground">
+                  Track normalized statements with pg_stat_statements across this cluster. Privileged database roles can see other users’
+                  query text. This choice cannot be changed after creation, and physical restores inherit it.
+                </p>
+              </div>
+              <Switch id="db-query-statistics" aria-describedby="db-query-statistics-help" checked={queryStatistics} onCheckedChange={setQueryStatistics} />
+            </div>
+          )}
 
           {engine === "opensearch" ? (
             <div className="flex items-center justify-between border p-3">

@@ -301,6 +301,9 @@ type DatabaseSpec struct {
 	// postgresql's readers are different pods so it needs a second LoadBalancer, while mysql
 	// and mariadb route reads through the same proxy on port 3307 and get it for free.
 	ReadEndpoint bool
+	// QueryStatistics opts a new PostgreSQL 18 cluster into CNPG's managed pg_stat_statements.
+	// It is never changed on a running database. A physical restore inherits its source's choice instead.
+	QueryStatistics bool
 	// DashboardsEnabled deploys OpenSearch Dashboards (opensearch only) with its own
 	// tenant-facing LB (<id>-dash-lb). SET_SSO also flips this on — SSO rides Dashboards.
 	DashboardsEnabled bool
@@ -353,6 +356,14 @@ func (s DatabaseSpec) Validate(c Config) error {
 	}
 	if err := ValidateReadEndpoint(s.Engine, s.Replicas, s.ReadEndpoint); err != nil {
 		return fmt.Errorf("database: %w", err)
+	}
+	if s.QueryStatistics {
+		if s.RestoreFrom != nil {
+			return fmt.Errorf("database: queryStatistics is inherited from the restore source")
+		}
+		if !SupportsQueryStatistics(s.Engine, s.Version, c.ChartVersion) {
+			return fmt.Errorf("database: queryStatistics requires PostgreSQL 18 and database chart 0.7.5 or later")
+		}
 	}
 	if len(s.SSO) > 0 && s.Engine != EngineOpenSearch {
 		return fmt.Errorf("database: sso is an opensearch feature")
@@ -583,6 +594,8 @@ type RestoreSource struct {
 	// MaxConnections is the source's max_connections, at least 100, "" when it has none. Read like OSBase: recovery
 	// pauses for good when the source's log asks for more connections than the copy allows.
 	MaxConnections string
+	// QueryStatistics is the source's immutable choice, filled by CreateDatabase, not a restore request field.
+	QueryStatistics bool
 	// BackupName pins WHICH backup to start from. CNPG finds the right base backup itself. For
 	// mariadb it is optional and names a file in the store; MariaDBRestorePoint sets it, with its
 	// time in TargetTime, which is what the operator reads. REQUIRED for mysql, whose restore CR

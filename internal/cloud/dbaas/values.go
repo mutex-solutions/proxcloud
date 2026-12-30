@@ -75,14 +75,19 @@ func BuildValues(cfg Config, spec DatabaseSpec) map[string]any {
 	}
 	if spec.Engine == EnginePostgreSQL {
 		pg, base := map[string]any{}, PostgresOSBase
+		statistics := spec.QueryStatistics
 		if spec.RestoreFrom != nil {
 			base = spec.RestoreFrom.OSBase
+			statistics = spec.RestoreFrom.QueryStatistics
 			if spec.RestoreFrom.MaxConnections != "" {
 				pg["parameters"] = map[string]any{"max_connections": spec.RestoreFrom.MaxConnections}
 			}
 		}
 		if base != "" && chartReadsOSBase(cfg.ChartVersion) {
 			pg["osBase"] = base
+		}
+		if statistics {
+			pg["queryStatistics"] = true
 		}
 		if len(pg) > 0 {
 			values["postgresql"] = pg

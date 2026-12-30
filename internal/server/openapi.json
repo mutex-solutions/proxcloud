@@ -3906,7 +3906,7 @@
   },
   "/api/v1/project/{id}/cloud": {
    "post": {
-    "description": "For SERVER, a location offering serverImport accepts data.import instead of imageId: disks (1 to 16 items, each with format qcow2 or vmdk, url or uploadBytes, optional checksum), firmware (bios or uefi) and start (default true). Upload files to the returned server id in disk order. For DATABASE_CLUSTER create and restore, data.allowedCidrs takes only customer CIDRs. An empty list stays open; otherwise the location adds maintenance access separately. Platform fields are read-only (400).",
+    "description": "For SERVER, a location offering serverImport accepts data.import instead of imageId: disks (1 to 16 items, each with format qcow2 or vmdk, url or uploadBytes, optional checksum), firmware (bios or uefi) and start (default true). Upload files to the returned server id in disk order. For DATABASE_CLUSTER create and restore, data.allowedCidrs takes only customer CIDRs. An empty list stays open; otherwise the location adds maintenance access separately. Platform fields are read-only (400). New empty PostgreSQL 18 clusters may opt into cluster-wide pg_stat_statements with data.queryStatistics: true if offered by the provider. The choice cannot be changed later; physical restores inherit it.",
     "operationId": "postProjectByIdCloud",
     "parameters": [
      {

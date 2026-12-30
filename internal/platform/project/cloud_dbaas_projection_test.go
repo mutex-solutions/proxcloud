@@ -80,6 +80,13 @@ func TestDatabaseBackupPolicyNoRawOptIn(t *testing.T) {
 			t.Errorf("databaseMaxNewReplicas on chart %s = %v, want %v", chart, got, want)
 		}
 	}
+	for chart, want := range map[string]any{"0.7.4": nil, "0.7.5": []string{"18"}} {
+		es.Config["argocd"] = map[string]any{"chartVersion": chart}
+		got := externalServiceDto(es)["databaseEngines"].(map[string]any)["postgresql"].(map[string]any)["queryStatisticsVersions"]
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("query statistics offer on chart %s = %v, want %v", chart, got, want)
+		}
+	}
 	// How much data MariaDB can have for its backups to work: only of that engine, and only where there is a store.
 	database := es.Config["database"].(map[string]any)
 	database["engines"].(map[string]any)["mariadb"] = map[string]any{"versions": []any{"11.8"}}

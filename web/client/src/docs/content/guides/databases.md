@@ -76,7 +76,13 @@ Open the PostgreSQL cluster, choose **Extensions**, then choose the **logical da
 - **Enable** installs the version and schema PostgreSQL chooses. For example, look for `vector` for vector search or `pg_trgm` for text similarity. The list depends on the running image. If `earthdistance` needs `cube`, select the checkbox to install both, or cancel and enable `cube` separately.
 - **Disable** removes the extension’s functions, types and operators. Applications that use them will break. Check your application first and make a backup. PostgreSQL refuses to remove an extension if other objects depend on it. For example, a column of type `vector` must be migrated before you can disable `vector`. The message names the objects PostgreSQL found. It cannot identify queries in your application.
 
-These changes need no restart. Replicas follow the writer, and restoring a backup brings back the extensions as they were then. With the `app` login only trusted extensions are available, and you cannot remove one owned by another role. Extensions that must load when PostgreSQL starts, such as `pg_stat_statements` and `pgaudit`, are not available yet.
+These changes need no restart. Replicas follow the writer, and restoring a backup brings back the database’s installed extensions. With the `app` login only trusted extensions are available, and you cannot remove one owned by another role. Extensions that need preload are not controlled by these buttons.
+
+### PostgreSQL query statistics
+
+If your location offers **PostgreSQL query statistics**, turn it on when creating an empty PostgreSQL 18 cluster. It is off by default and does not change existing clusters. CloudNativePG preloads `pg_stat_statements` on every instance and manages its SQL objects in connectable databases, including `template1`. The Extensions tab shows the selected database’s installed version when it is ready. `pgaudit` is not offered.
+
+On the writer, run `SELECT queryid, calls, total_exec_time FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT 10;` to see the slowest normalized statements by total execution time. Privileged database roles can see other users’ query text. Statistics are local to each instance, not replicated; the counts you see can change after failover and are not recovered as database data. A physical restore inherits the configuration. It does not let you enable statistics on a previously opted-out source.
 
 If the platform cannot reach the database, ask your operator to check **Platform addresses**. You can also connect to the writer under **Connection**, select the right database in your SQL client and check its current state:
 

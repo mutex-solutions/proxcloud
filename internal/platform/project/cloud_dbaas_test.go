@@ -262,12 +262,16 @@ func TestDbaasSpecFromDataDay2Fields(t *testing.T) {
 	if r := spec.RestoreFrom; r == nil || r.SourceID != "pc-d-0abc1234" || r.TargetTime != "2026-11-01T09:30:00Z" || r.BackupName != "b1" {
 		t.Fatalf("restoreFrom = %+v", r)
 	}
-	for k, v := range map[string]any{"dashboards": "yes", "readEndpoint": "yes", "restoreFrom": "pc-d-1", "sso": []any{}} {
+	for k, v := range map[string]any{"dashboards": "yes", "readEndpoint": "yes", "restoreFrom": "pc-d-1", "sso": []any{}, "queryStatistics": "true"} {
 		bad := map[string]any{"name": "x", "engine": "postgresql", "version": "17", "replicas": float64(1), "cpu": float64(1), "memoryGiB": float64(1), "storageGiB": float64(1)}
 		bad[k] = v
 		if _, err := dbaasSpecFromData("p1", bad); err == nil {
 			t.Errorf("%s: malformed value must be rejected", k)
 		}
+	}
+	stats := map[string]any{"name": "stats", "engine": "postgresql", "version": "18", "replicas": float64(1), "cpu": float64(1), "memoryGiB": float64(1), "storageGiB": float64(1), "queryStatistics": true}
+	if spec, err := dbaasSpecFromData("p1", stats); err != nil || !spec.QueryStatistics {
+		t.Errorf("query statistics opt-in did not reach spec: %v, %v", spec, err)
 	}
 	// SSO needs both halves or nothing.
 	if _, err := dbaasSSOFields(map[string]any{"clientId": "dash"}); err == nil {

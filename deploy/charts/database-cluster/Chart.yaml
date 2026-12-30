@@ -145,4 +145,5 @@ type: application
 #
 # 0.7.4 updates MariaDB's TCP proxy from HAProxy 3.0.33 to 3.0.35. From 0.7.3 only the proxies are replaced,
 # closing their open connections. The database instances do not restart.
-version: 0.7.4
+# 0.7.5 adds an explicit PostgreSQL 18 query-statistics option. Existing values render unchanged.
+version: 0.7.5

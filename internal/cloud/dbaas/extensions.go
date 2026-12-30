@@ -35,6 +35,17 @@ type Extension struct {
 	Unavailable      string   `json:"unavailable,omitempty"`
 }
 
+// SupportsQueryStatistics reports whether the chart pin has the opt-in on the
+// approved standard-trixie PostgreSQL 18 image family. A restore additionally
+// checks that its resolved OS base is trixie, not a legacy physical backup.
+func SupportsQueryStatistics(engine, major, chart string) bool {
+	return engine == EnginePostgreSQL && major == "18" && exactChart(chart) != "" && chartAtLeast(chart, []int{0, 7, 5})
+}
+
+func queryStatistics(values map[string]any) bool {
+	return dig(values, "postgresql", "queryStatistics") == true
+}
+
 // PostgreSQL does not keep failed installs in its catalog. Share only the
 // names refused with 55000, until the writer restarts and preloads can change.
 type extensionSession struct {
@@ -52,7 +63,12 @@ SELECT coalesce(a.name, e.extname), coalesce(a.default_version, ''), coalesce(e.
        left(coalesce(a.comment, ''), 200),
        ARRAY(SELECT r::text FROM unnest(v.requires) r
              WHERE e.oid IS NULL AND NOT EXISTS (SELECT FROM pg_extension WHERE extname = r)),
-       CASE WHEN a.name IN ('pg_stat_statements', 'pgaudit') THEN 'Not available yet. This extension needs to load at startup.'
+       CASE WHEN coalesce(a.name, e.extname) = 'pg_stat_statements' THEN
+              CASE WHEN NOT EXISTS (SELECT FROM pg_catalog.pg_settings WHERE name = 'pg_stat_statements.track')
+                     THEN 'Not available yet on this cluster. Query statistics can be enabled when creating a supported PostgreSQL database.'
+                   WHEN e.oid IS NULL THEN 'Loaded, but not installed in this database yet. CloudNativePG manages this extension.'
+                   ELSE 'Managed by CloudNativePG for the whole cluster.' END
+            WHEN coalesce(a.name, e.extname) = 'pgaudit' THEN 'Not available yet. This extension needs to load at startup.'
             WHEN coalesce(a.name, e.extname)::text = ANY($1::text[]) THEN 'Not available yet.'
             WHEN v.name IS NULL THEN 'Not available in this PostgreSQL image.'
             WHEN (current_user <> 'postgres' OR current_setting('is_superuser') <> 'on') AND NOT v.trusted

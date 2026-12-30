@@ -102,7 +102,7 @@ export function DatabaseExtensions({ identity, act }: Props) {
           {list.isError && database && <Button size="sm" variant="outline" onClick={() => setDatabase("")}>Back to default database</Button>}
         </div>
         {list.error ? <ExtensionError error={list.error} /> : catalog && <>
-          <p className="text-muted-foreground">Changes apply only to this logical database. No restart is needed.</p>
+          <p className="text-muted-foreground">Enable and Disable apply only to this logical database and do not restart it. Cluster-managed extensions are read-only here.</p>
           <ul className="divide-y">
             {catalog.extensions.map((item) => {
               const enabled = !!item.installedVersion

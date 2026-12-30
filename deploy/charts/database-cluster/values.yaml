@@ -274,6 +274,9 @@ postgresql:
   # without the steps of docs/managed-postgresql-version-baseline.md: text sorts
   # differently on another release, so indexes on text must be rebuilt first.
   osBase: ""
+  # -- On new PostgreSQL 18 / trixie clusters only. CNPG manages the preload and
+  # per-database SQL objects. Do not change on a live cluster: CNPG can remove them.
+  queryStatistics: false
   # -- postgresql.conf parameters (string map), passed to CNPG
   # spec.postgresql.parameters verbatim.
   parameters: {}
