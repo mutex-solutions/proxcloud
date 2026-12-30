@@ -174,21 +174,13 @@ func TestRebuildInstance(t *testing.T) {
 	}
 }
 
-// The acceptance of #1314, rehearsed offline with the fakes: while a replica falls behind, the primary goes on with its
-// writes, and what the primary keeps for that replica stays bounded where it can. With backups the log kept for one that
-// does not read has the limit of the chart (max_slot_wal_keep_size), and the page names the instance with the way out and
-// no warning of a full disk; without them nothing keeps the log, and the page says the disk can fill and what helps.
-// PostgreSQL 18 does not stream again to a slot the primary dropped, even after the backups: the way out is the rebuild,
-// which is TestRebuildInstance; one that reads the archive and streams again (PostgreSQL 15 to 17) is
-// TestInstanceThatLostItsPlaceIsNamed's "it streams again". The stop at a full disk and the growth that ends it are
-// TestFullDiskIsOnTheRow and the ResizeStorage tests. FerretDB shares these paths (cnpgClusterName); the rehearsal
-// reads one engine. What it cannot replace stays owed to a lab: the bounded log under sustained writes on a real
-// primary, with the backup-on and backup-off controls.
+// #1314: check the portal's diagnosis with and without backup-based WAL recovery.
+// A fake log does not measure WAL retention or write availability on the primary.
 func TestStuckReplicaControlsWithAndWithoutBackups(t *testing.T) {
 	line := func(ago time.Duration, text string) string {
-		return time.Now().Add(-ago).UTC().Format(time.RFC3339Nano) + ` {"record":{"message":"` + text + `"}}` + "\n"
+		return fmt.Sprintf("%s {\"record\":{\"message\":%q}}\n", time.Now().Add(-ago).UTC().Format(time.RFC3339Nano), text)
 	}
-	const lost18 = `could not start WAL streaming: ERROR:  can no longer access replication slot \"_cnpg_x_3\"`
+	const lost18 = `could not start WAL streaming: ERROR:  can no longer access replication slot "_cnpg_x_3"`
 	api, s, spec, c, cluster := stuckDatabase(t, EnginePostgreSQL)
 	st := c["status"].(map[string]any)
 	// -1 followed the failover, so that only -3, up on the primary's timeline, falls behind.
@@ -257,7 +249,7 @@ func TestStuckReplicaControlsWithAndWithoutBackups(t *testing.T) {
 	st2["instancesReportedState"].(map[string]any)[cluster2+"-1"] = map[string]any{"timeLineID": 5.0}
 	setReady(api2, cluster2+"-1", "True", time.Hour)
 	setReady(api2, cluster2+"-3", "False", 6*time.Minute)
-	api2.logs[key("pc-db-p1", cluster2+"-3")] = line(5*time.Minute, `{"record":{"message":"requested timeline 5 is not a child of this server's history"}}`) + line(time.Minute, "retrying")
+	api2.logs[key("pc-db-p1", cluster2+"-3")] = line(5*time.Minute, "requested timeline 5 is not a child of this server's history") + line(time.Minute, "retrying")
 	d = row(s2)
 	reason := digStr(one(d, cluster2, 6*time.Minute), "reason")
 	for _, want := range []string{"another way", "the disk can fill", "rebuild it, or grow the storage"} {

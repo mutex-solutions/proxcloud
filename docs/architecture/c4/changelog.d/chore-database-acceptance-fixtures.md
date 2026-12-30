@@ -1,7 +1,7 @@
-## 2026-12-31: Fix the database storage acceptance with offline fixtures
+## 2026-12-31: Cover database storage warnings and billing with offline fixtures
 
-**What changed:** Two fixtures pin the acceptance of #1314 and #1319 at the product level, with fakes only. `TestStuckReplicaControlsWithAndWithoutBackups` rehearses a replica that falls behind under both controls: with backups the page names the instance with the way out of the backups and no warning of a full disk, a PostgreSQL 18 instance leaves by the rebuild that deletes its volume and pod, and a disk that fills anyway hands the row to the grow-the-storage message with the naming waiting for the primary; without backups the page says the disk can fill and what helps. `TestDatabaseBillingCountsTheStoredSizeWhileTheVolumesAreSmaller` pins that a MySQL database whose volumes are smaller than the stored size still bills the stored size of every instance, degraded or not, with the shortfall carried on the row for the correction and never discounting the bill. What the fixtures cannot replace stays owed to a lab: the bounded log under sustained writes on a real primary (#1314) and the real volume expansion with stored/billed agreement (#1319).
+**What changed:** A simulated PostgreSQL replica reports a lost slot with backups and a disk-full risk without them. A separate MySQL fixture verifies that three 20 GiB volumes against a 40 GiB target report a 60 GiB shortfall while the existing billing projection still uses the configured 120 GiB. The fixture does not change charges or apply credits.
 
-**Why:** The acceptance of both issues needs a lab, and the release review asks for the exact remaining evidence; the product contract each lab run checks is now fixed by a test that fails when a safeguard goes.
+**Why:** These tests cover portal behavior, not the underlying storage. Verify primary writes and retained WAL on a live database (refs #1314), and compare actual PVC expansion with the stored and billed size (refs #1319).
 
 **Diagrams updated:** none.

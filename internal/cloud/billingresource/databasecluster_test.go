@@ -108,7 +108,8 @@ func TestDatabaseBillingCountsTheStoredSizeWhileTheVolumesAreSmaller(t *testing.
 			"name": "stock", "engine": "mysql", "version": "8.4", "status": "DEGRADED",
 			"replicas": float64(3), "cpu": float64(2), "memory_gib": float64(4), "storage_gib": float64(40),
 			"endpoint": "10.1.0.6",
-			"storage_shortfall": map[string]any{"actual_gib": 20.0, "missing_gib": 20.0,
+			// Three 20 GiB volumes against a requested 40 GiB per instance.
+			"storage_shortfall": map[string]any{"actual_gib": 20.0, "missing_gib": 60.0,
 				"since": "2026-12-30T09:00:00Z", "message": "Storage expansion is incomplete."},
 		}},
 	}
@@ -126,7 +127,7 @@ func TestDatabaseBillingCountsTheStoredSizeWhileTheVolumesAreSmaller(t *testing.
 		t.Fatalf("storage_gb_total = %v, want the stored 3 x 40 GiB", br.Values["storage_gb_total"])
 	}
 	short, _ := cr.Data["database"].(map[string]any)["storage_shortfall"].(map[string]any)
-	if short == nil || short["missing_gib"] != 20.0 || short["actual_gib"] != 20.0 {
+	if short == nil || short["missing_gib"] != 60.0 || short["actual_gib"] != 20.0 {
 		t.Fatalf("the row lost the shortfall: %v", cr.Data)
 	}
 }
