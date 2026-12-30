@@ -88,6 +88,84 @@ func TestLBSpecOfRequest(t *testing.T) {
 	}
 }
 
+func TestLBUpdateConfigRejectsInvalidExpected(t *testing.T) {
+	for _, tc := range []struct{ name, baseline string }{
+		{"null", `null`},
+		{"array", `[]`},
+		{"empty object", `{}`},
+		{"omits pools", `{"listeners":null}`},
+		{"omits listeners", `{"pools":[]}`},
+		{"extra key", `{"listeners":[],"pools":[],"status":"ACTIVE"}`},
+		{"not a list", `{"listeners":{},"pools":[]}`},
+		{"null entry", `{"listeners":[],"pools":[null]}`},
+		{"invalid port", `{"listeners":[{"port":65536,"pool":"web"}],"pools":[{"name":"web","protocol":"http","algorithm":"roundrobin","members":null}]}`},
+		{"wrong field type", `{"listeners":[],"pools":[{"name":"web","protocol":"http","algorithm":"roundrobin","members":[{"serverId":101,"port":8080}]}]}`},
+		{"unknown nested field", `{"listeners":[],"pools":[{"name":"web","protocol":"http","algorithm":"roundrobin","members":[{"serverId":"101","port":8080,"weigth":2}]}]}`},
+		{"missing members", `{"listeners":[],"pools":[{"name":"web","protocol":"http","algorithm":"roundrobin"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var data map[string]any
+			if err := json.Unmarshal([]byte(`{"listeners":[],"pools":[],"expected":`+tc.baseline+`}`), &data); err != nil {
+				t.Fatal(err)
+			}
+			h := &Handler{pveFor: func(*externalservice.ExternalService) (*pve.Service, error) {
+				t.Error("invalid baseline reached the Proxmox client factory")
+				return nil, errors.New("not to be reached")
+			}}
+			err := h.pveLBUpdateConfig(t.Context(), &externalservice.ExternalService{}, &Project{}, &cloud.CloudResource{}, data)
+			var he *httpx.HTTPError
+			if !errors.As(err, &he) || he.Status != http.StatusBadRequest || !strings.Contains(he.Msg, "expected") {
+				t.Fatalf("got %v, want a 400 identifying expected", err)
+			}
+		})
+	}
+}
+
+func TestLBExpectedConfigReadShape(t *testing.T) {
+	// A legacy listener's protocol can be absent. Certificate and member fields belong in the read baseline,
+	// even though desired input validation clears them before Proxmox is consulted.
+	const listeners = `[{"pool":"web","port":80},{"pool":"web","port":443,"protocol":"https","certificates":["c1"],"certFiles":["c1.pem"]}]`
+	const pools = `[{"name":"web","protocol":"http","algorithm":"roundrobin","members":[{"serverId":"101","port":8080,"weight":1,"address":"10.0.0.23","stamp":"123","missing":true}]}]`
+	decode := func(raw string) map[string]any {
+		t.Helper()
+		var m map[string]any
+		if err := json.Unmarshal([]byte(raw), &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	live := decode(`{"id":"abc","status":"ACTIVE","listeners":` + listeners + `,"pools":` + pools + `}`)
+	row := &cloud.CloudResource{Data: map[string]any{lbDataKey: live}}
+	for _, tc := range []struct {
+		name, expected string
+		match          bool
+	}{
+		{"as read", `{"pools":` + pools + `,"listeners":` + listeners + `}`, true},
+		{"listener order", `{"listeners":[{"pool":"web","port":443,"protocol":"https","certificates":["c1"],"certFiles":["c1.pem"]},{"pool":"web","port":80}],"pools":` + pools + `}`, false},
+		{"defaulted field", `{"listeners":` + strings.Replace(listeners, `"port":80`, `"port":80,"protocol":"http"`, 1) + `,"pools":` + pools + `}`, false},
+		{"cert file", `{"listeners":` + strings.Replace(listeners, `"c1.pem"`, `"c2.pem"`, 1) + `,"pools":` + pools + `}`, false},
+		{"member address", `{"listeners":` + listeners + `,"pools":` + strings.Replace(pools, `"10.0.0.23"`, `"10.0.0.24"`, 1) + `}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			baseline, err := lbExpectedConfig(map[string]any{"expected": decode(tc.expected)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = lbCheckExpected(row, baseline)
+			if tc.match {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				var he *httpx.HTTPError
+				if !errors.As(err, &he) || he.Status != http.StatusConflict {
+					t.Fatalf("expected a conflict, got %v", err)
+				}
+			}
+		})
+	}
+}
+
 func TestLBMemberVM(t *testing.T) {
 	vm := func(pool, tags string) pve.ClusterResource { return pve.ClusterResource{Pool: pool, Tags: tags} }
 	stamped := pve.CreatedTag(100)

@@ -632,7 +632,7 @@ func (s ClusterSpec) Validate(d ClusterDefaults) error {
 		// The chart derives MachineDeployment / template names from the group name and rejects
 		// anything else outright (machine-deployment.yaml `fail`), so catch it here with a message
 		// the customer can act on.
-		if !nodeGroupName.MatchString(ng.Name) {
+		if !ValidNodeGroupName(ng.Name) {
 			return fmt.Errorf("cluster: node group %q: name must be 3+ lowercase letters, digits or dashes, starting with a letter", ng.Name)
 		}
 		if seen[ng.Name] {
@@ -675,5 +675,7 @@ func (s ClusterSpec) Validate(d ClusterDefaults) error {
 	return nil
 }
 
-// nodeGroupName mirrors the chart's own guard (templates/node-group/machine-deployment.yaml).
+// ValidNodeGroupName mirrors the chart's own guard (templates/node-group/machine-deployment.yaml).
+func ValidNodeGroupName(name string) bool { return nodeGroupName.MatchString(name) }
+
 var nodeGroupName = regexp.MustCompile(`^[a-z][a-z0-9\-]+[a-z0-9]$`)

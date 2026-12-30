@@ -62,6 +62,7 @@ before relying on it, even if the first response already says so.
 | 3 | `GET /api/v1/project/{id}/public-networks` answers a project token of any level |
 | 4 | Live NIC network and security group IDs on server detail reads; load balancer flavor, bucket object lock and cluster allowed CIDRs on resource reads; `result.rules` on security group rule writes |
 | 5 | `LIST_EXTENSIONS`, `ENABLE_EXTENSION` and `DISABLE_EXTENSION` on a managed PostgreSQL database |
+| 6 | Optional `data.expected` on `SET_NODE_GROUPS` and `UPDATE_CONFIG` protects a whole-set edit from overwriting a change since the last read |
 
 The header says nothing about the release, which a project token cannot read. It is absent for an anonymous caller and
 on an answer that refuses the credential itself: a `401`, the `403` of an organization's sign-in rules, and the `403`
@@ -1024,6 +1025,13 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
 - **`UPDATE_CONFIG`** takes `listeners` and `pools`, whole: what the body leaves out is removed. Both kinds of
   balancer take every field below; a field left out or `0` is the balancer's own value, and a body from before
   v0.11.1 (the protocol on the pool only) is read as it was.
+  At API level 6, optionally send `data.expected` with **both** `listeners` and `pools` copied from the
+  resource row's `data.loadbalancer`, including list order and nested fields. Use `null` when the row says
+  `null`. The replacement still goes in `data.listeners` and `data.pools`. An invalid baseline, including
+  a missing list or an unknown field, returns `400`. A mismatch with the stored
+  configuration under the balancer lock returns `409` without saving or applying the change. Read again
+  and review the new plan; do not retry the stale edit. This compares configuration, not whether each
+  appliance is serving it. Omit `expected` for an unconditional replacement.
   - A **listener**: `port`; `protocol`, what clients are spoken to in, `tcp`, `tls`, `http`, `https` or `udp`
     (absent: its pool's); `certificates`, for `tls` and `https` (below); `pool`;
     `sourceRanges`, IPv4 networks or addresses, at most 512 characters together (`400` past that), absent or empty
@@ -1909,6 +1917,25 @@ A node group of `SET_NODE_GROUPS` has the shape of a node group at create: `root
 Kubernetes provider has a default root disk size (`config.cluster.rootVolumeGiB`), and a new group then gets the
 larger of that default and the flavor's disk. A group that already runs keeps the root disk size it has when the
 field is left out. Without a provider default a group without it answers `400`, at create too.
+At API level 6, optionally send `data.expected.nodeGroups` as a copy of the resource row's
+`data.cluster.node_groups` from the last read. The baseline uses the **read** keys (`flavor_id`,
+`root_volume_gib`, `image_variant`); the requested replacement in `data.nodeGroups` still uses the
+**write** keys (`flavorId`, `rootVolumeGiB`, `imageVariant`). For example:
+
+```json
+{"action":"SET_NODE_GROUPS","data":{
+  "expected":{"nodeGroups":[{"name":"workers","flavor_id":"small","root_volume_gib":30,"count":2}]},
+  "nodeGroups":[{"name":"workers","flavorId":"small","rootVolumeGiB":30,"count":3}]
+}}
+```
+
+The server compares all group names, flavors, disk sizes, image variants, labels, taints and fixed counts or
+autoscaling bounds with the live Application under its lock. The order of groups and taints, current replicas,
+progress, placement, GPU details and platform-selected image IDs do not count as changes. An invalid baseline
+(including `null`, an empty list, invalid or duplicate group names or missing sizing fields) returns `400`. A stale one returns
+`409` without applying the replacement or pruning workers. Read again and review the new plan. Omitting
+`expected` retains the unconditional behavior. Older API levels can ignore `expected`: check every replica first.
+
 A group that `SET_NODE_GROUPS` leaves out is removed: from v0.14.1 the portal deletes its MachineDeployments after
 the values change. The delete runs before the answer and does not change it: the answer is the same when the delete
 fails. The MachineDeployment of a node that an edit or an `UPGRADE` takes out of a kept group's image is deleted

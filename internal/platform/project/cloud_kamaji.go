@@ -226,7 +226,7 @@ const clusterAccessHint = "Your operator can add the portal's address under Plat
 //   - UPGRADE {version}       → bumps kubernetesVersion + re-resolves node-group images; the CP
 //     rolls first (Kamaji blue/green), node groups rotate off the same values change; guarded to
 //     one minor at a time, never backwards
-//   - SET_NODE_GROUPS {nodeGroups} → replaces the nodeGroups value (add/remove/resize/labels/taints)
+//   - SET_NODE_GROUPS {nodeGroups,expected?} → replaces the groups, optionally only if unchanged since read
 //   - SET_HA {ha: true}       → three control plane replicas instead of one, never back (cloud_kamaji_ha.go)
 //   - SET_FIXED_NODES_ANNOUNCE {enabled} → only nodes of fixed node groups announce the addresses of the cluster's own
 //     MetalLB (kamaji.Announcers), or all nodes again
@@ -318,6 +318,11 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			h.fail(w, httpx.BadRequest("nodeGroups: at least one valid node group is required"))
 			return true
 		}
+		expected, err := expectedNodeGroups(data)
+		if err != nil {
+			h.fail(w, err)
+			return true
+		}
 		d := ks.Config().Defaults
 		if err := validateNodeGroupShapes(groups, d); err != nil {
 			h.fail(w, httpx.BadRequest(err.Error()))
@@ -354,7 +359,7 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 		defer releaseImages()
 		r = r.WithContext(ctx)
 		// What the edit adds is held until the values are written, or the edit is refused.
-		unhold, err := h.KamajiCheckNodeGroups(r.Context(), proj, compute, d, ks, cr, groups)
+		unhold, err := h.checkKamajiNodeGroups(r.Context(), proj, compute, d, ks, cr, groups, expected)
 		defer func() { unhold() }()
 		if err != nil {
 			h.fail(w, err)
@@ -369,6 +374,10 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 		}
 		var hadGPUs bool
 		err = ks.PatchClusterChartValues(r.Context(), cr.ExternalID, func(values map[string]any, chartVersion string) error {
+			// Check again inside the Application lock, before any placement, grant or write.
+			if err := expected.unchanged(values); err != nil {
+				return err
+			}
 			had := kamaji.GPUNodeGroups(values)
 			hadGPUs = len(had) > 0
 			if err := kamajiSetGroupsValues(values, chartVersion, groups, d, placer); err != nil {

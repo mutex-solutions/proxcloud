@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"reflect"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -990,15 +991,77 @@ func lbSpecOfRequest(data map[string]any) (pve.LBSpec, error) {
 	return spec, nil
 }
 
+// lbExpectedConfig accepts the two values as read, not the desired-write shape. In particular a newly created
+// balancer has null lists, and a configured one can show resolved member addresses and certificate filenames.
+// Round-tripping through LBSpec without Validate catches unknown keys, missing required fields and wrong JSON
+// types instead of silently dropping them. Validate then checks a separate typed copy, not the baseline itself.
+func lbExpectedConfig(data map[string]any) (map[string]any, error) {
+	value, present := data["expected"]
+	if !present {
+		return nil, nil
+	}
+	bad := httpx.BadRequest("expected must contain listeners and pools as read from data.loadbalancer")
+	expected, ok := value.(map[string]any)
+	if !ok || len(expected) != 2 {
+		return nil, bad
+	}
+	raw, err := json.Marshal(expected)
+	if err != nil {
+		return nil, bad
+	}
+	var spec pve.LBSpec
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		return nil, bad
+	}
+	canonical, err := json.Marshal(spec)
+	if err != nil {
+		return nil, err
+	}
+	var shape map[string]any
+	if err := json.Unmarshal(canonical, &shape); err != nil || !reflect.DeepEqual(expected, shape) {
+		return nil, bad
+	}
+	if msg := spec.Validate(); msg != "" {
+		return nil, httpx.BadRequest("expected: " + msg)
+	}
+	return expected, nil
+}
+
+// lbCheckExpected compares the row's read shape exactly. The caller holds the balancer lock from the read
+// through the save; Validate's defaults and removal of platform fields must not affect this comparison.
+func lbCheckExpected(cr *cloud.CloudResource, expected map[string]any) error {
+	actual, _ := cr.Data[lbDataKey].(map[string]any)
+	for key, want := range expected {
+		if have, present := actual[key]; !present || !reflect.DeepEqual(have, want) {
+			return httpx.NewError(http.StatusConflict, http.StatusConflict,
+				"The load balancer configuration changed since it was read. Read it again before updating.")
+		}
+	}
+	return nil
+}
+
 // pveLBUpdateConfig replaces a balancer's listeners, pools and members after checking every member.
 func (h *Handler) pveLBUpdateConfig(ctx context.Context, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, data map[string]any) error {
 	spec, err := lbSpecOfRequest(data)
 	if err != nil {
 		return err
 	}
-	ps, err := h.pveFor(es)
+	expected, err := lbExpectedConfig(data)
 	if err != nil {
-		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox client not ready")
+		return err
+	}
+	pveFor := func() (*pve.Service, error) {
+		ps, err := h.pveFor(es)
+		if err != nil {
+			return nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox client not ready")
+		}
+		return ps, nil
+	}
+	var ps *pve.Service
+	if expected == nil { // Keep the unguarded path's provider check in its original order.
+		if ps, err = pveFor(); err != nil {
+			return err
+		}
 	}
 	ctx, release, ok, err := h.lbLock(ctx, cr.ExternalID, lbLockWait)
 	if err != nil {
@@ -1018,6 +1081,14 @@ func (h *Handler) pveLBUpdateConfig(ctx context.Context, es *externalservice.Ext
 	lb, err := lbOfRow(fresh)
 	if err != nil {
 		return err
+	}
+	if expected != nil {
+		if err := lbCheckExpected(fresh, expected); err != nil {
+			return err
+		}
+		if ps, err = pveFor(); err != nil {
+			return err
+		}
 	}
 	if lb.PrivateIP == "" {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "This load balancer is still being created")
