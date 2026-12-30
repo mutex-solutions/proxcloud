@@ -679,13 +679,14 @@ func (s *Service) DeleteServerBackups(ctx context.Context, projectID, externalID
 	return nil
 }
 
-// RetireServer deletes a server for good, in the one order that loses nothing on a refusal. It lists the backups first: a
+// RetireServer deletes a server for good. It lists the backups first: a
 // store that cannot answer would refuse further on, with the server already stopped and its volumes on the holder, and now
 // it refuses with nothing changed. When keeping volumes, verify their roles before removing protection. Then wait for
 // pvesr to remove the replica: HA would restart the VM, and a replicated disk cannot leave it. Check the volume roles
 // again before moving them; if one cannot move the server stays, and its data with it. Then a hard stop, which must work: the
 // destroy refuses a running VM. Its backups next, since nothing brings one back, and they cannot wait for the destroy (see
-// DeleteServerBackups). backupStore "" = the provider keeps no backups. It answers the volumes it kept, and that list
+// DeleteServerBackups). When keeping volumes, refuse the final destroy if a data disk remains in the VM config or the boot
+// disk is no longer the original one. backupStore "" = the provider keeps no backups. It answers the volumes it kept, and that list
 // counts with an error too: they are on the holder whether or not the server went (see KeepServerVolumes).
 // ponytail: a tenant's backup or snapshot that takes the VM's lock between DeleteServerBackups' check and the destroy still
 // leaves the server standing, stopped, with its backups gone, and a retried delete finishes it. A portal-side lock across
@@ -760,7 +761,7 @@ func (s *Service) RetireServer(ctx context.Context, projectID, externalID, backu
 			return kept, fmt.Errorf("delete the server's backups: %w", err)
 		}
 	}
-	return kept, s.DeleteServer(ctx, projectID, externalID)
+	return kept, s.deleteServer(ctx, projectID, externalID, expected)
 }
 
 // stopForDelete hard-stops a VM and reports any failure. It reads the VM's own status: /cluster/resources lags a stop.

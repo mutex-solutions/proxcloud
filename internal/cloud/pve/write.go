@@ -800,26 +800,40 @@ func ipconfigAddr(val string) string {
 
 // DeleteServer stops (hard) and destroys a VM.
 func (s *Service) DeleteServer(ctx context.Context, projectID, externalID string) error {
+	return s.deleteServer(ctx, projectID, externalID, nil)
+}
+
+// A non-nil retention plan means this operation has seen the VM and expects to destroy only its original boot disk and CDs.
+func (s *Service) deleteServer(ctx context.Context, projectID, externalID string, expected map[string]bool) error {
 	if s.HolderOperations != nil {
-		ctx, release, err := s.beginHolders(ctx, projectID)
+		var release func()
+		var err error
+		ctx, release, err = s.beginHolders(ctx, projectID)
 		if err != nil {
 			return err
 		}
 		defer release()
-		vm, err := s.ResolveVM(ctx, projectID, externalID)
-		if err != nil || vm == nil {
-			return err
-		}
-		return s.deleteFencedServer(ctx, projectID, vm, false)
+	} else {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, opTimeout)
+		defer cancel()
 	}
-	ctx, cancel := context.WithTimeout(ctx, opTimeout)
-	defer cancel()
 	vm, err := s.ResolveVM(ctx, projectID, externalID)
 	if err != nil {
 		return err
 	}
 	if vm == nil {
+		if expected != nil {
+			return conflictf("The server disappeared from the VM list before deleting it. Reload the page and try again")
+		}
 		return nil // already gone
+	}
+	var check func(VMConfig) error
+	if expected != nil {
+		check = func(cfg VMConfig) error { return checkRetainedServerDisks(vm, cfg, expected) }
+	}
+	if s.HolderOperations != nil {
+		return s.deleteFencedServer(ctx, projectID, vm, false, check)
 	}
 	// HA would restart what we stop below.
 	if err := s.disableProtectionOn(ctx, vm); err != nil {
@@ -829,6 +843,18 @@ func (s *Service) DeleteServer(ctx context.Context, projectID, externalID string
 	if vm.PoweredOn() {
 		if up, err := s.C.StopVM(ctx, vm.Node, vm.VMID); err == nil {
 			_ = s.C.WaitTask(ctx, up)
+		}
+	}
+	if check != nil {
+		cfg, err := s.holderCurrentConfig(ctx, vm.Node, vm.VMID)
+		if err != nil {
+			return conflictf("The server's disk configuration could not be verified before deleting it: %v", err)
+		}
+		if err := sameVM(ctx, vm, cfg); err != nil {
+			return err
+		}
+		if err := check(cfg); err != nil {
+			return err
 		}
 	}
 	up, err := s.C.DeleteVM(ctx, vm.Node, vm.VMID)

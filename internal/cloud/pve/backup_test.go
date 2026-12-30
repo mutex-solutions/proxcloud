@@ -95,6 +95,7 @@ func newBackupCluster(t *testing.T) *backupCluster {
 		"GET /api2/json/nodes/pve1/qemu/101/config": func(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprintf(w, `{"data":%s}`, b.cfg)
 		},
+		"GET /api2/json/nodes/pve1/qemu/101/pending": say(`{"data":[]}`),
 		"GET /api2/json/nodes/pve1/storage/nas-backup/content": func(w http.ResponseWriter, _ *http.Request) {
 			if b.storeDown {
 				http.Error(w, "storage 'nas-backup' is not online", http.StatusInternalServerError)
@@ -821,6 +822,21 @@ func TestRetireServer(t *testing.T) {
 				t.Fatalf("archives %v destroyed %d", b.deleted, b.destroyedAfter)
 			}
 		})
+	}
+}
+
+func TestRetireServerRejectsNewDiskAfterBackupDeletion(t *testing.T) {
+	b := newBackupCluster(t)
+	b.requestHook = func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodGet && r.URL.Path == "/api2/json/nodes/pve1/qemu/101/config" && len(b.deleted) == 2 {
+			b.cfg = `{"scsi0":"z:vm-101-disk-0,size=8G","scsi1":"z:vm-101-disk-1,size=4G"}`
+		}
+		return false
+	}
+	kept, err := b.s.RetireServer(t.Context(), "p1", "101", "nas-backup", true)
+	wantConflict(t, err, "disk configuration changed before deleting")
+	if len(kept) != 0 || len(b.deleted) != 2 || b.destroyedAfter != -1 {
+		t.Fatalf("kept=%v deleted=%v destroyed after=%d", kept, b.deleted, b.destroyedAfter)
 	}
 }
 

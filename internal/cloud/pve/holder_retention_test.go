@@ -153,6 +153,7 @@ func TestRetireServerKeepConfirmsAbsence(t *testing.T) {
 			}{
 				{name: "known VM temporarily omitted at preflight", want: "disappeared from the VM list", omitAt: 2, retireReads: 2, alreadyBound: true},
 				{name: "known VM temporarily omitted at mover", want: "disappeared from the VM list", omitAt: 4, retireReads: 4, alreadyBound: true},
+				{name: "known VM temporarily omitted at destroy", want: "disappeared from the VM list", omitAt: 5, retireReads: 5, alreadyBound: true},
 				{name: "known VM remains absent during this request", want: "disappeared from the VM list", omitAt: 2, retireReads: 2, stableGone: true, alreadyBound: true},
 				{name: "known VM without UUID temporarily omitted", want: "disappeared from the VM list", omitAt: 2, retireReads: 2, alreadyBound: true, noUUID: true},
 				{name: "known VM without UUID remains absent", want: "disappeared from the VM list", omitAt: 2, retireReads: 2, alreadyBound: true, noUUID: true, stableGone: true},
@@ -162,6 +163,10 @@ func TestRetireServerKeepConfirmsAbsence(t *testing.T) {
 				{name: "stable absence without binding", omitAt: 1, retireReads: 2, stableGone: true, unbound: true},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
+					if tc.omitAt == 5 && store != "" {
+						// stopForDelete, DeleteServerBackups and its ListServerBackups each resolve the VM.
+						tc.omitAt, tc.retireReads = 8, 8
+					}
 					var mu sync.Mutex
 					listReads, backupReads := 0, 0
 					var writes []string
@@ -197,6 +202,7 @@ func TestRetireServerKeepConfirmsAbsence(t *testing.T) {
 						"GET /api2/json/nodes/pve1/storage/nas-backup/content": request,
 						"GET /api2/json/cluster/replication":                   say(`{"data":[]}`),
 						"GET /api2/json/cluster/ha/resources":                  say(`{"data":[]}`),
+						"GET /api2/json/nodes/pve1/tasks":                      say(`{"data":[]}`),
 						"GET " + vm + "/status/current":                        say(`{"data":{"status":"stopped"}}`),
 						"GET " + vm + "/config":                                say(cfg),
 						"POST " + vm + "/config":                               request,
@@ -232,13 +238,105 @@ func TestRetireServerKeepConfirmsAbsence(t *testing.T) {
 						}
 					}
 					wantBackup := 0
-					if store != "" && tc.omitAt == 4 {
+					if store != "" && tc.omitAt >= 4 {
 						wantBackup = 1
+						if tc.omitAt == 8 {
+							wantBackup = 2
+						}
 					}
 					if backupReads != wantBackup || len(kept) != 0 || len(writes) != 0 || m.pending != nil {
 						t.Fatalf("backup reads=%d want=%d kept=%v writes=%v pending=%v", backupReads, wantBackup, kept, writes, m.pending)
 					}
 				})
+			}
+		})
+	}
+}
+
+func TestRetireServerChecksResidualDisksBeforeDestroy(t *testing.T) {
+	const vm = "/api2/json/nodes/pve1/qemu/101"
+	const upID = "UPID:pve1:0:0:0:qmdestroy:101:u:"
+	const boot = `"smbios1":"uuid=owned","boot":"order=scsi0;ide2","scsi0":"z:vm-101-disk-0","ide2":"local:iso/seed.iso,media=cdrom"`
+	for _, tc := range []struct {
+		name, final                                     string
+		legacy, cascade, lateProof, currentOnly, reject bool
+	}{
+		{name: "late attached data", final: boot + `,"scsi1":"z:vm-101-disk-1"`, reject: true},
+		{name: "late detached data at final ownership proof", final: boot + `,"unused0":"cloudinit.local:vm-101-disk-1"`, lateProof: true, reject: true},
+		{name: "ambiguous late disk", final: boot + `,"scsi1":"z:vm-101-disk-1,media=cdrom,media=disk"`, reject: true},
+		{name: "late substituted boot", final: strings.Replace(boot, "vm-101-disk-0", "vm-101-disk-1", 1), reject: true},
+		{name: "same boot and CD", final: boot},
+		{name: "legacy late data", final: boot + `,"unused1":"z:vm-101-disk-1"`, legacy: true, reject: true},
+		{name: "legacy data hidden in merged config", final: boot + `,"scsi1":"z:vm-101-disk-1"`, legacy: true, currentOnly: true, reject: true},
+		{name: "legacy same boot and CD", final: boot, legacy: true},
+		{name: "explicit delete unchanged", final: boot + `,"scsi1":"z:vm-101-disk-1,media=cdrom,media=disk"`, cascade: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			lists, ownedReads := 0, 0
+			destroyed, unreferenced := false, ""
+			m := newMemHolder()
+			_, c := fakePVE(t, fakeRoutes{
+				"GET /api2/json/cluster/resources": func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					defer mu.Unlock()
+					if r.URL.Query().Get("type") == "node" {
+						fmt.Fprint(w, `{"data":[{"type":"node","node":"pve1","status":"online"}]}`)
+						return
+					}
+					lists++
+					fmt.Fprint(w, `{"data":[{"type":"qemu","vmid":101,"node":"pve1","pool":"tp-p1","status":"stopped"}]}`)
+				},
+				"GET /api2/json/pools/tp-p1": func(w http.ResponseWriter, _ *http.Request) {
+					mu.Lock()
+					defer mu.Unlock()
+					ownedReads++
+					members := `[]`
+					if !destroyed {
+						members = `[{"id":"qemu/101","type":"qemu","node":"pve1","vmid":101}]`
+					}
+					fmt.Fprintf(w, `{"data":{"poolid":"tp-p1","members":%s}}`, members)
+				},
+				"GET /api2/json/access/permissions": func(w http.ResponseWriter, r *http.Request) {
+					fmt.Fprintf(w, `{"data":{%q:{"Pool.Audit":1}}}`, r.URL.Query().Get("path"))
+				},
+				"GET /api2/json/cluster/ha/resources": say(`{"data":[]}`),
+				"GET /api2/json/cluster/replication":  say(`{"data":[]}`),
+				"GET " + vm + "/pending":              say(`{"data":[]}`),
+				"GET " + vm + "/status/current":       say(`{"data":{"status":"stopped"}}`),
+				"GET " + vm + "/config": func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					defer mu.Unlock()
+					cfg := boot
+					if (lists >= 4 || tc.cascade) && (!tc.lateProof || ownedReads != 0) &&
+						(!tc.currentOnly || r.URL.Query().Get("current") == "1") {
+						cfg = tc.final
+					}
+					fmt.Fprintf(w, `{"data":{%s}}`, cfg)
+				},
+				"DELETE " + vm: func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					defer mu.Unlock()
+					destroyed, unreferenced = true, r.URL.Query().Get("destroy-unreferenced-disks")
+					fmt.Fprintf(w, `{"data":%q}`, upID)
+				},
+				"GET /api2/json/nodes/pve1/tasks/" + upID + "/status": say(`{"data":{"status":"stopped","exitstatus":"OK"}}`),
+			})
+			s := &Service{C: c, PoolPrefix: "tp-", HolderBudgets: smallHolderBudgets()}
+			if !tc.legacy {
+				s.HolderOperations = m
+			}
+			ctx := BindVM(t.Context(), "101", func(context.Context, string) error { return nil })
+			kept, err := s.RetireServer(ctx, "p1", "101", "", !tc.cascade)
+			mu.Lock()
+			defer mu.Unlock()
+			if tc.reject {
+				wantConflict(t, err, "before deleting")
+				if destroyed || m.pending != nil {
+					t.Fatalf("destroy dispatched=%t, pending=%v", destroyed, m.pending)
+				}
+			} else if err != nil || !destroyed || unreferenced != "1" || m.pending != nil {
+				t.Fatalf("kept=%v err=%v destroyed=%t unreferenced=%q pending=%v", kept, err, destroyed, unreferenced, m.pending)
 			}
 		})
 	}

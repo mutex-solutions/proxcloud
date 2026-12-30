@@ -157,7 +157,7 @@ func (s *Service) TeardownProjectPool(ctx context.Context, pool string) error {
 			if m.Type != "qemu" {
 				continue
 			}
-			if err := s.deleteFencedServer(ctx, project, &ClusterResource{Type: "qemu", Node: m.Node, VMID: m.VMID, Pool: pool}, true); err != nil {
+			if err := s.deleteFencedServer(ctx, project, &ClusterResource{Type: "qemu", Node: m.Node, VMID: m.VMID, Pool: pool}, true, nil); err != nil {
 				return err
 			}
 		}

@@ -100,8 +100,8 @@ func (s *Service) holderStop(ctx context.Context, project string, vm *ClusterRes
 
 // holderDelete destroys vm with destroy: DeleteVM for a server, DeleteVMConfigDisks for a holder. A holder is made without
 // a disk, so it can get a number under which a volume stands that is not the portal's (PassOver); that volume stays.
-func (s *Service) holderDelete(ctx context.Context, project string, vm *ClusterResource, destroy func(ctx context.Context, node string, vmid int) (UPID, error)) error {
-	p, err := s.holderProofFor(ctx, project, "delete", vm)
+func (s *Service) holderDelete(ctx context.Context, project string, vm *ClusterResource, destroy func(ctx context.Context, node string, vmid int) (UPID, error), check func(VMConfig) error) error {
+	p, err := s.holderProofForChecked(ctx, project, "delete", vm, check)
 	if err != nil {
 		return err
 	}
@@ -160,7 +160,7 @@ func (s *Service) fencedCarry(ctx context.Context, project string, vm *ClusterRe
 
 // deleteFencedServer is also used for project teardown. Holder deletion is only
 // admitted here from teardown/empty-holder cleanup, never a tenant server action.
-func (s *Service) deleteFencedServer(ctx context.Context, project string, vm *ClusterResource, allowHolder bool) error {
+func (s *Service) deleteFencedServer(ctx context.Context, project string, vm *ClusterResource, allowHolder bool, check func(VMConfig) error) error {
 	cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
 	if err != nil {
 		return err
@@ -194,7 +194,7 @@ func (s *Service) deleteFencedServer(ctx context.Context, project string, vm *Cl
 			return err
 		}
 	}
-	return s.holderDelete(ctx, project, vm, destroy)
+	return s.holderDelete(ctx, project, vm, destroy, check)
 }
 func (s *Service) holderProjectForPool(pool string) (string, error) {
 	if !strings.HasPrefix(pool, s.PoolPrefix) || len(pool) == len(s.PoolPrefix) {

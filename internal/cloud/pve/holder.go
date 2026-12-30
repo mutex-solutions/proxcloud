@@ -383,6 +383,26 @@ func verifiedKeepServerDisks(vm *ClusterResource, cfg VMConfig) ([]VMDisk, error
 	return disks, err
 }
 
+// checkRetainedServerDisks allows only the original boot disk (if any) after the data disks have moved.
+// A new disk promoted to boot must not be destroyed either.
+func checkRetainedServerDisks(vm *ClusterResource, cfg VMConfig, expected map[string]bool) error {
+	disks, err := verifiedKeepServerDisks(vm, cfg)
+	if err != nil {
+		return conflictf("The server's disk configuration could not be verified before deleting it: %v", err)
+	}
+	for _, d := range disks {
+		if !d.Boot || !expected[d.VolID] {
+			return conflictf("The server's disk configuration changed before deleting it. Reload the page and try again")
+		}
+	}
+	for _, boot := range expected {
+		if boot && len(disks) == 0 {
+			return conflictf("The server's boot disk disappeared before deleting it. Reload the page and try again")
+		}
+	}
+	return nil
+}
+
 // keepServerDisks rejects metadata that the shared parser would discard or
 // could interpret inconsistently. Real cloud-init and seed CDs carry the
 // exact media=cdrom option; neither a storage nor a filename makes a CD.
@@ -462,7 +482,7 @@ func (s *Service) dropEmptyHolder(ctx context.Context, vm *ClusterResource) {
 		if err != nil || !isHolder(cfg.Str("tags")) || len(ParseDisks(cfg)) > 0 {
 			return
 		}
-		_ = s.holderDelete(ctx, project, vm, s.C.DeleteVMConfigDisks)
+		_ = s.holderDelete(ctx, project, vm, s.C.DeleteVMConfigDisks, nil)
 		return
 	}
 	cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
