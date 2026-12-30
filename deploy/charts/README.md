@@ -490,6 +490,7 @@ instance needs; `0.1.5` names the machines that answer for the load balancer add
 (`platform.metallb.nodeSelectors`; empty renders what `0.1.4` rendered).
 Database `0.7.6` adds the default-off [`mariadb.localesPlugin` operator pilot](../../docs/managed-dbaas.md#mariadb-locales-operator-pilot)
 for the stock MariaDB 11.8.10 image on amd64. It does not enable the plugin on existing databases or move any published pins.
+If you later re-pin an existing MariaDB cluster, the chart version change replaces its HAProxy pods as usual, even with the pilot off.
 Database `0.7.5` adds `postgresql.queryStatistics`, off by default. Set it only at creation with PostgreSQL 18 and
 `postgresql.osBase: trixie`; changing it on a running cluster can restart instances or remove SQL objects.
 Database `0.7.4` updates the default `mariadb.haproxy.image` from `3.0.33-alpine` to `3.0.35-alpine`, pinned by digest.
