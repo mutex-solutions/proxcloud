@@ -1,0 +1,311 @@
+package pve
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// RunnerAttachment is a site-owned reservation, never project request input.
+// Store only non-secret, comparable fields; the opaque Lease belongs to a slot,
+// cluster and clone generation. The site's allocator must implement owner-CAS release.
+type RunnerAttachment struct {
+	Slot, Cluster, UUID, Lease       string
+	CIDR, IP, Gateway, Resolver, MAC string
+	// Comma-separated additional IPv4 management, service and site-public prefixes.
+	// Completeness is established by the qualified site; an empty list is never accepted.
+	Deny string
+}
+
+const RunnerVNet = "pcrunnet"
+const RunnerZone = "pcrunzon"
+
+var runnerDeny = []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4"}
+
+func (a RunnerAttachment) Valid(slot, cluster, uuid string) bool {
+	if slot == "" || cluster == "" || uuid == "" || a.Slot != slot || a.Cluster != cluster || a.UUID != uuid || a.Lease == "" || len(a.Lease) > 128 || a.Deny == "" || len(a.Deny) > 4096 {
+		return false
+	}
+	s, e := netip.ParsePrefix(a.CIDR)
+	ip, e1 := netip.ParseAddr(a.IP)
+	gw, e2 := netip.ParseAddr(a.Gateway)
+	dns, e3 := netip.ParseAddr(a.Resolver)
+	mac, e4 := net.ParseMAC(a.MAC)
+	if e != nil || e1 != nil || e2 != nil || e3 != nil || e4 != nil || !ip.Is4() || !gw.Is4() || !dns.Is4() || !dns.IsGlobalUnicast() || !s.Addr().Is4() || s != s.Masked() || !s.Addr().IsPrivate() || s.Bits() < 16 || s.Bits() > 30 || !s.Contains(ip) || !s.Contains(gw) || ip == gw || ip == s.Addr() || gw == s.Addr() || !s.Contains(ip.Next()) || !s.Contains(gw.Next()) || len(mac) != 6 || mac[0]&3 != 2 {
+		return false
+	}
+	for _, x := range append(slices.Clone(runnerDeny), strings.Split(a.Deny, ",")...) {
+		prefix, err := netip.ParsePrefix(x)
+		if err != nil || !prefix.Addr().Is4() || prefix.Masked() != prefix || prefix.Contains(dns) {
+			return false
+		}
+	}
+	return true
+}
+
+func (a RunnerAttachment) rules() []FirewallRule {
+	var out []FirewallRule
+	add := func(act, dest, proto, port string) {
+		out = append(out, FirewallRule{Type: "out", Action: act, Dest: dest, Proto: proto, DPort: port, Enable: 1, Comment: "proxcloud:runner-egress"})
+	}
+	add("DROP", "::/0", "", "")
+	for _, x := range append(slices.Clone(runnerDeny), strings.Split(a.Deny, ",")...) {
+		add("DROP", x, "", "")
+	}
+	for _, proto := range []string{"udp", "tcp"} {
+		add("ACCEPT", a.Resolver, proto, "53")
+	}
+	add("ACCEPT", "0.0.0.0/0", "tcp", "80,443")
+	return out
+}
+
+func runnerRuleMatches(got, want FirewallRule, i int) bool {
+	got.Digest = ""
+	want.Pos = i
+	return got == want
+}
+func runnerFenceOptions(o map[string]any) bool {
+	for k, v := range map[string]string{"enable": "1", "policy_in": "DROP", "policy_out": "DROP", "ipfilter": "1", "macfilter": "1", "dhcp": "0", "ndp": "0", "radv": "0"} {
+		if fmt.Sprint(o[k]) != v {
+			return false
+		}
+	}
+	return true
+}
+func (c *Client) runnerTopology(ctx context.Context, a RunnerAttachment, node string) error {
+	z, err := c.ListSDNZones(ctx)
+	if err != nil {
+		return err
+	}
+	found := false
+	for _, v := range z {
+		if v.Zone == RunnerZone {
+			if found || v.Type != "simple" || v.DHCP != "" || v.State != "" || v.Pending != nil || v.Nodes != "" && !slices.Contains(strings.Split(v.Nodes, ","), node) {
+				return ErrRunnerVMIdentity
+			}
+			found = true
+		}
+	}
+	if !found {
+		return ErrRunnerVMIdentity
+	}
+	v, err := c.GetSDNVnet(ctx, RunnerVNet)
+	if err != nil {
+		return err
+	}
+	if v == nil || v.Vnet != RunnerVNet || v.Zone != RunnerZone || v.VlanAware != 0 || v.Tag != 0 || v.Pending != nil || v.State != "" {
+		return ErrRunnerVMIdentity
+	}
+	subs, err := c.ListSDNSubnets(ctx, RunnerVNet)
+	if err != nil {
+		return err
+	}
+	if len(subs) != 1 {
+		return ErrRunnerVMIdentity
+	}
+	sub := subs[0]
+	if sub.CIDR != a.CIDR || sub.Gateway != a.Gateway || sub.SNAT != 1 || sub.Pending != nil || sub.State != "" || len(sub.DHCPRange) != 0 {
+		return ErrRunnerVMIdentity
+	}
+	why, warn, err := c.FirewallNotEnforcing(ctx)
+	if err != nil || why != "" || warn != "" {
+		return ErrRunnerVMIdentity
+	}
+	return nil
+}
+
+func runnerNIC(a RunnerAttachment) string {
+	return "virtio=" + strings.ToUpper(a.MAC) + ",bridge=" + RunnerVNet + ",firewall=1"
+}
+func runnerIP(a RunnerAttachment) string {
+	_, bits, _ := strings.Cut(a.CIDR, "/")
+	return "ip=" + a.IP + "/" + bits + ",gw=" + a.Gateway
+}
+func sameComponents(value, want string) bool {
+	a, b := strings.Split(value, ","), strings.Split(want, ",")
+	slices.Sort(a)
+	slices.Sort(b)
+	return slices.Equal(a, b)
+}
+
+// RunnerBootProfile checks exact inherited hardware, then (if attached) only
+// the single assigned NIC, generated cloud-init drive and fixed boot contract.
+type RunnerBootProfile struct {
+	Identity                      RunnerVMIdentity
+	Slot, Tag                     string
+	CPU, Memory, Disk, TemplateID int
+	Version                       string
+	Attachment                    RunnerAttachment
+	Deadline                      time.Time
+}
+
+func (p RunnerBootProfile) config(cfg VMConfig, attached bool) bool {
+	a := p.Attachment
+	w := p.Identity
+	if !a.Valid(p.Slot, w.Cluster, w.UUID) || !runnerPoolTag.MatchString(p.Tag) || p.CPU < 1 || p.Memory < 1 || p.Disk < 1 || p.Disk > 1<<20 || p.TemplateID <= 0 || p.Version == "" || cfg.Str("digest") == "" || cfg.Str("tags") != p.Tag || cfg.Int("cores") != p.CPU || cfg.Int("sockets") != 1 || cfg.Int("memory") != p.Memory || cfg.Str("balloon") != "0" || cfg.Str("onboot") != "0" || cfg.Str("ciupgrade") != "0" || cfg.Str("boot") != "order=scsi0" {
+		return false
+	}
+	root, ok := runnerRoot(cfg, w.Store, w.VMID, false)
+	if !ok || root != int64(p.Disk)<<30 {
+		return false
+	}
+	if !strings.HasPrefix(cfg.Str("ide2"), w.Store+":vm-"+strconv.Itoa(w.VMID)+"-cloudinit,") || !strings.Contains(","+cfg.Str("ide2")+",", ",media=cdrom,") {
+		return false
+	}
+	isolated := make(VMConfig, len(cfg))
+	for k, v := range cfg {
+		if attached && (k == "net0" || k == "ipconfig0") {
+			continue
+		}
+		isolated[k] = v
+	}
+	if !runnerIsolatedConfig(isolated) {
+		return false
+	}
+	if !attached {
+		return true
+	}
+	return sameComponents(strings.ToLower(cfg.Str("net0")), strings.ToLower(runnerNIC(a))) && sameComponents(cfg.Str("ipconfig0"), runnerIP(a)) && cfg.Str("nameserver") == a.Resolver
+}
+
+func (c *Client) runnerVMFence(ctx context.Context, p RunnerBootProfile) error {
+	w, a := p.Identity, p.Attachment
+	o, e := c.GetVMFirewallOptions(ctx, w.Node, w.VMID)
+	if e != nil || !runnerFenceOptions(o) {
+		return ErrRunnerVMIdentity
+	}
+	entries, e := c.ListVMIPSetEntries(ctx, w.Node, w.VMID, "ipfilter-net0")
+	if e != nil || len(entries) != 1 || entries[0].NoMatch != 0 || strings.TrimSuffix(entries[0].CIDR, "/32") != a.IP {
+		return ErrRunnerVMIdentity
+	}
+	rules, e := c.ListVMFirewallRules(ctx, w.Node, w.VMID)
+	want := a.rules()
+	if e != nil || len(rules) != len(want) {
+		return ErrRunnerVMIdentity
+	}
+	for i, r := range rules {
+		if !runnerRuleMatches(r, want[i], i) {
+			return ErrRunnerVMIdentity
+		}
+	}
+	return nil
+}
+
+// CheckRunnerBoot never uses QGA. Site qualification is independent of this readback.
+func (c *Client) CheckRunnerBoot(ctx context.Context, p RunnerBootProfile) (RunnerObservation, error) {
+	w := p.Identity
+	ob, cfg, err := c.runnerConfigOf(ctx, w)
+	if err != nil || ob.Absent || w.UUID == "" || ob.UUID != w.UUID || !p.config(cfg, true) {
+		return ob, ErrRunnerVMIdentity
+	}
+	if err = c.RunnerSource(ctx, w.Node, p.TemplateID, p.Version, w.Store, p.Disk); err != nil {
+		return ob, err
+	}
+	if err = c.runnerTopology(ctx, p.Attachment, w.Node); err != nil {
+		return ob, err
+	}
+	return ob, c.runnerVMFence(ctx, p)
+}
+
+// ArmRunnerBoot only adds the expected controls to a stopped VM. A conflicting
+// rule or option is not an invitation to adopt an unrelated attachment.
+func (c *Client) ArmRunnerBoot(ctx context.Context, p RunnerBootProfile, admit func(context.Context) error) error {
+	w, a := p.Identity, p.Attachment
+	check := func() (VMConfig, error) {
+		ob, cfg, err := c.runnerConfigOf(ctx, w)
+		if err != nil || w.UUID == "" || !ob.Stopped || ob.UUID != w.UUID || (!p.config(cfg, false) && !p.config(cfg, true)) {
+			return nil, ErrRunnerVMIdentity
+		}
+		if err = admit(ctx); err != nil {
+			return nil, err
+		}
+		return cfg, nil
+	}
+	if _, err := check(); err != nil {
+		return err
+	}
+	if err := c.runnerTopology(ctx, a, w.Node); err != nil {
+		return err
+	}
+	if err := c.RunnerSource(ctx, w.Node, p.TemplateID, p.Version, w.Store, p.Disk); err != nil {
+		return err
+	}
+	if _, err := check(); err != nil {
+		return err
+	}
+	if err := c.SetVMFirewallOptions(ctx, w.Node, w.VMID, map[string]string{"enable": "1", "policy_in": "DROP", "policy_out": "DROP", "ipfilter": "1", "macfilter": "1", "dhcp": "0", "ndp": "0", "radv": "0"}); err != nil {
+		return err
+	}
+	sets, err := c.ListVMIPSets(ctx, w.Node, w.VMID)
+	if err != nil {
+		return err
+	}
+	if len(sets) == 0 {
+		if _, err = check(); err != nil {
+			return err
+		}
+		if err = c.CreateVMIPSet(ctx, w.Node, w.VMID, "ipfilter-net0", "proxcloud runner address"); err != nil {
+			return err
+		}
+	} else if len(sets) != 1 || sets[0].Name != "ipfilter-net0" {
+		return ErrRunnerVMIdentity
+	}
+	entries, err := c.ListVMIPSetEntries(ctx, w.Node, w.VMID, "ipfilter-net0")
+	if err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		if _, err = check(); err != nil {
+			return err
+		}
+		if err = c.AddVMIPSetEntry(ctx, w.Node, w.VMID, "ipfilter-net0", a.IP+"/32"); err != nil {
+			return err
+		}
+	}
+	// Request each exact position rather than relying on provider insertion order.
+	want := a.rules()
+	rules, err := c.ListVMFirewallRules(ctx, w.Node, w.VMID)
+	if err != nil {
+		return err
+	}
+	if len(rules) > len(want) {
+		return ErrRunnerVMIdentity
+	}
+	for i, r := range rules {
+		if !runnerRuleMatches(r, want[i], i) {
+			return ErrRunnerVMIdentity
+		}
+	}
+	for i := len(rules); i < len(want); i++ {
+		if _, err = check(); err != nil {
+			return err
+		}
+		form := ruleForm(want[i])
+		form.Set("pos", strconv.Itoa(i))
+		if err = c.post(ctx, vmFirewallPath(w.Node, w.VMID)+"/rules", form, nil); err != nil {
+			return err
+		}
+	}
+	if err = c.runnerVMFence(ctx, p); err != nil {
+		return err
+	}
+	cfg, err := check()
+	if err != nil {
+		return err
+	}
+	minutes := int(time.Until(p.Deadline) / time.Minute)
+	smb, err := RunnerLifeSMBIOS(cfg, minutes)
+	if err != nil {
+		return err
+	}
+	up, err := c.SetVMConfig(ctx, w.Node, w.VMID, map[string]string{"net0": runnerNIC(a), "ipconfig0": runnerIP(a), "nameserver": a.Resolver, "smbios1": smb, "digest": cfg.Str("digest")})
+	if err != nil || up == "" {
+		return ErrRunnerVMIdentity
+	}
+	return c.WaitTask(ctx, up)
+}

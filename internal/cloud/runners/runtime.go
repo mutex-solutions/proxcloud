@@ -1,0 +1,282 @@
+package runners
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+)
+
+const (
+	LeaseIntent   = "lease-intent"
+	NetworkIntent = "network-intent"
+	BootIntent    = "boot-intent"
+	MintIntent    = "mint-intent"
+	HandoffIntent = "handoff-intent"
+	Registered    = "registered"
+)
+
+type RuntimeEffects interface {
+	// Plan binds an already reserved address to this exact slot. Idempotent by slot ID.
+	Plan(context.Context, Pool, VM) (pve.RunnerAttachment, error)
+	// Arm may configure only a stopped owned guest; Boot must read back isolation first.
+	Arm(context.Context, Pool, VM, func(context.Context) error) error
+	Boot(context.Context, Pool, VM, func(context.Context) error) error
+	Verify(context.Context, Pool, VM) (pve.RunnerObservation, error)
+	ObserveHost(context.Context, Pool, VM) (pve.RunnerObservation, error)
+	GuestReady(context.Context, Pool, VM) error
+	Deliver(context.Context, Pool, VM, string) error
+	// Cleanup stops/deletes only this generation. Release is called AFTER confirmed absence.
+	Cleanup(context.Context, Pool, VM, func(VM, VM) error) error
+	Release(context.Context, Pool, VM) error
+}
+
+func registrationMatches(v VM, r Registration) bool {
+	return !r.Absent && r.ID > 0 && r.Name == v.RunnerName && (v.RunnerID == 0 || v.RunnerID == r.ID)
+}
+
+// ReconcileRuntime runs under the slot's VM lock. Never replay a start, mint,
+// or guest write with an uncertain outcome. The listener may observe BUSY before
+// online polling; neither event nor offline observation authorizes a second JIT.
+func ReconcileRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh RunnerRegistrar, write func(VM, VM) error, admit func(context.Context) error, now func() time.Time) error {
+	if pv == nil || gh == nil || write == nil || admit == nil || now == nil || !v.Prepared || p.ID == "" || p.ID != v.PoolID || v.ID == "" || v.RunnerName != "pc-runner-"+v.ID || v.VMID < 100 || v.UUID == "" || v.Cluster == "" || p.ServiceID != v.Placement.ServiceID || p.Binding.InstallationID <= 0 || p.Binding.GroupID <= 0 || p.ScaleSetID <= 0 {
+		return ErrBlocked
+	}
+	commit := func(next VM) error {
+		if e := write(v, next); e != nil {
+			return e
+		}
+		v = next
+		return nil
+	}
+	x := v
+	if x.Job != nil {
+		j := *x.Job
+		x.Job = &j
+	}
+	if x.Expire(now()) || (p.State != Active && v.State == Starting) {
+		x.State = Removing
+		if e := commit(x); e != nil {
+			return e
+		}
+	}
+	if v.State == Gone {
+		return nil
+	}
+	if v.State == Removing {
+		return retireRuntime(ctx, p, v, pv, gh, write, now())
+	}
+	if v.State == Idle || v.State == Busy {
+		ob, e := pv.ObserveHost(ctx, p, v)
+		if e != nil || (!ob.Absent && ob.UUID != v.UUID) {
+			return ErrVMPending
+		}
+		if ob.Absent || ob.Stopped {
+			x.State = Removing
+			if x.Job != nil && !x.Job.Completed {
+				x.Job.Lost = true
+			}
+			return commit(x)
+		}
+		if v.State == Idle && (p.State == Draining || !now().Before(v.ReservedAt.Add(IdleLife))) {
+			r, e := gh.Observed(ctx, p, v)
+			if e != nil {
+				return ErrVMPending
+			}
+			if v.RemoveIntent && r.Absent && r.ID == 0 && r.Name == "" && !r.Online && !r.Busy {
+				x.State = Removing
+				return commit(x)
+			}
+			if !registrationMatches(v, r) || !r.StatusKnown || r.Busy || v.RemoveIntent {
+				return ErrVMPending
+			}
+			x.RemoveIntent = true
+			if e = commit(x); e != nil {
+				return e
+			}
+			if e = gh.Remove(ctx, p, v); e != nil {
+				return ErrVMPending
+			}
+			x.State = Removing
+			return commit(x)
+		}
+		return nil
+	}
+	if v.State != Starting || p.State != Active || v.Deadline.IsZero() {
+		return ErrBlocked
+	}
+	guard := func(c context.Context) error {
+		if !now().Before(v.Deadline) {
+			return ErrBlocked
+		}
+		if e := admit(c); e != nil {
+			return e
+		}
+		return commit(v)
+	}
+	if e := guard(ctx); e != nil {
+		return e
+	}
+	switch v.Runtime {
+	case "":
+		x = v
+		x.Runtime = LeaseIntent
+		return commit(x)
+	case LeaseIntent:
+		a, e := pv.Plan(ctx, p, v)
+		if e != nil {
+			return ErrBlocked
+		}
+		if !a.Valid(v.ID, v.Cluster, v.UUID) {
+			return ErrBlocked
+		}
+		x = v
+		x.Attachment = a
+		x.Runtime = NetworkIntent
+		return commit(x)
+	case NetworkIntent:
+		if !v.Attachment.Valid(v.ID, v.Cluster, v.UUID) {
+			return ErrBlocked
+		}
+		if e := pv.Arm(ctx, p, v, guard); e != nil {
+			return ErrBlocked
+		}
+		if e := guard(ctx); e != nil {
+			return e
+		}
+		x = v
+		x.Runtime = BootIntent
+		if e := commit(x); e != nil {
+			return e
+		}
+		if e := pv.Boot(ctx, p, v, guard); e != nil {
+			return ErrVMPending
+		}
+		return nil
+	case BootIntent:
+		ob, e := pv.Verify(ctx, p, v)
+		if e != nil || ob.UUID != v.UUID || ob.Absent || ob.Stopped {
+			return ErrVMPending
+		}
+		if e = pv.GuestReady(ctx, p, v); e != nil {
+			return ErrVMPending
+		}
+		if e = guard(ctx); e != nil {
+			return e
+		}
+		ob, e = pv.Verify(ctx, p, v)
+		if e != nil || ob.Stopped || ob.Absent || ob.UUID != v.UUID {
+			return ErrBlocked
+		}
+		x = v
+		x.Runtime = MintIntent
+		if e = commit(x); e != nil {
+			return e
+		}
+		j, e := gh.Mint(ctx, p, v)
+		if e != nil || j.ID <= 0 || j.Name != v.RunnerName || j.Encoded == "" || len(j.Encoded) > 45000 || strings.ContainsAny(j.Encoded, "\r\n\x00") {
+			return ErrVMPending
+		}
+		// Persist the returned registration ID BEFORE the only permitted guest write.
+		x = v
+		x.RunnerID = j.ID
+		x.Runtime = HandoffIntent
+		if e = commit(x); e != nil {
+			return e
+		}
+		if e = guard(ctx); e != nil {
+			return e
+		}
+		ob, e = pv.Verify(ctx, p, v)
+		if e != nil || ob.Stopped || ob.Absent || ob.UUID != v.UUID {
+			return ErrBlocked
+		}
+		if e = pv.Deliver(ctx, p, v, j.Encoded); e != nil {
+			return ErrVMPending
+		}
+		return nil
+	case MintIntent:
+		// An interrupted mint never delivered a credential. Dispose of the one-job guest, not a second mint.
+		x = v
+		x.State = Removing
+		return commit(x)
+	case HandoffIntent:
+		ob, e := gh.Observed(ctx, p, v)
+		if e != nil || !registrationMatches(v, ob) || !ob.StatusKnown || !ob.Online || ob.Busy {
+			return ErrVMPending
+		}
+		x = v
+		if e = x.Online(ob.ID); e != nil {
+			return e
+		}
+		x.Runtime = Registered
+		return commit(x)
+	default:
+		return ErrConflict
+	}
+}
+
+func retireRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh RunnerRegistrar, write func(VM, VM) error, now time.Time) error {
+	if v.Runtime == LeaseIntent {
+		if e := pv.Cleanup(ctx, p, v, write); e != nil {
+			return e
+		}
+		if e := write(v, v); e != nil {
+			return e
+		}
+		if e := pv.Release(ctx, p, v); e != nil {
+			return ErrVMPending
+		}
+		x := v
+		x.State = Gone
+		return write(v, x)
+	}
+	if !v.Attachment.Valid(v.ID, v.Cluster, v.UUID) {
+		return ErrBlocked
+	}
+	// Detach registration before ordinary removal, but never let loss of GitHub
+	// keep a VM powered beyond its immutable host deadline. Hold the slot until BOTH cleanups complete.
+	clean := v.Runtime == NetworkIntent || v.Runtime == BootIntent
+	if !clean {
+		r, e := gh.Observed(ctx, p, v)
+		if e == nil && r.Absent && r.ID == 0 && r.Name == "" && !r.Busy && !r.Online && v.RunnerID != 0 {
+			clean = true
+		}
+		if e == nil && registrationMatches(v, r) {
+			if v.RunnerID == 0 {
+				x := v
+				x.RunnerID = r.ID
+				return write(v, x)
+			}
+			if r.StatusKnown && !r.Busy && !v.RemoveIntent {
+				x := v
+				x.RemoveIntent = true
+				if e = write(v, x); e != nil {
+					return e
+				}
+				_ = gh.Remove(ctx, p, x)
+				return ErrVMPending
+			} // a later read proves removal; a 404 alone is not proof
+		}
+	}
+	if !clean && now.Before(v.Deadline) {
+		return ErrVMPending
+	}
+	// Cleanup returns nil ONLY when the exact VM + its disks are gone, or pending on any uncertainty.
+	if e := pv.Cleanup(ctx, p, v, write); e != nil {
+		return e
+	}
+	if !clean {
+		return ErrVMPending
+	}
+	if e := write(v, v); e != nil {
+		return e
+	}
+	if e := pv.Release(ctx, p, v); e != nil {
+		return ErrVMPending
+	}
+	x := v
+	x.State = Gone
+	return write(v, x)
+}

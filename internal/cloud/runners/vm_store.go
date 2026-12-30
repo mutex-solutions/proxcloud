@@ -65,6 +65,9 @@ func (s *Store) writeVM(ctx context.Context, p Pool, owner, old, next VM) error 
 		if !ok || !reflect.DeepEqual(current, old) || fresh.ServiceID != p.ServiceID {
 			return ErrConflict
 		}
+		if next.Runtime != "" && next.State == Starting && (fresh.State != Active || fresh.Config != p.Config || fresh.ScaleSetID != p.ScaleSetID || fresh.Binding.InstallationID != p.Binding.InstallationID || fresh.Binding.GroupID != p.Binding.GroupID || fresh.Binding.GrantRevision != p.Binding.GrantRevision) {
+			return ErrBlocked
+		}
 		if next.State == Starting && (fresh.State != Active || fresh.Config != p.Config || fresh.ScaleSetID != p.ScaleSetID) {
 			// Allow proof of an already submitted clone to be recorded after
 			// drain, but not a new intent or preparation checkpoint.
@@ -108,7 +111,7 @@ func (s *Store) VerifyVMAdmission(ctx context.Context, p Pool, id string, a Admi
 		if err != nil {
 			return err
 		}
-		if !ok || v.PoolID != p.ID || v.State != Starting || v.RunnerID != 0 || !time.Now().Before(v.Deadline) {
+		if !ok || v.PoolID != p.ID || v.State != Starting || (v.RunnerID != 0 && v.Runtime != HandoffIntent) || !time.Now().Before(v.Deadline) {
 			return ErrBlocked
 		}
 		place, err := a.Candidate.place(*fresh, nil)

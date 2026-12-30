@@ -169,23 +169,26 @@ func Live(vms []VM) int {
 }
 
 type VM struct {
-	ID         string    `json:"id"`
-	PoolID     string    `json:"poolId"`
-	Placement  Placement `json:"placement"`
-	State      string    `json:"state"`
-	BuildName  string    `json:"buildName"`
-	RunnerName string    `json:"runnerName"`
-	VMID       int       `json:"vmid"`
-	UUID       string    `json:"uuid"`
-	Cluster    string    `json:"cluster,omitempty"` // Proxmox cluster root identity, pinned before clone
-	CloneTask  pve.UPID  `json:"cloneTask,omitempty"`
-	StopTask   pve.UPID  `json:"stopTask,omitempty"`
-	DeleteTask pve.UPID  `json:"deleteTask,omitempty"`
-	Prepared   bool      `json:"prepared,omitempty"` // stopped and detached, not online or authorized to boot
-	RunnerID   int64     `json:"runnerId"`
-	ReservedAt time.Time `json:"reservedAt"`
-	Deadline   time.Time `json:"deadline"`
-	Job        *Job      `json:"job,omitempty"`
+	ID           string               `json:"id"`
+	PoolID       string               `json:"poolId"`
+	Placement    Placement            `json:"placement"`
+	State        string               `json:"state"`
+	BuildName    string               `json:"buildName"`
+	RunnerName   string               `json:"runnerName"`
+	VMID         int                  `json:"vmid"`
+	UUID         string               `json:"uuid"`
+	Cluster      string               `json:"cluster,omitempty"` // Proxmox cluster root identity, pinned before clone
+	CloneTask    pve.UPID             `json:"cloneTask,omitempty"`
+	StopTask     pve.UPID             `json:"stopTask,omitempty"`
+	DeleteTask   pve.UPID             `json:"deleteTask,omitempty"`
+	Prepared     bool                 `json:"prepared,omitempty"`     // stopped and detached, not online or authorized to boot
+	Runtime      string               `json:"runtime,omitempty"`      // irreversible boot/JIT intents, never includes a credential
+	RemoveIntent bool                 `json:"removeIntent,omitempty"` // ambiguous GitHub removal must never be replayed
+	Attachment   pve.RunnerAttachment `json:"attachment,omitzero"`
+	RunnerID     int64                `json:"runnerId"`
+	ReservedAt   time.Time            `json:"reservedAt"`
+	Deadline     time.Time            `json:"deadline"`
+	Job          *Job                 `json:"job,omitempty"`
 }
 
 // Reserve is called under the site admission and pool locks, with a fresh

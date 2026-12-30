@@ -125,7 +125,9 @@ func (p *Pool) Apply(m Message, vms []VM, now time.Time) error {
 			}
 			continue
 		}
-		if v.State != Idle {
+		// A job can start before a status poll confirms online. Only the exact
+		// immutable runner ID in an SDK event can establish this transition.
+		if v.State != Idle && !(v.State == Starting && v.Runtime == HandoffIntent && v.RunnerID > 0 && m.RunnerIDs[e.RunnerName] == v.RunnerID) {
 			return ErrConflict
 		}
 		j := &Job{RunID: e.RunID, JobID: e.JobID, Start: e.At}

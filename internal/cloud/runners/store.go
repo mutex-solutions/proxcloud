@@ -319,6 +319,9 @@ func (s *Store) Checkpoint(ctx context.Context, project, pool, id string, c Chec
 		if !ok || v.PoolID != pool {
 			return ErrNotFound
 		}
+		if v.Runtime != "" && c.Step != "expired" {
+			return ErrConflict
+		} // only the runtime owns release of its registration and address
 		switch c.Step {
 		case "cloned":
 			err = v.RecordClone(c.VMID, c.UUID)
