@@ -1357,9 +1357,11 @@ whose ClusterRole is older, the delete answers 403 and a removed group keeps its
 grant is cluster-wide**, like the one on Machines: the ClusterRole lets the portal's service account delete any
 MachineDeployment in any namespace of the management cluster. Only the portal's code confines it: the Application
 must carry this provider's label and the project's, and is not being deleted; the object is in the project's
-namespace and carries that cluster's name label and a node group label; its name is one the values do not render;
-and nothing is deleted when the values render no MachineDeployment or hold a group with an image entry that is not
-`<node>=<vmid>` (the chart renders nothing for such values, so nothing would replace the object).
+namespace and carries that cluster's name label and a node group label; its name is one the values do not render.
+The portal skips pruning if the values name no MachineDeployment or any image entry lacks exactly one `=` with
+nonempty sides and no whitespace. This is stricter than the chart's split: Helm can render a name with a space
+in it, which is not reliable evidence that an existing worker can be removed. A missing `delete` grant can
+produce a warning on each attempted cleanup, including on a cluster read, not only during the scheduled sync.
 `TestPruneMachineDeployments` holds these against the chart's own render,
 `TestPruneKeepsAKeptGroupsMachineDeploymentUntilItsWorkersAreReplaced` the rule for a kept group, and
 `TestNodeGroupEditDeletesTheMachineDeploymentsItNoLongerRenders` both through the route, the sync and the read. The

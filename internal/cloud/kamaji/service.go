@@ -1677,9 +1677,9 @@ func (s *Service) PauseAutoscalers(ctx context.Context, projectID string) error 
 	return errors.Join(errs...)
 }
 
-// chartImageNodes lists the nodes of an image string as the chart reads it, and reports whether the chart renders it:
-// every comma-separated entry must be <node>=<vmid> (node-groups.yaml fails the render otherwise). ImageNodes skips
-// an entry it cannot read, which is right for placing and wrong for telling what is rendered.
+// chartImageNodes checks the entire pin list before pruning. It is stricter
+// than the chart's split on '=': empty sides and whitespace are ambiguous even
+// if Helm renders them. Never drop or trim a bad pin to infer a missing worker.
 func chartImageNodes(image string) ([]string, bool) {
 	var nodes []string
 	for _, pin := range strings.Split(image, ",") {

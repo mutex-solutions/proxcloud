@@ -37,10 +37,12 @@ import (
 // counts who is applied. The tests of the refresh's grace build on it too (createKube).
 type offerKube struct {
 	kamaji.K8sAPI
-	mu      sync.Mutex
-	apps    map[string]map[string]any
-	applied []string
-	refuse  string // the cluster whose apply fails
+	mu          sync.Mutex
+	apps        map[string]map[string]any
+	applied     []string
+	refuse      string // the cluster whose apply fails
+	listErr     error  // a failed inventory read is not an empty inventory
+	failedLists int
 	// onList runs once, when the next list has taken its answer and before it gives it: what happens while a refresh
 	// is under way.
 	onList func()
@@ -53,6 +55,11 @@ func (k *offerKube) GetApplication(_ context.Context, _, name string) (map[strin
 }
 func (k *offerKube) ListApplications(context.Context, string, string) ([]map[string]any, error) {
 	k.mu.Lock()
+	if err := k.listErr; err != nil {
+		k.failedLists++
+		k.mu.Unlock()
+		return nil, err
+	}
 	var out []map[string]any
 	for _, name := range slices.Sorted(func(yield func(string) bool) {
 		for n := range k.apps {
@@ -406,7 +413,29 @@ func TestClusterUpdateOfferedForTheControllerImage(t *testing.T) {
 	}
 	kube.mu.Lock()
 	delete(kube.apps, "pc-c-plain")
+	kube.listErr = errors.New("management inventory unavailable")
 	kube.mu.Unlock()
+	// A failed refresh must preserve even an old row. Test both reads and
+	// prove they actually attempted discovery before accepting a cached 200.
+	plain := rows["pc-c-plain"]
+	if cached, _ := tenant(); cached["pc-c-plain"] != plain {
+		t.Fatalf("list lost the cached cluster: got %+v, want %+v", cached["pc-c-plain"], plain)
+	}
+	code, body = call(owner, http.MethodGet, "/project/p1/cloud/"+plain.id, "")
+	var detail struct {
+		Data cloud.CloudResource `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(body), &detail); err != nil || code != http.StatusOK || detail.Data.ID != plain.id || detail.Data.ExternalID != "pc-c-plain" || detail.Data.ProjectID != "p1" || detail.Data.ServiceID != "k8s" {
+		t.Fatalf("failed refresh did not return the owned cached row: status %d, error %v", code, err)
+	}
+	kube.mu.Lock()
+	failures := kube.failedLists
+	kube.listErr = nil
+	kube.mu.Unlock()
+	if failures != 2 {
+		t.Fatalf("management reads refused: got %d, want list and detail", failures)
+	}
+	// A successful inventory without that cluster, in contrast, archives it.
 	if code, body = call(owner, http.MethodGet, "/project/p1/cloud/"+rows["pc-c-plain"].id, ""); code != http.StatusNotFound {
 		t.Errorf("the read of a cluster gone from the management cluster: %d %s", code, body)
 	}
