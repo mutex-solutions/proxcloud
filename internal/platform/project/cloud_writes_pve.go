@@ -707,18 +707,8 @@ func (h *Handler) pveImageCatalog(ctx context.Context, es *externalservice.Exter
 	return es.PVEImages(rows)
 }
 
-// pveArchiveStaleRow archives a row still sitting on a vmid PVE just handed out to a new object (the
-// old one went away less than a sample ago): the upsert would otherwise give the new object the old
-// row and bill item, possibly another project's. The vmid was free when the create started, so only
-// a row older than that is stale; a younger one is the sampler having seen this very VM.
 func (h *Handler) pveArchiveStaleRow(ctx context.Context, cr *cloud.CloudResource, started time.Time) {
-	old, err := h.cloud.FindByServiceIDAndExternalID(ctx, cr.ServiceID, cr.ExternalID)
-	if err != nil || old == nil || (old.CreatedAt != nil && !old.CreatedAt.Before(started)) {
-		return
-	}
-	if err := h.cloud.DeleteAndArchive(ctx, old, time.Now().UTC()); err != nil {
-		slog.Error("pve create: archive stale row", "externalId", cr.ExternalID, "err", err)
-	}
+	archiveStalePVERow(ctx, h.cloud, cr, started)
 }
 
 // pveResolveTemplate maps imageId → a clone source: an admin catalog slug, or a
