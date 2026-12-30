@@ -841,6 +841,9 @@ func (p Preflight) registrySpace(ctx context.Context, in *Installation, built bo
 	storage := in.registryWanted().Storage
 	need := int64(in.Spec.Registry.SizeGiB) << 30
 	stores, _ := in.Spec.ObjectStore.storePairBytes()
+	if in.Spec.ObjectStore.distributed() {
+		stores = 0 // the distributed object-store capacity check accounts for its drives per storage host
+	}
 	all := need + stores
 	if in.Status.storeInventory().empty() {
 		need = all

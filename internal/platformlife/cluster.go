@@ -224,6 +224,7 @@ func (x *acq) renderInput() RenderInput {
 	if store != nil && x.sec != nil && x.sec.StoreRoots != nil {
 		in.StoreRootSums = map[string]string{objectStoreTenant: storeRootSum(x.sec.StoreRoots.Tenant), objectStoreInternal: storeRootSum(x.sec.StoreRoots.Internal)}
 	}
+	in.StoreDistributedOperation = x.in.Status.StoreDistributedOperation
 	for _, g := range c.NodeGroups {
 		in.Cluster.NodeGroups = append(in.Cluster.NodeGroups, renderGroup(g))
 	}
@@ -2183,8 +2184,13 @@ func (x *acq) workloadPlatform(ctx context.Context) error {
 				}
 			}
 			if wave == csiWave {
+				firstDistributed := x.in.Spec.ObjectStore.distributed() && x.in.Status.StoreDistributedOperation == ""
 				if err := x.storeClaimsStep(ctx, wl); err != nil {
 					return err
+				}
+				if firstDistributed {
+					// Apps were rendered before the durable PVC operation was recorded. Never sync those values.
+					return waiting(CodeComponentUnhealthy, "The distributed store operation was recorded. The next reconciliation renders its PVC templates.")
 				}
 				if err := x.storeSecrets(ctx, wl); err != nil {
 					return err
@@ -2883,6 +2889,10 @@ func platformVolumes(ctx context.Context, b *BOM, in *Installation, wl *kamajik8
 	var out []Volume
 	for _, pv := range pvs {
 		ns := str(pv, "spec", "claimRef", "namespace")
+		if isStoreComponent(owner[ns]) && (in.Spec.ObjectStore.distributed() || in.Status.StoreDistributedOperation != "") {
+			// StatefulSet PVCs are deliberately not adopted into the standalone disk-deletion inventory.
+			continue
+		}
 		if handle := str(pv, "spec", "csi", "volumeHandle"); owner[ns] != "" && handle != "" && str(pv, "spec", "csi", "driver") == csiDriver {
 			v := Volume{Handle: handle, Component: owner[ns], PVC: ns + "/" + str(pv, "spec", "claimRef", "name")}
 			if v.Component == FeatureRegistry && !slices.Contains(in.Status.Volumes, v) {

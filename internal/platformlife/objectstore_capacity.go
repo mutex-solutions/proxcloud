@@ -54,7 +54,7 @@ func checkStoreCapacity(in *Installation, defs []pve.StorageDef, byNode map[stri
 	if in == nil || len(in.Spec.Clusters) != 1 || in.Validate() != nil || math.IsNaN(headroomPct) || headroomPct < 0 || headroomPct >= 100 {
 		return 0, errStoreCapacityUnknown
 	}
-	if inventory := in.Status.storeInventory(); inventory.claims != nil || len(inventory.components) != 0 || len(inventory.volumes) != 0 {
+	if inventory := in.Status.storeInventory(); !inventory.empty() {
 		return 0, errStoreCapacityUnknown
 	}
 	need, ok := in.Spec.ObjectStore.storePairBytes()
@@ -73,6 +73,13 @@ func checkStoreCapacity(in *Installation, defs []pve.StorageDef, byNode map[stri
 	if def == nil || def.Disable != 0 || def.Type == "" || (def.Shared != 0 && def.Shared != 1) || !storeListContains(def.Content, "images") {
 		return 0, errStoreCapacityUnknown
 	}
+	group := GroupSystem
+	if in.Spec.ObjectStore.distributed() {
+		if !storeDistributedStorage(defs, in.Spec.Storage.Boot) {
+			return 0, errStoreCapacityUnknown
+		}
+		group = groupStorage
+	}
 	// Compare the requested decimal percentage with an exact fraction of
 	// bytes: float64 loses single-byte differences above 2^53.
 	reserve, ok := new(big.Rat).SetString(strconv.FormatFloat(headroomPct, 'g', -1, 64))
@@ -82,7 +89,7 @@ func checkStoreCapacity(in *Installation, defs []pve.StorageDef, byNode map[stri
 	reserve.Quo(reserve, big.NewRat(100, 1))
 	seen, short := false, false
 	for _, unit := range rollUnits(in.Spec.platformCluster()) {
-		if unit.Group != GroupSystem || unit.Machines == 0 {
+		if unit.Group != group || unit.Machines == 0 {
 			continue
 		}
 		seen = true
