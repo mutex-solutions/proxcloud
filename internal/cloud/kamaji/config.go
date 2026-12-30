@@ -291,6 +291,8 @@ func managedBy(obj map[string]any) bool {
 // Config is the provider-level connection + chart contract, assembled from the kamaji
 // externalService document by externalservice.KamajiConfig.
 type Config struct {
+	Lifecycle *cloud.DatabaseTarget // optional management-cluster registration for new VM-worker clusters
+
 	Kubeconfig    string // management-cluster kubeconfig (provider secret)
 	Region        string // the proxcloud region stamped on cached resources
 	ArgoNamespace string // namespace holding Application CRs (default "argocd")
@@ -437,6 +439,8 @@ func (d ClusterDefaults) VariantsForVersion(version string) []string {
 // Validate rejects a config that cannot possibly provision (fail at create, not mid-flight).
 func (c Config) Validate() error {
 	switch {
+	case c.Lifecycle != nil && (!c.Lifecycle.Valid() || c.Defaults.Shared != nil):
+		return fmt.Errorf("kamaji: lifecycle requires a pinned management target and dedicated VM workers")
 	case c.Kubeconfig == "":
 		return fmt.Errorf("kamaji provider: secret.kubeconfig is required")
 	case c.ChartRepo == "":

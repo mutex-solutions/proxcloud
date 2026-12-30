@@ -24,6 +24,21 @@ cluster's API, and Kamaji runs the cluster's control plane as pods there
 > no block volumes: see [section 9](#9-how-a-cluster-lands-on-proxmox). [Node groups with GPUs](#gpu-node-groups) ran with one card on a test site; scaling and a cluster upgrade have not been tried with a card. [Autoscaling](#autoscaling-a-node-group) ran once on a test site. Not run: the
 > installer's split mode end to end, and a NAS the workers reach without SNAT (the lab has none).
 
+## Optional cluster lifecycle registration
+
+Leave `config.cluster.lifecycle` absent while upgrading. Only after every API, worker, sync, teardown and
+billing replica supports this lifecycle may an operator enable it for **new, dedicated VM-worker clusters**
+without external RWX datasets. Use a direct verified HTTPS Kubernetes API origin. Configure `target` (the
+operator's logical management cluster ID), `epoch` (a unique registration generation) and `argoNamespaceUid`
+(the verified Argo namespace UID) as non-empty strings in that object. Do not reuse an epoch for a restored
+or replaced cluster. Never retarget a compute provider while it has outstanding claims. Rollback to writers
+that ignore this registration is not supported while registered rows exist.
+
+An unconfirmed create keeps its original row. Preserve the marker, credentials, addresses and any outstanding
+GPU reservations for operator reconciliation. Never infer creation identity by name or by a later list. A
+physical-worker binding writer must use the cluster lock and install the release guard before activation;
+absence from a VM inventory is not evidence about physical machines.
+
 Code: `internal/cloud/kamaji` (config, values builder, Application builder,
 service, sync provider), `internal/cloud/kamajik8s` (minimal management-cluster
 API client), `internal/platform/project/cloud_kamaji.go` (the

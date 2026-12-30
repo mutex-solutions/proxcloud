@@ -1062,11 +1062,23 @@ func (h *Handler) kamajiProvisionCluster(ctx context.Context, proj *Project, com
 	}
 
 	// The marker goes first: nothing else records this cluster until CreateCluster, and a rollback can fail too.
-	if err = ks.RecordCluster(ctx, proj.ID, spec.ID, compute.ID); err != nil {
+	if ks.Config().Lifecycle != nil {
+		if d.Shared != nil || nas != nil {
+			return sec, httpx.BadRequest("Registered cluster release requires dedicated workers and no external RWX dataset")
+		}
+		region := proj.ServiceRegion(ks.ServiceID())
+		if region == "" {
+			region = ks.Config().Region
+		}
+		sec.Registration, err = ks.RegisterCluster(ctx, *spec, compute.ID, in.Pool, in.Bridge, region)
+		if err != nil {
+			return sec, err
+		}
+	} else if err = ks.RecordCluster(ctx, proj.ID, spec.ID, compute.ID); err != nil {
 		return sec, upstreamErr("Kubernetes backend", err)
 	}
 	defer func() {
-		if err != nil {
+		if err != nil && sec.Registration == nil {
 			if rerr := ks.AbandonCluster(context.WithoutCancel(ctx), proj.ID, spec.ID, compute.ID); rerr != nil {
 				slog.Warn("kamaji: release after a failed create, the sweep retries", "cluster", spec.ID, "err", rerr)
 			}
@@ -1339,6 +1351,9 @@ func KamajiFactory(esSvc *externalservice.Service, shares shareRowFinder, pveFor
 			return nil, err
 		}
 		ks.AppLock = appLock
+		if store, ok := shares.(kamaji.LifecycleStore); ok {
+			ks.LifecycleStore = store
+		}
 		if esSvc != nil {
 			ks.RegistryHosts = esSvc.RegistryHosts
 		}
