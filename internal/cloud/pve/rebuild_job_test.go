@@ -241,9 +241,20 @@ func (f *rebuildSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case f.gone || !strings.HasPrefix(p, vm+"/"):
 		fail(http.StatusInternalServerError, "Configuration file does not exist: "+r.Method+" "+p)
 	case p == vm+"/status/current":
+		if f.status == "unreadable" {
+			fail(http.StatusInternalServerError, "status unavailable")
+			return
+		}
 		status := map[string]any{"status": f.status, "name": "web", "ha": map[string]string{"state": f.crmState}}
-		if f.status == "paused" {
+		switch f.status {
+		case "running":
+			status["qmpstatus"] = "running"
+		case "missing-qmp":
+			status["status"] = "running"
+		case "paused":
 			status["status"], status["qmpstatus"] = "running", "paused"
+		case "locked":
+			status["status"], status["qmpstatus"], status["lock"] = "running", "running", "migrate"
 		}
 		say(status)
 	case p == vm+"/snapshot":
@@ -1084,6 +1095,41 @@ func TestRebuildKeepsTheOldDiskOfAServerThatWentOff(t *testing.T) {
 		t.Fatalf("%+v, boots %v", st, f.boots)
 	}
 	f.settled(false)
+}
+
+// The guest can go off while the intent to erase the old disk is being saved.
+// A power change alone does not invalidate the config digest.
+func TestRebuildRechecksPowerAtRemoveOldIntent(t *testing.T) {
+	for _, status := range []string{"stopped", "paused", "locked", "unknown", "unreadable", "missing-qmp"} {
+		t.Run(status, func(t *testing.T) {
+			f := newRebuildSite(t)
+			var interrupted, retried bool
+			st, err := runRebuildWithCheckpoint(t.Context(), f.service(), f.request(), func(saved RebuildState) {
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				if !interrupted && saved.Step == "remove-old" && saved.Pending && saved.Task == "" {
+					interrupted = true
+					f.status = status
+				} else if interrupted && !retried {
+					if saved.Step != "remove-old" || saved.Pending || saved.Task != "" || f.cfg.Str("unused0") != siteOld {
+						t.Fatalf("expected a clean retry with the old disk intact: %+v, writes %v", saved, f.did)
+					}
+					retried = true
+					if status != "stopped" {
+						f.status = "running"
+					}
+				}
+			})
+			boots := 1
+			if status == "stopped" {
+				boots++ // restart only after a confirmed stop
+			}
+			if err != nil || !retried || !st.OldRemoved || len(f.boots) != boots {
+				t.Fatalf("%+v, %v, boots %v, writes %v", st, err, f.boots, f.did)
+			}
+			f.settled(false)
+		})
+	}
 }
 
 // The donor clone of a rebuild queues on the template's clone lock as a create does.
