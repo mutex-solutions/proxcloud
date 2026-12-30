@@ -369,6 +369,8 @@ type ProviderIDs struct {
 	ObjectStorage string `json:"objectStorage,omitempty"`
 	// Registry is the registry provider a run registered for spec.registry (registry_run.go).
 	Registry string `json:"registry,omitempty"`
+	// A recorded provider ID is preservation evidence, never authority to open a listener.
+	Vault string `json:"vault,omitempty"`
 }
 
 // Phases, modes and the fixed names of M1.

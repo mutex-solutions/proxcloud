@@ -215,7 +215,7 @@ func (x *acq) renderInput() RenderInput {
 		store = sp.ObjectStore.clone()
 		store.AdminSources = store.adminSources(sp.Seed.APISources)
 	}
-	in := RenderInput{Etcd: x.in.renderEtcd(), Registry: x.in.renderRegistry(x.sec), ObjectStore: store, Databases: sp.Databases, ArgoCD: sp.Access.ArgoCD, ID: x.in.ID, ServiceID: x.in.ServiceID, Name: x.in.Name, Region: region, RegionName: str(x.es.Config, "regions", region, "displayName"),
+	in := RenderInput{Vault: x.in.recordedVault(), Etcd: x.in.renderEtcd(), Registry: x.in.renderRegistry(x.sec), ObjectStore: store, Databases: sp.Databases, ArgoCD: sp.Access.ArgoCD, ID: x.in.ID, ServiceID: x.in.ServiceID, Name: x.in.Name, Region: region, RegionName: str(x.es.Config, "regions", region, "displayName"),
 		PVEAPIURL: sp.PVEAPIURL, BootStorage: sp.Storage.Boot, SeedAddress: sp.Seed.Address, SSHKeys: sp.Seed.SSHKeys, SeedAPISources: sp.Seed.APISources, NetworkPrefix: sp.Network.Prefix, Templates: templates, WorkerMTU: mtu,
 		Network: RenderNetwork{Bridge: sp.Network.Bridge, VLAN: sp.Network.VLAN, Gateway: sp.Network.Gateway, Prefix: prefix.Bits(), DNS: sp.Network.DNS, MTU: sp.Network.MTU},
 		Cluster: RenderCluster{Endpoint: c.Endpoint, NodeRange: []string{c.NodeRange}, MetalLBRange: c.MetalLBRange,

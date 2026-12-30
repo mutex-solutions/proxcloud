@@ -18,6 +18,9 @@ var ErrVaultPreserved = errors.New("managed Vault state is present: this build c
 
 type VaultStatus struct {
 	SealID string `json:"sealId"`
+	// Workload is a protected record of independently witnessed identities,
+	// never populated from a discovery read. A seal-only legacy record stays closed.
+	Workload VaultWorkload `json:"workload,omitzero"`
 }
 
 // VaultSeal belongs only in platformSecret, never in Spec, status or values.
@@ -35,7 +38,7 @@ func vaultVolume(v Volume) bool {
 }
 
 func (in *Installation) vaultRecorded() bool {
-	return in.Status.Vault != nil || slices.ContainsFunc(in.Status.Volumes, vaultVolume) ||
+	return in.Status.Vault != nil || in.Status.Providers != nil && in.Status.Providers.Vault != "" || slices.ContainsFunc(in.Status.Volumes, vaultVolume) ||
 		slices.ContainsFunc(in.Status.Components, func(c ComponentStatus) bool { return c.Name == FeatureVault })
 }
 
@@ -97,6 +100,8 @@ func (in *Installation) PrepareVaultSeal(keys *textcrypt.BlobKeys, sec *Secrets,
 // unchanged records even without the key so a refused run can end cleanly.
 type sealCheckpoint struct {
 	id                           string
+	provider                     string
+	spec                         *VaultSpec
 	recorded, hasStatus, hasSeal bool
 	status                       VaultStatus
 	seal                         VaultSeal
@@ -106,6 +111,12 @@ type sealCheckpoint struct {
 
 func vaultCheckpoint(in *Installation, sec *Secrets) sealCheckpoint {
 	v := sealCheckpoint{id: in.ID, recorded: in.vaultRecorded(), hasStatus: in.Status.Vault != nil, hasSeal: sec.Vault != nil}
+	var snapshot Spec
+	KeepVault(&in.Spec, &snapshot)
+	v.spec = snapshot.Vault
+	if in.Status.Providers != nil {
+		v.provider = in.Status.Providers.Vault
+	}
 	if v.hasStatus {
 		v.status = *in.Status.Vault
 	}
@@ -132,6 +143,9 @@ func vaultCheckpoint(in *Installation, sec *Secrets) sealCheckpoint {
 
 func (before sealCheckpoint) check(keys *textcrypt.BlobKeys, run *Run, in *Installation, sec *Secrets) error {
 	after := vaultCheckpoint(in, sec)
+	if !reflect.DeepEqual(before.spec, after.spec) {
+		return ErrVaultPreserved
+	}
 	if !before.recorded && !before.hasSeal && !after.recorded && !after.hasSeal {
 		return nil
 	}
@@ -142,6 +156,7 @@ func (before sealCheckpoint) check(keys *textcrypt.BlobKeys, run *Run, in *Insta
 		return nil
 	}
 	if before.recorded || before.hasSeal || run.Kind != RunApply || !after.hasStatus || !after.hasSeal ||
+		after.status.Workload != (VaultWorkload{}) || after.provider != "" ||
 		len(after.components)+len(after.volumes) > 0 || !in.Spec.ObjectStore.enabled() || in.Spec.ObjectStore.InternalCapacityGiB <= 0 {
 		return ErrVaultPreserved
 	}

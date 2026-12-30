@@ -219,6 +219,10 @@ func installationNames(in *Installation) []locationName {
 		provider(" Registry")
 		out = append(out, locationName{"host", "spec.registry.host", locationHost(r.Host)})
 	}
+	if v := in.Spec.Vault; v.enabled() {
+		provider(" Vault")
+		out = append(out, locationName{"host", "spec.vault.host", locationHost(v.Host)})
+	}
 	if in.Spec.sandboxMode() != "" {
 		provider(" Sandboxes")
 		// Functions use the same wildcard and proxy. Neither the portal nor the seed API sources are exclusive.

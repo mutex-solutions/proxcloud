@@ -359,6 +359,9 @@ func (h *Handler) createExternalService(ctx context.Context, body map[string]any
 	}
 	answers := takeAnswers(doc)
 	cfg, _ := doc["config"].(map[string]any)
+	if herr := vaultProviderEditErr(cfg, nil); herr != nil {
+		return nil, herr
+	}
 	delete(cfg, "platformAccessSource")
 	if media, _ := cfg["media"].(map[string]any); media != nil {
 		delete(media, "offered") // only the offer route can open customer media
@@ -788,6 +791,9 @@ func (h *Handler) externalServiceDelete(w http.ResponseWriter, r *http.Request) 
 			return serviceNotFoundErr(id)
 		}
 		stored, _ := existing["config"].(map[string]any)
+		if herr := vaultProviderEditErr(nil, stored); herr != nil {
+			return herr
+		}
 		if err := h.holdSiteZone(ctx, map[string]any{"provider": stored["provider"]}, stored); err != nil {
 			return err
 		}
@@ -1507,6 +1513,9 @@ func keepOmitted(c, stored map[string]any) {
 // between the clusters are checked when a Proxmox provider is added, and projects and resources are bound by kind. The same
 // for a provider of zones at Cloudflare: a zone row says itself where the zone is.
 func kindChangeErr(c, stored map[string]any) *httpx.HTTPError {
+	if herr := vaultProviderEditErr(c, stored); herr != nil {
+		return herr
+	}
 	next, sent := c["provider"]
 	if !sent {
 		return nil
@@ -1514,6 +1523,15 @@ func kindChangeErr(c, stored map[string]any) *httpx.HTTPError {
 	is, _ := next.(string)
 	if was, _ := stored["provider"].(string); is != was && (slices.Contains([]string{is, was}, "proxmox") || slices.Contains([]string{is, was}, externalservice.ProviderHostedDNS)) {
 		return httpx.BadRequest(fmt.Sprintf("config.provider cannot change from %q to %q: add a new provider", was, is))
+	}
+	return nil
+}
+
+// Vault is an installation reference, not a generic external upstream. Refuse
+// creating, converting, editing or deleting one before custody/backup cutover.
+func vaultProviderEditErr(next, stored map[string]any) *httpx.HTTPError {
+	if next["provider"] == platformlife.FeatureVault || stored["provider"] == platformlife.FeatureVault {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, platformlife.ErrVaultUnavailable.Error())
 	}
 	return nil
 }
@@ -1545,6 +1563,9 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 			return serviceNotFoundErr(id)
 		}
 		stored, _ := now["config"].(map[string]any)
+		if herr := vaultProviderEditErr(cfg, stored); herr != nil {
+			return herr
+		}
 		if !reflect.DeepEqual(was.catalog, sandboxCatalog(stored)) {
 			return errSandboxCatalogChanged
 		}

@@ -54,6 +54,16 @@ blocks changes, including a queued Remove with generic data deletion consent.
 A chart-shaped Raft claim discovered in volume inventory also blocks Remove;
 this is not a complete offline disk inventory or permission to adopt a disk.
 
+`VaultMaintenanceClient` is a read-only integration for a **previously
+witnessed** workload. It compares live Kubernetes namespace, claim, PV and
+immutable seal Secret UIDs to the protected record; checks the CSI handle
+and seal contents; and verifies the active cluster ID and server pin via
+private mTLS `GET /v1/sys/health` before returning a maintenance client.
+It does not generate or adopt identities on discovery. No production run
+creates this witness yet. A staged provider preview is disabled both at the
+provider and region, carries no credentials, and cannot be published through
+generic provider creation or editing. It grants no tenant access.
+
 `platformlife/vault_backup.go` uses the pinned store address on the internal
 TLS port 9444, with different write and verification principals. `Save` checks
 the budget, WAL reserve and 15% free floor before every known-length part.

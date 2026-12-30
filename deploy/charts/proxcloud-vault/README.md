@@ -26,12 +26,15 @@ must verify ownership and supply these existing Secrets out of band:
 | --- | --- |
 | `N-tls` | `tls.crt`, `tls.key` for `N-0.N.vault.svc`, signed by the server CA. |
 | `N-edge-tls` | `tls.crt`, `tls.key` for `privateHost`; `client-ca.crt` dedicated to the portal's private client; `server-ca.crt` for the voter. |
-| `N-seal-<sealID>` | `current.key`, exactly 32 binary bytes, bound to one permanent [static seal](https://openbao.org/docs/configuration/seal/static/) generation. |
+| `N-seal-<sealID>` | Immutable Opaque Secret with one entry, `current.key`: exactly 32 binary bytes bound to one permanent [static seal](https://openbao.org/docs/configuration/seal/static/) generation. |
 | `N-bootstrap` | Only on first initialization: `initialize.json` with the installation's one-use [initialization](https://openbao.org/docs/configuration/self-init/) steps. Never create a second audit device at `to-stdout`. |
 
 The private edge accepts only portal IPv4 `/32` sources, the recorded SNI
 and Host on port 9445, a verified client certificate and the method/path
-shapes implemented by `internal/cloud/vault`. It logs route labels, not
+shapes implemented by `internal/cloud/vault`. The exact `GET /v1/sys/health`
+check uses mTLS only, rejects a Vault token and has no namespace selector.
+It checks active status, the version and the recorded cluster ID, not custody
+or backup readiness. The edge logs route labels, not
 URLs. The root-scoped Raft route accepts a snapshot GET and ordinary restore
 POST, never forced restore. A snapshot reader must not have restore permission.
 There is no public 443 service, native handler, UI or OIDC callback.

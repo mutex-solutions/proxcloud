@@ -34,7 +34,10 @@ frontend private
   http-request deny deny_status 413 if snapshot { req.hdr_val(content-length) gt {{ mul .Values.sizeGiB 1073741824 }} }
   http-request deny deny_status 400 if snapshot { method POST } !{ req.hdr_val(content-length) gt 0 }
   http-request deny deny_status 400 if snapshot { method GET } { req.hdr_val(content-length) gt 0 }
-  http-request deny deny_status 400 unless { req.fhdr_cnt(X-Vault-Token) eq 1 }
+  acl health url -m str /v1/sys/health
+  http-request deny deny_status 400 unless health or { req.fhdr_cnt(X-Vault-Token) eq 1 }
+  http-request deny deny_status 400 if health { req.fhdr_cnt(X-Vault-Token) gt 0 }
+  http-request deny deny_status 400 if health { req.hdr_val(content-length) gt 0 }
   http-request deny deny_status 400 if { req.fhdr(X-Vault-Wrap-TTL) -m found } or { req.fhdr(X-Vault-Policy-Override) -m found }
   http-request del-header Forwarded
   http-request del-header X-Forwarded-For
@@ -51,6 +54,7 @@ frontend private
   acl key url_reg ^/v1/transit/keys/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$
   acl rotate url_reg ^/v1/transit/keys/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}/rotate$
   acl operation url_reg ^/v1/transit/(encrypt|decrypt)/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$
+  http-request set-var(txn.route) str(health) if root_scope health { method GET }
   http-request set-var(txn.route) str(namespace) if root_scope namespaces { method GET POST }
   http-request set-var(txn.route) str(snapshot) if root_scope snapshot { method GET }
   http-request set-var(txn.route) str(restore) if root_scope snapshot { method POST }
