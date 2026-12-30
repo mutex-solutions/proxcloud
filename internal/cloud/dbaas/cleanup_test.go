@@ -14,6 +14,7 @@ type cleanupMemory struct {
 	checks           []cloud.DatabaseServiceCheck
 	bindErr, saveErr error
 	onBind           func()
+	onSave           func()
 }
 
 func (m *cleanupMemory) BindDatabaseCleanup(_ context.Context, c cloud.DatabaseCleanup) (cloud.DatabaseCleanup, error) {
@@ -41,6 +42,9 @@ func (m *cleanupMemory) RecordDatabaseServiceCheck(_ context.Context, c cloud.Da
 		return m.saveErr
 	}
 	m.checks = append(m.checks, c)
+	if m.onSave != nil {
+		m.onSave()
+	}
 	return nil
 }
 
@@ -134,6 +138,51 @@ func TestDatabaseCleanupFences(t *testing.T) {
 			}
 			if err := s.DeleteDatabaseRow(t.Context(), p8Project, row); err == nil || slices.Contains(f.ops, "delapp:"+p8ID) {
 				t.Fatalf("unsafe delete: %v %v", err, f.ops)
+			}
+		})
+	}
+}
+
+type delayedMarker struct{ *p8Inventory }
+
+func (d delayedMarker) DeleteCoreRevision(context.Context, string, string, string, string) error {
+	return nil // Kubernetes accepted the delete but a finalizer still holds it.
+}
+
+func TestDatabaseCleanupRechecks(t *testing.T) {
+	for _, mode := range []string{"changed marker", "changed operation", "replacement", "terminating replacement", "marker finalizer", "no store", "reader returned"} {
+		t.Run(mode, func(t *testing.T) {
+			f, s, store, row := cleanupFixture(t, EnginePostgreSQL)
+			appKey := key(s.cfg.ArgoNamespace, p8ID)
+			app := f.apps[appKey]
+			if err := s.DeleteDatabaseRow(t.Context(), p8Project, row); err != nil {
+				t.Fatal(err)
+			}
+			f.ops = nil
+			marker := f.secrets[key(NamespaceFor(p8Project), MarkerSecretName(p8ID))]["metadata"].(map[string]any)
+			meta := app["metadata"].(map[string]any)
+			meta["uid"] = "other-app"
+			switch mode {
+			case "changed marker":
+				store.onSave = func() { marker["resourceVersion"] = "88" }
+			case "changed operation":
+				marker["annotations"].(map[string]any)[cleanupOperation] = "other"
+			case "replacement":
+				store.onSave = func() { f.apps[appKey] = app }
+			case "reader returned":
+				store.onSave = func() { f.putService(p8ID, "-ro-lb", "LoadBalancer", false) }
+			case "terminating replacement":
+				meta["deletionTimestamp"] = "2026-12-30T05:00:00Z"
+				f.apps[appKey] = app
+			case "marker finalizer":
+				s.api = delayedMarker{f}
+			case "no store":
+				s.SetCleanupStore(nil)
+			}
+			n, err := s.FinalizeAllOrphans(t.Context())
+			markerKept, _, namespace := f.cleanupState()
+			if n != 1 || !markerKept || !namespace || mode != "marker finalizer" && len(f.ops) != 0 {
+				t.Fatalf("pending=%d error=%v marker=%v namespace=%v ops=%v", n, err, markerKept, namespace, f.ops)
 			}
 		})
 	}

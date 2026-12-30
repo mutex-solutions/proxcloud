@@ -1125,7 +1125,8 @@ project, provider, database, engine, namespaces and observed Application and mar
 marker patch and Application delete. Archive copies this private binding to `cloudResourceHistory`, outside `data`.
 Both orphan sweeps re-read the marker and check Kubernetes Services. `RecordDatabaseServiceCheck` locks the
 matching archive and commits the first observation before reaping a bound marker. Failed writes retain the
-marker; retries repeat the inventory. Legacy unbound markers still use the prior cleanup path. The observation
+marker. The sweep checks the marker, Application and Services again after commit, then confirms marker
+absence by a direct read after deletion. Legacy unbound markers still use the prior cleanup path. The observation
 does not establish provider acceptance time, creation identity, storage release or address reclamation.
 
 ```mermaid

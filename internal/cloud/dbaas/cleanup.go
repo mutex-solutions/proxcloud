@@ -35,6 +35,24 @@ func (s *Service) cleanupObject(obj map[string]any, projectID, ns, name string) 
 		strings.TrimSpace(digStr(obj, "metadata", "resourceVersion")) != ""
 }
 
+func (s *Service) cleanupApplicationMatches(app map[string]any, projectID, dbID string) bool {
+	return s.cleanupObject(app, projectID, s.cfg.ArgoNamespace, dbID) &&
+		digStr(app, "spec", "destination", "namespace") == NamespaceFor(projectID) &&
+		digStr(app, "spec", "destination", "server") == "https://kubernetes.default.svc" &&
+		digStr(appValues(app), "proxcloud", "resourceId") == dbID &&
+		digStr(appValues(app), "proxcloud", "projectId") == projectID
+}
+
+// A replacement Application, even a terminating one, must not inherit a
+// previous delete's permission to end a sync or delete the engine object.
+func (s *Service) checkCleanupApplication(c *cloud.DatabaseCleanup, app map[string]any) error {
+	if c != nil && (!s.cleanupApplicationMatches(app, c.ProjectID, c.ExternalID) ||
+		digStr(app, "metadata", "uid") != c.ApplicationUID || digStr(appValues(app), "engine") != c.Engine) {
+		return errCleanupIdentity
+	}
+	return nil
+}
+
 // The marker is a retry cursor, not an authority. The archived row must agree
 // with every field before the sweep can record the observation.
 func (s *Service) markerCleanup(sec map[string]any, ns, projectID, dbID string) (*cloud.DatabaseCleanup, error) {
@@ -87,12 +105,8 @@ func (s *Service) bindCleanup(ctx context.Context, projectID, dbID, rowID string
 		// delete note to authorize MariaDB volume cleanup; never invent a UID.
 		return old, "", nil
 	}
-	if !s.cleanupObject(sec, projectID, ns, MarkerSecretName(dbID)) ||
-		!s.cleanupObject(app, projectID, s.cfg.ArgoNamespace, dbID) ||
-		digStr(app, "spec", "destination", "namespace") != ns ||
-		digStr(app, "spec", "destination", "server") != "https://kubernetes.default.svc" ||
-		digStr(appValues(app), "proxcloud", "resourceId") != dbID ||
-		digStr(appValues(app), "proxcloud", "projectId") != projectID {
+	if !s.cleanupObject(sec, projectID, ns, MarkerSecretName(dbID)) || !s.cleanupApplicationMatches(app, projectID, dbID) ||
+		old != nil && (old.ApplicationUID != digStr(app, "metadata", "uid") || old.Engine != digStr(appValues(app), "engine")) {
 		return nil, "", errCleanupIdentity
 	}
 	revision := digStr(sec, "metadata", "resourceVersion")
@@ -109,16 +123,27 @@ func (s *Service) bindCleanup(ctx context.Context, projectID, dbID, rowID string
 	return &c, revision, nil
 }
 
+// A marker can be bound between LIST and GET. It cannot move to a different
+// operation, be replaced, or silently lose a binding the list already saw.
+func (s *Service) readCleanupMarker(ctx context.Context, ns, projectID, dbID string, listed map[string]any) (map[string]any, *cloud.DatabaseCleanup, error) {
+	marker, err := s.api.GetCore(ctx, "secrets", ns, MarkerSecretName(dbID))
+	if err != nil || marker == nil {
+		return nil, nil, err
+	}
+	prior, err := s.markerCleanup(listed, ns, projectID, dbID)
+	if err != nil {
+		return nil, nil, err
+	}
+	c, err := s.markerCleanup(marker, ns, projectID, dbID)
+	if err != nil || prior != nil && (c == nil || *prior != *c) || digStr(listed, "metadata", "uid") != digStr(marker, "metadata", "uid") {
+		return nil, nil, errCleanupIdentity
+	}
+	return marker, c, nil
+}
+
 // Check the directly read marker before inventory. Never certify a different
 // engine or a replacement marker using a stale list's checks.
-func (s *Service) checkCleanup(ctx context.Context, ns, projectID, dbID string, listed, marker map[string]any) (bool, error) {
-	c, err := s.markerCleanup(marker, ns, projectID, dbID)
-	if err != nil {
-		return false, err
-	}
-	if digStr(listed, "metadata", "uid") != digStr(marker, "metadata", "uid") {
-		return false, errCleanupIdentity
-	}
+func (s *Service) checkCleanup(ctx context.Context, ns, projectID, dbID string, marker map[string]any, c *cloud.DatabaseCleanup) (bool, error) {
 	left, err := s.loadBalancerServiceLeft(ctx, ns, dbID, digStr(marker, "metadata", "annotations", AnnotationEngine))
 	if err != nil || left || c == nil {
 		return left, err
@@ -126,6 +151,19 @@ func (s *Service) checkCleanup(ctx context.Context, ns, projectID, dbID string, 
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	return false, s.cleanup.RecordDatabaseServiceCheck(ctx, cloud.DatabaseServiceCheck{DatabaseCleanup: *c,
-		MarkerRevision: digStr(marker, "metadata", "resourceVersion"), ObservedAt: time.Now().UTC()})
+	revision := digStr(marker, "metadata", "resourceVersion")
+	if err := s.cleanup.RecordDatabaseServiceCheck(ctx, cloud.DatabaseServiceCheck{DatabaseCleanup: *c,
+		MarkerRevision: revision, ObservedAt: time.Now().UTC()}); err != nil {
+		return false, err
+	}
+	// A commit can block. Revalidate before the first destructive cleanup step.
+	current, _, err := s.readCleanupMarker(ctx, ns, projectID, dbID, marker)
+	if err != nil || current == nil || digStr(current, "metadata", "resourceVersion") != revision {
+		return true, err
+	}
+	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, dbID)
+	if err != nil || app != nil {
+		return true, err
+	}
+	return s.loadBalancerServiceLeft(ctx, ns, dbID, c.Engine)
 }

@@ -570,8 +570,21 @@ func (s *Service) deleteDatabase(ctx context.Context, projectID, dbID, rowID str
 		if err != nil {
 			return fmt.Errorf("dbaas: delete application: %w", err)
 		}
-		s.endSync(ctx, app, dbID)
-		s.deleteEngineObject(ctx, app, NamespaceFor(projectID), dbID)
+		if binding != nil {
+			// A UID-conditioned DELETE also succeeds on 404. Do not act on a
+			// stale snapshot of a sync or engine in that case.
+			app, err = s.api.GetApplication(ctx, s.cfg.ArgoNamespace, dbID)
+			if err != nil {
+				return err
+			}
+			if app != nil && (s.checkCleanupApplication(binding, app) != nil || dig(app, "metadata", "deletionTimestamp") == nil) {
+				return errCleanupIdentity
+			}
+		}
+		if app != nil {
+			s.endSync(ctx, app, dbID)
+			s.deleteEngineObject(ctx, app, NamespaceFor(projectID), dbID)
+		}
 	}
 	if app == nil || digStr(appValues(app), "engine") == EnginePostgreSQL {
 		return s.endRebuild(ctx, projectID, dbID)
@@ -775,31 +788,40 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 		if err != nil {
 			return pending, err
 		}
-		if app != nil {
-			if dig(app, "metadata", "deletionTimestamp") != nil {
-				pending++                 // delete cascade in flight
-				s.endSync(ctx, app, dbID) // or held by a sync that DeleteDatabase did not see or could not end
-				// Or by a database that is not ready. The listing can have the note of a delete that failed, which another sweep
-				// has taken back since, and then somebody else deleted the Application.
-				if sec, err := s.api.GetCore(ctx, "secrets", ns, name); err != nil {
-					errs = append(errs, fmt.Errorf("database %s: read marker: %w", dbID, err))
-				} else if digStr(sec, "metadata", "annotations", AnnotationDeleteRequested) != "" {
-					s.deleteEngineObject(ctx, app, ns, dbID)
-				}
+		if app != nil && dig(app, "metadata", "deletionTimestamp") == nil {
+			binding, err := s.markerCleanup(sec, ns, projectID, dbID)
+			if err != nil || s.checkCleanupApplication(binding, app) != nil {
+				errs = append(errs, fmt.Errorf("database %s: %w", dbID, errCleanupIdentity))
+				pending++
 			} else {
 				s.dropStaleNote(ctx, ns, sec)
 			}
-			continue // database alive (or deleting) — its marker is in use
+			continue
 		}
-		// The listing can be from before the delete. The wish was noted before the Application went, so a marker that is read
-		// now has it.
-		listed := sec
-		if sec, err = s.api.GetCore(ctx, "secrets", ns, name); err != nil {
-			return pending, err
-		} else if sec == nil {
+		// A delete note can arrive or be withdrawn after the list was taken.
+		sec, binding, err := s.readCleanupMarker(ctx, ns, projectID, dbID, sec)
+		if err == nil && app != nil {
+			err = s.checkCleanupApplication(binding, app)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("database %s: read marker: %w", dbID, err))
+			pending++
+			continue
+		}
+		if app != nil {
+			pending++ // delete cascade in flight
+			if sec != nil {
+				s.endSync(ctx, app, dbID)
+				if digStr(sec, "metadata", "annotations", AnnotationDeleteRequested) != "" {
+					s.deleteEngineObject(ctx, app, ns, dbID)
+				}
+			}
+			continue
+		}
+		if sec == nil {
 			continue // another sweep was faster
 		}
-		if left, err := s.checkCleanup(ctx, ns, projectID, dbID, listed, sec); err != nil {
+		if left, err := s.checkCleanup(ctx, ns, projectID, dbID, sec, binding); err != nil {
 			errs = append(errs, fmt.Errorf("database %s: check Services: %w", dbID, err))
 			pending++
 			continue
@@ -852,6 +874,17 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 			}
 			pending++
 			continue
+		}
+		if binding != nil {
+			// DELETE may only have set deletionTimestamp; a finalizer or a
+			// replacement still holds the namespace until a direct GET says gone.
+			if marker, err := s.api.GetCore(ctx, "secrets", ns, name); err != nil || marker != nil {
+				if err != nil {
+					errs = append(errs, fmt.Errorf("database %s: confirm marker removal: %w", dbID, err))
+				}
+				pending++
+				continue
+			}
 		}
 		reaped++
 	}
