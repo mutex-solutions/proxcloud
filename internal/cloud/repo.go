@@ -335,7 +335,7 @@ func (r *Repo) ChangeExternalID(ctx context.Context, res *CloudResource, externa
 		if cur.UID != "" {
 			return ErrVolumeIdentity
 		}
-		if cur.Registration != nil {
+		if cur.Registration != nil || cur.Cluster != nil {
 			return ErrDatabaseRegistration
 		}
 		under := pgdoc.M{"externalId": externalID, "serviceId": res.ServiceID, "_id": pgdoc.M{"$ne": res.ID}}
@@ -347,7 +347,7 @@ func (r *Repo) ChangeExternalID(ctx context.Context, res *CloudResource, externa
 			if held[i].UID != "" {
 				return ErrVolumeIdentity
 			}
-			if held[i].Registration != nil {
+			if held[i].Registration != nil || held[i].Cluster != nil {
 				return ErrDatabaseRegistration
 			}
 			if held[i].ProjectID != cur.ProjectID {
@@ -732,7 +732,7 @@ func (r *Repo) DeleteAndArchive(ctx context.Context, res *CloudResource, now tim
 			}
 			res = &cur
 		}
-		if res.Type == TypeDatabaseCluster {
+		if res.Type == TypeDatabaseCluster || res.Type == TypeKubernetesCluster {
 			// Read the server-only cleanup binding under the lock, before DELETE.
 			if err := r.archive(tc, res, now); err != nil {
 				return err
@@ -794,6 +794,9 @@ func (r *Repo) EndRows(ctx context.Context, filter pgdoc.M, at time.Time) (n int
 		}
 		var historyIDs, docs []string
 		for i := range ended {
+			if ended[i].Cluster != nil {
+				return ErrClusterLifecycle
+			}
 			if ended[i].Registration != nil {
 				return ErrDatabaseRegistration
 			}
@@ -820,11 +823,14 @@ func (r *Repo) archive(ctx context.Context, res *CloudResource, now time.Time, s
 		return errors.New("cloud: migration handover is not confirmed")
 	}
 	var binding *DatabaseCleanup
-	if res.Type == TypeDatabaseCluster {
+	if res.Type == TypeDatabaseCluster || res.Type == TypeKubernetesCluster {
 		var row databaseRow
 		found, err := r.resources.GetForUpdate(ctx, res.ID, &row)
 		if err != nil {
 			return err
+		}
+		if found && row.Cluster != nil {
+			return ErrClusterLifecycle
 		}
 		if found && row.Registration != nil {
 			if row.DatabaseMeter != nil {

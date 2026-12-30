@@ -128,6 +128,8 @@ type CloudResource struct {
 	// Transient generation for a DBaaS inventory refresh. Never reconstructed from Data.
 	ObservedDatabaseUID    string         `json:"-"`
 	ObservedDatabaseTarget DatabaseTarget `json:"-"`
+	ObservedClusterUID     string         `json:"-"`
+	ObservedClusterTarget  DatabaseTarget `json:"-"`
 	// Only registered database delete transactions write these billing fields.
 	DatabaseMeter *DatabaseDeleteMeter `json:"databaseDeleteMeter,omitempty"`
 }

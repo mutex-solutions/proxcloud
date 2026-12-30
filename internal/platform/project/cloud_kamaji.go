@@ -115,6 +115,10 @@ func (h *Handler) kamajiCreate(w http.ResponseWriter, r *http.Request, u *user.U
 	markCreateDispatch(ctx, es.ID, cloud.TypeKubernetesCluster, spec.ID)
 	sec, err := h.kamajiProvisionCluster(ctx, proj, compute, ks, &spec)
 	if err != nil {
+		if sec.Registration != nil {
+			h.unconfirmedCluster(w, sec.Registration, spec.DisplayName)
+			return
+		}
 		h.fail(w, err)
 		return
 	}
@@ -125,6 +129,10 @@ func (h *Handler) kamajiCreate(w http.ResponseWriter, r *http.Request, u *user.U
 		}
 	}
 	if err != nil {
+		if sec.Registration != nil {
+			h.unconfirmedCluster(w, sec.Registration, spec.DisplayName)
+			return
+		}
 		if rerr := ks.AbandonCluster(ctx, proj.ID, spec.ID, sec.ComputeServiceID); rerr != nil {
 			slog.Warn("kamaji: release after a failed create, the sweep retries", "cluster", spec.ID, "err", rerr)
 		}
@@ -142,7 +150,23 @@ func (h *Handler) kamajiCreate(w http.ResponseWriter, r *http.Request, u *user.U
 		Data: data, CreatedAt: &now, UpdatedAt: &now,
 	}
 	var saved *cloud.CloudResource
-	if len(gpuClaims.ids) == 0 {
+	if sec.Registration != nil {
+		if len(gpuClaims.ids) > 0 {
+			cr.Data["gpuClaimGeneration"] = gpuClaims.owner.Generation
+		}
+		err = h.cloud.DB().WithTx(ctx, func(tc context.Context) error {
+			var e error
+			saved, e = h.cloud.ConfirmCluster(tc, *sec.Registration, cr.Data)
+			if e != nil {
+				return e
+			}
+			return h.clusterClaimCheckpoint(tc, gpuClaims, true)
+		})
+		if err != nil {
+			h.unconfirmedCluster(w, sec.Registration, spec.DisplayName)
+			return
+		}
+	} else if len(gpuClaims.ids) == 0 {
 		saved, err = h.cloud.Insert(ctx, cr)
 	} else {
 		cr.Data["gpuClaimGeneration"] = gpuClaims.owner.Generation
@@ -182,6 +206,12 @@ func kamajiCreateAllowed(ks *kamaji.Service, spec *kamaji.ClusterSpec) error {
 		return errAutoscaleProviderChart
 	}
 	return nil
+}
+
+func (h *Handler) unconfirmedCluster(w http.ResponseWriter, a *cloud.ClusterLifecycle, name string) {
+	row := cloud.CloudResource{ID: a.RowID, ProjectID: a.ProjectID, ServiceID: a.ServiceID, ExternalID: a.ClusterID, Type: cloud.TypeKubernetesCluster,
+		Data: map[string]any{"cluster": map[string]any{"id": a.ClusterID, "name": name, "status": "CREATE_UNCONFIRMED", "network_id": a.Bridge}}}
+	httpx.Raw(w, http.StatusAccepted, httpx.Response[cloud.CloudResource]{Data: &row})
 }
 
 // kamajiDelete handles the KUBERNETES_CLUSTER leg of cloudDelete: Application delete (ArgoCD's
@@ -258,6 +288,10 @@ const clusterAccessHint = "Your operator can add the portal's address under Plat
 func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, action string, data map[string]any) bool {
 	if !es.IsKamaji() || cr.Type != cloud.TypeKubernetesCluster {
 		return false
+	}
+	if cluster, _ := cr.Data["cluster"].(map[string]any); cluster["status"] == "CREATE_UNCONFIRMED" || cluster["status"] == "DELETING" {
+		h.fail(w, httpx.NewError(409, 409, "Cluster creation is unconfirmed or deletion is in progress"))
+		return true
 	}
 	if err := reservedAccessFields(data); err != nil {
 		h.fail(w, httpx.BadRequest(err.Error()))

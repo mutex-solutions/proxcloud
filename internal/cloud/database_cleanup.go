@@ -45,6 +45,7 @@ var errDatabaseCheck = errors.New("cloud: database cleanup does not match its ar
 
 type databaseRow struct {
 	CloudResource
+	Cluster      *ClusterLifecycle     `json:"clusterLifecycle,omitempty"`
 	Registration *DatabaseRegistration `json:"databaseRegistration,omitempty"`
 	Binding      *DatabaseCleanup      `json:"databaseCleanup,omitempty"`
 	Check        *DatabaseServiceCheck `json:"databaseServiceCheck,omitempty"`

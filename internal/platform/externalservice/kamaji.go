@@ -130,6 +130,10 @@ func (e *ExternalService) KamajiConfig() kamaji.Config {
 		},
 		NamespacePlacement: namespacePlacement(e.Config),
 	}
+	if raw, present := cl["lifecycle"]; present {
+		pin, _ := raw.(map[string]any)
+		cfg.Lifecycle = &cloud.DatabaseTarget{Target: str(pin["target"]), Epoch: str(pin["epoch"]), ArgoNamespaceUID: str(pin["argoNamespaceUid"])}
+	}
 	// The automatic replacement of a worker that never joined: on by default, 0 turns it off.
 	// A stored value the save would refuse today (KamajiClusterProblems) reads as the default: 1800 s, a guard of 1.
 	cfg.Defaults.NodeStartupTimeoutSeconds = kamaji.DefaultNodeStartupTimeoutSeconds

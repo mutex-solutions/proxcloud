@@ -77,6 +77,9 @@ func settleCreate(projectID string, status int, answer []byte, attempt *createAt
 				Database struct {
 					Status string `json:"status"`
 				} `json:"database"`
+				Cluster struct {
+					Status string `json:"status"`
+				} `json:"cluster"`
 			} `json:"data"`
 		} `json:"data"`
 	}
@@ -98,7 +101,7 @@ func settleCreate(projectID string, status int, answer []byte, attempt *createAt
 		return patch
 	}
 	patch["resourceId"], patch["status"] = row.ID, status
-	if row.Type == cloud.TypeDatabaseCluster && row.Data.Database.Status == "CREATE_UNCONFIRMED" {
+	if row.Type == cloud.TypeDatabaseCluster && row.Data.Database.Status == "CREATE_UNCONFIRMED" || row.Type == cloud.TypeKubernetesCluster && row.Data.Cluster.Status == "CREATE_UNCONFIRMED" {
 		return patch
 	}
 	patch["state"], patch["expiresAt"] = idempotencyStateDone, now.Add(idempotencyKept)

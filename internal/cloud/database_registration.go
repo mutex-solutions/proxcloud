@@ -137,6 +137,18 @@ func (r *Repo) ConfirmDatabase(ctx context.Context, a DatabaseRegistration, appU
 
 // Allows only a projection from this generation to refresh a registered row.
 func (r databaseRow) accepts(next *CloudResource) bool {
+	if c := r.Cluster; c != nil {
+		if !c.matches(&r.CloudResource) || !c.Confirmed() || next.Type != TypeKubernetesCluster || next.ProjectID != c.ProjectID || next.ExternalID != c.ClusterID || next.ServiceID != c.ServiceID || next.ObservedClusterUID != c.ApplicationUID || next.ObservedClusterTarget != c.Target {
+			return false
+		}
+		if generation, ok := r.Data["gpuClaimGeneration"].(string); ok && generation != "" {
+			if next.Data == nil {
+				return false
+			}
+			next.Data["gpuClaimGeneration"] = generation
+		}
+		return true
+	}
 	a := r.Registration
 	return a == nil || r.DatabaseMeter == nil && a.matches(&r.CloudResource) && next.Type == TypeDatabaseCluster && next.ProjectID == a.ProjectID &&
 		next.ExternalID == a.ExternalID && next.ServiceID == a.ServiceID && a.ApplicationUID != "" &&

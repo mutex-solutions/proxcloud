@@ -23,6 +23,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -84,6 +85,10 @@ type Service struct {
 	// WorkerChangeGuard is always wired on the portal, independently of the Metal
 	// routes. Check before mutation callbacks: those may grant resources themselves.
 	WorkerChangeGuard func(context.Context, string, string, string, string) error
+	// WorkerReleaseGuard must be installed before any physical-worker writer.
+	// An error (including unknown ownership) preserves every release claim.
+	WorkerReleaseGuard func(ctx context.Context, serviceID, projectID, clusterID, appUID string) error
+	LifecycleStore     LifecycleStore
 }
 
 const (
@@ -149,6 +154,7 @@ func (s *Service) OnClusterGone(f func(ctx context.Context, computeServiceID, pr
 
 // ClusterSecrets is what a cluster runs under, written next to its Application and never into it.
 type ClusterSecrets struct {
+	Registration *cloud.ClusterLifecycle // portal-generated only, never derived from cluster values
 	// Cloud is the CAPMOX credential: url, token, secret.
 	Cloud map[string]string
 	// CSIManifest is the tenant-side proxmox-csi config, delivered by a ClusterResourceSet.
@@ -251,6 +257,9 @@ func (s *Service) CreateCluster(ctx context.Context, spec ClusterSpec, sec Clust
 		return nil, fmt.Errorf("kamaji: ensure namespace: %w", err)
 	}
 	labels := map[string]string{LabelProject: spec.ProjectID, LabelService: s.serviceID, LabelManagedBy: ManagedByValue}
+	if sec.Registration != nil || s.cfg.Lifecycle != nil {
+		return s.createRegistered(ctx, spec, sec)
+	}
 	if err := s.api.ApplySecret(ctx, ns, CloudSecretName(spec.ID), sec.Cloud, labels,
 		map[string]string{annotationComputeService: sec.ComputeServiceID}); err != nil {
 		return nil, fmt.Errorf("kamaji: apply cloud credentials secret: %w", err)
@@ -300,6 +309,12 @@ func (s *Service) RecordCluster(ctx context.Context, projectID, clusterID, compu
 // AbandonCluster undoes a create that failed: it releases what the cluster took now, then its secrets. Any error leaves
 // the marker, and the sweep retries after the grace window.
 func (s *Service) AbandonCluster(ctx context.Context, projectID, clusterID, computeServiceID string) error {
+	if err := s.guardWorkers(ctx, projectID, clusterID, ""); err != nil {
+		return err
+	}
+	if s.cfg.Lifecycle != nil {
+		return cloud.ErrClusterLifecycle
+	}
 	if s.onClusterGone != nil {
 		if err := s.onClusterGone(ctx, computeServiceID, projectID, clusterID); err != nil {
 			return err
@@ -323,15 +338,40 @@ func (s *Service) AbandonCluster(ctx context.Context, projectID, clusterID, comp
 // managed-by marker is NOT ours (a pre-proxcloud cluster or foreign app that happens to share the
 // name) — refuse rather than cascade-delete it.
 func (s *Service) DeleteCluster(ctx context.Context, projectID, clusterID string) error {
+	ctx, unlock, err := s.HoldApp(ctx, clusterID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if s.LifecycleStore != nil {
+		if a, err := s.LifecycleStore.LookupClusterLifecycle(ctx, s.serviceID, projectID, clusterID); err != nil {
+			return err
+		} else if a != nil {
+			return cloud.ErrClusterLifecycle
+		}
+	}
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, clusterID)
 	if err != nil {
 		return err
 	}
+	if err := s.guardWorkers(ctx, projectID, clusterID, digStr(app, "metadata", "uid")); err != nil {
+		return err
+	}
 	if app != nil {
-		if !managedBy(app) {
+		if !managedBy(app) || digStr(app, "metadata", "annotations", clusterCreateAnnotation) != "" ||
+			digStr(app, "metadata", "labels", LabelProject) != projectID || digStr(app, "metadata", "labels", LabelService) != s.serviceID ||
+			digStr(app, "metadata", "name") != clusterID || digStr(app, "metadata", "namespace") != s.cfg.ArgoNamespace ||
+			digStr(app, "spec", "destination", "namespace") != NamespaceFor(projectID) {
 			return fmt.Errorf("kamaji: cluster %s is not managed by proxcloud — refusing to delete", clusterID)
 		}
-		if err := s.api.DeleteApplication(ctx, s.cfg.ArgoNamespace, clusterID); err != nil {
+		if api, ok := s.api.(interface {
+			DeleteApplicationUID(context.Context, string, string, string) error
+		}); ok {
+			err = api.DeleteApplicationUID(ctx, s.cfg.ArgoNamespace, clusterID, digStr(app, "metadata", "uid"))
+		} else {
+			err = s.api.DeleteApplication(ctx, s.cfg.ArgoNamespace, clusterID)
+		}
+		if err != nil {
 			return fmt.Errorf("kamaji: delete application: %w", err)
 		}
 	}
@@ -358,6 +398,9 @@ func (s *Service) FinalizeOrphans(ctx context.Context, projectID string) (int, e
 // sweep was first). Not done with no error: the cascade is still running. An error (the management cluster does not
 // answer, the release failed) releases nothing further and is safe to retry.
 func (s *Service) FinalizeCluster(ctx context.Context, projectID, clusterID string) (done bool, err error) {
+	if err := s.guardWorkers(ctx, projectID, clusterID, ""); err != nil {
+		return false, err
+	}
 	ns := NamespaceFor(projectID)
 	secrets, err := s.api.ListSecrets(ctx, ns, LabelProject+"="+projectID+","+LabelManagedBy+"="+ManagedByValue)
 	if err != nil {
@@ -437,6 +480,18 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 			pending++
 			continue
 		}
+		if digStr(sec, "metadata", "annotations", clusterCreateAnnotation) != "" {
+			pending++
+			continue
+		}
+		if s.LifecycleStore != nil {
+			if a, err := s.LifecycleStore.LookupClusterLifecycle(ctx, s.serviceID, projectID, cid); err != nil {
+				return pending + 1, reaped, err
+			} else if a != nil {
+				pending++
+				continue
+			}
+		}
 		if created, err := time.Parse(time.RFC3339, digStr(sec, "metadata", "creationTimestamp")); err == nil && only == "" {
 			if time.Since(created) < s.finalizeGrace {
 				// Possibly mid-create — the Application may not be applied yet. Counts as
@@ -483,6 +538,11 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 		}
 		if len(machines) > 0 {
 			pending++
+			continue
+		}
+		if err := s.guardWorkers(ctx, projectID, cid, ""); err != nil {
+			pending++
+			errs = append(errs, err)
 			continue
 		}
 		if s.onClusterGone != nil {

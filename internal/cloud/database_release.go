@@ -99,6 +99,9 @@ func (r *Repo) ArchiveDatabaseRelease(ctx context.Context, proof DatabaseRelease
 // Registered databases are created by reservation only. A stale list or
 // replacement under a retired ID cannot recreate an unregistered row.
 func (r *Repo) retiredDatabase(ctx context.Context, res *CloudResource) (bool, error) {
+	if res.Type == TypeKubernetesCluster {
+		return r.history.Exists(ctx, pgdoc.M{"externalId": res.ExternalID, "clusterLifecycle": pgdoc.M{"$exists": true}})
+	}
 	if res.Type != TypeDatabaseCluster {
 		return false, nil
 	}
