@@ -427,6 +427,7 @@ func (h *Handler) checked(ctx context.Context, in *platformlife.Installation, pr
 	problems = append(problems, in.VaultProblems()...)
 	problems = append(problems, in.AutoscaleProblems()...)
 	problems = append(problems, in.StorePagesProblems()...)
+	problems = append(problems, in.StoreMeterHeaderProblems()...)
 	// tls.mode secret: a certificate stored for this installation that serves the domain (none before its first save).
 	if sec == nil {
 		sec = &platformlife.Secrets{}

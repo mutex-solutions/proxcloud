@@ -172,6 +172,9 @@
         "pagesWithoutCookies": {
           "type": "boolean"
         },
+        "meterEventHeader": {
+          "type": "boolean"
+        },
         "adminSources": {
           "type": "array",
           "items": {

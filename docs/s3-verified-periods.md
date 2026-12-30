@@ -28,6 +28,40 @@ After the UTC month ends and every trusted source has drained, obtain independen
 
 The shipper and independent evidence producers are **not installed by ProxCloud**. An ordinary gateway archive or a set of client download lengths does not meet this contract. In particular a site that cannot correlate its independent observations to gateway event IDs cannot enable this billing path. Two signatures authenticate attestations; they cannot detect colluding authorities or prove that the independent archive actually covered a silent source.
 
+### Prepare a draft from two site archives
+
+Gateway chart source 0.5.4 adds an optional correlation header. On a platform **whose BOM actually ships that chart or newer**, set `spec.objectStore.meterEventHeader: true` via the installation API and apply. It is off by default. On the tenant listener, HAProxy removes any upstream `X-ProxCloud-S3-Event-Id`, then sets its own transaction UUID on admitted bucket-scoped, non-OPTIONS 2xx responses. An internal backend retry retains the transaction ID; another client request gets another ID. The admin listeners are unchanged. The ID is observable to the caller and is **not** authentication. Accept it only as seen by the qualified observer directly on the authenticated tenant gateway response, never from customer reports or from caches replaying a header. This change neither publishes nor pins the chart.
+
+**Qualify the site first.** Before relying on a complete period, independently demonstrate coverage of both replicas and replacements, all client paths, and clock alignment with request start (not response completion). Use known empty and nonempty objects, bodyless methods, range GETs, lists, multipart operations, retries, interrupted deliveries, and requests spanning midnight UTC. Verify independently counted GET body bytes and the applicable HAProxy GET response-counter semantics separately. A body accepted by a backend socket, `Content-Length`, requested range size, TLS wire length, or a second copy of the original access log is not proof. Check that headers are absent outside the eligible tenant path and no observer receives signed URLs, keys, credentials, or object contents in its archive. If an operation, cached response, delivery failure or missing source cannot be accounted for, stay on preview. No such site qualification has been run by this change.
+
+The `draft` command is an offline **publisher**, not either measurement authority. It joins two independent, immutable, sanitized NDJSON files supplied by the site. Each contains only eligible events for one provider and closed UTC month. Example counter row (separate measured integer strings):
+
+```json
+{"provider":"SITE","eventId":"01234567-1234-4000-8000-123456789012","startedAt":"2027-01-31T23:59:59Z","bucket":"sample-bucket","method":"GET","scope":"object","status":206,"gatewayGETBytes":"519","payloadGETBytes":"410"}
+```
+
+Matching row from the **independent historical ownership** archive. Do not infer a past payer from today's inventory:
+
+```json
+{"provider":"SITE","eventId":"01234567-1234-4000-8000-123456789012","startedAt":"2027-01-31T23:59:59Z","bucket":"sample-bucket","bucketResourceId":"GENERATION","projectId":"PROJECT","billingProfileId":"PROFILE"}
+```
+
+Use private regular input files (`0400` or `0600`), under operator-controlled parents, with one newline-terminated event per row. `startedAt` must be an exact second in the half-open request-start month; both byte fields are zero for non-GET. Scope is `bucket` or `object`. No raw URL, object key, IP, header dump or body is accepted. Both archives are bounded: 32 MiB, 50,000 rows, 4 KiB per row each. Split neither a period nor the two sources into artificial subperiods to bypass a bound. Keep all input and output under the site's approved private evidence retention policy.
+
+```sh
+umask 077
+mkdir -m 700 /private/operator/s3-review-2027-01
+s3-meter draft -provider SITE -month 2027-01 \
+  -counters /private/counters/january.ndjson -owners /private/owners/january.ndjson \
+  -out /private/operator/s3-review-2027-01/draft.json
+```
+
+The join refuses duplicate or missing events, identity/time/ownership conflicts, malformed rows and partial final lines. It computes each archive SHA-256 over its exact bytes and writes a new private file atomically; an existing output is never replaced. An interrupted invocation can leave a private `.s3-draft-*` file: check whether the intended output exists and validate it before retrying or disposing of any file. Only the count and `complete:false` are printed. An identical retry on the same immutable inputs to a **new** name yields the same content. Retain the original two archives, reviewed material and signatures for disputes; remove discarded drafts and abandoned temporaries only after confirming they are no longer needed. The publisher deletes no source archive.
+
+**Every draft has `complete:false`.** Even two matching archives can be missing the same traffic. There is no override, signature generation, DB access, seal, rate authorization or posting step in `draft`. The independent authorities must separately verify full coverage, measured bytes, ownership and archive digests before issuing a *new* jointly attested `complete:true` envelope as below. If they cannot establish completeness, do not change the flag or sign. Empty archives cannot produce a draft. The product does not supply either independent observer, signing keys or a historical ownership service.
+
+### Submit an independently reviewed envelope
+
 Supply a single JSON envelope: `evidence` is an object; `countersSignature` and `ownershipSignature` are standard base64 signatures. Example **inner value only**, with placeholder digests:
 
 ```json

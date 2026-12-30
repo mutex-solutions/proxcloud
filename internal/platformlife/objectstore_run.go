@@ -267,6 +267,9 @@ func storeGatewayS3Values(s *ObjectStoreSpec, route storeGatewayRoute, adminSour
 	if s.PagesWithoutCookies {
 		out["pagesWithoutCookies"] = true
 	}
+	if s.MeterEventHeader {
+		out["meterEventHeader"] = true
+	}
 	return out
 }
 

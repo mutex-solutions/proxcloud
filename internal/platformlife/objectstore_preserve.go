@@ -34,6 +34,7 @@ type ObjectStoreSpec struct {
 	// PagesWithoutCookies makes the gateway answer the customers with a Content-Security-Policy that lets a page opened
 	// from a bucket run without cookies and storage. Absent is off, so a store from before the field answers as it did.
 	PagesWithoutCookies bool `json:"pagesWithoutCookies,omitempty"`
+	MeterEventHeader    bool `json:"meterEventHeader,omitempty"`
 }
 
 // adminSources returns the CIDRs allowed to reach the store admin ports: AdminSources, or the seed's API sources
@@ -232,6 +233,7 @@ func (s *ObjectStoreSpec) sameStores(other *ObjectStoreSpec) bool {
 	a, b := s.clone(), other.clone()
 	a.TLS, b.TLS = nil, nil
 	a.PagesWithoutCookies, b.PagesWithoutCookies = false, false
+	a.MeterEventHeader, b.MeterEventHeader = false, false
 	a.Mode, b.Mode = cmp.Or(a.Mode, StoreStandalone), cmp.Or(b.Mode, StoreStandalone)
 	slices.Sort(a.StorageNodes)
 	slices.Sort(b.StorageNodes)

@@ -265,6 +265,51 @@ func TestServicesGatewayPagesWithoutCookies(t *testing.T) {
 	}
 }
 
+func TestS3MeterHeaderGate(t *testing.T) {
+	in := storeRunInstallation(t)
+	s := in.Spec.ObjectStore
+	for _, ver := range []string{"0.5.3", "0.5.4"} {
+		cur := withCurrentBOM(t, func(b *BOM) { comp(t, b, ClusterWorkload, servicesGateway).Chart.Version = ver })
+		ref := refOf(cur)
+		in.Status.BOM = &ref
+		for _, on := range []bool{false, true} {
+			s.MeterEventHeader = on
+			v := storeGatewayS3Values(s, storeGatewayRoute{}, nil)
+			if _, present := v["meterEventHeader"]; present != on {
+				t.Fatal("header value presence", v)
+			}
+			if refused := len(in.StoreMeterHeaderProblems()) != 0; refused != (on && ver == "0.5.3") {
+				t.Fatalf("version %s on=%t refusal=%t", ver, on, refused)
+			}
+			other := s.clone()
+			other.MeterEventHeader = !on
+			if !s.sameStores(other) {
+				t.Fatal("header opt-in must not change store identity")
+			}
+		}
+	}
+}
+
+func TestS3MeterHeaderTenantOnly(t *testing.T) {
+	helm := helmBin(t)
+	b, in, ri := storeRunFixture(t), storeRunInstallation(t), storeRenderInput()
+	ri.ObjectStore = in.Spec.ObjectStore
+	c := *comp(t, b, ClusterWorkload, servicesGateway)
+	for _, on := range []bool{false, true} {
+		ri.ObjectStore.MeterEventHeader = on
+		values, err := gatewayChartValues(b, c, ri)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := str(byKindName(t, helm, "../../deploy/charts/proxcloud-services-gateway", c.Name, c.Namespace, values)["ConfigMap/gateway-"+c.Name], "data", "haproxy.cfg")
+		tenant, others, _ := strings.Cut(cfg, "backend tenant_s3")
+		name := "X-ProxCloud-S3-Event-Id"
+		if strings.Contains(others, name) || strings.Contains(tenant, "http-after-response del-header "+name) != on || strings.Contains(tenant, "http-after-response set-header "+name+" %[var(txn.meter_id)] if { var(txn.meter_id) -m found } { status 200:299 }") != on {
+			t.Fatalf("invalid header config (on=%t)", on)
+		}
+	}
+}
+
 // A gateway move is a row of the plan only where object storage runs, and the row says what the move cuts.
 func TestServicesGatewayMoveInThePlan(t *testing.T) {
 	old, ok := Lookup(previousSHA256["0.16.1"])
