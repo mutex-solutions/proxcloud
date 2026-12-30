@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { apiFetch, type CloudScope } from "@/lib/api"
 import { useCloudScope, useProjectId } from "@/lib/hooks"
+import { runnerAccess, runnerProject, useRunnerAccess } from "@/lib/runner-console"
 
 type Plan = {
   name: string; organization: string; group: string; serviceId: string; flavorId: string
@@ -21,24 +22,26 @@ type Flavor = { id: string; name: string; disk: number; extra_specs?: Record<str
 export default function RunnersPage() {
   const pid = useProjectId()
   const scope = useCloudScope(pid)
+  const status = useRunnerAccess(pid)
+  const access = status.isSuccess ? runnerAccess(status.data) : undefined
   return <>
     <PageHeader eyebrow="Platform" title="GitHub runners" description="Plan a pool of one-job VMs for a private GitHub organization runner group." />
-    <RunnerConnection key={pid} pid={pid} />
-    {scope ? <RunnerPools key={`${pid}/${scope.serviceId}`} pid={pid} scope={scope} /> : <p>Select a compute location to plan a pool.</p>}
+    <p className="mb-4 text-sm text-muted-foreground">Project: <code>{pid}</code> · Requires permission to manage this project's cloud resources.</p>
+    {access ? <>
+      <RunnerConnection key={pid} pid={pid} linked={access.organization} />
+      {access.organization ? scope ? <RunnerPools key={`${pid}/${scope.serviceId}/${scope.region}/${access.organization}`} pid={pid} scope={scope} organization={access.organization} /> : <p>Select a compute location to plan a pool.</p> : <p>Connect a GitHub organization to this project to manage its runner pools.</p>}
+    </> : <p role="status">{status.isPending ? "Checking project access…" : "Runner management is not available for this project or sign-in."}</p>}
   </>
 }
 
-function RunnerConnection({ pid }: { pid: string }) {
+function RunnerConnection({ pid, linked }: { pid: string; linked: string }) {
   const base = `/project/${encodeURIComponent(pid)}/github`
-  const status = useQuery({ queryKey: ["github-runners", pid], enabled: !!pid, retry: false,
-    queryFn: () => apiFetch<{ purpose: string; organization: string }>(`${base}?purpose=runners`) })
   const [organization, setOrganization] = useState("")
   const connect = useMutation({ mutationFn: (installed: boolean) => apiFetch<{url: string}>(`${base}/connect`, { body: {purpose: "runners", organization, installed} }),
     onSuccess: ({url}) => { const target = new URL(url); if (target.origin === "https://github.com") window.location.assign(target.href) } })
-  if (status.data?.purpose !== "runners") return null
   return <section className="mb-5 space-y-2" aria-label="GitHub runners connection">
     <h2 className="font-medium">Connect an organization for runners</h2>
-    <p>{status.data.organization ? `Connected: ${status.data.organization}. A new connection replaces it.` : "No organization connected."}</p>
+    <p>{linked ? `Connected: ${linked}. A new connection replaces it for this project only.` : "No organization connected."}</p>
     <p className="text-sm">Sign in as a GitHub organization administrator. Only use trusted workflows: jobs have guest root. Public repository groups are blocked; fork approval settings are not checked.</p>
     <Label htmlFor="connect-runner-org">Organization login</Label><Input id="connect-runner-org" value={organization} maxLength={39} onChange={e => setOrganization(e.target.value)} />
     <div className="flex gap-2"><Button variant="outline" disabled={!organization || connect.isPending} onClick={() => connect.mutate(false)}>Install runners App</Button>
@@ -47,21 +50,21 @@ function RunnerConnection({ pid }: { pid: string }) {
   </section>
 }
 
-function RunnerPools({ pid, scope }: { pid: string; scope: CloudScope }) {
-  const base = `/project/${pid}/runner-pools`
+function RunnerPools({ pid, scope, organization }: { pid: string; scope: CloudScope; organization: string }) {
+  const base = `${runnerProject(pid)}/runner-pools`
   const qc = useQueryClient()
   const key = ["runner-pools", pid]
   const pools = useQuery({ queryKey: key, queryFn: () => apiFetch<Pool[]>(base), retry: false })
   const flavors = useQuery({
-    queryKey: ["runner-flavors", pid, scope.serviceId],
+    queryKey: ["runner-flavors", pid, scope.serviceId, scope.region],
     queryFn: async () => {
-      const rows = await apiFetch<{ result?: { data?: Flavor }[] }>(`/project/${pid}/cloud/action`, {
+      const rows = await apiFetch<{ result?: { data?: Flavor }[] }>(`${runnerProject(pid)}/cloud/action`, {
         method: "POST", cloud: scope, body: { type: "SERVER", action: "LIST_FLAVORS" },
       })
       return (rows.result ?? []).flatMap(({ data }) => data?.disk && !data.extra_specs?.["pci_passthrough:alias"] ? [data] : [])
     },
   })
-  const [plan, setPlan] = useState<Plan>({ name: "", organization: "", group: "Default", serviceId: scope.serviceId, flavorId: "", minIdle: 1, max: 4, longestMinutes: 360 })
+  const [plan, setPlan] = useState<Plan>({ name: "", organization, group: "Default", serviceId: scope.serviceId, flavorId: "", minIdle: 1, max: 4, longestMinutes: 360 })
   const preview = useMutation({ mutationFn: (body: Plan) => apiFetch<Preview>(`${base}/preview`, { method: "POST", body }) })
   const change = useMutation({
     mutationFn: ({ path, body, remove }: { path: string; body?: Plan; remove?: boolean }) =>
@@ -78,7 +81,8 @@ function RunnerPools({ pid, scope }: { pid: string; scope: CloudScope }) {
     <form className="grid gap-4 rounded-lg border p-5" onSubmit={(event) => { event.preventDefault(); preview.mutate(plan) }}>
       <h2 className="font-semibold">Check capacity</h2>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {([ ["organization", "GitHub organization"], ["group", "Runner group"], ["name", "Pool name"] ] as const).map(([field, title]) =>
+        <div className="grid gap-2"><Label htmlFor="runner-linked-org">Linked GitHub organization</Label><Input id="runner-linked-org" value={organization} readOnly /></div>
+        {([ ["group", "Runner group"], ["name", "Pool name"] ] as const).map(([field, title]) =>
           <div key={field} className="grid gap-2"><Label htmlFor={field}>{title}</Label>
             <Input id={field} required value={plan[field]} onChange={(e) => setPlan({ ...plan, [field]: e.target.value })} />
           </div>)}
@@ -98,7 +102,7 @@ function RunnerPools({ pid, scope }: { pid: string; scope: CloudScope }) {
       {result && <div role="status" className="grid gap-2 text-sm">
         <p>{result.quota.servers} VM slots · {result.quota.vcpus} vCPUs · {result.quota.ramMb} MiB RAM · {result.quota.diskGb} GiB disk</p>
         <p>Proposed label: <code>{result.runsOn}</code>. Job cutoff: {result.jobDeadlineMinutes} minutes. Keep workflow timeouts within {plan.longestMinutes} minutes.</p>
-        {result.admissionConfigured ? <>
+        {result.admissionConfigured === true ? <>
           <p>Only allow trusted workflows. Jobs have root access in the guest. GitHub enforces private group access; policy changes may take five minutes to detect. Fork approval settings are not checked. Project networks are unavailable.</p>
           <Button type="button" className="justify-self-start" disabled={change.isPending} onClick={() => change.mutate({ path: "", body: plan })}>Reserve paused pool</Button>
         </> : <p>Preview only. This site has not enabled runner provisioning.</p>}
