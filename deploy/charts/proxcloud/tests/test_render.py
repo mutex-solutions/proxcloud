@@ -26,7 +26,9 @@ def render(*args):
 class PortalChart(unittest.TestCase):
     def test_preview(self):
         docs = list(yaml.safe_load_all(render(*SECRETS, "-f", CHART / "values-ha.yaml")))
+        self.assertFalse({d["kind"] for d in docs} & {"StatefulSet", "ScheduledBackup", "ObjectStore", "PrometheusRule"})
         cluster, = (d["spec"] for d in docs if d["kind"] == "Cluster")
+        self.assertNotIn("plugins", cluster)
         self.assertEqual(cluster["instances"], 3)
         self.assertEqual(cluster["postgresql"], {
             "synchronous": {"method": "any", "number": 1, "dataDurability": "required", "failoverQuorum": True},
@@ -51,6 +53,63 @@ class PortalChart(unittest.TestCase):
             self.assertEqual(rule["labelSelector"]["matchLabels"]["app.kubernetes.io/component"], comp)
             if comp == "api":
                 self.assertIn({"name": "PROXCLOUD_DB_PEER_TIMEOUT", "value": "10s"}, pod["containers"][0]["env"])
+
+    def test_preview_routes_and_bundled_issuer(self):
+        docs = list(yaml.safe_load_all(render(*SECRETS, "-f", CHART / "values-ha.yaml", "--set",
+            "gateway.enabled=true,gateway.parentRefs[0].name=edge,gateway.hostnames.api=api.example.test,"
+            "gateway.hostnames.ui=ui.example.test,gateway.hostnames.admin=admin.example.test,"
+            "keycloakx.enabled=true,keycloakx.database.hostname=regression-proxcloud-pg-rw,"
+            "keycloakx.database.existingSecret=issuer-db,keycloakx.database.existingSecretKey=password,"
+            "keycloakx.httpRoute.enabled=true,keycloakx.httpRoute.parentRefs[0].name=edge,"
+            "keycloakx.httpRoute.hostnames[0]=id.example.test,api.csiGateway.enabled=true,"
+            "api.csiGateway.service.loadBalancerIP=192.0.2.40,api.csiGateway.allowedCIDRs[0]=192.0.2.64/28,"
+            "api.csiGateway.service.loadBalancerClass=example.test/private")))
+
+        def specs(kind):
+            return {d["metadata"]["name"]: d["spec"] for d in docs if d["kind"] == kind}
+
+        issuer, = specs("StatefulSet").values()
+        self.assertEqual(issuer["replicas"], 3)
+        pod = issuer["template"]["spec"]
+        rule, = pod["affinity"]["podAntiAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
+        self.assertEqual(rule["topologyKey"], "kubernetes.io/hostname")
+        self.assertEqual(rule["labelSelector"]["matchLabels"], issuer["selector"]["matchLabels"])
+        container = pod["containers"][0]
+        self.assertIn("start", container["command"])
+        self.assertIn("--db-pool-max-size=30", container["args"])
+        self.assertIn("--spi-connections-jpa--quarkus--async-commit=false", container["args"])
+        self.assertIn({"name": "KC_CACHE_STACK", "value": "jdbc-ping"}, container["env"])
+        services = specs("Service")
+        budgets = specs("PodDisruptionBudget")
+        routes = specs("HTTPRoute")
+        self.assertEqual(len(routes), 4)
+        for name, workload in (specs("Deployment") | specs("StatefulSet")).items():
+            selector = workload["selector"]
+            self.assertEqual(budgets[name], {"selector": selector, "maxUnavailable": 1})
+            target = name + "-http" if name == "regression-keycloakx" else name
+            self.assertEqual(services[target]["selector"], selector["matchLabels"])
+            http, = (p["port"] for p in services[target]["ports"] if p["name"] == "http")
+            self.assertEqual(routes[name]["parentRefs"], [{"name": "edge"}])
+            self.assertEqual(routes[name]["rules"][0]["backendRefs"], [{"name": target, "port": http}])
+
+        gateway = services["regression-proxcloud-csi-gateway"]
+        self.assertEqual(gateway["selector"], services["regression-proxcloud-api"]["selector"])
+        self.assertEqual(gateway["externalTrafficPolicy"], "Local")
+        self.assertEqual(gateway["loadBalancerClass"], "example.test/private")
+        self.assertEqual(gateway["ports"], [{"name": "csi-gateway", "port": 8443, "targetPort": "csi-gateway"}])
+        policy = specs("NetworkPolicy")["regression-proxcloud-api-csi-gateway"]
+        self.assertEqual(policy["podSelector"]["matchLabels"], gateway["selector"])
+        self.assertEqual(policy["ingress"][1], {"from": [{"ipBlock": {"cidr": "192.0.2.64/28"}}], "ports": [{"port": 8443}]})
+
+    def test_preview_gateway_refusals(self):
+        for setting, error in (("externalTrafficPolicy=Cluster", "must be Local"),
+                               ("type=NodePort,api.csiGateway.service.loadBalancerClass=private", "requires a LoadBalancer")):
+            with self.subTest(setting=setting):
+                result = subprocess.run(["helm", "template", "regression", str(CHART), *SECRETS, "-f", CHART / "values-ha.yaml",
+                                         "--set", "api.csiGateway.enabled=true,api.csiGateway.url=https://gateway.example.test:8443,"
+                                         "api.csiGateway.service." + setting], capture_output=True, text=True, timeout=120)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
 
     def test_independent_overrides(self):
         docs = list(yaml.safe_load_all(render(*SECRETS, "--set-string", "cnpg.parameters.max_connections=150", "--set",

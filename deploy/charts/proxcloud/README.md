@@ -249,6 +249,27 @@ instances across hosts. Writes wait for one standby. Use an API image that reads
 `PROXCLOUD_DB_PEER_TIMEOUT` and a CloudNativePG operator that supports
 `failoverQuorum`. The chart does not change the operator or Kubernetes timers.
 
+On an existing Kubernetes cluster, pass `-f values-ha.yaml` **before** the site's
+values. `haPreview` alone does not configure replicas. Use a dedicated namespace,
+three distinct machines with truthful `kubernetes.io/hostname` labels, independent
+storage, cert-manager and two CloudNativePG operator pods on different hosts with
+a disruption budget. Configure the site's ingress or Gateway to drop unreachable
+backends within two seconds for API, consoles **and sign-in**. Never retry a write
+already sent to a backend. Keep long-lived API streams open.
+
+The preview does not enable Keycloak. With `keycloakx.enabled=true`, configure
+its own PostgreSQL database, bootstrap credentials and `keycloakx.ingress` or
+`keycloakx.httpRoute` separately. Three pods use JDBC discovery, required host
+spread and a disruption budget. Preserve both `keycloakx.args` when supplying
+site options: they cap each pool at 30 and disable asynchronous session commits.
+
+For a private CSI gateway, supply a fixed address from a site load balancer that
+honours `externalTrafficPolicy: Local`, and set `api.csiGateway.allowedCIDRs` to
+the actual caller networks. The optional `api.csiGateway.service.loadBalancerClass`
+selects that controller when creating the Service; Kubernetes does not let you
+change the class in place. Keep the old host in `api.csiGateway.extraHosts` while
+moving controllers. No public HTTP route should point at the gateway listener.
+
 ## Datastores
 
 **PostgreSQL** (required): a CloudNativePG `Cluster` (default; set

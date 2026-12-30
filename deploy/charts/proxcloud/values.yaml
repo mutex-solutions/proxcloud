@@ -17,6 +17,9 @@
 nameOverride: ""
 fullnameOverride: ""
 
+# Select the full three-host preview with -f values-ha.yaml, not this flag alone.
+haPreview: false
+
 # Pull secrets applied to every proxcloud workload (not the subcharts —
 # set those on postgresql/rabbitmq/keycloak directly if needed).
 imagePullSecrets: []
@@ -227,6 +230,8 @@ api:
       # which the NetworkPolicy below checks.
       type: LoadBalancer
       externalTrafficPolicy: Local
+      # Optional site controller for a LoadBalancer Service. Immutable once assigned.
+      loadBalancerClass: ""
       # A free address of this cluster's load balancer (MetalLB, for example) that the platform's nodes reach.
       loadBalancerIP: ""
       annotations: {}

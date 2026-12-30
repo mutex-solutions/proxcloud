@@ -1,6 +1,8 @@
 # HA preview only. Use three separate hosts and a namespace dedicated to this release.
 # Supply the site's secrets and URLs separately. Helm replaces lists: keep the timeout
 # below if your site also sets api.extraEnv. See README.md before adding API replicas.
+haPreview: true
+
 api:
   replicas: 3
   extraEnv:
@@ -42,6 +44,15 @@ admin:
         - topologyKey: kubernetes.io/hostname
           labelSelector:
             matchLabels: {app.kubernetes.io/component: admin}
+
+# External issuers stay external. If the site enables the bundled issuer, keycloakx
+# supplies required hostname anti-affinity and JDBC discovery via the shared database.
+keycloakx:
+  replicas: 3
+  podDisruptionBudget: {maxUnavailable: 1}
+  args:
+    - --db-pool-max-size=30
+    - --spi-connections-jpa--quarkus--async-commit=false
 
 cnpg:
   instances: 3
