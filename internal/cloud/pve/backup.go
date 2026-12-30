@@ -711,7 +711,7 @@ func (s *Service) RetireServer(ctx context.Context, projectID, externalID, backu
 			// turn an earlier proven VM into a success based on the same
 			// filtered list. A fresh retry can confirm an initially absent VM.
 			vmid, _ := strconv.Atoi(externalID) // ResolveVM already accepted this ID.
-			if b := boundTo(ctx, vmid); b != nil && b.uuid != "" {
+			if b := boundTo(ctx, vmid); b != nil && b.seen {
 				return nil, conflictf("The server disappeared from the VM list while preparing to keep its volumes. Reload the page and try again")
 			}
 			// For a request that started without proof of a VM, require

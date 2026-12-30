@@ -620,6 +620,7 @@ type vmBinding struct {
 	vmid  int
 	check func(ctx context.Context, tags string) error
 	uuid  string // the VM's, once it was read
+	seen  bool   // a positive identity check, even if its config had no UUID
 	gone  bool   // a look found no VM
 }
 
@@ -660,7 +661,11 @@ func sameVM(ctx context.Context, vm *ClusterResource, cfg VMConfig) error {
 		return conflictf("The VM of this server was replaced by another one, which was not changed. Reload the page and try again")
 	}
 	b.uuid = cmp.Or(b.uuid, uuid)
-	return b.check(ctx, cmp.Or(cfg.Str("tags"), vm.Tags))
+	if err := b.check(ctx, cmp.Or(cfg.Str("tags"), vm.Tags)); err != nil {
+		return err
+	}
+	b.seen = true
+	return nil
 }
 
 // ResolveVM finds a pool VM by vmid string, verifying pool membership — the

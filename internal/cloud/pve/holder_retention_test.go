@@ -147,15 +147,19 @@ func TestRetireServerKeepConfirmsAbsence(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			for _, tc := range []struct {
-				name, want               string
-				omitAt, retireReads      int
-				stableGone, alreadyBound bool
+				name, want                                string
+				omitAt, retireReads                       int
+				stableGone, alreadyBound, noUUID, unbound bool
 			}{
-				{"known VM temporarily omitted at preflight", "disappeared from the VM list", 2, 2, false, true},
-				{"known VM temporarily omitted at mover", "disappeared from the VM list", 4, 4, false, true},
-				{"known VM remains absent during this request", "disappeared from the VM list", 2, 2, true, true},
-				{"absent initially but appears on confirmation", "replaced by another one", 1, 2, false, false},
-				{"stable absence on fresh request", "", 1, 2, true, false},
+				{name: "known VM temporarily omitted at preflight", want: "disappeared from the VM list", omitAt: 2, retireReads: 2, alreadyBound: true},
+				{name: "known VM temporarily omitted at mover", want: "disappeared from the VM list", omitAt: 4, retireReads: 4, alreadyBound: true},
+				{name: "known VM remains absent during this request", want: "disappeared from the VM list", omitAt: 2, retireReads: 2, stableGone: true, alreadyBound: true},
+				{name: "known VM without UUID temporarily omitted", want: "disappeared from the VM list", omitAt: 2, retireReads: 2, alreadyBound: true, noUUID: true},
+				{name: "known VM without UUID remains absent", want: "disappeared from the VM list", omitAt: 2, retireReads: 2, alreadyBound: true, noUUID: true, stableGone: true},
+				{name: "absent initially but appears on confirmation", want: "replaced by another one", omitAt: 1, retireReads: 2},
+				{name: "stable absence on fresh request", omitAt: 1, retireReads: 2, stableGone: true},
+				{name: "appears on confirmation without binding", want: "disappeared from the VM list", omitAt: 1, retireReads: 2, unbound: true},
+				{name: "stable absence without binding", omitAt: 1, retireReads: 2, stableGone: true, unbound: true},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					var mu sync.Mutex
@@ -184,13 +188,17 @@ func TestRetireServerKeepConfirmsAbsence(t *testing.T) {
 							w.WriteHeader(http.StatusForbidden)
 						}
 					}
+					cfg := `{"data":{"smbios1":"uuid=owned","scsi0":"z:vm-101-disk-0"}}`
+					if tc.noUUID {
+						cfg = `{"data":{"memory":128}}`
+					}
 					_, client := fakePVE(t, fakeRoutes{
 						"GET /api2/json/cluster/resources":                     request,
 						"GET /api2/json/nodes/pve1/storage/nas-backup/content": request,
 						"GET /api2/json/cluster/replication":                   say(`{"data":[]}`),
 						"GET /api2/json/cluster/ha/resources":                  say(`{"data":[]}`),
 						"GET " + vm + "/status/current":                        say(`{"data":{"status":"stopped"}}`),
-						"GET " + vm + "/config":                                say(`{"data":{"smbios1":"uuid=owned","scsi0":"z:vm-101-disk-0"}}`),
+						"GET " + vm + "/config":                                say(cfg),
 						"POST " + vm + "/config":                               request,
 						"POST " + vm + "/status/stop":                          request,
 						"POST " + vm + "/move_disk":                            request,
@@ -198,7 +206,10 @@ func TestRetireServerKeepConfirmsAbsence(t *testing.T) {
 					})
 					m := newMemHolder()
 					s := &Service{C: client, PoolPrefix: "tp-", HolderOperations: m, HolderBudgets: smallHolderBudgets()}
-					ctx := BindVM(t.Context(), "101", func(context.Context, string) error { return nil })
+					ctx := t.Context()
+					if !tc.unbound {
+						ctx = BindVM(ctx, "101", func(context.Context, string) error { return nil })
+					}
 					if tc.alreadyBound {
 						if known, err := s.ResolveVM(ctx, "p1", "101"); err != nil || known == nil {
 							t.Fatalf("initial binding: vm=%v err=%v", known, err)
