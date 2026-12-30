@@ -517,7 +517,7 @@ func (s *Service) readHost(ctx context.Context, ns, dbID, engine, writeHost stri
 	if !ReadEndpointCostsLB(engine) {
 		return writeHost
 	}
-	vip, err := s.lbHost(ctx, ns, dbID+"-ro-lb")
+	vip, err := s.lbHost(ctx, ns, readLBServiceName(dbID))
 	if err != nil {
 		return ""
 	}

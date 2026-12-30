@@ -272,6 +272,16 @@ func (f *fakeAPI) GetService(_ context.Context, ns, name string) (map[string]any
 	return f.services[key(ns, name)], nil
 }
 
+func (f *fakeAPI) ListServices(_ context.Context, ns string) ([]map[string]any, error) {
+	var out []map[string]any
+	for k, svc := range f.services {
+		if strings.HasPrefix(k, ns+"/") {
+			out = append(out, svc)
+		}
+	}
+	return out, nil
+}
+
 func (f *fakeAPI) GetVPA(_ context.Context, ns, name string) (map[string]any, error) {
 	return f.vpas[key(ns, name)], nil
 }

@@ -163,6 +163,10 @@ func (c *Client) doH(ctx context.Context, method, path string, query url.Values,
 
 // send is doH that reads at most most bytes of the answer (errTooLarge when there are more) and says how many there were.
 func (c *Client) send(ctx context.Context, method, path string, query url.Values, body any, contentType string, hdr http.Header, most int) (map[string]any, int, error) {
+	return c.sendDecoded(ctx, method, path, query, body, contentType, hdr, most, json.Unmarshal)
+}
+
+func (c *Client) sendDecoded(ctx context.Context, method, path string, query url.Values, body any, contentType string, hdr http.Header, most int, decode func([]byte, any) error) (map[string]any, int, error) {
 	u := strings.TrimRight(c.rc.server, "/") + path
 	if len(query) > 0 {
 		u += "?" + query.Encode()
@@ -220,7 +224,7 @@ func (c *Client) send(ctx context.Context, method, path string, query url.Values
 		return nil, 0, fmt.Errorf("kubernetes api: %s %s: %w", method, path, errTooLarge)
 	}
 	var out map[string]any
-	if err := json.Unmarshal(raw, &out); err != nil {
+	if err := decode(raw, &out); err != nil {
 		return nil, 0, fmt.Errorf("kubernetes api: decode response: %w", err)
 	}
 	return out, len(raw), nil
