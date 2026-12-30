@@ -246,10 +246,15 @@ func (f *rebuildSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		status := map[string]any{"status": f.status, "name": "web", "ha": map[string]string{"state": f.crmState}}
-		if f.status == "paused" {
+		switch f.status {
+		case "running":
+			status["qmpstatus"] = "running"
+		case "missing-qmp":
+			status["status"] = "running"
+		case "paused":
 			status["status"], status["qmpstatus"] = "running", "paused"
-		} else if f.status == "locked" {
-			status["status"], status["lock"] = "running", "migrate"
+		case "locked":
+			status["status"], status["qmpstatus"], status["lock"] = "running", "running", "migrate"
 		}
 		say(status)
 	case p == vm+"/snapshot":
@@ -1095,7 +1100,7 @@ func TestRebuildKeepsTheOldDiskOfAServerThatWentOff(t *testing.T) {
 // The guest can go off while the intent to erase the old disk is being saved.
 // A power change alone does not invalidate the config digest.
 func TestRebuildRechecksPowerAtRemoveOldIntent(t *testing.T) {
-	for _, status := range []string{"stopped", "paused", "locked", "unknown", "unreadable"} {
+	for _, status := range []string{"stopped", "paused", "locked", "unknown", "unreadable", "missing-qmp"} {
 		t.Run(status, func(t *testing.T) {
 			f := newRebuildSite(t)
 			var interrupted, retried bool

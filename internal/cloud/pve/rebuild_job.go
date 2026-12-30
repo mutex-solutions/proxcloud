@@ -266,9 +266,9 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 		switch st.Step {
 		case "remove-old":
 			// The config digest guards the disk and boot order, not a shutdown
-			// during the checkpoint. Require a fresh running guest before erase.
+			// during the checkpoint. A paused VM can still report status=running.
 			live, err := s.C.GetVMStatus(ctx, st.Node, st.VMID)
-			if err != nil || live.Lock != "" || live.Status != "running" || live.QMPStatus != "" && live.QMPStatus != "running" {
+			if err != nil || live.Lock != "" || live.Status != "running" || live.QMPStatus != "running" {
 				return errors.Join(ErrRebuildUnsettled, err, next(st.Step))
 			}
 			return s.holderCheck(ctx)
