@@ -372,6 +372,16 @@ func (r *Repo) AllEnabled(ctx context.Context) ([]Project, error) {
 	return out, nil
 }
 
+// AllDisabled returns every DISABLED project — the set whose Kubernetes clusters the services sync still
+// reconciles, since they keep running while metering and rating cover ENABLED projects only.
+func (r *Repo) AllDisabled(ctx context.Context) ([]Project, error) {
+	out := []Project{}
+	if err := r.col.Find(ctx, pgdoc.M{"status": StatusDisabled}, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // deletionGrace is how long a scheduled project deletion can still be cancelled.
 const deletionGrace = 5 * time.Minute
 

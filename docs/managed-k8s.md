@@ -287,9 +287,16 @@ sequenceDiagram
   the project's namespace and to the cluster-name and node-group labels.
 - **Sync** (`syncjob.syncKamajiService`, every 15 minutes) reconciles the
   project's `KUBERNETES_CLUSTER` rows from Applications labeled with the project
-  id, enriched from the TenantControlPlane and MachineDeployments. The same pass,
-  and a read of the project's clusters, deletes the MachineDeployment a kept node
-  group no longer needs ([a node group that is removed](#a-node-group-that-is-removed)).
+  id, enriched from the TenantControlPlane and MachineDeployments. It also reconciles
+  the clusters of a region whose `kubernetes` service toggle is off, because those
+  clusters keep running. For a `DISABLED` project it reconciles only the clusters that
+  already have a row: a vanished cluster archives its row and an obsolete
+  MachineDeployment is pruned, but no row is inserted and no autoscale or announcer
+  value is written while the project is suspended. Other provider kinds stay limited
+  to `ENABLED` projects. The same pass, and a read of the project's
+  clusters, deletes the MachineDeployment a kept node group no longer needs
+  ([a node group that is removed](#a-node-group-that-is-removed)); the row it writes
+  in that pass does not count the deleted object.
   A row whose cluster the management cluster's list does not hold is archived, and a read of
   that cluster answers `404`, once the row is two minutes old. The two minutes are there
   because the list is read before the rows: a cluster created in between would lose its row

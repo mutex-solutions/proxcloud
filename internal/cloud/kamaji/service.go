@@ -1276,10 +1276,10 @@ func dueMachineDeployments(clusterID string, values map[string]any, mds []map[st
 // app and mds are the pass's own reads and only say whether there is something to do; the delete reads again, under
 // the cluster's lock, and leaves the cluster to the next pass while a change of it runs. Best effort: what fails is
 // logged and tried again by the next pass.
-func (s *Service) pruneReplaced(ctx context.Context, projectID, clusterID string, app map[string]any, mds []map[string]any) {
+func (s *Service) pruneReplaced(ctx context.Context, projectID, clusterID string, app map[string]any, mds []map[string]any) []string {
 	values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
 	if len(dueMachineDeployments(clusterID, values, mds, true)) == 0 {
-		return
+		return nil
 	}
 	gone, err := s.pruneMachineDeployments(ctx, projectID, clusterID, true)
 	if err != nil {
@@ -1289,6 +1289,7 @@ func (s *Service) pruneReplaced(ctx context.Context, projectID, clusterID string
 	if len(gone) > 0 {
 		slog.Info("kamaji: deleted the MachineDeployments a node group no longer needs", "cluster", clusterID, "deleted", gone)
 	}
+	return gone
 }
 
 // errSettled ends a values patch that has nothing to write.

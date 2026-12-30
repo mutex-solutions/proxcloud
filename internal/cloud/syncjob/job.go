@@ -84,6 +84,8 @@ type Job struct {
 	runs           atomic.Int64
 	// platformVolumes reads the volumes of an installation's platform cluster (databasedisks.go).
 	platformVolumes func(ctx context.Context, installationID string) (dbaas.Volumes, error)
+	// kamajiRows reads the cached Kubernetes cluster rows of one project and provider (nil = the cloud repo).
+	kamajiRows func(ctx context.Context, serviceID, projectID string) ([]cloud.CloudResource, error)
 }
 
 func New(projects *project.Repo, services *externalservice.Service, cloudRepo *cloud.Repo, log *slog.Logger) *Job {
@@ -170,6 +172,9 @@ func (j *Job) SyncOne(ctx context.Context, projectID, serviceID string) error {
 	}
 	if serviceID == "" {
 		if !p.IsEnabled() {
+			// Other provider kinds are not read for a disabled project; its Kubernetes clusters still run and are
+			// reconciled so that a vanished cluster and an obsolete MachineDeployment do not outlive it.
+			j.syncDisabledKamajiProjects(ctx, []project.Project{*p}, map[string]*externalservice.ExternalService{}, false)
 			return nil
 		}
 		j.syncProject(ctx, p, map[string]*externalservice.ExternalService{})
@@ -285,8 +290,55 @@ func (j *Job) RunWithResult(ctx context.Context, serviceID string) (int, bool, e
 		}
 		cancel()
 	}
+	if disabled, derr := j.projects.AllDisabled(ctx); derr != nil {
+		j.log.Error("syncjob: list disabled projects for Kubernetes reconciliation", "err", derr)
+	} else {
+		total += j.syncDisabledKamajiProjects(ctx, disabled, esCache, true)
+	}
 	j.sweepKamajiOrphans(ctx)
 	return total, j.detectProxmoxCapabilities(ctx, serviceID), nil
+}
+
+// syncDisabledKamajiProjects runs only the Kubernetes leg for projects that are not enabled: their clusters keep
+// running, and the services sync normally leaves a disabled project out, so a cluster deleted on the management cluster
+// would only lose its row on a read and an obsolete MachineDeployment would stay (and be billed) until then. Only
+// already cached rows are listed, so no row is inserted and no autoscale/announcer value is written for a suspended
+// project. The provider must be enabled too: a disabled provider's resources are left as last known. Other provider
+// kinds are not read for these projects. withTimeout mirrors Run's per-project limit; SyncOne has none.
+func (j *Job) syncDisabledKamajiProjects(ctx context.Context, projects []project.Project, esCache map[string]*externalservice.ExternalService, withTimeout bool) int {
+	total := 0
+	for i := range projects {
+		if ctx.Err() != nil {
+			j.log.Warn("syncjob: the run ended before every disabled project's Kubernetes clusters were reconciled; the rest wait for the next run",
+				"reconciled", i, "projects", len(projects), "err", ctx.Err())
+			return total
+		}
+		p := &projects[i]
+		pctx, cancel := ctx, context.CancelFunc(func() {})
+		if withTimeout && j.projectTimeout > 0 {
+			pctx, cancel = context.WithTimeout(ctx, j.projectTimeout)
+		}
+		for _, serviceID := range p.ServiceIDs() {
+			es, err := j.cachedService(pctx, serviceID, esCache)
+			if err != nil {
+				j.log.Error("syncjob: resolve external service", "project", p.ID, "serviceId", serviceID, "err", err)
+				continue
+			}
+			if es.Type != externalservice.TypeCloud || !es.IsKamaji() || es.IsDisabled() {
+				continue
+			}
+			if _, gone := es.DataGoneSince(); gone {
+				total += j.syncService(pctx, p, es) // ends the rows of a provider whose data was deleted
+				continue
+			}
+			total += j.syncDisabledKamajiService(pctx, p, es)
+		}
+		if pctx.Err() != nil && ctx.Err() == nil {
+			j.log.Warn("syncjob: a disabled project's Kubernetes reconciliation hit its time limit; what it did not get to waits for the next run", "project", p.ID, "limit", j.projectTimeout)
+		}
+		cancel()
+	}
+	return total
 }
 
 // detectProxmoxCapabilities re-detects every proxmox provider's storage capabilities once per
@@ -939,15 +991,53 @@ func (j *Job) syncPlatformAccess(ctx context.Context) {
 	}
 }
 
+// existingKamajiRows returns the cached Kubernetes cluster rows of one project and provider.
+func (j *Job) existingKamajiRows(ctx context.Context, serviceID, projectID string) ([]cloud.CloudResource, error) {
+	if j.kamajiRows != nil {
+		return j.kamajiRows(ctx, serviceID, projectID)
+	}
+	return j.cloud.FindByServiceProjectAndType(ctx, serviceID, projectID, cloud.TypeKubernetesCluster)
+}
+
+// syncDisabledKamajiService reconciles only the Kubernetes clusters of a disabled project that already have a cached
+// row: it archives the row of a cluster gone from the management cluster and allows the later pass to delete an
+// obsolete MachineDeployment, but inserts no row and makes no autoscale or announcer write while the project is
+// suspended.
+func (j *Job) syncDisabledKamajiService(ctx context.Context, p *project.Project, es *externalservice.ExternalService) int {
+	region := es.KamajiRegion()
+	rows, err := j.existingKamajiRows(ctx, es.ID, p.ID)
+	if err != nil {
+		j.log.Error("syncjob: read cached kamaji clusters", "project", p.ID, "serviceId", es.ID, "region", region, "err", err)
+		return 0
+	}
+	if len(rows) == 0 {
+		return 0
+	}
+	existing := make(map[string]bool, len(rows))
+	for i := range rows {
+		existing[rows[i].ExternalID] = true
+	}
+	ks, err := j.kamajiFor(es)
+	if err != nil {
+		j.log.Error("syncjob: build kamaji client", "project", p.ID, "serviceId", es.ID, "region", region, "err", err)
+		return 0
+	}
+	st, err := providers.Reconcile(ctx, ks.CleanupProvider(region, p.ID, existing), j.cloud, es.ID, j.now())
+	if err != nil {
+		j.log.Error("syncjob: reconcile kamaji clusters of a disabled project", "project", p.ID, "serviceId", es.ID, "region", region, "err", err)
+	}
+	return st.Created + st.Updated
+}
+
 // syncKamajiService reconciles the project's KUBERNETES_CLUSTER resources off the kamaji
 // management cluster (Applications labelled with the project id, enriched from the TCP +
 // MachineDeployments). The project-label filter is the leak-guard: only this project's
 // clusters are listed, and Reconcile's delete-of-vanished scan is ProjectScoped.
 func (j *Job) syncKamajiService(ctx context.Context, p *project.Project, es *externalservice.ExternalService) int {
 	region := es.KamajiRegion()
-	if !es.ServiceEnabledInRegion("kubernetes", region) {
-		return 0
-	}
+	// The kubernetes service toggle hides the product and stops new creates; clusters that exist keep running, so the
+	// sync still reconciles them (a cluster deleted on the management cluster must archive its row, and an obsolete
+	// MachineDeployment must go without waiting for a read). The same holds for a DISABLED project's clusters below.
 	ks, err := j.kamajiFor(es)
 	if err != nil {
 		j.log.Error("syncjob: build kamaji client", "project", p.ID, "serviceId", es.ID, "region", region, "err", err)

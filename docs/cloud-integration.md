@@ -454,7 +454,7 @@ everything enabled):
 | `truenas` | `shares` | NFS and SMB file shares |
 | `powerdns` | `dns` | DNS zones and records |
 | `sandbox` | `sandbox` | Sandboxes and their E2B API keys |
-| `kamaji` | `kubernetes` | Kubernetes |
+| `kamaji` | `kubernetes` | Kubernetes; the services sync still reconciles clusters that exist when the toggle is off |
 | `dbaas` | `database` | Databases |
 
 Public IPs have no page of their own: they are a server action

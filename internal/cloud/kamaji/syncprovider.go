@@ -21,11 +21,27 @@ type ClusterSyncProvider struct {
 	svc       *Service
 	region    string
 	projectID string
+	// existing, when non-nil, limits the list to clusters that already have a row, and cleanup skips the writes that
+	// settleAutoscale would make. Used for a disabled project: it cleans up vanished rows and obsolete
+	// MachineDeployments without inserting a row or changing the cluster's values while the project is suspended.
+	existing map[string]bool
+	cleanup  bool
 }
 
 // SyncProvider builds the read-sync provider for one project (syncjob leg).
 func (s *Service) SyncProvider(region, projectID string) *ClusterSyncProvider {
 	return &ClusterSyncProvider{svc: s, region: region, projectID: projectID}
+}
+
+// CleanupProvider builds the read-sync provider for a disabled project: only clusters that already have a cached row
+// are listed, and no autoscale or announcer write is made. Reconcile then updates or archives those rows but inserts
+// none.
+func (s *Service) CleanupProvider(region, projectID string, existing map[string]bool) *ClusterSyncProvider {
+	copied := make(map[string]bool, len(existing))
+	for id := range existing {
+		copied[id] = true
+	}
+	return &ClusterSyncProvider{svc: s, region: region, projectID: projectID, existing: copied, cleanup: true}
 }
 
 func (p *ClusterSyncProvider) Type() string      { return cloud.TypeKubernetesCluster }
@@ -60,6 +76,9 @@ func (p *ClusterSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, 
 		if dig(app, "metadata", "deletionTimestamp") != nil {
 			continue
 		}
+		if p.existing != nil && !p.existing[id] {
+			continue
+		}
 		// Best-effort enrichment: a half-provisioned cluster still syncs (status stays PROGRESSING).
 		tcp, err := s.findTCP(ctx, ns, id)
 		if err != nil {
@@ -69,8 +88,24 @@ func (p *ClusterSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, 
 		if err != nil {
 			return nil, err
 		}
-		s.pruneReplaced(ctx, p.projectID, id, app, mds)
-		s.settleAutoscale(ctx, p.projectID, id, app, mds)
+		// The row speaks for what is left after this pass deletes: the objects just deleted count no more replicas
+		// in this row than in the next pass's.
+		if gone := s.pruneReplaced(ctx, p.projectID, id, app, mds); len(gone) > 0 {
+			deleted := make(map[string]bool, len(gone))
+			for _, name := range gone {
+				deleted[name] = true
+			}
+			kept := make([]map[string]any, 0, len(mds))
+			for _, md := range mds {
+				if !deleted[digStr(md, "metadata", "name")] {
+					kept = append(kept, md)
+				}
+			}
+			mds = kept
+		}
+		if !p.cleanup {
+			s.settleAutoscale(ctx, p.projectID, id, app, mds)
+		}
 		data := clusterData(app, tcp, mds)
 		c := data["cluster"].(map[string]any)
 		// What the tenant's page offers as an update beside a newer chart: the controller's image alone. Said only

@@ -1616,7 +1616,7 @@ disabled it. A VM paused by a build older than the mark has none: its resume is 
 keeps its own guards (any bill, any card) and refuses a profile that pays for a project on the same rule, directly or through its
 organization (400).
 
-**What `DISABLED` means** — metering, the sync and rating cover only `ENABLED` projects, so a `DISABLED` project refuses what
+**What `DISABLED` means** — metering and rating cover only `ENABLED` projects, and the sync too except for a Kubernetes cluster that keeps running: only its existing row is reconciled (so a vanished cluster and obsolete workers leave), with no row inserted and no value written, so a `DISABLED` project refuses what
 would add usage with a 409: every create, an object upload, new or rotated S3 keys, and every cloud action outside
 `allowedWhileDisabled` (`internal/platform/project/cloud_writes.go`). That list is reads, stop, delete, detach, and removing
 snapshots, backups and objects. S3 keys already issued keep working against the object store itself until the project is
