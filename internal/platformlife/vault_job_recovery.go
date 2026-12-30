@@ -225,6 +225,18 @@ func (j *VaultJobs) Restore(ctx context.Context, id string, b *VaultBackup, p Va
 		if r.busy(time.Now()) {
 			return ErrVaultBusy
 		}
+		// Use the site-bound scoped reader, not a root or operator-selected
+		// store endpoint. Caller-supplied b remains part of the internal proof
+		// contract for installation/generation, but does not select the source.
+		material, err := r.openMaterial(j.Store.Keys)
+		if err != nil {
+			return ErrVaultRestore
+		}
+		backup, err := in.VaultBackupStore(material.Writer, material.Reader)
+		if err != nil {
+			return ErrVaultRestore
+		}
+		defer backup.closeIdleConnections()
 		independentHead, err := anchor.RecoveryHead(ctx, id, r.ClusterID, r.SealID, evidence.CaseID)
 		if err != nil || !independentHead.valid() || independentHead != r.Recovery.IndependentlyFenced {
 			return ErrVaultAccessClosed
@@ -233,10 +245,10 @@ func (j *VaultJobs) Restore(ctx context.Context, id string, b *VaultBackup, p Va
 		workCtx, cancel := context.WithTimeout(ctx, 65*time.Minute)
 		defer cancel()
 		action, workErr = r.restore(workCtx, time.Now().UTC(), p.TargetVolumeUID, j.Store.saveVaultJob, func() error {
-			return b.RestoreIsolated(workCtx, r.LastGood, p, target, restoreToken)
+			return backup.RestoreIsolated(workCtx, r.LastGood, p, target, restoreToken)
 		}, func() VaultRecoveryAction {
 			return r.recoveryAction(evidence, independentHead, func(best, previous VaultJournalHead) bool {
-				return b.walkFence(workCtx, r.ClusterID, best, previous, ignoreVaultFence) == nil
+				return backup.walkFence(workCtx, r.ClusterID, best, previous, ignoreVaultFence) == nil
 			})
 		})
 		return workErr

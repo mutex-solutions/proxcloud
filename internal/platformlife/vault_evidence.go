@@ -154,7 +154,11 @@ type vaultEvidenceRuntime struct {
 
 func (rt vaultEvidenceRuntime) close() {
 	rt.Client.CloseIdleConnections()
-	for _, c := range []*http.Client{vaultBackupHTTP(rt.Backup.reader), vaultBackupHTTP(rt.Backup.writer)} {
+	rt.Backup.closeIdleConnections()
+}
+
+func (b *VaultBackup) closeIdleConnections() {
+	for _, c := range []*http.Client{vaultBackupHTTP(b.reader), vaultBackupHTTP(b.writer)} {
 		if c != nil {
 			c.CloseIdleConnections()
 		}

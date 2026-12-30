@@ -189,7 +189,7 @@ func (c *FileVaultContinuity) markerMatches() bool {
 }
 
 func (c *FileVaultContinuity) withState(ctx context.Context, id, cluster, seal string,
-	use func(*vaultContinuityState) error) error {
+	durable bool, use func(*vaultContinuityState) error) error {
 	if c == nil || ctx.Err() != nil || !vaultInstallationID.MatchString(id) || !vaultClusterID.MatchString(cluster) || !vaultSealID.MatchString(seal) || !c.markerMatches() {
 		return ErrVaultContinuity
 	}
@@ -219,7 +219,10 @@ func (c *FileVaultContinuity) withState(ctx context.Context, id, cluster, seal s
 	if state == original {
 		// A previous rename could have succeeded without its directory fsync.
 		// Idempotent retry still needs a durable acknowledgement.
-		return c.syncDirectory()
+		if durable {
+			return c.syncDirectory()
+		}
+		return nil
 	}
 	if !state.Head.valid() || c.save(name+".json", state) != nil {
 		return ErrVaultContinuity
@@ -261,7 +264,7 @@ func (c *FileVaultContinuity) syncDirectory() error {
 }
 
 func (c *FileVaultContinuity) Check(ctx context.Context, id, cluster, seal string, head VaultJournalHead) error {
-	return c.withState(ctx, id, cluster, seal, func(state *vaultContinuityState) error {
+	return c.withState(ctx, id, cluster, seal, false, func(state *vaultContinuityState) error {
 		if !head.valid() || state.RecoveryCase != "" || state.Head != head {
 			return ErrVaultContinuity
 		}
@@ -274,7 +277,7 @@ func (c *FileVaultContinuity) Advance(ctx context.Context, id, cluster, seal str
 	if !next.valid() || previous.Sequence+1 != next.Sequence || !genesis && !previous.valid() {
 		return ErrVaultContinuity
 	}
-	return c.withState(ctx, id, cluster, seal, func(state *vaultContinuityState) error {
+	return c.withState(ctx, id, cluster, seal, true, func(state *vaultContinuityState) error {
 		if state.RecoveryCase != "" || state.Head != previous && (state.Head != next || state.Previous != previous) {
 			return ErrVaultContinuity
 		}
@@ -300,7 +303,7 @@ func (c *FileVaultContinuity) recoveryHead(ctx context.Context, id, cluster, sea
 	if !vaultClusterID.MatchString(caseID) {
 		return result, ErrVaultContinuity
 	}
-	err := c.withState(ctx, id, cluster, seal, func(state *vaultContinuityState) error {
+	err := c.withState(ctx, id, cluster, seal, create, func(state *vaultContinuityState) error {
 		if !state.Head.valid() || state.RecoveryCase != caseID && (!create || state.RecoveryCase != "") {
 			return ErrVaultContinuity
 		}
