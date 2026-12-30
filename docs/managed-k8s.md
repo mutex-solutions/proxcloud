@@ -2806,7 +2806,9 @@ For up to three seconds it looks every 300 ms for an uninterrupted decision and 
 The regular apply must have observed both distinct appliances serving the exact HAProxy and relevant UDP files,
 one holder and one standby, with no pending change. A status of `ACTIVE` or the holder's hash alone is not enough.
 All affected pools must contain the remaining workers and none may still contain the departing address. A changed
-decision, missing evidence, controller silence over 40 seconds or timeout lets deletion proceed unconfirmed. There
+decision, missing evidence or timeout lets deletion proceed unconfirmed. Both the controller report and the
+appliance observations must be at most 40 seconds old. Sending the same state again does not refresh the
+appliance observations. There
 is at most one wait per cluster and eight per gateway replica; excess requests pass through. The webhook always
 allows deletion, bounds its own call to four seconds, and uses `failurePolicy: Ignore` with a five-second API-server
 timeout. These are limits per admission attempt, not a bound on Kubernetes retries or the whole replacement.

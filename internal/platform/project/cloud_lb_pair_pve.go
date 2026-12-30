@@ -579,6 +579,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 	lb.Converged = false
 	if lb.Cluster != nil {
 		lb.Cluster.DrainAck = ""
+		lb.Cluster.DrainReadAt = time.Time{}
 	}
 	ps, err := h.pveFor(es)
 	if err != nil {
@@ -723,6 +724,9 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 	if len(lb.VIPs) > 0 {
 		vip = lb.VIPs[0]
 	}
+	// A pass may reuse either of its initial reads. Bound the age of both
+	// observations conservatively, including any time spent pushing changes.
+	drainReadAt := time.Now().UTC()
 	seen := map[*lbAppliance]pve.VRRPState{} // as read before the pushes
 	started := map[*lbAppliance]string{}     // what this pass found not running and pushed again
 	// The appliances are asked at once: each read is one command in one guest, and neither waits for the other's
@@ -1242,8 +1246,12 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 	}
 	lb.Converged = whole && filesMatch && fault == nil && refused == nil && lb.settled && len(held) == 0 && lbConfigurationCurrent(lb)
 	if lb.Cluster != nil && lb.Cluster.applying != nil && len(lb.Cluster.applying.DrainTargets) > 0 && !lb.Cluster.late &&
-		whole && filesMatch && drainReads == 2 && lb.settled && !lb.waiting && len(held) == 0 {
+		whole && filesMatch && drainReads == 2 && len(stale) == 0 && lb.settled && !lb.waiting && len(held) == 0 {
+		lb.Cluster.DrainReadAt = drainReadAt
 		lb.Cluster.DrainAck = lbDrainReceipt(lb, lb.Cluster.applying)
+		if lb.Cluster.DrainAck == "" {
+			lb.Cluster.DrainReadAt = time.Time{}
+		}
 	}
 	return fault
 }

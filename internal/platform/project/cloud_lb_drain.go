@@ -123,6 +123,11 @@ func lbDrainReceipt(lb *loadBalancer, st *lbgw.State) string {
 		lb.Appliances[0].HoldsVIP == lb.Appliances[1].HoldsVIP || len(lb.Pools) == 0 || lb.AppliedHash != lbAppliedHash(lb) {
 		return ""
 	}
+	// The same decision can be re-sent for minutes without a new appliance
+	// pass. A fresh PUT must never renew the earlier pair observation.
+	if age := time.Since(lb.Cluster.DrainReadAt); age < 0 || age > drainFresh {
+		return ""
+	}
 	current := lbHasConfig(lb)
 	for _, a := range lb.Appliances {
 		if a.ServerID == "" || a.State != lbAppUp || a.Reason != "" || a.KeepalivedHash == "" || len(a.PendingProjectCerts) != 0 || !current(a) ||
@@ -130,7 +135,7 @@ func lbDrainReceipt(lb *loadBalancer, st *lbgw.State) string {
 			return ""
 		}
 	}
-	raw, _ := json.Marshal([]any{lbStateDigest(st), lb.AppliedHash, lb.Appliances})
+	raw, _ := json.Marshal([]any{lbStateDigest(st), lb.AppliedHash, lb.Appliances, lb.Cluster.DrainReadAt})
 	return lbHash(string(raw))
 }
 

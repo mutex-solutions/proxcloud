@@ -176,7 +176,8 @@ type lbCluster struct {
 	pools    []pve.LBPool // as this pass began to push them
 	late     bool         // lbDrainLate took a worker out in this pass
 	// DrainAck is set only at the end of a pass that observed both appliances serving a removal.
-	DrainAck string `json:"drainAck,omitempty"`
+	DrainAck    string    `json:"drainAck,omitempty"`
+	DrainReadAt time.Time `json:"drainReadAt,omitzero"` // earliest pair observation, not the controller's heartbeat
 	// Releasing are the addresses of Services gone from the state. They are held until no appliance serves them any
 	// more (loadBalancer.settled), so the pool never hands out an address a keepalived may still announce.
 	Releasing []string `json:"releasing,omitempty"`
@@ -842,6 +843,7 @@ func (h *Handler) lbClusterApply(ctx context.Context, es *externalservice.Extern
 	lb.Cluster.applying = st
 	was, _ := json.Marshal(lb)
 	lb.Cluster.DrainAck = ""
+	lb.Cluster.DrainReadAt = time.Time{}
 	ready := map[string]bool{} // the Services the row had ready
 	for _, s := range lb.Cluster.Services {
 		ready[s.UID] = s.State == lbgw.StateReady

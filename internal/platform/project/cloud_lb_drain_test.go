@@ -108,6 +108,20 @@ func TestLBDrainWaitBothAppliances(t *testing.T) {
 	if err != nil || saved.Cluster.DrainAck != ack || lbDrainReceipt(saved, st) != ack {
 		t.Fatalf("receipt lost in row: %v", err)
 	}
+	// A controller heartbeat says nothing about the age of either appliance's
+	// readback. A changed timestamp must also invalidate the original receipt.
+	last := *st
+	lbDrainEpoch(st, &last)
+	for _, ts := range []time.Time{{}, time.Now().Add(-drainFresh - time.Second), time.Now().Add(time.Minute)} {
+		saved.Cluster.DrainReadAt = ts
+		if lbDrainReceipt(saved, st) != "" {
+			t.Fatal("invalid pair time accepted after a fresh heartbeat")
+		}
+	}
+	saved.Cluster.DrainReadAt = lb.Cluster.DrainReadAt.Add(-time.Second)
+	if lbDrainReceipt(saved, st) == ack {
+		t.Fatal("receipt did not bind the original pair read time")
+	}
 	wrong := id
 	wrong.MachineUID = "other"
 	if waitForDrain(t.Context(), wrong, time.Millisecond, read) {
