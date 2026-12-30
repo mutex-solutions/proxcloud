@@ -1196,6 +1196,23 @@ func dueMachineDeployments(clusterID string, values map[string]any, mds []map[st
 	rendered := map[string]bool{}
 	share := map[string]int{} // a rendered name: the replicas the values place on its node
 	want := map[string]int{}
+	unreadableCount := map[string]bool{} // a fixed machineCount that is present but not a number
+	if raw, ok := values["nodeGroups"].([]any); ok {
+		for _, item := range raw {
+			ng, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if _, present := ng["machineCount"]; !present {
+				continue
+			}
+			if _, ok := intAt(ng, "machineCount"); !ok {
+				if name := digStr(ng, "name"); name != "" {
+					unreadableCount[name] = true
+				}
+			}
+		}
+	}
 	for _, g := range GroupPlacements(values) {
 		nodes, ok := chartImageNodes(g.Image)
 		if g.Name == "" || !ok {
@@ -1238,6 +1255,11 @@ func dueMachineDeployments(clusterID string, values map[string]any, mds []map[st
 			continue
 		}
 		count, kept := want[group]
+		if kept && unreadableCount[group] {
+			// A hand-edited machineCount that is not a number was read as 0, which would delete the old object before
+			// its replacements are ready (or when the chart still renders the group). Wait until the values are readable.
+			continue
+		}
 		if (kept && ready[group] < count) || (!kept && replacedOnly && digStr(md, "metadata", "annotations", AnnotationMaxSize) == "" && liveGPUs(md).Count == 0) {
 			continue
 		}

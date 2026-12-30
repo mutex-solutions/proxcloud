@@ -526,6 +526,13 @@ func TestPruneKeepsAKeptGroupsMachineDeploymentUntilItsWorkersAreReplaced(t *tes
 			[]string{id + "-workers-pve1", id + "-batch-pve1"}, []string{id + "-workers-pve1"}},
 		// Another kept group's ready workers are not this group's.
 		{"moved, another group is ready", []any{moved, group("batch", "pve2=9302", 2)}, []map[string]any{old, md("batch", "pve2", 2, 2), md("workers", "pve2", 1, 0)}, nil, nil},
+		// A hand-edited machineCount that is not a JSON number is unreadable, not zero: the old object must stay even
+		// when the replacements look ready (the chart may still render the group, or render nothing at all).
+		{"moved, machineCount is a string", []any{map[string]any{"name": "workers", "machineFlavor": "f", "machineImageId": "pve2=9302,pve3=9303", "machineCount": "2"}},
+			[]map[string]any{old, md("workers", "pve2", 1, 1), md("workers", "pve3", 1, 1)}, nil, nil},
+		{"one group left the values and one moved with an unreadable count", []any{map[string]any{"name": "workers", "machineFlavor": "f", "machineImageId": "pve2=9302,pve3=9303", "machineCount": "two"}},
+			[]map[string]any{old, md("batch", "pve1", 1, 1), md("workers", "pve2", 1, 1), md("workers", "pve3", 1, 1)},
+			[]string{id + "-batch-pve1"}, nil},
 		{"scaled down on the same nodes: every object is rendered", []any{group("workers", "pve1=9201,pve2=9202", 1)}, []map[string]any{md("workers", "pve1", 1, 1), md("workers", "pve2", 1, 1)}, nil, nil},
 		// One edit scales the group from 2 (pve2, pve3) to 1 and moves it to pve1 and pve3. The values place the one
 		// worker on pve1 (the even split), and the object on pve3 still asks for the 1 of the older render: its ready
