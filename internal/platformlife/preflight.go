@@ -562,7 +562,7 @@ func (p Preflight) Run(ctx context.Context) []Check {
 		}
 		if s.NodeImage.Mode == ImageBOM {
 			for _, c := range s.Clusters {
-				nodes = append(nodes, c.ControlPlane.Node)
+				nodes = append(nodes, c.ControlPlane.hosts()...)
 			}
 			for _, g := range s.machineGroups() {
 				nodes = append(nodes, g.Nodes...)
@@ -706,7 +706,7 @@ func (p Preflight) bootStore(ctx context.Context, defs []pve.StorageDef, defsErr
 	}
 	nodes := []string{in.Spec.Seed.Node}
 	for _, cl := range in.Spec.Clusters {
-		nodes = append(nodes, cl.ControlPlane.Node)
+		nodes = append(nodes, cl.ControlPlane.hosts()...)
 		for _, g := range cl.NodeGroups {
 			nodes = append(nodes, g.Nodes...)
 		}
@@ -838,7 +838,7 @@ func (p Preflight) bridge(ctx context.Context) Check {
 	}
 	nodes := []string{in.Spec.Seed.Node}
 	for _, c := range in.Spec.Clusters {
-		nodes = append(nodes, c.ControlPlane.Node)
+		nodes = append(nodes, c.ControlPlane.hosts()...)
 	}
 	for _, g := range in.Spec.machineGroups() {
 		nodes = append(nodes, g.Nodes...)
@@ -894,7 +894,7 @@ func (p Preflight) tenantPath(ctx context.Context, site Site, zones []pve.SDNZon
 	}
 	var plat []string
 	for _, c := range p.Installation.Spec.Clusters {
-		plat = append(plat, c.ControlPlane.Node)
+		plat = append(plat, c.ControlPlane.hosts()...)
 		for _, g := range c.NodeGroups {
 			plat = append(plat, g.Nodes...)
 		}

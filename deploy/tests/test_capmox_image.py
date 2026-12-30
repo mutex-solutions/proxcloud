@@ -26,7 +26,7 @@ UPSTREAM = "https://github.com/ionos-cloud/cluster-api-provider-proxmox"
 PATCHES = ["capmox-%s-go-proxmox-v0.12.0.patch" % VERSIONS["capmox"], "capmox-%s-modules.patch" % VERSIONS["capmox"],
            "capmox-%s-delete-identity.patch" % VERSIONS["capmox"], "capmox-%s-clone-retry.patch" % VERSIONS["capmox"],
            "capmox-%s-delete-outside-pool.patch" % VERSIONS["capmox"], "capmox-%s-clone-left-disk.patch" % VERSIONS["capmox"],
-           "capmox-%s-hostpci.patch" % VERSIONS["capmox"]]
+           "capmox-%s-hostpci.patch" % VERSIONS["capmox"], "capmox-%s-local-control-plane.patch" % VERSIONS["capmox"]]
 VERSION = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+-pc\.[0-9]+$")
 
 
@@ -194,7 +194,7 @@ class PinTests(unittest.TestCase):
         self.assertEqual(name, "vm.proxcloud.io/hostpci")
         chart = "".join(path.read_text() for path in (ROOT / "deploy/charts/proxmox-kamaji-cluster/templates").glob("*.yaml"))
         written = set(re.findall(r"annotations:\s*\{?(vm\.proxcloud\.io/[a-z0-9-]+):", chart))
-        self.assertEqual(written, {name} if "machineGPUs" in chart else set())
+        self.assertEqual(written, {name, "vm.proxcloud.io/control-plane-templates"})
         # What a mapping and a count may be, as the chart has it. A comma would bring another option into the VM's config.
         value = re.compile(re.search(r"^\+var hostPCIValue = regexp\.MustCompile\(`(.+)`\)$", text, flags=re.M).group(1))
         for good in ("k8s-nvidia-3090:1", "K8s_a:16"):
@@ -211,6 +211,19 @@ class PinTests(unittest.TestCase):
                      "Cards_LiveVMWithout", "Cards_LiveVMWith", "Cards_ReadyMachine", "Cards_VMReplaced", "Cards_NoneAskedFor",
                      "Cards_Delete"):
             self.assertIn("\n+func Test%s(" % test, text)
+
+    def test_control_plane_local_clone_contract(self):
+        patch = (IMAGE / "patches" / PATCHES[7]).read_text()
+        chart = (ROOT / "deploy/charts/proxmox-kamaji-cluster/templates/control-plane-kubeadm.yaml").read_text()
+        for key in ("vm.proxcloud.io/control-plane-templates", "local-templates-v1", "proxcloud_node"):
+            self.assertIn(key, chart)
+            self.assertIn(key, patch)
+        self.assertIn('set $machine "templateID" -2', chart)
+        self.assertIn('const LocalTemplateID = -2', patch)
+        self.assertIn('options.Target = options.Node', patch)
+        self.assertIn('go test ./pkg/cloudinit/...;', DOCKERFILE)
+        for name in ("LocalControlPlaneClone", "LocalControlPlaneRefused", "LocalControlPlaneMetadata", "LocalTemplateRequired"):
+            self.assertIn("\n+func Test%s(" % name, patch)
 
     def test_the_binary_is_built_from_the_patched_source_and_says_which_modules_it_links(self):
         env = DOCKERFILE.split("\nENV CGO_ENABLED=0 ", 1)[1].split("\n\n", 1)[0].replace("\\\n", " ").split()

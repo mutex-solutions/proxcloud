@@ -4,7 +4,7 @@ control plane is one CAPMOX VM or three, as installer stage 50 builds the servic
 (installer/playbooks/templates/services-cluster.yml.j2, which internal/cloud/kamaji/chart_kubeadm_test.go compares with
 this file): kube-vip as a static pod holds controlPlane.kubeadm.endpoint, the ProxmoxCluster's endpoint (cluster.yaml).
 
-controlPlane.kubeadm.replicas is 1 or 3 (from chart 0.1.14; before, always 1). The machine template is pinned to one
+controlPlane.kubeadm.replicas is 1 or 3 (from chart 0.1.14; before, always 1). By default the machine template is pinned to one
 PVE node (a clone to local storage stays on its template's node, and CAPMOX v0.9.2 has one template for the whole
 control plane), so three replicas share that node and its store: they survive the loss of one control plane VM and a
 rollout without an API gap, not the loss of the node or of its disk. The template's name carries a hash of its spec, as
@@ -55,8 +55,11 @@ pod in it, whatever chart created the pod.
 {{- $cp := .Values.controlPlane.kubeadm }}
 {{- $net := .Values.proxmox.network }}
 {{- $endpoint := required "controlPlane.kubeadm.endpoint is required with controlPlane.kind kubeadm" $cp.endpoint }}
-{{- $kv := splitList "=" (required "controlPlane.kubeadm.machineImageId is required" $cp.machineImageId) }}
-{{- if ne (len $kv) 2 }}
+{{- $pins := splitList "," (required "controlPlane.kubeadm.machineImageId is required" $cp.machineImageId) }}
+{{- $kv := splitList "=" (first $pins) }}
+{{- $local := eq $cp.placement "local-templates-v1" }}
+{{- if and $cp.placement (not $local) }}{{ fail "unsupported controlPlane.kubeadm.placement" }}{{ end }}
+{{- if and (not $local) (or (ne (len $kv) 2) (ne (len $pins) 1)) }}
 {{- fail (printf "controlPlane.kubeadm.machineImageId %q is not <node>=<vmid> (one node)" $cp.machineImageId) }}
 {{- end }}
 {{- if not $cp.machineTags }}
@@ -68,13 +71,38 @@ pod in it, whatever chart created the pod.
 {{- end }}
 {{- $lease := $cp.vipLease | default dict }}
 {{- $node := index $kv 0 }}
+{{- $allowed := list $node }}
+{{- if $local }}
+{{- if or (ne (toString $cp.replicas) "3") (ne (len $pins) 3) }}{{ fail "local-templates-v1 requires three replicas and three local templates" }}{{ end }}
+{{- $allowed = list }}
+{{- $ids := list }}
+{{- range $pin := $pins }}
+{{- if not (regexMatch `^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?=[1-9][0-9]{2,8}$` $pin) }}{{ fail "invalid local control plane template" }}{{ end }}
+{{- $pair := splitList "=" $pin }}
+{{- if or (has (first $pair) $allowed) (has (last $pair) $ids) (eq (last $pair) "9999") }}{{ fail "local control plane templates require distinct nodes and distinct non-reserved VMIDs" }}{{ end }}
+{{- $allowed = append $allowed (first $pair) }}
+{{- $ids = append $ids (last $pair) }}
+{{- end }}
+{{- end }}
 {{- $machine := dict "sourceNode" $node "templateID" (int (index $kv 1)) "allowedNodes" (list $node) "storage" .Values.proxmox.storage "format" "raw" "full" true "pool" .Values.proxmox.pool "checks" (dict "skipCloudInitStatus" true) "tags" $cp.machineTags "numSockets" 1 "numCores" (int $cp.machineCores) "memoryMiB" (int $cp.machineMemoryMiB) "disks" (dict "bootVolume" (dict "disk" "scsi0" "sizeGb" (int $cp.machineRootVolume.diskSize))) }}
 {{- $device := dict "name" "net0" "bridge" $net.bridge "model" "virtio" }}
 {{- if $net.mtu }}{{- $_ := set $device "linkMtu" (int $net.mtu) }}{{- $_ := set $device "mtu" 1 }}{{- end }}
 {{- if $net.vlan }}{{- $_ := set $device "vlan" (int $net.vlan) }}{{- end }}
 {{- $_ := set $machine "network" (dict "networkDevices" (list $device)) }}
-{{- $mtName := printf "%s-cp-%s-%s" .Release.Name $node (toJson $machine | sha256sum | trunc 8) }}
-{{- $kubelet := list (dict "name" "provider-id" "value" "proxmox://'{{ ds.meta_data.instance_id }}'") (dict "name" "node-ip" "value" "__NODE_IP__") (dict "name" "node-labels" "value" (printf "topology.kubernetes.io/region=%s,topology.kubernetes.io/zone=%s" .Values.proxmox.region $node)) }}
+{{- $identity := toJson $machine }}
+{{- $zone := $node }}
+{{- if $local }}
+{{- /* The v1alpha2 CRD requires sourceNode/templateID. -2 is neither a VMID nor CAPMOX's -1 selector.
+       A provider missing the extension cannot fall back to a real template. KCP copies template metadata
+       at creation; it would update machineTemplate.metadata on old machines in place. */}}
+{{- $_ := set $machine "sourceNode" $cp.placement }}
+{{- $_ := set $machine "templateID" -2 }}
+{{- $_ := set $machine "allowedNodes" $allowed }}
+{{- $identity = toJson (list $machine $cp .Values.kubernetesVersion .Values.proxmox.region) }}
+{{- $zone = "{{ ds.meta_data.proxcloud_node }}" }}
+{{- end }}
+{{- $mtName := printf "%s-cp-%s-%s" .Release.Name $node ($identity | sha256sum | trunc 8) }}
+{{- $kubelet := list (dict "name" "provider-id" "value" "proxmox://'{{ ds.meta_data.instance_id }}'") (dict "name" "node-ip" "value" "__NODE_IP__") (dict "name" "node-labels" "value" (printf "topology.kubernetes.io/region=%s,topology.kubernetes.io/zone=%s" .Values.proxmox.region $zone)) }}
 ---
 apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
 kind: ProxmoxMachineTemplate
@@ -84,6 +112,11 @@ metadata:
     helm.sh/resource-policy: keep
 spec:
   template:
+    {{- if $local }}
+    metadata:
+      annotations:
+        vm.proxcloud.io/control-plane-templates: {{ $cp.machineImageId | quote }}
+    {{- end }}
     spec: {{ toJson $machine }}
 ---
 apiVersion: controlplane.cluster.x-k8s.io/v1beta2

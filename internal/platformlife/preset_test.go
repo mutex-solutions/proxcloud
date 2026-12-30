@@ -19,7 +19,7 @@ import (
 )
 
 // The control plane count: 1 or 3, a spec without it is 1 (Normalize writes it), the node range holds count + 1
-// control plane addresses, machines on several nodes and a sandbox block are refused with the reason.
+// control plane addresses. The BOM check for multiple nodes is separate.
 func TestValidateControlPlaneCount(t *testing.T) {
 	in := validInstallation(t)
 	if got := in.Spec.Clusters[0].ControlPlane.Replicas; got != 1 {
@@ -43,10 +43,10 @@ func TestValidateControlPlaneCount(t *testing.T) {
 		{"two", "controlPlane.replicas 2: 1 or 3", func(in *Installation) { in.Spec.Clusters[0].ControlPlane.Replicas = 2 }},
 		{"five", "controlPlane.replicas 5: 1 or 3", func(in *Installation) { in.Spec.Clusters[0].ControlPlane.Replicas = 5 }},
 		{"negative", "controlPlane.replicas -1: 1 or 3", func(in *Installation) { in.Spec.Clusters[0].ControlPlane.Replicas = -1 }},
-		{"three on three nodes", "controlPlane.nodes: every control plane machine goes to one Proxmox node", func(in *Installation) {
+		{"three on three nodes", "", func(in *Installation) {
 			in.Spec.Clusters[0].ControlPlane.Replicas, in.Spec.Clusters[0].ControlPlane.Nodes = 3, []string{"pve1", "pve2", "pve3"}
 		}},
-		{"another node than controlPlane.node", "shared storage", func(in *Installation) { in.Spec.Clusters[0].ControlPlane.Nodes = []string{"pve2"} }},
+		{"another node than controlPlane.node", "starting with controlPlane.node", func(in *Installation) { in.Spec.Clusters[0].ControlPlane.Nodes = []string{"pve2"} }},
 		// 3 + 1 control plane, 3 group machines, 3 group surges: 10. The lab range of 20 holds them; 9 do not.
 		{"three in a range for one", "nodeRange holds 9 addresses; 7 machines (3 of the control plane and its one more during an update) and 3 rolling surges need 10", func(in *Installation) {
 			in.Spec.Clusters[0].ControlPlane.Replicas, in.Spec.Clusters[0].NodeRange = 3, "10.200.200.30-10.200.200.38"

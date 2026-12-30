@@ -220,6 +220,7 @@ func (x *acq) renderInput() RenderInput {
 		Network: RenderNetwork{Bridge: sp.Network.Bridge, VLAN: sp.Network.VLAN, Gateway: sp.Network.Gateway, Prefix: prefix.Bits(), DNS: sp.Network.DNS, MTU: sp.Network.MTU},
 		Cluster: RenderCluster{Endpoint: c.Endpoint, NodeRange: []string{c.NodeRange}, MetalLBRange: c.MetalLBRange,
 			ControlPlane:         RenderMachine{Node: c.ControlPlane.Node, Cores: c.ControlPlane.Cores, MemoryMiB: c.ControlPlane.MemoryMiB, DiskGiB: c.ControlPlane.DiskGiB},
+			ControlPlaneNodes:    c.ControlPlane.Nodes,
 			ControlPlaneReplicas: c.ControlPlane.Count()}}
 	if store != nil && x.sec != nil && x.sec.StoreRoots != nil {
 		in.StoreRootSums = map[string]string{objectStoreTenant: storeRootSum(x.sec.StoreRoots.Tenant), objectStoreInternal: storeRootSum(x.sec.StoreRoots.Internal)}
@@ -1767,6 +1768,9 @@ func (x *acq) cluster(ctx context.Context) error {
 		note += look.note + appNote
 		return waiting(CodeControlPlaneTimeout, "%d of %d machines are Running (%d exist); control plane initialized: %t.%s%s%s%s", look.running, total, len(machines), initialized,
 			neverJoined(machines, infra, vmids), x.drainedDatabases(ctx, seed, machines), clip(note), scalingNote(c.NodeGroups, look.moving))
+	}
+	if why := c.ControlPlane.placementPending(machines, infra, in.Templates); why != "" {
+		return waiting(CodeControlPlaneTimeout, "%s", why)
 	}
 	if err := x.dropImageHooks(ctx, seed); err != nil {
 		return err

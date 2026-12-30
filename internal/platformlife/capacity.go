@@ -88,7 +88,11 @@ func (in *Installation) memoryMiB(size func(NodeGroup) int) (need, spare map[str
 		need[s.Seed.Node] += s.Seed.MemoryMiB
 	}
 	for ci, c := range s.Clusters {
-		need[c.ControlPlane.Node] += (c.ControlPlane.Count() + 1) * c.ControlPlane.MemoryMiB
+		// One surge in total, but KCP may need it on any of the hosts.
+		hosts := c.ControlPlane.hosts()
+		for i, node := range hosts {
+			need[node] += (evenShare(c.ControlPlane.Count(), len(hosts), i) + 1) * c.ControlPlane.MemoryMiB
+		}
 		groups := c.NodeGroups
 		if ci == 0 {
 			groups = s.machineGroups() // with the sandbox machines of either mode
@@ -381,7 +385,7 @@ func rollRoom(ctx context.Context, capi *pve.Client, in *Installation) (short st
 		return "", nil, fmt.Errorf("could not read %s with %s: %w", what, pve.CAPITokenID, err)
 	}
 	disk := map[string]int64{} // node -> free bytes on the boot store, when it could be read
-	for _, u := range rollUnits(in.Spec.platformCluster()) {
+	for _, u := range siteUnits(in.Spec.platformCluster()) {
 		if u.Machines == 0 {
 			continue
 		}

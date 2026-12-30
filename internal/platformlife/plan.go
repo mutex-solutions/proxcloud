@@ -656,6 +656,13 @@ func move(in *Installation, target string) (run Embedded, up *Upgrade, err error
 		return Embedded{}, nil, ErrBadTarget
 	}
 	u := &Upgrade{From: refOf(from), To: refOf(to), Changes: in.featureRows(Classify(from.BOM, to.BOM), to.BOM), Blocking: []string{}}
+	for _, c := range in.Spec.Clusters {
+		if c.ControlPlane.spread() {
+			if err := controlPlaneCapability(to.BOM); err != nil {
+				u.Blocking = append(u.Blocking, err.Error())
+			}
+		}
+	}
 	if strings.HasSuffix(to.Release, "-dev") {
 		u.Blocking = append(u.Blocking, fmt.Sprintf("release %s is a development BOM: no later build embeds it, so a platform moved to it could be applied by "+
 			"this build alone. Only the BOM of a release is a target (docs/ci-release.md, \"Upgrade drill builds\")", to.Release))

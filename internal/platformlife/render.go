@@ -99,7 +99,9 @@ type RenderCluster struct {
 	NodeRange    []string // first-last ranges CAPI IPAM gives the VMs
 	MetalLBRange string   // first-last, pool services
 	ControlPlane RenderMachine
-	// ControlPlaneReplicas is the number of control plane machines, all on ControlPlane.Node; 0 and 1 are one machine.
+	// ControlPlaneNodes is empty unless each of three hosts has its own local control plane template.
+	ControlPlaneNodes []string
+	// ControlPlaneReplicas is the number of control plane machines; 0 and 1 are one machine.
 	ControlPlaneReplicas int
 	NodeGroups           []RenderNodeGroup
 	// Roll orders the replacement of the machines on an upgrade that changes the Kubernetes version or the node image.
@@ -344,7 +346,7 @@ func ofAny(choices [][]string) []string {
 }
 
 // ClusterValues are the proxmox-kamaji-cluster values of the workload cluster: controlPlane.kind kubeadm, its control
-// plane VMs on one node, the node groups in pool proxcloud-system, each group labelled and every group but system tainted.
+// plane VMs and node groups in pool proxcloud-system, each group labelled and every group but system tainted.
 func ClusterValues(b *BOM, in RenderInput) (map[string]any, error) {
 	roll := in.Cluster.Roll
 	var order []string // the units of a roll after the control plane, "group/node"
@@ -381,7 +383,23 @@ func ClusterValues(b *BOM, in RenderInput) (map[string]any, error) {
 		return strings.Join(out, ","), nil
 	}
 	cp := in.Cluster.ControlPlane
-	cpPin, err := pins("", []string{cp.Node})
+	placement := Machine{Node: cp.Node, Nodes: in.Cluster.ControlPlaneNodes, Replicas: in.Cluster.ControlPlaneReplicas}
+	if err := placement.checkHosts(); err != nil {
+		return nil, fmt.Errorf("platform: controlPlane.nodes: %w", err)
+	}
+	if placement.spread() {
+		if err := controlPlaneCapability(b); err != nil {
+			return nil, err
+		}
+		ids := in.Templates
+		if !reached("") {
+			ids = roll.FromTemplates
+		}
+		if err := placement.checkTemplates(ids); err != nil {
+			return nil, fmt.Errorf("platform: controlPlane.nodes: %w", err)
+		}
+	}
+	cpPin, err := pins("", placement.hosts())
 	if err != nil {
 		return nil, err
 	}
@@ -458,6 +476,9 @@ func ClusterValues(b *BOM, in RenderInput) (map[string]any, error) {
 			return nil, fmt.Errorf("platform: the BOM of release %s names cluster chart %s, which builds one control plane machine: %d need chart %s or newer", b.Release, v, n, kamaji.ControlPlaneReplicasChartVersion)
 		}
 		kubeadm["replicas"] = n
+	}
+	if placement.spread() {
+		kubeadm["placement"] = localPlacement
 	}
 	out := map[string]any{
 		"kubernetesVersion":          version,

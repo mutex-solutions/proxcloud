@@ -171,7 +171,7 @@ func (x *TenantProber) defaults() {
 func (in *Installation) PlatformNodes() []string {
 	var out []string
 	for _, c := range in.Spec.Clusters {
-		out = append(out, c.ControlPlane.Node)
+		out = append(out, c.ControlPlane.hosts()...)
 		for _, g := range c.NodeGroups {
 			out = append(out, g.Nodes...)
 		}

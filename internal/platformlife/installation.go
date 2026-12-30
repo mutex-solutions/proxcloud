@@ -137,10 +137,8 @@ type ClusterSpec struct {
 }
 
 // Machine is the control plane: the size of one of its machines, their count and their Proxmox node. Replicas is 1 or
-// 3 (a stored spec without it means 1) and may grow from 1 to 3 on an installed platform, not shrink. Every machine is
-// on Node: the cluster chart pins the control plane's one machine template to a node, and CAPMOX v0.9.2 clones to
-// another node only when the template and the new disk are on shared storage. Nodes is the place for that spread; this
-// release takes it only empty or as [Node].
+// 3 (a stored spec without it means 1) and may grow from 1 to 3 on an installed platform, not shrink. By default all
+// machines are on Node. Nodes opts a new installation into one local clone per host on a supporting BOM.
 type Machine struct {
 	Node      string   `json:"node"`
 	Nodes     []string `json:"nodes,omitempty"`
@@ -590,7 +588,7 @@ func (in *Installation) validate(stored *Spec) error {
 		// A vnet of a simple zone is a separate network on each node.
 		nodes := []string{s.Seed.Node}
 		for _, c := range s.Clusters {
-			nodes = append(nodes, c.ControlPlane.Node)
+			nodes = append(nodes, c.ControlPlane.hosts()...)
 			for _, g := range c.NodeGroups {
 				nodes = append(nodes, g.Nodes...)
 			}
@@ -744,8 +742,12 @@ func (in *Installation) validate(stored *Spec) error {
 		if cp.Replicas != 0 && cp.Replicas != 1 && cp.Replicas != 3 {
 			bad("%s.controlPlane.replicas %d: 1 or 3 (etcd needs an odd number of members, and this release builds no more than 3)", f, cp.Replicas)
 		}
-		if len(cp.Nodes) > 0 && !slices.Equal(cp.Nodes, []string{cp.Node}) {
-			bad("%s.controlPlane.nodes: every control plane machine goes to one Proxmox node, controlPlane.node. Machines on several nodes need the node image template and the control plane disks on shared storage (CAPMOX v0.9.2 clones one template, and Proxmox moves a clone to another node only from and to shared storage), and this release does not build that: leave controlPlane.nodes out", f)
+		if err := cp.checkHosts(); err != nil {
+			bad("%s.controlPlane.nodes: %v", f, err)
+		} else if cp.spread() && s.NodeImage.Mode == ImageTemplates {
+			if err := cp.checkTemplates(s.NodeImage.Templates); err != nil {
+				bad("%s.controlPlane.nodes: %v", f, err)
+			}
 		}
 		var names []string
 		machines, surge := cp.Count()+1, 0 // the control plane machines and the one more a rolling update makes
@@ -785,7 +787,7 @@ func (in *Installation) validate(stored *Spec) error {
 				bad("spec.nodeImage.templates go with mode templates")
 			}
 		case ImageTemplates:
-			want := []string{cp.Node}
+			want := cp.hosts()
 			for _, g := range s.machineGroups() {
 				want = append(want, g.Nodes...)
 			}
@@ -960,6 +962,16 @@ func FixedChanges(old, next *Installation) []string {
 		}
 	}
 	same("serviceId", old.ServiceID, next.ServiceID)
+	// Stage 7 records the cluster before syncing it. A failed first apply
+	// can already have etcd members; do not migrate them on retry either.
+	if old.Installed() || len(old.Status.Clusters) > 0 {
+		for i := range min(len(old.Spec.Clusters), len(next.Spec.Clusters)) {
+			a, b := old.Spec.Clusters[i].ControlPlane, next.Spec.Clusters[i].ControlPlane
+			if a.spread() || b.spread() {
+				same(fmt.Sprintf("spec.clusters[%d].controlPlane.nodes", i), a.hosts(), b.hosts())
+			}
+		}
+	}
 	out = append(append(out, databasesFixed(old, next)...), registryFixed(old, next)...) // also after a first install that failed
 	if !old.Installed() {
 		return out
@@ -989,8 +1001,7 @@ func FixedChanges(old, next *Installation) []string {
 		f := fmt.Sprintf("spec.clusters[%d]", i)
 		same(f+".name", c.Name, n.Name)
 		same(f+".endpoint", c.Endpoint, n.Endpoint)
-		// Every control plane machine is on this node: another node means each of them made anew there, which no
-		// lab has run. A group's nodes are not fixed: a node is added to scale out, and the status does not record
+		// A group's nodes are not fixed: a node is added to scale out, and the status does not record
 		// which nodes a run built on, so a refusal would also hold a node that was saved by mistake and never built.
 		same(f+".controlPlane.node", c.ControlPlane.Node, n.ControlPlane.Node)
 		groups := func(gs []NodeGroup) (names []string) {
@@ -1075,12 +1086,15 @@ func (in *Installation) BuildsThree() bool {
 // saved 3 would fail every apply and upgrade of a platform whose chart builds one.
 func (in *Installation) ControlPlaneCountProblems() []string {
 	bom, err := bomOf(in)
-	if err != nil || kamaji.ChartHasControlPlaneReplicas(ClusterChartVersion(bom)) {
-		return nil
-	}
 	var out []string
 	for _, c := range in.Spec.Clusters {
-		if n := c.ControlPlane.Count(); n > 1 {
+		if c.ControlPlane.spread() {
+			if err != nil {
+				out = append(out, "controlPlane.nodes: unable to verify platform BOM")
+			} else if why := controlPlaneCapability(bom); why != nil {
+				out = append(out, why.Error())
+			}
+		} else if n := c.ControlPlane.Count(); n > 1 && err == nil && !kamaji.ChartHasControlPlaneReplicas(ClusterChartVersion(bom)) {
 			out = append(out, fmt.Sprintf("spec.clusters: %d control plane machines: the platform's BOM (release %s) names cluster chart %s, which builds one; more need chart %s or newer, so keep 1 until the platform is on a release that has it",
 				n, bom.Release, ClusterChartVersion(bom), kamaji.ControlPlaneReplicasChartVersion))
 		}

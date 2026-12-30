@@ -1489,11 +1489,20 @@ which Cluster API makes a new one) was not run on a lab.
 Three machines do **not** give protection against the loss of the Proxmox node or of its disk. All
 three are on one node and on one store: the cluster chart pins the control plane's machine template
 to a node, CAPMOX v0.9.2 has one template for the whole control plane, and Proxmox moves a clone to
-another node only when the template and the new disk are on shared storage. A spec that names
-several nodes for the control plane (`controlPlane.nodes`) is refused with that reason, also on a
-site with shared storage: this release does not build it. Three etcd members also write three
+another node only when the template and the new disk are on shared storage. The current platform
+BOM refuses several nodes (`controlPlane.nodes`), even with shared storage. Three etcd members also write three
 times to the one store. On a store where a single write can take seconds (the guide's
 [What no check reads](#what-no-check-reads) records one of 19.5 s) three may be less stable than one.
+
+**Source only, not enabled in the platform BOM (refs #1225).** A new installation can request
+`node: pve1`, `replicas: 3`, `nodes: [pve1, pve2, pve3]` together only after a release pins both
+a supporting **seed** cluster chart and CAPMOX by digest. The source gates are chart `0.3.5`
+and provider build `v0.9.2-pc.6`, not published pins. Each host needs the bridge, its own template
+of the same node image, and room for two machines during replacement. The provider clones on
+the selected host, never across nodes. The list is fixed once the first cluster apply reaches
+the cluster record; this is not a migration for existing installations. A surge can temporarily
+put two members on one host. The seed and the kube-vip lease have not changed. Node-loss behavior
+and recovery times for this layout have **not** been measured; do not assume a failover bound.
 
 **The node needs memory for one machine more than the count.** A rolling update makes the new
 machine before it removes an old one. CAPMOX refuses a clone when the node's memory, less the

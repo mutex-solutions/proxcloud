@@ -51,7 +51,7 @@ func (t Tenants) AttachChoice() string {
 func (in *Installation) ClusterNodes() []string {
 	var nodes []string
 	for _, c := range in.Spec.Clusters {
-		nodes = append(nodes, c.ControlPlane.Node)
+		nodes = append(nodes, c.ControlPlane.hosts()...)
 	}
 	for _, g := range in.Spec.machineGroups() { // all groups boot the same node image
 		nodes = append(nodes, g.Nodes...)

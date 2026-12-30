@@ -96,7 +96,7 @@ func ApplyPreset(preset string, s *Spec, three bool) error {
 			}
 		}
 		p.controlPlane.fill(&cp.Cores, &cp.MemoryMiB, &cp.DiskGiB)
-		oneNode = oneNode && cp.Node == s.Seed.Node
+		oneNode = oneNode && !cp.spread() && cp.Node == s.Seed.Node
 		for _, name := range NodeGroupNames {
 			gi := -1
 			for j := range c.NodeGroups {

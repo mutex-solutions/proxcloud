@@ -159,7 +159,7 @@ func (x *acq) ensureCAPMOXImage(ctx context.Context, c *kamajik8s.Client, where,
 	if v, ok := dig(d, "spec", "replicas").(float64); ok {
 		replicas = v
 	}
-	if n("status", "observedGeneration") != n("metadata", "generation") || n("status", "updatedReplicas") != replicas ||
+	if replicas < 1 || n("status", "observedGeneration") != n("metadata", "generation") || n("status", "updatedReplicas") != replicas ||
 		n("status", "availableReplicas") != replicas || n("status", "replicas") != replicas {
 		return waiting(CodeCAPMOXSwapFailed, "The Cluster API provider for Proxmox on %s has not finished its restart (image %s): %v of %v pods are new, %v are available.%s "+
 			"If it stays: kubectl -n %s describe deploy/%s, and %s.", where, want, n("status", "updatedReplicas"), replicas, n("status", "availableReplicas"),

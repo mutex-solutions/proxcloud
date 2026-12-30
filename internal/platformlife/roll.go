@@ -68,6 +68,22 @@ func rollUnits(c ClusterSpec) []rollUnit {
 	return out
 }
 
+// siteUnits splits the single KCP rollout step by physical host only for
+// capacity checks and the VM rows of the plan. KCP is still one owner.
+func siteUnits(c ClusterSpec) []rollUnit {
+	units := rollUnits(c)
+	if !c.ControlPlane.spread() {
+		return units
+	}
+	var out []rollUnit
+	for _, node := range c.ControlPlane.Nodes {
+		u := units[0]
+		u.Node, u.Machines, u.Name = node, 1, u.Name+"@"+node
+		out = append(out, u)
+	}
+	return append(out, units[1:]...)
+}
+
 // rollOf is the installation's roll record (nil: no roll has begun).
 func rollOf(in *Installation) *RollStatus {
 	if len(in.Status.Clusters) == 0 {
@@ -173,6 +189,12 @@ func rollRows(in *Installation, from, to *BOM, r RollRead) []PlanChange {
 			text += notMeasured
 		}
 		out = append(out, PlanChange{Cluster: ClusterName, Name: "roll/" + u.Name, From: fromV, To: toV, Class: ClassMachines, Stage: stageCluster, Impact: text})
+	}
+	for _, u := range siteUnits(in.Spec.platformCluster()) {
+		if n, ok := r.Machines[u.Key]; ok {
+			u.Machines = n
+		}
+		first := slices.Contains(deleteFirst, u.Key)
 		if u.Machines == 0 {
 			continue
 		}
@@ -747,11 +769,19 @@ func (x *acq) rollApply(ctx context.Context, seed *kamajik8s.Client, a appOf, st
 			if err != nil {
 				return transient(CodeCapacityShort, fmt.Errorf("could not read %s with %s: %w", what, pve.CAPITokenID, err))
 			}
-			if m := mem[u.Node]; m.free() < u.MemoryMiB {
+			nodes := []string{u.Node}
+			if u.Key == "" {
+				nodes = x.in.Spec.platformCluster().ControlPlane.hosts()
+			}
+			for _, node := range nodes {
+				m := mem[node]
+				if m.free() >= u.MemoryMiB {
+					continue
+				}
 				return permanent(CodeCapacityShort, "Step %d, %s: node %s can reserve %s more now (%s in the node, less %s configured for this platform's machines and %s for "+
 					"the other VMs and containers), and the one more machine this step makes first needs %s. The plan found the room; it is gone since. Nothing of "+
 					"this step was applied and every machine runs as before: free memory on the node, then Retry.",
-					st.Step, u.Name, u.Node, gib(m.free()), gib(int(m.total>>20)), gib(int(m.own>>20)), gib(int(m.others>>20)), gib(u.MemoryMiB))
+					st.Step, u.Name, node, gib(m.free()), gib(int(m.total>>20)), gib(int(m.own>>20)), gib(int(m.others>>20)), gib(u.MemoryMiB))
 			}
 		}
 		if err := x.rolloutGate(ctx, seed, a, st.Step, u); err != nil {
@@ -867,6 +897,11 @@ func (x *acq) unitState(ctx context.Context, seed *kamajik8s.Client, units []rol
 		}
 	}
 	done = settled && mine == want && atTarget == want
+	if done && cur.Key == "" {
+		if why := x.in.Spec.platformCluster().ControlPlane.placementPending(machines, infra, templates); why != "" {
+			done, note = false, why
+		}
+	}
 	if owner == nil {
 		counts = ", which the seed does not hold yet"
 	}

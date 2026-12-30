@@ -133,14 +133,19 @@ controlPlane:
     certSANs: []
     # -- Default = installer versions.yml kube_vip (a test keeps them equal). A digest-pinned reference works too.
     kubeVipImage: ghcr.io/kube-vip/kube-vip:v0.8.9
-    # -- From chart 0.1.14. Control plane machines: 1 or 3, all on the node of machineImageId. Three survive the loss
+    # -- From chart 0.1.14. Control plane machines: 1 or 3, by default on the node of machineImageId. Three survive the loss
     # of one control plane VM, not of the node or its disk. The node needs memory for replicas + 1 (a rollout makes
     # one more first). 1 to 3 adds two machines; do not go back from 3 to 1.
     replicas: 1
     # -- From chart 0.1.14. kube-vip's lease on the API address, in seconds (vip_leaseduration, vip_renewdeadline,
     # vip_retryperiod). The defaults were chosen for one machine; changing a value rolls the control plane.
     vipLease: {duration: 60, renewDeadline: 40, retryPeriod: 5}
-    # -- <pve node>=<template vmid>, one entry: the control-plane VMs are cloned on that node. Required, no default.
+    # -- From chart 0.3.5, local-templates-v1 requires a matching CAPMOX build and three replicas.
+    # Set only after checking the seed provider. Not supported by the current platform BOM.
+    # Each host needs room for two machines during replacement. The VIP lease is unchanged.
+    placement: ""
+    # -- <pve node>=<template vmid>, one entry by default. With local-templates-v1, exactly three
+    # comma-separated entries for distinct nodes with distinct copies of the same image.
     machineImageId: ""
     machineCores: 2
     machineMemoryMiB: 4096

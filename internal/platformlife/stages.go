@@ -34,6 +34,16 @@ const (
 // failed and leaves the installation's phase as it was (x.unchanged). A run of part seed never reaches stage 7 and is
 // not asked.
 func (x *acq) validate(ctx context.Context) error {
+	// Preflight checks the installed BOM. An upgrade must also be able to
+	// recreate a spread machine with the target BOM, before any stage writes.
+	for _, c := range x.in.Spec.Clusters {
+		if c.ControlPlane.spread() {
+			if err := controlPlaneCapability(x.bom); err != nil {
+				x.unchanged = true
+				return permanent(CodePreflightFailed, "%s", err)
+			}
+		}
+	}
 	if x.run.Part == PartSeed && x.run.DeleteData && x.in.ObjectStoreBlocked() {
 		return permanent(CodeObjectStorePreserved, "%s The part seed touches neither the platform cluster nor its stores.", ErrObjectStorePreserved.Error())
 	}
