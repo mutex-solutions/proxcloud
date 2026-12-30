@@ -13,6 +13,11 @@ func (e *ExternalService) Offered(service string) bool {
 		migration, _ := e.Config["migration"].(map[string]any)
 		return migration["customerFiles"] == true
 	}
+	if service == OfferServerMedia {
+		media, _ := e.Config["media"].(map[string]any)
+		_, err := e.PVEMediaStore()
+		return err == nil && media["offered"] == true
+	}
 	return !slices.Contains(e.NotOffered(), service)
 }
 
@@ -26,7 +31,7 @@ func (e *ExternalService) NotOffered() []string {
 // CanSetOffer limits the operator's switch to the products of this provider.
 func (e *ExternalService) CanSetOffer(service string) bool {
 	switch service {
-	case "compute", "volume", "load-balancer", "server-import":
+	case "compute", "volume", "load-balancer", "server-import", OfferServerMedia:
 		return e.IsProxmox()
 	case "kubernetes", OfferKubernetesGPUs:
 		return e.IsKamaji()

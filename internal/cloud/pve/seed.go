@@ -398,8 +398,9 @@ func (cfg VMConfig) SeedCDVolume() string {
 
 // PickSeedStorage is the storage a seed CD goes on for a VM on node: the configured one, else the
 // first active iso storage there, shared ones first (a CD on node-local storage blocks migration).
-func PickSeedStorage(caps map[string]StorageCapability, node, configured string) string {
-	if configured != "" {
+// Excluded stores are never used, even on a provider whose offer is disabled.
+func PickSeedStorage(caps map[string]StorageCapability, node, configured string, excluded ...string) string {
+	if configured != "" && !slices.Contains(excluded, configured) {
 		return configured
 	}
 	var names []string
@@ -410,7 +411,7 @@ func PickSeedStorage(caps map[string]StorageCapability, node, configured string)
 	best := ""
 	for _, name := range names {
 		c := caps[name]
-		if !c.HasContent("iso") || !c.Nodes[node].Active {
+		if slices.Contains(excluded, name) || !c.HasContent("iso") || !c.Nodes[node].Active {
 			continue
 		}
 		if c.Shared {

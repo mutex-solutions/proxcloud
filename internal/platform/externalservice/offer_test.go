@@ -45,3 +45,29 @@ func TestOffered(t *testing.T) {
 		t.Fatal("explicit opt-in ignored")
 	}
 }
+
+func TestOfferedServerMediaIsSeparateAndOptIn(t *testing.T) {
+	es := &ExternalService{Config: map[string]any{"provider": "proxmox"}}
+	m := map[string]any{"storage": "pc-media"}
+	es.Config["media"] = m
+	if !es.CanSetOffer(OfferServerMedia) || es.Offered(OfferServerMedia) {
+		t.Fatal("the store alone must not enable the offer")
+	}
+	if s := es.PVEMediaSettings(); s.MaxGiB != 8 || s.MaxPerProject != 10 || s.URLMaxHours != 6 {
+		t.Fatalf("incorrect limits: %+v", s)
+	}
+	m["offered"] = true
+	if !es.Offered(OfferServerMedia) {
+		t.Fatal("the offer switch is ignored")
+	}
+	for _, key := range []string{"isoStorage", "importStorage", "backupStorage", "metadata"} {
+		es.Config[key] = m["storage"]
+		if key == "metadata" {
+			es.Config[key] = map[string]any{"isoStorage": m["storage"]}
+		}
+		if es.Offered(OfferServerMedia) {
+			t.Fatalf("shared %s storage must disqualify the offer", key)
+		}
+		delete(es.Config, key)
+	}
+}

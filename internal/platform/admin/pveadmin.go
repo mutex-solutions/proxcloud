@@ -269,6 +269,11 @@ func pveConnectionTest(ctx context.Context, cfg pve.Config, es *externalservice.
 		}
 		out.Checks = append(out.Checks, tenantDNSCheck(ctx, cc, netCfg, mgmt, complete, mgmtErr)...)
 		importStorage = es.PVEImportStorage()
+		if es.PVEMediaSettings().Storage != "" && details {
+			// Test connection can use draft credentials. It must not write
+			// an ISO or qualify the stored provider for the offer switch.
+			out.Checks = append(out.Checks, pveMediaChecks(ctx, cc, es, false)...)
+		}
 	}
 	if storageErr != nil {
 		importFound = append(importFound, "Could not read the storages: "+storageErr.Error())

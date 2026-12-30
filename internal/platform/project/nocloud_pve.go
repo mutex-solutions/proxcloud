@@ -344,7 +344,7 @@ func (h *Handler) pveWriteSeedLocked(ctx context.Context, ps *pve.Service, es *e
 		if err != nil {
 			return err
 		}
-		storage := pve.PickSeedStorage(caps, s.Node, es.PVEMetadataSettings().ISOStorage)
+		storage := pve.PickSeedStorage(caps, s.Node, es.PVEMetadataSettings().ISOStorage, es.PVEMediaSettings().Storage)
 		if storage == "" {
 			return httpx.NewError(http.StatusConflict, http.StatusConflict, "No ISO storage is available on node "+s.Node+" for the server's user-data")
 		}

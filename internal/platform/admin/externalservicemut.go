@@ -52,6 +52,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/metrics"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -299,7 +300,9 @@ func (h *Handler) externalServiceCreate(w http.ResponseWriter, r *http.Request) 
 	if raw := cfg["notOffered"]; raw != nil {
 		es := externalservice.ExternalService{Config: cfg}
 		names, ok := raw.([]any)
-		if !ok || slices.ContainsFunc(names, func(name any) bool { return str(name) == "server-import" || !es.CanSetOffer(str(name)) }) {
+		if !ok || slices.ContainsFunc(names, func(name any) bool {
+			return str(name) == "server-import" || str(name) == externalservice.OfferServerMedia || !es.CanSetOffer(str(name))
+		}) {
 			httpx.WriteError(w, httpx.BadRequest("config.notOffered must list services of this provider"))
 			return
 		}
@@ -357,6 +360,9 @@ func (h *Handler) createExternalService(ctx context.Context, body map[string]any
 	answers := takeAnswers(doc)
 	cfg, _ := doc["config"].(map[string]any)
 	delete(cfg, "platformAccessSource")
+	if media, _ := cfg["media"].(map[string]any); media != nil {
+		delete(media, "offered") // only the offer route can open customer media
+	}
 	if _, supplied := cfg["platformAccess"]; supplied {
 		if err := h.esSvc.NormalizePlatformAccess(ctx, &externalservice.ExternalService{Config: cfg}); err != nil {
 			return nil, httpx.BadRequest(err.Error())
@@ -847,15 +853,16 @@ func (h *Handler) externalServiceUpdateConfiguration(w http.ResponseWriter, r *h
 	})
 }
 
-// externalServiceOffer changes one product on the locked row. Unlike a connection
-// save this needs no live provider, even when the site is closing for maintenance.
+// externalServiceOffer changes one product on the locked row. Closing an offer
+// never needs a live provider, even when the site is closing for maintenance.
 func (h *Handler) externalServiceOffer(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, externalServiceManagePerm) {
 		return
 	}
 	var body struct {
-		Service string `json:"service"`
-		Offered *bool  `json:"offered"`
+		Service         string `json:"service"`
+		Offered         *bool  `json:"offered"`
+		AcceptedLicence bool   `json:"acceptedLicence"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
 	dec.DisallowUnknownFields()
@@ -878,6 +885,24 @@ func (h *Handler) externalServiceOffer(w http.ResponseWriter, r *http.Request) {
 		if !es.CanSetOffer(body.Service) {
 			return httpx.BadRequest("Choose a service of this provider")
 		}
+		if body.Service == externalservice.OfferServerMedia && *body.Offered {
+			if !body.AcceptedLicence {
+				return httpx.BadRequest("Confirm the hosting licence terms before enabling customer ISOs")
+			}
+			live, err := h.esSvc.Get(ctx, id)
+			if err != nil {
+				return err
+			}
+			cc, err := pve.New(live.PVEConfig())
+			if err != nil {
+				return httpx.BadRequest("Could not create a Proxmox client for the customer ISO Check")
+			}
+			for _, c := range pveMediaChecks(ctx, cc, live, true) {
+				if c.Status == checkFail {
+					return httpx.NewError(http.StatusConflict, http.StatusConflict, c.Message)
+				}
+			}
+		}
 		if es.Offered(body.Service) == *body.Offered {
 			audit.NoEvent(ctx)
 			return nil
@@ -888,6 +913,12 @@ func (h *Handler) externalServiceOffer(w http.ResponseWriter, r *http.Request) {
 			cfg := ensureMap(es.Config, "migration")
 			cfg["customerFiles"] = *body.Offered
 			_, err = store.SetByID(ctx, id, pgdoc.M{"config.migration": cfg}, nil)
+			return err
+		}
+		if body.Service == externalservice.OfferServerMedia {
+			cfg := ensureMap(es.Config, "media")
+			cfg["offered"] = *body.Offered
+			_, err = store.SetByID(ctx, id, pgdoc.M{"config.media": cfg}, nil)
 			return err
 		}
 		names := es.NotOffered()
@@ -1328,7 +1359,7 @@ func (h *Handler) serviceFieldSet(w http.ResponseWriter, r *http.Request, apply 
 // tenants' path any more. And for the room for a MariaDB backup that a run wrote, by which the next one knows its own figure
 // (keepStaging). Only a confirmed peer fence can change peerBlockedCidrs, and only the offer route notOffered. A form can carry an old copy.
 // The last three keys record what a run removed and what it does not own.
-var runOwnedConfig = [][]string{{"migration", "customerFiles"}, {"notOffered"}, {"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}, {"networkApplied"}, {"tenantPath"},
+var runOwnedConfig = [][]string{{"migration", "customerFiles"}, {"media", "offered"}, {"notOffered"}, {"reservedPlatformMemory"}, {"cluster", "controlPlaneRequests"}, {"sandbox", "maxMachines"}, {"networkApplied"}, {"tenantPath"},
 	{"database", platformlife.StagingRunKey}, {"network", "peerBlockedCidrs"}, {"sandbox", externalservice.SandboxOffSinceKey},
 	{statusBeforeRemove}, {externalservice.DataGoneKey}, {platformlife.ProviderReplaced}}
 
@@ -1559,6 +1590,9 @@ func (h *Handler) writeProvider(ctx context.Context, id string, doc pgdoc.M, was
 		}
 		keepSwitches(stored, cfg, was.switches)
 		keepRunOwned(stored, cfg)
+		if m, _ := cfg["media"].(map[string]any); m["offered"] == true && mediaCheckInputChanged(now, doc) {
+			m["offered"] = false
+		}
 		keepFilled(stored, cfg, was.filled)
 		keepNvidiaDriver(stored, cfg, was.geforce)
 		keepField(stored, cfg, "platformAccessSource")

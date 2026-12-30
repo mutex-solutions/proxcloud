@@ -340,6 +340,11 @@ func TestPickSeedStorage(t *testing.T) {
 	if got := PickSeedStorage(caps, "n2", ""); got != "" {
 		t.Fatalf("nothing active on n2, got %q", got)
 	}
+	for _, configured := range []string{"", "nas"} {
+		if got := PickSeedStorage(caps, "n1", configured, "nas"); got != "local" {
+			t.Fatalf("customer store must never receive seed CDs; found %q", got)
+		}
+	}
 }
 
 func TestCloudInitSlot(t *testing.T) {
