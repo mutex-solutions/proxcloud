@@ -28,6 +28,22 @@ type vaultMountIdentity struct {
 	sizeGiB                  int
 }
 
+// CheckVaultOnboardingSpace is a read-only gate for the trusted installer
+// before it allocates Vault storage. wl is derived from the installation,
+// not from HTTP input. The initial snapshot has no observed size, so use the
+// Raft disk limit for the minimum retention calculation.
+func (j *VaultJobs) CheckVaultOnboardingSpace(ctx context.Context, in *Installation, wl *kamajik8s.Client) error {
+	if j == nil || !j.Enabled || in == nil || wl == nil || !in.Spec.Vault.enabled() || in.Spec.Vault.SizeGiB < 16 || in.Spec.Vault.SizeGiB > 4096 {
+		return ErrVaultSpace
+	}
+	room, err := observeVaultStore(ctx, in, wl)
+	if err != nil {
+		return ErrVaultSpace
+	}
+	_, err = room.RetentionDays(min(vaultMaxSnapshot, int64(in.Spec.Vault.SizeGiB)*vaultGiB))
+	return err
+}
+
 func observeVaultStore(ctx context.Context, in *Installation, wl vaultSpaceCluster) (VaultSpace, error) {
 	s, v := in.Spec.ObjectStore, in.Spec.Vault
 	if !in.Spec.Vault.enabled() || !s.enabled() || s.distributed() || !in.Status.StoreBootstrapDone || !in.Installed() ||
