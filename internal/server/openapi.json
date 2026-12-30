@@ -1062,6 +1062,677 @@
      "source"
     ],
     "type": "object"
+   },
+   "UserIdentity": {
+    "type": "object",
+    "required": [
+     "sub",
+     "issuer"
+    ],
+    "properties": {
+     "sub": {
+      "type": "string"
+     },
+     "issuer": {
+      "type": "string"
+     },
+     "claims": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "OIDC claims attached when present."
+     }
+    }
+   },
+   "User": {
+    "type": "object",
+    "required": [
+     "sub",
+     "modelVersion",
+     "consent",
+     "customInfo",
+     "language"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "sub": {
+      "type": "string"
+     },
+     "modelVersion": {
+      "type": "integer"
+     },
+     "consent": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "customInfo": {
+      "type": "object",
+      "additionalProperties": true
+     },
+     "firstName": {
+      "type": "string"
+     },
+     "lastName": {
+      "type": "string"
+     },
+     "email": {
+      "type": "string"
+     },
+     "emailConfirmedAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "ssoAlias": {
+      "type": "string"
+     },
+     "tags": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "identities": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/UserIdentity"
+      }
+     },
+     "metadata": {
+      "type": "object",
+      "additionalProperties": true
+     },
+     "createdAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "updatedAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "language": {
+      "type": "string",
+      "enum": [
+       "EN",
+       "RO"
+      ],
+      "description": "RO when customInfo.lang is ro-ro, else EN."
+     }
+    }
+   },
+   "UserCustomInfo": {
+    "type": "object",
+    "additionalProperties": true,
+    "description": "The caller's custom-info map, keyed by arbitrary string keys."
+   },
+   "UserToken": {
+    "type": "object",
+    "required": [
+     "token",
+     "expiresInSeconds",
+     "scopes"
+    ],
+    "properties": {
+     "token": {
+      "type": "string",
+      "description": "Issued token value; empty when no token store is configured."
+     },
+     "expiresInSeconds": {
+      "type": "integer"
+     },
+     "scopes": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     }
+    }
+   },
+   "UserAPIKey": {
+    "type": "object",
+    "required": [
+     "id",
+     "description",
+     "createdAt"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "description": {
+      "type": "string"
+     },
+     "createdAt": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "date-time"
+     },
+     "lastUsedAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "scope": {
+      "type": "string",
+      "enum": [
+       "full",
+       "read"
+      ]
+     },
+     "expiresAt": {
+      "type": "string",
+      "format": "date-time"
+     }
+    },
+    "description": "A personal access token's metadata; the secret half is never returned by the list."
+   },
+   "UserAPIKeyCreated": {
+    "type": "object",
+    "required": [
+     "id",
+     "token",
+     "description",
+     "createdAt",
+     "scope",
+     "expiresAt"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "token": {
+      "type": "string",
+      "description": "The full bearer token in the pk<id>.sk<secret> form, shown only once at creation; never logged."
+     },
+     "description": {
+      "type": "string"
+     },
+     "createdAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "scope": {
+      "type": "string",
+      "enum": [
+       "full",
+       "read"
+      ]
+     },
+     "expiresAt": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "date-time"
+     }
+    }
+   },
+   "AuthProvider": {
+    "type": "object",
+    "required": [
+     "alias",
+     "name",
+     "kind"
+    ],
+    "properties": {
+     "alias": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "kind": {
+      "type": "string"
+     }
+    }
+   },
+   "AuthDiscovery": {
+    "type": "object",
+    "required": [
+     "found"
+    ],
+    "properties": {
+     "found": {
+      "type": "boolean"
+     },
+     "alias": {
+      "type": "string"
+     },
+     "providerName": {
+      "type": "string"
+     }
+    }
+   },
+   "PlatformBranding": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "faviconUrl": {
+      "type": "string"
+     },
+     "logo": {
+      "type": "string"
+     },
+     "darkLogo": {
+      "type": "string"
+     },
+     "emailLogo": {
+      "type": "string"
+     },
+     "code": {
+      "type": "string"
+     },
+     "color": {
+      "type": "string"
+     },
+     "links": {
+      "type": "object",
+      "additionalProperties": true
+     },
+     "theme": {
+      "type": "object",
+      "additionalProperties": true
+     },
+     "scripts": {
+      "type": "object",
+      "additionalProperties": true
+     }
+    },
+    "description": "Public branding settings; showVersion stays on the stored document and is not part of this answer."
+   },
+   "PlatformDateFormat": {
+    "type": "object",
+    "properties": {
+     "dateFormat": {
+      "type": "string"
+     }
+    }
+   },
+   "PlatformRegion": {
+    "type": "object",
+    "required": [
+     "serviceId",
+     "region",
+     "order"
+    ],
+    "properties": {
+     "serviceId": {
+      "type": "string"
+     },
+     "region": {
+      "type": "string"
+     },
+     "order": {
+      "type": "integer"
+     }
+    }
+   },
+   "PlatformConfigurationDefault": {
+    "type": "object",
+    "required": [
+     "id"
+    ],
+    "properties": {
+     "id": {
+      "type": "string",
+      "const": "default"
+     },
+     "branding": {
+      "$ref": "#/components/schemas/PlatformBranding"
+     },
+     "regions": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/PlatformRegion"
+      },
+      "description": "Included only for an authenticated caller."
+     },
+     "dateConfiguration": {
+      "$ref": "#/components/schemas/PlatformDateFormat"
+     },
+     "authStrategy": {
+      "type": "string"
+     }
+    }
+   },
+   "InitMenuItem": {
+    "type": "object",
+    "required": [
+     "enabled",
+     "newMenuItem"
+    ],
+    "properties": {
+     "enabled": {
+      "type": "boolean"
+     },
+     "newMenuItem": {
+      "type": "boolean"
+     },
+     "displayName": {
+      "type": "string"
+     },
+     "externalRoute": {
+      "type": "boolean"
+     },
+     "url": {
+      "type": "string"
+     },
+     "icon": {
+      "type": "string"
+     },
+     "renderMode": {
+      "type": "string"
+     },
+     "order": {
+      "type": "integer"
+     }
+    }
+   },
+   "InitMenu": {
+    "type": "object",
+    "required": [
+     "items"
+    ],
+    "properties": {
+     "items": {
+      "type": "object",
+      "additionalProperties": {
+       "$ref": "#/components/schemas/InitMenuItem"
+      }
+     },
+     "hiddenServices": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "retainedRegistryTokens": {
+      "type": "boolean"
+     }
+    }
+   },
+   "InitResponse": {
+    "type": "object",
+    "required": [
+     "id",
+     "menu",
+     "features",
+     "kycRequests"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "menu": {
+      "$ref": "#/components/schemas/InitMenu"
+     },
+     "features": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      }
+     },
+     "kycRequests": {
+      "type": "array",
+      "items": {},
+      "maxItems": 0,
+      "description": "Always empty: no KYC integration is wired."
+     },
+     "version": {
+      "type": "string",
+      "description": "The portal's version when the operator shows it."
+     }
+    }
+   },
+   "FlavorCategoryFlavor": {
+    "type": "object",
+    "required": [
+     "flavorName"
+    ],
+    "properties": {
+     "flavorName": {
+      "type": "string"
+     }
+    },
+    "additionalProperties": true
+   },
+   "FlavorCategory": {
+    "type": "object",
+    "required": [
+     "id",
+     "name",
+     "description",
+     "orderNumber",
+     "bareMetal",
+     "kubernetesFlavorCategory"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "description": {
+      "type": "string"
+     },
+     "orderNumber": {
+      "type": "integer"
+     },
+     "bareMetal": {
+      "type": "boolean"
+     },
+     "kubernetesFlavorCategory": {
+      "type": "boolean"
+     },
+     "flavors": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/FlavorCategoryFlavor"
+      }
+     },
+     "flavorAttributes": {
+      "type": "array",
+      "items": {}
+     }
+    }
+   },
+   "ImageGroupImage": {
+    "type": "object",
+    "required": [
+     "name",
+     "version",
+     "orderNumber"
+    ],
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "version": {
+      "type": "string"
+     },
+     "orderNumber": {
+      "type": "integer"
+     }
+    }
+   },
+   "ImageGroupLabel": {
+    "type": "object",
+    "required": [
+     "label",
+     "description",
+     "color"
+    ],
+    "properties": {
+     "label": {
+      "type": "string"
+     },
+     "description": {
+      "type": "string"
+     },
+     "color": {
+      "type": "string"
+     }
+    }
+   },
+   "ImageGroup": {
+    "type": "object",
+    "required": [
+     "id",
+     "enabled",
+     "orderNumber"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "enabled": {
+      "type": "boolean"
+     },
+     "orderNumber": {
+      "type": "integer"
+     },
+     "categoryId": {
+      "type": "string"
+     },
+     "description": {
+      "type": "string"
+     },
+     "groupLogoUrl": {
+      "type": "string"
+     },
+     "labels": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/ImageGroupLabel"
+      }
+     },
+     "images": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/ImageGroupImage"
+      }
+     }
+    }
+   },
+   "ImageCategory": {
+    "type": "object",
+    "required": [
+     "id",
+     "bareMetal"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "description": {
+      "type": "string"
+     },
+     "bareMetal": {
+      "type": "boolean"
+     }
+    }
+   },
+   "ImageGrouping": {
+    "type": "object",
+    "required": [
+     "imageGroups",
+     "imageCategories"
+    ],
+    "properties": {
+     "imageGroups": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/ImageGroup"
+      }
+     },
+     "imageCategories": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/ImageCategory"
+      }
+     }
+    }
+   },
+   "SearchItemData": {
+    "type": "object",
+    "required": [
+     "id"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "serviceId": {
+      "type": "string"
+     },
+     "region": {
+      "type": "string"
+     },
+     "ipv4": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "flavor": {
+      "type": "string"
+     },
+     "type": {
+      "type": "string"
+     },
+     "device_id": {
+      "type": "string"
+     },
+     "device_owner": {
+      "type": "string"
+     },
+     "mac_address": {
+      "type": "string"
+     },
+     "description": {
+      "type": "string"
+     },
+     "image_type": {
+      "type": "string"
+     },
+     "status": {
+      "type": "string"
+     }
+    }
+   },
+   "SearchItem": {
+    "type": "object",
+    "required": [
+     "type",
+     "data"
+    ],
+    "properties": {
+     "type": {
+      "type": "string",
+      "description": "Cloud resource type, PROJECT or BILL."
+     },
+     "data": {
+      "$ref": "#/components/schemas/SearchItemData"
+     }
+    }
    }
   },
   "securitySchemes": {
@@ -1320,9 +1991,33 @@
   "/api/v1/auth/providers": {
    "get": {
     "operationId": "getAuthProviders",
+    "description": "Public. Lists enabled realm providers that get a button on the portal sign-in page; no credential required.",
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Sign-in providers shown as buttons on the portal sign-in page; empty when none qualify.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/AuthProvider"
+           }
+          }
+         }
+        }
+       }
+      }
      },
      "default": {
       "$ref": "#/components/responses/Error"
@@ -1337,9 +2032,50 @@
   "/api/v1/auth/sso/discover": {
    "post": {
     "operationId": "postAuthSsoDiscover",
+    "description": "Public. Maps an email address to an organization's active SSO provider; discovery responses identify no organization.",
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "email": {
+          "type": "string",
+          "description": "Address whose domain is looked up among verified organization SSO domains."
+         }
+        }
+       }
+      }
+     },
+     "description": "Email address to match to an organization's verified SSO domain."
+    },
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Organization sign-in provider found for the email address, or found=false.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/AuthDiscovery"
+          }
+         }
+        }
+       }
+      }
+     },
+     "429": {
+      "$ref": "#/components/responses/Error"
      },
      "default": {
       "$ref": "#/components/responses/Error"
@@ -2295,6 +3031,7 @@
   "/api/v1/console/{token}/websockify": {
    "get": {
     "operationId": "getConsoleByTokenWebsockify",
+    "description": "Public with a console token. Proxies the noVNC WebSocket to the server's Proxmox console backend without forwarding caller credentials.",
     "parameters": [
      {
       "in": "path",
@@ -2302,12 +3039,22 @@
       "required": true,
       "schema": {
        "type": "string"
-      }
+      },
+      "description": "Short-lived console token; this path token is the credential."
      }
     ],
     "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
+     "101": {
+      "description": "WebSocket upgrade proxied to the project server's console backend; the console token in the path is the credential."
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "502": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
      },
      "default": {
       "$ref": "#/components/responses/Error"
@@ -2322,6 +3069,7 @@
   "/api/v1/download/{token}": {
    "get": {
     "operationId": "getDownloadByToken",
+    "description": "Public with a download token. Streams an object from the project's object store.",
     "parameters": [
      {
       "in": "path",
@@ -2329,12 +3077,45 @@
       "required": true,
       "schema": {
        "type": "string"
-      }
+      },
+      "description": "Short-lived download token; this path token is the credential."
      }
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "The stored object's bytes, streamed with the object's Content-Type and an attachment disposition.",
+      "headers": {
+       "Content-Disposition": {
+        "schema": {
+         "type": "string",
+         "description": "attachment; filename=<object name>"
+        }
+       },
+       "Content-Length": {
+        "schema": {
+         "type": "integer",
+         "minimum": 0,
+         "description": "Present when the object store reports the object size."
+        }
+       }
+      },
+      "content": {
+       "application/octet-stream": {
+        "schema": {
+         "type": "string",
+         "format": "binary"
+        }
+       }
+      }
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "501": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
      },
      "default": {
       "$ref": "#/components/responses/Error"
@@ -2349,6 +3130,7 @@
   "/api/v1/events/{projectId}": {
    "get": {
     "operationId": "getEventsByProjectId",
+    "description": "Authenticated bearer. Opens the project's event stream; requires membership of the project.",
     "parameters": [
      {
       "in": "path",
@@ -2361,10 +3143,29 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Server-sent event stream. Frames use event: <type> and data: <JSON>; heartbeat events are periodic.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "text/event-stream": {
+        "schema": {
+         "type": "string",
+         "description": "SSE frames: event: <type>\\ndata: <json>\\n\\n, with periodic event: heartbeat frames."
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "description": "The caller is not a member of the project; empty body."
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
      },
      "default": {
       "$ref": "#/components/responses/Error"
@@ -2378,9 +3179,33 @@
   "/api/v1/features": {
    "get": {
     "operationId": "getFeatures",
+    "description": "Authenticated bearer. Lists the available customer feature names.",
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Available feature names.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -2397,6 +3222,7 @@
   "/api/v1/features/{feature}": {
    "get": {
     "operationId": "getFeaturesByFeature",
+    "description": "Authenticated bearer. Reports whether one feature name is enabled.",
     "parameters": [
      {
       "in": "path",
@@ -2409,7 +3235,27 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Whether the named feature is enabled.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -2426,9 +3272,48 @@
   "/api/v1/flavor-categories": {
    "get": {
     "operationId": "getFlavorCategories",
+    "description": "Authenticated bearer. Lists admin-configured flavor categories in the offset list envelope.",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/OffsetListLimit"
+     },
+     {
+      "$ref": "#/components/parameters/OffsetListOffset"
+     }
+    ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Curated flavor categories.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data",
+          "paging"
+         ],
+         "properties": {
+          "data": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/FlavorCategory"
+           }
+          },
+          "paging": {
+           "$ref": "#/components/schemas/OffsetPaging"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -2445,9 +3330,42 @@
   "/api/v1/groups/images": {
    "get": {
     "operationId": "getGroupsImages",
+    "description": "Authenticated bearer. Returns curated image groups, their sorted images and the categories used by enabled groups.",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "bareMetal",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "default": false
+      },
+      "description": "true selects bare-metal image categories; any other or absent value selects non-bare-metal categories."
+     }
+    ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Image groups with the categories of their enabled groups.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/ImageGrouping"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -2472,6 +3390,7 @@
   "/api/v1/init/{projectId}": {
    "get": {
     "operationId": "getInitByProjectId",
+    "description": "Authenticated bearer. Requires project cloud resource read permission; returns the project's UI menu and features.",
     "parameters": [
      {
       "in": "path",
@@ -2484,10 +3403,36 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Project bootstrap state: menu, cloud features, KYC state and optional portal version.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/InitResponse"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
      },
      "default": {
       "$ref": "#/components/responses/Error"
@@ -2501,6 +3446,7 @@
   "/api/v1/kyc/{projectId}": {
    "post": {
     "operationId": "postKycByProjectId",
+    "description": "Authenticated bearer. The KYC integration is not configured, so this route always answers 501 in the error envelope.",
     "parameters": [
      {
       "in": "path",
@@ -2512,11 +3458,11 @@
      }
     ],
     "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
+     },
+     "501": {
+      "$ref": "#/components/responses/Error"
      },
      "default": {
       "$ref": "#/components/responses/Error"
@@ -2530,6 +3476,7 @@
   "/api/v1/nocloud/{token}/{file}": {
    "get": {
     "operationId": "getNocloudByTokenByFile",
+    "description": "Public with a per-server seed token. Serves one root-owned cloud-init file.",
     "parameters": [
      {
       "in": "path",
@@ -2537,7 +3484,8 @@
       "required": true,
       "schema": {
        "type": "string"
-      }
+      },
+      "description": "Per-server seed token; this path token is the credential."
      },
      {
       "in": "path",
@@ -2545,12 +3493,35 @@
       "required": true,
       "schema": {
        "type": "string"
-      }
+      },
+      "description": "One of meta-data, user-data, vendor-data or network-config; an absent optional file answers 404."
      }
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "One rendered cloud-init file for the server's URL seed.",
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "const": "no-store"
+        }
+       }
+      },
+      "content": {
+       "text/plain": {
+        "schema": {
+         "type": "string",
+         "description": "Rendered meta-data, user-data, vendor-data or network-config content."
+        }
+       }
+      }
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "500": {
+      "$ref": "#/components/responses/Error"
      },
      "default": {
       "$ref": "#/components/responses/Error"
@@ -3692,9 +4663,49 @@
   "/api/v1/platform-configuration/default": {
    "get": {
     "operationId": "getPlatformConfigurationDefault",
+    "description": "Public, with optional bearer. Anonymous callers receive the public DTO without regions; a configured answer may carry redirectUrl instead of data.",
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Default platform configuration, or a redirectUrl when none is configured. regions is present only for an authenticated caller.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "oneOf": [
+          {
+           "type": "object",
+           "required": [
+            "data"
+           ],
+           "properties": {
+            "data": {
+             "$ref": "#/components/schemas/PlatformConfigurationDefault"
+            }
+           }
+          },
+          {
+           "type": "object",
+           "required": [
+            "redirectUrl"
+           ],
+           "properties": {
+            "redirectUrl": {
+             "type": "string",
+             "description": "Admin onboarding URL returned when no default configuration is stored."
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "500": {
+      "$ref": "#/components/responses/Error"
      },
      "default": {
       "$ref": "#/components/responses/Error"
@@ -9473,6 +10484,7 @@
   "/api/v1/search/{projectId}": {
    "get": {
     "operationId": "getSearchByProjectId",
+    "description": "Authenticated bearer. Requires project cloud resource read permission; filters all results by feature flags and visibility.",
     "parameters": [
      {
       "in": "path",
@@ -9481,14 +10493,56 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "$ref": "#/components/parameters/OffsetListLimit"
+     },
+     {
+      "$ref": "#/components/parameters/OffsetListOffset"
      }
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Search entries for cloud resources, projects and bills the caller may see.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data",
+          "paging"
+         ],
+         "properties": {
+          "data": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/SearchItem"
+           }
+          },
+          "paging": {
+           "$ref": "#/components/schemas/OffsetPaging"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
      },
      "default": {
       "$ref": "#/components/responses/Error"
@@ -9502,12 +10556,57 @@
   "/api/v1/user": {
    "post": {
     "operationId": "postUser",
+    "description": "Authenticated bearer. Gets or creates the caller's customer row; requires a customer-realm token.",
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/x-www-form-urlencoded": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "init": {
+          "type": "string",
+          "description": "Presence (any non-empty value) asks to get-or-create/refresh the caller from the token claims; the value itself is not read."
+         },
+         "id_token": {
+          "type": "string",
+          "description": "Legacy alias for init accepted from an older console page; it may contain a credential and is never logged or returned."
+         }
+        }
+       }
+      }
+     },
+     "description": "Form marker fields; both are optional."
+    },
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "The caller's customer user row.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/User"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
      },
      "default": {
       "$ref": "#/components/responses/Error"
@@ -9521,9 +10620,33 @@
   "/api/v1/user/api-keys": {
    "get": {
     "operationId": "getUserApiKeys",
+    "description": "Authenticated bearer. Lists only the caller's personal access tokens with the secret half stripped.",
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "The caller's personal access tokens, newest first, without secrets.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/UserAPIKey"
+           }
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -9538,12 +10661,70 @@
    },
    "post": {
     "operationId": "postUserApiKeys",
+    "description": "Authenticated signed-in session. A personal access token cannot mint another token.",
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "description": {
+          "type": "string",
+          "maxLength": 200
+         },
+         "scope": {
+          "type": "string",
+          "enum": [
+           "full",
+           "read"
+          ],
+          "default": "full"
+         },
+         "expiresInDays": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3650,
+          "default": 0
+         }
+        }
+       }
+      }
+     },
+     "description": "Optional label, scope and lifetime in days; zero or absent expiresInDays means no expiry."
+    },
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "The created token metadata and the one-time bearer token.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/UserAPIKeyCreated"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error"
      },
      "default": {
       "$ref": "#/components/responses/Error"
@@ -9557,6 +10738,7 @@
   "/api/v1/user/api-keys/{id}": {
    "delete": {
     "operationId": "deleteUserApiKeysById",
+    "description": "Authenticated bearer. Revokes one of the caller's own tokens; an unknown or foreign id is a silent no-op.",
     "parameters": [
      {
       "in": "path",
@@ -9564,12 +10746,33 @@
       "required": true,
       "schema": {
        "type": "string"
-      }
+      },
+      "description": "Personal access token id owned by the caller."
      }
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Empty JSON object; an unknown id not owned by the caller is a silent no-op.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/EmptySuccess"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -9586,6 +10789,7 @@
   "/api/v1/user/custom-info/{key}": {
    "delete": {
     "operationId": "deleteUserCustomInfoByKey",
+    "description": "Authenticated bearer. Removes one custom-info key from the caller's own account.",
     "parameters": [
      {
       "in": "path",
@@ -9598,7 +10802,27 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "The caller's whole custom-info map after removing the key.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/UserCustomInfo"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -9613,6 +10837,7 @@
    },
    "post": {
     "operationId": "postUserCustomInfoByKey",
+    "description": "Authenticated bearer. Sets one custom-info key on the caller's own account.",
     "parameters": [
      {
       "in": "path",
@@ -9621,11 +10846,40 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "in": "query",
+      "name": "value",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "String value stored under the key; absent stores an empty string."
      }
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "The caller's whole custom-info map after setting the key.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/UserCustomInfo"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -9642,9 +10896,52 @@
   "/api/v1/user/token": {
    "post": {
     "operationId": "postUserToken",
+    "description": "Authenticated bearer. Returns the application token shape for direct cloud API access; the caller must have an initialized user row.",
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "scopes": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "durationInSeconds": {
+          "type": "integer"
+         }
+        }
+       }
+      }
+     },
+     "description": "Requested scopes and lifetime; an absent scopes list is returned as an empty list."
+    },
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Issued application token shape; the token is empty when no token store is configured.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/UserToken"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
