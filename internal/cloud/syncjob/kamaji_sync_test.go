@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
@@ -65,6 +66,52 @@ func TestDisabledProjectReconcilesOnlyEnabledKamajiProviders(t *testing.T) {
 	}
 	if called != 1 {
 		t.Fatalf("kamaji factory called %d times, want 1 (only the enabled kamaji provider)", called)
+	}
+	for _, status := range []string{project.StatusEnabled, project.StatusScheduledForDeletion, project.StatusDeleteInProgress, project.StatusDeleted, ""} {
+		p.Status = status
+		j.syncDisabledKamajiProjects(t.Context(), []project.Project{p}, services, false)
+	}
+	if called != 1 {
+		t.Fatal("disabled-project pass also touched active or deleting projects")
+	}
+}
+
+type cleanupFixture struct {
+	updates, archives []string
+}
+
+func (f *cleanupFixture) UpdateIfUnchanged(_ context.Context, old, next *cloud.CloudResource) (bool, error) {
+	if old.ID != next.ID || old.ServiceID != next.ServiceID || old.Data["status"] != "old" || next.Data["status"] != "new" {
+		return false, errors.New("lost original snapshot or changed identity")
+	}
+	f.updates = append(f.updates, old.ID)
+	return old.ID != "removed-during-list", nil
+}
+
+func (f *cleanupFixture) DeleteAndArchiveIfUnchanged(_ context.Context, old *cloud.CloudResource, _ time.Time) (bool, error) {
+	f.archives = append(f.archives, old.ID)
+	return true, nil
+}
+
+func TestDisabledProjectKamajiCleanupUsesOnlyOriginalRows(t *testing.T) {
+	now := time.Now().UTC()
+	row := func(id string) cloud.CloudResource {
+		return cloud.CloudResource{ID: id, ExternalID: id, Type: cloud.TypeKubernetesCluster, ServiceID: "svc", ProjectID: "p", Data: map[string]any{"status": "old"}}
+	}
+	before := []cloud.CloudResource{row("kept"), row("removed-during-list"), row("gone"), row("young"), row("foreign")}
+	before[3].CreatedAt = &now
+	list := []cloud.CloudResource{row("kept"), row("removed-during-list"), row("new"), row("foreign")}
+	for i := range list {
+		list[i].Data["status"] = "new"
+	}
+	list[3].ProjectID = "another"
+	f := new(cleanupFixture)
+	n, err := applyKamajiCleanup(t.Context(), f, before, list, now, 2*time.Minute)
+	if err != nil || n != 1 || len(f.updates) != 2 || f.updates[0] != "kept" || f.updates[1] != "removed-during-list" || len(f.archives) != 1 || f.archives[0] != "gone" {
+		t.Fatalf("cleanup n=%d err=%v writes=%+v", n, err, f)
+	}
+	if _, err := applyKamajiCleanup(t.Context(), f, before, append(list, list[0]), now, 2*time.Minute); err == nil || len(f.updates) != 2 || len(f.archives) != 1 {
+		t.Fatal("duplicate list should not change any row")
 	}
 }
 
