@@ -89,6 +89,17 @@ role. This is a render boundary, not a live topology switch: the retained
 single-voter workload identity cannot authorize three claims. No public
 listener, BOM selection, automatic initialization or proven HA is implied.
 
+`internal/server/vault_native.go` is a separate, optional TLS 1.3 listener,
+not a route under the app, MCP, management or CSI handlers. The edge client
+certificate must have exactly one installation URI SAN and match the recorded
+SHA-256 leaf fingerprint. AppRole login and KV data reads are dispatched to
+typed project operations. The raw request never becomes an upstream URL.
+The separate edge Deployment has neither a private backend nor store or
+provisioner credentials. `Store.VaultNativeReady` compares recorded UIDs,
+rollout, exact portal-only HAProxy config and Cilium egress to live resources.
+A changed service or missing lifecycle witness fails closed. This does not
+replace the grant, session, custody, continuity or quota checks in the project.
+
 `internal/platformlife/vault.go` checks the optional BOM identity and wave,
 and maps a non-secret `RenderVault` to Argo chart values and the private client
 endpoint. `Spec.Vault` selects a component only when explicitly enabled and
