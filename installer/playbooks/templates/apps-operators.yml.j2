@@ -14,6 +14,15 @@ spec:
       valuesObject:
         # A new operator then restarts no database. A string: a boolean in this ConfigMap is refused.
         config: {data: {ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES: "true"}}
+{% if pc is defined and pc.mgmt.ha | default('off') | string | lower in ['database', 'on', 'true'] %}
+        replicaCount: 2
+        affinity:
+          podAntiAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              - topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: {app.kubernetes.io/name: cloudnative-pg, app.kubernetes.io/instance: cnpg}
+{% endif %}
   destination:
     server: https://kubernetes.default.svc
     namespace: cnpg-system

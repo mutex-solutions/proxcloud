@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""Stage 40 unit/render checks. No cluster. Helm tests need the locally cached pinned archives."""
+from copy import deepcopy
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import unittest
+from unittest.mock import patch
+
+from ansible.parsing.dataloader import DataLoader
+from ansible.plugins.loader import init_plugin_loader
+from ansible.template import Templar
+import yaml
+
+
+BOOKS = Path(__file__).resolve().parents[1] / "playbooks"
+ROOT = BOOKS.parents[1]
+CHART = ROOT / "deploy/charts/proxcloud"
+PLAY = yaml.safe_load((BOOKS / "40-mgmt-platform.yml").read_text())[0]
+SPEC = importlib.util.spec_from_file_location("check", BOOKS / "tasks/stage40-check.py")
+check = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(check)
+
+
+def helm(release, chart, values):
+    out = subprocess.check_output(["helm", "template", release, str(chart), "-f", "-"],
+                                  input=yaml.safe_dump(values), text=True, timeout=60)
+    return [d for d in yaml.safe_load_all(out) if d]
+
+
+class Templates(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        init_plugin_loader([])
+
+    def templar(self, mode, **kwargs):
+        loader = DataLoader()
+        loader.set_basedir(str(BOOKS))
+        pc = yaml.safe_load((BOOKS / "group_vars/all/defaults.yml").read_text())["pc_defaults"]
+        pc["mode"] = "split"
+        pc["services"]["network"]["nodes"] = ["192.0.2.20"]
+        pc["mgmt"].update(ha=mode, gateway_vip="192.0.2.90")
+        pc["images"]["build"] = False
+        variables = {**PLAY["vars"], "pc": pc, "pc_repo_root": str(ROOT), "pc_domain": "example.test",
+                     "pc_chart_repo": "example.test/charts", "pc_chart_version": "0.20.0-rc.1", "pc_image_tag": "v0.20.0-rc.1",
+                     "pc_image_prefix": "example.test/proxcloud", "pc_url_app": "https://app.example.test",
+                     "pc_url_api": "https://api.example.test", "pc_url_admin": "https://admin.example.test",
+                     "pc_url_id": "https://id.example.test", "pc_first_mgmt_ip": "192.0.2.10", "pc_gateway_node": "node-a",
+                     "pc_ver": {"keycloak": "26.8.4", "cnpg_chart": "0.29.2", "cert_manager_chart": "v1.21.4",
+                                "proxcloud": "v0.20.0-rc.1"}, **kwargs}
+        return Templar(loader=loader, variables=variables)
+
+    def app(self, mode, **kwargs):
+        app = yaml.safe_load(self.templar(mode, **kwargs).template(PLAY["vars"]["app_proxcloud"]))
+        source = app["spec"]["source"]["helm"]
+        self.assertEqual(set(source), {"releaseName", "valuesObject"})  # compatible with the old broker gate
+        return source["valuesObject"]
+
+    def test_modes_and_gateway(self):
+        old = self.app(False)
+        self.assertEqual(old, self.app("off"))
+        self.assertNotIn("haPreview", old)
+        self.assertNotIn("replicas", old["api"])
+        self.assertNotIn("synchronous", old["cnpg"])
+        expand = self.app("database", pc_stage40_expand=True)
+        self.assertNotIn("parameters", expand["cnpg"])
+        self.assertNotIn("synchronous", expand["cnpg"])
+        db, full = self.app("database"), self.app("on")
+        self.assertEqual(full, self.app(True))
+        self.assertEqual(db["cnpg"], full["cnpg"])
+        self.assertEqual(db["cnpg"]["parameters"], {"max_connections": "300"})
+        self.assertNotIn("env", full["cnpg"])
+        self.assertTrue(full["cnpg"]["synchronous"]["failoverQuorum"])
+        for values in (db, expand, full):
+            self.assertEqual(values["cnpg"]["instances"], 3)
+            for name in ("api", "admin", "ui", "keycloakx"):
+                self.assertEqual(values[name]["replicas"], 3 if values is full else 1)
+        self.assertEqual(old["api"]["affinity"], db["api"]["affinity"])
+        self.assertNotIn("nodeAffinity", full["api"]["affinity"])
+        for values, url, san in ((db, "10", "90"), (full, "90", "10")):
+            gateway = values["api"]["csiGateway"]
+            self.assertEqual(gateway["url"], f"https://192.0.2.{url}:8443")
+            self.assertEqual(gateway["extraHosts"], [f"192.0.2.{san}"])
+            self.assertEqual(gateway["allowedCIDRs"], ["192.0.2.20/32"])
+
+    def test_operator_chart_matches_installer_budget(self):
+        def applications(mode):
+            return list(yaml.safe_load_all(self.templar(mode).template(PLAY["vars"]["apps_operators"])))
+
+        off, cert = applications("off")
+        operator, same = applications("database")
+        self.assertEqual(same, cert)
+        self.assertEqual(operator, applications(True)[0])
+        self.assertNotIn("replicaCount", off["spec"]["source"]["helm"]["valuesObject"])
+        values = operator["spec"]["source"]["helm"]["valuesObject"]
+        self.assertEqual(set(values), {"config", "replicaCount", "affinity"})
+        self.assertEqual(values["config"]["data"]["ENABLE_INSTANCE_MANAGER_INPLACE_UPDATES"], "true")
+        resources = helm("cnpg", CHART / "charts/cloudnative-pg-0.29.2.tgz", values)
+        deploy, = (d for d in resources if d["kind"] == "Deployment")
+        tasks = yaml.safe_load((BOOKS / "tasks/stage40-operator.yml").read_text())
+        budget = yaml.safe_load(tasks[0]["vars"]["manifest"])
+        self.assertEqual(budget["metadata"]["namespace"], operator["spec"]["destination"]["namespace"])
+        self.assertEqual(budget["metadata"]["name"], deploy["metadata"]["name"])
+        self.assertEqual(budget["spec"], {"selector": deploy["spec"]["selector"], "minAvailable": 1})
+        pods = [{"metadata": {"labels": deploy["spec"]["template"]["metadata"]["labels"]}, "spec": {"nodeName": node},
+                 "status": {"conditions": [{"type": "Ready", "status": "True"}]}} for node in ("a", "b")]
+        deploy["metadata"]["generation"] = budget["metadata"]["generation"] = 1
+        deploy["status"] = dict(observedGeneration=1, readyReplicas=2, updatedReplicas=2, availableReplicas=2)
+        budget["status"] = dict(observedGeneration=1, currentHealthy=2, expectedPods=2)
+        with patch.object(check, "kubectl", side_effect=[deploy, {"items": pods}, budget]):
+            check.operator()
+        pods[1]["spec"]["nodeName"] = "a"
+        with patch.object(check, "kubectl", side_effect=[deploy, {"items": pods}, budget]), self.assertRaises(check.NotReady):
+            check.operator()
+
+    def test_installer_values_render_with_pinned_chart(self):
+        for mode, count in (("database", 1), ("on", 3)):
+            docs = helm("proxcloud", CHART, self.app(mode))
+            db, = (d["spec"] for d in docs if d["kind"] == "Cluster")
+            self.assertEqual(db["instances"], 3)
+            self.assertNotIn("env", db)
+            self.assertTrue(db["postgresql"]["synchronous"]["failoverQuorum"])
+            workloads = [d["spec"] for d in docs if d["kind"] in ("Deployment", "StatefulSet")]
+            self.assertEqual([w["replicas"] for w in workloads], [count] * 4)
+            self.assertEqual(len([d for d in docs if d["kind"] == "PodDisruptionBudget"]), 4 if count == 3 else 0)
+
+    def test_order_and_version_floor(self):
+        tasks = PLAY["tasks"]
+        names = [t["name"] for t in tasks]
+        before, again, after = [i for i, task in enumerate(tasks) if "ansible.builtin.script" in task]
+        self.assertLess(before, names.index("Install ArgoCD through the k3s helm controller"))
+        self.assertEqual(again + 1, names.index("Apply the ProxCloud Application"))
+        self.assertGreater(after, names.index("Wait for the consoles and Keycloak"))
+        self.assertEqual(tasks[-1]["ansible.builtin.include_tasks"], "tasks/mgmt-ha-vips.yml")
+        templar = self.templar(True)
+        version = next(task for task in tasks if task["name"].startswith("Require a published chart"))
+        expression = version["ansible.builtin.assert"]["that"][1]
+        self.assertIs(templar.template("{{ " + expression + " }}"), True)
+        self.assertIs(self.templar(True, pc_ver={"proxcloud": "v0.19.1"}).template("{{ " + expression + " }}"), False)
+        self.assertIs(self.templar("off").template("{{ " + tasks[before]["when"] + " }}"), False)
+        consoles = tasks[names.index("Wait for the consoles and Keycloak")]["ansible.builtin.shell"]
+        self.assertTrue(templar.template(consoles).startswith("set -eu\nk3s kubectl"))
+
+    def test_rollback_paths(self):
+        transition = yaml.safe_load((BOOKS / "tasks/stage40-transition.yml").read_text())
+        guard = transition[0]
+        for old, mode, allowed in (("off", "on", False), ("off", "database", True), ("database", True, True),
+                                   ("on", False, False), ("on", "database", True), ("database", "off", True)):
+            app = yaml.safe_load(self.templar(old).template(PLAY["vars"]["app_proxcloud"]))
+            app["metadata"].update(uid="app-uid", generation=3)
+            t = self.templar(mode, pc_migration_app={"stdout": json.dumps(app)}, **guard["vars"])
+            with self.subTest(old=old, mode=mode):
+                checks = guard["ansible.builtin.assert"]["that"]
+                self.assertEqual(all(t.template("{{ " + c + " }}") for c in checks), allowed)
+        vip_check = next(task for task in transition if "loop" in task)
+        self.assertEqual([item["name"] for item in vip_check["loop"]], ["proxcloud-ha-ingress", "proxcloud-ha-csi-gateway"])
+        self.assertIn("get", vip_check["ansible.builtin.command"]["argv"])
+        rollback = transition[-1]["block"]
+        patch_task, = [task for task in rollback if "ansible.builtin.command" in task and "argv" in task["ansible.builtin.command"]]
+        changes = t.template(patch_task["ansible.builtin.command"]["argv"][-1])
+        changes = json.loads(changes.removeprefix("--patch="))
+        self.assertEqual([op["value"] for op in changes if op["op"] == "test"], ["app-uid", 3, "database"])
+        self.assertEqual([op["path"] for op in changes if op["op"] == "remove"], ["/spec/source/helm/valuesObject/cnpg/synchronous"])
+        self.assertEqual(changes[-1]["value"], "releasing")
+        final = yaml.safe_load(t.template(PLAY["vars"]["app_proxcloud"]))
+        self.assertEqual(final["metadata"]["annotations"]["proxcloud.io/database-stage"], "off")
+        db = final["spec"]["source"]["helm"]["valuesObject"]["cnpg"]
+        self.assertEqual(db["instances"], 1)
+        self.assertEqual(db["parameters"], {"max_connections": "300"})
+        self.assertNotIn("synchronous", db)
+
+
+def snapshot():
+    names = [f"proxcloud-pg-{i}" for i in (1, 2, 3)]
+    owner = dict(apiVersion=check.CNPG, kind="Cluster", name=check.DB, uid="cluster", controller=True)
+    ready = {"type": "Ready", "status": "True"}
+    cluster = dict(metadata=dict(namespace="test", name=check.DB, uid="cluster", generation=5),
+                   spec=dict(instances=3, primaryUpdateMethod="switchover", postgresql=dict(parameters={"max_connections": "300"},
+                             synchronous=dict(method="any", number=1, dataDurability="required", failoverQuorum=True))),
+                   status=dict(currentPrimary=names[0], targetPrimary=names[0], currentPrimaryTimestamp="2026-12-30T01:00:00Z",
+                               instances=3, readyInstances=3, conditions=[dict(ready, observedGeneration=5)], instancesStatus={"healthy": names}))
+    pods = [dict(metadata=dict(name=n, namespace="test", uid=n, ownerReferences=[owner]), spec=dict(nodeName=f"node-{i}"),
+                 status=dict(conditions=[ready], podIP=f"192.0.2.{i}")) for i, n in enumerate(names, 1)]
+    senders = [dict(name=n, ip=f"192.0.2.{i}", state="streaming", sync="quorum") for i, n in enumerate(names[1:], 2)]
+    primary = {"limit": "300", "commit": "on", "sync": 'ANY 1 ("proxcloud-pg-2", "proxcloud-pg-3")',
+               "recovery": False, "senders": senders}
+    standby = dict(primary, recovery=True, sync="", senders=None)
+    quorum = dict(kind="FailoverQuorum", apiVersion=check.CNPG,
+                  metadata=dict(name=check.DB, namespace="test", uid="quorum", ownerReferences=[owner]),
+                  status=dict(primary=names[0], standbyNames=names[1:], standbyNumber=1, method="any"))
+    return [cluster, {"items": pods}, standby, deepcopy(standby), primary, quorum, deepcopy(cluster), {"items": deepcopy(pods)}]
+
+
+class Evidence(unittest.TestCase):
+    def test_live_reads(self):
+        with patch.object(check.subprocess, "run", side_effect=[subprocess.CompletedProcess([], 0, json.dumps(x)) for x in snapshot()]) as run:
+            check.database("test")
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual([args[5] for args in commands if args[4] == "exec"], ["proxcloud-pg-2", "proxcloud-pg-3", "proxcloud-pg-1"])
+        self.assertIn("pg_stat_replication", commands[4][-1])
+        self.assertIn("failoverquorums.postgresql.cnpg.io", commands[5])
+        self.assertTrue(all(args[:4] == ["k3s", "kubectl", "-n", "test"] for args in commands))
+
+    def test_streaming_phase_is_not_ready(self):
+        rows = snapshot()
+        rows[4].update(limit="100", sync="")
+        for replica in rows[4]["senders"]:
+            replica["sync"] = "async"
+        with patch.object(check, "kubectl", side_effect=rows), self.assertRaises(check.NotReady):
+            check.database("test")
+        del rows[5]
+        with patch.object(check, "kubectl", side_effect=rows):
+            check.database("test", "streaming")
+        with patch.object(check, "kubectl", side_effect=rows), self.assertRaises(check.NotReady):
+            check.database("test", "released")
+        rows[4]["limit"] = "300"
+        for i in (0, 5):
+            del rows[i]["spec"]["postgresql"]["synchronous"]
+        with patch.object(check, "kubectl", side_effect=rows):
+            check.database("test", "released")
+        rows[4]["sync"] = "ANY 1 (*)"
+        with patch.object(check, "kubectl", side_effect=rows), self.assertRaises(check.NotReady):
+            check.database("test", "released")
+
+    def test_reject_incomplete_or_changing_evidence(self):
+        for path, value in (
+            ((0, "status", "readyInstances"), 2), ((0, "status", "conditions", 0, "observedGeneration"), 4),
+            ((0, "spec", "postgresql", "synchronous", "dataDurability"), "preferred"),
+            ((0, "spec", "postgresql", "synchronous", "failoverQuorum"), False),
+            ((1, "items", 1, "spec", "nodeName"), "node-1"), ((1, "items", 0, "metadata", "deletionTimestamp"), "now"),
+            ((1, "items", 0, "metadata", "ownerReferences", 0, "uid"), "other"),
+            ((2, "limit"), "100"), ((3, "recovery"), False), ((4, "commit"), "off"), ((4, "sync"), "ANY 1 (*)"),
+            ((4, "senders", 0, "ip"), "192.0.2.4"), ((4, "senders", 1, "state"), "catchup"),
+            ((4, "senders", 1, "sync"), "async"), ((5, "status", "standbyNames"), []), ((5, "status", "standbyNumber"), 0),
+            ((5, "status", "primary"), "proxcloud-pg-3"), ((5, "metadata", "namespace"), "other"),
+            ((6, "status", "currentPrimaryTimestamp"), "changed"), ((7, "items", 1, "metadata", "uid"), "replaced"),
+        ):
+            rows = snapshot()
+            obj = rows
+            for key in path[:-1]:
+                obj = obj[key]
+            obj[path[-1]] = value
+            with self.subTest(path=path), patch.object(check, "kubectl", side_effect=rows), self.assertRaises(check.NotReady):
+                check.database("test")
+        with patch.object(check, "kubectl", side_effect=snapshot()), patch.object(check.time, "monotonic", side_effect=[0, 61]), self.assertRaises(check.NotReady):
+            check.database("test")
+
+
+if __name__ == "__main__":
+    unittest.main()

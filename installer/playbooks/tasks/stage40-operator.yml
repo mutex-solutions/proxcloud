@@ -1,0 +1,26 @@
+# The pinned CloudNativePG chart (0.29.2) does not supply an operator budget.
+- name: Keep one CNPG operator available during a voluntary disruption
+  ansible.builtin.include_tasks: kube-apply.yml
+  vars:
+    apply_name: CNPG operator budget
+    manifest: |
+      apiVersion: policy/v1
+      kind: PodDisruptionBudget
+      metadata:
+        name: cnpg-cloudnative-pg
+        namespace: cnpg-system
+        labels: {app.kubernetes.io/managed-by: proxcloud-installer}
+      spec:
+        minAvailable: 1
+        selector:
+          matchLabels: {app.kubernetes.io/name: cloudnative-pg, app.kubernetes.io/instance: cnpg}
+
+- name: Wait for two ready CNPG controllers on different nodes and a matching budget
+  ansible.builtin.script:
+    cmd: "tasks/stage40-check.py operator cnpg-system"
+    executable: python3
+  changed_when: false
+  register: pc_stage40_operator
+  retries: 60
+  delay: 15
+  until: pc_stage40_operator is succeeded

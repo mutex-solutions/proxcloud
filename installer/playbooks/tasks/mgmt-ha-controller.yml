@@ -1,0 +1,66 @@
+# Called by stage 40 on the selected management server, before applying the VIP Services.
+- name: Verify and install the management VIP controller
+  when: pc.mgmt.ha | string | lower in ['on', 'true']
+  vars:
+    pc_mgmt_ha_controller_manifest: "{{ lookup('ansible.builtin.template', 'templates/mgmt-ha-controller.yml.j2') }}"
+  block:
+    - name: Require the management kube-vip image tested in G0
+      ansible.builtin.assert:
+        that:
+          - >-
+            pc_ver.mgmt_kube_vip_image | default('') ==
+            'ghcr.io/kube-vip/kube-vip:v1.3.3@sha256:6ffacb684a7931640c402e41c027e3a45ec687df648eb3ade28943893248312f'
+        fail_msg: Management HA requires the digest-pinned kube-vip image tested in G0.
+        quiet: true
+
+    - name: Check the management VIP controller's exclusive use of its names and load balancer class
+      ansible.builtin.command:
+        argv: [python3, '-', "{{ ns }}"]
+        stdin: "{{ lookup('ansible.builtin.template', 'templates/mgmt-ha-controller-check.py.j2') }}"
+      changed_when: false
+      check_mode: false
+
+    - name: Check whether the management VIP controller needs an update
+      when: not ansible_check_mode
+      ansible.builtin.command:
+        argv: [k3s, kubectl, --request-timeout=30s, diff, --server-side, --field-manager=proxcloud-mgmt-ha-vip, -f, '-']
+        stdin: "{{ pc_mgmt_ha_controller_manifest }}"
+      register: pc_mgmt_ha_controller_diff
+      changed_when: false
+      failed_when: pc_mgmt_ha_controller_diff.rc not in [0, 1]
+
+    - name: Apply the management VIP controller without forcing field conflicts
+      when: not ansible_check_mode
+        and pc_mgmt_ha_controller_diff.rc == 1
+      ansible.builtin.command:
+        argv: [k3s, kubectl, --request-timeout=30s, apply, --server-side, --field-manager=proxcloud-mgmt-ha-vip, -f, '-']
+        stdin: "{{ pc_mgmt_ha_controller_manifest }}"
+
+    - name: Wait for the management VIP controller before applying its Services
+      when: not ansible_check_mode
+      ansible.builtin.command:
+        argv: [k3s, kubectl, --namespace=kube-system, rollout, status, daemonset/proxcloud-mgmt-ha-vip, --timeout=180s]
+      changed_when: false
+
+    - name: Read the rolled out management VIP controller
+      when: not ansible_check_mode
+      ansible.builtin.command:
+        argv: [k3s, kubectl, --request-timeout=10s, --namespace=kube-system, get, daemonset, proxcloud-mgmt-ha-vip, -o, json]
+      register: pc_mgmt_ha_controller_ready
+      changed_when: false
+
+    - name: Require current and available controller pods on all three control-plane nodes
+      when: not ansible_check_mode
+      vars:
+        controller: "{{ pc_mgmt_ha_controller_ready.stdout | from_json }}"
+        status: "{{ controller.status | default({}) }}"
+      ansible.builtin.assert:
+        that:
+          - status.observedGeneration | default(0) == controller.metadata.generation
+          - status.desiredNumberScheduled | default(0) == 3
+          - status.currentNumberScheduled | default(0) == 3
+          - status.updatedNumberScheduled | default(0) == 3
+          - status.numberAvailable | default(0) == 3
+          - status.numberMisscheduled | default(-1) == 0
+        fail_msg: The management VIP controller is not current and available on all three control-plane nodes; leave the VIP Services untouched.
+        quiet: true

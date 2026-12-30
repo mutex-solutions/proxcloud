@@ -184,12 +184,12 @@ class Preflight(unittest.TestCase):
     def test_off_warns_and_on_refuses(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
-            for mode in ('off', 'on'):
+            for mode in ('off', 'database', 'on'):
                 result = ansible(d, {}, [{'hosts': 'localhost', 'gather_facts': False, 'tasks': [
                     {'ansible.builtin.include_tasks': str(PLAYBOOKS / 'tasks/mgmt-ha-check.yml')}
                 ]}], pc={'mgmt': {'ha': mode}}, problem='clock bound not met')
                 self.assertEqual(result.returncode, 0 if mode == 'off' else 2, result.stdout + result.stderr)
-                self.assertIn('WARNING:' if mode == 'off' else 'not available yet', result.stdout)
+                self.assertIn('WARNING:' if mode == 'off' else 'Management HA preflight:', result.stdout)
 
 
 class Selection(unittest.TestCase):

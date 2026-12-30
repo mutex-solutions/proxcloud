@@ -12,6 +12,12 @@ $(VENV)/bin/ansible-playbook: requirements.txt
 	touch $@
 deps: $(VENV)/bin/ansible-playbook
 
+.PHONY: test-ha
+# Local-only: render the pinned chart and exercise the installer with synthetic inputs.
+test-ha: deps
+	cd ../deploy/charts/proxcloud/charts && sha256sum -c ../charts.sha256
+	ANSIBLE_CONFIG=$(CURDIR)/ansible.cfg HA_T3_HELM_CONTRACT=1 $(VENV)/bin/python -B -m unittest discover -s tests -p 'test_*ha*.py'
+
 preflight: deps       ; $(PLAYBOOK) playbooks/00-preflight.yml $(ARGS)
 install: deps         ; $(PLAYBOOK) playbooks/site.yml $(ARGS)
 # Re-run the fio class suggestion (also part of add-node); never changes a live class.

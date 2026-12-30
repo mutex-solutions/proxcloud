@@ -1,3 +1,6 @@
+{% set mode = pc.mgmt.ha | default('off') | string | lower %}
+{% set full = mode in ['on', 'true'] %}
+{% set keep_limit = pc_stage40_keep_limit | default(false) %}
 {% macro ingress(host) %}
 { enabled: true, className: traefik, host: {{ host }}{% if pc.ingress.tls == 'acme' %}, annotations: {cert-manager.io/cluster-issuer: letsencrypt}, tls: [{hosts: [{{ host }}], secretName: {{ host | replace('.', '-') }}-tls}]{% elif pc.ingress.tls != 'none' %}, tls: [{hosts: [{{ host }}], secretName: {{ pc.ingress.tls }}}]{% endif %} }
 {% endmacro %}
@@ -6,6 +9,10 @@ kind: Application
 metadata:
   name: proxcloud
   namespace: argocd
+{% if full or mode == 'database' or keep_limit %}
+  annotations:
+    proxcloud.io/database-stage: {{ ('on' if full else 'expanding' if pc_stage40_expand | default(false) else 'database' if mode == 'database' else 'off') | to_json }}
+{% endif %}
 spec:
   project: default
   source:
@@ -16,10 +23,20 @@ spec:
       releaseName: proxcloud
       valuesObject:
         fullnameOverride: proxcloud
+{% if full %}
+        haPreview: true
+{% endif %}
 {% if pc.images.pull_secret %}
         imagePullSecrets: [{name: proxcloud-pull}]
 {% endif %}
         api:
+{% if full %}
+{% for key, value in pc_stage40_profile.api.items() %}
+          {{ key }}: {{ value | to_json }}
+{% endfor %}
+{% elif mode == 'database' %}
+          replicas: 1
+{% endif %}
           image: {repository: {{ pc_image_prefix }}-api, tag: {{ pc_image_tag | to_json }}}
           existingSecret: proxcloud-secrets
           # Writable primary + encryption key; optional db-read-url is for history/metrics ONLY.
@@ -43,20 +60,42 @@ spec:
           # services nodes may reach it (docs/managed-k8s.md).
           csiGateway:
             enabled: true
+{% if full %}
+            url: https://{{ pc.mgmt.gateway_vip }}:8443
+            extraHosts: {{ [pc_first_mgmt_ip] | to_json }}
+{% else %}
             url: https://{{ pc_first_mgmt_ip }}:8443
+{% if mode == 'database' and pc.mgmt.gateway_vip | default('') %}
+            extraHosts: {{ [pc.mgmt.gateway_vip] | to_json }}
+{% endif %}
+{% endif %}
             allowedCIDRs: {{ pc.services.network.nodes | pc_ip_cidrs | to_json }}
-{% if pc_gateway_node is defined %}
+{% if not full and pc_gateway_node is defined %}
           # The gateway Service answers only on a node with an API pod, and its URL names this one.
           # ponytail: the API follows the first mgmt node; a mgmt VIP for the URL would let it move.
           affinity: {nodeAffinity: {requiredDuringSchedulingIgnoredDuringExecution: {nodeSelectorTerms: [{matchExpressions: [{key: kubernetes.io/hostname, operator: In, values: [{{ pc_gateway_node | to_json }}]}]}]}}}
 {% endif %}
 {% endif %}
         ui:
+{% if full %}
+{% for key, value in pc_stage40_profile.ui.items() %}
+          {{ key }}: {{ value | to_json }}
+{% endfor %}
+{% elif mode == 'database' %}
+          replicas: 1
+{% endif %}
           image: {repository: {{ pc_image_prefix }}-web, tag: {{ pc_image_tag | to_json }}}
           ingress: {{ ingress('app.' ~ pc_domain) | trim }}
           # Plain HTTP is no secure context: the console signs in without PKCE there, and refuses to otherwise.
           allowInsecureAuth: {{ (pc.ingress.tls == 'none') | to_json }}
         admin:
+{% if full %}
+{% for key, value in pc_stage40_profile.admin.items() %}
+          {{ key }}: {{ value | to_json }}
+{% endfor %}
+{% elif mode == 'database' %}
+          replicas: 1
+{% endif %}
           image: {repository: {{ pc_image_prefix }}-admin, tag: {{ pc_image_tag | to_json }}}
           ingress: {{ ingress('admin.' ~ pc_domain) | trim }}
           allowInsecureAuth: {{ (pc.ingress.tls == 'none') | to_json }}
@@ -90,11 +129,33 @@ spec:
           retainedSpec: {{ (pc_legacy_brokers | selectattr('metadata.name', 'equalto', pc.jobs_migration.legacy_cluster_name) | first).spec | to_json }}
 {% endif %}
         cnpg:
+{% if full or mode == 'database' %}
+          instances: {{ pc_stage40_profile.cnpg.instances }}
+          affinity: {{ pc_stage40_profile.cnpg.affinity | to_json }}
+{% if full or not pc_stage40_expand | default(false) %}
+          synchronous: {{ pc_stage40_profile.cnpg.synchronous | to_json }}
+          parameters: {{ pc_stage40_profile.cnpg.parameters | to_json }}
+          primaryUpdateMethod: {{ pc_stage40_profile.cnpg.primaryUpdateMethod }}
+{% elif keep_limit %}
+          parameters: {max_connections: "300"}
+{% endif %}
+{% else %}
           instances: {{ pc.database.instances }}
+{% if keep_limit %}
+          parameters: {max_connections: "300"}
+{% endif %}
+{% endif %}
           statusReadReplica: {{ pc.database.status_read_replica | to_json }}
           existingSecret: proxcloud-db-owner
           keycloak: {enabled: true, existingSecret: proxcloud-keycloak-db}
         keycloakx:
+{% if full %}
+{% for key, value in pc_stage40_profile.keycloakx.items() %}
+          {{ key }}: {{ value | to_json }}
+{% endfor %}
+{% elif mode == 'database' %}
+          replicas: 1
+{% endif %}
           enabled: true
           fullnameOverride: proxcloud-keycloak
           image: {tag: {{ pc_ver.keycloak | to_json }}}

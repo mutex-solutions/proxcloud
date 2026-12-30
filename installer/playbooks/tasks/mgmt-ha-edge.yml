@@ -1,0 +1,75 @@
+# Included on ONE elected management server, after the serial k3s join play has finished.
+- name: Spread the bundled ingress and DNS over three management servers
+  when:
+    - not ansible_check_mode
+    - pc.mgmt.ha | default('off') | string | lower in ['database', 'on', 'true']
+  vars:
+    pc_edge_values: "{{ lookup('ansible.builtin.template', 'mgmt-ha-edge-traefik.yml.j2') }}"
+    pc_edge_site_config: "{{ (pc_edge_config.stdout | from_json).spec if pc_edge_config.stdout else {} }}"
+    pc_edge_site_values: "{{ pc_edge_site_config.valuesContent | default('{}', true) | from_yaml }}"
+    pc_edge_program: "{{ lookup('ansible.builtin.template', 'mgmt-ha-edge.py.j2') }}"
+  block:
+    - name: Require exactly three management hosts before changing the edge
+      ansible.builtin.assert:
+        that: groups['mgmt'] | length == 3
+        quiet: true
+
+    - name: Identify the inventory addresses expected on the etcd members
+      ansible.builtin.set_fact:
+        pc_edge_inventory: >-
+          {%- set members = {} -%}
+          {%- for host in groups['mgmt'] -%}
+          {%- set _ = members.update({host: hostvars[host].ansible_host | default(host)}) -%}
+          {%- endfor -%}
+          {{ members }}
+
+    - name: Read the bundled Traefik overrides without exposing site values
+      ansible.builtin.command: >-
+        k3s kubectl --request-timeout=10s -n kube-system get helmchartconfig.helm.cattle.io traefik
+        --ignore-not-found -o json
+      register: pc_edge_config
+      changed_when: false
+      no_log: true
+
+    # HelmChartConfig is a singleton, often reconciled from a site manifest. Never adopt or replace it.
+    # Extra scalar/map settings and list entries are fine. Incompatible settings need the site's source changed.
+    - name: Check compatibility of an existing Traefik chart configuration
+      when: pc_edge_config.stdout | length > 0
+      ansible.builtin.command:
+        argv: [python3, -c, "{{ pc_edge_program }}", compatible]
+        stdin: "{{ {'site': pc_edge_site_values, 'required': pc_edge_values | from_yaml} | to_json }}"
+      register: pc_edge_compatible
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Leave incompatible or externally overridden chart values untouched
+      when: pc_edge_config.stdout | length > 0
+      ansible.builtin.assert:
+        that:
+          - pc_edge_compatible.rc == 0
+          - not pc_edge_site_config.valuesSecrets | default([])
+        fail_msg: >-
+          Existing kube-system/traefik HelmChartConfig cannot be verified as HA-compatible. Nothing was changed.
+          Merge templates/mgmt-ha-edge-traefik.yml.j2 into its source and resolve any valuesSecrets overrides before rerunning.
+        quiet: true
+
+    - name: Plan both rollouts and submit only missing changes once
+      ansible.builtin.command:
+        argv: [python3, -c, "{{ pc_edge_program }}", reconcile]
+        stdin: >-
+          {{ {'values': pc_edge_values, 'config_exists': pc_edge_config.stdout | length > 0,
+              'inventory': pc_edge_inventory} | to_json }}
+      register: pc_edge_result
+      changed_when: "'changed' in pc_edge_result.stdout_lines"
+
+    # Helm reconciliation is asynchronous. rollout status alone could succeed on the OLD one-pod deployment.
+    - name: Wait for both updated deployments and three ready nodes apiece
+      ansible.builtin.command:
+        argv: [python3, -c, "{{ pc_edge_program }}", ready]
+        stdin: "{{ pc_edge_values | from_yaml | to_json }}"
+      register: pc_edge_ready
+      changed_when: false
+      retries: 60
+      delay: 5
+      until: pc_edge_ready.rc == 0

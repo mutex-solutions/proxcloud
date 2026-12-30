@@ -1,0 +1,129 @@
+{# The caller supplies validated inventory and live Services. Never guess selectors or target ports. #}
+{% macro service_problem(source, role, name, target_namespace) -%}
+{% if source is not mapping or source.get('apiVersion') != 'v1' or source.get('kind') != 'Service'
+      or source.get('metadata') is not mapping or source.get('spec') is not mapping
+      or not source.metadata.get('name') or not target_namespace -%}
+{{ role }} source must be an existing rendered v1 Service with a known namespace
+{%- elif source.metadata.name == name -%}
+{{ role }} VIP must not reuse the existing Service name
+{%- elif source.spec.get('selector') is not mapping or not source.spec.selector -%}
+{{ role }} source needs its actual pod selector
+{%- elif source.spec.get('ports') is not sequence or source.spec.ports is string or source.spec.ports is mapping -%}
+{{ role }} source needs its rendered Service ports
+{%- elif 'loadBalancerSourceRanges' in source.spec -%}
+{% set ranges = source.spec.loadBalancerSourceRanges -%}
+{# YAML lists compare equal to their list conversion; strings, mappings, tuples and null do not. #}
+{% if ranges is not sequence or ranges is string or ranges is mapping or ranges != (ranges | list) -%}
+{{ role }} source loadBalancerSourceRanges must be a list
+{%- endif -%}
+{%- endif -%}
+{%- endmacro %}
+{% macro selector_problem(source, role) -%}
+{% for key, value in source.spec.selector.items() if key is not string or not key or value is not string -%}
+{% if loop.first -%}
+{{ role }} source needs a string-to-string pod selector
+{%- endif -%}
+{% endfor -%}
+{%- endmacro %}
+{% macro target_port_problem(port) -%}
+{# Jinja's integer test excludes bool. Named targets follow the Kubernetes port-name shape. #}
+{% set letters = 'abcdefghijklmnopqrstuvwxyz' -%}
+{% if not (port is integer and 1 <= port <= 65535)
+      and not (port is string and 1 <= port | length <= 15
+               and not (port | reject('in', letters ~ '0123456789-') | list)
+               and port | select('in', letters) | list
+               and port[0] != '-' and port[-1] != '-' and '--' not in port) -%}
+invalid target port
+{%- endif -%}
+{%- endmacro %}
+{% macro service(name, namespace, vip, source, ports) -%}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ name | tojson }}
+  namespace: {{ namespace | tojson }}
+  labels: {app.kubernetes.io/managed-by: proxcloud-installer}
+  annotations:
+    kube-vip.io/loadbalancerIPs: {{ vip | tojson }}
+spec:
+  type: LoadBalancer
+  loadBalancerClass: kube-vip.io/kube-vip-class
+  externalTrafficPolicy: Local
+  allocateLoadBalancerNodePorts: false
+  externalIPs: [{{ vip | tojson }}]
+  selector: {{ source.spec.selector | tojson }}
+{% if 'loadBalancerSourceRanges' in source.spec %}
+  loadBalancerSourceRanges: {{ source.spec.loadBalancerSourceRanges | tojson }}
+{% endif %}
+  ports:
+{% for port, old in ports %}
+    - name: {{ (old.get('name') or ('tcp-' ~ port)) | tojson }}
+      port: {{ port }}
+      protocol: TCP
+      targetPort: {{ old.targetPort | tojson }}
+{% endfor %}
+{%- endmacro %}
+{% set mode = mgmt.get('ha', 'off') %}
+{% if mode is string %}{% set mode = mode | lower %}{% endif %}
+{% set check = namespace(problem='', ingress_ports=[]) %}
+{% if mode is sameas true or mode in ['on', 'true'] %}
+{% if inventory_problem is defined %}
+{% set check.problem = inventory_problem %}
+{% elif ha_inventory_problem is not defined or ha_inventory_problem is not callable %}
+{% set check.problem = 'on requires the management HA inventory validator' %}
+{% else %}
+{% set check.problem = ha_inventory_problem(mgmt) %}
+{% endif %}
+{% if check.problem == '' and install_mode not in ['allinone', 'split'] %}
+{% set check.problem = 'install_mode must be allinone or split' %}
+{% endif %}
+{% if check.problem == '' %}
+{% set ingress_namespace = ingress_source.get('metadata', {}).get('namespace')
+   if ingress_source is mapping and ingress_source.get('metadata') is mapping else none %}
+{% set check.problem = service_problem(ingress_source, 'ingress', 'proxcloud-ha-ingress', ingress_namespace) | trim %}
+{% if check.problem == '' %}{% set check.problem = selector_problem(ingress_source, 'ingress') | trim %}{% endif %}
+{% endif %}
+{% if check.problem == '' %}
+{% for port in [80, 443] %}
+{% if check.problem == '' %}
+{% set matches = ingress_source.spec.ports | select('mapping') | selectattr('port', 'defined')
+   | selectattr('port', 'equalto', port) | list %}
+{% if matches | length != 1 or matches[0].get('protocol', 'TCP') != 'TCP'
+      or (target_port_problem(matches[0].get('targetPort')) | trim) %}
+{% set check.problem = 'ingress source must supply valid explicit TCP 80/443 target ports' %}
+{% else %}
+{% set _ = check.ingress_ports.append((port, matches[0])) %}
+{% endif %}
+{% endif %}
+{% endfor %}
+{% endif %}
+{% if check.problem == '' and install_mode == 'split' %}
+{% set check.problem = service_problem(gateway_source, 'gateway', 'proxcloud-ha-csi-gateway', portal_namespace) | trim %}
+{% if check.problem == '' %}{% set check.problem = selector_problem(gateway_source, 'gateway') | trim %}{% endif %}
+{% if check.problem == '' and (gateway_source.metadata.name != 'proxcloud-csi-gateway'
+      or gateway_source.metadata.get('namespace', portal_namespace) != portal_namespace) %}
+{% set check.problem = 'gateway source must be the proxcloud-csi-gateway Service in the portal namespace' %}
+{% endif %}
+{% if check.problem == '' %}
+{% set gateway_ports = gateway_source.spec.ports | select('mapping') | selectattr('port', 'defined')
+   | selectattr('port', 'equalto', 8443) | list %}
+{% if gateway_ports | length != 1 or gateway_ports[0].get('protocol', 'TCP') != 'TCP'
+      or gateway_ports[0].get('targetPort') != 'csi-gateway' %}
+{% set check.problem = 'gateway source must expose TCP 8443 targeting csi-gateway' %}
+{% endif %}
+{% endif %}
+{% endif %}
+{% if check.problem == '' %}
+{{ service('proxcloud-ha-ingress', ingress_namespace, mgmt.vip, ingress_source, check.ingress_ports) }}
+{% if install_mode == 'split' %}
+{{ service('proxcloud-ha-csi-gateway', portal_namespace, mgmt.gateway_vip, gateway_source, [(8443, gateway_ports[0])]) }}
+{% endif %}
+{% endif %}
+{% elif mode is not sameas false and mode not in ['off', 'false', 'database'] %}
+{% set check.problem = 'unsupported mgmt.ha for VIP rendering' %}
+{% endif %}
+{# Do not emit the callback's return value or let execution continue into Service rendering. #}
+{% if check.problem != '' %}
+{% if reject is defined %}{% set _ = reject(check.problem) %}{% else %}{{ undef(hint=check.problem) }}{% endif %}
+{% endif %}

@@ -6,6 +6,13 @@
   gather_facts: false
   vars:
     ns: "{{ pc.namespace }}"
+    pc_stage40_mode: "{{ pc.mgmt.ha | default('off') | string | lower }}"
+    pc_stage40_profile: "{{ lookup('ansible.builtin.file', pc_repo_root ~ '/deploy/charts/proxcloud/values-ha.yaml') | from_yaml }}"
+    pc_stage40_old_app: "{{ pc_migration_app.stdout | default('{}', true) | from_json }}"
+    pc_stage40_previous: "{{ pc_stage40_old_app.metadata.annotations['proxcloud.io/database-stage'] | default('') }}"
+    pc_stage40_keep_limit: >-
+      {{ pc_stage40_previous in ['database', 'on', 'releasing', 'off'] or
+         (pc_stage40_previous == 'expanding' and pc_stage40_old_app.spec.source.helm.valuesObject.cnpg.parameters.max_connections | default('') == '300') }}
     secrets_manifest: "{{ lookup('ansible.builtin.template', 'templates/secrets.yml.j2') }}"
     apps_operators: "{{ lookup('ansible.builtin.template', 'templates/apps-operators.yml.j2') }}"
     app_proxcloud: "{{ lookup('ansible.builtin.template', 'templates/app-proxcloud.yml.j2') }}"
@@ -110,6 +117,41 @@
           Ctrl-C now, set update_check: "off" under proxcloud: in the site's group_vars and run again; later, use the operator console
           (System, Platform).
 
+    - name: Require a published chart with the HA preview before any Stage 40 changes
+      when: pc.mgmt.ha | default('off') | string | lower in ['database', 'on', 'true']
+      ansible.builtin.assert:
+        that:
+          - not pc.images.build
+          - pc_ver.proxcloud | regex_replace('^v', '') | split('-') | first is version('0.20.0', '>=')
+          - pc_ver.cnpg_chart == '0.29.2'
+          - not ansible_check_mode
+        fail_msg: Management HA needs published ProxCloud v0.20.0 or later, the tested CNPG chart and live checks. Use database first.
+    - name: Refuse an untracked downgrade of a live synchronous database
+      when:
+        - pc.mgmt.ha | default('off') | string | lower in ['off', 'false']
+        - "'clusters.postgresql.cnpg.io' in (pc_migration_crds.stdout | from_json)['items'] | map(attribute='metadata.name') | list"
+        - pc_stage40_previous not in ['database', 'releasing', 'on']
+      ansible.builtin.command: >-
+        k3s kubectl -n {{ ns }} get clusters.postgresql.cnpg.io proxcloud-pg --ignore-not-found
+        -o jsonpath={.spec.postgresql.synchronous}
+      register: pc_stage40_untracked
+      changed_when: false
+      failed_when: pc_stage40_untracked.rc != 0 or pc_stage40_untracked.stdout | trim | length > 0
+      check_mode: false
+    - name: Check the requested database transition before changing any resource
+      when: >-
+        pc.mgmt.ha | default('off') | string | lower in ['database', 'on', 'true'] or
+        'proxcloud.io/database-stage' in (pc_migration_app.stdout | default('')) or
+        ((pc_migration_app.stdout | default('{}', true) | from_json).spec.source.helm.valuesObject.cnpg.synchronous | default({}) | length > 0) or
+        ((pc_migration_app.stdout | default('{}', true) | from_json).spec.source.helm.valuesObject.haPreview | default(false))
+      ansible.builtin.include_tasks: tasks/stage40-transition.yml
+    - name: Refuse enabling replicas without an existing ready synchronous database
+      when: pc.mgmt.ha | default('off') | string | lower in ['on', 'true']
+      ansible.builtin.script:
+        cmd: "tasks/stage40-check.py ready {{ ns | quote }}"
+        executable: python3
+      changed_when: false
+
     - name: Install ArgoCD through the k3s helm controller
       ansible.builtin.template: {src: templates/argocd-helmchart.yml.j2, dest: /var/lib/rancher/k3s/server/manifests/proxcloud-argocd.yaml, mode: "0600"}
     - name: Wait for ArgoCD
@@ -154,6 +196,9 @@
       retries: 40
       delay: 15
       until: pc_ops is succeeded
+    - name: Protect the two CNPG controllers and verify actual placement
+      when: pc_stage40_mode in ['database', 'on', 'true']
+      ansible.builtin.include_tasks: tasks/stage40-operator.yml
     # No RabbitMQ operator install, mutation, wait or cleanup. Historical operators/brokers/PVCs stay put.
     - name: Apply the Let's Encrypt issuer
       when: pc.ingress.tls == 'acme'
@@ -176,7 +221,7 @@
     # The CSI gateway's Service keeps the caller's address (externalTrafficPolicy: Local), so only a node running an API
     # pod answers on it, and its URL names the first mgmt node: with three, the API is pinned there.
     - name: Read the k3s nodes for the CSI gateway
-      when: pc.mode == 'split' and groups['mgmt'] | length > 1
+      when: pc.mode == 'split' and groups['mgmt'] | length > 1 and pc_stage40_mode not in ['on', 'true']
       ansible.builtin.command: k3s kubectl get nodes -o json
       register: pc_mgmt_nodes
       changed_when: false
@@ -186,9 +231,40 @@
       ansible.builtin.set_fact:
         pc_gateway_node: "{{ pc_mgmt_nodes.stdout | from_json | pc_node_with_address(pc_first_mgmt_ip) }}"
 
+    - name: Grow the database before requiring synchronous replication
+      when: pc_stage40_mode == 'database'
+      ansible.builtin.include_tasks: tasks/stage40-expand.yml
+    - name: Revalidate the primary and promotion quorum immediately before enabling copies
+      when: pc_stage40_mode in ['on', 'true']
+      ansible.builtin.script:
+        cmd: "tasks/stage40-check.py ready {{ ns | quote }}"
+        executable: python3
+      changed_when: false
     - name: Apply the ProxCloud Application
       ansible.builtin.include_tasks: tasks/kube-apply.yml
       vars: {manifest: "{{ app_proxcloud }}", apply_name: proxcloud}
+    - name: Confirm the configured database size after leaving the preview
+      when: pc_stage40_mode in ['off', 'false'] and pc_stage40_previous in ['database', 'releasing']
+      ansible.builtin.command: >-
+        k3s kubectl -n {{ ns }} get clusters.postgresql.cnpg.io proxcloud-pg
+        -o jsonpath={.spec.instances}:{.status.instances}:{.status.readyInstances}:{.spec.postgresql.parameters.max_connections}
+      changed_when: false
+      register: pc_stage40_size
+      retries: 120
+      delay: 15
+      until: pc_stage40_size is succeeded and pc_stage40_size.stdout == ([pc.database.instances] * 3 + [300]) | join(':')
+    - name: Wait for the requested replica counts before checking rollouts
+      when: pc_stage40_mode in ['database', 'on', 'true']
+      ansible.builtin.shell: |
+        set -eu
+        for workload in deployment/proxcloud-api deployment/proxcloud-ui deployment/proxcloud-admin statefulset/proxcloud-keycloak; do
+          test "$(k3s kubectl -n {{ ns | quote }} get "$workload" -o jsonpath='{.spec.replicas}')" = '{{ 1 if pc_stage40_mode == "database" else 3 }}'
+        done
+      changed_when: false
+      register: pc_stage40_counts
+      retries: 120
+      delay: 15
+      until: pc_stage40_counts is succeeded
     - name: Wait for the API on this version
       ansible.builtin.shell: |
         set -eu
@@ -196,16 +272,43 @@
         k3s kubectl -n {{ ns }} rollout status deploy/proxcloud-api --timeout=30s
       changed_when: false
       register: pc_api_up
-      retries: 60
+      retries: "{{ 240 if pc_stage40_mode in ['database', 'on', 'true'] else 60 }}"
       delay: 15
       until: pc_api_up is succeeded
     - name: Wait for the consoles and Keycloak
       ansible.builtin.shell: |
+        {% if pc_stage40_mode in ['database', 'on', 'true'] %}
+        set -eu
+        {% endif %}
         k3s kubectl -n {{ ns }} rollout status deploy/proxcloud-ui --timeout=30s
         k3s kubectl -n {{ ns }} rollout status deploy/proxcloud-admin --timeout=30s
         k3s kubectl -n {{ ns }} rollout status statefulset/proxcloud-keycloak --timeout=30s
       changed_when: false
       register: pc_rest
-      retries: 40
+      retries: "{{ 240 if pc_stage40_mode in ['database', 'on', 'true'] else 40 }}"
       delay: 15
       until: pc_rest is succeeded
+    - name: Verify the live database after rollout, including effective settings on every instance
+      when: pc_stage40_mode in ['database', 'on', 'true']
+      ansible.builtin.script:
+        cmd: "tasks/stage40-check.py ready {{ ns | quote }}"
+        executable: python3
+      changed_when: false
+      register: pc_stage40_database
+      retries: 120
+      delay: 15
+      until: pc_stage40_database is succeeded
+    - name: Require the three ingress replicas before advertising addresses
+      when: pc_stage40_mode in ['on', 'true']
+      ansible.builtin.shell: |
+        set -eu
+        test "$(k3s kubectl -n kube-system get deploy/traefik -o jsonpath='{.spec.replicas}')" = 3
+        k3s kubectl -n kube-system rollout status deploy/traefik --timeout=30s
+      changed_when: false
+      register: pc_stage40_ingress
+      retries: 40
+      delay: 15
+      until: pc_stage40_ingress is succeeded
+    - name: Advertise the portal and private gateway only after the chart and ingress are ready
+      when: pc_stage40_mode in ['on', 'true']
+      ansible.builtin.include_tasks: tasks/mgmt-ha-vips.yml

@@ -21,9 +21,28 @@
           mgmt needs 1 or 3 servers, the system pool must not start with pool_prefix.
 
     - name: Validate the management HA mode
+      vars:
+        problem: "{{ pc.mgmt | pc_mgmt_ha_check(groups['mgmt'] | default([]), hostvars) }}"
       ansible.builtin.assert:
-        that: pc.mgmt.ha | string | lower in ['off', 'false', 'on', 'true']
-        fail_msg: 'proxcloud.mgmt.ha must be "off"; "on" is reserved.'
+        that: problem == ''
+        fail_msg: 'Management HA preflight: {{ problem }}'
+        quiet: true
+
+    - name: Require a published HA-capable portal and an existing site before rollout
+      when: pc.mgmt.ha | string | lower in ['database', 'on', 'true']
+      ansible.builtin.assert:
+        that:
+          - not pc.images.build
+          - pc_ver.proxcloud is match('^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$')
+          - pc_ver.proxcloud | regex_replace('^v', '') | split('-') | first is version('0.20.0', '>=')
+          - pc_ver.cnpg_chart == '0.29.2'
+          - (pc_gen ~ '/mgmt-cluster-initialized') is file
+          - pc.ingress.domain | length > 0
+          - pc.mgmt.ha_predecessor_verified | default(false) is sameas true
+        fail_msg: >-
+          First install or upgrade with mgmt.ha off, using published v0.20.0 or newer (RCs included),
+          the supported CNPG operator and a stable ingress domain. Verify that the preceding version ran
+          workers that defer newer job payloads before setting mgmt.ha_predecessor_verified: true.
         quiet: true
 
     - name: Check the tenant network settings

@@ -350,7 +350,7 @@ Leave the inventory group `mgmt` empty for `pve-vm`: the installer fills it from
 
 The installer prefers the first healthy k3s API in inventory order and skips unavailable hosts and existing members whose API is not ready. It bootstraps embedded etcd only when every listed server is known empty and there is no record of an existing cluster in `generated/`. Otherwise an empty server must join a healthy member. If none answers, restore the existing cluster before retrying. This selection does not move portal URLs or the non-HA CSI gateway address, which still name the first configured server by default.
 
-`mgmt.ha` defaults to `"off"`; `"on"` is not available yet. Preflight warns rather than blocking a non-HA site if it cannot verify the following:
+`mgmt.ha` defaults to `"off"`. The [three-host preview](../installer/ha-inventory.md) requires a separate `database` stage before `on`. Preflight warns rather than blocking a non-HA site if it cannot verify the following:
 
 - Three management VMs on separate Proxmox nodes. Preflight looks up existing VMs and their disks in Proxmox on each run, because placement can change. If two or more VMs use the same shared store, set `mgmt.vm.storage_redundant: true` only if that store can tolerate a storage machine failing. Different storage IDs do not prove that the backends are independent.
 - For `placement: ssh`, three separate physical machines with independent or redundant disk storage. Set `mgmt.failure_domains_confirmed: true` only after verifying both.
@@ -651,4 +651,3 @@ Sandbox ports answer at `https://<port>-<sandboxId>.<sandbox.domain>` ([managed-
 cluster's kubeconfig in place of stage 55's, the services objects in a scratch namespace), with `selfsigned` and then
 `acme` against an ACME test server (DNS-01 through the lab PowerDNS); stage 60's and stage 10's new rows did not run
 there ([managed-sandbox.md §4.6](managed-sandbox.md#46-measured-on-the-lab-2026-11-08)).
-

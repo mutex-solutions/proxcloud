@@ -1,0 +1,28 @@
+# Never reapply the asynchronous expansion phase over a synchronous cluster, even
+# on a re-run while Argo is still converging on the previous request.
+- name: Read the current CNPG policy before growing the database
+  ansible.builtin.command: k3s kubectl -n {{ ns }} get clusters.postgresql.cnpg.io proxcloud-pg --ignore-not-found -o json
+  changed_when: false
+  register: pc_stage40_existing
+
+- name: Grow to three instances while the application stays at one copy
+  vars:
+    live: "{{ pc_stage40_existing.stdout | default('{}', true) | from_json }}"
+    previous: "{{ pc_migration_app.stdout | default('{}', true) | from_json }}"
+    pc_stage40_expand: true
+    manifest: "{{ app_proxcloud }}"
+    apply_name: proxcloud database expansion
+  when:
+    - not (live.spec.postgresql.synchronous | default({}))
+    - not (previous.spec.source.helm.valuesObject.cnpg.synchronous | default({}))
+  ansible.builtin.include_tasks: kube-apply.yml
+
+- name: Require two streaming standbys before changing the connection limit and synchronous policy
+  ansible.builtin.script:
+    cmd: "tasks/stage40-check.py streaming {{ ns | quote }}"
+    executable: python3
+  changed_when: false
+  register: pc_stage40_streaming
+  retries: 120
+  delay: 15
+  until: pc_stage40_streaming is succeeded

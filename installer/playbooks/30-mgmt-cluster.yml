@@ -17,7 +17,11 @@
       ansible.builtin.assert:
         that:
           - pc_k3s_seed | length > 0
-          - pc.mgmt.ha | string | lower in ['off', 'false']
+          - >-
+            pc.mgmt.ha | string | lower in ['off', 'false'] or
+            (pc.mgmt.ha | string | lower in ['database', 'on', 'true'] and
+             groups['mgmt'] | length == 3 and pc_k3s_state == 'ready' and
+             lh.pc_mgmt_answers | dict2items | selectattr('value.state', 'eq', 'ready') | list | length == 3)
           - >-
             lh.pc_mgmt_ready or
             (lh.pc_mgmt_answers | length == groups['mgmt'] | length and
@@ -25,9 +29,8 @@
              (lh.pc_mgmt_bootstrapped | default(false) or
               ((pc_gen ~ '/mgmt-cluster-initialized') is not file and (pc_gen ~ '/admin-api-key.json') is not file)))
         fail_msg: >-
-          No healthy management k3s API, not all management servers are known empty, or management HA was requested.
+          No healthy management k3s API, not all management servers are known empty, or the HA group is incomplete.
           Bootstrap is allowed only on a fresh site; bring an existing server back and run again.
-          Management HA (mgmt.ha on) is not available yet.
         quiet: true
     - name: Warn that an existing management server is unavailable
       when: inventory_hostname not in lh.pc_mgmt_answers or pc_k3s_state in ['member', 'configured']
@@ -201,3 +204,13 @@
       delay: 15
       until: pc_traefik is succeeded
       when: not ansible_check_mode and inventory_hostname == pc_k3s_seed
+
+# Never start a three-host rollout in the first serial batch.
+- name: Prepare the management edge after the last server is ready
+  hosts: "{{ hostvars.localhost.pc_mgmt_target | default('mgmt:&!mgmt', true) }}"
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Spread management ingress and DNS before changing the portal
+      when: pc.mgmt.ha | string | lower in ['database', 'on', 'true']
+      ansible.builtin.include_tasks: tasks/mgmt-ha-edge.yml

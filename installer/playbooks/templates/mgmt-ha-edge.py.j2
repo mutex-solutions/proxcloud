@@ -1,0 +1,152 @@
+"""Stage 30 edge checks on the elected k3s server. Only the Python standard library is needed."""
+import json
+import subprocess
+import sys
+
+
+NS = 'kube-system'
+ETCD = {'node-role.kubernetes.io/etcd': 'true'}
+LABEL = {'traefik': {'app.kubernetes.io/name': 'traefik'}, 'coredns': {'k8s-app': 'kube-dns'}}
+ROLLING = {'type': 'RollingUpdate', 'rollingUpdate': {'maxSurge': 0, 'maxUnavailable': 1}}
+MIDDLEWARE = 'proxcloud-ha-connect'
+RETRY = {'retry': {'attempts': 3}}
+
+
+def require(condition, problem):
+    if not condition:
+        raise ValueError(problem)
+
+
+def contains(actual, wanted):
+    if isinstance(wanted, dict):
+        return isinstance(actual, dict) and all(k in actual and contains(actual[k], v) for k, v in wanted.items())
+    if isinstance(wanted, list):
+        return isinstance(actual, list) and all(v in actual for v in wanted)
+    return type(actual) is type(wanted) and actual == wanted
+
+
+def args_match(actual, required):
+    # No second copy of a CLI flag (including case variants); which one wins is not a site contract.
+    for expected in required:
+        key = expected.split('=')[0].lower()
+        if [a.lower() for a in actual if a.split('=')[0].lower() == key] != [expected.lower()]:
+            return False
+    return True
+
+
+def kubectl(*args, body=None):
+    result = subprocess.run(['k3s', 'kubectl', '-n', NS, '--request-timeout=10s', *args],
+                            input=json.dumps(body) if body is not None else None,
+                            capture_output=True, text=True, timeout=25)
+    # Do not echo values, object bodies, or potentially sensitive site annotations from stderr.
+    require(result.returncode == 0, f'kubectl {args[0]} {args[1]} failed. Inspect kube-system and rerun after resolving it.')
+    return result.stdout
+
+
+def get(kind, *args):
+    output = kubectl('get', kind, *args, '-o', 'json')
+    return json.loads(output) if output else None
+
+
+def required_term(name):
+    return {'topologyKey': 'kubernetes.io/hostname', 'labelSelector': {'matchLabels': LABEL[name]}}
+
+
+def dns_patch(deploy):
+    spec = deploy['spec']
+    pod = spec['template']['spec']
+    require(contains(spec['selector'].get('matchLabels'), LABEL['coredns']), 'Unknown CoreDNS Deployment selector.')
+    require(spec.get('strategy', {}).get('type', 'RollingUpdate') == 'RollingUpdate',
+            'CoreDNS uses a site-specific non-rolling strategy; refusing to replace it.')
+    rolling = spec.get('strategy', {}).get('rollingUpdate', {})
+    require(spec.get('replicas', 1) in (1, 3) and rolling.get('maxUnavailable', '25%') in ('25%', 1)
+            and rolling.get('maxSurge', '25%') in ('25%', 0),
+            'CoreDNS has custom replicas or rolling-update limits; merge the HA rollout settings before rerunning.')
+    require(pod.get('nodeSelector', {}).get(next(iter(ETCD)), 'true') == 'true',
+            'CoreDNS has an incompatible etcd nodeSelector; refusing to replace it.')
+    wanted = {'replicas': 3, 'strategy': ROLLING}
+    term = required_term('coredns')
+    rules = pod.get('affinity', {}).get('podAntiAffinity', {}).get('requiredDuringSchedulingIgnoredDuringExecution', [])
+    # JSON merge-patch merges maps, but replaces arrays: carry forward all existing required terms.
+    wanted['template'] = {'spec': {'nodeSelector': ETCD, 'affinity': {'podAntiAffinity': {
+        'requiredDuringSchedulingIgnoredDuringExecution': rules if term in rules else rules + [term]}}}}
+    if not contains(spec, wanted):
+        return {'metadata': {'resourceVersion': deploy['metadata']['resourceVersion']}, 'spec': wanted}
+
+
+def members(inventory=None):
+    nodes = get('nodes', '-l', 'node-role.kubernetes.io/etcd=true')['items']
+    require(len(nodes) == 3 and len({n['metadata']['labels']['kubernetes.io/hostname'] for n in nodes}) == 3,
+            'Expected three etcd members with distinct hostname labels.')
+    for n in nodes:
+        require(any(c['type'] == 'Ready' and c['status'] == 'True' for c in n['status']['conditions']) and
+                not n.get('spec', {}).get('unschedulable'), 'All three management nodes must be Ready and schedulable.')
+    if inventory is not None:
+        matched = set()
+        for host, address in inventory.items():
+            matches = [n['metadata']['name'] for n in nodes if (address or host) in
+                       {n['metadata']['name'], *(a['address'] for a in n['status']['addresses'])}]
+            require(len(matches) == 1, f'Cannot match management host {host} to one etcd member.')
+            matched.update(matches)
+        require(len(matched) == 3, 'The inventory did not identify three distinct etcd members.')
+    return {n['metadata']['name'] for n in nodes}
+
+
+def reconcile(plan):
+    members(plan['inventory'])
+    patch = dns_patch(get('deployment', 'coredns'))
+    middleware = get('middlewares.traefik.io', MIDDLEWARE, '--ignore-not-found')
+    require(not middleware or middleware['spec'] == RETRY,
+            f'Existing {NS}/{MIDDLEWARE} middleware is incompatible; nothing was changed.')
+    # Create-only: a concurrent operator wins and the run stops. Never use apply/force or retry a write.
+    for missing, version, kind, name, spec in (
+        (not middleware, 'traefik.io/v1alpha1', 'Middleware', MIDDLEWARE, RETRY),
+        (not plan['config_exists'], 'helm.cattle.io/v1', 'HelmChartConfig', 'traefik', {'valuesContent': plan['values']}),
+    ):
+        if missing:
+            kubectl('create', '-f', '-', body={'apiVersion': version, 'kind': kind,
+                    'metadata': {'name': name, 'namespace': NS}, 'spec': spec})
+            print('changed')
+    if patch:
+        kubectl('patch', 'deployment', 'coredns', '--type=merge', '--patch-file=/dev/stdin', body=patch)
+        print('changed')
+
+
+def ready(values):
+    nodes = members()
+    for name, labels in LABEL.items():
+        dep = get('deployment', name)
+        spec, status = dep['spec'], dep.get('status', {})
+        pod = spec['template']['spec']
+        require(spec['replicas'] == 3 and contains(spec['strategy'], ROLLING) and contains(pod.get('nodeSelector'), ETCD)
+                and required_term(name) in pod.get('affinity', {}).get('podAntiAffinity', {}).get(
+                    'requiredDuringSchedulingIgnoredDuringExecution', []), f'Waiting for the HA {name} Deployment spec.')
+        if name == 'traefik':
+            args = next(c.get('args', []) for c in pod['containers'] if c['name'] == 'traefik')
+            require(args_match(args, values['additionalArguments']), 'Waiting for the HA Traefik transport and middleware.')
+        require(status.get('observedGeneration') == dep['metadata']['generation'] and
+                all(status.get(k) == 3 for k in ['replicas', 'updatedReplicas', 'readyReplicas', 'availableReplicas']),
+                f'Waiting for rollout of {name}.')
+        pods = get('pods', '-l', ','.join(k + '=' + v for k, v in spec['selector']['matchLabels'].items()))['items']
+        running = [p['spec'].get('nodeName') for p in pods if not p['metadata'].get('deletionTimestamp') and
+                   any(c['type'] == 'Ready' and c['status'] == 'True' for c in p.get('status', {}).get('conditions', []))]
+        require(len(running) == 3 and set(running) == nodes, f'{name} does not have a Ready pod on each management node.')
+
+
+def main(mode, data):
+    if mode == 'compatible':
+        require(contains(data['site'], data['required']) and args_match(data['site']['additionalArguments'],
+                data['required']['additionalArguments']), 'Existing chart values are not compatible.')
+    elif mode == 'reconcile':
+        reconcile(data)
+    elif mode == 'ready':
+        ready(data)
+    else:
+        raise ValueError('Unknown edge operation.')
+
+
+if __name__ == '__main__':
+    try:
+        main(sys.argv[1], json.load(sys.stdin))
+    except (ValueError, subprocess.TimeoutExpired) as exc:
+        sys.exit(str(exc))

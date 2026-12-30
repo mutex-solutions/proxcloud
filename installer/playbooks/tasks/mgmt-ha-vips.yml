@@ -1,0 +1,77 @@
+# Both manifests must be valid before publishing either address. Keep the
+# original Services and names so clients can migrate independently.
+- name: Read the live ingress Service on the selected management server
+  ansible.builtin.command:
+    argv: [k3s, kubectl, --request-timeout=15s, -n, kube-system, get, service, traefik, -o, json]
+  register: pc_ha_ingress
+  changed_when: false
+
+- name: Read the actual private gateway selector and permitted ranges
+  when: pc.mode == 'split'
+  ansible.builtin.command:
+    argv: [k3s, kubectl, --request-timeout=15s, -n, "{{ ns }}", get, service, proxcloud-csi-gateway, -o, json]
+  register: pc_ha_gateway
+  changed_when: false
+
+- name: Validate the declared addresses and render additive Local Services
+  vars:
+    mgmt: "{{ pc.mgmt }}"
+    inventory_problem: "{{ pc.mgmt | pc_mgmt_ha_check(groups['mgmt'], hostvars) }}"
+    install_mode: "{{ pc.mode }}"
+    portal_namespace: "{{ ns }}"
+    ingress_source: "{{ pc_ha_ingress.stdout | from_json }}"
+    gateway_source: "{{ pc_ha_gateway.stdout | default('{}') | from_json }}"
+  ansible.builtin.set_fact:
+    pc_ha_services: "{{ lookup('ansible.builtin.template', 'templates/mgmt-ha-services.yml.j2') | from_yaml_all | select | list }}"
+
+- name: Require all expected VIPs before changing the controller
+  ansible.builtin.assert:
+    that:
+      - pc_ha_services | length == (2 if pc.mode == 'split' else 1)
+      - pc_ha_services[0].metadata.namespace == 'kube-system'
+      - pc_ha_services[0].spec.externalIPs == [pc.mgmt.vip]
+      - pc.mode != 'split' or pc_ha_services[1].spec.externalIPs == [pc.mgmt.gateway_vip]
+    fail_msg: Could not derive the VIPs from the management Services. Keep the current addresses and review the inventory.
+
+- name: Verify exclusive controller ownership and wait for the announcers
+  ansible.builtin.include_tasks: mgmt-ha-controller.yml
+
+- name: Check for VIP changes without forcing field conflicts
+  ansible.builtin.command:
+    argv: [k3s, kubectl, --request-timeout=30s, diff, --server-side, --field-manager=proxcloud-mgmt-ha-vip, -f, '-']
+    stdin: "{{ {'apiVersion': 'v1', 'kind': 'List', 'items': pc_ha_services} | to_json }}"
+  register: pc_ha_services_diff
+  changed_when: false
+  failed_when: pc_ha_services_diff.rc not in [0, 1]
+
+- name: Publish the additional Services without replacing the existing ones
+  when: pc_ha_services_diff.rc == 1
+  ansible.builtin.command:
+    argv: [k3s, kubectl, --request-timeout=30s, apply, --server-side, --field-manager=proxcloud-mgmt-ha-vip, -f, '-']
+    stdin: "{{ {'apiVersion': 'v1', 'kind': 'List', 'items': pc_ha_services} | to_json }}"
+
+- name: Wait for a ready local endpoint on each management node
+  ansible.builtin.command:
+    argv: [k3s, kubectl, --request-timeout=10s, -n, "{{ item.metadata.namespace }}", get, endpointslices.discovery.k8s.io, -l, "kubernetes.io/service-name={{ item.metadata.name }}", -o, json]
+  loop: "{{ pc_ha_services }}"
+  loop_control: {label: "{{ item.metadata.name }}"}
+  register: pc_ha_endpoints
+  changed_when: false
+  retries: 30
+  delay: 5
+  until: >-
+    pc_ha_endpoints is succeeded and
+    (pc_ha_endpoints.stdout | from_json)['items'] | map(attribute='endpoints', default=[]) | flatten
+    | selectattr('conditions.ready', 'defined') | selectattr('conditions.ready', 'sameas', true)
+    | selectattr('nodeName', 'defined') | map(attribute='nodeName') | select | unique | length == 3
+
+- name: Verify that each VIP accepts a connection before handing off to clients
+  ansible.builtin.wait_for:
+    host: "{{ item.0.spec.externalIPs[0] }}"
+    port: "{{ item.1.port }}"
+    timeout: 90
+    connect_timeout: 3
+  loop: "{{ pc_ha_services | subelements('spec.ports') }}"
+  loop_control: {label: "{{ item.0.metadata.name }}:{{ item.1.port }}"}
+  delegate_to: localhost
+  become: false

@@ -1,8 +1,8 @@
 - name: Refuse HA if a management preflight check fails
-  when: pc.mgmt.ha | string | lower in ['on', 'true']
+  when: pc.mgmt.ha | string | lower in ['database', 'on', 'true']
   ansible.builtin.assert:
     that: problem == ''
-    fail_msg: "Management HA preflight: {{ problem }}. Management HA (mgmt.ha on) is not available yet."
+    fail_msg: "Management HA preflight: {{ problem }}. Restore all three management hosts and retry."
     quiet: true
 
 - name: Warn about management preflight on a non-HA site

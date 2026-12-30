@@ -33,6 +33,7 @@ pc_versions:
   capi_ipam: v1.1.1
   capi_kamaji: v0.22.0
   caaph: v0.6.4
+  mgmt_kube_vip_image: ghcr.io/kube-vip/kube-vip:v1.3.3@sha256:6ffacb684a7931640c402e41c027e3a45ec687df648eb3ade28943893248312f
   kube_vip: v0.8.9                   # the services-cluster static pod's image (compared with the chart's default, TestChartKubeadmControlPlaneMatchesTheInstaller); the platform's kube-vip v1.3.2 moves only with the console's upgrade, whose render passes the BOM's image
   cilium_chart: 1.19.12
   metallb_chart: 0.16.2        # https://metallb.github.io/metallb

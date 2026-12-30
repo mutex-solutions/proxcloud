@@ -1,0 +1,182 @@
+# Read only. Keep raw Kubernetes objects out of the installer output.
+import json
+import re
+import subprocess
+import sys
+
+
+DESIRED = json.loads({{ pc_mgmt_ha_controller_manifest | from_yaml_all | list | to_json | to_json }})
+NAME = "proxcloud-mgmt-ha-vip"
+SYSTEM = "kube-system"
+OWNER_LABEL = "app.kubernetes.io/managed-by"
+OWNER = "proxcloud-installer"
+LB_CLASS = "kube-vip.io/kube-vip-class"
+SERVICES = {(SYSTEM, "proxcloud-ha-ingress"), (sys.argv[1], "proxcloud-ha-csi-gateway")}
+DESIRED_BY_KIND = {resource["kind"]: resource for resource in DESIRED}
+POD_SPEC = DESIRED_BY_KIND["DaemonSet"]["spec"]["template"]["spec"]
+WORKLOADS = (
+    "daemonsets.apps,deployments.apps,statefulsets.apps,replicasets.apps,"
+    "replicationcontrollers,jobs.batch,cronjobs.batch,pods"
+)
+VIP_NAME = re.compile(r"kube[-_.]?vip", re.IGNORECASE)
+VIP_ENV = {"vip_arp", "vip_arprate", "lb_class_only", "lb_class_name", "svc_election", "svc_enable", "cp_enable"}
+
+
+def refuse(message):
+    raise SystemExit("Management HA VIP controller: " + message)
+
+
+def get_items(resource, *options):
+    try:
+        output = subprocess.run(
+            ["k3s", "kubectl", "--request-timeout=10s", "get", resource, *options, "-o", "json"],
+            check=True, capture_output=True, timeout=90, text=True,
+        )
+        items = json.loads(output.stdout)["items"]
+        if not isinstance(items, list):
+            raise ValueError("expected a resource list")
+        return items
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        refuse(f"cannot inspect {resource}; no controller or Service changes were made")
+
+
+def identity(resource):
+    metadata = resource["metadata"]
+    return metadata.get("namespace", ""), metadata["name"]
+
+
+def owned(resource):
+    metadata = resource["metadata"]
+    return (metadata.get("labels", {}).get(OWNER_LABEL) == OWNER
+            and not metadata.get("deletionTimestamp") and not metadata.get("ownerReferences"))
+
+
+def describe(resource):
+    namespace, name = identity(resource)
+    return f"{resource['kind']} {namespace + '/' if namespace else ''}{name}"
+
+
+def is_kube_vip(resource):
+    """Recognize stock kube-vip, custom images with its configuration, and common Helm names."""
+    metadata = resource["metadata"]
+    names = [*identity(resource), *metadata.get("labels", {}).values()]
+    spec = resource["spec"]
+    if resource["kind"] == "CronJob":
+        spec = spec["jobTemplate"]["spec"]
+    if resource["kind"] != "Pod":
+        template = spec.get("template", {})  # legacy ReplicationControllers may have no template
+        names.extend(template.get("metadata", {}).get("labels", {}).values())
+        spec = template.get("spec", {})
+    if identity(resource) == (SYSTEM, NAME) or (identity(resource)[0] == SYSTEM and identity(resource)[1].startswith(NAME + "-")):
+        return True
+    for key in ("containers", "initContainers", "ephemeralContainers"):
+        for container in spec.get(key, []):
+            names.extend([container["name"], container.get("image", ""), *container.get("command", []), *container.get("args", [])])
+            if any(env["name"].lower() in VIP_ENV or env.get("value") == LB_CLASS for env in container.get("env", [])):
+                return True
+    return any(VIP_NAME.search(name) or LB_CLASS in name for name in names)
+
+
+def matches(actual, expected):
+    """Kubernetes defaults mappings; caller handles operational lists/defaults explicitly."""
+    if isinstance(expected, dict):
+        return isinstance(actual, dict) and all(key in actual and matches(actual[key], value) for key, value in expected.items())
+    if isinstance(expected, list):
+        return isinstance(actual, list) and len(actual) == len(expected) and all(matches(a, b) for a, b in zip(actual, expected))
+    return actual == expected
+
+
+def controller_is_ours(controller):
+    if not owned(controller):
+        return False
+    spec = controller["spec"]
+    template = spec["template"]
+    pod = template["spec"]
+    desired_spec = DESIRED_BY_KIND["DaemonSet"]["spec"]
+    containers = pod.get("containers", [])
+    if len(containers) != 1 or pod.get("initContainers") or pod.get("ephemeralContainers"):
+        return False
+    # Reject alternate configuration passed via an env source, custom command or extra host resources, not just a bad image.
+    container = dict(containers[0])
+    desired_container = dict(POD_SPEC["containers"][0])
+    # kubelet defaults the downward API's apiVersion on storage; match the rest of each entry exactly.
+    env = {item["name"]: {key: value for key, value in item.items() if key != "name"} for item in container.pop("env", [])}
+    if isinstance(env.get("vip_nodename", {}).get("valueFrom", {}).get("fieldRef"), dict):
+        env["vip_nodename"]["valueFrom"]["fieldRef"].pop("apiVersion", None)
+    expected_env = {item["name"]: {key: value for key, value in item.items() if key != "name"} for item in desired_container.pop("env")}
+    if env.get("vip_interface") == {}:  # The API omits an empty literal value on storage.
+        env["vip_interface"] = {"value": ""}
+    if env != expected_env or len(containers[0].get("env", [])) != len(expected_env):
+        return False
+    if not matches(container, desired_container) or any(container.get(key) for key in (
+            "command", "envFrom", "volumeMounts", "volumeDevices", "ports", "lifecycle", "workingDir")):
+        return False
+    # Keep the measured security posture as well as the service configuration.
+    if (container.get("securityContext") != desired_container["securityContext"]
+            or pod.get("volumes") or pod.get("hostPID") or pod.get("hostIPC")
+            or pod.get("affinity") or pod.get("nodeName") or pod.get("automountServiceAccountToken") is False
+            or pod.get("schedulerName", "default-scheduler") != "default-scheduler"):
+        return False
+    return (pod.get("nodeSelector") == POD_SPEC["nodeSelector"]
+            and pod.get("tolerations") == POD_SPEC["tolerations"]
+            and spec.get("selector") == desired_spec["selector"]
+            and matches(template["metadata"], desired_spec["template"]["metadata"])
+            and all(pod.get(key) == POD_SPEC[key] for key in ("hostNetwork", "dnsPolicy", "serviceAccountName")))
+
+
+def check_controller(workloads):
+    controller = next((item for item in workloads if item["kind"] == "DaemonSet" and identity(item) == (SYSTEM, NAME)), None)
+    if controller and not controller_is_ours(controller):
+        refuse(f"will not adopt or reconfigure {describe(controller)}; expected the installer-owned G0 controller")
+    controller_uid = controller["metadata"]["uid"] if controller else None
+    for item in workloads:
+        if item is controller or not is_kube_vip(item):
+            continue
+        # Never identify a Pod as ours by its name or label alone; compare the live DaemonSet UID.
+        if (item["kind"] == "Pod" and controller_uid and identity(item)[0] == SYSTEM and any(
+                ref.get("apiVersion") == "apps/v1" and ref.get("kind") == "DaemonSet" and ref.get("name") == NAME
+                and ref.get("uid") == controller_uid and ref.get("controller") is True
+                for ref in item["metadata"].get("ownerReferences", []))):
+            continue
+        refuse(f"existing kube-vip workload {describe(item)} must be resolved before enabling management HA")
+
+
+def check_rbac():
+    kinds = (
+        ("serviceaccounts", "ServiceAccount", ("--namespace=" + SYSTEM,)),
+        ("clusterroles.rbac.authorization.k8s.io", "ClusterRole", ()),
+        ("clusterrolebindings.rbac.authorization.k8s.io", "ClusterRoleBinding", ()),
+    )
+    for resource, kind, options in kinds:
+        for item in get_items(resource, *options, "--field-selector=metadata.name=" + NAME):
+            desired = DESIRED_BY_KIND[kind]
+            if not owned(item) or any(item.get(key) != desired[key] for key in ("rules", "roleRef", "subjects") if key in desired):
+                refuse(f"will not adopt or reconfigure {describe(item)}; its ownership or permissions do not match")
+            if kind == "ServiceAccount" and (item.get("automountServiceAccountToken") is False or item.get("imagePullSecrets")):
+                refuse(f"will not reconfigure {describe(item)}; unexpected token or image pull configuration")
+            if kind == "ClusterRole" and item.get("aggregationRule"):
+                refuse(f"will not reuse {describe(item)} with aggregated permissions")
+
+
+def check_services(services):
+    for service in services:
+        spec = service["spec"]
+        if identity(service) in SERVICES:
+            if not (owned(service) and spec.get("loadBalancerClass") == LB_CLASS
+                    and spec.get("type") == "LoadBalancer" and spec.get("externalTrafficPolicy") == "Local"):
+                refuse(f"will not adopt or reconfigure {describe(service)}; reserve its name for the installer")
+        elif spec.get("loadBalancerClass") == LB_CLASS:
+            refuse(f"load balancer class {LB_CLASS} is already used by {describe(service)}")
+
+
+def main():
+    nodes = get_items("nodes", "-l", ",".join(f"{key}={value}" for key, value in POD_SPEC["nodeSelector"].items()))
+    if len(nodes) != 3 or any(node["metadata"].get("deletionTimestamp") for node in nodes):
+        refuse("exactly three non-deleting k3s control-plane/etcd nodes are required")
+    check_services(get_items("services", "--all-namespaces"))
+    check_controller(get_items(WORKLOADS, "--all-namespaces"))
+    check_rbac()
+
+
+if __name__ == "__main__":
+    main()

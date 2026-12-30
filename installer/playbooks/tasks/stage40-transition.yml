@@ -1,0 +1,91 @@
+# Argo retains the stage across interrupted runs. The marker alone never proves
+# live readiness. Unknown or manually edited sources require operator review.
+- name: Require database before on and before leaving on
+  vars:
+    values: "{{ pc_stage40_old_app.spec.source.helm.valuesObject | default({}) }}"
+  ansible.builtin.assert:
+    that:
+      - pc_stage40_previous in ['', 'off', 'expanding', 'database', 'on', 'releasing']
+      - pc_stage40_mode not in ['on', 'true'] or pc_stage40_previous in ['database', 'on']
+      - pc_stage40_previous != 'on' or pc_stage40_mode in ['on', 'true', 'database']
+      - pc_stage40_previous != 'expanding' or pc_stage40_mode == 'database'
+      - pc_stage40_previous != 'releasing' or pc_stage40_mode in ['off', 'false']
+      - not (values.cnpg.synchronous | default({})) or pc_stage40_previous in ['database', 'on']
+      - not (values.haPreview | default(false)) or pc_stage40_previous == 'on'
+      - pc_stage40_previous != 'database' or (values.api.replicas == 1 and values.keycloakx.replicas == 1)
+      - pc_stage40_previous not in ['database', 'on', 'releasing'] or values.cnpg.instances == 3
+      - pc_stage40_previous not in ['database', 'on'] or values.cnpg.synchronous.failoverQuorum is sameas true
+      - pc_stage40_previous not in ['database', 'on', 'releasing'] or values.cnpg.parameters.max_connections == '300'
+    fail_msg: >-
+      Unsupported management HA transition. Use off -> database -> on or on -> database -> off.
+      Complete the previous stage first. Review manual Argo changes before retrying.
+
+- name: Refuse rollback until the operator has moved consumers back and removed both VIP Services
+  when: pc_stage40_mode not in ['on', 'true']
+  ansible.builtin.command:
+    argv: [k3s, kubectl, -n, "{{ item.namespace }}", get, service, "{{ item.name }}", --ignore-not-found, -o, name]
+  loop:
+    - {namespace: kube-system, name: proxcloud-ha-ingress}
+    - {namespace: "{{ ns }}", name: proxcloud-ha-csi-gateway}
+  register: pc_stage40_vip
+  changed_when: false
+  failed_when: pc_stage40_vip.rc != 0 or pc_stage40_vip.stdout | trim | length > 0
+  check_mode: false
+
+- name: Release synchronous replication before reducing the database or operator
+  when: pc_stage40_mode in ['off', 'false'] and pc_stage40_previous in ['database', 'releasing']
+  block:
+    - name: Require an actual rollback run with a chart supporting CNPG settings
+      ansible.builtin.assert:
+        that:
+          - not ansible_check_mode
+          - not pc.images.build
+          - pc_ver.proxcloud | regex_replace('^v', '') | split('-') | first is version('0.20.0', '>=')
+        fail_msg: Complete the database rollback on the published HA-capable version before changing releases.
+    - name: Require all application copies to be back at one before disabling quorum
+      ansible.builtin.shell: |
+        set -eu
+        for workload in deployment/proxcloud-api deployment/proxcloud-ui deployment/proxcloud-admin statefulset/proxcloud-keycloak; do
+          test "$(k3s kubectl -n {{ ns | quote }} get "$workload" -o jsonpath='{.spec.replicas}:{.status.replicas}:{.status.readyReplicas}')" = 1:1:1
+          k3s kubectl -n {{ ns | quote }} rollout status "$workload" --timeout=30s
+        done
+      changed_when: false
+    - name: Confirm the synchronous database before requesting rollback
+      when: pc_stage40_previous == 'database'
+      ansible.builtin.script:
+        cmd: "tasks/stage40-check.py ready {{ ns | quote }}"
+        executable: python3
+      changed_when: false
+    - name: Remove only the synchronous policy while retaining the previous pin, chart and database instances
+      when: pc_stage40_previous == 'database'
+      ansible.builtin.command:
+        argv:
+          - k3s
+          - kubectl
+          - -n
+          - argocd
+          - patch
+          - application
+          - proxcloud
+          - --type=json
+          - >-
+            --patch=[{"op":"test","path":"/metadata/uid","value":{{ pc_stage40_old_app.metadata.uid | to_json }}},
+             {"op":"test","path":"/metadata/generation","value":{{ pc_stage40_old_app.metadata.generation | to_json }}},
+             {"op":"test","path":"/metadata/annotations/proxcloud.io~1database-stage","value":"database"},
+             {"op":"remove","path":"/spec/source/helm/valuesObject/cnpg/synchronous"},
+             {"op":"replace","path":"/metadata/annotations/proxcloud.io~1database-stage","value":"releasing"}]
+    - name: Wait for PostgreSQL to stop waiting for synchronous standbys
+      ansible.builtin.script:
+        cmd: "tasks/stage40-check.py released {{ ns | quote }}"
+        executable: python3
+      changed_when: false
+      register: pc_stage40_released
+      retries: 120
+      delay: 15
+      until: pc_stage40_released is succeeded
+    - name: Remove only the installer-owned operator budget before scaling to one
+      ansible.builtin.command: >-
+        k3s kubectl -n cnpg-system delete pdb -l app.kubernetes.io/managed-by=proxcloud-installer
+        --field-selector metadata.name=cnpg-cloudnative-pg --ignore-not-found
+      register: pc_stage40_removed_pdb
+      changed_when: "'deleted' in pc_stage40_removed_pdb.stdout"

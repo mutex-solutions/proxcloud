@@ -30,10 +30,14 @@
              and groups['mgmt'] | default([]) | length < pc.mgmt.vm.servers and pc.mgmt.vm.servers > 1 else
              groups['mgmt'] | default([]) | pc_mgmt_clock_problem(pc_mgmt_answers) }}
       ansible.builtin.include_tasks: tasks/mgmt-ha-check.yml
-    - name: Reserve HA for a future release
+    - name: Require three healthy existing servers before a management HA rollout
+      when: pc.mgmt.ha | string | lower not in ['off', 'false']
       ansible.builtin.assert:
-        that: pc.mgmt.ha | string | lower in ['off', 'false']
-        fail_msg: Management HA (mgmt.ha on) is not available yet; set mgmt.ha to "off".
+        that:
+          - pc.mgmt.ha | string | lower in ['database', 'on', 'true']
+          - groups['mgmt'] | default([]) | length == 3
+          - pc_mgmt_answers | dict2items | selectattr('value.state', 'eq', 'ready') | list | length == 3
+        fail_msg: HA requires three healthy k3s members. Bootstrap or grow the cluster with mgmt.ha off before switching modes.
         quiet: true
     - name: Refuse management work without an answer
       when: not pc_mgmt_probe_optional | default(false)

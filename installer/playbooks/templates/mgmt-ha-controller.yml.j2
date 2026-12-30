@@ -1,0 +1,91 @@
+# Service-only ARP controller. Do not use this for the API server or the services cluster.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: proxcloud-mgmt-ha-vip
+  namespace: kube-system
+  labels: {app.kubernetes.io/managed-by: proxcloud-installer}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: proxcloud-mgmt-ha-vip
+  labels: {app.kubernetes.io/managed-by: proxcloud-installer}
+rules:
+  - apiGroups: [""]
+    resources: [services, services/status]
+    verbs: [get, list, watch, update, patch]
+  - apiGroups: [""]
+    resources: [nodes, endpoints, pods]
+    verbs: [get, list, watch]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list, watch]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, list, watch, create, update, patch]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: proxcloud-mgmt-ha-vip
+  labels: {app.kubernetes.io/managed-by: proxcloud-installer}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: proxcloud-mgmt-ha-vip}
+subjects: [{kind: ServiceAccount, name: proxcloud-mgmt-ha-vip, namespace: kube-system}]
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: proxcloud-mgmt-ha-vip
+  namespace: kube-system
+  labels: {app.kubernetes.io/managed-by: proxcloud-installer}
+spec:
+  minReadySeconds: 5
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 1, maxSurge: 0}
+  selector:
+    matchLabels: {app.kubernetes.io/name: proxcloud-mgmt-ha-vip}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: proxcloud-mgmt-ha-vip
+        app.kubernetes.io/managed-by: proxcloud-installer
+    spec:
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: "true"
+        node-role.kubernetes.io/etcd: "true"
+      tolerations:
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists}
+        - {key: node-role.kubernetes.io/master, operator: Exists}
+        - {key: node-role.kubernetes.io/etcd, operator: Exists}
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      serviceAccountName: proxcloud-mgmt-ha-vip
+      containers:
+        - name: kube-vip
+          image: {{ pc_ver.mgmt_kube_vip_image | to_json }}
+          args: [manager]
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: 500m, memory: 256Mi}}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL], add: [NET_ADMIN, NET_RAW]}
+          env:
+            - {name: vip_nodename, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
+            - {name: vip_interface, value: ""}
+            - {name: vip_arp, value: "true"}
+            # v1.3.3 announces on the next ARP tick; use the measured minimum of 500 ms.
+            - {name: vip_arpRate, value: "500"}
+            - {name: cp_enable, value: "false"}
+            - {name: svc_enable, value: "true"}
+            - {name: svc_election, value: "true"}
+            - {name: lb_class_only, value: "true"}
+            - {name: lb_class_name, value: kube-vip.io/kube-vip-class}
+            - {name: vip_leaseduration, value: "5"}
+            - {name: vip_renewdeadline, value: "3"}
+            - {name: vip_retryperiod, value: "1"}
+            - {name: KUBERNETES_SERVICE_HOST, value: "127.0.0.1"}
+            - {name: KUBERNETES_SERVICE_PORT, value: "6443"}

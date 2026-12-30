@@ -54,7 +54,11 @@ pc_defaults:
 
   mgmt:
     placement: ssh               # ssh = hosts in the inventory group mgmt | pve-vm = VMs created here
-    ha: "off"                   # "on" is reserved; management HA is not available yet
+    ha: "off"                   # preview: off -> database -> on; see installer/ha-inventory.md
+    ha_predecessor_verified: false # Operator has verified the preceding worker version and rollback path
+    vip: ""                     # Reserved public portal IPv4, not the Kubernetes API
+    gateway_vip: ""             # Reserved private CSI IPv4, advertised only in split mode
+    reserved_addresses: {}      # Other allocations: name -> IPv4, strict CIDR or inclusive range
     failure_domains_confirmed: false  # SSH: operator confirms three physical hosts and independent or redundant storage
     k3s_extra_args: ""
     # For the VMs the installer creates (mgmt with pve-vm, the RustFS VM):
