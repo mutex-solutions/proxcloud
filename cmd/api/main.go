@@ -1343,9 +1343,9 @@ func run() error {
 			return fmt.Errorf("platform store: %w", err)
 		}
 		adminH.SetPlatform(platformStore)
-		// No live resolver is available until installation identity, scoped
-		// credentials and reliable per-part store observations can be supplied.
-		vaultJobs = &platformlife.VaultJobs{Store: platformStore, Enabled: !cfg.Jobs.MaintenanceOff, Log: log}
+		// No independent recovery continuity check is wired. Health and
+		// owned-disk observations alone open no access.
+		vaultJobs = platformlife.NewVaultJobs(platformStore, !cfg.Jobs.MaintenanceOff, log, nil)
 		// What an off of v0.12.0-rc.2 left on the sandbox provider (its dead identity), before any job reads it.
 		if _, err := adminH.PlatformSandboxOffRepair(ctx); err != nil {
 			log.Error("platform: the sandbox providers of switched-off sandboxes could not be checked; the next start tries again", "err", err)

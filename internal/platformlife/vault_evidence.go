@@ -13,13 +13,13 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
-	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
 type vaultSiteRecord struct {
 	Location, Region, WorkloadDigest string
 	RuntimeKeyID, RuntimeBlob        string
+	BreakGlassDigest                 string
 	Custody                          *VaultCustodyReceipt   `json:",omitempty"`
 	Challenge                        *VaultCustodyChallenge `json:",omitempty"`
 	ChallengeAt                      time.Time
@@ -57,9 +57,13 @@ func (r *vaultJobRecord) matchesSite(in *Installation) bool {
 func validVaultRegion(region string) bool { return len(region) <= 63 && label.MatchString(region) }
 
 func (r *vaultJobRecord) accessMatches(in *Installation, service, location, region string, now time.Time) bool {
-	return r.matchesSite(in) && service != "" && service != location && in.Status.Phase == PhaseReady && in.Installed() &&
-		in.Status.Providers != nil && in.Status.Providers.Vault == service && r.Site.Location == location && r.Site.Region == region &&
-		!r.closed() && !r.Attempting && r.Site.Challenge == nil && r.Site.Custody.matches(r.ID, r.SealID, now) && !r.health(now, true).Warn
+	return service != "" && service != location && r.ready(in, location, region, now) && in.Status.Providers != nil && in.Status.Providers.Vault == service
+}
+
+func (r *vaultJobRecord) ready(in *Installation, location, region string, now time.Time) bool {
+	return r.matchesSite(in) && in.Status.Phase == PhaseReady && in.Installed() && r.Site.Location == location && r.Site.Region == region &&
+		!r.closed() && !r.Attempting && r.Site.Challenge == nil && sha256Hex.MatchString(r.Site.BreakGlassDigest) &&
+		r.Site.Custody.matches(r.ID, r.SealID, now) && !r.health(now, true).Warn
 }
 
 // These are private runtime contracts. An absent implementation (including an
@@ -103,6 +107,23 @@ func siteVaultAAD(r *vaultJobRecord) []byte {
 	return []byte(strings.Join([]string{"vault-evidence-runtime-v1", r.ID, r.ClusterID, r.SealID, r.Site.Location, r.Site.Region, r.Site.WorkloadDigest}, "\x00"))
 }
 
+func (r *vaultJobRecord) sealMaterial(keys *textcrypt.BlobKeys, m VaultEvidenceMaterial) error {
+	pl, err := json.Marshal(m)
+	if err != nil {
+		return ErrVaultRuntime
+	}
+	defer clear(pl)
+	if len(pl) > 8192 {
+		return ErrVaultRuntime
+	}
+	id, blob, err := keys.Seal(pl, siteVaultAAD(r))
+	if err != nil {
+		return ErrVaultRuntime
+	}
+	r.Site.RuntimeKeyID, r.Site.RuntimeBlob = id, base64.StdEncoding.EncodeToString(blob)
+	return nil
+}
+
 func (r *vaultJobRecord) openMaterial(keys *textcrypt.BlobKeys) (VaultEvidenceMaterial, error) {
 	if r.Site == nil || len(r.Site.RuntimeBlob) > 16<<10 {
 		return VaultEvidenceMaterial{}, ErrVaultRuntime
@@ -128,6 +149,7 @@ type vaultEvidenceRuntime struct {
 	Backup   *VaultBackup
 	Roles    vaultSiteRoleLease
 	Material VaultEvidenceMaterial
+	Workload *kamajik8s.Client
 }
 
 func (rt vaultEvidenceRuntime) close() {
@@ -188,15 +210,7 @@ func (j *VaultJobs) newVaultEvidence(ctx context.Context, in *Installation, m Va
 		c.CloseIdleConnections()
 		return empty, ErrVaultRuntime
 	}
-	return vaultEvidenceRuntime{Client: c, Backup: b, Roles: leases, Material: m}, nil
-}
-
-// vaultGrowthAllowed stays closed until the limited space reader can verify
-// available space on both the owned RustFS backing volume and the Raft disk.
-// A quota, configured size, successful health read or old snapshot is not
-// evidence of present physical headroom.
-func (j *VaultJobs) vaultGrowthAllowed(context.Context, *Installation, *vaultJobRecord) bool {
-	return false
+	return vaultEvidenceRuntime{Client: c, Backup: b, Roles: leases, Material: m, Workload: wl}, nil
 }
 
 // WithVaultAccess is the installation-level gate for a request whose project
@@ -205,15 +219,42 @@ func (j *VaultJobs) vaultGrowthAllowed(context.Context, *Installation, *vaultJob
 // Return the original context to the operation so a project lock, if any,
 // remains its database session; gate reads stay on the regional session.
 func (j *VaultJobs) WithVaultAccess(ctx context.Context, id, service, location, region string, use func(context.Context, *Installation, bool) error) error {
-	if j == nil || !j.Enabled || use == nil {
+	if j == nil || !j.Enabled || j.continuity == nil || use == nil {
 		return ErrVaultAccessClosed
 	}
+	return j.withVerifiedVaultSite(ctx, id, location, region, false, func(ctx context.Context, in *Installation, growth bool) error {
+		if service == "" || service == location || in.Status.Providers == nil || in.Status.Providers.Vault != service {
+			return ErrVaultAccessClosed
+		}
+		return use(ctx, in, growth)
+	})
+}
+
+// WithVaultRegistrationEvidence holds the regional lock and requires actual
+// headroom before allowing the guarded publisher to write its provider. The
+// callback receives the regional lock-owning session for that commit.
+func (j *VaultJobs) WithVaultRegistrationEvidence(ctx context.Context, id, location, region string, use func(context.Context, *Installation) error) error {
+	if j == nil || !j.Enabled || j.continuity == nil || use == nil {
+		return ErrVaultAccessClosed
+	}
+	return j.withVerifiedVaultSite(ctx, id, location, region, true, func(ctx context.Context, in *Installation, growth bool) error {
+		if !growth {
+			return ErrVaultSpace
+		}
+		return use(ctx, in)
+	})
+}
+
+func (j *VaultJobs) withVerifiedVaultSite(ctx context.Context, id, location, region string, publishing bool, use func(context.Context, *Installation, bool) error) error {
 	return j.Store.withVaultJob(ctx, id, func(locked context.Context, in *Installation, r *vaultJobRecord) error {
-		if !r.accessMatches(in, service, location, region, time.Now().UTC()) {
+		if !r.ready(in, location, region, time.Now().UTC()) {
 			return ErrVaultAccessClosed
 		}
 		check, cancel := context.WithTimeout(locked, 30*time.Second)
 		defer cancel()
+		if j.continuity.Check(check, in.ID, r.ClusterID, r.SealID, r.Head) != nil {
+			return ErrVaultAccessClosed
+		}
 		rt, err := j.openVaultEvidence(check, in, r)
 		if err != nil {
 			return ErrVaultAccessClosed
@@ -232,15 +273,29 @@ func (j *VaultJobs) WithVaultAccess(ctx context.Context, id, service, location, 
 			return ErrVaultAccessClosed
 		}
 		current, err := j.Store.vaultJob(check, id)
-		if err != nil || !current.accessMatches(in, service, location, region, time.Now().UTC()) || current.Head != r.Head || current.LastGood != r.LastGood {
+		if err != nil || !current.ready(in, location, region, time.Now().UTC()) || current.Head != r.Head || current.LastGood != r.LastGood {
 			return ErrVaultAccessClosed
 		}
-		// Never extrapolate from admission-time capacity, S3 object sizes
-		// alone or the presence of a healthy backup.
-		growth := j.vaultGrowthAllowed(pgdoc.WithoutAdvisoryLockSession(check), in, r)
+		// Failure to measure headroom stops data growth, not reads. An old
+		// backup, successful health check or a quota cannot establish room.
+		growth := observeVaultGrowth(check, in, rt.Workload, r.LastGood.Size)
 		if check.Err() != nil {
 			return ErrVaultAccessClosed
 		}
-		return use(ctx, in, growth)
+		operation := ctx
+		if publishing {
+			operation = locked
+		}
+		if err := use(operation, in, growth); err != nil {
+			return err
+		}
+		// A session loss during the project operation suppresses the result.
+		// The project lock alone cannot prove the region did not enter restore.
+		final, err := j.Store.vaultJob(locked, id)
+		if err != nil || !final.ready(in, location, region, time.Now().UTC()) || final.Head != r.Head || final.LastGood != r.LastGood ||
+			*final.Site.Custody != *r.Site.Custody || final.Site.BreakGlassDigest != r.Site.BreakGlassDigest {
+			return ErrVaultAccessClosed
+		}
+		return nil
 	})
 }

@@ -1,0 +1,96 @@
+package platformlife
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
+)
+
+func TestVaultEvidenceBindsSiteAndSecretBlob(t *testing.T) {
+	in, _, keys, _ := vaultWorkloadFixture(t)
+	in.ServiceID = "loc-fixed"
+	in.Status.Providers = &ProviderIDs{Vault: "vault-fixed"}
+	in.Status.Phase, in.Status.BOM = PhaseReady, &BOMRef{}
+	now := time.Now().UTC()
+	w := in.Status.Vault.Workload
+	m := VaultEvidenceMaterial{EvidenceRoleID: w.NamespaceUID, EvidenceSecretID: w.ClaimUID, SnapshotRoleID: w.VolumeUID, SnapshotSecretID: w.SealSecretUID,
+		Writer: S3Key{AccessKey: "fixture-write", SecretKey: "sample-only-writer"}, Reader: S3Key{AccessKey: "fixture-read", SecretKey: "sample-only-reader"}}
+	r := &vaultJobRecord{ID: in.ID, ClusterID: w.ClusterID, SealID: in.Status.Vault.SealID, Head: VaultJournalHead{Sequence: 1, SHA256: strings.Repeat("0", 64)},
+		Site: &vaultSiteRecord{Location: in.ServiceID, Region: "site", WorkloadDigest: vaultWorkloadDigest(in), BreakGlassDigest: strings.Repeat("a", 64)}}
+	r.LastGoodHead = r.Head
+	r.LastGood = VaultSnapshot{InstallationID: r.ID, ClusterID: r.ClusterID, SealID: r.SealID, ServerVersion: "2.7.4", Voter: "bao-" + r.ID + "-0", TakenAt: now,
+		Object: "snapshots/" + r.ClusterID + "/" + r.SealID + "/" + now.Format("20060102T150405Z") + "-" + strings.Repeat("0", 32) + ".snap", Version: "abc", Size: 16, SHA256: strings.Repeat("1", 64)}
+	if r.accessMatches(in, "vault-fixed", in.ServiceID, "site", now) {
+		t.Fatal("backup alone accepted without custody")
+	}
+	r.Site.Custody = &VaultCustodyReceipt{InstallationID: r.ID, SealID: r.SealID, Recipient: strings.Repeat("a", 40), KitSHA256: strings.Repeat("b", 64), ConfirmedAt: now}
+	if !r.accessMatches(in, "vault-fixed", in.ServiceID, "site", now) || r.accessMatches(in, "other", in.ServiceID, "site", now) ||
+		r.accessMatches(in, "vault-fixed", in.ServiceID, "site", now.Add(6*time.Hour)) {
+		t.Fatal("site identity or snapshot freshness not enforced")
+	}
+	if err := r.sealMaterial(keys, m); err != nil {
+		t.Fatal(err)
+	}
+	if rt, err := r.openMaterial(keys); err != nil || rt != m {
+		t.Fatal("sealed runtime did not open")
+	}
+	encoded, err := json.Marshal(r)
+	if err != nil || strings.Contains(string(encoded), m.Reader.SecretKey) || strings.Contains(string(encoded), m.EvidenceSecretID) {
+		t.Fatal("plaintext authority stored in protected evidence")
+	}
+	r.Site.Region = "elsewhere"
+	if _, err := r.openMaterial(keys); err != ErrVaultRuntime || r.matchesSite(in) {
+		t.Fatal("copied material unbound to region")
+	}
+}
+
+type vaultSpaceFixture struct {
+	vaultInventory
+	pods  []map[string]any
+	stats []kamajik8s.ClaimUse
+}
+
+func (f vaultSpaceFixture) ListPods(context.Context, string, string) ([]map[string]any, error) {
+	return f.pods, nil
+}
+
+func (f vaultSpaceFixture) NodeClaims(_ context.Context, n string) ([]kamajik8s.ClaimUse, error) {
+	if n != "fixture-node" {
+		return nil, ErrVaultSpace
+	}
+	return f.stats, nil
+}
+
+func TestVaultEvidenceSpaceRequiresTheOwnedMountedDisk(t *testing.T) {
+	in, _, _, inv := vaultWorkloadFixture(t)
+	w := in.Status.Vault.Workload
+	identity := vaultMountIdentity{namespace: FeatureVault, claim: "raft-bao-" + in.ID + "-0", handle: w.VolumeHandle,
+		claimUID: w.ClaimUID, pvUID: w.VolumeUID, sizeGiB: w.SizeGiB}
+	stat := kamajik8s.ClaimUse{Namespace: identity.namespace, Claim: identity.claim, Used: 3 * vaultGiB, Free: 12 * vaultGiB, At: time.Now().UTC()}
+	f := vaultSpaceFixture{vaultInventory: inv, stats: []kamajik8s.ClaimUse{stat}, pods: []map[string]any{{
+		"metadata": map[string]any{"namespace": "vault"}, "status": map[string]any{"phase": "Running"},
+		"spec": map[string]any{"nodeName": "fixture-node", "volumes": []any{map[string]any{"persistentVolumeClaim": map[string]any{"claimName": identity.claim}}}},
+	}}}
+	if got, err := observeVaultMount(t.Context(), f, identity); err != nil || got != stat {
+		t.Fatal("owned claim metric refused", err)
+	}
+	if room, err := reserveVaultStore(stat, 16*vaultGiB, 8*vaultGiB); err != nil || room.Used != stat.Used || room.WALReserve != vaultWALMinimum {
+		t.Fatal("whole filesystem or WAL reserve not counted", err)
+	}
+	wrong := identity
+	wrong.handle += "-foreign"
+	if _, err := observeVaultMount(t.Context(), f, wrong); err != ErrVaultSpace {
+		t.Fatal("wrong physical disk measured")
+	}
+	if _, err := selectedVaultClaim([]kamajik8s.ClaimUse{stat, stat}, identity, time.Now()); err != ErrVaultSpace {
+		t.Fatal("ambiguous claim readings accepted")
+	}
+	stat.At = stat.At.Add(-3 * time.Minute)
+	if _, err := selectedVaultClaim([]kamajik8s.ClaimUse{stat}, identity, time.Now()); err != ErrVaultSpace {
+		t.Fatal("stale reading accepted")
+	}
+}

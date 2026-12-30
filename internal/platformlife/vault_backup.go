@@ -124,7 +124,16 @@ func (in *Installation) VaultBackupStore(writer, reader S3Key) (*VaultBackup, er
 // Save publishes nothing on failure. The caller must have checked live
 // cluster identity, voter state and pin and hold the installation's backup lock.
 func (b *VaultBackup) Save(ctx context.Context, source snapshotSource, readerToken, clusterID string, maxBytes int64, space func(context.Context) (VaultSpace, error)) (VaultSnapshot, error) {
-	if b == nil || b.writer == nil || b.reader == nil || b.writer == b.reader || source == nil || readerToken == "" || !vaultClusterID.MatchString(clusterID) || maxBytes < 1 || maxBytes > vaultMaxSnapshot || space == nil {
+	if source == nil || readerToken == "" {
+		return VaultSnapshot{}, ErrVaultBackup
+	}
+	return b.saveStream(ctx, func(ctx context.Context, limit int64, consume func(io.Reader) error) error {
+		return source.Snapshot(ctx, readerToken, limit, consume)
+	}, clusterID, maxBytes, space)
+}
+
+func (b *VaultBackup) saveStream(ctx context.Context, stream func(context.Context, int64, func(io.Reader) error) error, clusterID string, maxBytes int64, space func(context.Context) (VaultSpace, error)) (VaultSnapshot, error) {
+	if b == nil || b.writer == nil || b.reader == nil || b.writer == b.reader || stream == nil || !vaultClusterID.MatchString(clusterID) || maxBytes < 1 || maxBytes > vaultMaxSnapshot || space == nil {
 		return VaultSnapshot{}, ErrVaultBackup
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Minute)
@@ -134,7 +143,7 @@ func (b *VaultBackup) Save(ctx context.Context, source snapshotSource, readerTok
 	rand.Read(run[:])
 	m := VaultSnapshot{InstallationID: b.id, SealID: b.sealID, ClusterID: clusterID, TakenAt: stamp, ServerVersion: "2.7.4", Voter: "bao-" + b.id + "-0"}
 	m.Object = "snapshots/" + clusterID + "/" + b.sealID + "/" + stamp.Format("20060102T150405Z") + "-" + hex.EncodeToString(run[:]) + ".snap"
-	err := source.Snapshot(ctx, readerToken, maxBytes, func(stream io.Reader) error {
+	err := stream(ctx, maxBytes, func(stream io.Reader) error {
 		return b.upload(ctx, &m, stream, maxBytes, space)
 	})
 	if err != nil {
