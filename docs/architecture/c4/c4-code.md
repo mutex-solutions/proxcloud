@@ -54,6 +54,16 @@ blocks changes, including a queued Remove with generic data deletion consent.
 A chart-shaped Raft claim discovered in volume inventory also blocks Remove;
 this is not a complete offline disk inventory or permission to adopt a disk.
 
+`platformlife/vault_custody.go` builds a binary OpenPGP recovery kit from the
+authenticated seal, a break-glass AppRole and a random challenge. The library
+encrypts to one public key after its full fingerprint matches the separately
+confirmed fingerprint. A successful answer consumes the pending challenge and
+returns a receipt bound to the installation, seal generation, recipient and
+kit digest. This proves access to the decrypted kit, not off-site storage,
+working AppRole permissions, or backup readiness. There is no download or
+activation route: the lifecycle owner must first verify the restricted role,
+authenticate and audit the operator, and persist the transition under lock.
+
 `VaultMaintenanceClient` is a read-only integration for a **previously
 witnessed** workload. It compares live Kubernetes namespace, claim, PV and
 immutable seal Secret UIDs to the protected record; checks the CSI handle
