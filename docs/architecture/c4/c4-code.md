@@ -22,6 +22,20 @@ no installed service, portal route, startup hook or default network traffic.
 The caller still owns authorization, audit, lifecycle and reservation of quota.
 Loopback mTLS fixtures exercise the contract, not a deployed OpenBao version.
 
+## GitHub App and build state
+
+`internal/githubapp` speaks to GitHub.com only. `Check` tests an App key and
+the permission set for its purpose. `Exchange` uses the user token only to
+discover the user, installations and repositories. An incomplete list is an
+error, not a replacement grant. `Open` requests read access by repository ID,
+checks the returned name and ID and keeps the expiring token in memory.
+`Archive` returns a codeload URL without following the redirect.
+
+`internal/platform/project/function_build_transition.go` models queueing,
+supersession and handover. Only the named deployment can settle a build.
+The attempt helpers require a caller that already matched the attempt.
+These value transitions do not persist, dispatch or authorize builds.
+
 ## Sandbox runtime parity core (EE port)
 
 **What / why:** add bounded phased startup, Ready-clock lifetime, shared environment
