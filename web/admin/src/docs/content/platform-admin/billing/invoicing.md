@@ -6,6 +6,8 @@ Across a billing cycle ProxCloud accrues usage onto a running bill, then convert
 
 The built-in generator draws every invoice and needs no outside service. It builds each invoice from your business details, the bill's line items, and any [tax rates](/docs/platform-admin/billing/tax) that apply. Customers download their invoices from the client portal; admins can pull them from **Client area → Customer bills**.
 
+**System → Templates → PDF templates (preview only)** shows saved templates with sample data. Invoices and statements use a fixed layout; editing or reverting a template does not change downloaded documents or billing email attachments.
+
 ## The seller block
 
 The seller details printed on every invoice come from **System → Billing configuration → Business details**:

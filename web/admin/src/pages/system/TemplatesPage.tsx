@@ -438,7 +438,7 @@ function PdfTemplatesTab() {
   )
 
   if (!isLoading && !error && items.length === 0) {
-    return <EmptyState icon={FileText} title="No PDF templates" hint="Invoice and statement layouts appear here." />
+    return <EmptyState icon={FileText} title="No saved PDF templates" hint="No template is available to preview." />
   }
 
   return (
@@ -455,7 +455,7 @@ function PdfTemplatesTab() {
         <DialogContent className="sm:max-w-4xl">
           <DialogHeader>
             <DialogTitle>Preview — {preview?.name}</DialogTitle>
-            <DialogDescription>Rendered with sample data.</DialogDescription>
+            <DialogDescription>Sample data only. Customer invoices and statements use a fixed layout.</DialogDescription>
           </DialogHeader>
           <iframe title="Template preview" sandbox="" srcDoc={preview?.html ?? ""} className="h-[70vh] w-full border bg-white" />
         </DialogContent>
@@ -487,17 +487,20 @@ export default function TemplatesPage() {
       <PageHeader
         title="Templates"
         eyebrow="System"
-        description="Email message templates and PDF document layouts."
+        description="Manage email message templates and preview saved PDF templates."
       />
       <Tabs defaultValue="messages">
         <TabsList>
           <TabsTrigger value="messages">Message templates</TabsTrigger>
-          <TabsTrigger value="pdf">PDF templates</TabsTrigger>
+          <TabsTrigger value="pdf">PDF templates (preview only)</TabsTrigger>
         </TabsList>
         <TabsContent value="messages" className="mt-4">
           <MessageTemplatesTab />
         </TabsContent>
         <TabsContent value="pdf" className="mt-4">
+          <p className="mb-4 text-sm text-muted-foreground">
+            Invoices and statements use a fixed layout. Changing or reverting a saved template does not change customer documents.
+          </p>
           <PdfTemplatesTab />
         </TabsContent>
       </Tabs>
