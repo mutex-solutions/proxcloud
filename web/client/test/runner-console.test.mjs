@@ -68,7 +68,19 @@ test('slot and job evidence is scoped to project and pool, escaped, and not an i
   assert.match(html, /REMOVING/)
   assert.match(html, /&lt;job&gt;/)
   assert.match(html, /Lost/)
+  assert.match(html, /Execution time unverified/)
+  assert.doesNotMatch(html, /Verified execution: 0 min/)
   assert.match(html, /not an invoice/)
   assert.doesNotMatch(html, /secret-other-project/)
   assert.doesNotMatch(runnerError(new Error('raw credential diagnostic')), /credential diagnostic/)
+})
+
+test('only completed, non-lost jobs show a positive verified interval', () => {
+  const record = (completed, lost, provenMinutes) => render(RunnerRecords, { pid: 'p', id: 'r' }, [
+    [['runner-pools', 'p', 'r', 'jobs'], [{ vmId: 'vm', job: { jobId: 'j1', completed, lost }, provenMinutes }]],
+  ])
+  assert.match(record(true, false, 2), /Verified execution: 2 min/)
+  for (const args of [[true, false, 0], [false, false, 3], [true, true, 3], [true, false, -1], [true, false, 1.5]]) {
+    assert.match(record(...args), /Execution time unverified/)
+  }
 })

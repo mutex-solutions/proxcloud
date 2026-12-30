@@ -22,9 +22,9 @@ export function RunnerRecords({ pid, id }: { pid: string; id: string }) {
         <ul className="grid gap-1">{slots.data.map(v => <li key={v.id} className="break-all"><code>{v.id}</code> · {v.state} · reserved {v.reservedAt} · deadline {v.deadline}</li>)}</ul>}
     </div>
     <div><h4 className="font-semibold">Recent job records</h4>
-      <p className="text-xs text-muted-foreground">Up to 50 records by VM reservation date. Reported minutes are not an invoice; missing records do not establish usage.</p>
+      <p className="text-xs text-muted-foreground">Up to 50 records by VM reservation date. Verified execution time is not an invoice. Assignment alone does not establish usage.</p>
       {jobs.isError ? <p role="alert">{runnerError(jobs.error)}</p> : jobs.isPending ? <p>Loading jobs…</p> : jobs.data.length === 0 ? <p>No job records returned.</p> :
-        <ul className="grid gap-1">{jobs.data.map(r => <li key={r.vmId} className="break-all"><code>{r.job.jobId || r.vmId}</code> · {r.job.lost ? "Lost" : r.job.completed ? "Completed" : "Not completed"} · reported minutes: {r.provenMinutes}</li>)}</ul>}
+        <ul className="grid gap-1">{jobs.data.map(r => <li key={r.vmId} className="break-all"><code>{r.job.jobId || r.vmId}</code> · {r.job.lost ? "Lost" : r.job.completed ? "Completed" : "Not completed"} · {r.job.completed && !r.job.lost && Number.isSafeInteger(r.provenMinutes) && r.provenMinutes > 0 ? `Verified execution: ${r.provenMinutes} min` : "Execution time unverified"}</li>)}</ul>}
     </div>
     <Button variant="outline" size="sm" className="justify-self-start" disabled={slots.isFetching || jobs.isFetching} onClick={() => { void slots.refetch(); void jobs.refetch() }}>Refresh records</Button>
   </div>

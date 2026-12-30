@@ -18,6 +18,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/githubapp"
 	"github.com/mutex-solutions/proxcloud/internal/platform/mcp"
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/pkg/auth"
 )
 
@@ -42,7 +43,7 @@ func TestOpenAPIProjectRuntimeShapes(t *testing.T) {
 		zero, filled any
 	}{
 		{"RunnerPoolSize", runners.Size{}, runners.Size{VCPUs: 2, RAMMiB: 4096, DiskGiB: 30}},
-		{"RunnerJob", runners.Job{}, runners.Job{RunID: 1, JobID: "j1", Start: now, Finish: now, Completed: true, Lost: false, Deadline: now, VerifiedStart: true, VerifiedEnd: true}},
+		{"RunnerJob", project.RunnerJobView{}, project.RunnerJobView{RunID: 1, JobID: "j1", Start: now, Finish: now, Completed: true, Lost: false, Deadline: now}},
 		{"RunnerPool", map[string]any{
 			"id": "", "name": "", "organization": "", "group": "", "serviceId": "", "flavorId": "",
 			"minIdle": 0, "max": 0, "longestMinutes": 0, "state": "", "size": map[string]any{},

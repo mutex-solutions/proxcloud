@@ -1,3 +1,3 @@
 ### Fixed
 
-- Keep GitHub runner assignment and VM readiness out of billing. The recorder now requires an independent terminal job clock matched to the exact authenticated delivery and one-job VM. Runner charging remains off because the production App does not supply that clock.
+- The runner console no longer reports the interval since assignment as verified execution time. The jobs API returns only lifecycle details and verified minutes, never the recorder's internal evidence. Runner charging remains off because the production App does not supply an independent execution clock.

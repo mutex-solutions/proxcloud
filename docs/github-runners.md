@@ -40,7 +40,7 @@ IDs, project network overrides and VM identities.
 | `POST /{pool}/resume` | In a qualified runtime, returns 202 and queues resume for a paused, empty pool. The controller records a new set or revalidates the owned one before activating. |
 | `POST /{pool}/drain` | Stop new reservations; a busy VM keeps its slot until removal is proven. |
 | `DELETE /{pool}` | Requires paused, no live VMs and no outstanding acknowledgement. If a set remains, returns 202; quota is released only after confirmed set removal. |
-| `GET /{pool}/vms` or `GET /{pool}/jobs` | Live slots or the latest 50 job records by VM reservation date. Proven minutes are not an invoice. |
+| `GET /{pool}/vms` or `GET /{pool}/jobs` | Live slots or the latest 50 job records by VM reservation date. `job.start` is the queue assignment time. `provenMinutes` is zero without verified execution evidence; it is not an invoice. |
 
 `GET /api/v1/admin/runners/fleet` requires both `admin:service:read` and
 `admin:cloud_resource:read`. Counts are observations, never admission decisions.

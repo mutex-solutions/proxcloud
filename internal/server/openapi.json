@@ -3173,6 +3173,8 @@
    },
    "RunnerJob": {
     "type": "object",
+    "additionalProperties": false,
+    "description": "Queue lifecycle only. Start is the assignment time, not proof of execution. A missing timestamp is represented by the zero time.",
     "required": [
      "runId",
      "jobId",
@@ -3207,12 +3209,6 @@
      "deadline": {
       "type": "string",
       "format": "date-time"
-     },
-     "verifiedStart": {
-      "type": "boolean"
-     },
-     "verifiedEnd": {
-      "type": "boolean"
      }
     }
    },
@@ -3231,7 +3227,9 @@
       "$ref": "#/components/schemas/RunnerJob"
      },
      "provenMinutes": {
-      "type": "integer"
+      "type": "integer",
+      "minimum": 0,
+      "description": "Whole minutes supported by independent execution evidence, not an invoice. Zero when no interval can be verified."
      }
     }
    },

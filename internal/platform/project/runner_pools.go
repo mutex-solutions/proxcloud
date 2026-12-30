@@ -160,6 +160,28 @@ func runnerSummary(p runners.Pool) runnerView {
 	return runnerView{p.Config, p.ID, p.State, p.Size, "runs-on: " + p.Name, p.Waiting(), p.Control}
 }
 
+// RunnerJobView is the customer record, not the stored slot. Lifecycle
+// timestamps describe queue events; never expose the private clock receipts.
+type RunnerJobView struct {
+	RunID     int64     `json:"runId"`
+	JobID     string    `json:"jobId"`
+	Start     time.Time `json:"start"`
+	Finish    time.Time `json:"finish"`
+	Completed bool      `json:"completed"`
+	Lost      bool      `json:"lost"`
+	Deadline  time.Time `json:"deadline"`
+}
+
+func runnerJobSummary(p runners.Pool, v runners.VM, now time.Time) map[string]any {
+	j := v.Job
+	return map[string]any{
+		"vmId": v.ID,
+		"job": RunnerJobView{RunID: j.RunID, JobID: j.JobID, Start: j.Start, Finish: j.Finish,
+			Completed: j.Completed, Lost: j.Lost, Deadline: j.Deadline},
+		"provenMinutes": runners.ProvenJobMinutes(p, v, now),
+	}
+}
+
 func runnerConfig(w http.ResponseWriter, r *http.Request) (runners.Config, error) {
 	c := runners.DefaultConfig()
 	if err := json.UnmarshalRead(http.MaxBytesReader(w, r.Body, 8<<10), &c, json.RejectUnknownMembers(true)); err != nil {
@@ -200,12 +222,13 @@ func (h *Handler) runnerRequest(w http.ResponseWriter, r *http.Request, u *user.
 			return nil, err
 		}
 		out := []map[string]any{}
+		now := time.Now().UTC()
 		for _, v := range vms {
 			if op == "vms" && v.State != runners.Gone {
 				out = append(out, map[string]any{"id": v.ID, "state": v.State, "reservedAt": v.ReservedAt, "deadline": v.Deadline})
 			}
 			if op == "jobs" && v.Job != nil {
-				out = append(out, map[string]any{"vmId": v.ID, "job": v.Job, "provenMinutes": v.Job.Minutes()})
+				out = append(out, runnerJobSummary(old, v, now))
 			}
 		}
 		return out, nil
