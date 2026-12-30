@@ -112,6 +112,7 @@ func (e *Engine) targetItemsAmount(bill *Bill, plan *PricePlan, targets []Adjust
 			res := &BillingResource{ResourceType: it.ResourceType, ResourceID: it.ResourceID, Values: it.Metadata, BillingResourceType: brt}
 			if e.matchesAllFilters(target.Filters, res) {
 				total = total.Add(it.NetAmount)
+				break // targets select a set of bill items, not one charge per match
 			}
 		}
 	}

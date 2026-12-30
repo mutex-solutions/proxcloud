@@ -200,3 +200,29 @@ func TestPriceAdjustmentProviderScope(t *testing.T) {
 		}
 	}
 }
+
+func TestOverlappingTargetsCountEachItemOnce(t *testing.T) {
+	catalog := []*BillingResourceType{{ResourceType: "instance", Attributes: []ResourceAttribute{{Name: "region", Type: "string"}}}}
+	bill := &Bill{Items: []BillItem{
+		{ResourceType: "instance", NetAmount: d("100"), Metadata: map[string]any{"region": "eu"}},
+		{ResourceType: "instance", NetAmount: d("50"), Metadata: map[string]any{"region": "us"}},
+	}}
+	targets := []AdjustmentTarget{
+		{ResourceType: "instance"},
+		{ResourceType: "instance", Filters: []PricePlanRuleFilter{{AttributeName: "region", Operator: "eq", Value: "eu"}}},
+	}
+	e := NewEngine(nil)
+	e.ApplySavingsContractDiscounts(bill, []SavingsContractAdj{{
+		ID: "c1", MonthlyCommittedAmount: d("200"), DiscountRate: d("10"), Targets: targets,
+	}}, catalog)
+	if len(bill.Adjustments) != 0 {
+		t.Errorf("usage below commitment got adjustments: %+v", bill.Adjustments)
+	}
+	rule := PriceAdjustmentRule{ID: "r1", Enabled: true, Targets: targets, Tiers: []PriceAdjustmentTier{
+		{StartAmount: d("0"), Modifier: PriceAdjustmentModifier{AsPercentage: true, Value: d("10"), Operator: "subtract"}},
+	}}
+	e.ApplyPriceAdjustmentRules(bill, []PriceAdjustmentRule{rule}, nil, "", catalog)
+	if got := adjAmount(t, bill); !got.Equal(d("-15")) {
+		t.Fatalf("price adjustment = %s, want -15 on usage 150", got)
+	}
+}
