@@ -34,6 +34,7 @@ const (
 	KindBuild          = "build"           // one build attempt: one repository, one tag
 	KindFunction       = "function"        // a function's instances: pull
 	KindSandbox        = "sandbox"         // a project's sandboxes: pull templates only
+	KindMirror         = "mirror"          // the worker: one repository, metered like a customer
 	KindPortal         = "portal"          // the portal itself: reads, deletes, the list of all repositories, the usage. Never a login
 )
 
@@ -74,10 +75,11 @@ type Claims struct {
 // PortalClaim is the claim `proxcloud`: whose storage an upload counts against and how much it may hold, the kind of
 // login, and for a build the one tag its manifest may be written under.
 type PortalClaim struct {
-	Project    string `json:"project"`
-	Kind       string `json:"kind"`
-	QuotaBytes int64  `json:"quotaBytes"`
-	Tag        string `json:"tag,omitempty"`
+	Mirrors    []string `json:"mirrors,omitempty"`
+	Project    string   `json:"project"`
+	Kind       string   `json:"kind"`
+	QuotaBytes int64    `json:"quotaBytes"`
+	Tag        string   `json:"tag,omitempty"`
 }
 
 // Sign makes the pass (a JWT, EdDSA), valid from now for PassLifetime, or until notAfter when that is sooner. Issuer
@@ -151,6 +153,7 @@ func SignatureSubject(tag string) string {
 
 // Login is what a proven login may do.
 type Login struct {
+	Mirrors []string
 	Kind    string
 	Project string
 	// NoPush is why an otherwise writable login may not push.
@@ -192,6 +195,8 @@ func (l Login) Grant(scopes []string) (access []Access, refused string) {
 			why = refusedRepository
 		case push && l.NoPush != "":
 			why = l.NoPush
+		case push && MirrorName(l.Project, name, l.Mirrors) != "":
+			why = "only the mirror worker may push to a mirror"
 		case push && l.Kind != KindUser && l.Kind != KindServiceAccount && l.Kind != KindBuild:
 			why = RefusedPush
 		case push && l.Kind != KindBuild && strings.HasPrefix(name+"/", l.Project+"/"+FunctionsPath):

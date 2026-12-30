@@ -58,6 +58,8 @@ func main() {
 			run = registryUsers
 		case "registry-front":
 			run = registryFront
+		case "registry-mirror":
+			run = registryMirror
 		default:
 			// An image older than the subcommand would otherwise serve, and its pod would wait for a readiness that
 			// never comes with no cause in the log.

@@ -61,6 +61,7 @@ var stall = 2 * time.Minute
 
 // Config is what the front is started with.
 type Config struct {
+	MirrorURL         string            // optional, the isolated pull-through worker, not the public upstream
 	Host              string            // the registry as clients name it, host[:port]; every pass must be for it
 	PortalURL         string            // https://host[:port] of the portal's API
 	PassKey           ed25519.PublicKey // verifies the portal's passes
@@ -249,6 +250,11 @@ func (f *Front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rt.action == "pull" {
+		if !portal && p.Portal.Kind != registry.KindMirror && rt.kind == "manifests" && registry.ValidTag(rt.ref) && !strings.HasPrefix(rt.ref, registry.PinPrefix) && registry.MirrorName(id, rt.name, p.Portal.Mirrors) != "" {
+			if !f.resolveMirror(w, r, rt, token) {
+				return
+			}
+		}
 		f.forward(w, r, token, rt, p.Portal.Kind, nil)
 		return
 	}
@@ -300,6 +306,10 @@ func (f *Front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func notYours(p *pass, rt route, rest string) string {
 	if p.Portal.Kind == kindPortal {
 		return ""
+	}
+	mirror := registry.MirrorName(p.Portal.Project, rt.name, p.Portal.Mirrors) != ""
+	if mirror != (p.Portal.Kind == registry.KindMirror) {
+		return "only the mirror worker may push to a mirror"
 	}
 	if p.Portal.Kind != kindBuild && strings.HasPrefix(rest+"/", functionsPath) {
 		return "images in " + functionsPath + " are written by the platform's builds only"

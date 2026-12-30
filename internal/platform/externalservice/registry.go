@@ -58,6 +58,8 @@ func (e *ExternalService) RegistryEnabled() bool {
 
 // RegistryConfig is config.registry with the decrypted keys.
 type RegistryConfig struct {
+	Mirrors    RegistryMirrors
+	MirrorKey  string `json:"-"`
 	Host       string
 	QuotaBytes int64
 	Functions  bool
@@ -78,6 +80,8 @@ func (e *ExternalService) RegistryConfig() (RegistryConfig, error) {
 	}
 	c.QuotaBytes = int64(gib) << 30
 	c.Functions = m["functions"] == true
+	c.MirrorKey = str(e.secretMap()["mirrorKey"])
+	c.Mirrors = mirrorSettings(m, len(c.MirrorKey) >= 32 && e.RegistryEnabled())
 	block, _ := pem.Decode([]byte(str(e.secretMap()["signingKey"])))
 	if block == nil {
 		return c, errors.New("registry: secret.signingKey is not PEM")
@@ -94,6 +98,45 @@ func (e *ExternalService) RegistryConfig() (RegistryConfig, error) {
 		return c, errors.New("registry: secret.pullKey is not base64 of at least 32 bytes")
 	}
 	return c, nil
+}
+
+// RegistryMirrors is the public part of the operator's allowlist. AnyPublic
+// never implicitly opts a site into mirroring Docker Hub.
+type RegistryMirrors struct {
+	Enabled   bool     `json:"enabled"`
+	Hosts     []string `json:"hosts"`
+	AnyPublic bool     `json:"anyPublic"`
+	Anonymous bool     `json:"anonymous"`
+	Max       int      `json:"max"`
+}
+
+func mirrorSettings(m map[string]any, ready bool) RegistryMirrors {
+	opts, _ := m["mirrors"].(map[string]any)
+	n, _ := intFrom(opts["max"])
+	if n < 1 {
+		n = 5
+	}
+	settings := RegistryMirrors{Enabled: ready && opts["enabled"] == true, Anonymous: opts["anonymous"] == true, AnyPublic: opts["anyPublic"] == true, Max: min(n, 20), Hosts: []string{}}
+	for _, host := range []string{"docker.io", "ghcr.io", "quay.io", "registry.k8s.io"} {
+		if opts[host] == true {
+			settings.Hosts = append(settings.Hosts, host)
+		}
+	}
+	return settings
+}
+
+func (m RegistryMirrors) Allows(host string, anonymous bool) bool {
+	if !m.Enabled || anonymous && !m.Anonymous || host == "registry.k8s.io" && !anonymous {
+		return false
+	}
+	switch host {
+	case "docker.io", "ghcr.io", "quay.io", "registry.k8s.io":
+		return slices.Contains(m.Hosts, host)
+	case "registry-1.docker.io", "index.docker.io", "registry.hub.docker.com":
+		return false
+	default:
+		return m.AnyPublic
+	}
 }
 
 // RegistryHosts lists the enabled registries' public endpoints, without decrypting any provider secrets.

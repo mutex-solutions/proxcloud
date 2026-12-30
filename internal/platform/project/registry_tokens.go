@@ -688,6 +688,16 @@ func (h *Handler) registryPassFor(r *http.Request, scopes []string) (string, tim
 		}
 	}
 	login := registry.Login{Kind: tok.Kind, Project: proj.ID, Repository: tok.Repository}
+	// Keep existing caches read-only even if the operator disables fetching.
+	if h.regTokens != nil && slices.ContainsFunc(scopes, func(s string) bool { return strings.HasPrefix(s, "repository:"+proj.ID+"/mirror/") }) {
+		rows, err := projectMirrors(ctx, h.regTokens.DB(), es.ID, proj.ID)
+		if err != nil {
+			return "", none, err
+		}
+		for _, m := range rows {
+			login.Mirrors = append(login.Mirrors, m.Host)
+		}
+	}
 	switch {
 	case !tok.Push:
 		login.NoPush = registry.RefusedPush
@@ -708,7 +718,7 @@ func (h *Handler) registryPassFor(r *http.Request, scopes []string) (string, tim
 		subject = tok.Kind + "." + tok.ID[:12]
 	}
 	pass, expires, err := registry.Sign(cfg.SigningKey, registry.Claims{Subject: subject, Audience: cfg.Host, Access: access,
-		Portal: registry.PortalClaim{Project: proj.ID, Kind: tok.Kind, QuotaBytes: cfg.QuotaBytes, Tag: tok.Tag}}, begun, tok.ExpiresAt)
+		Portal: registry.PortalClaim{Project: proj.ID, Kind: tok.Kind, QuotaBytes: cfg.QuotaBytes, Tag: tok.Tag, Mirrors: login.Mirrors}}, begun, tok.ExpiresAt)
 	if err == nil && used != nil {
 		touchLastUsed(used, tok.ID, tok.LastUsedAt)
 	}

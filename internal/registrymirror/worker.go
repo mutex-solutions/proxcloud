@@ -1,0 +1,183 @@
+// Package registrymirror runs in a separate pod with no mount of the registry
+// volume. In particular, all image writes go through the normal quota ledger.
+package registrymirror
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/registry"
+)
+
+type call struct {
+	done   chan struct{}
+	status int
+}
+type stamp struct {
+	until  time.Time
+	status int
+	digest string
+}
+
+// A single worker owns the site's eight slots. Concurrent readers join the
+// existing copy even when all slots have been taken. No unbounded job queue.
+type Worker struct {
+	ctx               context.Context
+	host, portal, key string
+	trusted, public   *http.Client
+	mu                sync.Mutex
+	running           map[registry.MirrorRequest]*call
+	projects          map[string]int
+	fresh             map[registry.MirrorRequest]stamp
+	paused            map[string]stamp
+}
+
+func New(ctx context.Context, host, portal, key string) (*Worker, error) {
+	u, err := url.Parse(portal)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.Trim(u.Path, "/") != "" || host == "" || strings.ContainsAny(host, "/?#@ ") || len(key) < 32 {
+		return nil, errors.New("registry-mirror requires a registry host, HTTPS portal and dedicated worker key")
+	}
+	return &Worker{ctx: ctx, host: host, portal: strings.TrimRight(portal, "/"), key: key,
+		trusted: &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 2 * time.Minute, IdleConnTimeout: time.Minute, DisableCompression: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, public: sourceClient(),
+		running: make(map[registry.MirrorRequest]*call), projects: make(map[string]int), fresh: make(map[registry.MirrorRequest]stamp), paused: make(map[string]stamp)}, nil
+}
+
+func (w *Worker) ServeHTTP(out http.ResponseWriter, r *http.Request) {
+	var req registry.MirrorRequest
+	if r.Method != "POST" || r.URL.Path != "/resolve" || json.NewDecoder(http.MaxBytesReader(out, r.Body, 1024)).Decode(&req) != nil {
+		out.WriteHeader(400)
+		return
+	}
+	project, host, _, ok := req.Parts()
+	if !ok {
+		out.WriteHeader(400)
+		return
+	}
+	key := project + "/" + host
+	w.mu.Lock()
+	c := w.running[req]
+	if c == nil {
+		if p := w.paused[key]; time.Now().Before(p.until) {
+			w.mu.Unlock()
+			out.WriteHeader(p.status)
+			return
+		}
+		if len(w.running) >= 8 || w.projects[project] >= 2 {
+			w.mu.Unlock()
+			out.WriteHeader(429)
+			return
+		}
+		c = &call{done: make(chan struct{})}
+		w.running[req] = c
+		w.projects[project]++
+		go w.run(req, project, key, c, w.fresh[req])
+	}
+	w.mu.Unlock()
+	timer := time.NewTimer(time.Minute)
+	defer timer.Stop()
+	select {
+	case <-c.done:
+		out.WriteHeader(c.status)
+	case <-timer.C:
+		out.WriteHeader(429)
+	case <-r.Context().Done():
+	}
+}
+
+func (w *Worker) run(req registry.MirrorRequest, project, key string, c *call, previous stamp) {
+	ctx, cancel := context.WithTimeout(w.ctx, time.Hour)
+	defer cancel()
+	j := &copyJob{worker: w, ctx: ctx, req: req}
+	status := j.copy(previous)
+	now := time.Now()
+	if j.Pass != "" {
+		if status == 429 || status == 503 || status == 401 {
+			if j.retry.IsZero() {
+				j.retry = now.Add(10 * time.Minute)
+			}
+		}
+		j.report(status)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.running, req)
+	w.projects[project]--
+	if w.projects[project] == 0 {
+		delete(w.projects, project)
+	}
+	// Bound the cardinality independently of the number of tags customers try.
+	if len(w.fresh) >= 16384 {
+		clear(w.fresh)
+	}
+	if len(w.paused) >= 4096 {
+		for k, v := range w.paused {
+			if !now.Before(v.until) {
+				delete(w.paused, k)
+			}
+		}
+	}
+	if status == 200 || status == 404 {
+		// A cache hit must not extend the freshness interval indefinitely.
+		if !j.reused {
+			w.fresh[req] = stamp{until: now.Add(time.Minute), status: status, digest: j.digest}
+		}
+	}
+	if j.retry.After(now) && len(w.paused) < 4096 {
+		w.paused[key] = stamp{until: j.retry, status: status}
+	}
+	c.status = status
+	close(c.done)
+}
+
+type copyJob struct {
+	registry.MirrorJob
+	worker               *Worker
+	ctx                  context.Context
+	req                  registry.MirrorRequest
+	source, auth, digest string
+	retry                time.Time
+	limit, remaining     string
+	reused               bool
+}
+
+func (j *copyJob) portal(report *registry.MirrorReport) bool {
+	ctx, cancel := context.WithTimeout(j.ctx, 10*time.Second)
+	defer cancel()
+	body, _ := json.Marshal(registry.MirrorOperation{MirrorRequest: j.req, Report: report})
+	req, err := http.NewRequestWithContext(ctx, "POST", j.worker.portal+"/api/v1/internal/registry/mirror", bytes.NewReader(body))
+	if err != nil {
+		return false
+	}
+	req.SetBasicAuth("registry-mirror", j.worker.key)
+	req.Header.Set("X-Registry-Host", j.worker.host)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := j.worker.trusted.Do(req)
+	if err != nil {
+		return false
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return false
+	}
+	if report != nil {
+		return true
+	}
+	var job registry.MirrorJob
+	if json.NewDecoder(io.LimitReader(res.Body, 32<<10)).Decode(&job) != nil || job.Pass == "" || job.QuotaBytes < 1 || j.Pass != "" && job.Version != j.Version {
+		return false
+	}
+	j.MirrorJob = job
+	return true
+}
+
+func (j *copyJob) report(status int) {
+	j.portal(&registry.MirrorReport{Status: status, Version: j.Version, Retry: j.retry, Limit: j.limit, Remaining: j.remaining})
+}

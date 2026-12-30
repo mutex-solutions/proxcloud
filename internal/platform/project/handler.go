@@ -404,6 +404,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/internal/functions/activity", h.functionActivity)
 	r.Post("/internal/functions/{functionID}/wake", h.functionWake)
 	r.Get("/internal/registry/token", h.registryPass) // the container registry's token service: the Basic login is the auth
+	r.Post("/internal/registry/mirror", h.registryMirrorJob)
 	r.Get("/project", h.list)
 	r.Post("/project", h.create)
 	r.Get("/project/{id}/access-tokens", h.accessTokenList)
@@ -478,6 +479,8 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/project/{id}/registry/repositories", h.registryRepositories)
 	r.Get("/project/{id}/registry/tags", h.registryTags)
 	r.Delete("/project/{id}/registry/tags", h.registryTagDelete)
+	r.Get("/project/{id}/registry/mirrors", h.registryMirrors)
+	r.Put("/project/{id}/registry/mirrors/{host}", h.registryMirrorPut)
 	r.Get("/project/{id}/registry/lifecycle", h.registryLifecycleGet)
 	r.Put("/project/{id}/registry/lifecycle", h.registryLifecyclePut)
 	r.Post("/project/{id}/registry/lifecycle/preview", h.registryLifecyclePreview)

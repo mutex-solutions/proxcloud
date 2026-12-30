@@ -35,10 +35,11 @@ type pass struct {
 		Actions []string `json:"actions"`
 	} `json:"access"`
 	Portal struct {
-		Project    string `json:"project"`    // whose quota an upload counts against
-		Kind       string `json:"kind"`       //
-		QuotaBytes int64  `json:"quotaBytes"` // what the project may hold; none means nothing
-		Tag        string `json:"tag"`        // the one tag a build may write its manifest under
+		Mirrors    []string `json:"mirrors"`
+		Project    string   `json:"project"`    // whose quota an upload counts against
+		Kind       string   `json:"kind"`       //
+		QuotaBytes int64    `json:"quotaBytes"` // what the project may hold; none means nothing
+		Tag        string   `json:"tag"`        // the one tag a build may write its manifest under
 	} `json:"proxcloud"`
 }
 
