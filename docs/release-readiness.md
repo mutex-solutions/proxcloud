@@ -653,6 +653,9 @@ are not evidence of publication or installation. The releases `v0.5.1`, `v0.5.2`
    security comment by hand. The other built-in sandbox template digests in
    `deploy/templates/images.yaml` must come from a `sandbox-templates` build of the
    release sources.
+8. Before claiming IaC compatibility, require the [provider acceptance suite](iac.md#candidate-acceptance)
+   against the exact product candidate. Record provider and engine versions, tested resources and any holds.
+   A portal release does not publish the provider; without that evidence, leave compatibility unclaimed.
 
 A `v*` tag is an app publication trigger, not a PVE template trigger. Later
 owner-authorized template canaries remain separate reviewed branch/run operations;

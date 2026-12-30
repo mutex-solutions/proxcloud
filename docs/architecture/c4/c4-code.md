@@ -1187,8 +1187,8 @@ flowchart TB
 
 ## Sequence (a): create server
 
-The caller-scoped `cloudIdempotency` row is claimed before dispatch. The normal server queue binds it in
-the same transaction as the BUILD row and job. Other creates settle conditionally by attempt ID; an unknown
+The caller-scoped `cloudIdempotency` row is claimed before dispatch. The server and disk import queues bind it
+in the same transaction as the BUILD row and job. Other creates settle conditionally by attempt ID; an unknown
 result holds the key even after the in-progress deadline. Each handler marks dispatch after validation;
 only a proven first-write firewall refusal can undo that mark, never a response header. `cloudCreateLookup` reads the key and verifies
 the project row without provider refresh. It returns identifiers and state only. The access log redacts the key.

@@ -1818,7 +1818,8 @@ fails: its row shows `ERROR` with "Image … is no longer available". A queued r
 new 15 minutes. A check during which the create's own 15 minutes end is neither: the create ends in `ERROR`.
 
 The row the create answered with becomes the server's in every case, so its id does not change. A build that fails is
-not run again: its row shows `ERROR` with the reason, the reservation is released and the `Idempotency-Key` is free.
+not run again: its row shows `ERROR` with the reason. The `Idempotency-Key` is released only when the portal knows
+that no server was made. An unproven build or import awaiting operator attention keeps its key `UNCERTAIN`.
 A job whose process stops ten times in a row is dead (`lease_expired`); the runner's dead-job pass (`CleanupDead`, once a
 lease, under `durablejobs.ClaimDead`) then ends its create as a failed build, and the sweep removes its clone. A
 project that no longer exists fails the create at once. Tested against a fake cluster

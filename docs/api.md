@@ -48,6 +48,8 @@ envelope (`pkg/httpx/response.go`):
 
 ### API level
 
+For CLI and provider behavior across reads, creates and deletion, see the [IaC contract](iac.md).
+
 Every answer to an authenticated caller carries the header `X-Proxcloud-Api-Level`: one whole number for what this
 API can do. It goes up by one with each change a client can depend on and never goes down. A client that needs a
 feature reads the header on its first call and stops, before it writes anything, when the number is lower than the
@@ -351,8 +353,9 @@ The row answered with keeps its `id`. Until the server exists:
 - Once built, the row takes the server's data: `externalId` is the vmid, `data.server.status` its state (`ACTIVE`;
   `SHUTOFF` for one that did not start: start it from its page). A server whose project was suspended or started its
   deletion while a stopped process's job resumed it is taken as it is and left stopped.
-- A build that fails sets `data.server.status` to `ERROR` and `data.server.fault.message` to the reason. A refusal
-  the build itself meets arrives this way, not as the create's status: a privilege the provider's token lacks (the
+- A build that fails sets `data.server.status` to `ERROR` and `data.server.fault.message` to the reason.
+  If `data.createUncertain` is true, keep the key and ask the operator to reconcile, even if the fault text suggests retrying.
+  A refusal the build itself meets arrives this way, not as the create's status: a privilege the provider's token lacks (the
   seed's `Datastore.AllocateTemplate`), an image deleted while the create waited ("Image … is no longer available").
   Such a row may only be deleted (`DELETE` removes the row; there is no VM); an action on it answers `409` "The create
   of this server failed. Delete it and create it again". It is kept for 24 hours. One reason leaves a server that may

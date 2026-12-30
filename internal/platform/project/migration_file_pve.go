@@ -343,8 +343,14 @@ func (h *Handler) queueFileServer(ctx context.Context, u *user.User, proj *Proje
 		}
 		c.RowID = row.ID
 		_, err = h.migrations.InsertOne(tc, m)
-		return err
+		if err != nil {
+			return err
+		}
+		return h.bindQueuedCreate(tc, row, m.JobID, now)
 	})
+	if a, _ := ctx.Value(createAttemptKey{}).(*createAttempt); err == nil && a != nil {
+		a.queued = true
+	}
 	return row, err
 }
 
@@ -698,11 +704,19 @@ func (h *Handler) failFileServer(ctx context.Context, m *Migration) error {
 	if !row.PendingCreate() || row.ProjectID != m.ProjectID || row.ServiceID != m.ServiceID {
 		return errMigrationChanged
 	}
-	if _, err = h.cloud.SetPendingData(ctx, row, pendingServerData(m.fileRequest(), "ERROR", m.fileFault()), time.Now().UTC()); err != nil {
+	data := pendingServerData(m.fileRequest(), "ERROR", m.fileFault())
+	if m.State == "attention" {
+		data["createUncertain"] = true
+	}
+	if _, err = h.cloud.SetPendingData(ctx, row, data, time.Now().UTC()); err != nil {
 		return err
 	}
 	if h.idempotency != nil {
-		_, err = h.idempotency.DeleteMany(ctx, pgdoc.M{"jobId": m.JobID})
+		if m.State == "attention" {
+			_, err = h.idempotency.SetFields(ctx, pgdoc.M{"jobId": m.JobID}, pgdoc.M{"state": idempotencyStateUncertain}, []string{"expiresAt"})
+		} else {
+			_, err = h.idempotency.DeleteMany(ctx, pgdoc.M{"jobId": m.JobID})
+		}
 	}
 	return err
 }
