@@ -474,6 +474,11 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/project/{id}/registry/tokens", h.registryTokenCreate)
 	r.Delete("/project/{id}/registry/tokens/{tokenId}", h.registryTokenDelete)
 	r.Post("/project/{id}/registry/cluster-access", h.registryClusterAccess) // registry_cluster.go
+	r.Get("/project/{id}/registry/attachments", h.registryAttachmentList)
+	r.Put("/project/{id}/registry/attachments/{clusterId}", h.registryAttachmentPut)
+	r.Delete("/project/{id}/registry/attachments/{clusterId}", h.registryAttachmentDelete)
+	r.Get("/project/{id}/registry/attachments/{clusterId}/namespaces", h.registryAttachmentNamespaces)
+	r.Post("/project/{id}/registry/attachments/{clusterId}/repair", h.registryAttachmentRepair)
 	// The registry itself: what is stored there, and the delete of a tag (registry.go).
 	r.Get("/project/{id}/registry", h.registryGet)
 	r.Get("/project/{id}/registry/repositories", h.registryRepositories)

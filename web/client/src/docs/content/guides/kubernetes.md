@@ -166,8 +166,16 @@ A cluster made before its location had block volumes does not get them by itself
 Where your operator offers the [container registry](/docs/guides/container-registry), a cluster can pull your project's private images:
 
 1. Open **Platform → Container registry → Access tokens** and press **Use in cluster**.
-2. Choose the cluster and a namespace. The namespace has to exist.
-3. Add the lines the console shows to every pod that uses such an image. In a Deployment they go under `spec.template`:
+2. Choose a managed cluster of this project. Choose **Whole cluster** (including future namespaces) or **Chosen namespaces**. You can select existing namespaces or type names before they exist. Access follows the name if a namespace is recreated.
+3. Press **Attach**. On ready nodes, use only `image: <host>/<project id>/<repository>:<tag>` in the container specification. You don't need to change ServiceAccounts or add `imagePullSecrets`.
+
+Kubernetes 1.35 or later and a compatible platform chart are required. If the registry shows that nodes need updating, go to the cluster page and apply the offered platform update. It enables the credential provider by replacing existing workers once; GPU groups replace old workers before starting their replacements. Keep using a pull Secret until your workers are ready. If the cluster has lost the registry audience rule, use **Repair**; this repairs the rule, not the worker software.
+
+Use **Edit** to narrow the attachment or **Detach** to turn off identity access. New credential exchanges are refused immediately; already-issued passes expire within five minutes. The worker can cache a successful decision for up to a minute. Running containers and pull Secrets are unchanged. If the registry or portal is unreachable, workers can still restart containers with images already pulled for the same ServiceAccount; detach will not stop those cached starts until the registry can be reached. An image that isn't cached still needs a successful pull. If the cluster's own API is unavailable, the kubelet may be unable to obtain a ServiceAccount token even for a cached image.
+
+### Other ways: a pull Secret in a namespace
+
+For older workers, open **Use in cluster → Other ways: a pull Secret in a namespace** and choose an existing namespace. In a Deployment, put these lines under `spec.template`:
 
 ```yaml
 spec:
@@ -335,5 +343,4 @@ To rename a manifest: take the part of OCCM's annotation name after the `/` and 
 | the internal load balancer annotation | `proxcloud.io/lb-internal` (difference 17) |
 
 An annotation about TCP inspection, or about the id, address, network, subnet, port, flavor, zone, tags or host name of a load balancer, has no counterpart: leave it out. Written under `proxcloud.io/lb-` all the same, it raises `AnnotationNotSupported`.
-
 

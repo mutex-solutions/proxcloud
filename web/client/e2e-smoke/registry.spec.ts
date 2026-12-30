@@ -30,6 +30,7 @@ async function open(page: Page, registry: object | undefined, path = "/p/p1/regi
     "GET /project/p1/registry/tags": [{ name: "1.0", digest: `sha256:${"a".repeat(64)}`, sizeBytes: 1024, createdAt: "2026-01-01T00:00:00Z" }],
     "DELETE /project/p1/registry/tags": { imageDeleted: false, cleanupPending: true },
     "GET /project/p1/registry/tokens": [token],
+    "GET /project/p1/registry/attachments": [],
     "POST /project/p1/registry/tokens": { ...token, token: SECRET },
     "POST /project/p1/resource": [{ id: "row-1", externalId: "pc-c-1", type: "KUBERNETES_CLUSTER", data: { cluster: { name: "prod" } } }],
     "POST /project/p1/registry/cluster-access": { namespace: "shop", secretName: "proxcloud-registry", tokenId: "t2", tokenName: "prod / shop" },
@@ -192,6 +193,7 @@ test("use in cluster: the only cluster is chosen, its id and the namespace are s
   await open(page, { enabled: true, newMenuItem: false })
   await page.getByRole("tab", { name: "Access tokens" }).click()
   await page.getByRole("button", { name: "Use in cluster" }).click()
+  await page.getByRole("button", { name: "Other ways: a pull Secret in a namespace" }).click()
   await expect(page.getByLabel("Cluster", { exact: true })).toHaveText("prod (pc-c-1)")
   await page.getByLabel("Namespace", { exact: true }).fill(" shop ")
   const sent = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith("/registry/cluster-access"))
@@ -212,6 +214,7 @@ test("use in cluster: of two clusters with one name, the id tells which gets a l
   })
   await page.getByRole("tab", { name: "Access tokens" }).click()
   await page.getByRole("button", { name: "Use in cluster" }).click()
+  await page.getByRole("button", { name: "Other ways: a pull Secret in a namespace" }).click()
   await page.getByLabel("Cluster", { exact: true }).click()
   await page.getByRole("option", { name: "prod (pc-c-2)", exact: true }).click()
   const sent = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith("/registry/cluster-access"))
@@ -233,6 +236,7 @@ test("use in cluster: the locations cannot be read, and the dialog stays and lis
   await page.getByRole("tab", { name: "Access tokens" }).click()
   const locations = asked.filter((c) => c === "GET /project/p1/resource-types").length
   await page.getByRole("button", { name: "Use in cluster" }).click()
+  await page.getByRole("button", { name: "Other ways: a pull Secret in a namespace" }).click()
   await expect(page.getByLabel("Cluster", { exact: true })).toHaveText("prod (pc-c-1)")
   await page.getByRole("button", { name: "Give access" }).click()
   await expect(page.getByRole("dialog", { name: "The cluster can pull" })).toBeVisible()

@@ -221,7 +221,21 @@
     ],
     "type": "object"
    },
-   "RegistryLifecycleDocument": {
+    "RegistryAttachment": {
+     "type": "object",
+     "required": ["clusterId", "clusterName", "scope", "namespaces", "state", "readyNodes", "totalNodes"],
+     "properties": {
+      "clusterId": {"type": "string", "description": "The cluster's project cloud-resource ID, not its Kubernetes name."},
+      "clusterName": {"type": "string"},
+      "scope": {"type": "string", "enum": ["cluster", "namespaces"]},
+      "namespaces": {"type": "array", "items": {"type": "string"}},
+      "state": {"type": "string", "enum": ["ready", "waitingForNodes", "needsUpdate", "tooOld", "ruleMissing", "unreachable"]},
+      "readyNodes": {"type": "integer", "minimum": 0},
+      "totalNodes": {"type": "integer", "minimum": 0},
+      "lastUsedAt": {"type": "string", "format": "date-time", "description": "Last recorded successful identity credential exchange, not proof that an image was downloaded."}
+     }
+    },
+    "RegistryLifecycleDocument": {
     "type": "object", "additionalProperties": false,
     "description": "An empty document turns rules off. First matching repository policy and first matching tag rule win. Patterns match a whole name, with at most four stars. All limits of a rule must be met.",
     "properties": {
@@ -5385,6 +5399,102 @@
     "tags": [
      "project"
     ]
+   }
+  },
+  "/api/v1/project/{id}/registry/attachments": {
+   "get": {
+    "operationId": "getProjectByIdRegistryAttachments",
+    "tags": ["project"],
+    "summary": "List a registry's cluster attachments and worker readiness",
+    "description": "Requires project:cloud_resource:manage. An unreachable cluster remains attached; it reports state unreachable.",
+    "parameters": [
+     {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "serviceId", "in": "query", "schema": {"type": "string"}},
+     {"name": "location", "in": "query", "schema": {"type": "string"}}
+    ],
+    "responses": {
+     "200": {"description": "Attachments", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/RegistryAttachment"}}}}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/project/{id}/registry/attachments/{clusterId}": {
+   "parameters": [
+    {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+    {"name": "clusterId", "in": "path", "required": true, "schema": {"type": "string"}},
+    {"name": "serviceId", "in": "query", "schema": {"type": "string"}},
+    {"name": "location", "in": "query", "schema": {"type": "string"}}
+   ],
+   "put": {
+    "operationId": "putProjectByIdRegistryAttachment",
+    "tags": ["project"],
+    "summary": "Attach a same-project managed cluster or replace its namespace scope",
+    "description": "Requires project:cloud_resource:manage. A namespace need not exist yet. No pull Secret or node is changed.",
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {
+     "type": "object", "required": ["scope"], "additionalProperties": false,
+     "properties": {
+      "scope": {"type": "string", "enum": ["cluster", "namespaces"]},
+      "namespaces": {"type": "array", "maxItems": 100, "items": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"}, "description": "Required and non-empty for namespaces scope; omit or send an empty array for cluster scope."}
+     }
+    }}}},
+    "responses": {
+     "200": {"description": "Attachment saved", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"type": "object", "properties": {"attached": {"type": "boolean"}}}}}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "404": {"description": "No such managed cluster in the project, or no matching registry"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   },
+   "delete": {
+    "operationId": "deleteProjectByIdRegistryAttachment",
+    "tags": ["project"],
+    "summary": "Detach an owned cluster from this registry",
+    "description": "Requires project:cloud_resource:manage. Does not remove pull Secrets or stop running containers.",
+    "responses": {
+     "200": {"description": "Attachment absent", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"type": "object", "properties": {"attached": {"type": "boolean"}}}}}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/project/{id}/registry/attachments/{clusterId}/namespaces": {
+   "get": {
+    "operationId": "getProjectByIdRegistryAttachmentNamespaces",
+    "tags": ["project"],
+    "summary": "List existing namespace names for attachment selection",
+    "description": "Requires project:cloud_resource:manage. A registry attachment is not required to list namespaces.",
+    "parameters": [
+     {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "clusterId", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "serviceId", "in": "query", "schema": {"type": "string"}},
+     {"name": "location", "in": "query", "schema": {"type": "string"}}
+    ],
+    "responses": {
+     "200": {"description": "Current namespace names", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"type": "array", "items": {"type": "string"}}}}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "409": {"description": "The portal cannot reach the cluster"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/project/{id}/registry/attachments/{clusterId}/repair": {
+   "post": {
+    "operationId": "postProjectByIdRegistryAttachmentRepair",
+    "tags": ["project"],
+    "summary": "Restore the registry identity RBAC rule and binding on an attached cluster",
+    "description": "Requires project:cloud_resource:manage. Does not change namespace grants or worker configuration.",
+    "parameters": [
+     {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "clusterId", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "serviceId", "in": "query", "schema": {"type": "string"}},
+     {"name": "location", "in": "query", "schema": {"type": "string"}}
+    ],
+    "responses": {
+     "200": {"description": "Rule restored", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"type": "object", "properties": {"repaired": {"type": "boolean"}}}}}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "409": {"description": "Unreachable or unsupported cluster, or conflicting RBAC object"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
    }
   },
   "/api/v1/project/{id}/registry/cluster-access": {

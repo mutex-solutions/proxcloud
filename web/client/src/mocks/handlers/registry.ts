@@ -2,6 +2,7 @@
 // attached to the site's registry, so its menu has the entry (the menu is the site's). Every call of both is a 404.
 // The secret of a token is in the answer to its create only.
 import { ApiError } from "@/lib/api"
+import type { RegistryAttachment } from "@/pages/registry/RegistryAttachments"
 import type {
   Registry, RegistryTag, RegistryTagDeleted, RegistryToken, RegistryLifecycleDocument, RegistryLifecyclePreview,
   RegistryLifecycleRun, RegistryLifecycleRunDetails, RegistryLifecycleRunLine, RegistryLifecycleSettings, RegistryLifecycleState,
@@ -114,6 +115,44 @@ on("DELETE /project/:pid/registry/tokens/:id", ({ params }) => {
   offered(params.pid)
   tokens = tokens.filter((t) => t.id !== params.id)
   return { data: {} }
+})
+
+const registryAttachments = new Map<string, RegistryAttachment>()
+const mockAttachmentCluster = (pid: string, id: string) => {
+  offered(pid)
+  const cluster = db.cloud.find((r) => r.id === id && r.type === "KUBERNETES_CLUSTER")
+  if (!cluster) throw new ApiError(404, 404, "Kubernetes cluster not found")
+  return cluster
+}
+const mockAttachmentKey = (service: string | undefined, id: string) => `${service ?? "svc-registry"}/${id}`
+on("GET /project/:pid/registry/attachments", ({ params, opts }) => {
+  offered(params.pid)
+  return { data: [...registryAttachments.entries()].filter(([key, row]) => key === mockAttachmentKey(opts.cloud?.serviceId, row.clusterId)).map(([, row]) => row) }
+})
+on("PUT /project/:pid/registry/attachments/:id", ({ params, opts }) => {
+  const cluster = mockAttachmentCluster(params.pid, params.id)
+  const { scope, namespaces } = opts.body as Pick<RegistryAttachment, "scope" | "namespaces">
+  registryAttachments.set(mockAttachmentKey(opts.cloud?.serviceId, params.id), {
+    clusterId: params.id, clusterName: cluster.data?.cluster?.name ?? cluster.externalId, scope, namespaces,
+    state: "ruleMissing", totalNodes: 3, readyNodes: 3,
+  })
+  return { data: { attached: true } }
+})
+on("DELETE /project/:pid/registry/attachments/:id", ({ params, opts }) => {
+  mockAttachmentCluster(params.pid, params.id)
+  registryAttachments.delete(mockAttachmentKey(opts.cloud?.serviceId, params.id))
+  return { data: { attached: false } }
+})
+on("GET /project/:pid/registry/attachments/:id/namespaces", ({ params }) => {
+  mockAttachmentCluster(params.pid, params.id)
+  return { data: ["default", "shop"] }
+})
+on("POST /project/:pid/registry/attachments/:id/repair", ({ params, opts }) => {
+  mockAttachmentCluster(params.pid, params.id)
+  const row = registryAttachments.get(mockAttachmentKey(opts.cloud?.serviceId, params.id))
+  if (!row) throw new ApiError(404, 404, "Registry attachment not found")
+  row.state = "ready"
+  return { data: { repaired: true } }
 })
 
 // The server owns retention decisions. These fixtures exercise the lifecycle wire format, including offset pages.

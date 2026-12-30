@@ -17,7 +17,7 @@ A token made on this page acts for the member who made it and stops when that me
 
 ## Pull in a cluster
 
-A Kubernetes cluster of your project gets a login of its own with **Use in cluster**: see [Images from your container registry](/docs/guides/kubernetes#images-from-your-container-registry).
+A managed Kubernetes cluster in your project can pull without an image pull Secret after you attach it with **Use in cluster**. Pull Secrets are still available for older workers. See [Images from your container registry](/docs/guides/kubernetes#images-from-your-container-registry).
 
 ## Space
 

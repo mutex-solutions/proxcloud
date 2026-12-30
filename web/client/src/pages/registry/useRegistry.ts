@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query"
 import { useProviderChoice } from "@/components/provider-choice"
 import { useCursorList, useLocations, useProjectServices } from "@/lib/hooks"
 import { apiFetch, type CloudScope } from "@/lib/api"
-import type { Registry, RegistryLifecycleState, RegistryTag } from "@/lib/types"
+import type { CloudResource, Registry, RegistryLifecycleState, RegistryTag } from "@/lib/types"
 
 // The registry reads the token only. Docker wants a user name and asks for the password, so the token stays out of the
 // shell's history.
@@ -21,6 +21,14 @@ export function useRegistry(pid: string, enabled = true) {
 }
 
 export type RegistryTarget = { cloud?: CloudScope; search: string; key: (string | undefined)[] }
+
+export function useRegistryClusters(pid: string) {
+  // Any cluster in the project can pull from the selected registry; don't send the registry's location.
+  return useQuery({
+    queryKey: ["cloud", pid, "KUBERNETES_CLUSTER"],
+    queryFn: () => apiFetch<CloudResource[]>(`/project/${pid}/resource?type=KUBERNETES_CLUSTER`, { method: "POST" }),
+  })
+}
 
 export function useRegistryInfo(pid: string, { cloud, search, key }: RegistryTarget, enabled = true) {
   return useQuery({
