@@ -1,4 +1,7 @@
-### DBaaS — PostgreSQL query statistics
+## 2026-12-30: PostgreSQL query statistics at creation
 
-- Project service catalog offers query statistics only for PostgreSQL 18 on a compatible database chart. DBaaS persists explicit create intent as `postgresql.queryStatistics` in Argo CD Application values and carries it to physical restores before creating resources.
-- The database chart maps this setting to the CloudNativePG-managed `pg_stat_statements.max` parameter. CloudNativePG owns preload and SQL reconciliation; project extension discovery is read-only for this name. DBaaS rejects post-create changes to the option and incompatible engine or chart changes.
+**What changed:** The project catalog offers query statistics for PostgreSQL 18 on a compatible chart. DBaaS stores the choice in `postgresql.queryStatistics` in the Argo CD Application and carries it to physical restores.
+
+**Why:** CloudNativePG manages preload and SQL reconciliation through `pg_stat_statements.max`. A per-database toggle could conflict with that controller. DBaaS rejects post-create changes and incompatible image or chart changes.
+
+**Diagrams updated:** None. This adds a setting to the existing database provisioning path.
