@@ -8,17 +8,16 @@ import (
 // Job is the evidence for one usage total, not a clock that accrues while a
 // job runs. Request IDs are not keys: GitHub can send zero for an assignment.
 type Job struct {
-	RunID     int64     `json:"runId"`
-	JobID     string    `json:"jobId"`
-	Start     time.Time `json:"start"`
-	Finish    time.Time `json:"finish"`
-	Completed bool      `json:"completed"`
-	Lost      bool      `json:"lost"`
-	Deadline  time.Time `json:"deadline"`
-	// Trusted timestamps are qualified independently of the lifecycle clock.
-	// A session that only knows a field exists must not assert this evidence.
-	VerifiedStart bool `json:"verifiedStart,omitempty"`
-	VerifiedEnd   bool `json:"verifiedEnd,omitempty"`
+	RunID      int64          `json:"runId"`
+	JobID      string         `json:"jobId"`
+	Start      time.Time      `json:"start"`
+	Finish     time.Time      `json:"finish"`
+	Completed  bool           `json:"completed"`
+	Lost       bool           `json:"lost"`
+	Deadline   time.Time      `json:"deadline"`
+	ClockStart *jobClockStart `json:"clockStart,omitempty"`
+	ClockEnd   *jobClockEnd   `json:"clockEnd,omitempty"`
+	Cutoff     time.Time      `json:"siteCutoff,omitzero"` // earliest planned host stop, never a finish witness
 }
 
 func (j Job) Minutes() int {
@@ -53,6 +52,9 @@ func (v *VM) Expire(now time.Time) bool {
 	if j := v.Job; j != nil && !j.Completed && (j.Deadline.IsZero() || end.Before(j.Deadline)) {
 		j.Lost = true
 	}
+	if j := v.Job; j != nil && (j.Cutoff.IsZero() || end.Before(j.Cutoff)) {
+		j.Cutoff = end
+	}
 	v.State = Removing
 	return true
 }
@@ -68,11 +70,9 @@ type Message struct {
 	ScaleSetID, ID     int64
 	Assigned, Running  int
 	Started, Completed []Event
-	// VerifiedJobTimes is set only by a qualified first-party event adapter.
-	// No adapter currently sets it; timestamps from unqualified sources are
-	// useful for lifecycle/display but never for billing.
-	VerifiedJobTimes bool
-	RunnerIDs        map[string]int64 // SDK events must also match the persisted runner identity
+	RunnerIDs          map[string]int64 // SDK events must also match the persisted runner identity
+	startClocks        []clockDelivery  // only authored by the authenticated scale-set session
+	endClocks          []clockDelivery
 }
 
 // Apply stages the entire message before replacing the caller's records.
@@ -104,10 +104,13 @@ func (p *Pool) Apply(m Message, vms []VM, now time.Time) error {
 		if v.Job != nil {
 			j := *v.Job
 			v.Job = &j
+			if owner := owners[key{j.RunID, j.JobID}]; owner != "" && owner != v.RunnerName {
+				return ErrConflict
+			}
 			owners[key{j.RunID, j.JobID}] = v.RunnerName
 		}
 	}
-	for _, e := range m.Started {
+	for i, e := range m.Started {
 		v := byName[e.RunnerName]
 		k := key{e.RunID, e.JobID}
 		if v == nil || e.RunID <= 0 || e.JobID == "" {
@@ -133,13 +136,15 @@ func (p *Pool) Apply(m Message, vms []VM, now time.Time) error {
 		j := &Job{RunID: e.RunID, JobID: e.JobID, Start: e.At}
 		if !e.At.IsZero() {
 			j.Deadline = e.At.Add(p.jobLife())
-			j.VerifiedStart = m.VerifiedJobTimes && !v.ReservedAt.IsZero() && !e.At.After(now) && !e.At.Before(v.ReservedAt)
+			if i < len(m.startClocks) {
+				j.ClockStart = startClock(m.startClocks[i], e, m, *v, *p, now)
+			}
 		}
 		v.State = Busy
 		v.Job = j
 		owners[k] = v.RunnerName
 	}
-	for _, e := range m.Completed {
+	for i, e := range m.Completed {
 		v := byName[e.RunnerName]
 		if v == nil || v.Job == nil {
 			continue
@@ -152,11 +157,15 @@ func (p *Pool) Apply(m Message, vms []VM, now time.Time) error {
 			return ErrConflict
 		}
 		j.Completed = true
-		if j.Finish.IsZero() && !e.At.IsZero() && !e.At.Before(j.Start) && (!m.VerifiedJobTimes || !e.At.After(now)) {
+		if j.Finish.IsZero() && !e.At.IsZero() && !e.At.Before(j.Start) && (i >= len(m.endClocks) || !e.At.After(now)) {
 			j.Finish = e.At
-			j.VerifiedEnd = m.VerifiedJobTimes
 			if !j.Deadline.IsZero() && !v.Deadline.IsZero() && v.Deadline.Before(j.Deadline) && e.At.After(v.Deadline) {
 				j.Lost = true
+			}
+		}
+		if i < len(m.endClocks) {
+			if proof := endClock(m.endClocks[i], e, m, *v, *p, now); proof != nil {
+				j.ClockEnd = proof
 			}
 		}
 		if v.State == Busy {

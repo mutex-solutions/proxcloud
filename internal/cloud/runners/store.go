@@ -37,7 +37,7 @@ func (s *Store) ensureMeter(ctx context.Context) error {
 	if err := s.cloud.Ensure(ctx); err != nil {
 		return err
 	}
-	for _, table := range []string{"project", "organization", "billingProfile"} {
+	for _, table := range []string{"project", "organization", "billingProfile", "runnerUsageClaim"} {
 		if err := s.db.C(table).Ensure(ctx); err != nil {
 			return err
 		}
@@ -453,7 +453,7 @@ func pollMessage(ctx context.Context, p Pool, session Session, store func(contex
 
 func (s *Store) persistMessage(ctx context.Context, p Pool, m Message) error {
 	return s.locked(ctx, p.ProjectID, p.ID, func(tc context.Context, current *Pool) error {
-		if current.ScaleSetID != p.ScaleSetID || current.Stored != p.Stored {
+		if current.ScaleSetID != p.ScaleSetID || current.Stored != p.Stored || current.Acknowledged != p.Acknowledged || current.Binding != p.Binding || current.Config != p.Config || current.State != p.State || current.Control != p.Control {
 			return ErrConflict
 		}
 		// Only load records named by events and previous owners of started jobs.

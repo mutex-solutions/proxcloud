@@ -188,6 +188,7 @@ type VM struct {
 	RemoveIntent     bool                 `json:"removeIntent,omitempty"` // ambiguous GitHub removal must never be replayed
 	Attachment       pve.RunnerAttachment `json:"attachment,omitzero"`
 	RunnerID         int64                `json:"runnerId"`
+	HandoffAt        time.Time            `json:"handoffAt,omitzero"` // persisted intent, not execution time
 	ReservedAt       time.Time            `json:"reservedAt"`
 	Deadline         time.Time            `json:"deadline"`
 	Job              *Job                 `json:"job,omitempty"`

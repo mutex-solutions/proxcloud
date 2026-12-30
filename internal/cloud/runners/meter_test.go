@@ -25,7 +25,8 @@ func TestRunnerJobMeter(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			p := fixture(t)
-			vms := []VM{online(t, p, 1)}
+			p.Binding.GrantRevision = "grant"
+			vms := []VM{meterRunner(t, p)}
 			v := &vms[0]
 			v.Placement = Placement{ServiceID: p.ServiceID, VCPUs: 2, RAMMiB: 8192}
 			if tt.name == "missing slot reservation" {
@@ -34,7 +35,9 @@ func TestRunnerJobMeter(t *testing.T) {
 			start := Event{v.RunnerName, 17, "job", now.Add(tt.start)}
 			end := start
 			end.At = now.Add(tt.finish)
-			msg := Message{ScaleSetID: p.ScaleSetID, ID: 1, Started: []Event{start}, VerifiedJobTimes: tt.verified}
+			msg := Message{ScaleSetID: p.ScaleSetID, ID: 1, Started: []Event{start}, RunnerIDs: map[string]int64{v.RunnerName: v.RunnerID}}
+			request := JobClockRequest{Set: p.ScaleSetID, Delivery: msg.ID, Runner: v.RunnerID, Run: start.RunID, RunnerName: v.RunnerName, Org: p.Organization, Repository: "repo", JobID: start.JobID}
+			msg.startClocks = []clockDelivery{{request: request}}
 			if err := p.Apply(msg, vms, start.At); err != nil {
 				t.Fatal(err)
 			}
@@ -50,6 +53,12 @@ func TestRunnerJobMeter(t *testing.T) {
 			msg.ID++
 			msg.Started = nil
 			msg.Completed = []Event{end}
+			msg.startClocks = nil
+			request.Delivery++
+			msg.endClocks = []clockDelivery{{request: request, result: "succeeded"}}
+			if tt.verified {
+				msg.endClocks[0].proof = JobClockProof{JobClockRequest: request, RepositoryID: 88, Result: "succeeded", Started: start.At, Finished: end.At}
+			}
 			if err := p.Apply(msg, vms, now.Add(tt.seen)); err != nil {
 				t.Fatal(err)
 			}
@@ -62,4 +71,14 @@ func TestRunnerJobMeter(t *testing.T) {
 			}
 		})
 	}
+}
+
+func meterRunner(t *testing.T, p Pool) VM {
+	t.Helper()
+	v := online(t, p, 1)
+	v.Prepared, v.Runtime, v.HandoffAt = true, Registered, now
+	v.VMID, v.Cluster, v.ProviderRevision = 101, "cluster", "revision"
+	v.Attachment = runtimeFixture(t).a
+	v.Attachment.Slot, v.Attachment.Cluster, v.Attachment.UUID = v.ID, v.Cluster, v.UUID
+	return v
 }

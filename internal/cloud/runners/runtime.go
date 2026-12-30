@@ -190,6 +190,7 @@ func ReconcileRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh R
 		x = v
 		x.RunnerID = j.ID
 		x.Runtime = HandoffIntent
+		x.HandoffAt = now().UTC()
 		if e = commit(x); e != nil {
 			return e
 		}

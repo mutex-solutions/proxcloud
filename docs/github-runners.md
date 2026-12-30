@@ -196,8 +196,15 @@ qualification has been demonstrated by these source and fake-provider tests.
 Keep `timeout-minutes` within `longestMinutes`. The ledger allows 30 minutes
 after that limit and has a separate lifetime from slot reservation of four
 hours idle + one hour contingency + the job limit + 30 minutes. An early site
-cutoff means LOST. Missing GitHub start or finish times and LOST jobs yield
-zero proven minutes. The listener's parsed timestamps are for lifecycle only;
-S1(l) must prove their billing provenance. Disk deltas represent logical VM bytes, not physical
+cutoff means LOST. Missing verified execution clocks and LOST jobs yield
+zero billable minutes. The pinned listener SDK gives `runnerAssignTime`, not
+an independent job start, even in an authenticated `JobStarted` delivery.
+That clock remains for lifecycle only, regardless of site approval. Billing
+would require an independently authenticated terminal job record joined to
+the exact scale set, delivery, runner, repository, run and job. The runner
+App does not have Actions read access, and no such source is configured. Before
+wiring one, review the identity join and validate it in S1(l) on the exact
+approved pin; do not add token permissions or a webhook as a fallback without
+review. No site, image pin, or standby rate was enabled. Disk deltas represent logical VM bytes, not physical
 wear; missing counters are unknown. For live execution today, use separately
 managed runners, for example Actions Runner Controller in your own cluster.

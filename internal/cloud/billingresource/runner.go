@@ -1,6 +1,8 @@
 package billingresource
 
 import (
+	"encoding/hex"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,6 +33,19 @@ func RunnerJobTotal(h cloud.History, profile string, from, until, observedBy tim
 		return nil
 	}
 	if lost, ok := h.Data["lost"].(bool); !ok || lost {
+		return nil
+	}
+	// Do not project legacy boolean-only rows or a generic archived snapshot
+	// that cannot identify both authenticated delivery receipts.
+	digest, err := hex.DecodeString(str(h.Data["clockId"]))
+	startDelivery, se := strconv.ParseInt(str(h.Data["startDelivery"]), 10, 64)
+	endDelivery, ee := strconv.ParseInt(str(h.Data["endDelivery"]), 10, 64)
+	runner, re := strconv.ParseInt(str(h.Data["runnerId"]), 10, 64)
+	set, ss := strconv.ParseInt(str(h.Data["scaleSetId"]), 10, 64)
+	repo, rpe := strconv.ParseInt(str(h.Data["repositoryId"]), 10, 64)
+	result := str(h.Data["conclusion"])
+	if err != nil || len(digest) != 32 || se != nil || ee != nil || re != nil || ss != nil || rpe != nil || startDelivery <= 0 || endDelivery < startDelivery || runner <= 0 || set <= 0 || repo <= 0 ||
+		(result != "succeeded" && result != "failed") {
 		return nil
 	}
 	m, c, r := num(h.Data["verifiedMinutes"]), num(h.Data["vcpus"]), num(h.Data["ramMiB"])

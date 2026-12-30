@@ -1,6 +1,7 @@
 package billingresource
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +19,10 @@ func TestRunnerInvoiceTotalAndRateGuard(t *testing.T) {
 	h := cloud.History{ID: "runner-job-slot", CloudResourceID: "runner-job-slot", ExternalID: "runner-job-slot", ProjectID: "project", ServiceID: "service", Type: cloud.TypeRunnerJob,
 		DeletedAt: &finish, Data: map[string]any{"billingProfileId": "payer", "lost": false, "verifiedMinutes": 20., "vcpus": 2., "ramMiB": 8192.,
 			"start": month.Add(-10 * time.Minute).Format(time.RFC3339Nano), "finish": finish.Format(time.RFC3339Nano), "evidenceRecordedAt": finish.Format(time.RFC3339Nano)}}
+	if got := RunnerJobTotal(h, "payer", month, next, finish); got != nil {
+		t.Fatal("legacy no-proof history projected")
+	}
+	stampRunnerClock(h)
 	if got := RunnerJobTotal(h, "payer", month.AddDate(0, -1, 0), month, month); got != nil {
 		t.Fatal("cross-month job leaked onto previous bill")
 	}
@@ -94,6 +99,7 @@ func TestRunnerCorrectionStaysInOriginalUTCMonth(t *testing.T) {
 	h := cloud.History{ID: "runner-job-slot", CloudResourceID: "runner-job-slot", ExternalID: "runner-job-slot", ProjectID: "project", ServiceID: "service", Type: cloud.TypeRunnerJob,
 		DeletedAt: &archive, Data: map[string]any{"billingProfileId": "payer", "lost": false, "verifiedMinutes": 0., "vcpus": 2., "ramMiB": 8192.,
 			"start": end.Add(-5 * time.Minute).Format(time.RFC3339Nano), "finish": ""}}
+	stampRunnerClock(h)
 	if b := RunnerJobTotal(h, "payer", end.AddDate(0, -1, 0), end, end); b != nil {
 		t.Fatal("unproven archive projected before correction")
 	}
@@ -112,6 +118,14 @@ func TestRunnerCorrectionStaysInOriginalUTCMonth(t *testing.T) {
 	if b := RunnerJobTotal(h, "payer", end.AddDate(0, -1, 0), end, observed); b == nil || b.Values[RunnerCPUMin] != 20. {
 		t.Fatalf("late proof did not update original December total: %+v", b)
 	}
+}
+
+func stampRunnerClock(h cloud.History) {
+	h.Data["clockId"] = strings.Repeat("a", 64)
+	h.Data["conclusion"] = "succeeded"
+	h.Data["startDelivery"], h.Data["endDelivery"] = "2", "3"
+	h.Data["runnerId"], h.Data["scaleSetId"] = "4", "5"
+	h.Data["repositoryId"] = "6"
 }
 
 func rate(t *testing.T, b *billingapi.BillingResource, bill *pricing.Bill, rules []pricing.PricePlanRule, now time.Time) {
