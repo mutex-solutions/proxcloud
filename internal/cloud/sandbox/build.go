@@ -580,8 +580,8 @@ func buildStateOf(pod map[string]any) *BuildState {
 			st.FinishedAt = max(st.FinishedAt, digStr(cs, "state", "terminated", "finishedAt"))
 		}
 	}
-	switch digStr(pod, "status", "phase") {
-	case "Pending":
+	switch st.Pod.Phase {
+	case "", "Pending":
 		st.Status = BuildWaiting
 		if st.StartedAt != "" {
 			st.Status = BuildBuilding
@@ -599,7 +599,7 @@ func buildStateOf(pod map[string]any) *BuildState {
 		if st.Digest == "" {
 			st.Status, st.Reason = BuildError, "the image was built but its digest was not reported"
 		}
-	default: // Failed, Unknown
+	case "Failed":
 		st.Status = BuildError
 		for _, stage := range st.Stages {
 			if stage.ExitCode != nil && *stage.ExitCode != 0 && st.Step == "" {
@@ -619,6 +619,10 @@ func buildStateOf(pod map[string]any) *BuildState {
 		if st.Reason == "" {
 			st.Reason = "the build failed"
 		}
+	default:
+		// Unknown is not a terminal observation: a later poll can recover
+		// the result, so don't finalize the build or end usage here.
+		st.Status = BuildBuilding
 	}
 	return st
 }

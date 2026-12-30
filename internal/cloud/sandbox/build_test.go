@@ -164,6 +164,60 @@ func TestBuildState(t *testing.T) {
 	}
 }
 
+func TestBuildPollingWaitsForTerminalPodPhase(t *testing.T) {
+	ctx := t.Context()
+	f := newFake()
+	s := NewWithAPI(f, testConfig(), "svc")
+	const startedAt, finishedAt = "2026-11-06T06:00:00Z", "2026-11-06T06:02:00Z"
+	digest := "sha256:" + strings.Repeat("a", 64)
+	pod := map[string]any{"metadata": map[string]any{
+		"name": "build-b1", "namespace": BuildNamespace, "labels": map[string]any{LabelProject: "p1"},
+	}}
+	for i, step := range []struct {
+		phase, build, usage string
+	}{
+		{"", BuildWaiting, StatusPending},
+		{"Running", BuildBuilding, StatusRunning},
+		{"Unknown", BuildBuilding, StatusRunning},
+		{"Running", BuildBuilding, StatusRunning},
+		{"Succeeded", BuildReady, StatusDeleted},
+	} {
+		status := map[string]any{"phase": step.phase}
+		if step.phase != "" {
+			state := map[string]any{"running": map[string]any{"startedAt": startedAt}}
+			if step.phase == "Succeeded" {
+				state = map[string]any{"terminated": map[string]any{"startedAt": startedAt, "finishedAt": finishedAt, "message": digest}}
+			}
+			status["containerStatuses"] = []any{map[string]any{"name": "push", "state": state}}
+		}
+		pod["status"] = status
+		if err := f.ApplyCore(ctx, "pods", pod); err != nil {
+			t.Fatal(err)
+		}
+		st, err := s.BuildPodState(ctx, "p1", "b1")
+		if err != nil || st == nil {
+			t.Fatalf("poll %d: build state %v, err %v", i, st, err)
+		}
+		if st.Status != step.build {
+			t.Errorf("poll %d: pod phase %q reported build %q, want %q", i, step.phase, st.Status, step.build)
+		}
+		data, err := s.BuildData(ctx, "b1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantEnd := ""
+		if step.phase == "Succeeded" {
+			wantEnd = finishedAt
+			if st.Digest != digest {
+				t.Errorf("poll %d: digest %q, want %q", i, st.Digest, digest)
+			}
+		}
+		if data["status"] != step.usage || str(data["endedAt"]) != wantEnd {
+			t.Errorf("poll %d: usage status %v, endedAt %v; want %q, %q", i, data["status"], data["endedAt"], step.usage, wantEnd)
+		}
+	}
+}
+
 // Listing never deletes a terminal worker before the platform durably archives its diagnostics.
 func TestListBuildsRetainsForArchive(t *testing.T) {
 	f := newFake()
