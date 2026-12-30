@@ -17,17 +17,6 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
-// There is deliberately no production implementation or configuration knob.
-// Resolve must read protected, current installation and binding state under
-// the lock, including independent recovery/custody, audit, backup and fence
-// checks. Never infer readiness from a service document, even a managed one.
-// Resolve is metadata only; it cannot log in or call OpenBao before the audit.
-// The client must be pinned to that installation. Child is scoped to this
-// operation on this generation; the provisioner only looks up the namespace.
-type vaultProvider interface {
-	resolve(context.Context, vaultTarget, string) (vaultSite, error)
-}
-
 type vaultTarget struct{ project, service, location, region, installation string }
 
 var errVaultAttached = httpx.NewError(http.StatusConflict, http.StatusConflict, "Managed Vault must be removed before project deletion")
@@ -44,19 +33,9 @@ func checkNoVaultAttachment(p *Project) error {
 }
 
 type vaultSite struct {
-	target                vaultTarget
 	binding               vault.Binding
-	client                *vault.Client
-	provisioner, child    string
 	growth                bool
 	secretLimit, keyLimit int
-}
-
-func (vaultSite) String() string   { return "[redacted]" }
-func (vaultSite) GoString() string { return "[redacted]" }
-func (s vaultSite) matches(t vaultTarget) bool {
-	return s.target == t && t.installation != "" && t.region != "" && s.binding.ProjectID == t.project && s.binding.ServiceID == t.service &&
-		s.client != nil && s.provisioner != "" && s.child != "" && s.provisioner != s.child
 }
 
 // This does not activate any provider. A site with no strict guard fails closed.
@@ -82,7 +61,8 @@ func vaultRights(f rbac.Facts, action string) error {
 	if !d.Visible {
 		return vault.ErrNotFound
 	}
-	if f.Token != nil || key == "" || !d.Allowed || (action == vaultRestore && !rbac.Decide(f, rbac.VaultRead).Allowed) {
+	if f.Token != nil || key == "" || !d.Allowed || (action == vaultRestore && !rbac.Decide(f, rbac.VaultRead).Allowed) ||
+		(action == vaultEnable && !rbac.Decide(f, rbac.ProjectCloudResourceManage).Allowed) {
 		return vault.ErrDenied
 	}
 	return nil
@@ -116,7 +96,10 @@ func vaultAttachment(p *Project, providers []projectProvider, q vaultRequest) (v
 	active := func(s *externalservice.ExternalService) bool {
 		return s.Status == externalservice.StatusPublic || s.Status == externalservice.StatusPrivate
 	}
-	return t, active(service) && active(location) && len(regions) == 1 && regions[region] == true, nil
+	declared, _ := service.Config["regions"].(map[string]any)
+	return t, active(service) && active(location) && service.Secret == nil && !service.AttachToNewProjects() &&
+		service.Config[externalservice.DataGoneKey] == nil && service.Config["region"] == region && len(declared) == 1 && declared[region] != nil &&
+		len(services) == 1 && len(regions) == 1 && regions[region] == true, nil
 }
 
 // A closed projection: no paths, namespace, provider configuration or values.
@@ -262,7 +245,7 @@ func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultReq
 	if err := vaultRights(f, q.action); err != nil {
 		return nil, err
 	}
-	if !p.IsEnabled() || p.Deleting() || p.DisabledByOperator {
+	if !p.IsEnabled() || p.Deleting() || p.DisabledByOperator || p.OrganizationID == "" {
 		return nil, vault.ErrConflict
 	}
 	providers, err := h.projectProviders(r, p)
@@ -284,31 +267,32 @@ func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultReq
 		}
 		return nil, vault.ErrUnavailable
 	}
-	site, err := h.vaultProvider.resolve(ctx, target, q.action)
-	if err != nil || !site.matches(target) {
-		return nil, vault.ErrUnavailable
-	}
-	quota, err := loadVaultQuota(ctx, h.cloud.DB(), id, site)
+	answer, err := h.vaultProvider.run(ctx, target, q, f, a)
 	if err != nil {
 		return nil, err
 	}
-	if q.path != "" {
-		a.item = quota.Secrets[q.path].ID
-	} else if q.key != "" {
-		a.item = quota.Keys[q.key].ID
+	// A live site check can take several seconds. Re-read on the original
+	// project lock session before releasing a result: a detached service,
+	// suspended project, transfer, membership replacement, reduced scope or
+	// dead lock connection must not release a value staged by the callback.
+	if err := h.vaultGuard(ctx, rc); err != nil {
+		return nil, err
 	}
-	return a.dispatch(ctx, func() (vaultAnswer, error) {
-		ns, err := site.client.VerifyNamespace(ctx, site.provisioner, site.binding)
-		if err != nil {
-			return nil, vault.ErrUnavailable
-		}
-		if q.action == vaultOverview {
-			summary.State = "ready"
-			summary.SecretCount, summary.KeyCount = len(quota.Secrets), len(quota.Keys)
-			summary.SecretLimit, summary.KeyLimit = quota.secretLimit, quota.keyLimit
-			summary.Read, summary.Write, summary.Admin = rbac.Decide(f, rbac.VaultRead).Allowed, rbac.Decide(f, rbac.VaultWrite).Allowed, rbac.Decide(f, rbac.VaultAdmin).Allowed
-			return func() any { return summary }, nil
-		}
-		return quota.execute(ctx, ns, site.child, q, a)
-	})
+	current, err := h.svc.getProject(ctx, u.Sub, q.project, vaultPermission(q.action))
+	if err != nil || current == nil || current.OrganizationID != p.OrganizationID || !current.IsEnabled() || current.DisabledByOperator {
+		return nil, vault.ErrUnavailable
+	}
+	now, err := h.policy.facts(ctx, u.Sub, current)
+	if err != nil || now.MembershipID != f.MembershipID || vaultRights(now, q.action) != nil {
+		return nil, vault.ErrUnavailable
+	}
+	providers, err = h.projectProviders(r, current)
+	if err != nil {
+		return nil, vault.ErrUnavailable
+	}
+	matched, on, err := vaultAttachment(current, providers, q)
+	if err != nil || !on || matched != target {
+		return nil, vault.ErrUnavailable
+	}
+	return answer, nil
 }

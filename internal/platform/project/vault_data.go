@@ -43,9 +43,6 @@ func (l *vaultQuota) execute(ctx context.Context, ns vaultData, child string, q 
 	var version uint64
 	var key vault.Key
 	switch q.action {
-	case vaultPaths:
-		paths := vaultNames(l.Secrets)
-		return func() any { return map[string]any{"paths": paths} }, nil
 	case vaultKeys:
 		keys := make([]vault.Key, 0, len(l.Keys))
 		for _, name := range vaultNames(l.Keys) {

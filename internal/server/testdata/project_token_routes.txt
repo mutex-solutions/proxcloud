@@ -557,6 +557,7 @@
 /api/v1/project/{id}/service-accounts/{accountId}/sandbox-api-keys GET POST
 /api/v1/project/{id}/service-accounts/{accountId}/sandbox-api-keys/{keyId} DELETE
 /api/v1/project/{id}/vault GET
+/api/v1/project/{id}/vault/enable POST
 /api/v1/project/{id}/vault/keys GET POST
 /api/v1/project/{id}/vault/keys/{key}/decrypt POST
 /api/v1/project/{id}/vault/keys/{key}/encrypt POST

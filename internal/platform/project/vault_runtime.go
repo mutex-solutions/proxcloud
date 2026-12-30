@@ -1,0 +1,229 @@
+package project
+
+import (
+	"context"
+	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
+	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/internal/platformlife"
+)
+
+// Callbacks keep the installation lock, provisioner and scoped lease live only
+// for their nested operation. Returning a token/client in a resolved DTO would
+// release the fence too early and make revocation failures invisible.
+type vaultAccess interface {
+	WithVaultAccess(context.Context, string, string, string, string, func(context.Context, *platformlife.Installation, bool) error) error
+}
+
+type vaultProvisioner interface {
+	WithVaultProvisioner(context.Context, *platformlife.Installation, func(*vault.Client, string) error) error
+}
+
+type vaultProvider struct {
+	access   vaultAccess
+	login    vaultProvisioner
+	bindings vaultBindings
+	quota    func(context.Context, string, vaultSite) (*vaultQuota, error)
+}
+
+// SetVaultRuntime uses one installation store for the site gate and the
+// authenticated mTLS identity. No endpoint or role is supplied by the caller.
+func (h *Handler) SetVaultRuntime(jobs *platformlife.VaultJobs) {
+	h.vaultProvider = nil
+	if jobs == nil || jobs.Store == nil || jobs.Store.DB == nil || h.cloud == nil || h.cloud.DB() != jobs.Store.DB {
+		return
+	}
+	db := jobs.Store.DB
+	h.vaultProvider = &vaultProvider{
+		access: jobs, login: jobs.Store, bindings: vaultBindingStore{db},
+		quota: func(ctx context.Context, id string, site vaultSite) (*vaultQuota, error) {
+			return loadVaultQuota(ctx, db, id, site)
+		},
+	}
+}
+
+func vaultOperationRole(action string) string {
+	switch action {
+	case vaultVersions, vaultReveal:
+		return vault.ProjectKVRead
+	case vaultWrite, vaultDelete, vaultUndo:
+		return vault.ProjectKVWrite
+	case vaultRestore:
+		return vault.ProjectKVRestore
+	case vaultKeys, vaultDecrypt:
+		return vault.ProjectTransitRead
+	case vaultEncrypt:
+		return vault.ProjectTransitWrite
+	case vaultCreate, vaultRotate:
+		return vault.ProjectTransitAdmin
+	}
+	return ""
+}
+
+type vaultSetup struct {
+	client      *vault.Client
+	token, role string
+	ns          vault.Namespace
+}
+
+func (*vaultSetup) String() string   { return "[redacted]" }
+func (*vaultSetup) GoString() string { return "[redacted]" }
+
+func (s *vaultSetup) create(ctx context.Context, i vault.Intent) (vault.Binding, error) {
+	return s.client.CreateNamespace(ctx, s.token, i)
+}
+
+func (s *vaultSetup) prepare(ctx context.Context, b vault.Binding) error {
+	if err := s.client.PrepareEngines(ctx, s.token, b); err != nil {
+		return err
+	}
+	n, err := s.client.VerifyNamespace(ctx, s.token, b)
+	if err != nil {
+		return err
+	}
+	if err := n.PrepareProjectPolicies(ctx, s.token); err != nil {
+		return err
+	}
+	return n.VerifyEmptyProject(ctx, s.token)
+}
+
+func (s *vaultSetup) verify(ctx context.Context, b vault.Binding) error {
+	n, err := s.client.VerifyNamespace(ctx, s.token, b)
+	if err != nil {
+		return err
+	}
+	if err = n.VerifyEngines(ctx, s.token); err != nil {
+		return err
+	}
+	if s.role != "" {
+		if err = n.VerifyProjectPolicy(ctx, s.token, s.role); err != nil {
+			return err
+		}
+	} else {
+		// Readiness must cover the complete console contract, not just one role.
+		for _, role := range []string{vault.ProjectKVRead, vault.ProjectKVWrite, vault.ProjectKVRestore, vault.ProjectTransitRead, vault.ProjectTransitWrite, vault.ProjectTransitAdmin} {
+			if err = n.VerifyProjectPolicy(ctx, s.token, role); err != nil {
+				return err
+			}
+		}
+	}
+	s.ns = n
+	return nil
+}
+
+type vaultSession interface {
+	vaultNamespaceSetup
+	withChild(context.Context, func(vaultData, string) error) error
+}
+
+func (s *vaultSetup) withChild(ctx context.Context, use func(vaultData, string) error) error {
+	if s.role == "" {
+		return vault.ErrDenied
+	}
+	return s.ns.WithProjectToken(ctx, s.token, s.role, func(child string) error {
+		if child == "" || child == s.token {
+			return vault.ErrIdentity
+		}
+		return use(s.ns, child)
+	})
+}
+
+func (v *vaultProvider) serve(ctx context.Context, s vaultSession, t vaultTarget, owner vaultOwner, growth bool, q vaultRequest, f rbac.Facts, a *vaultAudit) (vaultAnswer, error) {
+	b, err := resolveVaultBinding(ctx, v.bindings, s, t, owner, q.action == vaultEnable)
+	if err != nil {
+		return nil, vault.ErrUnavailable
+	}
+	site := vaultSite{binding: b, growth: growth, secretLimit: 100, keyLimit: 10}
+	id := t.project + ":" + t.service
+	quota, err := v.quota(ctx, id, site)
+	if err != nil || quota == nil || !quota.valid(b) {
+		return nil, vault.ErrUnavailable
+	}
+	if q.path != "" {
+		a.item = quota.Secrets[q.path].ID
+	} else if q.key != "" {
+		a.item = quota.Keys[q.key].ID
+	}
+	switch q.action {
+	case vaultOverview, vaultEnable:
+		summary := vaultSummary{State: vaultReady, Service: t.service, Location: t.location, SecretCount: len(quota.Secrets), KeyCount: len(quota.Keys), SecretLimit: quota.secretLimit, KeyLimit: quota.keyLimit,
+			Read: rbac.Decide(f, rbac.VaultRead).Allowed, Write: rbac.Decide(f, rbac.VaultWrite).Allowed, Admin: rbac.Decide(f, rbac.VaultAdmin).Allowed}
+		return func() any { return summary }, nil
+	case vaultPaths:
+		paths := vaultNames(quota.Secrets)
+		return func() any { return map[string]any{"paths": paths} }, nil
+	}
+	var answer vaultAnswer
+	err = s.withChild(ctx, func(ns vaultData, child string) error {
+		var e error
+		answer, e = quota.execute(ctx, ns, child, q, a)
+		return e
+	})
+	if err != nil {
+		return nil, err
+	}
+	if answer == nil {
+		return nil, vault.ErrUnavailable
+	}
+	return answer, nil
+}
+
+// Everything that can touch the managed site, including the live evidence
+// checks, runs after a durable intent. All errors suppress any staged value.
+func (v *vaultProvider) run(ctx context.Context, t vaultTarget, q vaultRequest, f rbac.Facts, a *vaultAudit) (vaultAnswer, error) {
+	if f.Project == nil || f.Project.ID != t.project || !f.OrgMember || f.MembershipID == "" ||
+		t.project != q.project || t.service != q.service || t.location == "" || t.location != q.location || t.region == "" || t.installation == "" ||
+		a.event.OrganizationID == "" || a.event.ProjectID != t.project || a.service != t.service || a.event.Action != q.action {
+		return nil, vault.ErrIdentity
+	}
+	if err := vaultRights(f, q.action); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	return a.dispatch(ctx, func() (vaultAnswer, error) {
+		var answer vaultAnswer
+		err := v.access.WithVaultAccess(ctx, t.installation, t.service, t.location, t.region, func(locked context.Context, in *platformlife.Installation, growth bool) error {
+			if in == nil || in.ID != t.installation || in.ServiceID != t.location || in.Status.Providers == nil || in.Status.Providers.Vault != t.service ||
+				in.Status.Vault == nil || in.Status.Vault.SealID == "" || in.Status.Vault.Workload.ClusterID == "" {
+				return vault.ErrIdentity
+			}
+			if !growth && (q.action == vaultEnable || q.action == vaultWrite || q.action == vaultRestore || q.action == vaultCreate || q.action == vaultRotate) {
+				return vault.ErrUnavailable
+			}
+			owner := vaultOwner{a.event.OrganizationID, t.installation, t.location, t.region, in.Status.Vault.Workload.ClusterID, in.Status.Vault.SealID}
+			id := t.project + ":" + t.service
+			row, found, err := v.bindings.load(locked, id)
+			if err != nil || found && !row.owned(t, owner) {
+				return vault.ErrUnavailable
+			}
+			if !found && q.action != vaultEnable {
+				if q.action != vaultOverview {
+					return vault.ErrNotFound
+				}
+				answer = func() any { return vaultSummary{State: "disabled", Service: t.service, Location: t.location} }
+				return nil
+			}
+			if found && row.Phase != vaultReady && (q.action != vaultEnable || row.Phase != vaultConfiguring) {
+				return vault.ErrConflict
+			}
+			return v.login.WithVaultProvisioner(locked, in, func(client *vault.Client, token string) error {
+				if client == nil || token == "" {
+					return vault.ErrUnavailable
+				}
+				setup := &vaultSetup{client: client, token: token, role: vaultOperationRole(q.action)}
+				var e error
+				answer, e = v.serve(locked, setup, t, owner, growth, q, f, a)
+				return e
+			})
+		})
+		if err != nil {
+			return nil, err
+		}
+		if answer == nil || ctx.Err() != nil {
+			return nil, vault.ErrUnavailable
+		}
+		return answer, nil
+	})
+}
