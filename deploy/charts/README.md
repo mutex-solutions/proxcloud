@@ -475,7 +475,7 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
-the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.7.5`, Kubernetes `0.3.4`, platform
+the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.7.6`, Kubernetes `0.3.4`, platform
 `0.1.10`, sandbox `0.3.0`, services gateway `0.5.2` and registry `0.2.0`. The gateway and registry can now use an existing cert-manager
 Issuer or ClusterIssuer. Services gateway `0.5.2` takes HAProxy 3.2.31; `0.5.1` retries the reads of the AWS SDKs too, which `0.4.2` left out; `0.4.2` retries an unanswered
 object read once; `0.4.1` takes a newer build of the HAProxy image, the same HAProxy 3.2.29; `0.4.0` can serve
@@ -488,6 +488,8 @@ password of a MariaDB database; `0.1.7` lets the Database provider enlarge a vol
 needs; `0.1.6` lets the Database provider delete a pod and a volume claim, which the rebuild of a database
 instance needs; `0.1.5` names the machines that answer for the load balancer addresses
 (`platform.metallb.nodeSelectors`; empty renders what `0.1.4` rendered).
+Database `0.7.6` adds the default-off [`mariadb.localesPlugin` operator pilot](../../docs/managed-dbaas.md#mariadb-locales-operator-pilot)
+for the stock MariaDB 11.8.10 image on amd64. It does not enable the plugin on existing databases or move any published pins.
 Database `0.7.5` adds `postgresql.queryStatistics`, off by default. Set it only at creation with PostgreSQL 18 and
 `postgresql.osBase: trixie`; changing it on a running cluster can restart instances or remove SQL objects.
 Database `0.7.4` updates the default `mariadb.haproxy.image` from `3.0.33-alpine` to `3.0.35-alpine`, pinned by digest.

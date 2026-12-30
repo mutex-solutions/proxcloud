@@ -2,8 +2,8 @@
 # =============================================================================
 # ProxCloud Managed Database (database-cluster) — Helm Chart Values
 # =============================================================================
-# FULL values contract. Mirrored 1:1 by internal/cloud/dbaas/values.go
-# (BuildValues / SpecFromValues) — see Chart.yaml header for the change
+# Values contract. Provider settings are mirrored by internal/cloud/dbaas/values.go
+# (BuildValues / SpecFromValues); operator-only pilot settings are marked below. See Chart.yaml for the change
 # discipline. NO SECRETS EVER: the values document is embedded in an ArgoCD
 # Application CR, which is readable by anyone with argocd read access.
 # Passwords are generated/owned by the operators (or by proxcloud via
@@ -306,6 +306,9 @@ mysql:
     memoryGi: 1
 
 mariadb:
+  # -- Operator-only pilot: load the bundled LOCALES plugin on all instances.
+  # Only supported by this chart with its tested MariaDB 11.8.10 image on amd64.
+  localesPlugin: false
   # -- my.cnf [mariadb] parameters (string map), rendered into MariaDB spec.myCnf
   # over the chart's own: a buffer pool of half the memory and, with several
   # instances and backups, limits for the binary log

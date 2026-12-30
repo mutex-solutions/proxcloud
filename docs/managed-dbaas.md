@@ -160,6 +160,36 @@ project except the endpoint. Billing therefore carries the full price on the
 once the endpoint appears the engine back-bills the current cycle's elapsed hours from
 creation.
 
+### MariaDB LOCALES operator pilot
+
+Database chart `0.7.6` can load MariaDB’s bundled [LOCALES plugin](https://mariadb.com/docs/server/reference/data-types/string-data-types/character-sets/internationalization-and-localization/locales-plugin)
+at startup on **all instances**. It exposes the server’s compiled-in locales in `information_schema.LOCALES`;
+it does not change locale defaults or log SQL. This is an operator-only chart setting, not a project API, console,
+or Terraform feature. Leave it off on existing managed databases.
+
+For a fresh, disposable operator pilot, use the pinned MariaDB 11.8.10 image and an amd64 node pool:
+
+```yaml
+engine: mariadb
+engineVersion: "11.8"
+mariadb:
+  localesPlugin: true
+```
+
+This is a values excerpt, not a standalone install. The chart adds `plugin_load_add=locales` to the operator’s shared
+`spec.myCnf` and restricts the MariaDB pods to `amd64`, preserving other placement settings. It rejects other image
+pins and conflicting plugin parameters. Do not also register LOCALES through SQL: the
+[startup option does not write `mysql.plugin`](https://mariadb.com/docs/server/reference/plugins/plugin-overview#installing-a-plugin-with-plugin-load-options).
+For a cluster using only the chart's startup option, removing `mariadb.localesPlugin` removes the request on the
+next operator rollout; expect instances to restart. Do not downgrade to an older chart to disable it.
+
+Verify `LOCALES` is `ACTIVE` in `information_schema.PLUGINS` and `SELECT NAME FROM information_schema.LOCALES WHERE NAME = 'en_US'`
+returns `en_US` on **each instance**; the writer endpoint alone is not enough. Prior isolated amd64 testing verified
+that the pinned image contains and can load `locales.so`. The chart tests only verify the generated configuration.
+Restart, replica replacement, failover and restore have not been certified. Do not offer this on managed clusters until
+those paths are verified, including restoring with matching chart values and the same image. Portal-driven backup and
+restore do not carry this operator-only setting.
+
 ### What was tried of the other engines
 
 A managed-services platform runs the operators of PostgreSQL and, where you tick it,

@@ -1,3 +1,10 @@
+{{- $locales := .Values.mariadb.localesPlugin }}
+{{- if not (kindIs "bool" $locales) }}
+{{- fail "mariadb.localesPlugin must be true or false" }}
+{{- end }}
+{{- if and $locales (ne .Values.engine "mariadb") }}
+{{- fail "mariadb.localesPlugin requires the MariaDB engine" }}
+{{- end }}
 {{- if eq .Values.engine "mariadb" }}
 {{/*
 mariadb-operator MariaDB (operator 26.x, pinned in
@@ -7,6 +14,22 @@ file (the operator's <id>-primary Service is pod-name-pinned, not selectable
 by the LB).
 */}}
 {{- $name := include "database-cluster.name" . }}
+{{- $image := include "database-cluster.image" . }}
+{{- $placement := . }}
+{{- if $locales }}
+{{- /* Re-qualify LOCALES before admitting a different artifact, even on the same server series. */}}
+{{- if or (ne (toString .Values.engineVersion) "11.8") (ne $image "docker.io/library/mariadb:11.8.10@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8") }}
+{{- fail "mariadb.localesPlugin requires the chart's verified MariaDB 11.8.10 image" }}
+{{- end }}
+{{- $scheduling := deepCopy .Values.scheduling }}
+{{- $selector := $scheduling.nodeSelector | default dict }}
+{{- if and (hasKey $selector "kubernetes.io/arch") (ne (get $selector "kubernetes.io/arch") "amd64") }}
+{{- fail "mariadb.localesPlugin requires kubernetes.io/arch=amd64" }}
+{{- end }}
+{{- $_ := set $selector "kubernetes.io/arch" "amd64" }}
+{{- $_ := set $scheduling "nodeSelector" $selector }}
+{{- $placement = dict "Values" (dict "scheduling" $scheduling) }}
+{{- end }}
 apiVersion: k8s.mariadb.com/v1alpha1
 kind: MariaDB
 metadata:
@@ -115,8 +138,8 @@ spec:
   passwordSecretKeyRef:
     name: {{ $name }}-auth
     key: password
-  image: {{ include "database-cluster.image" . }}
-  {{- include "database-cluster.podPlacement" . | nindent 2 }}
+  image: {{ $image }}
+  {{- include "database-cluster.podPlacement" $placement | nindent 2 }}
   {{- if gt (int .Values.instances) 1 }}
   # mariadb-operator's affinity embeds a plain Kubernetes affinity: the replicas
   # spread across scheduling.zoneKey (scheduling.antiAffinity).
@@ -159,7 +182,17 @@ spec:
   {{- $_ := set $parameters "loose_max_binlog_total_size" (printf "%dM" (div (mul (int .Values.storage.sizeGi) 1024) 5)) }}
   {{- end }}
   {{- range $k, $v := .Values.mariadb.parameters }}
+  {{- if $locales }}
+  {{- /* Do not combine two owners for plugin startup settings (including MariaDB's aliases). */}}
+  {{- $option := regexReplaceAll "^(?:(?:loose|skip|disable|enable)-)+" ($k | lower | replace "_" "-") "" }}
+  {{- if or (not (regexMatch "^[a-zA-Z0-9_-]+$" $k)) (regexMatch "[\r\n]" (toString $v)) (has $option (list "plugin-load" "plugin-load-add" "plugin-dir" "plugin-maturity" "locales")) }}
+  {{- fail "mariadb.localesPlugin cannot be combined with plugin startup settings or non-single-line mariadb.parameters" }}
+  {{- end }}
+  {{- end }}
   {{- $_ := set $parameters $k $v }}
+  {{- end }}
+  {{- if $locales }}
+  {{- $_ := set $parameters "plugin_load_add" "locales" }}
   {{- end }}
   myCnf: |
     [mariadb]

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"fmt"
+	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
@@ -101,6 +102,82 @@ func TestChartMariaDBSettings(t *testing.T) {
 	// that would restart every database with an upgrade of the platform.
 	if got := asJSON(t, dig(db, "spec", "updateStrategy")); got != `{"mariadbAutoUpgradeEnabled":true}` {
 		t.Errorf("updateStrategy %s", got)
+	}
+}
+
+func TestChartMariaDBLocalesPlugin(t *testing.T) {
+	for _, instances := range []int{1, 3} {
+		t.Run(fmt.Sprint(instances), func(t *testing.T) {
+			configure := func(enabled bool) func(*Config, map[string]any) {
+				return func(_ *Config, values map[string]any) {
+					values["mariadb"] = map[string]any{
+						"localesPlugin": enabled,
+						"parameters":    map[string]string{"max_connections": "300"},
+					}
+					values["scheduling"] = map[string]any{
+						"nodeSelector": map[string]string{"env": "database"},
+						"tolerations": []map[string]string{
+							{"key": "dedicated", "operator": "Equal", "value": "database", "effect": "NoSchedule"},
+						},
+					}
+				}
+			}
+			before := mariaDBChart(t, "11.8", instances, configure(false))
+			after := mariaDBChart(t, "11.8", instances, configure(true))
+			db := after["MariaDB "]
+			params := myCnf(t, db)
+			if params["plugin_load_add"] != "locales" || params["max_connections"] != "300" || dig(db, "spec", "replicas") != instances {
+				t.Fatalf("locales config: %v; replicas: %v", params, dig(db, "spec", "replicas"))
+			}
+			const testedImage = "docker.io/library/mariadb:11.8.10@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8"
+			if got := digStr(db, "spec", "image"); got != testedImage {
+				t.Errorf("image = %q, want the previously tested artifact", got)
+			}
+			selector := dig(db, "spec", "nodeSelector").(map[string]any)
+			if selector["kubernetes.io/arch"] != "amd64" || selector["env"] != "database" || len(selector) != 2 {
+				t.Fatalf("nodeSelector = %v", selector)
+			}
+			delete(selector, "kubernetes.io/arch")
+			spec := db["spec"].(map[string]any)
+			myCnf, _ := spec["myCnf"].(string)
+			spec["myCnf"] = strings.Replace(myCnf, "plugin_load_add=locales\n", "", 1)
+			if asJSON(t, after) != asJSON(t, before) {
+				t.Fatal("opt-in changed resources beyond the instance selector and one startup option")
+			}
+		})
+	}
+}
+
+func TestChartMariaDBLocalesPluginRejectsUnsupportedValues(t *testing.T) {
+	helm, err := exec.LookPath("helm")
+	if err != nil {
+		t.Skip("helm not installed")
+	}
+	for _, tc := range []struct {
+		name, engine, version, arch, want string
+		enabled                           any
+		parameters                        map[string]string
+	}{
+		{name: "other engine", engine: EnginePostgreSQL, version: "18", enabled: true, want: "requires the MariaDB engine"},
+		{name: "other series", engine: EngineMariaDB, version: "11.4", enabled: true, want: "requires the chart's verified MariaDB 11.8.10 image"},
+		{name: "other architecture", engine: EngineMariaDB, version: "11.8", arch: "arm64", enabled: true, want: "requires kubernetes.io/arch=amd64"},
+		{name: "nonboolean", engine: EngineMariaDB, version: "11.8", enabled: "true", want: "must be true or false"},
+		{name: "load reset", engine: EngineMariaDB, version: "11.8", enabled: true, parameters: map[string]string{"plugin-load": "auth_ed25519"}, want: "cannot be combined with plugin startup settings"},
+		{name: "disable alias", engine: EngineMariaDB, version: "11.8", enabled: true, parameters: map[string]string{"loose_skip_locales": "1"}, want: "cannot be combined with plugin startup settings"},
+		{name: "extra line", engine: EngineMariaDB, version: "11.8", enabled: true, parameters: map[string]string{"max_connections": "300\nplugin_load=auth_ed25519"}, want: "cannot be combined with plugin startup settings"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			values := BuildValues(testConfig(), testSpec(tc.engine, tc.version))
+			values["mariadb"] = map[string]any{"localesPlugin": tc.enabled, "parameters": tc.parameters}
+			if tc.arch != "" {
+				values["scheduling"] = map[string]any{"nodeSelector": map[string]string{"kubernetes.io/arch": tc.arch}}
+			}
+			cmd := exec.CommandContext(t.Context(), helm, "template", "t", chartDir, "-f", "-")
+			cmd.Stdin = strings.NewReader(asJSON(t, values))
+			if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), tc.want) {
+				t.Fatalf("helm template = %v, %s; want %q", err, out, tc.want)
+			}
+		})
 	}
 }
 
