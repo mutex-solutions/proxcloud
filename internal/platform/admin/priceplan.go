@@ -151,7 +151,7 @@ func (h *Handler) pricePlanUpdate(w http.ResponseWriter, r *http.Request) {
 	var before, existing pgdoc.M
 	err := h.pricePlanWrite(r.Context(), func(ctx context.Context) error {
 		var err error
-		before, err = h.repo.PricePlanByID(ctx, id)
+		_, err = h.repo.c(pricePlanCollection).GetForUpdate(ctx, id, &before)
 		if err != nil {
 			return err
 		}

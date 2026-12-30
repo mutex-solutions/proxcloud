@@ -522,21 +522,26 @@ func pricePlanConfig(p *billing.BillingProfile) (ids []string, includePublic boo
 }
 
 // Attach only server-recorded starts. A rule added to a continuously selected plan may still
-// catch up missed units; a newly selected plan cannot. A bill-wide adjustment has no interval
-// amounts to split, so a newly assigned plan cannot apply its fees to an earlier cycle's usage.
+// catch up missed units; a newly selected plan cannot. Bill-wide adjustments keep their own policy.
 func (s *Service) chargeRules(ctx context.Context, profile *billing.BillingProfile, service string, cycleStart time.Time, units ...string) ([]pricing.PricePlan, []pricing.PricePlanRule, error) {
 	ids, public := pricePlanConfig(profile)
 	plans, rules, err := s.d.Pricing.ChargeRules(ctx, ids, public, service, units...)
 	if err != nil {
 		return nil, nil, err
 	}
+	setAssignmentStarts(profile.PricePlanConfig, plans, rules, cycleStart)
+	return plans, rules, nil
+}
+
+func setAssignmentStarts(cfg *billing.PricePlanConfiguration, plans []pricing.PricePlan, rules []pricing.PricePlanRule, cycleStart time.Time) {
 	starts := map[string]time.Time{}
-	adjustments := make([]pricing.PricePlan, 0, len(plans))
 	for _, plan := range plans {
 		from := plan.ActiveSince
-		if cfg := profile.PricePlanConfig; cfg != nil {
-			start := cfg.AssignedSince[plan.ID]
-			if plan.AccessMode == pricing.AccessPublic && cfg.PublicSince != nil {
+		if cfg != nil {
+			var start time.Time
+			if plan.AccessMode == pricing.AccessScoped {
+				start = cfg.AssignedSince[plan.ID]
+			} else if cfg.PublicSince != nil {
 				start = *cfg.PublicSince
 			}
 			if start.After(from) {
@@ -545,14 +550,11 @@ func (s *Service) chargeRules(ctx context.Context, profile *billing.BillingProfi
 		}
 		if from.After(cycleStart) {
 			starts[plan.ID] = from
-		} else {
-			adjustments = append(adjustments, plan)
 		}
 	}
 	for i := range rules {
 		rules[i].AssignedSince = starts[rules[i].PricePlanID]
 	}
-	return adjustments, rules, nil
 }
 
 // monthBounds returns [first-of-month 00:00, first-of-next-month 00:00) in UTC — the billing

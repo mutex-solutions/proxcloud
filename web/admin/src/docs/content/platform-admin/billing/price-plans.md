@@ -26,7 +26,8 @@ Open **Client area → Billing profiles**, choose a profile and open **Price pla
 - **On with assignments:** matching charges from enabled public plans and assigned scoped plans add up. A negotiated rate does not replace the public rate.
 - **Off with assignments:** only enabled, assigned scoped plans charge the customer. If none covers a resource, its charge is zero.
 
-To replace public rates, turn the switch off before assigning the negotiated plan. Check coverage first. Plan changes can affect usage already recorded in the open billing period.
+To replace public rates, turn the switch off before assigning the negotiated plan. Check coverage first.
+New native minute and hour rates on an assigned plan start with the next whole billing unit (immediately if the change is on its boundary). Removing and reassigning a plan starts a new interval; plans that stay selected keep their original starts. An added rule in an already selected plan can still bill missed time. Month fees, usage totals and bill-wide adjustments are not split this way.
 
 Deleting, disabling or making an assigned plan public can stop charges. Under **System → Price plans**, the console shows how many profiles hold the plan and asks before disabling or deleting it. The admin API returns `409` with that count. To proceed, include `"confirm": true` in the plan update or send `{"confirm": true}` with the delete request.
 

@@ -8,22 +8,18 @@ import (
 )
 
 // RuleStart is the first clock unit fully inside this assignment. Never round a new
-// hour back over minutes that were already charged. A month fee and a month-to-date
-// usage total have no meter at the switch; neither is apportioned from today's value.
+// hour back over minutes that were already charged. Monthly fees and month-to-date
+// usage totals are not elapsed-time charges; do not change their billing policies.
 func (r PricePlanRule) RuleStart() time.Time {
+	if applyOverwriteTotal(r) || (r.TimeUnit != TimeUnitHour && r.TimeUnit != TimeUnitMinute) {
+		return time.Time{}
+	}
 	t := r.AssignedSince.UTC()
 	if t.IsZero() {
 		return t
 	}
 	unit := time.Minute
-	switch {
-	case r.TimeUnit == TimeUnitMonth || applyOverwriteTotal(r):
-		start := time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC)
-		if start.Equal(t) {
-			return t
-		}
-		return start.AddDate(0, 1, 0)
-	case r.TimeUnit == TimeUnitHour:
+	if r.TimeUnit == TimeUnitHour {
 		unit = time.Hour
 	}
 	if floor := t.Truncate(unit); floor.Before(t) {
@@ -60,20 +56,13 @@ func assignmentSegments(results []PricePlanRuleResult, end time.Time, visit func
 }
 
 func HasAssignmentStart(results []PricePlanRuleResult) bool {
-	return slices.ContainsFunc(results, func(r PricePlanRuleResult) bool { return !r.PricePlanRule.AssignedSince.IsZero() })
+	return slices.ContainsFunc(results, func(r PricePlanRuleResult) bool { return !r.PricePlanRule.RuleStart().IsZero() })
 }
 
 // ProjectAssignedAccrual rates the same segments on a private copy of the item. A fresh item
 // without a creation date starts at the current unit, as in the ordinary forecast. A usage total
 // is held at the recorded amount: no projection invents future usage or reprices the past.
 func (bill *Bill) ProjectAssignedAccrual(bc BillingContext, unit string, rates []PricePlanRuleResult, item *BillItem, res *BillingResource, now, end time.Time) (decimal.Decimal, bool) {
-	if unit == TimeUnitMonth {
-		active := slices.DeleteFunc(slices.Clone(rates), func(r PricePlanRuleResult) bool { return !r.PricePlanRule.RuleStart().Before(end) })
-		if !end.After(now) {
-			return decimal.Zero, false
-		}
-		return ProjectedAccrual(bc, unit, active, item, 1, false)
-	}
 	duration := time.Hour
 	if unit == TimeUnitMinute {
 		duration = time.Minute
@@ -126,13 +115,6 @@ func (bill *Bill) ProjectAssignedAccrual(bc BillingContext, unit string, rates [
 
 // rateAssigned updates a single item's cadence; no other cadence's watermark moves.
 func (bill *Bill) rateAssigned(rc RatingContext, bc BillingContext, res *BillingResource, results []PricePlanRuleResult, item *BillItem) {
-	if rc.TimeUnit == TimeUnitMonth {
-		active := slices.DeleteFunc(slices.Clone(results), func(r PricePlanRuleResult) bool { return r.PricePlanRule.RuleStart().After(rc.CycleTimestamp) })
-		if len(active) > 0 {
-			bill.updateBillItems(rc, bc, res, active, item)
-		}
-		return
-	}
 	end := rc.CycleTimestamp
 	if res.DeletedAt != nil && res.DeletedAt.Before(end) {
 		end = *res.DeletedAt
@@ -143,7 +125,11 @@ func (bill *Bill) rateAssigned(rc RatingContext, bc BillingContext, res *Billing
 			last = item.TimeUnits.MinuteLastRateTime
 		}
 		if last != nil && !until.After(*last) {
-			return
+			// There is no elapsed unit to add. The actual cutoff (not a historical split)
+			// may still refresh a month-to-date usage total, just as an ordinary pass does.
+			if until.Before(end) || !slices.ContainsFunc(active, func(r PricePlanRuleResult) bool { return applyOverwriteTotal(r.PricePlanRule) }) {
+				return
+			}
 		}
 		// Move the mark across unassigned time, but never invent a creation time for
 		// an undated resource (its first ordinary charge counts just the latest unit).

@@ -63,17 +63,17 @@ func TestAssignmentOverlappingRates(t *testing.T) {
 	}
 }
 
-func TestAssignmentNoHistoricalMonthOrUsageTotal(t *testing.T) {
-	b := newIntervalBill(t)
-	res := interval(hms(10, 0, 0))
+func TestAssignmentLeavesMonthAndUsagePolicyUnchanged(t *testing.T) {
 	for _, unit := range []string{TimeUnitMonth, TimeUnitHour} {
+		b := newIntervalBill(t)
+		res := interval(hms(10, 0, 0))
 		r := assignmentRate("plan", unit, "1000", hms(11, 0, 0))
 		if unit == TimeUnitHour {
 			r.PricePlanRule.ApplyMethod = ApplyOverwriteTotal
 		}
 		b.charge(res, unit, hms(23, 0, 0), []PricePlanRuleResult{r})
-	}
-	if !onlyItem(t, b.bill).NetAmount.IsZero() {
-		t.Fatal("charged pre-assignment monthly amount")
+		if !onlyItem(t, b.bill).NetAmount.Equal(mustDec("1000")) {
+			t.Fatal("changed original non-interval policy")
+		}
 	}
 }

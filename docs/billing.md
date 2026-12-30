@@ -73,6 +73,21 @@ rates add to assigned rates. Only enabled scoped plans can be assigned. See the
 [operator guide](../web/admin/src/docs/content/platform-admin/billing/price-plans.md#which-plans-charge-a-customer)
 for the effect of changing the switch or an assigned plan.
 
+For the native engine, the admin API records when each scoped assignment starts and when the profile
+starts including public plans. A new plan or one enabled again has its own start. An elapsed-time
+rule cannot charge a minute or hour that began before the later of those starts. For example, after
+600 minutes at 0.01, switching exactly on the hour to 1/hour gives 7 after the next hour, not 17.
+If the switch was at 10:15, the hourly rate starts at 11:00. A continuing plan still bills its own
+unbilled units, including while another plan is added. The forecast uses the same boundaries.
+
+These starts describe **current uninterrupted selections**, not a historical rate card. Removing
+a plan keeps its posted amounts; missed charges under a removed plan are not reconstructed from its
+current rules. A missing legacy start is not inferred from profile timestamps or another cadence's
+watermark. No migration rerates bills. An added rule on a continuously selected plan retains its
+existing catch-up policy. Month fees, month-to-date usage totals, bill-wide adjustments, external
+rating services and catalog previews keep their existing policies. Upgrade all native rating workers
+and admin writers before changing assignments; older versions do not honor or preserve these starts.
+
 A plan may be narrowed to specific external services via `serviceProviders`
 (match by `serviceId`); an empty list means "all services"
 (`PricePlan.IsServiceProviderScoped`).

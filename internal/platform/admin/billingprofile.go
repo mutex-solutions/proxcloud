@@ -420,7 +420,16 @@ func (h *Handler) billingProfileUpdate(w http.ResponseWriter, r *http.Request) {
 	var existing pgdoc.M
 	save := func(ctx context.Context) error {
 		var err error
-		existing, err = h.repo.BillingProfileByIDRaw(ctx, id)
+		if req.PricePlanConfig != nil {
+			// Record the boundary only after an in-flight charge and any row writer have
+			// finished. Waiting for either lock after taking the timestamp could backdate it.
+			if err := h.repo.db.LockXact(ctx, pricing.ProfileLockKey(id)); err != nil {
+				return err
+			}
+			_, err = h.repo.c(billingProfileCollection).GetForUpdate(ctx, id, &existing)
+		} else {
+			existing, err = h.repo.BillingProfileByIDRaw(ctx, id)
+		}
 		if err != nil {
 			return err
 		}

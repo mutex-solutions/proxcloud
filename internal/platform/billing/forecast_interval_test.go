@@ -1,11 +1,36 @@
 package billing
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 )
+
+func TestForecast_OverlappingAssignmentStarts(t *testing.T) {
+	start := fcMonthEnd.Add(-5 * time.Hour)
+	mark := start.Add(time.Hour)
+	it := chargedHourly("p", "r", "volume", "1", 1, mark)
+	it.AppliedPricePlanRules = []pricing.BillItemAppliedPricePlanRule{{PricePlanRuleID: "base", TimeUnit: pricing.TimeUnitHour, AppliedAmounts: []pricing.BillItemAppliedPricePlanRuleAmount{{AttributeName: "vcpus", NetAmount: mustDec("1")}}}}
+	bills := []pricing.Bill{openBill(it)}
+	bills[0].PlanRates = true
+	addon := hourRate("addon", "2")
+	addon.Results[0].PricePlanRule.AssignedSince = mark.Add(time.Minute)
+	in := ForecastInput{Resources: []ForecastResource{{ProjectID: "p", ResourceID: "r", ResourceType: "volume", CreatedAt: &start, Rates: []ForecastRate{hourRate("base", "1"), addon}}}}
+	before, err := json.Marshal(bills)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		f := ProjectMonthEnd(bills, in, mark.Add(5*time.Minute))
+		decEq(t, "four remaining base hours plus three addon hours", f.Projected, "10")
+	}
+	after, err := json.Marshal(bills)
+	if err != nil || string(before) != string(after) {
+		t.Fatalf("forecast mutated input: %s -> %s (%v)", before, after, err)
+	}
+}
 
 // The projection counts from where the next charge will: a resource charged by its running intervals
 // (ChargeFrom) from the start of its interval, cut to the unit, when that is after the watermark.
