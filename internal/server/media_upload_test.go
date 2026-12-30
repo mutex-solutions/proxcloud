@@ -41,6 +41,9 @@ func TestMediaUploadRefusesSignedAndOversizedRequestsBeforeAuth(t *testing.T) {
 			if w.Code != tc.want {
 				t.Errorf("%s %s (default %d): got %d, want %d", tc.method, tc.path, def, w.Code, tc.want)
 			}
+			if w.Header().Get("Connection") != "close" {
+				t.Error("HTTP/1 refusal did not stop implicit body draining")
+			}
 		}
 	}
 }

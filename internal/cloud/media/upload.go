@@ -283,5 +283,7 @@ func RemoveUpload(root *os.Root, id string, locked *os.File) error {
 	if err := root.Remove(name); err != nil {
 		return err
 	}
-	return syncUploadDir(root)
+	// An unlinked but open inode still occupies space. Close it before the
+	// caller releases the hold. The database lock still covers the row.
+	return errors.Join(locked.Close(), syncUploadDir(root))
 }

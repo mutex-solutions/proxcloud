@@ -116,12 +116,15 @@ func writeLimitError(w http.ResponseWriter, r *http.Request, status int, code, m
 func bodyLimit(def int64) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			path := r.URL.Path
-			if r.URL.RawPath != "" {
-				path = r.URL.RawPath // same path chi will route on
+			limit := bodyLimitFor(r.Method, r.URL.Path, def)
+			upload := mediaUploadPath(r)
+			if upload && r.Method == http.MethodPut {
+				limit = media.UploadChunkSize // also match the escaped path chi may route on
 			}
-			limit := bodyLimitFor(r.Method, path, def)
-			if mediaUploadPath(r) && strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256") {
+			if upload && strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256") {
+				if r.ProtoMajor == 1 {
+					w.Header().Set("Connection", "close") // do not drain a rejected HTTP/1 body
+				}
 				writeLimitError(w, r, http.StatusForbidden, "FORBIDDEN", "Use a signed-in customer session for browser ISO uploads")
 				return
 			}
@@ -136,6 +139,9 @@ func bodyLimit(def int64) func(http.Handler) http.Handler {
 				return
 			}
 			if r.ContentLength > limit {
+				if upload && r.ProtoMajor == 1 {
+					w.Header().Set("Connection", "close")
+				}
 				writeLimitError(w, r, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE",
 					"The request body is too large: at most "+strconv.FormatInt(limit, 10)+" bytes are accepted here")
 				return
