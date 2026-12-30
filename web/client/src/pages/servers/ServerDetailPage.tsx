@@ -7,7 +7,7 @@
 //   REMOTECONTROL (result = remote_console map with .url) ·
 //   ADD/REMOVE_SECURITY_GROUP{name} · ATTACH_PORT/DETACH_PORT{portId} ·
 //   volume ATTACH/DETACH act on the VOLUME resource with data{serverId: <server row id>}.
-import { useState } from "react"
+import { useLayoutEffect, useRef, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
@@ -59,7 +59,13 @@ const ACTION_LABELS: Record<string, string> = {
 }
 
 type PendingAction = { action: string; title: string; label: string; destructive?: boolean } | null
-type FormDialog = "rename" | "resize" | "rebuild" | "password" | "delete" | null
+type FormDialog = "rename" | "resize" | "rebuild" | "password" | null
+type DeleteTarget = { pid: string; id: string; scope?: CloudScope }
+
+function sameDeleteTarget(a: DeleteTarget | null, b: DeleteTarget) {
+  return a?.pid === b.pid && a.id === b.id &&
+    a.scope?.serviceId === b.scope?.serviceId && a.scope?.region === b.scope?.region
+}
 
 type Flavor = {
   externalId?: string
@@ -140,14 +146,24 @@ export function ServerDetailPage() {
   const openConsole = () =>
     window.open(`/p/${pid}/servers/${resourceId}/console`, "_blank", "noopener")
 
-  const [deleteVolumes, setDeleteVolumes] = useState(false)
+  const serviceId = scope?.serviceId, region = scope?.region
+  const deleteTarget = { pid, id: resourceId, scope }
+  const [deleteDraft, setDeleteDraft] = useState<(DeleteTarget & { deleteVolumes: boolean }) | null>(null)
+  // The detail route reuses this page for another server; the confirmation stays with its original target.
+  if (deleteDraft && !sameDeleteTarget(deleteDraft, deleteTarget)) setDeleteDraft(null)
+  const visibleTarget = useRef<DeleteTarget | null>(null)
+  useLayoutEffect(() => {
+    visibleTarget.current = { pid, id: resourceId, scope: serviceId && region ? { serviceId, region } : undefined }
+    return () => { visibleTarget.current = null }
+  }, [pid, resourceId, serviceId, region])
+  const closeDelete = () => setDeleteDraft(null)
   const del = useMutation({
-    mutationFn: () =>
-      apiFetch(`/project/${pid}/cloud/${resourceId}${deleteVolumes ? "?deleteVolumes=true" : ""}`, { method: "DELETE", cloud: scope }),
-    onSuccess: () => {
+    mutationFn: ({ pid, id, deleteVolumes, scope }: NonNullable<typeof deleteDraft>) =>
+      apiFetch(`/project/${pid}/cloud/${id}${deleteVolumes ? "?deleteVolumes=true" : ""}`, { method: "DELETE", cloud: scope }),
+    onSuccess: (_d, target) => {
       toast.success("Server deletion requested")
-      void qc.invalidateQueries({ queryKey: ["cloud", pid, "SERVER"] })
-      navigate(`/p/${pid}/servers`)
+      void qc.invalidateQueries({ queryKey: ["cloud", target.pid, "SERVER"] })
+      if (sameDeleteTarget(visibleTarget.current, target)) navigate(`/p/${target.pid}/servers`)
     },
     onError: (e: Error) => toast.error(e.message),
   })
@@ -344,7 +360,7 @@ export function ServerDetailPage() {
                 {machineOf ? null : (
                   <>
                     <DropdownMenuSeparator />
-                    <DropdownMenuItem variant="destructive" onClick={() => setDialog("delete")}>
+                    <DropdownMenuItem variant="destructive" onClick={() => setDeleteDraft({ ...deleteTarget, deleteVolumes: false })}>
                       <Trash2 className="size-4" /> Delete
                     </DropdownMenuItem>
                   </>
@@ -736,7 +752,7 @@ export function ServerDetailPage() {
       </Dialog>
 
       {/* Delete */}
-      <Dialog open={dialog === "delete"} onOpenChange={(o) => !o && closeForm()} hasDraft={deleteVolumes}>
+      <Dialog open={!!deleteDraft} onOpenChange={(o) => !o && closeDelete()} hasDraft={deleteDraft?.deleteVolumes}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Delete server</DialogTitle>
@@ -744,17 +760,23 @@ export function ServerDetailPage() {
               Are you sure you want to delete "{name}"? This cannot be undone.
             </DialogDescription>
           </DialogHeader>
-          <ServerDeleteVolumes checked={deleteVolumes} onChange={setDeleteVolumes} />
+          {deleteDraft && (
+            <ServerDeleteVolumes
+              checked={deleteDraft.deleteVolumes}
+              onChange={(deleteVolumes) => setDeleteDraft((draft) => draft === deleteDraft ? { ...deleteDraft, deleteVolumes } : draft)}
+            />
+          )}
           <DialogFooter>
-            <Button variant="outline" onClick={closeForm}>
+            <Button variant="outline" onClick={closeDelete}>
               Cancel
             </Button>
             <Button
               variant="destructive"
-              disabled={del.isPending}
+              disabled={!deleteDraft || del.isPending}
               onClick={() => {
-                del.mutate()
-                closeForm()
+                if (!deleteDraft) return
+                del.mutate(deleteDraft)
+                closeDelete()
               }}
             >
               <Trash2 className="size-4" /> Delete server

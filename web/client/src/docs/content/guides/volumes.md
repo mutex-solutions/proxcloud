@@ -20,7 +20,7 @@ Once it exists, a volume's actions menu lets you:
 
 ![The Volumes list with a boot disk and a data disk](/docs-img/volumes-list.png)
 
-Deleting a server deletes its boot disk. Its data volumes are kept, detached and still billed, unless you tick **Also delete this server's volumes** in the delete dialog.
+Deleting a server deletes its boot disk. By default, its data volumes are kept, detached and still billed. The **Also delete this server's volumes** checkbox starts unchecked every time you open the dialog. If a request to keep volumes is refused after it starts, ask your operator to check the server's high availability (HA) protection before trying again.
 
 ## Snapshots
 
