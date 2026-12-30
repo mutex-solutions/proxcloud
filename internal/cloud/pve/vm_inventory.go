@@ -262,6 +262,11 @@ func (s *Service) readVMInventory(ctx context.Context, project, typ string, samp
 			return bad(errors.New("VM config identity or shape disagrees with page"))
 		}
 		if cfg.Str("name") != r.Name {
+			if cfg.Str("name") == "" {
+				// An unnamed guest can be published under a generated name indefinitely. It still
+				// fails the inventory proof, but volume follow must not wait for a broadcast to fix it.
+				return bad(fmt.Errorf("VM %d configuration has no name to match the cluster list", r.VMID))
+			}
 			return bad(fmt.Errorf("%w (vm %d)", ErrListNameLags, r.VMID))
 		}
 		if restoreCutDown(cfg) {

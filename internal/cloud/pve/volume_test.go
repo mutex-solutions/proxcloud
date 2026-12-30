@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAddVolumeStorageRoom(t *testing.T) {
@@ -231,6 +232,33 @@ func TestAttachVolumeOutsideTheProject(t *testing.T) {
 			_, err := s.AttachVolume(context.Background(), "p1", 101, "local-zfs:vm-101-disk-1", tt.target)
 			if !errors.Is(err, ErrNotInProject) || len(writes) != 0 {
 				t.Fatalf("err = %T %v, writes = %v; want ErrNotInProject and no write", err, err, writes)
+			}
+		})
+	}
+}
+
+func TestAttachAndRetypeRefuseLiveBuildNamedByVMID(t *testing.T) {
+	build := newBuildName(time.Now())
+	for _, action := range []struct {
+		name string
+		run  func(context.Context, *Service) error
+	}{
+		{"attach", func(ctx context.Context, s *Service) error {
+			_, err := s.AttachVolume(ctx, "p1", 101, "local-zfs:vm-101-disk-1", "102")
+			return err
+		}},
+		{"retype", func(ctx context.Context, s *Service) error {
+			return s.RetypeVolume(ctx, "p1", 102, "local-zfs:vm-102-disk-0", "nas", 0)
+		}},
+	} {
+		t.Run(action.name, func(t *testing.T) {
+			writes := map[string][]url.Values{}
+			// The cluster page still calls 102 "b"; the node says its create is not complete.
+			s := volCluster(t, cfgLocalUnused, writes, fakeRoutes{
+				"GET /api2/json/nodes/pve1/qemu/102/status/current": say(fmt.Sprintf(`{"data":{"status":"stopped","name":%q}}`, build)),
+			})
+			if err := action.run(t.Context(), s); !errors.Is(err, ErrBuilding) || len(writes) != 0 {
+				t.Fatalf("err = %v, writes = %v; want ErrBuilding and no write", err, writes)
 			}
 		})
 	}

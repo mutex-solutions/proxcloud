@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -98,6 +99,28 @@ func TestVMInventoryRejectsMalformedPermissions(t *testing.T) {
 		})
 	}
 }
+
+func TestVMInventoryNameLagRequiresAConfiguredName(t *testing.T) {
+	for _, tt := range []struct {
+		name, body string
+		wait       bool
+	}{
+		{"unnamed", `{"data":{"smbios1":"uuid=00000000-0000-4000-8000-000000000101"}}`, false},
+		{"renamed", `{"data":{"name":"ready","smbios1":"uuid=00000000-0000-4000-8000-000000000101"}}`, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, _ := fakeVMInventoryService(t, []ClusterResource{{VMID: 101, Node: "n1", Pool: "pc-p1", Type: "qemu", Name: "old"}}, map[int]VMConfig{}, fakeRoutes{
+				"GET /api2/json/nodes/n1/qemu/101/config": say(tt.body),
+			})
+			rows, err := s.VolumeSyncProvider("r", "p1", nil).ListReadable(t.Context())
+			var untrusted *cloud.InventoryUntrustedError
+			if len(rows) != 0 || !errors.As(err, &untrusted) || errors.Is(err, ErrListNameLags) != tt.wait {
+				t.Fatalf("rows = %v, err = %v; want untrusted inventory with retry = %v", rows, err, tt.wait)
+			}
+		})
+	}
+}
+
 func TestSampleCarryOnlySameProvedUUID(t *testing.T) {
 	cfg := VMConfig{"smbios1": "uuid=00000000-0000-4000-8000-000000000101"}
 	old := &cloud.CloudResource{Data: map[string]any{vmUUIDKey: "00000000-0000-4000-8000-000000000101", "server": map[string]any{"status": "PAUSED", "addresses": map[string]any{"private": []any{"keep"}}, "snapshots": map[string]any{"diskGb": 8}}}}

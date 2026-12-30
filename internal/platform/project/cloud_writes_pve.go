@@ -2568,14 +2568,18 @@ func (h *Handler) AttachVolumeRow(ctx context.Context, ps *pve.Service, es *exte
 	}
 	storage, _, _ := strings.Cut(cr.ExternalID, ":") // a reassign keeps the storage
 	slot, err := ps.AttachVolume(ctx, proj.ID, vmid, cr.ExternalID, target)
+	// PVE may have moved the disk before the HTTP request was cut. Follow its
+	// row (or clear the mark on a refusal) even when that request is gone.
+	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
 	if slot == "" { // refused before the move
-		if cerr := h.cloud.MarkMoving(ctx, cr, nil); cerr != nil {
+		if cerr := h.cloud.MarkMoving(work, cr, nil); cerr != nil {
 			slog.Error("attach: clear the move mark", "project", proj.ID, "volume", cr.ExternalID, "err", cerr)
 		}
 		return err
 	}
 	tvmid, _ := strconv.Atoi(target)
-	if h.pveFollowVolume(ctx, ps, es, proj, cr, tvmid, slot, storage) && err != nil {
+	if h.pveFollowVolume(work, ps, es, proj, cr, tvmid, slot, storage) && err != nil {
 		slog.Warn("attach: the disk is on its new server, despite", "project", proj.ID, "volume", cr.ExternalID, "err", err)
 		err = nil
 	}
@@ -2609,8 +2613,12 @@ func (h *Handler) pveFollowVolume(ctx context.Context, ps *pve.Service, es *exte
 	// server's create. A disk that moved loses its row if the follow gives up, so it waits for the list, and for
 	// nothing else: a lock or a node that is down can last.
 	for attempt := 0; attempt < 6 && errors.Is(err, pve.ErrListNameLags); attempt++ {
-		time.Sleep(2 * time.Second)
-		rows, err = prov.ListReadable(ctx)
+		select {
+		case <-ctx.Done():
+			err = ctx.Err()
+		case <-time.After(2 * time.Second):
+			rows, err = prov.ListReadable(ctx)
+		}
 	}
 	if err == nil {
 		err = fmt.Errorf("no disk in slot %s of server %d", slot, vmid)
