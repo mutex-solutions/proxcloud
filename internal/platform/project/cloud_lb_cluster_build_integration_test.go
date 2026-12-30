@@ -796,11 +796,26 @@ func TestLBClusterQuotaForOneAppliance(t *testing.T) {
 	}
 	ans := s.until("one appliance", []string{"web"}, lbAllReady)
 	s.quiet()
-	if lb := s.row(); len(lb.Appliances) != 1 || lb.Status != lbStatusDegraded || !strings.Contains(lb.StatusMessage, "The last build failed: Quota exceeded for servers: 1 in use, 1 requested, limit 1.") {
+	lb := s.row()
+	if len(lb.Appliances) != 1 || lb.Status != lbStatusDegraded || !strings.Contains(lb.StatusMessage, "The last build failed: Quota exceeded for servers: 1 in use, 1 requested, limit 1.") {
 		t.Fatalf("the row: %s %q %+v", lb.Status, lb.StatusMessage, lb.Appliances)
 	}
 	if len(ans[0].Events) != 0 || s.reservations() != 0 {
 		t.Fatalf("a Service that is served: %+v, %d reservations", ans, s.reservations())
+	}
+	id := lb.Appliances[0].ServerID
+	box := s.f.guests[id].box
+	if box == nil {
+		t.Skip("the guest state script requires a POSIX shell")
+	}
+	box.Write("/run/keepalived.pid", "42\n")
+	box.Write("/proc/42/maps", "0000 r-xp 0000 00:00 42 /usr/sbin/keepalived (deleted)\n")
+	if ran, err := lbClusterTry(context.Background(), s.h, "c1"); !ran || err != nil {
+		t.Fatalf("check the lone holder: ran %v, %v", ran, err)
+	}
+	if got := s.row(); got.Status != lbStatusDegraded || !got.Appliances[0].HoldsVIP || s.f.count(id+" refresh standby") != 0 ||
+		!strings.Contains(got.StatusMessage, lb.StatusMessage) || !strings.Contains(got.StatusMessage, "pending on VM "+id) {
+		t.Fatalf("the lone holder must report both the build failure and the pending update: %s %q %+v", got.Status, got.StatusMessage, got.Appliances)
 	}
 }
 

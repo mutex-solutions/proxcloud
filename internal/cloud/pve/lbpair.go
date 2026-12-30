@@ -200,13 +200,14 @@ func lbPairFiles(publicIface string) map[string]string {
 		// the new files and lets open connections end by themselves, and only while its master runs old ones, or an old
 		// worker with an open connection would bring a reload at every run of apt. keepalived and the UDP service, which is
 		// keepalived too, are left alone. keepalived's own package restarts it, which moves the addresses: not on the
-		// appliance that holds them.
-		// ponytail: the holder runs the keepalived of before until its next boot or a replace of the pair. Restart it
-		// from a pass, once the address has moved for another reason, if a fix in keepalived ever has to be in at once.
+		// appliance that holds them. A pass reports replaced files still in use and refreshes the standby only
+		// (RefreshStandby); a reload alone does not pick up keepalived's new binary or libraries.
 		lbRestartHAProxy: "#!/bin/sh\ngrep -q ' /usr/.*(deleted)$' /proc/$(systemctl show -p MainPID --value haproxy.service)/maps || exit 0\n" +
 			"S=" + haproxyState + "\n" + haproxySaveState + "systemctl reload haproxy.service\n",
 		lbNeedrestart: "$nrconf{override_rc}{qr(^(keepalived|" + lvsService + ")\\.service$)} = 0;\n",
-		lbPolicy:      "#!/bin/sh\ncase \"$1 $2\" in keepalived*restart) [ \"$(cat " + lbStateFile + " 2>/dev/null)\" != MASTER ] || exit 101 ;; esac\nexit 0\n",
+		lbPolicy: "#!/bin/sh\n" + lbStandbyFn + `case "$1 $2" in keepalived*restart) standby ` + publicIface + ` || exit 101 ;; esac
+exit 0
+`,
 	}
 }
 
@@ -236,6 +237,21 @@ const (
 	lbNeedrestart    = "/etc/needrestart/conf.d/proxcloud-lb.conf"
 	lbRestartHAProxy = "/etc/needrestart/restart.d/haproxy.service"
 	lbPolicy         = "/usr/sbin/policy-rc.d" // Debian's: a package's script asks it before it touches a service
+	// Never infer standby from a missing notification or an address read that failed. Check both again in the
+	// guest just before a restart: the last pass's role can be stale, and a notification can lag the address.
+	lbStandbyFn = `standby() (
+  addrs=$(ip -o -4 addr show dev "$1") && [ -z "$addrs" ] && [ "$(cat ` + lbStateFile + ` 2>/dev/null)" = BACKUP ]
+)
+`
+	// Both keepalived processes write their own pid files. A package upgrade replaces the mapped inode; a
+	// config reload leaves it mapped. Report only the units that actually need a new process.
+	lbStaleFn = `stale() (
+  for unit in keepalived ` + lvsService + `; do
+    pid=$(cat /run/$unit.pid 2>/dev/null) || continue
+    grep -q ' /usr/.*(deleted)$' /proc/"$pid"/maps 2>/dev/null && echo "$unit"
+  done
+)
+`
 	// lbKeepalivedApply runs after the files are written: keepalived checks the new config before it is moved in, and
 	// a running keepalived reloads, which keeps its state; a stopped one is started. It answers 0 only when
 	// keepalived runs after the change: only then is the config's hash recorded.
@@ -333,12 +349,39 @@ func (s *Service) StopKeepalived(ctx context.Context, node string, vmid int) err
 	return nil
 }
 
+// RefreshStandby picks up deferred keepalived updates after the peer has taken over. A change of role, a
+// package still being configured or a service already refreshed leaves nothing to do until the next pass.
+func (s *Service) RefreshStandby(ctx context.Context, node string, vmid int, publicIface string) error {
+	if !lbIfaceRe.MatchString(publicIface) {
+		return fmt.Errorf("keepalived: bad interface %q", publicIface)
+	}
+	script := lbPkgSettledFn + lbStandbyFn + lbStaleFn + `pkgsettled keepalived || exit 0
+units=$(stale)
+[ -n "$units" ] || exit 0
+for unit in $units; do
+  conf=/etc/keepalived/keepalived.conf
+  [ "$unit" != ` + lvsService + ` ] || conf=` + lvsConfig + `
+  keepalived -t -f "$conf" || exit 1
+done
+standby ` + publicIface + ` || exit 0
+systemctl try-restart $units`
+	exit, _, stderr, err := s.C.GuestRun(ctx, node, vmid, guestTimeout, "sh", "-c", script)
+	if err != nil {
+		return err
+	}
+	if exit != 0 {
+		return fmt.Errorf("refresh standby: %s", strings.TrimSpace(stderr))
+	}
+	return nil
+}
+
 // VRRPState is one appliance as the guest says it is.
 type VRRPState struct {
-	State    string // MASTER, BACKUP, FAULT, STOPPED (keepalived not running), UNKNOWN
-	HAProxy  bool   // HAProxy's master has a worker
-	HoldsVIP bool   // the public NIC carries a VIP
-	Serving  bool   // HAProxy listens on every bind of its config (lbServingFn)
+	State           string // MASTER, BACKUP, FAULT, STOPPED (keepalived not running), UNKNOWN
+	HAProxy         bool   // HAProxy's master has a worker
+	HoldsVIP        bool   // the public NIC carries a VIP
+	Serving         bool   // HAProxy listens on every bind of its config (lbServingFn)
+	KeepalivedStale bool   // the VRRP or UDP service still runs a replaced binary or library
 	// What the appliance's files hash to, "" when the guest did not say (sha256, "-" for a missing file): the
 	// HAProxy config, the VRRP keepalived's config, and the LVS files as LVSHash sums them. A pass compares them
 	// with what it recorded: a hash in a row says the appliance runs that file only while the file is still there
@@ -363,12 +406,12 @@ func (s *Service) ReadVRRPState(ctx context.Context, node string, vmid int, vip 
 	if a, err := netip.ParseAddr(vip); err == nil && a.Is4() {
 		holds = "ip -o -4 addr show | grep -qF ' " + a.String() + "/' && v=1 || v=0"
 	}
-	script := lbServingFn + lbWorkerFn + lvsServingFn + lvsSumFn + "sum() { [ -f $1 ] && sha256sum < $1 | cut -c1-64 || echo -; }\n" +
+	script := lbServingFn + lbWorkerFn + lvsServingFn + lvsSumFn + lbStaleFn + "sum() { [ -f $1 ] && sha256sum < $1 | cut -c1-64 || echo -; }\n" +
 		"s=$(cat " + lbStateFile + " 2>/dev/null); systemctl is-active -q keepalived || s=STOPPED; " +
 		// serving and lvsserving run in a subshell: their loops use variables of their own, and lvsserving's is v,
 		// which is the answer to "holds the address" here (with a UDP listener the holder read as holding nothing).
 		"worker && h=1 || h=0; " + holds + "; (serving) >/dev/null 2>&1 && c=1 || c=0; (lvsserving) >/dev/null 2>&1; case $? in 0) l=1 ;; 2) l=2 ;; *) l=0 ;; esac; " +
-		"echo \"${s:-UNKNOWN} $h $v $c $(sum " + haproxyConfig + ") $(sum /etc/keepalived/keepalived.conf) $(lvssum) $l\""
+		"old=$(stale); echo \"${s:-UNKNOWN} $h $v $c $(sum " + haproxyConfig + ") $(sum /etc/keepalived/keepalived.conf) $(lvssum) $l${old:+ stale}\""
 	if len(certs) > 0 {
 		script = lbCertStateFn + script + "; certstate"
 	}
@@ -389,6 +432,9 @@ func (s *Service) ReadVRRPState(ctx context.Context, node string, vmid int, vip 
 func ParseVRRPState(out string) VRRPState {
 	f := strings.Fields(out)
 	st := VRRPState{State: "UNKNOWN"}
+	if len(f) == 9 && f[8] == "stale" {
+		st.KeepalivedStale, f = true, f[:8]
+	}
 	if len(f) == 4 || len(f) == 8 {
 		switch f[0] {
 		case "MASTER", "BACKUP", "FAULT", "STOP", "STOPPED":

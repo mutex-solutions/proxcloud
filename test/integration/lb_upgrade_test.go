@@ -192,8 +192,21 @@ func TestLBUpgradesLeaveTheHolder(t *testing.T) {
 			if again := g.run(ctx, reloads); once == had || again != once {
 				t.Fatalf("HAProxy's master counts %s reloads, %s after needrestart ran and %s after it ran again: want one more, and no other\n%s", had, once, again, said)
 			}
+			// Replace the executable's inode as an upgrade would. Neither the package nor a refresh requested
+			// on an out-of-date standby read may restart the holder.
+			g.run(ctx, "cp -p /usr/sbin/keepalived /usr/sbin/keepalived.new && mv /usr/sbin/keepalived.new /usr/sbin/keepalived")
 			g.run(ctx, "dpkg-reconfigure -fnoninteractive haproxy && dpkg-reconfigure -fnoninteractive keepalived")
-			kept("the packages' own scripts")
+			refresh := func() {
+				t.Helper()
+				if err := ps.RefreshStandby(ctx, "n1", 100, "pub0"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			refresh()
+			if st, err := ps.ReadVRRPState(ctx, "n1", 100, vip); err != nil || !st.KeepalivedStale || !st.HoldsVIP {
+				t.Fatalf("pending upgrade on the holder: %+v, %v", st, err)
+			}
+			kept("the packages' own scripts and a stale standby read")
 
 			// The controls.
 			g.run(ctx, "rm /etc/needrestart/restart.d/haproxy.service")
@@ -201,9 +214,27 @@ func TestLBUpgradesLeaveTheHolder(t *testing.T) {
 			g.run(ctx, apt)
 			until("control: needrestart alone did not cut the connection", "! systemctl is-active -q lb-kept")
 			until("the appliance did not take the address again", master+" || grep -qx MASTER /run/peer.state")
-			was := g.run(ctx, "systemctl show -p MainPID --value keepalived")
-			g.run(ctx, "echo BACKUP > /run/proxcloud-lb.state; dpkg-reconfigure -fnoninteractive keepalived")
-			if g.run(ctx, "systemctl show -p MainPID --value keepalived") == was {
+			// A failed listener moves the address without restarting keepalived. Once it recovers as standby,
+			// the deferred upgrade runs, exactly once. Never fake BACKUP while the address is still here.
+			const pid = "systemctl show -p MainPID --value keepalived"
+			was := g.run(ctx, pid)
+			g.run(ctx, "systemctl stop haproxy")
+			until("the peer did not take over", "grep -qx MASTER /run/peer.state && grep -qx FAULT /run/proxcloud-lb.state")
+			g.run(ctx, "systemctl start haproxy")
+			const backup = "grep -qx BACKUP /run/proxcloud-lb.state && grep -qx MASTER /run/peer.state"
+			until("the former holder is not on standby", backup)
+			refresh()
+			until("the refreshed standby did not come back", backup)
+			now := g.run(ctx, pid)
+			if st, err := ps.ReadVRRPState(ctx, "n1", 100, vip); err != nil || st.KeepalivedStale || st.HoldsVIP || now == was {
+				t.Fatalf("deferred upgrade: pid %s to %s, %+v, %v", was, now, st, err)
+			}
+			refresh()
+			if g.run(ctx, pid) != now {
+				t.Fatal("the up-to-date standby restarted again")
+			}
+			g.run(ctx, "dpkg-reconfigure -fnoninteractive keepalived")
+			if g.run(ctx, pid) == now {
 				t.Fatal("control: keepalived's package did not restart it on an appliance that is no holder: its fixes would never run")
 			}
 			// The peer goes, so that the address is this appliance's again.

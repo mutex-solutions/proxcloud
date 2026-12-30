@@ -13,6 +13,39 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
 
+func TestLBPairRefreshesOnlyTheStandby(t *testing.T) {
+	h, f, es, lb := lbApplyFixture(t)
+	apply := func() {
+		t.Helper()
+		if err := h.lbApplyPair(context.Background(), es, &Project{ID: "p1"}, &cloud.CloudResource{}, lb); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply()
+	box := f.guests["302"].box
+	if box == nil {
+		t.Skip("the guest state script requires a POSIX shell")
+	}
+	box.Write("/run/keepalived.pid", "42\n")
+	box.Write("/proc/42/maps", "0000 r-xp 0000 00:00 42 /usr/sbin/keepalived (deleted)\n")
+	apply()
+	if lb.Status != lbStatusActive || lb.waiting || !strings.Contains(lb.StatusMessage, "pending on VM 302") || f.count("302 refresh standby") != 0 {
+		t.Fatalf("an update on the holder must be visible without disturbing service: %s %q %v", lb.Status, lb.StatusMessage, f.log)
+	}
+	f.set("302", func(g *lbGuest) { g.role, g.holds = "BACKUP", false })
+	apply()
+	if f.count("302 refresh standby") != 0 {
+		t.Fatal("refreshed without a confirmed holder")
+	}
+	f.set("301", func(g *lbGuest) { g.role, g.holds = "MASTER", true })
+	apply()
+	box.Remove("/proc/42/maps")
+	apply()
+	if f.count("302 refresh standby") != 1 || lb.Status != lbStatusActive || lb.StatusMessage != "" {
+		t.Fatalf("after the handover: %s %q %v", lb.Status, lb.StatusMessage, f.log)
+	}
+}
+
 // A pair takes a change while the image's package manager runs, and waits in one case only (drill R3-F1 and R2b-1 of
 // v0.11.1-rc.2). The guests' ready check runs as its own text (pairWire.readyCheck). Shown:
 //   - apt runs on both appliances, whose packages are installed: the change is loaded on both, the standby first;

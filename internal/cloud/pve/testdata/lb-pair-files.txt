@@ -42,5 +42,8 @@ ss -Hltn | awk '{print $4}' | grep -qxF -e "$b"
 echo "$3" > /run/proxcloud-lb.state.$$ && mv -f /run/proxcloud-lb.state.$$ /run/proxcloud-lb.state
 /usr/sbin/policy-rc.d
 #!/bin/sh
-case "$1 $2" in keepalived*restart) [ "$(cat /run/proxcloud-lb.state 2>/dev/null)" != MASTER ] || exit 101 ;; esac
+standby() (
+  addrs=$(ip -o -4 addr show dev "$1") && [ -z "$addrs" ] && [ "$(cat /run/proxcloud-lb.state 2>/dev/null)" = BACKUP ]
+)
+case "$1 $2" in keepalived*restart) standby ens19 || exit 101 ;; esac
 exit 0

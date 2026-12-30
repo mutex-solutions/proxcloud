@@ -349,6 +349,9 @@ func (f *pairWire) exec(vm string, g *lbGuest, cmd string) lbRun {
 			return lbRun{exit: 1}
 		}
 		return lbRun{}
+	case strings.Contains(cmd, "systemctl try-restart $units"):
+		f.log = append(f.log, vm+" refresh standby")
+		return lbRun{}
 	case strings.Contains(cmd, "keepalived -t"):
 		if g.vrrpFails != "" {
 			return lbRun{exit: 1, err: g.vrrpFails}
