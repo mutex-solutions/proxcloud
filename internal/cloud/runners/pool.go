@@ -1,0 +1,228 @@
+// Package runners owns the lifecycle of one-job GitHub Actions VMs. Nothing in
+// this package grants access to a project, a GitHub App or a Proxmox guest.
+package runners
+
+import (
+	"errors"
+	"regexp"
+	"strings"
+	"time"
+)
+
+const (
+	VMGroup  = "proxcloud-runners"
+	Active   = "ACTIVE"
+	Draining = "DRAINING"
+	Paused   = "PAUSED"
+	Blocked  = "BLOCKED"
+	Starting = "STARTING"
+	Idle     = "IDLE"
+	Busy     = "BUSY"
+	Removing = "REMOVING"
+	Gone     = "GONE"
+	IdleLife = 4 * time.Hour
+	Grace    = 30 * time.Minute
+)
+
+var (
+	ErrInvalid  = errors.New("invalid runner pool configuration")
+	ErrBlocked  = errors.New("runner access or placement is not verified")
+	ErrConflict = errors.New("runner lifecycle conflict")
+	ErrNotFound = errors.New("runner pool not found")
+	label       = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$`)
+)
+
+// Config contains only tenant choices. IDs of installations, groups, scale sets
+// and VMs never come from the browser. Project network access is not offered.
+type Config struct {
+	Name           string `json:"name"`
+	Organization   string `json:"organization"`
+	Group          string `json:"group"`
+	ServiceID      string `json:"serviceId"`
+	FlavorID       string `json:"flavorId"`
+	MinIdle        int    `json:"minIdle"`
+	Max            int    `json:"max"`
+	LongestMinutes int    `json:"longestMinutes"`
+}
+
+func DefaultConfig() Config { return Config{Group: "Default", MinIdle: 1, LongestMinutes: 360} }
+
+func (c Config) Validate() error {
+	if !label.MatchString(c.Name) || !label.MatchString(c.Organization) || strings.Contains(c.Organization, "_") || len(c.Organization) > 39 || strings.HasSuffix(c.Organization, "-") ||
+		strings.TrimSpace(c.Group) != c.Group || len(c.Group) == 0 || len(c.Group) > 100 || strings.ContainsAny(c.Group, "\n\r\x00") || c.ServiceID == "" || c.FlavorID == "" || c.MinIdle < 0 || c.MinIdle > c.Max || c.Max > 1000 || c.Max < 1 || c.LongestMinutes < 1 || c.LongestMinutes > 5*24*60 {
+		return ErrInvalid
+	}
+	return nil
+}
+
+// Binding is supplied by the site's runners-purpose resolver. The proof must
+// name this project's organization and the effective (including inherited)
+// private group policy. A builds installation or repository read isn't proof.
+type Binding struct {
+	ProjectID      string    `json:"projectId"`
+	Organization   string    `json:"organization"`
+	Group          string    `json:"group"`
+	InstallationID int64     `json:"installationId"`
+	GroupID        int64     `json:"groupId"`
+	AdminVerified  bool      `json:"adminVerified"`
+	PrivateOnly    bool      `json:"privateOnly"`
+	CheckedAt      time.Time `json:"checkedAt"`
+}
+
+func (b Binding) valid(project string, c Config, now time.Time) bool {
+	return project != "" && b.ProjectID == project && strings.EqualFold(c.Organization, b.Organization) && c.Group == b.Group && b.InstallationID > 0 && b.GroupID > 0 && b.AdminVerified && b.PrivateOnly && !b.CheckedAt.IsZero() && !now.Before(b.CheckedAt) && now.Sub(b.CheckedAt) < 5*time.Minute
+}
+
+type Size struct {
+	VCPUs   int `json:"vcpus"`
+	RAMMiB  int `json:"ramMb"`
+	DiskGiB int `json:"diskGb"`
+}
+
+type Pool struct {
+	ID        string `json:"id"`
+	ProjectID string `json:"projectId"`
+	Config
+	Size         Size      `json:"size"`
+	Binding      Binding   `json:"binding"`
+	State        string    `json:"state"`
+	ScaleSetID   int64     `json:"scaleSetId"`
+	Stored       int64     `json:"stored"`
+	Acknowledged int64     `json:"acknowledged"`
+	Assigned     int       `json:"assigned"`
+	Running      int       `json:"running"`
+	Observed     time.Time `json:"observed"`
+}
+
+func NewPool(id, project string, c Config, size Size, b Binding, limit int, now time.Time) (Pool, error) {
+	if err := c.Validate(); err != nil {
+		return Pool{}, err
+	}
+	if id == "" || c.Max > limit || !b.valid(project, c, now) || size.VCPUs < 1 || size.RAMMiB < 1 || size.DiskGiB < 1 || size.VCPUs > 1024 || size.RAMMiB > 1<<24 || size.DiskGiB > 1<<20 {
+		return Pool{}, ErrBlocked
+	}
+	return Pool{ID: id, ProjectID: project, Config: c, Size: size, Binding: b, State: Paused}, nil
+}
+
+// Activate also gates each reservation. Reconnecting a paused pool cannot
+// silently substitute an installation or a different group of the same name.
+func (p *Pool) Activate(b Binding, limit int, now time.Time) error {
+	if p.State != Paused && p.State != Active && p.State != Blocked {
+		return ErrConflict
+	}
+	if p.Validate() != nil || p.Max > limit || !b.valid(p.ProjectID, p.Config, now) || b.InstallationID != p.Binding.InstallationID || b.GroupID != p.Binding.GroupID {
+		return ErrBlocked
+	}
+	p.Binding = b
+	p.State = Active
+	return nil
+}
+
+func (p *Pool) Drain(live int) {
+	p.State = Draining
+	if live == 0 {
+		p.State = Paused
+	}
+}
+
+// ReplaceSet requires a quiescent pool. Message numbers belong to a scale
+// set, not its listener session, and can start over at the same value.
+func (p *Pool) ReplaceSet(set int64, live int) error {
+	if p.State != Paused || set <= 0 || live != 0 || p.Stored != p.Acknowledged {
+		return ErrConflict
+	}
+	if set != p.ScaleSetID {
+		p.ScaleSetID = set
+		p.Stored = 0
+		p.Acknowledged = 0
+		p.Assigned = 0
+		p.Running = 0
+		p.Observed = time.Time{}
+	}
+	return nil
+}
+
+func (p Pool) Want(effective int) int {
+	if p.State != Active || p.ScaleSetID <= 0 || p.Assigned < 0 || p.Validate() != nil {
+		return 0
+	}
+	// Clamp before adding, even for a corrupt or unexpectedly large statistic.
+	return max(0, min(effective, p.Max, min(p.Assigned, p.Max)+p.MinIdle))
+}
+
+func (p Pool) Waiting() int { return max(0, p.Assigned-p.Running) }
+
+// Live includes starting and removing VMs; a missing node is not proof of
+// deletion. Only the controller's confirmed release gives a slot back.
+func Live(vms []VM) int {
+	n := 0
+	for _, v := range vms {
+		if v.State != Gone {
+			n++
+		}
+	}
+	return n
+}
+
+type VM struct {
+	ID         string    `json:"id"`
+	PoolID     string    `json:"poolId"`
+	State      string    `json:"state"`
+	BuildName  string    `json:"buildName"`
+	RunnerName string    `json:"runnerName"`
+	VMID       int       `json:"vmid"`
+	UUID       string    `json:"uuid"`
+	RunnerID   int64     `json:"runnerId"`
+	ReservedAt time.Time `json:"reservedAt"`
+	Deadline   time.Time `json:"deadline"`
+	Job        *Job      `json:"job,omitempty"`
+}
+
+// Reserve is called under the site admission and pool locks, with a fresh
+// policy verdict and the count INCLUDING all earlier reservations in this pass.
+func (p Pool) Reserve(id string, live, effective int, now time.Time) (VM, error) {
+	if id == "" || live < 0 || live >= p.Want(effective) || !p.Binding.valid(p.ProjectID, p.Config, now) {
+		return VM{}, ErrBlocked
+	}
+	return VM{ID: id, PoolID: p.ID, State: Starting, BuildName: "pc-build-" + id, RunnerName: "pc-runner-" + id, ReservedAt: now, Deadline: now.Add(IdleLife + time.Hour + p.jobLife())}, nil
+}
+
+func (p Pool) jobLife() time.Duration { return time.Duration(p.LongestMinutes)*time.Minute + Grace }
+
+// RecordClone is replay-safe for the same clone generation only. A VMID is
+// reusable and must not by itself identify a guest to destroy.
+func (v *VM) RecordClone(id int, uuid string) error {
+	if v.State != Starting || id <= 0 || uuid == "" || (v.VMID != 0 && (v.VMID != id || v.UUID != uuid)) {
+		return ErrConflict
+	}
+	v.VMID = id
+	v.UUID = uuid
+	return nil
+}
+
+func (v *VM) Online(runnerID int64) error {
+	if v.State != Starting || v.UUID == "" || v.VMID <= 0 || runnerID <= 0 {
+		return ErrConflict
+	}
+	v.State = Idle
+	v.RunnerID = runnerID
+	return nil
+}
+
+// RetireIdle is only for a successful GitHub deregistration. A stale IDLE
+// observation, a timeout, or a refusal to deregister must leave the VM alone.
+func (v *VM) RetireIdle(removedRunnerID int64) error {
+	if v.State != Idle || removedRunnerID <= 0 || v.RunnerID != removedRunnerID {
+		return ErrConflict
+	}
+	v.State = Removing
+	return nil
+}
+
+func (v *VM) ConfirmDeleted(id int, uuid string) error {
+	if v.State != Removing || id <= 0 || id != v.VMID || uuid == "" || uuid != v.UUID {
+		return ErrConflict
+	}
+	v.State = Gone
+	return nil
+}
