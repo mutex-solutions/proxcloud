@@ -24,6 +24,9 @@ func TestRunnerSourcePrivateLocalAndDetached(t *testing.T) {
 		{name: "unsupported pool", storage: "rbd"},
 		{name: "inherited network", extra: `,"net0":"virtio,bridge=tenant"`},
 		{name: "inherited seed", extra: `,"cicustom":"vendor=local:snippets/site"`},
+		{name: "external CD media", extra: `,"ide2":"other:iso/foreign.iso,media=cdrom"`},
+		{name: "wrong generation cloud-init", extra: `,"ide2":"runner:vm-9999-cloudinit,media=cdrom"`},
+		{name: "native cloud-init", storage: "lvmthin", extra: `,"ide2":"runner:vm-9010-cloudinit,media=cdrom"`, ok: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const tags = "pc-runner-image;pc-img-ubuntu-2404-runner;pc-v-202612301200"

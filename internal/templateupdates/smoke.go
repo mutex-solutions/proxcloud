@@ -261,6 +261,7 @@ const (
 
 // SmokeChecks are the observed values (fixed fields, bounded strings).
 type SmokeChecks struct {
+	RunnerLinked      bool   `json:"runnerLinked,omitempty"`
 	OSID              string `json:"osId,omitempty"`
 	OSVersionID       string `json:"osVersionId,omitempty"`
 	OSPrettyName      string `json:"osPrettyName,omitempty"`
@@ -484,7 +485,23 @@ func (x *SmokeExecutor) Run(ctx context.Context, jobID string, p SmokePayload, f
 			_ = x.checkpoint(context.WithoutCancel(ctx), f, r, SmokeQueued, func(n *SmokeReceipt) { n.VMID = 0 })
 		}
 	}()
-	checks, ferr := x.test(ctx, f, jobID, p, r)
+	checks, ferr := x.test(ctx, f, jobID, p, r, false)
+	if ferr == nil && p.OS == pve.RunnerImageSlug {
+		// Remove the full smoke clone (including its address) before creating
+		// the linked one. A retry starts both proofs over, never adopts a VM.
+		digest := r.TemplateConfigDigest
+		if err := x.dropEarlier(ctx, f, jobID, p, r); err != nil {
+			return err
+		}
+		if len(r.Warnings) != 0 {
+			ferr = failed("runner_smoke_unclean", "Runner smoke cannot continue with uncertain first-clone cleanup or degraded checks")
+		} else {
+			checks, ferr = x.test(ctx, f, jobID, p, r, true)
+			if ferr == nil && r.TemplateConfigDigest != digest {
+				ferr = failed(SmokeTemplateMismatch, "Runner template changed between the two clone checks")
+			}
+		}
+	}
 	if ferr == nil {
 		return x.record(ctx, f, jobID, p, r, SmokePass, "", "The template booted, cloud-init finished and the checks passed", checks)
 	}
@@ -636,7 +653,7 @@ func hasCloudInitDrive(cfg pve.VMConfig) bool {
 
 // test runs the clone → boot → checks sequence. A *smokeFail is a check result; any other error is
 // infrastructure (retried).
-func (x *SmokeExecutor) test(ctx context.Context, f Fence, jobID string, p SmokePayload, r *SmokeReceipt) (SmokeChecks, error) {
+func (x *SmokeExecutor) test(ctx context.Context, f Fence, jobID string, p SmokePayload, r *SmokeReceipt, linked bool) (SmokeChecks, error) {
 	var checks SmokeChecks
 	if x.Blocked != nil {
 		if b, err := x.Blocked(ctx, p.Digest); err != nil {
@@ -670,6 +687,11 @@ func (x *SmokeExecutor) test(ctx context.Context, f Fence, jobID string, p Smoke
 	if tcfg.Str("digest") == "" {
 		return checks, failed(SmokeTemplateMismatch, "the template's configuration digest could not be read")
 	}
+	if p.OS == pve.RunnerImageSlug {
+		if err := x.runnerSource(ctx, p, tcfg); err != nil {
+			return checks, err
+		}
+	}
 	// A node image's Proxmox cloud-init drive is on ide0 or absent (CloudInitSlot). On another slot the clone below would
 	// still boot and pass, but every machine CAPMOX clones gets two cidata media and never joins, and no tenant path
 	// checks the slot after a publish: a PASS here is the publish gate, so it is refused here.
@@ -691,13 +713,19 @@ func (x *SmokeExecutor) test(ctx context.Context, f Fence, jobID string, p Smoke
 	}
 
 	// 1. Clone (VMID recorded before the call), into pool pc-templates, full, on the template's node.
-	pub, fp, err := ephemeralKey()
-	if err != nil {
-		return checks, err
+	var pub, fp string
+	if p.OS != pve.RunnerImageSlug {
+		pub, fp, err = ephemeralKey()
+		if err != nil {
+			return checks, err
+		}
 	}
 	started, attempt := x.now(), 0
 	if err := pve.PastLeftVolumes(ctx, x.PVE, p.Node, p.TemplateVMID, func() (pve.CloneOpts, error) {
 		o := pve.CloneOpts{Name: SmokeVMName(jobID), Pool: pve.TemplatePool, Storage: p.DiskStorage, Full: true}
+		if linked {
+			o.Full, o.Storage = false, ""
+		}
 		for ; ; attempt++ {
 			id, err := x.PVE.FreeVMID(ctx, templateVMIDStart)
 			if err != nil {
@@ -752,13 +780,28 @@ func (x *SmokeExecutor) test(ctx context.Context, f Fence, jobID string, p Smoke
 	if p.Network.Nameserver != "" {
 		params["nameserver"] = p.Network.Nameserver
 	}
+	if p.OS == pve.RunnerImageSlug {
+		delete(params, "sshkeys") // no SSH, password or external seed on either runner clone
+		exists, own, cfg, err := x.owned(ctx, jobID, p, r.VMID)
+		if err != nil {
+			return checks, err
+		}
+		if !exists || !own || cfg.Str("digest") == "" {
+			return checks, failed(SmokeTemplateMismatch, "Smoke clone identity could not be verified")
+		}
+		params["digest"] = cfg.Str("digest")
+		params["smbios1"], err = pve.RunnerLifeSMBIOS(cfg, 30)
+		if err != nil {
+			return checks, failed(SmokeTemplateMismatch, "Runner smoke clone has no UUID")
+		}
+	}
 	if err := x.guard(ctx, f); err != nil {
 		return checks, err
 	}
 	// No password, and no custom cloud-init snippets the template may reference: the test VM gets
 	// exactly the generated cloud-init.
 	up, err := x.PVE.SetVMConfig(ctx, p.Node, r.VMID, params, "cipassword", "cicustom")
-	if err != nil && refused(err) && strings.Contains(err.Error(), "ciupgrade") {
+	if err != nil && p.OS != pve.RunnerImageSlug && refused(err) && strings.Contains(err.Error(), "ciupgrade") {
 		// A Proxmox VE before 8.0 does not know the option and refuses the whole write: without it the test VM upgrades
 		// its packages at first boot, as before.
 		delete(params, "ciupgrade")
@@ -939,6 +982,12 @@ cloudInit:
 	}
 	if x.Then != nil {
 		return checks, x.Then(ctx, f, r.VMID)
+	}
+	if linked {
+		if err := x.runnerCanary(ctx, f, p, r.VMID); err != nil {
+			return checks, err
+		}
+		checks.RunnerLinked = true
 	}
 	return checks, nil
 }

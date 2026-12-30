@@ -43,10 +43,10 @@ func (c *Client) RunnerSource(ctx context.Context, node string, id int, version,
 		return err
 	}
 	tags := cfg.Str("tags")
-	if cfg.Int("template") != 1 || cfg.Str("lock") != "" || cfg.Int("onboot") != 0 || !hasTag(tags, TagRunnerImage) || hasTag(tags, TagTemplatePub) || hasTag(tags, TagTemplateWithdrawn) || TagValue(tags, TagTemplateImage) != RunnerImageSlug || TagValue(tags, TagTemplateVersion) != version || !runnerIsolatedConfig(cfg) {
+	if !hasTag(tags, TagRunnerImage) || hasTag(tags, TagTemplatePub) || hasTag(tags, TagTemplateWithdrawn) || TagValue(tags, TagTemplateImage) != RunnerImageSlug || TagValue(tags, TagTemplateVersion) != version {
 		return ErrRunnerVMIdentity
 	}
-	root, ok := runnerRoot(cfg, storage, id, true)
+	root, ok := RunnerTemplateRoot(cfg, storage, id)
 	if !ok || diskGiB < 1 || diskGiB > 1<<20 || root > int64(diskGiB)<<30 {
 		return ErrRunnerVMIdentity
 	}
@@ -55,10 +55,31 @@ func (c *Client) RunnerSource(ctx context.Context, node string, id int, version,
 		return err
 	}
 	s := caps[storage]
-	if !s.LinkedClone || s.Shared || (s.Type != "lvmthin" && s.Type != "zfspool") || !s.HasContent("images") || !s.Nodes[node].Active {
+	if !RunnerLinkedStore(s, node) {
 		return ErrRunnerVMIdentity
 	}
 	return nil
+}
+
+// RunnerTemplateRoot applies the same detached hardware contract before a staged
+// template's smoke test and before a production clone. A caller also proves ownership.
+func RunnerTemplateRoot(cfg VMConfig, storage string, id int) (int64, bool) {
+	if cfg.Str("template") != "1" || cfg.Str("lock") != "" || (cfg.Str("onboot") != "" && cfg.Str("onboot") != "0") || !runnerIsolatedConfig(cfg) {
+		return 0, false
+	}
+	return runnerRoot(cfg, storage, id, true)
+}
+
+func RunnerLinkedStore(s StorageCapability, node string) bool {
+	return s.LinkedClone && !s.Shared && (s.Type == "lvmthin" || s.Type == "zfspool") && s.HasContent("images") && s.Nodes[node].Active
+}
+
+// RunnerLifeSMBIOS preserves the clone UUID. No URL, seed or credential is accepted.
+func RunnerLifeSMBIOS(cfg VMConfig, minutes int) (string, error) {
+	if vmConfigUUID(cfg) == "" || minutes < 1 || minutes > 7530 {
+		return "", ErrRunnerVMIdentity
+	}
+	return smbiosWithSerial(cfg.Str("smbios1"), "pc-runner-life-"+strconv.Itoa(minutes)), nil
 }
 
 var runnerExternalDevice = regexp.MustCompile(`^(net|ipconfig|hostpci|usb|virtiofs|serial|parallel|unused|rng|tpmstate|efidisk|ivshmem)[0-9]+$`)
@@ -83,14 +104,16 @@ func runnerRoot(cfg VMConfig, store string, id int, template bool) (int64, bool)
 	if store == "" || bootSlot(cfg) != "scsi0" || cfg.Str("scsihw") != "virtio-scsi-single" {
 		return 0, false
 	}
-	var root string
-	for _, d := range ParseDisks(cfg) {
-		if d.Storage != store {
-			return 0, false
+	// ParseDisks deliberately skips CD-ROMs and empty slots for billing. Here
+	// even an extra ISO is an external attachment, so inspect every configured slot.
+	for slot := range cfg {
+		if _, disk := diskSlotPrefix(slot); !disk || cfg.Str(slot) == "" {
+			continue
 		}
-		vol := strings.TrimPrefix(d.VolID, store+":")
-		if d.CDROM {
-			if vol != "cloudinit" && vol != "vm-"+strconv.Itoa(id)+"-cloudinit" {
+		raw := cfg.Str(slot)
+		vol, opts, _ := strings.Cut(raw, ",")
+		if strings.Contains(","+opts+",", ",media=cdrom,") {
+			if slot != "ide2" || (vol != store+":cloudinit" && vol != store+":vm-"+strconv.Itoa(id)+"-cloudinit") {
 				return 0, false
 			}
 			continue
@@ -99,12 +122,12 @@ func runnerRoot(cfg VMConfig, store string, id int, template bool) (int64, bool)
 		if template {
 			prefix = "base-"
 		}
-		if d.Slot != "scsi0" || !strings.HasPrefix(vol, prefix+strconv.Itoa(id)+"-disk-") {
+		suffix, ok := strings.CutPrefix(vol, store+":"+prefix+strconv.Itoa(id)+"-disk-")
+		if slot != "scsi0" || !ok || suffix == "" || strings.Trim(suffix, "0123456789") != "" {
 			return 0, false
 		}
-		root = cfg.Str(d.Slot)
 	}
-	return diskSizeBytes(root)
+	return diskSizeBytes(cfg.Str("scsi0"))
 }
 
 func (c *Client) runnerConfigOf(ctx context.Context, want RunnerVMIdentity) (RunnerObservation, VMConfig, error) {

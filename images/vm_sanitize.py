@@ -22,6 +22,7 @@ WORK = "/scratch/work/disk.qcow2"
 OUTPUT = "/scratch/export/disk.qcow2"
 FACTS = "/scratch/export/clean-export-facts.json"
 OS = {"ubuntu-2404": ("ubuntu", 24, 4, "ubuntu"),
+      "ubuntu-2404-runner": ("ubuntu", 24, 4, "ubuntu"),
       "ubuntu-2604": ("ubuntu", 26, 4, "ubuntu"),
       "debian-12": ("debian", 12, 0, "debian"),
       "debian-13": ("debian", 13, 0, "debian"),
@@ -455,12 +456,29 @@ def ext4_clean(g, device):
 
 
 def native_patterns(selected):
+    if selected == "ubuntu-2404-runner":
+        return tuple(p for p in REMOVE if p != DROPINS + "*") + SNAPD_WIPE + (
+            "/opt/actions-runner/.runner*", "/opt/actions-runner/.credentials*", "/opt/actions-runner/_work",
+            "/opt/actions-runner/_diag", "/var/lib/docker/engine-id", "/etc/docker/key.json", "/run/pc-runner")
     return (PACMAN_REMOVE if pacman(selected) else REMOVE) + SNAPD_WIPE
+
+
+RUNNER_CLOUD = b"""ssh_pwauth: false
+disable_root: true
+package_update: false
+package_upgrade: false
+swap:
+  size: 0
+bootcmd:
+  - [/usr/local/libexec/pc-runner-boot]
+"""
 
 
 def native_verify(g, selected, user):
     """The final guards of a native OS image (the sanitizer's, and the postscan's over the sealed disk)."""
     verify(g, user, native_patterns(selected))
+    if selected == "ubuntu-2404-runner":
+        require(g.ls(DROPINS.rstrip("/")) == ["95-pc-runner.cfg"] and read(g, DROPINS + "95-pc-runner.cfg") == RUNNER_CLOUD)
     snapd_unregistered(g)
     if pacman(selected):
         require(not exists(g, PACMAN_KEYRING) and pacman_init_enabled(g) and pacman_other_dropins(g) == [])
@@ -527,6 +545,12 @@ def sanitize(g, selected):
     state_before, state_reset = snapd_reset_plan(g)
     require(not pacman(selected) or pacman_keyring_unwipeable(g) == 0)  # Refused before any write.
     cleanup(g, user, native_patterns(selected), ifupdown=not pacman(selected))
+    if selected == "ubuntu-2404-runner":
+        # Do not retain arbitrary cloud-init build overrides: the one permitted file is byte-exact.
+        require(read(g, DROPINS + "95-pc-runner.cfg") == RUNNER_CLOUD)
+        for name in g.ls(DROPINS.rstrip("/")):
+            if name != "95-pc-runner.cfg":
+                remove(g, DROPINS + name)
     if pacman(selected):
         for path in pacman_other_dropins(g):
             remove(g, path)

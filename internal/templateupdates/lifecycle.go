@@ -148,6 +148,10 @@ func slugOf(p VMPayload) string {
 // pipeline template's (proxcloud;pc-public;pc-img-<os>;pc-v-<version>) so selectors that sort by the
 // tag string (installer stages 45/56) still order pipeline and imported versions by version.
 func publishedTags(tags string, p VMPayload) string {
+	if p.OS == pve.RunnerImageSlug {
+		// Do not preserve conflicting catalog identities supplied by hand.
+		return strings.Join([]string{pve.TagManaged, pve.TagRunnerImage, pve.TagTemplateImage + p.OS, pve.TagTemplateVersion + p.BuildVersion[:12], TagSource + digestPrefix(p.Digest), TagImport}, ";")
+	}
 	var lead, drop []string
 	if p.Variant == "kubernetes" {
 		lead = []string{pve.TagManaged, TagK8sPublished, TagK8sImport, TagK8sVersion + strings.ReplaceAll(p.KubernetesVersion, ".", "-"), pve.TagTemplateVersion + p.BuildVersion[:12]}
@@ -170,7 +174,7 @@ func publishedTags(tags string, p VMPayload) string {
 func withdrawnTags(tags string) string {
 	var drop []string
 	for _, t := range splitTags(tags) {
-		if t == pve.TagTemplatePub || t == TagK8sPublished || t == TagStaged || strings.HasPrefix(t, pve.TagTemplateImage) {
+		if t == pve.TagTemplatePub || t == pve.TagRunnerImage || t == TagK8sPublished || t == TagStaged || strings.HasPrefix(t, pve.TagTemplateImage) {
 			drop = append(drop, t)
 		}
 	}
@@ -195,6 +199,10 @@ func isPublished(tags string, variant string) bool {
 func servesLine(r pve.ClusterResource, p VMPayload) bool {
 	if r.Type != "qemu" || r.Template != 1 || r.NodeDown || r.Pool != pve.TemplatePool || hasTagValue(r.Tags, pve.TagTemplateWithdrawn) {
 		return false
+	}
+	if p.OS == pve.RunnerImageSlug {
+		_, ok := pve.RunnerTemplate([]pve.ClusterResource{r}, r.Node)
+		return ok
 	}
 	if p.Variant == "kubernetes" {
 		ver := strings.ReplaceAll(p.KubernetesVersion, ".", "-")
@@ -501,7 +509,7 @@ func planWithdraw(rows []pve.ClusterResource, p VMPayload) withdrawPlan {
 		if copyOf(r, p) {
 			pl.copies = append(pl.copies, r)
 			isCopy[r.VMID] = true
-			if isPublished(r.Tags, p.Variant) {
+			if importPublished(r, p) {
 				pl.publishedCopies++
 				pubNodes[r.Node] = true
 			}
@@ -704,6 +712,9 @@ func (s *Service) Delete(ctx context.Context, pv DeletePVE, users TemplateUsers,
 	}
 	p := rec.Payload
 	out := &LifecycleResult{ID: id, Action: "delete", Digest: p.Digest, Slug: slugOf(p), ServiceID: p.ServiceID, Changed: []int{}, Complete: true}
+	if p.OS == pve.RunnerImageSlug {
+		return nil, lcErr(409, "runner_retirement_unqualified", "Runner template retirement requires proof that no runner reservation still names it")
+	}
 	if rec.TemplateGone {
 		out.Unchanged, out.NoOp = true, true
 		return out, nil
@@ -871,6 +882,9 @@ func (s *Service) publishCatalog(ctx context.Context, pv LifecyclePVE, id, confi
 		return nil, lcErr(http.StatusConflict, "smoke_running", "A smoke test of this template is still running")
 	case smoke.Result != SmokePass:
 		return nil, lcErr(http.StatusConflict, "smoke_not_passed", "The latest smoke test of this template did not pass ("+smoke.Code+"); fix the cause and run it again")
+	}
+	if p.OS == pve.RunnerImageSlug && (!runnerReleaseAllowed(p.Digest) || !runnerSmokePassed(smoke)) {
+		return nil, lcErr(409, "runner_smoke_required", "A reviewed digest and completed private linked runner check are required")
 	}
 	cfg, err := importTemplate(ctx, pv, p, p.Node, rec.VMID)
 	if err != nil {

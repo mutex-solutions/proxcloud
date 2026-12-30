@@ -27,6 +27,15 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+# Private assembly is not part of IMAGES (the public build inventory).
+if __package__:
+    from . import runner_profile
+else:
+    try:
+        import runner_profile  # script entry point
+    except ModuleNotFoundError:
+        from images import runner_profile  # repository-root test harness
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 POOL = "pc-templates"
 # Virtual disk of every newly built native OS template: the floor a fresh vendor-image base is grown to before
@@ -52,6 +61,8 @@ BUILD_DISK_GIB_BY_OS = {"ubuntu-2604": 6, "debian-13-desktop": 20, "cachyos-desk
 
 
 def build_disk_gib(os_slug):
+    if os_slug == runner_profile.SLUG:
+        return 20  # native sanitizer's existing allowed size, not a promise that every preload set fits
     return BUILD_DISK_GIB_BY_OS.get(os_slug, DEFAULT_BUILD_DISK_GIB)
 
 # The vendor images. The sums file is fetched at build time and hands Proxmox the checksum to verify. An entry
@@ -386,7 +397,18 @@ def packer(a, base_vmid, vmid, name, version, iso=None):
                                              PKR_VAR_build_mac=build_mac(a.build_ip), **iso_login(private)),
                 "-only", "proxmox-iso." + a.os)
     else:
-        run(d, dict(env, PKR_VAR_base_vmid=str(base_vmid)), "-force", "-var-file", "os/%s.pkrvars.hcl" % a.os)
+        if a.os == runner_profile.SLUG:
+            # Only reviewed, source-controlled pins; the Packer provisioner uploads the rendered script, not credentials.
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".sh", prefix="runner-release-") as script:
+                script.write(runner_profile.provisioning(runner_profile.RELEASE)); script.flush()
+                with tempfile.NamedTemporaryFile(mode="w", suffix=".sh", prefix="runner-cleanup-") as cleanup:
+                    with open(os.path.join(d,"scripts","cleanup.sh"), encoding="utf-8") as src:
+                        cleanup.write("export PC_PRIVATE_RUNNER_BUILD=1\n"+src.read()); cleanup.flush()
+                    scripts = ["scripts/base.sh", script.name, "scripts/runner.sh", cleanup.name]
+                    run(d, dict(env, PKR_VAR_base_vmid=str(base_vmid), PKR_VAR_scripts=json.dumps(scripts)),
+                        "-var-file", "os/ubuntu-2404-runner.pkrvars.hcl")
+        else:
+            run(d, dict(env, PKR_VAR_base_vmid=str(base_vmid)), "-force", "-var-file", "os/%s.pkrvars.hcl" % a.os)
 
 
 def smoke_test(pve, a, vmid, name):
@@ -426,6 +448,8 @@ def smoke_test(pve, a, vmid, name):
 
 
 def cmd_build(pve, a, img):
+    if a.os == runner_profile.SLUG:
+        runner_profile.provisioning(runner_profile.RELEASE)  # before any PVE calls
     vms = pve.vms()
     if a.if_missing and versions_of(vms, a.os, a.node):
         print(json.dumps({"os": a.os, "node": a.node, "built": False}))
@@ -461,15 +485,27 @@ def cmd_build(pve, a, img):
         "POST", "/nodes/%s/qemu/%s/config" % (a.node, vmid), agent=1,
         delete="ipconfig0,sshkeys,ciuser,cipassword,nameserver",
     ))
-    smoke_test(pve, a, vmid, name)
+    if a.os != runner_profile.SLUG:
+        smoke_test(pve, a, vmid, name)
     # The smoke clone must use the real build network first. Only then remove its NIC
     # from the template: tenant/server creation supplies its own net0 and must never
     # inherit the build bridge, MAC or access VLAN. Failed cleanup cannot publish.
     pve.wait(a.node, pve.call(
         "POST", "/nodes/%s/qemu/%s/config" % (a.node, vmid), delete="net0",
     ))
-    if "net0" in pve.call("GET", "/nodes/%s/qemu/%s/config" % (a.node, vmid)):
+    detached = pve.call("GET", "/nodes/%s/qemu/%s/config" % (a.node, vmid))
+    if "net0" in detached:
         raise SystemExit("template cleanup: build NIC remains; refusing publication")
+    if a.os == runner_profile.SLUG:
+        # Export candidate only. Neither the public tag nor the private runner resolver marker is appropriate here.
+        if detached.get("name") != name or detached.get("template") != 1 or not detached.get("digest"):
+            raise SystemExit("runner export candidate identity changed")
+        expected = {"proxcloud", "pc-building", "pc-img-" + a.os, "pc-v-" + version}
+        if set(detached.get("tags", "").split(";")) != expected:
+            raise SystemExit("runner export candidate tags changed")
+        pve.wait(a.node, pve.call("POST", "/nodes/%s/qemu/%s/config" % (a.node, vmid), tags="proxcloud;pc-runner-candidate", digest=detached["digest"], onboot=0))
+        print(json.dumps({"os": a.os, "vmid": vmid, "node": a.node, "version": version, "published": False}))
+        return  # no generic prune: local linked clones may not appear in the storage listing
     # Published only now: the portal never sees an untested template.
     pve.wait(a.node, pve.call(
         "POST", "/nodes/%s/qemu/%s/config" % (a.node, vmid),
@@ -502,7 +538,7 @@ def vlan_arg(value):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", choices=["build", "base"])
-    p.add_argument("--os", required=True, choices=sorted(IMAGES))
+    p.add_argument("--os", required=True, choices=sorted([*IMAGES, runner_profile.SLUG]))
     p.add_argument("--node", required=True)
     p.add_argument("--storage", required=True, help="where the template disk lives")
     p.add_argument("--import-storage", required=True, help="a store with `import` content for the vendor image")
@@ -517,19 +553,27 @@ def main():
     p.add_argument("--accept-nvidia-licence", action="store_true",
                    help="needed to build an OS that ends in -nvidia: NVIDIA's licence for its driver applies to you")
     a = p.parse_args()
+    if a.os == runner_profile.SLUG:
+        if a.command != "build" or a.if_missing:
+            p.error("the runner profile only assembles a private export candidate")
+        try:
+            runner_profile.provisioning(runner_profile.RELEASE)
+        except ValueError as exc:
+            p.error(str(exc))
     if a.command == "build" and not (a.build_ip and a.build_gateway):
         p.error("build needs --build-ip and --build-gateway (vendor images ship no guest agent to discover DHCP with)")
     if a.command == "build" and a.os.endswith("-nvidia"):
         if not a.accept_nvidia_licence:
             p.error("%s Build %s with --accept-nvidia-licence" % (NVIDIA_NOTICE, a.os))
         print(NVIDIA_NOTICE, file=sys.stderr)  # stdout is the JSON manifest
-    if IMAGES[a.os].get("iso"):
+    img = UBUNTU_2404 if a.os == runner_profile.SLUG else IMAGES[a.os]
+    if img.get("iso"):
         if a.command == "base":
             p.error("%s is installed from its ISO: it has no base template" % a.os)
         missing = [tool for tool in ("xorriso", "openssl", "ssh-keygen") if not shutil.which(tool)]
         if missing:
             p.error("an ISO build needs %s on this machine" % ", ".join(missing))
-    {"build": cmd_build, "base": cmd_base}[a.command](PVE(), a, IMAGES[a.os])
+    {"build": cmd_build, "base": cmd_base}[a.command](PVE(), a, img)
 
 
 if __name__ == "__main__":

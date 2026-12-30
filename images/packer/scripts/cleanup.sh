@@ -20,7 +20,14 @@ find /etc/ssl/certs -lname ssl-cert-snakeoil.pem -delete
 # Docker names its engine, and containerd itself, at the first start: no two servers may share those names either.
 if [ -d /var/lib/docker ]; then
   systemctl stop docker.socket docker.service containerd.service
-  rm -rf /var/lib/docker /var/lib/containerd
+  if [ "${PC_PRIVATE_RUNNER_BUILD:-}" = 1 ]; then
+    # Keep only the reviewed, preloaded public image layers on this private build. Never a live container or login.
+    test -z "$(ls -A /var/lib/docker/containers)"
+    rm -f /var/lib/docker/engine-id
+    rm -rf /root/.docker /home/*/.docker /var/lib/docker/network/files
+  else
+    rm -rf /var/lib/docker /var/lib/containerd
+  fi
 fi
 truncate -s 0 /etc/machine-id
 rm -f /var/lib/dbus/machine-id

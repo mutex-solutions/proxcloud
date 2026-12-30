@@ -277,6 +277,9 @@ func TemplateTags(p VMPayload) string {
 // import marker, publish-at-import). finished() accepts them so a job that landed its final write
 // on the old version and resumes on the new one completes instead of failing.
 func legacyTemplateTags(p VMPayload) string {
+	if p.OS == pve.RunnerImageSlug {
+		return TemplateTags(p)
+	} // no legacy public runner images
 	tags := []string{pve.TagManaged, TagSource + strings.TrimPrefix(p.Digest, "sha256:")[:12]}
 	if p.Variant == "kubernetes" {
 		tags = append(tags, TagK8sImport, TagK8sVersion+strings.ReplaceAll(p.KubernetesVersion, ".", "-"))
@@ -336,6 +339,9 @@ func (x *Executor) guard(ctx context.Context, f Fence) error {
 func (x *Executor) Run(ctx context.Context, jobID string, p VMPayload, f Fence) error {
 	if err := p.Validate(); err != nil {
 		return permanent("invalid_payload", "the job payload failed validation")
+	}
+	if p.OS == pve.RunnerImageSlug && !runnerReleaseAllowed(p.Digest) {
+		return permanent("runner_release_unreviewed", "No reviewed runner image matches this import")
 	}
 	r, err := x.Receipts.Load(ctx, jobID)
 	if err != nil {
@@ -733,6 +739,9 @@ func templateConfig(p VMPayload, vcpu, mem int) map[string]string {
 	// gets none: whether a tenant's server starts at boot is the tenant's setting.
 	if p.Variant == "kubernetes" {
 		cfg["onboot"] = "1"
+	}
+	if p.OS == pve.RunnerImageSlug {
+		cfg["onboot"], cfg["ciupgrade"] = "0", "0"
 	}
 	return cfg
 }

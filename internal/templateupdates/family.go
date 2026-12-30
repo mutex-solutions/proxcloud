@@ -8,6 +8,8 @@ package templateupdates
 import (
 	"regexp"
 	"strings"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
 
 // The template hardware every family starts from (the pipeline's shape: images/build.py, pve.ImportImage).
@@ -78,7 +80,11 @@ var families = []*family{
 
 // familyOf is the family whose slug grammar slug matches, nil for none (the patterns do not overlap).
 func familyOf(slug string) *family {
+	// One exact private runner derivative, never part of the public built-in lists.
 	for _, f := range families {
+		if slug == pve.RunnerImageSlug && f.name == "ubuntu" {
+			return f
+		}
 		if f.slug.MatchString(slug) {
 			return f
 		}
@@ -88,7 +94,7 @@ func familyOf(slug string) *family {
 
 // kubernetesOn tells whether slug, a member of f, may have a Kubernetes node image.
 func (f *family) kubernetesOn(slug string) bool {
-	return f.kubernetes && !strings.HasSuffix(slug, "-desktop")
+	return f.kubernetes && slug != pve.RunnerImageSlug && !strings.HasSuffix(slug, "-desktop")
 }
 
 // templateHardware is the template's vCPU count and memory: the default raised to an entry's minimum, clamped to the
@@ -105,6 +111,10 @@ func builtinLines() (oses, packages []string) {
 		for _, s := range f.builtinK8s {
 			k8s = append(k8s, "proxcloud-vm-"+s+"-k8s")
 		}
+	}
+	// A reviewed release also offers its private runner line to Template updates. No unpinned package lookups.
+	if runnerReleaseAllowed(reviewedRunnerArtifact) {
+		oses = append(oses, pve.RunnerImageSlug)
 	}
 	for _, s := range oses {
 		packages = append(packages, "proxcloud-vm-"+s)

@@ -310,7 +310,7 @@ func (s *Service) stateOf(ctx context.Context, rec Receipt, rows map[string]Prov
 	st.Tags = row.Tags
 	blocked := st.Withdrawal != nil
 	tagged := hasTagValue(row.Tags, pve.TagTemplateWithdrawn)
-	published := isPublished(row.Tags, p.Variant)
+	published := importPublished(*row, p)
 	// Published versions of the line on the provider and which one is the default (newest
 	// pc-v- per node, the DiscoverTemplates rule; ties to the higher VMID).
 	def := lineDefault(pr.Rows, p, p.Node)
@@ -356,6 +356,10 @@ func (s *Service) stateOf(ctx context.Context, rec Receipt, rows map[string]Prov
 		Publish:  !blocked && !tagged && !published && rec.Smoke != nil && rec.Smoke.Result == SmokePass && s.VMEnabled,
 		Withdraw: !done && s.VMEnabled,
 		Delete:   done && s.VMEnabled,
+	}
+	if p.OS == pve.RunnerImageSlug {
+		st.Actions.Delete = false
+		st.Actions.Publish = st.Actions.Publish && runnerReleaseAllowed(p.Digest) && rec.Smoke.Step == SmokeFinished
 	}
 	if !done {
 		// The guards Withdraw evaluates, across every provider holding a copy of the artifact.

@@ -706,6 +706,9 @@ func (s *Service) EnqueueVM(ctx context.Context, req VMRequest, actor string) (*
 	if req.ConfirmDigest != req.Digest || !digestRE.MatchString(req.Digest) {
 		return nil, refusal("confirm the exact digest to import")
 	}
+	if req.Package == "proxcloud-vm-"+pve.RunnerImageSlug && !runnerReleaseAllowed(req.Digest) {
+		return nil, refusal("No reviewed runner artifact digest is available for this release")
+	}
 	if b, err := s.Receipts.Blocked(ctx, req.Digest); err != nil {
 		return nil, err
 	} else if b != nil {

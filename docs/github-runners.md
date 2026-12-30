@@ -93,7 +93,7 @@ without new reservations; no such worker is enabled here. GitHub enforces the
 group; a policy change could allow a public job in that interval. Fork approval
 settings are not checked. Only run trusted workflows: jobs have guest root.
 
-Remaining release work includes the image build and linked smoke test, S0–S4
+Remaining release work includes qualifying an image build and linked smoke, S0–S4
 validation, pinned scale-set adapter and reconciliation, the isolated runner
 network and firewall checks, one-time guest handoff, guest shutdown timer,
 address cleanup, operator setup and actual invoice rating. Do not
@@ -104,6 +104,40 @@ clone in `proxcloud-runners`, separate from project pools. It does not create
 the PVE pool, start VMs, attach a network or hand off a credential. A missing
 clone reply with no generation to adopt keeps the slot and template pinned;
 cleanup never deletes by VM number alone and retains the slot if disks remain.
+
+### Private runner image (not released)
+
+`ubuntu-2404-runner` is an explicit private assembly target, not a public OS.
+`images/runner_profile.py` has **no release pins**: the builder refuses before
+contacting Proxmox. When reviewed pins exist, Packer checks SHA-256 before
+unpacking the runner and Go, preloads public Docker images by digest, and
+installs Git, Docker, buildx and Compose. The Docker and container-builder
+configs use `mirror.gcr.io`. A completed build is only a detached export
+candidate: it cannot set `pc-public` or `pc-runner-image`, or prune old templates.
+No weekly workflow or artifact was published by this change.
+
+The template-update contract recognizes exactly this Ubuntu derivative. An
+independently reviewed **OCI manifest digest** must be compiled in before any
+runner import or publication. Import is staged. On the exact staged template
+and local LVM-thin or ZFS store, the normal full-clone boot/cloud-init/growth
+smoke must pass and clean up before a second, linked clone (no target store).
+The second check uses only Proxmox's cloud-init drive, no injected key or
+password. It checks the guest contract, writes one non-secret launcher canary
+and observes power-off from the host. A changed template digest, unfinished
+cleanup, warnings or a missing linked verdict cannot publish. Publication
+uses the private marker only; withdrawal removes it. Destructive retirement
+is refused pending an authoritative check of outstanding runner reservations.
+
+A live controller must preserve the clone UUID when setting SMBIOS serial
+`pc-runner-life-<minutes>` from the **remaining** reservation lifetime before
+boot. The cloud-init step arms a boot-relative systemd power-off timer before
+watching `/run/pc-runner/jit`. Without a valid timer, tmpfs and no active swap,
+no job starts. One file handoff is allowed per boot. The file is removed before
+launch, but the runner writes its own configuration on the disposable root
+disk; this is **not** a RAM-only credential guarantee. No delayed write-back
+tuning or scratch-disk reuse is enabled. Guest-root jobs can disarm this timer;
+the host deadline is still required. No real image, boot, credential or store
+qualification has been demonstrated by these source and fake-provider tests.
 
 Keep `timeout-minutes` within `longestMinutes`. The ledger allows 30 minutes
 after that limit and has a separate lifetime from slot reservation of four
