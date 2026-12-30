@@ -5698,6 +5698,18 @@
    }
   },
   "/api/v1/project/{id}/registry/mirrors/{host}": {
+   "delete": {
+    "operationId": "deleteProjectByIdRegistryMirrorsByHost", "tags": ["project"],
+    "summary": "Stop new copies, drain outstanding passes and remove cached tags",
+    "parameters": [
+     {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "host", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "confirm", "in": "query", "required": true, "schema": {"type": "string"}, "description": "Repeat the upstream hostname"},
+     {"name": "serviceId", "in": "query", "schema": {"type": "string"}},
+     {"name": "location", "in": "query", "schema": {"type": "string"}}
+    ],
+    "responses": {"200": {"$ref": "#/components/responses/Success"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "default": {"$ref": "#/components/responses/Error"}}
+   },
    "put": {
     "operationId": "putProjectByIdRegistryMirrorsByHost", "tags": ["project"],
     "summary": "Configure a pull-through mirror, or replace its login",
@@ -5709,8 +5721,8 @@
     ],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {
      "type": "object", "additionalProperties": false, "properties": {
-      "username": {"type": "string"}, "password": {"type": "string", "writeOnly": true}, "anonymous": {"type": "boolean"}
-     }, "oneOf": [{"required": ["username", "password"]}, {"required": ["anonymous"], "properties": {"anonymous": {"enum": [true]}}}]
+      "username": {"type": "string"}, "password": {"type": "string", "writeOnly": true}, "anonymous": {"type": "boolean"}, "testImage": {"type": "string", "description": "repository:tag for login validation"}
+     }, "oneOf": [{"required": ["username", "password", "testImage"]}, {"required": ["anonymous"], "properties": {"anonymous": {"enum": [true]}}}]
     }}}},
     "responses": {"200": {"$ref": "#/components/responses/Success"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "Mirror limit reached or repository already exists"}, "default": {"$ref": "#/components/responses/Error"}}
    }

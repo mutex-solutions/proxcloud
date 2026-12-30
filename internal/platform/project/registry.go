@@ -288,6 +288,7 @@ func (h *Handler) SyncRegistryUsage(ctx context.Context) {
 	}
 	h.releasePins(ctx) // also those of a registry whose provider is gone
 	h.syncRegistryActivity(ctx, services)
+	h.finishMirrorRemovals(ctx, services)
 }
 
 func (h *Handler) syncRegistryUsage(ctx context.Context, es *externalservice.ExternalService) error {

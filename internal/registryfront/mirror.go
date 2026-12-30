@@ -13,6 +13,37 @@ import (
 
 var mirrorClient = &http.Client{Timeout: 61 * time.Second, Transport: &http.Transport{DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext, IdleConnTimeout: time.Minute}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
+// The portal passes only a one-use candidate id and test reference, not its
+// credential. The worker gets the candidate directly from the portal.
+func (f *Front) checkMirror(w http.ResponseWriter, r *http.Request) {
+	var check registry.MirrorRequest
+	if f.MirrorURL == "" || json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&check) != nil || check.CheckID == "" {
+		w.WriteHeader(503)
+		return
+	}
+	body, _ := json.Marshal(check)
+	req, err := http.NewRequestWithContext(r.Context(), "POST", f.MirrorURL+"/resolve", bytes.NewReader(body))
+	if err != nil {
+		w.WriteHeader(503)
+		return
+	}
+	res, err := mirrorClient.Do(req)
+	if err != nil {
+		w.WriteHeader(503)
+		return
+	}
+	res.Body.Close()
+	if res.StatusCode == 200 && res.Header.Get("Mirror-Checked") == check.CheckID {
+		w.WriteHeader(204)
+		return
+	}
+	if res.StatusCode == 401 || res.StatusCode == 404 {
+		w.WriteHeader(403)
+		return
+	}
+	w.WriteHeader(503)
+}
+
 // The worker never receives a customer's pass. An unavailable worker, an
 // exhausted quota or a refused upstream login must not strand a cached tag.
 func (f *Front) resolveMirror(w http.ResponseWriter, r *http.Request, rt route, token string) bool {

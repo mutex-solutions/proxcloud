@@ -22,7 +22,7 @@ func TestRegistryMirrorConfiguration(t *testing.T) {
 			t.Error(host)
 		}
 	}
-	if !anon.valid("ghcr.io", cfg) || !(mirrorInput{Username: "robot", Password: "fake"}).valid("images.example", cfg) || (mirrorInput{}).valid("ghcr.io", cfg) {
+	if !anon.valid("ghcr.io", cfg) || !(mirrorInput{Username: "robot", Password: "fake", TestImage: "team/app:v1"}).valid("images.example", cfg) || (mirrorInput{}).valid("ghcr.io", cfg) {
 		t.Error("explicit login selection")
 	}
 	m := registryMirror{Login: &fnSecret{Sealed: "not-public"}, Version: "private"}

@@ -486,6 +486,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Delete("/project/{id}/registry/tags", h.registryTagDelete)
 	r.Get("/project/{id}/registry/mirrors", h.registryMirrors)
 	r.Put("/project/{id}/registry/mirrors/{host}", h.registryMirrorPut)
+	r.Delete("/project/{id}/registry/mirrors/{host}", h.registryMirrorDelete)
 	r.Get("/project/{id}/registry/lifecycle", h.registryLifecycleGet)
 	r.Put("/project/{id}/registry/lifecycle", h.registryLifecyclePut)
 	r.Post("/project/{id}/registry/lifecycle/preview", h.registryLifecyclePreview)

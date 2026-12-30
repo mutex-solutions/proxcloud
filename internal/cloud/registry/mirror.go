@@ -38,6 +38,7 @@ func MirrorName(project, repo string, names []string) string {
 type MirrorRequest struct {
 	Repository string `json:"repository"`
 	Tag        string `json:"tag"`
+	CheckID    string `json:"checkId,omitempty"` // one temporary login, never a copy
 }
 
 func (r MirrorRequest) Parts() (project, host, source string, ok bool) {
@@ -63,9 +64,10 @@ type MirrorOperation struct {
 }
 
 type MirrorReport struct {
-	Version   string    `json:"version"`
-	Status    int       `json:"status"`
-	Retry     time.Time `json:"retry"`
-	Limit     string    `json:"limit,omitempty"`
-	Remaining string    `json:"remaining,omitempty"`
+	CachedDigest string    `json:"cachedDigest,omitempty"`
+	Version      string    `json:"version"`
+	Status       int       `json:"status"`
+	Retry        time.Time `json:"retry"`
+	Limit        string    `json:"limit,omitempty"`
+	Remaining    string    `json:"remaining,omitempty"`
 }

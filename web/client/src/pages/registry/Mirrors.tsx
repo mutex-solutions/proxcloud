@@ -29,12 +29,21 @@ export function Mirrors({ pid, target, prefix }: { pid: string; target: Registry
   const [anonymous, setAnonymous] = useState(false)
   const [username, setUsername] = useState("")
   const [password, setPassword] = useState("")
+  const [testImage, setTestImage] = useState("")
+  const [confirm, setConfirm] = useState("")
+  const remove = useMutation({
+    mutationFn: (host: string) => apiFetch(`${path}/${encodeURIComponent(host)}?confirm=${encodeURIComponent(host)}${target.search.replace("?", "&")}`, { method: "DELETE", cloud: target.cloud }),
+    onSuccess: () => {
+      setConfirm(""); edit(); toast.success("Removal scheduled. Cached tags are removed after existing passes expire.")
+      void qc.invalidateQueries({ queryKey: ["registry", pid] })
+    },
+  })
   function edit(m?: Mirror) {
-    setEditing(m); setHost(m?.host ?? ""); setUsername(m?.username ?? ""); setPassword(""); setAnonymous(!!m && !m.username)
+    setEditing(m); setHost(m?.host ?? ""); setUsername(m?.username ?? ""); setPassword(""); setTestImage(""); setAnonymous(!!m && !m.username)
   }
   const save = useMutation({
     mutationFn: () => apiFetch<Mirror>(`${path}/${encodeURIComponent(host)}${target.search}`, {
-      method: "PUT", cloud: target.cloud, body: anonymous ? { anonymous: true } : { username, password },
+      method: "PUT", cloud: target.cloud, body: anonymous ? { anonymous: true, testImage } : { username, password, testImage },
     }),
     onSuccess: () => {
       edit(); toast.success("Mirror saved")
@@ -57,7 +66,15 @@ export function Mirrors({ pid, target, prefix }: { pid: string; target: Registry
           {m.checkedAt && <p>Checked {fmtDateTime(m.checkedAt)}{m.limit && ` · ${m.remaining ?? "?"} of ${m.limit} remaining`}</p>}
           {m.last429 && <p>Last rate limit (429): {fmtDateTime(m.last429)}</p>}
           {m.retryAt && <p>Retry after {fmtDateTime(m.retryAt)}</p>}
-          {manage && <Button className="justify-self-start" variant="outline" disabled={save.isPending} onClick={() => edit(m)}>Change login</Button>}
+          {manage && m.state !== "removing" && <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" disabled={save.isPending || remove.isPending} onClick={() => edit(m)}>Change login</Button>
+            {confirm !== m.host ? <Button variant="ghost" disabled={save.isPending || remove.isPending} onClick={() => setConfirm(m.host)}>Remove mirror</Button> : <>
+              <p>Remove this mirror and all cached tags? Storage remains billed until untagged images are reclaimed.</p>
+              <Button variant="destructive" disabled={remove.isPending} onClick={() => remove.mutate(m.host)}>Remove mirror and cache</Button>
+              <Button variant="outline" disabled={remove.isPending} onClick={() => setConfirm("")}>Cancel</Button>
+              {remove.error && <p role="alert">{remove.error.message}</p>}
+            </>}
+          </div>}
         </section>
       ))}
       {manage && settings.enabled && (editing || mirrors.length < settings.max) && (
@@ -74,9 +91,10 @@ export function Mirrors({ pid, target, prefix }: { pid: string; target: Registry
             <label>User<Input value={username} autoComplete="off" required onChange={(e) => setUsername(e.target.value)} /></label>
             <label>Access token<Input type="password" value={password} autoComplete="new-password" required onChange={(e) => setPassword(e.target.value)} /></label>
           </>}
+          <label>Test image {anonymous && "(optional)"}<Input value={testImage} placeholder="owner/image:tag" required={!anonymous} onChange={(e) => setTestImage(e.target.value)} /></label>
           {save.error && <p role="alert">{save.error.message}</p>}
           <div className="flex gap-2">
-            <Button disabled={save.isPending || (!settings.anyPublic && !settings.hosts.includes(host)) || (!editing && mirrors.some((m) => m.host === host))}>Save mirror</Button>
+            <Button type="submit" disabled={save.isPending || remove.isPending || (!settings.anyPublic && !settings.hosts.includes(host)) || (!editing && mirrors.some((m) => m.host === host))}>Save mirror</Button>
             {editing && <Button type="button" variant="outline" disabled={save.isPending} onClick={() => edit()}>Cancel</Button>}
           </div>
         </form>

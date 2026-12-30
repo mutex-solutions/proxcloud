@@ -500,7 +500,7 @@
 /api/v1/project/{id}/registry/lifecycle/runs GET:read
 /api/v1/project/{id}/registry/lifecycle/runs/{run} GET:read
 /api/v1/project/{id}/registry/mirrors GET:read
-/api/v1/project/{id}/registry/mirrors/{host} PUT:manage
+/api/v1/project/{id}/registry/mirrors/{host} DELETE:manage PUT:manage
 /api/v1/project/{id}/registry/repositories GET:read
 /api/v1/project/{id}/registry/tags DELETE:manage GET:read
 /api/v1/project/{id}/registry/tokens GET POST

@@ -55,6 +55,10 @@ func testWorker(t *testing.T, quota int64, dest handler) *Worker {
 			if op.Report != nil {
 				return
 			}
+			if op.CheckID != "" {
+				_ = json.NewEncoder(out).Encode(registry.MirrorJob{Version: op.CheckID, Username: "robot", Password: "test-login"})
+				return
+			}
 			_ = json.NewEncoder(out).Encode(registry.MirrorJob{Pass: "job", QuotaBytes: quota, Expires: time.Now().Add(time.Minute), Username: "robot", Password: "test-login"})
 			return
 		}
@@ -221,5 +225,31 @@ func TestMirrorBoundaries(t *testing.T) {
 	}
 	if resolve(w, "pb/mirror/ghcr.io/team/app") != 429 {
 		t.Error("site cap")
+	}
+}
+
+func TestMirrorCheckDoesNotWrite(t *testing.T) {
+	for _, status := range []int{200, 401, 403, 404} {
+		w := testWorker(t, 0, func(http.ResponseWriter, *http.Request) { t.Error("a check used the cache") })
+		w.public.Transport = handler(func(out http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v2/team/app/manifests/v1" || r.Method != "HEAD" {
+				t.Error("unexpected request")
+			}
+			if u, p, ok := r.BasicAuth(); !ok {
+				out.Header().Set("WWW-Authenticate", `Basic realm="ghcr.io"`)
+				out.WriteHeader(401)
+				return
+			} else if u != "robot" || p != "test-login" {
+				t.Error("wrong candidate login")
+			}
+			out.Header().Set("Docker-Content-Digest", sum([]byte("manifest")))
+			out.WriteHeader(status)
+		})
+		b, _ := json.Marshal(registry.MirrorRequest{Repository: testRepo, Tag: "v1", CheckID: "trial"})
+		out := httptest.NewRecorder()
+		w.ServeHTTP(out, httptest.NewRequest("POST", "/resolve", bytes.NewReader(b)))
+		if (status == 200) != (out.Code == 200 && out.Header().Get("Mirror-Checked") == "trial") || len(w.fresh) != 0 || len(w.paused) != 0 {
+			t.Errorf("check status %d: %d", status, out.Code)
+		}
 	}
 }

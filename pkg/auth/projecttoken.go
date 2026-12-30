@@ -117,7 +117,7 @@ func projectTokenRoute(r *http.Request, match *chi.Context) (string, string) {
 		"POST /certificates", "POST /certificates/check", "POST /certificates/{certId}/renew", "PUT /certificates/{certId}", "DELETE /certificates/{certId}",
 		"POST /functions", "PATCH /functions/{fn}", "DELETE /functions/{fn}", "POST /functions/{fn}/rollback", "POST /functions/{fn}/action",
 		"GET /sandbox-paused", "POST /sandbox-paused/{sandboxID}/resume", "DELETE /sandbox-paused/{sandboxID}", "DELETE /registry/tags", "PUT /registry/lifecycle",
-		"PUT /registry/mirrors/{host}",
+		"PUT /registry/mirrors/{host}", "DELETE /registry/mirrors/{host}",
 		"GET /sandbox-templates", "GET /sandbox-templates/capabilities", "POST /sandbox-templates/import", "POST /sandbox-templates/{templateId}/aliases",
 		"DELETE /sandbox-templates/{templateId}/aliases", "GET /sandbox-templates/{templateId}/prepare", "POST /sandbox-templates/{templateId}/prepare",
 		"POST /sandbox-templates/builds", "POST /sandbox-templates/{templateId}/builds", "GET /sandbox-templates/{templateId}/builds/{buildId}/logs", "DELETE /sandbox-templates/{templateId}",

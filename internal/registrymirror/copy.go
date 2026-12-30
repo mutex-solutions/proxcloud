@@ -2,6 +2,7 @@ package registrymirror
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -145,12 +146,38 @@ func (j *copyJob) blob(d descriptor, config bool) int {
 	return 200
 }
 
-func (j *copyJob) copy(previous stamp) int {
+func (j *copyJob) setSource() {
 	_, host, repo, _ := j.req.Parts()
 	if host == "docker.io" {
 		host = "registry-1.docker.io"
 	}
 	j.source = "https://" + host + "/v2/" + repo + "/"
+}
+
+func (j *copyJob) check() int {
+	ctx, cancel := context.WithTimeout(j.ctx, 20*time.Second)
+	defer cancel()
+	j.ctx = ctx
+	j.setSource()
+	if !j.portal(nil) {
+		return 503
+	}
+	res, status := j.read("HEAD", "manifests/"+j.req.Tag)
+	if status != 200 {
+		return status
+	}
+	res.Body.Close()
+	if j.Username != "" && j.auth == "" {
+		return 401
+	} // Public access alone does not validate a login.
+	if !digestRE.MatchString(res.Header.Get("Docker-Content-Digest")) {
+		return 502
+	}
+	return 200
+}
+
+func (j *copyJob) copy(previous stamp) int {
+	j.setSource()
 	if !j.portal(nil) {
 		return 503
 	}
@@ -158,6 +185,9 @@ func (j *copyJob) copy(previous stamp) int {
 	local, code := j.local("HEAD", path, "", nil, 0)
 	if code != 200 && code != 404 {
 		return 503
+	}
+	if code == 200 {
+		j.cachedDigest = local.Get("Docker-Content-Digest")
 	}
 	if time.Now().Before(previous.until) {
 		j.reused = true

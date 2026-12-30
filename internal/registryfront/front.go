@@ -208,6 +208,9 @@ func (f *Front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == registry.ImageReportPath:
 		f.imageReport(w, r, p)
 		return
+	case r.URL.Path == "/mirror/check" && r.Method == http.MethodPost && portal:
+		f.checkMirror(w, r)
+		return
 	case r.URL.Path == "/usage" && r.Method == http.MethodGet && portal:
 		f.usage(w)
 		return

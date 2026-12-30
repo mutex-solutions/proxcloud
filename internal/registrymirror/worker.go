@@ -65,7 +65,7 @@ func (w *Worker) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	w.mu.Lock()
 	c := w.running[req]
 	if c == nil {
-		if p := w.paused[key]; time.Now().Before(p.until) {
+		if p := w.paused[key]; req.CheckID == "" && time.Now().Before(p.until) {
 			w.mu.Unlock()
 			out.WriteHeader(p.status)
 			return
@@ -85,6 +85,9 @@ func (w *Worker) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	defer timer.Stop()
 	select {
 	case <-c.done:
+		if req.CheckID != "" && c.status == 200 {
+			out.Header().Set("Mirror-Checked", req.CheckID)
+		}
 		out.WriteHeader(c.status)
 	case <-timer.C:
 		out.WriteHeader(429)
@@ -96,7 +99,12 @@ func (w *Worker) run(req registry.MirrorRequest, project, key string, c *call, p
 	ctx, cancel := context.WithTimeout(w.ctx, time.Hour)
 	defer cancel()
 	j := &copyJob{worker: w, ctx: ctx, req: req}
-	status := j.copy(previous)
+	var status int
+	if req.CheckID != "" {
+		status = j.check()
+	} else {
+		status = j.copy(previous)
+	}
 	now := time.Now()
 	if j.Pass != "" {
 		if status == 429 || status == 503 || status == 401 {
@@ -104,7 +112,9 @@ func (w *Worker) run(req registry.MirrorRequest, project, key string, c *call, p
 				j.retry = now.Add(10 * time.Minute)
 			}
 		}
-		j.report(status)
+		if !j.reused || status != 200 {
+			j.report(status)
+		}
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -112,6 +122,14 @@ func (w *Worker) run(req registry.MirrorRequest, project, key string, c *call, p
 	w.projects[project]--
 	if w.projects[project] == 0 {
 		delete(w.projects, project)
+	}
+	c.status = status
+	defer close(c.done)
+	if req.CheckID != "" {
+		if status == 200 {
+			delete(w.paused, key)
+		}
+		return
 	}
 	// Bound the cardinality independently of the number of tags customers try.
 	if len(w.fresh) >= 16384 {
@@ -133,8 +151,6 @@ func (w *Worker) run(req registry.MirrorRequest, project, key string, c *call, p
 	if j.retry.After(now) && len(w.paused) < 4096 {
 		w.paused[key] = stamp{until: j.retry, status: status}
 	}
-	c.status = status
-	close(c.done)
 }
 
 type copyJob struct {
@@ -146,6 +162,7 @@ type copyJob struct {
 	retry                time.Time
 	limit, remaining     string
 	reused               bool
+	cachedDigest         string
 }
 
 func (j *copyJob) portal(report *registry.MirrorReport) bool {
@@ -171,7 +188,14 @@ func (j *copyJob) portal(report *registry.MirrorReport) bool {
 		return true
 	}
 	var job registry.MirrorJob
-	if json.NewDecoder(io.LimitReader(res.Body, 32<<10)).Decode(&job) != nil || job.Pass == "" || job.QuotaBytes < 1 || j.Pass != "" && job.Version != j.Version {
+	if json.NewDecoder(io.LimitReader(res.Body, 32<<10)).Decode(&job) != nil {
+		return false
+	}
+	if j.req.CheckID != "" {
+		if job.Version != j.req.CheckID || job.Pass != "" {
+			return false
+		}
+	} else if job.Pass == "" || job.QuotaBytes < 1 || j.Pass != "" && job.Version != j.Version {
 		return false
 	}
 	j.MirrorJob = job
@@ -179,5 +203,5 @@ func (j *copyJob) portal(report *registry.MirrorReport) bool {
 }
 
 func (j *copyJob) report(status int) {
-	j.portal(&registry.MirrorReport{Status: status, Version: j.Version, Retry: j.retry, Limit: j.limit, Remaining: j.remaining})
+	j.portal(&registry.MirrorReport{Status: status, Version: j.Version, Retry: j.retry, Limit: j.limit, Remaining: j.remaining, CachedDigest: j.cachedDigest})
 }
