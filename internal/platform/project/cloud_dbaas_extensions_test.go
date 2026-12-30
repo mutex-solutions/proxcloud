@@ -11,9 +11,9 @@ import (
 func TestDatabaseExtensionActions(t *testing.T) {
 	for engine := range dbaas.Capabilities {
 		h, a, p, es, cr := readInvariantFixture(engine, 1, false)
-		for _, action := range []string{"LIST_EXTENSIONS", "ENABLE_EXTENSION", "DISABLE_EXTENSION"} {
+		for _, action := range []string{"LIST_EXTENSIONS", "ENABLE_EXTENSION", "DISABLE_EXTENSION", "GET_QUERY_STATISTICS"} {
 			data := map[string]any{"database": "app"}
-			if action != "LIST_EXTENSIONS" {
+			if action == "ENABLE_EXTENSION" || action == "DISABLE_EXTENSION" {
 				data["name"] = "vector"
 			}
 			code, text := http.StatusBadRequest, "does not support "+action
@@ -40,6 +40,9 @@ func TestDatabaseExtensionsRejectInvalidData(t *testing.T) {
 		{"ENABLE_EXTENSION", map[string]any{"database": "app", "name": "earthdistance", "dependencies": []any{"cube", "cube"}}},
 		{"DISABLE_EXTENSION", map[string]any{"database": "app"}},
 		{"DISABLE_EXTENSION", map[string]any{"database": "app", "name": "vector", "cascade": true}},
+		{"GET_QUERY_STATISTICS", map[string]any{}},
+		{"GET_QUERY_STATISTICS", map[string]any{"database": "app", "limit": 1000}},
+		{"GET_QUERY_STATISTICS", map[string]any{"database": "bad\x00database"}},
 	} {
 		w := callReadInvariantAction(t, h, p, es, cr, tc.action, tc.data)
 		if w.Code != http.StatusBadRequest || a.applies != 0 {
@@ -48,7 +51,9 @@ func TestDatabaseExtensionsRejectInvalidData(t *testing.T) {
 	}
 	markDatabaseApplied(a.app)
 	p.ID = "different"
-	if w := callReadInvariantAction(t, h, p, es, cr, "LIST_EXTENSIONS", nil); w.Code != http.StatusNotFound {
-		t.Fatalf("other project: %d %s", w.Code, w.Body)
+	for _, action := range []string{"LIST_EXTENSIONS", "GET_QUERY_STATISTICS"} {
+		if w := callReadInvariantAction(t, h, p, es, cr, action, map[string]any{"database": "app"}); w.Code != http.StatusNotFound {
+			t.Fatalf("%s, other project: %d %s", action, w.Code, w.Body)
+		}
 	}
 }

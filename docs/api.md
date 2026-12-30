@@ -2110,6 +2110,14 @@ the extension unavailable until the writer restarts. Changes take the same clust
 seconds and each statement to eight. On `503` with reason `extensions_unreachable`, ask the operator to check Platform
 addresses. Read the list before retrying: the connection may have failed after the change committed.
 
+On an opted-in PostgreSQL 18 cluster, `{"action":"GET_QUERY_STATISTICS","data":{"database":"app"}}` requests a
+read-only sample from the current writer. It requires `project:cloud_resource:manage` and an explicit logical database.
+`data.result` contains `database`, `sampledAt`, and up to 10 `statements` ranked by `totalExecMs`. Each row contains
+`queryId` and `calls` as exact decimal strings and `totalExecMs` and `meanExecMs` as numbers. The portal returns no
+query text, role identifiers, or data from other logical databases. Counters are local to the writer and can change after
+a restart, failover or reset. `409` means disabled, not ready, or not accessible with the existing database login;
+`503` means the writer could not be sampled. An empty array means no eligible counters were visible at sampling time.
+
 From v0.18.0 the portal writes the provider's `config.database.mariadbStagingGi` (GiB, for the copies of one MariaDB backup or
 restore on a machine's disk) into a MariaDB database at create, with `SET_BACKUP`, `CREATE_BACKUP` and `bump-chart`. The runs of a
 managed-services platform keep the key at half of the disk of its machines. To change it by hand, send the whole `config.database` back

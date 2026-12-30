@@ -161,36 +161,41 @@ func (s *Service) Extensions(ctx context.Context, projectID, dbID, action string
 }
 
 func (s *Service) extensionsReady(ctx context.Context, projectID, dbID string) error {
+	_, err := s.extensionApp(ctx, projectID, dbID)
+	return err
+}
+
+func (s *Service) extensionApp(ctx context.Context, projectID, dbID string) (map[string]any, error) {
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, dbID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	ns := NamespaceFor(projectID)
 	if !managedBy(app) || digStr(app, "metadata", "labels", LabelProject) != projectID || digStr(app, "metadata", "labels", LabelService) != s.serviceID ||
 		digStr(app, "metadata", "name") != dbID || digStr(app, "spec", "destination", "namespace") != ns || dig(app, "metadata", "deletionTimestamp") != nil {
-		return httpx.NotFound("Database not found")
+		return nil, httpx.NotFound("Database not found")
 	}
 	if digStr(appValues(app), "engine") != EnginePostgreSQL {
-		return httpx.BadRequest("Extensions are only available for PostgreSQL")
+		return nil, httpx.BadRequest("Extensions are only available for PostgreSQL")
 	}
 	if !changeApplied(app) || digStr(app, "status", "health", "status") != "Healthy" || digStr(app, "status", "sync", "status") == "OutOfSync" {
-		return conflict("Wait until the database is ready, then try again")
+		return nil, conflict("Wait until the database is ready, then try again")
 	}
 	cluster, err := s.cnpgCluster(ctx, ns, EnginePostgreSQL, dbID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	status, _ := cluster["status"].(map[string]any)
 	if digStr(status, "phase") != phaseHealthy || intAt(status, "readyInstances") < 1 {
-		return conflict("Wait until the database is ready, then try again")
+		return nil, conflict("Wait until the database is ready, then try again")
 	}
 
 	if updating, err := s.systemImageUpdates(ctx, app); err != nil {
-		return err
+		return nil, err
 	} else if updating {
-		return conflict("Wait until the system image update has finished, then try again")
+		return nil, conflict("Wait until the system image update has finished, then try again")
 	}
-	return nil
+	return app, nil
 }
 
 // A scoped login may only have CONNECT on the selected database. Fall back

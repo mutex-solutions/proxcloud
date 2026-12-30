@@ -1770,7 +1770,8 @@ function DatabaseDetail({
           {engine === "postgresql" && (
             <TabsContent value="extensions" className="mt-4">
               {d.status === "READY" && !d.system_image_updating
-                ? <DatabaseExtensions key={extensionKey} identity={extensionKey} act={act} />
+                ? <DatabaseExtensions key={extensionKey} identity={extensionKey} act={act} readStatistics={d.query_statistics === true
+                  ? async (database) => (await act("GET_QUERY_STATISTICS", { database })).result : undefined} />
                 : <p role="status" className="text-sm">Extensions are available when the database is ready.</p>}
             </TabsContent>
           )}

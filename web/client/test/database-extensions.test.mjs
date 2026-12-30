@@ -11,13 +11,14 @@ const { module: { DatabaseExtensions } } = await runnerImport("./src/pages/platf
   resolve: { alias: { "@": new URL("../src", import.meta.url).pathname } },
 })
 
-function render(catalog, error) {
+function render(catalog, error, statistics) {
   const client = new QueryClient()
   const queryKey = ["database-extensions", "cluster", ""]
   client.setQueryData(queryKey, catalog)
   if (error) client.getQueryCache().find({ queryKey }).setState({ status: "error", error })
+  if (statistics) client.setQueryData(["database-query-statistics", "cluster", catalog.database], statistics)
   const html = renderToStaticMarkup(createElement(QueryClientProvider, { client },
-    createElement(DatabaseExtensions, { identity: "cluster", act: assert.fail })))
+    createElement(DatabaseExtensions, { identity: "cluster", act: assert.fail, ...(statistics && { readStatistics: assert.fail }) })))
   client.clear()
   return html
 }
@@ -33,6 +34,19 @@ test("the catalog offers the right actions and treats customer strings as text",
   assert.match(html, /&lt;em&gt;matches&lt;\/em&gt;/)
   assert.match(html, /Not available yet/)
   assert.doesNotMatch(html, /aria-label="(?:Enable|Disable) pgaudit"/)
+  assert.doesNotMatch(html, /Read statistics/)
+})
+
+test("samples show bigint counters without SQL text", () => {
+  const html = render({ database: "app", databases: ["app"], extensions: [] }, undefined, {
+    database: "app", sampledAt: "2026-12-30T00:00:00Z", statements: [
+      { queryId: "-9223372036854775808", calls: "9007199254740993", totalExecMs: 100, meanExecMs: 0.1, query: "secret SQL" },
+    ],
+  })
+  assert.match(html, /Refresh statistics/)
+  assert.match(html, /-9223372036854775808/)
+  assert.match(html, /9007199254740993/)
+  assert.doesNotMatch(html, /secret SQL/)
 })
 
 test("a failed read shows the server message as text instead of offering stale actions", () => {

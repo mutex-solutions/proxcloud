@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { ApiError } from "@/lib/api"
+import { fmtDateTime } from "@/lib/format"
 
 type Extension = {
   name: string
@@ -21,6 +22,7 @@ type Catalog = { database: string; databases: string[]; extensions: Extension[] 
 type Props = {
   identity: string
   act: (action: string, data: Record<string, unknown>) => Promise<{ result?: Catalog }>
+  readStatistics?: (database: string) => Promise<unknown>
 }
 
 function ExtensionError({ error }: { error: Error }) {
@@ -40,7 +42,7 @@ function ExtensionError({ error }: { error: Error }) {
   )
 }
 
-export function DatabaseExtensions({ identity, act }: Props) {
+export function DatabaseExtensions({ identity, act, readStatistics }: Props) {
   const qc = useQueryClient()
   const [database, setDatabase] = useState("")
   const [target, setTarget] = useState<Extension & { database: string }>()
@@ -103,6 +105,7 @@ export function DatabaseExtensions({ identity, act }: Props) {
         </div>
         {list.error ? <ExtensionError error={list.error} /> : catalog && <>
           <p className="text-muted-foreground">Enable and Disable apply only to this logical database and do not restart it. Cluster-managed extensions are read-only here.</p>
+          {readStatistics && <DatabaseQueryStatistics key={catalog.database} identity={identity} database={catalog.database} read={readStatistics} />}
           <ul className="divide-y">
             {catalog.extensions.map((item) => {
               const enabled = !!item.installedVersion
@@ -152,5 +155,51 @@ export function DatabaseExtensions({ identity, act }: Props) {
         </Dialog>}
       </CardContent>
     </Card>
+  )
+}
+
+type StatementStatistic = { queryId: string; calls: string; totalExecMs: number; meanExecMs: number }
+type Statistics = { database: string; sampledAt: string; statements: StatementStatistic[] }
+
+function DatabaseQueryStatistics({ identity, database, read }: { identity: string; database: string; read: (database: string) => Promise<unknown> }) {
+  const sample = useQuery({
+    queryKey: ["database-query-statistics", identity, database], enabled: false, retry: false, gcTime: 0,
+    queryFn: async () => {
+      const result = await read(database) as Statistics | undefined
+      if (result?.database !== database || !Array.isArray(result.statements) || result.statements.length > 10) {
+        throw new Error("Could not confirm query statistics for this database.")
+      }
+      return result
+    },
+  })
+  const ms = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 })
+  return (
+    <section className="grid gap-2 rounded-md border p-3" aria-label="Query statistics">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-medium">Query statistics</h3>
+        <Button size="sm" variant="outline" disabled={sample.isFetching} onClick={() => void sample.refetch()}>
+          {sample.isFetching ? "Reading…" : sample.data ? "Refresh statistics" : "Read statistics"}
+        </Button>
+      </div>
+      <p className="text-muted-foreground">Up to 10 query IDs in this database, ranked by total execution time on the current writer. No SQL text is shown. Counters can change after failover or reset.</p>
+      {sample.error ? <ExtensionError error={sample.error} /> : sample.data && <>
+        <p className="text-xs text-muted-foreground">Sampled {fmtDateTime(sample.data.sampledAt)}</p>
+        {sample.data.statements.length === 0 ? <p>No statement statistics are visible to the database login yet.</p> : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left">
+              <thead><tr><th scope="col">Query ID</th><th scope="col" className="text-right">Calls</th><th scope="col" className="text-right">Total (ms)</th><th scope="col" className="text-right">Mean (ms)</th></tr></thead>
+              <tbody>{sample.data.statements.map((row) => (
+                <tr key={row.queryId} className="border-t">
+                  <td className="py-1.5 font-mono"><bdi>{row.queryId}</bdi></td>
+                  <td className="text-right tabular-nums"><bdi>{row.calls}</bdi></td>
+                  <td className="text-right tabular-nums">{ms.format(row.totalExecMs)}</td>
+                  <td className="text-right tabular-nums">{ms.format(row.meanExecMs)}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        )}
+      </>}
+    </section>
   )
 }

@@ -1,6 +1,7 @@
 package dbaas
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -139,5 +140,26 @@ func TestQueryStatisticsRestore(t *testing.T) {
 				t.Fatalf("restore into old chart: %v; wrote %v", err, api.ops)
 			}
 		}
+	}
+}
+
+func TestQueryStatisticsLimitsAndResponse(t *testing.T) {
+	q := queryStatisticsSQL(`odd " schema`)
+	if !strings.Contains(q, `"odd "" schema"."pg_stat_statements"(false)`) || !strings.Contains(q, "db.oid = s.dbid AND db.datname = pg_catalog.current_database()") ||
+		!strings.Contains(q, "LIMIT $1") || queryStatisticsLimit != 10 {
+		t.Fatalf("unbounded or incorrectly scoped sample: %s", q)
+	}
+	result := StatementStatistic{QueryID: "-9223372036854775808", Calls: "9007199254740993", TotalExecMS: 42, MeanExecMS: 0.1}
+	got, err := json.Marshal(result)
+	if err != nil || string(got) != `{"queryId":"-9223372036854775808","calls":"9007199254740993","totalExecMs":42,"meanExecMs":0.1}` {
+		t.Errorf("response contract: %s (%v)", got, err)
+	}
+}
+
+func TestReadQueryStatisticsRequiresOptIn(t *testing.T) {
+	svc, api, _, spec := oldDatabase(t)
+	_, err := svc.ReadQueryStatistics(t.Context(), spec.ProjectID, spec.ID, map[string]any{"database": "app"})
+	if !isConflict(err) || !strings.Contains(err.Error(), "not enabled") || len(api.ops) != 0 {
+		t.Fatalf("non-opted-in cluster: %v; operations: %v", err, api.ops)
 	}
 }
