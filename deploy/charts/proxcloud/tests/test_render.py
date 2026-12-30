@@ -54,6 +54,48 @@ class PortalChart(unittest.TestCase):
             if comp == "api":
                 self.assertIn({"name": "PROXCLOUD_DB_PEER_TIMEOUT", "value": "10s"}, pod["containers"][0]["env"])
 
+    def test_preview_connection_budget(self):
+        # A standby does not increase primary capacity. 8 + 8 + 4 lock slots per pod.
+        issuer = {"enabled": True, "database": {"hostname": "regression-proxcloud-pg-rw",
+                  "existingSecret": "issuer-db", "existingSecretKey": "password"}}
+        limit = "PROXCLOUD_DB_MAX_CONNS"
+        timeout = "PROXCLOUD_DB_PEER_TIMEOUT"
+
+        def check(cap, *, env=None, strategy=None, keycloak=None, error=None):
+            api = {"existingSecret": "fixture-api"}
+            if env is not None:
+                api["extraEnv"] = env
+            if strategy is not None:
+                api["strategy"] = strategy
+            values = {"api": api, "cnpg": {"parameters": {"max_connections": cap}}, "keycloakx": keycloak or {}}
+            result = subprocess.run(["helm", "template", "regression", str(CHART), *SECRETS, "-f", CHART / "values-ha.yaml",
+                                     "-f", "-", "--show-only", "templates/api/deployment.yaml"],
+                                    input=yaml.safe_dump(values), capture_output=True, text=True, timeout=120)
+            if error:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
+                return
+            self.assertEqual(result.returncode, 0, result.stderr)
+            entries = yaml.safe_load(result.stdout)["spec"]["template"]["spec"]["containers"][0]["env"]
+            return [(e["name"], e["value"]) for e in entries if e["name"] in (limit, timeout)]
+
+        self.assertCountEqual(check("120"), [(limit, "20"), (timeout, "10s")])
+        check("119", error="pool ceiling 120")
+        check("209", keycloak=issuer, error="pool ceiling 210")
+        check("210", keycloak=issuer)
+        check("300", keycloak={**issuer, "args": []}, error="keycloakx.args")
+        check("300", keycloak={**issuer, "command": ["start", "--db-pool-max-size=99"]}, error="conflicting Keycloak")
+        env = [{"name": limit, "value": "60"}]
+        self.assertCountEqual(check("240", env=env), [(limit, "60"), (timeout, "10s")])
+        check("300", env=env, keycloak=issuer, error="pool ceiling 330")
+        for surge, ceiling in ((0, 240), ("0%", 240), (1, 320), ("25%", 320), (None, 320), ("34%", 400)):
+            with self.subTest(surge=surge):
+                check("239", env=env, strategy={"rollingUpdate": {"maxSurge": surge}}, error=f"pool ceiling {ceiling}")
+        for cap in (None, "0", 300, "unbounded"):
+            check(cap, error="cnpg.parameters.max_connections must be")
+        for invalid in (env * 2, [{"name": limit, "value": "0"}], [{"name": limit, "valueFrom": {}}]):
+            check("300", env=invalid, error="set PROXCLOUD_DB_MAX_CONNS once")
+
     def test_preview_routes_and_bundled_issuer(self):
         docs = list(yaml.safe_load_all(render(*SECRETS, "-f", CHART / "values-ha.yaml", "--set",
             "gateway.enabled=true,gateway.parentRefs[0].name=edge,gateway.hostnames.api=api.example.test,"

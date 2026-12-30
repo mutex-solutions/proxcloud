@@ -1,13 +1,10 @@
 # HA preview only. Use three separate hosts and a namespace dedicated to this release.
-# Supply the site's secrets and URLs separately. Helm replaces lists: keep the timeout
-# below if your site also sets api.extraEnv. See README.md before adding API replicas.
+# Supply the site's secrets and URLs separately. See README.md before adding API replicas.
+# The preview supplies a 20-connection primary pool and 10s peer timeout unless set in api.extraEnv.
 haPreview: true
 
 api:
   replicas: 3
-  extraEnv:
-    - name: PROXCLOUD_DB_PEER_TIMEOUT
-      value: 10s
   strategy: &rolling
     type: RollingUpdate
     rollingUpdate: {maxSurge: 0, maxUnavailable: 1}

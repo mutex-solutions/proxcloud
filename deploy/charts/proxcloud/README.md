@@ -270,6 +270,18 @@ selects that controller when creating the Service; Kubernetes does not let you
 change the class in place. Keep the old host in `api.csiGateway.extraHosts` while
 moving controllers. No public HTTP route should point at the gateway listener.
 
+The preview sets `PROXCLOUD_DB_PEER_TIMEOUT=10s` and `PROXCLOUD_DB_MAX_CONNS=20`
+unless supplied in `api.extraEnv`. The latter must be a single literal string
+from `"1"` to `"10000"` and takes precedence over `pool_max_conns` even in a
+Secret's DSN. Use an API image with the [matching lock pools](../../../docs/configuration.md#postgresql-required).
+With CNPG enabled, Helm rejects configured pools above one primary's quoted
+`cnpg.parameters.max_connections`. Three API pods use up to 3 × (20 + 20 lock
+connections) = 120; a 25% rollout surge rounds up to a fourth pod. For safety,
+the check charges every bundled Keycloak replica another 30 even if its database
+is elsewhere. External issuers and external PostgreSQL need separate sizing.
+This is not a live check: leave room for reserved slots, terminating pods, jobs,
+readers and other clients, and verify the actual server limit and quorum.
+
 ## Datastores
 
 **PostgreSQL** (required): a CloudNativePG `Cluster` (default; set

@@ -226,6 +226,9 @@ spec:
             - name: PROXCLOUD_MAIL_BUSINESS_NAME
               value: {{ . | quote }}
             {{- end }}
+            {{- if .Values.haPreview }}
+            {{- include "proxcloud.haPoolEnv" . | nindent 12 }}
+            {{- end }}
             {{- with .Values.api.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
