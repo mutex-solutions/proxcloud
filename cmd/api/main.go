@@ -474,6 +474,16 @@ func run() error {
 		}
 		s.WorkLocks = pg
 		s.UploadHold = func(ctx context.Context) error { return isoMedia.UploadHold(ctx, es.ID) }
+		s.Media = isoMedia
+		s.MediaStore, _ = es.PVEMediaStore()
+		s.MediaOpen = func(ctx context.Context) bool {
+			live, err := esSvc.Get(ctx, es.ID)
+			if err != nil || live.IsDisabled() || !live.Offered(externalservice.OfferServerMedia) || live.ObservationGeneration == "" || live.ObservationGeneration != es.ObservationGeneration {
+				return false
+			}
+			store, err := live.PVEMediaStore()
+			return err == nil && store == s.MediaStore
+		}
 		s.HolderOperations = holderOps
 		s.SeedArtifacts = pve.NewSeedArtifactRepo(pg)
 		// Security group writes: one writer per provider, and the addresses a group's members are known by.

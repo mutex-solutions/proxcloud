@@ -112,6 +112,10 @@ func (h *Handler) pveCreateServer(w http.ResponseWriter, r *http.Request, u *use
 	var err error
 	status := http.StatusOK
 	if _, importing := data["import"]; importing {
+		if _, hasSource := data["source"]; hasSource {
+			h.fail(w, httpx.BadRequest("Choose only one server source"))
+			return
+		}
 		status = http.StatusAccepted
 		saved, err = h.queueFileServer(r.Context(), u, proj, es, data)
 	} else if h.serverJobs != nil {
@@ -243,7 +247,24 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	if perr != nil || ps == nil {
 		return nil, nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox client not ready")
 	}
-	tpl, herr := h.pveResolveTemplate(ctx, es, proj, strAny(data["imageId"]))
+	install, herr := parseMediaInstall(data)
+	if herr != nil {
+		return nil, nil, nil, herr
+	}
+	tpl := &externalservice.PVETemplate{}
+	var installNodes map[string]bool
+	if install != nil {
+		if ap != nil || h.serverJobs == nil || h.pveReservations == nil || h.mediaRepo == nil || es.IsDisabled() || !es.Offered(externalservice.OfferServerMedia) {
+			return nil, nil, nil, mediaUnavailable()
+		}
+		installNodes, err = ps.InstallNodes(ctx, proj.ID, "", install)
+		if err != nil {
+			return nil, nil, nil, pveVolumeErr(err)
+		}
+		tpl.MinDiskGb = fl.DiskGb
+	} else {
+		tpl, herr = h.pveResolveTemplate(ctx, es, proj, strAny(data["imageId"]))
+	}
 	if herr != nil && ap != nil { // the provider's setting names this image, not the tenant
 		herr = lbImageErr(ctx, ps, es)
 	}
@@ -334,10 +355,6 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	if derr != nil {
 		return nil, nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "proxmox cluster unavailable").WithCause(derr)
 	}
-	tplCfg, terr := ps.C.GetVMConfig(ctx, tpl.Node, tpl.VMID)
-	if terr != nil {
-		return nil, nil, nil, imageUnavailableErr(tpl.Name, terr)
-	}
 	// The boot volume type the user picked, else the flavor's profile, else the provider default.
 	profiles := es.PVEStorageProfiles()
 	profileSlug := rootType
@@ -350,7 +367,16 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	if _, known := profiles[profileSlug]; !known && rootType != "" {
 		return nil, nil, nil, httpx.BadRequest("Unknown volume type")
 	}
-	pl, herr := pvePlacement(tpl, pve.TemplateShared(tplCfg, caps), profileSlug, profiles, caps)
+	var pl pvePlan
+	if install != nil {
+		pl, herr = installPlacement(profiles[profileSlug], caps, installNodes)
+	} else {
+		tplCfg, terr := ps.C.GetVMConfig(ctx, tpl.Node, tpl.VMID)
+		if terr != nil {
+			return nil, nil, nil, imageUnavailableErr(tpl.Name, terr)
+		}
+		pl, herr = pvePlacement(tpl, pve.TemplateShared(tplCfg, caps), profileSlug, profiles, caps)
+	}
 	if herr != nil {
 		return nil, nil, nil, herr
 	}
@@ -517,13 +543,14 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 		passwordHash = string(b)
 	}
 	seedIn := pveSeedInput{Name: name, UserData: userData, PasswordHash: passwordHash, LoginUser: loginUser, SSHKeys: sshKeys, Metadata: metadata}
-	if pveNeedsSeed(es, seedIn) {
+	if install == nil && pveNeedsSeed(es, seedIn) {
 		if h.seeds == nil {
 			return nil, nil, nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Server seed store not configured")
 		}
 		plan.Seed, plan.StaticSeed = &seedIn, static
 	}
 	plan.Req = pve.CreateServerReq{
+		Install:        install,
 		SpreadGroup:    spreadGroup,
 		LoadBalancerID: lbID,
 		ProjectID:      proj.ID,
@@ -633,6 +660,9 @@ func (h *Handler) pveRunPlan(ctx context.Context, ps *pve.Service, es *externals
 		var left *pve.VMLeftError
 		if errors.As(cerr, &left) {
 			slog.Error("pve create: vm left behind, keeping its addresses", "project", proj.ID, "vmid", left.VMID, "err", cerr)
+			if req.Install != nil {
+				return nil, cerr
+			}
 			if ap != nil {
 				ap.left = left
 			}

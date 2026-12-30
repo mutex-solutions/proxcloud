@@ -33,6 +33,9 @@ type Service struct {
 	// UploadHold refuses provider uploads while a journalled ISO copy may still
 	// occupy PVE's spool disk after the upload lease has gone away.
 	UploadHold func(context.Context) error
+	Media      MediaLibrary
+	MediaStore string
+	MediaOpen  func(context.Context) bool
 	// HolderOperations is mandatory in cmd/api; nil retains standalone tool compatibility.
 	HolderOperations HolderOperationStore
 	HolderBudgets    HolderBudgets

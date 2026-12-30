@@ -45,6 +45,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
@@ -87,12 +88,13 @@ type pveServerBuild struct {
 	// accepted it. That number is this create's VM only once UUID holds the VM's SMBIOS uuid, recorded when the clone's
 	// task is done: until then another create may have it. UUIDBuild is the build name UUID was written for. Any other
 	// one means an earlier release, which keeps no uuid, ran this build: its VMID may be another create's too.
-	BuildName string    `json:"buildName,omitempty"`
-	VMID      int       `json:"vmid,omitempty"`
-	UUID      string    `json:"uuid,omitempty"`
-	UUIDBuild string    `json:"uuidBuild,omitempty"`
-	Started   time.Time `json:"started,omitzero"`
-	CreatedAt time.Time `json:"createdAt"`
+	BuildName  string    `json:"buildName,omitempty"`
+	VMID       int       `json:"vmid,omitempty"`
+	UUID       string    `json:"uuid,omitempty"`
+	UUIDBuild  string    `json:"uuidBuild,omitempty"`
+	Publishing bool      `json:"publishing,omitempty"` // install rename dispatched or about to be: never build again
+	Started    time.Time `json:"started,omitzero"`
+	CreatedAt  time.Time `json:"createdAt"`
 }
 
 // vmUUID is the uuid of this create's own VM, the one under VMID ("" = none is known to be).
@@ -149,6 +151,9 @@ func (h *Handler) pveQueueServer(ctx context.Context, u *user.User, proj *Projec
 	row, err := h.pveEnqueueServer(ctx, proj, es, plan)
 	if err != nil {
 		release()
+		if errors.Is(err, media.ErrNotFound) || errors.Is(err, media.ErrState) {
+			return nil, mediaConflict("Selected ISO media is no longer available")
+		}
 		slog.Error("pve create: queue the build", "project", proj.ID, "serviceId", es.ID, "err", err)
 		return nil, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "The server create could not be recorded. Try again")
 	}
@@ -182,6 +187,19 @@ func (h *Handler) pveEnqueueServer(ctx context.Context, proj *Project, es *exter
 		row.Data["jobId"] = jobID
 		if saved, err = h.cloud.Insert(tc, row); err != nil {
 			return err
+		}
+		if m := stored.Req.Install; m != nil {
+			live, err := h.svc.repo.findForUpdate(tc, proj.ID)
+			if err != nil {
+				return err
+			}
+			if live == nil || !live.HasService(es.ID) || refuseNewUsage(live) != nil {
+				return media.ErrState
+			}
+			m.ServerID = saved.ID
+			if err := h.claimInstall(tc, es.ID, m, true); err != nil {
+				return err
+			}
 		}
 		// The hold lasts as long as the row may be pending; the job's end releases it.
 		if h.pveReservations != nil && plan.ReservationID != "" {
@@ -291,6 +309,9 @@ func pendingServerData(req pve.CreateServerReq, status, fault string) map[string
 	}
 	if req.ImageSlug != "" {
 		srv["image"] = map[string]any{"id": req.ImageSlug}
+	}
+	if req.Install != nil {
+		srv["source"] = map[string]any{"type": "media", "profile": req.Install.Profile, "compatible": req.Install.Compatible, "attached": false}
 	}
 	if req.GPU != nil {
 		srv["gpu"] = req.GPU
@@ -498,6 +519,26 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 	if err != nil {
 		return retry("provider_unavailable", err)
 	}
+	if m := b.Plan.Req.Install; m != nil {
+		if h.mediaRepo == nil || m.ServerID != b.RowID || b.Plan.Seed != nil || !proj.HasService(es.ID) || b.Plan.Req.ProjectID != b.ProjectID {
+			return retry("media_plan_unavailable", media.ErrState)
+		}
+		if b.Publishing {
+			// A lost rename or first read-back is not permission to undo or clone
+			// again, even if the guest vanished from one cluster listing.
+			req := b.Plan.Req
+			req.StillWanted = h.stillWanted(proj.ID)
+			if b.vmUUID() == "" {
+				return retry("media_identity_unknown", media.ErrState)
+			}
+			cr, err := ps.ResumedServer(ctx, req, b.VMID, b.vmUUID())
+			if err != nil || cr == nil {
+				return retry("media_publish_unknown", err)
+			}
+			cr.ServiceID = es.ID
+			return h.finishServerJob(ctx, jobs, j, &b, row, cr, es, proj)
+		}
+	}
 
 	// What a run that stopped left.
 	if b.BuildName != "" {
@@ -526,7 +567,10 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 		case cr != nil:
 			cr.ServiceID = es.ID
 			return h.finishServerJob(ctx, jobs, j, &b, row, cr, es, proj)
+		case b.Plan.Req.Install != nil && b.vmUUID() != "":
+			return retry("media_build_unsettled", media.ErrState)
 		}
+		b.VMID = 0
 	}
 	if row == nil {
 		// The row is gone (the sync let it go): nothing is built for it.
@@ -554,7 +598,17 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 	}
 	plan := b.Plan
 	plan.Req.BuildName = b.BuildName
+	if plan.Req.Install != nil {
+		plan.Req.Publish = func(ctx context.Context) error {
+			b.Publishing = true
+			return jobs.Checkpoint(ctx, j, func(tc context.Context) error {
+				_, err := h.serverBuilds.SetByID(tc, b.ID, pgdoc.M{"publishing": true}, nil)
+				return err
+			})
+		}
+	}
 	plan.Req.Cloned = func(ctx context.Context, vmid int, uuid string) error {
+		b.VMID, b.UUID, b.UUIDBuild = vmid, uuid, b.BuildName
 		return jobs.Checkpoint(ctx, j, func(tc context.Context) error {
 			_, err := h.serverBuilds.SetByID(tc, b.ID, pgdoc.M{"vmid": vmid, "uuid": uuid, "uuidBuild": b.BuildName}, nil)
 			return err
@@ -577,6 +631,15 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 	cr, err := h.pveRunPlan(ctx, ps, es, proj, &plan, nil)
 	if ctx.Err() != nil {
 		return ctx.Err() // the lease is lost: the job's owner takes it from here
+	}
+	if err != nil && plan.Req.Install != nil {
+		var left *pve.VMLeftError
+		if b.Publishing || errors.As(err, &left) {
+			return retry("media_build_unsettled", err)
+		}
+		// No CD was written, or undo confirmed the VM gone. Only terminal
+		// failure may give back the claims; a retry keeps them.
+		b.VMID = 0
 	}
 	if source != nil && source.Status >= http.StatusInternalServerError {
 		return retry("provider_unavailable", source)
@@ -638,6 +701,13 @@ func (h *Handler) pveCloneSourceErr(ctx context.Context, ps *pve.Service, es *ex
 // image or the cluster: its answer is ctx's error.
 func (h *Handler) cloneSourceOK(ps *pve.Service, es *externalservice.ExternalService, proj *Project, req pve.CreateServerReq) func(context.Context) error {
 	return func(ctx context.Context) error {
+		if req.Install != nil {
+			_, err := ps.InstallNodes(ctx, proj.ID, req.TargetNode, req.Install)
+			if err != nil {
+				return pveVolumeErr(err)
+			}
+			return nil
+		}
 		herr := h.pveCloneSourceErr(ctx, ps, es, proj, req)
 		switch {
 		case herr == nil:
@@ -708,6 +778,20 @@ func (h *Handler) failServerJob(ctx context.Context, jobs *durablejobs.Store, j 
 		}
 		if b == nil {
 			return nil
+		}
+		if m := b.Plan.Req.Install; m != nil {
+			if !b.Publishing && b.VMID == 0 {
+				if h.mediaRepo == nil {
+					return media.ErrState
+				}
+				if err := h.claimInstall(tc, b.ServiceID, m, false); err != nil {
+					return err
+				}
+			} else {
+				// Unknown VM: leave the existing quota hold intact through the
+				// normal pending-row horizon. The media claims have no expiry.
+				b.Plan.ReservationID = ""
+			}
 		}
 		return h.endServerBuild(tc, b)
 	}); err != nil {
