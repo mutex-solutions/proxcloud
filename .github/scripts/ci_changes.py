@@ -34,6 +34,7 @@ IMAGES = {
     "sandbox-proxy": ("deploy/sandbox-proxy.Dockerfile", ".", "", "proxcloud-sandbox-proxy"),
     "sandbox-runtime": ("deploy/sandbox-runtime.Dockerfile", ".", "", "proxcloud-sandbox-runtime"),
     "sandbox-import": ("deploy/sandbox-import.Dockerfile", ".", "", "proxcloud-sandbox-import"),
+    "function-fetch": ("deploy/function-fetch.Dockerfile", ".", "", "proxcloud-function-fetch"),
     # Evaluation only: never selected by build.sh/base or published.
     "controlled-base-prototype": ("deploy/templates/base/Dockerfile.controlled", "deploy/templates", "", None),
 }
@@ -76,6 +77,7 @@ RULES = (
     # Go. The installer job runs too: its script tests read Go sources (images/tests, release policy).
     ("go", r"(cmd|internal|pkg)/|go\.(mod|sum)$", TESTS + GO_IMAGES),
     ("go", r"cmd/sandbox-import/|internal/sandboximport/|internal/cloud/registry/|go\.(mod|sum)$", ("sandbox-import",)),
+    ("go", r"cmd/function-fetch/|internal/functionarchive/|go\.(mod|sum)$", ("function-fetch",)),
     ("go", r"test/", TESTS),
     # deploy/: Go embeds (deploy/embed.go), charts rendered by Go tests, files read by the script tests.
     # The image rows are the COPY sources of each Dockerfile (test_dockerfile_copy_sources_select_their_image
@@ -86,6 +88,7 @@ RULES = (
     ("deploy", r"deploy/sandbox-proxy\.Dockerfile[^/]*$", ("sandbox-proxy",)),
     ("deploy", r"deploy/sandbox-runtime\.Dockerfile[^/]*$", ("sandbox-runtime",)),
     ("deploy", r"deploy/sandbox-import\.Dockerfile[^/]*$", ("sandbox-import",)),
+    ("deploy", r"deploy/function-fetch\.Dockerfile[^/]*$", ("function-fetch",)),
     # The eleven sandbox templates (about 15 minutes). The gateway template compiles cmd/mcp-gateway with
     # the root go.mod. images.yaml holds the published digests: it changes no template build (the API embeds it:
     # the api row above).

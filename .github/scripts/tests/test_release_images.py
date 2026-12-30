@@ -275,7 +275,8 @@ class ReleaseImagesTests(unittest.TestCase):
         self.assertIn("| `%s:%s` | `%s` |" % (API, TAG, self.api), text)
         root = SCRIPT.parents[2]
         built = sorted(set(re.findall(r'"(proxcloud-[a-z-]+)"\),?$', (root / ".github/scripts/ci_changes.py").read_text(), re.M)))
-        self.assertEqual(len(built), 6)
+        self.assertEqual(len(built), 7)
+        self.assertIn("proxcloud-function-fetch", built)
         _, commands = self.notes("".join("%s  ghcr.io/mutex-solutions/%s\n" % (self.api[7:], name) for name in built),
                                  "mutex-solutions/proxcloud")
         self.assertIn("```sh\n" + commands.replace("tag=" + TAG, "tag=vX.Y.Z", 1) + "\n```",

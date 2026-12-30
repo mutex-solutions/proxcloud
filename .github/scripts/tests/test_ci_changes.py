@@ -20,7 +20,7 @@ spec.loader.exec_module(ci)
 
 ALL_SCANS = ["filesystem", *ci.IMAGES]
 PUBLISHED = ["proxcloud-api", "proxcloud-web", "proxcloud-admin", "proxcloud-sandbox-proxy", "proxcloud-sandbox-runtime",
-             "proxcloud-sandbox-import"]
+             "proxcloud-sandbox-import", "proxcloud-function-fetch"]
 
 
 def run(*paths):
@@ -112,11 +112,19 @@ class ClassifyTests(unittest.TestCase):
             self.assertIn("sandbox-import", got["scan"], path)
             self.assertIn("proxcloud-sandbox-import", got["images"], path)
 
+    def test_fetch_helper_inputs_select_its_scan_and_publication(self):
+        for path in ("cmd/function-fetch/main.go", "internal/functionarchive/probe.go", "go.mod", "go.sum",
+                     "deploy/function-fetch.Dockerfile", "deploy/function-fetch.Dockerfile.dockerignore"):
+            got = run(path)
+            self.assertIn("function-fetch", got["scan"], path)
+            self.assertIn("proxcloud-function-fetch", got["images"], path)
+        self.assertNotIn("proxcloud-function-fetch", run("deploy/charts/proxcloud/Chart.yaml")["images"])
+
     def test_go_modules_reach_every_go_build(self):
         for path in ("go.mod", "go.sum"):
             got = run(path)
             self.assertEqual(got["jobs"], {"go_test", "go_guest", "installer", "template_images"})
-            self.assertEqual(got["scan"], ["filesystem", "api", "sandbox-proxy", "sandbox-runtime", "sandbox-import"])
+            self.assertEqual(got["scan"], ["filesystem", "api", "sandbox-proxy", "sandbox-runtime", "sandbox-import", "function-fetch"])
 
     def test_guest_tests_follow_the_go_tests_on_a_pull_request(self):
         # On a pull request the real-guest load balancer tests (job go-guest) run whenever go-test does, whatever Go

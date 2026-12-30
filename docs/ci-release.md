@@ -22,7 +22,7 @@ branch](#the-release-procedure-on-a-release-branch).
 | Workflow | Triggers | Effect / runner |
 |---|---|---|
 | `test.yml` | PRs targeting `main` (only the jobs the changed files can affect: [What runs when](#what-runs-when)); the merge queue (`merge_group`); pushes to `main`; nightly schedule, or the same nightly run started by hand (`workflow_dispatch`) | Hosted Go unit/integration tests, both SPA build/smoke tests, installer syntax/tests, credential-free Packer validation and offline image-pipeline tests, naming gates; required check `test-gate`. The nightly run loops every real-guest test 20 times ([The nightly run](#the-nightly-run)). Not triggered by release tags. |
-| `security-scan.yml` | PRs targeting `main` (only the scans the changed files can affect: [What runs when](#what-runs-when)); the merge queue (the same, for the group's changes); pushes to `main`; daily schedule, which then starts a manual run on the newest release branch; manual dispatch | Exact-head Trivy 0.76.2 scans of lockfiles, six local product images, eleven non-GPU template outputs, thirteen raw upstream bases (report-only) and a nondefault controlled-base prototype; required `security-gate` job and a PR summary comment. Nothing is pushed. Not triggered by release tags. |
+| `security-scan.yml` | PRs targeting `main` (only the scans the changed files can affect: [What runs when](#what-runs-when)); the merge queue (the same, for the group's changes); pushes to `main`; daily schedule, which then starts a manual run on the newest release branch; manual dispatch | Exact-head Trivy 0.76.2 scans of lockfiles, seven local product images, eleven non-GPU template outputs, thirteen raw upstream bases (report-only) and a nondefault controlled-base prototype; required `security-gate` job and a PR summary comment. Nothing is pushed. Not triggered by release tags. |
 | `docker.yml` | PRs to `main`, the merge queue, `main` pushes, `v*` tags, manual dispatch | Job `bom-verify` runs first; on a tag it is the [platform BOM release gate](#platform-bom-verification-and-release-gate), [the nightly gate](#the-nightly-run) and [the upstream gate](#upstream-versions-and-fixes), and the builds wait for it. Required check `docker-gate`; a merge queue run builds like a PR and pushes nothing. PRs build, without pushing, the images whose sources they change ([What runs when](#what-runs-when)). Image-relevant `main` pushes publish `dev-<7-char-sha>`; docs/chart-only changes can skip. On a tag each image goes up under a tag of the run, the job `attest` signs the digests, the job `tag-images` then sets the release's tag on them, and the Release follows ([The images of a release](#the-images-of-a-release)); after the Release the job `release-issues` comments on the issues it fixes ([What a release does to issues](#what-a-release-does-to-issues)); manual dispatch pushes `dev-<sha>` or `dev-<suffix>`, and refuses a suffix that reads like a commit (7 to 40 hexadecimal digits, in either case). Every image is scanned with the gate of `security-scan.yml` before it is pushed ([the build cache](#the-build-cache-of-the-product-images)). Hosted runner. |
 | `helm.yml` | PRs that change a chart, the Ironic render fixture, the platform BOM or this workflow; app or managed-chart tags | PR lint/render, and the services gateway on its pinned HAProxy image in front of the BOM's RustFS image, with a browser for the pages in buckets (`test_runtime.py`, about 105 s and the pull of the browser's image) and the container registry's Zot with the Docker client (its `test_runtime.py`, about four minutes); no publication. App `v*` publishes `proxcloud`; each [managed chart](../deploy/charts/README.md#publishing), including opt-in Vault and Ironic, publishes only on its own tag. A chart version already published is skipped when its content is the same and fails the job when it differs. Before the registry login a job checks the tagged commit, the Helm binary and, for the app chart, the bundled charts ([What goes into a chart](#what-goes-into-a-chart)); the job `attest-chart` signs the digest of the app chart. Hosted runner; no publication on ordinary merge. |
 | `charts-mirror.yml` | PRs to `main` that touch the mirror manifest, the BOM, the script or its tests; `charts-mirror-v*` tags | PR runs the script's tests and a dry run with a read-only token: every third-party chart of the BOM is fetched, verified against its pin and packaged, nothing is pushed. A tag on a commit of `main` pushes each chart version that [the chart mirror](#chart-mirror) definitely does not serve yet to `ghcr.io/mutex-solutions/charts-mirror`, does not push over a served version, and records the digests. That is a rule of the script, not of the registry; see [limits of the gate](#limits-of-the-gate). Hosted runner. |
@@ -68,11 +68,12 @@ counts under both names and a deleted file under its own) and matches them again
 | `docs/managed-services.md`, `docs/proxmox-permissions.md`, `docs/vm-artifact-publishing.md`, `docs/billing.md`, `docs/update-check.md` | `go-test`, `rebrand-gate` | none | none |
 | Go: `cmd/**`, `internal/**`, `pkg/**` | `go-test`, `installer` | api, sandbox-proxy, sandbox-runtime | filesystem, api, sandbox-proxy, sandbox-runtime (`template-images` for `cmd/mcp-gateway/**`) |
 | of which `cmd/sandbox-import/**`, `internal/sandboximport/**`, `internal/cloud/registry/**` | the same | also sandbox-import | also sandbox-import |
-| `go.mod`, `go.sum` | `go-test`, `installer` | the four Go images | filesystem, the four Go images, `template-images` |
+| of which `cmd/function-fetch/**`, `internal/functionarchive/**` | the same | also function-fetch | also function-fetch |
+| `go.mod`, `go.sum` | `go-test`, `installer` | the five Go images | filesystem, the five Go images, `template-images` |
 | `test/**` | `go-test`, `installer` | none | filesystem |
 | `deploy/**` (charts, Compose, cluster manifests, clusterctl, ...) | `go-test`, `installer` | none | filesystem |
 | of which `deploy/seed/**`, `deploy/platform/**`, `deploy/embed.go`, the two `argocd-health.yaml`, `deploy/Dockerfile` (and a `deploy/Dockerfile.dockerignore`) | the same | api | also api (`base-images` for the Dockerfile) |
-| of which `deploy/sandbox-*.Dockerfile` | the same | that image | also that image and `base-images` |
+| of which `deploy/sandbox-*.Dockerfile`, `deploy/function-fetch.Dockerfile` | the same | that image | also that image and `base-images` |
 | of which `deploy/templates/**` except `images.yaml` | the same | none | also `template-images`, controlled-base-prototype, `base-images` |
 | of which `deploy/templates/images.yaml` | the same | none | also `base-images` |
 | Sign-in: `internal/platform/{sso,user,org,projectinvite,account}/**`, `pkg/auth/**`, the Keycloak and realm job pins (`deploy/compose/compose.yaml`, the chart's `Chart.yaml`, `Chart.lock` and `values*.yaml`, `installer/playbooks/group_vars/all/versions.yml`, `web/client/e2e-keycloak/compose.yaml`), the realm files and seed of the Compose install, `deploy/charts/proxcloud/files/keycloak-sso.json`, `test/sso-drill/**` | also `sso-drill` | as their other rows | as their other rows |
@@ -765,10 +766,19 @@ App-release image repositories:
 - `ghcr.io/mutex-solutions/proxcloud-sandbox-proxy`
 - `ghcr.io/mutex-solutions/proxcloud-sandbox-runtime`
 - `ghcr.io/mutex-solutions/proxcloud-sandbox-import`
+- `ghcr.io/mutex-solutions/proxcloud-function-fetch`
 
 Do not assume `latest` or the Compose-only `dev` tag is a CI output. Pin an
 actually published version/digest; source `main` image tags use `dev-<short-sha>`.
 No image is produced for some documentation/chart-only commits.
+
+**Function source helper.** Leave `images.functionFetch` absent from the platform BOM until a trusted run
+of `docker.yml` has published the reviewed helper (including any probe subcommand the platform expects).
+In a separate BOM change, pin `ghcr.io/mutex-solutions/proxcloud-function-fetch:<tag>@sha256:<manifest digest>`.
+Use a published `dev-<7 lowercase hex>` commit tag from the reviewed source, or an already published `vX.Y.Z`
+or `vX.Y.Z-rc.N` tag. Check the tag's manifest digest; for release tags, also verify the attestation as below.
+Do not use a local image ID, an arbitrary manual tag or `pending`. The BOM release gate compares the tag
+and digest with the registry. A pin supplies the helper; it does not qualify a site or enable builds.
 
 The API image knows its version: `docker.yml` passes the build argument `REVISION` (the tag on a tag, else the
 commit), the Go build stamps it into `internal/version`, and `proxcloud-api version` prints `0.17.0`, `0.17.0-rc.1`
@@ -892,7 +902,7 @@ has the same commands):
 
 ```sh
 tag=vX.Y.Z
-for image in ghcr.io/mutex-solutions/proxcloud-admin ghcr.io/mutex-solutions/proxcloud-api ghcr.io/mutex-solutions/proxcloud-sandbox-import ghcr.io/mutex-solutions/proxcloud-sandbox-proxy ghcr.io/mutex-solutions/proxcloud-sandbox-runtime ghcr.io/mutex-solutions/proxcloud-web; do
+for image in ghcr.io/mutex-solutions/proxcloud-admin ghcr.io/mutex-solutions/proxcloud-api ghcr.io/mutex-solutions/proxcloud-function-fetch ghcr.io/mutex-solutions/proxcloud-sandbox-import ghcr.io/mutex-solutions/proxcloud-sandbox-proxy ghcr.io/mutex-solutions/proxcloud-sandbox-runtime ghcr.io/mutex-solutions/proxcloud-web; do
   digest=$(docker buildx imagetools inspect "$image:$tag" | awk '/^Digest:/ {print $2}')
   gh attestation verify "oci://$image@$digest" \
     --repo mutex-solutions/proxcloud \

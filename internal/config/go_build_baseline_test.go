@@ -51,6 +51,7 @@ func TestSupportedGoBuildBaseline(t *testing.T) {
 		{"deploy/Dockerfile", map[string]string{"build": image}},
 		{"deploy/sandbox-proxy.Dockerfile", map[string]string{"build": image}},
 		{"deploy/sandbox-import.Dockerfile", map[string]string{"build": image}},
+		{"deploy/function-fetch.Dockerfile", map[string]string{"build": image}},
 		{"deploy/sandbox-runtime.Dockerfile", map[string]string{"envd": image, "init": image}},
 		{"deploy/templates/mcp-gateway/Dockerfile", map[string]string{"gateway": "docker.io/library/" + image}},
 	}

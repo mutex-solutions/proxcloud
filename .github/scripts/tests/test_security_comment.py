@@ -59,14 +59,15 @@ class CommentTests(unittest.TestCase):
         self.assertIn("| api | 0 | 0", body)  # a report that exists is shown, whatever the list says
         self.assertIn("| filesystem | N/A | N/A | N/A | ⚠️ Missing / incomplete |", body)  # not listed: still missing
         self.assertIn("| base/go-builder | N/A | N/A | N/A | ⚠️ Missing", body)
-        self.assertIn("Coverage: 1/32 targets · 12 not scanned in this run", body)
+        self.assertIn("Coverage: 1/33 targets · 12 not scanned in this run", body)
         self.assertNotIn("not scanned in this run", self.render())
 
     def test_all_outputs_and_nested_template_paths(self):
         for name in (*R.PRODUCTS, *("template/" + n for n in R.TEMPLATES), *("base/" + n for n in R.BASES)):
             self.fixture(name)
         body = self.render()
-        self.assertIn("Coverage: 32/32", body)
+        self.assertIn("Coverage: 33/33", body)
+        self.assertIn("| function-fetch | 0 | 0", body)
         self.assertIn("| template/gemini | 0 | 0", body)
         self.assertIn("| base/external-python | 0 | 0", body)
         self.assertNotIn("all-clear for the whole supply chain.\n0", body)

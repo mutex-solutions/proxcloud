@@ -126,6 +126,18 @@ class BomVerifyTest(unittest.TestCase):
         self.assertEqual(failures, 3, lines)
         self.assertEqual(sum("the registry serves" in line for line in lines), 3)
 
+    def test_optional_function_fetch_pin_is_checked_against_the_manifest(self):
+        ref = "ghcr.io/mutex-solutions/proxcloud-function-fetch:dev-0123456"
+        text = BOM.replace("0.8.0-dev", "0.8.0").replace("images:\n", f'images:\n  functionFetch: "{ref}@{A}"\n')
+        for served, failures in ((A, 0), (B, 1), (None, 1)):
+            with self.subTest(served=served):
+                registry = Registry()
+                if served is not None:
+                    registry.manifests[ref] = served
+                count, lines = run(text, registry, release=True)
+                self.assertEqual(count, failures, lines)
+                self.assertTrue(any(ref in line for line in lines))
+
     def test_fails_closed(self):
         ref, index = "reg.test/kube-vip/kube-vip:v0.8.9", "https://charts.test/repo/index.yaml"
         cases = {

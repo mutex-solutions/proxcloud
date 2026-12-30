@@ -1,6 +1,6 @@
 name: docker
 
-# Publishes the ProxCloud images (api, web, admin, sandbox-proxy, sandbox-runtime, sandbox-import) to GitHub Container Registry (ghcr.io):
+# Publishes the ProxCloud images (api, web, admin, sandbox-proxy, sandbox-runtime, sandbox-import, function-fetch) to GitHub Container Registry (ghcr.io):
 #   push to main or to a release line (release/vX.Y)
 #                  -> tag `dev-<short-sha>` (only when image sources changed; a
 #                     docs/README/CHANGELOG/chart-only push is skipped; the first push of a new branch builds)
@@ -122,7 +122,7 @@ jobs:
             echo "build=true" >> "$GITHUB_OUTPUT"   # new branch / force-push / unknown base → build to be safe
             exit 0
           fi
-          if git diff --name-only "$base" "$GITHUB_SHA" | grep -qE '^(cmd/|internal/|pkg/|web/|deploy/seed/|deploy/platform/|deploy/embed\.go$|deploy/(mgmt|dbaas)-cluster/argocd-health\.yaml$|deploy/templates/images\.yaml$|images/(embed\.go|k8s-node-cleanup\.sh|packer/scripts/(nvidia|nvidia-server|cleanup)\.sh)$|deploy/Dockerfile$|deploy/sandbox-(proxy|runtime|import)\.Dockerfile(\.dockerignore)?$|go\.mod$|go\.sum$|\.github/workflows/docker\.yml$)'; then
+          if git diff --name-only "$base" "$GITHUB_SHA" | grep -qE '^(cmd/|internal/|pkg/|web/|deploy/seed/|deploy/platform/|deploy/embed\.go$|deploy/(mgmt|dbaas)-cluster/argocd-health\.yaml$|deploy/templates/images\.yaml$|images/(embed\.go|k8s-node-cleanup\.sh|packer/scripts/(nvidia|nvidia-server|cleanup)\.sh)$|deploy/Dockerfile$|deploy/(sandbox-(proxy|runtime|import)|function-fetch)\.Dockerfile(\.dockerignore)?$|go\.mod$|go\.sum$|\.github/workflows/docker\.yml$)'; then
             echo "build=true" >> "$GITHUB_OUTPUT"
           else
             echo "build=false" >> "$GITHUB_OUTPUT"
@@ -215,6 +215,7 @@ jobs:
           - {image: proxcloud-sandbox-proxy, dockerfile: deploy/sandbox-proxy.Dockerfile, context: ., build-args: ""}
           - {image: proxcloud-sandbox-runtime, dockerfile: deploy/sandbox-runtime.Dockerfile, context: ., build-args: ""}
           - {image: proxcloud-sandbox-import, dockerfile: deploy/sandbox-import.Dockerfile, context: ., build-args: ""}
+          - {image: proxcloud-function-fetch, dockerfile: deploy/function-fetch.Dockerfile, context: ., build-args: ""}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -490,7 +491,7 @@ jobs:
         id: digests
         env:
           # The images of `build`, written out for the same reason as there (test_ci_gates.py keeps the two equal).
-          IMAGES: proxcloud-api proxcloud-web proxcloud-admin proxcloud-sandbox-proxy proxcloud-sandbox-runtime proxcloud-sandbox-import
+          IMAGES: proxcloud-api proxcloud-web proxcloud-admin proxcloud-sandbox-proxy proxcloud-sandbox-runtime proxcloud-sandbox-import proxcloud-function-fetch
         shell: bash
         run: |
           set -euo pipefail
