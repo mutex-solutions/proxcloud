@@ -93,6 +93,7 @@ type pveServerBuild struct {
 	UUID       string    `json:"uuid,omitempty"`
 	UUIDBuild  string    `json:"uuidBuild,omitempty"`
 	Publishing bool      `json:"publishing,omitempty"` // install rename dispatched or about to be: never build again
+	ClaimedGPU bool      `json:"claimedGpu,omitempty"` // older queued jobs keep the legacy handoff
 	Started    time.Time `json:"started,omitzero"`
 	CreatedAt  time.Time `json:"createdAt"`
 }
@@ -212,7 +213,15 @@ func (h *Handler) pveEnqueueServer(ctx context.Context, proj *Project, es *exter
 				return err
 			}
 		}
-		// The hold lasts as long as the row may be pending; the job's end releases it.
+		build := pveServerBuild{ID: key, RowID: saved.ID, JobID: jobID, ServiceID: es.ID, ProjectID: proj.ID, Plan: stored, CreatedAt: now}
+		if stored.Req.Spec.GPUCount > 0 {
+			build.ClaimedGPU = true
+			if err := h.gpuCheckpoint(tc, &build, "bind"); err != nil {
+				return err
+			}
+		}
+		// Non-GPU holds retain their normal pending horizon. A GPU claim is
+		// no longer eligible for expiry after the atomic queue handoff.
 		if h.pveReservations != nil && plan.ReservationID != "" {
 			updated, err := h.pveReservations.col.SetByID(tc, plan.ReservationID, pgdoc.M{"expiresAt": now.Add(pve.PendingRowKeep)}, nil)
 			if err != nil {
@@ -222,8 +231,7 @@ func (h *Handler) pveEnqueueServer(ctx context.Context, proj *Project, es *exter
 				return media.ErrState
 			}
 		}
-		_, err = h.serverBuilds.InsertOne(tc, pveServerBuild{ID: key, RowID: saved.ID, JobID: jobID, ServiceID: es.ID,
-			ProjectID: proj.ID, Plan: stored, CreatedAt: now})
+		_, err = h.serverBuilds.InsertOne(tc, build)
 		return err
 	})
 	return saved, err
@@ -614,6 +622,9 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 	// A run: its clone is recorded before it is made.
 	b.BuildName, b.VMID, b.Started = pve.NewBuildName(), 0, time.Now().UTC()
 	if err := jobs.Checkpoint(ctx, j, func(tc context.Context) error {
+		if err := h.gpuCheckpoint(tc, &b, "attempt"); err != nil {
+			return err
+		}
 		_, err := h.serverBuilds.SetByID(tc, b.ID, pgdoc.M{"buildName": b.BuildName, "vmid": 0, "started": b.Started}, nil)
 		return err
 	}); err != nil {
@@ -637,6 +648,9 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 	plan.Req.Cloned = func(ctx context.Context, vmid int, uuid string) error {
 		b.VMID, b.UUID, b.UUIDBuild = vmid, uuid, b.BuildName
 		return jobs.Checkpoint(ctx, j, func(tc context.Context) error {
+			if err := h.gpuCheckpoint(tc, &b, "identity"); err != nil {
+				return err
+			}
 			updated, err := h.serverBuilds.SetByID(tc, b.ID, pgdoc.M{"vmid": vmid, "uuid": uuid, "uuidBuild": b.BuildName}, nil)
 			if plan.Req.Install != nil && err == nil && !updated {
 				return media.ErrState
@@ -763,15 +777,25 @@ func (h *Handler) finishServerJob(ctx context.Context, jobs *durablejobs.Store, 
 		h.forgetStaleEgress(ctx, es.ID, cr.ExternalID, b.Started)
 	}
 	if err := jobs.Checkpoint(ctx, j, func(tc context.Context) error {
+		published := false
 		if row != nil {
 			err := h.cloud.ChangeExternalID(tc, row, cr.ExternalID)
 			if err == nil {
 				if _, err = h.cloud.Insert(tc, cr); err == nil {
+					published = true
 					err = h.cloud.StampCreatedAtIfNull(tc, cr.ServiceID, cr.ExternalID, time.Now().UTC())
 				}
 			}
 			if err != nil && !errors.Is(err, cloud.ErrRowGone) {
 				return err
+			}
+		}
+		if b.ClaimedGPU {
+			if err := h.gpuCheckpoint(tc, b, "verify"); err != nil {
+				return err
+			}
+			if !published || !confirmedGPU(b, cr) {
+				return errGPUClaim
 			}
 		}
 		return h.endServerBuild(tc, b)
@@ -812,6 +836,16 @@ func (h *Handler) failServerJob(ctx context.Context, jobs *durablejobs.Store, j 
 		}
 		if b == nil {
 			return nil
+		}
+		if b.ClaimedGPU {
+			if err := h.gpuCheckpoint(tc, b, "verify"); err != nil {
+				return err
+			}
+			// A remote attempt may still own the physical mappings. Preserve
+			// that generation until an operator reconciles the outcome.
+			if b.BuildName != "" {
+				b.Plan.ReservationID = ""
+			}
 		}
 		if m := b.Plan.Req.Install; m != nil {
 			if !b.Publishing && b.VMID == 0 {

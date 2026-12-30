@@ -372,17 +372,27 @@ func (h *Handler) kubernetesGPUs(ctx context.Context, ps *pve.Service, es *exter
 // gpuQuotaLock makes one step of a check of the project's GPU quota and the record that the next check counts. The place lock is
 // one per Proxmox, and GPUs are counted over all of a project's locations. Whoever takes both takes the place lock first.
 func (h *Handler) gpuQuotaLock(ctx context.Context, projectID string) (func(), *httpx.HTTPError) {
+	_, release, err := h.gpuQuotaWork(ctx, projectID)
+	return release, err
+}
+
+// PVE and Kamaji share this project-wide lock (including multi-model batches).
+// Use its work context for the admission write, not just for the usage read.
+func (h *Handler) gpuQuotaWork(ctx context.Context, projectID string) (context.Context, func(), *httpx.HTTPError) {
 	if h.sdnLock == nil {
-		return func() {}, nil
+		if h.pveReservations != nil {
+			return ctx, nil, errQuotaUsageUnavailable()
+		}
+		return ctx, func() {}, nil
 	}
-	release, ok, err := h.sdnLock.Hold(ctx, "gpu-quota:"+projectID, placeLockLease, placeLockWait)
+	work, release, ok, err := h.sdnLock.HoldWork(ctx, "gpu-quota:"+projectID, placeLockLease, placeLockWait)
 	if err != nil {
-		return nil, errQuotaUsageUnavailable().WithCause(err)
+		return ctx, nil, errQuotaUsageUnavailable().WithCause(err)
 	}
 	if !ok {
-		return nil, gpuConflict("Another request for GPUs in this project is being checked. Try again in a moment.")
+		return ctx, nil, gpuConflict("Another request for GPUs in this project is being checked. Try again in a moment.")
 	}
-	return release, nil
+	return work, release, nil
 }
 
 // gpusUsed is how many GPUs of each model the project has or was promised, in every location: its servers and the nodes of its
@@ -397,7 +407,8 @@ func (h *Handler) gpusUsed(ctx context.Context, projectID, self string) (used, o
 	ctx = context.WithValue(ctx, kamajiReadsKey{}, nil)
 	used = map[string]int{}
 	back := map[string]map[string]int{} // provider and server → what a restore or a rollback gives it
-	if h.pveReservations != nil {       // before the rows, as in pveHeldAndRows
+	var claims []PVEReservation
+	if h.pveReservations != nil { // before the rows, as in pveHeldAndRows
 		now := time.Now().UTC()
 		held, err := h.pveReservations.active(ctx, pgdoc.M{"projectId": projectID}, now)
 		if err != nil {
@@ -405,7 +416,7 @@ func (h *Handler) gpusUsed(ctx context.Context, projectID, self string) (used, o
 		}
 		for _, r := range held {
 			if r.GPUCount > 0 {
-				used[r.GPUModel] += r.GPUCount
+				claims = append(claims, r)
 			}
 			server := gpuHoldID(r.ServiceID, strconv.Itoa(r.VMID), "")
 			if r.VMID == 0 || server == self || now.Sub(r.CreatedAt) >= pve.RestoreGrace() {
@@ -429,6 +440,13 @@ func (h *Handler) gpusUsed(ctx context.Context, projectID, self string) (used, o
 	have, complete := cloud.GPUUsageFromResources(rows)
 	if !complete {
 		return nil, nil, cloud.ErrGPUUsageIncomplete
+	}
+	missing, err := missingVMGPUs(claims, rows)
+	if err != nil {
+		return nil, nil, err
+	}
+	for model, n := range missing {
+		used[model] += n
 	}
 	for _, r := range rows {
 		if n := back[gpuHoldID(r.ServiceID, r.ExternalID, "")]; n != nil && r.Type == cloud.TypeServer {
@@ -583,7 +601,7 @@ func (h *Handler) kamajiHoldGPUs(ctx context.Context, proj *Project, compute *ex
 		}
 	}
 	_, waiting := kamajiEditGPUs(edited[0], groups)
-	unlock, herr := h.gpuQuotaLock(ctx, proj.ID)
+	ctx, unlock, herr := h.gpuQuotaWork(ctx, proj.ID)
 	if herr != nil {
 		return release, herr
 	}
@@ -609,14 +627,23 @@ func (h *Handler) kamajiHoldGPUs(ctx context.Context, proj *Project, compute *ex
 			h.pveReservations.release(ctx, id)
 		}
 	}
-	for model, n := range want {
-		id := pgdoc.NewID()
-		if _, err := h.pveReservations.col.InsertOne(ctx, PVEReservation{ID: id, ServiceID: compute.ID, ProjectID: proj.ID,
-			GPUModel: model, GPUCount: n - have[model], CreatedAt: now, ExpiresAt: now.Add(pveReservationTTL())}); err != nil {
-			slog.Error("gpu quota: hold the GPUs of a node group", "project", proj.ID, "cluster", clusterID, "err", err)
-			return release, errQuotaUsageUnavailable()
+	if err := h.pveReservations.col.Ensure(ctx); err != nil {
+		return release, errQuotaUsageUnavailable().WithCause(err)
+	}
+	err = h.pveReservations.col.DB().WithTx(ctx, func(tc context.Context) error {
+		for model, n := range want {
+			id := pgdoc.NewID()
+			if _, err := h.pveReservations.col.InsertOne(tc, PVEReservation{ID: id, ServiceID: compute.ID, ProjectID: proj.ID,
+				GPUModel: model, GPUCount: n - have[model], CreatedAt: now, ExpiresAt: now.Add(pveReservationTTL())}); err != nil {
+				slog.Error("gpu quota: hold the GPUs of a node group", "project", proj.ID, "cluster", clusterID, "err", err)
+				return err
+			}
+			ids = append(ids, id)
 		}
-		ids = append(ids, id)
+		return nil
+	})
+	if err != nil {
+		return release, errQuotaUsageUnavailable().WithCause(err)
 	}
 	return release, nil
 }
