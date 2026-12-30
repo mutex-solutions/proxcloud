@@ -69,6 +69,16 @@ while streaming. Failure after dispatch is uncertain, never a retry signal.
 stale or the journal cannot be trusted. It does not re-enable access. No
 controller issues this proof or opens a restore route yet.
 
+`vault_journal.go` records a numbered, conditional S3 PUT in a separate
+`fence/` prefix and settles a lost response by exact readback. The caller
+must serialize updates and commit the returned journal head outside the
+bucket. `WalkFence` checks links from genesis, sequence, ownership and the
+protected head before accepting a history. Forget receipts compare project,
+path digest, item ID and creation time, not a reused name. A digest does not
+hide guessable labels. `vault_export.go` streams only the journal, sealed
+snapshot and manifest, and returns size and SHA-256 only for a complete
+bundle. This is neither immutable storage nor proof of an off-site copy.
+
 ## GitHub App and build state
 
 `internal/githubapp` speaks to GitHub.com only. `Check` tests an App key and

@@ -27,13 +27,11 @@ type VaultRestoreProof struct {
 	MaxBytes                                                        int64
 }
 
-func (b *VaultBackup) restoreMatches(m VaultSnapshot, p VaultRestoreProof) bool {
+func (b *VaultBackup) manifestMatches(m VaultSnapshot, maxBytes int64) bool {
 	if b == nil || b.reader == nil || !vaultInstallationID.MatchString(b.id) || !vaultSealID.MatchString(b.sealID) ||
-		!p.RecoveryKitChecked || !p.SourceFenced || !p.TargetIsolated || !p.ChangesFrozen ||
-		!vaultClusterID.MatchString(p.OldVolumeUID) || !vaultClusterID.MatchString(p.TargetVolumeUID) || p.OldVolumeUID == p.TargetVolumeUID ||
-		m.InstallationID != b.id || m.SealID != b.sealID || p.SealID != m.SealID || !vaultClusterID.MatchString(m.ClusterID) || m.ClusterID != p.ClusterID ||
-		p.ServerVersion != "2.7.4" || m.ServerVersion != p.ServerVersion || m.Voter != "bao-"+b.id+"-0" || m.TakenAt.IsZero() ||
-		m.Version == "" || m.Version == "null" || len(m.Version) > 1024 || !sha256Hex.MatchString(m.SHA256) || m.Size < 1 || m.Size > p.MaxBytes || p.MaxBytes > vaultMaxSnapshot {
+		m.InstallationID != b.id || m.SealID != b.sealID || !vaultClusterID.MatchString(m.ClusterID) ||
+		m.ServerVersion != "2.7.4" || m.Voter != "bao-"+b.id+"-0" || m.TakenAt.IsZero() ||
+		m.Version == "" || m.Version == "null" || len(m.Version) > 1024 || !sha256Hex.MatchString(m.SHA256) || m.Size < 1 || m.Size > maxBytes || maxBytes > vaultMaxSnapshot {
 		return false
 	}
 	prefix := "snapshots/" + m.ClusterID + "/" + b.sealID + "/" + m.TakenAt.UTC().Format("20060102T150405Z") + "-"
@@ -84,7 +82,10 @@ type snapshotRestorer interface {
 // file and is hashed again. The normal restore checks the seal in OpenBao.
 // Success does not mark the target ready or remove the source fence.
 func (b *VaultBackup) RestoreIsolated(ctx context.Context, m VaultSnapshot, p VaultRestoreProof, target snapshotRestorer, restoreToken string) error {
-	if target == nil || restoreToken == "" || !b.restoreMatches(m, p) {
+	if target == nil || restoreToken == "" || !b.manifestMatches(m, p.MaxBytes) ||
+		!p.RecoveryKitChecked || !p.SourceFenced || !p.TargetIsolated || !p.ChangesFrozen ||
+		!vaultClusterID.MatchString(p.OldVolumeUID) || !vaultClusterID.MatchString(p.TargetVolumeUID) || p.OldVolumeUID == p.TargetVolumeUID ||
+		p.SealID != m.SealID || m.ClusterID != p.ClusterID || m.ServerVersion != p.ServerVersion {
 		return ErrVaultRestore
 	}
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Minute)
