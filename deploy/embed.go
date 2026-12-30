@@ -33,3 +33,9 @@ var DbaasArgoCDHealth []byte
 //
 //go:embed templates/images.yaml
 var SandboxImages []byte
+
+// VaultNativeConfig is also rendered by the native edge chart. Compare the
+// whole running config, never infer a portal-only route from a label or flag.
+//
+//go:embed charts/proxcloud-vault/files/native.cfg
+var VaultNativeConfig string

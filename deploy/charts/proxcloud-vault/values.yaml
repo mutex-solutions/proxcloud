@@ -11,3 +11,10 @@ bootstrap: false
 privateHost: ""
 address: ""
 portalSources: []
+# Separate workload listener, never the private OpenBao client or a general
+# portal reverse proxy. All TLS material lives in pre-existing Secrets.
+native:
+  enabled: false
+  publicAddress: ""
+  portalAddress: ""
+  portalHost: ""

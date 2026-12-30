@@ -162,6 +162,27 @@ class VaultChart(unittest.TestCase):
                     "/v1/sys/namespaces/p-" + "a" * 24 + "-" + "b" * 24):
             self.assertEqual(sum(bool(re.fullmatch(pattern, uri)) for pattern in allowed.values()), 1)
 
+    def test_native_portal_only_edge(self):
+        native = {"enabled": True, "publicAddress": "192.0.2.15", "portalAddress": "192.0.2.17", "portalHost": "portal.example.invalid"}
+        docs = render(native=native)
+        name = self.name + "-native"
+        cfg = docs["ConfigMap", name]["data"]["haproxy.cfg"]
+        self.assertNotIn(("Service", name), self.docs)
+        self.assertEqual(docs["ConfigMap", self.edge], self.docs["ConfigMap", self.edge])
+        self.assertEqual(len(re.findall(r"^  server ", cfg, re.M)), 1)
+        self.assertIn("server portal 192.0.2.17:9446 ssl", cfg)
+        self.assertIn("verify required verifyhost portal.example.invalid", cfg)
+        self.assertNotIn(":8200", cfg)
+        self.assertNotIn(":9445", cfg)
+        self.assertNotIn("/ui/", cfg)
+        self.assertNotIn("%HP", cfg)
+        spec = docs["Service", name]["spec"]
+        self.assertEqual(spec["ports"], [{"name":"https", "port":443, "targetPort":"public"}])
+        self.assertFalse(spec["allocateLoadBalancerNodePorts"])
+        self.assertNotEqual(spec["selector"], self.docs["Service", self.edge]["spec"]["selector"])
+        self.assertEqual(docs["CiliumNetworkPolicy",name]["spec"]["egress"], [{"toCIDR":["192.0.2.17/32"],"toPorts":[{"ports":[{"port":"9446","protocol":"TCP"}]}]}])
+        self.assertNotEqual(helm(EXAMPLE | {"native":native,"bootstrap":True}).returncode, 0)
+
     @unittest.skipUnless(HAPROXY and hasattr(os, "memfd_create") and shutil.which("openssl"), "optional local HAProxy parser")
     def test_haproxy_syntax(self):
         # Keep a throwaway self-signed test identity in anonymous memory only.

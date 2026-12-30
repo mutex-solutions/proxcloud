@@ -1370,9 +1370,18 @@ func run() error {
 			return fmt.Errorf("platform store: %w", err)
 		}
 		adminH.SetPlatform(platformStore)
-		// No independent recovery continuity check is wired. Health and
-		// owned-disk observations alone open no access.
-		vaultJobs = platformlife.NewVaultJobs(platformStore, !cfg.Jobs.MaintenanceOff, log, nil)
+		// An absent or unverifiable independent mount keeps Vault closed;
+		// it does not prevent the portal from serving unrelated products.
+		var continuity platformlife.VaultContinuity
+		if dir, domain := os.Getenv("PROXCLOUD_VAULT_CONTINUITY_DIR"), os.Getenv("PROXCLOUD_VAULT_CONTINUITY_DOMAIN"); dir != "" || domain != "" {
+			if anchor, err := platformlife.OpenServingFileVaultContinuity(dir, domain); err == nil {
+				continuity = anchor
+				defer anchor.Close()
+			} else {
+				log.Error("Vault continuity storage unavailable; Vault remains closed")
+			}
+		}
+		vaultJobs = platformlife.NewVaultJobs(platformStore, !cfg.Jobs.MaintenanceOff, log, continuity)
 		adminH.SetVaultRegistration(vaultJobs)
 		// Project operations enter the same installation fence as recovery.
 		projectH.SetVaultRuntime(vaultJobs)
@@ -1922,7 +1931,37 @@ func run() error {
 		MaxHeaderBytes:    64 << 10,
 	}
 
-	errCh := make(chan error, 3)
+	// No native path is registered on the general API (or its MCP dispatcher).
+	// Without the project authorization implementation, do not start a listener.
+	var nativeSrv *http.Server
+	if n := cfg.VaultNative; n.Addr != "" {
+		ops, ok := any(projectH).(server.VaultNativeService)
+		if !ok || vaultJobs == nil || vaultJobs.Store == nil {
+			return errors.New("vault: native project operations unavailable")
+		}
+		identity, err := tls.LoadX509KeyPair(n.TLSCert, n.TLSKey)
+		if err != nil {
+			return errors.New("vault: native TLS identity unavailable")
+		}
+		pem, err := os.ReadFile(n.ClientCAFile)
+		roots := x509.NewCertPool()
+		if err != nil || !roots.AppendCertsFromPEM(pem) {
+			return errors.New("vault: native client CA unavailable")
+		}
+		nativeSrv, err = server.NewVaultNativeServer(n.Addr, identity, roots, vaultJobs.Store, ops)
+		if err != nil {
+			return err
+		}
+	}
+	errCh := make(chan error, 4)
+	if nativeSrv != nil {
+		go func() {
+			log.Info("listening", "server", "vault-native", "addr", nativeSrv.Addr)
+			if err := nativeSrv.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errCh <- errors.New("vault: native listener failed")
+			}
+		}()
+	}
 	go serve(appSrv, "app", log, errCh)
 	go serve(mgmtSrv, "mgmt", log, errCh)
 	// CSI gateway for tenant clusters' proxmox-csi controllers: its own TLS listener, never the public port or the mgmt
@@ -2015,6 +2054,9 @@ func run() error {
 		}()
 	}
 	shut("app", appSrv)
+	if nativeSrv != nil {
+		shut("vault-native", nativeSrv)
+	}
 	if csiSrv != nil {
 		shut("csi-gateway", csiSrv)
 	}

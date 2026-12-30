@@ -38,7 +38,7 @@ It checks active status, the version and the recorded cluster ID, not custody
 or backup readiness. The edge logs route labels, not
 URLs. The root-scoped Raft route accepts a snapshot GET and ordinary restore
 POST, never forced restore. A snapshot reader must not have restore permission.
-There is no public 443 service, native handler, UI or OIDC callback.
+This private edge never serves a public client, UI or OIDC callback.
 The server's [declarative file audit device](https://openbao.org/docs/configuration/audit/)
 writes to stdout, with retention controlled by the site's kubelet and log
 collection. Restrict namespace and log access to trusted platform operators.
@@ -52,9 +52,33 @@ Never bootstrap a replacement for a missing disk. Retain the claim, server and
 its network fence until an approved data-removal flow confirms ownership.
 Coordinate TLS renewals with an edge rollout and a controlled voter restart.
 
+## Separate workload edge (off by default)
+
+`native.enabled` on a one-voter, non-bootstrap render adds a **different**
+Deployment, Cilium policy and LoadBalancer on `native.publicAddress:443`.
+Point workload DNS for `privateHost` at that public address. The private edge
+keeps its own address and source fence. The public edge connects **only** to
+`native.portalAddress:9446`, verifying `native.portalHost`. Allow another
+128 MiB and 100m CPU on a system node. No DNS egress or private listener
+fallback is needed. The immutable `N-native-tls` Secret holds `public.pem`
+(trusted workload-facing certificate, chain and key), `edge-client.pem`
+(separate dedicated mTLS leaf and key), and `portal-ca.crt`. The edge leaf
+has one URI SAN: `spiffe://proxcloud/vault-edge/<installationID>`.
+
+The portal listener uses `PROXCLOUD_VAULT_NATIVE_ADDR` and file paths
+`PROXCLOUD_VAULT_NATIVE_TLS_CERT`, `PROXCLOUD_VAULT_NATIVE_TLS_KEY` and
+`PROXCLOUD_VAULT_NATIVE_CLIENT_CA_FILE`. Use a dedicated edge client CA,
+restrict network access to edge sources, and restart for TLS file changes.
+Do not expose this port as the general portal API. It has no UI, health,
+admin, MCP, token-renewal, or generic proxy routes. Workloads post an AppRole
+login and read KV data using the bound `X-Vault-Namespace` and original
+short-lived token. Switching the chart or listener on does not activate the
+service: verified installation receipts, project adapters and live recovery
+and grant checks are required. Missing receipts are never adopted from a GET.
+
 ## Three-voter render contract (W2, not released)
 
-Chart source **0.2.0** keeps `enabled: false`; enabling the example alone
+Chart source keeps `enabled: false`; enabling the example alone
 still selects one voter. `replicas: 3` selects a **fresh topology**, not a
 scale operation. It requires an explicit `haStage`. Kubernetes 1.31 or newer
 supports the StatefulSet start ordinals used here. No stage is automated.

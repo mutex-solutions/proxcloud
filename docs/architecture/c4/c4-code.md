@@ -111,6 +111,17 @@ role. This is a render boundary, not a live topology switch: the retained
 single-voter workload identity cannot authorize three claims. No public
 listener, BOM selection, automatic initialization or proven HA is implied.
 
+`internal/server/vault_native.go` is a separate, optional TLS 1.3 listener,
+not a route under the app, MCP, management or CSI handlers. The edge client
+certificate must have exactly one installation URI SAN and match the recorded
+SHA-256 leaf fingerprint. AppRole login and KV data reads are dispatched to
+typed project operations. The raw request never becomes an upstream URL.
+The separate edge Deployment has neither a private backend nor store or
+provisioner credentials. `Store.VaultNativeReady` compares recorded UIDs,
+rollout, exact portal-only HAProxy config and Cilium egress to live resources.
+A changed service or missing lifecycle witness fails closed. This does not
+replace the grant, session, custody, continuity or quota checks in the project.
+
 `internal/platformlife/vault.go` checks the optional BOM identity and wave,
 and maps a non-secret `RenderVault` to Argo chart values and the private client
 endpoint. `Spec.Vault` selects a component only when explicitly enabled and
@@ -220,16 +231,21 @@ do not establish space. These are conservative observations, not reservations.
 `WithVaultAccess` and `WithVaultRegistrationEvidence` require current custody,
 protected receipt and journal, pinned live cluster and audit, and re-read the
 regional lock session before returning. Registration also requires live
-headroom. The implemented optional online continuation contract uses an
-independent exact head check and compare-and-swap before policy mutation; no
-supplier is deployed. The regional disaster procedure instead calls for
+headroom. [`vault_continuity.go`](../../../internal/platformlife/vault_continuity.go)
+supplies an opt-in exact head check and compare-and-swap on a separate local
+rollback domain. It does not accept a missing scope as genesis and does not
+provide HA. See the [operator procedure](../../vault-continuity.md). The regional disaster procedure instead calls for
 isolation and separately verified surviving history, replay or owner review.
 No implemented path reopens a restored site; these builds keep access closed.
 
-The journal intent remains closed until its exact append and idempotent
-mutation finish and the head is durably committed. A later recovery head
-must extend the protected portal prefix. Restore persists a posting fence
-before the one normal isolated restore. An interruption, unknown history or
+`WithVaultGrantChange` first validates current evidence and performs inert
+preparation, then durably stages the intent, verifies the bucket append and
+advances the independent head before the portal can change authorization.
+The journal intent remains closed until the idempotent mutation finishes and
+the portal head is durably committed. The case must be independently fenced
+before normal isolated restore, whose posting state is written before its
+single POST. A later recovery head must match the independent witness and
+extend the protected portal prefix. An interruption, unknown history or
 even a successful restore leaves a terminal closed state, never automatic
 retry, grant activation or cutover. No export or restore route is exposed.
 

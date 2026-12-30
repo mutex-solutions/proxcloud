@@ -1,0 +1,61 @@
+# Vault: optional independent continuity and recovery fencing
+
+An agreeing portal database and RustFS journal do not establish current access if
+both could have rolled back. The standard recovery boundary is operator-controlled
+isolation before making any changes to the recovery sets. Reopen only after
+surviving history has been verified and reconciled, or after all affected owners
+review and reissue access. This build does not implement that final cutover.
+
+## Optional independent online anchor
+
+The API can use a separate local ext4 or XFS filesystem as a monotonic witness.
+It is off by default. This is a stronger alternative evidence source; the Vault
+design does not require an online witness to carry out the offline recovery
+procedure. Do not use a directory, container layer, a Proxmox disk in the same
+restore group, a network filesystem, the portal database, or the RustFS backup
+volume as the witness. A mount check and marker verify the requested device
+interface, not that the operator has actually separated its rollback domain.
+
+This implementation supports **one serving API process on the independently
+attached filesystem**. It does not provide HA or shared-filesystem support.
+Configure no alternative domain on other API replicas. Provide a dedicated
+mount point owned by the API service user (mode `0700`). Independently create
+`proxcloud-vault-continuity-v1` containing a 64-character random lowercase
+hex domain ID (optionally followed by a newline), and an empty
+`vault-serving.lock`. Both files are mode `0600`, owned by the API user, and
+must never be replaced. Pin the same independently recorded ID and exact mount
+path using `PROXCLOUD_VAULT_CONTINUITY_DOMAIN` and
+`PROXCLOUD_VAULT_CONTINUITY_DIR`. Do not back up or restore this mount as part of
+either rollback set. If the mount or marker is missing, **do not recreate it**.
+
+For a provably fresh, private and isolated installation, an operator can build
+`./cmd/vault-continuity` and use `-confirm-fresh-isolated-site`, supplying the
+independent `-dir`, `-domain`, `-installation`, `-cluster`, and `-seal` already
+verified from the site. The command only preprovisions a one-time scope; it does
+not initialize the Bao voter, issue credentials, create a journal, or expose a
+provider. A partially prepared row or missing record at an existing site needs
+investigation; a proposed replacement is not continuity evidence.
+
+## Starting a recovery case
+
+1. Isolate the old and target Bao workloads from customer traffic, freeze
+   portal mutations and billing, and stop Vault jobs on every replica. Retain
+   the old disks. **Do this before** restoring or modifying any rollback set.
+2. Using the independently pinned mount and identity, run the tool with the
+   same scope flags but specify `-fence-recovery-case` and a new operator-selected
+   case UUID. Do not pass `-confirm-fresh-isolated-site`. If the independent
+   write fails, keep everything isolated. The fenced head survives replacing the
+   portal database or bucket. Fencing does not cancel an operation already in
+   flight; physical traffic isolation and draining are still necessary.
+3. Trusted lifecycle code can attach that exact independent fence to the portal
+   case using `BeginVaultRecovery`. A later isolated POST is authorized only
+   for that same case, verified source receipt and distinct target volume; no
+   force restore or automatic retry. The recovery comparison requires the actual
+   independent high-water mark and a matching journal prefix, not merely a
+   claimed untouched copy. A disagreement or unknown lineage requires owner
+   review. An uncertain POST remains closed.
+4. Even a verified restore leaves a closed case with the required next step.
+   Do not clear the record or edit the independent anchor. A controller for
+   generation rotation, old-login invalidation, grant/owner reconciliation,
+   verification of audit and a new backup, and authorized cutover is still
+   required. No public restore or reopen route ships in this slice.
