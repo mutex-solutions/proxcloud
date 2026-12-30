@@ -110,7 +110,7 @@ func projectTokenRoute(r *http.Request, match *chi.Context) (string, string) {
 		"GET /registry", "GET /registry/repositories", "GET /registry/tags", "GET /registry/mirrors",
 		"GET /registry/lifecycle", "POST /registry/lifecycle/preview", "GET /registry/lifecycle/runs", "GET /registry/lifecycle/runs/{run}",
 		"GET /registry/image-report",
-		"GET /cloud/{resourceId}", "GET /cloud/{resourceId}/records", "GET /media",
+		"GET /cloud/{resourceId}", "GET /cloud/{resourceId}/records", "GET /media", "GET /media/capabilities",
 		"POST /resource", "POST /cloud/action":
 		return id, rbac.ProjectCloudResourceRead
 	case "POST /cloud", "DELETE /cloud/{resourceId}", "POST /cloud/{resourceId}/action", "POST /cloud/{resourceId}/upload-bucket-file", "POST /cloud/{resourceId}/upload-server-disk/{slot}",

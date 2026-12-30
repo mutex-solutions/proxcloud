@@ -8,7 +8,43 @@ import (
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
+
+func TestMediaLimitsFollowProviderOfferWithoutLeakingStorage(t *testing.T) {
+	h := &Handler{mediaDir: "/private/staging"}
+	m := map[string]any{"storage": "private-iso", "stagingGiB": 30}
+	es := &externalservice.ExternalService{ID: "pve-1", Config: map[string]any{"provider": "proxmox", "media": m}}
+	if got := h.mediaLimits(es, 7); got != (mediaLimits{ServiceID: "pve-1", MaxGiB: 8, MaxPerProject: 10, URLMaxHours: 6, ProjectCount: 7}) {
+		t.Fatalf("unexpected defaults: %+v", got)
+	}
+	m["offered"], m["maxGiB"], m["maxPerProject"], m["urlMaxHours"] = true, 12, 4, 24
+	got := h.mediaLimits(es, 4)
+	if !got.ImportEnabled || got.MaxGiB != 12 || got.MaxPerProject != 4 || got.URLMaxHours != 24 || got.ProjectCount != 4 {
+		t.Fatalf("wrong offer or limits: %+v", got)
+	}
+	b, err := json.Marshal(got)
+	if err != nil || strings.Contains(string(b), "private") || strings.Contains(string(b), "staging") {
+		t.Fatalf("invalid public response: %s (%v)", b, err)
+	}
+	for field, bad := range map[string]any{"url": false, "stagingGiB": 0, "maxGiB": 1<<20 + 1, "urlMaxHours": 169, "storage": "local"} {
+		prior := m[field]
+		m[field] = bad
+		if h.mediaLimits(es, 0).ImportEnabled {
+			t.Errorf("accepted invalid %s", field)
+		}
+		m[field] = prior
+	}
+	es.Status = externalservice.StatusDisabled
+	if h.mediaLimits(es, 1).ImportEnabled {
+		t.Fatal("disabled provider")
+	}
+	es.Status = ""
+	h.mediaDir = ""
+	if h.mediaLimits(es, 1).ImportEnabled {
+		t.Fatal("missing staging directory")
+	}
+}
 
 func TestMediaCreateRequiresLicenceAndIgnoresNoUnknownFields(t *testing.T) {
 	for _, body := range []string{

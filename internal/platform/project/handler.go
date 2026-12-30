@@ -542,6 +542,7 @@ func (h *Handler) Routes(r chi.Router) {
 	// cloud writes (project:cloud_resource:manage gated; INTERNAL network only).
 	r.Post("/project/{id}/cloud", h.cloudCreate)
 	r.Get("/project/{id}/media", h.listMedia)
+	r.Get("/project/{id}/media/capabilities", h.mediaCapabilities)
 	r.Post("/project/{id}/media", h.createMedia)
 	r.Delete("/project/{id}/media/{mediaId}", h.deleteMedia)
 	// New DNS zones need project/provider/domain-scoped proof BEFORE creation.

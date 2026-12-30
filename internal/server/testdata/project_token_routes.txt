@@ -487,6 +487,7 @@
 /api/v1/project/{id}/init POST
 /api/v1/project/{id}/instance-metadata-options GET
 /api/v1/project/{id}/media GET:read POST:manage
+/api/v1/project/{id}/media/capabilities GET:read
 /api/v1/project/{id}/media/{mediaId} DELETE:manage
 /api/v1/project/{id}/members DELETE GET POST
 /api/v1/project/{id}/members/{sub}/role PUT

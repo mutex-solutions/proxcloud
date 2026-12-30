@@ -76,6 +76,14 @@ func (r *Repo) List(ctx context.Context, filter pgdoc.M) ([]Row, error) {
 	return rows, err
 }
 
+// ProjectCount mirrors admission across all providers and all states. Catalog rows have no project.
+func (r *Repo) ProjectCount(ctx context.Context, projectID string) (int64, error) {
+	if projectID == "" {
+		return 0, ErrState
+	}
+	return r.col.Count(ctx, pgdoc.M{"projectId": projectID})
+}
+
 func (r *Repo) UploadHold(ctx context.Context, serviceID string) error {
 	rows, err := r.List(ctx, pgdoc.M{"serviceId": serviceID, "state": Checking})
 	if err != nil {

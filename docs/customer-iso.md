@@ -15,6 +15,7 @@ Select a provider attached to the project using `x-service-id` or `?serviceId=` 
 | Method and path | Result |
 |---|---|
 | `GET /api/v1/project/{id}/media` | `200` with `data` listing the project's rows, including failed and checking rows. Ready catalog entries, if present, are included only when the offer is open; catalog claims and licence records are not returned. |
+| `GET /api/v1/project/{id}/media/capabilities` | `200` with `serviceId`, `importEnabled`, `canManage`, `maxGiB`, `maxPerProject`, `urlMaxHours` and `projectCount` in `data`. The count includes all project-owned rows across providers, not catalog entries. `canManage` reflects current management permission separately from the provider offer. Neither promises capacity nor replaces live node qualification. |
 | `POST /api/v1/project/{id}/media` | JSON: `{"name":"Installer","url":"https://example.org/installer.iso","acceptedLicence":true}`. Optional `sha256` is the hex digest of the uncompressed file. Waits for staging and the copy: `201` ready, `202` checking, or `422` failed when the copy finished with no file. Each of these responses has the row in `data`. Validation errors use the usual error envelope. |
 | `DELETE /api/v1/project/{id}/media/{mediaId}` | `204`, no body. Only the project's own rows are removable. `409` if claimed, still staging, referenced in visible VM configs or not verifiably settled. Closing the offer does not close cleanup. |
 

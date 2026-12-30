@@ -5461,6 +5461,28 @@
     }
    }
   },
+  "/api/v1/project/{id}/media/capabilities": {
+   "get": {
+    "operationId": "getProjectMediaCapabilities", "tags": ["project"], "summary": "Read provider ISO import limits and project-wide file count",
+    "parameters": [
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "header", "name": "x-service-id", "schema": {"type": "string"}},
+     {"in": "query", "name": "serviceId", "schema": {"type": "string", "minLength": 1}}
+    ],
+    "responses": {
+     "200": {"description": "Configured offer; does not reserve space or prove live node readiness.", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {
+      "type": "object", "required": ["serviceId", "importEnabled", "canManage", "maxGiB", "maxPerProject", "urlMaxHours", "projectCount"],
+      "properties": {
+       "serviceId": {"type": "string"}, "importEnabled": {"type": "boolean"},
+       "canManage": {"type": "boolean", "description": "Current cloud resource management permission, independent of the import offer."},
+       "maxGiB": {"type": "integer", "minimum": 1}, "maxPerProject": {"type": "integer", "minimum": 1},
+       "urlMaxHours": {"type": "integer", "minimum": 1}, "projectCount": {"type": "integer", "minimum": 0}
+      }
+     }}}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
   "/api/v1/project/{id}/media/{mediaId}": {
    "delete": {
     "operationId": "deleteProjectMedia", "tags": ["project"], "summary": "Remove an unclaimed project ISO after verifying storage state",

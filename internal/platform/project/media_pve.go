@@ -76,6 +76,52 @@ func mediaConflict(msg string) *httpx.HTTPError {
 	return httpx.NewError(http.StatusConflict, http.StatusConflict, msg)
 }
 
+type mediaLimits struct {
+	ServiceID     string `json:"serviceId"`
+	ImportEnabled bool   `json:"importEnabled"`
+	CanManage     bool   `json:"canManage"`
+	MaxGiB        int    `json:"maxGiB"`
+	MaxPerProject int    `json:"maxPerProject"`
+	URLMaxHours   int    `json:"urlMaxHours"`
+	ProjectCount  int64  `json:"projectCount"`
+}
+
+// This projects only the configured offer. Live node qualification, capacity,
+// permissions and the locked reservation are still checked on each import.
+func (h *Handler) mediaLimits(es *externalservice.ExternalService, count int64) mediaLimits {
+	m := es.PVEMediaSettings()
+	enabled := h.mediaDir != "" && !es.IsDisabled() && es.Offered(externalservice.OfferServerMedia) && m.URL &&
+		m.StagingGiB > 0 && m.StagingGiB <= 1<<20 && m.MaxGiB <= 1<<20 && m.URLMaxHours <= 24*7
+	return mediaLimits{ServiceID: es.ID, ImportEnabled: enabled, MaxGiB: m.MaxGiB,
+		MaxPerProject: m.MaxPerProject, URLMaxHours: m.URLMaxHours, ProjectCount: count}
+}
+
+func (h *Handler) mediaCapabilities(w http.ResponseWriter, r *http.Request) {
+	u, proj, ok := h.resolveForMember(w, r)
+	if !ok {
+		return
+	}
+	es, err := h.mediaProvider(r, proj)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	manage, err := h.policy.HasProjectPermission(r.Context(), u.Sub, proj, rbac.ProjectCloudResourceManage)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	count, err := h.mediaRepo.ProjectCount(r.Context(), proj.ID)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	limits := h.mediaLimits(es, count)
+	limits.CanManage = manage
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.OK(w, limits)
+}
+
 func (h *Handler) listMedia(w http.ResponseWriter, r *http.Request) {
 	_, proj, ok := h.resolveForMember(w, r)
 	if !ok {
@@ -156,11 +202,11 @@ func (h *Handler) reserveMedia(ctx context.Context, p *Project, es *externalserv
 			return herr
 		}
 		settings := es.PVEMediaSettings()
-		quotaRows, err := h.mediaRepo.List(ctx, pgdoc.M{"projectId": p.ID})
+		count, err := h.mediaRepo.ProjectCount(ctx, p.ID)
 		if err != nil {
 			return err
 		}
-		if len(quotaRows) >= settings.MaxPerProject {
+		if count >= int64(settings.MaxPerProject) {
 			return mediaConflict("This project has reached its limit of customer ISO files")
 		}
 		staged, err := h.mediaRepo.List(ctx, pgdoc.M{"stagingBytes": pgdoc.M{"$gt": 0}})
@@ -223,8 +269,7 @@ func (h *Handler) createMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m := es.PVEMediaSettings()
-	if h.mediaDir == "" || es.IsDisabled() || !es.Offered(externalservice.OfferServerMedia) || !m.URL ||
-		m.StagingGiB <= 0 || m.StagingGiB > 1<<20 || m.MaxGiB > 1<<20 || m.URLMaxHours > 24*7 {
+	if !h.mediaLimits(es, 0).ImportEnabled {
 		h.fail(w, mediaUnavailable())
 		return
 	}
