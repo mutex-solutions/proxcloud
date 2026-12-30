@@ -282,6 +282,36 @@ func TestSandboxImportPin(t *testing.T) {
 	}
 }
 
+func TestFunctionFetchPin(t *testing.T) {
+	const pkg = ownRepo + "proxcloud-function-fetch"
+	digest := "@sha256:" + strings.Repeat("b", 64)
+	for ref, valid := range map[string]bool{
+		"":                              true, // old BOM, no helper available
+		pkg + ":dev-1234abc" + digest:   true,
+		pkg + ":v1.2.3" + digest:        true,
+		pkg + ":v1.2.3-rc.1" + digest:   true,
+		pkg + digest:                    false,
+		pkg + ":latest" + digest:        false,
+		pkg + ":dev-arbitrary" + digest: false,
+		pkg + ":v1.2.3":                 false,
+		pkg + ":v1.2.3@pending":         false,
+		pkg + ":v1.2.3" + strings.TrimSuffix(digest, "b"):        false,
+		pkg + ":v1.2.3" + strings.ToUpper(digest):                false,
+		ownRepo + "proxcloud-sandbox-import:v1.2.3" + digest:     false,
+		"ghcr.io/other/proxcloud-function-fetch:v1.2.3" + digest: false,
+	} {
+		pin, err := Parse([]byte("images:\n  functionFetch: \"" + ref + "\"\n"))
+		if err != nil || pin.Images.FunctionFetch != ref {
+			t.Fatalf("parse functionFetch %q: %v", ref, err)
+		}
+		b := embedded(t)
+		b.Images.FunctionFetch = pin.Images.FunctionFetch
+		if err := b.Validate(); (err == nil) != valid || (err != nil && !strings.Contains(err.Error(), "images.functionFetch")) {
+			t.Errorf("functionFetch %q: %v", ref, err)
+		}
+	}
+}
+
 func TestValidate(t *testing.T) {
 	const sha = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	cases := []struct {

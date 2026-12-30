@@ -90,10 +90,7 @@ func (in *Installation) sandboxImportProblem(b *BOM) string {
 	if !versionAtLeast(c.Chart.Version, "0.3.0") {
 		return actions + " require sandbox chart 0.3.0 or newer."
 	}
-	ref := b.Images.SandboxImport
-	image, digest, _ := strings.Cut(ref, "@")
-	tag, ok := strings.CutPrefix(image, ownRepo+"proxcloud-sandbox-import:")
-	if !ok || !sandboxImportTag.MatchString(tag) || !sha256Digest.MatchString(digest) {
+	if !validWorkerImage(b.Images.SandboxImport, "proxcloud-sandbox-import") {
 		return "The installed BOM does not pin a published sandbox import worker by digest."
 	}
 	a, err := netip.ParseAddr(in.Spec.Registry.Address)

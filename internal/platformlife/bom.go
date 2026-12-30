@@ -77,6 +77,8 @@ type Images struct {
 	Rustfs string `yaml:"rustfs,omitempty" json:"rustfs,omitempty"`
 	// SandboxImport is absent until a published worker is pinned.
 	SandboxImport string `yaml:"sandboxImport,omitempty" json:"sandboxImport,omitempty"`
+	// FunctionFetch is absent until a published source-staging helper is pinned. No implicit fallback.
+	FunctionFetch string `yaml:"functionFetch,omitempty" json:"functionFetch,omitempty"`
 }
 
 // CAPI is the Cluster API providers of each cluster.
@@ -245,8 +247,14 @@ var (
 	label        = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 	workloadGrps = []string{"", "all", "system", "kamaji", "dbaas"}
 	// docker.yml publishes a commit tag before the release that can first pin it.
-	sandboxImportTag = regexp.MustCompile(`^(dev-[0-9a-f]{7}|v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?)$`)
+	workerImageTag = regexp.MustCompile(`^(dev-[0-9a-f]{7}|v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?)$`)
 )
+
+func validWorkerImage(ref, pkg string) bool {
+	name, digest, _ := strings.Cut(ref, "@")
+	tag, ok := strings.CutPrefix(name, ownRepo+pkg+":")
+	return ok && workerImageTag.MatchString(tag) && sha256Digest.MatchString(digest)
+}
 
 // ownPackage: ref (a chart repo or an image name) is a package this repository builds and publishes at its own tags.
 // The chart mirror is in our registry but holds third-party charts that exist before the BOM names them, so it is not.
@@ -355,12 +363,11 @@ func (b *BOM) Validate() error {
 	}
 	image("images.kubeVip", b.Images.KubeVip)
 	image("images.clusterctl", b.Images.Clusterctl)
-	if ref := b.Images.SandboxImport; ref != "" {
-		name, d, _ := strings.Cut(ref, "@")
-		tag, ok := strings.CutPrefix(name, ownRepo+"proxcloud-sandbox-import:")
-		if !ok || !sandboxImportTag.MatchString(tag) || !sha256Digest.MatchString(d) {
-			bad("images.sandboxImport: expected a worker commit or release tag pinned by digest")
-		}
+	if ref := b.Images.SandboxImport; ref != "" && !validWorkerImage(ref, "proxcloud-sandbox-import") {
+		bad("images.sandboxImport: expected a worker commit or release tag pinned by digest")
+	}
+	if ref := b.Images.FunctionFetch; ref != "" && !validWorkerImage(ref, "proxcloud-function-fetch") {
+		bad("images.functionFetch: expected a function-fetch commit or release tag pinned by digest")
 	}
 	if b.Images.Rustfs != "" {
 		image("images.rustfs", b.Images.Rustfs)
