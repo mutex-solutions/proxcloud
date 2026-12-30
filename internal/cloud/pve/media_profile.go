@@ -48,7 +48,7 @@ func (s *Service) supportsMedia(n MediaNodeCheck, h MediaHardware) bool {
 func (s *Service) InstallHardware(nodes []MediaNodeCheck, bootNodes map[string]bool) []MediaHardware {
 	out := []MediaHardware{}
 	for _, profile := range []string{MediaBIOS, MediaUEFI, MediaWindows} {
-		for _, compatible := range []bool{false, true} {
+		for _, compatible := range []bool{profile == MediaWindows, profile != MediaWindows} {
 			h := MediaHardware{profile, compatible}
 			if slices.ContainsFunc(nodes, func(n MediaNodeCheck) bool { return bootNodes[n.Node] && s.supportsMedia(n, h) }) {
 				out = append(out, h)
@@ -98,7 +98,7 @@ func (m *MediaInstall) DiskDemand(root int) (int, error) {
 		return root, nil
 	}
 	extra := MediaStateGiB(m.Profile)
-	if root <= 0 || int64(root) > math.MaxInt64>>30-int64(extra) {
+	if root <= 0 || int64(root) > (math.MaxInt64>>30)-int64(extra) {
 		return 0, conflictf("The requested boot and firmware disks are too large")
 	}
 	return root + extra, nil

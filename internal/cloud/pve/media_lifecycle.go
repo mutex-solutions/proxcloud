@@ -185,7 +185,7 @@ func (s *Service) beforeMediaStart(ctx context.Context, project string, vm *Clus
 	}
 	tags := current.Str("tags")
 	if mediaStateOf(current) > 0 || MediaStateGiB(mediaHardwareOf(vm.Tags).Profile) > 0 {
-		if mediaHardwareOf(tags) != mediaHardwareOf(vm.Tags) || mediaHolder(tags) != mediaHolder(vm.Tags) {
+		if !(recovery && vm.Tags == "") && (mediaHardwareOf(tags) != mediaHardwareOf(vm.Tags) || mediaHolder(tags) != mediaHolder(vm.Tags)) {
 			return conflictf("The server firmware profile changed")
 		}
 		cfg, err := s.mediaConfig(ctx, vm)
@@ -280,10 +280,19 @@ func (s *Service) reconcileMedia(ctx context.Context, project string, vm *Cluste
 			if n.Node != vm.Node || n.Problem != "" {
 				return false
 			}
+			hardware := mediaHardwareOf(tags)
 			if MediaServerID(tags) == "" {
-				return true
-			} // rescue on an existing non-ISO machine
-			return s.supportsMedia(n, mediaHardwareOf(tags))
+				// Rescue never changes the existing VM's firmware. It cannot
+				// bypass the S4 check just because it came from a template.
+				hardware.Compatible = disk == "sata0"
+				if cfg.Str("bios") == "ovmf" {
+					hardware.Profile = MediaUEFI
+				}
+				if cfg.Str("tpmstate0") != "" {
+					hardware.Profile = MediaWindows
+				}
+			}
+			return s.supportsMedia(n, hardware)
 		}) {
 			if change.Action != "recover" {
 				return conflictf("This node is not qualified for ISO boot; eject the media first")

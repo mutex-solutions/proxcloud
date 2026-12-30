@@ -75,7 +75,7 @@ func installFake(t *testing.T, b *buildCluster, routes fakeRoutes) (*Service, *d
 	routes["GET /api2/json/storage"] = say(`{"data":[{"storage":"media","content":"iso","type":"dir","nodes":"pve1","path":"/mnt/iso"}]}`)
 	routes["GET /api2/json/nodes"] = say(`{"data":[{"node":"pve1","status":"online"}]}`)
 	routes["GET /api2/json/nodes/pve1/version"] = say(`{"data":{"version":"test","release":"only","repoid":"fake"}}`)
-	routes["GET /api2/json/nodes/pve1/storage"] = say(`{"data":[{"storage":"media","content":"iso","active":1,"enabled":1}]}`)
+	routes["GET /api2/json/nodes/pve1/storage"] = say(`{"data":[{"storage":"media","content":"iso","active":1,"enabled":1},{"storage":"disk","content":"images","active":1,"enabled":1,"total":107374182400,"avail":75161927680}]}`)
 	routes["GET /api2/json/nodes/pve1/certificates/info"] = say(fmt.Sprintf(`{"data":[{"filename":"pve-root-ca.pem","fingerprint":%q}]}`, ca))
 	routes["GET /api2/json/nodes/pve1/storage/media/content"] = say(fmt.Sprintf(`{"data":[{"volid":%q,"content":"iso","size":65536,"ctime":1000}]}`, testDisc))
 	s := b.service(t, routes)

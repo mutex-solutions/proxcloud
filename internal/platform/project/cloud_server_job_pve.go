@@ -590,7 +590,7 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 		case cr != nil:
 			cr.ServiceID = es.ID
 			return h.finishServerJob(ctx, jobs, j, &b, row, cr, es, proj)
-		case b.Plan.Req.Install != nil && b.vmUUID() != "":
+		case b.Plan.Req.Install != nil && b.VMID != 0:
 			return retry("media_build_unsettled", media.ErrState)
 		}
 		b.VMID = 0
@@ -622,6 +622,7 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 	plan := b.Plan
 	plan.Req.BuildName = b.BuildName
 	if plan.Req.Install != nil {
+		plan.Req.Install.HeadroomPct = es.PVEStorageHeadroomPct()
 		plan.Req.Publish = func(ctx context.Context) error {
 			b.Publishing = true
 			return jobs.Checkpoint(ctx, j, func(tc context.Context) error {
