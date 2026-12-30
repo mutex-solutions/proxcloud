@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +26,19 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
+func rebuildAdmissionSite(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api2/json/cluster/ha/resources":
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case "/api2/json/access/permissions":
+			_, _ = w.Write([]byte(`{"data":{"/vms/101":{"VM.PowerMgmt":0}}}`))
+		default:
+			next.ServeHTTP(w, r)
+		}
+	})
+}
+
 func TestServerRebuildAdmissionAndRecovery(t *testing.T) {
 	ctx := t.Context()
 	db, jobs := serverJobDB(ctx, t, map[string]int{"p1": 5})
@@ -33,7 +47,17 @@ func TestServerRebuildAdmissionAndRecovery(t *testing.T) {
 		9000: {name: "debian", template: true, status: "stopped"},
 	}}
 	var finished bool
+	var denyHA atomic.Bool
+	admission := rebuildAdmissionSite(fake)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api2/json/cluster/ha/resources" && denyHA.Load() {
+			http.Error(w, "cannot read HA", http.StatusForbidden)
+			return
+		}
+		if r.URL.Path == "/api2/json/nodes/pve1/tasks" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+			return
+		}
 		if r.Method == http.MethodGet && r.URL.Path == "/api2/json/nodes/pve1/qemu/101/status/current" {
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"status": "running", "name": "web", "maxdisk": int64(10) << 30}})
 			return
@@ -45,7 +69,7 @@ func TestServerRebuildAdmissionAndRecovery(t *testing.T) {
 			return
 		}
 		fake.mu.Unlock()
-		fake.ServeHTTP(w, r)
+		admission.ServeHTTP(w, r)
 	}))
 	defer srv.Close()
 	h := serverJobHandler(ctx, t, db, jobs, srv.URL)
@@ -68,8 +92,17 @@ func TestServerRebuildAdmissionAndRecovery(t *testing.T) {
 			t.Fatalf("%s: got %d %s, want %d %s", action, w.Code, w.Body.String(), code, shown)
 		}
 	}
-	act("REBUILD", map[string]any{"imageId": "debian"}, http.StatusOK, "REBUILD")
 	var b serverRebuild
+	denyHA.Store(true)
+	act("REBUILD", map[string]any{"imageId": "debian"}, http.StatusConflict, "Sys.Audit on /")
+	if found, err := h.serverRebuilds.Get(ctx, row.ID, &b); found || err != nil {
+		t.Fatalf("denied rebuild left a journal: %t %v", found, err)
+	}
+	if j, err := jobs.ClaimKinds(ctx, time.Minute, []string{durablejobs.ServerRebuild}); j != nil || err != nil {
+		t.Fatalf("denied rebuild was queued: %+v %v", j, err)
+	}
+	denyHA.Store(false)
+	act("REBUILD", map[string]any{"imageId": "debian"}, http.StatusOK, "REBUILD")
 	if found, err := h.serverRebuilds.Get(ctx, row.ID, &b); !found || err != nil {
 		t.Fatalf("missing journal: %v", err)
 	}
@@ -144,8 +177,7 @@ func TestServerRebuildAdmissionAndRecovery(t *testing.T) {
 	if err != nil || stored == nil || stored.Data["server"].(map[string]any)["fault"] == nil || stored.Type != cloud.TypeServer {
 		t.Fatalf("missing rebuild failure: %+v %v", stored, err)
 	}
-	// Settle a proven swap while full inventory is unavailable. The old row
-	// is archived and the new one is counted in the same transaction as audit.
+	// A denied HA read holds the job without consuming an attempt or reporting a terminal fault.
 	fake.mu.Lock()
 	fake.vms[101] = &buildFakeVM{name: "web", pool: "pc-p1", status: "running", tags: "proxcloud;pc-c-100", uuid: "11111111-1111-4111-8111-111111111111"}
 	fake.mu.Unlock()
@@ -153,6 +185,22 @@ func TestServerRebuildAdmissionAndRecovery(t *testing.T) {
 	if found, err := h.serverRebuilds.Get(ctx, row.ID, &b); !found || err != nil {
 		t.Fatalf("missing second journal: %v", err)
 	}
+	b.State.Step = "stop"
+	if ok, err := h.serverRebuilds.Replace(ctx, row.ID, &b); !ok || err != nil {
+		t.Fatalf("persist stop step: %v", err)
+	}
+	denyHA.Store(true)
+	if did, err := r.runRebuildOnce(ctx); !did || err != nil {
+		t.Fatalf("HA check: %t %v", did, err)
+	}
+	if j, err := jobs.Get(ctx, b.JobID); err != nil || j == nil || j.State != "pending" || j.LastError != "rebuild_ha_stop" || j.Attempts != 0 {
+		t.Fatalf("HA hold not reported: %+v %v", j, err)
+	}
+	if _, err := db.Pool.Exec(ctx, `UPDATE durable_job SET next_at=clock_timestamp() WHERE id=$1`, b.JobID); err != nil {
+		t.Fatal(err)
+	}
+	// Settle a proven swap while full inventory is unavailable. The old row
+	// is archived and the new one is counted in the same transaction as audit.
 	if _, err := h.cloud.Insert(ctx, &cloud.CloudResource{ServiceID: "svc", ProjectID: "p1", ExternalID: "local:vm-101-disk-0", Type: cloud.TypeVolume, Data: map[string]any{"volume": map[string]any{"size": 10, "vmid": 101}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +254,7 @@ func TestServerRebuildOfANewerRelease(t *testing.T) {
 	db, jobs := serverJobDB(ctx, t, map[string]int{"p1": 5})
 	fake := &buildFake{tasks: map[string]int{}, vms: map[int]*buildFakeVM{9000: {name: "debian", template: true, status: "stopped"},
 		101: {name: "web", pool: "pc-p1", status: "running", tags: "proxcloud;pc-c-100", uuid: "11111111-1111-4111-8111-111111111111"}}}
-	srv := httptest.NewServer(fake)
+	srv := httptest.NewServer(rebuildAdmissionSite(fake))
 	defer srv.Close()
 	h := serverJobHandler(ctx, t, db, jobs, srv.URL)
 	row := powerServerRow(t, ctx, h, "web")
@@ -342,6 +390,10 @@ func (f *seedSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	switch p := strings.TrimPrefix(r.URL.Path, "/api2/json"); {
+	case p == "/cluster/resources":
+		say([]map[string]any{{"vmid": 101, "type": "qemu", "pool": "pc-p1", "node": "pve1", "name": "web"}})
+	case p == "/nodes/pve1/qemu/101/status/current":
+		say(map[string]any{"status": "stopped", "name": "web"})
 	case p == "/nodes/pve1/dns":
 		say(map[string]any{"dns1": "192.0.2.53"})
 	case p == "/nodes/pve1/qemu/101/config" && r.Method == http.MethodGet:
@@ -350,6 +402,9 @@ func (f *seedSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		for k := range r.PostForm {
 			f.cfg[k] = r.PostForm.Get(k)
+		}
+		if r.PostForm.Has("ide2") && f.cfg.Str("boot") == "order=scsi0" {
+			f.cfg["boot"] = "order=scsi0;ide2"
 		}
 		lost("attach")
 		say("UPID:pve1:0:0:0:qmconfig:101:t:")
@@ -409,13 +464,15 @@ func TestRebuildSeedGenerations(t *testing.T) {
 			t.Fatal(err)
 		}
 		h := &Handler{seeds: NewSeedRepo(db, textcrypt.New("k"))}
+		b := &serverRebuild{JobID: "job-1", ProjectID: "p1", ExternalID: "101", SeedInstance: "iid-new", State: pve.RebuildState{UUID: uuid}}
 		if mode != "" {
 			seed := &ServerSeed{ServiceID: "svc", ProjectID: "p1", ServerID: "101", Node: "pve1", Mode: mode, InstanceID: "iid-old", Hostname: "web", UserData: "#cloud-config"}
 			if err := h.pveWriteSeed(ctx, ps, es, seed, "https://portal.example.com"); err != nil {
 				t.Fatal(err)
 			}
+			b.OldSeedInstance, b.OldSeedVolume = seed.InstanceID, seed.ISO
 		}
-		return h, ps, site, &serverRebuild{JobID: "job-1", ProjectID: "p1", ExternalID: "101", SeedInstance: "iid-new", OldSeedInstance: "iid-old", State: pve.RebuildState{UUID: uuid}}
+		return h, ps, site, b
 	}
 	// deadClaim is what a process leaves that is killed right after it took the provider's seed writes.
 	deadClaim := func(t *testing.T, owner string) {
@@ -466,6 +523,31 @@ func TestRebuildSeedGenerations(t *testing.T) {
 			}
 		})
 	}
+	t.Run("an unrecognized CD does not prove the original seed", func(t *testing.T) {
+		h, ps, site, b := setup(t, seedModeISO)
+		if err := h.reseedRebuild(ctx, ps, es, b, "pve1", 101, false); err != nil {
+			t.Fatal(err)
+		}
+		site.mu.Lock()
+		site.cfg["ide2"] = "iso:iso/other.iso,media=cdrom"
+		site.mu.Unlock()
+		if err := h.reseedRebuild(ctx, ps, es, b, "pve1", 101, true); !errors.Is(err, pve.ErrRebuildUnsettled) {
+			t.Fatalf("restore should wait for seed proof, got %v", err)
+		}
+		seed, err := h.seeds.ForServer(ctx, es.ID, b.ProjectID, b.ExternalID)
+		if err != nil || seed == nil || seed.InstanceID != b.SeedInstance || site.uploads != 2 {
+			t.Fatal("restore changed the seed without proving the current attachment")
+		}
+	})
+	t.Run("legacy CD uses the recorded original volume", func(t *testing.T) {
+		h, ps, site, b := setup(t, seedModeISO)
+		if _, err := db.Pool.Exec(ctx, `DELETE FROM "pveSeedArtifact"`); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.reseedRebuild(ctx, ps, es, b, "pve1", 101, true); err != nil || site.uploads != 1 {
+			t.Fatalf("restore did not recognize the original volume: %v", err)
+		}
+	})
 	t.Run("another process died in its seed write", func(t *testing.T) {
 		for _, mode := range []string{"", seedModeURL} {
 			h, ps, _, b := setup(t, mode)
@@ -517,19 +599,37 @@ func TestRebuildSeedGenerations(t *testing.T) {
 			cut, cancel := context.WithCancel(ctx)
 			site.mu.Lock()
 			site.lose, site.cut = lose, cancel
+			const disk = "local:vm-101-disk-2"
+			site.cfg["scsi0"], site.cfg["boot"], site.cfg["tags"] = disk+",size=8G", "order=scsi0", "proxcloud;img-new"
 			site.mu.Unlock()
-			if err := h.reseedRebuild(cut, ps, es, b, "pve1", 101, false); err == nil {
-				t.Fatal("the run was cut")
+			if err := h.reseedRebuild(cut, ps, es, b, "pve1", 101, false); err == nil || cut.Err() == nil {
+				t.Fatal("expected a lost reply")
 			}
 			deadClaim(t, "rebuild:job-1")
-			err := h.reseedRebuild(ctx, ps, es, b, "pve1", 101, false)
 			if lose == "attach" {
-				if err != nil {
-					t.Fatal(err)
+				// Resume through the worker's boot guard, not just the seed callback.
+				b.State = pve.RebuildState{UUID: uuid, VMID: 101, Node: "pve1", Slot: "scsi0", NewDisk: disk, Step: "seed", Pending: true,
+					MoveDisks: map[string]string{"unused0": "local:vm-101-disk-0"}}
+				req := pve.RebuildReq{ProjectID: "p1", ServerID: "101", ImageSlug: "new", Reseed: func(ctx context.Context, node string, id int, restore bool) error {
+					return h.reseedRebuild(ctx, ps, es, b, node, id, restore)
+				}}
+				ready := errors.New("ready to start")
+				err := ps.ResumeRebuild(ctx, req, &b.State, func(context.Context) error {
+					if b.State.Step == "start" && b.State.Pending {
+						return ready
+					}
+					return nil
+				})
+				if !errors.Is(err, ready) || site.cfg.Str("boot") != "order=scsi0;ide2" || site.uploads != 2 {
+					t.Fatalf("step %s, boot %s, uploads %d: %v", b.State.Step, site.cfg.Str("boot"), site.uploads, err)
 				}
 				generation(t, h, site, "iid-new")
+				if err := h.seeds.artifacts.Locked(ctx, "svc", func(context.Context) error { return nil }); err != nil {
+					t.Fatalf("next seed writer blocked: %v", err)
+				}
 				return
 			}
+			err := h.reseedRebuild(ctx, ps, es, b, "pve1", 101, false)
 			// Nobody can say whether that upload still runs: the rebuild goes back to the CD that never left.
 			if !errors.Is(err, pve.ErrRebuildSeedFailed) {
 				t.Fatal(err)

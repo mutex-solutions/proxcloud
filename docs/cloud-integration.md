@@ -946,9 +946,12 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   the disk off, the edit stays and the job only restores the power state. When HA or an operator moved the server to
   another node, the job goes on there once the new disk is in, and goes back to the old disk before that.
   A server started in Proxmox while its boot disk is out is stopped first: that guest did not boot the new disk.
-  A server with a platform seed boots the new disk with a new cloud-init instance-id, and the old disk, if it comes back,
-  with the one it had: another one would run its first-boot setup again. If the old seed cannot be put back because a
-  write to it has no known end, the server is left stopped and the fault says so.
+  A server with a platform seed boots the new disk with a new cloud-init instance-id. Proxmox may append the attached
+  seed CD to the disk's boot order (for example, `order=scsi0;ide2`); this does not change the boot disk.
+  Before switching disks or writing startup data, the worker checks that QEMU is stopped and that any HA stop for
+  that VM has been requested and applied. Rollback restores the verified old instance-id so first-boot setup does
+  not run again. If the old seed cannot be restored, the job rechecks the stop through cleanup before reporting
+  it. If the disk move, HA stop, or seed identity cannot be verified, [the job waits for operator recovery](durable-jobs.md).
   Sync and billing skip the job's temporary donor. The worker reconciles volume rows and archives a confirmed deleted
   boot disk, even if another server is temporarily unreadable. An asynchronous failure appears in `data.server.fault.message`.
 - **Snapshots** (`LIST_/CREATE_/ROLLBACK_/DELETE_SNAPSHOT {name}`): PVE VM snapshots, disk only. 409 when an

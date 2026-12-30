@@ -42,6 +42,7 @@ type serverRebuild struct {
 	TemplateNode, ImageSlug string
 	// The instance-id of the seed for the new disk, and of the one the old disk booted with.
 	SeedInstance, OldSeedInstance string
+	OldSeedVolume                 string // original ISO for legacy seeds without an artifact row
 	By, ByName, Credential        string
 	ServiceAccount                bool
 	State                         pve.RebuildState
@@ -80,7 +81,7 @@ func (h *Handler) queueServerRebuild(ctx context.Context, ps *pve.Service, es *e
 			return err
 		}
 		if seed != nil {
-			b.OldSeedInstance = seed.InstanceID
+			b.OldSeedInstance, b.OldSeedVolume = seed.InstanceID, seed.ISO
 		}
 	}
 	raw, _ := json.Marshal(serverRebuildPayload{RowID: cr.ID})
@@ -460,14 +461,23 @@ func (h *Handler) reseedRebuild(ctx context.Context, ps *pve.Service, es *extern
 		return errors.Join(pve.ErrRebuildSeedFailed, err)
 	}
 	seed, err := h.seeds.ForServer(ctx, es.ID, b.ProjectID, b.ExternalID)
-	if err != nil || seed == nil {
+	if err != nil || seed == nil && b.OldSeedInstance == "" {
 		return err
+	}
+	if seed == nil || want == "" {
+		return fmt.Errorf("%w: missing seed generation for the rebuild", pve.ErrRebuildUnsettled)
 	}
 	if seed.Mode == seedModeURL {
 		return repo.LockedRows(ctx, es.ID, func(ctx context.Context) error {
 			seed, err := h.seeds.ForServer(ctx, es.ID, b.ProjectID, b.ExternalID)
-			if err != nil || seed == nil || seed.InstanceID == want {
+			if err != nil {
 				return err
+			}
+			if seed == nil || seed.Mode != seedModeURL {
+				return pve.ErrRebuildUnsettled
+			}
+			if seed.InstanceID == want {
+				return nil
 			}
 			if restore {
 				_, err := h.seeds.col.SetByID(ctx, seed.ID, pgdoc.M{"instanceId": want}, nil)
@@ -486,25 +496,25 @@ func (h *Handler) reseedRebuild(ctx context.Context, ps *pve.Service, es *extern
 		if !b.State.Matches(cfg) {
 			return cd, pve.ErrOtherVM
 		}
-		has := func(volume string) bool {
-			for _, raw := range cfg {
-				if v, ok := raw.(string); ok && strings.HasPrefix(v, volume+",") && strings.Contains(v, "media=cdrom") {
-					return true
-				}
-			}
-			return false
+		volume := cfg.SeedCDVolume()
+		if volume == "" {
+			return cd, nil
 		}
 		cds, err := repo.ForSeed(ctx, es.ID, seed.ID)
 		if err != nil {
 			return cd, err
 		}
 		for _, cd := range cds {
-			if (cd.VMUUID == "" || cd.VMUUID == b.State.UUID) && has(cd.Volume) {
-				return cd, nil
+			if cd.Volume != volume {
+				continue
 			}
+			if cd.VMUUID != "" && cd.VMUUID != b.State.UUID || cd.State == "deleted" || cd.State == "emptied" {
+				return pve.SeedArtifact{}, pve.ErrRebuildUnsettled
+			}
+			return cd, nil
 		}
-		if seed.ISO != "" && has(seed.ISO) {
-			cd.Volume, cd.InstanceID = seed.ISO, b.OldSeedInstance
+		if volume == b.OldSeedVolume {
+			cd.Volume, cd.InstanceID = volume, b.OldSeedInstance
 		}
 		return cd, nil
 	}
@@ -516,19 +526,22 @@ func (h *Handler) reseedRebuild(ctx context.Context, ps *pve.Service, es *extern
 		return repo.DropClaim(ctx, es.ID, b.seedOwner()) // the run that wrote it can have died before it let go
 	}
 	err = repo.LockedBy(ctx, es.ID, b.seedOwner(), func(ctx context.Context) error {
-		if seed, err = h.seeds.ForServer(ctx, es.ID, b.ProjectID, b.ExternalID); err != nil || seed == nil {
+		if seed, err = h.seeds.ForServer(ctx, es.ID, b.ProjectID, b.ExternalID); err != nil {
 			return err
+		}
+		if seed == nil || seed.Mode != seedModeISO {
+			return pve.ErrRebuildUnsettled
 		}
 		if cd, err = attached(ctx); err != nil {
 			return err
+		}
+		if restore && (cd.Volume == "" || cd.InstanceID != want && cd.InstanceID != b.SeedInstance) {
+			return fmt.Errorf("%w: cannot verify attached seed generation for rollback", pve.ErrRebuildUnsettled)
 		}
 		if cd.MutationPending { // attached by a run that did not get to say so
 			if err := repo.Attached(ctx, &cd); err != nil {
 				return err
 			}
-		}
-		if restore && cd.InstanceID != b.SeedInstance {
-			cd.InstanceID = want // the old disk's CD, or none, was never replaced
 		}
 		if cd.InstanceID != "" && (seed.InstanceID != cd.InstanceID || seed.ISO != cd.Volume) {
 			seed.InstanceID, seed.ISO = cd.InstanceID, cd.Volume
@@ -594,11 +607,14 @@ func (r *ServerJobRunner) runRebuildOnce(ctx context.Context) (bool, error) {
 			return err
 		}
 		code := "rebuild_pending"
-		if !errors.Is(err, pve.ErrRebuildUnsettled) {
+		switch {
+		case errors.Is(err, pve.ErrRebuildHAHold):
+			code = "rebuild_ha_stop"
+		case !errors.Is(err, pve.ErrRebuildUnsettled):
 			code = "rebuild_unreadable"
-			if j.LastError != code {
-				slog.Warn("server rebuild observation failed", "job", j.ID, "err", err)
-			}
+		}
+		if code != "rebuild_pending" && j.LastError != code {
+			slog.Warn("server rebuild observation failed", "job", j.ID, "err", err)
 		}
 		return r.Jobs.Defer(work, j, rebuildWait, code)
 	})

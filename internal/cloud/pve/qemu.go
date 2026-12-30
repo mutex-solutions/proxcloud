@@ -150,6 +150,9 @@ type VMStatus struct {
 	Uptime    int64   `json:"uptime"`
 	Agent     int     `json:"agent"`
 	Template  int     `json:"template"`
+	HA        struct {
+		State string `json:"state"` // CRM runtime state, not the requested state
+	} `json:"ha"`
 	// NICs maps tap device → byte counters since the tap was created, in the guest's frame of
 	// reference (netin = received by the guest). Absent on a stopped VM.
 	NICs map[string]NICCounters `json:"nics"`
@@ -275,20 +278,23 @@ func (c *Client) ResizeDisk(ctx context.Context, node string, vmid int, disk, si
 // MoveDiskOpts drives MoveDisk: exactly one of Storage (same VM, new storage) or
 // TargetVMID+TargetDisk (reattach to another VM — PVE 8 "disk reassign").
 type MoveDiskOpts struct {
-	Disk       string // "scsi1", "unused0", …
-	Storage    string
-	TargetVMID int
-	TargetDisk string
-	Delete     bool // delete the source copy after a storage move
+	Disk                 string // "scsi1", "unused0", …
+	Storage              string
+	TargetVMID           int
+	TargetDisk           string
+	Digest, TargetDigest string // fence both configs during a reassign
+	Delete               bool   // delete the source copy after a storage move
 }
 
 func (c *Client) MoveDisk(ctx context.Context, node string, vmid int, o MoveDiskOpts) (UPID, error) {
 	form := formVals{
-		"disk":        o.Disk,
-		"storage":     o.Storage,
-		"target-vmid": itoa(o.TargetVMID),
-		"target-disk": o.TargetDisk,
-		"delete":      pbool(o.Delete),
+		"disk":          o.Disk,
+		"storage":       o.Storage,
+		"target-vmid":   itoa(o.TargetVMID),
+		"target-disk":   o.TargetDisk,
+		"digest":        o.Digest,
+		"target-digest": o.TargetDigest,
+		"delete":        pbool(o.Delete),
 	}.values()
 	return c.postTask(ctx, qemuPath(node, vmid)+"/move_disk", form)
 }

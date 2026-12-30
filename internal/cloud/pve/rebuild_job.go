@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 
 var (
 	ErrRebuildUnsettled = errors.New("rebuild: waiting for a conclusive Proxmox state")
+	ErrRebuildHAHold    = fmt.Errorf("%w: verify HA read and stop permissions and the VM's requested stopped state", ErrRebuildUnsettled)
 	// ErrRebuildSeedFailed is Reseed giving up: no write of it to the VM is outstanding.
 	ErrRebuildSeedFailed = errors.New("rebuild: seed failed before settling")
 )
@@ -27,6 +30,12 @@ type RebuildState struct {
 	Node, UUID, Stamp                        string
 	Slot, OldDisk, OldBoot, OldImage         string
 	DonorName, DonorSlot, DonorDisk, NewDisk string
+	DonorSerial                              string            // the image's serial, restored before the first boot
+	MoveDisks                                map[string]string // target slots immediately before reassign, including parked disks
+	KeepStopped                              bool              // rollback could not restore the original seed
+	RequireHA                                bool              // tagged or seen in HA; a missing row is not a stop
+	PowerOnly                                bool              // rolling back before detach: respect the operator's disk edits
+	SeedDisk, SeedVolume                     string            // verified pair; URL seeds have no CD
 	// DonorNode is where the donor stayed when the server moved to another node meanwhile ("" = on Node).
 	DonorNode string
 	// LeftVolumes counts the donor clones that ended on a left volume (PassOver).
@@ -39,6 +48,49 @@ type RebuildState struct {
 func (st *RebuildState) donorNode() string { return cmp.Or(st.DonorNode, st.Node) }
 
 func rebuildJobDonor(nonce string) string { return imageBuildPrefix + "rjob-" + nonce }
+
+// PVE reassign renames the volume but carries the drive options to the
+// destination. Use 20 bytes (the serial limit) from the job nonce, not a
+// guessed disk number or a task reply that may never reach us.
+func (st *RebuildState) moveSerial() string {
+	return st.DonorName[max(0, len(st.DonorName)-20):]
+}
+
+func driveSerial(drive string) string {
+	_, rest, _ := strings.Cut(drive, ",serial=")
+	serial, _, _ := strings.Cut(rest, ",")
+	return serial
+}
+
+func withDriveSerial(drive, serial string) string {
+	parts := strings.Split(drive, ",")
+	parts = slices.DeleteFunc(parts, func(p string) bool { return strings.HasPrefix(p, "serial=") })
+	if serial != "" {
+		parts = append(parts, "serial="+serial)
+	}
+	return strings.Join(parts, ",")
+}
+
+func (st *RebuildState) movedDisk(cfg VMConfig) bool {
+	disks := diskIdentity(cfg)
+	drive := disks[st.Slot]
+	vol := diskVol(drive)
+	storage, _, _ := strings.Cut(st.DonorDisk, ":")
+	name, ok := strings.CutPrefix(vol, storage+":")
+	id := itoa(st.VMID)
+	if st.MoveDisks == nil || !ok || !strings.HasPrefix(strings.TrimPrefix(name, id+"/"), "vm-"+id+"-") || driveSerial(drive) != st.moveSerial() {
+		return false
+	}
+	// A serial is a drive option: reject even a marked slot if its backing
+	// volume was already on the VM, or another disk changed during the move.
+	for _, before := range st.MoveDisks {
+		if diskVol(before) == vol || driveSerial(before) == st.moveSerial() {
+			return false
+		}
+	}
+	delete(disks, st.Slot)
+	return maps.Equal(disks, st.MoveDisks)
+}
 
 // PlanRebuild does the synchronous checks without writing to Proxmox.
 func (s *Service) PlanRebuild(ctx context.Context, req RebuildReq, vm *ClusterResource, nonce string) (RebuildState, error) {
@@ -70,11 +122,37 @@ func (s *Service) PlanRebuild(ctx context.Context, req RebuildReq, vm *ClusterRe
 	if uuid == "" && stamp == "" {
 		return st, conflictf("The identity of server %s could not be verified", vm.Name)
 	}
-	return RebuildState{
+	st = RebuildState{
 		VMID: vm.VMID, Node: vm.Node, UUID: uuid, Stamp: stamp, Step: "clone",
 		Slot: slot, OldDisk: cfg.Str(slot), OldBoot: cfg.Str("boot"), OldImage: imageTagOf(cfg),
-		OldGiB: BootDiskGiB(cfg), DonorName: rebuildJobDonor(nonce), WasOn: vm.PoweredOn(),
-	}, nil
+		OldGiB: BootDiskGiB(cfg), DonorName: rebuildJobDonor(nonce), WasOn: vm.PoweredOn(), RequireHA: HasTag(cfg.Str("tags"), tagProtected),
+	}
+	if err := s.rebuildPreflight(ctx, &st); err != nil {
+		return RebuildState{}, err
+	}
+	return st, nil
+}
+
+// Read-only admission, repeated before the first clone in case the site changed after queuing.
+func (s *Service) rebuildPreflight(ctx context.Context, st *RebuildState) error {
+	managed, _, err := s.rebuildHARequest(ctx, st)
+	if err != nil {
+		return err
+	}
+	if managed {
+		live, err := s.C.GetVMStatus(ctx, st.Node, st.VMID)
+		if err != nil {
+			return err
+		}
+		if live.HA.State == "error" {
+			return conflictf("Cannot rebuild: Proxmox HA reports a resource error. Ask the operator to resolve it first")
+		}
+	}
+	privs, err := s.C.Permissions(ctx, "/vms/"+itoa(st.VMID))
+	if IsForbidden(err) || err == nil && !privs["VM.PowerMgmt"] {
+		return conflictf("Cannot rebuild: the Proxmox provider needs VM.PowerMgmt on this server. Contact the operator")
+	}
+	return err
 }
 
 func imageTagOf(cfg VMConfig) string {
@@ -164,7 +242,7 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 			switch st.Step {
 			case "clone":
 				node, id = req.TemplateNode, req.TemplateVMID
-			case "move", "donor-cleanup":
+			case "mark-donor", "move", "donor-cleanup":
 				node, id = st.donorNode(), st.DonorID
 			}
 			busy, err := s.rebuildTaskActive(ctx, node, id)
@@ -177,12 +255,39 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 		}
 	}
 	taskFailed := taskErr != nil
-	dispatch := func(send func() (UPID, error)) (UPID, error) {
+	// A stop observed before the intent checkpoint can already be stale when
+	// it commits. Fence each disk/seed write (including replays) after it. If
+	// nothing was sent, clear the intent so a retry cannot infer a failed move.
+	intent := func() error {
 		st.Pending = true
 		if err := save(ctx); err != nil {
-			return "", err
+			return err
 		}
-		if err := s.holderCheck(ctx); err != nil {
+		switch st.Step {
+		case "detach", "move", rebuildBoot, "resize", "seed", "restore-detach", "restore-disk", "restore-boot", "restore-seed":
+		case "restore-cleanup", "donor-cleanup":
+			if !st.KeepStopped {
+				return s.holderCheck(ctx)
+			}
+		default:
+			return s.holderCheck(ctx)
+		}
+		hadHA := st.RequireHA
+		need, err := s.rebuildNeedsStop(ctx, st)
+		if err != nil || need || hadHA != st.RequireHA {
+			resume := st.Step
+			if need {
+				resume = "stop-" + st.Step
+				if st.Step == "detach" {
+					resume = "stop"
+				}
+			}
+			return errors.Join(ErrRebuildUnsettled, err, next(resume))
+		}
+		return s.holderCheck(ctx)
+	}
+	dispatch := func(send func() (UPID, error)) (UPID, error) {
+		if err := intent(); err != nil {
 			return "", err
 		}
 		up, err := send()
@@ -234,6 +339,9 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 			return err
 		}
 		if cfg == nil {
+			if st.KeepStopped {
+				return next("stop-done") // HA may have restarted it during either cleanup
+			}
 			return next("done")
 		}
 		if st.Pending { // a failed destroy can be retried, still against our named donor only
@@ -248,6 +356,7 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 	vm, err := s.ResolveVM(ctx, req.ProjectID, req.ServerID)
 	gone := func() error {
 		st.Fault = "The server was removed or replaced during rebuild"
+		st.KeepStopped = false // never stop the next owner of this VMID
 		return next("donor-cleanup")
 	}
 	if err != nil && !errors.Is(err, ErrNotInProject) {
@@ -269,7 +378,7 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 		}
 		return ErrRebuildUnsettled // a census that omitted the VM is not a deletion receipt
 	}
-	if vm.NodeDown || vm.StatusErr != nil || vm.Lock != "" {
+	if vm.NodeDown || vm.StatusErr != nil || vm.Lock != "" || !vm.PoweredOn() && vm.Status != "stopped" {
 		return ErrRebuildUnsettled
 	}
 	cfg, err := s.C.GetVMConfigCurrent(ctx, vm.Node, st.VMID)
@@ -287,8 +396,14 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 	if err := sameVM(ctx, vm, cfg); err != nil {
 		return err
 	}
+	// A journal from before move identity was recorded cannot vouch for a
+	// replacement. Leave both disks alone rather than booting or deleting one.
+	if st.NewDisk != "" && st.MoveDisks == nil {
+		return ErrRebuildUnsettled
+	}
+	beforeStop := st.Step == "clone" || st.Step == "mark-donor"
 	if vm.Node != st.Node { // a migration, by HA or in Proxmox: the same VM, and its disks went with it
-		if st.Step == "clone" || st.Step == "stop" && !st.Pending {
+		if beforeStop || st.Step == "stop" && !st.Pending {
 			st.Fault = "The server moved before rebuild"
 			return next("donor-cleanup")
 		}
@@ -310,9 +425,10 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 	rollback := func(reason string) error {
 		st.Fault = reason
 		switch {
-		case st.Step == "clone":
+		case beforeStop:
 			return next("donor-cleanup")
 		case st.Step == "stop", st.Step == "detach" && (!st.Pending || current != "" && unused(oldVol) == ""):
+			st.PowerOnly = true
 			return next("restore-start")
 		}
 		return next("restore-detach")
@@ -328,17 +444,9 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 	if !st.Pending && (st.Step == "stop" || st.Step == "detach" || st.Step == "move") && st.donorNode() != st.Node {
 		return rollback("The server moved to another node during rebuild; its original boot disk was kept")
 	}
-	if !st.Pending && (st.Step == "stop" || st.Step == "detach") {
-		// An action accepted just before the rebuild may still own a task.
-		busy, err := s.rebuildTaskActive(ctx, st.Node, st.VMID)
-		if err != nil {
-			return err
-		}
-		if busy {
-			return ErrRebuildUnsettled
-		}
-	}
-	if !st.Pending && (st.Step == "clone" || st.Step == "stop" || st.Step == "detach") {
+	step, stopping := strings.CutPrefix(st.Step, "stop-")
+	st.RequireHA = st.RequireHA || HasTag(cfg.Str("tags"), tagProtected)
+	if !st.Pending && (beforeStop || st.Step == "stop" || st.Step == "detach") {
 		if current != oldVol || bootSlot(cfg) != st.Slot || cfg.Str(st.Slot) != st.OldDisk || cfg.Str("boot") != st.OldBoot {
 			st.Fault = "The server's boot disk changed before rebuild"
 			if st.Step != "detach" {
@@ -362,8 +470,84 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 		}
 		return req.CanStart(ctx)
 	}
-	start := func() error { return submit(func() (UPID, error) { return s.C.StartVM(ctx, st.Node, st.VMID) }) }
-	stop := func() error { return submit(func() (UPID, error) { return s.C.StopVM(ctx, st.Node, st.VMID) }) }
+	start := func() error {
+		return submit(func() (UPID, error) {
+			// CanStart and the intent checkpoint can both yield to another writer.
+			live, err := s.C.GetVMConfigCurrent(ctx, st.Node, st.VMID)
+			if err != nil {
+				return "", err
+			}
+			if !st.Matches(live) || live.Str("lock") != "" || live.Str("digest") != cfg.Str("digest") ||
+				live.Str(st.Slot) != cfg.Str(st.Slot) || live.Str("boot") != cfg.Str("boot") || seedVolOf(live) != seedVolOf(cfg) {
+				return "", errors.Join(ErrRebuildUnsettled, next(st.Step))
+			}
+			return s.C.StartVM(ctx, st.Node, st.VMID)
+		})
+	}
+	stop := func() error {
+		err := submit(func() (UPID, error) { return s.C.StopVM(ctx, st.Node, st.VMID) })
+		if st.RequireHA && err != nil && !errors.Is(err, ErrRebuildUnsettled) {
+			return errors.Join(ErrRebuildHAHold, err)
+		}
+		return err
+	}
+	bootMatches := func(boot, image string) bool {
+		if bootSlot(cfg) != st.Slot || imageTagOf(cfg) != image {
+			return false
+		}
+		if cfg.Str("boot") == boot {
+			return true
+		}
+		// Proxmox can append the seed CD on attach, even if the reply was lost.
+		// bootSlot alone skips CDs and network devices ahead of the disk.
+		cd := cloudInitSlot(cfg)
+		return cd != "" && cfg.Str("boot") == boot+";"+cd && seedVolOf(cfg) != "" &&
+			slices.Contains(strings.Split(cfg.Str(cd), ","), "media=cdrom")
+	}
+	// Bind the seed callback's result to the installed disk. A start retry or
+	// cleanup must not accept a different CD just because it is also a seed.
+	reseed := func(restore bool) error {
+		live := cfg
+		if req.Reseed != nil {
+			if err := intent(); err != nil {
+				return err
+			}
+			if err := req.Reseed(ctx, st.Node, st.VMID, restore); err != nil {
+				return err
+			}
+			var err error
+			live, err = s.C.GetVMConfigCurrent(ctx, st.Node, st.VMID)
+			if err != nil {
+				return err
+			}
+		}
+		if !st.Matches(live) || live.Str(st.Slot) != cfg.Str(st.Slot) || live.Str("lock") != "" {
+			return ErrRebuildUnsettled
+		}
+		st.SeedDisk, st.SeedVolume = current, seedVolOf(live)
+		return nil
+	}
+	seedMatches := func() bool {
+		return current == st.SeedDisk && seedVolOf(cfg) == st.SeedVolume &&
+			(st.SeedVolume == "" || slices.Contains(strings.Split(cfg.Str(cloudInitSlot(cfg)), ","), "media=cdrom"))
+	}
+	// Journal stops separately: a lost stop reply is not a failed disk or seed write.
+	stopBefore := func(resume string) error {
+		need, err := s.rebuildNeedsStop(ctx, st)
+		if err != nil {
+			return err
+		}
+		if !need {
+			return next(resume)
+		}
+		if st.Pending && st.RequireHA {
+			return errors.Join(ErrRebuildHAHold, next(st.Step)) // task ended, but HA has not held the VM down
+		}
+		if st.Pending && st.Step == "stop" {
+			return failed()
+		}
+		return s.retryRebuildStep(st, next, stop)
+	}
 	switch st.Step {
 	case "clone":
 		cloneAgain := func() error {
@@ -397,10 +581,21 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 			if st.DonorSlot == "" {
 				return rollback("The image has no boot disk")
 			}
-			st.DonorDisk = diskVol(d.Str(st.DonorSlot))
-			return next("stop")
+			drive := d.Str(st.DonorSlot)
+			st.DonorDisk, st.DonorSerial = diskVol(drive), driveSerial(drive)
+			if !strings.HasPrefix(st.DonorDisk, storage+":") || st.DonorSerial == st.moveSerial() {
+				return failed()
+			}
+			return next("mark-donor")
 		}
 
+		if err := s.rebuildPreflight(ctx, st); err != nil {
+			var refused *ConflictError
+			if errors.As(err, &refused) {
+				return rollback(refused.Msg) // no clone or guest write is in flight
+			}
+			return err
+		}
 		var srcErr error
 		upID, up, err := s.takeVMID(ctx, func(id int) (UPID, error) {
 			if req.SourceOK != nil {
@@ -430,17 +625,38 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 			return ErrRebuildUnsettled
 		}
 		return err
-	case "stop":
-		if !vm.PoweredOn() {
-			return next("detach")
+	case "mark-donor":
+		d, err := donor()
+		if err != nil {
+			return err
 		}
-		if st.Pending {
-			if !taskFailed && HasTag(cfg.Str("tags"), tagProtected) {
-				return s.retryRebuildStep(st, next, stop)
-			}
+		drive := d.Str(st.DonorSlot)
+		if diskVol(drive) != st.DonorDisk || d.Str("digest") == "" {
 			return failed()
 		}
-		return stop()
+		if driveSerial(drive) == st.moveSerial() {
+			return next("stop")
+		}
+		if st.Pending || driveSerial(drive) != st.DonorSerial {
+			return failed()
+		}
+		return submit(func() (UPID, error) {
+			return s.C.SetVMConfig(ctx, st.donorNode(), st.DonorID, map[string]string{
+				"digest": d.Str("digest"), st.DonorSlot: withDriveSerial(drive, st.moveSerial()),
+			})
+		})
+	case "stop":
+		return stopBefore("detach")
+	case "stop-move", "stop-restore-disk":
+		if current != "" || unused(oldVol) == "" {
+			return ErrRebuildUnsettled
+		}
+		return stopBefore(step)
+	case "stop-restore-detach":
+		if current == "" || current != st.NewDisk {
+			return ErrRebuildUnsettled
+		}
+		return stopBefore(step)
 	case "detach":
 		if current == "" && unused(oldVol) != "" {
 			return next("move")
@@ -473,11 +689,7 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 			return err
 		}
 		if st.Pending {
-			if d != nil && !configHasVolume(d, st.DonorDisk) && current != "" &&
-				strings.HasPrefix(current, storage+":") && strings.Contains(current, "vm-"+itoa(st.VMID)+"-") {
-				if vm.PoweredOn() { // started meanwhile: a guest that is on now proves nothing about the new disk
-					return stop() // Pending stays set: the next claim finds the landed move again
-				}
+			if !taskFailed && d != nil && d.Str(st.DonorSlot) == "" && !configHasVolume(d, st.DonorDisk) && st.movedDisk(cfg) {
 				st.NewDisk = current
 				return next(rebuildBoot)
 			}
@@ -486,29 +698,48 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 			}
 			return ErrRebuildUnsettled // neither a landed move nor an intact source is proved
 		}
-		if vm.PoweredOn() || current != "" || d == nil || diskVol(d.Str(st.DonorSlot)) != st.DonorDisk {
+		drive := d.Str(st.DonorSlot)
+		if vm.PoweredOn() || current != "" || diskVol(drive) != st.DonorDisk || driveSerial(drive) != st.moveSerial() ||
+			d.Str("digest") == "" || cfg.Str("digest") == "" {
 			return failed()
 		}
+		st.MoveDisks = diskIdentity(cfg)
 		return submit(func() (UPID, error) {
-			return s.C.MoveDisk(ctx, st.Node, st.DonorID, MoveDiskOpts{Disk: st.DonorSlot, TargetVMID: st.VMID, TargetDisk: st.Slot})
+			return s.C.MoveDisk(ctx, st.Node, st.DonorID, MoveDiskOpts{
+				Disk: st.DonorSlot, TargetVMID: st.VMID, TargetDisk: st.Slot,
+				Digest: d.Str("digest"), TargetDigest: cfg.Str("digest"),
+			})
 		})
-	case rebuildBoot, "resize", "seed", "start", "remove-old":
+	case rebuildBoot, "resize", "seed", "start", "remove-old", "stop-configure", "stop-resize", "stop-seed", "stop-start":
 		if st.NewDisk == "" || current != st.NewDisk {
 			return ErrRebuildUnsettled
 		}
 		image, boot := ImageTag(req.ImageSlug), "order="+st.Slot
-		if st.Step != rebuildBoot && (cfg.Str("boot") != boot || imageTagOf(cfg) != image) {
+		drive := cfg.Str(st.Slot)
+		configured := bootMatches(boot, image) && driveSerial(drive) == st.DonorSerial
+		if step != rebuildBoot && !configured || (step == "start" || step == "remove-old") && !seedMatches() {
 			return ErrRebuildUnsettled
+		}
+		if stopping {
+			return stopBefore(step)
+		}
+		// HA can start the guest during reseeding. Only a pending start records
+		// that we saw it stopped with the new seed before asking it to boot.
+		if vm.PoweredOn() && (step == "seed" || !st.Pending && step != "remove-old") {
+			return next("stop-" + step)
 		}
 		switch st.Step {
 		case rebuildBoot:
-			if cfg.Str("boot") == boot && imageTagOf(cfg) == image {
-				return next("resize")
-			}
 			if st.Pending {
+				if configured {
+					return next("resize")
+				}
 				return failed()
 			}
-			return config(map[string]string{"boot": boot, "tags": rebuildTags(cfg, image)})
+			if !st.movedDisk(cfg) {
+				return ErrRebuildUnsettled
+			}
+			return config(map[string]string{"boot": boot, "tags": rebuildTags(cfg, image), st.Slot: withDriveSerial(drive, st.DonorSerial)})
 		case "resize":
 			if BootDiskGiB(cfg) >= st.OldGiB {
 				return next("seed")
@@ -520,20 +751,10 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 				return s.C.ResizeDisk(ctx, st.Node, st.VMID, st.Slot, fmt.Sprintf("%dG", st.OldGiB))
 			})
 		case "seed":
-			if req.Reseed != nil {
-				st.Pending = true
-				if err := save(ctx); err != nil {
-					return err
-				}
-				if err := s.holderCheck(ctx); err != nil {
-					return err
-				}
-				if err := req.Reseed(ctx, st.Node, st.VMID, false); err != nil {
-					if errors.Is(err, ErrRebuildSeedFailed) {
-						return rollback("Could not update the startup data; the original boot disk was kept")
-					}
-					return err
-				}
+			if err := reseed(false); errors.Is(err, ErrRebuildSeedFailed) {
+				return rollback("Could not update the startup data; the original boot disk was kept")
+			} else if err != nil {
+				return err
 			}
 			return next("start")
 		case "start":
@@ -577,16 +798,32 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 			st.OldRemoved = true
 			return next("donor-cleanup")
 		}
-	case "restore-detach", "restore-disk", "restore-boot", "restore-seed", "restore-start", "restore-cleanup":
-		// Recovery itself is journaled. Refuse to unlink any disk whose
-		// identity cannot be traced to this rebuild.
+	case "restore-detach", "restore-disk", "restore-boot", "restore-seed", "restore-start", "restore-cleanup",
+		"stop-restore-boot", "stop-restore-seed", "stop-restore-start", "stop-restore-cleanup", "stop-donor-cleanup", "stop-done":
+		// Only a rollback before detach may start with an operator's edited boot order.
+		if !st.PowerOnly && (step == "restore-start" || step == "restore-cleanup") {
+			if current != oldVol || !bootMatches(st.OldBoot, st.OldImage) || !st.KeepStopped && !seedMatches() {
+				return ErrRebuildUnsettled
+			}
+		}
+		if stopping || step == "restore-boot" || step == "restore-seed" {
+			if current != oldVol || step != "restore-boot" && !bootMatches(st.OldBoot, st.OldImage) {
+				return ErrRebuildUnsettled
+			}
+			if stopping {
+				return stopBefore(step)
+			}
+			if vm.PoweredOn() {
+				return next("stop-" + step)
+			}
+		}
 		switch st.Step {
 		case "restore-detach":
 			if current != st.NewDisk || current == "" {
 				return next("restore-disk")
 			}
 			if vm.PoweredOn() {
-				return s.retryRebuildStep(st, next, stop)
+				return next("stop-restore-detach")
 			}
 			return s.retryRebuildStep(st, next, func() error { return config(map[string]string{}, st.Slot) })
 		case "restore-disk":
@@ -597,14 +834,11 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 				return ErrRebuildUnsettled
 			}
 			if vm.PoweredOn() { // started without a boot disk
-				return s.retryRebuildStep(st, next, stop)
+				return next("stop-restore-disk")
 			}
 			return s.retryRebuildStep(st, next, func() error { return config(map[string]string{st.Slot: st.OldDisk}) })
 		case "restore-boot":
-			if current != oldVol {
-				return ErrRebuildUnsettled
-			}
-			if cfg.Str("boot") == st.OldBoot && imageTagOf(cfg) == st.OldImage {
+			if bootMatches(st.OldBoot, st.OldImage) {
 				return next("restore-seed")
 			}
 			return s.retryRebuildStep(st, next, func() error {
@@ -619,24 +853,19 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 			})
 		case "restore-seed":
 			// The new disk's instance-id would make the old one run its first boot, and the tenant's user-data, again.
-			if req.Reseed != nil {
-				st.Pending = true
-				if err := save(ctx); err != nil {
-					return err
-				}
-				if err := s.holderCheck(ctx); err != nil {
-					return err
-				}
-				if err := req.Reseed(ctx, st.Node, st.VMID, true); errors.Is(err, ErrRebuildSeedFailed) {
-					st.WasOn = false
-					st.Fault = "Rebuild did not complete. The original boot disk was put back, but its startup data could not be: the server was left stopped, since a start would run its first-boot setup again. Contact the operator"
-				} else if err != nil {
-					return err
-				}
+			if err := reseed(true); errors.Is(err, ErrRebuildSeedFailed) {
+				st.WasOn, st.KeepStopped = false, true // older workers only understand WasOn
+				st.Fault = "Rebuild did not complete. The original boot disk was put back, but its startup data could not be: the server was left stopped, since a start would run its first-boot setup again. Contact the operator"
+			} else if err != nil {
+				return err
 			}
-			return next("restore-start")
+			// Even a failed reseed must leave the old disk stopped, not running with the new instance-id.
+			return next("stop-restore-start")
 		case "restore-start":
-			if !st.WasOn || vm.Status == "running" {
+			if st.KeepStopped && vm.PoweredOn() {
+				return next("stop-restore-start")
+			}
+			if st.KeepStopped || !st.WasOn || vm.Status == "running" {
 				return next("restore-cleanup")
 			}
 			if ok, err := canStart(); err != nil {
@@ -647,6 +876,9 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 			return s.retryRebuildStep(st, next, start)
 		case "restore-cleanup":
 			if slot := unused(st.NewDisk); st.NewDisk != "" && slot != "" {
+				if st.KeepStopped && vm.PoweredOn() {
+					return next("stop-restore-start")
+				}
 				return s.retryRebuildStep(st, next, func() error { return config(map[string]string{}, slot) })
 			}
 			if st.NewDisk != "" && configHasVolume(cfg, st.NewDisk) {
@@ -667,6 +899,63 @@ func (s *Service) retryRebuildStep(st *RebuildState, next func(string) error, di
 		return ErrRebuildUnsettled
 	}
 	return dispatch()
+}
+
+// A completed hastart can leave no active task and QEMU still stopped.
+// Verify both the requested stop and that the controller has settled it;
+// an untagged VM can also have an HA resource.
+func (s *Service) rebuildNeedsStop(ctx context.Context, st *RebuildState) (bool, error) {
+	busy, err := s.rebuildTaskActive(ctx, st.Node, st.VMID)
+	if err != nil {
+		return false, err
+	}
+	if busy {
+		return false, ErrRebuildUnsettled
+	}
+	managed, started, err := s.rebuildHARequest(ctx, st)
+	if err != nil {
+		return false, errors.Join(ErrRebuildHAHold, err)
+	}
+	live, err := s.C.GetVMStatus(ctx, st.Node, st.VMID)
+	if err != nil {
+		return false, err
+	}
+	if live.Lock != "" || live.Status != "stopped" && live.Status != "running" && live.Status != "paused" {
+		return false, ErrRebuildUnsettled
+	}
+	if managed && (live.HA.State == "error" || !started && live.HA.State != "stopped") {
+		return false, fmt.Errorf("%w: controller has not stopped vm:%d (state %q)", ErrRebuildHAHold, st.VMID, live.HA.State)
+	}
+	return started || live.Status != "stopped" || live.QMPStatus == "paused", nil
+}
+
+func (s *Service) rebuildHARequest(ctx context.Context, st *RebuildState) (found, started bool, err error) {
+	sid := "vm:" + itoa(st.VMID)
+	rows, err := s.C.ListHAResources(ctx)
+	if IsForbidden(err) {
+		return false, false, conflictf("Cannot rebuild: the Proxmox provider needs HA read access (Sys.Audit on /). Contact the operator")
+	}
+	if err != nil {
+		return false, false, fmt.Errorf("read HA for %s: %w", sid, err)
+	}
+	for _, r := range rows {
+		if r.SID == "" {
+			return false, false, conflictf("Cannot rebuild: Proxmox returned an incomplete HA resource list. Contact the operator")
+		}
+		if r.SID != sid {
+			continue
+		}
+		st.RequireHA = true
+		// The HA list can omit state. The CRM defaults to started; enabled is its legacy alias.
+		if found || r.State != "" && r.State != "enabled" && r.State != "started" && r.State != "stopped" {
+			return false, false, conflictf("Cannot rebuild: the server needs a single HA resource with requested state started or stopped. Contact the operator")
+		}
+		found, started = true, r.State != "stopped"
+	}
+	if rows == nil || st.RequireHA && !found {
+		return false, false, conflictf("Cannot rebuild: the Proxmox HA state could not be verified. Contact the operator")
+	}
+	return found, started, nil
 }
 
 // Only running tasks matter here. qmmove's ID can be a disk pair, not a bare
