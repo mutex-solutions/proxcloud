@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query"
 import { matchRoutes, NavLink, Outlet, useLocation, useNavigate, useParams } from "react-router-dom"
 import {
-  Boxes, BarChart3, BookOpen, Camera, Check, ChevronsUpDown, Database, DatabaseZap, FileClock, FolderKanban, HardDrive,
+  Boxes, BarChart3, BookOpen, Camera, Check, ChevronsUpDown, Database, DatabaseZap, Disc3, FileClock, FolderKanban, HardDrive,
   Image, KeyRound, LayoutDashboard, MapPin, LogOut, Monitor, Moon, Network, Package, Scale, Workflow,
   ExternalLink, Search as SearchIcon, Server, Settings, Shield, ShieldCheck, SquareFunction, SquareTerminal, Sun, UserCircle, Users, Wallet, FolderTree, Globe } from "lucide-react"
 import { useEffect, useState } from "react"
@@ -43,6 +43,7 @@ type Item = {
   cloudFeature?: CloudFeature
   // hidden unless a service of the project carries the `functions` block (GET /project/{id}/service).
   functions?: boolean
+  isoMedia?: boolean
   // hidden also while /init loads or when it fails: an entry most sites do not have must not flash.
   waitForMenu?: boolean
 }
@@ -61,6 +62,7 @@ function navGroups(pid: string): Group[] {
         { to: `${p}/servers`, resourceType: "SERVER", label: "Servers", icon: Server, service: "compute" },
         { to: `${p}/keypairs`, label: "Key pairs", icon: KeyRound, service: "compute" },
         { to: `${p}/images`, resourceType: "IMAGE", label: "Images", icon: Image, service: "image" },
+        { to: `${p}/iso-media`, label: "ISO media", icon: Disc3, isoMedia: true },
       ],
     },
     {
@@ -137,6 +139,7 @@ function useNavGate(pid: string) {
   })
   const featureSet = features ? new Set(features) : undefined
   const allows = (it: Item, at?: string) => {
+    if (it.isoMedia) return !init.data?.menu?.hiddenServices?.includes("server-media") && (services.data?.some((s) => s.provider === "proxmox") ?? false)
     if (it.waitForMenu && !items) return false
     const type = it.resourceType
     // Before resolving a deep link, rows anywhere in the project suffice. Then check only the selected location.
@@ -242,7 +245,7 @@ export function AppShell() {
   const detail = match?.params["*"]?.split("/")[0]
   const rowId = detail?.toLowerCase() === "new" ? undefined : detail
   // Wait for the project-wide gate before looking up a deep link. The row can then move us to its own location.
-  const waiting = item && (item.service || item.feature || item.cloudFeature) && (gate.pending || ((item.functions || item.resourceType === "SANDBOX") && gate.servicesPending))
+  const waiting = item && (item.service || item.feature || item.cloudFeature || item.isoMedia) && (gate.pending || ((item.functions || item.isoMedia || item.resourceType === "SANDBOX") && gate.servicesPending))
   const base = !waiting && item?.resourceType && gate.allows(item) ? match?.pathnameBase : undefined
   const { pending, selection, searchPlaces } = useLocationSwitch(pid, base, rowId, item?.resourceType)
   const at = selection?.current.location

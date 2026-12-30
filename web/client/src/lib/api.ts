@@ -123,8 +123,9 @@ export type ReqOpts = {
   form?: Record<string, string>
   cloud?: CloudScope
   headers?: Record<string, string>
-  // when true, return the raw Response of a success (downloads); a failure throws ApiError as for every other call
+  // When true, return the raw Response of a success (downloads). A caller can also handle one documented non-2xx response itself.
   raw?: boolean
+  rawStatus?: number
 }
 
 // Mock mode (frontend dev without a backend): src/mocks installs a handler at
@@ -161,7 +162,7 @@ export async function apiFetchEnvelope<T = unknown>(path: string, opts: ReqOpts 
 
   const resp = await send(path, opts.method ?? (body !== undefined ? "POST" : "GET"), headers, body)
 
-  if (opts.raw && resp.ok) return { data: resp as unknown as T }
+  if (opts.raw && (resp.ok || resp.status === opts.rawStatus)) return { data: resp as unknown as T }
 
   const text = await resp.text()
   let env: Envelope<T> = {}

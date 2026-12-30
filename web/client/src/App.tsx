@@ -97,6 +97,7 @@ const router = createBrowserRouter([
           />
           <Route path="keypairs" element={lazyPage(() => import("@/pages/compute/KeypairsPage"))} />
           <Route path="images" element={lazyPage(() => import("@/pages/compute/ImagesPage"))} />
+          <Route path="iso-media" element={lazyPage(() => import("@/pages/compute/IsoMediaPage"))} />
 
           {/* Storage */}
           <Route path="volumes" element={lazyPage(() => import("@/pages/storage/VolumesPage"))} />
