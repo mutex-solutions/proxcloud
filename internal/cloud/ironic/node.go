@@ -54,31 +54,47 @@ type Node struct {
 }
 
 func (c *Client) Node(ctx context.Context, id string) (Node, error) {
+	n, _, err := c.read(ctx, id, false)
+	return n, err
+}
+
+// AssignedNode also requests the official instance_uuid. A JSON null means
+// unassigned; an omitted or malformed assignment is not evidence of release.
+func (c *Client) AssignedNode(ctx context.Context, id string) (Node, string, error) {
+	return c.read(ctx, id, true)
+}
+
+func (c *Client) read(ctx context.Context, id string, assigned bool) (Node, string, error) {
 	if !ValidUUID(id) {
-		return Node{}, ErrRead
+		return Node{}, "", ErrRead
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://ironic-gateway/v1/nodes/"+id+"?fields="+fields, nil)
+	selected := fields
+	if assigned {
+		selected += ",instance_uuid"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://ironic-gateway/v1/nodes/"+id+"?fields="+selected, nil)
 	if err != nil {
-		return Node{}, ErrRead
+		return Node{}, "", ErrRead
 	}
 	req.Header.Set(versionHeader, Version)
 	req.Header.Set("Accept", "application/json")
 	r, err := c.http.Do(req)
 	if err != nil {
-		return Node{}, ErrRead
+		return Node{}, "", ErrRead
 	}
 	defer r.Body.Close()
 	if r.StatusCode != http.StatusOK || r.Header.Get(versionHeader) != Version {
-		return Node{}, ErrRead
+		return Node{}, "", ErrRead
 	}
 	const maxBody = 8 << 10
 	b, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
 	if err != nil || len(b) > maxBody {
-		return Node{}, ErrRead
+		return Node{}, "", ErrRead
 	}
 	var wire struct {
 		UUID            string          `json:"uuid"`
 		Name            string          `json:"name"`
+		Instance        json.RawMessage `json:"instance_uuid"`
 		Provision       string          `json:"provision_state"`
 		Power           string          `json:"power_state"`
 		TargetPower     json.RawMessage `json:"target_power_state"`
@@ -86,7 +102,11 @@ func (c *Client) Node(ctx context.Context, id string) (Node, error) {
 		Maintenance     *bool           `json:"maintenance"`
 	}
 	if json.Unmarshal(b, &wire) != nil || !ValidUUID(wire.UUID) || wire.Name == "" || wire.Maintenance == nil || wire.Provision == "" || wire.Power == "" || wire.TargetPower == nil || wire.TargetProvision == nil {
-		return Node{}, ErrRead
+		return Node{}, "", ErrRead
 	}
-	return Node{UUID: wire.UUID, Name: wire.Name, Provision: wire.Provision, Power: wire.Power, Maintenance: *wire.Maintenance, Pending: string(wire.TargetPower) != "null" || string(wire.TargetProvision) != "null"}, nil
+	var instance string
+	if assigned && string(wire.Instance) != "null" && (json.Unmarshal(wire.Instance, &instance) != nil || !ValidUUID(instance)) {
+		return Node{}, "", ErrRead
+	}
+	return Node{UUID: wire.UUID, Name: wire.Name, Provision: wire.Provision, Power: wire.Power, Maintenance: *wire.Maintenance, Pending: string(wire.TargetPower) != "null" || string(wire.TargetProvision) != "null"}, instance, nil
 }
