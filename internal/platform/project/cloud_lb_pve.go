@@ -99,6 +99,9 @@ type loadBalancer struct {
 	PrivateIP       string `json:"privateIp,omitempty"`
 	PrivatePrefix   int    `json:"privatePrefix,omitempty"`
 	AppliedHash     string `json:"appliedHash,omitempty"`
+	// Converged is the last complete apply's proof for the current desired
+	// configuration, not a synonym for ACTIVE or one appliance's AppliedHash.
+	Converged bool `json:"converged"`
 	// CertGenerations, of a balancer on one VM: lbAppliance has what it says.
 	CertGenerations map[string]int `json:"certGenerations,omitempty"`
 	// CertsHeld: the last apply withheld a certificate. A cluster can still update other listeners.
@@ -170,6 +173,9 @@ func lbsOfRows(rows []cloud.CloudResource) []loadBalancer {
 
 // setLBRow stores lb on the row in the JSON-stable shape the cache needs.
 func setLBRow(cr *cloud.CloudResource, lb *loadBalancer) error {
+	// A partial writer (health, replacement, etc.) may invalidate a proof,
+	// never invent one from cached status or from a previous generation.
+	lb.Converged = lb.Converged && lbConfigurationCurrent(lb)
 	raw, err := json.Marshal(lb)
 	if err != nil {
 		return err
@@ -718,6 +724,8 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 	if lb.HA {
 		return h.lbApplyPair(ctx, es, proj, cr, lb)
 	}
+	wasConverged := lb.Converged
+	lb.Converged = false
 	lb.waiting = false
 	ps, err := h.pveFor(es)
 	if err != nil {
@@ -827,7 +835,19 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 			slog.Warn("load balancer: state", "project", proj.ID, "lb", lb.ID, "err", err)
 			return nil
 		case serving:
+			// A sourceRanges-only update changes firewall rules without
+			// changing HAProxy's hash. Reconcile before first certification
+			// and whenever UPDATE_CONFIG has invalidated the prior proof.
+			if !wasConverged {
+				if err := h.lbStillEnabled(ctx, proj); err != nil {
+					return err
+				}
+				if err := ps.SetLBRules(ctx, vm.Node, vm.VMID, pve.LBListenerRules(lb.Listeners, nil)); err != nil {
+					return err
+				}
+			}
 			lb.Status, lb.StatusMessage, lb.CertGenerations = lbStatusActive, "", lb.certGens
+			lb.Converged = lbConfigurationCurrent(lb)
 			return nil
 		}
 		slog.Warn("load balancer: the appliance does not serve what its row records; pushing it again", "project", proj.ID, "lb", lb.ID, "why", why)
@@ -872,6 +892,7 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 	}
 	slog.Info("load balancer: push taken", "lb", lb.ID, "vm", lb.ServerID, "push", "haproxy", "role", "single", "position", 1, "of", 1)
 	lb.AppliedHash, lb.Status, lb.StatusMessage, lb.CertGenerations = hash, lbStatusActive, "", lb.certGens
+	lb.Converged = lbConfigurationCurrent(lb)
 	return nil
 }
 
@@ -1136,7 +1157,7 @@ func (h *Handler) pveLBUpdateConfig(ctx context.Context, es *externalservice.Ext
 		if len(pve.RenderHAProxyOn(lbSpecOnceIssued(spec, certs), lb.VIPs)) > pve.LBMaxConfig || len(pve.RenderLVS(spec, lb.VIPs)) > pve.LBMaxConfig {
 			return httpx.BadRequest("This configuration is too large for a load balancer. Use fewer members")
 		}
-		lb.LBSpec = spec
+		lb.LBSpec, lb.Converged = spec, false
 		return h.lbSave(ctx, fresh, lb)
 	}
 	if spec.HasTLS() && h.lbCerts != nil { // no certificate it names is deleted between the check and the save

@@ -575,6 +575,7 @@ func LBPushOrder(states []pve.VRRPState) []int {
 // that has ended (lbApplyCerts) or a gateway that is none can stay for weeks. Until v0.18 such a pass ended before the
 // read, and an appliance an earlier pass had started read down for all that time, while it served.
 func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, lb *loadBalancer) error {
+	lb.Converged = false
 	ps, err := h.pveFor(es)
 	if err != nil {
 		return err
@@ -1100,6 +1101,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 	}
 	reads.Wait()
 	var stale []string
+	filesMatch := true
 	for i, a := range running {
 		if a.State == lbAppBuilding && a.HAProxyHash == "" {
 			continue
@@ -1113,6 +1115,10 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			st = *again[i]
 		}
 		a.Role, a.HoldsVIP = st.State, st.HoldsVIP
+		if differs(st.HAProxySum, a.HAProxyHash) || differs(st.KeepalivedSum, a.KeepalivedConfHash) ||
+			differs(st.LVSSum, a.LVSHash) || (a.LVSHash == "" && st.LVSSum != "" && st.LVSSum != "-") {
+			filesMatch = false
+		}
 		if st.KeepalivedStale {
 			stale = append(stale, a.ServerID)
 		}
@@ -1225,6 +1231,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 	if serves && (lb.Status == lbStatusActive || lb.Status == lbStatusDegraded) {
 		lb.AppliedHash = lbAppliedHash(lb)
 	}
+	lb.Converged = whole && filesMatch && fault == nil && refused == nil && lb.settled && len(held) == 0 && lbConfigurationCurrent(lb)
 	return fault
 }
 
@@ -1709,6 +1716,7 @@ func (h *Handler) lbEdit(ctx context.Context, es *externalservice.ExternalServic
 	}
 	if edit != nil {
 		edit(lb)
+		lb.Converged = false // a changed appliance set needs its own apply
 		if err := h.lbSave(ctx, cr, lb); err != nil {
 			return nil, err
 		}
