@@ -361,7 +361,7 @@ func (in *Installation) sandboxSiteProblems(site Site) []string {
 // SandboxProblems is why the installation's BOM, or this release, cannot build spec.sandbox, or nil. The record alone cannot say it, so
 // Validate does not: the save and the Check's spec row both ask here, as for ControlPlaneCountProblems.
 func (in *Installation) SandboxProblems() []string {
-	if in.Spec.sandboxMode() == "" && !in.Spec.SandboxWorkers() {
+	if in.Spec.sandboxMode() == "" && !in.Spec.SandboxWorkers() && !in.Spec.FunctionBuilds() {
 		return nil
 	}
 	bom := (*BOM)(nil)
@@ -378,6 +378,9 @@ func (in *Installation) SandboxProblems() []string {
 		bom = cur.BOM
 	}
 	if why := in.sandboxImportProblem(bom); why != "" {
+		return []string{why}
+	}
+	if why := in.functionBuildProblem(bom); why != "" {
 		return []string{why}
 	}
 	if bom.Feature(FeatureSandbox) == nil {
@@ -428,6 +431,9 @@ func KeepSandbox(old, next *Spec) {
 	}
 	if next.Sandbox.Functions == nil && old.Sandbox != nil && next.sandboxMode() != "" {
 		next.Sandbox.Functions = old.Sandbox.Functions
+	}
+	if old.Sandbox != nil && old.Sandbox.Functions != nil && next.Sandbox.Functions != nil && next.Sandbox.Functions.Builds == nil {
+		next.Sandbox.Functions.Builds = old.Sandbox.Functions.Builds
 	}
 	KeepSandboxTemplateSwitches(old, next)
 }
@@ -672,8 +678,9 @@ type RenderSandbox struct {
 	Functions *RenderFunctions
 	// Registry is the address of the platform's registry that the machines' firewall opens, "" for none
 	// (Installation.registryOpening).
-	Registry string
-	Imports  *SandboxImportStatus
+	Registry             string
+	Imports              *SandboxImportStatus
+	FunctionBuildAddress string
 }
 
 func anyList(in []string) []any {
@@ -721,6 +728,12 @@ func sandboxChartValues(in RenderInput) map[string]any {
 	}
 	if f := in.Sandbox.Functions; f != nil && f.TokenVersion != "" {
 		v["functions"] = map[string]any{"enabled": true, "wakeURL": f.WakeURL, "portalCA": f.PortalCA, "wakeTokenVersion": f.TokenVersion}
+		if addr := in.Sandbox.FunctionBuildAddress; addr != "" {
+			if v["builds"] == nil {
+				v["builds"] = map[string]any{"enabled": true, "registryAddress": addr}
+			}
+			v["functions"].(map[string]any)["builds"] = map[string]any{"enabled": true}
+		}
 	}
 	return v
 }

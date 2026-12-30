@@ -242,6 +242,8 @@ func (s *Store) Update(ctx context.Context, id string, rev int64, approveDelete 
 			return err
 		}
 		next.Rev, next.UpdatedAt = old.Rev+1, time.Now().UTC()
+		// The old site's proof cannot survive an edit, including off/on without an apply.
+		next.resetFunctionProbe()
 		if _, err := s.installations().Replace(ctx, id, next); err != nil {
 			return err
 		}

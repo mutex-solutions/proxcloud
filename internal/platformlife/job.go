@@ -127,6 +127,18 @@ func (s *Store) StartRun(ctx context.Context, jobs *durablejobs.Store, installat
 		if err := in.dataRefusal(kind, deleteData); err != nil {
 			return err
 		}
+		if sb := in.Status.Sandbox; sb != nil && sb.Functions != nil && sb.Functions.BuildNamespace && (kind == RunRemove || !in.Spec.FunctionBuilds()) {
+			id := sandboxProviderID(&in)
+			if id != "" {
+				open, e := s.DB.C("function_builds").Exists(tc, pgdoc.M{"serviceId": id, "$or": []pgdoc.M{{"openAttempt": pgdoc.M{"$exists": true}}, {"cleanupPending": true}}})
+				if e != nil {
+					return e
+				}
+				if open {
+					return &UpgradeRefused{Reasons: []string{"Function builds are still open or awaiting exact-UID cleanup. Disable build starts and wait for the worker before applying or removing this site."}}
+				}
+			}
+		}
 		if kind == RunRemove && targetBOM != "" {
 			return ErrBadTarget
 		}
@@ -171,6 +183,7 @@ func (s *Store) StartRun(ctx context.Context, jobs *durablejobs.Store, installat
 			return err
 		}
 		in.LastRunID, in.Status.Phase, in.UpdatedAt = run.ID, PhaseApplying, now
+		in.resetFunctionProbe()
 		if kind == RunRemove {
 			in.Status.Phase = PhaseRemoving
 		}

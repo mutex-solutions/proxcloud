@@ -75,7 +75,8 @@ const separateFunctionsRefused = "spec.sandbox.functions: this release offers fu
 
 // SandboxFunctions is spec.sandbox.functions: enabled, portalURL, portalCA.
 type SandboxFunctions struct {
-	Enabled bool `json:"enabled"`
+	Enabled bool                   `json:"enabled"`
+	Builds  *FunctionBuildSettings `json:"builds,omitempty"`
 	// PortalURL is the portal's API as sandbox-proxy reaches it, https://host[:port]: the proxy posts wakes and activity
 	// to <portalURL>/api/v1/internal/functions, with the wake token as its bearer, which is why plain http is refused.
 	// The save fills in the portal's own PROXCLOUD_SELF_API_BASE_URL when it is left empty. With placement separate
@@ -89,7 +90,10 @@ type SandboxFunctions struct {
 // FunctionsStatus is what a run built for spec.sandbox.functions: recorded once the wake token's Secret is in the
 // cluster, and cleared by the apply that took functions away.
 type FunctionsStatus struct {
-	PortalURL string `json:"portalURL"`
+	BuildProbe *FunctionBuildProbe `json:"buildProbe,omitempty"`
+	// Keep infrastructure available for draining, even after consent is withdrawn.
+	BuildNamespace bool   `json:"buildNamespace,omitempty"`
+	PortalURL      string `json:"portalURL"`
 	// PortalCA is the sha256 of the portalCA the chart was rendered with ("" = none). Another portalCA changes
 	// sandbox-proxy's pod template (the chart's checksum annotation), so the plan must show it as it shows another
 	// portalURL.
@@ -486,6 +490,7 @@ func (x *acq) functionWake(ctx context.Context, target *kamajik8s.Client) error 
 		return classify(CodeWorkloadUnreachable, err)
 	}
 	built := FunctionsStatus{PortalURL: fn.PortalURL, PortalCA: portalCASum(fn.PortalCA), TokenVersion: wake.Version}
+	built.BuildNamespace = x.in.Spec.FunctionBuilds() || (st.Functions != nil && st.Functions.BuildNamespace)
 	if st.Functions != nil && *st.Functions == built {
 		return nil
 	}

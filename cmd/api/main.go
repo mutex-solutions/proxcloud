@@ -1375,8 +1375,13 @@ func run() error {
 			}}
 		if cfg.Jobs.TemplateUpdatesVM {
 			adminH.SetPlatformRuns(jobStore)
+			buildCanaries, err := platformlife.ParseFunctionBuildCanaries(os.Getenv("PROXCLOUD_FUNCTION_BUILD_CANARIES"))
+			if err != nil {
+				return err
+			}
 			prRunner := &platformlife.Runner{
-				Jobs: jobStore, State: platformStore, CertificateKeys: blobKeys, Log: log, Preflight: adminH.PlatformPreflight, SkipRolloutGate: cfg.Jobs.PlatformSkipRolloutGate,
+				FunctionBuildCanaries: buildCanaries,
+				Jobs:                  jobStore, State: platformStore, CertificateKeys: blobKeys, Log: log, Preflight: adminH.PlatformPreflight, SkipRolloutGate: cfg.Jobs.PlatformSkipRolloutGate,
 				Imports:  platformlife.TemplateUpdates{Service: tuSvc},
 				Register: adminH.PlatformRegister, Disable: adminH.PlatformDisable, DataGone: adminH.PlatformDataGone, Attach: adminH.PlatformAttach,
 				SandboxSite: adminH.PlatformSandboxSite, BlockVolumes: adminH.PlatformBlockVolumes,

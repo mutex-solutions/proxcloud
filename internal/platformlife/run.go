@@ -216,12 +216,14 @@ type StageItem struct {
 // StageReceipt journals a stage's effects that are not idempotent, so a resumed stage finds them. It has no field for
 // a secret.
 type StageReceipt struct {
-	VMID           int      `json:"vmid,omitempty"`
-	Name           string   `json:"name,omitempty"`
-	CloneUPID      string   `json:"cloneUpid,omitempty"`
-	CDVolume       string   `json:"cdVolume,omitempty"`
-	Generation     int      `json:"generation,omitempty"`
-	ImportReceipts []string `json:"importReceipts,omitempty"`
+	FunctionProbeUID string   `json:"functionProbeUid,omitempty"`
+	FunctionProbeKey string   `json:"functionProbeKey,omitempty"`
+	VMID             int      `json:"vmid,omitempty"`
+	Name             string   `json:"name,omitempty"`
+	CloneUPID        string   `json:"cloneUpid,omitempty"`
+	CDVolume         string   `json:"cdVolume,omitempty"`
+	Generation       int      `json:"generation,omitempty"`
+	ImportReceipts   []string `json:"importReceipts,omitempty"`
 	// Templates is the template VMID stage 2 found or imported per image and node: "seed:<node>", "node:<node>".
 	Templates                 map[string]int `json:"templates,omitempty"`
 	MachineDeploymentsDeleted []string       `json:"machineDeploymentsDeleted,omitempty"`

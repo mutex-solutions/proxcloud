@@ -258,6 +258,9 @@ func (x *acq) renderInput() RenderInput {
 				}
 				if st := x.in.Status.Sandbox; st != nil && st.Functions != nil {
 					rf.TokenVersion = st.Functions.TokenVersion
+					if sp.Registry.enabled() && (sp.FunctionBuilds() || st.Functions.BuildNamespace) {
+						rs.FunctionBuildAddress = sp.Registry.Address
+					}
 				}
 				rs.Functions = rf
 			}
@@ -2929,6 +2932,11 @@ func platformVolumes(ctx context.Context, b *BOM, in *Installation, wl *kamajik8
 // register is stage 10: the two providers, created or adopted with the workload's proxcloud service account as their
 // kubeconfig (the token goes to the provider rows' encrypted secret only).
 func (x *acq) register(ctx context.Context) error {
+	// Registration was committed before creating this run's probe. Repeating it
+	// here could re-encrypt provider credentials and invalidate its generation.
+	if x.receipt().FunctionProbeUID != "" {
+		return x.registerFunctionBuildProbe(ctx)
+	}
 	_, wl, err := x.clusters(ctx)
 	if err != nil {
 		return err
@@ -3093,7 +3101,10 @@ func (x *acq) register(ctx context.Context) error {
 	if err := x.registerRegistry(ctx); err != nil {
 		return err
 	}
-	return x.registerSandboxImports(ctx, wl)
+	if err := x.registerSandboxImports(ctx, wl); err != nil {
+		return err
+	}
+	return x.registerFunctionBuildProbe(ctx)
 }
 
 // actor is who the run acts for: the operator who started it, else the run itself.

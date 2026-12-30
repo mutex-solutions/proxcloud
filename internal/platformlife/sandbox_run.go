@@ -81,6 +81,9 @@ func (x *acq) platformVnet(ctx context.Context) (zone, vnet string, err error) {
 // Stage validate asks it before anything is written, and stage 7 again (sandboxAccess): a provider set live while the
 // run was on its way is still refused there.
 func (x *acq) sandboxRefusal(ctx context.Context) error {
+	if why := x.in.functionBuildProblem(x.full); why != "" {
+		return permanent(CodeSandboxRefused, "%s", why)
+	}
 	built, want := x.in.Status.Sandbox, x.in.Spec.sandboxMode()
 	switch {
 	case want == "" && built == nil:

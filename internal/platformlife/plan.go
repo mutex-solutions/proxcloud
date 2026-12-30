@@ -297,6 +297,12 @@ func PlanFor(in *Installation, target string) (Plan, error) {
 			p.Changes = append(p.Changes, PlanChange{Cluster: c.Cluster, Name: c.Name, To: c.Chart.Version})
 		}
 		p.Changes = append(p.Changes, in.sandboxImportChanges(cur.BOM)...)
+		for _, c := range in.functionBuildChange(cur.BOM) {
+			p.Changes = append(p.Changes, c)
+			if c.Blocking != "" {
+				p.Blocking = append(p.Blocking, c.Blocking)
+			}
+		}
 		return p, nil
 	}
 	// The settings of an installed platform against what a run built: the BOMs say nothing about the machines.
@@ -334,6 +340,12 @@ func PlanFor(in *Installation, target string) (Plan, error) {
 		return p, nil
 	}
 	p.Target = refOf(run)
+	for _, c := range in.functionBuildChange(run.BOM) {
+		p.Changes = append(p.Changes, c)
+		if c.Blocking != "" {
+			p.Blocking = append(p.Blocking, c.Blocking)
+		}
+	}
 	for _, c := range in.sandboxImportChanges(run.BOM) {
 		p.Changes = append(p.Changes, c)
 		if c.Blocking != "" {
