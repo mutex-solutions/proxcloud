@@ -23,6 +23,7 @@ export const sections: DocSection[] = [
       { slug: "guides/volumes", title: "Volumes & snapshots" },
       { slug: "guides/object-storage", title: "Object storage buckets" },
       { slug: "guides/container-registry", title: "Container registry" },
+      { slug: "guides/vault", title: "Managed Vault" },
       { slug: "guides/dns", title: "DNS zones" },
       { slug: "guides/team-members", title: "Teammates & invitations" },
       { slug: "guides/project-access-tokens", title: "Project access tokens" },

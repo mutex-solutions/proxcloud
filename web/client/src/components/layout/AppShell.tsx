@@ -12,6 +12,7 @@ import {
   useProjects, useProjectInit, useProjectServices, useUIMenu, type CloudFeature,
 } from "@/lib/hooks"
 import { EmptyState } from "@/components/empty-state"
+import { vaultBindings } from "@/pages/vault/bindings"
 import { useTheme, type ThemePref } from "@/lib/theme"
 import { Button } from "@/components/ui/button"
 import {
@@ -44,6 +45,7 @@ type Item = {
   // hidden unless a service of the project carries the `functions` block (GET /project/{id}/service).
   functions?: boolean
   isoMedia?: boolean
+  vault?: boolean
   // hidden also while /init loads or when it fails: an entry most sites do not have must not flash.
   waitForMenu?: boolean
 }
@@ -95,6 +97,7 @@ function navGroups(pid: string): Group[] {
         { to: `${p}/functions`, resourceType: "FUNCTION", label: "Functions", icon: SquareFunction, service: "sandbox", functions: true },
         { to: `${p}/runners`, label: "GitHub runners", icon: Workflow, service: "compute", cloudFeature: "runnerPreview", waitForMenu: true },
         { to: `${p}/registry`, resourceType: "REGISTRY", label: "Container registry", icon: Package, service: "registry", waitForMenu: true },
+        { to: `${p}/vault`, label: "Managed Vault", icon: KeyRound, vault: true },
       ],
     },
     {
@@ -139,6 +142,7 @@ function useNavGate(pid: string) {
   })
   const featureSet = features ? new Set(features) : undefined
   const allows = (it: Item, at?: string) => {
+    if (it.vault) return init.isSuccess && !init.data?.menu?.hiddenServices?.includes("vault") && services.isSuccess && vaultBindings(services.data).length > 0
     if (it.isoMedia) return !init.data?.menu?.hiddenServices?.includes("server-media") && (services.data?.some((s) => s.provider === "proxmox") ?? false)
     if (it.waitForMenu && !items) return false
     const type = it.resourceType
@@ -245,7 +249,7 @@ export function AppShell() {
   const detail = match?.params["*"]?.split("/")[0]
   const rowId = detail?.toLowerCase() === "new" ? undefined : detail
   // Wait for the project-wide gate before looking up a deep link. The row can then move us to its own location.
-  const waiting = item && (item.service || item.feature || item.cloudFeature || item.isoMedia) && (gate.pending || ((item.functions || item.isoMedia || item.resourceType === "SANDBOX") && gate.servicesPending))
+  const waiting = item && (item.service || item.feature || item.cloudFeature || item.isoMedia || item.vault) && (gate.pending || ((item.functions || item.isoMedia || item.vault || item.resourceType === "SANDBOX") && gate.servicesPending))
   const base = !waiting && item?.resourceType && gate.allows(item) ? match?.pathnameBase : undefined
   const { pending, selection, searchPlaces } = useLocationSwitch(pid, base, rowId, item?.resourceType)
   const at = selection?.current.location

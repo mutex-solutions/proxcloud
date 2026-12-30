@@ -41,7 +41,7 @@ const MAX_PERM_CHIPS = 3
 
 /** Permission set as compact mono badge chips, capped with a "+N more" tail. */
 function PermissionChips({ role }: { role: OrgRole }) {
-  if (role.permissions.includes("*")) {
+  if (role.permissions.includes("*") && (role.builtIn || role.permissions.includes("vault:*"))) {
     return (
       <Badge variant="outline" className="font-mono font-normal">
         All permissions
@@ -317,6 +317,7 @@ export default function RolesPage() {
             </div>
             <div>
               <Label className="mb-1.5 block">Permissions</Label>
+              {permissions?.some(p => p.key.startsWith("vault:")) && <p className="mb-2 text-sm text-muted-foreground">The general wildcard (*) does not grant Vault access. Select the Vault permissions this role needs.</p>}
               {!permissions?.length ? (
                 <p className="text-sm text-muted-foreground">Loading permission catalog…</p>
               ) : (

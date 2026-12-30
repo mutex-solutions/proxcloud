@@ -126,6 +126,7 @@ const router = createBrowserRouter([
           <Route path="functions" element={lazyPage(() => import("@/pages/platform/FunctionsPage"))} />
           <Route path="runners" element={lazyPage(() => import("@/pages/platform/RunnersPage"))} />
           <Route path="registry" element={lazyPage(() => import("@/pages/registry/RegistryPage"))} />
+          <Route path="vault" element={lazyPage(() => import("@/pages/vault/VaultPage"))} />
 
           {/* Billing */}
           {/* One page: the layout holds the title, summary strip and tabs; each tab is a child route. */}

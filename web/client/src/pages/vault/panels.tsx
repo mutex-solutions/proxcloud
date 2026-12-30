@@ -1,0 +1,111 @@
+import { useEffect, useState } from 'react'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { useOperation, type PanelProps } from './operation'
+import { cipherOK, plaintextOK, segment, validPath, type Key, type Version } from './client'
+
+const sensitive = { autoComplete: 'off', spellCheck: false, autoCorrect: 'off', autoCapitalize: 'none', 'data-1p-ignore': true, 'data-lpignore': 'true' } as const
+const control = 'mt-1 block w-full rounded-md border bg-background p-2'
+function Result({text, label, clear}: {text: string; label: string; clear: (s: string) => void}) {
+  useEffect(() => {const t = window.setTimeout(() => clear(''), 30_000); return () => window.clearTimeout(t)}, [text, clear])
+  return <div className="space-y-2 rounded-md border p-3"><p>{label} · hidden after 30 seconds</p>
+    <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all" data-private="true">{text}</pre>
+    <Button size="sm" variant="outline" onClick={() => clear('')}>Hide result</Button></div>
+}
+function Note({text}: {text: string}) { return <p className="text-sm" role="status">{text}</p> }
+
+export function SecretPanel(props: PanelProps) {
+  const {info} = props
+  const {run, busy, notice, setNotice} = useOperation(props)
+  const [paths, setPaths] = useState<string[]>([])
+  const [loaded, setLoaded] = useState(false)
+  const [path, setPath] = useState('')
+  const [version, setVersion] = useState(0)
+  const [history, setHistory] = useState<{currentVersion: number; versions: Version[]}>()
+  const [draft, setDraft] = useState('')
+  const [newPath, setNewPath] = useState('')
+  const [result, setResult] = useState('')
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const selected = history?.versions.find(v => v.version === version)
+  const live = selected && !selected.deleted && !selected.destroyed
+  const reset = () => { setHistory(undefined); setResult(''); setDraft(''); setConfirmDelete(false); setVersion(0); setNotice('') }
+  const choosePath = (p: string) => {
+    reset(); setPath(p); setNewPath('')
+    if (p) void run(c => c.history(p), h => { setHistory(h); setVersion(h.currentVersion) })
+  }
+  const list = () => { reset(); setPath(''); setNewPath(''); void run(c => c.paths(), ps => {setPaths(ps); setLoaded(true)}) }
+  const saved = () => props.lock('Change confirmed. Check status for current counts and load the updated history.')
+  const action = (a: 'delete' | 'undelete' | 'restore') => {
+    if (!history || !selected) return
+    setResult(''); setConfirmDelete(false)
+    void run(c => c.versionAction(a, path, selected.version, history.currentVersion), saved)
+  }
+  return <section className="max-w-2xl space-y-4" aria-label="Versioned secrets">
+    <h2 className="text-lg font-semibold">Versioned secrets</h2><p className="text-sm text-muted-foreground">Paths and field names are metadata. Never put passwords or tokens in them. Listing paths and versions does not reveal values.</p>
+    <fieldset disabled={busy} className="space-y-4">
+      {info.canRead && <><Button variant="outline" onClick={list}>{loaded ? 'Reload paths' : 'List paths'}</Button>
+        {loaded && <label className="block">Secret path<select className={control} value={path} onChange={e => choosePath(e.target.value)}>
+          <option value="">{paths.length ? 'Choose a path' : 'No stored paths'}</option>{paths.map(p => <option key={p}>{p}</option>)}
+        </select></label>}</>}
+      {history && path && <div className="space-y-3 rounded-md border p-4"><label className="block">Version of {path}<select className={control} value={version} onChange={e => {setVersion(Number(e.target.value)); setResult(''); setConfirmDelete(false); setNotice('')}}>
+        {history.versions.map(v => <option key={v.version} value={v.version}>{`Version ${v.version}${v.version === history.currentVersion ? ' (current)' : ''}${v.destroyed ? ' — destroyed' : v.deleted ? ' — deleted' : ''}`}</option>)}
+      </select></label>
+        <div className="flex flex-wrap gap-2">{live && info.canRead && <Button onClick={() => {setResult(''); void run(c => c.reveal(path,version), setResult)}}>Reveal version {version}</Button>}
+          {live && info.canRead && info.canWrite && version < history.currentVersion && <Button variant="outline" onClick={() => action('restore')}>Restore as a new version</Button>}
+          {selected?.deleted && !selected.destroyed && info.canWrite && <Button variant="outline" onClick={() => action('undelete')}>Undo soft delete</Button>}
+          {live && info.canWrite && !confirmDelete && <Button variant="outline" onClick={() => {setResult(''); setConfirmDelete(true)}}>Soft delete…</Button>}
+        </div>
+        {confirmDelete && <div className="space-y-2"><p>Soft-delete version {version} of {path}? It will be unreadable until restored with Undo soft delete.</p>
+          <div className="flex gap-2"><Button variant="destructive" onClick={() => action('delete')}>Confirm soft delete</Button><Button variant="outline" onClick={() => setConfirmDelete(false)}>Cancel</Button></div></div>}
+      </div>}
+      {info.canWrite && (!path || history) && <div className="space-y-3 rounded-md border p-4">
+        <h3 className="font-medium">{path ? `Write a new version of ${path}` : 'Create a secret'}</h3>
+        {!path && <label className="block">New path<Input {...sensitive} value={newPath} maxLength={256} onChange={e => setNewPath(e.target.value)} placeholder="shop/db" /></label>}
+        <label className="block">All fields (JSON object of strings)<textarea {...sensitive} className={control} rows={4} maxLength={65536} value={draft} onChange={e => setDraft(e.target.value)} /></label>
+        <p className="text-sm text-muted-foreground">{path ? `Replaces the complete field map, only if version ${history!.currentVersion} is still current.` : 'Creates a path only if it does not exist.'} Maximum 64 fields and 32 KiB.</p>
+        <Button disabled={!draft || !validPath(path || newPath) || (!path && info.secretCount >= info.secretLimit)} onClick={() => {
+          setResult(''); void run(c => c.save(path || newPath, path ? history!.currentVersion : 0, draft), saved)
+        }}>{path ? 'Save new version' : 'Create secret'}</Button>
+      </div>}
+    </fieldset>
+    {result && <Result text={result} label={`Fields in version ${version}`} clear={setResult} />}
+    <Note text={busy ? 'Contacting Vault…' : notice || (!info.canRead && !info.canWrite ? 'You do not have secret read or write access.' : '')} />
+  </section>
+}
+
+export function TransitPanel(props: PanelProps) {
+  const {info} = props
+  const {run, busy, notice, setNotice} = useOperation(props)
+  const [keys, setKeys] = useState<Key[]>([])
+  const [loaded, setLoaded] = useState(false)
+  const [name, setName] = useState('')
+  const [newKey, setNewKey] = useState('')
+  const [mode, setMode] = useState<'encrypt' | 'decrypt'>(info.canWrite ? 'encrypt' : 'decrypt')
+  const [input, setInput] = useState('')
+  const [result, setResult] = useState('')
+  const selected = keys.find(k => k.name === name)
+  const reset = () => {setResult(''); setInput(''); setNotice('')}
+  const changed = () => props.lock('Key change confirmed. Check status and reload the key list for the latest version.')
+  return <section className="max-w-2xl space-y-4" aria-label="Transit keys"><h2 className="text-lg font-semibold">Transit keys</h2>
+    <p className="text-sm text-muted-foreground">Key material stays in Vault. Keep your ciphertext; rotating a key does not re-encrypt it.</p>
+    <fieldset disabled={busy} className="space-y-4">
+      {info.canAdmin && <div className="space-y-2 rounded-md border p-4"><label className="block">New key name<Input {...sensitive} value={newKey} maxLength={64} onChange={e => setNewKey(e.target.value)} /></label>
+        <Button disabled={!segment(newKey) || info.keyCount >= info.keyLimit} onClick={() => {reset(); void run(c => c.createKey(newKey), changed)}}>Create non-exportable key</Button></div>}
+      {info.canRead ? <><Button variant="outline" onClick={() => {reset(); setName(''); void run(c => c.keys(), ks => {setKeys(ks); setLoaded(true)})}}>{loaded ? 'Reload keys' : 'List keys'}</Button>
+        {loaded && <label className="block">Existing key<select className={control} value={name} onChange={e => {reset(); setName(e.target.value)}}>
+          <option value="">{keys.length ? 'Choose a key' : 'No Transit keys'}</option>{keys.map(k => <option key={k.name}>{k.name}</option>)}
+        </select></label>}</> : info.canWrite && <label className="block">Existing key name<Input {...sensitive} value={name} onChange={e => {reset(); setName(e.target.value)}} maxLength={64} /></label>}
+      {selected && <p>Latest version: {selected.latestVersion} · Minimum decryption version: {selected.minDecryptionVersion}{info.canAdmin && <Button className="ml-2" variant="outline" onClick={() => {reset(); void run(c => c.rotate(selected), changed)}}>Rotate key</Button>}</p>}
+      {segment(name) && (info.canRead || info.canWrite) && <div className="space-y-3 rounded-md border p-4">
+        <label className="block">Operation<select className={control} value={mode} onChange={e => {reset(); setMode(e.target.value === 'decrypt' ? 'decrypt' : 'encrypt')}}>
+          {info.canWrite && <option value="encrypt">Encrypt</option>}{info.canRead && <option value="decrypt">Decrypt</option>}
+        </select></label>
+        <label className="block">{mode === 'encrypt' ? 'Plaintext (standard padded base64, up to 32 KiB decoded)' : 'Vault ciphertext'}
+          <textarea {...sensitive} className={control} rows={3} maxLength={mode === 'encrypt' ? 43692 : 49152} value={input} onChange={e => {setResult(''); setInput(e.target.value)}} /></label>
+        <Button disabled={mode === 'encrypt' ? !plaintextOK(input) : !cipherOK(input)} onClick={() => {setResult(''); void run(c => c.transit(mode,name,input), s => {setInput(''); setResult(s)})}}>{mode === 'encrypt' ? 'Encrypt input' : 'Decrypt ciphertext'}</Button>
+      </div>}
+    </fieldset>
+    {result && <Result text={result} label={mode === 'encrypt' ? 'Ciphertext' : 'Plaintext (base64)'} clear={setResult} />}
+    <Note text={busy ? 'Contacting Vault…' : notice || (!info.canRead && !info.canWrite && !info.canAdmin ? 'You do not have Transit key access.' : '')} />
+  </section>
+}
