@@ -509,3 +509,54 @@ func TestImageRebuildAllInstances(t *testing.T) {
 	delete(status, "state")
 	check(false) // pulled but not running
 }
+
+func TestSystemImageHoldsWhileOldImageStillRuns(t *testing.T) {
+	for _, role := range []string{"primary", "replica"} {
+		t.Run(role, func(t *testing.T) {
+			s, api, _, spec := oldDatabase(t)
+			ctx, ns := t.Context(), NamespaceFor(spec.ProjectID)
+			if err := s.UpdateSystemImage(ctx, spec.ProjectID, spec.ID); err != nil {
+				t.Fatal(err)
+			}
+			markApplied(api, spec.ID)
+			app := api.apps[key("argocd", spec.ID)]
+			app["status"].(map[string]any)["health"] = map[string]any{"status": "Healthy"}
+			newImage := newPostgresImages["17"]
+			instancePod(api, spec, "primary", "primary", newImage, true)
+			instancePod(api, spec, "replica", "replica", newImage, true)
+			statuses := dig(api.pods[key(ns, role)], "status", "containerStatuses").([]any)
+			status := statuses[0].(map[string]any)
+			status["image"] = frozenPostgresImages["17"] // container is still running the old image under the new pod spec
+			status["imageID"] = "sha256:old"
+
+			upgrade := func() error {
+				return s.PatchDatabaseAction(ctx, spec.ID, "UPGRADE", func(map[string]any) error { return errAutoscaleNoop })
+			}
+			extensions := func() error { return s.extensionsReady(ctx, spec.ProjectID, spec.ID) }
+			restore := func() (string, error) {
+				base, _, err := s.restoreSourceSettings(ctx, RestoreSource{SourceID: spec.ID}, imageRebuild{})
+				return base, err
+			}
+			if err := upgrade(); !isConflict(err) {
+				t.Errorf("major upgrade reached the mutation while the old image was running: %v", err)
+			}
+			if err := extensions(); !isConflict(err) {
+				t.Errorf("extensions allowed while the old image was running: %v", err)
+			}
+			if base, err := restore(); !isConflict(err) {
+				t.Errorf("restore allowed while the old image was running: base %q, %v", base, err)
+			}
+
+			status["image"], status["imageID"] = newImage, "sha256:1"
+			if err := upgrade(); !errors.Is(err, errAutoscaleNoop) {
+				t.Errorf("major upgrade still held after the image switched: %v", err)
+			}
+			if err := extensions(); err != nil {
+				t.Errorf("extensions still held after the image switched: %v", err)
+			}
+			if base, err := restore(); err != nil || base != PostgresOSBase {
+				t.Errorf("restore after the image switched: base %q, %v", base, err)
+			}
+		})
+	}
+}
