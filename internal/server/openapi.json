@@ -5420,17 +5420,17 @@
    }
   },
   "/api/v1/project/{id}/registry/attachments/{clusterId}": {
-   "parameters": [
-    {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
-    {"name": "clusterId", "in": "path", "required": true, "schema": {"type": "string"}},
-    {"name": "serviceId", "in": "query", "schema": {"type": "string"}},
-    {"name": "location", "in": "query", "schema": {"type": "string"}}
-   ],
    "put": {
     "operationId": "putProjectByIdRegistryAttachment",
     "tags": ["project"],
     "summary": "Attach a same-project managed cluster or replace its namespace scope",
     "description": "Requires project:cloud_resource:manage. A namespace need not exist yet. No pull Secret or node is changed.",
+    "parameters": [
+     {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "clusterId", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "serviceId", "in": "query", "schema": {"type": "string"}},
+     {"name": "location", "in": "query", "schema": {"type": "string"}}
+    ],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {
      "type": "object", "required": ["scope"], "additionalProperties": false,
      "properties": {
@@ -5450,6 +5450,12 @@
     "tags": ["project"],
     "summary": "Detach an owned cluster from this registry",
     "description": "Requires project:cloud_resource:manage. Does not remove pull Secrets or stop running containers.",
+    "parameters": [
+     {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "clusterId", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "serviceId", "in": "query", "schema": {"type": "string"}},
+     {"name": "location", "in": "query", "schema": {"type": "string"}}
+    ],
     "responses": {
      "200": {"description": "Attachment absent", "content": {"application/json": {"schema": {"type": "object", "properties": {"data": {"type": "object", "properties": {"attached": {"type": "boolean"}}}}}}}},
      "401": {"$ref": "#/components/responses/Unauthorized"},
