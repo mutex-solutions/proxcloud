@@ -44,9 +44,10 @@ type Config struct {
 		MaxBodyBytes int64
 		// WriteRatePerMinute and WriteBurst bound the mutating requests (POST, PUT, PATCH, DELETE) of one principal
 		// on one replica: a token bucket of WriteBurst that refills at WriteRatePerMinute. 0 = no limit.
-		WriteRatePerMinute  int
-		WriteBurst          int
-		ProjectTokenMaxDays int // 0 disables creation only
+		WriteRatePerMinute       int
+		WriteBurst               int
+		ProjectTokenMaxDays      int    // 0 disables creation only
+		GitHubBuildsLinkProjects string // comma-separated exact project IDs; empty disables the link flow
 		// ShutdownDelay is how long the pod stays up, already not ready, before it stops taking connections: the
 		// time the endpoint removal needs to reach every proxy.
 		ShutdownDelay time.Duration
@@ -381,6 +382,7 @@ func Load() (*Config, error) {
 	c.Jobs.SyncProjectTimeout = 5 * time.Minute
 	// The HTTP server's limits and its shutdown, and the primary pool's bounds (docs/configuration.md).
 	c.Server.ProjectTokenMaxDays = 365
+	c.Server.GitHubBuildsLinkProjects = os.Getenv("PROXCLOUD_GITHUB_BUILDS_LINK_PROJECTS")
 	if raw := os.Getenv("PROXCLOUD_PROJECT_TOKEN_MAX_DAYS"); raw != "" {
 		days, err := strconv.Atoi(raw)
 		if err != nil || days < 0 || days > 365 {

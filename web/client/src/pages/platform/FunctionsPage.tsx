@@ -34,6 +34,7 @@ import { registryHost, serverHost, timeAgo } from "@/lib/format"
 import { useLocations, useProjectId, useProjectServices, useUIMenu } from "@/lib/hooks"
 import type { CloudFunction, FunctionDeployment, FunctionLimits, ProjectService } from "@/lib/types"
 import { ImagePicker } from "@/pages/registry/ImagePicker"
+import { GitHubConnect } from "./GitHubConnect"
 import { ownImage, useRegistry } from "@/pages/registry/useRegistry"
 
 // What the API applies where the block does not state a limit.
@@ -467,6 +468,7 @@ export default function FunctionsPage() {
           </>
         }
       />
+      <GitHubConnect pid={pid} />
       {list.data && list.data.length === 0 ? (
         <EmptyState
           resourceType="FUNCTION"

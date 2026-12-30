@@ -1,3 +1,5 @@
+// Must run before App constructs its router and before the OIDC provider sees the URL.
+import "./lib/github-return"
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"

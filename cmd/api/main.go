@@ -340,6 +340,9 @@ func run() error {
 	)
 	// Cloud-object download tokens (object-store DOWNLOAD action → GET /download/{token}).
 	projectH.SetDownloads(cloud.NewDownloadRepo(pg), cfg.Self.APIBaseURL)
+	if err := projectH.ConfigureGitHubLinks(ctx, pg, enc, blobKeys, cfg.Self.UIBaseURL, cfg.Server.GitHubBuildsLinkProjects); err != nil {
+		return fmt.Errorf("GitHub builds link store: %w", err)
+	}
 	// New-zone ownership is mandatory; fail startup rather than serving creates
 	// without the durable one-use proof store after an incomplete upgrade.
 	dnsOwnership := pg.C("dns_ownership")

@@ -40,3 +40,42 @@ To rotate credentials, send the full body, including both secrets, to
 registration or a concurrent replacement returns 409; reload before deciding
 whether to retry. `DELETE /api/v1/admin/integrations/{id}` removes the local
 registration, not the GitHub App or its installations on GitHub.
+
+## Offer repository selection to a project (builds App only)
+
+Set the App's user authorization callback to `https://<client-console>/github/callback`,
+and request user authorization during installation. The console origin must agree
+with the portal's configured UI base URL. On **every API replica**, set
+`PROXCLOUD_GITHUB_BUILDS_LINK_PROJECTS` to the comma-separated exact project IDs
+to offer linking to. Empty or unset offers it nowhere. This setting enables only
+repository selection, not builds, branch polling, deploys or coding tasks. An
+enabled API requires the configured secret-encryption key to be at least 32 bytes.
+
+In **Functions**, install the App or connect an existing installation. GitHub
+returns to the same tab. Tick the repositories this project may read and save.
+Saving replaces the whole project's selection; an empty selection removes all
+repositories. Cancelling, an incomplete list, or an expired callback does not
+replace the previous selection. A new connection supersedes unfinished attempts
+for that project. A grant reflects the person's GitHub rights **at connection
+time**; remove the repository from the installation on GitHub to withdraw access.
+Changing the builds App registration invalidates its old grants and pending flows.
+When a saved grant is read, loss of the linker's portal manage permission discards
+it. This is not a background revocation monitor.
+
+| Customer-session endpoint (under `/api/v1`) | Input and result |
+| --- | --- |
+| `GET /project/{id}/github?purpose=builds` | Read permission. Returns only saved installations and selected repository metadata. |
+| `POST /project/{id}/github/connect` | Manage permission. `{"purpose":"builds","installed":true}` returns an authorize URL; omit `installed` to start installation. |
+| `POST /github/callback` | Manage permission on the signed state's project. `{code,state}` exchanges once and lists choices; `{state,repositoryIds}` saves once. No installation IDs, names or permissions from the browser. |
+
+**Credential inventory:** The browser receives the signed state (at most 30 minutes)
+and GitHub's single-use code. Callback parameters live in memory, not browser
+storage. The database stores the state digest, never its bearer value or the code.
+GitHub's user token stays inside the discovery call; the portal never stores it
+or sends it to a client. The choice list is sealed, valid for at most ten minutes,
+and bounded to one outstanding snapshot per project. An abandoned encrypted
+snapshot may remain until another connection or project teardown. The final
+selection is sealed separately. Neither path mints an installation token or uses
+the template package PAT. Project API tokens, service accounts and personal API
+tokens cannot run these routes. Keep query strings out of the console ingress's
+access logs: the browser can strip them only **after** its initial callback request.

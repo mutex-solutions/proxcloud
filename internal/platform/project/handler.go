@@ -43,6 +43,7 @@ import (
 )
 
 type Handler struct {
+	github  *gitHubLinks // nil until explicitly enabled for named projects
 	svc     *Service
 	policy  *Policy
 	orgSvc  *org.Service
@@ -458,8 +459,10 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/project/{id}/certificates/{certId}", h.lbCertGet)
 	r.Put("/project/{id}/certificates/{certId}", h.lbCertReplace)
 	r.Delete("/project/{id}/certificates/{certId}", h.lbCertDelete)
-	// Serverless functions (cloud_function.go, cloud_function_public.go). Nothing else of them is registered: no
-	// hostnames, no builds, no repository links.
+	r.Get("/project/{id}/github", h.githubGet)
+	r.Post("/project/{id}/github/connect", h.githubConnect)
+	r.Post("/github/callback", h.githubCallback)
+	// Serverless functions (cloud_function.go, cloud_function_public.go). No build dispatch or hostnames.
 	r.Get("/project/{id}/functions", h.functionList)
 	r.Post("/project/{id}/functions", h.functionCreate)
 	r.Get("/project/{id}/functions/{fn}", h.functionGet)

@@ -152,6 +152,7 @@ const router = createBrowserRouter([
           <Route path="org/settings" element={lazyPage(() => import("@/pages/org/OrgSettingsPage"))} />
           <Route path="account" element={lazyPage(() => import("@/pages/account/AccountPage"))} />
         </Route>
+        <Route path="/github/callback" element={lazyPage(() => import("@/pages/platform/GitHubCallback"))} />
         {/* Invite accept/decline (email deep-links: /join-project and /join-organization ?invite-token=…) */}
         <Route
           path="/join-project"

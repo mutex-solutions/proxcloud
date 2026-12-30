@@ -31,9 +31,9 @@ func (r Repository) valid() bool {
 }
 
 type Installation struct {
-	ID           int64
-	Account      string
-	Repositories []Repository
+	ID           int64        `json:"id"`
+	Account      string       `json:"account"`
+	Repositories []Repository `json:"repositories"`
 }
 
 type Selection struct {

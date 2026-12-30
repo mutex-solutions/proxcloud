@@ -632,6 +632,9 @@ func TestFunctionRoutes(t *testing.T) {
 		{http.MethodPost, "/internal/sandboxes/sbx-0123456789abcdef/wake"},
 		{http.MethodPost, "/internal/functions/fn-0123456789abcdef/wake"},
 		{http.MethodPost, "/internal/functions/activity"},
+		{http.MethodGet, "/project/p1/github"},
+		{http.MethodPost, "/project/p1/github/connect"},
+		{http.MethodPost, "/github/callback"},
 	} {
 		if !match(tc.method, tc.path) {
 			t.Errorf("no route for %s %s", tc.method, tc.path)
@@ -643,7 +646,6 @@ func TestFunctionRoutes(t *testing.T) {
 		{http.MethodDelete, fn + "/domains/shop.apps.example.com"},
 		{http.MethodGet, fn + "/deployments/0123456789abcdef01234567/build-log"},
 		{http.MethodGet, "/project/p1/github/install-url"},
-		{http.MethodPost, "/github/callback"},
 		{http.MethodGet, "/project/p1/github/installations"},
 		{http.MethodDelete, "/project/p1/github/installations/42"},
 		{http.MethodPost, "/project/p1/github/installations/42/refresh"},

@@ -1769,6 +1769,14 @@
     ]
    }
   },
+  "/api/v1/github/callback": {
+   "post": {
+    "operationId": "postGithubCallback",
+    "description": "Exchange an authorization code for the verified repository list, or save selected repositoryIds. Requires the interactive session and state that started the connection.",
+    "responses": {"200":{"$ref":"#/components/responses/Success"},"401":{"$ref":"#/components/responses/Unauthorized"},"default":{"$ref":"#/components/responses/Error"}},
+    "tags": ["github"]
+   }
+  },
   "/api/v1/init/{projectId}": {
    "get": {
     "operationId": "getInitByProjectId",
@@ -5137,6 +5145,22 @@
     "tags": [
      "project"
     ]
+   }
+  },
+  "/api/v1/project/{id}/github": {
+   "get": {
+    "operationId": "getProjectByIdGithub",
+    "parameters": [{"in":"path","name":"id","required":true,"schema":{"type":"string"}},{"in":"query","name":"purpose","required":true,"schema":{"const":"builds"}}],
+    "responses": {"200":{"$ref":"#/components/responses/Success"},"401":{"$ref":"#/components/responses/Unauthorized"},"default":{"$ref":"#/components/responses/Error"}},
+    "tags": ["project"]
+   }
+  },
+  "/api/v1/project/{id}/github/connect": {
+   "post": {
+    "operationId": "postProjectByIdGithubConnect",
+    "parameters": [{"in":"path","name":"id","required":true,"schema":{"type":"string"}}],
+    "responses": {"200":{"$ref":"#/components/responses/Success"},"401":{"$ref":"#/components/responses/Unauthorized"},"default":{"$ref":"#/components/responses/Error"}},
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{id}/gpu-capacity": {
