@@ -126,9 +126,10 @@ type Config struct {
 	// (PROXCLOUD_DEFAULT_REGION / proxcloud.default-region, default "default").
 	DefaultRegion string
 	// MetalAEnabled mounts only the Stage A operator ledger, not hardware or network automation.
-	MetalAEnabled      bool
-	MetalIronicSite    string
-	MetalIronicGateway string // local authenticating gateway socket; never an upstream URL
+	MetalAEnabled        bool
+	MetalIronicSite      string
+	MetalIronicGateway   string // local authenticating gateway socket; never an upstream URL
+	MetalDeliveryEnabled bool   // operator lifecycle, separate from Stage A readback
 	// Jobs gates the in-process scheduled jobs (charge cron + cloud metrics ingestion).
 	// OFF by default: a plain deploy stays dormant until the gated live rating run flips
 	// PROXCLOUD_JOBS_SCHEDULER_ENABLED=true (so deploys never charge bills unexpectedly).
@@ -347,6 +348,16 @@ func Load() (*Config, error) {
 	c.MetalIronicGateway = os.Getenv("PROXCLOUD_METAL_IRONIC_GATEWAY_SOCKET")
 	if (c.MetalIronicSite == "") != (c.MetalIronicGateway == "") || c.MetalIronicSite != "" && !c.MetalAEnabled {
 		return nil, fmt.Errorf("Metal Ironic readback requires the Metal ledger, a site and a gateway socket")
+	}
+	switch os.Getenv("PROXCLOUD_METAL_DELIVERY_ENABLED") {
+	case "", "false":
+	case "true":
+		if c.MetalIronicSite == "" {
+			return nil, fmt.Errorf("Metal delivery requires the Metal site gateway")
+		}
+		c.MetalDeliveryEnabled = true
+	default:
+		return nil, fmt.Errorf("invalid PROXCLOUD_METAL_DELIVERY_ENABLED: use true or false")
 	}
 
 	// Scheduled jobs (charge cron + cloud metrics) — OFF unless explicitly enabled.

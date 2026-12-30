@@ -70,6 +70,13 @@ CREATE TABLE IF NOT EXISTS metal_receipts (
   PRIMARY KEY (lease_id, revision)
 );
 ALTER TABLE metal_receipts ADD COLUMN IF NOT EXISTS ironic jsonb;
+ALTER TABLE metal_receipts ADD COLUMN IF NOT EXISTS delivery jsonb;
+CREATE TABLE IF NOT EXISTS metal_deliveries (
+  lease_id text PRIMARY KEY REFERENCES metal_leases(id),
+  site text NOT NULL, node_uuid text NOT NULL, instance_uuid text NOT NULL UNIQUE,
+  phase text NOT NULL CHECK (phase IN ('awaiting_boot_proof','delivered','return_held','isolated','quarantined','permanently_retired')),
+  UNIQUE(site,node_uuid)
+);
 CREATE TABLE IF NOT EXISTS metal_network_bindings (
   lease_id text PRIMARY KEY REFERENCES metal_leases(id),
   service_id text NOT NULL,
@@ -94,13 +101,13 @@ func lease(row row) (l Lease, err error) {
 }
 
 func receipt(row row) (r Receipt, err error) {
-	err = row.Scan(&r.Revision, &r.State, &r.Action, &r.EvidenceRef, &r.Observation, &r.RecordedAt, &r.RecordedBy, &r.Ironic)
+	err = row.Scan(&r.Revision, &r.State, &r.Action, &r.EvidenceRef, &r.Observation, &r.RecordedAt, &r.RecordedBy, &r.Ironic, &r.Delivery)
 	return r, rowError(err)
 }
 
 const machines = `SELECT id, identity, qualification_ref, enrolled_at, enrolled_by FROM metal_machines`
 const leases = `SELECT id, project_id, machine_id, request_id, approval_ref, generation, revision, state, created_at, created_by FROM metal_leases`
-const receiptColumns = `revision, state, action, evidence_ref, observation, recorded_at, recorded_by, ironic`
+const receiptColumns = `revision, state, action, evidence_ref, observation, recorded_at, recorded_by, ironic, delivery`
 const receipts = `SELECT ` + receiptColumns + ` FROM metal_receipts`
 
 func rowError(err error) error {
@@ -288,6 +295,9 @@ func (s *Store) Advance(ctx context.Context, id string, in Transition, actor str
 		}
 		if in.Revision != l.Revision || in.Action == VerifyHandover && status != "ENABLED" {
 			return ErrConflict
+		}
+		if err := stageAOnly(ctx, tx, id); err != nil {
+			return err
 		}
 		m, err := machine(tx.QueryRow(ctx, machines+` WHERE id=$1`, l.MachineID))
 		if err != nil {

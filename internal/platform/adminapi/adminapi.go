@@ -59,6 +59,7 @@ type Handler struct {
 	metal            *metal.Store // nil: do not expose the Metal operator routes
 	metalBind        func(context.Context, string, metal.NetworkRequest, string) (metal.NetworkBinding, bool, error)
 	metalIronic      func(context.Context, string, metal.IronicRequest, string) (metal.Receipt, bool, error)
+	metalDelivery    func(context.Context, string, metal.DeliveryRequest, string) (metal.Receipt, bool, error)
 }
 
 // identityAccounts makes and removes login accounts (sso.KCAdmin).

@@ -820,6 +820,13 @@ func run() error {
 				return fmt.Errorf("invalid Metal Ironic controller configuration: %w", err)
 			}
 			adminAPIH.SetMetalIronic(controller.Reconcile)
+			if cfg.MetalDeliveryEnabled {
+				delivery, err := metal.NewDeliveryController(metalStore, cfg.MetalIronicSite, reader)
+				if err != nil {
+					return err
+				}
+				adminAPIH.SetMetalDelivery(delivery.Advance)
+			}
 		}
 	}
 	if kcAccounts != nil {

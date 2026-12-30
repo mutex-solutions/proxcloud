@@ -119,6 +119,9 @@ func (s *Store) checkIronic(ctx context.Context, id string, e IronicEvidence, ac
 			}
 			return err
 		}
+		if err := stageAOnly(ctx, tx, id); err != nil {
+			return err
+		}
 		if !commit {
 			return nil
 		}

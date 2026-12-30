@@ -24,6 +24,10 @@ func (h *Handler) SetMetalIronic(f func(context.Context, string, metal.IronicReq
 	h.metalIronic = f
 }
 
+func (h *Handler) SetMetalDelivery(f func(context.Context, string, metal.DeliveryRequest, string) (metal.Receipt, bool, error)) {
+	h.metalDelivery = f
+}
+
 func (h *Handler) routeMetal(r chi.Router) {
 	if h.metal == nil {
 		return
@@ -39,11 +43,32 @@ func (h *Handler) routeMetal(r chi.Router) {
 		if h.metalIronic != nil {
 			r.Post("/leases/{id}/ironic/reconcile", h.metalReconcileIronic)
 		}
+		if h.metalDelivery != nil {
+			r.Post("/leases/{id}/delivery", h.metalAdvanceDelivery)
+		}
 		if h.metalBind != nil {
 			r.Get("/leases/{id}/network", h.metalGetNetwork)
 			r.Post("/leases/{id}/network", h.metalBindNetwork)
 		}
 	})
+}
+
+func (h *Handler) metalAdvanceDelivery(w http.ResponseWriter, r *http.Request) {
+	var in metal.DeliveryRequest
+	if !metalBody(w, r, &in) {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	out, applied, err := h.metalDelivery(r.Context(), id, in, h.actorEvent(r).Actor.ID)
+	if metalError(w, err) {
+		return
+	}
+	if applied {
+		h.logAdmin(r, "UPDATE", "METAL_LEASE", id, "")
+		writeCreated(w, out)
+	} else {
+		writeEntity(w, out)
+	}
 }
 
 func (h *Handler) metalReconcileIronic(w http.ResponseWriter, r *http.Request) {

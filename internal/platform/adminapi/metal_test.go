@@ -120,3 +120,34 @@ func TestMetalIronicOperatorBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestMetalDeliveryOperatorGate(t *testing.T) {
+	for _, tc := range []struct {
+		on, op bool
+		body   string
+		want   int
+	}{{false, true, `{}`, 404}, {true, false, `{}`, 403}, {true, true, `{"command":"unsupported"}`, 400}, {true, true, `{"step":"request_return"}`, 409}} {
+		h := NewHandler(nil, nil, nil, nil, nil, "ops", "control")
+		h.SetMetal(metal.New(nil))
+		if tc.on {
+			h.SetMetalDelivery(func(_ context.Context, id string, r metal.DeliveryRequest, actor string) (metal.Receipt, bool, error) {
+				if id != "l1" || r.Step != metal.RequestReturn || actor == "" {
+					t.Fatal("command")
+				}
+				return metal.Receipt{}, false, metal.ErrConflict
+			})
+		}
+		router := chi.NewRouter()
+		h.Routes(router)
+		req := httptest.NewRequest("POST", "/metal/leases/l1/delivery", strings.NewReader(tc.body))
+		rc := &httpx.RequestContext{Sub: "tenant", Issuer: "tenant", Azp: "web"}
+		if tc.op {
+			rc = &httpx.RequestContext{Sub: "operator", Issuer: "ops", Azp: "control"}
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), rc)))
+		if w.Code != tc.want {
+			t.Fatal(tc, w.Code)
+		}
+	}
+}

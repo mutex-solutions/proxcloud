@@ -101,14 +101,15 @@ type Transition struct {
 }
 
 type Receipt struct {
-	Revision    int64           `json:"revision"`
-	State       State           `json:"state"`
-	Action      Action          `json:"action"`
-	EvidenceRef string          `json:"evidence_ref"`
-	Observation *Observation    `json:"observation,omitempty"`
-	RecordedAt  time.Time       `json:"recorded_at"`
-	RecordedBy  string          `json:"recorded_by"`
-	Ironic      *IronicEvidence `json:"ironic,omitempty"`
+	Revision    int64             `json:"revision"`
+	State       State             `json:"state"`
+	Action      Action            `json:"action"`
+	EvidenceRef string            `json:"evidence_ref"`
+	Observation *Observation      `json:"observation,omitempty"`
+	RecordedAt  time.Time         `json:"recorded_at"`
+	RecordedBy  string            `json:"recorded_by"`
+	Ironic      *IronicEvidence   `json:"ironic,omitempty"`
+	Delivery    *DeliveryEvidence `json:"delivery,omitempty"`
 }
 
 // References are opaque non-secret identifiers in an operator's ticket/evidence
