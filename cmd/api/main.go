@@ -810,6 +810,9 @@ func run() error {
 	adminAPIH := adminapi.NewHandler(pg, orgRepo, users, esSvc, auditSvc, cfg.Auth.AdminAPI.IssuerURI, cfg.Auth.AdminAPI.ClientID)
 	if cfg.MetalAEnabled {
 		adminAPIH.SetMetal(metalStore)
+		if cfg.MetalProfilesEnabled {
+			adminAPIH.SetMetalProfiles(metalStore)
+		}
 		adminAPIH.SetMetalBind(projectH.BindMetalNetwork)
 		if cfg.MetalIronicSite != "" {
 			reader, err := ironic.NewGateway(cfg.MetalIronicGateway)

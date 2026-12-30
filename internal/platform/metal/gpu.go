@@ -140,6 +140,9 @@ func (i *GPUInventory) canonical() error {
 		seen[c.Serial], bus[c.Bus] = true, true
 	}
 	slices.SortFunc(i.Cards, func(a, b GPUCard) int { return strings.Compare(a.Serial, b.Serial) })
+	if len(i.Attributes) == 0 {
+		i.Attributes = nil
+	}
 	for key, a := range i.Attributes {
 		if !idsValid(key, a.Current) || a.Pending != "" && !validID(a.Pending) || len(a.Allowed) == 0 || len(a.Allowed) > 64 || !slices.Contains(a.Allowed, a.Current) || !idsValid(a.Allowed...) {
 			return ErrInvalid
@@ -153,18 +156,16 @@ func (i *GPUInventory) canonical() error {
 }
 
 func (p GPUProfile) valid() bool {
-	return idsValid(p.Name, p.CardModel, p.Firmware, p.BaselineRef, p.RecoveryRef) && p.Version > 0 && roleOK(p.Role) && p.Platform.valid() && p.CardCount >= 1 && p.CardCount <= 64 && pciID.MatchString(p.PCIID) && p.LinkGeneration >= 1 && p.LinkGeneration <= 7 && widthOK(p.LinkWidth) && p.FabricRequired != nil && len(p.Settings) > 0 && len(p.Settings) <= 64 && func() bool {
-		for k, v := range p.Settings {
-			if !idsValid(k, v) {
-				return false
-			}
+	for k, v := range p.Settings {
+		if !idsValid(k, v) {
+			return false
 		}
-		return true
-	}()
+	}
+	return idsValid(p.Name, p.CardModel, p.Firmware, p.BaselineRef, p.RecoveryRef) && p.Version > 0 && p.Version <= 2147483647 && roleOK(p.Role) && p.Platform.valid() && p.CardCount >= 1 && p.CardCount <= 64 && pciID.MatchString(p.PCIID) && p.LinkGeneration >= 1 && p.LinkGeneration <= 7 && widthOK(p.LinkWidth) && p.FabricRequired != nil && len(p.Settings) > 0 && len(p.Settings) <= 64
 }
 
 func (q *ProfileCheck) canonical() error {
-	if !idsValid(q.Name, q.InventoryRef, q.EvidenceRef) || q.Version < 1 || !roleOK(q.Role) || len(q.Cards) > 64 || q.Cards == nil {
+	if !idsValid(q.Name, q.InventoryRef, q.EvidenceRef) || q.Version < 1 || q.Version > 2147483647 || !roleOK(q.Role) || len(q.Cards) > 64 || q.Cards == nil {
 		return ErrInvalid
 	}
 	seen, buses, refs := map[string]bool{}, map[string]bool{}, map[string]bool{}

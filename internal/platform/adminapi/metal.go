@@ -35,6 +35,9 @@ func (h *Handler) routeMetal(r chi.Router) {
 	r.Route("/metal", func(r chi.Router) {
 		r.Get("/machines", h.metalMachines)
 		r.Post("/machines", h.metalEnroll)
+		if h.metalProfiles != nil {
+			h.routeMetalProfiles(r)
+		}
 		r.Get("/leases", h.metalLeases)
 		r.Post("/leases", h.metalReserve)
 		r.Get("/leases/{id}", h.metalLease)

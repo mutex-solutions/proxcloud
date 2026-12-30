@@ -44,6 +44,22 @@ CREATE TABLE IF NOT EXISTS metal_machine_disks (
   serial text PRIMARY KEY,
   machine_id text NOT NULL REFERENCES metal_machines(id)
 );
+CREATE TABLE IF NOT EXISTS metal_gpu_inventories (
+  machine_id text PRIMARY KEY REFERENCES metal_machines(id),
+  card_count integer NOT NULL CHECK (card_count BETWEEN 0 AND 64),
+  evidence_ref text NOT NULL UNIQUE,
+  receipt jsonb NOT NULL CHECK ((jsonb_typeof(receipt->'data'->'cards')='array' AND card_count=jsonb_array_length(receipt->'data'->'cards')) IS TRUE)
+);
+CREATE TABLE IF NOT EXISTS metal_gpu_cards (
+  serial text PRIMARY KEY, machine_id text NOT NULL REFERENCES metal_gpu_inventories(machine_id)
+);
+CREATE TABLE IF NOT EXISTS metal_gpu_profiles (
+  name text NOT NULL, version integer NOT NULL CHECK (version>0), receipt jsonb NOT NULL, PRIMARY KEY (name,version)
+);
+CREATE TABLE IF NOT EXISTS metal_gpu_checks (
+  evidence_ref text PRIMARY KEY, machine_id text NOT NULL REFERENCES metal_gpu_inventories(machine_id),
+  name text NOT NULL, version integer NOT NULL, receipt jsonb NOT NULL, FOREIGN KEY (name,version) REFERENCES metal_gpu_profiles(name,version)
+);
 CREATE TABLE IF NOT EXISTS metal_leases (
   id text PRIMARY KEY,
   project_id text NOT NULL,
@@ -224,7 +240,12 @@ func (s *Store) Reserve(ctx context.Context, in Reservation, actor string) (Leas
 		if status != "ENABLED" {
 			return fmt.Errorf("%w: project is not enabled", ErrConflict)
 		}
-		if _, err := machine(tx.QueryRow(ctx, machines+` WHERE id=$1`, in.MachineID)); err != nil {
+		if _, err := machine(tx.QueryRow(ctx, machines+` WHERE id=$1 FOR UPDATE`, in.MachineID)); err != nil {
+			return err
+		}
+		var count int
+		err = tx.QueryRow(ctx, `SELECT card_count FROM metal_gpu_inventories WHERE machine_id=$1`, in.MachineID).Scan(&count)
+		if err := allowStageAReservation(count, err); err != nil {
 			return err
 		}
 		l, err = lease(tx.QueryRow(ctx, `INSERT INTO metal_leases (id, project_id, machine_id, request_id, approval_ref, state, created_at, created_by)

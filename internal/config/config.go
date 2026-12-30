@@ -130,6 +130,7 @@ type Config struct {
 	MetalIronicSite      string
 	MetalIronicGateway   string // local authenticating gateway socket; never an upstream URL
 	MetalDeliveryEnabled bool   // operator lifecycle, separate from Stage A readback
+	MetalProfilesEnabled bool   // offline GPU/BIOS operator evidence only
 	// Jobs gates the in-process scheduled jobs (charge cron + cloud metrics ingestion).
 	// OFF by default: a plain deploy stays dormant until the gated live rating run flips
 	// PROXCLOUD_JOBS_SCHEDULER_ENABLED=true (so deploys never charge bills unexpectedly).
@@ -358,6 +359,16 @@ func Load() (*Config, error) {
 		c.MetalDeliveryEnabled = true
 	default:
 		return nil, fmt.Errorf("invalid PROXCLOUD_METAL_DELIVERY_ENABLED: use true or false")
+	}
+	switch os.Getenv("PROXCLOUD_METAL_PROFILES_ENABLED") {
+	case "", "false":
+	case "true":
+		if !c.MetalAEnabled {
+			return nil, fmt.Errorf("Metal profiles require the Metal ledger")
+		}
+		c.MetalProfilesEnabled = true
+	default:
+		return nil, fmt.Errorf("invalid PROXCLOUD_METAL_PROFILES_ENABLED: use true or false")
 	}
 
 	// Scheduled jobs (charge cron + cloud metrics) — OFF unless explicitly enabled.
