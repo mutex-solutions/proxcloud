@@ -26,6 +26,47 @@ func registeredAddresses(a cloud.ClusterLifecycle, rows []PublicIP) bool {
 	return true
 }
 
+func registeredLB(a cloud.ClusterLifecycle, cred *lbgw.Credential, state *lbgw.State, cr *cloud.CloudResource, closed bool) bool {
+	if a.SecretUIDs[kamaji.LBGatewaySecretName(a.ClusterID)] == "" {
+		return cred == nil && state == nil && cr == nil
+	}
+	if cred == nil || cred.ID != a.ClusterID || cred.ProjectID != a.ProjectID || cred.KubernetesServiceID != a.ServiceID || cred.ComputeServiceID != a.ComputeID || cred.Vnet != a.Bridge || cred.NetworkID == "" {
+		return false
+	}
+	if closed {
+		return cred.RevokedAt != nil && cr == nil && state == nil
+	}
+	if state != nil && (state.ID != a.ClusterID || state.CertificateProject != "" && state.CertificateProject != a.ProjectID) {
+		return false
+	}
+	if cr == nil {
+		return true
+	}
+	b, err := lbOfRow(cr)
+	return err == nil && cr.Type == cloud.TypeLoadBalancer && cr.ProjectID == a.ProjectID && cr.ServiceID == a.ComputeID && cr.ExternalID == lbClusterExternalID(a.ClusterID) &&
+		"lb-"+b.ID == cr.ExternalID && b.Cluster != nil && b.Cluster.ID == a.ClusterID && b.NetworkID == a.Bridge && b.NetworkRef == cred.NetworkID
+}
+
+func checkRegisteredLB(ctx context.Context, repo *cloud.Repo, a cloud.ClusterLifecycle, closed bool) error {
+	reg := lbgw.NewStore(repo.DB())
+	cred, err := reg.Credential(ctx, a.ClusterID)
+	if err != nil {
+		return err
+	}
+	state, err := reg.State(ctx, a.ClusterID)
+	if err != nil {
+		return err
+	}
+	cr, err := repo.FindByServiceIDAndExternalID(ctx, a.ComputeID, lbClusterExternalID(a.ClusterID))
+	if err != nil {
+		return err
+	}
+	if !registeredLB(a, cred, state, cr, closed) {
+		return cloud.ErrClusterLifecycle
+	}
+	return nil
+}
+
 func checkRegisteredInfrastructure(ctx context.Context, repo *cloud.Repo, ips *PublicIPRepo, a cloud.ClusterLifecycle) error {
 	rows, err := ips.ForServer(ctx, a.ComputeID, kamajiReservation(a.ClusterID))
 	if err != nil {
@@ -34,7 +75,21 @@ func checkRegisteredInfrastructure(ctx context.Context, repo *cloud.Repo, ips *P
 	if !registeredAddresses(a, rows) {
 		return cloud.ErrClusterLifecycle
 	}
-	return csigw.NewStore(repo.DB()).CheckClusterDrained(ctx, a.ClusterID, a.ProjectID, a.ComputeID, a.Pool, a.SecretUIDs[kamaji.CSIGatewaySecretName(a.ClusterID)] != "")
+	if err := checkRegisteredLB(ctx, repo, a, a.ReleasedAt != nil); err != nil {
+		return err
+	}
+	csi := csigw.NewStore(repo.DB())
+	required := a.SecretUIDs[kamaji.CSIGatewaySecretName(a.ClusterID)] != ""
+	if err := csi.CheckClusterDrained(ctx, a.ClusterID, a.ProjectID, a.ComputeID, a.Pool, required); err != nil {
+		return err
+	}
+	if required && a.AcceptedAt != nil {
+		cred, err := csi.Credential(ctx, a.ClusterID)
+		if err != nil || cred == nil || cred.RevokedAt == nil {
+			return cloud.ErrClusterLifecycle
+		}
+	}
+	return ctx.Err()
 }
 
 // The legacy hooks tolerate missing providers and partial cleanup. Registered
@@ -71,24 +126,8 @@ func registeredInfrastructure(ks *kamaji.Service, repo *cloud.Repo, ips *PublicI
 			return err
 		}
 		if a.SecretUIDs[kamaji.LBGatewaySecretName(a.ClusterID)] != "" {
-			reg := lbgw.NewStore(repo.DB())
-			cred, err := reg.Credential(ctx, a.ClusterID)
-			if err != nil {
-				return err
-			}
-			if lb == nil || cred == nil || cred.ProjectID != a.ProjectID || cred.KubernetesServiceID != a.ServiceID || cred.ComputeServiceID != a.ComputeID || cred.Vnet != a.Bridge {
+			if lb == nil {
 				return cloud.ErrClusterLifecycle
-			}
-			ext := lbClusterExternalID(a.ClusterID)
-			cr, err := repo.FindByServiceIDAndExternalID(ctx, a.ComputeID, ext)
-			if err != nil {
-				return err
-			}
-			if cr != nil {
-				balancer, err := lbOfRow(cr)
-				if err != nil || cr.Type != cloud.TypeLoadBalancer || cr.ProjectID != a.ProjectID || balancer.Cluster == nil || balancer.Cluster.ID != a.ClusterID {
-					return cloud.ErrClusterLifecycle
-				}
 			}
 			if err := guard(); err != nil {
 				return err
@@ -96,11 +135,8 @@ func registeredInfrastructure(ks *kamaji.Service, repo *cloud.Repo, ips *PublicI
 			if err := lb(ctx, a.ComputeID, a.ProjectID, a.ClusterID); err != nil {
 				return err
 			}
-			if live, err := repo.FindByServiceIDAndExternalID(ctx, a.ComputeID, ext); err != nil || live != nil {
-				return cloud.ErrClusterLifecycle
-			}
-			if cred, err = reg.Credential(ctx, a.ClusterID); err != nil || cred == nil || cred.RevokedAt == nil {
-				return cloud.ErrClusterLifecycle
+			if err := checkRegisteredLB(ctx, repo, a, true); err != nil {
+				return err
 			}
 		}
 		if a.SecretUIDs[kamaji.CSIGatewaySecretName(a.ClusterID)] != "" {
@@ -151,11 +187,27 @@ func archiveRegisteredCluster(ctx context.Context, repo *cloud.Repo, ips *Public
 	}
 	commit := func() error {
 		return repo.DB().WithTx(ctx, func(tc context.Context) error {
-			n, err := ips.col.DeleteMany(tc, pgdoc.M{"serviceId": a.ComputeID, "projectId": a.ProjectID, "networkId": a.Bridge, "serverId": kamajiReservation(a.ClusterID), "nic": ReservedNIC, "ip": pgdoc.M{"$in": a.Addresses}, "createdAt": a.AddressStamp.Format(time.RFC3339Nano)})
+			// Revoking share access can take time: re-read the entire set after
+			// that wait. Never release a replacement or a newly attached row.
+			current, err := ips.ForServer(tc, a.ComputeID, kamajiReservation(a.ClusterID))
+			if err != nil {
+				return err
+			}
+			if !registeredAddresses(a, current) {
+				return cloud.ErrClusterLifecycle
+			}
+			ids := make([]string, len(current))
+			for i, row := range current {
+				ids[i] = row.ID
+			}
+			n, err := ips.col.DeleteMany(tc, pgdoc.M{"_id": pgdoc.M{"$in": ids}, "serviceId": a.ComputeID, "projectId": a.ProjectID, "networkId": a.Bridge, "serverId": kamajiReservation(a.ClusterID), "nic": ReservedNIC, "ip": pgdoc.M{"$in": a.Addresses}, "createdAt": a.AddressStamp.Format(time.RFC3339Nano)})
 			if err != nil {
 				return err
 			}
 			if n != int64(len(a.Addresses)) {
+				return cloud.ErrClusterLifecycle
+			}
+			if left, err := ips.ForServer(tc, a.ComputeID, kamajiReservation(a.ClusterID)); err != nil || len(left) != 0 {
 				return cloud.ErrClusterLifecycle
 			}
 			return archive(tc)

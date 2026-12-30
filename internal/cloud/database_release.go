@@ -100,7 +100,7 @@ func (r *Repo) ArchiveDatabaseRelease(ctx context.Context, proof DatabaseRelease
 // replacement under a retired ID cannot recreate an unregistered row.
 func (r *Repo) retiredDatabase(ctx context.Context, res *CloudResource) (bool, error) {
 	if res.Type == TypeKubernetesCluster {
-		return r.history.Exists(ctx, pgdoc.M{"externalId": res.ExternalID, "clusterLifecycle": pgdoc.M{"$exists": true}})
+		return false, r.CheckClusterName(ctx, res.ExternalID)
 	}
 	if res.Type != TypeDatabaseCluster {
 		return false, nil

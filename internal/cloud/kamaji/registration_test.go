@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 )
@@ -17,7 +18,12 @@ type lifecycleFake struct {
 	posted       int
 }
 
-func (f *lifecycleFake) CheckClusterName(context.Context, string) error { return nil }
+func (f *lifecycleFake) CheckClusterName(_ context.Context, id string) error {
+	if f.bad == "retired" || f.registration != nil && f.registration.ClusterID == id {
+		return cloud.ErrClusterLifecycle
+	}
+	return nil
+}
 func (f *lifecycleFake) ClusterObjectsLeft(context.Context, string, string) (bool, error) {
 	return false, nil
 }
@@ -120,6 +126,51 @@ func TestClusterRegistration(t *testing.T) {
 				t.Fatal("abandoned uncertain create")
 			}
 		})
+	}
+}
+
+func TestClusterRegistrationLegacyIdentity(t *testing.T) {
+	spec := testSpec()
+	f := &lifecycleFake{fakeAPI: newFakeAPI(), bad: "retired"}
+	s := NewWithAPI(f, testCfg(), "other-service")
+	s.LifecycleStore = f
+	if _, err := s.CreateCluster(t.Context(), spec, ClusterSecrets{ComputeServiceID: "compute"}); !errors.Is(err, cloud.ErrClusterLifecycle) {
+		t.Fatal(err)
+	}
+	for _, fn := range []func() error{
+		func() error { return s.RecordCluster(t.Context(), spec.ProjectID, spec.ID, "compute") },
+		func() error { return s.AbandonCluster(t.Context(), spec.ProjectID, spec.ID, "compute") },
+		func() error { return s.DeleteCluster(t.Context(), spec.ProjectID, spec.ID) },
+	} {
+		if err := fn(); !errors.Is(err, cloud.ErrClusterLifecycle) {
+			t.Fatal(err)
+		}
+	}
+	if len(f.deleted)+len(f.apps)+len(f.secretObjs) != 0 {
+		t.Fatal("legacy path touched a registered identity")
+	}
+	s.AppLock = func(_ context.Context, name string, _, _ time.Duration) (context.Context, func(), bool, error) {
+		if name != "k8s-create-"+spec.ID {
+			t.Fatalf("lock is not global: %s", name)
+		}
+		return nil, nil, false, nil
+	}
+	if _, _, err := s.HoldCreate(t.Context(), spec.ID); err == nil {
+		t.Fatal("ignored busy creation lock")
+	}
+}
+
+func TestClusterRegistrationTargetChanged(t *testing.T) {
+	s, f, a, err := registeredFixture(t, "success")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.liveApp(t.Context(), a.ClusterID); err != nil {
+		t.Fatal(err)
+	}
+	f.bad = "target"
+	if _, err = s.liveApp(t.Context(), a.ClusterID); !errors.Is(err, cloud.ErrClusterLifecycle) {
+		t.Fatal(err)
 	}
 }
 

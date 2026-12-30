@@ -654,7 +654,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	}
 	p = stored
 	expect := p.Status
-	teardownOutcome(p, invitesLeft || registryErr != nil || certsLeft || dnsTokensLeft || cephRevokeFailed || dbaasCredFailed || pveTeardownFailed || zonesLeft || sandboxesLeft || functionsLeft || kamajiPending > 0 || dbaasPending > 0)
+	teardownOutcome(p, invitesLeft || registryErr != nil || certsLeft || dnsTokensLeft || cephRevokeFailed || dbaasCredFailed || pveTeardownFailed || zonesLeft || sandboxesLeft || functionsLeft || dbaasPending > 0)
 	if _, err := h.svc.SaveIfStatus(ctx, p, expect); err != nil {
 		return err
 	}
@@ -693,9 +693,6 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	}
 	if len(remaining) > 0 {
 		return fmt.Errorf("teardown left %d resource(s) undeleted; re-run teardown to retry", len(remaining))
-	}
-	if kamajiPending > 0 {
-		return fmt.Errorf("teardown: %d kamaji cluster remnant(s) still finalizing on the management cluster (project teardown deferred) — the periodic sweep GCs them; re-run teardown afterwards (docs/managed-k8s.md)", kamajiPending)
 	}
 	if dbaasPending > 0 {
 		return fmt.Errorf("teardown: %d managed-database remnant(s) still finalizing on the DB cluster (project teardown deferred) — the periodic sweep GCs them; re-run teardown afterwards (docs/managed-dbaas.md)", dbaasPending)

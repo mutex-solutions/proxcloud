@@ -135,6 +135,9 @@ func (r *Repo) upsert(ctx context.Context, res *CloudResource, merge func(cached
 	}
 	var out CloudResource
 	err := r.db.WithTx(ctx, func(tc context.Context) error {
+		if err := r.lockClusterInsert(tc, res); err != nil {
+			return err
+		}
 		if err := r.lockVolumeInventory(tc, res); err != nil {
 			return err
 		}

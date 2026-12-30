@@ -37,6 +37,15 @@ type ClusterLifecycle struct {
 
 var ErrClusterLifecycle = errors.New("cloud: cluster ownership or release cannot be verified")
 
+// Always before the per-service external ID lock. Cluster credentials are
+// global even when a stale inventory is submitted by a different provider.
+func (r *Repo) lockClusterInsert(tc context.Context, row *CloudResource) error {
+	if row.Type != TypeKubernetesCluster {
+		return nil
+	}
+	return r.db.LockXact(tc, "cluster-create:"+row.ExternalID)
+}
+
 // A generic create or legacy cleanup may not take a registered identity,
 // including one whose tombstone is now only in history.
 func (r *Repo) CheckClusterName(ctx context.Context, id string) error {
@@ -78,7 +87,7 @@ func (r *Repo) ReserveCluster(ctx context.Context, a ClusterLifecycle, row Cloud
 	return r.db.WithTx(ctx, func(tc context.Context) error {
 		// Cluster gateway and VM tokens are keyed by cluster ID, not by
 		// Kubernetes service. Never reuse a retired ID on another provider.
-		if err := r.db.LockXact(tc, "cluster-create:"+a.ClusterID); err != nil {
+		if err := r.lockClusterInsert(tc, &row); err != nil {
 			return err
 		}
 		if err := r.db.LockXact(tc, externalIDLock(a.ServiceID, a.ClusterID)); err != nil {

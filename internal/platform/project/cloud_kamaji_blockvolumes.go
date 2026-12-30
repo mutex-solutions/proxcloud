@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/csigw"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
@@ -106,6 +107,9 @@ func (h *Handler) enableBlockVolumes(ctx context.Context, es *externalservice.Ex
 			return nil, err
 		}
 		defer release()
+		if err := ks.CheckLegacyCluster(ctx, clusterID); err != nil {
+			return nil, clusterErr(err)
+		}
 	}
 	info, err := ks.ClusterCSI(ctx, clusterID)
 	if err != nil {
@@ -230,6 +234,9 @@ func (h *Handler) switchCSIGateway(ctx context.Context, ks *kamaji.Service, proj
 // clusterErr answers a failed read or change of a cluster's Application: what the kamaji package answers itself (no such
 // cluster, a chart that cannot serve it) stays, else the management cluster did not answer.
 func clusterErr(err error) error {
+	if errors.Is(err, cloud.ErrClusterLifecycle) {
+		return httpx.NewError(http.StatusConflict, http.StatusConflict, "The cluster's lifecycle registration does not allow this change.")
+	}
 	var he *httpx.HTTPError
 	if errors.As(err, &he) {
 		return err

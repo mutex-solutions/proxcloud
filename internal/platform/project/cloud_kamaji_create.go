@@ -1099,6 +1099,11 @@ func (h *Handler) kamajiProvisionCluster(ctx context.Context, proj *Project, com
 		if !registeredAddresses(*sec.Registration, rows) {
 			return sec, cloud.ErrClusterLifecycle
 		}
+		// No gateway has been minted yet. A preexisting grant or cluster
+		// balancer is not ours to rotate or adopt, even for this project.
+		if err = checkRegisteredInfrastructure(ctx, h.cloud, h.publicIPs, *sec.Registration); err != nil {
+			return sec, err
+		}
 	}
 	for _, ip := range addrs[kamajiWorkerAddrs:] {
 		in.LBAddresses = append(in.LBAddresses, ip+"/32") // MetalLB takes no bare address
@@ -1403,6 +1408,9 @@ func KamajiFactory(esSvc *externalservice.Service, shares shareRowFinder, pveFor
 				if a.ReleasedAt != nil {
 					if err := ps.VerifyClusterWorkersGone(ctx, a.ProjectID, a.ClusterID, a.Pool); err != nil {
 						return err
+					}
+					if group, err := ps.WorkerGroup(ctx, a.ProjectID, a.ClusterID); err != nil || group != "" {
+						return cloud.ErrClusterLifecycle
 					}
 					return ps.C.VerifyClusterTokensGone(ctx, a.ClusterID)
 				}

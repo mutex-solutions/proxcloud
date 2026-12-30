@@ -48,14 +48,15 @@ node membership and ACL visibility, and permission to verify revocation of clust
 
 Before deleting, drain all CSI volumes and complete outstanding tasks through their existing owner. A registry
 row or an incomplete task blocks registered deletion: the portal cannot prove disk generation and attachments
-from a name and never deletes a CSI disk in this path. Do not add a gateway after registration or replace
-Secrets manually; new or changed identities require reconciliation. Keep the provider, credentials and sync
-enabled through cleanup. The `proxcloud.io/cluster-delete-acceptance` finalizer preserves Kubernetes' original
+from a name and never deletes a CSI disk in this path. Choose gateways at creation: the portal refuses later
+gateway installation and migration. Do not replace Secrets manually; changed identities require reconciliation.
+Keep the provider, credentials and sync enabled through cleanup. The `proxcloud.io/cluster-delete-acceptance`
+finalizer preserves Kubernetes' original
 zero-grace deletion timestamp until it is committed. Never remove it to clear a stuck operation.
 
 The job and periodic sweep resume from `DELETING` rows. They verify the original project, provider, marker,
 Application and credentials before dispatch, and wait through control plane, Machine and worker VM cleanup.
-The portal records release evidence before removing the original marker by revision. A direct read must then
+The portal records release evidence before removing the original marker by UID and revision. A direct read must then
 confirm absence. The final transaction releases the complete set of original worker and service addresses and
 archives the row. A changed allocation generation, missing keeper before receipt, unavailable provider or
 uncertain physical-worker hold blocks completion. Neither a successful enqueue nor the job's age releases a claim.

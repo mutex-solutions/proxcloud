@@ -24,6 +24,34 @@ type managedCreator interface {
 	CreateManagedObject(context.Context, map[string]any) (map[string]any, error)
 }
 
+// HoldCreate serializes the legacy marker-to-row window with registration
+// on every provider. Neither the gateway nor token names include a service ID.
+func (s *Service) HoldCreate(ctx context.Context, id string) (context.Context, func(), error) {
+	if s.AppLock == nil {
+		return ctx, func() {}, nil
+	}
+	work, release, held, err := s.AppLock(ctx, "k8s-create-"+id, appLockLease, appLockWait)
+	if err != nil {
+		return ctx, nil, err
+	}
+	if !held {
+		return ctx, nil, errAppBusy()
+	}
+	return work, release, nil
+}
+
+// Gateway installation and migration cannot replace a registered Secret:
+// provisioning is the only operation that records its immutable identity.
+func (s *Service) CheckLegacyCluster(ctx context.Context, id string) error {
+	if s.LifecycleStore != nil {
+		return s.LifecycleStore.CheckClusterName(ctx, id)
+	}
+	if s.cfg.Lifecycle != nil {
+		return cloud.ErrClusterLifecycle
+	}
+	return ctx.Err()
+}
+
 func (s *Service) guardWorkers(ctx context.Context, project, id, uid string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -56,7 +84,13 @@ func ownedObject(obj map[string]any, a *cloud.ClusterLifecycle, ns, name string)
 
 func (s *Service) ownedApp(app map[string]any, a *cloud.ClusterLifecycle) bool {
 	values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
+	project := s.cfg.ArgoProject
+	if project == "" {
+		project = "proxcloud-k8s"
+	}
 	return app["kind"] == "Application" && app["apiVersion"] == "argoproj.io/v1alpha1" && ownedObject(app, a, a.ArgoNamespace, a.ClusterID) &&
+		digStr(app, "spec", "project") == project && digStr(app, "spec", "source", "repoURL") == s.cfg.ChartRepo &&
+		digStr(app, "spec", "source", "chart") == s.cfg.ChartName && dig(app, "spec", "sources") == nil &&
 		digStr(app, "metadata", "uid") == a.ApplicationUID && digStr(app, "spec", "destination", "namespace") == NamespaceFor(a.ProjectID) &&
 		digStr(app, "spec", "destination", "server") == "https://kubernetes.default.svc" && digStr(values, "cloudCredentialsSecretName") == CloudSecretName(a.ClusterID) &&
 		digStr(values, "proxmox", "pool") == a.Pool && digStr(values, "proxmox", "network", "bridge") == a.Bridge

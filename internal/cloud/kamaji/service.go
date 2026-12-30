@@ -242,6 +242,11 @@ func (s *Service) EnsureProjectNamespace(ctx context.Context, projectID string) 
 // CR. Returns the initial cached data payload (status PENDING until the first sync reads real
 // health).
 func (s *Service) CreateCluster(ctx context.Context, spec ClusterSpec, sec ClusterSecrets) (map[string]any, error) {
+	if sec.Registration == nil {
+		if err := s.CheckLegacyCluster(ctx, spec.ID); err != nil {
+			return nil, err
+		}
+	}
 	if err := spec.ValidateCreate(s.cfg.Defaults); err != nil {
 		return nil, err
 	}
@@ -321,25 +326,88 @@ func (s *Service) RecordCluster(ctx context.Context, projectID, clusterID, compu
 // AbandonCluster undoes a create that failed: it releases what the cluster took now, then its secrets. Any error leaves
 // the marker, and the sweep retries after the grace window.
 func (s *Service) AbandonCluster(ctx context.Context, projectID, clusterID, computeServiceID string) error {
-	if s.LifecycleStore != nil {
-		if err := s.LifecycleStore.CheckClusterName(ctx, clusterID); err != nil {
+	if s.cfg.Lifecycle != nil {
+		return cloud.ErrClusterLifecycle
+	}
+	return s.releaseLegacy(ctx, projectID, clusterID, computeServiceID, nil)
+}
+
+// A legacy marker has no creation receipt. Re-read every Secret before the
+// hook runs, never acting on a mismatched keeper or deleting a replacement.
+func (s *Service) releaseLegacy(ctx context.Context, projectID, clusterID, computeServiceID string, listed map[string]any) error {
+	if listed != nil {
+		// Unlike a create rollback the sweep has not acquired the name lock.
+		work, unlock, err := s.HoldCreate(ctx, clusterID)
+		if err != nil {
 			return err
 		}
+		defer unlock()
+		ctx = work
+	}
+	if err := s.CheckLegacyCluster(ctx, clusterID); err != nil {
+		return err
 	}
 	if err := s.guardWorkers(ctx, projectID, clusterID, ""); err != nil {
 		return err
 	}
-	if s.cfg.Lifecycle != nil {
+	ns := NamespaceFor(projectID)
+	names := []string{CSISecretName(clusterID), CSIGatewaySecretName(clusterID), LBGatewaySecretName(clusterID), CloudSecretName(clusterID), MarkerSecretName(clusterID)}
+	api, conditional := s.api.(releaseAPI)
+	if s.LifecycleStore != nil && !conditional {
 		return cloud.ErrClusterLifecycle
+	}
+	observed := map[string]map[string]any{}
+	if conditional {
+		if computeServiceID == "" || projectID == "" || clusterID == "" {
+			return cloud.ErrClusterLifecycle
+		}
+		if app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, clusterID); err != nil || app != nil {
+			return cloud.ErrClusterLifecycle
+		}
+		owner := cloud.ClusterLifecycle{ProjectID: projectID, ServiceID: s.serviceID}
+		for _, name := range names {
+			obj, err := api.GetCore(ctx, "secrets", ns, name)
+			if err != nil {
+				return err
+			}
+			if obj == nil {
+				continue
+			}
+			if obj["kind"] != "Secret" || obj["apiVersion"] != "v1" || !ownedObject(obj, &owner, ns, name) || dig(obj, "metadata", "annotations", clusterCreateAnnotation) != nil {
+				return cloud.ErrClusterLifecycle
+			}
+			if (name == CloudSecretName(clusterID) || name == MarkerSecretName(clusterID)) && digStr(obj, "metadata", "annotations", annotationComputeService) != computeServiceID {
+				return cloud.ErrClusterLifecycle
+			}
+			observed[name] = obj
+		}
+		keeper := MarkerSecretName(clusterID)
+		if listed != nil {
+			keeper = digStr(listed, "metadata", "name")
+			if digStr(listed, "metadata", "namespace") != ns || digStr(listed, "metadata", "uid") != digStr(observed[keeper], "metadata", "uid") || digStr(listed, "metadata", "resourceVersion") != digStr(observed[keeper], "metadata", "resourceVersion") {
+				return cloud.ErrClusterLifecycle
+			}
+		}
+		if observed[keeper] == nil || keeper == CloudSecretName(clusterID) && observed[MarkerSecretName(clusterID)] != nil {
+			return cloud.ErrClusterLifecycle
+		}
 	}
 	if s.onClusterGone != nil {
 		if err := s.onClusterGone(ctx, computeServiceID, projectID, clusterID); err != nil {
 			return err
 		}
 	}
-	ns := NamespaceFor(projectID)
-	for _, name := range []string{CSISecretName(clusterID), CSIGatewaySecretName(clusterID), LBGatewaySecretName(clusterID), CloudSecretName(clusterID), MarkerSecretName(clusterID)} {
-		if err := s.api.DeleteSecret(ctx, ns, name); err != nil {
+	for _, name := range names {
+		if conditional {
+			if sec := observed[name]; sec != nil {
+				if err := api.DeleteClusterSecret(ctx, ns, name, digStr(sec, "metadata", "uid"), digStr(sec, "metadata", "resourceVersion")); err != nil {
+					return err
+				}
+			}
+			if left, err := api.GetCore(ctx, "secrets", ns, name); err != nil || left != nil {
+				return cloud.ErrClusterLifecycle
+			}
+		} else if err := s.api.DeleteSecret(ctx, ns, name); err != nil {
 			return err
 		}
 	}
@@ -360,6 +428,9 @@ func (s *Service) DeleteCluster(ctx context.Context, projectID, clusterID string
 		return err
 	}
 	defer unlock()
+	if err := s.CheckLegacyCluster(ctx, clusterID); err != nil {
+		return err
+	}
 	if s.LifecycleStore != nil {
 		if a, err := s.LifecycleStore.LookupClusterLifecycle(ctx, s.serviceID, projectID, clusterID); err != nil {
 			return err
@@ -402,7 +473,8 @@ func (s *Service) FinalizeOrphans(ctx context.Context, projectID string) (int, e
 	sel := LabelProject + "=" + projectID + "," + LabelManagedBy + "=" + ManagedByValue
 	secrets, err := s.api.ListSecrets(ctx, ns, sel)
 	if err != nil {
-		return 0, err
+		pending, sweepErr := s.sweepRegistered(ctx, projectID)
+		return pending, errors.Join(err, sweepErr)
 	}
 	pending, _, err := s.finalizeNamespace(ctx, ns, projectID, secrets, "")
 	more, sweepErr := s.sweepRegistered(ctx, projectID)
@@ -454,7 +526,8 @@ func (s *Service) FinalizeAllOrphans(ctx context.Context) (int, error) {
 	sel := LabelService + "=" + s.serviceID + "," + LabelManagedBy + "=" + ManagedByValue
 	secrets, err := s.api.ListSecretsAllNamespaces(ctx, sel)
 	if err != nil {
-		return 0, err
+		pending, sweepErr := s.sweepRegistered(ctx, "")
+		return pending, errors.Join(err, sweepErr)
 	}
 	byNS := map[string][]map[string]any{}
 	for _, sec := range secrets {
@@ -522,13 +595,6 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 			}
 			continue
 		}
-		if s.LifecycleStore != nil {
-			if err := s.LifecycleStore.CheckClusterName(ctx, cid); err != nil {
-				pending++
-				errs = append(errs, err)
-				continue
-			}
-		}
 		if created, err := time.Parse(time.RFC3339, digStr(sec, "metadata", "creationTimestamp")); err == nil && only == "" {
 			if time.Since(created) < s.finalizeGrace {
 				// Possibly mid-create — the Application may not be applied yet. Counts as
@@ -545,6 +611,10 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 			if dig(app, "metadata", "deletionTimestamp") != nil {
 				pending++ // delete cascade in flight
 			} else if compute := digStr(sec, "metadata", "annotations", annotationComputeService); s.onClusterLive != nil && compute != "" {
+				if dig(app, "metadata", "annotations", clusterCreateAnnotation) != nil || !managedBy(app) || digStr(app, "metadata", "labels", LabelProject) != projectID || digStr(app, "metadata", "labels", LabelService) != s.serviceID || ns != NamespaceFor(projectID) {
+					pending++
+					continue
+				}
 				if err := s.onClusterLive(ctx, compute, projectID, cid); err != nil {
 					slog.Warn("kamaji: live cluster hook", "cluster", cid, "err", err) // the sweep and teardown go on
 				}
@@ -577,40 +647,8 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 			pending++
 			continue
 		}
-		if err := s.guardWorkers(ctx, projectID, cid, ""); err != nil {
-			pending++
-			errs = append(errs, err)
-			continue
-		}
-		if s.onClusterGone != nil {
-			if err := s.onClusterGone(ctx, digStr(sec, "metadata", "annotations", annotationComputeService), projectID, cid); err != nil {
-				errs = append(errs, fmt.Errorf("cluster %s: release infrastructure: %w", cid, err))
-				pending++
-				continue
-			}
-		}
-		if err := s.api.DeleteSecret(ctx, ns, CSISecretName(cid)); err != nil {
-			errs = append(errs, fmt.Errorf("cluster %s: delete csi secret: %w", cid, err))
-			pending++
-			continue
-		}
-		if err := s.api.DeleteSecret(ctx, ns, CSIGatewaySecretName(cid)); err != nil {
-			errs = append(errs, fmt.Errorf("cluster %s: delete csi gateway secret: %w", cid, err))
-			pending++
-			continue
-		}
-		if err := s.api.DeleteSecret(ctx, ns, LBGatewaySecretName(cid)); err != nil {
-			errs = append(errs, fmt.Errorf("cluster %s: delete load balancer gateway secret: %w", cid, err))
-			pending++
-			continue
-		}
-		if err := s.api.DeleteSecret(ctx, ns, CloudSecretName(cid)); err != nil {
-			errs = append(errs, fmt.Errorf("cluster %s: delete cloud secret: %w", cid, err))
-			pending++
-			continue
-		}
-		if err := s.api.DeleteSecret(ctx, ns, MarkerSecretName(cid)); err != nil {
-			errs = append(errs, fmt.Errorf("cluster %s: delete marker secret: %w", cid, err))
+		if err := s.releaseLegacy(ctx, projectID, cid, digStr(sec, "metadata", "annotations", annotationComputeService), sec); err != nil {
+			errs = append(errs, fmt.Errorf("cluster %s: release infrastructure and secrets: %w", cid, err))
 			pending++
 			continue
 		}
@@ -832,6 +870,11 @@ func (s *Service) liveApp(ctx context.Context, clusterID string) (map[string]any
 		}
 		if a != nil && (a.DeleteID != "" || !a.Confirmed() || s.cfg.Lifecycle == nil || *s.cfg.Lifecycle != a.Target || !s.ownedApp(app, a)) || a == nil && digStr(app, "metadata", "annotations", clusterCreateAnnotation) != "" {
 			return nil, cloud.ErrClusterLifecycle
+		}
+		if a != nil {
+			if err := s.checkRegistrationTarget(ctx); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return app, nil

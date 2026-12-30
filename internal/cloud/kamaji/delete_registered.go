@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
@@ -28,10 +29,12 @@ type releaseStore interface {
 
 type releaseAPI interface {
 	GetCore(context.Context, string, string, string) (map[string]any, error)
-	DeleteCoreRevision(context.Context, string, string, string, string) error
+	DeleteClusterSecret(context.Context, string, string, string, string) error
 	DeleteHeldApplication(context.Context, string, string, string, string) error
 	ClusterObjectsLeft(context.Context, string, string) (bool, error)
 }
+
+var _ releaseAPI = (*kamajik8s.Client)(nil)
 
 func (s *Service) checkRelease(ctx context.Context, a cloud.ClusterLifecycle) error {
 	if !a.Confirmed() || !registeredID.MatchString(a.ClusterID) || a.ServiceID != s.serviceID || a.ArgoNamespace != s.cfg.ArgoNamespace || s.cfg.Lifecycle == nil || *s.cfg.Lifecycle != a.Target || a.SecretUIDs[CloudSecretName(a.ClusterID)] == "" {
@@ -188,6 +191,13 @@ func (s *Service) acceptCluster(ctx context.Context, api releaseAPI, store relea
 	if dig(app, "metadata", "deletionTimestamp") == nil {
 		if a.AcceptedAt != nil || !slices.Contains(finalizers, any(argoCascade)) {
 			return cloud.ErrClusterLifecycle
+		}
+		// A resumed intent may be much older than the original preflight.
+		if s.CheckRegistered == nil {
+			return cloud.ErrClusterLifecycle
+		}
+		if err := s.CheckRegistered(ctx, a); err != nil {
+			return err
 		}
 		// Recheck volume admission under its quota lock after committing intent
 		// and before the first Application mutation. Never delete a disk here.

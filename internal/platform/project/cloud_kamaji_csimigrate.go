@@ -224,6 +224,9 @@ func (h *Handler) MigrateClusterCSI(ctx context.Context, es *externalservice.Ext
 			return nil, err
 		}
 		defer release()
+		if err := ks.CheckLegacyCluster(ctx, clusterID); err != nil {
+			return nil, clusterErr(err)
+		}
 	}
 	cfg := ks.Config()
 	rep = &CSIMigration{ClusterID: clusterID, DryRun: dryRun, ChartVersion: cfg.ChartVersion, Adopted: []CSIMigrationPV{},

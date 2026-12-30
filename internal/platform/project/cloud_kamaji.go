@@ -105,6 +105,12 @@ func (h *Handler) kamajiCreate(w http.ResponseWriter, r *http.Request, u *user.U
 	}
 	ctx, releaseImages := kamajiHoldImages(kamajiReadOnce(ctx))
 	defer releaseImages()
+	ctx, releaseName, err := ks.HoldCreate(ctx, spec.ID)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	defer releaseName()
 	ctx, gpuClaims := newGPUCreateClaims(ctx, proj.ID, compute.ID, es.ID, spec.ID)
 	unhold, err := h.kamajiAdmitCluster(ctx, proj, compute, ks, &spec)
 	defer unhold() // once the row is there: the quota finds the cluster by it

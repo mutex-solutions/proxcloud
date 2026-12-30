@@ -74,7 +74,7 @@ func (s *Service) finishCluster(ctx context.Context, api releaseAPI, store relea
 				if err := s.guardWorkers(ctx, a.ProjectID, a.ClusterID, a.ApplicationUID); err != nil {
 					return false, err
 				}
-				if err := api.DeleteCoreRevision(ctx, "secrets", ns, key, digStr(sec, "metadata", "resourceVersion")); err != nil {
+				if err := api.DeleteClusterSecret(ctx, ns, key, a.SecretUIDs[key], digStr(sec, "metadata", "resourceVersion")); err != nil {
 					return false, err
 				}
 				if left, err := api.GetCore(ctx, "secrets", ns, key); err != nil || left != nil {
@@ -111,7 +111,7 @@ func (s *Service) finishCluster(ctx context.Context, api releaseAPI, store relea
 		if err := s.checkRelease(ctx, a); err != nil {
 			return false, err
 		}
-		if err := api.DeleteCoreRevision(ctx, "secrets", ns, name, a.MarkerRevision); err != nil {
+		if err := api.DeleteClusterSecret(ctx, ns, name, a.MarkerUID, a.MarkerRevision); err != nil {
 			return false, err
 		}
 	}

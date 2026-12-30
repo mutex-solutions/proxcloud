@@ -2,8 +2,18 @@ package kamajik8s
 
 import (
 	"context"
+	"errors"
 	"strings"
 )
+
+// Reject a recreated Secret as well as a changed one. The caller verifies
+// absence independently; a successful DELETE may still leave finalizers.
+func (c *Client) DeleteClusterSecret(ctx context.Context, ns, name, uid, revision string) error {
+	if uid == "" || revision == "" {
+		return errors.New("cluster Secret identity or revision missing")
+	}
+	return c.deleteIf(ctx, corePath("secrets", ns), name, map[string]any{"uid": uid, "resourceVersion": revision})
+}
 
 // ClusterObjectsLeft reads unfiltered collections: a missing label must not
 // hide a terminating worker. A 403, missing CRD or partial page is not empty.

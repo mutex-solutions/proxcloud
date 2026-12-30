@@ -1632,6 +1632,9 @@ func (h *Handler) EnableClusterLB(ctx context.Context, es *externalservice.Exter
 		return nil, clusterErr(err)
 	}
 	defer release()
+	if err := ks.CheckLegacyCluster(ctx, clusterID); err != nil {
+		return nil, clusterErr(err)
+	}
 	cfg := ks.Config()
 	info, err := ks.ClusterNetwork(ctx, clusterID)
 	if err != nil {

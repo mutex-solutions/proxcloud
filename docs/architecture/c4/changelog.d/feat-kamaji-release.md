@@ -4,4 +4,5 @@
 
 **Why:** Enqueue, an expired job, a partial list or an absent marker alone cannot prove release.
 
-**C4 updated:** `c4-code.md`. Existing application lock and row stores. No physical worker writer or additional default permissions.
+**C4 updated:** `c4-code.md`. Cluster creation uses a provider-independent name lock; mutations use the application lock.
+The row stores retain retired names. No physical worker writer or additional default permissions.

@@ -18,6 +18,13 @@ type releaseFake struct {
 	archived          bool
 }
 
+func (f *releaseFake) ListSecretsAllNamespaces(ctx context.Context, sel string) ([]map[string]any, error) {
+	if f.mode == "list failed" {
+		return nil, errors.New("legacy list failed")
+	}
+	return f.fakeAPI.ListSecretsAllNamespaces(ctx, sel)
+}
+
 func (f *releaseFake) PendingClusterDeletes(context.Context, string, string) ([]cloud.ClusterLifecycle, error) {
 	if f.archived || f.registration.DeleteID == "" {
 		return nil, nil
@@ -61,9 +68,9 @@ func (f *releaseFake) GetCore(_ context.Context, _, ns, name string) (map[string
 	}
 	return f.secretObjs[ns+"/"+name], nil
 }
-func (f *releaseFake) DeleteCoreRevision(ctx context.Context, _, ns, name, revision string) error {
-	marker := name == MarkerSecretName(f.registration.ClusterID)
-	if marker && f.registration.ReleasedAt == nil || digStr(f.secretObjs[ns+"/"+name], "metadata", "resourceVersion") != revision {
+func (f *releaseFake) DeleteClusterSecret(ctx context.Context, ns, name, uid, revision string) error {
+	marker := f.registration != nil && name == MarkerSecretName(f.registration.ClusterID)
+	if marker && f.registration.ReleasedAt == nil || digStr(f.secretObjs[ns+"/"+name], "metadata", "resourceVersion") != revision || uid == "" || digStr(f.secretObjs[ns+"/"+name], "metadata", "uid") != uid {
 		return cloud.ErrClusterLifecycle
 	}
 	if marker && f.mode == "marker finalizer" {
@@ -127,6 +134,49 @@ func (f *releaseFake) restart(cfg Config) *Service {
 	return s
 }
 
+func TestFinalizeLegacyDirectIdentity(t *testing.T) {
+	for _, mode := range []string{"ok", "conflicting compute", "foreign service", "replacement", "unreadable"} {
+		t.Run(mode, func(t *testing.T) {
+			orig, base, a, err := registeredFixture(t, "success")
+			if err != nil {
+				t.Fatal(err)
+			}
+			base.registration = nil
+			delete(base.apps, a.ArgoNamespace+"/"+a.ClusterID)
+			for _, obj := range base.secretObjs {
+				delete(dig(obj, "metadata", "annotations").(map[string]any), clusterCreateAnnotation)
+			}
+			f := &releaseFake{lifecycleFake: base}
+			s := NewWithAPI(f, orig.cfg, "k8s")
+			s.LifecycleStore = f
+			s.OnClusterGone(func(context.Context, string, string, string) error { f.releases++; return nil })
+			ns := NamespaceFor(a.ProjectID)
+			keeper := f.secretObjs[ns+"/"+MarkerSecretName(a.ClusterID)]
+			cloudSecret := f.secretObjs[ns+"/"+CloudSecretName(a.ClusterID)]
+			switch mode {
+			case "conflicting compute":
+				dig(cloudSecret, "metadata", "annotations").(map[string]any)[annotationComputeService] = "other"
+			case "foreign service":
+				dig(cloudSecret, "metadata", "labels").(map[string]any)[LabelService] = "other"
+			case "replacement":
+				keeper = map[string]any{"metadata": map[string]any{"namespace": ns, "name": MarkerSecretName(a.ClusterID), "uid": "old", "resourceVersion": "1"}}
+			case "unreadable":
+				f.mode = "marker unreadable"
+			}
+			err = s.releaseLegacy(t.Context(), a.ProjectID, a.ClusterID, a.ComputeID, keeper)
+			if mode == "ok" {
+				if err != nil || f.releases != 1 || len(f.secretObjs) != 0 {
+					t.Fatal(err, f.releases)
+				}
+				return
+			}
+			if err == nil || f.releases != 0 || len(f.deleted) != 0 {
+				t.Fatal("uncertain legacy keeper released")
+			}
+		})
+	}
+}
+
 func TestRegisteredClusterInterruptedRelease(t *testing.T) {
 	original, base, a, err := registeredFixture(t, "success")
 	if err != nil {
@@ -150,7 +200,7 @@ func TestRegisteredClusterInterruptedRelease(t *testing.T) {
 	if f.registration.AcceptedAt != nil {
 		t.Fatal("lost acceptance commit")
 	}
-	step("accepted", false, false)
+	step("list failed", true, false) // direct reads still recover the original acceptance
 	if f.registration.AcceptedAt == nil || f.registration.AcceptedAt.Format(time.RFC3339) != "2026-12-30T12:01:02Z" {
 		t.Fatal("wrong original acceptance time")
 	}
@@ -181,8 +231,26 @@ func TestRegisteredClusterInterruptedRelease(t *testing.T) {
 	step("restart without marker", false, true)
 }
 
+func TestRegisteredClusterIntentRechecksClaims(t *testing.T) {
+	original, base, a, err := registeredFixture(t, "success")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &releaseFake{lifecycleFake: base, mode: "address changed"}
+	if err = f.BeginClusterDelete(t.Context(), *a, "intent"); err != nil {
+		t.Fatal(err)
+	}
+	s := f.restart(original.cfg)
+	if done, err := s.FinalizeCluster(t.Context(), a.ProjectID, a.ClusterID); err == nil || done || f.deletes != 0 {
+		t.Fatal("stale intent dispatched", done, err)
+	}
+	if dig(f.apps[a.ArgoNamespace+"/"+a.ClusterID], "metadata", "annotations", clusterDeleteAnnotation) != nil {
+		t.Fatal("patched application after failed preflight")
+	}
+}
+
 func TestRegisteredClusterOwnership(t *testing.T) {
-	for _, mode := range []string{"worker hold", "marker replaced", "wrong service", "wrong target", "wrong compute", "intent", "unconfirmed", "wrong row", "CSI unresolved", "address changed"} {
+	for _, mode := range []string{"worker hold", "marker replaced", "wrong service", "wrong target", "wrong compute", "intent", "unconfirmed", "wrong row", "CSI unresolved", "address changed", "wrong chart"} {
 		t.Run(mode, func(t *testing.T) {
 			original, base, a, err := registeredFixture(t, "success")
 			if err != nil {
@@ -192,6 +260,8 @@ func TestRegisteredClusterOwnership(t *testing.T) {
 			s := f.restart(original.cfg)
 			marker := f.secretObjs[NamespaceFor(a.ProjectID)+"/"+MarkerSecretName(a.ClusterID)]["metadata"].(map[string]any)
 			switch mode {
+			case "wrong chart":
+				dig(f.apps[a.ArgoNamespace+"/"+a.ClusterID], "spec", "source").(map[string]any)["chart"] = "unrelated"
 			case "marker replaced":
 				marker["uid"] = "other"
 			case "wrong service":
