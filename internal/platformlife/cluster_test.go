@@ -318,6 +318,12 @@ func TestPodPullReason(t *testing.T) {
 	if got := podReason(blockedPull("etcd-0", nil, "not an image", "ErrImagePull")); got != "ErrImagePull" {
 		t.Errorf("invalid image reference in diagnostic: %s", got)
 	}
+	for _, reason := range []string{"ErrImagePull", "ImagePullBackOff", "InvalidImageName", "ErrImageNeverPull"} {
+		pod := blockedPull("kamaji-abc", map[string]any{"app.kubernetes.io/instance": "kamaji"}, "clastix/kamaji:26.12.5-edge", reason)
+		if got, image := podWaiting(pod); got != reason || image != "clastix/kamaji:26.12.5-edge" || !pullError(got) {
+			t.Errorf("reason %q: %q, image %q", reason, got, image)
+		}
+	}
 }
 
 func TestWavePullHint(t *testing.T) {
@@ -356,6 +362,28 @@ func TestWavePullHint(t *testing.T) {
 	if end := p.until(5); end != "complete" {
 		t.Fatalf("end %s", end)
 	}
+}
+
+func TestWavePullHintInvalidImageName(t *testing.T) {
+	p := newPlatform(t, RunApply)
+	p.only(stageWorkloadPlatform)
+	p.seed.unsynced[kamajiApp] = true
+	const image = "clastix/kamaji:26.12.5-edge"
+	p.wl.put(etcdPods+"kamaji-bad", blockedPull("kamaji-bad", map[string]any{"app.kubernetes.io/instance": "kamaji"}, image, "InvalidImageName"))
+	if end := p.until(6); end != "defer:waiting_workload_platform" {
+		t.Fatalf("end %s", end)
+	}
+	s := p.stage(stageWorkloadPlatform)
+	it := item(s, kamajiApp)
+	if it == nil || s.Code != CodeComponentUnhealthy {
+		t.Fatalf("unexpected wait: %+v", s)
+	}
+	for _, msg := range []string{s.Message, it.Message} {
+		if !strings.Contains(msg, image) || !strings.Contains(msg, "InvalidImageName") || !strings.Contains(msg, "kamaji-bad") {
+			t.Errorf("missing pull hint: %q", msg)
+		}
+	}
+	p.leaks(t, "raw kubelet message")
 }
 
 func TestEtcdSetupPullHint(t *testing.T) {

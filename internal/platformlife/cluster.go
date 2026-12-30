@@ -2655,7 +2655,13 @@ func CertificatesCheck(ctx context.Context, seed, wl *kamajik8s.Client) *Check {
 		"holds until a new one is issued: read why with kubectl describe certificate, and fix it before an upgrade that moves cert-manager. No run waits on this row."}
 }
 
-func pullError(why string) bool { return why == "ErrImagePull" || why == "ImagePullBackOff" }
+func pullError(why string) bool {
+	switch why {
+	case "ErrImagePull", "ImagePullBackOff", "InvalidImageName", "ErrImageNeverPull":
+		return true
+	}
+	return false
+}
 
 // Prefer a failed pull over a sibling that just says ContainerCreating. Never copy a kubelet message.
 func podWaiting(pod map[string]any) (reason, image string) {

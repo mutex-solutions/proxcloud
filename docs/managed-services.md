@@ -3385,8 +3385,9 @@ A Remove has three stages: Delete the platform cluster (`remove-cluster`, 45 min
   you can do meanwhile and `must finish by`. This is normal during stages 2, 4, 7 and 9: an import,
   a boot, a kubeadm join and a chart sync take minutes.
 - When a component waits for an image, the stage and its Application row can name the pod, the image and
-  `ErrImagePull` or `ImagePullBackOff`. Check the pod events for the cause, such as a registry rate limit.
-  Kubernetes retries the pull. If the run cannot read the pods, it still shows the original wait.
+  `ErrImagePull`, `ImagePullBackOff`, `InvalidImageName` or `ErrImageNeverPull`. Check the pod events for the
+  cause, such as a registry rate limit. Kubernetes retries a failed pull; an invalid image name or a
+  never-pull policy needs the chart or BOM fixed. If the run cannot read the pods, it still shows the original wait.
 - With shared sandboxes, a `Synced/Progressing` row for `pc-platform-sandbox` in stage 9 can name a
   `template-prepull` pod and the built-in image its init container is waiting on. **The run does not
   wait for these images**: it goes on when everything else of the sandbox chart is ready
