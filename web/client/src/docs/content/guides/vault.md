@@ -2,6 +2,12 @@
 
 Open **Platform → Managed Vault** in a signed-in customer session and choose a location. If no Vault is attached, the menu entry is hidden. An attachment is not proof that the service can accept data: the page waits for the project API to confirm readiness and access in that exact location. It does not try another location if the check fails.
 
+## Enable Vault for a project
+
+Opening the page or choosing **Check status** does not create anything. **Enable for project…** appears only when the project API confirms that namespace setup can start or safely continue here and your interactive session holds both `vault:admin` and `project:cloud_resource:manage`. A disabled Vault without this confirmation has no enable button.
+
+Review the project, location and Vault service IDs, then choose **Confirm enable**. The console checks eligibility again before it sends one setup request. Secret and key controls stay closed until the API confirms the namespace is ready. If setup is not confirmed, select **Check Vault status** for the same location; do not assume failure or submit another request blindly. Closing the page cannot undo a request the server has already accepted.
+
 ## Save and recover a secret
 
 1. Under **Secrets**, enter a new path such as `shop/db`. Use labels, not confidential information, for paths, field names and key names.

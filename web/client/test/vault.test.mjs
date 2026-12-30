@@ -8,6 +8,8 @@ const opts = { resolve: { alias: { '@': new URL('../src', import.meta.url).pathn
 const {module: {vaultClient, overview, parseFields, validPath, cipherOK, plaintextOK}} = await runnerImport('./src/pages/vault/client.ts', opts)
 const {module: {vaultBindings}} = await runnerImport('./src/pages/vault/bindings.ts', opts)
 const {module: {SecretPanel, TransitPanel}} = await runnerImport('./src/pages/vault/panels.tsx', opts)
+const {module: {EnablePanel}} = await runnerImport('./src/pages/vault/EnablePanel.tsx', opts)
+const {module: {enableAttempt}} = await runnerImport('./src/pages/vault/enableAttempt.ts', opts)
 const target = {pid: 'test-project', location: 'test-location', serviceId: 'test-vault'}
 const info = {state:'ready', ...target, canRead:true, canWrite:true, canAdmin:true, secretCount:1, keyCount:2, keyLimit:4, secretLimit:6}
 const key = {name:'unit-key', latestVersion:3, minDecryptionVersion:1}
@@ -100,4 +102,73 @@ test('initial panels never reveal values or render write/admin actions from read
   assert.doesNotMatch(render(TransitPanel,readOnly), /Create non-exportable key|Encrypt input|Decrypt ciphertext/)
   assert.doesNotMatch(render(SecretPanel,{canRead:false,canWrite:true}), /List paths/)
   assert.match(render(SecretPanel,{canRead:false,canWrite:true}), /Create secret/)
+})
+
+const eligible = { ...info, state:'disabled', canEnable:true, canAdmin:false, canRead:false, canWrite:false, secretCount:0, keyCount:0 }
+test('onboarding requires an explicit joint authorization decision; neither attachment nor canAdmin suffices', () => {
+  const render = (decision,tgt=target) => renderToStaticMarkup(createElement(EnablePanel,{
+    info:overview(decision,target), target:tgt, makeClient:() => {throw Error('no automatic enable')}, refresh:()=>{}, lock:()=>{}, onReady:()=>{},
+  }))
+  assert.match(render(eligible), /Enable for project/)
+  assert.doesNotMatch(render(eligible), /Confirm enable|List paths|List keys/)
+  for (const canEnable of [undefined,false,0,1,'true',{}]) assert.doesNotMatch(render({...eligible,canEnable,canAdmin:true}), /Enable for project/)
+  for (const field of ['pid','serviceId','location']) assert.doesNotMatch(render(eligible,{...target,[field]:'other'}), /Enable for project/)
+  assert.doesNotMatch(render({...eligible,state:'ready'}), /Enable for project/)
+})
+
+test('one explicit confirmation rechecks only the selected scope, then POSTs exactly {} once', async t => {
+  const methods = []
+  t.mock.method(globalThis,'fetch',async (url,req) => {
+    const {pathname,searchParams} = new URL(url)
+    assert.deepEqual(Object.fromEntries(searchParams),{serviceId:target.serviceId,location:target.location})
+    assert.equal(req.cache,'no-store'); assert.equal(req.redirect,'error'); assert.equal(req.credentials,'omit')
+    methods.push(req.method)
+    if (req.method === 'GET') {
+      assert.equal(pathname,`/api/v1/project/${target.pid}/vault`); assert.equal(req.body,undefined)
+      return Response.json({data:eligible})
+    }
+    assert.equal(pathname,`/api/v1/project/${target.pid}/vault/enable`); assert.equal(req.headers['Content-Type'],'application/json'); assert.equal(req.body,'{}')
+    return Response.json({data:info})
+  })
+  const a = enableAttempt(eligible,target,client); const results = []
+  const submit = () => a.submit(v => results.push(v), assert.fail)
+  assert.deepEqual(methods,[])
+  await Promise.all([submit(),submit()]); await submit()
+  assert.deepEqual(results,[info]); assert.deepEqual(methods,['GET','POST'])
+})
+
+test('a missing, withdrawn, conflicting or mismatched proof never sends an enable POST', async t => {
+  const mock = t.mock.method(globalThis,'fetch')
+  for (const field of ['pid','location','serviceId']) await assert.rejects(client().enable({...eligible,[field]:'other'}))
+  await assert.rejects(client().enable({...eligible,canEnable:false})); assert.equal(mock.mock.callCount(),0)
+  for (const fresh of [info,{...eligible,canEnable:false},{...eligible,location:'other'},null]) {
+    mock.mock.mockImplementation(async (_url,o) => {assert.equal(o.method,'GET'); return Response.json({data:fresh})})
+    const before = mock.mock.callCount(); await assert.rejects(client().enable(eligible)); assert.equal(mock.mock.callCount(),before+1)
+  }
+})
+
+test('uncertain enable consumes the attempt; pending, malformed, mismatched and rejected results never open data', async t => {
+  for (const response of [Response.json({data:eligible}),Response.json({data:{...info,location:'other'}}),Response.json({data:info},{status:202}),
+    Response.json({error:fields},{status:409}),new Response(fields.example,{status:503})]) {
+    const mock = t.mock.method(globalThis,'fetch',async (_u,o) => o.method === 'GET' ? Response.json({data:eligible}) : response)
+    const errors = []; const a = enableAttempt(eligible,target,client)
+    await a.submit(assert.fail, m => errors.push(m)); await a.submit(assert.fail, assert.fail)
+    assert.equal(errors.length,1); assert.match(errors[0],/Check status/); assert.doesNotMatch(errors[0],/synthetic-test-value/)
+    assert.equal(mock.mock.callCount(),2); mock.mock.restore()
+  }
+})
+
+test('leaving the target while confirming cancels preflight and suppresses late enable success', async t => {
+  for (const pause of ['GET','POST']) {
+    let release, started
+    const pending = new Promise(resolve => {started = resolve})
+    const mock = t.mock.method(globalThis,'fetch',async (_u,o) => {
+      if (o.method === pause) {started(); return new Promise(resolve => {release = resolve})}
+      return Response.json({data:eligible})
+    })
+    const a = enableAttempt(eligible,target,client)
+    const p = a.submit(assert.fail,assert.fail); await pending; a.cancel()
+    release(Response.json({data:pause === 'GET' ? eligible : info})); await p
+    assert.equal(mock.mock.callCount(),pause === 'GET' ? 1 : 2); mock.mock.restore()
+  }
 })

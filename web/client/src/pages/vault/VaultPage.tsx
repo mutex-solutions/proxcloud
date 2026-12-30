@@ -10,6 +10,7 @@ import { MOCK_ENABLED } from '@/mocks/enabled'
 import { vaultClient, type Overview, type Target } from './client'
 import { SecretPanel, TransitPanel } from './panels'
 import { vaultBindings } from './bindings'
+import { EnablePanel } from './EnablePanel'
 
 export default function VaultPage() {
   const pid = useProjectId()
@@ -72,7 +73,8 @@ function Checked({target, token, lock, refresh}: {target: Target; token: string;
     return () => controller.abort()
   }, [makeClient, lock])
   if (!info) return <p role="status">Checking Vault readiness…</p>
-  if (info.state !== 'ready') return <><p role="status">Managed Vault is disabled in this location.</p><Button variant="outline" onClick={refresh}>Check again</Button></>
+  if (info.state === 'disabled') return <EnablePanel info={info} target={target} makeClient={makeClient} lock={lock} refresh={refresh}
+    onReady={ready => setProof({source: makeClient, info: ready})} />
   const ops = {info, makeClient, lock}
   return <>
     <div className="flex flex-wrap items-center gap-4 rounded-md border p-4 text-sm"><strong>Vault ready</strong>

@@ -1,6 +1,6 @@
 // Vault deliberately does not use apiFetch (401 replay, raw errors), Query or mutation caches.
 export type Target = { pid: string; serviceId: string; location: string }
-export type Overview = Target & { state: 'ready' | 'disabled'; canRead: boolean; canWrite: boolean; canAdmin: boolean;
+export type Overview = Target & { state: 'ready' | 'disabled'; canRead: boolean; canWrite: boolean; canAdmin: boolean; canEnable?: true;
   secretCount: number; secretLimit: number; keyCount: number; keyLimit: number }
 export type Version = { version: number; deleted: boolean; destroyed: boolean }
 export type Key = { name: string; latestVersion: number; minDecryptionVersion: number }
@@ -25,7 +25,13 @@ export function overview(v: unknown, target: Target): Overview {
     (v.state !== 'ready' && v.state !== 'disabled') || typeof v.canRead !== 'boolean' || typeof v.canWrite !== 'boolean' || typeof v.canAdmin !== 'boolean' ||
     !count(v.secretCount) || !count(v.secretLimit) || !count(v.keyCount) || !count(v.keyLimit)) throw new VaultError()
   return { ...target, state: v.state, canRead: v.canRead, canWrite: v.canWrite, canAdmin: v.canAdmin, secretCount: v.secretCount,
-    secretLimit: v.secretLimit, keyCount: v.keyCount, keyLimit: v.keyLimit }
+    secretLimit: v.secretLimit, keyCount: v.keyCount, keyLimit: v.keyLimit,
+    ...(v.state === 'disabled' && v.canEnable === true ? {canEnable: true} : {}) }
+}
+// This is the project API's joint authorization + readiness decision, not a local role calculation.
+export function enableOffered(info: Overview, target: Target) {
+  return info.state === 'disabled' && info.canEnable === true && info.pid === target.pid &&
+    info.serviceId === target.serviceId && info.location === target.location
 }
 const validVersion = (v: unknown): v is Version => record(v) && positive(v.version) && typeof v.deleted === 'boolean' && typeof v.destroyed === 'boolean'
 const validKey = (v: unknown): v is Key => record(v) && segment(v.name) && positive(v.latestVersion) && count(v.minDecryptionVersion)
@@ -37,7 +43,7 @@ export function plaintextOK(v: unknown): v is string {
 }
 export function vaultClient(base: string, target: Target, token: string, signal: AbortSignal) {
   const invalid = (): never => { throw new VaultError(422) }
-  async function call(route = '', method = 'GET', body?: unknown, path?: string) {
+  async function call(route = '', method = 'GET', body?: unknown, path?: string, expectedStatus?: number) {
     if (!segment(target.pid) || !segment(target.serviceId) || !segment(target.location) || !token || signal.aborted) throw new VaultError()
     const query = new URLSearchParams({serviceId: target.serviceId, location: target.location})
     if (path !== undefined) { if (!validPath(path)) invalid(); query.set('path', path) }
@@ -49,6 +55,7 @@ export function vaultClient(base: string, target: Target, token: string, signal:
         headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : {'Content-Type': 'application/json'}) },
         body: body === undefined ? undefined : JSON.stringify(body) })
       if (!r.ok) throw new VaultError(r.status)
+      if (expectedStatus !== undefined && r.status !== expectedStatus) throw new VaultError()
       const env: unknown = await r.json()
       if (signal.aborted || !record(env) || env.errors || !record(env.data)) throw new VaultError()
       return env.data
@@ -56,6 +63,15 @@ export function vaultClient(base: string, target: Target, token: string, signal:
   }
   return {
     info: async () => overview(await call(), target),
+    enable: async (proof: Overview) => {
+      if (!enableOffered(proof, target)) throw new VaultError(403)
+      // The user may have left the confirmation open. Recheck this exact target; never follow it elsewhere.
+      const fresh = overview(await call(), target)
+      if (!enableOffered(fresh, target)) throw new VaultError(409)
+      const result = overview(await call('/enable', 'POST', {}, undefined, 200), target)
+      if (result.state !== 'ready') throw new VaultError()
+      return result
+    },
     paths: async () => { const {paths} = await call('/secrets'); if (!Array.isArray(paths) || !paths.every(validPath)) throw new VaultError(); return paths as string[] },
     history: async (path: string) => {
       const {versions, currentVersion} = await call('/versions', 'GET', undefined, path)
