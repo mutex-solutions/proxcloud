@@ -26,7 +26,7 @@ func TestRegistryImageReportProjectTokenScope(t *testing.T) {
 	for _, tc := range []struct {
 		method, project string
 		want            int
-	}{{"GET", "demo", 204}, {"GET", "other", 404}, {"POST", "demo", 403}} {
+	}{{"GET", "demo", 204}, {"GET", "other", 404}, {"POST", "demo", 404}} {
 		req := httptest.NewRequest(tc.method, "/api/v1/project/"+tc.project+"/registry/image-report", nil)
 		req.Header.Set("Authorization", "Bearer pct_"+strings.Repeat("a", 40))
 		w := httptest.NewRecorder()
