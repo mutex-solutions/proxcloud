@@ -104,6 +104,20 @@ func TestVaultNativeDispatch(t *testing.T) {
 		t.Fatal("read lost checked namespace or original app token")
 	}
 }
+func TestVaultNativeRejectsHeaderNames(t *testing.T) {
+	for _, name := range []string{"Cookie", "cOoKiE", "Authorization", "Upgrade", "Content-Encoding"} {
+		for _, values := range [][]string{nil, {""}, {"ignored", "also ignored"}} {
+			r, s := nativeRequest()
+			r.Header[name] = values
+			w := httptest.NewRecorder()
+			(vaultNativeHandler{s, s}).ServeHTTP(w, r)
+			if w.Code != http.StatusBadRequest || s.calls != 0 || strings.Contains(w.Body.String(), "ignored") {
+				t.Errorf("%s (%d values): status %d, calls %d", name, len(values), w.Code, s.calls)
+			}
+		}
+	}
+}
+
 func TestVaultNativeClosed(t *testing.T) {
 	for _, test := range []string{"unverified", "pin", "duplicate namespace", "wrong namespace", "wrap", "spoof", "authorization", "body", "role duplicate", "url namespace", "encoded", "query", "absolute", "ui", "admin", "token", "chunked"} {
 		t.Run(test, func(t *testing.T) {

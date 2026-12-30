@@ -160,12 +160,18 @@ func (h vaultNativeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		version = n
 	}
-	if len(r.TransferEncoding) > 0 || len(r.Trailer) > 0 || len(r.Header.Values("Content-Encoding")) > 0 || len(r.Header.Values("Upgrade")) > 0 || len(r.Header.Values("Authorization")) > 0 || len(r.Header.Values("Cookie")) > 0 {
+	if len(r.TransferEncoding) > 0 || len(r.Trailer) > 0 {
 		nativeFailure(w, 400)
 		return
 	}
 	for k := range r.Header {
 		key := strings.ToLower(k)
+		// Reject by name alone, even for empty headers. Never read cookie values.
+		switch key {
+		case "cookie", "authorization", "upgrade", "content-encoding":
+			nativeFailure(w, 400)
+			return
+		}
 		if strings.HasPrefix(key, "x-vault-") && key != "x-vault-token" && key != "x-vault-namespace" && key != "x-vault-request" || strings.HasPrefix(key, "x-proxcloud-") || strings.HasPrefix(key, "x-forwarded-") || key == "forwarded" {
 			nativeFailure(w, 400)
 			return
