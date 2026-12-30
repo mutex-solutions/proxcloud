@@ -160,7 +160,7 @@ func (s *Service) syncPlatformAccess(ctx context.Context, app map[string]any, id
 		digStr(app, "metadata", "labels", LabelService) != s.serviceID {
 		return fmt.Errorf("missing application identity or revision")
 	}
-	release, acquired, err := s.lockApp(ctx, id, 0)
+	ctx, release, acquired, err := s.lockApp(ctx, id, 0)
 	if err != nil || !acquired {
 		return err
 	}
@@ -169,6 +169,9 @@ func (s *Service) syncPlatformAccess(ctx context.Context, app map[string]any, id
 	patch := map[string]any{
 		"metadata": map[string]any{"uid": uid, "resourceVersion": rv},
 		"spec":     map[string]any{"source": map[string]any{"helm": map[string]any{"valuesObject": values}}},
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	_, err = s.api.MergePatchCR(ctx, "argoproj.io", "v1alpha1", "applications", s.cfg.ArgoNamespace, id, patch)
 	return err

@@ -374,7 +374,7 @@ func TestSettleUnpauses(t *testing.T) {
 	}
 	api, svc := asService(asApp(paused(), long, asGroup("pve1=1", 1, 3, map[string]int{"pve1": 1}, map[string]int{"pve1": 3})), asMD("pve1", 2, 2))
 	svc.ProjectEnabled, svc.AppLock = yes, memLock()
-	release, _, err := svc.lockApp(ctx, asID, 0)
+	_, release, _, err := svc.lockApp(ctx, asID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

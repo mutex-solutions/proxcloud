@@ -94,14 +94,14 @@ const (
 // write or the deletes that follow are one step. Without it two changes that cross each write back what they read,
 // and the later one undoes the other; and the later pass of the prune deletes a MachineDeployment that an edit between
 // its read and its delete renders again. wait 0 does not wait for a lock that is held. Under a context of HoldApp for
-// the same cluster it takes nothing: the lock is held already.
-func (s *Service) lockApp(ctx context.Context, clusterID string, wait time.Duration) (release func(), acquired bool, err error) {
+// the same cluster it takes nothing: the lock is held already. Callers must use
+// the returned work context: it is canceled before a lost lease can be reused.
+func (s *Service) lockApp(ctx context.Context, clusterID string, wait time.Duration) (work context.Context, release func(), acquired bool, err error) {
 	name := s.appLockName(clusterID)
 	if s.AppLock == nil || ctx.Value(heldApp{}) == name {
-		return func() {}, true, nil
+		return ctx, func() {}, true, nil
 	}
-	_, release, acquired, err = s.AppLock(ctx, name, appLockLease, wait)
-	return release, acquired, err
+	return s.AppLock(ctx, name, appLockLease, wait)
 }
 
 func (s *Service) appLockName(clusterID string) string {
@@ -116,14 +116,14 @@ type heldApp struct{}
 // the Application (a credential, a Secret, registry rows): taken before the first write, a busy cluster refuses the
 // action with nothing written.
 func (s *Service) HoldApp(ctx context.Context, clusterID string) (context.Context, func(), error) {
-	release, acquired, err := s.lockApp(ctx, clusterID, appLockWait)
+	work, release, acquired, err := s.lockApp(ctx, clusterID, appLockWait)
 	if err != nil {
 		return ctx, nil, err
 	}
 	if !acquired {
 		return ctx, nil, errAppBusy()
 	}
-	return context.WithValue(ctx, heldApp{}, s.appLockName(clusterID)), release, nil
+	return context.WithValue(work, heldApp{}, s.appLockName(clusterID)), release, nil
 }
 
 // errAppBusy is the answer of a change that waited appLockWait for another change of the same cluster.
@@ -745,6 +745,9 @@ func (s *Service) PatchClusterApp(ctx context.Context, clusterID string, mutate 
 	if !managedBy(app) {
 		return fmt.Errorf("kamaji: cluster %s is not managed by proxcloud — refusing to modify", clusterID)
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := mutate(app); err != nil {
 		return err
 	}
@@ -787,6 +790,11 @@ func (s *Service) PatchClusterApp(ctx context.Context, clusterID string, mutate 
 		"kind":       "Application",
 		"metadata":   meta,
 		"spec":       app["spec"],
+	}
+	// Placement in mutate can outlive the lease. A later holder may already
+	// have committed another change; never dispatch our old copy then.
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	err = s.api.ApplyApplication(ctx, patch)
 	// Read again whatever the apply answered: it is refused for a uid that is gone, and taken by an Application whose
@@ -1121,7 +1129,7 @@ func (s *Service) pruneMachineDeployments(ctx context.Context, projectID, cluste
 	if replacedOnly {
 		wait = 0
 	}
-	release, acquired, err := s.lockApp(ctx, clusterID, wait)
+	ctx, release, acquired, err := s.lockApp(ctx, clusterID, wait)
 	if err != nil || (!acquired && replacedOnly) {
 		return nil, err
 	}
@@ -1149,6 +1157,9 @@ func (s *Service) pruneMachineDeployments(ctx context.Context, projectID, cluste
 	var gone []string
 	var errs []error
 	for _, name := range dueMachineDeployments(clusterID, values, mds, replacedOnly) {
+		if err := ctx.Err(); err != nil {
+			return gone, errors.Join(append(errs, err)...)
+		}
 		if err := s.api.DeleteCR(ctx, capiGroup, capiVersion, "machinedeployments", ns, name); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))
 			continue
@@ -1260,7 +1271,7 @@ func (s *Service) settleAutoscale(ctx context.Context, projectID, clusterID stri
 	if _, changed := settledGroups(clusterID, values, mds); !changed && !paused && slices.Equal(Announcers(values, readyNodes(clusterID, mds)), Announcing(values)) {
 		return
 	}
-	release, acquired, err := s.lockApp(ctx, clusterID, 0)
+	ctx, release, acquired, err := s.lockApp(ctx, clusterID, 0)
 	if err != nil || !acquired {
 		return // the next pass tries again
 	}
