@@ -111,6 +111,11 @@ func (s *Service) AutoscaleTick(ctx context.Context, projectID string, diskUsage
 		perr := s.PatchDatabaseApp(ctx, dbID, func(app map[string]any) error {
 			values := appValues(app)
 			auto, _ := values["autoscale"].(map[string]any)
+			if enabled, _ := auto["enabled"].(bool); !enabled {
+				// Opt-out also cancels prepared repairs of full claims. An ordinary no-op can still repair them.
+				claims = nil
+				return errAutoscaleNoop
+			}
 			res, _ := values["resources"].(map[string]any)
 			if res != nil && !mariaDBHeld(app) {
 				curCPU, curMem := intAt(res, "cpu"), intAt(res, "memoryGi")
@@ -127,7 +132,9 @@ func (s *Service) AutoscaleTick(ctx context.Context, projectID string, diskUsage
 					changed = true
 				}
 			}
-			if newDiskGi != 0 {
+			// The chart may have changed since the list read. Check it on the Application being patched,
+			// or MySQL could be billed for growth its operator will not apply.
+			if newDiskGi != 0 && volumesStay(app) == nil {
 				storage, _ := values["storage"].(map[string]any)
 				if storage != nil {
 					cur := intAt(storage, "sizeGi")
