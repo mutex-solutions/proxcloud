@@ -2514,12 +2514,18 @@ func (h *Handler) pveCreatedVolume(ctx context.Context, es *externalservice.Exte
 func (h *Handler) pveSyncVolumes(ctx context.Context, es *externalservice.ExternalService, proj *Project) {
 	ps, err := h.pveFor(es)
 	if err != nil {
+		slog.WarnContext(ctx, "volume rows: open provider for post-write refresh", "service", es.ID, "project", proj.ID, "err", err)
 		return
 	}
 	prov := ps.VolumeSyncProvider(h.pveRegion(proj, es), proj.ID, es.PVEVolumeProfileFunc())
-	if rows, err := prov.ListReadable(ctx); err == nil {
-		h.pveUpsertRows(ctx, es, rows)
+	rows, err := prov.ListReadable(ctx)
+	if err != nil {
+		// The mutation already ran. Do not report a failed write (and invite a duplicate create), or
+		// refresh rows from an incomplete read. The create's readback or the next sync can retry.
+		slog.WarnContext(ctx, "volume rows: read inventory for post-write refresh", "service", es.ID, "project", proj.ID, "err", err)
+		return
 	}
+	h.pveUpsertRows(ctx, es, rows)
 }
 
 // ReconcileVolumeRows makes the project's VOLUME rows equal its disks, after an action that replaced or removed one

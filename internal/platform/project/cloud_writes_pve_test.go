@@ -1,9 +1,11 @@
 package project
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -138,6 +140,32 @@ func TestPVECreateVolumeSaysWhatSizeGiBHasToBe(t *testing.T) {
 		(&Handler{}).pveCreateVolume(w, httptest.NewRequest(http.MethodPost, "/", nil), nil, &Project{ID: "p1"}, &externalservice.ExternalService{ID: "svc"}, data)
 		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "sizeGiB is required: a whole number of at least 1") {
 			t.Errorf("%v: %d %s", data, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestPVEVolumePostWriteRefreshReportsUnreadableInventory(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("unexpected provider write: %s %s", r.Method, r.URL.Path)
+		}
+		http.Error(w, "inventory read failed", http.StatusBadGateway)
+	}))
+	defer srv.Close()
+	ps, err := pve.NewService(pve.Config{APIURL: srv.URL, TokenID: "test", Secret: "test"}, "svc", "pc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	was := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(was) })
+	// No row store: a failed inventory read must never reach a row write.
+	h := &Handler{pveFor: func(*externalservice.ExternalService) (*pve.Service, error) { return ps, nil }}
+	h.pveSyncVolumes(context.Background(), &externalservice.ExternalService{ID: "svc"}, &Project{ID: "p1"})
+	for _, want := range []string{"read inventory for post-write refresh", "service=svc", "project=p1", "502"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("post-write refresh log did not include %q: %s", want, logs.String())
 		}
 	}
 }
