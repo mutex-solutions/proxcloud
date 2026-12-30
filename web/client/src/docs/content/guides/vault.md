@@ -20,4 +20,14 @@ Review the project, location and Vault service IDs, then choose **Confirm enable
 
 An administrator can create a named, non-exportable key. Choose an existing key to encrypt or decrypt. For encryption, supply the bytes as standard padded base64; for decryption, supply the Vault ciphertext. Base64 is not encryption: handle the encoded plaintext like the original value. Store the ciphertext in your application. Rotation advances the key version but does not rewrite data already encrypted.
 
-Revealed values and Transit results hide after 30 seconds. Closing the Vault or hiding the browser tab clears pending drafts and results. An accepted write may still complete after you leave; inspect the history before repeating it. This page does not issue application or CLI credentials or open a native OpenBao session.
+Revealed values and Transit results hide after 30 seconds. Closing the Vault or hiding the browser tab clears pending drafts and results. An accepted write may still complete after you leave; inspect the history before repeating it.
+
+## Grant a workload read access to one path
+
+In **Application logins**, choose **List application logins**. The list shows names, exact paths, states and expiry, not passwords or SecretIDs. Vault administrators can inspect and revoke logins even when creation is unavailable. A new grant also requires Vault read and project cloud API access, a verified workload endpoint, and permission to issue new logins in this location. If the API cannot confirm those conditions, the console offers no create action.
+
+1. Have the workload’s secret store ready. Choose **New application login…**, enter a unique name and select one existing path. The grant is read-only: it covers the fields at that path, not a directory, a wildcard, or Transit keys. Choose an expiry in days (90 by default, 1–365).
+2. Review the path, location and lifetime. Only **Confirm and issue credential** issues the login. Transfer the RoleID and SecretID to the workload’s secret store and record the namespace. The console hides them after 30 seconds or when you leave. Do not put either ID in a URL, terminal history, logs, source control or an image. Use only the native HTTPS endpoint your operator confirms for that location; do not construct one from the project API address.
+3. If the credential is lost, or creation was not confirmed, **list the logins first**. Find the affected login by name and path, choose **Revoke**, and confirm. Check the list again before issuing a replacement. There is no action to show an existing SecretID again. Revocation stops future access, not copies of values the workload already read.
+
+This console does not issue CLI tokens or open a native OpenBao browser session.

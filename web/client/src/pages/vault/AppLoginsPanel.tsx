@@ -1,0 +1,82 @@
+import { useCallback, useEffect, useState } from 'react'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { appCreateAllowed, validAppDraft, type AppCredential, type AppDraft, type AppList, type AppLogin } from './client'
+import { useOperation, type PanelProps } from './operation'
+
+const empty: AppDraft = {name:'', path:'', days:90}
+
+// This view has no fetch, persistence, clipboard or re-display action. Closing it drops the only UI copy.
+export function OnceOnlyCredential({credential, dismiss}: {credential: AppCredential; dismiss: () => void}) {
+  useEffect(() => {
+    const timeout = window.setTimeout(dismiss, 30_000)
+    return () => window.clearTimeout(timeout)
+  }, [dismiss])
+  return <section data-private="true" className="space-y-3 rounded-md border p-4" aria-label="One-time workload credential">
+    <h3 className="font-semibold">Save this credential now</h3>
+    <p>Store both IDs in the workload’s secret store. This display closes after 30 seconds. The SecretID cannot be retrieved later.</p>
+    <dl className="space-y-1 break-all"><dt>Namespace</dt><dd><code>{credential.namespace}</code></dd>
+      <dt>RoleID</dt><dd><code>{credential.roleId}</code></dd><dt>SecretID</dt><dd><code>{credential.secretId}</code></dd>
+      <dt>Expires</dt><dd>{credential.expiresAt}</dd></dl>
+    <Button onClick={dismiss}>Hide credential now</Button>
+  </section>
+}
+
+export function AppLoginsPanel(props: PanelProps) {
+  const {info} = props
+  const allowed = info.state === 'ready' && info.canAdmin === true
+  return allowed ? <ManageLogins {...props} /> : <p role="status">Application logins require Vault administration access.</p>
+}
+
+function ManageLogins({info,makeClient,lock}: PanelProps) {
+  const closeOnError = useCallback((message: string) => lock(`${message} If a credential was issued but not received, inspect the login list and revoke that login before creating a replacement.`), [lock])
+  const {run,busy,notice,setNotice} = useOperation({info,makeClient,lock:closeOnError})
+  const [list, setList] = useState<AppList>()
+  const [paths, setPaths] = useState<string[]>()
+  const [draft, setDraft] = useState<AppDraft>(empty)
+  const [review, setReview] = useState(false)
+  const [revoke, setRevoke] = useState<AppLogin>()
+  const [credential, setCredential] = useState<AppCredential>()
+  const clear = () => {setPaths(undefined); setDraft(empty); setReview(false); setRevoke(undefined)}
+  const load = () => {clear(); setList(undefined); void run(c => c.apps(info),setList)}
+  // Closing the whole panel removes the credential and forces a fresh status/list check before another operation.
+  const dismiss = useCallback(() => lock('Credential display closed. To manage the login, check status and list application logins.'), [lock])
+  if (credential) return <OnceOnlyCredential credential={credential} dismiss={dismiss} />
+  const canCreate = appCreateAllowed(info,list)
+  return <section className="max-w-3xl space-y-4" aria-label="Application logins">
+    <h2 className="text-lg font-semibold">Application logins</h2>
+    <p className="text-sm text-muted-foreground">Give a workload read-only access to one existing secret path. The list shows metadata, never credentials.</p>
+    <fieldset disabled={busy} className="space-y-4">
+      <Button variant="outline" onClick={load}>{list ? 'Refresh logins' : 'List application logins'}</Button>
+      {list && <>
+        {!list.logins.length ? <p>No application logins in this location.</p> : <ul className="divide-y rounded-md border px-3">
+          {list.logins.map(l => <li key={l.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
+            <div><strong>{l.name}</strong> · <code>{l.path}</code><div className="text-sm">{l.state}{l.expiresAt && ` · Expires ${l.expiresAt}`}</div></div>
+            <Button size="sm" variant="outline" onClick={() => {clear(); setRevoke(l); setNotice('')}}>Revoke {l.name}…</Button>
+          </li>)}
+        </ul>}
+        {revoke ? <div className="space-y-2 rounded-md border p-4"><p>Revoke <strong>{revoke.name}</strong> and its sessions for <code>{revoke.path}</code> in location <code>{info.location}</code>? This stops future access. It cannot recall values already read.</p>
+          <div className="flex gap-2"><Button variant="destructive" onClick={() => {const selected = revoke; clear(); setList(undefined); void run(c => c.revokeApp(info,selected), () => setNotice('Login revoked. List application logins to see the current state.'))}}>Confirm revoke</Button>
+            <Button variant="outline" onClick={() => setRevoke(undefined)}>Cancel</Button></div></div> : canCreate && <>
+          {!paths ? <Button onClick={() => {clear(); void run(c => c.paths(),setPaths)}}>New application login…</Button> : paths.length === 0 ? <p>No existing paths available for a read grant.</p> :
+            <div className="space-y-3 rounded-md border p-4"><h3 className="font-semibold">New application login</h3>
+              {review ? <><p>Grant <strong>{draft.name}</strong> read access to <code>{draft.path}</code> for {draft.days} days in project <code>{info.pid}</code>, location <code>{info.location}</code> (service <code>{info.serviceId}</code>)?</p>
+                <p>Have your workload’s secret store ready. The credential will be displayed once.</p>
+                <div className="flex gap-2"><Button onClick={() => {if (!validAppDraft(draft,list,paths)) return
+                  clear(); setList(undefined); void run(c => c.createApp(info,list,paths,draft),setCredential)
+                }}>Confirm and issue credential</Button><Button variant="outline" onClick={() => setReview(false)}>Back</Button></div></> : <>
+                <label className="block">Login name<Input autoComplete="off" spellCheck={false} maxLength={64} value={draft.name} onChange={e => setDraft({...draft,name:e.target.value})} /></label>
+                <label className="block">Exact secret path<select className="mt-1 block w-full rounded-md border bg-background p-2" value={draft.path} onChange={e => setDraft({...draft,path:e.target.value})}>
+                  <option value="">Select an existing path</option>{paths.map(p => <option key={p}>{p}</option>)}
+                </select></label>
+                <label className="block">Expires after (1–365 days)<Input type="number" min={1} max={365} step={1} value={draft.days || ''} onChange={e => setDraft({...draft,days:Number(e.target.value)})} /></label>
+                <div className="flex gap-2"><Button disabled={!validAppDraft(draft,list,paths)} onClick={() => setReview(true)}>Review grant</Button>
+                  <Button variant="outline" onClick={clear}>Cancel</Button></div></>}
+            </div>}
+        </>}
+      </>}
+    </fieldset>
+    <p role="status">{busy ? 'Contacting Vault…' : notice}</p>
+    <p className="text-sm text-muted-foreground">Lost the creation response? Inspect the login list and revoke the affected login before issuing a replacement.</p>
+  </section>
+}

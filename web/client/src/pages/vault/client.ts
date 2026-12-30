@@ -4,6 +4,10 @@ export type Overview = Target & { state: 'ready' | 'disabled'; canRead: boolean;
   secretCount: number; secretLimit: number; keyCount: number; keyLimit: number }
 export type Version = { version: number; deleted: boolean; destroyed: boolean }
 export type Key = { name: string; latestVersion: number; minDecryptionVersion: number }
+export type AppLogin = {id: string; name: string; path: string; state: 'pending' | 'active' | 'expired' | 'blocked' | 'revoked'; expiresAt?: string}
+export type AppList = Target & {logins: AppLogin[]; canCreateApp: boolean}
+export type AppCredential = {id: string; roleId: string; secretId: string; namespace: string; expiresAt: string}
+export type AppDraft = {name: string; path: string; days: number}
 export class VaultError extends Error {
   status: number
   constructor(status = 0) { super('Vault request not confirmed'); this.status = status }
@@ -13,6 +17,23 @@ const count = (v: unknown): v is number => typeof v === 'number' && Number.isSaf
 const positive = (v: unknown): v is number => count(v) && v > 0
 export const segment = (s: unknown): s is string => typeof s === 'string' && /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$/.test(s) && !/\s/.test(s)
 export const validPath = (s: unknown): s is string => typeof s === 'string' && s.length <= 256 && s.split('/').length <= 8 && s.split('/').every(segment)
+const objectID = (s: unknown): s is string => typeof s === 'string' && s.length === 24 && !/[^a-f0-9]/.test(s)
+const uuid = (s: unknown): s is string => typeof s === 'string' && s.length === 36 && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(s)
+const timestamp = (s: unknown): s is string => typeof s === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/.test(s) && !/\s/.test(s) && Number.isFinite(Date.parse(s))
+function loginMetadata(v: unknown): AppLogin {
+  if (!record(v) || !objectID(v.id) || !segment(v.name) || !validPath(v.path) ||
+    !(v.state === 'pending' || v.state === 'active' || v.state === 'expired' || v.state === 'blocked' || v.state === 'revoked') ||
+    (v.expiresAt !== undefined && !timestamp(v.expiresAt))) throw new VaultError()
+  return {id:v.id, name:v.name, path:v.path, state:v.state, ...(timestamp(v.expiresAt) ? {expiresAt:v.expiresAt} : {})}
+}
+export function appCreateAllowed(info: Overview, list?: AppList) {
+  return info.state === 'ready' && info.canAdmin === true && info.canRead === true && list?.canCreateApp === true &&
+    list.pid === info.pid && list.serviceId === info.serviceId && list.location === info.location && list.logins.length < 20
+}
+export function validAppDraft(draft: AppDraft, list: AppList, paths: string[]) {
+  return segment(draft.name) && !list.logins.some(r => r.name === draft.name) && validPath(draft.path) && paths.includes(draft.path) &&
+    Number.isInteger(draft.days) && draft.days >= 1 && draft.days <= 365
+}
 const bytes = (s: string) => new TextEncoder().encode(s).length
 const fieldsOK = (v: unknown): v is Record<string, string> => record(v) && Object.keys(v).length >= 1 && Object.keys(v).length <= 64 &&
   Object.entries(v).every(([k, x]) => segment(k) && typeof x === 'string') && bytes(JSON.stringify(v)) <= 32768
@@ -61,8 +82,37 @@ export function vaultClient(base: string, target: Target, token: string, signal:
       return env.data
     } catch (e) { throw e instanceof VaultError ? e : new VaultError() }
   }
+  const adminProof = (info: Overview) => info.state === 'ready' && info.canAdmin === true && info.pid === target.pid &&
+    info.serviceId === target.serviceId && info.location === target.location
+  const apps = async (info: Overview): Promise<AppList> => {
+    if (!adminProof(info)) throw new VaultError(403)
+    const r = await call('/approles', 'GET', undefined, undefined, 200)
+    if (!Array.isArray(r.logins) || r.logins.length > 20) throw new VaultError()
+    const logins = r.logins.map(loginMetadata)
+    if (new Set(logins.map(l => l.id)).size !== logins.length || logins.some(l => l.state === 'revoked')) throw new VaultError()
+    return {...target, logins, canCreateApp:r.canCreateApp === true}
+  }
   return {
     info: async () => overview(await call(), target),
+    apps,
+    createApp: async (info: Overview, list: AppList, paths: string[], draft: AppDraft): Promise<AppCredential> => {
+      if (!adminProof(info) || !appCreateAllowed(info,list)) throw new VaultError(403)
+      if (!validAppDraft(draft,list,paths)) throw new VaultError(422)
+      const fresh = await apps(info)
+      if (!appCreateAllowed(info,fresh) || !validAppDraft(draft,fresh,paths)) throw new VaultError(409)
+      const r = await call('/approles','POST',{name:draft.name,path:draft.path,days:draft.days},undefined,200)
+      const prefix = `p-${target.pid}-`
+      if (!objectID(r.id) || !uuid(r.roleId) || !uuid(r.secretId) || r.roleId === r.secretId || !timestamp(r.expiresAt) ||
+        typeof r.namespace !== 'string' || !r.namespace.startsWith(prefix) || !objectID(target.pid) ||
+        !objectID(r.namespace.slice(prefix.length))) throw new VaultError()
+      return {id:r.id,roleId:r.roleId,secretId:r.secretId,namespace:r.namespace,expiresAt:r.expiresAt}
+    },
+    revokeApp: async (info: Overview, login: AppLogin) => {
+      if (!adminProof(info)) throw new VaultError(403)
+      if (!objectID(login.id) || login.state === 'revoked') throw new VaultError(422)
+      const result = loginMetadata(await call(`/approles/${login.id}/revoke`,'POST',{},undefined,200))
+      if (result.id !== login.id || result.path !== login.path || result.name !== login.name || result.state !== 'revoked') throw new VaultError()
+    },
     enable: async (proof: Overview) => {
       if (!enableOffered(proof, target)) throw new VaultError(403)
       // The user may have left the confirmation open. Recheck this exact target; never follow it elsewhere.
