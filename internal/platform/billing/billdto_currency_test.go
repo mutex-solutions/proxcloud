@@ -90,7 +90,7 @@ func TestPayableAmount_ConvertsAsTheCharge(t *testing.T) {
 		t.Fatal(err)
 	}
 	payable, currency, err := PayableAmount(profile, []pricing.Bill{*bill, *bill}, rates, "USD", x, now)
-	if err != nil || currency != "JPY" || payable.String() != "14" || dto.UnpaidGrossAmount != "7" {
-		t.Fatalf("payable = %s %s (%v), the bill shows %s; want 14 JPY for two bills of 7", payable, currency, err, dto.UnpaidGrossAmount)
+	if err != nil || currency != "JPY" || payable.String() != "14" || dto.GrossAmount != "7" || dto.UnpaidGrossAmount != "7" {
+		t.Fatalf("payable = %s %s (%v), gross = %s, due = %s; want 14 JPY for two bills of 7", payable, currency, err, dto.GrossAmount, dto.UnpaidGrossAmount)
 	}
 }
