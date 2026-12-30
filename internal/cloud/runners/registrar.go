@@ -18,6 +18,7 @@ type Registration struct {
 	ID                   int64
 	Name                 string
 	Online, Busy, Absent bool
+	StatusKnown          bool // SDK registration presence alone proves neither online nor idle
 }
 type RunnerRegistrar interface {
 	Mint(context.Context, Pool, VM) (JIT, error)
