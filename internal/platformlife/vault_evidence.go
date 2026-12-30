@@ -273,7 +273,7 @@ func (j *VaultJobs) withVerifiedVaultSite(ctx context.Context, id, location, reg
 			return ErrVaultAccessClosed
 		}
 		current, err := j.Store.vaultJob(check, id)
-		if err != nil || !current.ready(in, location, region, time.Now().UTC()) || current.Head != r.Head || current.LastGood != r.LastGood {
+		if err != nil || !current.sameReadyEvidence(r, in, location, region, time.Now().UTC()) {
 			return ErrVaultAccessClosed
 		}
 		// Failure to measure headroom stops data growth, not reads. An old
