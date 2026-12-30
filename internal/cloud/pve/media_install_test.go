@@ -20,6 +20,13 @@ const mediaVM = "/api2/json/nodes/pve1/qemu/500"
 
 type discFake struct{ row media.Row }
 
+func (f *discFake) ReleaseExcept(ctx context.Context, service, project, server string, keep []string) error {
+	if slices.Contains(keep, f.row.ID) {
+		return nil
+	}
+	return f.Claim(ctx, service, project, f.row.ID, server, false)
+}
+
 func (f *discFake) Get(_ context.Context, service, project, id string) (media.Row, error) {
 	if service != f.row.ServiceID || project != f.row.ProjectID || id != f.row.ID {
 		return media.Row{}, media.ErrNotFound
@@ -98,6 +105,8 @@ func TestMediaInstallReadbackNeverUndoesNamedVM(t *testing.T) {
 	var recorded, published bool
 	task := say(fmt.Sprintf(`{"data":%q}`, buildUPID))
 	s, _, req := installFake(t, b, fakeRoutes{
+		"GET /api2/json/cluster/ha/resources": say(`{"data":[]}`),
+		"GET /api2/json/cluster/replication":  say(`{"data":[]}`),
 		"POST /api2/json/nodes/pve1/qemu": func(w http.ResponseWriter, r *http.Request) {
 			_ = r.ParseForm()
 			cfg["name"] = r.PostForm.Get("name")

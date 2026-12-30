@@ -217,6 +217,9 @@ func (s *Service) ProtectionReady(ctx context.Context) (ready bool, reason strin
 // shared storage (shared = true). It returns the storages involved. PVE fails the whole job on one disk it cannot
 // replicate, and a disk left out of replication would be missing after a failover, so a mix is refused.
 func (s *Service) ProtectableDisks(ctx context.Context, vm *ClusterResource, cfg VMConfig) (storages map[string]bool, shared bool, err error) {
+	if err := refuseAttachedMedia(cfg); err != nil {
+		return nil, false, err
+	}
 	caps, err := s.C.DetectStorage(ctx)
 	if err != nil {
 		return nil, false, err
@@ -876,6 +879,9 @@ func (s *Service) waitStopped(ctx context.Context, vm *ClusterResource) error {
 		select {
 		case <-wait.Done():
 			rctx := context.WithoutCancel(ctx)
+			if cfg, err := s.C.GetVMConfig(rctx, vm.Node, vm.VMID); err != nil || refuseAttachedMedia(cfg) != nil {
+				return conflictf("Could not safely restart this protected server")
+			}
 			if up, err := s.C.StartVM(rctx, vm.Node, vm.VMID); err == nil {
 				_ = s.C.WaitTask(rctx, up)
 			}
@@ -917,6 +923,11 @@ func (s *Service) checkStaleCloudInit(ctx context.Context, vmid int, cfg VMConfi
 // MigrateServer moves a VM to another node (admin only). PVE sends only the delta when a replica exists there, and
 // turns the migration into an HA request for an HA-managed VM.
 func (s *Service) MigrateServer(ctx context.Context, vmid int, target string) error {
+	release, err := s.migrationAdmission(ctx, vmid)
+	if err != nil {
+		return err
+	}
+	defer release()
 	rows, err := s.C.ClusterResources(ctx, "vm")
 	if err != nil {
 		return err
@@ -929,6 +940,12 @@ func (s *Service) MigrateServer(ctx context.Context, vmid int, target string) er
 			cfg, err := s.C.GetVMConfig(ctx, r.Node, vmid)
 			if err != nil {
 				return err
+			}
+			if err := refuseAttachedMedia(cfg); err != nil {
+				return err
+			}
+			if IsBuildName(cfg.Str("name")) {
+				return conflictf("A server being built cannot be moved")
 			}
 			// Without Pool.Audit, the VM can be visible but its pool hidden.
 			if r.Pool == "" || r.Pool == stagingPool {

@@ -628,7 +628,7 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 	}
 	running := vm.Status == "running"
 	restart := func() {
-		if running {
+		if running && s.beforeMediaStart(ctx, projectID, vm, false) == nil {
 			if su, serr := s.C.StartVM(ctx, vm.Node, vm.VMID); serr == nil {
 				_ = s.C.WaitTask(ctx, su)
 			}
@@ -711,6 +711,9 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 		}
 	}
 	tagErr := s.keepProtectionTags(ctx, vm, tagsBefore)
+	if err := s.beforeMediaStart(ctx, projectID, vm, true); err != nil {
+		return archivedAt, err
+	}
 	if groupsErr != nil {
 		return archivedAt, conflictf("Server %s was restored, but its security groups could not be set, so it is stopped. Check its security groups, then start it", vm.Name)
 	}

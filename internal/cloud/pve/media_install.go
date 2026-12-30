@@ -43,6 +43,7 @@ var mediaID = regexp.MustCompile(`^[0-9a-f]{24}$`)
 type MediaLibrary interface {
 	Get(context.Context, string, string, string) (media.Row, error)
 	Claim(context.Context, string, string, string, string, bool) error
+	ReleaseExcept(context.Context, string, string, string, []string) error
 }
 
 func (s *Service) mediaRow(ctx context.Context, project, id string) (media.Row, error) {
@@ -155,7 +156,7 @@ func (m *MediaInstall) configure(params map[string]string) {
 // credentials until the job has durably recorded the VM's UUID.
 func (s *Service) blankInstall(ctx context.Context, req CreateServerReq, o CloneOpts) (int, UPID, error) {
 	if req.SourceOK == nil || req.Cloned == nil || req.Publish == nil || req.Seed != nil || req.TemplateVMID != 0 || req.Linked || req.Pool != "" ||
-		req.Password != "" || req.SSHKeys != "" || req.TargetNode == "" || req.Storage == "" || req.Bridge == "" || req.Install.ServerID == "" {
+		req.Password != "" || req.SSHKeys != "" || req.TargetNode == "" || req.Storage == "" || req.Bridge == "" || !mediaID.MatchString(req.Install.ServerID) {
 		return 0, "", media.ErrState
 	}
 	if _, err := volumeTargetBytes(req.Spec.DiskGb); err != nil {
@@ -179,11 +180,16 @@ func (s *Service) installBootOK(ctx context.Context, req CreateServerReq, node s
 	if _, err := s.InstallNodes(ctx, req.ProjectID, node, req.Install); err != nil {
 		return err
 	}
-	cfg, err := s.VMConfigOf(ctx, node, vmid, uuid)
+	vm := &ClusterResource{Node: node, VMID: vmid}
+	cfg, err := s.mediaConfig(ctx, vm)
 	if err != nil {
 		return err
 	}
-	if cfg.Str("name") != req.Name || MediaServerID(cfg.Str("tags")) != req.Install.ServerID || bootSlot(cfg) != req.Install.disk() || cfg.Str("lock") != "" || cfg.Str("sata5") != "" && len(req.Install.Discs) != 2 {
+	refs, err := customerSlots(cfg)
+	if err != nil || len(refs) != len(req.Install.Discs) || vmConfigUUID(cfg) != uuid || cfg.Str("name") != req.Name || MediaServerID(cfg.Str("tags")) != req.Install.ServerID || bootSlot(cfg) != req.Install.disk() || cfg.Str("sata5") != "" && len(req.Install.Discs) != 2 {
+		return media.ErrState
+	}
+	if protected, err := s.mediaProtected(ctx, vm, cfg); err != nil || protected {
 		return media.ErrState
 	}
 	for i, d := range req.Install.Discs {

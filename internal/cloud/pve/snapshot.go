@@ -142,6 +142,9 @@ func (s *Service) RollbackServerSnapshot(ctx context.Context, projectID, externa
 		return err
 	}
 	tagErr := s.keepProtectionTags(ctx, vm, cfg.Str("tags"))
+	if err := s.beforeMediaStart(ctx, projectID, vm, true); err != nil {
+		return err
+	}
 	// Rollback leaves a snapshot without vmstate stopped.
 	if vm.Status == "running" {
 		up, err := s.C.StartVM(ctx, vm.Node, vm.VMID)

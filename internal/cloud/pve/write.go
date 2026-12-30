@@ -824,7 +824,7 @@ func (s *Service) ServerAddresses(ctx context.Context, r ClusterResource) map[st
 		public[addr] = key != "net0"
 	}
 	var addrs []any
-	if r.Status == "running" && LBOfTags(r.Tags) == "" {
+	if r.Status == "running" && LBOfTags(r.Tags) == "" && (MediaServerID(r.Tags) == "" || HasTag(r.Tags, mediaAgentTag)) {
 		if ifaces, err := s.C.AgentNetworkInterfaces(ctx, r.Node, r.VMID); err == nil {
 			if private, ok := AgentAddresses(ifaces)["private"].([]any); ok {
 				addrs = private
@@ -989,6 +989,11 @@ func (s *Service) PowerAction(ctx context.Context, projectID, externalID, verb s
 	}
 	running := vm.Status == "running"
 	var up UPID
+	if verb != "STOP" && verb != "SHUTDOWN" && verb != "SHUTOFF" && !(verb == "START" && running) {
+		if err := s.beforeMediaStart(ctx, projectID, vm, false); err != nil {
+			return "", err
+		}
+	}
 	switch verb {
 	case "START":
 		if running {
@@ -1202,6 +1207,9 @@ func (s *Service) ResizeServer(ctx context.Context, projectID, externalID string
 		return fmt.Errorf("pve resize: configure: %w", err)
 	}
 	if wasRunning {
+		if err := s.beforeMediaStart(ctx, projectID, vm, false); err != nil {
+			return err
+		}
 		up, err := s.C.StartVM(ctx, vm.Node, vm.VMID)
 		if err == nil {
 			err = s.C.WaitTask(ctx, up)
@@ -1283,6 +1291,9 @@ func (s *Service) CreateImage(ctx context.Context, projectID, serverExtID, name 
 	if err != nil {
 		return 0, err
 	}
+	if err := refuseAttachedMedia(src); err != nil {
+		return 0, err
+	}
 	// Asked right before each clone: the wait for a vmid and an earlier try can take minutes, in which the server can be
 	// deleted and its number become another project's.
 	sourceOK := func(ctx context.Context) error {
@@ -1296,6 +1307,9 @@ func (s *Service) CreateImage(ctx context.Context, projectID, serverExtID, name 
 			}
 			cfg, err := s.C.GetVMConfig(ctx, now.Node, now.VMID)
 			if err != nil {
+				return err
+			}
+			if err := refuseAttachedMedia(cfg); err != nil {
 				return err
 			}
 			if configsOfOneVM(cfg, src) {
@@ -1439,6 +1453,9 @@ func (s *Service) SetPassword(ctx context.Context, projectID, externalID, userna
 	}
 	if vm.Status != "running" {
 		return conflictf("Start server %s to set a password: the guest agent does it", vm.Name)
+	}
+	if MediaServerID(vm.Tags) != "" && !HasTag(vm.Tags, mediaAgentTag) {
+		return conflictf("Install and enable the guest agent or use the console")
 	}
 	err = s.C.AgentSetUserPassword(ctx, vm.Node, vm.VMID, username, password)
 	if IsForbidden(err) {

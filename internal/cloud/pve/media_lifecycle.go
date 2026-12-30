@@ -1,0 +1,371 @@
+package pve
+
+import (
+	"context"
+	"errors"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
+)
+
+const mediaAgentTag = "pc-guest-agent"
+const rescuePrefix = "pc-rescue-"
+
+var customerVolume = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]*:iso/pc-([0-9a-f]{24})-1\.iso$`)
+
+func mediaHolder(tags string) string {
+	if id := MediaServerID(tags); id != "" {
+		return id
+	}
+	return TagValue(tags, rescuePrefix)
+}
+
+func mediaServerData(server map[string]any, r ClusterResource) {
+	attached := HasTag(r.Tags, mediaAttachedTag)
+	installed := MediaServerID(r.Tags) != ""
+	if !installed && !attached {
+		return
+	}
+	if installed {
+		server["source"] = map[string]any{"type": "media", "profile": "bios", "compatible": MediaNIC(r.Tags) == "e1000", "attached": attached}
+		if !HasTag(r.Tags, mediaAgentTag) {
+			server["addressMode"] = "reserved"
+		}
+	}
+	server["mediaAttached"] = attached
+	capability := func(available bool, reason string) map[string]any {
+		if available {
+			return map[string]any{"available": true}
+		}
+		return map[string]any{"available": false, "reason": reason}
+	}
+	eject := capability(!attached, "Eject the installation media first")
+	server["capabilities"] = map[string]any{
+		"ejectMedia":    capability(attached && r.Status == "stopped" && r.Lock == "", "Stop the server with installation media attached"),
+		"resetPassword": capability(!installed || HasTag(r.Tags, mediaAgentTag), "Install and enable the guest agent or use the console"),
+		"rebuild":       capability(!installed && !attached, "Use installation media to reinstall this server"),
+		"protect":       eject, "migrate": eject, "createImage": eject,
+	}
+}
+
+// A slot is never identified by its number alone. An ambiguous reference or
+// a customer volume in a different slot blocks boot, but is never rewritten.
+func customerSlots(cfg VMConfig) (map[string]string, error) {
+	refs := map[string]string{}
+	for slot := range cfg {
+		if _, ok := diskSlotPrefix(slot); !ok {
+			continue
+		}
+		raw := cfg.Str(slot)
+		for field := range strings.SplitSeq(raw, ",") {
+			vol := strings.TrimPrefix(field, "file=")
+			match := customerVolume.FindStringSubmatch(vol)
+			if match == nil {
+				continue
+			}
+			if slot != "sata4" && slot != "sata5" || seedCDVolume(raw) != vol {
+				return nil, conflictf("The customer ISO configuration is ambiguous; ask the operator to check it")
+			}
+			refs[slot] = match[1]
+		}
+	}
+	return refs, nil
+}
+
+func refuseAttachedMedia(cfg VMConfig) error {
+	refs, err := customerSlots(cfg)
+	if err != nil {
+		return err
+	}
+	if len(refs) != 0 || HasTag(cfg.Str("tags"), mediaAttachedTag) {
+		return conflictf("Eject the installation media first")
+	}
+	return nil
+}
+
+func (s *Service) mediaProtected(ctx context.Context, vm *ClusterResource, cfg VMConfig) (bool, error) {
+	if HasTag(vm.Tags, tagProtected) || HasTag(cfg.Str("tags"), tagProtected) {
+		return true, nil
+	}
+	ha, err := s.C.ListHAResources(ctx)
+	if err != nil || ha == nil {
+		return false, conflictf("Could not verify server protection")
+	}
+	for _, r := range ha {
+		if r.SID == "vm:"+strconv.Itoa(vm.VMID) {
+			return true, nil
+		}
+	}
+	jobs, err := s.C.ListReplicationJobs(ctx)
+	if err != nil || jobs == nil {
+		return false, conflictf("Could not verify server replication")
+	}
+	return slices.ContainsFunc(jobs, func(j ReplicationJob) bool { return j.Guest == vm.VMID }), nil
+}
+
+// Compare current and pending before and after every write. Include the
+// configuration digest in the write itself; a stale VMID is never authority.
+func (s *Service) mediaConfig(ctx context.Context, vm *ClusterResource) (VMConfig, error) {
+	cfg, err := s.C.GetVMConfigCurrent(ctx, vm.Node, vm.VMID)
+	if err != nil || cfg.Str("digest") == "" || vmConfigUUID(cfg) == "" || cfg.Str("lock") != "" || !HasTag(cfg.Str("tags"), TagManaged) || cfg.Int("template") != 0 {
+		return nil, conflictf("Could not verify the current server configuration")
+	}
+	if err := sameVM(ctx, vm, cfg); err != nil {
+		return nil, err
+	}
+	next, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
+	if err != nil || next.Str("digest") != cfg.Str("digest") || vmConfigUUID(next) != vmConfigUUID(cfg) || next.Str("lock") != "" || next.Str("tags") != cfg.Str("tags") || next.Str("boot") != cfg.Str("boot") || next.Str("sata4") != cfg.Str("sata4") || next.Str("sata5") != cfg.Str("sata5") || refuseAppliance(vm) != nil || IsWorkerVM(cfg.Str("tags")) || LBOfTags(cfg.Str("tags")) != "" || IsBuildName(cfg.Str("name")) {
+		return nil, conflictf("The server is busy or has pending configuration changes")
+	}
+	return cfg, nil
+}
+
+type MediaChange struct {
+	Action, ServerID, MediaID, Slot string
+	Installed                       bool
+}
+
+// ChangeMedia uses the same per-VM admission lock as rollback, restore,
+// protection and delete. No hot eject or automatic disk-first boot until S8/S3.
+func (s *Service) ChangeMedia(ctx context.Context, project, external string, change MediaChange) error {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	vm, err := s.resolveOwned(ctx, project, external)
+	if err != nil {
+		return err
+	}
+	if vm.Status != "stopped" || vm.NodeDown || vm.StatusErr != nil || vm.Lock != "" {
+		return conflictf("Stop the server before changing installation media or the guest agent")
+	}
+	if busy, err := s.rebuildTaskActive(ctx, vm.Node, vm.VMID); err != nil || busy {
+		return conflictf("The server has an active or unverified task")
+	}
+	cfg, err := s.mediaConfig(ctx, vm)
+	if err != nil {
+		return err
+	}
+	if holder := mediaHolder(cfg.Str("tags")); holder != "" && holder != change.ServerID {
+		return conflictf("The server identity changed; reload the page")
+	}
+	return s.reconcileMedia(ctx, project, vm, cfg, change)
+}
+
+// beforeMediaStart is also called after a successful rollback or restore of
+// a stopped VM. A later ordinary START retries an interrupted reconciliation.
+func (s *Service) beforeMediaStart(ctx context.Context, project string, vm *ClusterResource, recovery bool) error {
+	if mediaHolder(vm.Tags) == "" && (s.Media == nil || s.MediaStore == "" && !recovery) {
+		return nil
+	}
+	current, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
+	if err != nil || len(current) == 0 {
+		return conflictf("Could not verify the server configuration before boot")
+	}
+	refs, err := customerSlots(current)
+	if err != nil {
+		return err
+	}
+	tags := current.Str("tags")
+	if len(refs) == 0 && !HasTag(tags, mediaAttachedTag) && !HasTag(vm.Tags, mediaAttachedTag) && (!recovery || mediaHolder(vm.Tags) == "") {
+		return nil
+	}
+	cfg, err := s.mediaConfig(ctx, vm)
+	if err != nil {
+		return err
+	}
+	holder := mediaHolder(cfg.Str("tags"))
+	if old := mediaHolder(vm.Tags); old != "" {
+		if holder != "" && old != holder {
+			return conflictf("The restored server identity does not match")
+		}
+		holder = old
+	}
+	change := MediaChange{ServerID: holder}
+	if recovery {
+		change.Action = "recover"
+	}
+	return s.reconcileMedia(ctx, project, vm, cfg, change)
+}
+
+func (s *Service) reconcileMedia(ctx context.Context, project string, vm *ClusterResource, cfg VMConfig, change MediaChange) error {
+	if s.Media == nil || !mediaID.MatchString(change.ServerID) {
+		return conflictf("Cannot verify the ISO claim owner")
+	}
+	refs, err := customerSlots(cfg)
+	if err != nil {
+		return err
+	}
+	tags := cfg.Str("tags")
+	params := map[string]string{}
+	disk := bootSlot(cfg)
+	if disk == "" {
+		return conflictf("This server has no verified boot disk")
+	}
+	if change.Action == "SET_GUEST_AGENT" {
+		if MediaServerID(tags) == "" {
+			return conflictf("Guest agent configuration is only available on ISO-installed servers")
+		}
+		params["agent"] = "0"
+		tags = removeTag(tags, mediaAgentTag)
+		if change.Installed {
+			params["agent"] = "1"
+			tags = addTag(tags, mediaAgentTag)
+		}
+	}
+	if change.Action == "ATTACH_MEDIA" {
+		if change.Slot != "sata4" && change.Slot != "sata5" || cfg.Str(change.Slot) != "" && cfg.Str(change.Slot) != "none,media=cdrom" || !mediaID.MatchString(change.MediaID) || refs["sata4"] == change.MediaID || refs["sata5"] == change.MediaID {
+			return conflictf("Choose an empty installation slot and a different medium")
+		}
+		refs[change.Slot] = change.MediaID
+		if mediaHolder(tags) == "" {
+			tags = addTag(tags, rescuePrefix+change.ServerID)
+		}
+	}
+	if change.Action == "BOOT_FROM_MEDIA" && refs["sata4"] == "" {
+		return conflictf("Attach an installer first")
+	}
+	if change.Action == "EJECT_MEDIA" && mediaHolder(tags) == "" {
+		return conflictf("No installation media is attached")
+	}
+	eject := change.Action == "EJECT_MEDIA"
+	if !eject && len(refs) > 0 {
+		protected, err := s.mediaProtected(ctx, vm, cfg)
+		if err != nil {
+			return err
+		}
+		if protected && change.Action != "recover" {
+			return conflictf("Remove server protection before using installation media")
+		}
+		eject = protected
+	}
+	if !eject && len(refs) > 0 {
+		if s.MediaOpen == nil || !s.MediaOpen(ctx) || s.MediaStore == "" || s.C.MediaStoreProblem(ctx, s.MediaStore) != "" {
+			return conflictf("ISO boot is unavailable; stop the server and eject the media")
+		}
+		nodes, err := s.C.MediaNodes(ctx, s.MediaStore)
+		if err != nil || !slices.ContainsFunc(nodes, func(n MediaNodeCheck) bool { return n.Node == vm.Node && n.Problem == "" }) {
+			if change.Action != "recover" {
+				return conflictf("This node is not qualified for ISO boot; eject the media first")
+			}
+			// A known local disc on another node cannot be recovered. Unknown
+			// qualification or an unreachable site must never authorize a boot.
+			if err != nil || !slices.ContainsFunc(nodes, func(n MediaNodeCheck) bool {
+				return n.Node == vm.Node && n.StoreInactive
+			}) {
+				return conflictf("Cannot qualify the recovery node for ISO media")
+			}
+			eject = true
+		}
+	}
+	var keep, drop []string
+	for _, slot := range []string{"sata4", "sata5"} {
+		id := refs[slot]
+		if id == "" {
+			continue
+		}
+		adding := change.Action == "ATTACH_MEDIA" && slot == change.Slot
+		if !adding && (s.MediaStore == "" || !strings.HasPrefix(seedCDVolume(cfg.Str(slot)), s.MediaStore+":iso/")) {
+			return conflictf("The configured ISO store changed; ask the operator to verify the disc")
+		}
+		if !eject {
+			r, err := s.mediaRow(ctx, project, id)
+			if err != nil && !errors.Is(err, media.ErrNotFound) && !errors.Is(err, media.ErrState) {
+				return err
+			}
+			present := false
+			if err == nil && (adding || r.Volume == seedCDVolume(cfg.Str(slot))) {
+				present, err = s.mediaPresent(ctx, vm.Node, r)
+				if err != nil {
+					return conflictf("Could not verify the installation media")
+				}
+			}
+			if present {
+				if err := s.Media.Claim(ctx, s.ServiceID, r.ProjectID, id, change.ServerID, true); err != nil {
+					return conflictf("The ISO is no longer ready")
+				}
+				keep = append(keep, id)
+				if adding {
+					params[slot] = r.Volume + ",media=cdrom"
+				}
+				continue
+			}
+			if change.Action != "recover" && change.Action != "" {
+				return conflictf("The selected ISO is unavailable")
+			}
+		}
+		drop = append(drop, slot)
+	}
+	if len(drop) > 0 || eject {
+		params["boot"] = "order=" + disk
+	}
+	if change.Action == "BOOT_FROM_MEDIA" {
+		params["boot"] = "order=sata4;" + disk
+	}
+	if len(keep) > 0 {
+		tags = addTag(tags, mediaAttachedTag)
+	} else {
+		tags = removeTag(tags, mediaAttachedTag)
+	}
+	if tags != cfg.Str("tags") {
+		params["tags"] = tags
+	}
+	if len(params) > 0 || len(drop) > 0 {
+		st, err := s.C.GetVMStatus(ctx, vm.Node, vm.VMID)
+		if err != nil || st.Status != "stopped" || st.Lock != "" {
+			return conflictf("Stop the server before repairing installation media")
+		}
+		params["digest"] = cfg.Str("digest")
+		up, err := s.C.SetVMConfig(ctx, vm.Node, vm.VMID, params, drop...)
+		if err != nil || up == "" || s.C.WaitTask(ctx, up) != nil {
+			return conflictf("The ISO change is unconfirmed; the media remains reserved")
+		}
+	}
+	after, err := s.mediaConfig(ctx, vm)
+	if err != nil || vmConfigUUID(after) != vmConfigUUID(cfg) || bootSlot(after) != disk || HasTag(after.Str("tags"), mediaAttachedTag) != (len(keep) > 0) {
+		return conflictf("Could not verify the server after the ISO change")
+	}
+	for _, slot := range []string{"sata4", "sata5"} {
+		if slices.Contains(drop, slot) {
+			if after.Str(slot) != "" {
+				return media.ErrState
+			}
+			continue
+		}
+		if value, ok := params[slot]; ok {
+			if seedCDVolume(after.Str(slot)) != seedCDVolume(value) {
+				return media.ErrState
+			}
+		} else if after.Str(slot) != cfg.Str(slot) {
+			return media.ErrState
+		}
+	}
+	if boot := params["boot"]; boot != "" && after.Str("boot") != boot {
+		return media.ErrState
+	}
+	if agent, ok := params["agent"]; ok && (after.Str("agent") != agent || HasTag(after.Str("tags"), mediaAgentTag) != change.Installed) {
+		return media.ErrState
+	}
+	if change.Action == "recover" || eject || len(drop) != 0 {
+		return s.Media.ReleaseExcept(ctx, s.ServiceID, project, change.ServerID, keep)
+	}
+	return nil
+}
+
+// Migration is an admin operation, outside the project HTTP action handler.
+// Join its renewable admission lock rather than using a second lock namespace.
+func (s *Service) migrationAdmission(ctx context.Context, vmid int) (func(), error) {
+	if s.Media == nil {
+		return func() {}, nil
+	}
+	if s.FirewallLock == nil {
+		return nil, conflictf("Server admission is unavailable")
+	}
+	release, held, err := s.FirewallLock(ctx, "pve-rebuild-admission/"+s.ServiceID+"/"+strconv.Itoa(vmid), time.Minute, time.Minute)
+	if err != nil || !held {
+		return nil, conflictf("Another server operation is in progress")
+	}
+	return release, nil
+}

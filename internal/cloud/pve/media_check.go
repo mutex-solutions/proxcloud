@@ -24,9 +24,10 @@ type MediaBuild struct {
 var mediaQualifiedBuilds = map[MediaBuild]bool{}
 
 type MediaNodeCheck struct {
-	Node    string
-	Build   MediaBuild
-	Problem string
+	Node          string
+	Build         MediaBuild
+	Problem       string
+	StoreInactive bool
 }
 
 // MediaNodes checks all online nodes individually. Offline and unreachable nodes
@@ -57,6 +58,7 @@ func (c *Client) mediaNodes(ctx context.Context, store string, qualified map[Med
 				return s.Storage == store && s.Active == 1 && s.Enabled == 1 && slices.Contains(strings.Split(s.Content, ","), "iso")
 			}):
 				r.Problem = "customer ISO storage is not active and enabled on the node"
+				r.StoreInactive = true
 			default:
 				r.Problem = ""
 			}

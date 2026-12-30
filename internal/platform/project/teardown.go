@@ -511,6 +511,11 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 				pveTeardownFailed = true
 				continue
 			}
+			if err := h.releaseProjectDiscs(ctx, svcID, p.ID); err != nil {
+				slog.Error("teardown: release ISO claims", "project", p.ID, "serviceId", svcID, "err", err)
+				pveTeardownFailed = true
+				continue
+			}
 			if err := h.removeProjectMedia(ctx, es, p.ID); err != nil {
 				slog.Error("teardown: customer ISO media", "project", p.ID, "serviceId", svcID, "err", err)
 				pveTeardownFailed = true

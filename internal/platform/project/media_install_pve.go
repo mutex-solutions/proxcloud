@@ -5,7 +5,9 @@ import (
 	"math"
 	"slices"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -72,7 +74,7 @@ func installPlacement(profile externalservice.PVEStorageProfile, caps map[string
 // This only advertises a provider capability. Planning and each job run
 // independently re-check the selected files, node and project membership.
 func (h *Handler) mediaInstallAvailable(ctx context.Context, es *externalservice.ExternalService) bool {
-	if es == nil || es.IsDisabled() || !es.Offered(externalservice.OfferServerMedia) || h.pveFor == nil || h.mediaRepo == nil || h.serverJobs == nil || h.pveReservations == nil || h.pveFlavors == nil {
+	if es == nil || es.IsDisabled() || !es.Offered("compute") || !es.Offered(externalservice.OfferServerMedia) || h.pveFor == nil || h.mediaRepo == nil || h.serverJobs == nil || h.pveReservations == nil || h.pveFlavors == nil || h.sdnLock == nil {
 		return false
 	}
 	store, err := es.PVEMediaStore()
@@ -117,6 +119,65 @@ func (h *Handler) claimInstall(ctx context.Context, service string, m *pve.Media
 	}
 	for _, d := range discs {
 		if err := h.mediaRepo.Claim(ctx, service, d.Owner, d.ID, m.ServerID, add); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func needsMediaAdmission(es *externalservice.ExternalService, cr *cloud.CloudResource, action string) bool {
+	srv, _ := cr.Data["server"].(map[string]any)
+	switch action {
+	case "START", "REBOOT", "SOFTREBOOT", "REBOOT_SOFT", "HARDREBOOT", "REBOOT_HARD":
+		return es.PVEMediaSettings().Storage != "" || srv["mediaAttached"] == true
+	}
+	return false
+}
+
+func parseMediaChange(action, server string, data map[string]any) (pve.MediaChange, *httpx.HTTPError) {
+	change := pve.MediaChange{Action: action, ServerID: server}
+	switch action {
+	case "ATTACH_MEDIA":
+		change.Slot, change.MediaID = strAny(data["slot"]), strAny(data["mediaId"])
+		if len(data) != 2 || change.MediaID == "" || change.Slot != "sata4" && change.Slot != "sata5" {
+			return change, httpx.BadRequest("Provide mediaId and slot sata4 or sata5")
+		}
+	case "SET_GUEST_AGENT":
+		var ok bool
+		if change.Installed, ok = data["installed"].(bool); !ok || len(data) != 1 {
+			return change, httpx.BadRequest("Provide installed as true or false")
+		}
+	default:
+		if len(data) != 0 {
+			return change, httpx.BadRequest("This action takes no parameters")
+		}
+	}
+	return change, nil
+}
+
+// After the pool is gone, refuse to drop a claim belonging to a still-live
+// create. Admission takes the project row lock, so teardown closes it first.
+func (h *Handler) releaseProjectDiscs(ctx context.Context, service, project string) error {
+	if h.mediaRepo == nil {
+		return nil
+	}
+	if h.serverBuilds != nil {
+		var builds []pveServerBuild
+		if err := h.serverBuilds.Find(ctx, pgdoc.M{"serviceId": service, "projectId": project}, &builds); err != nil {
+			return err
+		}
+		for _, b := range builds {
+			if b.Plan.Req.Install != nil {
+				return mediaConflict("An ISO installation is still being reconciled")
+			}
+		}
+	}
+	servers, err := h.cloud.FindByServiceProjectAndType(ctx, service, project, cloud.TypeServer)
+	if err != nil {
+		return err
+	}
+	for _, server := range servers {
+		if err := h.mediaRepo.ReleaseExcept(ctx, service, project, server.ID, nil); err != nil {
 			return err
 		}
 	}

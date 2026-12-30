@@ -114,6 +114,12 @@ func (s *Service) PlanRebuild(ctx context.Context, req RebuildReq, vm *ClusterRe
 	if err != nil {
 		return st, err
 	}
+	if MediaServerID(cfg.Str("tags")) != "" {
+		return st, conflictf("Use installation media to reinstall this server")
+	}
+	if err := refuseAttachedMedia(cfg); err != nil {
+		return st, err
+	}
 	slot := bootSlot(cfg)
 	if slot == "" {
 		return st, noBootDisk(vm)
@@ -398,6 +404,9 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 	}
 	if !st.Matches(cfg) {
 		return gone()
+	}
+	if MediaServerID(cfg.Str("tags")) != "" || refuseAttachedMedia(cfg) != nil {
+		return ErrRebuildUnsettled
 	}
 	// Also recheck cluster-machine ownership. A queued rebuild is not a
 	// grant to mutate a VM whose purpose changed in the meantime.

@@ -203,8 +203,12 @@ func (h *Handler) pveEnqueueServer(ctx context.Context, proj *Project, es *exter
 		}
 		// The hold lasts as long as the row may be pending; the job's end releases it.
 		if h.pveReservations != nil && plan.ReservationID != "" {
-			if _, err = h.pveReservations.col.SetByID(tc, plan.ReservationID, pgdoc.M{"expiresAt": now.Add(pve.PendingRowKeep)}, nil); err != nil {
+			updated, err := h.pveReservations.col.SetByID(tc, plan.ReservationID, pgdoc.M{"expiresAt": now.Add(pve.PendingRowKeep)}, nil)
+			if err != nil {
 				return err
+			}
+			if stored.Req.Install != nil && !updated {
+				return media.ErrState
 			}
 		}
 		_, err = h.serverBuilds.InsertOne(tc, pveServerBuild{ID: key, RowID: saved.ID, JobID: jobID, ServiceID: es.ID,
@@ -602,7 +606,10 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 		plan.Req.Publish = func(ctx context.Context) error {
 			b.Publishing = true
 			return jobs.Checkpoint(ctx, j, func(tc context.Context) error {
-				_, err := h.serverBuilds.SetByID(tc, b.ID, pgdoc.M{"publishing": true}, nil)
+				updated, err := h.serverBuilds.SetByID(tc, b.ID, pgdoc.M{"publishing": true}, nil)
+				if err == nil && !updated {
+					return media.ErrState
+				}
 				return err
 			})
 		}
@@ -610,7 +617,10 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 	plan.Req.Cloned = func(ctx context.Context, vmid int, uuid string) error {
 		b.VMID, b.UUID, b.UUIDBuild = vmid, uuid, b.BuildName
 		return jobs.Checkpoint(ctx, j, func(tc context.Context) error {
-			_, err := h.serverBuilds.SetByID(tc, b.ID, pgdoc.M{"vmid": vmid, "uuid": uuid, "uuidBuild": b.BuildName}, nil)
+			updated, err := h.serverBuilds.SetByID(tc, b.ID, pgdoc.M{"vmid": vmid, "uuid": uuid, "uuidBuild": b.BuildName}, nil)
+			if plan.Req.Install != nil && err == nil && !updated {
+				return media.ErrState
+			}
 			return err
 		})
 	}
@@ -702,6 +712,10 @@ func (h *Handler) pveCloneSourceErr(ctx context.Context, ps *pve.Service, es *ex
 func (h *Handler) cloneSourceOK(ps *pve.Service, es *externalservice.ExternalService, proj *Project, req pve.CreateServerReq) func(context.Context) error {
 	return func(ctx context.Context) error {
 		if req.Install != nil {
+			profile, ok := es.PVEStorageProfiles()[req.Spec.StorageProfile]
+			if !es.Offered("compute") || !ok || !profile.BootDisk() || profile.StorageFor(req.TargetNode) != req.Storage {
+				return mediaConflict("The selected disk profile is no longer available on this node")
+			}
 			_, err := ps.InstallNodes(ctx, proj.ID, req.TargetNode, req.Install)
 			if err != nil {
 				return pveVolumeErr(err)

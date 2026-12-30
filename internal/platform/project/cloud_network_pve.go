@@ -477,10 +477,13 @@ func (h *Handler) pvePublicNetworkAction(w http.ResponseWriter, r *http.Request,
 			h.fail(w, pveVolumeErr(derr))
 			return true
 		}
-		h.pveReseed(ctx, ps, es, proj.ID, cr.ExternalID, vm.Node)
+		seeded := pve.MediaServerID(vm.Tags) == ""
+		if seeded {
+			h.pveReseed(ctx, ps, es, proj.ID, cr.ExternalID, vm.Node)
+		}
 		h.pveRefreshServerRow(ctx, ps, proj, cr)
 		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
-		httpx.OK(w, map[string]any{"result": map[string]any{"rebootRequired": true}})
+		httpx.OK(w, map[string]any{"result": map[string]any{"rebootRequired": seeded}})
 		return true
 	}
 	if pve.HasTag(vm.Tags, pve.TagMoved) {
@@ -560,7 +563,7 @@ func (h *Handler) pvePublicNetworkAction(w http.ResponseWriter, r *http.Request,
 		ipcfg += ",gw=" + pn.Gateway
 	}
 	cfgParams := map[string]string{
-		"net1":      "virtio,bridge=" + netID + ",firewall=1",
+		"net1":      pve.MediaNIC(vm.Tags) + ",bridge=" + netID + ",firewall=1",
 		"ipconfig1": ipcfg,
 	}
 	if net0IP != nil && pn.Gateway != "" {
@@ -591,10 +594,13 @@ func (h *Handler) pvePublicNetworkAction(w http.ResponseWriter, r *http.Request,
 		h.fail(w, pveVolumeErr(serr))
 		return true
 	}
-	h.pveReseed(ctx, ps, es, proj.ID, cr.ExternalID, vm.Node)
+	seeded := pve.MediaServerID(vm.Tags) == ""
+	if seeded {
+		h.pveReseed(ctx, ps, es, proj.ID, cr.ExternalID, vm.Node)
+	}
 	h.pveRefreshServerRow(ctx, ps, proj, cr)
 	h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
-	httpx.OK(w, map[string]any{"result": map[string]any{"ip": ip.IP, "networkId": netID, "rebootRequired": true}})
+	httpx.OK(w, map[string]any{"result": map[string]any{"ip": ip.IP, "networkId": netID, "rebootRequired": seeded}})
 	return true
 }
 

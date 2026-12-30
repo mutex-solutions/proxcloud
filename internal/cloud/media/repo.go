@@ -151,6 +151,28 @@ func (r *Repo) Claim(ctx context.Context, serviceID, owner, id, server string, a
 	return err
 }
 
+// ReleaseExcept follows a verified current + pending config, or confirmed
+// server destruction. The caller serializes writes to this immutable server ID.
+// Catalog claims belong to many projects; never clear the entire list.
+func (r *Repo) ReleaseExcept(ctx context.Context, service, project, server string, keep []string) error {
+	if service == "" || project == "" || server == "" {
+		return ErrState
+	}
+	rows, err := r.List(ctx, pgdoc.M{"serviceId": service, "usedBy": pgdoc.M{"$contains": server}})
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if row.ProjectID != "" && row.ProjectID != project || slices.Contains(keep, row.ID) {
+			continue
+		}
+		if err := r.Claim(ctx, service, row.ProjectID, row.ID, server, false); err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *Repo) Delete(ctx context.Context, serviceID, owner, id string) error {
 	return r.col.DB().WithTx(ctx, func(ctx context.Context) error {
 		row, err := r.Edit(ctx, serviceID, owner, id, func(row *Row) error {

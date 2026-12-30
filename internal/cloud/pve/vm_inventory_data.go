@@ -71,7 +71,7 @@ func (v *vmInventory) addresses(ctx context.Context, r ClusterResource) (map[str
 	var entries []any
 	appliance := LBOfTags(r.Tags) != ""
 	agentOK := appliance
-	if r.Status == "running" && !appliance {
+	if r.Status == "running" && !appliance && (MediaServerID(r.Tags) == "" || HasTag(r.Tags, mediaAgentTag)) {
 		if ifaces, err := v.svc.C.inventoryAgentInterfaces(ctx, r.Node, r.VMID); err == nil {
 			agentOK = true
 			entries, _ = AgentAddresses(ifaces)["private"].([]any)

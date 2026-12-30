@@ -254,7 +254,7 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	tpl := &externalservice.PVETemplate{}
 	var installNodes map[string]bool
 	if install != nil {
-		if ap != nil || h.serverJobs == nil || h.pveReservations == nil || h.mediaRepo == nil || es.IsDisabled() || !es.Offered(externalservice.OfferServerMedia) {
+		if ap != nil || h.serverJobs == nil || h.sdnLock == nil || h.pveReservations == nil || h.mediaRepo == nil || es.IsDisabled() || !es.Offered("compute") || !es.Offered(externalservice.OfferServerMedia) {
 			return nil, nil, nil, mediaUnavailable()
 		}
 		installNodes, err = ps.InstallNodes(ctx, proj.ID, "", install)
@@ -1196,6 +1196,11 @@ func (h *Handler) pveDeleteServerResource(ctx context.Context, es *externalservi
 			return err
 		}
 		h.pveReleaseSeed(ctx, ps, es.ID, cr.ExternalID, began)
+		if h.mediaRepo != nil && cr.ID != "" {
+			if err := h.mediaRepo.ReleaseExcept(ctx, es.ID, proj.ID, cr.ID, nil); err != nil {
+				return err
+			}
+		}
 		h.forgetStaleEgress(ctx, es.ID, cr.ExternalID, began)
 		if h.pveReservations != nil {
 			if !guard {
@@ -1672,7 +1677,7 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 	}
 	if (cr.Type == cloud.TypeServer || cr.Type == cloud.TypeVolume) && !isRebuildRead(action) {
 		vms := h.rebuildVMs(ctx, cr, strAny(data["serverId"]))
-		if cr.Type == cloud.TypeServer && isQuickAction(action) {
+		if cr.Type == cloud.TypeServer && isQuickAction(action) && !needsMediaAdmission(es, cr, action) {
 			if err := h.refuseRebuildVM(ctx, proj.ID, es.ID, vms...); err != nil {
 				h.fail(w, err)
 				return true
@@ -1696,6 +1701,25 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 		return true
 	}
 	switch action {
+	case "ATTACH_MEDIA", "EJECT_MEDIA", "BOOT_FROM_MEDIA", "SET_GUEST_AGENT":
+		if cr.Type != cloud.TypeServer || ps.Media == nil || h.serverRebuilds == nil || h.sdnLock == nil {
+			h.fail(w, mediaUnavailable())
+			return true
+		}
+		change, herr := parseMediaChange(action, cr.ID, data)
+		if herr != nil {
+			h.fail(w, herr)
+			return true
+		}
+		ctx = h.bindServer(ctx, proj, cr.ExternalID)
+		if err := ps.ChangeMedia(ctx, proj.ID, cr.ExternalID, change); err != nil {
+			h.fail(w, pveVolumeErr(err))
+			return true
+		}
+		h.pveRefreshServerRow(ctx, ps, proj, cr)
+		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
+		httpx.OK(w, map[string]any{"result": *cr})
+		return true
 	case "REBUILD", "ROLLBACK_SNAPSHOT", "RESTORE_BACKUP": // another disk under the same node
 		if cr.Type == cloud.TypeServer {
 			ctx = h.bindServer(ctx, proj, cr.ExternalID)
@@ -3047,6 +3071,15 @@ func (h *Handler) pveCreateImage(w http.ResponseWriter, r *http.Request, u *user
 	if herr != nil {
 		h.fail(w, herr)
 		return
+	}
+	if h.mediaRepo != nil {
+		work, release, err := h.admitRebuild(ctx, proj.ID, es.ID, serverExt)
+		if err != nil {
+			h.fail(w, err)
+			return
+		}
+		defer release()
+		ctx = work
 	}
 	ps, ok := h.pveService(w, es)
 	if !ok {
