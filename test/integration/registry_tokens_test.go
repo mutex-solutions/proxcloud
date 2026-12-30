@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -341,7 +342,7 @@ func TestRegistryTokenService(t *testing.T) {
 
 	code, _, msg, c := f.pass("any-name", push, regHost, app+" "+scopeOf("pb/app", "pull"))
 	if code != http.StatusOK || len(c.Access) != 1 || c.Access[0].Name != "pa/app" || len(c.Access[0].Actions) != 2 || c.Audience != regHost ||
-		c.Portal != (registry.PortalClaim{Project: "pa", Kind: registry.KindUser, QuotaBytes: 3 << 30}) {
+		!reflect.DeepEqual(c.Portal, registry.PortalClaim{Project: "pa", Kind: registry.KindUser, QuotaBytes: 3 << 30}) {
 		t.Fatalf("two scopes in one: %d %s %+v", code, msg, c)
 	}
 	if code, _, msg, c = f.pass("x", push, regHost); code != http.StatusOK || len(c.Access) != 0 {
