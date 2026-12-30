@@ -60,6 +60,24 @@ func TestFunctionBuildProbeConsent(t *testing.T) {
 		t.Fatal(v)
 	}
 }
+func TestFunctionBuildProbeKeyBindsFixtureInventory(t *testing.T) {
+	v := sampleControls()
+	p := FunctionBuildProbe{RunID: "run", SandboxGeneration: "sb", FirewallGeneration: "fw"}
+	key := functionProbeKey("pi-fake", p, v, "reg.invalid")
+	p.PublicReachable = true
+	if functionProbeKey("pi-fake", p, v, "reg.invalid") != key {
+		t.Fatal("result changed the frozen binding")
+	}
+	q := v
+	q.Node = "10.0.0.7:10250"
+	if functionProbeKey("pi-fake", p, q, "reg.invalid") == key {
+		t.Fatal("changed inventory retained proof")
+	}
+	p.FirewallGeneration = "new"
+	if functionProbeKey("pi-fake", p, v, "reg.invalid") == key {
+		t.Fatal("changed firewall retained proof")
+	}
+}
 func TestFunctionBuildProbePodEvidence(t *testing.T) {
 	want := functionProbePod("check", "key", "fixture@pin", "reg.invalid", "10.0.0.1", sampleControls())
 	data, _ := json.Marshal(want)

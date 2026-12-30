@@ -167,6 +167,10 @@ func (x *acq) probeIdentity(ctx context.Context) (FunctionBuildProbe, sandbox.Co
 func firewallProbeGeneration(p *externalservice.ExternalService) string {
 	return probeHash([]any{p.ID, p.Type, p.Status, p.Config, p.ObservationGeneration})
 }
+
+func functionProbeKey(installationID string, r FunctionBuildProbe, canaries functionarchive.CanarySet, host string) string {
+	return probeHash([]any{installationID, r.RunID, r.BOMSHA, r.SandboxGeneration, r.RegistryGeneration, r.FirewallGeneration, r.PlatformPrefix, r.RegistryAddress, r.FetchImage, canaries, host})
+}
 func functionProbePod(name, key, image, host, address string, v functionarchive.CanarySet) map[string]any {
 	type M = map[string]any
 	data, _ := json.Marshal(v)
@@ -246,9 +250,12 @@ func (x *acq) registerFunctionBuildProbe(ctx context.Context) error {
 	}
 	host := x.in.Spec.Registry.Host
 	name := "function-check-" + x.run.ID
-	key := probeHash([]any{x.in.ID, r, targets, host})
+	key := functionProbeKey(x.in.ID, r, targets, host)
 	sr := x.receipt()
 	if proof := x.in.Status.Sandbox.Functions.BuildProbe; proof != nil && proof.RunID == x.run.ID && sr.FunctionProbeUID != "" {
+		if sr.FunctionProbeKey != key || functionProbeKey(x.in.ID, *proof, targets, host) != key {
+			return permanent(CodeIsolationNotEnforced, "Qualification binding changed while cleaning the probe.")
+		}
 		if e = api.DeleteCoreUID(ctx, "pods", sandbox.BuildNamespace, name, sr.FunctionProbeUID); e != nil {
 			return waiting(CodeComponentUnhealthy, "Waiting for exact qualification pod cleanup.")
 		}
