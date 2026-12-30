@@ -32,6 +32,32 @@ func buildFixture(t *testing.T) (*Handler, *functionDoc) {
 	fn.SourceBuild = s
 	return h, fn
 }
+func TestFunctionBuildSourceAvailable(t *testing.T) {
+	h, fn := buildFixture(t)
+	grant := githubapp.Selection{Installations: []githubapp.Installation{
+		{ID: 11},
+		{ID: 12, Repositories: []githubapp.Repository{{ID: 34, FullName: "org/repo"}}},
+	}}
+	if !h.sourceAvailable(fn.ProjectID, grant) || h.sourceAvailable("other", grant) {
+		t.Fatal("source availability must be scoped to the opted-in project")
+	}
+	if h.sourceAvailable(fn.ProjectID, githubapp.Selection{}) {
+		t.Fatal("an empty or expired grant must not enable source selection")
+	}
+	for _, inst := range []githubapp.Installation{
+		{ID: 12},
+		{Repositories: grant.Installations[1].Repositories},
+		{ID: 12, Repositories: []githubapp.Repository{{FullName: "org/repo"}, {ID: 34}}},
+	} {
+		if h.sourceAvailable(fn.ProjectID, githubapp.Selection{Installations: []githubapp.Installation{inst}}) {
+			t.Fatal("incomplete selection enabled source creation")
+		}
+	}
+	if err := h.ConfigureFunctionBuilds(""); err != nil || h.sourceAvailable(fn.ProjectID, grant) {
+		t.Fatal("link-only project exposed source selection")
+	}
+}
+
 func TestFunctionBuildDisabledByDefault(t *testing.T) {
 	h := &Handler{github: &gitHubLinks{projects: map[string]bool{"p": true}}}
 	if err := h.ConfigureFunctionBuilds("other"); err == nil {

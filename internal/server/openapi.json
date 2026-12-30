@@ -5380,7 +5380,27 @@
    "get": {
     "operationId": "getProjectByIdGithub",
     "parameters": [{"in":"path","name":"id","required":true,"schema":{"type":"string"}},{"in":"query","name":"purpose","required":true,"schema":{"type":"string","enum":["builds","runners"]}}],
-    "responses": {"200":{"$ref":"#/components/responses/Success"},"401":{"$ref":"#/components/responses/Unauthorized"},"default":{"$ref":"#/components/responses/Error"}},
+    "responses": {
+     "200": {
+      "description": "The current project grant for the selected GitHub App purpose.",
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"oneOf": [
+       {"type": "object", "required": ["purpose", "organization"], "properties": {
+        "purpose": {"const": "runners"}, "organization": {"type": "string"}
+       }},
+       {"type": "object", "required": ["purpose", "buildsEnabled", "installations"], "properties": {
+        "purpose": {"const": "builds"},
+        "buildsEnabled": {"type": "boolean", "description": "The project permits source selection and has a selected repository. Does not grant write permissions or indicate executor readiness."},
+        "installations": {"type": "array", "items": {"type": "object", "required": ["id", "account", "repositories"], "properties": {
+         "id": {"type": "integer", "format": "int64"}, "account": {"type": "string"},
+         "repositories": {"type": "array", "items": {"type": "object", "required": ["id", "full_name", "private", "default_branch"], "properties": {
+          "id": {"type": "integer", "format": "int64"}, "full_name": {"type": "string"}, "private": {"type": "boolean"}, "default_branch": {"type": "string"}
+         }}}
+        }}}
+       }}
+      ]}}}}}
+     },
+     "401": {"$ref":"#/components/responses/Unauthorized"}, "default": {"$ref":"#/components/responses/Error"}
+    },
     "tags": ["project"]
    }
   },

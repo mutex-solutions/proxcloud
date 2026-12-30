@@ -281,6 +281,26 @@ func (h *Handler) githubConnect(w http.ResponseWriter, r *http.Request) {
 		httpx.OK(w, map[string]string{"url": location})
 	}
 }
+
+// sourceAvailable is a projection of the current grant, not permission to
+// dispatch a worker. bindSource rechecks management rights and the selection.
+func (h *Handler) sourceAvailable(id string, grant githubapp.Selection) bool {
+	if !h.buildProjects[id] {
+		return false
+	}
+	for _, inst := range grant.Installations {
+		if inst.ID <= 0 {
+			continue
+		}
+		for _, repo := range inst.Repositories {
+			if repo.ID > 0 && repo.FullName != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (h *Handler) githubGet(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if r.URL.Query().Get("purpose") == string(githubapp.Runners) {
@@ -301,7 +321,11 @@ func (h *Handler) githubGet(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if !httpx.WriteError(w, err) {
-		httpx.OK(w, map[string]any{"purpose": "builds", "installations": grant.Installations})
+		httpx.OK(w, map[string]any{
+			"purpose":       "builds",
+			"installations": grant.Installations,
+			"buildsEnabled": h.sourceAvailable(id, grant),
+		})
 	}
 }
 
