@@ -127,7 +127,7 @@ func (p *Pool) Apply(m Message, vms []VM, now time.Time) error {
 		j := &Job{RunID: e.RunID, JobID: e.JobID, Start: e.At}
 		if !e.At.IsZero() {
 			j.Deadline = e.At.Add(p.jobLife())
-			j.VerifiedStart = m.VerifiedJobTimes && !e.At.After(now) && !e.At.Before(v.ReservedAt)
+			j.VerifiedStart = m.VerifiedJobTimes && !v.ReservedAt.IsZero() && !e.At.After(now) && !e.At.Before(v.ReservedAt)
 		}
 		v.State = Busy
 		v.Job = j

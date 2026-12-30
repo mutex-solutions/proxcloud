@@ -266,7 +266,7 @@ func (s *Service) chargeBillingResource(
 		}
 	}
 	if runnerRatesConfigured && cycleTimestamp.Before(cycleEnd) {
-		return s.correctPreviousRunnerMonth(ctx, profile, bc, externalServices, cycleStart)
+		return s.correctPreviousRunnerMonth(ctx, profile, bc, externalServices, cycleStart, cycleTimestamp)
 	}
 	return nil
 }

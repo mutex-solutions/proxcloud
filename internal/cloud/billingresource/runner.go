@@ -23,11 +23,11 @@ func runnerType() *billingapi.BillingResourceType {
 }
 
 // RunnerJobTotal can only read the dedicated archive, never a live cloud row.
-// Its archive timestamp anchors the invoice and does not limit the total to
-// the portion of the job that took place inside that invoice's month.
-func RunnerJobTotal(h cloud.History, profile string, from, until, at time.Time) *billingapi.BillingResource {
+// Its archive timestamp anchors the invoice, and a separate evidence clock
+// fences when proof first becomes usable. Neither is part of job duration.
+func RunnerJobTotal(h cloud.History, profile string, from, until, observedBy time.Time) *billingapi.BillingResource {
 	if h.Type != cloud.TypeRunnerJob || !strings.HasPrefix(h.CloudResourceID, "runner-job-") || h.CloudResourceID != h.ID || h.CloudResourceID != h.ExternalID || h.ProjectID == "" || h.ServiceID == "" ||
-		h.DeletedAt == nil || h.DeletedAt.Before(from) || !h.DeletedAt.Before(until) || h.DeletedAt.After(at) || profile == "" || h.Data["billingProfileId"] != profile {
+		h.DeletedAt == nil || h.DeletedAt.Before(from) || !h.DeletedAt.Before(until) || h.DeletedAt.After(observedBy) || profile == "" || h.Data["billingProfileId"] != profile {
 		return nil
 	}
 	if lost, ok := h.Data["lost"].(bool); !ok || lost {
@@ -41,12 +41,13 @@ func RunnerJobTotal(h cloud.History, profile string, from, until, at time.Time) 
 	// and one-time correction. Require both evidence times on the read too.
 	start, err := time.Parse(time.RFC3339Nano, str(h.Data["start"]))
 	end, endErr := time.Parse(time.RFC3339Nano, str(h.Data["finish"]))
+	recorded, recordedErr := time.Parse(time.RFC3339Nano, str(h.Data["evidenceRecordedAt"]))
 	elapsed := end.Sub(start)
 	minutes := elapsed / time.Minute
 	if elapsed%time.Minute > 0 {
 		minutes++
 	}
-	if err != nil || endErr != nil || start.IsZero() || end.Before(start) || m > float64(max(1, minutes)) {
+	if err != nil || endErr != nil || recordedErr != nil || start.IsZero() || end.Before(start) || end.After(recorded) || recorded.Before(*h.DeletedAt) || recorded.After(observedBy) || m > float64(max(1, minutes)) {
 		return nil
 	}
 	b := &billingapi.BillingResource{ResourceID: h.CloudResourceID, ResourceType: RunnerType, ProjectID: h.ProjectID,

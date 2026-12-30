@@ -32,7 +32,7 @@ func (s *Service) runnerTotals(ctx context.Context, profile, service string, rul
 
 func hasRunnerRate(rules []pricing.PricePlanRule) bool {
 	for _, r := range rules {
-		if strings.EqualFold(r.ResourceType, billingresource.RunnerType) && r.TimeUnit == pricing.TimeUnitMinute && r.ApplyMethod == pricing.ApplyOverwriteTotal {
+		if strings.EqualFold(r.ResourceType, billingresource.RunnerType) && strings.EqualFold(r.TimeUnit, pricing.TimeUnitMinute) && r.ApplyMethod == pricing.ApplyOverwriteTotal {
 			return true
 		}
 	}
@@ -43,7 +43,7 @@ func hasRunnerRate(rules []pricing.PricePlanRule) bool {
 // this same profile lock first (and the issued bill is then immutable), or
 // observes all the corrections. Passing `until` as the charge clock prevents
 // a missing previous bill from being opened here.
-func (s *Service) correctPreviousRunnerMonth(ctx context.Context, profile *billing.BillingProfile, bc pricing.BillingContext, services []externalservice.ExternalService, currentStart time.Time) error {
+func (s *Service) correctPreviousRunnerMonth(ctx context.Context, profile *billing.BillingProfile, bc pricing.BillingContext, services []externalservice.ExternalService, currentStart, observedBy time.Time) error {
 	from := currentStart.AddDate(0, -1, 0)
 	type candidate struct {
 		service string
@@ -76,7 +76,7 @@ func (s *Service) correctPreviousRunnerMonth(ctx context.Context, profile *billi
 			return err
 		}
 		for _, c := range candidates {
-			rows, err := s.runnerTotals(tc, profile.ID, c.service, c.rules, from, currentStart, currentStart)
+			rows, err := s.runnerTotals(tc, profile.ID, c.service, c.rules, from, currentStart, observedBy)
 			if err != nil {
 				return err
 			}

@@ -19,6 +19,7 @@ func TestRunnerJobMeter(t *testing.T) {
 		{"late delivery", 0, 20 * time.Minute, 40 * time.Minute, true, false, 20, false},
 		{"future finish", 0, 20 * time.Minute, 19 * time.Minute, true, false, 0, false},
 		{"unqualified source", 0, 20 * time.Minute, 40 * time.Minute, false, false, 0, false},
+		{"missing slot reservation", 0, 20 * time.Minute, 40 * time.Minute, true, false, 0, false},
 		{"customer deadline", 0, 12 * time.Hour, 13 * time.Hour, true, true, 390, false},
 		{"site cuts late pickup", 6 * time.Hour, 11*time.Hour + 31*time.Minute, 24 * time.Hour, true, true, 0, true},
 	} {
@@ -27,6 +28,9 @@ func TestRunnerJobMeter(t *testing.T) {
 			vms := []VM{online(t, p, 1)}
 			v := &vms[0]
 			v.Placement = Placement{ServiceID: p.ServiceID, VCPUs: 2, RAMMiB: 8192}
+			if tt.name == "missing slot reservation" {
+				v.ReservedAt = time.Time{}
+			}
 			start := Event{v.RunnerName, 17, "job", now.Add(tt.start)}
 			end := start
 			end.At = now.Add(tt.finish)

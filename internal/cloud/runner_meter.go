@@ -24,7 +24,7 @@ func (a RunnerJobArchive) history(profileID string) History {
 	return History{ID: id, CloudResourceID: id, ExternalID: id, ProjectID: a.ProjectID, ServiceID: a.ServiceID,
 		Type: TypeRunnerJob, DeletedAt: &a.At, Data: map[string]any{
 			"poolId": a.PoolID, "runId": strconv.FormatInt(a.RunID, 10), "jobId": a.JobID, "billingProfileId": profileID,
-			"start": a.Start.UTC(), "finish": a.Finish.UTC(), "verifiedMinutes": a.Minutes,
+			"start": a.Start.UTC(), "finish": a.Finish.UTC(), "verifiedMinutes": a.Minutes, "evidenceRecordedAt": a.At.UTC(),
 			"vcpus": a.VCPUs, "ramMiB": a.RAMMiB, "lost": a.Lost,
 		}}
 }
@@ -83,6 +83,9 @@ func (a RunnerJobArchive) correct(old History) (*History, error) {
 	previous, numeric := old.Data["verifiedMinutes"].(float64)
 	if !ok || !numeric || lost || previous != 0 || a.Minutes == 0 && !a.Lost {
 		return nil, nil
+	}
+	if a.At.Before(*old.DeletedAt) {
+		return nil, errors.New("runner correction precedes archive")
 	}
 	h.DeletedAt = old.DeletedAt
 	return &h, nil

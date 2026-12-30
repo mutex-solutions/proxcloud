@@ -17,7 +17,7 @@ func TestRunnerInvoiceTotalAndRateGuard(t *testing.T) {
 	finish := month.Add(10 * time.Minute)
 	h := cloud.History{ID: "runner-job-slot", CloudResourceID: "runner-job-slot", ExternalID: "runner-job-slot", ProjectID: "project", ServiceID: "service", Type: cloud.TypeRunnerJob,
 		DeletedAt: &finish, Data: map[string]any{"billingProfileId": "payer", "lost": false, "verifiedMinutes": 20., "vcpus": 2., "ramMiB": 8192.,
-			"start": month.Add(-10 * time.Minute).Format(time.RFC3339Nano), "finish": finish.Format(time.RFC3339Nano)}}
+			"start": month.Add(-10 * time.Minute).Format(time.RFC3339Nano), "finish": finish.Format(time.RFC3339Nano), "evidenceRecordedAt": finish.Format(time.RFC3339Nano)}}
 	if got := RunnerJobTotal(h, "payer", month.AddDate(0, -1, 0), month, month); got != nil {
 		t.Fatal("cross-month job leaked onto previous bill")
 	}
@@ -53,20 +53,64 @@ func TestRunnerInvoiceTotalAndRateGuard(t *testing.T) {
 	partial.Prices = partial.Prices[:1]
 	late := valid
 	late.AssignedSince = finish.Add(time.Minute)
-	for _, rules := range [][]pricing.PricePlanRule{nil, {incorrect}, {partial}, {late}, {valid, valid}} {
-		bill := &pricing.Bill{}
+	negative := valid
+	badValue := cpu.Neg()
+	negative.Prices = []pricing.PricePlanRulePrice{{AttributeName: RunnerCPUMin, Tiers: []pricing.PriceTier{{Value: &badValue}}}, valid.Prices[1]}
+	duplicateAttr := valid
+	duplicateAttr.Prices = []pricing.PricePlanRulePrice{valid.Prices[0], valid.Prices[0]}
+	newBill := func() *pricing.Bill {
+		return &pricing.Bill{Status: pricing.BillStatusOpen, BillingCycle: &pricing.BillBillingCycle{StartDate: &month, EndDate: &next}}
+	}
+	for _, rules := range [][]pricing.PricePlanRule{nil, {incorrect}, {partial}, {late}, {valid, valid}, {negative}, {duplicateAttr}} {
+		bill := newBill()
 		rate(t, b, bill, rules, finish)
 		if len(bill.Items) != 0 {
 			t.Fatalf("unsupported rate created an invoice item: %+v", rules)
 		}
 	}
-	bill := &pricing.Bill{}
+	issued := newBill()
+	issued.Status = pricing.BillStatusSent
+	rate(t, b, issued, []pricing.PricePlanRule{valid}, finish)
+	if len(issued.Items) != 0 {
+		t.Fatal("issued bill accepted a new total")
+	}
+	bill := newBill()
 	rate(t, b, bill, []pricing.PricePlanRule{valid}, finish)
 	changed := valid
 	changed.Prices = []pricing.PricePlanRulePrice{{AttributeName: RunnerCPUMin, Tiers: []pricing.PriceTier{{Value: &ram}}}, {AttributeName: RunnerMemoryMin, Tiers: []pricing.PriceTier{{Value: &ram}}}}
 	rate(t, b, bill, []pricing.PricePlanRule{changed}, finish.Add(time.Minute))
 	if len(bill.Items) != 1 || bill.Items[0].NetAmount.String() != "0.0856" || *bill.Items[0].TimeUnits.Minute != 0 {
 		t.Fatalf("job double-counted, re-rated or capped: %+v", bill.Items)
+	}
+}
+
+func TestRunnerCorrectionStaysInOriginalUTCMonth(t *testing.T) {
+	end := time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC)
+	// This archive was visible as zero in December. Accepting its late proof
+	// must not change the attribution, even when proof has a January timestamp.
+	archive := end.Add(-time.Minute)
+	finish := end.Add(5 * time.Minute)
+	observed := finish.Add(time.Minute)
+	h := cloud.History{ID: "runner-job-slot", CloudResourceID: "runner-job-slot", ExternalID: "runner-job-slot", ProjectID: "project", ServiceID: "service", Type: cloud.TypeRunnerJob,
+		DeletedAt: &archive, Data: map[string]any{"billingProfileId": "payer", "lost": false, "verifiedMinutes": 0., "vcpus": 2., "ramMiB": 8192.,
+			"start": end.Add(-5 * time.Minute).Format(time.RFC3339Nano), "finish": ""}}
+	if b := RunnerJobTotal(h, "payer", end.AddDate(0, -1, 0), end, end); b != nil {
+		t.Fatal("unproven archive projected before correction")
+	}
+	h.Data["verifiedMinutes"], h.Data["finish"] = 10., finish.Format(time.RFC3339Nano)
+	h.Data["evidenceRecordedAt"] = end.Format(time.RFC3339Nano)
+	if b := RunnerJobTotal(h, "payer", end.AddDate(0, -1, 0), end, observed); b != nil {
+		t.Fatal("a completion from after its evidence recording was accepted")
+	}
+	h.Data["evidenceRecordedAt"] = observed.Format(time.RFC3339Nano)
+	if b := RunnerJobTotal(h, "payer", end, end.AddDate(0, 1, 0), observed); b != nil {
+		t.Fatal("late proof moved to January")
+	}
+	if b := RunnerJobTotal(h, "payer", end.AddDate(0, -1, 0), end, finish); b != nil {
+		t.Fatal("future correction leaked into earlier pass")
+	}
+	if b := RunnerJobTotal(h, "payer", end.AddDate(0, -1, 0), end, observed); b == nil || b.Values[RunnerCPUMin] != 20. {
+		t.Fatalf("late proof did not update original December total: %+v", b)
 	}
 }
 

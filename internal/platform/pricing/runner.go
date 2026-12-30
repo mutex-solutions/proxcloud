@@ -6,7 +6,9 @@ import "strings"
 // Generic existence, hourly, accumulating, partial, or overlapping rules
 // cannot silently become a runner price. Do not invent a site/currency rate.
 func rateRunner(eng *Engine, rc RatingContext, bill *Bill, rules []PricePlanRule, res *BillingResource) error {
-	if rc.TimeUnit != TimeUnitMinute || res.NotEligibleForBilling || res.DeletedAt == nil || res.CreatedAt == nil || !res.CreatedAt.Equal(*res.DeletedAt) || res.CreatedAt.After(rc.CycleTimestamp) {
+	if rc.TimeUnit != TimeUnitMinute || bill.Status != BillStatusOpen || bill.BillingCycle == nil || bill.BillingCycle.StartDate == nil || bill.BillingCycle.EndDate == nil ||
+		res.NotEligibleForBilling || res.DeletedAt == nil || res.CreatedAt == nil || !res.CreatedAt.Equal(*res.DeletedAt) || res.CreatedAt.After(rc.CycleTimestamp) ||
+		res.CreatedAt.Before(*bill.BillingCycle.StartDate) || !res.CreatedAt.Before(*bill.BillingCycle.EndDate) {
 		return nil
 	}
 	for _, item := range bill.Items {
@@ -17,7 +19,7 @@ func rateRunner(eng *Engine, rc RatingContext, bill *Bill, rules []PricePlanRule
 	var rate *PricePlanRule
 	for i := range rules {
 		r := &rules[i]
-		if !strings.EqualFold(r.ResourceType, "runner") || r.TimeUnit != TimeUnitMinute || r.AssignedSince.After(*res.CreatedAt) {
+		if !strings.EqualFold(r.ResourceType, "runner") || !strings.EqualFold(r.TimeUnit, TimeUnitMinute) || r.AssignedSince.After(*res.CreatedAt) {
 			continue
 		}
 		matches, err := eng.applyFilters(*r, res)
@@ -38,6 +40,11 @@ func rateRunner(eng *Engine, rc RatingContext, bill *Bill, rules []PricePlanRule
 	result, err := eng.At(rc.CycleTimestamp).ApplyPricePlanRules([]PricePlanRule{*rate}, res, rc.TimeUnit)
 	if err != nil || len(result) != 1 || len(result[0].Amounts) != 2 {
 		return err
+	}
+	for _, amount := range result[0].Amounts {
+		if !amount.AttributeValue.IsPositive() || amount.NetAmount.IsNegative() {
+			return nil
+		}
 	}
 	// Assignment was checked against this job's original archive time above;
 	// do not segment or prorate an already measured usage total.
