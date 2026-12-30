@@ -411,6 +411,9 @@ func archivedDisks(archive VMConfig) []VMDisk {
 //
 // A server a failed restore left cut down has nothing to lose, so anything goes: another restore is the way back.
 func restoreConflict(cur, archive VMConfig, archivedAt int64, vols map[string]RestoreVolume) string {
+	if reason := mediaRestoreConflict(cur, archive); reason != "" {
+		return reason
+	}
 	if restoreCutDown(cur) {
 		return ""
 	}
@@ -521,12 +524,12 @@ func RestoreCutDown(cfg VMConfig) bool { return restoreCutDown(cfg) }
 
 // RestoreDemand is what a restore adds to the server as it is now, per quota key. Negative when it would free some.
 func RestoreDemand(cur, archive VMConfig) (vcpus, ramMb, diskGb int) {
-	return RestoreDemandOver(configVCPUs(cur), configRAMMb(cur), diskGbOf(cur), archive)
+	return RestoreDemandOver(configVCPUs(cur), configRAMMb(cur), diskGbOf(cur)+mediaStateOf(cur), archive)
 }
 
 // RestoreDemandOver is what a restore adds to a server counted as having this much now.
 func RestoreDemandOver(curVCPUs, curRAMMb, curDiskGb int, archive VMConfig) (vcpus, ramMb, diskGb int) {
-	disk := 0
+	disk := mediaStateOf(archive)
 	for _, d := range archivedDisks(archive) {
 		disk += d.SizeGiB
 	}

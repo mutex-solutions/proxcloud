@@ -257,6 +257,9 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 		if ap != nil || h.serverJobs == nil || h.sdnLock == nil || h.pveReservations == nil || h.mediaRepo == nil || es.IsDisabled() || !es.Offered("compute") || !es.Offered(externalservice.OfferServerMedia) {
 			return nil, nil, nil, mediaUnavailable()
 		}
+		if install.Profile == pve.MediaWindows && (fl.VCPUs < 2 || fl.RAMMb < 4096) {
+			return nil, nil, nil, httpx.BadRequest("Choose at least two CPUs and 4096 MiB RAM for the Windows 11 profile")
+		}
 		installNodes, err = ps.InstallNodes(ctx, proj.ID, "", install)
 		if err != nil {
 			return nil, nil, nil, pveVolumeErr(err)
@@ -297,6 +300,10 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 		diskGb = rootGiB
 	}
 	diskGb = max(diskGb, tpl.MinDiskGb)
+	chargedDisk, err := install.DiskDemand(diskGb)
+	if err != nil {
+		return nil, nil, nil, pveVolumeErr(err)
+	}
 	lbID := ""
 	if ap != nil {
 		lbID = ap.loadBalancerID
@@ -310,7 +317,7 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	}()
 	hold := func(ctx context.Context) *httpx.HTTPError {
 		id, release, herr := h.reservePVEServer(ctx, proj, es, pveQuotaDemand{
-			VCPUs: fl.VCPUs, RAMMb: fl.RAMMb, Servers: 1, DiskGb: diskGb,
+			VCPUs: fl.VCPUs, RAMMb: fl.RAMMb, Servers: 1, DiskGb: chargedDisk,
 		}, fl.GPUModel, fl.GPUCount, lbID)
 		if herr == nil {
 			reservation, releaseQuota = id, release
@@ -450,7 +457,7 @@ func (h *Handler) pvePlanServer(ctx context.Context, u *user.User, proj *Project
 	target, serr := pve.PickNode(nodes, vms, pve.SchedReq{
 		VCPUs: fl.VCPUs, RAMMb: int64(fl.RAMMb), OvercommitCPU: es.PVEOvercommitCPU(),
 		AllowedNodes: pl.allowed, GPUSets: gpuSets,
-		Storage: pl.storage, DiskBytes: int64(diskGb) << 30, HeadroomPct: es.PVEStorageHeadroomPct(),
+		Storage: pl.storage, DiskBytes: int64(chargedDisk) << 30, HeadroomPct: es.PVEStorageHeadroomPct(),
 		ReserveMem: reserve,
 		SpreadPool: ps.PoolFor(proj.ID), SpreadGroup: spreadGroup, SpreadStrict: strictSpread,
 	})

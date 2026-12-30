@@ -217,6 +217,9 @@ func (s *Service) ProtectionReady(ctx context.Context) (ready bool, reason strin
 // shared storage (shared = true). It returns the storages involved. PVE fails the whole job on one disk it cannot
 // replicate, and a disk left out of replication would be missing after a failover, so a mix is refused.
 func (s *Service) ProtectableDisks(ctx context.Context, vm *ClusterResource, cfg VMConfig) (storages map[string]bool, shared bool, err error) {
+	if mediaStateOf(cfg) > 0 {
+		return nil, false, conflictf("Protection is not qualified for servers with ISO firmware state")
+	}
 	if err := refuseAttachedMedia(cfg); err != nil {
 		return nil, false, err
 	}
@@ -949,6 +952,9 @@ func (s *Service) MigrateServer(ctx context.Context, vmid int, target string) er
 			}
 			if err := refuseAttachedMedia(cfg); err != nil {
 				return err
+			}
+			if mediaStateOf(cfg) > 0 {
+				return conflictf("Migration is not qualified for servers with ISO firmware state")
 			}
 			if IsBuildName(cfg.Str("name")) {
 				return conflictf("A server being built cannot be moved")

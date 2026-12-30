@@ -107,6 +107,9 @@ func (r CreateServerReq) vmTags() string {
 	if r.Install != nil {
 		tags[2] = mediaServerPrefix + r.Install.ServerID
 		tags = append(tags, mediaAttachedTag)
+		if tag := r.Install.profileTag(); tag != "" {
+			tags = append(tags, tag)
+		}
 		if r.Install.Compatible {
 			tags = append(tags, mediaCompatibleTag)
 		}
@@ -209,6 +212,11 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 	uuid = vmConfigUUID(cloned)
 	if req.Install != nil && (cloned.Str("name") != buildName || cloned.Str("digest") == "" || bootSlot(cloned) != req.Install.disk() || cloned.Str("lock") != "") {
 		return nil, &VMLeftError{VMID: vmid, Err: ErrBuildUnproven}
+	}
+	if req.Install != nil {
+		if err := s.verifyMediaState(ctx, node, vmid, cloned, req.Install.hardware(), req.Storage); err != nil {
+			return nil, &VMLeftError{VMID: vmid, Err: err}
+		}
 	}
 	if req.Cloned != nil {
 		if uuid == "" { // PVE gives every clone one; without it the job could not know its server again and would build a second
@@ -340,6 +348,9 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 		cfg, err := s.VMConfigOf(ctx, node, vmid, uuid)
 		if err != nil || cfg.Str("name") != buildName || cfg.Str("digest") == "" {
 			return nil, &VMLeftError{VMID: vmid, Err: ErrBuildUnproven}
+		}
+		if err := s.verifyMediaState(ctx, node, vmid, cfg, req.Install.hardware(), req.Storage); err != nil {
+			return nil, &VMLeftError{VMID: vmid, Err: err}
 		}
 		rename["digest"] = cfg.Str("digest")
 		if err := req.Publish(ctx); err != nil {
@@ -535,6 +546,9 @@ func (s *Service) undoBuild(ctx context.Context, node string, vmid int, buildNam
 		case MediaServerID(cfg.Str("tags")) != "" && cfg.Str("name") != buildName:
 			return false, &VMLeftError{VMID: vmid, Err: cause}
 		case uuid != "" && vmConfigUUID(cfg) == uuid, uuid == "" && cfg.Str("name") == buildName:
+			if err := s.verifyInstalledState(ctx, node, vmid, cfg); err != nil {
+				return false, &VMLeftError{VMID: vmid, Err: errors.Join(cause, err)}
+			}
 			return true, nil
 		case vmConfigUUID(cfg) == "": // nothing to tell it by, and it can be this create's, named meanwhile
 			return false, &VMLeftError{VMID: vmid, Err: cause}
@@ -1130,6 +1144,9 @@ func (s *Service) ResizeServer(ctx context.Context, projectID, externalID string
 		return err
 	}
 	// Proxmox applies pending changes at the stop below: a card taken off or added by hand would go or come with the resize.
+	if HasTag(cfg.Str("tags"), mediaWindowsTag) && (spec.VCPUs < 2 || spec.RAMMb < 4096) {
+		return conflictf("The Windows 11 profile requires at least two CPUs and 4096 MiB RAM")
+	}
 	live, err := s.C.GetVMConfigCurrent(ctx, vm.Node, vm.VMID)
 	if err != nil {
 		return err
@@ -1299,6 +1316,9 @@ func (s *Service) CreateImage(ctx context.Context, projectID, serverExtID, name 
 	}
 	if err := refuseAttachedMedia(src); err != nil {
 		return 0, err
+	}
+	if mediaStateOf(src) > 0 {
+		return 0, conflictf("An ISO server with firmware state cannot be made into a template")
 	}
 	// Asked right before each clone: the wait for a vmid and an earlier try can take minutes, in which the server can be
 	// deleted and its number become another project's.

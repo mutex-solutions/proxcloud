@@ -123,6 +123,9 @@ func (s *Service) RollbackServerSnapshot(ctx context.Context, projectID, externa
 	if err != nil {
 		return err
 	}
+	if reason := mediaRestoreConflict(cfg, target); reason != "" {
+		return conflictf("%s", reason)
+	}
 	if err := guard(ctx, cfg, target); err != nil {
 		return err
 	}

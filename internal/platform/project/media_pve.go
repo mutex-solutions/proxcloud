@@ -78,16 +78,17 @@ func mediaConflict(msg string) *httpx.HTTPError {
 }
 
 type mediaLimits struct {
-	ServiceID        string `json:"serviceId"`
-	ImportEnabled    bool   `json:"importEnabled"`
-	InstallEnabled   bool   `json:"installEnabled"`
-	UploadEnabled    bool   `json:"uploadEnabled"`
-	CanManage        bool   `json:"canManage"`
-	MaxGiB           int    `json:"maxGiB"`
-	MaxPerProject    int    `json:"maxPerProject"`
-	URLMaxHours      int    `json:"urlMaxHours"`
-	ProjectCount     int64  `json:"projectCount"`
-	UploadChunkBytes int    `json:"uploadChunkBytes"`
+	ServiceID        string              `json:"serviceId"`
+	ImportEnabled    bool                `json:"importEnabled"`
+	InstallEnabled   bool                `json:"installEnabled"`
+	InstallHardware  []pve.MediaHardware `json:"installHardware"`
+	UploadEnabled    bool                `json:"uploadEnabled"`
+	CanManage        bool                `json:"canManage"`
+	MaxGiB           int                 `json:"maxGiB"`
+	MaxPerProject    int                 `json:"maxPerProject"`
+	URLMaxHours      int                 `json:"urlMaxHours"`
+	ProjectCount     int64               `json:"projectCount"`
+	UploadChunkBytes int                 `json:"uploadChunkBytes"`
 }
 
 // This projects only the configured offer. Live node qualification, capacity,
@@ -124,11 +125,13 @@ func (h *Handler) mediaCapabilities(w http.ResponseWriter, r *http.Request) {
 	}
 	limits := h.mediaLimits(es, count)
 	limits.CanManage = manage
+	limits.InstallHardware = []pve.MediaHardware{}
 	// A provider read that times out must not hide the library or block cleanup.
 	if manage && refuseNewUsage(proj) == nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 		defer cancel()
-		limits.InstallEnabled = h.mediaInstallAvailable(ctx, es)
+		limits.InstallHardware = append(limits.InstallHardware, h.mediaInstallHardware(ctx, es)...)
+		limits.InstallEnabled = len(limits.InstallHardware) > 0
 	}
 	limits.UploadEnabled = limits.UploadEnabled && mediaBrowserSession(r)
 	w.Header().Set("Cache-Control", "no-store")

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -15,7 +16,7 @@ func TestMediaLimitsFollowProviderOfferWithoutLeakingStorage(t *testing.T) {
 	h := &Handler{mediaDir: "/private/staging"}
 	m := map[string]any{"storage": "private-iso", "stagingGiB": 30}
 	es := &externalservice.ExternalService{ID: "pve-1", Config: map[string]any{"provider": "proxmox", "media": m}}
-	if got := h.mediaLimits(es, 7); got != (mediaLimits{ServiceID: "pve-1", MaxGiB: 8, MaxPerProject: 10, URLMaxHours: 6, ProjectCount: 7, UploadChunkBytes: media.UploadChunkSize}) {
+	if got := h.mediaLimits(es, 7); !reflect.DeepEqual(got, mediaLimits{ServiceID: "pve-1", MaxGiB: 8, MaxPerProject: 10, URLMaxHours: 6, ProjectCount: 7, UploadChunkBytes: media.UploadChunkSize}) {
 		t.Fatalf("unexpected defaults: %+v", got)
 	}
 	m["offered"], m["maxGiB"], m["maxPerProject"], m["urlMaxHours"] = true, 12, 4, 24

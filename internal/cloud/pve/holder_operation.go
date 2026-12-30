@@ -267,6 +267,13 @@ func diskIdentity(cfg VMConfig) map[string]string {
 	for _, d := range ParseDisks(cfg) {
 		out[d.Slot] = cfg.Str(d.Slot)
 	}
+	if mediaStateOf(cfg) > 0 {
+		for _, slot := range []string{"efidisk0", "tpmstate0"} {
+			if raw := cfg.Str(slot); raw != "" {
+				out[slot] = raw
+			}
+		}
+	}
 	return out
 }
 func (s *Service) holderProofFor(ctx context.Context, project, kind string, vm *ClusterResource) (holderProof, error) {

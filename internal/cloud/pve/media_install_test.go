@@ -66,6 +66,9 @@ func installFake(t *testing.T, b *buildCluster, routes fakeRoutes) (*Service, *d
 	t.Helper()
 	build := MediaBuild{"test", "only", "fake"}
 	old := mediaQualifiedBuilds
+	oldHardware := mediaQualifiedHardware
+	mediaQualifiedHardware = map[MediaBuild]map[MediaHardware]bool{build: {{MediaBIOS, false}: true, {MediaBIOS, true}: true}}
+	t.Cleanup(func() { mediaQualifiedHardware = oldHardware })
 	mediaQualifiedBuilds = map[MediaBuild]bool{build: true}
 	t.Cleanup(func() { mediaQualifiedBuilds = old })
 	ca := strings.Repeat("a", 64)
@@ -82,6 +85,7 @@ func installFake(t *testing.T, b *buildCluster, routes fakeRoutes) (*Service, *d
 	}
 	f := &discFake{media.Row{ID: testDiscID, ServiceID: "provider", ProjectID: "p1", State: media.Ready, Size: 65536, SHA256: ca, Volume: testDisc, ClusterKey: ca, UsedBy: []string{testServerID}, Attempts: []media.Attempt{{Name: "pc-" + testDiscID + "-1.iso", Node: "pve1", Storage: "media", Size: 65536, CTime: 1000, Backing: backing, Settled: true}}}}
 	s.Media, s.ServiceID, s.MediaStore, s.MediaOpen = f, "provider", "media", func(context.Context) bool { return true }
+	s.MediaProfiles = MediaProfiles{BIOS: true}
 	req := buildReq
 	req.TemplateVMID, req.TemplateNode, req.Storage, req.TargetNode, req.Bridge = 0, "", "disk", "pve1", "private"
 	req.Install = &MediaInstall{Profile: "bios", ServerID: testServerID, Discs: []InstallDisc{{ID: testDiscID, Owner: "p1", Volume: testDisc}}}

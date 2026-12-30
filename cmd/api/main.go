@@ -480,6 +480,7 @@ func run() error {
 		s.WorkLocks = pg
 		s.UploadHold = func(ctx context.Context) error { return isoMedia.UploadHold(ctx, es.ID) }
 		s.Media = isoMedia
+		s.MediaProfiles = es.PVEMediaSettings().Profiles
 		s.MediaStore, _ = es.PVEMediaStore()
 		s.MediaOpen = func(ctx context.Context) bool {
 			live, err := esSvc.Get(ctx, es.ID)
@@ -487,7 +488,7 @@ func run() error {
 				return false
 			}
 			store, err := live.PVEMediaStore()
-			return err == nil && store == s.MediaStore
+			return err == nil && store == s.MediaStore && live.PVEMediaSettings().Profiles == s.MediaProfiles
 		}
 		s.HolderOperations = holderOps
 		s.SeedArtifacts = pve.NewSeedArtifactRepo(pg)

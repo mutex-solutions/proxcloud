@@ -94,7 +94,8 @@ func (s *Service) mediaPresent(ctx context.Context, node string, r media.Row) (b
 // InstallNodes is used for placement, immediately before VM creation and
 // again before boot. Only placement (server == "") may resolve unclaimed IDs.
 func (s *Service) InstallNodes(ctx context.Context, project, target string, m *MediaInstall) (map[string]bool, error) {
-	if m == nil || m.Profile != "bios" || len(m.Discs) < 1 || len(m.Discs) > 2 || target != "" && m.ServerID == "" ||
+	if m == nil || !s.MediaProfiles.permits(m.hardware()) || len(m.Discs) < 1 || len(m.Discs) > 2 || target != "" && m.ServerID == "" ||
+		m.Profile == MediaWindows && !m.Compatible && len(m.Discs) != 2 ||
 		s.MediaOpen == nil || !s.MediaOpen(ctx) || s.MediaStore == "" || s.C.MediaStoreProblem(ctx, s.MediaStore) != "" {
 		return nil, conflictf("Customer ISO installation is unavailable on this provider")
 	}
@@ -117,7 +118,7 @@ func (s *Service) InstallNodes(ctx context.Context, project, target string, m *M
 	}
 	allowed := map[string]bool{}
 	for _, n := range nodes {
-		if n.Node == "" || n.Problem != "" || target != "" && target != n.Node {
+		if !s.supportsMedia(n, m.hardware()) || target != "" && target != n.Node {
 			continue
 		}
 		ok := true
@@ -160,7 +161,7 @@ func (s *Service) blankInstall(ctx context.Context, req CreateServerReq, o Clone
 		req.Password != "" || req.SSHKeys != "" || req.TargetNode == "" || req.Storage == "" || req.Bridge == "" || !mediaID.MatchString(req.Install.ServerID) {
 		return 0, "", media.ErrState
 	}
-	if _, err := volumeTargetBytes(req.Spec.DiskGb); err != nil {
+	if _, err := req.Install.DiskDemand(req.Spec.DiskGb); err != nil {
 		return 0, "", err
 	}
 	return s.takeVMIDRetry(ctx, o, nil, func(id int) (UPID, error) {
@@ -169,6 +170,12 @@ func (s *Service) blankInstall(ctx context.Context, req CreateServerReq, o Clone
 		}
 		params := map[string]string{"vmid": strconv.Itoa(id), "name": o.Name, "pool": o.Pool, "bios": "seabios", "scsihw": "virtio-scsi-pci",
 			"vga": "std", "serial0": "socket", "agent": "0", req.Install.disk(): req.Storage + ":" + strconv.Itoa(req.Spec.DiskGb), "boot": "order=" + req.Install.disk()}
+		req.Install.firmware(params, req.Storage)
+		if req.Install.Profile != MediaBIOS {
+			// The cleanup sweep must recognize a failed build even if it died
+			// before the normal configuration write.
+			params["tags"] = mediaServerPrefix + req.Install.ServerID + ";" + req.Install.profileTag()
+		}
 		up, err := s.C.CreateVM(ctx, req.TargetNode, params)
 		if err == nil && up == "" {
 			return "", media.ErrState
@@ -187,6 +194,12 @@ func (s *Service) installBootOK(ctx context.Context, req CreateServerReq, node s
 		return err
 	}
 	refs, err := customerSlots(cfg)
+	if mediaHardwareOf(cfg.Str("tags")) != req.Install.hardware() {
+		return media.ErrState
+	}
+	if err := s.verifyMediaState(ctx, node, vmid, cfg, req.Install.hardware(), req.Storage); err != nil {
+		return err
+	}
 	if err != nil || len(refs) != len(req.Install.Discs) || vmConfigUUID(cfg) != uuid || cfg.Str("name") != req.Name || MediaServerID(cfg.Str("tags")) != req.Install.ServerID || bootSlot(cfg) != req.Install.disk() || cfg.Str("sata5") != "" && len(req.Install.Discs) != 2 {
 		return media.ErrState
 	}

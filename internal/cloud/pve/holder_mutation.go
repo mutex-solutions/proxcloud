@@ -188,6 +188,24 @@ func (s *Service) deleteFencedServer(ctx context.Context, project string, vm *Cl
 		return err
 	}
 	destroy := s.C.DeleteVM
+	if mediaStateOf(cfg) > 0 {
+		// Firmware is part of this VM, never a retained data volume. Never
+		// sweep other files merely because they share the VM number.
+		destroy = s.C.DeleteVMConfigDisks
+		previous := check
+		check = func(current VMConfig) error {
+			if !sameInstallFirmware(current, cfg) || mediaStateOf(cfg) != mediaStateOf(current) || mediaHolder(cfg.Str("tags")) != mediaHolder(current.Str("tags")) {
+				return conflictf("The firmware configuration changed before deletion")
+			}
+			if err := s.verifyInstalledState(ctx, vm.Node, vm.VMID, current); err != nil {
+				return err
+			}
+			if previous != nil {
+				return previous(current)
+			}
+			return nil
+		}
+	}
 	// Holders have no HA/replication; refusing unexpected protection avoids any
 	// legacy protection compensation from running in their uncertain operation.
 	if isHolder(cfg.Str("tags")) {
