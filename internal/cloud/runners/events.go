@@ -8,16 +8,17 @@ import (
 // Job is the evidence for one usage total, not a clock that accrues while a
 // job runs. Request IDs are not keys: GitHub can send zero for an assignment.
 type Job struct {
-	RunID      int64          `json:"runId"`
-	JobID      string         `json:"jobId"`
-	Start      time.Time      `json:"start"`
-	Finish     time.Time      `json:"finish"`
-	Completed  bool           `json:"completed"`
-	Lost       bool           `json:"lost"`
-	Deadline   time.Time      `json:"deadline"`
-	ClockStart *jobClockStart `json:"clockStart,omitempty"`
-	ClockEnd   *jobClockEnd   `json:"clockEnd,omitempty"`
-	Cutoff     time.Time      `json:"siteCutoff,omitzero"` // earliest planned host stop, never a finish witness
+	RunID         int64          `json:"runId"`
+	JobID         string         `json:"jobId"`
+	Start         time.Time      `json:"start"`
+	Finish        time.Time      `json:"finish"`
+	Completed     bool           `json:"completed"`
+	Lost          bool           `json:"lost"`
+	Deadline      time.Time      `json:"deadline"`
+	ClockStart    *jobClockStart `json:"clockStart,omitempty"`
+	ClockEnd      *jobClockEnd   `json:"clockEnd,omitempty"`
+	Cutoff        time.Time      `json:"siteCutoff,omitzero"`     // earliest planned host stop, never a finish witness
+	ClockRejected bool           `json:"clockRejected,omitempty"` // irrevocable provider-generation failure at recording
 }
 
 func (j Job) Minutes() int {

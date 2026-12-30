@@ -3,6 +3,8 @@ package runners
 import (
 	"testing"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
 func TestRunnerJobMeter(t *testing.T) {
@@ -70,6 +72,26 @@ func TestRunnerJobMeter(t *testing.T) {
 				t.Fatalf("archive = %+v; want %d minutes, lost=%v", got, tt.want, tt.lost)
 			}
 		})
+	}
+}
+
+func TestRunnerUsageProviderGeneration(t *testing.T) {
+	p := fixture(t)
+	v := meterRunner(t, p)
+	es := externalservice.ExternalService{ID: p.ServiceID, Type: externalservice.TypeCloud, Status: externalservice.StatusPublic,
+		Config: map[string]any{"provider": "proxmox", "region": "r"}}
+	v.ProviderRevision = externalservice.RawPVEObservationGeneration(&es)
+	if !runnerUsageProvider(es, p, v) {
+		t.Fatal("matching persisted provider generation was rejected")
+	}
+	es.Config["region"] = "other"
+	if runnerUsageProvider(es, p, v) {
+		t.Fatal("changed generation authorized usage")
+	}
+	es.Config["region"] = "r"
+	es.Status = externalservice.StatusDisabled
+	if runnerUsageProvider(es, p, v) {
+		t.Fatal("disabled provider authorized usage")
 	}
 }
 
