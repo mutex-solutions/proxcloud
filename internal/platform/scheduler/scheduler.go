@@ -114,6 +114,8 @@ const (
 	DatabaseSweepSpec = "5 4/15 * * * *"
 	// BackupExpirySpec: every 15 minutes, a maintenance job: the lifecycle rules of the backup buckets on the platform's store.
 	BackupExpirySpec = "5 9/15 * * * *"
+	// VaultSnapshotsSpec checks six-hour due times and age alarms every 15 minutes.
+	VaultSnapshotsSpec = "5 12/15 * * * *"
 )
 
 // Job is a lock-guarded scheduled task.

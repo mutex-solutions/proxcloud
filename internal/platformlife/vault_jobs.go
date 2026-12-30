@@ -1,0 +1,339 @@
+package platformlife
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+)
+
+const (
+	vaultJobsCollection = "platformVaultJobs"
+	vaultScanInterval   = 15 * time.Minute
+	// Keep an interrupted transfer from being immediately restarted on a new
+	// database session. Save itself has a 45-minute limit plus abort cleanup.
+	vaultAttemptTimeout = 46 * time.Minute
+)
+
+var (
+	ErrVaultBusy         = errors.New("vault: another maintenance operation holds the installation")
+	ErrVaultJobsState    = errors.New("vault: protected maintenance record missing or inconsistent")
+	ErrVaultRuntime      = errors.New("vault: scoped backup runtime unavailable")
+	ErrVaultAccessClosed = errors.New("vault: keep access closed pending recovery or journal reconciliation")
+)
+
+// vaultJobRecord lives inside the portal database, never in the snapshot
+// bucket, installation settings, a provider DTO or an object-store manifest.
+// Only an exact-version readback advances LastGood. Never clear the last good
+// receipt after a transfer, space check or export failure.
+type vaultJobRecord struct {
+	ID                string `json:"id"`
+	ClusterID, SealID string
+	Head              VaultJournalHead
+	Pending           *VaultFenceEntry `json:",omitempty"`
+	LastGood          VaultSnapshot
+	LastGoodHead      VaultJournalHead
+	LastExport        VaultExportReceipt
+	LastAttempt       time.Time
+	Attempting        bool
+	Failure           string
+	Recovery          vaultRecovery
+}
+
+// Any nonempty phase is a durable fence. There is intentionally no automatic
+// transition to an open state, including after a successful isolated POST.
+type vaultRecovery struct {
+	Phase, TargetVolumeUID string
+	StartedAt              time.Time
+}
+
+func (r *vaultJobRecord) matches(in *Installation) bool {
+	return r != nil && in != nil && in.Status.Vault != nil && r.ID == in.ID && vaultInstallationID.MatchString(r.ID) &&
+		vaultClusterID.MatchString(r.ClusterID) && r.SealID == in.Status.Vault.SealID && vaultSealID.MatchString(r.SealID)
+}
+
+func (h VaultJournalHead) valid() bool {
+	return h.Sequence > 0 && h.Sequence < ^uint64(0)-1 && sha256Hex.MatchString(h.SHA256)
+}
+
+func (r *vaultJobRecord) closed() bool {
+	return !r.Head.valid() || r.Pending != nil || r.Recovery.Phase != ""
+}
+
+func (r *vaultJobRecord) verifiedSnapshot() bool {
+	return r.LastGood.ClusterID == r.ClusterID && r.LastGoodHead.valid() && r.LastGoodHead.Sequence <= r.Head.Sequence &&
+		(r.LastGoodHead.Sequence != r.Head.Sequence || r.LastGoodHead == r.Head) &&
+		vaultManifestMatches(r.ID, r.SealID, r.LastGood, vaultMaxSnapshot)
+}
+
+func (s *Store) vaultJobs() *pgdoc.Store { return s.DB.C(vaultJobsCollection) }
+
+func (s *Store) vaultJob(ctx context.Context, id string) (*vaultJobRecord, error) {
+	var state vaultJobRecord
+	found, err := s.vaultJobs().Get(ctx, id, &state)
+	if err != nil {
+		return nil, ErrVaultJobsState
+	}
+	if !found {
+		return nil, nil
+	}
+	return &state, nil
+}
+
+func (s *Store) saveVaultJob(ctx context.Context, state *vaultJobRecord) error {
+	if replaced, err := s.vaultJobs().Replace(ctx, state.ID, state); err != nil || !replaced {
+		return ErrVaultJobsState
+	}
+	return nil
+}
+
+// Use the same advisory key as Apply/Remove/PUT, and route durable writes
+// through the session that owns it. A disconnected session cannot publish a
+// receipt. Do not perform transfer work inside a SQL transaction.
+func (s *Store) withVaultJob(ctx context.Context, id string, fn func(context.Context, *Installation, *vaultJobRecord) error) error {
+	if s == nil || s.DB == nil || !vaultInstallationID.MatchString(id) {
+		return ErrVaultJobsState
+	}
+	ran := false
+	err := s.DB.WithTryAdvisoryLock(ctx, "platform-run:"+id, func(ctx context.Context) error {
+		ran = true
+		in, err := s.Get(ctx, id)
+		if err != nil || in.Status.Vault == nil || !vaultSealID.MatchString(in.Status.Vault.SealID) ||
+			!in.Spec.ObjectStore.enabled() || !in.Status.StoreBootstrapDone {
+			return ErrVaultJobsState
+		}
+		if run, err := s.ActiveRun(ctx, id); err != nil {
+			return ErrVaultJobsState
+		} else if run != nil {
+			return ErrVaultBusy
+		}
+		state, err := s.vaultJob(ctx, id)
+		if err != nil || state != nil && !state.matches(in) {
+			return ErrVaultJobsState
+		}
+		return fn(ctx, in, state)
+	})
+	if !ran {
+		if err != nil {
+			return ErrVaultJobsState
+		}
+		return ErrVaultBusy
+	}
+	return err
+}
+
+// VaultSnapshotRuntime describes installation-bound, live observations from a
+// trusted lifecycle resolver, not admin request data. The source and reader
+// token are for snapshots only; space is measured again on every part.
+type VaultSnapshotRuntime struct {
+	ClusterID, SealID, ServerVersion, Voter string
+	Backup                                  *VaultBackup
+	Source                                  snapshotSource
+	ReaderToken                             string
+	MaxBytes                                int64
+	Space                                   func(context.Context) (VaultSpace, error)
+}
+
+func (b *VaultBackup) boundTo(id, seal string) bool {
+	return b != nil && b.id == id && b.sealID == seal && b.writer != nil && b.reader != nil && b.reader != b.writer
+}
+
+func (rt VaultSnapshotRuntime) matches(state *vaultJobRecord) bool {
+	return rt.ClusterID == state.ClusterID && rt.SealID == state.SealID && rt.ServerVersion == "2.7.4" && rt.Voter == "bao-"+state.ID+"-0" &&
+		rt.Backup.boundTo(state.ID, state.SealID) && rt.Source != nil && rt.ReaderToken != "" && rt.MaxBytes > 0 && rt.MaxBytes <= vaultMaxSnapshot && rt.Space != nil
+}
+
+type VaultJobs struct {
+	Store   *Store
+	Enabled bool // maintenance timers, not billing
+	Resolve func(context.Context, *Installation) (VaultSnapshotRuntime, error)
+	Log     *slog.Logger
+}
+
+// VaultJobHealth is safe to present to operators. Snapshot age is measured
+// from its capture, not the scheduler start or a mutable upload timestamp.
+type VaultJobHealth struct {
+	VaultBackupHealth
+	Reason   string
+	LastGood time.Time
+}
+
+func (r *vaultJobRecord) health(now time.Time, enabled bool) VaultJobHealth {
+	h := VaultJobHealth{VaultBackupHealth: VaultBackupHealth{Due: true, Warn: true, Critical: true}, Reason: "missing_receipt"}
+	if r != nil && r.verifiedSnapshot() && !now.IsZero() && !r.LastGood.TakenAt.After(now) {
+		h.LastGood = r.LastGood.TakenAt
+		age := now.Sub(h.LastGood)
+		h.Due, h.Critical = age >= vaultBackupInterval, age >= 2*vaultBackupInterval
+		h.Warn = h.Due || r.Failure != "" || r.Attempting && now.Sub(r.LastAttempt) >= vaultAttemptTimeout
+		h.Reason = ""
+		if h.Due {
+			h.Reason = "overdue"
+		}
+	}
+	if r != nil {
+		if r.Failure != "" {
+			h.Reason = r.Failure
+		}
+		if r.closed() {
+			h.Warn, h.Critical, h.Reason = true, true, "access_closed"
+		}
+	}
+	if !enabled {
+		h.Warn, h.Reason = true, "maintenance_disabled"
+	}
+	return h
+}
+
+// VaultBackupReadiness refuses registration without a current verified first
+// snapshot and journal, or while maintenance is disabled or restore is closed.
+// It is only a backup gate, not authorization to admit tenants.
+func (s *Store) VaultBackupReadiness(ctx context.Context, id, cluster string, enabled bool) error {
+	if !enabled || !vaultClusterID.MatchString(cluster) {
+		return ErrVaultJobsState
+	}
+	in, err := s.Get(ctx, id)
+	if err != nil {
+		return ErrVaultJobsState
+	}
+	r, err := s.vaultJob(ctx, id)
+	if err != nil || !r.matches(in) || r.ClusterID != cluster || r.closed() || r.health(time.Now(), enabled).Warn {
+		return ErrVaultAccessClosed
+	}
+	return nil
+}
+
+// RunSnapshot is the protected snapshot entry point, used for the initial and
+// scheduled snapshot. A lifecycle caller can force a fresh pre-change copy.
+func (j *VaultJobs) RunSnapshot(ctx context.Context, id string, force bool) error {
+	if j == nil || !j.Enabled {
+		return ErrVaultRuntime
+	}
+	return j.Store.withVaultJob(ctx, id, func(ctx context.Context, in *Installation, r *vaultJobRecord) error {
+		if r == nil || r.closed() {
+			return ErrVaultAccessClosed
+		}
+		timeout, cancel := context.WithTimeout(ctx, vaultAttemptTimeout)
+		defer cancel()
+		return r.runSnapshot(timeout, time.Now().UTC(), force,
+			func(ctx context.Context, r *vaultJobRecord) error { return j.Store.saveVaultJob(ctx, r) },
+			func(ctx context.Context, r *vaultJobRecord) (VaultSnapshot, error) {
+				if j.Resolve == nil {
+					return VaultSnapshot{}, ErrVaultRuntime
+				}
+				rt, err := j.Resolve(pgdoc.WithoutAdvisoryLockSession(ctx), in)
+				if err != nil || !rt.matches(r) {
+					return VaultSnapshot{}, ErrVaultRuntime
+				}
+				return rt.Backup.Save(ctx, rt.Source, rt.ReaderToken, r.ClusterID, rt.MaxBytes, func(ctx context.Context) (VaultSpace, error) {
+					// Check that the database session still owns the in-flight
+					// checkpoint before touching a further part of the store.
+					current, err := j.Store.vaultJob(ctx, id)
+					if err != nil || !current.matches(in) || !current.Attempting || !current.LastAttempt.Equal(r.LastAttempt) {
+						return VaultSpace{}, ErrVaultJobsState
+					}
+					return rt.Space(pgdoc.WithoutAdvisoryLockSession(ctx))
+				})
+			})
+	})
+}
+
+func (r *vaultJobRecord) runSnapshot(ctx context.Context, now time.Time, force bool, save func(context.Context, *vaultJobRecord) error,
+	capture func(context.Context, *vaultJobRecord) (VaultSnapshot, error)) error {
+	if r.Attempting && now.Sub(r.LastAttempt) < vaultAttemptTimeout {
+		return ErrVaultBusy
+	}
+	if !force && (!r.health(now, true).Due || !r.LastAttempt.IsZero() && now.Sub(r.LastAttempt) < vaultScanInterval) {
+		return nil
+	}
+	r.LastAttempt, r.Attempting = now, true
+	if err := save(ctx, r); err != nil {
+		return err
+	}
+	m, err := capture(ctx, r)
+	r.Attempting = false
+	switch {
+	case errors.Is(err, ErrVaultSpace):
+		r.Failure, err = "space_unavailable", ErrVaultSpace
+	case errors.Is(err, ErrVaultRuntime):
+		r.Failure, err = "runtime_unavailable", ErrVaultRuntime
+	case err != nil || m.ClusterID != r.ClusterID || m.TakenAt.Before(now) || m.TakenAt.After(time.Now()) ||
+		!vaultManifestMatches(r.ID, r.SealID, m, vaultMaxSnapshot) || !m.TakenAt.After(r.LastGood.TakenAt):
+		r.Failure, err = "snapshot_failed", ErrVaultBackup
+	default:
+		r.Failure, r.LastGood, r.LastGoodHead = "", m, r.Head
+	}
+	// Cancellation must not publish a receipt. A failed write leaves the
+	// durable attempt marker and the previous receipt intact.
+	if ctx.Err() != nil {
+		return ErrVaultBackup
+	}
+	if writeErr := save(ctx, r); writeErr != nil {
+		return writeErr
+	}
+	return err
+}
+
+// Pass is wired only to upkeep. Order attempts by age so a failing region
+// doesn't always occupy the only transfer slot ahead of other due regions.
+func (j *VaultJobs) Pass(ctx context.Context) {
+	if j == nil || j.Store == nil || !j.Enabled {
+		return
+	}
+	j.scan(ctx, true)
+}
+
+// ReportDisabled is used at startup when cron itself is switched off.
+func (j *VaultJobs) ReportDisabled(ctx context.Context) {
+	if j != nil && j.Store != nil && !j.Enabled {
+		j.scan(ctx, false)
+	}
+}
+
+func (j *VaultJobs) scan(ctx context.Context, capture bool) {
+	log := j.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	all, err := j.Store.List(ctx)
+	if err != nil {
+		log.Error("vault backup health unavailable")
+		return
+	}
+	type candidate struct {
+		id string
+		at time.Time
+	}
+	var due []candidate
+	now := time.Now().UTC()
+	for _, in := range all {
+		if !in.vaultRecorded() || ctx.Err() != nil {
+			continue
+		}
+		r, err := j.Store.vaultJob(ctx, in.ID)
+		if err != nil || !r.matches(&in) {
+			log.Error("vault backup health unavailable", "installation", in.ID, "reason", "missing_or_inconsistent_record", "maintenance", j.Enabled)
+			continue
+		}
+		h := r.health(now, j.Enabled)
+		if h.Critical {
+			log.Error("vault backup critical", "installation", in.ID, "reason", h.Reason)
+		} else if h.Warn {
+			log.Warn("vault backup warning", "installation", in.ID, "reason", h.Reason)
+		}
+		if capture && h.Due && !r.closed() {
+			due = append(due, candidate{in.ID, r.LastAttempt})
+		}
+	}
+	slices.SortStableFunc(due, func(l, r candidate) int { return l.at.Compare(r.at) })
+	for _, d := range due {
+		if ctx.Err() != nil {
+			break
+		}
+		if err := j.RunSnapshot(ctx, d.id, false); err != nil && !errors.Is(err, ErrVaultBusy) {
+			log.Warn("vault backup did not complete", "installation", d.id, "reason", err.Error())
+		}
+	}
+}

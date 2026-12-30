@@ -87,7 +87,7 @@ type SeedKubeconfig struct {
 	Token  string `json:"token"`
 }
 
-// Store reads and writes the three collections.
+// Store reads and writes the managed platform state collections.
 type Store struct {
 	DB  *pgdoc.DB
 	enc *textcrypt.Encryptor
@@ -121,7 +121,7 @@ func (s *Store) SaveProbe(ctx context.Context, p *TenantProbe) error {
 // Ensure creates the tables and indexes at startup (writes run inside transactions, where pgdoc cannot auto-create a
 // table). serviceId is unique: one installation per provider.
 func (s *Store) Ensure(ctx context.Context) error {
-	for _, c := range []*pgdoc.Store{s.installations(), s.secrets(), s.runs(), s.probes()} {
+	for _, c := range []*pgdoc.Store{s.installations(), s.secrets(), s.runs(), s.probes(), s.vaultJobs()} {
 		if err := c.Ensure(ctx); err != nil {
 			return err
 		}
