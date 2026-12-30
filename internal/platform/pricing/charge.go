@@ -20,6 +20,9 @@ var ErrChargeReconciliation = errors.New("billing cycle requires reconciliation 
 // also when those rate to nothing: its watermark moves there, so the new values never reach back over that time.
 // A change behind the watermark is one a charge has passed already.
 func ChargeResource(eng *Engine, rc RatingContext, bc BillingContext, bill *Bill, rules []PricePlanRule, res *BillingResource) error {
+	if res.ResourceType == "runner" {
+		return rateRunner(eng, rc, bill, rules, res)
+	}
 	rate := func(rc RatingContext, res *BillingResource) error {
 		e := eng.At(rc.CycleTimestamp)
 		results, err := e.ApplyPricePlanRules(rules, res, rc.TimeUnit)

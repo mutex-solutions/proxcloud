@@ -47,6 +47,17 @@ func (r *Repo) IssuedBill(ctx context.Context, billingProfileID string, cycleSta
 	return &b, nil
 }
 
+// CanCorrectOpenBill checks an ended cycle under the caller's profile lock.
+// An issued bill is authoritative even when a legacy duplicate remains open.
+func (r *Repo) CanCorrectOpenBill(ctx context.Context, id string, start, end time.Time) (bool, error) {
+	issued, err := r.IssuedBill(ctx, id, start, end)
+	if err != nil || issued != nil {
+		return false, err
+	}
+	open, err := r.openBill(ctx, id, start, end)
+	return open != nil, err
+}
+
 // Older portals replace the entire JSON document and drop fields they don't
 // know. Keep the rules chosen at INSERT, including their absence on older bills.
 // The resize trigger may already be installed when the scoped rules arrive.

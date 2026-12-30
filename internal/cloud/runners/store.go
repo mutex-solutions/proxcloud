@@ -28,7 +28,19 @@ func (s *Store) Ensure(ctx context.Context) error {
 	if err := s.vms.Ensure(ctx); err != nil {
 		return err
 	}
-	return s.cloud.Ensure(ctx)
+	return s.ensureMeter(ctx)
+}
+
+func (s *Store) ensureMeter(ctx context.Context) error {
+	if err := s.cloud.Ensure(ctx); err != nil {
+		return err
+	}
+	for _, table := range []string{"project", "organization", "billingProfile"} {
+		if err := s.db.C(table).Ensure(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) List(ctx context.Context, project string) ([]Pool, error) {
@@ -229,7 +241,7 @@ type Checkpoint struct {
 }
 
 func (s *Store) Checkpoint(ctx context.Context, project, pool, id string, c Checkpoint) error {
-	if err := s.cloud.Ensure(ctx); err != nil {
+	if err := s.ensureMeter(ctx); err != nil {
 		return err
 	}
 	return s.locked(ctx, project, pool, func(tc context.Context, p *Pool) error {
@@ -290,7 +302,7 @@ type Session interface {
 // the long poll. On a crash even after remote ACK the next owner first retries
 // that ACK from Stored, then advances the durable cursor in a separate commit.
 func (s *Store) PollOnce(ctx context.Context, project, id string, session Session) error {
-	if err := s.cloud.Ensure(ctx); err != nil {
+	if err := s.ensureMeter(ctx); err != nil {
 		return err
 	}
 	return s.db.WithTryAdvisoryLock(ctx, "runner-listener:"+id, func(ctx context.Context) error {

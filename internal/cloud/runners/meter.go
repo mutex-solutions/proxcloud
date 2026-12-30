@@ -18,14 +18,18 @@ func jobArchive(p Pool, v VM, at time.Time) *cloud.RunnerJobArchive {
 	}
 	archive := cloud.RunnerJobArchive{
 		SlotID: v.ID, PoolID: p.ID, ProjectID: p.ProjectID, ServiceID: p.ServiceID,
-		RunID: j.RunID, JobID: j.JobID, At: at.UTC(), Start: j.Start, Lost: j.Lost,
+		RunID: j.RunID, JobID: j.JobID, At: at.UTC(), Start: j.Start, Lost: j.Lost, VerifiedStart: j.VerifiedStart,
 		VCPUs: v.Placement.VCPUs, RAMMiB: v.Placement.RAMMiB,
 	}
-	if j.VerifiedStart && j.VerifiedEnd && !v.Deadline.IsZero() && j.Start.Before(v.Deadline) && !j.Finish.After(at) && j.Deadline.Sub(j.Start) <= (5*24*time.Hour+Grace) {
+	if j.VerifiedStart && j.VerifiedEnd && !v.Deadline.IsZero() && j.Start.Before(v.Deadline) && !j.Finish.After(at) && j.Deadline.Sub(j.Start) <= (5*24*time.Hour+Grace) &&
+		(!v.Deadline.Before(j.Deadline) || !j.Finish.After(v.Deadline)) {
 		archive.Minutes = j.Minutes()
 		if archive.Minutes > 0 {
 			archive.Finish = j.Finish
 		}
+	}
+	if archive.Minutes == 0 && !archive.Lost && v.State != Gone {
+		return nil // uncertain end: wait until the slot's removal is proven
 	}
 	return &archive
 }

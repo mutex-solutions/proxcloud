@@ -20,6 +20,7 @@ func Catalog() []*billingapi.BillingResourceType {
 		serverProtectionType(),
 		serverSnapshotType(),
 		sandboxType(),
+		runnerType(),
 		sandboxSnapshotType(),
 		functionType(),
 		registryType(),

@@ -228,6 +228,7 @@ func (s *Service) chargeBillingResource(
 	if timeUnit == pricing.TimeUnitMonth {
 		units = []string{timeUnit}
 	}
+	var runnerRatesConfigured bool
 	for i := range externalServices {
 		es := &externalServices[i]
 		rc := pricing.RatingContext{TimeUnit: timeUnit, CycleTimestamp: cycleTimestamp}
@@ -244,6 +245,14 @@ func (s *Service) chargeBillingResource(
 		if err != nil {
 			return err
 		}
+		if active && timeUnit == pricing.TimeUnitMinute && es.IsProxmox() {
+			runnerRatesConfigured = runnerRatesConfigured || hasRunnerRate(rules)
+			totals, err := s.runnerTotals(ctx, profile.ID, es.ID, rules, cycleStart, cycleEnd, cycleTimestamp)
+			if err != nil {
+				return err
+			}
+			resources = append(resources, totals...)
+		}
 		adjust, err := s.billAdjuster(ctx, profile, plans, es.ID, cycleStart, cycleEnd)
 		if err != nil {
 			return err
@@ -255,6 +264,9 @@ func (s *Service) chargeBillingResource(
 		if _, err := pricing.ChargeBillingResources(ctx, s.d.Pricing, s.d.Engine, rc, bc, profile.ID, rules, pricing.FromAPIResources(resources), cycleStart, cycleEnd, cycleTimestamp, profile.Currency, adjust); err != nil {
 			return err
 		}
+	}
+	if runnerRatesConfigured && cycleTimestamp.Before(cycleEnd) {
+		return s.correctPreviousRunnerMonth(ctx, profile, bc, externalServices, cycleStart)
 	}
 	return nil
 }

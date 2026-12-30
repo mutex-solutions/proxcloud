@@ -23,7 +23,7 @@ func (s *Store) WithVMWork(ctx context.Context, project, pool, id string, fn fun
 	if project == "" || pool == "" || id == "" {
 		return ErrNotFound
 	}
-	if err := s.cloud.Ensure(ctx); err != nil {
+	if err := s.ensureMeter(ctx); err != nil {
 		return err
 	}
 	called := false
