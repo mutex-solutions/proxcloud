@@ -164,8 +164,9 @@ operator reconciliation. Preparation does not allocate a PVC, install a seal
 mount, initialize OpenBao, or publish a provider. In particular, knowing a
 namespace name is not authority to send a key to its replacement.
 
-`Store.PrepareVaultRaftClaim` is a separate, unexposed continuation: only
-the recorded namespace operation can journal a create-only POST for the
+The interactive admin `vault/prepare-claim` action calls
+`Store.PrepareVaultRaftClaim` after synchronous intent audit. Only an exact
+installation revision and namespace operation/UID can journal a POST for the
 single-voter PVC. Exact admitted spec, UID and revision must match on a second
 read before `raft_claim_pending`. A stock WaitForFirstConsumer claim is not a
 disk allocation; neither PVC discovery nor PV binding promotes a workload.

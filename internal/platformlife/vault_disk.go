@@ -113,11 +113,27 @@ func prepareVaultClaim(ctx context.Context, in *Installation, wl vaultClaimClust
 	return next, nil
 }
 
+// VaultClaimSelection echoes only the namespace receipt, never a claim or disk
+// receipt. The installation and the live namespace are both checked under lock.
+type VaultClaimSelection struct {
+	Revision                int64
+	Operation, NamespaceUID string
+}
+
+func (q VaultClaimSelection) Valid() bool {
+	return q.Revision > 0 && vaultUUIDs(q.Operation, q.NamespaceUID)
+}
+
+func (q VaultClaimSelection) matches(id string, in *Installation) bool {
+	return q.Valid() && in != nil && in.ID == id && in.Rev == q.Revision && in.Status.Vault != nil &&
+		in.Status.Vault.Onboarding == (VaultOnboarding{Operation: q.Operation, NamespaceUID: q.NamespaceUID, Phase: vaultNamespaceReady})
+}
+
 // PrepareVaultRaftClaim is a separate, explicit operation, never called by
 // Apply, chart rendering or generic retries. It does not bind a disk. The
 // stock std class waits for a consumer; no consumer or seal is sent here.
-func (s *Store) PrepareVaultRaftClaim(ctx context.Context, id string, rev int64, space VaultOnboardingSpace, success func(context.Context) error) (VaultOnboarding, error) {
-	if s == nil || s.DB == nil || s.Keys == nil || s.enc == nil || !s.enc.HasKey() || !vaultInstallationID.MatchString(id) || rev < 1 || space == nil || success == nil {
+func (s *Store) PrepareVaultRaftClaim(ctx context.Context, id string, q VaultClaimSelection, space VaultOnboardingSpace, success func(context.Context) error) (VaultOnboarding, error) {
+	if s == nil || s.DB == nil || s.Keys == nil || s.enc == nil || !s.enc.HasKey() || !vaultInstallationID.MatchString(id) || !q.Valid() || space == nil || success == nil {
 		return VaultOnboarding{}, ErrVaultUnavailable
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -125,7 +141,7 @@ func (s *Store) PrepareVaultRaftClaim(ctx context.Context, id string, rev int64,
 	var result VaultOnboarding
 	err := s.DB.WithTryAdvisoryLock(ctx, "platform-run:"+id, func(lc context.Context) error {
 		in, err := s.Get(lc, id)
-		if err != nil || in == nil || in.Rev != rev || in.ProvisionedBy != ByPortal || !in.Installed() || in.Status.TargetBOM != nil || in.Status.Phase != PhaseReady || in.Status.Vault == nil || in.Status.Vault.Workload != (VaultWorkload{}) || in.Status.Vault.Native != (VaultNativeRecord{}) || in.Status.Providers == nil || in.Status.Providers.ObjectStorage == "" || in.Status.Providers.Vault != "" || !in.Status.StoreBootstrapDone || !in.Spec.ObjectStore.enabled() || in.Validate() != nil || slices.ContainsFunc(in.Status.Volumes, vaultVolume) || slices.ContainsFunc(in.Status.Components, func(c ComponentStatus) bool { return c.Name == FeatureVault }) {
+		if err != nil || !q.matches(id, in) || in.ProvisionedBy != ByPortal || !in.Installed() || in.Status.TargetBOM != nil || in.Status.Phase != PhaseReady || in.Status.Vault.Workload != (VaultWorkload{}) || in.Status.Vault.Native != (VaultNativeRecord{}) || in.Status.Providers == nil || in.Status.Providers.ObjectStorage == "" || in.Status.Providers.Vault != "" || !in.Status.StoreBootstrapDone || !in.Spec.ObjectStore.enabled() || in.Validate() != nil || slices.ContainsFunc(in.Status.Volumes, vaultVolume) || slices.ContainsFunc(in.Status.Components, func(c ComponentStatus) bool { return c.Name == FeatureVault }) {
 			return ErrVaultPreserved
 		}
 		if run, err := s.ActiveRun(lc, id); err != nil || run != nil {

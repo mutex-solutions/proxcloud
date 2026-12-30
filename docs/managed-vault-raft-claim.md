@@ -1,10 +1,19 @@
 # Managed Vault: what a prepared Raft claim proves
 
 The namespace preparation action creates **only** the private namespace. A
-separate lifecycle method, `Store.PrepareVaultRaftClaim`, can now record and
-create the pending ordinal-zero PVC for a fresh one-voter installation. There
-is no operator route or automatic caller for this method. No Helm chart,
-release pin, provider registration or existing workload is changed.
+separate, operator-only `POST /api/v1/admin/platform/installations/{id}/vault/prepare-claim`
+requests the pending ordinal-zero PVC for a fresh one-voter installation. It
+requires an interactive operator with external-service management permission,
+enabled platform and maintenance, audit, backup-space checks and an installed
+Vault chart pin. No automatic caller, new chart pin or provider is added.
+
+Supply the current installation `rev`, `operation` and `namespaceUid` from
+the recorded namespace preparation, and `confirm` equal to
+`PREPARE RAFT CLAIM <installation-id> <operation>`. These are selection
+preconditions, not evidence of disk ownership. A `204` has **no body** and
+means only that the Pending receipt and success audit committed. On `409` or
+an uncertain result, inspect the protected phase; never blindly retry. No
+real disk, active voter, customer access or initialized vault is implied.
 
 | Protected phase | External effect and receipt |
 | --- | --- |
@@ -39,3 +48,12 @@ local CSI handle and topology, RWO filesystem mode and byte capacity.
 The stock provisioner does not deliver those acknowledgements here. No
 method promotes a Pending or discovered Bound PVC into `VaultWorkload`.
 Shared storage, unknown media, lost provenance, restore and HA remain closed.
+
+The existing `internal/cloud/csigw` gateway is **not** a witness for this
+claim. It tracks PVE volumes and tasks for tenant clusters, not the platform
+workload cluster's stock CSI `CreateVolume` result or the Kubernetes PV
+creation response. Its ownership rows do not bind the Vault namespace UID,
+enrollment, seal and PV UID. Reading a Bound PV, matching a PVE filename,
+or finding a gateway task cannot fill that gap. A future writer needs an
+explicit integration at the provisioning and PV-creation boundary, with
+durable acknowledgements under this enrollment; no such path is wired here.
