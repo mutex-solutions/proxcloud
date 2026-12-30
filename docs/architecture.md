@@ -180,9 +180,10 @@ flowchart LR
   anything reads it; it sits before auth because a signed request's body is read to verify it. 1 MiB by default,
   with the routes that take more listed in `bodyLimits` (uploads, the operator surfaces).
 - **Write rate limit** — after auth, a token bucket per principal for `POST`/`PUT`/`PATCH`/`DELETE`, per pod and in
-  memory; `429` with `Retry-After`. A `GET` and unidentified callers are not limited. Two requests are not counted:
-  the resource list (a `POST`), and a call of `/mcp`, whose tool call comes through this chain again as the REST
-  request it is and is counted there. Every other `POST` is counted, also one that only reads
+  memory; `429` with `Retry-After`. A `GET` and unidentified callers are not limited. A call of `/mcp` is not
+  counted: its tool call comes through this chain again as the REST request it is and is counted there. The
+  resource list, a read cloud action (its JSON `action` is read from the body, restored for the handler) and an
+  operator's read-only connection check take nothing; every other `POST` is counted
   ([configuration.md](configuration.md#server)).
 - **auth.Enforce** — the gate. Public paths pass through (a valid token is still
   parsed if present, since some public DTOs vary by auth); every other request

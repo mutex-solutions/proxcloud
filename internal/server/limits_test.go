@@ -206,6 +206,97 @@ func TestMCPCallsAreNotCountedAsWrites(t *testing.T) {
 	}
 }
 
+// A cloud action that reads and an operator's read-only probe take nothing from the bucket; their bodies reach the
+// handler unchanged. A write action, an unknown or unreadable action and an escaped action path are still counted.
+func TestReadOnlyActionsAreNotCountedAsWrites(t *testing.T) {
+	now := time.Unix(1764554400, 0)
+	newLimiter := func() http.Handler {
+		l := newWriteLimiter(60, 1) // one a second, one at once
+		l.now = func() time.Time { return now }
+		return writeRateLimit(l)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, "body unreadable", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("X-Body", string(body))
+		}))
+	}
+	call := func(h http.Handler, method, target, body string) (*httptest.ResponseRecorder, string) {
+		var r *http.Request
+		if body == "" {
+			r = httptest.NewRequest(method, target, nil)
+		} else {
+			r = httptest.NewRequest(method, target, strings.NewReader(body))
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, as("alice", r))
+		return w, w.Header().Get("X-Body")
+	}
+	for _, c := range []struct{ name, target, body string }{
+		{"kubeconfig action", "/api/v1/project/p1/cloud/r1/action", `{"action":"GET_KUBECONFIG","data":{}}`},
+		{"database connection", "/api/v1/project/p1/cloud/r1/action", `{"action":"GET_CONNECTION_INFO","data":{}}`},
+		{"sandbox access", "/api/v1/project/p1/cloud/r1/action", `{"action":"GET_ACCESS","data":{}}`},
+		{"sandbox logs", "/api/v1/project/p1/cloud/r1/action", `{"action":"GET_LOGS","data":{"tailLines":10}}`},
+		{"server protection", "/api/v1/project/p1/cloud/r1/action", `{"action":"GET_PROTECTION"}`},
+		{"snapshot list", "/api/v1/project/p1/cloud/r1/action", `{"action":"LIST_SNAPSHOTS"}`},
+		{"backup list after data", "/api/v1/project/p1/cloud/r1/action", `{"data":{"x":1},"action":"LIST_BACKUPS"}`},
+		{"flavor list on the bulk route", "/api/v1/project/p1/cloud/action", `{"type":"SERVER","action":"LIST_FLAVORS"}`},
+		{"public images", "/api/v1/project/p1/cloud/action", `{"action":"PUBLIC_IMAGES"}`},
+		{"stored provider metrics probe", "/api/v1/admin/service/sb1/metrics-test", `{}`},
+		{"stored object store probe", "/api/v1/admin/service/sb1/object-store/test", `{}`},
+		{"new object store probe", "/api/v1/admin/service/object-store/test", `{}`},
+		{"proxmox probe", "/api/v1/admin/service/proxmox/auth?externalServiceId=pve1", `{}`},
+		{"sandbox release check", "/api/v1/admin/service/sb1/sandbox/release-check", `{}`},
+	} {
+		t.Run("read "+c.name, func(t *testing.T) {
+			h := newLimiter()
+			for i := range 2 {
+				w, got := call(h, "POST", c.target, c.body)
+				if w.Code != 200 || got != c.body {
+					t.Fatalf("call %d: status %d body %q, want 200 and body %q unchanged: %s", i+1, w.Code, got, c.body, w.Body)
+				}
+			}
+		})
+	}
+	for _, c := range []struct{ name, target, body string }{
+		{"timeout write action", "/api/v1/project/p1/cloud/r1/action", `{"action":"SET_TIMEOUT","data":{}}`},
+		{"create backup", "/api/v1/project/p1/cloud/r1/action", `{"action":"CREATE_BACKUP"}`},
+		{"invoke wrapper is not classified", "/api/v1/project/p1/cloud/r1/action", `{"action":"INVOKEACTION","data":{"action":"LIST_FLAVORS"}}`},
+		{"missing action", "/api/v1/project/p1/cloud/r1/action", `{}`},
+		{"unknown action with read prefix", "/api/v1/project/p1/cloud/r1/action", `{"action":"GET_FUTURE_ACTION"}`},
+		{"duplicate action", "/api/v1/project/p1/cloud/r1/action", `{"action":"LIST_BACKUPS","action":"LIST_BACKUPS"}`},
+		{"case alias", "/api/v1/project/p1/cloud/r1/action", `{"action":"GET_ACCESS","Action":"GET_ACCESS"}`},
+		{"unreadable body", "/api/v1/project/p1/cloud/r1/action", `{`},
+		{"escaped action path", "/api/v1/project/p1/cloud/r1/%61ction", `{"action":"LIST_BACKUPS"}`},
+		{"write admin route", "/api/v1/admin/service/sb1", `{}`},
+	} {
+		t.Run("write "+c.name, func(t *testing.T) {
+			h := newLimiter()
+			if w, got := call(h, "POST", c.target, c.body); w.Code != 200 || got != c.body {
+				t.Fatalf("first call: status %d body %q, want 200 and body %q: %s", w.Code, got, c.body, w.Body)
+			}
+			if w, got := call(h, "POST", c.target, c.body); w.Code != http.StatusTooManyRequests || got != "" || !strings.Contains(w.Body.String(), "try again in 1 s") {
+				t.Fatalf("second call: status %d body %q %s, want 429", w.Code, got, w.Body)
+			}
+		})
+	}
+}
+
+func TestReadActionInspectionIsBoundedAndRestoresBody(t *testing.T) {
+	for _, n := range []int64{-1, 0, 12, maxActionReadBytes + 1} {
+		body := `{"action":"LIST_BACKUPS"}` + strings.Repeat(" ", maxActionReadBytes)
+		r := httptest.NewRequest("POST", "/api/v1/project/p/cloud/r/action", strings.NewReader(body))
+		r.ContentLength = n
+		if !countedWrite(r) {
+			t.Fatalf("length %d: uncertain body was exempt", n)
+		}
+		if got, err := io.ReadAll(r.Body); err != nil || string(got) != body {
+			t.Fatalf("length %d: downstream body changed: %v", n, err)
+		}
+	}
+}
+
 // A 413 or 429 under /admin-api/v1 answers in the Admin API's error shape; the customer API keeps its own.
 func TestLimitErrorsUseTheAdminAPIEnvelope(t *testing.T) {
 	admin413 := `{"error":{"code":"PAYLOAD_TOO_LARGE","message":"The request body is too large: at most ` +

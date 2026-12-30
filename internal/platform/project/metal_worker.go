@@ -1,0 +1,121 @@
+package project
+
+import (
+	"context"
+	"net/netip"
+	"slices"
+	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
+)
+
+// MetalWorkerCheck returns observations only, not a reservation. There is no
+// write hook, bootstrap identity, cluster change or hardware operation here.
+func (h *Handler) MetalWorkerCheck(ctx context.Context, site, leaseID string, in metal.WorkerCheck) (metal.WorkerReport, error) {
+	var empty metal.WorkerReport
+	if h.metalNetwork == nil || h.sdnLock == nil || h.publicIPs == nil || h.kamajiFor == nil || h.pveFor == nil {
+		return empty, httpx.NewError(503, 503, "Worker checks unavailable")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	c, err := h.metalNetwork.WorkerCandidate(ctx, leaseID, site, in)
+	if err != nil {
+		return empty, err
+	}
+	b := c.Binding
+	work, release, err := h.placeLockRequest(ctx, b.ServiceID)
+	if err != nil {
+		return empty, err
+	}
+	defer release()
+	p, err := h.svc.GetProjectByID(work, in.ProjectID)
+	if err != nil {
+		return empty, err
+	}
+	compute, err := h.esSvc.Get(work, b.ServiceID)
+	if err != nil {
+		return empty, err
+	}
+	if !h.metalProviderOK(p, compute, site) || !metalSubnetEligible(compute.PVENetworkConfig(), b.NetworkRequest) {
+		return empty, metal.ErrConflict
+	}
+	cr, err := h.cloud.FindByID(work, in.ClusterRowID)
+	if err != nil {
+		return empty, err
+	}
+	if cr == nil || cr.Type != cloud.TypeKubernetesCluster || cr.ProjectID != in.ProjectID || cr.Region != site || !p.HasService(cr.ServiceID) || cr.ExternalID == "" {
+		return empty, metal.ErrConflict
+	}
+	es, err := h.esSvc.Get(work, cr.ServiceID)
+	if err != nil {
+		return empty, err
+	}
+	if !es.IsKamaji() || es.Status != externalservice.StatusPublic && es.Status != externalservice.StatusPrivate {
+		return empty, metal.ErrConflict
+	}
+	ks, err := h.kamajiFor(es)
+	if err != nil || ks == nil || ks.AppLock == nil {
+		return empty, httpx.NewError(503, 503, "Cluster readback unavailable")
+	}
+	work, unlock, err := ks.HoldApp(work, cr.ExternalID)
+	if err != nil {
+		return empty, err
+	}
+	defer unlock()
+	snap, err := ks.WorkerSnapshot(work, in.ProjectID, cr.ExternalID, kamajiMaxWorkers-1)
+	if err != nil {
+		return empty, httpx.NewError(409, 409, "Cannot verify cluster identity or room for one physical worker")
+	}
+	rows, err := h.publicIPs.ForServer(work, b.ServiceID, kamajiReservation(cr.ExternalID))
+	if err != nil {
+		return empty, err
+	}
+	if !workerNetworkMatches(c, cr.ExternalID, compute.PoolFor(in.ProjectID), snap, rows) {
+		return empty, metal.ErrConflict
+	}
+	ps, err := h.pveFor(compute)
+	if err != nil || ps == nil {
+		return empty, httpx.NewError(503, 503, "EVPN readback unavailable")
+	}
+	if err := ps.CheckMetalVNet(work, in.ProjectID, b.VNet, b.CIDR, c.ProxmoxNode); err != nil {
+		return empty, pveVolumeErr(err)
+	}
+	// A return may have started during either provider read. Never reinterpret
+	// the stale delivered snapshot as still holding the machine.
+	now, err := h.metalNetwork.WorkerCandidate(work, leaseID, site, in)
+	if err != nil {
+		return empty, err
+	}
+	if now != c {
+		return empty, metal.ErrConflict
+	}
+	if err := work.Err(); err != nil {
+		return empty, err
+	}
+	return metal.WorkerReport{LeaseID: leaseID, Generation: in.Generation, Revision: in.Revision, ClusterRowID: cr.ID, ApplicationUID: snap.ApplicationUID, VMWorkersAtMaximum: snap.VMMaximum}, nil
+}
+
+func workerNetworkMatches(c metal.WorkerCandidate, clusterID, pool string, snap kamaji.WorkerSnapshot, rows []PublicIP) bool {
+	b := c.Binding
+	prefix, err := netip.ParsePrefix(b.CIDR)
+	if err != nil || snap.ComputeID != b.ServiceID || snap.Region != c.Site || snap.Pool != pool || snap.Bridge != b.VNet || snap.Gateway != b.Gateway || snap.Prefix != prefix.Bits() || len(rows) != kamajiWorkerAddrs+kamajiLBAddrs || len(snap.Workers) != kamajiWorkerAddrs {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, r := range rows {
+		ip, err := netip.ParseAddr(r.IP)
+		if err != nil || !prefix.Contains(ip) || r.IP == b.IP || r.IP == b.Gateway || seen[r.IP] || r.ProjectID != b.ProjectID || r.ServiceID != b.ServiceID || r.NetworkID != b.VNet || r.ServerID != kamajiReservation(clusterID) || r.NIC != ReservedNIC || r.Prefix != snap.Prefix {
+			return false
+		}
+		seen[r.IP] = true
+	}
+	workers := kamajiWorkerPart(rows)
+	slices.Sort(workers)
+	chart := slices.Clone(snap.Workers)
+	slices.Sort(chart)
+	return slices.Equal(workers, chart)
+}

@@ -45,18 +45,19 @@ func (h *Handler) buildOffer(ctx context.Context, job FunctionBuildJob) (enabled
 }
 
 type buildAttempt struct {
-	ID           string     `json:"id"`
-	DispatchedAt time.Time  `json:"dispatchedAt"`
-	PodUID       string     `json:"podUid,omitempty"`
-	RunningSince *time.Time `json:"runningSince,omitempty"`
-	LastSeen     *time.Time `json:"lastSeen,omitempty"`
-	EndedAt      *time.Time `json:"endedAt,omitempty"`
-	Reason       string     `json:"reason,omitempty"`
-	Digest       string     `json:"digest,omitempty"`
-	ArchivedAt   *time.Time `json:"archivedAt,omitempty"`
-	Lost         bool       `json:"lost,omitempty"`
-	CleanedAt    *time.Time `json:"cleanedAt,omitempty"`
-	Log          []buildLog `json:"log,omitempty"`
+	ID              string     `json:"id"`
+	DispatchedAt    time.Time  `json:"dispatchedAt"`
+	PodUID          string     `json:"podUid,omitempty"`
+	RunningSince    *time.Time `json:"runningSince,omitempty"`
+	LastSeen        *time.Time `json:"lastSeen,omitempty"`
+	VerifiedThrough *time.Time `json:"verifiedThrough,omitempty"`
+	EndedAt         *time.Time `json:"endedAt,omitempty"`
+	Reason          string     `json:"reason,omitempty"`
+	Digest          string     `json:"digest,omitempty"`
+	ArchivedAt      *time.Time `json:"archivedAt,omitempty"`
+	Lost            bool       `json:"lost,omitempty"`
+	CleanedAt       *time.Time `json:"cleanedAt,omitempty"`
+	Log             []buildLog `json:"log,omitempty"`
 }
 
 func (b *buildRecord) activeAttempt() *buildAttempt {
@@ -79,10 +80,16 @@ func (b *buildRecord) job() FunctionBuildJob {
 	return j
 }
 
+const (
+	functionAttemptLimit    = 3
+	projectOpenBuildLimit   = 2
+	projectHourlyBuildLimit = 20
+)
+
 // rows include open attempts and this project's recent attempts even when
 // the owning function has been deleted. Retry starts count toward the cap.
 func (b *buildRecord) admit(fn *functionDoc, rows []buildRecord, limit int, now time.Time) bool {
-	if !b.matches(fn) || b.State != functionBuildQueued || b.OpenAttempt != "" || len(b.Attempts) >= 3 || limit <= 0 || len(b.Attempts) > 0 && b.Attempts[len(b.Attempts)-1].CleanedAt == nil {
+	if !b.matches(fn) || b.State != functionBuildQueued || b.OpenAttempt != "" || len(b.Attempts) >= functionAttemptLimit || limit <= 0 || len(b.Attempts) > 0 && b.Attempts[len(b.Attempts)-1].CleanedAt == nil {
 		return false
 	}
 	var site, project, recent int
@@ -105,7 +112,7 @@ func (b *buildRecord) admit(fn *functionDoc, rows []buildRecord, limit int, now 
 			}
 		}
 	}
-	if site >= limit || project >= 2 || recent >= 20 {
+	if site >= limit || project >= projectOpenBuildLimit || recent >= projectHourlyBuildLimit {
 		return false
 	}
 	id := pgdoc.NewID()
@@ -127,12 +134,12 @@ func (b *buildRecord) observe(o FunctionBuildObservation, now time.Time) bool {
 		return false
 	}
 	if o.Missing {
-		if o.Digest != "" || a.PodUID == "" && now.Before(a.DispatchedAt.Add(2*time.Minute)) {
+		if o.Digest != "" || o.PodUID != "" && o.PodUID != a.PodUID || a.PodUID == "" && now.Before(a.DispatchedAt.Add(2*time.Minute)) {
 			return false
 		}
 		o.Failed, o.Retryable, o.EndedAt = true, true, now
-		if a.LastSeen != nil {
-			o.EndedAt = *a.LastSeen
+		if a.VerifiedThrough != nil {
+			o.EndedAt = *a.VerifiedThrough
 		}
 	} else {
 		if o.PodUID == "" || (a.PodUID != "" && a.PodUID != o.PodUID) || (a.LastSeen != nil && now.Before(*a.LastSeen)) {
@@ -157,6 +164,16 @@ func (b *buildRecord) observe(o FunctionBuildObservation, now time.Time) bool {
 		if !o.RunningSince.IsZero() {
 			a.RunningSince = &o.RunningSince
 		}
+		// A successful API read alone is not proof that a container still
+		// runs. Preserve the last proven prefix across inconclusive reads.
+		through := o.VerifiedThrough
+		if !o.EndedAt.IsZero() && !o.RunningSince.IsZero() {
+			through = o.EndedAt
+		}
+		if a.RunningSince != nil && !through.Before(*a.RunningSince) && !through.After(now) &&
+			(a.VerifiedThrough == nil || through.After(*a.VerifiedThrough)) {
+			a.VerifiedThrough = &through
+		}
 	}
 	if o.EndedAt.IsZero() {
 		return true
@@ -178,7 +195,7 @@ func (b *buildRecord) observe(o FunctionBuildObservation, now time.Time) bool {
 		if o.Missing {
 			a.Reason = "build worker unavailable"
 		}
-		if o.Retryable && len(b.Attempts) < 3 {
+		if o.Retryable && len(b.Attempts) < functionAttemptLimit {
 			b.State = functionBuildQueued
 			return true
 		}
@@ -193,11 +210,13 @@ func (b *buildRecord) observe(o FunctionBuildObservation, now time.Time) bool {
 
 func (a *buildAttempt) usage(fn string) map[string]any {
 	data := map[string]any{"kind": "function-build", "template": "function-build:" + fn, "name": "function build " + fn, "cpu": 1, "memoryGiB": 2, "diskGiB": 10, "status": sandbox.StatusPending}
-	if a.RunningSince != nil {
-		data["status"], data["runningSince"] = sandbox.StatusRunning, a.RunningSince.UTC().Format(time.RFC3339)
+	if a.ID != "" && a.PodUID != "" && a.RunningSince != nil && a.VerifiedThrough != nil && a.LastSeen != nil &&
+		!a.VerifiedThrough.After(*a.LastSeen) && !a.RunningSince.Before(a.DispatchedAt.Truncate(time.Second)) {
+		data["status"], data["runningSince"] = sandbox.StatusRunning, a.RunningSince.UTC().Format(time.RFC3339Nano)
+		data["attemptId"], data["verifiedThrough"] = a.ID, a.VerifiedThrough.UTC().Format(time.RFC3339Nano)
 	}
 	if a.EndedAt != nil {
-		data["status"], data["endedAt"] = sandbox.StatusDeleted, a.EndedAt.UTC().Format(time.RFC3339)
+		data["status"], data["endedAt"] = sandbox.StatusDeleted, a.EndedAt.UTC().Format(time.RFC3339Nano)
 	}
 	return data
 }

@@ -17,6 +17,9 @@ type FunctionBuildJob struct {
 type FunctionBuildObservation struct {
 	AttemptID, PodUID, Destination string
 	RunningSince, EndedAt          time.Time
-	Digest                         string
-	Missing, Failed, Retryable     bool
+	// VerifiedThrough bounds usage independently of the time the pod was
+	// read. Pending, Unknown and stale status must not extend a charge.
+	VerifiedThrough            time.Time
+	Digest                     string
+	Missing, Failed, Retryable bool
 }

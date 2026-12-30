@@ -37,9 +37,9 @@ IDs, project network overrides and VM identities.
 | `GET` or `GET /{pool}` | Project's pools or one pool; another project's ID gives 404. |
 | `POST` | With a verified private group and site admission, reserve the maximum and create a paused pool. Otherwise 503. |
 | `PUT /{pool}` | Replace sizing while paused and fully cleaned up. Name, group, organization and provider cannot change. |
-| `POST /{pool}/resume` | Requires renewed admission and a verified scale set. |
+| `POST /{pool}/resume` | In a qualified runtime, returns 202 and queues resume for a paused, empty pool. The controller records a new set or revalidates the owned one before activating. |
 | `POST /{pool}/drain` | Stop new reservations; a busy VM keeps its slot until removal is proven. |
-| `DELETE /{pool}` | Require paused, no live VMs, no outstanding acknowledgement and confirmed scale-set removal. Release quota. |
+| `DELETE /{pool}` | Requires paused, no live VMs and no outstanding acknowledgement. If a set remains, returns 202; quota is released only after confirmed set removal. |
 | `GET /{pool}/vms` or `GET /{pool}/jobs` | Live slots or the latest 50 job records by VM reservation date. Proven minutes are not an invoice. |
 
 `GET /api/v1/admin/runners/fleet` requires both `admin:service:read` and
@@ -100,17 +100,42 @@ The scale-set bridge does not adopt an unrecorded set by name. An ambiguous
 create retains the pool reservation for operator review. Drain requires GitHub
 to confirm an idle runner's deregistration before the VM can be removed.
 
-Remaining release work includes qualifying an image build and linked smoke test, S0–S4
-validation, running the listener under a qualified site controller, the isolated runner
-network and firewall checks, one-time guest handoff, guest shutdown timer,
-address cleanup, operator setup and actual invoice rating. Do not
-publish the runner image to the tenant catalog or use a project server in its
-place. The internal VM reconciler requires an explicitly qualified site and a
-fresh pool, project and quota check before preparing a stopped, detached linked
-clone in `proxcloud-runners`, separate from project pools. It does not create
-the PVE pool, start VMs, attach a network or hand off a credential. A missing
-clone reply with no generation to adopt keeps the slot and template pinned;
-cleanup never deletes by VM number alone and retains the slot if disks remain.
+The controller scans bounded pool pages, lets other organizations proceed when
+one installation rate limits, and cancels its passes on shutdown. Pending
+resume and delete appear as `operation` on a pool read; ordinary drain does not
+automatically resume. `PROXCLOUD_GITHUB_RUNNER_CONTROLLER=true` requests the
+controller but does not qualify a site. The binary ships without a default
+runtime or gate, so setting that flag alone leaves VM execution unavailable.
+
+The stopped, detached linked clone in `proxcloud-runners` is not a job-ready
+guest. Execution still requires an independently qualified site, private image,
+the full S0–S4 evidence, and an explicitly injected runtime registrar and
+runner address provider. None are enabled by registration or by default.
+
+For a qualified site, `ReconcileRunnerVM` reserves a runner-only IPv4 lease
+for the exact slot, provider generation, cluster, VMID and SMBIOS UUID. The
+site must separately provision and qualify `pcrunnet` in `pcrunzon` (simple,
+SNAT, no DHCP). This is not a project network. Before boot and handoff the
+reconciler checks the current image, store, VM config, firewall state and the
+lease. Only one firewall-enabled NIC and its pinned /32 are accepted. Rules
+must match the fixed ordered drops for IPv6, non-public and site addresses,
+then DNS to the approved resolver and IPv4 TCP 80/443; both policies are DROP.
+Configuration readback is **not** evidence that packets are filtered on a
+real host. The operator must qualify this network and provide all sensitive
+site ranges, including externally routed addresses.
+
+The remaining lifetime is rounded down and written into SMBIOS without
+changing the UUID. After the guest check, the reservation records a mint
+intent, then the returned runner ID and a handoff intent **before** the only
+permitted guest write. No further guest-agent call, restart, retry of mint,
+or replay of that handoff is allowed. The blob is neither returned nor stored
+in project documents. GitHub registration alone does not mean online; an
+exact runner ID and verified status (or an ID-matched job-start event) are
+needed. An uncertain mint without an immutable ID requires manual review:
+do not adopt or remove a registration by name. An ambiguous removal is also
+not replayed. At the hard cutoff a GitHub outage does not extend VM life, but
+the slot and address stay held until registration and VM/disk absence are
+proven. These paths have only local fake evidence; no live runner is offered.
 
 ### Private runner image (not released)
 

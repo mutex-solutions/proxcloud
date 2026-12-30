@@ -162,7 +162,7 @@ func TestFunctionBuildSupersessionAndBilling(t *testing.T) {
 	if row.Data["runningSince"] != nil {
 		t.Fatal("pending pod was billed")
 	}
-	o := FunctionBuildObservation{AttemptID: j.AttemptID, Destination: j.Destination, PodUID: "pod", RunningSince: now}
+	o := FunctionBuildObservation{AttemptID: j.AttemptID, Destination: j.Destination, PodUID: "pod", RunningSince: now, VerifiedThrough: now.Add(time.Minute)}
 	if !b.observe(o, now.Add(time.Minute)) {
 		t.Fatal("start")
 	}

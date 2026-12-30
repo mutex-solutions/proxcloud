@@ -94,7 +94,17 @@ func (h *Handler) launchAttempt(ctx context.Context, fn *functionDoc, b *buildRe
 		if err != nil || !found {
 			return cmp.Or(err, errBuildDeferred)
 		}
-		now := time.Now().UTC()
+		// Use one clock across replicas. A fast portal must not age another
+		// replica's starts out of the rolling hour before they expire.
+		tx, err := h.fns.DB().Tx(tc)
+		if err != nil {
+			return err
+		}
+		var at time.Time
+		if err := tx.QueryRow(tc, "SELECT clock_timestamp()").Scan(&at); err != nil {
+			return err
+		}
+		now := at.UTC()
 		var rows []buildRecord
 		filter := pgdoc.M{"$or": []pgdoc.M{{"openAttempt": pgdoc.M{"$exists": true}}, {"projectId": fn.ProjectID, "lastAttempt": pgdoc.M{"$gt": now.Add(-time.Hour)}}}}
 		if err := h.buildStore().Find(tc, filter, &rows); err != nil {

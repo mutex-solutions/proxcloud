@@ -33,6 +33,9 @@ func (h *Handler) ReconcileRunnerVM(ctx context.Context, projectID, poolID, vmID
 			return runners.ErrBlocked
 		}
 		revision := externalservice.RawPVEObservationGeneration(&raw)
+		if v.ProviderRevision != "" && v.ProviderRevision != revision {
+			return runners.ErrBlocked
+		}
 		es, err := h.esSvc.Get(work, p.ServiceID)
 		if err != nil {
 			return err
@@ -76,6 +79,24 @@ func (h *Handler) ReconcileRunnerVM(ctx context.Context, projectID, poolID, vmID
 				}
 				return s.VerifyVMAdmission(tc, p, v.ID, a)
 			})
+		}
+		if v.Runtime != "" || (v.Prepared && v.State == runners.Starting && p.State == runners.Active && h.RunnerRuntimeConfigured() && time.Now().Before(v.Deadline)) {
+			if v.ProviderRevision == "" {
+				return runners.ErrBlocked
+			} // do not retroactively attest an older clone
+			if !h.RunnerRuntimeConfigured() {
+				return runners.ErrBlocked
+			} // never hand a runtime-owned slot to detached cleanup
+			rt := runnerBootEffects{provider, h.runnerRuntime.leases}
+			return runners.ReconcileRuntime(work, p, v, rt, h.runnerRuntime.registrar, write, admit, func() time.Time { return time.Now().UTC() })
+		}
+		if v.Cluster == "" && v.State == runners.Starting && v.ProviderRevision == "" {
+			next := v
+			next.ProviderRevision = revision
+			if err := write(v, next); err != nil {
+				return err
+			}
+			v = next
 		}
 		return runners.ReconcileVM(work, p, v, provider, write, admit, time.Now().UTC())
 	})

@@ -50,6 +50,7 @@ type Config struct {
 		GitHubBuildsLinkProjects  string // comma-separated exact project IDs; empty disables the link flow
 		GitHubBuildProjects       string // subset also allowed to queue builds
 		GitHubRunnersLinkProjects string // separate organization-admin flow; never enables VM execution
+		GitHubRunnerController    bool   // accepts requests only when a qualified runtime is wired separately
 		GitHubBuildExecutor       bool   // admit new attempts only on separately qualified sites
 		// ShutdownDelay is how long the pod stays up, already not ready, before it stops taking connections: the
 		// time the endpoint removal needs to reach every proxy.
@@ -126,11 +127,12 @@ type Config struct {
 	// (PROXCLOUD_DEFAULT_REGION / proxcloud.default-region, default "default").
 	DefaultRegion string
 	// MetalAEnabled mounts only the Stage A operator ledger, not hardware or network automation.
-	MetalAEnabled        bool
-	MetalIronicSite      string
-	MetalIronicGateway   string // local authenticating gateway socket; never an upstream URL
-	MetalDeliveryEnabled bool   // operator lifecycle, separate from Stage A readback
-	MetalProfilesEnabled bool   // offline GPU/BIOS operator evidence only
+	MetalAEnabled           bool
+	MetalIronicSite         string
+	MetalIronicGateway      string // local authenticating gateway socket; never an upstream URL
+	MetalDeliveryEnabled    bool   // operator lifecycle, separate from Stage A readback
+	MetalProfilesEnabled    bool   // offline GPU/BIOS operator evidence only
+	MetalWorkerCheckEnabled bool   // advisory only; never authorizes a join
 	// Jobs gates the in-process scheduled jobs (charge cron + cloud metrics ingestion).
 	// OFF by default: a plain deploy stays dormant until the gated live rating run flips
 	// PROXCLOUD_JOBS_SCHEDULER_ENABLED=true (so deploys never charge bills unexpectedly).
@@ -370,6 +372,16 @@ func Load() (*Config, error) {
 	default:
 		return nil, fmt.Errorf("invalid PROXCLOUD_METAL_PROFILES_ENABLED: use true or false")
 	}
+	switch os.Getenv("PROXCLOUD_METAL_WORKER_CHECK_ENABLED") {
+	case "", "false":
+	case "true":
+		if !c.MetalDeliveryEnabled {
+			return nil, fmt.Errorf("Metal worker checks require operator delivery")
+		}
+		c.MetalWorkerCheckEnabled = true
+	default:
+		return nil, fmt.Errorf("invalid PROXCLOUD_METAL_WORKER_CHECK_ENABLED: use true or false")
+	}
 
 	// Scheduled jobs (charge cron + cloud metrics) — OFF unless explicitly enabled.
 	c.Jobs.SchedulerEnabled = boolEnv("PROXCLOUD_JOBS_SCHEDULER_ENABLED") || k.Bool("proxcloud.jobs.scheduler-enabled")
@@ -417,6 +429,7 @@ func Load() (*Config, error) {
 	c.Server.GitHubBuildsLinkProjects = os.Getenv("PROXCLOUD_GITHUB_BUILDS_LINK_PROJECTS")
 	c.Server.GitHubBuildProjects = os.Getenv("PROXCLOUD_GITHUB_BUILD_PROJECTS")
 	c.Server.GitHubRunnersLinkProjects = os.Getenv("PROXCLOUD_GITHUB_RUNNERS_LINK_PROJECTS")
+	c.Server.GitHubRunnerController = os.Getenv("PROXCLOUD_GITHUB_RUNNER_CONTROLLER") == "true"
 	c.Server.GitHubBuildExecutor = os.Getenv("PROXCLOUD_GITHUB_BUILD_EXECUTOR") == "true"
 	if raw := os.Getenv("PROXCLOUD_PROJECT_TOKEN_MAX_DAYS"); raw != "" {
 		days, err := strconv.Atoi(raw)

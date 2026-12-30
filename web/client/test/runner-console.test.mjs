@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { runnerImport } from 'vite'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+
+globalThis.window = {}
+const config = { resolve: { alias: { '@': new URL('../src', import.meta.url).pathname } } }
+const { module: { runnerAccess, runnerProject, changePool, poolActions, runnerError, runnerHTTPError } } = await runnerImport('./src/lib/runner-console.ts', config)
+const { module: { RunnerPoolCard, RunnerRecords } } = await runnerImport('./src/pages/platform/RunnerPoolCard.tsx', config)
+
+test('only a project runners-purpose response offers linking; a missing organization does not grant pool access', () => {
+  assert.equal(runnerProject('p/2'), '/project/p%2F2')
+  for (const value of [undefined, {}, { purpose: 'builds', organization: 'wrong' }, { organization: 'wrong' }, { purpose: 'runners' }]) {
+    assert.equal(runnerAccess(value), undefined)
+  }
+  assert.equal(runnerAccess({ purpose: 'runners', organization: '' }).organization, '')
+  assert.equal(runnerAccess({ purpose: 'runners', organization: 'org' }).organization, 'org')
+})
+
+test('commands target the selected project and pool; empty accepted responses do not synthesize state', async () => {
+  const calls = []
+  const send = async (...args) => { calls.push(args) }
+  for (const op of ['resume', 'drain', 'delete']) assert.equal(await changePool('p/a', 'r/b', op, send), undefined)
+  const base = '/project/p%2Fa/runner-pools/r%2Fb'
+  assert.deepEqual(calls, [[base + '/resume', { method: 'POST' }], [base + '/drain', { method: 'POST' }], [base, { method: 'DELETE' }]])
+})
+
+test('quota feedback preserves bounded numeric evidence without echoing untrusted diagnostics', () => {
+  assert.match(runnerHTTPError(409, 'Quota exceeded for ramMb: 1024 in use, 4096 requested, limit 2048'), /4096 requested, limit 2048/)
+  assert.doesNotMatch(runnerHTTPError(409, 'Quota exceeded for ramMb: bearer secret'), /bearer secret/)
+  assert.match(runnerHTTPError(503, 'remote provider output'), /Admission unavailable/)
+})
+
+const pool = { id: 'r', name: 'build', organization: 'org', group: 'private', flavorId: 'small', serviceId: 'site', minIdle: 0, max: 3,
+  assignedWaiting: 2, runsOn: 'runs-on: build', size: { vcpus: 2, ramMb: 8192, diskGb: 40 }, longestMinutes: 60 }
+function render(component, props, entries = []) {
+  const client = new QueryClient()
+  for (const [key, value] of entries) client.setQueryData(key, value)
+  const html = renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(component, props)))
+  client.clear()
+  return html
+}
+
+test('render the recorded state separately from pending control; never offer unknown transitions', () => {
+  const card = (state, operation) => render(RunnerPoolCard, { pid: 'p', pool: { ...pool, state, operation }, refresh: assert.fail })
+  assert.match(card('PAUSED'), /Request resume/)
+  assert.match(card('PAUSED', 'RESUME_PENDING'), /Resume pending/)
+  assert.doesNotMatch(card('PAUSED', 'RESUME_PENDING'), /Request resume|Delete pool/)
+  assert.match(card('PAUSED', 'DELETE_PENDING'), /Quota is retained/)
+  assert.doesNotMatch(card('PAUSED', 'DELETE_PENDING'), /Request resume|Delete pool|Drain pool/)
+  assert.match(card('ACTIVE'), /Active does not mean a VM is online/)
+  assert.match(card('DRAINING'), /until removal is confirmed/)
+  assert.match(card('BLOCKED'), /Admission is blocked/)
+  assert.deepEqual(poolActions({ state: 'future' }), { resume: false, drain: false, remove: false })
+  assert.deepEqual(poolActions({ state: 'PAUSED', operation: 'future' }), { resume: false, drain: false, remove: false })
+})
+
+test('slot and job evidence is scoped to project and pool, escaped, and not an invoice', () => {
+  const entries = [
+    [['runner-pools', 'p', 'r', 'vms'], [{ id: '<vm>', state: 'REMOVING', reservedAt: 't1', deadline: 't2' }]],
+    [['runner-pools', 'p', 'r', 'jobs'], [{ vmId: 'vm', job: { jobId: '<job>', completed: false, lost: true }, provenMinutes: 0 }]],
+    [['runner-pools', 'other', 'r', 'jobs'], [{ vmId: 'vm', job: { jobId: 'secret-other-project' }, provenMinutes: 9 }]],
+  ]
+  const html = render(RunnerRecords, { pid: 'p', id: 'r' }, entries)
+  assert.match(html, /&lt;vm&gt;/)
+  assert.match(html, /REMOVING/)
+  assert.match(html, /&lt;job&gt;/)
+  assert.match(html, /Lost/)
+  assert.match(html, /not an invoice/)
+  assert.doesNotMatch(html, /secret-other-project/)
+  assert.doesNotMatch(runnerError(new Error('raw credential diagnostic')), /credential diagnostic/)
+})

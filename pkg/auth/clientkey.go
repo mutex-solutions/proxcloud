@@ -96,13 +96,29 @@ func (a *Authenticator) verifyClientKey(r *http.Request, pk, sk string) (*httpx.
 // The preview is a read, but it can inspect many indexes. Keep it under the POST rate limit.
 var patRegistryPreview = regexp.MustCompile(`^/api/v1/project/[^/]+/registry/lifecycle/preview$`)
 
-// patReadPosts are the reads exempt from the write limit: the resource list takes its filters in the body.
-var patReadPosts = regexp.MustCompile(`^/api/v1/project/[^/]+/resource$`)
+// patReadPosts are the reads exempt from the write limit: the resource list takes its filters in the body. A route
+// added here leaves the write limit too; ReadOnlyPostPatterns lets the server route test hold every entry to a route.
+var patReadPosts = []*regexp.Regexp{
+	regexp.MustCompile(`^/api/v1/project/[^/]+/resource$`),
+}
 
 // ReadOnlyPost reports whether a POST to path is a read for its caller. The write rate limit asks too and does not
 // count such a request, so a route added to patReadPosts for the token gate also leaves that limit:
 // TestWritesTheLimitDoesNotCount (internal/server) lists the routes and fails until the new one is named there.
-func ReadOnlyPost(path string) bool { return patReadPosts.MatchString(path) }
+func ReadOnlyPost(path string) bool {
+	for _, p := range patReadPosts {
+		if p.MatchString(path) {
+			return true
+		}
+	}
+	return false
+}
+
+// ReadOnlyPostPatterns returns the patterns ReadOnlyPost matches, for the server route test that checks each entry
+// still names a route.
+func ReadOnlyPostPatterns() []*regexp.Regexp {
+	return append([]*regexp.Regexp(nil), patReadPosts...)
+}
 
 // patSecretReads are the GET routes that hand out a live credential. Read access to a project's
 // resources must not become write access to its buckets.

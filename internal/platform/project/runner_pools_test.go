@@ -36,7 +36,7 @@ func runnerFixture(t *testing.T) (runners.Pool, runners.Admission, time.Time) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := runners.Admission{Binding: runners.Binding{ProjectID: "p", Organization: c.Organization, Group: c.Group, InstallationID: 123, GroupID: 99, AdminVerified: true, PrivateOnly: true, CheckedAt: now}, ScaleSetID: 12, Effective: 2, PoolLimit: 5, SiteLimit: 10}
+	a := runners.Admission{Binding: runners.Binding{ProjectID: "p", Organization: c.Organization, Group: c.Group, InstallationID: 123, GroupID: 99, AdminVerified: true, PrivateOnly: true, CheckedAt: now}, Effective: 2, PoolLimit: 5, SiteLimit: 10, VMQualified: true}
 	p, err := runners.NewPool("pool", "p", c, runners.Size{VCPUs: 2, RAMMiB: 8192, DiskGiB: 40}, a.Binding, 5, now)
 	if err != nil {
 		t.Fatal(err)
@@ -79,8 +79,11 @@ func TestRunnerQuotaAndStorage(t *testing.T) {
 func TestRunnerLifecycle(t *testing.T) {
 	old, a, now := runnerFixture(t)
 	p := old
-	if err := runnerChange(&p, 0, "resume", old, old, a, now); err != nil || p.State != runners.Active || p.ScaleSetID != a.ScaleSetID {
+	if err := runnerChange(&p, 0, "resume", old, old, a, now); err != nil || p.State != runners.Paused || p.ScaleSetID != 0 || p.Control != runners.ResumePool {
 		t.Fatal(err)
+	}
+	if err := runnerChange(&p, 0, "edit", p, p, a, now); err == nil {
+		t.Fatal("edited pool with pending resume")
 	}
 	if err := runnerChange(&p, 1, "edit", p, p, a, now); err == nil {
 		t.Fatal("edited live pool")

@@ -183,6 +183,191 @@
      "expiresAt": {"type": "string", "format": "date-time"}
     }
    },
+   "OrganizationRole": {
+    "type": "object",
+    "required": ["id", "name", "permissions", "expandedPermissions", "builtIn"],
+    "properties": {
+     "id": {"type": "string"},
+     "name": {"type": "string"},
+     "description": {"type": "string"},
+     "permissions": {"type": "array", "items": {"type": "string"}},
+     "expandedPermissions": {"type": "array", "items": {"type": "string"}},
+     "createdAt": {"type": "string", "format": "date-time"},
+     "updatedAt": {"type": "string", "format": "date-time"},
+     "builtIn": {"type": "boolean"}
+    }
+   },
+   "OrganizationPermission": {
+    "type": "object",
+    "required": ["key", "description", "resourceType"],
+    "properties": {
+     "key": {"type": "string"},
+     "description": {"type": "string"},
+     "resourceType": {"type": "string"}
+    }
+   },
+   "AuditActor": {
+    "type": "object",
+    "properties": {
+     "credential": {"type": "string"},
+     "type": {"type": "string"},
+     "id": {"type": "string"},
+     "displayName": {"type": "string"},
+     "ipAddress": {"type": "string"},
+     "userAgent": {"type": "string"}
+    }
+   },
+   "AuditPropertyChange": {
+    "type": "object",
+    "properties": {
+     "field": {"type": "string"},
+     "oldValue": {},
+     "newValue": {}
+    }
+   },
+   "AuditEvent": {
+    "type": "object",
+    "required": ["archived"],
+    "properties": {
+     "id": {"type": "string"},
+     "timestamp": {"type": "string", "format": "date-time"},
+     "requestInterface": {"type": "string"},
+     "eventContext": {"type": "string"},
+     "action": {"type": "string"},
+     "resourceType": {"type": "string"},
+     "resourceId": {"type": "string"},
+     "resourceDisplayName": {"type": "string"},
+     "resourceMetadata": {"type": "object", "additionalProperties": true},
+     "changes": {"type": "array", "items": {"$ref": "#/components/schemas/AuditPropertyChange"}},
+     "actor": {"$ref": "#/components/schemas/AuditActor"},
+     "organizationId": {"type": "string"},
+     "projectId": {"type": "string"},
+     "outcome": {"type": "string", "enum": ["SUCCESS", "FAILURE"]},
+     "errorMessage": {"type": "string"},
+     "internalReason": {"type": "string", "description": "Failure detail; only included for operator filters."},
+     "archived": {"type": "boolean"}
+    }
+   },
+   "SSOConfiguration": {
+    "type": "object",
+    "required": ["protocol", "discoveryUrl"],
+    "properties": {
+     "protocol": {"type": "string", "enum": ["oidc", "saml"]},
+     "discoveryUrl": {"type": "string", "description": "OIDC discovery or SAML metadata URL."},
+     "clientId": {"type": "string", "description": "Required for OIDC."},
+     "clientSecret": {"type": "string", "description": "Empty keeps the stored secret."},
+     "scopes": {"type": "string"},
+     "providerName": {"type": "string"},
+     "defaultRole": {"type": "string", "description": "Role assigned by SSO; defaults to MEMBER and must not grant admin rights."},
+     "groupsClaim": {"type": "string"},
+     "groupRoleMap": {"type": "object", "additionalProperties": {"type": "string"}},
+     "defaultProjectIds": {
+      "type": ["array", "null"],
+      "items": {"type": "string"},
+      "description": "Omitted or null keeps the stored projects; an empty array clears them."
+     },
+     "autoProvision": {"type": "boolean"},
+     "trustEmail": {"type": "boolean"},
+     "enabled": {"type": "boolean"},
+     "enforceSso": {"type": "boolean"},
+     "breakGlassSubs": {"type": "array", "items": {"type": "string"}, "maxItems": 2}
+    }
+   },
+   "SSODomain": {
+    "type": "object",
+    "required": ["domain", "verified", "recordName", "recordValue"],
+    "properties": {
+     "domain": {"type": "string"},
+     "verified": {"type": "boolean"},
+     "verifiedAt": {"type": "string", "format": "date-time"},
+     "recordName": {"type": "string", "description": "DNS TXT record name to publish."},
+     "recordValue": {"type": "string", "description": "DNS TXT record value to publish."}
+    }
+   },
+   "SSOProvider": {
+    "type": "object",
+    "required": ["configured", "alias", "redirectUri", "spMetadataUrl", "hasSecret", "groupRoleMap", "defaultProjectIds", "autoProvision", "trustEmail", "enabled", "enforceSso", "breakGlassSubs", "operatorDisabled", "domains"],
+    "properties": {
+     "configured": {"type": "boolean"},
+     "alias": {"type": "string"},
+     "redirectUri": {"type": "string"},
+     "spMetadataUrl": {"type": "string"},
+     "protocol": {"type": "string", "enum": ["oidc", "saml"]},
+     "discoveryUrl": {"type": "string"},
+     "clientId": {"type": "string"},
+     "hasSecret": {"type": "boolean"},
+     "scopes": {"type": "string"},
+     "providerName": {"type": "string"},
+     "defaultRole": {"type": "string"},
+     "groupsClaim": {"type": "string"},
+     "groupRoleMap": {"type": "object", "additionalProperties": {"type": "string"}},
+     "defaultProjectIds": {"type": "array", "items": {"type": "string"}},
+     "autoProvision": {"type": "boolean"},
+     "trustEmail": {"type": "boolean"},
+     "enabled": {"type": "boolean"},
+     "enforceSso": {"type": "boolean"},
+     "breakGlassSubs": {"type": "array", "items": {"type": "string"}},
+     "operatorDisabled": {"type": "boolean"},
+     "domains": {"type": "array", "items": {"$ref": "#/components/schemas/SSODomain"}}
+    }
+   },
+   "SSOTestResult": {
+    "type": "object",
+    "required": ["ok"],
+    "properties": {
+     "ok": {"type": "boolean"},
+     "issuer": {"type": "string"},
+     "error": {"type": "string"}
+    }
+   },
+   "ProjectInviteView": {
+    "type": "object",
+    "required": ["id", "email", "projectId", "expiresAt", "mailConfigured", "inviteUrl"],
+    "properties": {
+     "id": {"type": "string"},
+     "email": {"type": "string"},
+     "projectId": {"type": "string"},
+     "expiresAt": {"type": "string", "format": "date-time"},
+     "mailConfigured": {"type": "boolean"},
+     "inviteUrl": {"type": "string", "description": "Invitation link; a bearer link, returned to the caller authorized to manage invitations."}
+    }
+   },
+   "ProjectInviteList": {
+    "type": "object",
+    "required": ["mailConfigured", "invites"],
+    "properties": {
+     "mailConfigured": {"type": "boolean"},
+     "invites": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectInviteView"}}
+    }
+   },
+   "ProjectInviteMine": {
+    "type": "object",
+    "required": ["token", "projectId"],
+    "properties": {
+     "token": {"type": "string"},
+     "projectId": {"type": "string"},
+     "expiresAt": {"type": "string", "format": "date-time"},
+     "projectName": {"type": "string"}
+    }
+   },
+   "ProjectInviteRecord": {
+    "type": "object",
+    "description": "The pending project invitation for the caller's token, as stored. A missing invitation answers an empty object instead.",
+    "required": ["id", "_id", "email", "projectId", "token", "expiresAt"],
+    "properties": {
+     "id": {"type": "string"},
+     "_id": {"type": "string"},
+     "email": {"type": "string"},
+     "projectId": {"type": "string"},
+     "token": {"type": "string"},
+     "date": {"type": "string", "format": "date-time"},
+     "expiresAt": {"type": "string", "format": "date-time"},
+     "invitedBy": {"type": "string", "description": "Subject ID of the sender; absent for an operator-console invitation."},
+     "invitedByOperator": {"type": "boolean"},
+     "deliveryMode": {"type": "string", "enum": ["legacy", "project-invite-outbox/v1"]},
+     "outboxIds": {"type": "array", "items": {"type": "string"}}
+    }
+   },
    "EmptySuccess": {"type": "object", "maxProperties": 0},
    "ProjectMedia": {
     "type": "object",
@@ -2646,58 +2831,74 @@
    "get": {
     "operationId": "getOrganizationsByIdAudit",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "query", "name": "limit", "required": false, "description": "Cursor page size, clamped to 1..200; defaults to 50.", "schema": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}},
+     {"in": "query", "name": "after", "required": false, "description": "Forward cursor: events before this marker (newest first). Cannot be combined with before.", "schema": {"type": "string"}},
+     {"in": "query", "name": "before", "required": false, "description": "Backward cursor: events after this marker. Cannot be combined with after.", "schema": {"type": "string"}},
+     {"in": "query", "name": "resourceType", "required": false, "schema": {"type": "string"}},
+     {"in": "query", "name": "action", "required": false, "schema": {"type": "string"}},
+     {"in": "query", "name": "outcome", "required": false, "schema": {"type": "string", "enum": ["SUCCESS", "FAILURE"]}},
+     {"in": "query", "name": "search", "required": false, "schema": {"type": "string"}},
+     {"in": "query", "name": "from", "required": false, "description": "RFC3339 lower timestamp bound; invalid values are ignored.", "schema": {"type": "string", "format": "date-time"}},
+     {"in": "query", "name": "to", "required": false, "description": "RFC3339 upper timestamp bound; invalid values are ignored.", "schema": {"type": "string", "format": "date-time"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Organization audit events, cursor-paginated and newest first.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data", "paging"],
+         "properties": {
+          "data": {"type": "array", "items": {"$ref": "#/components/schemas/AuditEvent"}},
+          "paging": {"$ref": "#/components/schemas/Paging"}
+         }
+        }
+       }
+      }
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "organizations"
-    ]
+    "tags": ["organizations"]
    }
   },
   "/api/v1/organizations/{id}/audit/export": {
    "get": {
     "operationId": "getOrganizationsByIdAuditExport",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "query", "name": "resourceType", "required": false, "schema": {"type": "string"}},
+     {"in": "query", "name": "action", "required": false, "schema": {"type": "string"}},
+     {"in": "query", "name": "outcome", "required": false, "schema": {"type": "string", "enum": ["SUCCESS", "FAILURE"]}},
+     {"in": "query", "name": "search", "required": false, "schema": {"type": "string"}},
+     {"in": "query", "name": "from", "required": false, "description": "RFC3339 lower timestamp bound; invalid values are ignored.", "schema": {"type": "string", "format": "date-time"}},
+     {"in": "query", "name": "to", "required": false, "description": "RFC3339 upper timestamp bound; invalid values are ignored.", "schema": {"type": "string", "format": "date-time"}},
+     {"in": "query", "name": "format", "required": false, "description": "json returns a bare JSON array attachment; any other or absent value streams CSV.", "schema": {"type": "string", "enum": ["csv", "json"], "default": "csv"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Matching audit events as an attachment, capped at 10000 events.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"},
+       "Content-Disposition": {"schema": {"type": "string", "description": "attachment filename audit-events.csv or audit-events.json."}}
+      },
+      "content": {
+       "text/csv": {
+        "schema": {"type": "string", "description": "UTF-8 BOM, fixed header row and escaped CSV rows."}
+       },
+       "application/json": {
+        "schema": {"type": "array", "items": {"$ref": "#/components/schemas/AuditEvent"}, "description": "Bare JSON array attachment (not the CustomHttpResponse envelope)."}
+       }
+      }
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "organizations"
-    ]
+    "tags": ["organizations"]
    }
   },
   "/api/v1/organizations/{id}/invites": {
@@ -2870,407 +3071,319 @@
    "get": {
     "operationId": "getOrganizationsByIdRoles",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"$ref": "#/components/parameters/OffsetListLimit"},
+     {"$ref": "#/components/parameters/OffsetListOffset"}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Built-in OWNER/ADMIN/MEMBER roles plus this organization's custom roles.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data", "paging"],
+         "properties": {
+          "data": {"type": "array", "items": {"$ref": "#/components/schemas/OrganizationRole"}},
+          "paging": {"$ref": "#/components/schemas/OffsetPaging"}
+         }
+        }
+       }
+      }
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "organizations"
-    ]
+    "tags": ["organizations"]
    },
    "post": {
     "operationId": "postOrganizationsByIdRoles",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Created custom role.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/OrganizationRole"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "organizations"
-    ]
+    "tags": ["organizations"],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": ["name", "permissions"],
+        "properties": {
+         "name": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$", "description": "Role name, uppercased and stored; OWNER, ADMIN and MEMBER are reserved."},
+         "description": {"type": "string"},
+         "permissions": {"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "Valid permission patterns such as organization:read or project:*."}
+        }
+       }
+      }
+     }
+    }
    }
   },
   "/api/v1/organizations/{id}/roles/permissions": {
    "get": {
     "operationId": "getOrganizationsByIdRolesPermissions",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"$ref": "#/components/parameters/OffsetListLimit"},
+     {"$ref": "#/components/parameters/OffsetListOffset"}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Permission metadata for role editing, in declaration order.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data", "paging"],
+         "properties": {
+          "data": {"type": "array", "items": {"$ref": "#/components/schemas/OrganizationPermission"}},
+          "paging": {"$ref": "#/components/schemas/OffsetPaging"}
+         }
+        }
+       }
+      }
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "organizations"
-    ]
+    "tags": ["organizations"]
    }
   },
   "/api/v1/organizations/{id}/roles/{roleId}": {
    "delete": {
     "operationId": "deleteOrganizationsByIdRolesByRoleId",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "roleId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "roleId", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Deleted custom role.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "string", "const": "Successful operation"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "organizations"
-    ]
+    "tags": ["organizations"]
    },
    "get": {
     "operationId": "getOrganizationsByIdRolesByRoleId",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "roleId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "roleId", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Custom role of this organization.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/OrganizationRole"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "organizations"
-    ]
+    "tags": ["organizations"]
    },
    "put": {
     "operationId": "putOrganizationsByIdRolesByRoleId",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "roleId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "roleId", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Updated custom role.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/OrganizationRole"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "organizations"
-    ]
+    "tags": ["organizations"],
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "description": {"type": ["string", "null"], "description": "Omitted or null leaves the description unchanged."},
+         "permissions": {"type": "array", "items": {"type": "string"}, "description": "Omitted leaves permissions unchanged; an empty list is refused."}
+        }
+       }
+      }
+     }
+    }
    }
   },
   "/api/v1/organizations/{id}/sso": {
    "delete": {
     "operationId": "deleteOrganizationsByIdSso",
-    "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
-    ],
+    "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Removed the organization's identity provider configuration.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "string", "const": "Successful operation"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "organizations"
-    ]
+    "tags": ["organizations"]
    },
    "get": {
     "operationId": "getOrganizationsByIdSso",
-    "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
-    ],
+    "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "The organization's identity-provider configuration, including a draft alias and domain claims; the client secret is never returned.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/SSOProvider"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "organizations"
-    ]
+    "tags": ["organizations"]
    },
    "put": {
     "operationId": "putOrganizationsByIdSso",
-    "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
-    ],
+    "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Saved identity-provider configuration with the resolved view.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/SSOProvider"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "409": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "organizations"
-    ]
+    "tags": ["organizations"],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {"$ref": "#/components/schemas/SSOConfiguration"}
+      }
+     }
+    }
    }
   },
   "/api/v1/organizations/{id}/sso/domains": {
    "post": {
     "operationId": "postOrganizationsByIdSsoDomains",
-    "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
-    ],
+    "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Claimed domain and the DNS TXT record to publish.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/SSODomain"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "409": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "organizations"
-    ]
+    "tags": ["organizations"],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": ["domain"],
+        "properties": {"domain": {"type": "string", "description": "Domain to claim; normalized to lowercase."}}
+       }
+      }
+     }
+    }
    }
   },
   "/api/v1/organizations/{id}/sso/domains/{domain}": {
    "delete": {
     "operationId": "deleteOrganizationsByIdSsoDomainsByDomain",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "domain",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "domain", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Removed the domain claim.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "string", "const": "Successful operation"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "organizations"
-    ]
+    "tags": ["organizations"]
    }
   },
   "/api/v1/organizations/{id}/sso/domains/{domain}/verify": {
    "post": {
     "operationId": "postOrganizationsByIdSsoDomainsByDomainVerify",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "domain",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "domain", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Verified domain, or the already-verified domain.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/SSODomain"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "409": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "organizations"
-    ]
+    "tags": ["organizations"]
    }
   },
   "/api/v1/organizations/{id}/sso/test": {
    "post": {
     "operationId": "postOrganizationsByIdSsoTest",
-    "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
-    ],
+    "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Connectivity test result; fetch or metadata failures are returned as data, not an HTTP error.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/SSOTestResult"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "organizations"
-    ]
+    "tags": ["organizations"],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "protocol": {"type": "string", "enum": ["oidc", "saml"]},
+         "discoveryUrl": {"type": "string", "description": "OIDC discovery or SAML metadata URL to test."}
+        }
+       }
+      }
+     }
+    }
    }
   },
   "/api/v1/payment/deposit/{billingProfileId}": {
@@ -3759,78 +3872,78 @@
   "/api/v1/project-invites/accept/{token}": {
    "post": {
     "operationId": "postProjectInvitesAcceptByToken",
-    "parameters": [
-     {
-      "in": "path",
-      "name": "token",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
-    ],
+    "parameters": [{"in": "path", "name": "token", "required": true, "schema": {"type": "string"}}],
     "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
+     "202": {
+      "description": "Invitation accepted; the caller joined the project and, if needed, its organization. No response body.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "429": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project-invites"
-    ]
+    "tags": ["project-invites"]
    }
   },
   "/api/v1/project-invites/decline/{token}": {
    "post": {
     "operationId": "postProjectInvitesDeclineByToken",
-    "parameters": [
-     {
-      "in": "path",
-      "name": "token",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
-    ],
+    "parameters": [{"in": "path", "name": "token", "required": true, "schema": {"type": "string"}}],
     "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
+     "202": {
+      "description": "Invitation declined, or already absent. No response body.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "429": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project-invites"
-    ]
+    "tags": ["project-invites"]
    }
   },
   "/api/v1/project-invites/invite": {
    "post": {
     "operationId": "postProjectInvitesInvite",
     "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
+     "202": {
+      "description": "Invitation created and returned with its link; mail is best-effort.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data"],
+         "properties": {"data": {"$ref": "#/components/schemas/ProjectInviteView"}}
+        }
+       }
+      }
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "409": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project-invites"
-    ]
+    "tags": ["project-invites"],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": ["email", "projectId"],
+        "properties": {
+         "email": {"type": "string", "description": "Invited email address; normalized before storing."},
+         "projectId": {"type": "string", "description": "Target project; the caller needs project:manage_members."}
+        }
+       }
+      }
+     }
+    }
    }
   },
   "/api/v1/project-invites/mine": {
@@ -3838,113 +3951,96 @@
     "operationId": "getProjectInvitesMine",
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Pending project invitations for the caller's proven email address.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data", "paging"],
+         "properties": {
+          "data": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectInviteMine"}},
+          "paging": {"$ref": "#/components/schemas/OffsetPaging"}
+         }
+        }
+       }
+      }
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project-invites"
+    "tags": ["project-invites"],
+    "parameters": [
+     {"$ref": "#/components/parameters/OffsetListLimit"},
+     {"$ref": "#/components/parameters/OffsetListOffset"}
     ]
    }
   },
   "/api/v1/project-invites/project/{projectId}": {
    "get": {
     "operationId": "getProjectInvitesProjectByProjectId",
-    "parameters": [
-     {
-      "in": "path",
-      "name": "projectId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
-    ],
+    "parameters": [{"in": "path", "name": "projectId", "required": true, "schema": {"type": "string"}}],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Pending invitations of the project: all for a caller holding project:manage_members, otherwise only the caller's own; non-members get 404.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/ProjectInviteList"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project-invites"
-    ]
+    "tags": ["project-invites"]
    }
   },
   "/api/v1/project-invites/project/{projectId}/{inviteId}": {
    "delete": {
     "operationId": "deleteProjectInvitesProjectByProjectIdByInviteId",
     "parameters": [
-     {
-      "in": "path",
-      "name": "projectId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "inviteId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "projectId", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "inviteId", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Revoked invitation; empty JSON object.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EmptySuccess"}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project-invites"
-    ]
+    "tags": ["project-invites"]
    }
   },
   "/api/v1/project-invites/{token}": {
    "get": {
     "operationId": "getProjectInvitesByToken",
-    "parameters": [
-     {
-      "in": "path",
-      "name": "token",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
-    ],
+    "parameters": [{"in": "path", "name": "token", "required": true, "schema": {"type": "string"}}],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Pending invitation for the caller's proven email and token, or an empty JSON object when none matches.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {
+       "application/json": {
+        "schema": {
+         "oneOf": [
+          {
+           "type": "object",
+           "required": ["data"],
+           "properties": {"data": {"$ref": "#/components/schemas/ProjectInviteRecord"}}
+          },
+          {"$ref": "#/components/schemas/EmptySuccess"}
+         ]
+        }
+       }
+      }
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "429": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project-invites"
-    ]
+    "tags": ["project-invites"]
    }
   },
   "/api/v1/project/{id}": {

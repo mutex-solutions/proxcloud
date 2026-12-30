@@ -136,6 +136,7 @@ func run() error {
 	// stopPlatformRuns cancels the platform runner at the stop signal, before the servers drain: its run gives its job
 	// back while the container's stop grace period still lasts.
 	stopPlatformRuns := func() {}
+	stopRunnerController := func() {}
 
 	// PostgreSQL: the primary datastore.
 	pg, err := pgdoc.ConnectWith(ctx, cfg.DB.URL, pgdoc.PoolOptions{MaxConns: cfg.DB.MaxConns, MaxConnIdleTime: cfg.DB.MaxConnIdleTime, MaxConnLifetime: cfg.DB.MaxConnLifetime, PeerTimeout: cfg.DB.PeerTimeout})
@@ -835,6 +836,11 @@ func run() error {
 					return err
 				}
 				adminAPIH.SetMetalDelivery(delivery.Advance)
+				if cfg.MetalWorkerCheckEnabled {
+					adminAPIH.SetMetalWorkerCheck(func(ctx context.Context, id string, in metal.WorkerCheck) (metal.WorkerReport, error) {
+						return projectH.MetalWorkerCheck(ctx, cfg.MetalIronicSite, id, in)
+					})
+				}
 			}
 		}
 	}
@@ -1202,6 +1208,18 @@ func run() error {
 		}
 		return chargefanout.Validate(j)
 	})
+	if cfg.Server.GitHubRunnerController {
+		// Nothing in API startup invents release evidence or wires a default
+		// execution adapter. Keep refusal local to this capability while the
+		// other API features remain available.
+		stop, wait, err := startManagedRunnerController(ctx, projectH, projectH.RunnerRuntimeConfigured, log)
+		if err != nil {
+			log.Warn("GitHub runner controller requested but no qualified runtime is configured")
+		} else {
+			stopRunnerController = stop
+			defer func() { stop(); wait() }()
+		}
+	}
 	// Bulk attach of a provider to existing projects (docs/cloud-integration.md): the admin surface enqueues, this runner
 	// attaches each project through the per-project attach path, fenced and resumable.
 	paSvc := providerattach.New(pg, jobStore)
@@ -1955,6 +1973,7 @@ func run() error {
 		log.Warn("shutdown: second signal, not waiting", "signal", sig.String())
 	}
 	stopPlatformRuns()
+	stopRunnerController()
 	stopSC()
 	stopCE()
 	stopMedia()

@@ -14,7 +14,8 @@ metadata:
     No buffering annotation is set: the API marks its event streams (/mcp, /api/v1/events/...)
     `X-Accel-Buffering: no` itself, which nginx obeys answer by answer, and an annotation would turn
     buffering off for every route of the host. A controller that ignores the header needs its own
-    setting (values.yaml, api.ingress).
+    setting (values.yaml, api.ingress). Only nginx's handling is tested; other controllers and gateways
+    have not been tested here.
   */}}
   {{- $wsDefaults := dict "nginx.ingress.kubernetes.io/proxy-read-timeout" "3600" "nginx.ingress.kubernetes.io/proxy-send-timeout" "3600" }}
   {{- $annotations := merge (deepCopy (.Values.api.ingress.annotations | default dict)) $wsDefaults }}

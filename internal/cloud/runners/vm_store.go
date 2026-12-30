@@ -65,6 +65,9 @@ func (s *Store) writeVM(ctx context.Context, p Pool, owner, old, next VM) error 
 		if !ok || !reflect.DeepEqual(current, old) || fresh.ServiceID != p.ServiceID {
 			return ErrConflict
 		}
+		if next.Runtime != "" && next.State == Starting && (fresh.State != Active || fresh.Config != p.Config || fresh.ScaleSetID != p.ScaleSetID || fresh.Binding.InstallationID != p.Binding.InstallationID || fresh.Binding.GroupID != p.Binding.GroupID || fresh.Binding.GrantRevision != p.Binding.GrantRevision) {
+			return ErrBlocked
+		}
 		if next.State == Starting && (fresh.State != Active || fresh.Config != p.Config || fresh.ScaleSetID != p.ScaleSetID) {
 			// Allow proof of an already submitted clone to be recorded after
 			// drain, but not a new intent or preparation checkpoint.
@@ -100,7 +103,7 @@ func (s *Store) writeVM(ctx context.Context, p Pool, owner, old, next VM) error 
 func (s *Store) VerifyVMAdmission(ctx context.Context, p Pool, id string, a Admission) error {
 	return s.locked(ctx, p.ProjectID, p.ID, func(tc context.Context, fresh *Pool) error {
 		if fresh.State != Active || fresh.Config != p.Config || fresh.Size != p.Size || fresh.ScaleSetID <= 0 || fresh.ScaleSetID != a.ScaleSetID || fresh.ScaleSetID != p.ScaleSetID ||
-			!a.VMQualified || a.SiteLimit < 1 || a.Effective < 1 || fresh.Activate(a.Binding, a.PoolLimit, time.Now().UTC()) != nil {
+			a.Binding.GrantRevision == "" || fresh.Binding.GrantRevision != a.Binding.GrantRevision || !a.VMQualified || a.SiteLimit < 1 || a.Effective < 1 || fresh.Activate(a.Binding, a.PoolLimit, time.Now().UTC()) != nil {
 			return ErrBlocked
 		}
 		var v VM
@@ -108,7 +111,7 @@ func (s *Store) VerifyVMAdmission(ctx context.Context, p Pool, id string, a Admi
 		if err != nil {
 			return err
 		}
-		if !ok || v.PoolID != p.ID || v.State != Starting || v.RunnerID != 0 || !time.Now().Before(v.Deadline) {
+		if !ok || v.PoolID != p.ID || v.State != Starting || (v.RunnerID != 0 && v.Runtime != HandoffIntent) || !time.Now().Before(v.Deadline) {
 			return ErrBlocked
 		}
 		place, err := a.Candidate.place(*fresh, nil)

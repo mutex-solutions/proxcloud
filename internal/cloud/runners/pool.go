@@ -86,16 +86,17 @@ type Pool struct {
 	ID        string `json:"id"`
 	ProjectID string `json:"projectId"`
 	Config
-	Size             Size      `json:"size"`
-	Binding          Binding   `json:"binding"`
-	State            string    `json:"state"`
-	ScaleSetID       int64     `json:"scaleSetId"`
-	SetCreatePending bool      `json:"setCreatePending,omitempty"`
-	Stored           int64     `json:"stored"`
-	Acknowledged     int64     `json:"acknowledged"`
-	Assigned         int       `json:"assigned"`
-	Running          int       `json:"running"`
-	Observed         time.Time `json:"observed"`
+	Size             Size        `json:"size"`
+	Binding          Binding     `json:"binding"`
+	State            string      `json:"state"`
+	Control          PoolControl `json:"control,omitempty"`
+	ScaleSetID       int64       `json:"scaleSetId"`
+	SetCreatePending bool        `json:"setCreatePending,omitempty"`
+	Stored           int64       `json:"stored"`
+	Acknowledged     int64       `json:"acknowledged"`
+	Assigned         int         `json:"assigned"`
+	Running          int         `json:"running"`
+	Observed         time.Time   `json:"observed"`
 }
 
 func NewPool(id, project string, c Config, size Size, b Binding, limit int, now time.Time) (Pool, error) {
@@ -169,23 +170,27 @@ func Live(vms []VM) int {
 }
 
 type VM struct {
-	ID         string    `json:"id"`
-	PoolID     string    `json:"poolId"`
-	Placement  Placement `json:"placement"`
-	State      string    `json:"state"`
-	BuildName  string    `json:"buildName"`
-	RunnerName string    `json:"runnerName"`
-	VMID       int       `json:"vmid"`
-	UUID       string    `json:"uuid"`
-	Cluster    string    `json:"cluster,omitempty"` // Proxmox cluster root identity, pinned before clone
-	CloneTask  pve.UPID  `json:"cloneTask,omitempty"`
-	StopTask   pve.UPID  `json:"stopTask,omitempty"`
-	DeleteTask pve.UPID  `json:"deleteTask,omitempty"`
-	Prepared   bool      `json:"prepared,omitempty"` // stopped and detached, not online or authorized to boot
-	RunnerID   int64     `json:"runnerId"`
-	ReservedAt time.Time `json:"reservedAt"`
-	Deadline   time.Time `json:"deadline"`
-	Job        *Job      `json:"job,omitempty"`
+	ID               string               `json:"id"`
+	PoolID           string               `json:"poolId"`
+	Placement        Placement            `json:"placement"`
+	State            string               `json:"state"`
+	BuildName        string               `json:"buildName"`
+	RunnerName       string               `json:"runnerName"`
+	VMID             int                  `json:"vmid"`
+	UUID             string               `json:"uuid"`
+	Cluster          string               `json:"cluster,omitempty"`          // Proxmox cluster root identity, pinned before clone
+	ProviderRevision string               `json:"providerRevision,omitempty"` // immutable encrypted provider-generation stamp from clone intent
+	CloneTask        pve.UPID             `json:"cloneTask,omitempty"`
+	StopTask         pve.UPID             `json:"stopTask,omitempty"`
+	DeleteTask       pve.UPID             `json:"deleteTask,omitempty"`
+	Prepared         bool                 `json:"prepared,omitempty"`     // stopped and detached, not online or authorized to boot
+	Runtime          string               `json:"runtime,omitempty"`      // irreversible boot/JIT intents, never includes a credential
+	RemoveIntent     bool                 `json:"removeIntent,omitempty"` // ambiguous GitHub removal must never be replayed
+	Attachment       pve.RunnerAttachment `json:"attachment,omitzero"`
+	RunnerID         int64                `json:"runnerId"`
+	ReservedAt       time.Time            `json:"reservedAt"`
+	Deadline         time.Time            `json:"deadline"`
+	Job              *Job                 `json:"job,omitempty"`
 }
 
 // Reserve is called under the site admission and pool locks, with a fresh

@@ -254,7 +254,8 @@ api:
   # (an MCP connect: 60 s measured behind nginx with buffering on and HTTP/1.0 to the API). The API marks these
   # answers `X-Accel-Buffering: no`, which nginx obeys, so the template sets no buffering annotation. Where a proxy
   # ignores the header, turn response buffering off for this host (ingress-nginx:
-  # `nginx.ingress.kubernetes.io/proxy-buffering: "off"` under annotations).
+  # `nginx.ingress.kubernetes.io/proxy-buffering: "off"` under annotations). Only nginx's handling of the header is
+  # tested; which other ingress controllers, gateways or CDNs honour it has not been tested here.
   ingress:
     enabled: false
     className: ""

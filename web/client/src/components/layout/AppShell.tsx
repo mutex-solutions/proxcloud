@@ -6,6 +6,7 @@ import {
   ExternalLink, Search as SearchIcon, Server, Settings, Shield, ShieldCheck, SquareFunction, SquareTerminal, Sun, UserCircle, Users, Wallet, FolderTree, Globe } from "lucide-react"
 import { useEffect, useState } from "react"
 import { apiFetch } from "@/lib/api"
+import { runnerAccess, useRunnerAccess } from "@/lib/runner-console"
 import { useAuth } from "@/lib/auth"
 import {
   LocationContext, disabledSandboxProvider, locationName, useLocationSwitch, useCloudFeatures, useFeatures, useLocations,
@@ -129,6 +130,7 @@ function useNavGate(pid: string) {
   const locations = useLocations(pid)
   const { data: features } = useFeatures()
   const cloudFeatures = useCloudFeatures(pid)
+  const runner = useRunnerAccess(pid, init.isSuccess && cloudFeatures.has("runnerPreview") && init.data?.menu?.items?.compute?.enabled === true && !init.data.menu.hiddenServices?.includes("compute"))
   const services = useProjectServices(pid)
   const functionsOn = services.data?.filter((s) => s.functions) ?? []
   const items = init.data?.menu?.items
@@ -170,12 +172,13 @@ function useNavGate(pid: string) {
     )) return false
     if (it.feature && featureSet && !featureSet.has(it.feature)) return false
     if (it.cloudFeature && !cloudFeatures.has(it.cloudFeature)) return false
+    if (it.cloudFeature === "runnerPreview" && (!runner.isSuccess || !runnerAccess(runner.data))) return false
     // Unlike the gates above, hidden also while the services load: an entry nobody offers must not flash.
     if (it.functions && !functionsOn.length && !retained) return false
     return true
   }
   // Until /init and the locations have answered, the provider's features are unknown: a route waits, the menu does not.
-  return { items, allows, pending: init.isPending || locations.isPending || counts.isLoading, servicesPending: services.isPending }
+  return { items, allows, pending: init.isPending || locations.isPending || counts.isLoading, servicesPending: services.isPending, runnerPending: runner.isLoading }
 }
 
 function gatedNavGroups(pid: string, { items, allows }: ReturnType<typeof useNavGate>, at?: string): Group[] {
@@ -249,7 +252,7 @@ export function AppShell() {
   const detail = match?.params["*"]?.split("/")[0]
   const rowId = detail?.toLowerCase() === "new" ? undefined : detail
   // Wait for the project-wide gate before looking up a deep link. The row can then move us to its own location.
-  const waiting = item && (item.service || item.feature || item.cloudFeature || item.isoMedia || item.vault) && (gate.pending || ((item.functions || item.isoMedia || item.vault || item.resourceType === "SANDBOX") && gate.servicesPending))
+  const waiting = item && (item.service || item.feature || item.cloudFeature || item.isoMedia || item.vault) && (gate.pending || (item.cloudFeature === "runnerPreview" && gate.runnerPending) || ((item.functions || item.isoMedia || item.vault || item.resourceType === "SANDBOX") && gate.servicesPending))
   const base = !waiting && item?.resourceType && gate.allows(item) ? match?.pathnameBase : undefined
   const { pending, selection, searchPlaces } = useLocationSwitch(pid, base, rowId, item?.resourceType)
   const at = selection?.current.location

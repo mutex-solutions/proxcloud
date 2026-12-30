@@ -3,6 +3,7 @@ package project
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -213,6 +214,10 @@ func (h *Handler) resolveRunner(ctx context.Context, project, pool string, confi
 	checked := time.Now().UTC()
 	group, err := c.PrivateRunnerGroup(ctx, proof, config.Group)
 	if err != nil {
+		var status *githubapp.StatusError
+		if errors.As(err, &status) && (status.Status == http.StatusTooManyRequests || status.RetryAfter > 0) {
+			return a, status
+		}
 		return a, runners.ErrBlocked
 	}
 	b := runners.Binding{ProjectID: project, Organization: proof.Organization, Group: config.Group, GroupID: group, InstallationID: proof.InstallationID, AdminVerified: true, PrivateOnly: true, CheckedAt: checked, GrantRevision: row.Revision}

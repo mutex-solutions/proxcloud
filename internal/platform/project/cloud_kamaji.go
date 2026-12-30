@@ -105,6 +105,7 @@ func (h *Handler) kamajiCreate(w http.ResponseWriter, r *http.Request, u *user.U
 	}
 	ctx, releaseImages := kamajiHoldImages(kamajiReadOnce(ctx))
 	defer releaseImages()
+	ctx, gpuClaims := newGPUCreateClaims(ctx, proj.ID, compute.ID, es.ID, spec.ID)
 	unhold, err := h.kamajiAdmitCluster(ctx, proj, compute, ks, &spec)
 	defer unhold() // once the row is there: the quota finds the cluster by it
 	if err != nil {
@@ -119,7 +120,9 @@ func (h *Handler) kamajiCreate(w http.ResponseWriter, r *http.Request, u *user.U
 	}
 	var data map[string]any
 	if err = h.kamajiMarkScaled(ctx, es.ID, spec.NodeGroups); err == nil {
-		data, err = ks.CreateCluster(ctx, spec, sec)
+		if err = h.clusterClaimCheckpoint(ctx, gpuClaims, false); err == nil {
+			data, err = ks.CreateCluster(ctx, spec, sec)
+		}
 	}
 	if err != nil {
 		if rerr := ks.AbandonCluster(ctx, proj.ID, spec.ID, sec.ComputeServiceID); rerr != nil {
@@ -138,7 +141,20 @@ func (h *Handler) kamajiCreate(w http.ResponseWriter, r *http.Request, u *user.U
 		Type: cloud.TypeKubernetesCluster, ExternalID: spec.ID,
 		Data: data, CreatedAt: &now, UpdatedAt: &now,
 	}
-	saved, err := h.cloud.Insert(ctx, cr)
+	var saved *cloud.CloudResource
+	if len(gpuClaims.ids) == 0 {
+		saved, err = h.cloud.Insert(ctx, cr)
+	} else {
+		cr.Data["gpuClaimGeneration"] = gpuClaims.owner.Generation
+		err = h.cloud.DB().WithTx(ctx, func(tc context.Context) error {
+			var err error
+			saved, err = h.cloud.Insert(tc, cr)
+			if err != nil {
+				return err
+			}
+			return h.clusterClaimCheckpoint(tc, gpuClaims, true)
+		})
+	}
 	if err != nil {
 		// The quota and the placement of others find a cluster by its row. Without one nobody would see the room it holds,
 		// and the answer says that nothing was made: it goes again.

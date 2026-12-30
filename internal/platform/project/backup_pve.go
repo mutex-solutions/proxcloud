@@ -234,6 +234,12 @@ func (h *Handler) pveDateRestoredVolumes(ctx context.Context, es *externalservic
 // earlier restore of it holds is what this one brings back. The project's GPU quota is locked until unlock, never nil, is
 // called: once the hold that the next check counts is there.
 func (h *Handler) enforcePVEGPURestore(ctx context.Context, proj *Project, es *externalservice.ExternalService, serverExtID string, cur, archive pve.VMConfig) (unlock func(), err error) {
+	return h.checkRestoreGPUWork(&ctx, proj, es, serverExtID, cur, archive)
+}
+
+// Propagate lease loss to the restore hold write as well as the usage read.
+func (h *Handler) checkRestoreGPUWork(work *context.Context, proj *Project, es *externalservice.ExternalService, serverExtID string, cur, archive pve.VMConfig) (unlock func(), err error) {
+	ctx := *work
 	unlock = func() {}
 	have := pve.GPUCounts(cur, es.PVEGPUAliasOf)
 	var usage map[string]int
@@ -245,11 +251,13 @@ func (h *Handler) enforcePVEGPURestore(ctx context.Context, proj *Project, es *e
 			continue
 		}
 		if usage == nil {
-			free, herr := h.gpuQuotaLock(ctx, proj.ID)
+			locked, free, herr := h.gpuQuotaWork(ctx, proj.ID)
 			if herr != nil {
 				return unlock, herr
 			}
 			unlock = free
+			ctx = locked
+			*work = locked
 			if usage, _, err = h.gpusUsed(ctx, proj.ID, gpuHoldID(es.ID, serverExtID, "")); err != nil {
 				return unlock, errQuotaUsageUnavailable().WithCause(err)
 			}

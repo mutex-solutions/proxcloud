@@ -49,6 +49,9 @@ func (h *Handler) routeMetal(r chi.Router) {
 		if h.metalDelivery != nil {
 			r.Post("/leases/{id}/delivery", h.metalAdvanceDelivery)
 		}
+		if h.metalWorker != nil {
+			r.Post("/leases/{id}/worker-check", h.metalWorkerCheck)
+		}
 		if h.metalBind != nil {
 			r.Get("/leases/{id}/network", h.metalGetNetwork)
 			r.Post("/leases/{id}/network", h.metalBindNetwork)

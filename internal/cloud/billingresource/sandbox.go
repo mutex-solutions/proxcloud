@@ -35,8 +35,11 @@ func NewSandboxProvider() *SandboxProvider { return &SandboxProvider{} }
 
 func (p *SandboxProvider) Type() string { return cloud.TypeSandbox }
 
-func (p *SandboxProvider) GetBillingInformation(_ context.Context, _ billingapi.BillingContext, cr *cloud.CloudResource) ([]*billingapi.BillingResource, error) {
+func (p *SandboxProvider) GetBillingInformation(_ context.Context, bc billingapi.BillingContext, cr *cloud.CloudResource) ([]*billingapi.BillingResource, error) {
 	d := cr.Data
+	if d["kind"] == "function-build" {
+		return functionBuildUsage(bc, cr), nil
+	}
 	running, err := time.Parse(time.RFC3339, str(d["runningSince"]))
 	status := str(d["status"])
 	if err != nil || (status != "RUNNING" && status != "DELETED") {

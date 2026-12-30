@@ -145,7 +145,8 @@ endpoint `/mcp` and the event stream `/api/v1/events/...`): such an answer stays
 are written into it as they happen, so a client waits for an event that sits in a buffer (an MCP
 connect: 60 s measured behind nginx with buffering on and HTTP/1.0 to the API). The API marks
 these answers `X-Accel-Buffering: no`, which nginx obeys; where the header is ignored, turn
-response buffering off for the API hostname.
+response buffering off for the API hostname. Only nginx's handling of the header is tested;
+other proxies, load balancers and CDNs have not been tested here.
 Its idle timeout must also let a quiet connection live: the server console is a WebSocket through
 the API.
 
