@@ -112,7 +112,7 @@ func TestMirrorCopy(t *testing.T) {
 				}
 			})
 			w.public.Transport = handler(func(out http.ResponseWriter, r *http.Request) {
-				if r.URL.Host == "auth.example" {
+				if r.URL.Host == "ghcr.io" && r.URL.Path == "/token" {
 					u, p, _ := r.BasicAuth()
 					if u != "robot" || p != "test-login" || r.URL.Query().Get("scope") != "repository:team/app:pull" {
 						t.Error("wrong login or scope")
@@ -135,7 +135,7 @@ func TestMirrorCopy(t *testing.T) {
 					t.Errorf("unexpected host %s", r.URL.Host)
 				}
 				if r.Header.Get("Authorization") != "Bearer pull" {
-					out.Header().Set("WWW-Authenticate", `Bearer realm="https://auth.example/token",service="ghcr.io"`)
+					out.Header().Set("WWW-Authenticate", `Bearer realm="https://ghcr.io/token",service="ghcr.io"`)
 					out.WriteHeader(401)
 					return
 				}

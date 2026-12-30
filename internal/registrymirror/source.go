@@ -74,6 +74,11 @@ func (j *copyJob) login(res *http.Response) int {
 	if err != nil || !publicURL(realm) {
 		return 401
 	}
+	// A challenge may name any URL. Do not let it choose another recipient
+	// for a project login. Docker Hub's separate auth service is explicit.
+	if j.Username != "" && realm.Hostname() != host && !(host == "registry-1.docker.io" && realm.Hostname() == "auth.docker.io") {
+		return 401
+	}
 	q := url.Values{"scope": {"repository:" + repo + ":pull"}}
 	if service := fields["service"]; service != "" {
 		q.Set("service", service)
