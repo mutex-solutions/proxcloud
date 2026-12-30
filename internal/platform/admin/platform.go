@@ -1488,7 +1488,10 @@ func (h *Handler) PlatformRegister(ctx context.Context, body map[string]any) (id
 		// credential follows the same rule. A body without config.database.backup (object storage off, or before its
 		// credential exists) clears the backup secret keys along with the block: an adopted row must not keep a
 		// stale backup credential.
-		keys := []string{"adminAccessKey", "adminSecretKey", "backupAccessKey", "backupSecretKey", "signingKey", "pullKey"}
+		keys := []string{"adminAccessKey", "adminSecretKey", "backupAccessKey", "backupSecretKey", "signingKey", "pullKey", "mirrorKey"}
+		if _, ok := secret["mirrorKey"]; !ok {
+			delete(rowSecret, "mirrorKey")
+		}
 		bodyCfg, _ := body["config"].(map[string]any)
 		bodyDB, _ := bodyCfg["database"].(map[string]any)
 		if _, has := bodyDB["backup"].(map[string]any); has {

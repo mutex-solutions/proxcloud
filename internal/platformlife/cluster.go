@@ -3239,7 +3239,7 @@ var providerOwned = [][]string{{"argocd"}, {"namespacePlacement"}, {"cluster", "
 	// Each key by itself: the operator's nodeSelector and tolerations are in the same block.
 	{"database", "scheduling", "zoneKey"}, {"database", "scheduling", "antiAffinity"}, {"database", "scheduling", "machines"},
 	{"sandbox", "mode"}, {"sandbox", "domain"}, {"sandbox", "templateRegistry"}, {"sandbox", "templateRegistryId"}, {"sandbox", "importWorkerImage"},
-	{"registry", "host"}, {"registry", "defaultQuotaGiB"}, {"registry", "functions"}, {"registry", "templateSandboxId"}}
+	{"registry", "host"}, {"registry", "defaultQuotaGiB"}, {"registry", "functions"}, {"registry", "templateSandboxId"}, {"registry", "mirrors"}}
 
 // AdoptProvider finds among the stored provider rows the one a stage 10 body adopts, the row of the body's
 // config.provider that carries its marker, and rewrites the owned keys on it. nil = there is none: create it. Two rows
@@ -3294,6 +3294,10 @@ func AdoptProvider(rows []map[string]any, body map[string]any) (map[string]any, 
 		}
 		v := dig(body, append([]string{"config"}, path...)...)
 		if v == nil {
+			if slices.Equal(path, []string{"registry", "mirrors"}) && str(body, "config", "provider") == "registry" {
+				reg, _ := dig(found, "config", "registry").(map[string]any)
+				delete(reg, "mirrors")
+			}
 			// The operator may have set an external destination since the internal store was removed.
 			if slices.Equal(path, []string{"database", "backup"}) {
 				DropStoreBackup(found)

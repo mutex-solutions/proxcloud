@@ -60,12 +60,26 @@ const (
 	registryHeadroomPct = 15 // what the volume leaves free on the storage
 )
 
+// MirrorSpec is comparable so a plan can distinguish a policy-only change
+// without putting a shared secret in the plan or in the chart's values.
+type MirrorSpec struct {
+	Enabled    bool `json:"enabled,omitempty"`
+	Docker     bool `json:"docker,omitempty"`
+	GitHub     bool `json:"github,omitempty"`
+	Quay       bool `json:"quay,omitempty"`
+	Kubernetes bool `json:"kubernetes,omitempty"`
+	AnyPublic  bool `json:"anyPublic,omitempty"`
+	Anonymous  bool `json:"anonymous,omitempty"`
+	Max        int  `json:"max,omitempty"`
+}
+
 // RegistrySpec is spec.registry.
 type RegistrySpec struct {
-	Enabled bool   `json:"enabled"`
-	Host    string `json:"host,omitempty"`    // registry.<site domain>, as customers name their images
-	Address string `json:"address,omitempty"` // an IPv4 address of the MetalLB range
-	SizeGiB int    `json:"sizeGiB,omitempty"` // the volume of the images, on the boot storage
+	Mirrors MirrorSpec `json:"mirrors,omitzero"`
+	Enabled bool       `json:"enabled"`
+	Host    string     `json:"host,omitempty"`    // registry.<site domain>, as customers name their images
+	Address string     `json:"address,omitempty"` // an IPv4 address of the MetalLB range
+	SizeGiB int        `json:"sizeGiB,omitempty"` // the volume of the images, on the boot storage
 	// DefaultQuotaGiB is what one project may store; 0 = 10. At most half the volume, or one project could stop the others.
 	DefaultQuotaGiB int `json:"defaultQuotaGiB,omitempty"`
 	// PortalURL is the portal's API as the registry reaches it, https://host[:port]; the save fills in the portal's own
@@ -92,17 +106,18 @@ func (r *RegistrySpec) quotaGiB() int { return cmp.Or(r.DefaultQuotaGiB, registr
 // RegistryStatus is what a run built for spec.registry. It is written before the first object of the registry is on the
 // cluster, and again when the registry runs with the settings (Applied).
 type RegistryStatus struct {
-	Host      string `json:"host"`
-	Address   string `json:"address"`
-	SizeGiB   int    `json:"sizeGiB"`
-	Storage   string `json:"storage"` // the Proxmox storage of the class, with its two limits
-	DiskMBps  int    `json:"diskMBps"`
-	DiskIOPS  int    `json:"diskIOPS"`
-	TLSMode   string `json:"tlsMode"`
-	QuotaGiB  int    `json:"defaultQuotaGiB"` // what the provider was given: it is no value of the chart. 0 before it is registered
-	PortalURL string `json:"portalURL"`
-	PortalCA  string `json:"portalCA,omitempty"` // the sha256 of the portalCA, as in FunctionsStatus
-	Applied   bool   `json:"applied,omitempty"`
+	Mirrors   MirrorSpec `json:"mirrors,omitzero"`
+	Host      string     `json:"host"`
+	Address   string     `json:"address"`
+	SizeGiB   int        `json:"sizeGiB"`
+	Storage   string     `json:"storage"` // the Proxmox storage of the class, with its two limits
+	DiskMBps  int        `json:"diskMBps"`
+	DiskIOPS  int        `json:"diskIOPS"`
+	TLSMode   string     `json:"tlsMode"`
+	QuotaGiB  int        `json:"defaultQuotaGiB"` // what the provider was given: it is no value of the chart. 0 before it is registered
+	PortalURL string     `json:"portalURL"`
+	PortalCA  string     `json:"portalCA,omitempty"` // the sha256 of the portalCA, as in FunctionsStatus
+	Applied   bool       `json:"applied,omitempty"`
 	// Sandboxes: a run has opened the firewall of every sandbox machine for the registry. The opening stays from then on,
 	// with functions or without: taking it away would refuse sandboxes until every machine had changed again.
 	Sandboxes bool `json:"sandboxes,omitempty"`
@@ -116,6 +131,7 @@ func (st *RegistryStatus) registered() bool { return st != nil && st.QuotaGiB > 
 
 // RegistrySecrets are the registry's part of the installation's secrets, each sealed; no route returns one.
 type RegistrySecrets struct {
+	MirrorKey  string `json:"mirrorKey,omitempty"`
 	SigningKey string `json:"signingKey,omitempty"` // Ed25519, PKCS#8 PEM: signs the passes; the registry has the public key
 	PullKey    string `json:"pullKey,omitempty"`    // 32 random bytes, base64: derives the functions' pull passwords
 	// CloudflareToken is the registry's own token for the DNS-01 solver. "" = the one of the S3 gateway (Secrets.StoreACME).
@@ -133,6 +149,8 @@ func (sec *Secrets) registryToken() string {
 	}
 	return ""
 }
+
+func newMirrorKey() string { return rand.Text() + rand.Text() }
 
 // newRegistryKeys fills in the keys s does not hold.
 func newRegistryKeys(s *RegistrySecrets) (*RegistrySecrets, error) {
@@ -243,6 +261,9 @@ func (in *Installation) validateRegistry(bad func(string, ...any), stored *Spec,
 	case taken != "":
 		bad("spec.registry.address %s is already %s: the registry needs an address of its own in the load balancer range", addr, taken)
 	}
+	if r.Mirrors.Max < 0 || r.Mirrors.Max > 20 {
+		bad("spec.registry.mirrors.max must be from 1 to 20, or zero for the default of 5")
+	}
 	if r.SizeGiB < 1 || r.SizeGiB > 65536 {
 		bad("spec.registry.sizeGiB %d is not from 1 to 65536 GiB", r.SizeGiB)
 	} else if q := r.quotaGiB(); q < 1 || 2*q > r.SizeGiB {
@@ -290,6 +311,11 @@ func KeepRegistry(old, next *Spec) {
 // Check's spec row ask here, as for DatabaseProblems.
 func (in *Installation) RegistryProblems() []string {
 	bom, err := bomOf(in)
+	if err == nil && in.Spec.Registry.enabled() && in.Spec.Registry.Mirrors.Enabled {
+		if c := bom.Feature(FeatureRegistry); c != nil && !versionAtLeast(c.Chart.Version, "0.3.0") {
+			return []string{"spec.registry.mirrors needs registry chart 0.3.0 or newer. Upgrade the platform before enabling mirrors"}
+		}
+	}
 	if err != nil || !in.Spec.Registry.enabled() || bom.Feature(FeatureRegistry) != nil {
 		return nil
 	}
@@ -405,6 +431,7 @@ func registryProviderID(in *Installation) string {
 func (in *Installation) registryWanted() RegistryStatus {
 	r := in.Spec.Registry
 	out := RegistryStatus{Host: r.Host, Address: r.Address, SizeGiB: r.SizeGiB, Storage: in.Spec.Storage.Boot, DiskMBps: registryDiskMBps, DiskIOPS: registryDiskIOPS,
+		Mirrors: r.Mirrors,
 		TLSMode: r.tlsMode(), TLSIssuerRef: r.TLS.issuerRef(), QuotaGiB: r.quotaGiB(), PortalURL: r.portalURL(), PortalCA: portalCASum(r.PortalCA), Applied: true}
 	if st := in.Status.Registry; st != nil {
 		out.Storage, out.DiskMBps, out.DiskIOPS, out.Sandboxes = st.Storage, st.DiskMBps, st.DiskIOPS, st.Sandboxes
@@ -445,6 +472,14 @@ func (in *Installation) registryChanges(b *BOM) []PlanChange {
 	change("address", st.Address, want.Address)
 	change("portalURL", st.PortalURL, want.PortalURL)
 	change("portalCA", shortSum(st.PortalCA), shortSum(want.PortalCA))
+	if st.Mirrors != want.Mirrors {
+		a, _ := json.Marshal(st.Mirrors)
+		b, _ := json.Marshal(want.Mirrors)
+		change("mirror policy", string(a), string(b))
+		if want.Mirrors.Enabled {
+			impact = append(impact, "A separate registry worker needs outbound HTTPS to public registries.")
+		}
+	}
 	if len(to) > 0 {
 		impact = append(impact, "The registry's pod is replaced: pushes and pulls fail until it is back. Containers that run go on.")
 	}
@@ -495,25 +530,35 @@ func registryChartValues(r *RenderRegistry) map[string]any {
 	} else if r.TLSMode == StoreTLSIssuer {
 		tls["issuerRef"] = r.TLSIssuerRef.values()
 	}
-	return map[string]any{
+	values := map[string]any{
 		"enabled": true, "host": r.Host, "address": r.Address, "portalURL": r.PortalURL, "portalCA": r.PortalCA, "passPublicKey": r.PublicKey, "tls": tls,
 		"storage": map[string]any{"proxmoxStorage": r.Storage, "sizeGiB": r.SizeGiB, "diskMBps": r.DiskMBps, "diskIOPS": r.DiskIOPS},
 	}
+	if r.Mirrors.Enabled {
+		values["mirrors"] = true
+	}
+	return values
 }
 
 // RegistryProviderBody is the POST /admin/service body of the registry's provider. functions: every sandbox machine can
 // reach the registry, so functions may run its images.
 func RegistryProviderBody(in RenderInput, keys *RegistrySecrets, functions bool) map[string]any {
+	settings := map[string]any{"host": in.Registry.Host, "defaultQuotaGiB": in.Registry.QuotaGiB, "functions": functions}
+	secret := map[string]any{"signingKey": keys.SigningKey, "pullKey": keys.PullKey}
+	if m := in.Registry.Mirrors; m.Enabled {
+		settings["mirrors"] = map[string]any{"enabled": true, "docker.io": m.Docker, "ghcr.io": m.GitHub, "quay.io": m.Quay, "registry.k8s.io": m.Kubernetes, "anyPublic": m.AnyPublic, "anonymous": m.Anonymous, "max": m.Max}
+		secret["mirrorKey"] = keys.MirrorKey
+	}
 	return map[string]any{
 		"name": in.Name + " Registry", "type": "CLOUD", "status": "PUBLIC",
 		"config": map[string]any{
 			"provider": "registry", "region": in.Region, "regions": map[string]any{in.Region: map[string]any{"displayName": in.RegionName}},
 			"services":            map[string]any{"registry": map[string]any{in.Region: true}},
-			"registry":            map[string]any{"host": in.Registry.Host, "defaultQuotaGiB": in.Registry.QuotaGiB, "functions": functions},
+			"registry":            settings,
 			"attachToNewProjects": false,
 			ProviderMarker:        in.ID,
 		},
-		"secret": map[string]any{"signingKey": keys.SigningKey, "pullKey": keys.PullKey},
+		"secret": secret,
 	}
 }
 
@@ -665,6 +710,9 @@ func (p Preflight) registryChecks(ctx context.Context, in *Installation) []Check
 	}
 	built := st.registered()
 	out := []Check{{ID: "registry-copy", Status: CheckWarn, Message: "The images are on one disk of the platform's own storage. There is no copy outside the host: if that storage is lost, so are they."}}
+	if r.Mirrors.Enabled {
+		out = append(out, Check{ID: "registry-mirror-egress", Status: CheckWarn, Message: "Verify outbound HTTPS (443) from the registry mirror worker to each enabled upstream. The portal cannot test that path directly."})
+	}
 	if p.Workload != nil && st == nil {
 		c := Check{ID: "registry-namespace", Status: CheckOK, Message: "Namespace " + FeatureRegistry + " and StorageClass " + registryClass + " are free on the platform cluster."}
 		if why, err := registryInTheWay(ctx, p.Workload); err != nil {

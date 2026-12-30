@@ -87,6 +87,21 @@ class RegistryChart(unittest.TestCase):
                 port = to.pop("port")
                 self.assertEqual(portal, {**to, "toPorts": [{"ports": [{"port": port, "protocol": "TCP"}]}]})
 
+    def test_mirror_is_opt_in_and_isolated(self):
+        self.assertNotIn("registry-mirror", helm(EXAMPLE).stdout)
+        result = helm(values(mirrors=True, portalCA=CA))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        docs = {(d["kind"], d["metadata"]["name"]): d["spec"] for d in yaml.safe_load_all(result.stdout) if "spec" in d}
+        worker = docs["Deployment", "registry-mirror"]["template"]["spec"]
+        self.assertFalse(worker["automountServiceAccountToken"])
+        self.assertEqual([v["name"] for v in worker["volumes"]], ["config"])
+        self.assertEqual(worker["containers"][0]["args"], ["registry-mirror"])
+        self.assertNotIn("REGISTRY_MIRROR_KEY", str(docs["Deployment", "registry"]))
+        self.assertNotIn("0.0.0.0/0", str(docs["CiliumNetworkPolicy", "registry"]))
+        policy = docs["CiliumNetworkPolicy", "registry-mirror"]
+        self.assertEqual(policy["ingress"][0]["fromEndpoints"], [{"matchLabels": {"app": "proxcloud-registry"}}])
+        self.assertIn("169.254.0.0/16", policy["egress"][-1]["toCIDRSet"][0]["except"])
+
     def test_zot_takes_the_portals_passes_only(self):
         bearer = json.loads(self.docs["ConfigMap"]["data"]["zot.json"])["http"]["auth"]
         self.assertEqual(bearer, {"bearer": {"realm": "https://registry.example.invalid/token", "service": "registry.example.invalid",

@@ -96,6 +96,9 @@ spec:
             - {name: REGISTRY_PUBLIC_KEY_FILE, value: /etc/registry/pass.pub}
             - {name: REGISTRY_TLS_DIR, value: /etc/registry-tls}
             - {name: REGISTRY_UPLOADS_PER_PROJECT, value: {{ .Values.uploadsPerProject | int64 | quote }}}
+            {{- if .Values.mirrors }}
+            - {name: REGISTRY_MIRROR_URL, value: "http://registry-mirror:8080"}
+            {{- end }}
             {{- if .Values.portalCA }}
             - {name: SSL_CERT_FILE, value: /etc/registry/portal-ca.crt}
             {{- end }}
@@ -149,4 +152,8 @@ spec:
     - toFQDNs: [{matchName: {{ $portal._0 | quote }}}]
     {{- end }}
       toPorts: [{ports: [{port: {{ $portal._1 | default "443" | quote }}, protocol: TCP}]}]
+    {{- if .Values.mirrors }}
+    - toEndpoints: [{matchLabels: {app: proxcloud-registry-mirror}}]
+      toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+    {{- end }}
 {{- end }}
