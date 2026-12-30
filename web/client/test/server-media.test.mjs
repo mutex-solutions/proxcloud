@@ -10,12 +10,13 @@ const { module: media } = await runnerImport("./src/lib/server-media.ts", option
 const { module: { GuestInstallNetwork } } = await runnerImport("./src/pages/servers/GuestInstallNetwork.tsx", options)
 
 test("installation requires explicit service-matched capability and permits only ready ISO rows", () => {
-  const caps = { serviceId: "lon", canManage: true, installEnabled: true, importEnabled: false }
+  const caps = { serviceId: "lon", canManage: true, installEnabled: true, importEnabled: false, installHardware: [{ profile: "bios", compatible: false }] }
   assert.equal(media.canInstallFromMedia(undefined, "lon"), false)
   assert.equal(media.canInstallFromMedia({ ...caps, installEnabled: undefined }, "lon"), false)
   assert.equal(media.canInstallFromMedia({ ...caps, canManage: false }, "lon"), false)
   assert.equal(media.canInstallFromMedia(caps, "nyc"), false)
   assert.equal(media.canInstallFromMedia(caps, "lon"), true)
+  assert.equal(media.canInstallFromMedia({ ...caps, installHardware: undefined }, "lon"), false)
 
   const rows = [{ id: "installer", state: "ready", catalog: false }, { id: "drivers", state: "ready", catalog: true },
     { id: "removed", state: "deleting", catalog: false }, { id: "pending", state: "checking", catalog: false }]
@@ -24,6 +25,35 @@ test("installation requires explicit service-matched capability and permits only
   assert.equal(media.readyMediaSelection(rows, "installer", "installer"), false)
   assert.equal(media.readyMediaSelection(rows, "installer", "removed"), false)
   assert.equal(media.readyMediaSelection(rows, "pending", ""), false)
+})
+
+test("hardware choices require an exact live pair, not a union of device types across profiles", () => {
+  const bios = { profile: "bios", compatible: true }
+  const uefi = { profile: "uefi", compatible: false }
+  const caps = { serviceId: "s", canManage: true, installEnabled: true,
+    installHardware: [bios, uefi, null, { profile: "windows11", compatible: "false" }, { profile: "custom", compatible: true }, bios] }
+  const choices = media.mediaHardwareOptions(caps, "s")
+  assert.deepEqual(choices, [bios, uefi])
+  assert.deepEqual(media.mediaHardwareOptions(caps, "other"), [])
+  assert.equal(media.chosenMediaHardware(choices, uefi), true)
+  assert.equal(media.chosenMediaHardware(choices, { ...uefi, compatible: true }), false)
+  assert.equal(media.chosenMediaHardware(choices, { profile: "windows11", compatible: true }), false)
+  assert.equal(media.chosenMediaHardware(media.mediaHardwareOptions({ ...caps, installHardware: [bios] }, "s"), uefi), false)
+})
+
+test("Windows SCSI explicitly overrides the SATA default and keeps drivers separate from the root quota", () => {
+  const input = { name: "installer", profile: "windows11", compatible: false, sizeGiB: 64, mediaId: "installer", driversMediaId: "drivers", type: "fast" }
+  const { data } = media.mediaServerRequest(input)
+  assert.deepEqual(data.hardware, { profile: "windows11", compatible: false })
+  assert.equal(data.source.driversMediaId, "drivers")
+  assert.equal(data.rootVolume.sizeGiB, 64)
+  assert.equal(media.mediaDriversRequired(input), true)
+  assert.equal(media.mediaDriversRequired({ ...input, compatible: true }), false)
+  assert.equal(media.mediaRootMinimum(32, "windows11"), 64)
+  assert.equal(media.mediaRootMinimum(96, "windows11"), 96)
+  assert.equal(media.mediaStateGiB("windows11"), 2)
+  assert.equal(media.mediaStateGiB("uefi"), 1)
+  assert.equal(media.mediaStateGiB("bios"), 0)
 })
 
 test("ISO install builds a blank-disk request without image or cloud-init credentials", () => {

@@ -1,7 +1,32 @@
-import type { CustomerMedia, MediaCapabilities } from "./customer-media"
+import type { CustomerMedia, MediaCapabilities, MediaHardware } from "./customer-media"
+
+export const mediaProfileLabels = { bios: "BIOS", uefi: "UEFI", windows11: "Windows 11 (UEFI and TPM 2.0)" } as const
+
+export const mediaStateGiB = (profile?: MediaHardware["profile"]) => profile === "windows11" ? 2 : profile === "uefi" ? 1 : 0
+export const mediaDriversRequired = (hw: MediaHardware) => hw.profile === "windows11" && !hw.compatible
+export const mediaHardwareKey = (hw: MediaHardware) => `${hw.profile}:${hw.compatible ? "sata" : "scsi"}`
+
+// The provider advertises pairs, not independent firmware and device lists.
+// Never combine cells qualified on different hosts, or assume a default for
+// an absent, stale, malformed or cross-provider capability response.
+export function mediaHardwareOptions(caps: MediaCapabilities | undefined, serviceId: string): MediaHardware[] {
+  if (!serviceId || caps?.serviceId !== serviceId || caps.installEnabled !== true || caps.canManage !== true || !Array.isArray(caps.installHardware)) return []
+  const seen = new Set<string>()
+  return caps.installHardware.filter((hw) => {
+    if (typeof hw?.profile !== "string" || !Object.hasOwn(mediaProfileLabels, hw.profile) || typeof hw.compatible !== "boolean") return false
+    const key = mediaHardwareKey(hw)
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+export function chosenMediaHardware(options: MediaHardware[], choice: MediaHardware) {
+  return options.some((hw) => hw.profile === choice.profile && hw.compatible === choice.compatible)
+}
 
 export function canInstallFromMedia(caps: MediaCapabilities | undefined, serviceId: string) {
-  return !!serviceId && caps?.serviceId === serviceId && caps.installEnabled === true && caps.canManage === true
+  return mediaHardwareOptions(caps, serviceId).length > 0
 }
 
 export function readyInstallMedia(rows: CustomerMedia[] | undefined) {
@@ -13,19 +38,19 @@ export function readyMediaSelection(rows: CustomerMedia[] | undefined, mediaId: 
   return ready.some((r) => r.id === mediaId) && (!driversMediaId || (driversMediaId !== mediaId && ready.some((r) => r.id === driversMediaId)))
 }
 
-export function mediaRootMinimum(flavorDisk: number | undefined) {
-  return Math.max(1, Number.isFinite(flavorDisk) ? Math.ceil(flavorDisk ?? 0) : 0)
+export function mediaRootMinimum(flavorDisk: number | undefined, profile?: MediaHardware["profile"]) {
+  return Math.max(profile === "windows11" ? 64 : 1, Number.isFinite(flavorDisk) ? Math.ceil(flavorDisk ?? 0) : 0)
 }
 
 export function mediaServerRequest(input: {
   name: string; flavorId?: string; sizeGiB: number; type: string; networkId?: string; subnet?: string;
-  mediaId: string; driversMediaId?: string; compatible: boolean;
+  mediaId: string; driversMediaId?: string; compatible: boolean; profile?: MediaHardware["profile"];
 }) {
   return { type: "SERVER", data: {
     name: input.name.trim(),
     flavorId: input.flavorId,
     source: { type: "media", mediaId: input.mediaId, ...(input.driversMediaId && { driversMediaId: input.driversMediaId }) },
-    hardware: { profile: "bios", ...(input.compatible && { compatible: true }) },
+    hardware: { profile: input.profile ?? "bios", ...((input.compatible || input.profile === "windows11") && { compatible: input.compatible }) },
     rootVolume: { sizeGiB: input.sizeGiB, type: input.type },
     networkInterfaces: input.networkId ? [{ uuid: input.networkId, ...(input.subnet && { subnet: input.subnet }) }] : [],
   } }
@@ -34,7 +59,7 @@ export function mediaServerRequest(input: {
 type MediaCapability = { available?: boolean; reason?: string }
 type MediaAction = "ejectMedia" | "resetPassword" | "rebuild" | "protect" | "migrate" | "createImage"
 export type ServerMediaView = {
-  source?: { type?: string; attached?: boolean }
+  source?: { type?: string; attached?: boolean; profile?: MediaHardware["profile"]; compatible?: boolean }
   addressMode?: string
   capabilities?: Partial<Record<MediaAction, MediaCapability>>
 }

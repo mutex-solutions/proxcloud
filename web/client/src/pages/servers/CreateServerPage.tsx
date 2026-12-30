@@ -24,8 +24,8 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { StatusBadge } from "@/components/status-badge"
 import { Textarea } from "@/components/ui/textarea"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
-import { useCustomerMedia, useMediaCapabilities } from "@/lib/customer-media"
-import { canInstallFromMedia, mediaRootMinimum, mediaServerRequest, readyInstallMedia, readyMediaSelection } from "@/lib/server-media"
+import { useCustomerMedia, useMediaCapabilities, type MediaHardware } from "@/lib/customer-media"
+import { chosenMediaHardware, mediaDriversRequired, mediaHardwareKey, mediaHardwareOptions, mediaProfileLabels, mediaRootMinimum, mediaServerRequest, mediaStateGiB, readyInstallMedia, readyMediaSelection } from "@/lib/server-media"
 import {
   sameService, useCloudList, useCanCreate, useLocationForm, useFlavorCategories, useImageGroups, useLocations, useProject, useProjectGpuCapacity, useProjectId,
   useProjectQuota, usePublicNetworks, useUIMenu,
@@ -216,17 +216,21 @@ export default function CreateServerPage() {
   const features = new Set(scope ? (init.data?.features?.[scope.serviceId] ?? []) : [])
   const [fileLocation, setFileLocation] = useState<string>()
   const fromFiles = features.has("serverImport") && !!selectedLoc && fileLocation === locOf(selectedLoc)
-  const [isoDraft, setIsoDraft] = useState<{ pid: string; location: string; mediaId: string; driversMediaId: string; compatible: boolean }>()
+  const [isoDraft, setIsoDraft] = useState<MediaHardware & { pid: string; location: string; mediaId: string; driversMediaId: string }>()
   const chosenISO = selectedLoc && isoDraft?.pid === pid && isoDraft.location === locOf(selectedLoc) ? isoDraft : undefined
   const fromISO = !!chosenISO
   const mediaServiceId = scope?.serviceId ?? ""
   const mediaCaps = useMediaCapabilities(pid, mediaServiceId, selectedLoc?.provider === "proxmox")
-  const isoAvailable = selectedLoc?.provider === "proxmox" && mediaCaps.isSuccess && canInstallFromMedia(mediaCaps.data, mediaServiceId)
+  const hardwareOptions = selectedLoc?.provider === "proxmox" && mediaCaps.isSuccess ? mediaHardwareOptions(mediaCaps.data, mediaServiceId) : []
+  const isoAvailable = hardwareOptions.length > 0
   const isoLibrary = useCustomerMedia(pid, mediaServiceId, fromISO && isoAvailable)
   const isoRows = isoAvailable && isoLibrary.isSuccess ? isoLibrary.data : undefined
   const readyISOs = readyInstallMedia(isoRows)
   const installISO = readyISOs.find((r) => r.id === chosenISO?.mediaId)
-  const isoReady = !!chosenISO && readyMediaSelection(isoRows, chosenISO.mediaId, chosenISO.driversMediaId)
+  const hardwareReady = !!chosenISO && chosenMediaHardware(hardwareOptions, chosenISO)
+  const needsDrivers = !!chosenISO && mediaDriversRequired(chosenISO)
+  const firmwareGiB = mediaStateGiB(chosenISO?.profile)
+  const isoReady = !!chosenISO && hardwareReady && (!needsDrivers || !!chosenISO.driversMediaId) && readyMediaSelection(isoRows, chosenISO.mediaId, chosenISO.driversMediaId)
   const [disks, setDisks] = useState([newDisk(0)])
   const [firmware, setFirmware] = useState("bios")
   const [start, setStart] = useState(true)
@@ -350,7 +354,7 @@ export default function CreateServerPage() {
   const selectedImage = fromFiles || fromISO ? undefined : imageFor(selectedFlavor)
   const imageId = selectedImage && String(selectedImage.id)
   const bootSourceReady = fromISO ? isoReady : !!selectedImage
-  const rootSizeGiB = typedRootSizeGiB ?? rootDefaultDisk(selectedFlavor, selectedImage)
+  const rootSizeGiB = typedRootSizeGiB ?? (chosenISO ? mediaRootMinimum(selectedFlavor?.data?.disk, chosenISO.profile) : rootDefaultDisk(selectedFlavor, selectedImage))
   const offersDriver = wantsDriver(selectedFlavor) && driverImages.length > 0
   const shownImageSections = offersDriver
     ? [
@@ -361,7 +365,8 @@ export default function CreateServerPage() {
   // An operator's own image can have a driver too, and its name is all there is to tell.
   const lacksDriver = offersDriver && !!selectedImage && (images.data ?? []).includes(selectedImage) &&
     !/nvidia|cuda|gpu/i.test(`${selectedImage.id} ${selectedImage.name}`)
-  const minimumRootSizeGiB = fromISO ? mediaRootMinimum(selectedFlavor?.data?.disk) : imageMinimumDisk(selectedImage)
+  const minimumRootSizeGiB = fromISO ? mediaRootMinimum(selectedFlavor?.data?.disk, chosenISO?.profile) : imageMinimumDisk(selectedImage)
+  const windowsFlavorOK = chosenISO?.profile !== "windows11" || ((selectedFlavor?.data?.vcpus ?? 0) >= 2 && (selectedFlavor?.data?.ram ?? 0) >= 4096)
   // A profile that refuses boot disks (HDD capacity storage) is not offered for the boot volume.
   const availableVolumeTypes = useMemo(
     () => (volumeTypes.data ?? []).filter((type) => type.extra_specs?.bootDisk !== false),
@@ -391,7 +396,7 @@ export default function CreateServerPage() {
   const flavorGateViolations = [...computeQuotaViolations, ...capacityViolations]
   const volumeRequests = selectedFlavor && bootSourceReady
     ? [
-        { sizeGiB: rootSizeGiB, type: selectedRootVolumeType, label: "Root volume" },
+        { sizeGiB: rootSizeGiB + firmwareGiB, type: selectedRootVolumeType, label: firmwareGiB ? "Boot volume and firmware state" : "Root volume" },
         ...resolvedDataVolumes.map((volume, index) => ({
           sizeGiB: volume.sizeGiB,
           type: volume.type,
@@ -437,7 +442,7 @@ export default function CreateServerPage() {
   const requestBody = (adminPass: string, preview = false) => {
     if (chosenISO) return mediaServerRequest({
       name, flavorId, sizeGiB: rootSizeGiB, type: selectedRootVolumeType, networkId: netIds[0], subnet,
-      mediaId: chosenISO.mediaId, driversMediaId: chosenISO.driversMediaId, compatible: chosenISO.compatible,
+      mediaId: chosenISO.mediaId, driversMediaId: chosenISO.driversMediaId, profile: chosenISO.profile, compatible: chosenISO.compatible,
     })
     if (fromFiles) return {
       type: "SERVER",
@@ -575,7 +580,8 @@ export default function CreateServerPage() {
     mutationFn: async (_refusable: string) => {
       if (chosenISO) {
         const [live, list] = await Promise.all([mediaCaps.refetch(), isoLibrary.refetch()])
-        if (!live.isSuccess || !canInstallFromMedia(live.data, mediaServiceId)) throw new Error("ISO installation is not available on this provider.")
+        if (!live.isSuccess || !chosenMediaHardware(mediaHardwareOptions(live.data, mediaServiceId), chosenISO)) throw new Error("This ISO hardware profile is no longer available on this provider.")
+        if (!windowsFlavorOK || !rootSizeValid || (needsDrivers && !chosenISO.driversMediaId)) throw new Error("Check the hardware and drivers required for this installation.")
         if (!list.isSuccess || !readyMediaSelection(list.data, chosenISO.mediaId, chosenISO.driversMediaId)) {
           throw new Error("The selected ISOs are no longer ready on this provider.")
         }
@@ -640,7 +646,7 @@ export default function CreateServerPage() {
   }
 
   const ready =
-    !!scope && (fromFiles ? filesReady : bootSourceReady) && !!selectedFlavor && availableVolumeTypes.length > 0 &&
+    !!scope && (fromFiles ? filesReady : bootSourceReady) && !!selectedFlavor && windowsFlavorOK && availableVolumeTypes.length > 0 &&
     !!selectedRootVolumeType && (fromFiles || (rootSizeValid && dataVolumesValid)) &&
     netIds.length > 0 && (!fromISO || networkRows.some((n) => n.externalId === netIds[0])) && isValidServerName(name.trim())
 
@@ -649,6 +655,9 @@ export default function CreateServerPage() {
   const missing = [
     fromFiles ? !filesReady && "valid disk files" : fromISO ? !isoReady && "ready installation media" : !imageId && "an image",
     !selectedFlavor && "a flavor",
+    !!selectedFlavor && !windowsFlavorOK && "a flavor with at least 2 vCPUs and 4 GiB RAM",
+    fromISO && !hardwareReady && "an available hardware profile",
+    needsDrivers && !chosenISO?.driversMediaId && "a separate drivers ISO",
     availableVolumeTypes.length === 0 && "an enabled storage type",
     !selectedRootVolumeType && "a boot storage type",
     !fromFiles && !rootSizeValid && `a root volume of at least ${minimumRootSizeGiB} GiB`,
@@ -754,7 +763,9 @@ export default function CreateServerPage() {
                     disabled={create.isPending || !isoAvailable} onClick={() => {
                       if (!selectedLocKey || fromISO) return
                       setFileLocation(undefined)
-                      setIsoDraft({ pid, location: selectedLocKey, mediaId: "", driversMediaId: "", compatible: false })
+                      const first = hardwareOptions[0]
+                      if (!first) return
+                      setIsoDraft({ pid, location: selectedLocKey, mediaId: "", driversMediaId: "", profile: first.profile, compatible: first.compatible })
                       if (selectedGpu) setFlavorId(undefined)
                       if (!networkRows.some((n) => netIds.includes(n.externalId ?? "") && isPrivateNetwork(n))) { setNetIds([]); setSubnet("") }
                     }}>From an ISO</Button>}
@@ -775,7 +786,22 @@ export default function CreateServerPage() {
                           <SelectContent>{readyISOs.map((r) => <SelectItem key={r.id} value={r.id}>{r.name}{r.catalog ? " (catalog)" : ""}</SelectItem>)}</SelectContent>
                         </Select>
                       </div>
-                      <div className="grid gap-2"><Label htmlFor="driver-iso">Drivers ISO (optional)</Label>
+                      <div className="grid gap-2"><Label htmlFor="iso-hardware">Hardware profile</Label>
+                        <Select value={hardwareReady ? mediaHardwareKey(chosenISO) : ""} disabled={create.isPending}
+                          onValueChange={(key) => {
+                            const choice = hardwareOptions.find((hw) => mediaHardwareKey(hw) === key)
+                            if (choice) setIsoDraft({ ...chosenISO, profile: choice.profile, compatible: choice.compatible })
+                          }}>
+                          <SelectTrigger id="iso-hardware"><SelectValue placeholder="Choose an available hardware profile" /></SelectTrigger>
+                          <SelectContent>{hardwareOptions.map((hw) => <SelectItem key={mediaHardwareKey(hw)} value={mediaHardwareKey(hw)}>
+                            {mediaProfileLabels[hw.profile]} · {hw.compatible ? "SATA and e1000" : "VirtIO SCSI and network"}
+                          </SelectItem>)}</SelectContent>
+                        </Select>
+                        {!hardwareReady && <p role="alert" className="text-sm">This hardware profile is no longer available. Choose another.</p>}
+                        {chosenISO.profile === "windows11" && <p className="text-sm text-muted-foreground">Bring your own licence. Choose at least 2 vCPUs, 4 GiB RAM and a 64 GiB boot disk.</p>}
+                        {firmwareGiB > 0 && <p className="text-sm text-muted-foreground">Firmware state uses {firmwareGiB} GiB of disk quota in addition to the boot disk. Migration, protection and image capture are unavailable for this profile.</p>}
+                      </div>
+                      <div className="grid gap-2"><Label htmlFor="driver-iso">Drivers ISO ({needsDrivers ? "required" : "optional"})</Label>
                           <Select value={readyISOs.some((r) => r.id === chosenISO.driversMediaId) ? chosenISO.driversMediaId : chosenISO.driversMediaId ? "" : ":none"} disabled={create.isPending || !installISO}
                           onValueChange={(id) => setIsoDraft({ ...chosenISO, driversMediaId: id === ":none" ? "" : id })}>
                           <SelectTrigger id="driver-iso"><SelectValue placeholder="The selected drivers ISO is no longer ready" /></SelectTrigger>
@@ -783,9 +809,7 @@ export default function CreateServerPage() {
                             <SelectItem key={r.id} value={r.id}>{r.name}{r.catalog ? " (catalog)" : ""}</SelectItem>)}</SelectContent>
                         </Select>
                       </div>
-                      <p className="text-sm">Firmware: BIOS</p>
-                      <label className="flex items-center gap-2 text-sm"><Checkbox checked={chosenISO.compatible} disabled={create.isPending}
-                        onCheckedChange={(v) => setIsoDraft({ ...chosenISO, compatible: v === true })} /> Use compatible SATA disk and e1000 network devices</label>
+                      {needsDrivers && <p className="text-sm text-muted-foreground">Select a separate VirtIO drivers ISO. In Windows Setup, load the storage driver from the second CD.</p>}
                     </>}
                 </div>
               ) : fromFiles ? (
