@@ -23,6 +23,7 @@ func (s *Service) functionPod(ctx context.Context, j FunctionBuildJob) (map[stri
 }
 func (s *Service) ObserveFunctionBuild(ctx context.Context, j FunctionBuildJob) (FunctionBuildObservation, error) {
 	o := FunctionBuildObservation{AttemptID: j.AttemptID, Destination: j.Destination}
+	readAt := s.now().UTC()
 	p, err := s.functionPod(ctx, j)
 	if err != nil {
 		return o, err
@@ -33,10 +34,19 @@ func (s *Service) ObserveFunctionBuild(ctx context.Context, j FunctionBuildJob) 
 	}
 	o.PodUID = digStr(p, "metadata", "uid")
 	var end time.Time
+	var running bool
 	for _, key := range []string{"initContainerStatuses", "containerStatuses"} {
 		for _, stage := range containerStatuses(p, key) {
+			switch str(stage["name"]) {
+			case "fetch", "kaniko", "prepare-output", "push":
+			default:
+				continue
+			}
 			for _, state := range []string{"running", "terminated"} {
 				start, _ := time.Parse(time.RFC3339Nano, digStr(stage, "state", state, "startedAt"))
+				if state == "running" && !start.IsZero() && !start.After(readAt) {
+					running = true
+				}
 				if !start.IsZero() && (o.RunningSince.IsZero() || start.Before(o.RunningSince)) {
 					o.RunningSince = start
 				}
@@ -49,9 +59,18 @@ func (s *Service) ObserveFunctionBuild(ctx context.Context, j FunctionBuildJob) 
 	}
 	phase := digStr(p, "status", "phase")
 	if phase != "Failed" && phase != "Succeeded" {
+		// Kubernetes reports Pending while an init container runs. A pending
+		// image pull after it, on the other hand, proves only its finish.
+		if phase == "Running" || phase == "Pending" {
+			o.VerifiedThrough = end
+			if running {
+				o.VerifiedThrough = readAt
+			}
+		}
 		return o, nil
 	}
 	o.EndedAt = end
+	o.VerifiedThrough = end
 	if end.IsZero() {
 		if !o.RunningSince.IsZero() {
 			return o, errors.New("terminal function build has no final interval")

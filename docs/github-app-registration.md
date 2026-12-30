@@ -127,6 +127,22 @@ Switching builds off for the site stops active attempts and blocks rollout
 claims. A failed check of that setting defers new work without treating a
 temporary read error as a request to stop an existing attempt.
 
+### What a build costs
+
+The site’s **sandbox minute** rates apply to each attempt separately. At the
+seed rates, one minute costs 1 × USD 0.00142 for CPU plus 2 × USD 0.00018
+for memory, or **USD 0.00178**. There is no free-minute allowance. The
+operator can set the rate to zero. The 10 GiB scratch disk is a limit, not
+an extra charge. Pushed images use the project's existing registry quota.
+
+The worker starts the clock at the first observed container start, not while
+the pod waits for a machine. It rounds the attempt's duration up to whole
+minutes, at most 30. A failed or superseded attempt that ran for 10 seconds
+costs one minute. A retry that runs for 61 seconds costs two more. A pod
+that disappears is charged only through the last verified running time.
+An attempt with no evidence of a start costs nothing. A later read of the
+same attempt adds only newly confirmed minutes, never another startup fee.
+
 The executor receives a short-lived GitHub archive URL for the frozen commit
 and a separate push login for one attempt tag. Neither belongs in build logs.
 The project manager should also avoid printing sensitive data during builds:
