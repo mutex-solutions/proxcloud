@@ -302,7 +302,8 @@ func (j *VaultJobs) withVaultSiteOperation(ctx context.Context, id, location, re
 		// A session loss during the project operation suppresses the result.
 		// The project lock alone cannot prove the region did not enter restore.
 		final, err := j.Store.vaultJob(locked, id)
-		if err != nil || !final.sameReadyEvidence(r, in, location, region, time.Now().UTC()) {
+		if err != nil || !final.sameReadyEvidence(r, in, location, region, time.Now().UTC()) ||
+			j.continuity.Check(locked, id, final.ClusterID, final.SealID, final.Head) != nil {
 			return ErrVaultAccessClosed
 		}
 		return nil

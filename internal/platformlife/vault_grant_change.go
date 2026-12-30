@@ -14,7 +14,7 @@ import (
 // Never expose a result or credential unless the entire method succeeds.
 func (j *VaultJobs) WithVaultGrantChange(ctx context.Context, id, service, location, region string, e VaultFenceEntry,
 	prepare, use func(context.Context, *Installation, bool) error) error {
-	if j == nil || !j.Enabled || j.continuity == nil || prepare == nil || use == nil || !e.valid() ||
+	if j == nil || !j.Enabled || j.continuity == nil || prepare == nil || use == nil || !e.valid() || len(e.SubjectID) != 24 ||
 		e.Action != "create_login" && e.Action != "revoke_login" || service == "" || service == location {
 		return ErrVaultAccessClosed
 	}

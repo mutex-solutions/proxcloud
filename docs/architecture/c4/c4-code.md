@@ -198,16 +198,21 @@ do not establish space. These are conservative observations, not reservations.
 `WithVaultAccess` and `WithVaultRegistrationEvidence` require current custody,
 protected receipt and journal, pinned live cluster and audit, and re-read the
 regional lock session before returning. Registration also requires live
-headroom. The implemented optional online continuation contract uses an
-independent exact head check and compare-and-swap before policy mutation; no
-supplier is deployed. The regional disaster procedure instead calls for
+headroom. [`vault_continuity.go`](../../../internal/platformlife/vault_continuity.go)
+supplies an opt-in exact head check and compare-and-swap on a separate local
+rollback domain. It does not accept a missing scope as genesis and does not
+provide HA. See the [operator procedure](../../vault-continuity.md). The regional disaster procedure instead calls for
 isolation and separately verified surviving history, replay or owner review.
 No implemented path reopens a restored site; these builds keep access closed.
 
-The journal intent remains closed until its exact append and idempotent
-mutation finish and the head is durably committed. A later recovery head
-must extend the protected portal prefix. Restore persists a posting fence
-before the one normal isolated restore. An interruption, unknown history or
+`WithVaultGrantChange` first validates current evidence and performs inert
+preparation, then durably stages the intent, verifies the bucket append and
+advances the independent head before the portal can change authorization.
+The journal intent remains closed until the idempotent mutation finishes and
+the portal head is durably committed. The case must be independently fenced
+before normal isolated restore, whose posting state is written before its
+single POST. A later recovery head must match the independent witness and
+extend the protected portal prefix. An interruption, unknown history or
 even a successful restore leaves a terminal closed state, never automatic
 retry, grant activation or cutover. No export or restore route is exposed.
 

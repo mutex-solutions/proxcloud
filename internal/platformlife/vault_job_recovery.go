@@ -82,7 +82,7 @@ func (j *VaultJobs) AppendFence(ctx context.Context, id string, b *VaultBackup, 
 func (j *VaultJobs) finishFence(ctx context.Context, r *vaultJobRecord, b *VaultBackup, e VaultFenceEntry, apply func() error) error {
 	return r.finishFence(ctx, e, func() (VaultJournalHead, error) {
 		head, err := b.AppendFence(ctx, r.ClusterID, r.Head, e)
-		if err != nil || b.WalkFence(ctx, r.ClusterID, head, ignoreVaultFence) != nil {
+		if err != nil || b.walkFence(ctx, r.ClusterID, head, r.Head, ignoreVaultFence) != nil {
 			return VaultJournalHead{}, ErrVaultJournal
 		}
 		// Stage and verify the bucket record, then advance independent
@@ -159,15 +159,52 @@ func (j *VaultJobs) Export(ctx context.Context, id string, b *VaultBackup, dst i
 // ahead of the portal needs a separate, trusted head (e.g. independently
 // preserved evidence), not a head discovered by listing the mutable bucket.
 type VaultRecoveryEvidence struct {
+	CaseID                            string
 	PortalUntouched, JournalUntouched bool
 	JournalHead                       VaultJournalHead
 }
 
 const (
+	vaultRecoveryFenced    = "recovery_fenced"
 	vaultRecoveryPosting   = "restore_posting"
 	vaultRecoveryStopped   = "restore_stopped"
 	vaultRecoveryUncertain = "restore_uncertain"
 )
+
+type vaultRecoveryAnchor interface {
+	RecoveryHead(ctx context.Context, id, cluster, seal, caseID string) (VaultJournalHead, error)
+}
+
+// BeginVaultRecovery records an already independently fenced case in the
+// portal. An operator must isolate ingress and stop jobs before restoring
+// anything; this operation is not an assertion that any copy was untouched.
+// The independent fence remains if subsequent portal writes are rolled back.
+func (j *VaultJobs) BeginVaultRecovery(ctx context.Context, id, caseID string) error {
+	if j == nil || !vaultClusterID.MatchString(caseID) {
+		return ErrVaultRestore
+	}
+	anchor, ok := j.continuity.(vaultRecoveryAnchor)
+	if !ok {
+		return ErrVaultAccessClosed
+	}
+	return j.Store.withVaultJob(ctx, id, func(ctx context.Context, in *Installation, r *vaultJobRecord) error {
+		if !r.matchesSite(in) || r.busy(time.Now()) {
+			return ErrVaultAccessClosed
+		}
+		head, err := anchor.RecoveryHead(ctx, id, r.ClusterID, r.SealID, caseID)
+		if err != nil || !head.valid() {
+			return ErrVaultAccessClosed
+		}
+		if r.Recovery.Phase != "" {
+			if r.Recovery.Phase == vaultRecoveryFenced && r.Recovery.CaseID == caseID && r.Recovery.IndependentlyFenced == head {
+				return nil
+			}
+			return ErrVaultAccessClosed
+		}
+		r.Recovery = vaultRecovery{Phase: vaultRecoveryFenced, CaseID: caseID, IndependentlyFenced: head, StartedAt: time.Now().UTC()}
+		return j.Store.saveVaultJob(ctx, r)
+	})
+}
 
 // Restore attempts normal restore only; never force or retry. All outcomes
 // after the durable posting checkpoint are closed, including a successful
@@ -179,12 +216,18 @@ func (j *VaultJobs) Restore(ctx context.Context, id string, b *VaultBackup, p Va
 	}
 	var action VaultRecoveryAction
 	err := j.Store.withVaultJob(ctx, id, func(ctx context.Context, in *Installation, r *vaultJobRecord) error {
-		if !r.matchesSite(in) || !r.Site.Custody.matches(id, r.SealID, time.Now().UTC()) || r.Site.Challenge != nil ||
+		anchor, anchored := j.continuity.(vaultRecoveryAnchor)
+		if !anchored || !r.matchesSite(in) || r.Recovery.CaseID != evidence.CaseID || r.Recovery.Phase != vaultRecoveryFenced ||
+			!r.Site.Custody.matches(id, r.SealID, time.Now().UTC()) || r.Site.Challenge != nil ||
 			p.OldVolumeUID != in.Status.Vault.Workload.VolumeUID || !r.verifiedSnapshot() || !b.boundTo(id, r.SealID) || !p.matches(r.LastGood) || target == nil || restoreToken == "" {
 			return ErrVaultRestore
 		}
 		if r.busy(time.Now()) {
 			return ErrVaultBusy
+		}
+		independentHead, err := anchor.RecoveryHead(ctx, id, r.ClusterID, r.SealID, evidence.CaseID)
+		if err != nil || !independentHead.valid() || independentHead != r.Recovery.IndependentlyFenced {
+			return ErrVaultAccessClosed
 		}
 		var workErr error
 		workCtx, cancel := context.WithTimeout(ctx, 65*time.Minute)
@@ -192,26 +235,35 @@ func (j *VaultJobs) Restore(ctx context.Context, id string, b *VaultBackup, p Va
 		action, workErr = r.restore(workCtx, time.Now().UTC(), p.TargetVolumeUID, j.Store.saveVaultJob, func() error {
 			return b.RestoreIsolated(workCtx, r.LastGood, p, target, restoreToken)
 		}, func() VaultRecoveryAction {
-			best := evidence.JournalHead
-			state := VaultFenceState{
-				PortalUntouched: evidence.PortalUntouched, JournalUntouched: evidence.JournalUntouched,
-				PortalSequence: r.Head.Sequence, JournalSequence: best.Sequence,
-			}
-			state.JournalVerified = r.Pending == nil && r.Head.valid() && best.valid() &&
-				best.Sequence >= r.Head.Sequence && b.walkFence(workCtx, r.ClusterID, best, r.Head, ignoreVaultFence) == nil
-			return state.Next()
+			return r.recoveryAction(evidence, independentHead, func(best, previous VaultJournalHead) bool {
+				return b.walkFence(workCtx, r.ClusterID, best, previous, ignoreVaultFence) == nil
+			})
 		})
 		return workErr
 	})
 	return action, err
 }
 
+func (r *vaultJobRecord) recoveryAction(evidence VaultRecoveryEvidence, independentHead VaultJournalHead, walk func(best, previous VaultJournalHead) bool) VaultRecoveryAction {
+	best := evidence.JournalHead
+	state := VaultFenceState{
+		PortalUntouched: evidence.PortalUntouched, JournalUntouched: evidence.JournalUntouched,
+		PortalSequence: r.Head.Sequence, JournalSequence: best.Sequence,
+	}
+	state.JournalVerified = r.Pending == nil && r.Head.valid() && best.valid() && best == independentHead &&
+		best.Sequence >= r.Head.Sequence && walk(best, r.Head)
+	return state.Next()
+}
+
 func (r *vaultJobRecord) restore(ctx context.Context, now time.Time, volume string, save func(context.Context, *vaultJobRecord) error,
 	post func() error, next func() VaultRecoveryAction) (VaultRecoveryAction, error) {
-	if r.Recovery.Phase != "" {
+	if r.Recovery.Phase != "" && r.Recovery.Phase != vaultRecoveryFenced {
 		return "", ErrVaultAccessClosed
 	}
-	r.Recovery = vaultRecovery{Phase: vaultRecoveryPosting, TargetVolumeUID: volume, SnapshotVersion: r.LastGood.Version, StartedAt: now}
+	r.Recovery.Phase, r.Recovery.TargetVolumeUID, r.Recovery.SnapshotVersion = vaultRecoveryPosting, volume, r.LastGood.Version
+	if r.Recovery.StartedAt.IsZero() {
+		r.Recovery.StartedAt = now
+	}
 	if err := save(ctx, r); err != nil {
 		return "", err
 	}

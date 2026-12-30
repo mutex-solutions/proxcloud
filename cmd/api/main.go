@@ -1370,9 +1370,18 @@ func run() error {
 			return fmt.Errorf("platform store: %w", err)
 		}
 		adminH.SetPlatform(platformStore)
-		// No independent recovery continuity check is wired. Health and
-		// owned-disk observations alone open no access.
-		vaultJobs = platformlife.NewVaultJobs(platformStore, !cfg.Jobs.MaintenanceOff, log, nil)
+		// An absent or unverifiable independent mount keeps Vault closed;
+		// it does not prevent the portal from serving unrelated products.
+		var continuity platformlife.VaultContinuity
+		if dir, domain := os.Getenv("PROXCLOUD_VAULT_CONTINUITY_DIR"), os.Getenv("PROXCLOUD_VAULT_CONTINUITY_DOMAIN"); dir != "" || domain != "" {
+			if anchor, err := platformlife.OpenServingFileVaultContinuity(dir, domain); err == nil {
+				continuity = anchor
+				defer anchor.Close()
+			} else {
+				log.Error("Vault continuity storage unavailable; Vault remains closed")
+			}
+		}
+		vaultJobs = platformlife.NewVaultJobs(platformStore, !cfg.Jobs.MaintenanceOff, log, continuity)
 		adminH.SetVaultRegistration(vaultJobs)
 		// Project operations enter the same installation fence as recovery.
 		projectH.SetVaultRuntime(vaultJobs)

@@ -50,6 +50,8 @@ type vaultRecovery struct {
 	Phase, TargetVolumeUID string
 	SnapshotVersion        string
 	StartedAt              time.Time
+	CaseID                 string           `json:",omitempty"`
+	IndependentlyFenced    VaultJournalHead `json:",omitzero"`
 }
 
 func (r *vaultJobRecord) matches(in *Installation) bool {

@@ -1,0 +1,315 @@
+package platformlife
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"syscall"
+
+	"golang.org/x/sys/unix"
+)
+
+var ErrVaultContinuity = errors.New("vault: independent continuity evidence unavailable or inconsistent")
+
+const vaultContinuityMarker = "proxcloud-vault-continuity-v1"
+
+// FileVaultContinuity holds an independently provisioned rollback domain.
+// The operator is responsible for real separation, POSIX lock/fsync semantics,
+// and consistent attachment to every serving process. Neither an ordinary
+// directory nor a marker proves separation from a broader site rollback.
+type FileVaultContinuity struct {
+	root   *os.Root
+	domain string
+	path   string
+	lease  *os.File
+}
+
+// OpenFileVaultContinuity does not create a directory, trust anchor or default
+// domain. The file must have been provisioned independently with the pinned
+// random ID. Missing or changed storage keeps the product closed.
+func OpenFileVaultContinuity(path, domain string) (*FileVaultContinuity, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" || !sha256Hex.MatchString(domain) {
+		return nil, ErrVaultContinuity
+	}
+	before, err := os.Lstat(path)
+	if err != nil || !before.IsDir() || before.Mode().Perm() != 0700 {
+		return nil, ErrVaultContinuity
+	}
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, ErrVaultContinuity
+	}
+	opened, err := root.Stat(".")
+	if err != nil || !os.SameFile(before, opened) || !ownedVaultFile(opened, 0700) {
+		root.Close()
+		return nil, ErrVaultContinuity
+	}
+	// Restrict this adapter to Linux local ext4/XFS. Network filesystems,
+	// overlayfs and tmpfs do not have an approved durability/locking contract.
+	parent, pErr := os.Stat(filepath.Dir(path))
+	dir, dErr := root.Open(".")
+	if pErr != nil || dErr != nil || parent.Sys().(*syscall.Stat_t).Dev == opened.Sys().(*syscall.Stat_t).Dev {
+		if dir != nil {
+			dir.Close()
+		}
+		root.Close()
+		return nil, ErrVaultContinuity
+	}
+	var fs unix.Statfs_t
+	err = unix.Fstatfs(int(dir.Fd()), &fs)
+	dir.Close()
+	if err != nil || fs.Type != unix.EXT4_SUPER_MAGIC && fs.Type != unix.XFS_SUPER_MAGIC {
+		root.Close()
+		return nil, ErrVaultContinuity
+	}
+	c := &FileVaultContinuity{root: root, domain: domain, path: path}
+	if !c.markerMatches() {
+		c.Close()
+		return nil, ErrVaultContinuity
+	}
+	return c, nil
+}
+
+// OpenServingFileVaultContinuity accepts one serving API process on this
+// volume. A second one does not serve Vault, even if it is the same host.
+// Off-host replicas must have no alternate continuity mount or fallback.
+func OpenServingFileVaultContinuity(path, domain string) (*FileVaultContinuity, error) {
+	c, err := OpenFileVaultContinuity(path, domain)
+	if err != nil {
+		return nil, err
+	}
+	lease, err := c.open("vault-serving.lock", os.O_RDWR)
+	if err != nil || unix.Flock(int(lease.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
+		if lease != nil {
+			lease.Close()
+		}
+		c.Close()
+		return nil, ErrVaultContinuity
+	}
+	c.lease = lease
+	return c, nil
+}
+
+func (c *FileVaultContinuity) Close() error {
+	if c.lease != nil {
+		return errors.Join(c.lease.Close(), c.root.Close())
+	}
+	return c.root.Close()
+}
+
+// PrepareIndependentVaultAnchor is an explicit operator command, not the
+// application startup path. The named scope must belong to a fresh, isolated
+// installation verified out of band. Never use it to repair missing state or
+// after recovery. Refuse both existing locks and existing state.
+func PrepareIndependentVaultAnchor(directory, domain, id, cluster, seal string) error {
+	if !vaultInstallationID.MatchString(id) || !vaultClusterID.MatchString(cluster) || !vaultSealID.MatchString(seal) {
+		return ErrVaultContinuity
+	}
+	c, err := OpenFileVaultContinuity(directory, domain)
+	if err != nil {
+		return ErrVaultContinuity
+	}
+	defer c.Close()
+	return c.prepareIndependentVaultAnchor(id, cluster, seal)
+}
+
+func (c *FileVaultContinuity) prepareIndependentVaultAnchor(id, cluster, seal string) error {
+	name := "vault-" + id
+	if _, err := c.root.Lstat(name + ".json"); !errors.Is(err, os.ErrNotExist) {
+		return ErrVaultContinuity
+	}
+	lock, err := c.open(name+".lock", os.O_RDWR|os.O_CREATE|os.O_EXCL)
+	if err != nil {
+		return ErrVaultContinuity
+	}
+	defer lock.Close()
+	if unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil || lock.Sync() != nil || !c.markerMatches() {
+		return ErrVaultContinuity
+	}
+	// A crash before publishing the prepared row leaves a lock without
+	// evidence. Neither startup nor a second prepare repairs that condition.
+	state := vaultContinuityState{Version: 1, Domain: c.domain, Installation: id, Cluster: cluster, Seal: seal}
+	return c.save(name+".json", state)
+}
+
+type vaultContinuityState struct {
+	Version                             int
+	Domain, Installation, Cluster, Seal string
+	Head                                VaultJournalHead
+	Previous                            VaultJournalHead
+	RecoveryCase                        string `json:",omitempty"`
+}
+
+func ownedVaultFile(info os.FileInfo, perm os.FileMode) bool {
+	s, ok := info.Sys().(*syscall.Stat_t)
+	return ok && s.Uid == uint32(os.Geteuid()) && info.Mode().Perm() == perm && info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) == 0
+}
+
+func (c *FileVaultContinuity) open(name string, flags int) (*os.File, error) {
+	f, err := c.root.OpenFile(name, flags|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || !ownedVaultFile(info, 0600) || info.Sys().(*syscall.Stat_t).Nlink != 1 {
+		f.Close()
+		return nil, ErrVaultContinuity
+	}
+	return f, nil
+}
+
+func (c *FileVaultContinuity) read(name string) ([]byte, error) {
+	f, err := c.open(name, os.O_RDONLY)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, 4097))
+	if err != nil || len(b) > 4096 {
+		return nil, ErrVaultContinuity
+	}
+	return b, nil
+}
+
+func (c *FileVaultContinuity) markerMatches() bool {
+	if c.path != "" {
+		visible, err := os.Lstat(c.path)
+		opened, openErr := c.root.Stat(".")
+		if err != nil || openErr != nil || !os.SameFile(visible, opened) || !ownedVaultFile(visible, 0700) {
+			return false
+		}
+	}
+	b, err := c.read(vaultContinuityMarker)
+	return err == nil && (string(b) == c.domain || string(b) == c.domain+"\n")
+}
+
+func (c *FileVaultContinuity) withState(ctx context.Context, id, cluster, seal string,
+	use func(*vaultContinuityState) error) error {
+	if c == nil || ctx.Err() != nil || !vaultInstallationID.MatchString(id) || !vaultClusterID.MatchString(cluster) || !vaultSealID.MatchString(seal) || !c.markerMatches() {
+		return ErrVaultContinuity
+	}
+	name := "vault-" + id
+	lock, err := c.open(name+".lock", os.O_RDWR)
+	if err != nil {
+		return ErrVaultContinuity
+	}
+	defer lock.Close()
+	if ctx.Err() != nil || unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
+		return ErrVaultContinuity
+	}
+	before, err := c.read(name + ".json")
+	var state vaultContinuityState
+	if err != nil || json.Unmarshal(before, &state) != nil || state.Version != 1 || state.Domain != c.domain || state.Installation != id || state.Cluster != cluster || state.Seal != seal ||
+		!state.validHead() || state.RecoveryCase != "" && (!state.Head.valid() || !vaultClusterID.MatchString(state.RecoveryCase)) {
+		return ErrVaultContinuity
+	}
+	canonical, _ := json.Marshal(state)
+	if !bytes.Equal(before, canonical) {
+		return ErrVaultContinuity
+	}
+	original := state
+	if err := use(&state); err != nil || ctx.Err() != nil || !c.markerMatches() {
+		return ErrVaultContinuity
+	}
+	if state == original {
+		// A previous rename could have succeeded without its directory fsync.
+		// Idempotent retry still needs a durable acknowledgement.
+		return c.syncDirectory()
+	}
+	if !state.Head.valid() || c.save(name+".json", state) != nil {
+		return ErrVaultContinuity
+	}
+	return nil
+}
+
+func (s vaultContinuityState) validHead() bool {
+	if s.Head == (VaultJournalHead{}) || s.Head.Sequence == 1 {
+		return (s.Head == (VaultJournalHead{}) || s.Head.valid()) && s.Previous == (VaultJournalHead{})
+	}
+	return s.Head.valid() && s.Previous.valid() && s.Previous.Sequence+1 == s.Head.Sequence
+}
+
+func (c *FileVaultContinuity) save(name string, state vaultContinuityState) error {
+	b, err := json.Marshal(state)
+	if err != nil {
+		return ErrVaultContinuity
+	}
+	staged := ".vault-anchor-" + rand.Text()
+	f, err := c.open(staged, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+	if err != nil {
+		return ErrVaultContinuity
+	}
+	defer c.root.Remove(staged)
+	_, writeErr := f.Write(b)
+	if errors.Join(writeErr, f.Sync(), f.Close()) != nil || c.root.Rename(staged, name) != nil {
+		return ErrVaultContinuity
+	}
+	return c.syncDirectory()
+}
+
+func (c *FileVaultContinuity) syncDirectory() error {
+	dir, err := c.root.Open(".")
+	if err != nil {
+		return ErrVaultContinuity
+	}
+	return errors.Join(dir.Sync(), dir.Close())
+}
+
+func (c *FileVaultContinuity) Check(ctx context.Context, id, cluster, seal string, head VaultJournalHead) error {
+	return c.withState(ctx, id, cluster, seal, func(state *vaultContinuityState) error {
+		if !head.valid() || state.RecoveryCase != "" || state.Head != head {
+			return ErrVaultContinuity
+		}
+		return nil
+	})
+}
+
+func (c *FileVaultContinuity) Advance(ctx context.Context, id, cluster, seal string, previous, next VaultJournalHead) error {
+	genesis := previous == (VaultJournalHead{})
+	if !next.valid() || previous.Sequence+1 != next.Sequence || !genesis && !previous.valid() {
+		return ErrVaultContinuity
+	}
+	return c.withState(ctx, id, cluster, seal, func(state *vaultContinuityState) error {
+		if state.RecoveryCase != "" || state.Head != previous && (state.Head != next || state.Previous != previous) {
+			return ErrVaultContinuity
+		}
+		if state.Head == previous {
+			state.Head, state.Previous = next, previous
+		}
+		return nil
+	})
+}
+
+// FenceRecovery is intentionally one-way. No observation, restore return, or
+// equality between rolled-back copies automatically clears the case.
+func (c *FileVaultContinuity) FenceRecovery(ctx context.Context, id, cluster, seal, caseID string) (VaultJournalHead, error) {
+	return c.recoveryHead(ctx, id, cluster, seal, caseID, true)
+}
+
+func (c *FileVaultContinuity) RecoveryHead(ctx context.Context, id, cluster, seal, caseID string) (VaultJournalHead, error) {
+	return c.recoveryHead(ctx, id, cluster, seal, caseID, false)
+}
+
+func (c *FileVaultContinuity) recoveryHead(ctx context.Context, id, cluster, seal, caseID string, create bool) (VaultJournalHead, error) {
+	var result VaultJournalHead
+	if !vaultClusterID.MatchString(caseID) {
+		return result, ErrVaultContinuity
+	}
+	err := c.withState(ctx, id, cluster, seal, func(state *vaultContinuityState) error {
+		if !state.Head.valid() || state.RecoveryCase != caseID && (!create || state.RecoveryCase != "") {
+			return ErrVaultContinuity
+		}
+		state.RecoveryCase = caseID
+		result = state.Head
+		return nil
+	})
+	if err != nil {
+		return VaultJournalHead{}, err
+	}
+	return result, nil
+}

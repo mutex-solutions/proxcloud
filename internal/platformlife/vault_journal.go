@@ -52,10 +52,12 @@ func (e VaultFenceEntry) valid() bool {
 		return false
 	}
 	switch e.Action {
-	case "create_login", "revoke_login":
-		// Login subjects are immutable portal IDs, not role names or SecretIDs.
+	case "create_login":
+		// New login subjects are immutable portal IDs, not role names or SecretIDs.
 		return len(e.SubjectID) == 24 && e.CreatedTime == "" && e.PathSHA256 == ""
-	case "revoke_session", "remove_grant", "delete_namespace", "cutover":
+	case "revoke_session", "revoke_login", "remove_grant", "delete_namespace", "cutover":
+		// Keep older, already-hashed revocation rows readable. The current
+		// login write gate requires exactly 24 hex digits for either action.
 		return e.CreatedTime == "" && e.PathSHA256 == ""
 	case "forget_item":
 		t, err := time.Parse(time.RFC3339Nano, e.CreatedTime)
