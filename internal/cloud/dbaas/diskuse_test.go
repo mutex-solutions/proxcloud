@@ -290,7 +290,7 @@ func TestStorageShortfall(t *testing.T) {
 			names := []any{cluster + "-1", cluster + "-2", cluster + "-3"}
 			api.crs["clusters"] = map[string]M{key(ns, cluster): {"metadata": M{"name": cluster}, "status": M{"instanceNames": names, "phase": phaseDiskFull}}}
 			api.crs["mariadbs"] = map[string]M{key(ns, id): {"metadata": M{"name": id}, "spec": M{"replicas": 3.0}}}
-			var middle M
+			var first, middle, last M
 			for i, size := range []string{"20Gi", "10240Mi", "21474836480"} {
 				claim := names[i].(string)
 				switch engine {
@@ -308,13 +308,18 @@ func TestStorageShortfall(t *testing.T) {
 				pvc := sizedClaim(claim, cluster, "20Gi", "1")
 				pvc["status"] = M{"phase": "Bound", "capacity": M{"storage": size}}
 				api.pvcs[key(ns, claim)] = pvc
-				if i == 1 {
+				switch i {
+				case 0:
+					first = pvc
+				case 1:
 					middle = pvc
+				case 2:
+					last = pvc
 				}
 			}
 			now := time.Now().Truncate(time.Second)
 			var was M
-			read := func(minute int, want any, warn bool) {
+			read := func(minute int, want any, missing float64, warn bool) {
 				t.Helper()
 				row := diskRow(id, engine, 3, was)
 				at := now.Add(time.Duration(minute) * time.Minute)
@@ -326,34 +331,40 @@ func TestStorageShortfall(t *testing.T) {
 					(db["disk"] != nil) != MeasuresDisk(engine) || dig(db, "disk", "capacity") != nil {
 					t.Fatalf("minute %d: reading %v, response %v", minute, was, db)
 				}
-				if warn && (short["actual_gib"] != want || short["since"] != stamp(now) || !strings.Contains(digStr(short, "message"), "10 GiB") || !strings.Contains(digStr(short, "message"), "20 GiB")) {
+				if warn && (short["actual_gib"] != want || short["missing_gib"] != missing || short["since"] != stamp(now) || !strings.Contains(digStr(short, "message"), "10 GiB") || !strings.Contains(digStr(short, "message"), "20 GiB")) {
 					t.Fatalf("warning: %v", short)
 				}
 			}
-			read(0, 10.0, false)
-			read(5, 10.0, false)
-			read(10, 10.0, true)
+			read(0, 10.0, 10, false)
+			read(5, 10.0, 10, false)
+			read(10, 10.0, 10, true)
+			// The smallest volume is unchanged, but another is undersized and surplus on a third cannot make up for it.
+			first["status"] = M{"phase": "Bound", "capacity": M{"storage": "19968Mi"}}
+			last["status"] = M{"phase": "Bound", "capacity": M{"storage": "25Gi"}}
+			read(15, 10.0, 10.5, true)
+			first["status"] = M{"phase": "Bound", "capacity": M{"storage": "20Gi"}}
+			last["status"] = M{"phase": "Bound", "capacity": M{"storage": "20Gi"}}
 			for field, old := range map[string]any{"read_at": stamp(now.Add(-time.Hour)), "storage_gib": 15.0, "replicas": 1.0} {
 				stale := maps.Clone(was)
 				stale[field] = old
 				row := diskRow(id, engine, 3, stale)
-				cloud.ShowDatabaseDisk(row.Data, stale, now.Add(10*time.Minute))
+				cloud.ShowDatabaseDisk(row.Data, stale, now.Add(15*time.Minute))
 				if dig(row.Data, "database", "storage_shortfall") != nil || !MeasuresDisk(engine) && dig(row.Data, "database", "disk") != nil {
 					t.Errorf("obsolete %s: %v", field, row.Data)
 				}
-				if next := s.DiskUse(t.Context(), "p1", []DiskDatabase{row}, nil, now.Add(15*time.Minute))[0]; dig(next, "capacity", "message") != nil {
+				if next := s.DiskUse(t.Context(), "p1", []DiskDatabase{row}, nil, now.Add(20*time.Minute))[0]; dig(next, "capacity", "message") != nil {
 					t.Errorf("reused obsolete %s: %v", field, next)
 				}
 			}
 			api.refuseRead = context.DeadlineExceeded
-			read(15, nil, false)
+			read(20, nil, 0, false)
 			api.refuseRead = nil
-			read(20, 10.0, false)
+			read(25, 10.0, 10, false)
 			middle["status"] = M{"phase": "Bound", "capacity": M{"storage": "20Gi"}}
-			read(25, 20.0, false)
+			read(30, 20.0, 0, false)
 			middle["status"] = M{"phase": "Bound", "capacity": M{"storage": "19968Mi"}}
-			read(30, 19.5, false)
-			read(70, 19.5, false) // no continuous readings
+			read(35, 19.5, 0.5, false)
+			read(75, 19.5, 0.5, false) // no continuous readings
 		})
 	}
 }

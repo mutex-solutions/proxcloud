@@ -116,20 +116,27 @@ export default function CloudResourcesPage() {
         id: "status",
         accessorFn: (r) => resourceStatus(r) ?? "",
         header: sortableHeader("Status"),
-        cell: ({ row, getValue }) => (
-          <div>
-            {resourceStored(row.original) ? <span className="text-sm">{resourceStored(row.original)} stored</span> : <StatusBadge status={getValue() || undefined} />}
-            {row.original.data?.database?.storage_shortfall && (
-              <p className="mt-1 text-xs text-warning-text">
-                Stored: {row.original.data.database.storage_gib} GiB per instance<br />
-                Smallest volume: {row.original.data.database.storage_shortfall.actual_gib} GiB<br />
-                First seen: {fmtDateTime(row.original.data.database.storage_shortfall.since)}
-              </p>
-            )}
-            {resourceMessage(row.original) && <p className="mt-1 line-clamp-2 text-xs text-warning-text" title={resourceMessage(row.original)}>{resourceMessage(row.original)}</p>}
-            {resourceDiskUse(row.original) && <p className="mt-1 text-xs text-muted-foreground">Disk in use: {resourceDiskUse(row.original)}</p>}
-          </div>
-        ),
+        cell: ({ row, getValue }) => {
+          const database = row.original.data?.database
+          const shortfall = database?.storage_shortfall
+          return (
+            <div>
+              {resourceStored(row.original) ? <span className="text-sm">{resourceStored(row.original)} stored</span> : <StatusBadge status={getValue() || undefined} />}
+              {shortfall && (
+                <p className="mt-1 text-xs text-warning-text">
+                  Stored: {database.storage_gib} GiB per instance<br />
+                  Smallest volume: {shortfall.actual_gib} GiB<br />
+                  {typeof shortfall.missing_gib === "number" && (
+                    <>Total missing: {shortfall.missing_gib.toLocaleString(undefined, { maximumSignificantDigits: 6 })} GiB<br /></>
+                  )}
+                  First seen: {fmtDateTime(shortfall.since)}
+                </p>
+              )}
+              {resourceMessage(row.original) && <p className="mt-1 line-clamp-2 text-xs text-warning-text" title={resourceMessage(row.original)}>{resourceMessage(row.original)}</p>}
+              {resourceDiskUse(row.original) && <p className="mt-1 text-xs text-muted-foreground">Disk in use: {resourceDiskUse(row.original)}</p>}
+            </div>
+          )
+        },
       },
       {
         id: "region",

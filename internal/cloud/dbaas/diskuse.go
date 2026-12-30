@@ -201,7 +201,7 @@ func (s *Service) readCapacity(ctx context.Context, ns, engine string, db DiskDa
 	if stored <= 0 || len(claims) == 0 || len(claims) != intAt(d, "replicas") {
 		return
 	}
-	smallest := math.Inf(1)
+	smallest, missing := math.Inf(1), 0.0
 	seen := map[string]bool{}
 	for _, name := range claims {
 		if seen[name] {
@@ -220,6 +220,8 @@ func (s *Service) readCapacity(ctx context.Context, ns, engine string, db DiskDa
 			return
 		}
 		smallest = min(smallest, gi)
+		// Billing counts each instance separately. Surplus on one volume cannot fill another volume's shortfall.
+		missing += max(float64(stored)-gi, 0)
 	}
 	capacity := map[string]any{"actual_gib": smallest}
 	d["capacity"] = capacity
@@ -237,6 +239,7 @@ func (s *Service) readCapacity(ctx context.Context, ns, engine string, db DiskDa
 	}
 	capacity["since"] = stamp(since)
 	if now.Sub(since) >= growthSettles {
+		capacity["missing_gib"] = missing
 		capacity["message"] = fmt.Sprintf("Storage expansion is incomplete. The smallest volume is %g GiB. Billing uses %d GiB per instance. Ask your operator to check storage limits and your bill before requesting more space.", smallest, stored)
 	}
 }

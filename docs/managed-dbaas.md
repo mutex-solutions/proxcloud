@@ -1195,16 +1195,19 @@ size per instance, with the smallest bound data volume. It reads `status.capacit
 requested size or the space left on the file system. The provider needs `get` on volume claims. No metrics service is needed.
 
 If the shortfall lasts at least ten minutes, **Databases** flags the row even if it is `READY`. Open it to see both sizes.
-The customer and operator APIs include `database.storage_shortfall` with `actual_gib` (the smallest volume), `since`
-(the first observation in this run of readings) and `message`. This is separate from `disk` and `disk_full`.
+The customer and operator APIs include `database.storage_shortfall` with `actual_gib` (the smallest volume),
+`missing_gib` (the total shortfall against the stored size, summed over undersized volumes), `since` (the first
+observation in this run of readings) and `message`. This is separate from `disk` and `disk_full`.
 If any claim cannot be identified or read, the warning disappears and the ten minutes start over on the next complete reading.
 A reading older than 20 minutes or for a different size or instance count shows no warning.
 
-Under **Clients → Cloud resources**, choose **Storage shortfalls** to see the affected databases across projects.
+Under **Clients → Cloud resources**, choose **Storage shortfalls** to see the affected databases and their total
+missing capacity across projects.
 Check the claim events, the storage class, quota and free space on Proxmox. **Billing still uses the stored size for every
 instance.** Review the charges against each volume and the dates of the resize and recovery. For example, with 40 GiB
-stored and volumes of 40, 20 and 40 GiB, billing counts 120 GiB, not 100 GiB. The list shows current shortfalls only;
-a successful expansion clears the warning but does not correct earlier charges.
+stored and volumes of 40, 20 and 40 GiB, billing counts 120 GiB and the list shows 20 GiB missing. Larger volumes do
+not offset smaller ones. The list shows current shortfalls only; a successful expansion clears the warning but does
+not correct earlier charges.
 
 ### When the disk is full
 
