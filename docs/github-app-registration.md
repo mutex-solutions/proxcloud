@@ -79,3 +79,35 @@ selection is sealed separately. Neither path mints an installation token or uses
 the template package PAT. Project API tokens, service accounts and personal API
 tokens cannot run these routes. Keep query strings out of the console ingress's
 access logs: the browser can strip them only **after** its initial callback request.
+
+## Preview: queue a function from a branch
+
+**Everybody who can push to this branch can change what this function runs,
+and that code can read the function's secrets.** Choose a protected branch.
+Only the latest observed head is queued, not every push. This preview does
+not include a production pod executor. Leave it off on serving sites: a new
+function with only a source has no serving deployment until a build succeeds.
+
+`PROXCLOUD_GITHUB_BUILD_PROJECTS` is a second, empty-by-default list of exact
+project IDs. Every ID must also be in `PROXCLOUD_GITHUB_BUILDS_LINK_PROJECTS`.
+Set both consistently on all replicas. Only the second option enables polling.
+The scheduler uses a short-lived, single-repository, read-only installation
+token; it does not save that token. Function settings and build history store
+the selected repository name, branch, paths and commit, not the full grant.
+
+In a customer session, use `source` instead of `image` on a function create,
+or PATCH it onto a function already serving an image. `linkId` is the selected
+installation's decimal ID as a string, and `repositoryId` must belong to it.
+Stop following any image tag first. For example:
+
+```json
+{"source":{"linkId":"42","repositoryId":123,"branch":"main","rootDir":"","dockerfile":"Dockerfile","autoDeploy":true}}
+```
+
+The first poll is requested immediately; later polls run about every 30 seconds
+with backoff. Omit `autoDeploy` or set it false to request only the first head.
+`GET /api/v1/project/{id}/functions/{fn}/builds` returns up to 20 recent records.
+`POST` there resumes a rollback-paused source and requests a fresh poll, even
+for the same commit. A manager can send `source: null` to disconnect, keeping
+the current image. Before a first image exists, supply an image in that PATCH
+or delete the function. Edits to settings alone do not queue a build.

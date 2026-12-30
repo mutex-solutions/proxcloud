@@ -352,6 +352,19 @@ func (s *Spec) RefuseZeros(body map[string]json.RawMessage) {
 // is the caller's to check, for what a request asks: a choice the operator has taken away since must not fail every
 // later update of the function.
 func (s *Spec) Validate(fc sandbox.FunctionsConfig) error {
+	return s.validate(fc, false)
+}
+
+// ValidateBeforeBuild checks the settings stored before the first image
+// exists. Deployment callers must still use Validate with the actual image.
+func (s *Spec) ValidateBeforeBuild(fc sandbox.FunctionsConfig) error {
+	if s.Image != "" || s.RegistryAuth != nil {
+		return errors.New("source: leave out image and registryAuth")
+	}
+	return s.validate(fc, true)
+}
+
+func (s *Spec) validate(fc sandbox.FunctionsConfig, beforeBuild bool) error {
 	fc = fc.WithDefaults()
 	switch {
 	case given(s.GPU):
@@ -376,14 +389,16 @@ func (s *Spec) Validate(fc sandbox.FunctionsConfig) error {
 		return fmt.Errorf("name must be 1-%d lowercase letters, digits or '-', starting with a letter and ending with a letter or digit", maxNameLen)
 	}
 	s.Image = strings.TrimSpace(s.Image)
-	if !imageRe.MatchString(s.Image) {
-		return fmt.Errorf("image must be a container image reference")
-	}
-	if err := checkRegistryHost(s.Image); err != nil {
-		return err
-	}
-	if err := s.CheckRegistryAuth(); err != nil {
-		return err
+	if !beforeBuild {
+		if !imageRe.MatchString(s.Image) {
+			return fmt.Errorf("image must be a container image reference")
+		}
+		if err := checkRegistryHost(s.Image); err != nil {
+			return err
+		}
+		if err := s.CheckRegistryAuth(); err != nil {
+			return err
+		}
 	}
 	if s.Port == 0 {
 		s.Port = 8080

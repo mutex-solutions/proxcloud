@@ -578,6 +578,13 @@ func (h *Handler) finishClaimed(ctx context.Context, fs *function.Service, dep *
 					set["imageFollow.paused"] = true
 					set["imageFollow.revision"] = pgdoc.NewID()
 				}
+				if s := current.SourceBuild; s != nil {
+					s.reset(true)
+					set["sourceBuild"] = s
+					if err := h.supersedeBuilds(tc, fn.ID); err != nil {
+						return err
+					}
+				}
 			}
 			if won, err = h.fns.SetFieldsOne(tc, claim, set, unset); err != nil || !won {
 				return err

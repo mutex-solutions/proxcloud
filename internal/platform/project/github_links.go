@@ -151,6 +151,28 @@ func (h *Handler) ghStep(ctx context.Context, project, perm string, fn func(cont
 	if rc == nil || rc.Sub == "" || rc.ProjectToken != nil || rc.PAT || rc.SigV4KeyID != "" {
 		return httpx.Forbidden("Use your customer sign-in to connect GitHub")
 	}
+	return h.withBuildApp(ctx, project, rc.Sub, func(ctx context.Context, s ghStep) error {
+		visible, err := h.svc.canAccess(ctx, rc.Sub, s.project, perm)
+		if err != nil {
+			return err
+		}
+		if !visible {
+			return ghOff
+		}
+		if err := h.policy.RequireProjectPermission(ctx, rc.Sub, s.project, perm); err != nil {
+			return err
+		}
+		return fn(ctx, s)
+	})
+}
+
+// Background work has no user session. Its authority comes only from the
+// saved selection and its linker's current project right, checked by grant.
+func (h *Handler) withBuildApp(ctx context.Context, project, subject string, fn func(context.Context, ghStep) error) error {
+	g := h.github
+	if g == nil || !g.projects[project] {
+		return ghOff
+	}
 	return g.db.WithTx(ctx, func(ctx context.Context) error {
 		var p Project
 		ok, err := g.db.C("project").GetForUpdate(ctx, project, &p)
@@ -159,16 +181,6 @@ func (h *Handler) ghStep(ctx context.Context, project, perm string, fn func(cont
 		}
 		if !ok || p.Deleting() {
 			return ghOff
-		}
-		visible, err := h.svc.canAccess(ctx, rc.Sub, &p, perm)
-		if err != nil {
-			return err
-		}
-		if !visible {
-			return ghOff
-		}
-		if err := h.policy.RequireProjectPermission(ctx, rc.Sub, &p, perm); err != nil {
-			return err
 		}
 		var row ghRegistration
 		ok, err = g.db.C(ghApps).GetForUpdate(ctx, "github-app-builds", &row)
@@ -188,7 +200,7 @@ func (h *Handler) ghStep(ctx context.Context, project, perm string, fn func(cont
 		if e != nil {
 			return ghUnavailable
 		}
-		return fn(ctx, ghStep{g, githubapp.LinkScope{Project: project, Subject: rc.Sub, Generation: row.Generation}, client, &p})
+		return fn(ctx, ghStep{g, githubapp.LinkScope{Project: project, Subject: subject, Generation: row.Generation}, client, &p})
 	})
 }
 
@@ -357,6 +369,9 @@ func (h *Handler) githubCallback(w http.ResponseWriter, r *http.Request) {
 			return e
 		}
 		if e := s.g.db.C(ghGrants).Upsert(ctx, id, ghGrant{s.scope.Generation, s.scope.Subject, time.Now().UTC(), sealed}); e != nil {
+			return e
+		}
+		if e := h.refreshBuildSources(ctx, id, selected); e != nil {
 			return e
 		}
 		_, e = s.g.db.C(ghFlows).DeleteOne(ctx, pgdoc.M{"_id": id})

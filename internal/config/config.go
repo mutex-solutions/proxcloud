@@ -48,6 +48,7 @@ type Config struct {
 		WriteBurst               int
 		ProjectTokenMaxDays      int    // 0 disables creation only
 		GitHubBuildsLinkProjects string // comma-separated exact project IDs; empty disables the link flow
+		GitHubBuildProjects      string // subset also allowed to queue builds
 		// ShutdownDelay is how long the pod stays up, already not ready, before it stops taking connections: the
 		// time the endpoint removal needs to reach every proxy.
 		ShutdownDelay time.Duration
@@ -390,6 +391,7 @@ func Load() (*Config, error) {
 	// The HTTP server's limits and its shutdown, and the primary pool's bounds (docs/configuration.md).
 	c.Server.ProjectTokenMaxDays = 365
 	c.Server.GitHubBuildsLinkProjects = os.Getenv("PROXCLOUD_GITHUB_BUILDS_LINK_PROJECTS")
+	c.Server.GitHubBuildProjects = os.Getenv("PROXCLOUD_GITHUB_BUILD_PROJECTS")
 	if raw := os.Getenv("PROXCLOUD_PROJECT_TOKEN_MAX_DAYS"); raw != "" {
 		days, err := strconv.Atoi(raw)
 		if err != nil || days < 0 || days > 365 {

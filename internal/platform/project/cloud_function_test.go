@@ -626,6 +626,8 @@ func TestFunctionRoutes(t *testing.T) {
 		{http.MethodPatch, fn},
 		{http.MethodDelete, fn},
 		{http.MethodGet, fn + "/deployments"},
+		{http.MethodGet, fn + "/builds"},
+		{http.MethodPost, fn + "/builds"},
 		{http.MethodPost, fn + "/rollback"},
 		{http.MethodPost, fn + "/action"},
 		{http.MethodGet, fn + "/logs"},
@@ -641,7 +643,6 @@ func TestFunctionRoutes(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct{ method, path string }{
-		{http.MethodPost, fn + "/builds"},
 		{http.MethodPost, fn + "/domains"},
 		{http.MethodDelete, fn + "/domains/shop.apps.example.com"},
 		{http.MethodGet, fn + "/deployments/0123456789abcdef01234567/build-log"},

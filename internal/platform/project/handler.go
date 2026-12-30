@@ -43,15 +43,16 @@ import (
 )
 
 type Handler struct {
-	github  *gitHubLinks // nil until explicitly enabled for named projects
-	svc     *Service
-	policy  *Policy
-	orgSvc  *org.Service
-	users   *user.Repo
-	audit   *audit.Service
-	billing *billing.Repo
-	cloud   *cloud.Repo
-	esSvc   *externalservice.Service
+	github        *gitHubLinks    // nil until explicitly enabled for named projects
+	buildProjects map[string]bool // additional opt-in; linking alone never polls
+	svc           *Service
+	policy        *Policy
+	orgSvc        *org.Service
+	users         *user.Repo
+	audit         *audit.Service
+	billing       *billing.Repo
+	cloud         *cloud.Repo
+	esSvc         *externalservice.Service
 	// pricing + engine back the client price-preview (/pricing/{projectId}/service/{esId}[/types]):
 	// rate a BillingResource against the project's price plans.
 	pricing *pricing.Repo
@@ -469,6 +470,8 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Patch("/project/{id}/functions/{fn}", h.functionUpdate)
 	r.Delete("/project/{id}/functions/{fn}", h.functionDelete)
 	r.Get("/project/{id}/functions/{fn}/deployments", h.functionDeployments)
+	r.Get("/project/{id}/functions/{fn}/builds", h.functionBuilds)
+	r.Post("/project/{id}/functions/{fn}/builds", h.functionBuilds)
 	r.Post("/project/{id}/functions/{fn}/rollback", h.functionRollback)
 	r.Post("/project/{id}/functions/{fn}/action", h.functionAction)
 	r.Get("/project/{id}/functions/{fn}/logs", h.functionLogs)

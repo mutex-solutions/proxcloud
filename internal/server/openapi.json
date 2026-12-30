@@ -5176,6 +5176,22 @@
     ]
    }
   },
+  "/api/v1/project/{id}/functions/{fn}/builds": {
+   "get": {
+    "operationId": "getProjectByIdFunctionsByFnBuilds",
+    "summary": "List the latest 20 GitHub builds for this function",
+    "parameters": [{"in":"path","name":"id","required":true,"schema":{"type":"string"}},{"in":"path","name":"fn","required":true,"schema":{"type":"string"}}],
+    "responses": {"200":{"$ref":"#/components/responses/Success"},"401":{"$ref":"#/components/responses/Unauthorized"},"default":{"$ref":"#/components/responses/Error"}},
+    "tags": ["project"]
+   },
+   "post": {
+    "operationId": "postProjectByIdFunctionsByFnBuilds",
+    "summary": "Resume the selected source and request the latest branch head",
+    "parameters": [{"in":"path","name":"id","required":true,"schema":{"type":"string"}},{"in":"path","name":"fn","required":true,"schema":{"type":"string"}}],
+    "responses": {"200":{"$ref":"#/components/responses/Success"},"401":{"$ref":"#/components/responses/Unauthorized"},"default":{"$ref":"#/components/responses/Error"}},
+    "tags": ["project"]
+   }
+  },
   "/api/v1/project/{id}/functions/{fn}/deployments": {
    "get": {
     "operationId": "getProjectByIdFunctionsByFnDeployments",

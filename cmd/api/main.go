@@ -344,6 +344,9 @@ func run() error {
 	if err := projectH.ConfigureGitHubLinks(ctx, pg, enc, blobKeys, cfg.Self.UIBaseURL, cfg.Server.GitHubBuildsLinkProjects); err != nil {
 		return fmt.Errorf("GitHub builds link store: %w", err)
 	}
+	if err := projectH.ConfigureFunctionBuilds(cfg.Server.GitHubBuildProjects); err != nil {
+		return err
+	}
 	// New-zone ownership is mandatory; fail startup rather than serving creates
 	// without the durable one-use proof store after an incomplete upgrade.
 	dnsOwnership := pg.C("dns_ownership")
@@ -2233,6 +2236,7 @@ func registerJobs(sched *scheduler.Scheduler, billingProvider string, chargeDisp
 		// Functions that follow an image tag (none: a run is one query). A run takes up work for a minute at most; the
 		// rest of the lock's time is for the rollout it is in.
 		{Name: "functionFollow", Spec: scheduler.FunctionFollowSpec, AtMostFor: 5 * time.Minute, AtLeastFor: 10 * time.Second, Fn: sandboxes.NewFunctionFollowScan(function.NewRegistryResolver()).Run},
+		{Name: "functionBuildSync", Spec: "*/15 * * * * *", AtMostFor: 2 * time.Minute, AtLeastFor: 10 * time.Second, Fn: sandboxes.SyncFunctionBuilds},
 		// What each project has stored in the container registry, for its page and the bill (no registry: one query).
 		{Name: "registryUsage", Spec: scheduler.RegistryUsageSpec, AtMostFor: 4 * time.Minute, AtLeastFor: 30 * time.Second, Fn: sandboxes.SyncRegistryUsage},
 		{Name: "registryLifecycle", Spec: scheduler.RegistryLifecycleSpec, AtMostFor: 9 * time.Minute, AtLeastFor: 30 * time.Second, Fn: sandboxes.RunRegistryLifecycle},

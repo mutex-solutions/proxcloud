@@ -15,8 +15,8 @@ package project
 //	POST   /api/v1/project/{id}/functions/{fn}/token         mint the caller token of a public endpoint (cloud_function_public.go)
 //
 // A function runs an image the customer names. A public endpoint (exposure, auth, publicRateLimit) is taken where the
-// location offers one to the project (cloud_function_public.go). Nothing else is offered: a request that names a GPU,
-// a source to build from or a hostname of its own is refused (400), never taken with the field ignored; so is a public
+// location offers one to the project (cloud_function_public.go). A GitHub source additionally requires explicit
+// project opt-in (function_build_source.go). A GPU or a custom hostname is refused (400), as is a public
 // endpoint where none is offered. So is a key the route does not know, and a number written as 0 where 0 would be read
 // as "left out".
 //
@@ -97,7 +97,7 @@ func (h *Handler) FunctionSealingKey() bool { return h.fnKeys != nil }
 // EnsureFunctionIndexes creates the collections and their indexes (startup; idempotent). The unique ones are the
 // backstop behind the create checks: a name is unique in its project and a host is never handed to two functions.
 func (h *Handler) EnsureFunctionIndexes(ctx context.Context) error {
-	for _, s := range []*pgdoc.Store{h.fns, h.fnDeps, h.fnHosts, h.fnProxies()} {
+	for _, s := range []*pgdoc.Store{h.fns, h.fnDeps, h.fnHosts, h.fnProxies(), h.buildStore()} {
 		if err := s.Ensure(ctx); err != nil {
 			return err
 		}
@@ -109,6 +109,9 @@ func (h *Handler) EnsureFunctionIndexes(ctx context.Context) error {
 		return err
 	}
 	if err := h.tombstoneHosts(ctx); err != nil {
+		return err
+	}
+	if err := h.buildStore().EnsureIndex(ctx, "by_function", false, pgdoc.F("functionId"), pgdoc.F("state")); err != nil {
 		return err
 	}
 	return h.fnDeps.EnsureIndex(ctx, "functionId", false, pgdoc.F("functionId"))
@@ -151,6 +154,7 @@ type functionDoc struct {
 	// ImageFollow is a function-level preference, never part of a deployment's
 	// snapshot or the billed row. Absence means opted out.
 	ImageFollow *functionImageFollow `json:"imageFollow,omitempty"`
+	SourceBuild *buildSource         `json:"sourceBuild,omitempty"`
 	// Secrets are the secret values that are serving, by name; Spec.SecretNames and Spec.SecretsVersion describe
 	// them. PendingSecrets is the whole set a rollout in progress switches to, when it changes them: adopted with its
 	// snapshot, dropped when it fails. Neither is ever rendered (functionView has no field for them).
@@ -450,6 +454,8 @@ func functionStatus(fn *functionDoc, ready int) string {
 		return fnSuspended
 	case fn.DeployingID != "":
 		return fnDeploying
+	case fn.Image == "" && fn.SourceBuild != nil && fn.SourceBuild.SourceError == "" && fn.LastError == "":
+		return "BUILDING"
 	case fn.CurrentDeploymentID == "":
 		return fnFailed
 	case ready > 0:
@@ -495,6 +501,7 @@ type functionView struct {
 	TokenSetAt *time.Time `json:"tokenSetAt,omitempty"`
 	// ImageFollow is the tag the function follows; absent while it never followed one, or stopped.
 	ImageFollow *imageFollowView `json:"imageFollow,omitempty"`
+	Source      *sourceView      `json:"source,omitempty"`
 	// CurrentDeployment is the deployment that is serving; absent until the first one succeeds.
 	CurrentDeployment *functionDeploymentRef `json:"currentDeployment,omitempty"`
 	LastActiveAt      *time.Time             `json:"lastActiveAt,omitempty"`
@@ -541,7 +548,8 @@ func (c *fnCaller) view(fn *functionDoc, ready int) functionView {
 		ready = 0
 	}
 	v := functionView{
-		ID: fn.ID, ServiceID: fn.ServiceID, Spec: fn.Spec, Host: fn.Host, URL: "https://" + fn.Host,
+		Source: fn.SourceBuild.view(),
+		ID:     fn.ID, ServiceID: fn.ServiceID, Spec: fn.Spec, Host: fn.Host, URL: "https://" + fn.Host,
 		Status: functionStatus(fn, ready), Instances: ready, Suspended: fn.Suspended, LastError: fn.LastError,
 		ImageFollow: fn.ImageFollow.view(), LastActiveAt: fn.LastActiveAt, CreatedAt: fn.CreatedAt, UpdatedAt: fn.UpdatedAt,
 	}
@@ -1036,6 +1044,14 @@ func (h *Handler) functionCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	fn := &functionDoc{ID: function.NewID(), ProjectID: c.proj.ID, ServiceID: c.es.ID, Region: region, CreatedAt: &now, UpdatedAt: &now}
 	spec := req.Spec
+	if len(spec.Source) != 0 && string(spec.Source) != "null" {
+		src, err := h.sourceRequest(fn, given)
+		if err != nil {
+			h.fail(w, err)
+			return
+		}
+		fn.SourceBuild, spec.Source = src, nil
+	}
 	spec.ProjectID = c.proj.ID
 	spec.RefuseZeros(given)
 	secrets, _ := mergeSecrets(nil, req.Secrets)
@@ -1064,7 +1080,11 @@ func (h *Handler) functionCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		spec.RegistryAuth = ra
 	}
-	err = spec.Validate(fc)
+	if fn.SourceBuild != nil {
+		err = spec.ValidateBeforeBuild(fc)
+	} else {
+		err = spec.Validate(fc)
+	}
 	if err == nil {
 		err = function.ValidateSecrets(spec.Env, secrets)
 	}
@@ -1127,6 +1147,11 @@ func (h *Handler) functionCreate(w http.ResponseWriter, r *http.Request) {
 			if err := fits(tc); err != nil {
 				return err
 			}
+			if fn.SourceBuild != nil {
+				if err := h.bindSource(tc, fn, fn.SourceBuild); err != nil {
+					return err
+				}
+			}
 			if err := h.ensureFunctionNamespace(tc, c); err != nil {
 				return err
 			}
@@ -1148,7 +1173,10 @@ func (h *Handler) functionCreate(w http.ResponseWriter, r *http.Request) {
 		h.functionFail(w, err)
 		return
 	}
-	if err = h.startDeployment(ctx, c.fs, fn, spec.Snapshot, 0, nil, nil, nil); err != nil {
+	if fn.SourceBuild == nil {
+		err = h.startDeployment(ctx, c.fs, fn, spec.Snapshot, 0, nil, nil, nil)
+	}
+	if err != nil {
 		// Nothing of a function that could not be started is left behind, least of all running.
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
@@ -1227,6 +1255,13 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, badFunctionBody(body, err))
 		return
 	}
+	nextSource, err := h.sourceRequest(fn, given)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	_, sourceGiven := given["source"]
+	spec.Source = nil
 	spec.RefuseZeros(given)
 	spec.SecretNames, spec.SecretsVersion = fn.SecretNames, fn.SecretsVersion // never what the body says
 	spec.RegistryAuth = fn.RegistryAuth
@@ -1288,13 +1323,18 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 	// the scale settings alone must not fail on it.
 	stored := fc
 	stored.MaxCPUMillis, stored.MaxMemoryMi = max(stored.MaxCPUMillis, fn.CPUMillis), max(stored.MaxMemoryMi, fn.MemoryMi)
-	err = spec.Validate(stored)
+	beforeImage := nextSource != nil && fn.Image == ""
+	if beforeImage {
+		err = spec.ValidateBeforeBuild(fc)
+	} else {
+		err = spec.Validate(stored)
+	}
 	// A function that never had a working deployment (its first one failed) is deployed again even with nothing
 	// changed: it has nothing to roll back to and no other way to be retried. Not by imageFollow alone, which deploys
 	// nothing, and with which a pause must not depend on what a deployment needs.
 	rawFollow, followGiven := given["imageFollow"]
 	retry := fn.CurrentDeploymentID == "" && fn.DeployingID == "" && !(followGiven && len(given) == 1)
-	deploy := err != nil || !sameSnapshot(spec.Snapshot, fn.Snapshot) || retry
+	deploy := !beforeImage && (err != nil || !sameSnapshot(spec.Snapshot, fn.Snapshot) || retry && !sourceGiven)
 	if deploy {
 		err = spec.Validate(fc) // a rollout is held to the limits of today
 	}
@@ -1336,7 +1376,7 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 	// What the function holds of the project's quota from now on: every instance it may run, and while the new
 	// snapshot rolls out the larger of the two sizes.
 	hold := fnHold{CPUMillis: fn.CPUMillis, MemoryMi: fn.MemoryMi, Instances: spec.MaxInstances}
-	if deploy {
+	if deploy || beforeImage {
 		hold.CPUMillis, hold.MemoryMi = max(hold.CPUMillis, spec.CPUMillis), max(hold.MemoryMi, spec.MemoryMi)
 	}
 	// The quota, the scale settings and (in startDeployment) the claim of the rollout: one transaction.
@@ -1344,15 +1384,46 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 		if err := h.reserveFunction(tc, c, fn, hold); err != nil {
 			return err
 		}
+		if sourceGiven && nextSource != nil {
+			if err := h.bindSource(tc, fn, nextSource); err != nil {
+				return err
+			}
+		}
+		if sourceGiven || beforeImage || registryGiven || followGiven || deploy {
+			if err := h.checkSourceUpdate(tc, fn, sourceGiven); err != nil {
+				return err
+			}
+		}
 		if followGiven || registryGiven || spec.Image != fn.Image {
 			if err := h.recheckFollow(tc, fn, follow, followGiven); err != nil {
 				return err
 			}
 		}
-		if !scale && !public && !followGiven {
+		if !scale && !public && !followGiven && !sourceGiven && !beforeImage {
 			return nil
 		}
 		set, unset := pgdoc.M{"updatedAt": now}, []string(nil)
+		if sourceGiven {
+			if nextSource == nil {
+				unset = append(unset, "sourceBuild")
+			} else {
+				set["sourceBuild"] = nextSource
+			}
+		}
+		if beforeImage {
+			maps.Copy(set, snapshotFields(spec.Snapshot))
+			if changed {
+				sealed, err := h.sealSecrets(fn, req.Secrets, now)
+				if err != nil {
+					return err
+				}
+				if len(sealed) == 0 {
+					unset = append(unset, "secrets", "secretNames", "secretsVersion")
+				} else {
+					set["secrets"], set["secretNames"], set["secretsVersion"] = sealed, spec.SecretNames, spec.SecretsVersion
+				}
+			}
+		}
 		if scale {
 			set["minInstances"], set["idleSeconds"], set["maxInstances"], set["concurrency"] = spec.MinInstances, spec.IdleSeconds, spec.MaxInstances, spec.Concurrency
 			if functionFloor(fn, fc) > function.EffectiveFloor(fc, spec.MinInstances) { // the floor held it until now
@@ -1373,10 +1444,22 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 			unset = append(unset, "imageFollow")
 		}
 		_, err := h.fns.SetByID(tc, fn.ID, set, unset)
+		if err == nil && beforeImage {
+			var current functionDoc
+			if ok, err := h.fns.Get(tc, fn.ID, &current); err != nil || !ok {
+				return cmp.Or(err, function.ErrNotFound)
+			}
+			*fn = current
+			_, err = h.syncFunctionRow(tc, fn, now)
+		}
 		return err
 	}
 	// The choice is on record from the moment settle is committed, so it is audited then, whatever becomes of the rest.
 	followed := func() {
+		if sourceGiven {
+			fn.SourceBuild, fn.UpdatedAt = nextSource, &now
+			h.functionAudit(c, fn, nil, "CLOUD_RESOURCE_ACTION", "SET_BUILD_SOURCE")
+		}
 		if followGiven {
 			fn.ImageFollow, fn.UpdatedAt = follow, &now
 			h.functionAudit(c, fn, nil, "CLOUD_RESOURCE_ACTION", "SET_IMAGE_FOLLOW", map[string]any{"imageFollow": follow.view()})
@@ -1384,7 +1467,7 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	verb := "UPDATE"
 	// What adds usage passes the usage gate: a deployment, and a floor or a cap that is raised.
-	if deploy || spec.MinInstances > fn.MinInstances || spec.MaxInstances > fn.MaxInstances {
+	if deploy || sourceGiven && nextSource != nil || spec.MinInstances > fn.MinInstances || spec.MaxInstances > fn.MaxInstances {
 		if err := h.functionUsageGate(ctx, c); err != nil {
 			h.functionFail(w, err)
 			return
@@ -1470,6 +1553,11 @@ func (h *Handler) dropFunctionRecords(ctx context.Context, filter pgdoc.M, now t
 				return err
 			} else if !found {
 				continue
+			}
+			if fn.SourceBuild != nil {
+				if err := h.supersedeBuilds(tc, fn.ID); err != nil {
+					return err
+				}
 			}
 			if err := h.dropDeployments(tc, pgdoc.M{"functionId": fn.ID}); err != nil {
 				return err
