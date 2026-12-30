@@ -17,6 +17,10 @@ type VaultOnboarding struct {
 	Operation    string `json:"operation"`
 	Phase        string `json:"phase"`
 	NamespaceUID string `json:"namespaceUid,omitempty"`
+	ClassUID     string `json:"classUid,omitempty"`
+	ClaimUID     string `json:"claimUid,omitempty"`
+	ClaimVersion string `json:"claimVersion,omitempty"`
+	ClaimGiB     int    `json:"claimGiB,omitempty"`
 }
 type VaultOnboardingSpace interface {
 	CheckVaultOnboardingSpace(context.Context, *Installation, *kamajik8s.Client) error
