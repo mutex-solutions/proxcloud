@@ -7,11 +7,13 @@ tool reference at `/docs/reference/mcp-server`) are hand-written markdown pages
 package's `Routes`) is the authority. `/openapi.json` serves the embedded OpenAPI 3.1
 document of the customer API (`internal/server/openapi.json`, `internal/server/openapi.go`):
 every route registered under `/api/v1` except the operator `/api/v1/admin/**` routes and
-the provider callbacks under `/api/v1/internal/**`. Each operation currently carries its
-method, path, path parameters and envelope-level answers; request and response shapes are
-added per area. `TestOpenAPIParity` fails when a registered customer route is missing from
-the document or the document names a route the router does not have (`go test
-./internal/server -run TestOpenAPIParity -update` adds or drops operations). The E2B API
+the provider callbacks under `/api/v1/internal/**`. Read each operation's status, media type
+and schema rather than assuming a `data` envelope. Cloud resource and action payloads can
+vary by provider. `TestOpenAPIParity` checks the router in both directions, unique JSON keys
+and operation IDs, path parameters, references and generated response placeholders. Run
+`go test ./internal/server -run TestOpenAPIParity -update` to add or drop operations, then
+describe the actual inputs and replace each generated `Success` response before rerunning
+the test without `-update`. The E2B API
 publishes its own document at `/e2b/openapi.json`.
 
 ProxCloud exposes three HTTP surfaces, all mounted on the same router

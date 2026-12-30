@@ -204,7 +204,7 @@ func (h *Handler) cloudResourceList(w http.ResponseWriter, r *http.Request) {
 		h.refreshDbaasClusters(r.Context(), proj)
 	case cloud.TypeSandbox:
 		// Sandboxes start in seconds and end at their timeout: the cache must follow live.
-		h.refreshSandboxes(r.Context(), proj)
+		h.refreshSandboxes(r.Context(), proj, h.esSvc.Get)
 	case cloud.TypeKeypair:
 		if !allowsUnscopedAccess(r.Context()) {
 			h.fail(w, httpx.Forbidden("SSH keys belong to the account."))

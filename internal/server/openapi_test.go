@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -168,7 +169,8 @@ func openAPIOperation(method, path string, public bool) map[string]any {
 func TestOpenAPIParity(t *testing.T) {
 	routes := openAPICustomerRoutes(t)
 	var doc map[string]any
-	if err := json.Unmarshal(openAPIJSON, &doc); err != nil {
+	// Do not let duplicate path, operation or schema keys hide a contract on merge.
+	if err := jsonv2.Unmarshal(openAPIJSON, &doc); err != nil {
 		t.Fatalf("document: %v", err)
 	}
 	if doc["openapi"] != "3.1.0" {
@@ -238,9 +240,27 @@ func TestOpenAPIParity(t *testing.T) {
 		t.Fatalf("routed but not documented: %v\ndocumented but not routed: %v\nrun: go test ./internal/server -run TestOpenAPIParity -update", missing, extra)
 	}
 
+	ids := map[string]string{}
 	for p, item := range paths {
 		for m, raw := range item.(map[string]any) {
 			op := raw.(map[string]any)
+			id, _ := op["operationId"].(string)
+			if other, used := ids[id]; used || id == "" {
+				t.Errorf("%s %s: missing or duplicate operationId %q (previous: %s)", m, p, id, other)
+			}
+			ids[id] = m + " " + p
+			// -update adds a starting point, not a finished response contract.
+			// Only customer paths are in scope; x-admin-paths is separate.
+			responses, _ := op["responses"].(map[string]any)
+			if len(responses) == 0 {
+				t.Errorf("%s %s: missing responses", m, p)
+			}
+			for status, raw := range responses {
+				r, _ := raw.(map[string]any)
+				if r["$ref"] == "#/components/responses/Success" {
+					t.Errorf("%s %s: replace the generated %s placeholder with the handler's response", m, p, status)
+				}
+			}
 			declared := map[string]bool{}
 			for _, list := range []any{op["parameters"], item.(map[string]any)["parameters"]} {
 				if arr, ok := list.([]any); ok {

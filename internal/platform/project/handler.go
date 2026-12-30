@@ -166,6 +166,8 @@ type Handler struct {
 	// sandboxFor builds the sandbox service for a sandbox provider (sandbox-cluster client from
 	// the provider's kubeconfig). SetSandbox; nil = sandbox provisioning and writes are off.
 	sandboxFor func(es *externalservice.ExternalService) (*sandbox.Service, error)
+	// sandboxListRefreshes holds project ids during a list refresh and its short cooldown.
+	sandboxListRefreshes sync.Map
 	// sandboxGates checks a sandbox provider's release gates (SetSandboxGates; nil = every sandbox
 	// usage is refused). gateCache holds the last verdict per provider (sandboxReleaseGate).
 	sandboxGates func(ctx context.Context, es *externalservice.ExternalService) []sandbox.Gate
