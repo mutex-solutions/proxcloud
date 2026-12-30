@@ -12,6 +12,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/mcp"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platform/sso"
 	"github.com/mutex-solutions/proxcloud/pkg/auth"
@@ -45,7 +46,11 @@ func (h *Handler) SetVaultGuard(s *sso.Service, client string) {
 		if s == nil || client == "" {
 			return vault.ErrUnavailable
 		}
-		switch s.GuardVault(ctx, rc, client) {
+		expected := client
+		if mcp.VaultMetadataCaller(ctx, rc) {
+			expected = mcp.VaultMetadataClient
+		}
+		switch s.GuardVault(ctx, rc, expected) {
 		case "":
 			return nil
 		case sso.RefusedUnavailable:
@@ -63,6 +68,7 @@ func vaultRights(f rbac.Facts, action string) error {
 		return vault.ErrNotFound
 	}
 	if f.Token != nil || key == "" || !d.Allowed || (action == vaultRestore && !rbac.Decide(f, rbac.VaultRead).Allowed) ||
+		(action == vaultMetadata && !rbac.Decide(f, rbac.ProjectCloudResourceRead).Allowed) ||
 		(action == vaultAppCreate && (!rbac.Decide(f, rbac.VaultRead).Allowed || !rbac.Decide(f, rbac.ProjectCloudResourceAPIAcc).Allowed)) ||
 		(action == vaultEnable && !rbac.Decide(f, rbac.ProjectCloudResourceManage).Allowed) {
 		return vault.ErrDenied
@@ -211,7 +217,7 @@ func (h *Handler) vaultRoute(action string) http.HandlerFunc {
 		switch {
 		case h.vaultGuard == nil || a.log == nil || h.cloud == nil:
 			err = vault.ErrUnavailable
-		case auth.IsMCPDispatch(ctx) || rc.PAT || rc.ProjectToken != nil || rc.SigV4KeyID != "":
+		case !vaultCallerAllowed(ctx, rc, action):
 			err = vault.ErrDenied
 		default:
 			if err = q.parse(r); err != nil {
@@ -247,7 +253,11 @@ func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultReq
 	if err := h.vaultGuard(ctx, rc); err != nil {
 		return nil, err
 	}
-	u, err := h.users.Require(ctx, rc.Sub)
+	findUser := h.users.Require
+	if q.action == vaultMetadata {
+		findUser = h.users.FindBySub // never initialize an account from a tool
+	}
+	u, err := findUser(ctx, rc.Sub)
 	if err != nil || u == nil || u.Sub != rc.Sub {
 		return nil, vault.ErrUnavailable
 	}
@@ -273,7 +283,11 @@ func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultReq
 		return nil, vault.ErrConflict
 	}
 	q.appEpoch = appEpoch(p)
-	providers, err := h.projectProviders(r, p)
+	providersFor := h.projectProviders
+	if q.action == vaultMetadata {
+		providersFor = h.vaultMetadataProviders
+	}
+	providers, err := providersFor(r, p)
 	if err != nil {
 		return nil, vault.ErrUnavailable
 	}
@@ -314,7 +328,7 @@ func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultReq
 	if err != nil || now.MembershipID != f.MembershipID || vaultRights(now, q.action) != nil {
 		return nil, vault.ErrUnavailable
 	}
-	providers, err = h.projectProviders(r, current)
+	providers, err = providersFor(r, current)
 	if err != nil {
 		return nil, vault.ErrUnavailable
 	}
@@ -329,4 +343,14 @@ func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultReq
 		return func() any { return answer().(vaultAppListView).current(now) }, nil
 	}
 	return answer, nil
+}
+
+func vaultCallerAllowed(ctx context.Context, rc *httpx.RequestContext, action string) bool {
+	if rc == nil || rc.PAT || rc.ProjectToken != nil || rc.SigV4KeyID != "" {
+		return false
+	}
+	if auth.IsMCPDispatch(ctx) {
+		return action == vaultMetadata && mcp.VaultMetadataCaller(ctx, rc)
+	}
+	return true
 }

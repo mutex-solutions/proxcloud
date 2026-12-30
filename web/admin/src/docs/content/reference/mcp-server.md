@@ -101,6 +101,7 @@ Both metadata URLs answer `GET` and `HEAD`; a CLI health probe may use `curl -I`
 |---|---|
 | Account and projects | `get_current_user`, `list_projects`, `get_project`, `list_project_services`, `list_organizations`, `list_org_members`, `invite_user_to_project`, `list_project_invites`, `delete_project_invite` (a pending invitation) |
 | Billing | `get_project_billing`, `get_project_cost`, `list_billing_profiles`, `list_bills` |
+| Managed Vault | `get_vault_metadata` (counts and limits only; customer OAuth sign-in required) |
 | Resources | `list_servers`, `list_volumes`, `list_networks`, `list_floating_ips`, `list_security_groups`, `list_images`, `list_load_balancers`, `get_cloud_resource` |
 | Object storage | `list_buckets`, `create_bucket`, `delete_bucket` (empty buckets only), `list_s3_keys` (without their secrets), `create_s3_key` (additional access key; the secret is shown once), `delete_s3_key` |
 | Servers | `list_flavors`, `list_public_images`, `create_server`, `server_action` (reboot, start, stop), `delete_server` (keeps its data volumes unless `deleteVolumes`) |
@@ -114,6 +115,8 @@ Both metadata URLs answer `GET` and `HEAD`; a CLI health probe may use `curl -I`
 | Functions | `list_functions`, `get_function`, `create_function`, `update_function`, `delete_function`, `list_function_deployments`, `rollback_function`, `function_action` (suspend, resume), `get_function_logs` |
 
 `list_buckets` takes the project `id` from `list_projects`. It returns up to 50 cached bucket resources across the project's attached stores. For the next page pass `paging.nextMarker` as `after` with the same `id`; stop when the marker is absent. Use `get_cloud_resource` with the bucket resource's `id` for a best-effort refresh. The list does not query the provider live or return objects or S3 keys.
+
+`get_vault_metadata` takes the project `id`, attached Vault `serviceId` and matching Proxmox `location` ID. It reports only the portal's settled secret and Transit key counts and limits, not live health. Sign in with `proxcloud-mcp` (matching client and audience, `proxcloud-sso` scope). Both `vault:read` and `project:cloud_resource:read` are required. Personal access tokens, project tokens and operator credentials are not accepted. No Vault tool lists names or paths, returns values, issues credentials or changes access.
 
 Both bucket writes require `project:cloud_resource:manage`. Confirm the project and bucket with the user first. For `create_bucket`, supply the project `id`, `bucketName` and the attached object store's `id` from `list_project_services` as `serviceId`. For `delete_bucket`, supply the project `id` and the bucket's `id` from `list_buckets` as `resourceId`, not its name or `externalId`. Deletion is irreversible. A non-empty bucket is refused; there is no force or empty option.
 
