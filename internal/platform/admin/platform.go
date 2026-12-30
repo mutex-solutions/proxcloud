@@ -96,6 +96,8 @@ func (h *Handler) routePlatform(r chi.Router) {
 	r.Get("/platform/installations/{id}/platform-kubeconfig", h.platformClusterKubeconfig)
 	r.Post("/platform/installations/{id}/seed-credential/rotate", h.platformSeedRotate)
 	r.Post("/platform/installations/{id}/kubernetes-version", h.platformOfferVersion)
+	r.Post("/platform/installations/{id}/vault/publish", h.platformVaultPublish)
+	r.Post("/platform/installations/{id}/vault/attach", h.platformVaultAttach)
 }
 
 func (h *Handler) platformBOM(w http.ResponseWriter, r *http.Request) {
@@ -1430,6 +1432,10 @@ func (h *Handler) platformSeedRotate(w http.ResponseWriter, r *http.Request) {
 // check is ErrObjectStoreUnavailable instead: the store may answer at the next look.
 func (h *Handler) PlatformRegister(ctx context.Context, body map[string]any) (id string, err error) {
 	cfg, _ := body["config"].(map[string]any)
+	// This generic adoption path cannot attest to a Vault installation.
+	if cfg["provider"] == platformlife.FeatureVault {
+		return "", platformlife.ErrVaultUnavailable
+	}
 	installation, _ := cfg[platformlife.ProviderMarker].(string)
 	err = h.repo.db.WithTx(ctx, func(ctx context.Context) error {
 		if err := h.repo.db.LockXact(ctx, "platform-run:"+installation); err != nil {

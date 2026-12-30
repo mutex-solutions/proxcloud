@@ -124,6 +124,16 @@ creates this witness yet. A staged provider preview is disabled both at the
 provider and region, carries no credentials, and cannot be published through
 generic provider creation or editing. It grants no tenant access.
 
+The dedicated admin `vault/publish` and `vault/attach` POSTs require an
+interactive operator, an exact confirmation and the revision read by that
+operator. Attach also requires project-update permission and a matching
+organization, enabled project and existing Proxmox location binding. The
+regional evidence verifier holds the installation lock through the transaction
+that records the PRIVATE provider ID or appends one reference. It must prove
+custody, backup, growth and independent continuity. The installed BOM and
+applied chart must agree. Neither route creates a customer namespace, and an
+absent evidence implementation, chart pin or witness keeps both unavailable.
+
 `platformlife/vault_backup.go` uses the pinned store address on the internal
 TLS port 9444, with different write and verification principals. `Save` checks
 the budget, WAL reserve and 15% free floor before every known-length part.
