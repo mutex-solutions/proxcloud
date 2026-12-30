@@ -30,12 +30,13 @@ func (r *Repo) UpdateIfUnchanged(ctx context.Context, expected, fresh *CloudReso
 	}
 	changed := false
 	err := r.db.WithTx(ctx, func(tc context.Context) error {
-		var cur CloudResource
-		found, err := r.resources.GetForUpdate(tc, expected.ID, &cur)
+		var stored databaseRow
+		found, err := r.resources.GetForUpdate(tc, expected.ID, &stored)
 		if err != nil || !found {
 			return err
 		}
-		if !sameInventoryRow(&cur, expected) {
+		cur := stored.CloudResource
+		if !stored.accepts(fresh) || !sameInventoryRow(&cur, expected) {
 			return nil
 		}
 		if err := r.settleAddons(tc, &cur, fresh.Data); err != nil {

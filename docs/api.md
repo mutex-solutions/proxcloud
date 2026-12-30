@@ -2269,6 +2269,12 @@ error}`) and, on a restored one, `database.restored_from` (`{id, backup_at}`, wi
 `503` when the store does not answer, and then nothing was created
 ([managed-dbaas.md](managed-dbaas.md#the-backups-of-a-mariadb-database)).
 
+On a provider explicitly configured for [database lifecycle registration](managed-dbaas.md#database-lifecycle-registration),
+`POST /project/{id}/cloud` reserves a database row before creating its marker and Application. A `202` with
+`data.database.status` = `CREATE_UNCONFIRMED` on that row is **not** a confirmed create. Keep the row ID,
+do not repeat the create with another key, and ask the operator to reconcile it. A subsequent list cannot
+adopt an Application merely because it has the expected name.
+
 For a managed database, `DELETE` still answers `202` and the row can disappear before cleanup ends.
 When the Application is present the portal checks its project, service and marker, then conditions the delete on
 the observed Application UID. A missing or changed marker prevents that delete. The cleanup sweep records a

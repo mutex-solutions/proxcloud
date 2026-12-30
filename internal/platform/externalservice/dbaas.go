@@ -75,6 +75,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaascred"
@@ -272,6 +273,10 @@ func (e *ExternalService) DbaasConfig() dbaas.Config {
 		NamespacePlacement: namespacePlacement(e.Config),
 		EgressFence:        db["egressFence"] == true, // a JSON bool only
 		MariaDBStagingGi:   intOf(db["mariadbStagingGi"]),
+	}
+	if raw, present := db["lifecycle"]; present {
+		pin, _ := raw.(map[string]any)
+		cfg.Lifecycle = &cloud.DatabaseTarget{Target: str(pin["target"]), Epoch: str(pin["epoch"]), ArgoNamespaceUID: str(pin["argoNamespaceUid"])}
 	}
 	dbaasScheduling(db, &cfg)
 	if cfg.ArgoNamespace == "" {

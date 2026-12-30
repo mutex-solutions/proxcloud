@@ -1137,6 +1137,11 @@ deletion job (`internal/platform/project/deletion.go`, through the
 (`internal/platform/project/teardown.go:76`). Every Proxmox leg is idempotent, so a
 failed teardown reports incomplete and can be re-run.
 
+On an opted-in DBaaS provider `CreateRegisteredDatabase` reserves the original row under the external-ID
+lock. `kamajik8s.CreateDatabaseObject` sends one collection POST per marker and Application. Only the two
+matching 201 replies can bind their UIDs to that operation. Inventory carries a transient UID and target,
+never a registration; unconfirmed or changed generations cannot refresh the original row.
+
 For a managed database, both project teardown and single-row DELETE call `dbaas.Service.DeleteDatabaseRow`.
 While the Application exists, `cloud.Repo.BindDatabaseCleanup` locks the original row and commits the operation,
 project, provider, database, engine, namespaces and observed Application and marker UIDs before the conditional

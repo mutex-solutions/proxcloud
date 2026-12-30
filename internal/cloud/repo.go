@@ -138,11 +138,15 @@ func (r *Repo) upsert(ctx context.Context, res *CloudResource, merge func(cached
 		if err := r.db.LockXact(tc, externalIDLock(res.ServiceID, res.ExternalID)); err != nil {
 			return err
 		}
-		var cur CloudResource
-		id, found, err := r.resources.FindOneForUpdate(tc, matchByServiceExternal(res), &cur)
+		var stored databaseRow
+		id, found, err := r.resources.FindOneForUpdate(tc, matchByServiceExternal(res), &stored)
 		if err != nil {
 			return err
 		}
+		if found && !stored.accepts(res) {
+			return ErrDatabaseRegistration
+		}
+		cur := stored.CloudResource
 		if found && replaces != nil {
 			stale, err := replaces(&cur, res)
 			if err != nil {
@@ -240,11 +244,15 @@ func (r *Repo) update(ctx context.Context, res *CloudResource, own bool) (*Cloud
 	}
 	var out *CloudResource
 	err := r.db.WithTx(ctx, func(tc context.Context) error {
-		var cur CloudResource
-		id, found, err := r.resources.FindOneForUpdate(tc, matchByServiceExternal(res), &cur)
+		var stored databaseRow
+		id, found, err := r.resources.FindOneForUpdate(tc, matchByServiceExternal(res), &stored)
 		if err != nil || !found {
 			return err
 		}
+		if !stored.accepts(res) {
+			return nil
+		}
+		cur := stored.CloudResource
 		if own && res.ProjectID != "" && cur.ProjectID != res.ProjectID {
 			return &ExternalIDHeldError{ExternalID: res.ExternalID, ProjectID: cur.ProjectID, RowID: id}
 		}
@@ -301,18 +309,24 @@ func (r *Repo) ChangeExternalID(ctx context.Context, res *CloudResource, externa
 		if err := r.db.LockXact(tc, externalIDLock(res.ServiceID, externalID)); err != nil {
 			return err
 		}
-		var cur CloudResource
+		var cur databaseRow
 		if found, err := r.resources.Get(tc, res.ID, &cur); err != nil {
 			return err
 		} else if !found {
 			return ErrRowGone
 		}
+		if cur.Registration != nil {
+			return ErrDatabaseRegistration
+		}
 		under := pgdoc.M{"externalId": externalID, "serviceId": res.ServiceID, "_id": pgdoc.M{"$ne": res.ID}}
-		var held []CloudResource
+		var held []databaseRow
 		if err := r.resources.Find(tc, under, &held); err != nil {
 			return err
 		}
 		for i := range held {
+			if held[i].Registration != nil {
+				return ErrDatabaseRegistration
+			}
 			if held[i].ProjectID != cur.ProjectID {
 				return &ExternalIDHeldError{ExternalID: externalID, ProjectID: held[i].ProjectID, RowID: held[i].ID}
 			}
@@ -722,6 +736,9 @@ func (r *Repo) EndRows(ctx context.Context, filter pgdoc.M, at time.Time) (n int
 		}
 		var historyIDs, docs []string
 		for i := range ended {
+			if ended[i].Registration != nil {
+				return ErrDatabaseRegistration
+			}
 			if slices.Contains(archived, ended[i].ID) {
 				continue // idempotent per cloudResourceId, like archive
 			}
@@ -745,11 +762,18 @@ func (r *Repo) archive(ctx context.Context, res *CloudResource, now time.Time, s
 		return errors.New("cloud: migration handover is not confirmed")
 	}
 	var binding *DatabaseCleanup
+	var registration *DatabaseRegistration
 	if res.Type == TypeDatabaseCluster {
 		var row databaseRow
 		found, err := r.resources.GetForUpdate(ctx, res.ID, &row)
 		if err != nil {
 			return err
+		}
+		if found && row.Registration != nil {
+			if row.Binding == nil {
+				return ErrDatabaseRegistration
+			}
+			registration = row.Registration
 		}
 		if found && row.Binding != nil {
 			if !row.Binding.matches(res) || !row.Binding.matches(&row.CloudResource) {
@@ -771,7 +795,7 @@ func (r *Repo) archive(ctx context.Context, res *CloudResource, now time.Time, s
 	}
 	h := historyOf(res, now)
 	h.SourceSnapshotHash = hash
-	_, err = r.history.InsertOne(ctx, databaseArchive{History: h, Binding: binding})
+	_, err = r.history.InsertOne(ctx, databaseArchive{History: h, Binding: binding, Registration: registration})
 	return err
 }
 

@@ -117,6 +117,9 @@ type CloudResource struct {
 	// the number of instances the row had then. Only SetDatabaseDisk writes it: toDbRecord leaves it out, so a refresh of
 	// the list neither loses a newer reading nor brings an older one back. Clients get it by ShowDatabaseDisk.
 	DatabaseDisk map[string]any `json:"databaseDisk,omitempty"`
+	// Transient generation for a DBaaS inventory refresh. Never reconstructed from Data.
+	ObservedDatabaseUID    string         `json:"-"`
+	ObservedDatabaseTarget DatabaseTarget `json:"-"`
 }
 
 // BuildNamePrefix starts the name of a Proxmox clone whose server create has not finished (pve/building.go). A server

@@ -17,7 +17,11 @@ type cleanupMemory struct {
 	onSave           func()
 }
 
-func (m *cleanupMemory) BindDatabaseCleanup(_ context.Context, c cloud.DatabaseCleanup) (cloud.DatabaseCleanup, error) {
+func (m *cleanupMemory) DatabaseRegistration(context.Context, *cloud.CloudResource) (*cloud.DatabaseRegistration, error) {
+	return nil, nil
+}
+
+func (m *cleanupMemory) BindDatabaseCleanup(_ context.Context, c cloud.DatabaseCleanup, _ cloud.DatabaseTarget) (cloud.DatabaseCleanup, error) {
 	if m.bindErr != nil {
 		return cloud.DatabaseCleanup{}, m.bindErr
 	}

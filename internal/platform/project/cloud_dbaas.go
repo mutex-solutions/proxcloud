@@ -90,6 +90,22 @@ func (h *Handler) dbaasCreate(w http.ResponseWriter, r *http.Request, u *user.Us
 		h.fail(w, err)
 		return
 	}
+	if cfg.Lifecycle != nil {
+		row, err := ds.CreateRegisteredDatabase(r.Context(), spec, region)
+		if row == nil {
+			h.fail(w, err)
+			return
+		}
+		if err != nil {
+			slog.WarnContext(r.Context(), "database create unconfirmed", "row", row.ID, "project", proj.ID)
+			h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_CREATE_UNCONFIRMED", "", row)
+			httpx.Raw(w, http.StatusAccepted, httpx.Response[cloud.CloudResource]{Data: row})
+			return
+		}
+		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_CREATE", "", row)
+		httpx.OK(w, *row)
+		return
+	}
 	data, err := ds.CreateDatabase(r.Context(), spec)
 	if err != nil {
 		h.fail(w, err)
@@ -213,6 +229,10 @@ func indexName(fields map[string]any) (dbaas.IndexName, bool) {
 func (h *Handler) dbaasAction(w http.ResponseWriter, r *http.Request, proj *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, action string, data map[string]any) bool {
 	if !es.IsDbaas() || cr.Type != cloud.TypeDatabaseCluster {
 		return false
+	}
+	if db, _ := cr.Data["database"].(map[string]any); db["status"] == "CREATE_UNCONFIRMED" || db["status"] == "DELETING" {
+		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "Database creation is unconfirmed or deletion is in progress"))
+		return true
 	}
 	if err := reservedAccessFields(data); err != nil {
 		h.fail(w, httpx.BadRequest(err.Error()))

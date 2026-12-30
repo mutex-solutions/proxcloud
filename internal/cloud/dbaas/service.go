@@ -232,6 +232,13 @@ func egressFencePolicy(projectID, serviceID string, cfg Config) map[string]any {
 // via FinalizeOrphans (the 30-minute grace guards the mid-create window). Returns the initial
 // cached data payload (status PENDING until the first sync reads real health).
 func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[string]any, error) {
+	if s.cfg.Lifecycle != nil {
+		return nil, cloud.ErrDatabaseRegistration
+	}
+	return s.createDatabase(ctx, spec, nil)
+}
+
+func (s *Service) createDatabase(ctx context.Context, spec DatabaseSpec, creation *databaseCreation) (map[string]any, error) {
 	if err := spec.Validate(s.cfg); err != nil {
 		return nil, err
 	}
@@ -279,7 +286,11 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 	}
 	// The marker secret is the only k8s-side object that outlives the Application, so the sweep
 	// keys on it (kamaji cloud-credentials precedent).
-	if err := s.api.ApplySecret(ctx, ns, MarkerSecretName(spec.ID), nil,
+	if creation != nil {
+		if err := creation.start(ctx, s, spec); err != nil {
+			return nil, err
+		}
+	} else if err := s.api.ApplySecret(ctx, ns, MarkerSecretName(spec.ID), nil,
 		map[string]string{LabelProject: spec.ProjectID, LabelService: s.serviceID, LabelManagedBy: ManagedByValue},
 		map[string]string{AnnotationEngine: spec.Engine}); err != nil {
 		return nil, fmt.Errorf("dbaas: apply marker: %w", err)
@@ -318,6 +329,9 @@ func (s *Service) CreateDatabase(ctx context.Context, spec DatabaseSpec) (map[st
 	}
 	values := BuildValues(s.cfg, spec)
 	app := BuildApplication(s.cfg, spec, s.serviceID, s.cfg.ChartVersion, values)
+	if creation != nil {
+		return creation.finish(ctx, s, app)
+	}
 	if err := s.api.ApplyApplication(ctx, app); err != nil {
 		return nil, fmt.Errorf("dbaas: apply application: %w", err)
 	}
@@ -533,16 +547,22 @@ var errChartWithoutOSBase = httpx.NewError(http.StatusConflict, http.StatusConfl
 // that answers an error may have arrived all the same, and another one may be under way, so the note stays; when the
 // database goes on, the sweep takes it back (dropStaleNote).
 func (s *Service) DeleteDatabase(ctx context.Context, projectID, dbID string) error {
-	return s.deleteDatabase(ctx, projectID, dbID, "")
+	if s.cfg.Lifecycle != nil {
+		return cloud.ErrDatabaseRegistration
+	}
+	return s.deleteDatabase(ctx, projectID, dbID, "", nil)
 }
 
-func (s *Service) deleteDatabase(ctx context.Context, projectID, dbID, rowID string) error {
+func (s *Service) deleteDatabase(ctx context.Context, projectID, dbID, rowID string, registration *cloud.DatabaseRegistration) error {
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, dbID)
 	if err != nil {
 		return err
 	}
 	if app != nil && !managedBy(app) {
 		return fmt.Errorf("dbaas: database %s is not managed by proxcloud — refusing to delete", dbID)
+	}
+	if registration != nil && (app == nil || digStr(app, "metadata", "uid") != registration.ApplicationUID) {
+		return cloud.ErrDatabaseRegistration
 	}
 	var binding *cloud.DatabaseCleanup
 	var revision string
@@ -720,6 +740,9 @@ func (s *Service) endSync(ctx context.Context, app map[string]any, dbID string) 
 // FinalizeOrphans completes asynchronous database deletions for ONE project (teardown + tests);
 // the periodic reaper is FinalizeAllOrphans. Returns how many markers still await the cascade.
 func (s *Service) FinalizeOrphans(ctx context.Context, projectID string) (int, error) {
+	if err := s.checkTarget(ctx); err != nil {
+		return 0, err
+	}
 	ns := NamespaceFor(projectID)
 	sel := LabelProject + "=" + projectID + "," + LabelManagedBy + "=" + ManagedByValue
 	secrets, err := s.api.ListSecrets(ctx, ns, sel)
@@ -735,6 +758,9 @@ func (s *Service) FinalizeOrphans(ctx context.Context, projectID string) (int, e
 // secrets) and GCs emptied project namespaces. Returns the number of markers still awaiting
 // their cascade. The same list carries the password resets nobody finished (settleResets).
 func (s *Service) FinalizeAllOrphans(ctx context.Context) (int, error) {
+	if err := s.checkTarget(ctx); err != nil {
+		return 0, err
+	}
 	sel := LabelService + "=" + s.serviceID + "," + LabelManagedBy + "=" + ManagedByValue
 	secrets, err := s.api.ListSecretsAllNamespaces(ctx, sel)
 	if err != nil {
@@ -820,6 +846,10 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 		}
 		if sec == nil {
 			continue // another sweep was faster
+		}
+		if binding == nil && digStr(sec, "metadata", "annotations", createOperation) != "" {
+			pending++ // ambiguous create, or a registered Application lost outside the portal
+			continue
 		}
 		if left, err := s.checkCleanup(ctx, ns, projectID, dbID, sec, binding); err != nil {
 			errs = append(errs, fmt.Errorf("database %s: check Services: %w", dbID, err))

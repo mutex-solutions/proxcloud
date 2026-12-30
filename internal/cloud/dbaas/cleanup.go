@@ -11,7 +11,8 @@ import (
 )
 
 type CleanupStore interface {
-	BindDatabaseCleanup(context.Context, cloud.DatabaseCleanup) (cloud.DatabaseCleanup, error)
+	DatabaseRegistration(context.Context, *cloud.CloudResource) (*cloud.DatabaseRegistration, error)
+	BindDatabaseCleanup(context.Context, cloud.DatabaseCleanup, cloud.DatabaseTarget) (cloud.DatabaseCleanup, error)
 	RecordDatabaseServiceCheck(context.Context, cloud.DatabaseServiceCheck) error
 }
 
@@ -87,7 +88,17 @@ func (s *Service) DeleteDatabaseRow(ctx context.Context, projectID string, row *
 		row.ServiceID != s.serviceID || row.ID == "" || !restoreDatabaseID.MatchString(row.ExternalID) || s.cleanup == nil {
 		return errCleanupIdentity
 	}
-	return s.deleteDatabase(ctx, projectID, row.ExternalID, row.ID)
+	if err := s.checkTarget(ctx); err != nil {
+		return err
+	}
+	a, err := s.cleanup.DatabaseRegistration(ctx, row)
+	if err != nil {
+		return err
+	}
+	if a != nil && (a.Target != s.target() || a.ArgoNamespace != s.cfg.ArgoNamespace || a.ApplicationUID == "" || a.MarkerUID == "") {
+		return cloud.ErrDatabaseRegistration
+	}
+	return s.deleteDatabase(ctx, projectID, row.ExternalID, row.ID, a)
 }
 
 func (s *Service) bindCleanup(ctx context.Context, projectID, dbID, rowID string, app map[string]any) (*cloud.DatabaseCleanup, string, error) {
@@ -113,7 +124,7 @@ func (s *Service) bindCleanup(ctx context.Context, projectID, dbID, rowID string
 	c, err := s.cleanup.BindDatabaseCleanup(ctx, cloud.DatabaseCleanup{RowID: rowID, ServiceID: s.serviceID,
 		ProjectID: projectID, ExternalID: dbID, OperationID: pgdoc.NewID(), ArgoNamespace: s.cfg.ArgoNamespace,
 		ApplicationUID: digStr(app, "metadata", "uid"), Namespace: ns, MarkerUID: digStr(sec, "metadata", "uid"),
-		Engine: digStr(appValues(app), "engine")})
+		Engine: digStr(appValues(app), "engine")}, s.target())
 	if err != nil {
 		return nil, "", err
 	}

@@ -8,6 +8,25 @@ and a NetworkPolicy. ProxCloud stays stateless about desired spec: the Applicati
 `helm.valuesObject` is the state store, status is read back off Application health + the LB
 Service.
 
+## Database lifecycle registration
+
+**Opt-in, new databases only.** Leave `config.database.lifecycle` absent during a rolling upgrade. Enable only
+after all API, sync, maintenance, teardown and billing processes run the compatible release. Do not run older
+writers or roll back to them while registered rows or outstanding cleanup operations exist. Removing the pin
+is not a rollback: registered rows cannot be refreshed or deleted through legacy identity checks.
+
+On a dedicated provider, set `config.database.lifecycle` to an object with three non-empty strings:
+`target` (the operator's unique logical cluster ID), `epoch` (a unique registration generation), and
+`argoNamespaceUid` (the verified UID of the configured Argo CD Namespace). Use verified HTTPS at a direct
+Kubernetes API origin. Do not reuse the registration for a replacement or restored cluster, even at the same
+address or with a copied Namespace UID. Freeze writes before retargeting and reconcile existing rows first.
+The operator attests to continuity; the portal cannot detect a cloned cluster with identical metadata.
+
+The portal reserves the row, then requires matching creation responses for both the marker and Application.
+`CREATE_UNCONFIRMED` means the operator must check the original operation, provider and both Kubernetes
+objects. Preserve them; do not repeat a create or rebind by name. No automatic adoption or unconfirmed-row
+removal is provided. No API-level increase is implied by this option.
+
 ## Networking on Proxmox
 
 No tenant network is involved. The chart's `<id>-lb` LoadBalancer Service gets its address from

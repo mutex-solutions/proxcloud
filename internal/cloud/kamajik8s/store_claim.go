@@ -76,6 +76,10 @@ func storeClaimSpec(storage string) map[string]any {
 
 // Only an HTTPS origin is supported: no inherited proxy path, query or userinfo.
 func (c *Client) storeClaimURL(ns string) (string, error) {
+	return c.createURL(corePath("persistentvolumeclaims", ns))
+}
+
+func (c *Client) createURL(path string) (string, error) {
 	if c == nil || c.rc == nil || c.http == nil || c.http.Transport == nil {
 		return "", errStoreClaimRequest
 	}
@@ -95,7 +99,7 @@ func (c *Client) storeClaimURL(ns string) (string, error) {
 	if !ok || tr == nil || tr.DialTLSContext != nil || tr.DialTLS != nil || tr.TLSClientConfig == nil || tr.TLSClientConfig.InsecureSkipVerify {
 		return "", errStoreClaimRequest
 	}
-	server.Path = corePath("persistentvolumeclaims", ns)
+	server.Path = path
 	return server.String(), nil
 }
 
@@ -126,6 +130,19 @@ func (c *Client) CreateStoreClaim(ctx context.Context, request StoreClaimRequest
 		return StoreClaimCreated{}, errStoreClaimRequest
 	}
 
+	raw, err := c.postCreated(ctx, endpoint, body, storeClaimResponseBytes)
+	if err != nil {
+		return StoreClaimCreated{}, err
+	}
+	created, err := request.confirm(raw)
+	if ctx.Err() != nil {
+		return StoreClaimCreated{}, ErrStoreClaimUnconfirmed
+	}
+	return created, err
+}
+
+// postCreated returns only the body of the original 201, never a readback.
+func (c *Client) postCreated(ctx context.Context, endpoint string, body []byte, limit int64) ([]byte, error) {
 	// RoundTrip does not follow redirects. Keep the client's timeout and TLS
 	// transport, but do not expose a replayable body or change shared policy.
 	timeout := c.http.Timeout
@@ -136,7 +153,7 @@ func (c *Client) CreateStoreClaim(ctx context.Context, request StoreClaimRequest
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return StoreClaimCreated{}, errStoreClaimRequest
+		return nil, errStoreClaimRequest
 	}
 	req.GetBody = nil
 	req.Header.Set("Accept", "application/json")
@@ -144,28 +161,24 @@ func (c *Client) CreateStoreClaim(ctx context.Context, request StoreClaimRequest
 	if token := c.rc.bearer(); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	} else if c.rc.tlsCfg == nil || len(c.rc.tlsCfg.Certificates) == 0 {
-		return StoreClaimCreated{}, errStoreClaimRequest
+		return nil, errStoreClaimRequest
 	}
 	res, err := c.http.Transport.RoundTrip(req)
 	if err != nil {
-		return StoreClaimCreated{}, ErrStoreClaimUnconfirmed
+		return nil, ErrStoreClaimUnconfirmed
 	}
 	defer res.Body.Close()
 	media, params, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" || len(res.Header.Values("Content-Type")) != 1 ||
 		(len(params) != 0 && (len(params) != 1 || !strings.EqualFold(params["charset"], "utf-8"))) ||
-		res.StatusCode != http.StatusCreated || res.ContentLength > storeClaimResponseBytes {
-		return StoreClaimCreated{}, ErrStoreClaimUnconfirmed
+		res.StatusCode != http.StatusCreated || res.ContentLength > limit {
+		return nil, ErrStoreClaimUnconfirmed
 	}
-	raw, err := io.ReadAll(io.LimitReader(res.Body, storeClaimResponseBytes+1))
-	if err != nil || ctx.Err() != nil || len(raw) > storeClaimResponseBytes || !utf8.Valid(raw) {
-		return StoreClaimCreated{}, ErrStoreClaimUnconfirmed
+	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	if err != nil || ctx.Err() != nil || int64(len(raw)) > limit || !utf8.Valid(raw) {
+		return nil, ErrStoreClaimUnconfirmed
 	}
-	created, err := request.confirm(raw)
-	if ctx.Err() != nil {
-		return StoreClaimCreated{}, ErrStoreClaimUnconfirmed
-	}
-	return created, err
+	return raw, nil
 }
 
 func (r StoreClaimRequest) confirm(raw []byte) (StoreClaimCreated, error) {

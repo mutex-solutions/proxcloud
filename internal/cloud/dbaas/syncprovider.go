@@ -42,6 +42,9 @@ func (p *DatabaseSyncProvider) KeepUnread(cached *cloud.CloudResource) (keep, ch
 func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, error) {
 	s := p.svc
 	p.unread = map[string]bool{}
+	if err := s.checkTarget(ctx); err != nil {
+		return nil, err
+	}
 	// Ownership marker in the selector: anything unlabelled on the DB cluster never enters the
 	// cache, so it never surfaces in the UI or billing.
 	apps, err := s.api.ListApplications(ctx, s.cfg.ArgoNamespace,
@@ -157,6 +160,7 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 			}
 		}
 		out = append(out, cloud.CloudResource{
+			ObservedDatabaseUID: digStr(app, "metadata", "uid"), ObservedDatabaseTarget: s.target(),
 			Type:       cloud.TypeDatabaseCluster,
 			ExternalID: id,
 			Region:     p.region,

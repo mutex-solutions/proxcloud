@@ -35,15 +35,17 @@ type DatabaseServiceCheck struct {
 // Keep private evidence out of Data, inventory writes and public projections.
 type databaseArchive struct {
 	History
-	Binding *DatabaseCleanup      `json:"databaseCleanup,omitempty"`
-	Check   *DatabaseServiceCheck `json:"databaseServiceCheck,omitempty"`
+	Registration *DatabaseRegistration `json:"databaseRegistration,omitempty"`
+	Binding      *DatabaseCleanup      `json:"databaseCleanup,omitempty"`
+	Check        *DatabaseServiceCheck `json:"databaseServiceCheck,omitempty"`
 }
 
 var errDatabaseCheck = errors.New("cloud: database cleanup does not match its archive")
 
 type databaseRow struct {
 	CloudResource
-	Binding *DatabaseCleanup `json:"databaseCleanup,omitempty"`
+	Registration *DatabaseRegistration `json:"databaseRegistration,omitempty"`
+	Binding      *DatabaseCleanup      `json:"databaseCleanup,omitempty"`
 }
 
 func (c DatabaseCleanup) matches(row *CloudResource) bool {
@@ -59,7 +61,7 @@ func (c DatabaseCleanup) matches(row *CloudResource) bool {
 
 // BindDatabaseCleanup checkpoints the server-side subject before the marker
 // patch. Retrying after a lost answer reuses the operation, never a new UID.
-func (r *Repo) BindDatabaseCleanup(ctx context.Context, c DatabaseCleanup) (DatabaseCleanup, error) {
+func (r *Repo) BindDatabaseCleanup(ctx context.Context, c DatabaseCleanup, target DatabaseTarget) (DatabaseCleanup, error) {
 	if err := pgdoc.RejectInheritedTransaction(ctx); err != nil {
 		return DatabaseCleanup{}, err
 	}
@@ -72,7 +74,7 @@ func (r *Repo) BindDatabaseCleanup(ctx context.Context, c DatabaseCleanup) (Data
 		if err != nil {
 			return err
 		}
-		if !found || !c.matches(&row.CloudResource) {
+		if !found || !c.matches(&row.CloudResource) || !row.Registration.allows(c, target) {
 			return errDatabaseCheck
 		}
 		if row.Binding != nil {

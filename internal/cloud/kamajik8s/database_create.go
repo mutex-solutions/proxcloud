@@ -1,0 +1,48 @@
+package kamajik8s
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+)
+
+var errDatabaseCreate = errors.New("kubernetes api: database object creation not confirmed")
+
+// CreateDatabaseObject creates either the empty ownership marker or the Argo
+// Application. No server-side apply, redirect, conflict adoption or readback.
+func (c *Client) CreateDatabaseObject(ctx context.Context, obj map[string]any) (map[string]any, error) {
+	meta, _ := obj["metadata"].(map[string]any)
+	ns, name := strValue(meta["namespace"]), strValue(meta["name"])
+	if !storeClaimNamespace.MatchString(ns) || !storeClaimNamespace.MatchString(name) || meta["uid"] != nil || meta["resourceVersion"] != nil {
+		return nil, errDatabaseCreate
+	}
+	var path string
+	switch {
+	case obj["apiVersion"] == "argoproj.io/v1alpha1" && obj["kind"] == "Application":
+		path = fmt.Sprintf(pathApplications, ns)
+	case obj["apiVersion"] == "v1" && obj["kind"] == "Secret":
+		path = fmt.Sprintf(pathSecrets, ns)
+	default:
+		return nil, errDatabaseCreate
+	}
+	endpoint, err := c.createURL(path)
+	if err != nil {
+		return nil, errDatabaseCreate
+	}
+	body, err := json.Marshal(obj)
+	if err != nil {
+		return nil, errDatabaseCreate
+	}
+	raw, err := c.postCreated(ctx, endpoint, body, maxAnswer)
+	var created map[string]any
+	if err != nil || decodeServiceInventory(raw, &created) != nil || ctx.Err() != nil {
+		return nil, errDatabaseCreate
+	}
+	got, _ := created["metadata"].(map[string]any)
+	if created["kind"] != obj["kind"] || created["apiVersion"] != obj["apiVersion"] || got["name"] != name || got["namespace"] != ns ||
+		!storeClaimUUID(strValue(got["uid"])) || strValue(got["resourceVersion"]) == "" || got["deletionTimestamp"] != nil {
+		return nil, errDatabaseCreate
+	}
+	return created, nil
+}

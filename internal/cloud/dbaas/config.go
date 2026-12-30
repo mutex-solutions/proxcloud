@@ -137,13 +137,14 @@ func managedBy(obj map[string]any) bool {
 // Config is the provider-level connection + chart contract, assembled from the dbaas
 // externalService document by externalservice.DbaasConfig.
 type Config struct {
-	Kubeconfig    string // DB-cluster kubeconfig (provider secret)
-	Region        string // the proxcloud region stamped on cached resources
-	ArgoNamespace string // namespace holding Application CRs (default "argocd")
-	ArgoProject   string // AppProject constraining sources/destinations (default "proxcloud-dbaas")
-	ChartRepo     string // OCI helm repo, e.g. "ghcr.io/mutex-solutions/charts" (no oci:// prefix)
-	ChartName     string // default "database-cluster"
-	ChartVersion  string // pinned default for NEW databases; existing ones keep their own pin
+	Lifecycle     *cloud.DatabaseTarget // opt-in for new databases only, after all writers have upgraded
+	Kubeconfig    string                // DB-cluster kubeconfig (provider secret)
+	Region        string                // the proxcloud region stamped on cached resources
+	ArgoNamespace string                // namespace holding Application CRs (default "argocd")
+	ArgoProject   string                // AppProject constraining sources/destinations (default "proxcloud-dbaas")
+	ChartRepo     string                // OCI helm repo, e.g. "ghcr.io/mutex-solutions/charts" (no oci:// prefix)
+	ChartName     string                // default "database-cluster"
+	ChartVersion  string                // pinned default for NEW databases; existing ones keep their own pin
 
 	// LBAddressPool names the MetalLB address pool every tenant-facing LoadBalancer Service of a
 	// database draws its address from (annotation metallb.universe.tf/address-pool): the
@@ -234,6 +235,8 @@ type Limits struct {
 // Validate rejects a config that cannot possibly provision (fail at create, not mid-flight).
 func (c Config) Validate() error {
 	switch {
+	case c.Lifecycle != nil && !c.Lifecycle.Valid():
+		return fmt.Errorf("dbaas provider: config.database.lifecycle requires target, epoch and argoNamespaceUid")
 	case c.Kubeconfig == "":
 		return fmt.Errorf("dbaas provider: secret.kubeconfig is required")
 	case c.ChartRepo == "":
