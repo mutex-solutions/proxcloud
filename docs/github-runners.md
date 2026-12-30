@@ -96,9 +96,14 @@ settings are not checked. Only run trusted workflows: jobs have guest root.
 Remaining release work includes the image build and linked smoke test, S0–S4
 validation, pinned scale-set adapter and reconciliation, the isolated runner
 network and firewall checks, one-time guest handoff, guest shutdown timer,
-VM and address cleanup, operator setup and actual invoice rating. Do not
+address cleanup, operator setup and actual invoice rating. Do not
 publish the runner image to the tenant catalog or use a project server in its
-place. The planned VM pool is `proxcloud-runners`, separate from project pools.
+place. The internal VM reconciler requires an explicitly qualified site and a
+fresh pool, project and quota check before preparing a stopped, detached linked
+clone in `proxcloud-runners`, separate from project pools. It does not create
+the PVE pool, start VMs, attach a network or hand off a credential. A missing
+clone reply with no generation to adopt keeps the slot and template pinned;
+cleanup never deletes by VM number alone and retains the slot if disks remain.
 
 Keep `timeout-minutes` within `longestMinutes`. The ledger allows 30 minutes
 after that limit and has a separate lifetime from slot reservation of four

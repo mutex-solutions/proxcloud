@@ -1,0 +1,183 @@
+package pve
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func TestRunnerSourcePrivateLocalAndDetached(t *testing.T) {
+	for _, tc := range []struct {
+		name, rowTag, cfgTag, disk, extra, storage string
+		ok                                         bool
+	}{
+		{name: "LVM-thin", storage: "lvmthin", ok: true},
+		{name: "ZFS", storage: "zfspool", ok: true},
+		{name: "public in inventory", rowTag: ";pc-public"},
+		{name: "withdrawn at node", cfgTag: ";pc-tu-withdrawn"},
+		{name: "wrong disk store", disk: "other:base-9010-disk-0,size=8G"},
+		{name: "unsupported pool", storage: "rbd"},
+		{name: "inherited network", extra: `,"net0":"virtio,bridge=tenant"`},
+		{name: "inherited seed", extra: `,"cicustom":"vendor=local:snippets/site"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const tags = "pc-runner-image;pc-img-ubuntu-2404-runner;pc-v-202612301200"
+			if tc.disk == "" {
+				tc.disk = "runner:base-9010-disk-0,size=8G"
+			}
+			if tc.storage == "" {
+				tc.storage = "lvmthin"
+			}
+			_, c := fakePVE(t, fakeRoutes{
+				"GET /api2/json/cluster/resources": func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Query().Get("type") {
+					case "vm":
+						fmt.Fprintf(w, `{"data":[{"type":"qemu","node":"pve1","vmid":9010,"template":1,"maxdisk":8589934592,"pool":"pc-templates","tags":%q}]}`, tags+tc.rowTag)
+					case "node":
+						fmt.Fprint(w, `{"data":[{"type":"node","node":"pve1","status":"online"}]}`)
+					case "storage":
+						fmt.Fprint(w, `{"data":[{"type":"storage","node":"pve1","storage":"runner","status":"available"}]}`)
+					default:
+						t.Errorf("unexpected resource query: %s", r.URL)
+					}
+				},
+				"GET /api2/json/nodes/pve1/qemu/9010/config": say(fmt.Sprintf(`{"data":{"template":1,"tags":%q,"scsihw":"virtio-scsi-single","scsi0":%q%s}}`, tags+tc.cfgTag, tc.disk, tc.extra)),
+				"GET /api2/json/storage":                     say(fmt.Sprintf(`{"data":[{"storage":"runner","type":%q,"content":"images"}]}`, tc.storage)),
+			})
+			if err := c.RunnerSource(t.Context(), "pve1", 9010, "202612301200", "runner", 20); (err == nil) != tc.ok {
+				t.Fatalf("source: %v, want valid=%v", err, tc.ok)
+			}
+		})
+	}
+}
+
+func TestRunnerVMProviderPreparationAndGuardedCleanup(t *testing.T) {
+	const name = "pc-build-1800000000-0123456789ab"
+	ca := strings.Repeat("a", 64)
+	identity := RunnerVMIdentity{Cluster: ca, Node: "pve1", Name: name, UUID: "owned", Store: "runner", VMID: 150}
+	var state sync.Mutex
+	cfg := VMConfig{"name": name, "smbios1": "uuid=owned", "scsihw": "virtio-scsi-single", "scsi0": "runner:vm-150-disk-0,size=8G", "digest": "config-generation"}
+	status, member, left := "stopped", true, false
+	var configWrites, resizes, stops, deletes int
+	_, c := fakePVE(t, fakeRoutes{
+		"GET /api2/json/nodes/pve1/certificates/info": say(fmt.Sprintf(`{"data":[{"filename":"pve-root-ca.pem","fingerprint":%q}]}`, ca)),
+		"GET /api2/json/nodes":                        say(`{"data":[{"node":"pve1","status":"online"}]}`),
+		"GET /api2/json/pools/proxcloud-runners": func(w http.ResponseWriter, _ *http.Request) {
+			state.Lock()
+			defer state.Unlock()
+			if member {
+				fmt.Fprint(w, `{"data":{"poolid":"proxcloud-runners","members":[{"type":"qemu","node":"pve1","vmid":150}]}}`)
+				return
+			}
+			fmt.Fprint(w, `{"data":{"poolid":"proxcloud-runners","members":[]}}`)
+		},
+		"GET /api2/json/cluster/nextid": say(`{"data":"150"}`),
+		"GET /api2/json/nodes/pve1/storage/runner/content": func(w http.ResponseWriter, r *http.Request) {
+			state.Lock()
+			defer state.Unlock()
+			if r.URL.Query().Get("vmid") != "150" {
+				t.Errorf("unscoped disk read: %s", r.URL)
+			}
+			if left {
+				fmt.Fprint(w, `{"data":[{"vmid":150,"volid":"runner:vm-150-disk-0"}]}`)
+				return
+			}
+			fmt.Fprint(w, `{"data":[]}`)
+		},
+		"GET /api2/json/nodes/pve1/qemu/150/config": func(w http.ResponseWriter, _ *http.Request) {
+			state.Lock()
+			defer state.Unlock()
+			if err := json.NewEncoder(w).Encode(map[string]any{"data": cfg}); err != nil {
+				t.Error(err)
+			}
+		},
+		"GET /api2/json/nodes/pve1/qemu/150/status/current": func(w http.ResponseWriter, _ *http.Request) {
+			state.Lock()
+			defer state.Unlock()
+			fmt.Fprintf(w, `{"data":{"status":%q}}`, status)
+		},
+		"POST /api2/json/nodes/pve1/qemu/150/config": func(w http.ResponseWriter, r *http.Request) {
+			state.Lock()
+			defer state.Unlock()
+			configWrites++
+			if err := r.ParseForm(); err != nil || r.Form.Get("digest") != "config-generation" || r.Form.Get("onboot") != "0" || len(r.Form) != 8 {
+				t.Errorf("unsafe config %v: %v", r.Form, err)
+			}
+			for _, key := range []string{"cores", "sockets", "memory", "onboot", "ciupgrade", "balloon", "tags"} {
+				cfg[key] = r.Form.Get(key)
+			}
+			fmt.Fprint(w, `{"data":"UPID:pve1:config"}`)
+		},
+		"PUT /api2/json/nodes/pve1/qemu/150/resize": func(w http.ResponseWriter, r *http.Request) {
+			state.Lock()
+			defer state.Unlock()
+			resizes++
+			if err := r.ParseForm(); err != nil || r.Form.Get("disk") != "scsi0" || r.Form.Get("size") != "20G" {
+				t.Errorf("unexpected resize %v: %v", r.Form, err)
+			}
+			cfg["scsi0"] = "runner:vm-150-disk-0,size=20G"
+			fmt.Fprint(w, `{"data":"UPID:pve1:resize"}`)
+		},
+		"GET /api2/json/nodes/pve1/tasks/UPID:pve1:config/status": say(`{"data":{"status":"stopped","exitstatus":"OK"}}`),
+		"GET /api2/json/nodes/pve1/tasks/UPID:pve1:resize/status": say(`{"data":{"status":"stopped","exitstatus":"OK"}}`),
+		"POST /api2/json/nodes/pve1/qemu/150/status/stop": func(w http.ResponseWriter, _ *http.Request) {
+			state.Lock()
+			defer state.Unlock()
+			stops++
+			status = "stopped"
+			fmt.Fprint(w, `{"data":"UPID:pve1:stop"}`)
+		},
+		"DELETE /api2/json/nodes/pve1/qemu/150": func(w http.ResponseWriter, r *http.Request) {
+			state.Lock()
+			defer state.Unlock()
+			deletes++
+			if r.URL.RawQuery != "purge=1" {
+				t.Errorf("unsafe deletion: %s", r.URL)
+			}
+			member, left = false, true
+			fmt.Fprint(w, `{"data":"UPID:pve1:delete"}`)
+		},
+	})
+	ctx := t.Context()
+	qualified := 0
+	if err := c.PrepareRunnerVM(ctx, identity, "pc-runner-pool", "runner", 2, 2048, 20, func(context.Context) error {
+		qualified++
+		return nil
+	}); err != nil || qualified != 2 {
+		t.Fatalf("prepare: %v, admission checks: %d", err, qualified)
+	}
+	state.Lock()
+	status = "running"
+	state.Unlock()
+	if _, err := c.DeleteRunnerVM(ctx, identity, "runner"); !errors.Is(err, ErrRunnerVMIdentity) {
+		t.Fatalf("should not delete running VM: %v", err)
+	}
+	if _, err := c.StopRunnerVM(ctx, identity); err != nil {
+		t.Fatal(err)
+	}
+	foreign := identity
+	foreign.UUID = "reused"
+	if _, err := c.DeleteRunnerVM(ctx, foreign, "runner"); !errors.Is(err, ErrRunnerVMIdentity) {
+		t.Fatalf("reused ID was not refused: %v", err)
+	}
+	if _, err := c.DeleteRunnerVM(ctx, identity, "runner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ObserveRunnerVM(ctx, identity); !errors.Is(err, ErrRunnerVMIdentity) {
+		t.Fatalf("absence incorrectly proven with disks left: %v", err)
+	}
+	state.Lock()
+	left = false
+	if configWrites != 1 || resizes != 1 || stops != 1 || deletes != 1 {
+		t.Errorf("writes: config=%d resize=%d stop=%d delete=%d", configWrites, resizes, stops, deletes)
+	}
+	state.Unlock()
+	if ob, err := c.ObserveRunnerVM(ctx, identity); err != nil || !ob.Absent {
+		t.Fatalf("verified absence not recognized: %+v %v", ob, err)
+	}
+}

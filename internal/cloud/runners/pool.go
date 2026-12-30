@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	VMGroup  = "proxcloud-runners"
+	VMGroup  = pve.RunnerVMPool
 	Active   = "ACTIVE"
 	Draining = "DRAINING"
 	Paused   = "PAUSED"
@@ -176,6 +176,11 @@ type VM struct {
 	RunnerName string    `json:"runnerName"`
 	VMID       int       `json:"vmid"`
 	UUID       string    `json:"uuid"`
+	Cluster    string    `json:"cluster,omitempty"` // Proxmox cluster root identity, pinned before clone
+	CloneTask  pve.UPID  `json:"cloneTask,omitempty"`
+	StopTask   pve.UPID  `json:"stopTask,omitempty"`
+	DeleteTask pve.UPID  `json:"deleteTask,omitempty"`
+	Prepared   bool      `json:"prepared,omitempty"` // stopped and detached, not online or authorized to boot
 	RunnerID   int64     `json:"runnerId"`
 	ReservedAt time.Time `json:"reservedAt"`
 	Deadline   time.Time `json:"deadline"`

@@ -160,6 +160,9 @@ type Admission struct {
 	PoolLimit, SiteLimit, Effective int
 	ScaleSetID                      int64
 	Candidate                       Candidate
+	// VMQualified is the site's S-gate verdict for this provider and candidate.
+	// A published tag, GitHub proof, or adequate quota alone cannot set it.
+	VMQualified bool
 }
 
 // ReserveOne serializes site-wide headroom, then rechecks the current pool

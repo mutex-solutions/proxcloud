@@ -213,8 +213,9 @@ func (h *Handler) pveEnqueueServer(ctx context.Context, proj *Project, es *exter
 // its request (an appliance) counts next to its own VM until its row is written.
 func (h *Handler) pveQueuedServers(ctx context.Context, es *externalservice.ExternalService) (func(vms []pve.ClusterResource) []pve.ClusterResource, error) {
 	var slots []runners.VM
-	if h.cloud != nil && h.runnerGate != nil {
-		if err := h.cloud.DB().C("runner_vm").Find(ctx, pgdoc.M{"placement.serviceId": es.ID, "state": pgdoc.M{"$ne": runners.Gone}}, &slots); err != nil {
+	if h.cloud != nil {
+		var err error
+		if slots, err = runners.NewStore(h.cloud.DB()).ProviderVMs(ctx, es.ID); err != nil {
 			return nil, fmt.Errorf("the reserved runner VMs: %w", err)
 		}
 	}

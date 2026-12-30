@@ -1,0 +1,146 @@
+package project
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+)
+
+// ReconcileRunnerVM advances a slot previously written by ReserveRunner. It
+// is not a route or a service startup hook. New effects require a qualified
+// site, refreshed project admission, and the existing quota reservation. The
+// caller may still reconcile removals after admission, billing, or attachment
+// has been revoked; an unidentifiable provider, node or guest stays held.
+func (h *Handler) ReconcileRunnerVM(ctx context.Context, projectID, poolID, vmID string) error {
+	if h.cloud == nil || h.esSvc == nil || h.pveFor == nil {
+		return runners.ErrBlocked
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	db := h.cloud.DB()
+	s := runners.NewStore(db)
+	return s.WithVMWork(ctx, projectID, poolID, vmID, func(work context.Context, p runners.Pool, v runners.VM, write func(runners.VM, runners.VM) error) error {
+		if v.State == runners.Gone {
+			return nil
+		}
+		var raw externalservice.ExternalService
+		ok, err := db.C("externalService").Get(work, p.ServiceID, &raw)
+		if err != nil || !ok {
+			return runners.ErrBlocked
+		}
+		revision := externalservice.RawPVEObservationGeneration(&raw)
+		es, err := h.esSvc.Get(work, p.ServiceID)
+		if err != nil {
+			return err
+		}
+		if es == nil || !es.IsProxmox() || revision == "" || es.PVEPoolPrefix() == "" || strings.HasPrefix(runners.VMGroup, es.PVEPoolPrefix()) {
+			return runners.ErrBlocked
+		}
+		ps, err := h.pveFor(es)
+		if err != nil || ps == nil || ps.C == nil {
+			return runners.ErrBlocked
+		}
+		provider := runnerPVEffects{ps.C}
+		admit := func(ctx context.Context) error {
+			if h.runnerGate == nil || h.pveReservations == nil || h.sdnLock == nil {
+				return runners.ErrBlocked
+			}
+			a, err := h.resolveRunner(ctx, projectID, poolID, p.Config)
+			if err != nil || !a.VMQualified {
+				return runners.ErrBlocked
+			}
+			return db.WithTx(ctx, func(tc context.Context) error {
+				if err := db.LockXact(tc, pveQuotaLock(p.ServiceID, projectID)); err != nil {
+					return err
+				}
+				var proj Project
+				if ok, err := db.C("project").GetForUpdate(tc, projectID, &proj); err != nil || !ok || !proj.HasService(p.ServiceID) {
+					return runners.ErrBlocked
+				}
+				if err := h.checkRunnerRevision(tc, &proj, a.Binding); err != nil {
+					return err
+				}
+				if err := h.sandboxBillingGate(tc, &proj); err != nil {
+					return err
+				}
+				var current externalservice.ExternalService
+				if ok, err := db.C("externalService").GetForUpdate(tc, p.ServiceID, &current); err != nil || !ok || current.IsDisabled() || externalservice.RawPVEObservationGeneration(&current) != revision {
+					return runners.ErrBlocked
+				}
+				if err := h.runnerReservation(tc, p); err != nil {
+					return err
+				}
+				return s.VerifyVMAdmission(tc, p, v.ID, a)
+			})
+		}
+		return runners.ReconcileVM(work, p, v, provider, write, admit, time.Now().UTC())
+	})
+}
+
+type runnerPVEffects struct{ *pve.Client }
+
+var _ runners.VMEffects = runnerPVEffects{}
+
+func (e runnerPVEffects) PlanClone(ctx context.Context, p runners.Pool, v runners.VM) (pve.CloneOpts, string, error) {
+	r := v.Placement
+	if r.Node == "" || r.ServiceID != p.ServiceID || r.VCPUs != p.Size.VCPUs || r.RAMMiB != p.Size.RAMMiB || r.DiskGiB != p.Size.DiskGiB {
+		return pve.CloneOpts{}, "", runners.ErrBlocked
+	}
+	if err := e.RunnerSource(ctx, r.Node, r.TemplateID, r.Version, r.Storage, r.DiskGiB); err != nil {
+		return pve.CloneOpts{}, "", err
+	}
+	if pool, err := e.GetPool(ctx, runners.VMGroup); err != nil || pool == nil || pool.PoolID != runners.VMGroup {
+		return pve.CloneOpts{}, "", runners.ErrBlocked
+	}
+	cluster := e.ClusterCAFingerprint(ctx, r.Node)
+	if cluster == "" {
+		return pve.CloneOpts{}, "", runners.ErrBlocked
+	}
+	id, err := e.NextID(ctx)
+	if err != nil {
+		return pve.CloneOpts{}, "", err
+	}
+	if id < 100 || id == pve.CSIControllerVMID || id == r.TemplateID {
+		return pve.CloneOpts{}, "", runners.ErrBlocked
+	}
+	return pve.CloneOpts{NewID: id, Name: v.BuildName, Pool: runners.VMGroup, Target: r.Node, Full: false}, cluster, nil
+}
+
+func (e runnerPVEffects) Clone(ctx context.Context, v runners.VM, o pve.CloneOpts, fence func(context.Context) error) (pve.UPID, error) {
+	r := v.Placement
+	if o.NewID != v.VMID || o.Name != v.BuildName || o.Pool != runners.VMGroup || o.Target != r.Node || o.Full || o.Storage != "" || e.ClusterCAFingerprint(ctx, r.Node) != v.Cluster {
+		return "", runners.ErrBlocked
+	}
+	if err := e.RunnerSource(ctx, r.Node, r.TemplateID, r.Version, r.Storage, r.DiskGiB); err != nil {
+		return "", err
+	}
+	if err := fence(ctx); err != nil {
+		return "", err
+	}
+	return e.CloneVM(ctx, r.Node, r.TemplateID, o)
+}
+
+func runnerIdentity(v runners.VM) pve.RunnerVMIdentity {
+	return pve.RunnerVMIdentity{Cluster: v.Cluster, Node: v.Placement.Node, Name: v.BuildName, UUID: v.UUID, VMID: v.VMID, Store: v.Placement.Storage}
+}
+
+func (e runnerPVEffects) Observe(ctx context.Context, v runners.VM) (pve.RunnerObservation, error) {
+	return e.ObserveRunnerVM(ctx, runnerIdentity(v))
+}
+
+func (e runnerPVEffects) Prepare(ctx context.Context, p runners.Pool, v runners.VM, admit func(context.Context) error) error {
+	r := v.Placement
+	return e.PrepareRunnerVM(ctx, runnerIdentity(v), "pc-runner-"+p.ID, r.Storage, r.VCPUs, r.RAMMiB, r.DiskGiB, admit)
+}
+
+func (e runnerPVEffects) Stop(ctx context.Context, v runners.VM) (pve.UPID, error) {
+	return e.StopRunnerVM(ctx, runnerIdentity(v))
+}
+
+func (e runnerPVEffects) Delete(ctx context.Context, v runners.VM) (pve.UPID, error) {
+	return e.DeleteRunnerVM(ctx, runnerIdentity(v), v.Placement.Storage)
+}

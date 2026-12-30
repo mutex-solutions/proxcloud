@@ -1,0 +1,1 @@
+The GitHub runner pool ledger now checkpoints Proxmox clone intent, task and guest identity. The internal reconciler prepares only detached guests in `proxcloud-runners`, outside project pools; cleanup fails closed on an unknown or changed VM identity and checks for remaining disk volumes before release. No startup or guest handoff is wired.

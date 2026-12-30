@@ -1,0 +1,256 @@
+package pve
+
+import (
+	"context"
+	"errors"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+const RunnerVMPool = "proxcloud-runners"
+
+var ErrRunnerVMIdentity = errors.New("pve: runner VM identity or isolation cannot be proven")
+
+// RunnerObservation represents an owned, unlocked VM or authoritative cluster
+// absence. Lack of a visible row or a provider error is neither.
+type RunnerObservation struct {
+	UUID    string
+	Stopped bool
+	Absent  bool
+}
+
+type RunnerVMIdentity struct {
+	Cluster, Node, Name, UUID, Store string
+	VMID                             int
+}
+
+// RunnerSource checks the current private template, the single root disk and
+// its actual local linked-capable store. No hardware, external seed, network,
+// or disks written by a different guest can be inherited during this slice.
+func (c *Client) RunnerSource(ctx context.Context, node string, id int, version, storage string, diskGiB int) error {
+	rows, err := c.ClusterResources(ctx, "vm")
+	if err != nil {
+		return err
+	}
+	image, ok := RunnerTemplate(rows, node)
+	if !ok || image.VMID != id || image.Version != version || diskGiB < image.DiskGb {
+		return ErrRunnerVMIdentity
+	}
+	cfg, err := c.GetVMConfig(ctx, node, id)
+	if err != nil {
+		return err
+	}
+	tags := cfg.Str("tags")
+	if cfg.Int("template") != 1 || cfg.Str("lock") != "" || cfg.Int("onboot") != 0 || !hasTag(tags, TagRunnerImage) || hasTag(tags, TagTemplatePub) || hasTag(tags, TagTemplateWithdrawn) || TagValue(tags, TagTemplateImage) != RunnerImageSlug || TagValue(tags, TagTemplateVersion) != version || !runnerIsolatedConfig(cfg) {
+		return ErrRunnerVMIdentity
+	}
+	root, ok := runnerRoot(cfg, storage, id, true)
+	if !ok || diskGiB < 1 || diskGiB > 1<<20 || root > int64(diskGiB)<<30 {
+		return ErrRunnerVMIdentity
+	}
+	caps, err := c.DetectStorage(ctx)
+	if err != nil {
+		return err
+	}
+	s := caps[storage]
+	if !s.LinkedClone || s.Shared || (s.Type != "lvmthin" && s.Type != "zfspool") || !s.HasContent("images") || !s.Nodes[node].Active {
+		return ErrRunnerVMIdentity
+	}
+	return nil
+}
+
+var runnerExternalDevice = regexp.MustCompile(`^(net|ipconfig|hostpci|usb|virtiofs|serial|parallel|unused|rng|tpmstate|efidisk|ivshmem)[0-9]+$`)
+
+func runnerIsolatedConfig(cfg VMConfig) bool {
+	for k := range cfg {
+		v := cfg.Str(k)
+		if v == "" {
+			continue
+		}
+		if strings.HasPrefix(k, "serial") && (v == "socket" || v == "none") {
+			continue
+		}
+		if runnerExternalDevice.MatchString(k) || slices.Contains([]string{"args", "hookscript", "cicustom", "sshkeys", "cipassword", "ciuser", "vmstate", "ivshmem", "audio0"}, k) {
+			return false
+		}
+	}
+	return true
+}
+
+func runnerRoot(cfg VMConfig, store string, id int, template bool) (int64, bool) {
+	if store == "" || bootSlot(cfg) != "scsi0" || cfg.Str("scsihw") != "virtio-scsi-single" {
+		return 0, false
+	}
+	var root string
+	for _, d := range ParseDisks(cfg) {
+		if d.Storage != store {
+			return 0, false
+		}
+		vol := strings.TrimPrefix(d.VolID, store+":")
+		if d.CDROM {
+			if vol != "cloudinit" && vol != "vm-"+strconv.Itoa(id)+"-cloudinit" {
+				return 0, false
+			}
+			continue
+		}
+		prefix := "vm-"
+		if template {
+			prefix = "base-"
+		}
+		if d.Slot != "scsi0" || !strings.HasPrefix(vol, prefix+strconv.Itoa(id)+"-disk-") {
+			return 0, false
+		}
+		root = cfg.Str(d.Slot)
+	}
+	return diskSizeBytes(root)
+}
+
+func (c *Client) runnerConfigOf(ctx context.Context, want RunnerVMIdentity) (RunnerObservation, VMConfig, error) {
+	if want.Cluster == "" || want.VMID < 100 || want.VMID == CSIControllerVMID || !IsBuildName(want.Name) || c.ClusterCAFingerprint(ctx, want.Node) != want.Cluster {
+		return RunnerObservation{}, nil, ErrRunnerVMIdentity
+	}
+	nodes, err := c.Nodes(ctx)
+	if err != nil {
+		return RunnerObservation{}, nil, err
+	}
+	if !slices.ContainsFunc(nodes, func(n Node) bool { return n.Node == want.Node && n.Status == "online" }) {
+		return RunnerObservation{}, nil, ErrRunnerVMIdentity
+	}
+	pool, err := c.GetPool(ctx, RunnerVMPool)
+	if err != nil || pool == nil || pool.PoolID != RunnerVMPool {
+		return RunnerObservation{}, nil, errors.Join(ErrRunnerVMIdentity, err)
+	}
+	for _, member := range pool.Members {
+		if member.VMID != want.VMID {
+			continue
+		}
+		if member.Type != "qemu" || member.Node != want.Node || member.Template != 0 {
+			return RunnerObservation{}, nil, ErrRunnerVMIdentity
+		}
+		cfg, err := c.GetVMConfig(ctx, want.Node, want.VMID)
+		if err != nil {
+			return RunnerObservation{}, nil, err
+		}
+		uuid := vmConfigUUID(cfg)
+		if cfg.Str("name") != want.Name || cfg.Int("template") != 0 || cfg.Str("lock") != "" || uuid == "" || want.UUID != "" && uuid != want.UUID {
+			return RunnerObservation{}, nil, ErrRunnerVMIdentity
+		}
+		st, err := c.GetVMStatus(ctx, want.Node, want.VMID)
+		if err != nil {
+			return RunnerObservation{}, nil, err
+		}
+		if st == nil || st.Lock != "" || st.Template != 0 || (st.Status != "stopped" && st.Status != "running") {
+			return RunnerObservation{}, nil, ErrRunnerVMIdentity
+		}
+		return RunnerObservation{UUID: uuid, Stopped: st.Status == "stopped"}, cfg, nil
+	}
+	free, err := c.VMIDFree(ctx, want.VMID)
+	if err != nil || !free {
+		return RunnerObservation{}, nil, errors.Join(ErrRunnerVMIdentity, err)
+	}
+	// A task can remove the config before its last disk is removed, or a
+	// failed clone can leave volumes without ever appearing in the pool.
+	// Never purge those by number: keep the slot pinned for operator repair.
+	if want.Store == "" {
+		return RunnerObservation{}, nil, ErrRunnerVMIdentity
+	}
+	vols, err := c.StorageContents(ctx, want.Node, want.Store, "images", want.VMID)
+	if err != nil || len(vols) != 0 {
+		return RunnerObservation{}, nil, errors.Join(ErrRunnerVMIdentity, err)
+	}
+	return RunnerObservation{Absent: true}, nil, nil
+}
+
+func (c *Client) ObserveRunnerVM(ctx context.Context, want RunnerVMIdentity) (RunnerObservation, error) {
+	ob, _, err := c.runnerConfigOf(ctx, want)
+	return ob, err
+}
+
+// PrepareRunnerVM configures only a stopped, detached runner and confirms it
+// on the node. No name change: the durable build name remains part of proof.
+func (c *Client) PrepareRunnerVM(ctx context.Context, want RunnerVMIdentity, poolTag, store string, cpu, memory, diskGiB int, admit func(context.Context) error) error {
+	check := func() (VMConfig, int64, error) {
+		ob, cfg, err := c.runnerConfigOf(ctx, want)
+		if err != nil {
+			return nil, 0, err
+		}
+		root, ok := runnerRoot(cfg, store, want.VMID, false)
+		if want.UUID == "" || !ob.Stopped || !ok || !runnerIsolatedConfig(cfg) {
+			return nil, 0, ErrRunnerVMIdentity
+		}
+		return cfg, root, nil
+	}
+	if cpu < 1 || memory < 1 || diskGiB < 1 || diskGiB > 1<<20 || !runnerPoolTag.MatchString(poolTag) {
+		return ErrRunnerVMIdentity
+	}
+	cfg, root, err := check()
+	if err != nil {
+		return err
+	}
+	target := int64(diskGiB) << 30
+	if root > target {
+		return ErrRunnerVMIdentity
+	}
+	params := map[string]string{"cores": strconv.Itoa(cpu), "sockets": "1", "memory": strconv.Itoa(memory), "balloon": "0", "onboot": "0", "ciupgrade": "0", "tags": poolTag}
+	if cfg.Str("digest") == "" {
+		return ErrRunnerVMIdentity
+	}
+	if err := admit(ctx); err != nil {
+		return err
+	}
+	params["digest"] = cfg.Str("digest")
+	up, err := c.SetVMConfig(ctx, want.Node, want.VMID, params)
+	if err == nil {
+		err = c.WaitTask(ctx, up)
+	}
+	if err != nil {
+		return err
+	}
+	_, root, err = check()
+	if err != nil {
+		return err
+	}
+	if root < target {
+		if err := admit(ctx); err != nil {
+			return err
+		}
+		up, err = c.ResizeDisk(ctx, want.Node, want.VMID, "scsi0", strconv.Itoa(diskGiB)+"G")
+		if err == nil {
+			err = c.WaitTask(ctx, up)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	cfg, root, err = check()
+	if err != nil {
+		return err
+	}
+	if root != target || cfg.Int("cores") != cpu || cfg.Int("sockets") != 1 || cfg.Int("memory") != memory || cfg.Int("onboot") != 0 || cfg.Str("tags") != poolTag {
+		return ErrRunnerVMIdentity
+	}
+	return nil
+}
+
+var runnerPoolTag = regexp.MustCompile(`^pc-runner-[a-zA-Z0-9_-]{1,80}$`)
+
+func (c *Client) StopRunnerVM(ctx context.Context, want RunnerVMIdentity) (UPID, error) {
+	ob, _, err := c.runnerConfigOf(ctx, want)
+	if err != nil || want.UUID == "" || ob.Absent || ob.Stopped {
+		return "", errors.Join(ErrRunnerVMIdentity, err)
+	}
+	return c.StopVM(ctx, want.Node, want.VMID)
+}
+
+func (c *Client) DeleteRunnerVM(ctx context.Context, want RunnerVMIdentity, store string) (UPID, error) {
+	ob, cfg, err := c.runnerConfigOf(ctx, want)
+	if err != nil || want.UUID == "" || !ob.Stopped || !runnerIsolatedConfig(cfg) {
+		return "", errors.Join(ErrRunnerVMIdentity, err)
+	}
+	if _, ok := runnerRoot(cfg, store, want.VMID, false); !ok {
+		return "", ErrRunnerVMIdentity
+	}
+	return c.DeleteVMConfigDisks(ctx, want.Node, want.VMID)
+}
