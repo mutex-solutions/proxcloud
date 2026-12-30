@@ -97,3 +97,37 @@ func TestDatabaseClusterBilling(t *testing.T) {
 		t.Fatalf("empty data: brs=%v err=%v", brs, err)
 	}
 }
+
+// #1319: the bill counts the stored size of every instance while the volumes are smaller, and the row carries the
+// shortfall for the correction of the charges. A database that reads DEGRADED after it came up keeps billing (it still
+// holds capacity); nothing here discounts a shortfall or re-rates, and the provider leaves the row as it read it.
+func TestDatabaseBillingCountsTheStoredSizeWhileTheVolumesAreSmaller(t *testing.T) {
+	cr := &cloud.CloudResource{
+		ID: "r-mysql", ProjectID: "p1", Type: cloud.TypeDatabaseCluster,
+		Data: map[string]any{"database": map[string]any{
+			"name": "stock", "engine": "mysql", "version": "8.4", "status": "DEGRADED",
+			"replicas": float64(3), "cpu": float64(2), "memory_gib": float64(4), "storage_gib": float64(40),
+			"endpoint": "10.1.0.6",
+			// Three 20 GiB volumes against a requested 40 GiB per instance.
+			"storage_shortfall": map[string]any{"actual_gib": 20.0, "missing_gib": 60.0,
+				"since": "2026-12-30T09:00:00Z", "message": "Storage expansion is incomplete."},
+		}},
+	}
+	brs, err := NewDatabaseClusterProvider().GetBillingInformation(t.Context(), billingapi.BillingContext{}, cr)
+	if err != nil || len(brs) != 1 {
+		t.Fatalf("brs=%v err=%v", brs, err)
+	}
+	br := brs[0]
+	if br.NotEligibleForBilling || br.Values["engine"] != "mysql" {
+		t.Fatalf("br = %+v", br)
+	}
+	// The stored size of every instance, also while the volumes are smaller: the shortfall is named on the row for the
+	// operator's list and the correction, and never discounts the bill by itself.
+	if br.Values["storage_gb_total"] != 120.0 {
+		t.Fatalf("storage_gb_total = %v, want the stored 3 x 40 GiB", br.Values["storage_gb_total"])
+	}
+	short, _ := cr.Data["database"].(map[string]any)["storage_shortfall"].(map[string]any)
+	if short == nil || short["missing_gib"] != 60.0 || short["actual_gib"] != 20.0 {
+		t.Fatalf("the row lost the shortfall: %v", cr.Data)
+	}
+}

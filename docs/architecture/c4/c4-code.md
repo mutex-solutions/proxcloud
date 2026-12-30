@@ -164,6 +164,14 @@ operator reconciliation. Preparation does not allocate a PVC, install a seal
 mount, initialize OpenBao, or publish a provider. In particular, knowing a
 namespace name is not authority to send a key to its replacement.
 
+The interactive admin `vault/prepare-claim` action calls
+`Store.PrepareVaultRaftClaim` after synchronous intent audit. Only an exact
+installation revision and namespace operation/UID can journal a POST for the
+single-voter PVC. Exact admitted spec, UID and revision must match on a second
+read before `raft_claim_pending`. A stock WaitForFirstConsumer claim is not a
+disk allocation; neither PVC discovery nor PV binding promotes a workload.
+See the [Raft claim boundary](../../managed-vault-raft-claim.md).
+
 `platformlife/vault_custody.go` builds a binary OpenPGP recovery kit from the
 authenticated seal, a break-glass AppRole and a random challenge. The library
 encrypts to one public key after its full fingerprint matches the separately

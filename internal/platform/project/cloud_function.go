@@ -837,10 +837,17 @@ func badFunctionBody(body []byte, err error) error {
 func jsonKeys(typ reflect.Type) (keys []string) {
 	for i := range typ.NumField() {
 		f := typ.Field(i)
-		if key, _, _ := strings.Cut(f.Tag.Get("json"), ","); f.Anonymous {
+		tag := f.Tag.Get("json")
+		if tag == "-" {
+			continue
+		}
+		key, _, _ := strings.Cut(tag, ",")
+		if f.Anonymous && key == "" && f.Type.Kind() == reflect.Struct {
 			keys = append(keys, jsonKeys(f.Type)...)
-		} else if key != "-" {
-			keys = append(keys, key)
+			continue
+		}
+		if f.IsExported() {
+			keys = append(keys, cmp.Or(key, f.Name))
 		}
 	}
 	return keys

@@ -1,6 +1,7 @@
 package project
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -464,6 +465,22 @@ func TestFunctionNotOfferedKeys(t *testing.T) {
 	}
 }
 
+func TestFunctionJSONKeysWithoutName(t *testing.T) {
+	type embedded struct {
+		Count int
+	}
+	type request struct {
+		embedded
+		Name    string `json:",omitempty"`
+		Alias   string `json:"alias,omitempty"`
+		Ignored int    `json:"-"`
+		private int
+	}
+	if got, want := jsonKeys(reflect.TypeFor[request]()), []string{"Count", "Name", "alias"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("request keys = %q, want %q", got, want)
+	}
+}
+
 // A key the route does not take is refused by its name, in whatever case the decoder would have taken it, and so is
 // a key written twice; the later-phase keys stay notOffered's. A key that is no short identifier is refused without
 // being repeated. functionKeys is read off function.Spec.
@@ -581,6 +598,48 @@ func TestSuspendedFunctionShowsNoInstance(t *testing.T) {
 	if v := c.view(&functionDoc{CurrentDeploymentID: "d1", Instances: 1}, 1); v.Instances != 1 || v.Status != fnReady {
 		t.Errorf("serving: %d instances, %s", v.Instances, v.Status)
 	}
+}
+
+type laggingFunctionDeployment struct {
+	function.K8sAPI
+	dep   map[string]any
+	reads int
+}
+
+func (f *laggingFunctionDeployment) GetCR(context.Context, string, string, string, string, string) (map[string]any, error) {
+	f.reads++
+	return f.dep, nil
+}
+
+// Exercise the live reply shared by action and PATCH. The persisted record changes, but the
+// cluster keeps reporting its one old ready replica, including after a resume with a zero floor.
+func TestFunctionLiveRepliesAcrossSuspendPatchResume(t *testing.T) {
+	ctx := t.Context()
+	const id = "fn-0123456789abcdef"
+	// Two requested, one ready: returning one proves the fixture was read, not the fallback to the record.
+	fn := &functionDoc{ID: id, ProjectID: "p1", CurrentDeploymentID: "d1", Instances: 2}
+	dep := function.BuildDeployment(sandbox.Config{}, "svc", function.Function{ID: id, ProjectID: fn.ProjectID}, fn.Snapshot)
+	dep["spec"].(map[string]any)["replicas"] = 1
+	dep["status"] = map[string]any{"replicas": 1, "updatedReplicas": 1, "availableReplicas": 1, "readyReplicas": 1}
+	kube := &laggingFunctionDeployment{dep: dep}
+	c := &fnCaller{proj: &Project{ID: fn.ProjectID}, fs: function.NewWithAPI(kube, sandbox.Config{}, "svc")}
+	h := &Handler{}
+	check := func(step, status string, instances int, suspended bool, idle int) {
+		t.Helper()
+		before := kube.reads
+		v := h.functionLive(ctx, c, fn)
+		if kube.reads != before+1 || v.Status != status || v.Instances != instances || v.Suspended != suspended || v.IdleSeconds != idle {
+			t.Fatalf("%s: reads %d, status %s, instances %d, suspended %t, idle %d", step, kube.reads-before, v.Status, v.Instances, v.Suspended, v.IdleSeconds)
+		}
+	}
+	check("serving", fnReady, 1, false, 0)
+	fn.Suspended, fn.Instances = true, 0
+	check("suspend", fnSuspended, 0, true, 0)
+	fn.IdleSeconds = 120
+	check("PATCH idleSeconds", fnSuspended, 0, true, 120)
+	fn.Suspended = false
+	h.raiseToFloor(ctx, c, fn)
+	check("resume", fnIdle, 0, false, 120)
 }
 
 // An idle-stopped function shows no instance either: its record is at zero while the cluster still counts the one

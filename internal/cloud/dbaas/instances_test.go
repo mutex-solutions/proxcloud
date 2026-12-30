@@ -173,3 +173,99 @@ func TestRebuildInstance(t *testing.T) {
 		}
 	}
 }
+
+// #1314: check the portal's diagnosis with and without backup-based WAL recovery.
+// A fake log does not measure WAL retention or write availability on the primary.
+func TestStuckReplicaControlsWithAndWithoutBackups(t *testing.T) {
+	line := func(ago time.Duration, text string) string {
+		return fmt.Sprintf("%s {\"record\":{\"message\":%q}}\n", time.Now().Add(-ago).UTC().Format(time.RFC3339Nano), text)
+	}
+	const lost18 = `could not start WAL streaming: ERROR:  can no longer access replication slot "_cnpg_x_3"`
+	api, s, spec, c, cluster := stuckDatabase(t, EnginePostgreSQL)
+	st := c["status"].(map[string]any)
+	// -1 followed the failover, so that only -3, up on the primary's timeline, falls behind.
+	st["readyInstances"] = 3.0
+	st["instancesReportedState"].(map[string]any)[cluster+"-1"] = map[string]any{"timeLineID": 5.0}
+	setReady(api, cluster+"-1", "True", time.Hour)
+	row := func(s *Service) map[string]any {
+		t.Helper()
+		rows, err := s.SyncProvider("RegionOne", "p1").List(t.Context())
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("rows %v, %v", rows, err)
+		}
+		return rows[0].Data["database"].(map[string]any)
+	}
+	one := func(d map[string]any, cluster string, wantSince time.Duration) map[string]any {
+		t.Helper()
+		stuck, _ := d["stuck_instances"].([]any)
+		if len(stuck) != 1 {
+			t.Fatalf("stuck %v", stuck)
+		}
+		one := stuck[0].(map[string]any)
+		if one["name"] != cluster+"-3" || one["rebuild"] != true {
+			t.Fatalf("stuck %v", one)
+		}
+		since, err := time.Parse(time.RFC3339, digStr(one, "since"))
+		if err != nil || time.Since(since).Round(time.Minute) != wantSince {
+			t.Fatalf("stuck %v", one)
+		}
+		return one
+	}
+
+	// With backups: the limit of the chart is on the Cluster, and the page names -3 with the way out of the backups and
+	// no warning of a full disk.
+	c["spec"].(map[string]any)["plugins"] = []any{map[string]any{"name": "barman-cloud.cloudnative-pg.io", "isWALArchiver": true}}
+	c["spec"].(map[string]any)["postgresql"] = map[string]any{"parameters": map[string]any{slotLimitParam: "5120MB"}}
+	api.logs[key("pc-db-p1", cluster+"-3")] = line(4*time.Minute, lost18) + line(time.Minute, lost18)
+	d := row(s)
+	if d["disk_full"] != nil {
+		t.Fatalf("disk_full %v", d)
+	}
+	if reason := digStr(one(d, cluster, 4*time.Minute), "reason"); !strings.Contains(reason, "reads them from the backups") || strings.Contains(reason, "the disk can fill") {
+		t.Fatalf("reason %q", reason)
+	}
+
+	// PostgreSQL 18 does not stream to the dropped slot again: the rebuild deletes the volume and the pod of -3, and the
+	// new copy of the primary leaves the page naming nothing.
+	api.ops = nil
+	if err := s.RebuildInstance(t.Context(), "p1", spec.ID, EnginePostgreSQL, cluster+"-3"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"del:persistentvolumeclaims/" + cluster + "-3@pvc-" + cluster + "-3", "del:pods/" + cluster + "-3@pod-" + cluster + "-3"}; !slices.Equal(api.ops, want) {
+		t.Fatalf("rebuild did %v, want %v", api.ops, want)
+	}
+	delete(api.pods, key("pc-db-p1", cluster+"-3"))
+	delete(api.logs, key("pc-db-p1", cluster+"-3"))
+	if d := row(s); d["stuck_instances"] != nil {
+		t.Fatalf("after the rebuild: %v", d["stuck_instances"])
+	}
+
+	// Without backups: nothing limits what the primary keeps for -3, and the page says the disk can fill and what
+	// helps. One whose changes the primary has dropped already ("the removed" log of a slot that is gone) is named for
+	// the lost writes instead: nothing keeps those, so no disk warning follows (TestInstanceThatLostItsPlaceIsNamed).
+	api2, s2, _, c2, cluster2 := stuckDatabase(t, EnginePostgreSQL)
+	st2 := c2["status"].(map[string]any)
+	st2["readyInstances"] = 3.0
+	st2["instancesReportedState"].(map[string]any)[cluster2+"-1"] = map[string]any{"timeLineID": 5.0}
+	setReady(api2, cluster2+"-1", "True", time.Hour)
+	setReady(api2, cluster2+"-3", "False", 6*time.Minute)
+	api2.logs[key("pc-db-p1", cluster2+"-3")] = line(5*time.Minute, "requested timeline 5 is not a child of this server's history") + line(time.Minute, "retrying")
+	d = row(s2)
+	reason := digStr(one(d, cluster2, 6*time.Minute), "reason")
+	for _, want := range []string{"another way", "the disk can fill", "rebuild it, or grow the storage"} {
+		if !strings.Contains(reason, want) {
+			t.Fatalf("reason %q lacks %q", reason, want)
+		}
+	}
+	if limitsSlots(c2) {
+		t.Fatal("a database without backups has no limit")
+	}
+
+	// Left unfixed without backups, the primary's disk fills: the row says the disk is full and to grow the storage, and
+	// the naming of the instances waits for the primary to be back.
+	st2["phase"] = phaseDiskFull
+	d = row(s2)
+	if d["disk_full"] != true || !strings.Contains(digStr(d, "status_message"), "The disk is full. Grow the storage") || d["stuck_instances"] != nil {
+		t.Fatalf("full: %v", d)
+	}
+}
