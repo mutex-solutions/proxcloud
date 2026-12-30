@@ -195,6 +195,9 @@ func (v *vaultProvider) run(ctx context.Context, t vaultTarget, q vaultRequest, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	if q.action == vaultMetadata {
+		return a.dispatch(ctx, func() (vaultAnswer, error) { return v.metadata(ctx, t, a.event.OrganizationID) })
+	}
 	if q.action == vaultAppList || q.action == vaultAppCreate || q.action == vaultAppRevoke {
 		return a.dispatch(ctx, func() (vaultAnswer, error) { return v.manageApps(ctx, t, q, f, a) })
 	}

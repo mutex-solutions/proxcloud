@@ -17,10 +17,11 @@ var cookieUse = regexp.MustCompile(`http\.(SetCookie|Cookie|CookieJar|ParseCooki
 // sent every cookie that was set for it: with a session in a cookie it could act as the visitor. Whoever needs a cookie
 // changes this rule first. The two consoles have the same rule (web/*/e2e-smoke/signin-account.spec.ts).
 func TestNoGoCodeReadsOrSetsACookie(t *testing.T) {
-	// Lines that take a visitor's cookies out of a request the portal passes on.
+	// Exact lines that strip cookies before forwarding or reject the header by name.
 	allowed := map[string]string{
 		"internal/registryfront/front.go":           `pr.Out.Header.Del("Cookie")`,
 		"internal/platform/project/cloud_writes.go": `for _, h := range []string{"Authorization", "Cookie", "X-Api-Key"} {`,
+		"internal/server/vault_native.go":           `case "cookie", "authorization", "upgrade", "content-encoding":`,
 	}
 	const root = "../.."
 	files := 0
@@ -63,6 +64,7 @@ func TestNoGoCodeReadsOrSetsACookie(t *testing.T) {
 		`c, err := r.Cookie("session")`:                    true,
 		`w.Header().Add("Set-Cookie", v)`:                  true,
 		`v := r.Header.Get("cookie")`:                      true,
+		`len(r.Header.Values("Cookie")) > 0`:               true,
 		`jar, _ := cookiejar.New(nil)`:                     true,
 		`s.PagesWithoutCookies = true`:                     false,
 		`CookieDomain string`:                              false,

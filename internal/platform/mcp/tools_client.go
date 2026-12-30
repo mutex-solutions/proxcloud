@@ -79,6 +79,12 @@ func serviceIDParam(kind string) param {
 
 var clientCoreTools = []toolDef{
 	{
+		name:   vaultToolName,
+		desc:   "Read settled Managed Vault inventory counts and limits for a project and location. Requires customer MCP sign-in, vault:read and project:cloud_resource:read. No item names, values, credentials or actions.",
+		method: "GET", path: vaultToolPath, strict: true,
+		params: []param{projectID, serviceIDParam("Managed Vault"), {name: "location", typ: "string", desc: "Attached Proxmox location ID for the Vault service.", required: true, in: "query"}},
+	},
+	{
 		name:   "list_projects",
 		desc:   "List the projects the authenticated user belongs to.",
 		method: "GET",
