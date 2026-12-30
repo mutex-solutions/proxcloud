@@ -434,6 +434,16 @@ func (h *Handler) mediaNode(ctx context.Context, c *pve.Client, store string) (s
 func (h *Handler) pushMedia(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, row media.Row, staged media.Staged) (media.Row, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pve.ImportTimeout)
 	defer cancel()
+	if row.Source == media.UploadSource && h.mediaUploadLife != nil {
+		// Keep the copy alive when the browser disconnects, not when the API
+		// drains. Otherwise shutdown can wait on the upload's DB lock session
+		// for the full provider timeout. A journaled POST remains checking.
+		stop := context.AfterFunc(h.mediaUploadLife, cancel)
+		defer stop()
+		if h.mediaUploadLife.Err() != nil {
+			return row, mediaUnavailable()
+		}
+	}
 	unlock, err := ps.LockImportUpload(ctx)
 	if err != nil {
 		return row, mediaConflict("A provider upload is in progress or still being checked")

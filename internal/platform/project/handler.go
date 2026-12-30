@@ -111,6 +111,7 @@ type Handler struct {
 	mediaRepo          *media.Repo
 	mediaDir           string
 	mediaUploadEnabled bool
+	mediaUploadLife    context.Context
 	// pveFlavors is the Proxmox flavor catalog (SetPVEFlavors; nil = proxmox SERVER
 	// creates are unavailable).
 	pveFlavors *pveflavor.Repo

@@ -23,7 +23,7 @@ const uploadOffsetHeader = "Upload-Offset"
 
 // EnableMediaUploads is an explicit deployment opt-in: every API replica
 // must see the same durable, private staging directory with working locks.
-func (h *Handler) EnableMediaUploads(enabled bool) {
+func (h *Handler) EnableMediaUploads(life context.Context, enabled bool) {
 	if !enabled {
 		return
 	}
@@ -34,6 +34,7 @@ func (h *Handler) EnableMediaUploads(enabled bool) {
 	}
 	root.Close()
 	h.mediaUploadEnabled = true
+	h.mediaUploadLife = life
 }
 
 func mediaBrowserSession(r *http.Request) bool {

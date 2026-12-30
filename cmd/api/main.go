@@ -459,9 +459,9 @@ func run() error {
 		return fmt.Errorf("ISO media store: %w", err)
 	}
 	projectH.SetPVEMedia(isoMedia, os.Getenv("PROXCLOUD_UPLOAD_DIR"))
-	projectH.EnableMediaUploads(os.Getenv("PROXCLOUD_UPLOAD_RESUMABLE") == "true")
 	mediaCtx, stopMedia := context.WithCancel(ctx)
 	defer stopMedia()
+	projectH.EnableMediaUploads(mediaCtx, os.Getenv("PROXCLOUD_UPLOAD_RESUMABLE") == "true")
 	go projectH.RunMediaUploadExpiry(mediaCtx, log)
 	// Public-NIC IP allocations (pgdoc `pvePublicIp`).
 	publicIPRepo := project.NewPublicIPRepo(pg)
