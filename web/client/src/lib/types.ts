@@ -592,7 +592,7 @@ export type FunctionLimits = {
   defaultConcurrency: number
   maxConcurrency: number
 }
-export type FunctionStatus = "DEPLOYING" | "READY" | "IDLE" | "SUSPENDED" | "FAILED"
+export type FunctionStatus = "BUILDING" | "DEPLOYING" | "READY" | "IDLE" | "SUSPENDED" | "FAILED"
 export type CloudFunction = {
   id: string
   serviceId?: string
@@ -610,6 +610,7 @@ export type CloudFunction = {
   registryAuth?: { server: string; username: string; setAt?: string }
   /** The tag the function follows: it is deployed again when the tag names another image. A rollback pauses it. */
   imageFollow?: { tag: string; paused: boolean }
+  source?: import("./function-builds.js").FunctionSource
   minInstances: number
   idleSeconds: number
   /** The most instances the function is scaled to on load. */

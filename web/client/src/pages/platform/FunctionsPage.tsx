@@ -1,7 +1,6 @@
 // Functions: a container image behind a stable internal HTTPS URL that scales to zero when idle
 // and starts again on the next request. Backend: /project/{id}/functions on a sandbox location
-// whose service carries the `functions` block. Images only, internal endpoints only: nothing here
-// builds an image, serves a function on the internet, or gives it a hostname of its own or a GPU.
+// whose service carries the `functions` block. GitHub Builds is a separate project opt-in.
 import { useMemo, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
@@ -34,7 +33,9 @@ import { registryHost, serverHost, timeAgo } from "@/lib/format"
 import { useLocations, useProjectId, useProjectServices, useUIMenu } from "@/lib/hooks"
 import type { CloudFunction, FunctionDeployment, FunctionLimits, ProjectService } from "@/lib/types"
 import { ImagePicker } from "@/pages/registry/ImagePicker"
-import { GitHubConnect } from "./GitHubConnect"
+import { GitHubConnect, useBuildsGrant } from "./GitHubConnect"
+import { BuildSourceFields } from "./BuildSourceFields"
+import { emptySource, offersBuilds, sourceBody, type SourceChoice } from "@/lib/function-builds"
 import { ownImage, useRegistry } from "@/pages/registry/useRegistry"
 
 // What the API applies where the block does not state a limit.
@@ -305,6 +306,10 @@ function Notes({ limits }: { limits: FunctionLimits }) {
 
 export default function FunctionsPage() {
   const pid = useProjectId()
+  return <ProjectFunctions key={pid} pid={pid} />
+}
+
+function ProjectFunctions({ pid }: { pid: string }) {
   const qc = useQueryClient()
   const services = useProjectServices(pid)
   const providers = services.data?.filter((s) => s.functions) ?? []
@@ -544,6 +549,13 @@ function FunctionDialog({
 }) {
   const [name, setName] = useState("")
   const [image, setImage] = useState(fn?.image ?? "")
+  const grantQuery = useBuildsGrant(pid)
+  const grant = grantQuery.isSuccess ? grantQuery.data : undefined
+  const [fromRepo, setFromRepo] = useState(false)
+  const [source, setSource] = useState<SourceChoice>(emptySource)
+  const creatingFromRepo = !fn && fromRepo
+  const usingSource = creatingFromRepo || !!fn?.source
+  const chosen = creatingFromRepo && offersBuilds(grant) ? sourceBody(grant, source) : undefined
   const [port, setPort] = useState(String(fn?.port ?? 8080))
   const [cpu, setCpu] = useState(String(fn?.cpuMillis ?? CPU_SIZES[0]))
   const [mem, setMem] = useState(String(fn?.memoryMi ?? 256))
@@ -572,25 +584,29 @@ function FunctionDialog({
   const own = !!site && !!ownImage(site, img)
   const imageOk = !!img && !/\s/.test(img) && imageHostOk(img)
   const valid =
-    nameOk && imageOk &&
+    nameOk && (usingSource ? !!fn?.source || !!chosen : imageOk) &&
     Number.isInteger(portN) && portN >= 1 && portN <= 65535 &&
     Number.isInteger(memN) && memN >= 256 && memN <= limits.maxMemoryMi &&
     Number.isInteger(idleN) && idleN >= limits.minIdleSeconds && idleN <= limits.maxIdleSeconds &&
     Number.isInteger(maxN) && maxN >= 1 && maxN <= limits.maxInstances &&
     Number.isInteger(concN) && concN >= 1 && concN <= limits.maxConcurrency &&
-    !!envMap && !("PORT" in envMap) && !clash && (own || registryOk(registry))
+    !!envMap && !("PORT" in envMap) && !clash && (usingSource || own || registryOk(registry))
 
   const save = useMutation({
     // No variables: the secrets and the registry password are read from this dialog's state, so
     // the mutation cache never holds them.
     mutationFn: async () => {
       const body: Record<string, unknown> = {
-        image: img, port: portN, cpuMillis: Number(cpu), memoryMi: memN,
+        ...(usingSource ? {} : { image: img }), port: portN, cpuMillis: Number(cpu), memoryMi: memN,
         env: envMap, idleSeconds: idleN, minInstances: keepOne ? 1 : 0, maxInstances: maxN, concurrency: concN,
       }
       const changed: Record<string, unknown> = Object.keys(secrets).length ? { secrets } : {}
       // null removes the stored credentials; left out, they are kept. An image of the project's own registry takes none.
-      if (registry !== undefined && !own) changed.registryAuth = registry && registryBody(registry)
+      if (!usingSource && registry !== undefined && !own) changed.registryAuth = registry && registryBody(registry)
+      if (creatingFromRepo) {
+        if (!chosen) throw new Error("Select a repository from this project's current grant.")
+        body.source = chosen
+      }
       if (!fn) return apiFetch(`/project/${pid}/functions`, { method: "POST", body: { name, ...body, ...changed }, headers: serviceId ? { "x-service-id": serviceId } : {} })
       if (followed !== undefined) delete body.image
       const was: Record<string, unknown> = { ...fn, env: fn.env ?? {} }
@@ -600,7 +616,7 @@ function FunctionDialog({
       return apiFetch(`/project/${pid}/functions/${fn.id}`, { method: "PATCH", body: { ...body, ...changed } })
     },
     onSuccess: () => {
-      toast.success(fn ? "Function updated" : "Function deploying")
+      toast.success(fn ? "Function updated" : creatingFromRepo ? "Function created; build requested" : "Function deploying")
       onClose()
       onSaved()
     },
@@ -615,7 +631,7 @@ function FunctionDialog({
           <DialogDescription>
             {fn
               ? "A change to the image, registry credentials, size, port, environment or secrets rolls out as a new deployment. If it does not become ready, the function stays on its current one."
-              : "The image must serve HTTP on the port below. Billed per minute while an instance runs; nothing while the function is idle."}
+              : "The container must serve HTTP on the port below. Running instances are billed per minute."}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-4">
@@ -628,7 +644,13 @@ function FunctionDialog({
               </p>
             </div>
           )}
-          <div className="grid gap-2">
+          {!fn && (offersBuilds(grant) || fromRepo) && <div className="flex items-center justify-between gap-2">
+            <Label htmlFor="fn-create-source">Build from a GitHub repository</Label>
+            <Switch id="fn-create-source" checked={fromRepo} onCheckedChange={setFromRepo} />
+          </div>}
+          {creatingFromRepo && (offersBuilds(grant) && grant ? <BuildSourceFields grant={grant} value={source} change={setSource} /> : <p role="alert">GitHub Builds is no longer available for this project. Switch back to an image to continue.</p>)}
+          {fn?.source && <p className="text-sm">Built from {fn.source.repository} · {fn.source.branch}. Change the source under Details and deployments → Builds.</p>}
+          {!usingSource && <div className="grid gap-2">
             <Label htmlFor="fn-image">Image</Label>
             <Input id="fn-image" className="font-mono text-sm" value={image} onChange={(e) => setImage(e.target.value)} disabled={followed !== undefined} placeholder="registry.example.com/acme/hello@sha256:…" aria-describedby="fn-image-hint" aria-invalid={!!img && !imageOk} />
             <p id="fn-image-hint" className={!img || imageOk ? "text-xs text-muted-foreground" : "text-xs text-destructive"}>
@@ -648,7 +670,7 @@ function FunctionDialog({
               <p className="text-xs text-muted-foreground">The stored registry credentials ({serverHost(fn.registryAuth.server)}) are not used for this image. They are removed once its deployment works.</p>
             )}
             {followed === undefined && !own && <RegistryEditor image={image} stored={fn?.registryAuth} change={registry} onChange={setRegistry} />}
-          </div>
+          </div>}
           <div className="grid grid-cols-3 gap-3">
             <div className="grid gap-2">
               <Label htmlFor="fn-cpu">CPU</Label>
@@ -881,7 +903,8 @@ function DetailDialog({
               </div>
             </TabsContent>
             <TabsContent value="deployments" className="grid gap-2">
-              <FollowTag key={f.image} pid={pid} f={f} onChanged={changed} />
+              {!f.source && <FollowTag key={f.image} pid={pid} f={f} onChanged={changed} />}
+              {f.source && <p className="text-sm text-muted-foreground">A successful rollback pauses the build source. Request a build from the Builds tab when you are ready to resume.</p>}
               {deployments.error ? (
                 <p className="text-sm text-destructive" role="alert">{(deployments.error as Error).message}</p>
               ) : deployments.isLoading ? (
