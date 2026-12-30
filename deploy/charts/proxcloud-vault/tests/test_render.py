@@ -142,6 +142,8 @@ class VaultChart(unittest.TestCase):
         self.assertIn("if root_scope role_login { method POST }", self.cfg)
         self.assertIn("if role_login { req.fhdr_cnt(X-Vault-Token) gt 0 }", self.cfg)
         self.assertIn("if child_scope child_name scope_issue { method POST }", self.cfg)
+        self.assertIn("acl empty_inventory url -m str /v1/secret/metadata?list=true /v1/transit/keys?list=true\n", self.cfg)
+        self.assertIn("if child_scope child_name empty_inventory { method GET }", self.cfg)
         for name in ("pc-kv-read", "pc-kv-write", "pc-kv-restore", "pc-transit-read", "pc-transit-write", "pc-transit-admin"):
             self.assertRegex("/v1/auth/token/create/" + name, allowed["scope_issue"])
         self.assertNotRegex("/v1/auth/token/create/root", allowed["scope_issue"])

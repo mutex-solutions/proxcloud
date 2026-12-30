@@ -70,6 +70,31 @@ func projectPolicyFixture(t *testing.T, drift string) (Namespace, *int) {
 	return Namespace{path: "child", client: &Client{origin: "https://fixture.invalid/v1/", http: &http.Client{Transport: transport}}}, &writes
 }
 
+func TestVaultEmptyProjectProof(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+		empty  bool
+	}{
+		{200, `{"data":{"keys":[]}}`, true}, {404, `{"errors":[]}`, true},
+		{404, "", false}, {404, `{"errors":["unsupported path"]}`, false},
+		{200, `{"data":{"keys":["directory/"]}}`, false}, {200, `{"data":{}}`, false}, {403, `{}`, false},
+	} {
+		calls := 0
+		transport := historyTransport(func(r *http.Request) (*http.Response, error) {
+			calls++
+			if r.Method != "GET" || r.Header.Get("X-Vault-Namespace") != "child" || r.URL.RequestURI() != []string{"/v1/secret/metadata?list=true", "/v1/transit/keys?list=true"}[calls-1] {
+				t.Fatal("unexpected request")
+			}
+			return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+		})
+		n := Namespace{path: "child", client: &Client{origin: "https://fixture.invalid/v1/", http: &http.Client{Transport: transport}}}
+		if err := n.VerifyEmptyProject(t.Context(), "fixture"); (err == nil) != tc.empty || tc.empty && calls != 2 {
+			t.Fatal("unsafe empty inventory decision")
+		}
+	}
+}
+
 func TestVaultFixedProjectPolicyLifecycle(t *testing.T) {
 	ctx := context.Background()
 	n, writes := projectPolicyFixture(t, "")

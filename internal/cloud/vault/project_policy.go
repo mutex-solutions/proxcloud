@@ -37,7 +37,7 @@ path "transit/keys/+/rotate" { capabilities = ["update"] }`},
 const revokeOwnToken = `
 path "auth/token/revoke-self" { capabilities = ["update"] }`
 
-type projectTokenRole struct {
+type projectRoleSettings struct {
 	Allowed   []string `json:"allowed_policies"`
 	Globs     []string `json:"allowed_policies_glob"`
 	Aliases   []string `json:"allowed_entity_aliases"`
@@ -49,7 +49,7 @@ type projectTokenRole struct {
 	Period    *int     `json:"token_period"`
 }
 
-func (r projectTokenRole) matches(name string) bool {
+func (r projectRoleSettings) matches(name string) bool {
 	return slices.Equal(r.Allowed, []string{name}) && len(r.Globs) == 0 && len(r.Aliases) == 0 && r.NoDefault != nil && *r.NoDefault &&
 		r.Renewable != nil && !*r.Renewable && r.Orphan != nil && !*r.Orphan && r.Type == "service" && r.Max == 60 && r.Period != nil && *r.Period == 0
 }
@@ -71,7 +71,7 @@ func (n Namespace) projectPolicy(ctx context.Context, token, name, acl string, c
 		return ErrConfiguration
 	}
 	rolePath := "auth/token/roles/" + name
-	var role struct{ Data projectTokenRole }
+	var role struct{ Data projectRoleSettings }
 	err = n.client.call(ctx, http.MethodGet, rolePath, n.path, token, nil, &role)
 	if err == ErrNotFound && create {
 		body := map[string]any{"allowed_policies": []string{name}, "orphan": false, "renewable": false, "token_type": "service", "token_no_default_policy": true, "token_period": 0, "token_explicit_max_ttl": 60}
@@ -109,4 +109,21 @@ func (n Namespace) VerifyProjectPolicy(ctx context.Context, provisioner, role st
 		}
 	}
 	return ErrInvalid
+}
+
+// VerifyEmptyProject is for the initial inventory only, after ownership and
+// mount checks. One directory, leaf or Transit key makes the inventory unsafe
+// to initialize. Do not recurse, adopt names or read any values.
+func (n Namespace) VerifyEmptyProject(ctx context.Context, provisioner string) error {
+	for _, path := range []string{"secret/metadata?list=true", "transit/keys?list=true"} {
+		var list struct{ Data struct{ Keys []string } }
+		err := n.client.call(ctx, http.MethodGet, path, n.path, provisioner, nil, &list)
+		if err == ErrNotFound {
+			continue
+		}
+		if err != nil || list.Data.Keys == nil || len(list.Data.Keys) != 0 {
+			return ErrIdentity
+		}
+	}
+	return nil
 }
