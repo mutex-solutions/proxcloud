@@ -27,6 +27,12 @@ type VaultRestoreProof struct {
 	MaxBytes                                                        int64
 }
 
+func (p VaultRestoreProof) matches(m VaultSnapshot) bool {
+	return p.RecoveryKitChecked && p.SourceFenced && p.TargetIsolated && p.ChangesFrozen &&
+		vaultClusterID.MatchString(p.OldVolumeUID) && vaultClusterID.MatchString(p.TargetVolumeUID) && p.OldVolumeUID != p.TargetVolumeUID &&
+		p.SealID == m.SealID && p.ClusterID == m.ClusterID && p.ServerVersion == m.ServerVersion && p.MaxBytes >= m.Size && p.MaxBytes <= vaultMaxSnapshot
+}
+
 func (b *VaultBackup) manifestMatches(m VaultSnapshot, maxBytes int64) bool {
 	return b != nil && b.reader != nil && vaultManifestMatches(b.id, b.sealID, m, maxBytes)
 }
@@ -86,10 +92,7 @@ type snapshotRestorer interface {
 // file and is hashed again. The normal restore checks the seal in OpenBao.
 // Success does not mark the target ready or remove the source fence.
 func (b *VaultBackup) RestoreIsolated(ctx context.Context, m VaultSnapshot, p VaultRestoreProof, target snapshotRestorer, restoreToken string) error {
-	if target == nil || restoreToken == "" || !b.manifestMatches(m, p.MaxBytes) ||
-		!p.RecoveryKitChecked || !p.SourceFenced || !p.TargetIsolated || !p.ChangesFrozen ||
-		!vaultClusterID.MatchString(p.OldVolumeUID) || !vaultClusterID.MatchString(p.TargetVolumeUID) || p.OldVolumeUID == p.TargetVolumeUID ||
-		p.SealID != m.SealID || m.ClusterID != p.ClusterID || m.ServerVersion != p.ServerVersion {
+	if target == nil || restoreToken == "" || !b.manifestMatches(m, p.MaxBytes) || !p.matches(m) {
 		return ErrVaultRestore
 	}
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Minute)

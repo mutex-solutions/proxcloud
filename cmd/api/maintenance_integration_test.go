@@ -153,7 +153,7 @@ func TestBackupUpkeepRunsWithBillingOff(t *testing.T) {
 		t.Fatalf("the services sync does it, which needs the scheduler: %v, %d sweeps, %d buckets", err, sweeps.Load(), rules.Load())
 	}
 	var jobs []scheduler.Job
-	for _, j := range maintenanceJobs(nil, nil, nil, databases, nil) {
+	for _, j := range maintenanceJobs(nil, nil, nil, databases, nil, nil) {
 		if j.Name == "databaseSweep" || j.Name == "backupExpiry" {
 			j.Spec = "* * * * * *" // instead of every 15 minutes
 			jobs = append(jobs, j)

@@ -2085,8 +2085,8 @@ func registerMaintenance(s *scheduler.Scheduler, jobs []scheduler.Job, log *slog
 }
 
 // maintenanceJobs are the portal's own upkeep, which every site needs. A job belongs here only when it charges nothing and
-// starts no charge. lostMachines is nil on a portal without managed services.
-func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, projectH *project.Handler, databases *syncjob.Job, lostMachines *platformlife.LostMachines, vaultJobs ...*platformlife.VaultJobs) []scheduler.Job {
+// starts no charge. lostMachines and vaultJobs are nil on a portal without managed services.
+func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, projectH *project.Handler, databases *syncjob.Job, lostMachines *platformlife.LostMachines, vaultJobs *platformlife.VaultJobs) []scheduler.Job {
 	// A job for each group of zones: one that hangs on a DNS server skips no run of the other.
 	sweep := func(group string) func(context.Context) {
 		return func(ctx context.Context) { dnsNames.Sweep(ctx, group) }
@@ -2103,8 +2103,8 @@ func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, 
 	if lostMachines != nil {
 		jobs = append(jobs, scheduler.Job{Name: "platformLostMachines", Spec: scheduler.LostMachinesSpec, AtMostFor: time.Minute, AtLeastFor: 10 * time.Second, Fn: lostMachines.Pass})
 	}
-	if len(vaultJobs) == 1 && vaultJobs[0] != nil {
-		jobs = append(jobs, scheduler.Job{Name: "vaultSnapshots", Spec: scheduler.VaultSnapshotsSpec, AtMostFor: 50 * time.Minute, AtLeastFor: 30 * time.Second, Fn: vaultJobs[0].Pass})
+	if vaultJobs != nil {
+		jobs = append(jobs, scheduler.Job{Name: "vaultSnapshots", Spec: scheduler.VaultSnapshotsSpec, AtMostFor: 50 * time.Minute, AtLeastFor: 30 * time.Second, Fn: vaultJobs.Pass})
 	}
 	return jobs
 }

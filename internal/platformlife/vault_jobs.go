@@ -47,6 +47,7 @@ type vaultJobRecord struct {
 // transition to an open state, including after a successful isolated POST.
 type vaultRecovery struct {
 	Phase, TargetVolumeUID string
+	SnapshotVersion        string
 	StartedAt              time.Time
 }
 
@@ -61,6 +62,10 @@ func (h VaultJournalHead) valid() bool {
 
 func (r *vaultJobRecord) closed() bool {
 	return !r.Head.valid() || r.Pending != nil || r.Recovery.Phase != ""
+}
+
+func (r *vaultJobRecord) busy(now time.Time) bool {
+	return r.Attempting && now.Sub(r.LastAttempt) < vaultAttemptTimeout
 }
 
 func (r *vaultJobRecord) verifiedSnapshot() bool {
@@ -171,6 +176,8 @@ func (r *vaultJobRecord) health(now time.Time, enabled bool) VaultJobHealth {
 		h.Reason = ""
 		if h.Due {
 			h.Reason = "overdue"
+		} else if r.Attempting && now.Sub(r.LastAttempt) >= vaultAttemptTimeout {
+			h.Reason = "attempt_interrupted"
 		}
 	}
 	if r != nil {
@@ -187,19 +194,58 @@ func (r *vaultJobRecord) health(now time.Time, enabled bool) VaultJobHealth {
 	return h
 }
 
-// VaultBackupReadiness refuses registration without a current verified first
-// snapshot and journal, or while maintenance is disabled or restore is closed.
-// It is only a backup gate, not authorization to admit tenants.
-func (s *Store) VaultBackupReadiness(ctx context.Context, id, cluster string, enabled bool) error {
-	if !enabled || !vaultClusterID.MatchString(cluster) {
-		return ErrVaultJobsState
+// BackupHealth reports from protected metadata even when the scheduler is
+// disabled. It never contacts Vault or the object store.
+func (j *VaultJobs) BackupHealth(ctx context.Context, id string) (VaultJobHealth, error) {
+	closed := VaultJobHealth{VaultBackupHealth: VaultBackupHealth{Warn: true, Critical: true}, Reason: "missing_or_inconsistent_record"}
+	if j == nil || j.Store == nil || j.Store.DB == nil || !vaultInstallationID.MatchString(id) {
+		return closed, ErrVaultJobsState
+	}
+	in, err := j.Store.Get(ctx, id)
+	if err != nil {
+		return closed, ErrVaultJobsState
+	}
+	r, err := j.Store.vaultJob(ctx, id)
+	if err != nil || !r.matches(in) {
+		return closed, ErrVaultJobsState
+	}
+	return r.health(time.Now().UTC(), j.Enabled), nil
+}
+
+func (s *Store) readVaultFence(ctx context.Context, id, cluster string) (*vaultJobRecord, error) {
+	if s == nil || s.DB == nil || !vaultInstallationID.MatchString(id) || !vaultClusterID.MatchString(cluster) {
+		return nil, ErrVaultJobsState
 	}
 	in, err := s.Get(ctx, id)
-	if err != nil {
-		return ErrVaultJobsState
+	if err != nil || !in.Spec.ObjectStore.enabled() || !in.Status.StoreBootstrapDone {
+		return nil, ErrVaultJobsState
 	}
 	r, err := s.vaultJob(ctx, id)
-	if err != nil || !r.matches(in) || r.ClusterID != cluster || r.closed() || r.health(time.Now(), enabled).Warn {
+	if err != nil || !r.matches(in) || r.ClusterID != cluster || r.closed() {
+		return nil, ErrVaultAccessClosed
+	}
+	return r, nil
+}
+
+// VaultAccessFence checks the portal's protected state only. It cannot
+// establish that the portal or journal was independently preserved across a
+// disaster. Any future admission path must verify that history before cutover
+// and perform authorization, generation checks and request serialization.
+func (s *Store) VaultAccessFence(ctx context.Context, id, cluster string) error {
+	r, err := s.readVaultFence(ctx, id, cluster)
+	if err != nil || !r.verifiedSnapshot() || r.LastGood.TakenAt.After(time.Now()) {
+		return ErrVaultAccessClosed
+	}
+	return nil
+}
+
+// VaultBackupReadiness refuses registration without a current verified first
+// snapshot and journal, or while maintenance is disabled or restore is closed.
+// It is only a backup gate, not authorization to admit tenants. Any future
+// registration must hold the same installation lock through its commitment.
+func (s *Store) VaultBackupReadiness(ctx context.Context, id, cluster string, enabled bool) error {
+	r, err := s.readVaultFence(ctx, id, cluster)
+	if err != nil || r.health(time.Now(), enabled).Warn {
 		return ErrVaultAccessClosed
 	}
 	return nil
@@ -227,6 +273,9 @@ func (j *VaultJobs) RunSnapshot(ctx context.Context, id string, force bool) erro
 				if err != nil || !rt.matches(r) {
 					return VaultSnapshot{}, ErrVaultRuntime
 				}
+				if rt.Backup.WalkFence(ctx, r.ClusterID, r.Head, ignoreVaultFence) != nil {
+					return VaultSnapshot{}, ErrVaultJournal
+				}
 				return rt.Backup.Save(ctx, rt.Source, rt.ReaderToken, r.ClusterID, rt.MaxBytes, func(ctx context.Context) (VaultSpace, error) {
 					// Check that the database session still owns the in-flight
 					// checkpoint before touching a further part of the store.
@@ -242,7 +291,7 @@ func (j *VaultJobs) RunSnapshot(ctx context.Context, id string, force bool) erro
 
 func (r *vaultJobRecord) runSnapshot(ctx context.Context, now time.Time, force bool, save func(context.Context, *vaultJobRecord) error,
 	capture func(context.Context, *vaultJobRecord) (VaultSnapshot, error)) error {
-	if r.Attempting && now.Sub(r.LastAttempt) < vaultAttemptTimeout {
+	if r.busy(now) {
 		return ErrVaultBusy
 	}
 	if !force && (!r.health(now, true).Due || !r.LastAttempt.IsZero() && now.Sub(r.LastAttempt) < vaultScanInterval) {
@@ -259,6 +308,8 @@ func (r *vaultJobRecord) runSnapshot(ctx context.Context, now time.Time, force b
 		r.Failure, err = "space_unavailable", ErrVaultSpace
 	case errors.Is(err, ErrVaultRuntime):
 		r.Failure, err = "runtime_unavailable", ErrVaultRuntime
+	case errors.Is(err, ErrVaultJournal):
+		r.Failure, err = "journal_unavailable", ErrVaultJournal
 	case err != nil || m.ClusterID != r.ClusterID || m.TakenAt.Before(now) || m.TakenAt.After(time.Now()) ||
 		!vaultManifestMatches(r.ID, r.SealID, m, vaultMaxSnapshot) || !m.TakenAt.After(r.LastGood.TakenAt):
 		r.Failure, err = "snapshot_failed", ErrVaultBackup

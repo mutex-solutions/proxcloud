@@ -100,6 +100,9 @@ func (b *VaultBackup) journalRead(ctx context.Context, cluster string, n uint64)
 		}
 		return nil, false, ErrVaultJournal
 	}
+	if obj.Body == nil {
+		return nil, false, ErrVaultJournal
+	}
 	defer obj.Body.Close()
 	version := aws.ToString(obj.VersionId)
 	if version == "" || version == "null" || aws.ToInt64(obj.ContentLength) < 1 || aws.ToInt64(obj.ContentLength) > vaultJournalLimit {
@@ -155,7 +158,13 @@ func (b *VaultBackup) AppendFence(ctx context.Context, cluster string, head Vaul
 // apply decisions until the walk returns success. A journal ahead of this
 // head is not evidence of equality with a rolled-back portal.
 func (b *VaultBackup) WalkFence(ctx context.Context, cluster string, head VaultJournalHead, visit func(uint64, VaultFenceEntry) error) error {
-	if b == nil || b.reader == nil || !vaultClusterID.MatchString(cluster) || head.Sequence == 0 || head.Sequence >= ^uint64(0)-1 || !sha256Hex.MatchString(head.SHA256) || visit == nil {
+	return b.walkFence(ctx, cluster, head, VaultJournalHead{}, visit)
+}
+
+// A later head must extend the protected portal prefix, not replace it.
+func (b *VaultBackup) walkFence(ctx context.Context, cluster string, head, prefix VaultJournalHead, visit func(uint64, VaultFenceEntry) error) error {
+	if b == nil || b.reader == nil || !vaultClusterID.MatchString(cluster) || !head.valid() || visit == nil ||
+		prefix != (VaultJournalHead{}) && (!prefix.valid() || prefix.Sequence > head.Sequence) {
 		return ErrVaultJournal
 	}
 	var current VaultJournalHead
@@ -176,6 +185,9 @@ func (b *VaultBackup) WalkFence(ctx context.Context, cluster string, head VaultJ
 			return ErrVaultJournal
 		}
 		current = nextHead(n, raw)
+		if n == prefix.Sequence && current != prefix {
+			return ErrVaultJournal
+		}
 	}
 	if current != head {
 		return ErrVaultJournal

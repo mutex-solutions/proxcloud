@@ -11,7 +11,7 @@ Status legend: [README.md](README.md). Everything on this page is **Implemented*
 ## Managed Vault: private client (dormant)
 
 `internal/cloud/vault` implements a subset of the OpenBao HTTP API. There is
-no installed service, portal route, startup hook or default network traffic.
+no installed service, tenant route or default network traffic.
 
 | Boundary | Invariant |
 | --- | --- |
@@ -69,8 +69,8 @@ TLS port 9444, with different write and verification principals. `Save` checks
 the budget, WAL reserve and 15% free floor before every known-length part.
 It returns a receipt only after reading the exact version back and matching
 size, SHA-256 and sealed archive structure. No snapshot is written to disk or
-the portal database. The caller must provide the live space readings, verified
-cluster identity and lock. No scheduler or retention policy is active yet.
+the portal database. The caller must provide live space readings and verified
+cluster identity. No retention policy is active yet.
 
 `vault_restore.go` accepts only a protected snapshot receipt and the
 controller's proof of an isolated target, distinct volume, matching pin,
@@ -90,6 +90,24 @@ path digest, item ID and creation time, not a reused name. A digest does not
 hide guessable labels. `vault_export.go` streams only the journal, sealed
 snapshot and manifest, and returns size and SHA-256 only for a complete
 bundle. This is neither immutable storage nor proof of an off-site copy.
+
+`vault_jobs.go` and `vault_job_recovery.go` maintain the verified snapshot,
+journal high-water mark, pending fence and completed export receipt in the
+portal's `platformVaultJobs` collection, not in Vault, S3, the provider or
+editable settings. Scheduled and explicit operations use the installation's
+shared platform-run advisory session, not a long SQL transaction. A lost
+session cannot commit a receipt; a persisted attempt prevents immediate
+transfer retry. The maintenance pass warns at six hours or after a failed
+attempt, and reports critical at twelve hours or with no valid first copy.
+There is no wired live runtime resolver, so the registered pass does not make
+Vault or S3 requests. Registration is not unlocked by the scheduler alone.
+
+The journal intent remains closed until its exact append and idempotent
+mutation finish and the head is durably committed. A later recovery head
+must extend the protected portal prefix. Restore persists a posting fence
+before the one normal isolated restore. An interruption, unknown history or
+even a successful restore leaves a terminal closed state, never automatic
+retry, grant activation or cutover. No export or restore route is exposed.
 
 `vault_retention.go` uses `EnsureInternalBucket` with the same pinned HTTP
 transport for both limited accounts. The writer can put journal records and

@@ -38,6 +38,10 @@ func (w *exportSink) Write(p []byte) (int, error) {
 // current journal head from protected storage. Only a complete write gets a
 // receipt. A receipt cannot prove the operator took the file off-site.
 func (b *VaultBackup) Export(ctx context.Context, m VaultSnapshot, head VaultJournalHead, maxBytes int64, dst io.Writer) (VaultExportReceipt, error) {
+	return b.export(ctx, m, head, VaultJournalHead{}, maxBytes, dst)
+}
+
+func (b *VaultBackup) export(ctx context.Context, m VaultSnapshot, head, snapshotHead VaultJournalHead, maxBytes int64, dst io.Writer) (VaultExportReceipt, error) {
 	if b == nil || b.reader == nil || dst == nil || !b.manifestMatches(m, maxBytes) || head.Sequence == 0 {
 		return VaultExportReceipt{}, ErrVaultExport
 	}
@@ -58,7 +62,7 @@ func (b *VaultBackup) Export(ctx context.Context, m VaultSnapshot, head VaultJou
 		return err
 	}
 	var previous string
-	err := b.WalkFence(ctx, m.ClusterID, head, func(n uint64, e VaultFenceEntry) error {
+	err := b.walkFence(ctx, m.ClusterID, head, snapshotHead, func(n uint64, e VaultFenceEntry) error {
 		row := vaultRecord{b.id, m.ClusterID, n, previous, e}
 		raw, err := json.Marshal(row)
 		if err != nil {

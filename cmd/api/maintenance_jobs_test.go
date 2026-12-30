@@ -20,14 +20,17 @@ func TestMaintenanceJobs(t *testing.T) {
 		}
 		return out
 	}
-	if got := names(maintenanceJobs(nil, nil, nil, nil, nil)); !slices.Equal(got, []string{"dnsTokenCleanup", "dnsNames", "dnsNamesPowerDNS", "certificates", "certificatePlaces", "databaseSweep", "backupExpiry"}) {
+	if got := names(maintenanceJobs(nil, nil, nil, nil, nil, nil)); !slices.Equal(got, []string{"dnsTokenCleanup", "dnsNames", "dnsNamesPowerDNS", "certificates", "certificatePlaces", "databaseSweep", "backupExpiry"}) {
 		t.Errorf("without managed services: %v", got)
 	}
-	jobs := maintenanceJobs(nil, nil, nil, nil, &platformlife.LostMachines{})
-	if got := names(jobs); !slices.Equal(got, []string{"dnsTokenCleanup", "dnsNames", "dnsNamesPowerDNS", "certificates", "certificatePlaces", "databaseSweep", "backupExpiry", "platformLostMachines"}) {
+	jobs := maintenanceJobs(nil, nil, nil, nil, &platformlife.LostMachines{}, &platformlife.VaultJobs{})
+	if got := names(jobs); !slices.Equal(got, []string{"dnsTokenCleanup", "dnsNames", "dnsNamesPowerDNS", "certificates", "certificatePlaces", "databaseSweep", "backupExpiry", "platformLostMachines", "vaultSnapshots"}) {
 		t.Fatalf("with managed services: %v", got)
 	}
 	if j := jobs[7]; j.Spec != scheduler.LostMachinesSpec || j.AtMostFor != time.Minute || j.AtLeastFor != 10*time.Second || j.Fn == nil {
+		t.Errorf("%+v", j)
+	}
+	if j := jobs[8]; j.Spec != scheduler.VaultSnapshotsSpec || j.AtMostFor != 50*time.Minute || j.AtLeastFor != 30*time.Second || j.Fn == nil {
 		t.Errorf("%+v", j)
 	}
 }
@@ -46,7 +49,7 @@ func TestMaintenanceJobsAreDocumented(t *testing.T) {
 		}
 		return fmt.Sprintf("%ds", d/time.Second)
 	}
-	jobs := maintenanceJobs(nil, nil, nil, nil, &platformlife.LostMachines{})
+	jobs := maintenanceJobs(nil, nil, nil, nil, &platformlife.LostMachines{}, &platformlife.VaultJobs{})
 	for _, j := range jobs {
 		row := func(line string) bool {
 			c := strings.Split(line, " | ")
