@@ -12,6 +12,12 @@ var errDatabaseCreate = errors.New("kubernetes api: database object creation not
 // CreateDatabaseObject creates either the empty ownership marker or the Argo
 // Application. No server-side apply, redirect, conflict adoption or readback.
 func (c *Client) CreateDatabaseObject(ctx context.Context, obj map[string]any) (map[string]any, error) {
+	return c.CreateManagedObject(ctx, obj)
+}
+
+// CreateManagedObject is the common, create-only transport for a portal-owned
+// Secret or Application. Callers verify project, service and operation scope.
+func (c *Client) CreateManagedObject(ctx context.Context, obj map[string]any) (map[string]any, error) {
 	meta, _ := obj["metadata"].(map[string]any)
 	ns, name := strValue(meta["namespace"]), strValue(meta["name"])
 	if !storeClaimNamespace.MatchString(ns) || !storeClaimNamespace.MatchString(name) || meta["uid"] != nil || meta["resourceVersion"] != nil {

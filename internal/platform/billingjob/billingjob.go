@@ -438,10 +438,10 @@ func (s *Service) projectResources(ctx context.Context, pbc billingapi.BillingCo
 		return brs, err
 	}
 	if timeUnit == pricing.TimeUnitMonth {
-		// Accepted database deletes are retained for cleanup, not for a new
+		// Accepted managed-service deletes are retained for cleanup, not for a new
 		// prepaid charge. Already-paid months are not refunded here.
 		return slices.DeleteFunc(brs, func(b *billingapi.BillingResource) bool {
-			return b != nil && b.ResourceType == "database_cluster" && b.DeletedAt != nil
+			return b != nil && (b.ResourceType == "database_cluster" || b.ResourceType == "kubernetes_cluster") && b.DeletedAt != nil
 		}), nil
 	}
 	archived, err := billingresource.GetArchivedBillingResources(ctx, s.d.Cloud, s.d.Registry, projectID, serviceID, cycleStart, pbc)
@@ -457,7 +457,7 @@ func mergeEndedResources(live, archived []*billingapi.BillingResource) []*billin
 	type key struct{ kind, id string }
 	ended := map[key]bool{}
 	for _, b := range archived {
-		if b != nil && (b.ResourceType == "database_cluster" || b.ResourceType == "volume") {
+		if b != nil && (b.ResourceType == "database_cluster" || b.ResourceType == "kubernetes_cluster" || b.ResourceType == "volume") {
 			ended[key{b.ResourceType, b.ResourceID}] = true
 		}
 	}

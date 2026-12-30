@@ -68,7 +68,7 @@ func lbDrainMembers(st *lbgw.State) map[string][]string {
 // and that stood until lbPassEvery. So a pass that narrowed is never settled, and it asks for the next one itself, which
 // reads the state anew. The answer is whether the pools may differ from those of the appliance before.
 func (h *Handler) lbDrainLate(ctx context.Context, lb *loadBalancer) bool {
-	if lb.Cluster == nil || lb.Cluster.applying == nil {
+	if lb.Cluster == nil || lb.Cluster.applying == nil || h.lbGW == nil {
 		return false
 	}
 	if lb.Cluster.pools == nil {
@@ -81,6 +81,8 @@ func (h *Handler) lbDrainLate(ctx context.Context, lb *loadBalancer) bool {
 	}
 	drain := st.DrainMembers
 	st.DrainMembers = lb.Cluster.applying.DrainMembers
+	st.DrainTargets = lb.Cluster.applying.DrainTargets
+	st.DrainEpoch = lb.Cluster.applying.DrainEpoch
 	if lbStateDigest(st) != lbStateDigest(lb.Cluster.applying) {
 		return lb.Cluster.late
 	}
@@ -89,7 +91,7 @@ func (h *Handler) lbDrainLate(ctx context.Context, lb *loadBalancer) bool {
 		for i := range lb.Pools {
 			p := &lb.Pools[i]
 			left := slices.DeleteFunc(slices.Clone(p.Members), func(m pve.LBMember) bool { return !slices.Contains(keep, m.Address) })
-			if strings.HasPrefix(p.Name, lbClusterPoolPrefix(uid)) && len(left) < len(p.Members) {
+			if strings.HasPrefix(p.Name, lbClusterPoolPrefix(uid)) && len(left) > 0 && len(left) < len(p.Members) {
 				p.Members, narrowed = left, true
 			}
 		}
@@ -138,7 +140,7 @@ func lbStateDigest(st *lbgw.State) string {
 	if len(nodes) == 0 {
 		nodes = nil
 	}
-	raw, _ := json.Marshal([]any{services, nodes, lbDrainMembers(st)})
+	raw, _ := json.Marshal([]any{services, nodes, lbDrainMembers(st), st.DrainTargets, st.DrainEpoch})
 	return lbHash(string(raw))
 }
 
@@ -173,6 +175,9 @@ type lbCluster struct {
 	applying *lbgw.State
 	pools    []pve.LBPool // as this pass began to push them
 	late     bool         // lbDrainLate took a worker out in this pass
+	// DrainAck is set only at the end of a pass that observed both appliances serving a removal.
+	DrainAck    string    `json:"drainAck,omitempty"`
+	DrainReadAt time.Time `json:"drainReadAt,omitzero"` // earliest pair observation, not the controller's heartbeat
 	// Releasing are the addresses of Services gone from the state. They are held until no appliance serves them any
 	// more (loadBalancer.settled), so the pool never hands out an address a keepalived may still announce.
 	Releasing []string `json:"releasing,omitempty"`
@@ -293,18 +298,18 @@ func (h *Handler) lbClusterSettings(ctx context.Context, cred *lbgw.Credential, 
 
 // A cordon prompts a check, never an eviction. Only the portal has access to the
 // management API. Scope the list to the credential, not anything in the PUT.
-func (h *Handler) lbWorkerDeletions(ctx context.Context, cred *lbgw.Credential) (map[string]bool, error) {
+func (h *Handler) lbWorkerDeletions(ctx context.Context, cred *lbgw.Credential) (map[string]bool, map[string]kamaji.WorkerDrain, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	es, err := h.esSvc.Get(ctx, cred.KubernetesServiceID)
 	if err != nil || es == nil || !es.IsKamaji() {
-		return nil, err
+		return nil, nil, err
 	}
 	ks, err := h.kamajiFor(es)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return ks.WorkerDeletions(ctx, cred.ProjectID, cred.ID)
+	return ks.WorkerDrains(ctx, cred.ProjectID, cred.ID)
 }
 
 // Only drain a Service with another Ready worker after address validation and
@@ -392,12 +397,13 @@ func (h *Handler) LBClusterState(ctx context.Context, cred *lbgw.Credential, ser
 		}
 	}
 	var deleting map[string]bool
+	var targets map[string]kamaji.WorkerDrain
 	if h.kamajiFor != nil && len(services) != 0 && len(accepted) > 1 && slices.ContainsFunc(nodes, func(n lbgw.Node) bool {
 		return n.Drain != nil && n.Drain.Cordoned && slices.Contains(accepted, n.Address)
 	}) {
 		// Outside the room lock. An older installation or an unavailable API
 		// must not block unrelated changes or turn a cordon into a removal.
-		if deleting, err = h.lbWorkerDeletions(ctx, cred); err != nil {
+		if deleting, targets, err = h.lbWorkerDeletions(ctx, cred); err != nil {
 			slog.Warn("load balancer: cannot check worker deletions", "cluster", cred.ID, "err", err)
 		}
 	}
@@ -412,6 +418,11 @@ func (h *Handler) LBClusterState(ctx context.Context, cred *lbgw.Credential, ser
 		}
 		if len(deleting) > 0 {
 			lbDrainWorkers(st, nodes, deleting)
+			lbDrainTargets(st, cred.ProjectID, nodes, targets)
+			if len(st.DrainTargets) != 0 {
+				last, _ := h.lbGW.State(ctx, cred.ID) // a failed read starts a new decision
+				lbDrainEpoch(st, last)
+			}
 		}
 		if st.KeepGone, err = h.lbClusterKeepGone(ctx, cred.ID, lb, st.Services, gone); err != nil {
 			return err
@@ -831,6 +842,8 @@ func (h *Handler) lbClusterApply(ctx context.Context, es *externalservice.Extern
 	}
 	lb.Cluster.applying = st
 	was, _ := json.Marshal(lb)
+	lb.Cluster.DrainAck = ""
+	lb.Cluster.DrainReadAt = time.Time{}
 	ready := map[string]bool{} // the Services the row had ready
 	for _, s := range lb.Cluster.Services {
 		ready[s.UID] = s.State == lbgw.StateReady
@@ -1632,6 +1645,9 @@ func (h *Handler) EnableClusterLB(ctx context.Context, es *externalservice.Exter
 		return nil, clusterErr(err)
 	}
 	defer release()
+	if err := ks.CheckLegacyCluster(ctx, clusterID); err != nil {
+		return nil, clusterErr(err)
+	}
 	cfg := ks.Config()
 	info, err := ks.ClusterNetwork(ctx, clusterID)
 	if err != nil {

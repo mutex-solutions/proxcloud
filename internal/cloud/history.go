@@ -25,4 +25,5 @@ type History struct {
 	HandedOverAt       *time.Time           `json:"handedOverAt,omitempty"`
 	DeletedAt          *time.Time           `json:"deletedAt,omitempty"`
 	DatabaseMeter      *DatabaseDeleteMeter `json:"databaseDeleteMeter,omitempty"`
+	ClusterMeter       *DatabaseDeleteMeter `json:"clusterDeleteMeter,omitempty"`
 }

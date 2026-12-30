@@ -1,0 +1,173 @@
+package metal
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+func scanIntent(row pgx.Row) (WorkerIntent, error) {
+	var hold WorkerIntent
+	var cancel *WorkerCancellation
+	err := row.Scan(&hold, &cancel)
+	hold.Cancellation = cancel
+	return hold, rowError(err)
+}
+
+func (s *Store) WorkerIntent(ctx context.Context, leaseID, requestID string) (WorkerIntent, error) {
+	if !validID(leaseID) || !validID(requestID) {
+		return WorkerIntent{}, ErrInvalid
+	}
+	return scanIntent(s.db.Pool.QueryRow(ctx, `SELECT receipt,cancelled FROM metal_worker_intents WHERE id=$1 AND lease_id=$2`, requestID, leaseID))
+}
+
+// The caller holds the compute placement and Application locks from observation
+// through this commit. The final check is local DB work ONLY: require exact
+// provider, cluster generation and a nondeleting lifecycle receipt in this tx.
+func (s *Store) RecordWorkerIntent(ctx context.Context, leaseID string, in WorkerIntentRequest, candidate WorkerCandidate, report WorkerReport, serviceID, clusterID, actor string, current func(context.Context) error) (WorkerIntent, bool, error) {
+	if !in.valid() || !validID(leaseID) || !validID(serviceID) || !validID(clusterID) || actor == "" || current == nil {
+		return WorkerIntent{}, false, ErrInvalid
+	}
+	if report.LeaseID != leaseID || report.ClusterRowID != in.ClusterRowID || report.Generation != in.Generation || report.Revision != in.Revision || report.ApplicationUID != in.ApplicationUID || report.JoinAuthorized || report.VMWorkersAtMaximum < 1 || report.VMWorkersAtMaximum > 14 {
+		return WorkerIntent{}, false, ErrConflict
+	}
+	var out WorkerIntent
+	var applied bool
+	err := s.db.WithTx(ctx, func(ctx context.Context) error {
+		status, err := s.lockProject(ctx, in.ProjectID)
+		if err != nil {
+			return err
+		}
+		if status != "ENABLED" {
+			return ErrConflict
+		}
+		tx, err := s.db.Tx(ctx)
+		if err != nil {
+			return err
+		}
+		l, err := lease(tx.QueryRow(ctx, leases+` WHERE id=$1 AND project_id=$2 FOR UPDATE`, leaseID, in.ProjectID))
+		if err != nil {
+			return err
+		}
+		out, err = scanIntent(tx.QueryRow(ctx, `SELECT receipt,cancelled FROM metal_worker_intents WHERE id=$1`, in.RequestID))
+		if err == nil {
+			if out.LeaseID != leaseID || out.WorkerIntentRequest != in {
+				return ErrConflict
+			}
+			return nil
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		now, err := workerCandidate(ctx, tx, leaseID, candidate.Site, in.WorkerCheck)
+		if err != nil {
+			return err
+		}
+		if now != candidate || l.MachineID != now.MachineID {
+			return ErrConflict
+		}
+		if err := current(ctx); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		out = WorkerIntent{WorkerIntentRequest: in, LeaseID: leaseID, MachineID: l.MachineID, ServiceID: serviceID, ClusterID: clusterID, Binding: now.Binding, VMMaximum: report.VMWorkersAtMaximum, CreatedAt: time.Now().UTC(), CreatedBy: actor}
+		_, err = tx.Exec(ctx, `INSERT INTO metal_worker_intents(id,lease_id,generation,project_id,service_id,cluster_id,app_uid,receipt) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, in.RequestID, leaseID, in.Generation, in.ProjectID, serviceID, clusterID, in.ApplicationUID, out)
+		if err == nil {
+			err = recordIntentRevision(ctx, tx, l, "worker_intent", in.RequestID, actor)
+		}
+		applied = err == nil
+		return err
+	})
+	if err != nil {
+		return WorkerIntent{}, false, writeError(err)
+	}
+	return out, applied, nil
+}
+
+// Cancel an intent that never joined. The operator attests independently to
+// both facts, not just absence of a VM/Node. No transition for an active worker.
+func (s *Store) CancelWorkerIntent(ctx context.Context, id string, in CancelWorkerIntent, actor string) (WorkerIntent, bool, error) {
+	if !validID(id) || !in.valid() || !validID(in.NeverJoinedRef) || !validID(in.NoAccessRef) || actor == "" {
+		return WorkerIntent{}, false, ErrInvalid
+	}
+	var out WorkerIntent
+	var applied bool
+	err := s.db.WithTx(ctx, func(ctx context.Context) error {
+		if _, err := s.lockProject(ctx, in.ProjectID); err != nil {
+			return err
+		}
+		tx, err := s.db.Tx(ctx)
+		if err != nil {
+			return err
+		}
+		l, err := lease(tx.QueryRow(ctx, leases+` WHERE id=$1 AND project_id=$2 FOR UPDATE`, id, in.ProjectID))
+		if err != nil {
+			return err
+		}
+		out, err = scanIntent(tx.QueryRow(ctx, `SELECT receipt,cancelled FROM metal_worker_intents WHERE id=$1 AND lease_id=$2 FOR UPDATE`, in.RequestID, id))
+		if err != nil {
+			return err
+		}
+		if err := checkWorkerCancellation(l, out, in); err != nil {
+			return err
+		}
+		if out.Cancellation != nil {
+			return nil
+		}
+		c := &WorkerCancellation{CancelWorkerIntent: in, RecordedAt: time.Now().UTC(), RecordedBy: actor}
+		tag, err := tx.Exec(ctx, `UPDATE metal_worker_intents SET cancelled=$1 WHERE id=$2 AND lease_id=$3 AND generation=$4 AND app_uid=$5 AND cancelled IS NULL`, c, in.RequestID, id, in.Generation, in.ApplicationUID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrConflict
+		}
+		if err := recordIntentRevision(ctx, tx, l, "worker_intent_cancel", in.RequestID, actor); err != nil {
+			return err
+		}
+		out.Cancellation = c
+		applied = true
+		return nil
+	})
+	if err != nil {
+		return WorkerIntent{}, false, err
+	}
+	return out, applied, nil
+}
+
+func checkWorkerCancellation(l Lease, hold WorkerIntent, in CancelWorkerIntent) error {
+	if hold.WorkerIntentRequest != in.WorkerIntentRequest || hold.LeaseID != l.ID || hold.ProjectID != l.ProjectID || hold.MachineID != l.MachineID || hold.Generation != l.Generation {
+		return ErrConflict
+	}
+	if hold.Cancellation != nil {
+		if hold.Cancellation.CancelWorkerIntent != in {
+			return ErrConflict
+		}
+		return nil
+	}
+	// The create advanced the lease exactly once. A delayed competing create
+	// with the old revision can never reopen a hold after its cancellation.
+	if l.Revision != in.Revision+1 || l.State != HandoverVerified {
+		return ErrConflict
+	}
+	return nil
+}
+
+func recordIntentRevision(ctx context.Context, tx pgx.Tx, l Lease, action, requestID, actor string) error {
+	_, err := tx.Exec(ctx, `INSERT INTO metal_receipts(lease_id,revision,state,action,evidence_ref,recorded_at,recorded_by) VALUES($1,$2,$3,$4,$5,$6,$7)`, l.ID, l.Revision+1, l.State, action, action+"/"+requestID, time.Now().UTC(), actor)
+	if err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE metal_leases SET revision=revision+1 WHERE id=$1 AND generation=$2 AND revision=$3`, l.ID, l.Generation, l.Revision)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrConflict
+	}
+	return nil
+}

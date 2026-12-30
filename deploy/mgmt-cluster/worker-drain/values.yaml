@@ -1,0 +1,7 @@
+# Deliberately separate from the tenant Application. An operator must opt in per cluster.
+enabled: false
+cluster: ""
+image: "" # the pinned proxcloud-api image containing the matching lb-controller
+gatewayURL: "" # same IPv4 endpoint as the cluster's loadBalancer.gatewayURL
+capiUser: "" # exact system:serviceaccount:<namespace>:<name> of the CAPI Machine controller
+apiServerCIDR: "" # observed source range of the management API server at the webhook pod

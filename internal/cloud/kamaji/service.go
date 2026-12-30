@@ -23,6 +23,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -81,6 +82,17 @@ type Service struct {
 	RegistryHosts func(context.Context) ([]string, error)
 	// WorkerProxmox opens the recorded Proxmox provider to check a worker replacement. Nil: tools without Proxmox access.
 	WorkerProxmox func(ctx context.Context, computeID string) (*pve.Service, error)
+	// WorkerChangeGuard is always wired on the portal, independently of the Metal
+	// routes. Check before mutation callbacks: those may grant resources themselves.
+	WorkerChangeGuard func(context.Context, string, string, string, string) error
+	// WorkerReleaseGuard must be installed before any physical-worker writer.
+	// An error (including unknown ownership) preserves every release claim.
+	WorkerReleaseGuard func(ctx context.Context, serviceID, projectID, clusterID, appUID string) error
+	LifecycleStore     LifecycleStore
+	ReleaseRegistered  func(context.Context, cloud.ClusterLifecycle) error
+	CheckRegistered    func(context.Context, cloud.ClusterLifecycle) error
+	CloseRegisteredCSI func(context.Context, cloud.ClusterLifecycle) error
+	ArchiveRegistered  func(context.Context, cloud.ClusterLifecycle, time.Time) error
 }
 
 const (
@@ -146,6 +158,7 @@ func (s *Service) OnClusterGone(f func(ctx context.Context, computeServiceID, pr
 
 // ClusterSecrets is what a cluster runs under, written next to its Application and never into it.
 type ClusterSecrets struct {
+	Registration *cloud.ClusterLifecycle // portal-generated only, never derived from cluster values
 	// Cloud is the CAPMOX credential: url, token, secret.
 	Cloud map[string]string
 	// CSIManifest is the tenant-side proxmox-csi config, delivered by a ClusterResourceSet.
@@ -229,6 +242,11 @@ func (s *Service) EnsureProjectNamespace(ctx context.Context, projectID string) 
 // CR. Returns the initial cached data payload (status PENDING until the first sync reads real
 // health).
 func (s *Service) CreateCluster(ctx context.Context, spec ClusterSpec, sec ClusterSecrets) (map[string]any, error) {
+	if sec.Registration == nil {
+		if err := s.CheckLegacyCluster(ctx, spec.ID); err != nil {
+			return nil, err
+		}
+	}
 	if err := spec.ValidateCreate(s.cfg.Defaults); err != nil {
 		return nil, err
 	}
@@ -248,6 +266,9 @@ func (s *Service) CreateCluster(ctx context.Context, spec ClusterSpec, sec Clust
 		return nil, fmt.Errorf("kamaji: ensure namespace: %w", err)
 	}
 	labels := map[string]string{LabelProject: spec.ProjectID, LabelService: s.serviceID, LabelManagedBy: ManagedByValue}
+	if sec.Registration != nil || s.cfg.Lifecycle != nil {
+		return s.createRegistered(ctx, spec, sec)
+	}
 	if err := s.api.ApplySecret(ctx, ns, CloudSecretName(spec.ID), sec.Cloud, labels,
 		map[string]string{annotationComputeService: sec.ComputeServiceID}); err != nil {
 		return nil, fmt.Errorf("kamaji: apply cloud credentials secret: %w", err)
@@ -283,6 +304,14 @@ func (s *Service) CreateCluster(ctx context.Context, spec ClusterSpec, sec Clust
 // RecordCluster writes the marker before a create takes anything, so whatever it takes can be released by the sweep
 // even if the create dies halfway. CreateCluster writes the same marker again.
 func (s *Service) RecordCluster(ctx context.Context, projectID, clusterID, computeServiceID string) error {
+	if s.cfg.Lifecycle != nil {
+		return cloud.ErrClusterLifecycle
+	}
+	if s.LifecycleStore != nil {
+		if err := s.LifecycleStore.CheckClusterName(ctx, clusterID); err != nil {
+			return err
+		}
+	}
 	if err := s.EnsureProjectNamespace(ctx, projectID); err != nil {
 		return fmt.Errorf("kamaji: ensure namespace: %w", err)
 	}
@@ -297,14 +326,88 @@ func (s *Service) RecordCluster(ctx context.Context, projectID, clusterID, compu
 // AbandonCluster undoes a create that failed: it releases what the cluster took now, then its secrets. Any error leaves
 // the marker, and the sweep retries after the grace window.
 func (s *Service) AbandonCluster(ctx context.Context, projectID, clusterID, computeServiceID string) error {
+	if s.cfg.Lifecycle != nil {
+		return cloud.ErrClusterLifecycle
+	}
+	return s.releaseLegacy(ctx, projectID, clusterID, computeServiceID, nil)
+}
+
+// A legacy marker has no creation receipt. Re-read every Secret before the
+// hook runs, never acting on a mismatched keeper or deleting a replacement.
+func (s *Service) releaseLegacy(ctx context.Context, projectID, clusterID, computeServiceID string, listed map[string]any) error {
+	if listed != nil {
+		// Unlike a create rollback the sweep has not acquired the name lock.
+		work, unlock, err := s.HoldCreate(ctx, clusterID)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		ctx = work
+	}
+	if err := s.CheckLegacyCluster(ctx, clusterID); err != nil {
+		return err
+	}
+	if err := s.guardWorkers(ctx, projectID, clusterID, ""); err != nil {
+		return err
+	}
+	ns := NamespaceFor(projectID)
+	names := []string{CSISecretName(clusterID), CSIGatewaySecretName(clusterID), LBGatewaySecretName(clusterID), CloudSecretName(clusterID), MarkerSecretName(clusterID)}
+	api, conditional := s.api.(releaseAPI)
+	if s.LifecycleStore != nil && !conditional {
+		return cloud.ErrClusterLifecycle
+	}
+	observed := map[string]map[string]any{}
+	if conditional {
+		if computeServiceID == "" || projectID == "" || clusterID == "" {
+			return cloud.ErrClusterLifecycle
+		}
+		if app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, clusterID); err != nil || app != nil {
+			return cloud.ErrClusterLifecycle
+		}
+		owner := cloud.ClusterLifecycle{ProjectID: projectID, ServiceID: s.serviceID}
+		for _, name := range names {
+			obj, err := api.GetCore(ctx, "secrets", ns, name)
+			if err != nil {
+				return err
+			}
+			if obj == nil {
+				continue
+			}
+			if obj["kind"] != "Secret" || obj["apiVersion"] != "v1" || !ownedObject(obj, &owner, ns, name) || dig(obj, "metadata", "annotations", clusterCreateAnnotation) != nil {
+				return cloud.ErrClusterLifecycle
+			}
+			if (name == CloudSecretName(clusterID) || name == MarkerSecretName(clusterID)) && digStr(obj, "metadata", "annotations", annotationComputeService) != computeServiceID {
+				return cloud.ErrClusterLifecycle
+			}
+			observed[name] = obj
+		}
+		keeper := MarkerSecretName(clusterID)
+		if listed != nil {
+			keeper = digStr(listed, "metadata", "name")
+			if digStr(listed, "metadata", "namespace") != ns || digStr(listed, "metadata", "uid") != digStr(observed[keeper], "metadata", "uid") || digStr(listed, "metadata", "resourceVersion") != digStr(observed[keeper], "metadata", "resourceVersion") {
+				return cloud.ErrClusterLifecycle
+			}
+		}
+		if observed[keeper] == nil || keeper == CloudSecretName(clusterID) && observed[MarkerSecretName(clusterID)] != nil {
+			return cloud.ErrClusterLifecycle
+		}
+	}
 	if s.onClusterGone != nil {
 		if err := s.onClusterGone(ctx, computeServiceID, projectID, clusterID); err != nil {
 			return err
 		}
 	}
-	ns := NamespaceFor(projectID)
-	for _, name := range []string{CSISecretName(clusterID), CSIGatewaySecretName(clusterID), LBGatewaySecretName(clusterID), CloudSecretName(clusterID), MarkerSecretName(clusterID)} {
-		if err := s.api.DeleteSecret(ctx, ns, name); err != nil {
+	for _, name := range names {
+		if conditional {
+			if sec := observed[name]; sec != nil {
+				if err := api.DeleteClusterSecret(ctx, ns, name, digStr(sec, "metadata", "uid"), digStr(sec, "metadata", "resourceVersion")); err != nil {
+					return err
+				}
+			}
+			if left, err := api.GetCore(ctx, "secrets", ns, name); err != nil || left != nil {
+				return cloud.ErrClusterLifecycle
+			}
+		} else if err := s.api.DeleteSecret(ctx, ns, name); err != nil {
 			return err
 		}
 	}
@@ -320,15 +423,43 @@ func (s *Service) AbandonCluster(ctx context.Context, projectID, clusterID, comp
 // managed-by marker is NOT ours (a pre-proxcloud cluster or foreign app that happens to share the
 // name) — refuse rather than cascade-delete it.
 func (s *Service) DeleteCluster(ctx context.Context, projectID, clusterID string) error {
+	ctx, unlock, err := s.HoldApp(ctx, clusterID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := s.CheckLegacyCluster(ctx, clusterID); err != nil {
+		return err
+	}
+	if s.LifecycleStore != nil {
+		if a, err := s.LifecycleStore.LookupClusterLifecycle(ctx, s.serviceID, projectID, clusterID); err != nil {
+			return err
+		} else if a != nil {
+			return cloud.ErrClusterLifecycle
+		}
+	}
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, clusterID)
 	if err != nil {
 		return err
 	}
+	if err := s.guardWorkers(ctx, projectID, clusterID, digStr(app, "metadata", "uid")); err != nil {
+		return err
+	}
 	if app != nil {
-		if !managedBy(app) {
+		if !managedBy(app) || digStr(app, "metadata", "annotations", clusterCreateAnnotation) != "" ||
+			digStr(app, "metadata", "labels", LabelProject) != projectID || digStr(app, "metadata", "labels", LabelService) != s.serviceID ||
+			digStr(app, "metadata", "name") != clusterID || digStr(app, "metadata", "namespace") != s.cfg.ArgoNamespace ||
+			digStr(app, "spec", "destination", "namespace") != NamespaceFor(projectID) {
 			return fmt.Errorf("kamaji: cluster %s is not managed by proxcloud — refusing to delete", clusterID)
 		}
-		if err := s.api.DeleteApplication(ctx, s.cfg.ArgoNamespace, clusterID); err != nil {
+		if api, ok := s.api.(interface {
+			DeleteApplicationUID(context.Context, string, string, string) error
+		}); ok {
+			err = api.DeleteApplicationUID(ctx, s.cfg.ArgoNamespace, clusterID, digStr(app, "metadata", "uid"))
+		} else {
+			err = s.api.DeleteApplication(ctx, s.cfg.ArgoNamespace, clusterID)
+		}
+		if err != nil {
 			return fmt.Errorf("kamaji: delete application: %w", err)
 		}
 	}
@@ -342,10 +473,12 @@ func (s *Service) FinalizeOrphans(ctx context.Context, projectID string) (int, e
 	sel := LabelProject + "=" + projectID + "," + LabelManagedBy + "=" + ManagedByValue
 	secrets, err := s.api.ListSecrets(ctx, ns, sel)
 	if err != nil {
-		return 0, err
+		pending, sweepErr := s.sweepRegistered(ctx, projectID)
+		return pending, errors.Join(err, sweepErr)
 	}
 	pending, _, err := s.finalizeNamespace(ctx, ns, projectID, secrets, "")
-	return pending, err
+	more, sweepErr := s.sweepRegistered(ctx, projectID)
+	return pending + more, errors.Join(err, sweepErr)
 }
 
 // FinalizeCluster finishes ONE cluster whose delete was accepted (the release job, project.KamajiReleaseRunner): the
@@ -355,6 +488,18 @@ func (s *Service) FinalizeOrphans(ctx context.Context, projectID string) (int, e
 // sweep was first). Not done with no error: the cascade is still running. An error (the management cluster does not
 // answer, the release failed) releases nothing further and is safe to retry.
 func (s *Service) FinalizeCluster(ctx context.Context, projectID, clusterID string) (done bool, err error) {
+	if s.LifecycleStore != nil {
+		a, err := s.LifecycleStore.LookupClusterLifecycle(ctx, s.serviceID, projectID, clusterID)
+		if err != nil {
+			return false, err
+		}
+		if a != nil {
+			return s.resumeCluster(ctx, *a)
+		}
+	}
+	if err := s.guardWorkers(ctx, projectID, clusterID, ""); err != nil {
+		return false, err
+	}
 	ns := NamespaceFor(projectID)
 	secrets, err := s.api.ListSecrets(ctx, ns, LabelProject+"="+projectID+","+LabelManagedBy+"="+ManagedByValue)
 	if err != nil {
@@ -381,7 +526,8 @@ func (s *Service) FinalizeAllOrphans(ctx context.Context) (int, error) {
 	sel := LabelService + "=" + s.serviceID + "," + LabelManagedBy + "=" + ManagedByValue
 	secrets, err := s.api.ListSecretsAllNamespaces(ctx, sel)
 	if err != nil {
-		return 0, err
+		pending, sweepErr := s.sweepRegistered(ctx, "")
+		return pending, errors.Join(err, sweepErr)
 	}
 	byNS := map[string][]map[string]any{}
 	for _, sec := range secrets {
@@ -399,7 +545,8 @@ func (s *Service) FinalizeAllOrphans(ctx context.Context) (int, error) {
 			errs = append(errs, err)
 		}
 	}
-	return pending, errors.Join(errs...)
+	more, sweepErr := s.sweepRegistered(ctx, "")
+	return pending + more, errors.Join(append(errs, sweepErr)...)
 }
 
 // finalizeNamespace reaps finished-cascade cluster secrets in one namespace. A secret is an
@@ -434,6 +581,20 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 			pending++
 			continue
 		}
+		if digStr(sec, "metadata", "annotations", clusterCreateAnnotation) != "" {
+			if s.LifecycleStore == nil {
+				pending++
+				continue
+			}
+			a, err := s.LifecycleStore.LookupClusterLifecycle(ctx, s.serviceID, projectID, cid)
+			if err != nil {
+				return pending + 1, reaped, err
+			}
+			if a == nil || !a.Confirmed() || a.CreateID != digStr(sec, "metadata", "annotations", clusterCreateAnnotation) {
+				pending++
+			}
+			continue
+		}
 		if created, err := time.Parse(time.RFC3339, digStr(sec, "metadata", "creationTimestamp")); err == nil && only == "" {
 			if time.Since(created) < s.finalizeGrace {
 				// Possibly mid-create — the Application may not be applied yet. Counts as
@@ -450,6 +611,10 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 			if dig(app, "metadata", "deletionTimestamp") != nil {
 				pending++ // delete cascade in flight
 			} else if compute := digStr(sec, "metadata", "annotations", annotationComputeService); s.onClusterLive != nil && compute != "" {
+				if dig(app, "metadata", "annotations", clusterCreateAnnotation) != nil || !managedBy(app) || digStr(app, "metadata", "labels", LabelProject) != projectID || digStr(app, "metadata", "labels", LabelService) != s.serviceID || ns != NamespaceFor(projectID) {
+					pending++
+					continue
+				}
 				if err := s.onClusterLive(ctx, compute, projectID, cid); err != nil {
 					slog.Warn("kamaji: live cluster hook", "cluster", cid, "err", err) // the sweep and teardown go on
 				}
@@ -482,35 +647,8 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 			pending++
 			continue
 		}
-		if s.onClusterGone != nil {
-			if err := s.onClusterGone(ctx, digStr(sec, "metadata", "annotations", annotationComputeService), projectID, cid); err != nil {
-				errs = append(errs, fmt.Errorf("cluster %s: release infrastructure: %w", cid, err))
-				pending++
-				continue
-			}
-		}
-		if err := s.api.DeleteSecret(ctx, ns, CSISecretName(cid)); err != nil {
-			errs = append(errs, fmt.Errorf("cluster %s: delete csi secret: %w", cid, err))
-			pending++
-			continue
-		}
-		if err := s.api.DeleteSecret(ctx, ns, CSIGatewaySecretName(cid)); err != nil {
-			errs = append(errs, fmt.Errorf("cluster %s: delete csi gateway secret: %w", cid, err))
-			pending++
-			continue
-		}
-		if err := s.api.DeleteSecret(ctx, ns, LBGatewaySecretName(cid)); err != nil {
-			errs = append(errs, fmt.Errorf("cluster %s: delete load balancer gateway secret: %w", cid, err))
-			pending++
-			continue
-		}
-		if err := s.api.DeleteSecret(ctx, ns, CloudSecretName(cid)); err != nil {
-			errs = append(errs, fmt.Errorf("cluster %s: delete cloud secret: %w", cid, err))
-			pending++
-			continue
-		}
-		if err := s.api.DeleteSecret(ctx, ns, MarkerSecretName(cid)); err != nil {
-			errs = append(errs, fmt.Errorf("cluster %s: delete marker secret: %w", cid, err))
+		if err := s.releaseLegacy(ctx, projectID, cid, digStr(sec, "metadata", "annotations", annotationComputeService), sec); err != nil {
+			errs = append(errs, fmt.Errorf("cluster %s: release infrastructure and secrets: %w", cid, err))
 			pending++
 			continue
 		}
@@ -725,6 +863,20 @@ func (s *Service) liveApp(ctx context.Context, clusterID string) (map[string]any
 	case dig(app, "metadata", "deletionTimestamp") != nil:
 		return nil, fmt.Errorf("kamaji: cluster %s: %w: it is being deleted", clusterID, ErrNoCluster)
 	}
+	if s.LifecycleStore != nil {
+		a, err := s.LifecycleStore.LookupClusterLifecycle(ctx, s.serviceID, digStr(app, "metadata", "labels", LabelProject), clusterID)
+		if err != nil {
+			return nil, err
+		}
+		if a != nil && (a.DeleteID != "" || !a.Confirmed() || s.cfg.Lifecycle == nil || *s.cfg.Lifecycle != a.Target || !s.ownedApp(app, a)) || a == nil && digStr(app, "metadata", "annotations", clusterCreateAnnotation) != "" {
+			return nil, cloud.ErrClusterLifecycle
+		}
+		if a != nil {
+			if err := s.checkRegistrationTarget(ctx); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return app, nil
 }
 
@@ -748,6 +900,9 @@ func (s *Service) patchClusterApp(ctx context.Context, clusterID string, mutate 
 	}
 	if !managedBy(app) {
 		return fmt.Errorf("kamaji: cluster %s is not managed by proxcloud — refusing to modify", clusterID)
+	}
+	if err := s.guardWorkerChange(ctx, clusterID, app); err != nil {
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1169,6 +1324,9 @@ func (s *Service) pruneMachineDeployments(ctx context.Context, projectID, cluste
 	var gone []string
 	var errs []error
 	for _, name := range dueMachineDeployments(clusterID, values, mds, replacedOnly) {
+		if err := s.guardWorkerChange(ctx, clusterID, app); err != nil {
+			return gone, err
+		}
 		if err := ctx.Err(); err != nil {
 			return gone, errors.Join(append(errs, err)...)
 		}

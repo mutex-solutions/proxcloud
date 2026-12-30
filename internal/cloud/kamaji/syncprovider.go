@@ -54,6 +54,11 @@ func (p *ClusterSyncProvider) VanishGrace() time.Duration { return 2 * time.Minu
 
 func (p *ClusterSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, error) {
 	s := p.svc
+	if s.cfg.Lifecycle != nil {
+		if err := s.checkRegistrationTarget(ctx); err != nil {
+			return nil, err
+		}
+	}
 	// Ownership marker in the selector: pre-proxcloud clusters on the same management cluster
 	// (unlabelled) never enter the cache, so they never surface in the UI or billing.
 	apps, err := s.api.ListApplications(ctx, s.cfg.ArgoNamespace,
@@ -78,6 +83,21 @@ func (p *ClusterSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, 
 		}
 		if p.existing != nil && !p.existing[id] {
 			continue
+		}
+		var target cloud.DatabaseTarget
+		if s.LifecycleStore != nil {
+			a, err := s.LifecycleStore.LookupClusterLifecycle(ctx, s.serviceID, p.projectID, id)
+			if err != nil {
+				return nil, err
+			}
+			if a != nil {
+				if a.DeleteID != "" || s.cfg.Lifecycle == nil || *s.cfg.Lifecycle != a.Target || !a.Confirmed() || !s.ownedApp(app, a) {
+					continue
+				}
+				target = a.Target
+			} else if digStr(app, "metadata", "annotations", clusterCreateAnnotation) != "" {
+				continue
+			}
 		}
 		// Best-effort enrichment: a half-provisioned cluster still syncs (status stays PROGRESSING).
 		tcp, err := s.findTCP(ctx, ns, id)
@@ -133,6 +153,7 @@ func (p *ClusterSyncProvider) List(ctx context.Context) ([]cloud.CloudResource, 
 			}
 		}
 		out = append(out, cloud.CloudResource{
+			ObservedClusterUID: digStr(app, "metadata", "uid"), ObservedClusterTarget: target,
 			Type:       cloud.TypeKubernetesCluster,
 			ExternalID: id,
 			Region:     p.region,

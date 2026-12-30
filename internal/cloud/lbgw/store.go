@@ -51,6 +51,10 @@ type State struct {
 	// Keep it separate from Service.Nodes: a held TLS change reuses the previous selector.
 	// It counts only while UpdatedAt is recent: a controller that went silent cannot report a failed alternative.
 	DrainMembers map[string][]string `json:"drainMembers,omitempty"`
+	// DrainTargets are derived only from the management API and validated worker addresses.
+	// No field in the controller's state request can supply these identities.
+	DrainTargets []DrainTarget `json:"drainTargets,omitempty"`
+	DrainEpoch   string        `json:"drainEpoch,omitempty"` // changes after a withdrawal, even if the same pools return
 	// CertHashes are the hashes of the Secrets the cluster's Services name, in the last request and in Services:
 	// the certificates the portal keeps for the cluster. A hash, never a certificate.
 	CertHashes []string `json:"certHashes,omitempty"`

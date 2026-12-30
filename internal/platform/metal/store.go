@@ -99,7 +99,14 @@ CREATE TABLE IF NOT EXISTS metal_network_bindings (
   vnet text NOT NULL,
   binding jsonb NOT NULL
 );
-CREATE INDEX IF NOT EXISTS metal_network_provider ON metal_network_bindings (service_id, vnet);`)
+CREATE INDEX IF NOT EXISTS metal_network_provider ON metal_network_bindings (service_id, vnet);
+CREATE TABLE IF NOT EXISTS metal_worker_intents (
+  id text PRIMARY KEY, lease_id text NOT NULL REFERENCES metal_leases(id), generation bigint NOT NULL,
+  project_id text NOT NULL, service_id text NOT NULL, cluster_id text NOT NULL,
+  app_uid text NOT NULL, receipt jsonb NOT NULL, cancelled jsonb
+);
+CREATE UNIQUE INDEX IF NOT EXISTS metal_worker_lease_open ON metal_worker_intents (lease_id) WHERE cancelled IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS metal_worker_cluster_open ON metal_worker_intents (service_id,cluster_id) WHERE cancelled IS NULL;`)
 		return err
 	})
 }

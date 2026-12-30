@@ -17,7 +17,7 @@ func NewKubernetesClusterProvider() *KubernetesClusterProvider { return &Kuberne
 
 func (p *KubernetesClusterProvider) Type() string { return cloud.TypeKubernetesCluster }
 
-func (p *KubernetesClusterProvider) GetBillingInformation(_ context.Context, _ billingapi.BillingContext, cr *cloud.CloudResource) ([]*billingapi.BillingResource, error) {
+func (p *KubernetesClusterProvider) GetBillingInformation(_ context.Context, bc billingapi.BillingContext, cr *cloud.CloudResource) ([]*billingapi.BillingResource, error) {
 	values := map[string]any{}
 	notEligible := true
 	if c, ok := mapAt(cr.Data, "cluster"); ok {
@@ -38,14 +38,22 @@ func (p *KubernetesClusterProvider) GetBillingInformation(_ context.Context, _ b
 		values["endpoint"] = endpoint
 		notEligible = endpoint == ""
 	}
-	return []*billingapi.BillingResource{{
+	br := &billingapi.BillingResource{
 		ResourceID:            cr.ID,
 		ProjectID:             cr.ProjectID,
 		ResourceType:          "kubernetes_cluster",
 		Values:                values,
 		BillingResourceType:   kubernetesClusterType(),
 		NotEligibleForBilling: notEligible,
-	}}, nil
+	}
+	if m := cr.ClusterMeter; m != nil {
+		values["status"] = m.PriorStatus
+		br.DeletedAt = m.AcceptedAt
+		if m.AcceptedAt == nil || !m.AcceptedAt.After(bc.CycleStart) {
+			br.NotEligibleForBilling = true
+		}
+	}
+	return []*billingapi.BillingResource{br}, nil
 }
 
 func kubernetesClusterType() *billingapi.BillingResourceType {

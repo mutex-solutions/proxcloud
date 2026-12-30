@@ -1,0 +1,5 @@
+apiVersion: v2
+name: proxcloud-worker-drain
+description: Optional fail-open wait before Cluster API deletes a tenant's ProxmoxMachine
+version: 0.1.0
+type: application

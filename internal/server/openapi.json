@@ -9370,9 +9370,9 @@
        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/CloudResourceResponse"}}}
       },
       "202": {
-       "description": "Contains the resource row: a queued Proxmox server build/import, or a registered database whose creation is not yet confirmed. Read the row by its id to follow progress; acceptance does not mean the resource is ready.",
+       "description": "Contains the resource row: a queued Proxmox server build/import, or a registered database or Kubernetes cluster whose creation is not yet confirmed. Read the row by its id to follow progress; acceptance does not mean the resource is ready. Keep an unconfirmed cluster for operator reconciliation; do not repeat the create.",
        "headers": {"X-Proxcloud-Api-Level": {"$ref":"#/components/headers/ApiLevel"}, "Idempotency-Replayed": {"schema":{"type":"string", "const":"true"}}},
-       "content": {"application/json":{"schema":{"allOf":[{"$ref":"#/components/schemas/CloudResourceResponse"}, {"properties":{"data":{"required":["id", "type"], "properties":{"type":{"enum":["SERVER", "DATABASE_CLUSTER"]}}}}}]}}}
+       "content": {"application/json":{"schema":{"allOf":[{"$ref":"#/components/schemas/CloudResourceResponse"}, {"properties":{"data":{"required":["id", "type"], "properties":{"type":{"enum":["SERVER", "DATABASE_CLUSTER", "KUBERNETES_CLUSTER"]}}}}}]}}}
       },
       "400": {"$ref": "#/components/responses/Error"},
       "401": {

@@ -72,9 +72,10 @@ it. Have a recovery copy elsewhere. On a deployment verified to support the guar
 `DELETE /api/v1/project/{project}/cloud/{row}?type=SERVER&ifNoBackups=true`. Never send `deleteVolumes=true`
 on behalf of another resource, or retry without the guard. Older replicas may ignore unknown parameters.
 
-[Registered databases](managed-dbaas.md#database-lifecycle-registration) keep `DELETING` through Kubernetes
+[Registered databases](managed-dbaas.md#database-lifecycle-registration) and
+[registered VM-worker clusters](managed-k8s.md#optional-cluster-lifecycle-registration) keep `DELETING` through Kubernetes
 cleanup. `deleteAcceptedAt` is a billing cutoff; `releaseVerifiedAt` is not physical storage erasure. An
-unregistered database or managed Kubernetes row may disappear **before** teardown completes. Do not infer
+unregistered database or unregistered Kubernetes row may disappear **before** teardown completes. Do not infer
 network release from that disappearance. Reconcile with the operator before removing dependencies.
 
 For adoption, freeze competing writers, back up state, import only verified IDs, and require two consecutive

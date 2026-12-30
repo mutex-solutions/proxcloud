@@ -55,6 +55,11 @@ func (s *Store) deliveryCheckpoint(ctx context.Context, id string, e DeliveryEvi
 		if l.Revision != e.Revision || l.State == Retired || (e.Step == PrepareHandoff || e.Step == ConfirmDelivery) && status != "ENABLED" {
 			return ErrConflict
 		}
+		if e.Step == RequestReturn || e.Step == ConfirmIsolation || e.Step == RetireDelivery {
+			if err := guardWorkerReturn(ctx, tx, id); err != nil {
+				return err
+			}
+		}
 		var site, node, instance string
 		var phase DeliveryPhase
 		err = tx.QueryRow(ctx, `SELECT site,node_uuid,instance_uuid,phase FROM metal_deliveries WHERE lease_id=$1`, id).Scan(&site, &node, &instance, &phase)

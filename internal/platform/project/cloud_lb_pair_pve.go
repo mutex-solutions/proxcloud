@@ -577,6 +577,10 @@ func LBPushOrder(states []pve.VRRPState) []int {
 // read, and an appliance an earlier pass had started read down for all that time, while it served.
 func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, lb *loadBalancer) error {
 	lb.Converged = false
+	if lb.Cluster != nil {
+		lb.Cluster.DrainAck = ""
+		lb.Cluster.DrainReadAt = time.Time{}
+	}
 	ps, err := h.pveFor(es)
 	if err != nil {
 		return err
@@ -720,6 +724,9 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 	if len(lb.VIPs) > 0 {
 		vip = lb.VIPs[0]
 	}
+	// A pass may reuse either of its initial reads. Bound the age of both
+	// observations conservatively, including any time spent pushing changes.
+	drainReadAt := time.Now().UTC()
 	seen := map[*lbAppliance]pve.VRRPState{} // as read before the pushes
 	started := map[*lbAppliance]string{}     // what this pass found not running and pushed again
 	// The appliances are asked at once: each read is one command in one guest, and neither waits for the other's
@@ -1103,6 +1110,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 	reads.Wait()
 	var stale []string
 	filesMatch := true
+	drainReads := 0
 	for i, a := range running {
 		if a.State == lbAppBuilding && a.HAProxyHash == "" {
 			continue
@@ -1116,6 +1124,10 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			st = *again[i]
 		}
 		a.Role, a.HoldsVIP = st.State, st.HoldsVIP
+		if st.HAProxySum == hhash && st.KeepalivedSum != "" && st.KeepalivedSum == a.KeepalivedConfHash &&
+			((lvs == "" && st.LVSSum == "-") || (lvs != "" && st.LVSSum == lvsWant(a) && st.LVS && !st.LVSDiffers)) {
+			drainReads++
+		}
 		if differs(st.HAProxySum, a.HAProxyHash) || differs(st.KeepalivedSum, a.KeepalivedConfHash) ||
 			differs(st.LVSSum, a.LVSHash) || (a.LVSHash == "" && st.LVSSum != "" && st.LVSSum != "-") {
 			filesMatch = false
@@ -1233,6 +1245,14 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 		lb.AppliedHash = lbAppliedHash(lb)
 	}
 	lb.Converged = whole && filesMatch && fault == nil && refused == nil && lb.settled && len(held) == 0 && lbConfigurationCurrent(lb)
+	if lb.Cluster != nil && lb.Cluster.applying != nil && len(lb.Cluster.applying.DrainTargets) > 0 && !lb.Cluster.late &&
+		whole && filesMatch && drainReads == 2 && len(stale) == 0 && lb.settled && !lb.waiting && len(held) == 0 {
+		lb.Cluster.DrainReadAt = drainReadAt
+		lb.Cluster.DrainAck = lbDrainReceipt(lb, lb.Cluster.applying)
+		if lb.Cluster.DrainAck == "" {
+			lb.Cluster.DrainReadAt = time.Time{}
+		}
+	}
 	return fault
 }
 

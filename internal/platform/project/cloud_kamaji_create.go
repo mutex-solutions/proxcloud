@@ -1062,11 +1062,23 @@ func (h *Handler) kamajiProvisionCluster(ctx context.Context, proj *Project, com
 	}
 
 	// The marker goes first: nothing else records this cluster until CreateCluster, and a rollback can fail too.
-	if err = ks.RecordCluster(ctx, proj.ID, spec.ID, compute.ID); err != nil {
+	if ks.Config().Lifecycle != nil {
+		if d.Shared != nil || nas != nil {
+			return sec, httpx.BadRequest("Registered cluster release requires dedicated workers and no external RWX dataset")
+		}
+		region := proj.ServiceRegion(ks.ServiceID())
+		if region == "" {
+			region = ks.Config().Region
+		}
+		sec.Registration, err = ks.RegisterCluster(ctx, *spec, compute.ID, in.Pool, in.Bridge, region)
+		if err != nil {
+			return sec, err
+		}
+	} else if err = ks.RecordCluster(ctx, proj.ID, spec.ID, compute.ID); err != nil {
 		return sec, upstreamErr("Kubernetes backend", err)
 	}
 	defer func() {
-		if err != nil {
+		if err != nil && sec.Registration == nil {
 			if rerr := ks.AbandonCluster(context.WithoutCancel(ctx), proj.ID, spec.ID, compute.ID); rerr != nil {
 				slog.Warn("kamaji: release after a failed create, the sweep retries", "cluster", spec.ID, "err", rerr)
 			}
@@ -1077,6 +1089,22 @@ func (h *Handler) kamajiProvisionCluster(ctx context.Context, proj *Project, com
 		return sec, err
 	}
 	in.Addresses = addrs[:kamajiWorkerAddrs]
+	if sec.Registration != nil {
+		sec.Registration.Addresses = slices.Clone(addrs)
+		rows, readErr := h.publicIPs.ForServer(ctx, compute.ID, kamajiReservation(spec.ID))
+		if readErr != nil || len(rows) == 0 || rows[0].CreatedAt == nil {
+			return sec, cloud.ErrClusterLifecycle
+		}
+		sec.Registration.AddressStamp = rows[0].CreatedAt.UTC()
+		if !registeredAddresses(*sec.Registration, rows) {
+			return sec, cloud.ErrClusterLifecycle
+		}
+		// No gateway has been minted yet. A preexisting grant or cluster
+		// balancer is not ours to rotate or adopt, even for this project.
+		if err = checkRegisteredInfrastructure(ctx, h.cloud, h.publicIPs, *sec.Registration); err != nil {
+			return sec, err
+		}
+	}
 	for _, ip := range addrs[kamajiWorkerAddrs:] {
 		in.LBAddresses = append(in.LBAddresses, ip+"/32") // MetalLB takes no bare address
 	}
@@ -1339,6 +1367,9 @@ func KamajiFactory(esSvc *externalservice.Service, shares shareRowFinder, pveFor
 			return nil, err
 		}
 		ks.AppLock = appLock
+		if store, ok := shares.(kamaji.LifecycleStore); ok {
+			ks.LifecycleStore = store
+		}
 		if esSvc != nil {
 			ks.RegistryHosts = esSvc.RegistryHosts
 		}
@@ -1362,6 +1393,43 @@ func KamajiFactory(esSvc *externalservice.Service, shares shareRowFinder, pveFor
 			}
 		}
 		ks.OnClusterGone(gone)
+		if repo, ok := shares.(*cloud.Repo); ok && ips != nil && pveFor != nil && esSvc != nil {
+			ks.CheckRegistered = func(ctx context.Context, a cloud.ClusterLifecycle) error {
+				if err := checkRegisteredInfrastructure(ctx, repo, ips, a); err != nil {
+					return err
+				}
+				ps, err := ks.WorkerProxmox(ctx, a.ComputeID)
+				if err != nil {
+					return err
+				}
+				if ps == nil || ps.ServiceID != a.ComputeID || ps.PoolFor(a.ProjectID) != a.Pool {
+					return cloud.ErrClusterLifecycle
+				}
+				if a.ReleasedAt != nil {
+					if err := ps.VerifyClusterWorkersGone(ctx, a.ProjectID, a.ClusterID, a.Pool); err != nil {
+						return err
+					}
+					if group, err := ps.WorkerGroup(ctx, a.ProjectID, a.ClusterID); err != nil || group != "" {
+						return cloud.ErrClusterLifecycle
+					}
+					return ps.C.VerifyClusterTokensGone(ctx, a.ClusterID)
+				}
+				return nil
+			}
+			ks.CloseRegisteredCSI = func(ctx context.Context, a cloud.ClusterLifecycle) error {
+				if a.SecretUIDs[kamaji.CSIGatewaySecretName(a.ClusterID)] == "" {
+					return nil
+				}
+				if csi == nil || csi.Reg == nil {
+					return cloud.ErrClusterLifecycle
+				}
+				return csi.Reg.CloseDrainedCluster(ctx, a.ClusterID, a.ProjectID, a.ComputeID, a.Pool)
+			}
+			ks.ArchiveRegistered = func(ctx context.Context, a cloud.ClusterLifecycle, at time.Time) error {
+				return archiveRegisteredCluster(ctx, repo, ips, a, func(tc context.Context) error { return repo.ArchiveClusterReleaseTx(tc, a, at) })
+			}
+			ks.ReleaseRegistered = registeredInfrastructure(ks, repo, ips, csi, lb)
+		}
 		if cfg.Defaults.Shared == nil && pveFor != nil {
 			ks.OnClusterLive(KamajiPinBootISO(esSvc, pveFor))
 		}

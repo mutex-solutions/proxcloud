@@ -62,6 +62,7 @@ type Handler struct {
 	metalDelivery    func(context.Context, string, metal.DeliveryRequest, string) (metal.Receipt, bool, error)
 	metalProfiles    *metal.Store
 	metalWorker      func(context.Context, string, metal.WorkerCheck) (metal.WorkerReport, error)
+	metalIntent      workerIntentWriter
 }
 
 // identityAccounts makes and removes login accounts (sso.KCAdmin).

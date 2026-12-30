@@ -2315,6 +2315,14 @@ On a provider explicitly configured for [database lifecycle registration](manage
 do not repeat the create with another key, and ask the operator to reconcile it. A subsequent list cannot
 adopt an Application merely because it has the expected name.
 
+On an [opted-in Kubernetes provider](managed-k8s.md#optional-cluster-lifecycle-registration), a cluster create
+with uncertain provider results returns `202` with the original row ID and `data.cluster.status = CREATE_UNCONFIRMED`.
+Keep the key and row; do not submit a replacement create. Ask the operator to reconcile the original operation.
+For a confirmed registered cluster, `DELETE` starts a durable operation. `data.cluster.status` stays `DELETING`
+through cleanup; `data.deleteAcceptedAt` is the control-plane billing cutoff. `data.releaseVerifiedAt` records
+the release checks, not final marker removal. Poll the same row. A lost response or a failed enqueue does not
+cancel an intent. An unregistered cluster can still disappear from the cache before its release completes.
+
 For a registered database, `DELETE` retains the row at `data.database.status = DELETING` and returns `202`
 on success. A failed or lost response can also leave a committed intent; read the same row before retrying.
 `data.deleteAcceptedAt`, when present, is the original zero-grace Kubernetes acceptance time, not the end of cleanup.

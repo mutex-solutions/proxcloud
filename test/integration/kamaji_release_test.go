@@ -51,11 +51,15 @@ func (k *cascadeKube) GetApplication(_ context.Context, _, name string) (map[str
 	if !ok {
 		return nil, nil
 	}
-	meta := map[string]any{"name": name, "labels": map[string]any{kamaji.LabelManagedBy: kamaji.ManagedByValue}}
+	projectID := "p1"
+	if name == "pc-c-d" {
+		projectID = "p2"
+	}
+	meta := map[string]any{"name": name, "namespace": "argocd", "labels": map[string]any{kamaji.LabelManagedBy: kamaji.ManagedByValue, kamaji.LabelProject: projectID, kamaji.LabelService: "k8s"}}
 	if deleting {
 		meta["deletionTimestamp"] = time.Now().UTC().Format(time.RFC3339)
 	}
-	return map[string]any{"metadata": meta}, nil
+	return map[string]any{"metadata": meta, "spec": map[string]any{"destination": map[string]any{"namespace": kamaji.NamespaceFor(projectID)}}}, nil
 }
 func (k *cascadeKube) DeleteApplication(_ context.Context, _, name string) error {
 	k.mu.Lock()
@@ -379,14 +383,6 @@ func TestKubernetesDeleteReleasesTheTokenWithoutASync(t *testing.T) {
 		t.Fatalf("already released: %s, %d tokens revoked", state, revokes())
 	}
 
-	// The provider was removed: no management cluster is left to ask, and the job ends.
-	if _, err := jobs.Enqueue(ctx, durablejobs.KamajiRelease, "k8s/pc-c-e", []byte(`{"serviceId":"removed","projectId":"p1","clusterId":"pc-c-e"}`), 20); err != nil {
-		t.Fatal(err)
-	}
-	if state, _ := look("pc-c-e"); state != "succeeded" || revokes() != 1 {
-		t.Fatalf("provider removed: %s, %d tokens revoked", state, revokes())
-	}
-
 	// A project teardown deletes its clusters the same way, and queues the same job.
 	kube.mu.Lock()
 	kube.apps["pc-c-d"], kube.markers["pc-c-d"] = false, true
@@ -418,6 +414,13 @@ func TestKubernetesDeleteReleasesTheTokenWithoutASync(t *testing.T) {
 	}
 	if state, code := look("pc-c-c"); state != "dead" || code != "cascade_not_finished" || revokes() != before {
 		t.Fatalf("past its lifetime: %s %s, %d tokens revoked", state, code, revokes())
+	}
+	// A removed provider is not proof that the cluster is gone.
+	if _, err := jobs.Enqueue(ctx, durablejobs.KamajiRelease, "k8s/pc-c-e", []byte(`{"serviceId":"removed","projectId":"p1","clusterId":"pc-c-e"}`), 20); err != nil {
+		t.Fatal(err)
+	}
+	if state, code := look("pc-c-e"); state != "pending" || code != "release_failed" || revokes() != before {
+		t.Fatalf("provider removed: %s, %d tokens revoked", state, revokes())
 	}
 }
 

@@ -486,18 +486,34 @@ const SandboxNamespace = "pc-sandbox"
 // WorkerDeletions reports the deletion state of each worker Machine by its tenant Node name.
 // A missing Node is not proof of a replacement that can serve traffic.
 func (s *Service) WorkerDeletions(ctx context.Context, projectID, clusterID string) (map[string]bool, error) {
+	deleting, _, err := s.WorkerDrains(ctx, projectID, clusterID)
+	return deleting, err
+}
+
+// WorkerDrains also identifies the infrastructure object that the deleting Machine owns.
+// Never infer it from the tenant's Node name or the VM number (both can be reused).
+func (s *Service) WorkerDrains(ctx context.Context, projectID, clusterID string) (map[string]bool, map[string]WorkerDrain, error) {
 	machines, err := s.api.ListCRs(ctx, capiGroup, capiVersion, "machines", NamespaceFor(projectID), labelClusterName+"="+clusterID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	out := map[string]bool{}
+	workers := map[string]WorkerDrain{}
 	for _, m := range machines {
 		name := digStr(m, "status", "nodeRef", "name")
 		if name != "" && digStr(m, "metadata", "labels", labelClusterName) == clusterID && digStr(m, "metadata", "labels", labelNodeGroup) != "" {
+			if _, duplicate := out[name]; duplicate {
+				return nil, nil, errors.New("ambiguous worker Node reference")
+			}
 			out[name] = dig(m, "metadata", "deletionTimestamp") != nil
+			if out[name] {
+				if d, ok := workerDrain(m, NamespaceFor(projectID), clusterID); ok {
+					workers[name] = d
+				}
+			}
 		}
 	}
-	return out, nil
+	return out, workers, nil
 }
 
 // Worker is one worker machine of a tenant cluster, by the name of its server, and whether its kubelet reports to the
@@ -745,12 +761,20 @@ func ReplaceMachineError(err error) error {
 // deletes the VM. A Machine that is the last Ready node of its group is only replaced with confirm: its pods have
 // nowhere to go in that group until the new node is Ready.
 func (s *Service) ReplaceMachine(ctx context.Context, clusterID, machine string, confirm bool) error {
+	ctx, release, err := s.HoldApp(ctx, clusterID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, clusterID)
 	if err != nil {
 		return err
 	}
 	if app == nil || !managedBy(app) || digStr(app, "metadata", "labels", LabelService) != s.serviceID {
 		return ErrClusterNotFound
+	}
+	if err := s.guardWorkerChange(ctx, clusterID, app); err != nil {
+		return err
 	}
 	ns := NamespaceFor(digStr(app, "metadata", "labels", LabelProject))
 	machines, err := s.api.ListCRs(ctx, capiGroup, capiVersion, "machines", ns, labelClusterName+"="+clusterID)
