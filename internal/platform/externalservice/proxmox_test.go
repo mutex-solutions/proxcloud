@@ -35,6 +35,44 @@ func TestPVENetworkConfigIsolation(t *testing.T) {
 	}
 }
 
+func TestPVEGuestDNS(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  []string
+		bad   bool
+	}{
+		{`null`, nil, false},
+		{`[]`, nil, false},
+		{`["192.0.2.53","10.1.0.53","192.0.2.3"]`, []string{"192.0.2.53", "10.1.0.53", "192.0.2.3"}, false},
+		{`"192.0.2.53"`, nil, true},
+		{`[53]`, nil, true},
+		{`[""]`, nil, true},
+		{`["resolver.example"]`, nil, true},
+		{`["192.0.2.53/32"]`, nil, true},
+		{`["2001:db8::53"]`, nil, true},
+		{`["::ffff:192.0.2.53"]`, nil, true},
+		{`["127.0.0.53"]`, nil, true},
+		{`["169.254.0.53"]`, nil, true},
+		{`["255.255.255.255"]`, nil, true},
+		{`["224.0.0.53"]`, nil, true},
+		{`["0.0.0.0"]`, nil, true},
+		{`["192.0.2.53","192.0.2.53"]`, nil, true},
+		{`["192.0.2.1","192.0.2.2","192.0.2.3","192.0.2.4"]`, nil, true},
+	} {
+		var raw any
+		if err := json.Unmarshal([]byte(tc.value), &raw); err != nil {
+			t.Fatal(err)
+		}
+		if err := ValidatePVEGuestDNS(raw); (err != nil) != tc.bad {
+			t.Errorf("%s: err = %v, want invalid = %t", tc.value, err, tc.bad)
+		}
+		es := &ExternalService{Config: map[string]any{"guestDns": raw}}
+		if got := es.PVEConfig().GuestDNS; !slices.Equal(got, tc.want) {
+			t.Errorf("%s: parsed %v, want %v", tc.value, got, tc.want)
+		}
+	}
+}
+
 func TestPVENetworkConfigPublicPool(t *testing.T) {
 	n := (&ExternalService{Config: map[string]any{"network": map[string]any{
 		"publicNetworks": []any{

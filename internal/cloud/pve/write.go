@@ -224,6 +224,11 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 	} {
 		params[k] = v
 	}
+	if fixedIP != "" && len(s.guestDNS) > 0 && len(vmNameservers(cloned)) == 0 {
+		// Persist the chosen fallback before firewall or seed work: both, like PVE's own cloud-init drive,
+		// read the VM's nameserver. A later provider edit must not change DNS rules for an existing guest.
+		params["nameserver"] = strings.Join(s.guestDNS, " ")
+	}
 	if len(req.GPUMappingIDs) > 0 {
 		if req.CardsOK != nil {
 			if err := req.CardsOK(ctx); err != nil {

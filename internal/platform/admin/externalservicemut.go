@@ -408,6 +408,9 @@ func (h *Handler) createExternalService(ctx context.Context, body map[string]any
 		if err := externalservice.NvidiaDriverErr(cfg); err != nil {
 			return nil, httpx.BadRequest(err.Error())
 		}
+		if err := externalservice.ValidatePVEGuestDNS(cfg["guestDns"]); err != nil {
+			return nil, httpx.BadRequest(err.Error())
+		}
 		if err := externalservice.ValidatePVENetwork(cfg["network"], nil); err != nil {
 			return nil, httpx.BadRequest(err.Error())
 		}
@@ -655,6 +658,11 @@ func (h *Handler) applyServiceConnectionBody(req *http.Request, doc pgdoc.M) *ht
 		}
 		dropGatewayTokenID(c, body["secret"])
 		cfg := ensureConfig(doc)
+		if raw, ok := c["guestDns"]; ok && cfg["provider"] == "proxmox" {
+			if err := externalservice.ValidatePVEGuestDNS(raw); err != nil {
+				return httpx.BadRequest(err.Error())
+			}
+		}
 		storedNetwork, storedCluster := cfg["network"], cfg["cluster"]
 		was := maps.Clone(cfg)
 		for k, v := range c {

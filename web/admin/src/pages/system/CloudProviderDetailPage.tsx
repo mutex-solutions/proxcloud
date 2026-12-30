@@ -394,7 +394,9 @@ function ProxmoxConnectionTab({ id, provider }: TabProps) {
   const submit = () => {
     // The connection keys come from the same mapping as Add provider, so a field of the form is never left out.
     const current = { ...form, storedConfig: asObj(provider.config) }
-    const { apiUrl, tokenId, fingerprint, apiUrls, caCert, insecureTls, poolPrefix, regions, network } = proxmoxFormToBody(current).config
+    const { apiUrl, tokenId, fingerprint, apiUrls, caCert, insecureTls, poolPrefix, regions, network, guestDns } = proxmoxFormToBody(current).config
+    const savedDNS = form.storedConfig.guestDns
+    const dnsChanged = form.guestDns !== (Array.isArray(savedDNS) ? savedDNS.join("\n") : "")
     const stored = form.storedConfig.regions?.[form.region]
     const locationChanged = form.displayName !== (stored?.displayName ?? "") || form.country !== (stored?.country ?? "")
     save.mutate({
@@ -404,13 +406,20 @@ function ProxmoxConnectionTab({ id, provider }: TabProps) {
         config: {
           apiUrl, tokenId, fingerprint, apiUrls, caCert, insecureTls, poolPrefix,
           network,
+          ...(dnsChanged ? { guestDns: guestDns ?? [] } : {}),
           ...(locationChanged ? { regions } : {}),
         },
         ...(form.tokenSecret.trim() ? { secret: { tokenSecret: form.tokenSecret.trim() } } : {}),
       },
     }, {
       onSuccess: () => {
-        if (locationChanged) setForm((f) => ({ ...f, storedConfig: { ...f.storedConfig, regions } }))
+        if (locationChanged || dnsChanged) {
+          setForm((f) => ({
+            ...f,
+            ...(dnsChanged && f.guestDns === form.guestDns ? { guestDns: (guestDns ?? []).join("\n") } : {}),
+            storedConfig: { ...f.storedConfig, ...(locationChanged ? { regions } : {}), ...(dnsChanged ? { guestDns: guestDns ?? [] } : {}) },
+          }))
+        }
       },
     })
   }

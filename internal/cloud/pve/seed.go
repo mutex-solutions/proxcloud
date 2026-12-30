@@ -921,12 +921,16 @@ func (c *Client) NodeDNS(ctx context.Context, node string) ([]string, error) {
 	return out, nil
 }
 
-// GuestDNS lists the DNS servers a server's cloud-init is given: the VM's own nameserver, which a clone takes over from
-// its template, else the node's. In the order set: a guest asks its first DNS server first. Proxmox's own drive splits
-// at spaces only, but the field also takes commas and semicolons, and a seed must not carry "a,b" as one address.
+// vmNameservers splits the VM's setting in the order given. Proxmox's own drive only splits it at spaces, but
+// the field also takes commas and semicolons, and a seed must not carry "a,b" as one address.
+func vmNameservers(cfg VMConfig) []string {
+	return strings.FieldsFunc(cfg.Str("nameserver"), func(r rune) bool { return unicode.IsSpace(r) || r == ',' || r == ';' })
+}
+
+// GuestDNS lists the DNS servers a server's cloud-init is given: the VM's own nameserver (from its template or
+// the provider's fallback on a new static server), else the node's. A guest asks its first DNS server first.
 func (c *Client) GuestDNS(ctx context.Context, node string, cfg VMConfig) ([]string, error) {
-	own := strings.FieldsFunc(cfg.Str("nameserver"), func(r rune) bool { return unicode.IsSpace(r) || r == ',' || r == ';' })
-	if len(own) > 0 {
+	if own := vmNameservers(cfg); len(own) > 0 {
 		return own, nil
 	}
 	return c.NodeDNS(ctx, node)

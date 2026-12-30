@@ -958,6 +958,32 @@ func TestPVETenantDNSCheck(t *testing.T) {
 	})
 }
 
+func TestPVEGuestDNSCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name, zone, dns, wantStatus, wantMsg string
+	}{
+		{"ignores node fallback", "evpn", "192.0.2.53", checkOK, "is not checked"},
+		{"warns on management network", "evpn", "10.0.0.53", checkWarn, "10.0.0.53 is inside 10.0.0.0/24"},
+		{"ignores DHCP", "simple", "10.0.0.53", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			es := &externalservice.ExternalService{ID: "svc1", Config: map[string]any{"provider": "proxmox", "guestDns": []any{tc.dns},
+				"network": map[string]any{"zones": map[string]any{"z": map[string]any{"kind": tc.zone}}}}}
+			out, herr := pveConnectionTest(t.Context(), fakeCluster(t, map[string]string{"/nodes/pve1/dns": "!403"}), es, true, true)
+			if herr != nil {
+				t.Fatal(herr)
+			}
+			row := checkRow(out.Checks, "tenant-dns")
+			if tc.wantStatus == "" && row == nil {
+				return
+			}
+			if row == nil || row.Status != tc.wantStatus || !strings.Contains(row.Message, tc.wantMsg) || strings.Contains(row.Message, "403") {
+				t.Errorf("DNS check = %+v, want %s containing %q", row, tc.wantStatus, tc.wantMsg)
+			}
+		})
+	}
+}
+
 // Bridges and the fingerprint of a refused certificate say how the site is wired: only a caller who may change the
 // provider gets them.
 func TestPVEConnectionTestDetails(t *testing.T) {

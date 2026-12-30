@@ -18,6 +18,7 @@ package externalservice
 //	    "fingerprint": "AA:BB:…",              // SHA-256 cert pin; empty → system CA
 //	    "insecureTls": false,
 //	    "poolPrefix":  "pc-",                  // PoolFor derivation — the tenancy boundary
+//	    "guestDns": ["192.0.2.53"],           // optional for new static-IP servers and LB appliances, after template DNS
 //	    "network": {                           // Phase 4
 //	      "defaultZone": "overlay",
 //	      "zones": {
@@ -154,8 +155,46 @@ func (e *ExternalService) PVEConfig() pve.Config {
 		SeedInventoryTokenID: e.PVEMetadataSettings().SeedInventoryTokenID,
 		SeedInventorySecret:  str(e.secretMap()["seedInventoryTokenSecret"]),
 
+		GuestDNS:               e.PVEGuestDNS(),
 		ReservedPlatformMemory: reservedPlatformMemory(e.Config),
 	}
+}
+
+// PVEGuestDNS returns the validated guest DNS fallback. An invalid stored value (for example from an older API)
+// does not opt in to writing a resolver.
+func (e *ExternalService) PVEGuestDNS() []string {
+	dns, _ := parsePVEGuestDNS(e.Config["guestDns"])
+	return dns
+}
+
+// ValidatePVEGuestDNS checks the value a Proxmox provider save carries (nil or an empty list disables it).
+func ValidatePVEGuestDNS(raw any) error {
+	_, err := parsePVEGuestDNS(raw)
+	return err
+}
+
+func parsePVEGuestDNS(raw any) ([]string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	const field = "config.guestDns"
+	items, ok := raw.([]any)
+	if !ok || len(items) > 3 {
+		return nil, fmt.Errorf("%s must be an array of up to three IPv4 resolver addresses", field)
+	}
+	var out []string
+	for i, item := range items {
+		text, _ := item.(string)
+		ip, err := netip.ParseAddr(text)
+		if err != nil || !ip.Is4() || !ip.IsGlobalUnicast() {
+			return nil, fmt.Errorf("%s[%d] must be a plain unicast IPv4 resolver address (not loopback or link-local)", field, i)
+		}
+		if slices.Contains(out, ip.String()) {
+			return nil, fmt.Errorf("%s[%d] repeats an earlier resolver address", field, i)
+		}
+		out = append(out, ip.String())
+	}
+	return out, nil
 }
 
 // reservedPlatformMemory reads config.reservedPlatformMemory: node → MiB. A value that is not a number above 0 holds

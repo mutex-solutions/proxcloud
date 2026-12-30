@@ -51,8 +51,8 @@ func (s *Service) EgressTarget(ctx context.Context, projectID, serverExtID strin
 }
 
 // EgressResolvers is where the server sends DNS: on a DHCP zone the vnet's gateway (the node's dnsmasq hands it out),
-// otherwise the VM's own cloud-init nameserver, else the node's DNS, which Proxmox's cloud-init drive gives a server
-// that sets none (spike V4: 1.1.1.1 on the lab). IPv4 only: networks are IPv4 only.
+// otherwise the VM's cloud-init nameserver (including a provider fallback recorded at create), else the node's DNS,
+// which Proxmox's cloud-init drive gives a server that sets none. IPv4 only: networks are IPv4 only.
 // ponytail: the node's DNS is read on the node the server runs on now; a site whose nodes resolve through different
 // servers would see a moved server's rule follow the new node (with an audit row) while the guest keeps what its
 // first boot was given. Read the guest's own resolv.conf through the agent if that ever matters.

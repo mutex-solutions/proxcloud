@@ -132,6 +132,15 @@ export function ProxmoxProviderForm({
         </p>
       </div>
       {setup ? null : (<>
+      <div className="grid gap-2">
+        <Label htmlFor="pve-guest-dns">Guest DNS servers (optional)</Label>
+        <Textarea id="pve-guest-dns" className="font-mono" rows={2} value={form.guestDns} onChange={(e) => setForm({ ...form, guestDns: e.target.value })} autoComplete="off" />
+        <p className="text-xs text-muted-foreground">
+          Up to three IPv4 resolver addresses, one per line. Used by new servers and load balancers without DHCP
+          when their template has no DNS servers. Leave blank to use the node&apos;s DNS. Choose resolvers reachable
+          from tenant networks and from a single load balancer&apos;s public network.
+        </p>
+      </div>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div className="grid gap-2">
           <Label htmlFor="pve-isolation">Tenant network isolation</Label>

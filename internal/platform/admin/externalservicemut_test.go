@@ -495,6 +495,7 @@ func TestPVENetworkValidatedOnSave(t *testing.T) {
 	h := &Handler{}
 	ctx := httpx.WithRC(t.Context(), &httpx.RequestContext{SigV4KeyID: "pk-test"})
 	for body, want := range map[string]string{
+		`{"name":"p","config":{"provider":"proxmox","guestDns":["127.0.0.1"]}}`:                                    "config.guestDns[0] must be a plain unicast IPv4 resolver address",
 		`{"name":"p","config":{"provider":"proxmox","network":{"cidrPool":"10.100.0.0/25"}}}`:                      "config.network.cidrPool must be an IPv4 range of /24 or larger",
 		`{"name":"p","config":{"provider":"proxmox","network":{"zones":{"overlay12":{"kind":"evpn"}}}}}`:           "is the Proxmox SDN zone id, of 1 to 8 characters",
 		`{"name":"p","config":{"provider":"proxmox","network":{"zones":{"v":{"kind":"vlan"}},"defaultZone":"v"}}}`: "config.network.zones.v is a vlan zone and needs a bridge",
@@ -528,6 +529,33 @@ func TestPVENetworkValidatedOnSave(t *testing.T) {
 	}
 	if herr := put(pgdoc.M{"config": pgdoc.M{"provider": "kamaji"}}, `{"config":{"network":{"cidrPool":"x"}}}`); herr != nil {
 		t.Fatalf("another provider kind: %#v", herr)
+	}
+}
+
+func TestPVEGuestDNSUpdate(t *testing.T) {
+	h := &Handler{}
+	for _, tc := range []struct {
+		name, body string
+		want       []string
+		invalid    bool
+	}{
+		{"omission keeps current value", `{"config":{"network":{}}}`, []string{"192.0.2.53"}, false},
+		{"update preserves order", `{"config":{"guestDns":["192.0.2.9","192.0.2.3"]}}`, []string{"192.0.2.9", "192.0.2.3"}, false},
+		{"empty disables", `{"config":{"guestDns":[]}}`, nil, false},
+		{"null disables", `{"config":{"guestDns":null}}`, nil, false},
+		{"invalid leaves current value", `{"config":{"guestDns":["192.0.2.53/32"]}}`, []string{"192.0.2.53"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := pgdoc.M{"provider": "proxmox", "guestDns": []any{"192.0.2.53"}}
+			doc := pgdoc.M{"config": cfg}
+			herr := h.applyServiceConnectionBody(httptest.NewRequest(http.MethodPut, "/service/p", strings.NewReader(tc.body)), doc)
+			if tc.invalid && (herr == nil || herr.Status != http.StatusBadRequest || !strings.Contains(herr.Msg, "config.guestDns")) || !tc.invalid && herr != nil {
+				t.Fatalf("update returned %#v", herr)
+			}
+			if got := (&externalservice.ExternalService{Config: cfg}).PVEGuestDNS(); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("stored DNS = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

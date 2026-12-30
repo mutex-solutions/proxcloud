@@ -33,6 +33,8 @@ export type ProxmoxFormState = {
   caCert: string
   insecureTls: boolean
   poolPrefix: string
+  // config.guestDns: optional fallback for new guests on networks without DHCP.
+  guestDns: string
   // config.network.isolation / .evpnController — the tenant network isolation model.
   isolation: PVEIsolation
   evpnController: string
@@ -60,6 +62,7 @@ export const emptyProxmoxForm: ProxmoxFormState = {
   caCert: "",
   insecureTls: false,
   poolPrefix: "pc-",
+  guestDns: "",
   isolation: "shared",
   evpnController: "",
   blockedCidrs: "",
@@ -85,13 +88,14 @@ export const proxmoxFormValid = (f: ProxmoxFormState, requireSecret = true) => {
 }
 
 // Keys this form owns; everything else under config passes through untouched.
-const FORM_OWNED_KEYS = ["provider", "region", "regions", "services", "apiUrl", "apiUrls", "caCert", "tokenId", "fingerprint", "insecureTls", "poolPrefix"]
+const FORM_OWNED_KEYS = ["provider", "region", "regions", "services", "apiUrl", "apiUrls", "caCert", "tokenId", "fingerprint", "insecureTls", "poolPrefix", "guestDns"]
 
 export function proxmoxFormToBody(f: ProxmoxFormState) {
   const region = f.region.trim()
   const passthrough = { ...(f.storedConfig ?? {}) }
   for (const k of FORM_OWNED_KEYS) delete passthrough[k]
   const enabled = { [region]: true }
+  const guestDns = f.guestDns.split(/[\s,]+/).filter(Boolean)
   return {
     name: f.name.trim(),
     type: "CLOUD",
@@ -113,6 +117,7 @@ export function proxmoxFormToBody(f: ProxmoxFormState) {
       caCert: f.caCert.trim(),
       insecureTls: f.insecureTls,
       poolPrefix: f.poolPrefix.trim() || "pc-",
+      ...(guestDns.length || f.storedConfig.guestDns != null ? { guestDns } : {}),
       network: proxmoxNetworkConfig(f),
       metrics: (f.storedConfig?.metrics as Record<string, any>) ?? { source: "pve" },
     },
@@ -149,6 +154,7 @@ export function proxmoxFormFromService(svc: { name?: string; config?: Record<str
     caCert: String(cfg.caCert ?? ""),
     insecureTls: !!cfg.insecureTls,
     poolPrefix: String(cfg.poolPrefix ?? "pc-"),
+    guestDns: Array.isArray(cfg.guestDns) ? cfg.guestDns.join("\n") : "",
     isolation: cfg.network?.isolation === "evpn-per-project" ? "evpn-per-project" : "shared",
     evpnController: String(cfg.network?.evpnController ?? ""),
     blockedCidrs: ((cfg.network?.blockedCidrs as string[]) ?? []).join("\n"),

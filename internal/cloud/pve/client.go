@@ -59,6 +59,8 @@ type Config struct {
 	// Same endpoints/TLS policy; never auto-minted or used for writes.
 	SeedInventoryTokenID string
 	SeedInventorySecret  string
+	// GuestDNS is the provider's optional fallback for new VMs on networks without DHCP.
+	GuestDNS []string
 	// ReservedPlatformMemory is Service.ReservedPlatformMemory.
 	ReservedPlatformMemory map[string]int64
 }

@@ -267,7 +267,7 @@ func pveConnectionTest(ctx context.Context, cfg pve.Config, es *externalservice.
 		if z, ok := netCfg.Zones[netCfg.DefaultZone]; netCfg.Isolation == pve.IsolationEVPN || (ok && z.Type() == "evpn") {
 			out.Checks = append(out.Checks, frrCheck(ctx, cc))
 		}
-		out.Checks = append(out.Checks, tenantDNSCheck(ctx, cc, netCfg, mgmt, complete, mgmtErr)...)
+		out.Checks = append(out.Checks, tenantDNSCheck(ctx, cc, netCfg, es.PVEGuestDNS(), mgmt, complete, mgmtErr)...)
 		importStorage = es.PVEImportStorage()
 		if es.PVEMediaSettings().Storage != "" && details {
 			// Test connection can use draft credentials. It must not write
@@ -387,12 +387,9 @@ func frrCheck(ctx context.Context, cc *pve.Client) PVECheck {
 	return PVECheck{ID: "frr", Status: checkOK, Message: "frr-pythontools is installed on every online node."}
 }
 
-// tenantDNSCheck: on a network without DHCP a server, a load balancer's included, is given its node's DNS servers when
-// neither it nor its OS template has a nameserver (pve.Client.GuestDNS). One in a network the isolation rules drop
-// tenant traffic to answers none of them, and a loopback address, which Proxmox hands on as it is, makes the server ask
-// itself. No row where networks have DHCP: servers there ask their gateway. Never a failure: whether names resolve also
-// depends on the site's router and on those nameservers, which this does not read.
-func tenantDNSCheck(ctx context.Context, cc *pve.Client, netCfg externalservice.PVENetwork, mgmt []string, complete bool, mgmtErr error) []PVECheck {
+// tenantDNSCheck compares the configured fallback or the nodes' DNS with networks the isolation rules block.
+// A default zone with DHCP needs no fallback. This does not read templates or prove the resolvers answer.
+func tenantDNSCheck(ctx context.Context, cc *pve.Client, netCfg externalservice.PVENetwork, guestDNS, mgmt []string, complete bool, mgmtErr error) []PVECheck {
 	zone, ok := netCfg.Zones[netCfg.DefaultZone]
 	if !ok { // the row zone says so
 		return nil
@@ -408,6 +405,42 @@ func tenantDNSCheck(ctx context.Context, cc *pve.Client, netCfg externalservice.
 		if dhcp {
 			return nil
 		}
+	}
+	blocked := []struct {
+		name string
+		nets []netip.Prefix
+	}{
+		{"a management network of the nodes", prefixes(mgmt)},
+		{"blockedCidrs", prefixes(netCfg.BlockedCIDRs)},
+		{"sandboxCidrs", prefixes(netCfg.SandboxCIDRs)},
+		{"cidrPool", prefixes([]string{netCfg.CIDRPool})},
+	}
+	inside := func(a netip.Addr) string {
+		for _, b := range blocked {
+			if i := slices.IndexFunc(b.nets, func(p netip.Prefix) bool { return p.Contains(a) }); i >= 0 {
+				return fmt.Sprintf("%s (%s)", b.nets[i], b.name)
+			}
+		}
+		return ""
+	}
+	if len(guestDNS) > 0 {
+		lines := []string{"New servers on networks without DHCP and load balancer appliances use the provider's DNS servers when their OS template has none: " + strings.Join(guestDNS, ", ") + ". Whether they answer from guest networks is not checked."}
+		for _, d := range guestDNS {
+			if a, err := netip.ParseAddr(d); err == nil {
+				if b := inside(a); b != "" {
+					lines = append(lines, fmt.Sprintf("Configured DNS server %s is inside %s, which tenant networks may not reach.", d, b))
+				}
+			}
+		}
+		if mgmtErr != nil {
+			lines = append(lines, "Could not read the node networks to compare the provider's DNS servers with them: "+mgmtErr.Error())
+		} else if !complete {
+			lines = append(lines, "Could not read the networks of every node; the provider's DNS servers were compared with the networks of the nodes that answered only.")
+		}
+		if len(lines) > 1 {
+			return row(checkWarn, lines...)
+		}
+		return row(checkOK, lines...)
 	}
 	nodes, err := cc.Nodes(ctx)
 	if err != nil {
@@ -453,31 +486,19 @@ func tenantDNSCheck(ctx context.Context, cc *pve.Client, netCfg externalservice.
 			found = append(found, "Node "+n.Node+" has no IPv4 DNS server to give to tenant servers, whose networks are IPv4 only.")
 		}
 	}
-	blocked := []struct {
-		name string
-		nets []netip.Prefix
-	}{
-		{"a management network of the nodes", prefixes(mgmt)},
-		{"blockedCidrs", prefixes(netCfg.BlockedCIDRs)},
-		{"sandboxCidrs", prefixes(netCfg.SandboxCIDRs)},
-		{"cidrPool", prefixes([]string{netCfg.CIDRPool})},
-	}
 	var given []string
 	for _, a := range slices.SortedFunc(maps.Keys(usedBy), netip.Addr.Compare) {
 		slices.Sort(usedBy[a])
 		who := a.String() + " (node " + strings.Join(slices.Compact(usedBy[a]), ", ") + ")"
 		given = append(given, who)
-		for _, b := range blocked {
-			if i := slices.IndexFunc(b.nets, func(p netip.Prefix) bool { return p.Contains(a) }); i >= 0 {
-				repair = true
-				found = append(found, fmt.Sprintf("DNS server %s is inside %s (%s), which tenant networks may not reach. Tenant servers and load balancers on that node are given it unless they or their OS template set others, so names may not resolve there.", who, b.nets[i], b.name))
-				break
-			}
+		if b := inside(a); b != "" {
+			repair = true
+			found = append(found, fmt.Sprintf("DNS server %s is inside %s, which tenant networks may not reach. Tenant servers and load balancers on that node are given it unless they or their OS template set others, so names may not resolve there.", who, b))
 		}
 	}
 	if repair {
 		found = append(found, "Set DNS servers that tenant networks reach. The public network must reach them too: a single load balancer asks from its public address. "+
-			"Set them on the nodes (System > DNS) or on the OS templates (Cloud-Init > DNS servers). "+
+			"Set Guest DNS servers on the provider (Connection), or set them on the nodes (System > DNS) or on the OS templates (Cloud-Init > DNS servers). "+
 			"On the templates they help new servers and load balancers only, and this warning then stays: it reads the nodes only. "+
 			"Read docs/cloud-integration.md, \"DNS servers of customer servers\", first.")
 	}

@@ -20,6 +20,7 @@ type Service struct {
 	C          *Client
 	ServiceID  string
 	PoolPrefix string
+	guestDNS   []string // optional resolver fallback for static-IP clones (config.guestDns)
 	// CheckBackupUUID requires proof for server backups without a provider stamp on a multi-cluster site.
 	CheckBackupUUID bool
 	// BackupRestoreProof is the last verified legacy restore on this server row, not a provider-wide value.
@@ -112,7 +113,7 @@ func NewService(cfg Config, serviceID, poolPrefix string) (*Service, error) {
 	if poolPrefix == "" {
 		poolPrefix = "pc-"
 	}
-	s := &Service{C: c, ServiceID: serviceID, PoolPrefix: poolPrefix, ReservedPlatformMemory: cfg.ReservedPlatformMemory}
+	s := &Service{C: c, ServiceID: serviceID, PoolPrefix: poolPrefix, guestDNS: cfg.GuestDNS, ReservedPlatformMemory: cfg.ReservedPlatformMemory}
 	if cfg.SeedInventoryTokenID != "" && cfg.SeedInventorySecret != "" {
 		cfg.TokenID, cfg.Secret = cfg.SeedInventoryTokenID, cfg.SeedInventorySecret
 		s.SeedReader, err = New(cfg)
