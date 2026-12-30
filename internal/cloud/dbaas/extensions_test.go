@@ -1,11 +1,13 @@
 package dbaas
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -141,6 +143,42 @@ func TestExtensionPrewarmQualificationAndStockPin(t *testing.T) {
 		result := Extensions{prewarmQualified: true, Extensions: []Extension{{Name: prewarmName, DefaultVersion: tc.version, Unavailable: unavailable}}}
 		if got := result.changeHold(result.Extensions[0], true); got != tc.unavailable {
 			t.Errorf("version %s: %q, want %q", tc.version, got, tc.unavailable)
+		}
+	}
+}
+
+type prewarmWriterProbe struct {
+	query     string
+	qualified bool
+	err       error
+}
+
+func (p *prewarmWriterProbe) QueryRow(_ context.Context, query string, _ ...any) pgx.Row {
+	p.query = query
+	return p
+}
+
+func (p *prewarmWriterProbe) Scan(dest ...any) error {
+	*dest[0].(*bool) = p.qualified
+	return p.err
+}
+
+func TestExtensionPrewarmWriterProbeFailsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		qualified bool
+		err       error
+		want      bool
+	}{
+		{true, nil, true}, {false, nil, false}, {true, pgx.ErrNoRows, false},
+	} {
+		probe := &prewarmWriterProbe{qualified: tc.qualified, err: tc.err}
+		if got := prewarmWriterQualified(t.Context(), probe); got != tc.want {
+			t.Errorf("%+v: got %v", tc, got)
+		}
+		for _, required := range []string{"'180007'", "x86_64-pc-linux-gnu", "'$system'", "'$libdir'", "NOT pg_catalog.pg_is_in_recovery()"} {
+			if !strings.Contains(probe.query, required) {
+				t.Errorf("writer check omits %q", required)
+			}
 		}
 	}
 }

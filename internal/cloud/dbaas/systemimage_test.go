@@ -532,7 +532,10 @@ func TestSystemImageHoldsWhileOldImageStillRuns(t *testing.T) {
 			upgrade := func() error {
 				return s.PatchDatabaseAction(ctx, spec.ID, "UPGRADE", func(map[string]any) error { return errAutoscaleNoop })
 			}
-			extensions := func() error { return s.extensionsReady(ctx, spec.ProjectID, spec.ID) }
+			extensions := func() error {
+				_, err := s.extensionApp(ctx, spec.ProjectID, spec.ID)
+				return err
+			}
 			restore := func() (string, error) {
 				from, err := s.restoreSourceSettings(ctx, RestoreSource{SourceID: spec.ID}, imageRebuild{})
 				return from.OSBase, err
