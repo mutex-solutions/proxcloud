@@ -56,13 +56,18 @@ reconciliation job, enable or removal path is installed by this slice.
 
 Loopback mTLS fixtures exercise the contract, not a deployed OpenBao version.
 
-The [private one-voter chart](../../../deploy/charts/proxcloud-vault/README.md)
+The [private Vault chart](../../../deploy/charts/proxcloud-vault/README.md)
 renders only on explicit enable. `templates/_edge.tpl` admits the client's
 method/path shapes on private mTLS port 9445, selecting only an active voter.
 `server.yaml` uses an installation-specific retained Raft claim, a read-only
 seal mount and, only during bootstrap, a separate initialization file. Cilium
-restricts server ingress to the edge and egress to cluster DNS. No public
-listener, BOM selection, automatic initialization or HA is implied.
+restricts single-voter ingress to the edge and egress to cluster DNS. A
+three-voter preview adds fixed-ordinal singleton StatefulSets in stages,
+separate claim identities, peer-only `8200/8201`, a quorum PDB and two private
+edges. Both voter and edge scheduling require separate hostnames within each
+role. This is a render boundary, not a live topology switch: the retained
+single-voter workload identity cannot authorize three claims. No public
+listener, BOM selection, automatic initialization or proven HA is implied.
 
 `internal/platformlife/vault.go` checks the optional BOM identity and wave,
 and maps a non-secret `RenderVault` to Argo chart values and the private client

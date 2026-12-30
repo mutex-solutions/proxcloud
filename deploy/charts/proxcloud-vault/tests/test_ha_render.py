@@ -1,6 +1,7 @@
 """Offline W2 profile; these assertions do not exercise OpenBao or the scheduler."""
 
 import json
+import subprocess
 import unittest
 
 from test_render import CHART, EXAMPLE, helm, render, yaml
@@ -26,6 +27,10 @@ class ThreeVoters(unittest.TestCase):
         self.assertEqual((disabled.returncode, disabled.stdout.strip()), (0, ""))
         self.assertNotEqual(helm(EXAMPLE | HA, namespace="default").returncode, 0)
         self.assertEqual(helm(EXAMPLE | HA, lint=True).returncode, 0)
+        upgrade = subprocess.run(["helm", "template", "vault", str(CHART), "-n", "vault", "--is-upgrade", "-f", "-"],
+                                 input=yaml.safe_dump(EXAMPLE | HA), capture_output=True, text=True)
+        self.assertNotEqual(upgrade.returncode, 0)
+        self.assertIn("refuses Helm upgrades", upgrade.stderr)
 
     def test_staged_voter_identities(self):
         previous = {}

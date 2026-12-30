@@ -13,8 +13,8 @@ import (
 const (
 	FeatureVault = "vault"
 	vaultChart   = "proxcloud-vault"
-	// Single-voter requests in server.yaml and edge.yaml. Both can land on
-	// the same node, even when the system group has multiple machines.
+	// Worst-case requests per eligible machine in both topologies: one
+	// voter and one edge may share it; same-role HA pods must spread.
 	vaultMemberMiB = 1024
 	vaultEdgeMiB   = 256
 )
@@ -27,6 +27,30 @@ type RenderVault struct {
 	SizeGiB               int
 	PortalSources         []string
 	Bootstrap             bool
+	Replicas              int // 0/1: existing single voter; 3: offline preview only
+	HAStage               string
+}
+
+// vaultPlacement checks desired capacity, not live schedulability or storage
+// independence. Count is the floor, not an autoscaler's possible maximum.
+func vaultPlacement(replicas, count, memory int, nodes []string) bool {
+	if memory < vaultMemberMiB+vaultEdgeMiB || count < 1 {
+		return false
+	}
+	switch replicas {
+	case 0, 1:
+		return true
+	case 3:
+		hosts := map[string]bool{}
+		for _, host := range nodes[:min(count, len(nodes))] {
+			if host != "" {
+				hosts[host] = true
+			}
+		}
+		return len(hosts) >= 3
+	default:
+		return false
+	}
 }
 
 func (b *BOM) validateVaultComponent(c Component) error {
@@ -108,14 +132,23 @@ func vaultChartValues(b *BOM, c Component, in RenderInput) (map[string]any, erro
 		return nil, errors.New("platform: vault needs restricted portal sources")
 	}
 	if !slices.ContainsFunc(in.Cluster.NodeGroups, func(g RenderNodeGroup) bool {
-		return g.Name == GroupSystem && g.Count > 0 && g.MemoryMiB >= vaultMemberMiB+vaultEdgeMiB
+		return g.Name == GroupSystem && vaultPlacement(v.Replicas, g.Count, g.MemoryMiB, g.Nodes)
 	}) {
-		return nil, errors.New("platform: one system machine must fit the vault voter and edge")
+		return nil, errors.New("platform: insufficient system placement for the selected vault topology")
 	}
-	return map[string]any{
+	values := map[string]any{
 		"enabled": true, "installationID": in.ID, "sealID": v.SealID, "storageClass": "std", "sizeGiB": v.SizeGiB,
 		"bootstrap": v.Bootstrap, "privateHost": v.Host, "address": ip.String(), "portalSources": slices.Clone(v.PortalSources),
-	}, nil
+	}
+	if v.Replicas == 3 {
+		if v.HAStage != "seed" && v.HAStage != "join-one" && v.HAStage != "complete" || v.Bootstrap && v.HAStage != "seed" {
+			return nil, errors.New("platform: invalid stage or bootstrap for three-voter preview")
+		}
+		values["replicas"], values["haStage"] = 3, v.HAStage
+	} else if v.HAStage != "" {
+		return nil, errors.New("platform: single voter has no HA stage")
+	}
+	return values, nil
 }
 
 func vaultSourcesOK(sources, admin []string, pool addrRange) bool {

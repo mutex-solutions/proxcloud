@@ -1,4 +1,4 @@
-# Managed Vault: private one-voter chart
+# Managed Vault: private chart and three-voter preview
 
 This is a disabled installation component, not a supported customer deployment.
 The platform BOM does not select it. A normal render is empty. The enabled
@@ -8,8 +8,9 @@ DNS, a `system` node and a compatible RWO storage class. One voter tolerates
 no failures. Restarting it interrupts service.
 
 ```sh
-python3 tests/test_render.py -v
+python3 -m unittest discover -s tests -v
 helm template vault . -n vault -f examples/values-enabled.yaml
+helm template vault . -n vault -f examples/values-enabled.yaml -f examples/values-three-voters.yaml
 ```
 
 The tests need Helm and PyYAML. With Linux, OpenSSL and `haproxy` on PATH
@@ -18,7 +19,7 @@ with an ephemeral in-memory test certificate. This is not a runtime test.
 
 ## Installation contract
 
-Use only the dedicated `vault` namespace. For installation `pi-1234abcd`,
+Use only the dedicated `vault` namespace. For the default one-voter profile and installation `pi-1234abcd`,
 let `N` be `bao-pi-1234abcd`. Before scheduling, the installation controller
 must verify ownership and supply these existing Secrets out of band:
 
@@ -51,10 +52,60 @@ Never bootstrap a replacement for a missing disk. Retain the claim, server and
 its network fence until an approved data-removal flow confirms ownership.
 Coordinate TLS renewals with an edge rollout and a controlled voter restart.
 
-Initialization, custody, backup and restore, provider registration, public
-traffic, renewal automation and three-voter operation are **not** supplied
-by this chart. Do not admit project data until those lifecycle gates and the
-one-voter restart, audit and restore drills have passed.
+## Three-voter render contract (W2, not released)
+
+Chart source **0.2.0** keeps `enabled: false`; enabling the example alone
+still selects one voter. `replicas: 3` selects a **fresh topology**, not a
+scale operation. It requires an explicit `haStage`. Kubernetes 1.31 or newer
+supports the StatefulSet start ordinals used here. No stage is automated.
+
+| Stage | What renders | What a future lifecycle owner must verify before advancing |
+| --- | --- | --- |
+| `seed` | Ordinal 0 only. This is the only HA stage allowed to mount the one-use bootstrap file. | Prove the installation, namespace, new volume and seal identity before initializing. Record cluster ID; verify audit and custody. Remove bootstrap privileges, unmount the file, replace the seed under `OnDelete`, and verify the same cluster ID. |
+| `join-one` | Add ordinal 1 with its own retained RWO claim, member cert and TLS-verified `retry_join`; no initialization file. | Record claim UID, PV UID and CSI handle per ordinal. Check unseal, cluster ID, actual voter membership and catch-up. Two voters need both: this is a transition, not a supported two-voter topology. |
+| `complete` | Add ordinal 2 on the same terms. Two private edges select the active via verified TLS and exact HTTP 200 health (never `standbyok`). | Require exactly three healthy voters, verified backup and a tested restore. A ready pod, a healthy active or a rendered PDB proves none of these. |
+
+For `N = bao-<installationID>`, the headless service is `N-ha`. Member
+StatefulSets are `N`, `N-peer-1` and `N-peer-2`; each runs **one** pod,
+starting at ordinal `i`. The pod's stable DNS name is `<set>-i.N-ha.vault.svc`.
+Provision each `<set>-ha-tls` with its own `tls.key`, `tls.crt` including
+that exact DNS SAN and `ca.crt` for the installation's peer CA. All voters
+mount `N-ha-seal-<sealID>`; only the seed may mount `N-ha-bootstrap`.
+`N-ha-edge-tls` has the same entries and portal-only trust as the one-voter
+edge Secret. The `9445` source fence and route allowlist do not widen. Peers
+alone gain access to `8200/8201` within this installation; no issuer, store
+or public listener is added.
+
+Voters require distinct Kubernetes nodes; two edges also require distinct
+nodes. A system machine can host one of each: allow at least 1,280 MiB and
+600m CPU for their requests **in addition** to existing workloads. Reserve
+three separate Raft claims (`3 × sizeGiB`). Go preview validation requires
+three system VMs at the autoscaler floor on at least three configured PVE
+hosts. Desired placements and hostname anti-affinity are **not** evidence of
+actual host or storage independence. Verify both plus free space before any
+availability claim. The voter PDB (`minAvailable: 2`) constrains voluntary
+evictions, not crashes, node loss or direct Pod deletion.
+
+**Do not upgrade an existing one-voter release to three, reverse stages,
+force-replace a StatefulSet or adopt a retained PVC.** The seed has the same
+StatefulSet name but a different immutable selector, governing service and
+claim template; the HA claims, config, Secrets, policies and services do not
+reuse the single-voter ones. Direct Helm upgrades to an HA profile are
+refused; a live upgrade also checks the existing seed's governing service
+before accepting the single-voter profile. Offline Argo rendering cannot
+perform this read; neither path proves disk freshness. The product blocks all activation and changes to recorded
+state. Its single-claim verification, provider and maintenance code cannot
+authorize a three-member workload. A missing disk, key or identity means
+stop; don't bootstrap a replacement.
+
+**Release gates still open:** prove the three-member S1 resource marks,
+join/failover under load and no customer path around the portal. Rehearse
+standby-first `OnDelete` upgrades (one caught-up voter at a time; active last;
+no failback to an older binary). Rehearse isolated restore with the matching
+seal: fence old voters, restore one target from a verified snapshot, rebuild
+empty peers sequentially, and verify voter/namespace identity, revocation
+fence and audit before reopening. These are required drills, not tested
+procedures. No HA, availability, recovery time or production support is claimed.
 
 The unmodified server runs as a separate process. [OpenBao 2.7.4 source and
 notices](https://github.com/openbao/openbao/tree/v2.7.4), [MPL-2.0](https://github.com/openbao/openbao/blob/v2.7.4/LICENSE).

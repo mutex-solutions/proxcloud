@@ -1,0 +1,11 @@
+{{/* Helm's live path must never reconfigure an HA release. Stage transitions
+     need an ownership-aware controller; ordinary upgrades only support one
+     voter. Argo renders offline, so protection there belongs to the recorded
+     platform fences and immutable seed identity, not this lookup. */}}
+{{- if and .Release.IsUpgrade .Values.installationID }}
+{{- $name := printf "bao-%s" .Values.installationID }}
+{{- $seed := lookup "apps/v1" "StatefulSet" .Release.Namespace $name }}
+{{- if or (eq (int .Values.replicas) 3) (and $seed (ne $seed.spec.serviceName $name)) }}
+{{- fail "Managed Vault refuses Helm upgrades to or from an HA topology; preserve the existing disks and installation" }}
+{{- end }}
+{{- end }}

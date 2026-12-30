@@ -5,14 +5,14 @@ import (
 	"slices"
 )
 
-// VaultSpec contains only non-secret placement and backup budget intent. Public
-// listeners, multi-voter operation and customer access are not supported here.
+// VaultSpec contains only non-secret placement and backup budget intent.
+// No topology is activatable; there is no customer listener or adoption path.
 type VaultSpec struct {
 	Enabled           bool     `json:"enabled"`
 	Host              string   `json:"host,omitempty"`
 	Address           string   `json:"address,omitempty"`
 	PortalSources     []string `json:"portalSources,omitempty"`
-	Replicas          int      `json:"replicas,omitempty"` // omitted means one
+	Replicas          int      `json:"replicas,omitempty"` // omitted means one; three requires separate system placements
 	SizeGiB           int      `json:"sizeGiB,omitempty"`
 	SnapshotBudgetGiB int      `json:"snapshotBudgetGiB,omitempty"`
 }
@@ -34,8 +34,11 @@ func (in *Installation) validateVault(bad func(string, ...any), c ClusterSpec, p
 	if !v.enabled() {
 		return
 	}
-	if v.Replicas != 0 && v.Replicas != 1 || v.SizeGiB < 16 || v.SizeGiB > 4096 {
-		bad("spec.vault requires one voter and a 16–4096 GiB Raft disk")
+	if v.SizeGiB < 16 || v.SizeGiB > 4096 {
+		bad("spec.vault requires a 16–4096 GiB Raft disk per voter")
+	}
+	if v.Replicas == 3 && in.vaultRecorded() {
+		bad("spec.vault cannot switch or adopt a recorded workload as three voters")
 	}
 	if !s.enabled() || v.SnapshotBudgetGiB < 1 || v.SnapshotBudgetGiB > s.InternalCapacityGiB {
 		bad("spec.vault.snapshotBudgetGiB must fit within the managed internal store")
@@ -53,9 +56,9 @@ func (in *Installation) validateVault(bad func(string, ...any), c ClusterSpec, p
 		}
 	}
 	if !slices.ContainsFunc(c.NodeGroups, func(g NodeGroup) bool {
-		return g.Name == GroupSystem && g.floor() > 0 && g.MemoryMiB >= vaultMemberMiB+vaultEdgeMiB
+		return g.Name == GroupSystem && vaultPlacement(v.Replicas, g.floor(), g.MemoryMiB, g.Nodes)
 	}) {
-		bad("spec.vault requires capacity for the voter and edge on a system machine")
+		bad("spec.vault requires one or three voters, capacity for one voter and edge per system machine, and three distinct system host placements at the floor for three voters")
 	}
 }
 
