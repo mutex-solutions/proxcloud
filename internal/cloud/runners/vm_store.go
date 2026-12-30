@@ -23,6 +23,9 @@ func (s *Store) WithVMWork(ctx context.Context, project, pool, id string, fn fun
 	if project == "" || pool == "" || id == "" {
 		return ErrNotFound
 	}
+	if err := s.cloud.Ensure(ctx); err != nil {
+		return err
+	}
 	called := false
 	err := s.db.WithTryAdvisoryLock(ctx, "runner-vm:"+id, func(work context.Context) error {
 		called = true
@@ -73,6 +76,9 @@ func (s *Store) writeVM(ctx context.Context, p Pool, owner, old, next VM) error 
 			return nil
 		}
 		if _, err := s.vms.Replace(tc, next.ID, &next); err != nil {
+			return err
+		}
+		if err := s.archiveJob(tc, *fresh, next, time.Now().UTC()); err != nil {
 			return err
 		}
 		if fresh.State == Draining && next.State == Gone {

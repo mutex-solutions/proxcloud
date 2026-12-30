@@ -15,6 +15,10 @@ type Job struct {
 	Completed bool      `json:"completed"`
 	Lost      bool      `json:"lost"`
 	Deadline  time.Time `json:"deadline"`
+	// Trusted timestamps are qualified independently of the lifecycle clock.
+	// A session that only knows a field exists must not assert this evidence.
+	VerifiedStart bool `json:"verifiedStart,omitempty"`
+	VerifiedEnd   bool `json:"verifiedEnd,omitempty"`
 }
 
 func (j Job) Minutes() int {
@@ -25,7 +29,12 @@ func (j Job) Minutes() int {
 	if j.Deadline.Before(end) {
 		end = j.Deadline
 	}
-	return max(1, int((end.Sub(j.Start)+time.Minute-1)/time.Minute))
+	elapsed := end.Sub(j.Start)
+	minutes := elapsed / time.Minute
+	if elapsed%time.Minute > 0 {
+		minutes++
+	}
+	return max(1, int(minutes))
 }
 
 // Expire is independent of listener health. A VM lifetime that cuts short a
@@ -59,6 +68,10 @@ type Message struct {
 	ScaleSetID, ID     int64
 	Assigned, Running  int
 	Started, Completed []Event
+	// VerifiedJobTimes is set only by a qualified first-party event adapter.
+	// No adapter currently sets it; timestamps from unqualified sources are
+	// useful for lifecycle/display but never for billing.
+	VerifiedJobTimes bool
 }
 
 // Apply stages the entire message before replacing the caller's records.
@@ -114,6 +127,7 @@ func (p *Pool) Apply(m Message, vms []VM, now time.Time) error {
 		j := &Job{RunID: e.RunID, JobID: e.JobID, Start: e.At}
 		if !e.At.IsZero() {
 			j.Deadline = e.At.Add(p.jobLife())
+			j.VerifiedStart = m.VerifiedJobTimes && !e.At.After(now) && !e.At.Before(v.ReservedAt)
 		}
 		v.State = Busy
 		v.Job = j
@@ -129,9 +143,10 @@ func (p *Pool) Apply(m Message, vms []VM, now time.Time) error {
 			return ErrConflict
 		}
 		j.Completed = true
-		if j.Finish.IsZero() && !e.At.IsZero() && !e.At.Before(j.Start) {
+		if j.Finish.IsZero() && !e.At.IsZero() && !e.At.Before(j.Start) && (!m.VerifiedJobTimes || !e.At.After(now)) {
 			j.Finish = e.At
-			if !j.Deadline.IsZero() && v.Deadline.Before(j.Deadline) && e.At.After(v.Deadline) {
+			j.VerifiedEnd = m.VerifiedJobTimes
+			if !j.Deadline.IsZero() && !v.Deadline.IsZero() && v.Deadline.Before(j.Deadline) && e.At.After(v.Deadline) {
 				j.Lost = true
 			}
 		}

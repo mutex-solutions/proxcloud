@@ -15,6 +15,7 @@ import (
 const (
 	TypeServer               = "SERVER"
 	TypeRunnerPool           = "RUNNER_POOL" // maximum capacity, not the runner VMs as servers
+	TypeRunnerJob            = "RUNNER_JOB"  // one archived usage total, not quota or an interval
 	TypeBaremetalServer      = "BAREMETAL_SERVER"
 	TypeVolume               = "VOLUME"
 	TypeVolumeBackup         = "VOLUME_BACKUP"

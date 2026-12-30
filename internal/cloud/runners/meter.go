@@ -1,0 +1,38 @@
+package runners
+
+import (
+	"context"
+	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
+)
+
+// jobArchive is a projection of the same slot generation that accepted the
+// start. An unfinished job stays in the slot ledger, never the billing cache.
+// A timestamp-less completion or a gone slot can seal a zero for correction.
+// ReserveOne's immutable placement, not a mutable pool flavor, owns the size.
+func jobArchive(p Pool, v VM, at time.Time) *cloud.RunnerJobArchive {
+	j := v.Job
+	if j == nil || (!j.Completed && !j.Lost && v.State != Gone) || p.ID != v.PoolID || p.ServiceID != v.Placement.ServiceID || v.ID == "" || j.RunID <= 0 || j.JobID == "" {
+		return nil
+	}
+	archive := cloud.RunnerJobArchive{
+		SlotID: v.ID, PoolID: p.ID, ProjectID: p.ProjectID, ServiceID: p.ServiceID,
+		RunID: j.RunID, JobID: j.JobID, At: at.UTC(), Start: j.Start, Lost: j.Lost,
+		VCPUs: v.Placement.VCPUs, RAMMiB: v.Placement.RAMMiB,
+	}
+	if j.VerifiedStart && j.VerifiedEnd && !v.Deadline.IsZero() && j.Start.Before(v.Deadline) && !j.Finish.After(at) && j.Deadline.Sub(j.Start) <= (5*24*time.Hour+Grace) {
+		archive.Minutes = j.Minutes()
+		if archive.Minutes > 0 {
+			archive.Finish = j.Finish
+		}
+	}
+	return &archive
+}
+
+func (s *Store) archiveJob(ctx context.Context, p Pool, v VM, at time.Time) error {
+	if archive := jobArchive(p, v, at); archive != nil {
+		return s.cloud.RecordRunnerJob(ctx, *archive)
+	}
+	return nil
+}

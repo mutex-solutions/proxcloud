@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
@@ -14,16 +15,20 @@ import (
 type Store struct {
 	db         *pgdoc.DB
 	pools, vms *pgdoc.Store
+	cloud      *cloud.Repo
 }
 
 func NewStore(db *pgdoc.DB) *Store {
-	return &Store{db: db, pools: db.C("runner_pool"), vms: db.C("runner_vm")}
+	return &Store{db: db, pools: db.C("runner_pool"), vms: db.C("runner_vm"), cloud: cloud.NewRepo(db)}
 }
 func (s *Store) Ensure(ctx context.Context) error {
 	if err := s.pools.Ensure(ctx); err != nil {
 		return err
 	}
-	return s.vms.Ensure(ctx)
+	if err := s.vms.Ensure(ctx); err != nil {
+		return err
+	}
+	return s.cloud.Ensure(ctx)
 }
 
 func (s *Store) List(ctx context.Context, project string) ([]Pool, error) {
@@ -224,6 +229,9 @@ type Checkpoint struct {
 }
 
 func (s *Store) Checkpoint(ctx context.Context, project, pool, id string, c Checkpoint) error {
+	if err := s.cloud.Ensure(ctx); err != nil {
+		return err
+	}
 	return s.locked(ctx, project, pool, func(tc context.Context, p *Pool) error {
 		var v VM
 		ok, err := s.vms.GetForUpdate(tc, id, &v)
@@ -255,6 +263,9 @@ func (s *Store) Checkpoint(ctx context.Context, project, pool, id string, c Chec
 		if _, err = s.vms.Replace(tc, id, &v); err != nil {
 			return err
 		}
+		if err := s.archiveJob(tc, *p, v, time.Now().UTC()); err != nil {
+			return err
+		}
 		if p.State == Draining && v.State == Gone {
 			n, err := s.live(tc, pool)
 			if err != nil {
@@ -279,6 +290,9 @@ type Session interface {
 // the long poll. On a crash even after remote ACK the next owner first retries
 // that ACK from Stored, then advances the durable cursor in a separate commit.
 func (s *Store) PollOnce(ctx context.Context, project, id string, session Session) error {
+	if err := s.cloud.Ensure(ctx); err != nil {
+		return err
+	}
 	return s.db.WithTryAdvisoryLock(ctx, "runner-listener:"+id, func(ctx context.Context) error {
 		p, err := s.Get(ctx, project, id)
 		if err != nil {
@@ -321,11 +335,15 @@ func (s *Store) PollOnce(ctx context.Context, project, id string, session Sessio
 						return err
 					}
 				}
-				if err := current.Apply(m, vms, time.Now().UTC()); err != nil {
+				now := time.Now().UTC()
+				if err := current.Apply(m, vms, now); err != nil {
 					return err
 				}
 				for i := range vms {
 					if _, err = s.vms.Replace(tc, vms[i].ID, &vms[i]); err != nil {
+						return err
+					}
+					if err := s.archiveJob(tc, *current, vms[i], now); err != nil {
 						return err
 					}
 				}
