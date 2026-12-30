@@ -51,8 +51,11 @@ func (p *SyncProvider) List(ctx context.Context) ([]cloud.CloudResource, error) 
 }
 
 // KeepUnread is where a sandbox gone from the cluster (its timeout, or a delete) gets its last row: Reconcile archives the
-// row as this leaves it, and the charge rates archived rows to their end. It never keeps the row.
+// row as this leaves it, and the charge rates archived rows to their end. Function-build rows are owned by their worker.
 func (p *SyncProvider) KeepUnread(cr *cloud.CloudResource) (keep, changed bool) {
+	if cr.Data["kind"] == "function-build" {
+		return true, false // only functionBuildSync knows the attempt's interval
+	}
 	MarkVanished(cr, p.svc.now())
 	return false, false
 }
@@ -72,7 +75,7 @@ func MarkVanished(cr *cloud.CloudResource, now time.Time) {
 	}
 	out := MarkDeleted(d, end)
 	// A build pod records its own start and end; one that failed before it started ran nothing.
-	if str(out["runningSince"]) == "" && str(d["kind"]) != "build" && str(d["runtimeClock"]) != "ready" {
+	if str(out["runningSince"]) == "" && str(d["kind"]) != "build" && str(d["kind"]) != "function-build" && str(d["runtimeClock"]) != "ready" {
 		since := str(d["seenPendingAt"])
 		if since == "" {
 			since = str(d["startedAt"])

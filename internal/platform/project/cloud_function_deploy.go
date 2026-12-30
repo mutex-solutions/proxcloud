@@ -99,7 +99,7 @@ func snapshotFields(s function.Snapshot) pgdoc.M {
 // writes with the rollout. Its error ends the deployment with nothing claimed and nothing recorded.
 //
 // An error after the claim was committed is a claimedError: what before wrote stands.
-func (h *Handler) startDeployment(ctx context.Context, fs *function.Service, fn *functionDoc, snap function.Snapshot, rollbackOf int, secrets map[string]fnSecret, registryPassword *fnSecret, before func(tc context.Context) error) error {
+func (h *Handler) startDeployment(ctx context.Context, fs *function.Service, fn *functionDoc, snap function.Snapshot, rollbackOf int, secrets map[string]fnSecret, registryPassword *fnSecret, before func(tc context.Context, dep *functionDeployment) error) error {
 	// Nothing is claimed for a snapshot whose values do not open: its apply could only fail, and so could the restore
 	// of what was serving.
 	probe := *fn
@@ -160,7 +160,7 @@ func (h *Handler) startDeployment(ctx context.Context, fs *function.Service, fn 
 	// have come between.
 	err = h.fns.DB().WithTx(ctx, func(tc context.Context) error {
 		if before != nil {
-			if err := before(tc); err != nil {
+			if err := before(tc, dep); err != nil {
 				return err
 			}
 		}
@@ -492,6 +492,11 @@ func (h *Handler) closeDeployment(ctx context.Context, fs *function.Service, dep
 		won, err = h.fnDeps.SetFieldsOne(tc, pgdoc.M{"_id": dep.ID, "state": depDeploying}, set, nil)
 		if err != nil || !won || !found || fn.DeployingID != dep.ID {
 			return err
+		}
+		if dep.BuildID != "" {
+			if err := h.settleBuild(tc, dep, state, now); err != nil {
+				return err
+			}
 		}
 		_, err = h.syncFunctionRow(tc, &fn, now)
 		return err

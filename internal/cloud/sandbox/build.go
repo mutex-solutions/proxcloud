@@ -799,8 +799,8 @@ func (s *Service) ListBuilds(ctx context.Context, projectID string) (map[string]
 	}
 	out := map[string]map[string]any{}
 	for _, p := range pods {
-		if digStr(p, "metadata", "labels", "proxcloud.io/sandbox-import") == "true" {
-			continue // imports have no Kaniko compute usage; finalized by the template job
+		if digStr(p, "metadata", "labels", "proxcloud.io/sandbox-import") == "true" || digStr(p, "metadata", "labels", LabelFunctionID) != "" {
+			continue // imports and function build attempts are reconciled separately
 		}
 		d := buildData(p)
 		out[digStr(p, "metadata", "name")] = d

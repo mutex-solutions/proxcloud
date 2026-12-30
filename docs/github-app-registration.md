@@ -113,3 +113,22 @@ with backoff. Omit `autoDeploy` or set it false to request only the first head.
 for the same commit. A manager can send `source: null` to disconnect, keeping
 the current image. Before a first image exists, supply an image in that PATCH
 or delete the function. Edits to settings alone do not queue a build.
+
+## Worker contract (off by default)
+
+Without a separately registered, qualified executor the queue does not start
+pods. The scheduler reserves at most one open attempt per function, two per
+project and the configured site limit. A project can start 20 attempts per
+rolling hour, including retries and attempts of deleted functions. Each build
+has up to three attempts. An attempt is metered like a sandbox (1 CPU, 2 GiB
+RAM, 10 GiB disk) only from observed container start. Superseded work still
+counts. Leave the scheduler and observer installed when disabling starts.
+
+The executor receives a short-lived GitHub archive URL for the frozen commit
+and a separate push login for one attempt tag. Neither belongs in build logs.
+The project manager should also avoid printing sensitive data during builds:
+automatic log redaction cannot recognize every secret. Project readers can
+retrieve archived output from `GET /api/v1/project/{id}/functions/{fn}/builds/{build}/log`.
+The worker records log loss if capture cannot complete within ten minutes.
+Each rollout uses the push digest in the project's own registry, not a tag.
+A busy rollout or a suspended function holds a built image for a later pass.

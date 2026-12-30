@@ -5192,6 +5192,15 @@
     "tags": ["project"]
    }
   },
+  "/api/v1/project/{id}/functions/{fn}/builds/{build}/log": {
+   "get": {
+    "operationId": "getProjectByIdFunctionsByFnBuildsByBuildLog",
+    "summary": "Read archived build output by attempt and stage",
+    "parameters": [{"in":"path","name":"id","required":true,"schema":{"type":"string"}},{"in":"path","name":"fn","required":true,"schema":{"type":"string"}},{"in":"path","name":"build","required":true,"schema":{"type":"string"}}],
+    "responses": {"200":{"$ref":"#/components/responses/Success"},"401":{"$ref":"#/components/responses/Unauthorized"},"default":{"$ref":"#/components/responses/Error"}},
+    "tags": ["project"]
+   }
+  },
   "/api/v1/project/{id}/functions/{fn}/deployments": {
    "get": {
     "operationId": "getProjectByIdFunctionsByFnDeployments",

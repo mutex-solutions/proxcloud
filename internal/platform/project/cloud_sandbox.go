@@ -798,6 +798,12 @@ func (h *Handler) teardownSandboxes(ctx context.Context, p *Project, rows []clou
 			left = append(left, *res)
 			continue
 		}
+		if res.Data["kind"] == "function-build" {
+			// The function was removed first. Its attempt remains billable
+			// until functionBuildSync observes the stop and archives the row.
+			failed = true
+			continue
+		}
 		es, err := h.esSvc.Get(ctx, res.ServiceID)
 		if err != nil || es == nil || !es.IsSandbox() || h.sandboxFor == nil {
 			left = append(left, *res)

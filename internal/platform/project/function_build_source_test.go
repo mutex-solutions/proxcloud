@@ -3,6 +3,7 @@ package project
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -122,7 +123,7 @@ func TestFunctionBuildPollFrozenAndRestart(t *testing.T) {
 	}
 	var saved buildRecord
 	body, id, err = pgdoc.Marshal(b)
-	if err != nil || pgdoc.Unmarshal(body, id, &saved) != nil || saved != *b {
+	if err != nil || pgdoc.Unmarshal(body, id, &saved) != nil || !reflect.DeepEqual(saved, *b) {
 		t.Fatal(string(body), err)
 	}
 	if _, ok := s.applyHead(fn, before, strings.Repeat("b", 40), "", nil, now); ok {

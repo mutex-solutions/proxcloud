@@ -104,6 +104,15 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 		slog.Error("teardown: delete functions", "project", p.ID, "err", err)
 		functionsLeft = true
 	}
+	if h.fns != nil {
+		open, err := h.buildStore().Exists(ctx, pgdoc.M{"projectId": projectID, "openAttempt": pgdoc.M{"$exists": true}})
+		if err != nil {
+			return err
+		}
+		if open {
+			return fmt.Errorf("teardown is waiting for function builds to stop")
+		}
+	}
 	// The legs do not see a provider whose data a Remove or a switch-off deleted: it would never answer them.
 	stored := p
 	if p, err = h.teardownGone(ctx, p); err != nil {

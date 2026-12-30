@@ -33,10 +33,18 @@ type buildView struct {
 }
 type buildRecord struct {
 	buildView
-	FunctionID string `json:"functionId"`
-	ProjectID  string `json:"projectId"`
-	ServiceID  string `json:"serviceId"`
-	Revision   string `json:"revision"`
+	FunctionID     string         `json:"functionId"`
+	ProjectID      string         `json:"projectId"`
+	ServiceID      string         `json:"serviceId"`
+	Region         string         `json:"region"`
+	Revision       string         `json:"revision"`
+	RegistryID     string         `json:"registryId,omitempty"`
+	RegistryHost   string         `json:"registryHost,omitempty"`
+	Attempts       []buildAttempt `json:"attempts,omitempty"`
+	OpenAttempt    string         `json:"openAttempt,omitempty"`
+	LastAttempt    *time.Time     `json:"lastAttempt,omitempty"`
+	CheckedAt      int64          `json:"checkedAt"`
+	CleanupPending bool           `json:"cleanupPending,omitempty"`
 }
 
 func (h *Handler) buildStore() *pgdoc.Store { return h.fns.DB().C("function_builds") }
@@ -151,7 +159,10 @@ func (s *buildSource) applyHead(fn *functionDoc, observed buildSource, sha, etag
 		trigger = "manual"
 	}
 	s.Head, s.BuildID, s.Manual = sha, next.BuildID, false
-	return &buildRecord{FunctionID: fn.ID, ProjectID: fn.ProjectID, ServiceID: fn.ServiceID, Revision: s.Revision, buildView: buildView{ID: s.BuildID, State: queued[0].State, Trigger: trigger, Repository: s.Repository, sourceChoice: s.sourceChoice, Commit: sha, CreatedAt: now}}, true
+	return &buildRecord{
+		FunctionID: fn.ID, ProjectID: fn.ProjectID, ServiceID: fn.ServiceID, Region: fn.Region, Revision: s.Revision,
+		buildView: buildView{ID: s.BuildID, State: queued[0].State, Trigger: trigger, Repository: s.Repository, sourceChoice: s.sourceChoice, Commit: sha, CreatedAt: now},
+	}, true
 }
 
 // withSource checks authority under the same locks on both sides of a
@@ -257,11 +268,25 @@ func (h *Handler) pollFunction(ctx context.Context, fn *functionDoc) error {
 }
 
 func (h *Handler) SyncFunctionBuilds(ctx context.Context) {
-	if len(h.buildProjects) == 0 || h.fns == nil || !h.fnScheduler || h.functionFor == nil || pgdoc.RejectInheritedTransaction(ctx) != nil {
+	if h.fns == nil || !h.fnScheduler || h.functionFor == nil || pgdoc.RejectInheritedTransaction(ctx) != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
+	if h.buildExecutor != nil {
+		h.watchBuilds(ctx)
+		h.cleanBuilds(ctx)
+	}
+	if len(h.buildProjects) == 0 {
+		return
+	}
+	poll, done := context.WithTimeout(ctx, 25*time.Second)
+	h.pollBuildSources(poll)
+	done()
+	h.advanceBuilds(ctx)
+}
+
+func (h *Handler) pollBuildSources(ctx context.Context) {
 	filter := pgdoc.M{"projectId": pgdoc.M{"$in": slices.Collect(maps.Keys(h.buildProjects))}, "sourceBuild.nextPoll": pgdoc.M{"$lte": time.Now().Unix()}, "sourceBuild.paused": false, "suspended": pgdoc.M{"$ne": true}, "$or": []pgdoc.M{{"sourceBuild.manual": true}, {"sourceBuild.autoDeploy": true}}}
 	var fns []functionDoc
 	if err := h.fns.Find(ctx, filter, &fns, pgdoc.Sort(pgdoc.AscK("sourceBuild.nextPoll", pgdoc.KNum), pgdoc.Asc("_id")), pgdoc.Limit(32)); err != nil {

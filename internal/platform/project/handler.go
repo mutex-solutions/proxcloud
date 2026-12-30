@@ -45,6 +45,8 @@ import (
 type Handler struct {
 	github        *gitHubLinks    // nil until explicitly enabled for named projects
 	buildProjects map[string]bool // additional opt-in; linking alone never polls
+	buildExecutor FunctionBuildExecutor
+	buildLimit    int
 	svc           *Service
 	policy        *Policy
 	orgSvc        *org.Service
@@ -473,6 +475,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/project/{id}/functions/{fn}/deployments", h.functionDeployments)
 	r.Get("/project/{id}/functions/{fn}/builds", h.functionBuilds)
 	r.Post("/project/{id}/functions/{fn}/builds", h.functionBuilds)
+	r.Get("/project/{id}/functions/{fn}/builds/{build}/log", h.functionBuildLog)
 	r.Post("/project/{id}/functions/{fn}/rollback", h.functionRollback)
 	r.Post("/project/{id}/functions/{fn}/action", h.functionAction)
 	r.Get("/project/{id}/functions/{fn}/logs", h.functionLogs)

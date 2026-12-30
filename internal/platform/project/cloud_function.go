@@ -411,6 +411,8 @@ const (
 // functionDeployment is a `function_deployments` record: one rollout of one config snapshot.
 type functionDeployment struct {
 	ID         string `json:"id"`
+	BuildID    string `json:"buildId,omitempty"`
+	Commit     string `json:"commit,omitempty"`
 	FunctionID string `json:"functionId"`
 	ProjectID  string `json:"projectId"`
 	Seq        int    `json:"seq"`
@@ -1380,7 +1382,7 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 		hold.CPUMillis, hold.MemoryMi = max(hold.CPUMillis, spec.CPUMillis), max(hold.MemoryMi, spec.MemoryMi)
 	}
 	// The quota, the scale settings and (in startDeployment) the claim of the rollout: one transaction.
-	settle := func(tc context.Context) error {
+	settle := func(tc context.Context, _ *functionDeployment) error {
 		if err := h.reserveFunction(tc, c, fn, hold); err != nil {
 			return err
 		}
@@ -1507,7 +1509,7 @@ func (h *Handler) functionUpdate(w http.ResponseWriter, r *http.Request) {
 		if network {
 			h.networkAudit(c, fn, spec.Network)
 		}
-	} else if err := h.fns.DB().WithTx(ctx, settle); err != nil {
+	} else if err := h.fns.DB().WithTx(ctx, func(tc context.Context) error { return settle(tc, nil) }); err != nil {
 		h.functionFail(w, err)
 		return
 	}
@@ -1556,6 +1558,11 @@ func (h *Handler) dropFunctionRecords(ctx context.Context, filter pgdoc.M, now t
 			}
 			if fn.SourceBuild != nil {
 				if err := h.supersedeBuilds(tc, fn.ID); err != nil {
+					return err
+				}
+			}
+			if fn.DeployingID != "" {
+				if _, err := h.buildStore().SetFieldsOne(tc, pgdoc.M{"functionId": fn.ID, "deploymentId": fn.DeployingID, "state": string(functionBuildDeploying)}, pgdoc.M{"state": functionBuildSuperseded, "endedAt": now}, nil); err != nil {
 					return err
 				}
 			}
@@ -1751,7 +1758,7 @@ func (h *Handler) functionRollback(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	hold := fnHold{CPUMillis: max(fn.CPUMillis, snap.CPUMillis), MemoryMi: max(fn.MemoryMi, snap.MemoryMi), Instances: fn.MaxInstances}
-	reserve := func(tc context.Context) error { return h.reserveFunction(tc, c, fn, hold) }
+	reserve := func(tc context.Context, _ *functionDeployment) error { return h.reserveFunction(tc, c, fn, hold) }
 	if err := h.ensureFunctionNamespace(ctx, c); err != nil {
 		h.functionFail(w, err)
 		return

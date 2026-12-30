@@ -628,6 +628,7 @@ func TestFunctionRoutes(t *testing.T) {
 		{http.MethodGet, fn + "/deployments"},
 		{http.MethodGet, fn + "/builds"},
 		{http.MethodPost, fn + "/builds"},
+		{http.MethodGet, fn + "/builds/build-1/log"},
 		{http.MethodPost, fn + "/rollback"},
 		{http.MethodPost, fn + "/action"},
 		{http.MethodGet, fn + "/logs"},

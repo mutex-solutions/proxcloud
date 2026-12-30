@@ -479,6 +479,7 @@
 /api/v1/project/{id}/functions/{fn} DELETE:manage=delete_function GET:read=get_function PATCH:manage=update_function
 /api/v1/project/{id}/functions/{fn}/action POST:manage=function_action
 /api/v1/project/{id}/functions/{fn}/builds GET POST
+/api/v1/project/{id}/functions/{fn}/builds/{build}/log GET
 /api/v1/project/{id}/functions/{fn}/deployments GET:read=list_function_deployments
 /api/v1/project/{id}/functions/{fn}/logs GET:read=get_function_logs
 /api/v1/project/{id}/functions/{fn}/rollback POST:manage=rollback_function

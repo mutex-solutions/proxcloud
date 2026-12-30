@@ -205,7 +205,7 @@ func (h *Handler) startFollowDeployment(ctx context.Context, fn functionDoc, ser
 	// An image-only rollout needs no larger namespace quota. The release
 	// gates above can involve external calls, so keep them out of the claim
 	// transaction. As on PATCH, take the quota lock before the function row.
-	before := func(tc context.Context) error {
+	before := func(tc context.Context, _ *functionDeployment) error {
 		hold := fnHold{CPUMillis: check.CPUMillis, MemoryMi: check.MemoryMi, Instances: check.MaxInstances}
 		if err := h.reserveFunction(tc, c, &fn, hold); err != nil {
 			return err
