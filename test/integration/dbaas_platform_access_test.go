@@ -11,15 +11,20 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaas"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/syncjob"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
@@ -145,18 +150,23 @@ func applyMergePatch(obj, patch map[string]any) {
 // databases of the provider beside it still get theirs, and the projects are still synced in the same run.
 func TestPlatformAccessPassIsBounded(t *testing.T) {
 	const customer, before, after = "192.0.2.10/32", "192.0.2.20/32", "192.0.2.21/32"
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
+	const budget = 2 * time.Second
 	db := freshPG(t)
+	if err := db.C("auditEvent").Ensure(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	auditSvc := audit.NewService(audit.NewRepo(db), nil)
 	mustInsert(t, db, "externalService", pgdoc.M{"_id": "pve", "type": externalservice.TypeCloud, "status": externalservice.StatusDisabled,
-		"config": pgdoc.M{"provider": "proxmox", "platformAccess": pgdoc.M{"enabled": true, "cidrs": []string{after}}}})
+		"config": pgdoc.M{"provider": "proxmox"}})
+	mustInsert(t, db, "platformInstallation", pgdoc.M{"_id": "pi", "serviceId": "pve",
+		"spec": pgdoc.M{"seed": pgdoc.M{"apiSources": []string{after}}}})
 	for _, id := range []string{"a-hangs", "db", "z-hangs"} {
 		mustInsert(t, db, "externalService", pgdoc.M{"_id": id, "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
 			"config": pgdoc.M{"provider": "dbaas", "region": "r1", "proxmoxServiceId": "pve", "services": pgdoc.M{"database": pgdoc.M{"r1": true}}}})
 	}
 	mustInsert(t, db, "project", pgdoc.M{"_id": "p1", "status": project.StatusEnabled, "services": []pgdoc.M{{"serviceId": "db"}}})
 	services := externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key"))
-	es, err := services.Get(ctx, "db")
+	es, err := services.Get(t.Context(), "db")
 	if err != nil || es == nil {
 		t.Fatalf("get database provider: %v", err)
 	}
@@ -167,15 +177,49 @@ func TestPlatformAccessPassIsBounded(t *testing.T) {
 	app["status"] = map[string]any{"sync": map[string]any{"status": "Synced", "comparedTo": plainCopy(t, app["spec"])}}
 	kube := scheduledAccessDB{&dbKube{apps: map[string]map[string]any{spec.ID: app}}}
 	rows := cloud.NewRepo(db)
-	job := syncjob.New(project.NewRepo(db), services, rows, nil).WithProjectTimeout(2 * time.Second).
+	hanging := map[string]*hangingDB{
+		"a-hangs": {scheduledAccessDB: &kube},
+		"z-hangs": {scheduledAccessDB: &kube},
+	}
+	job := syncjob.New(project.NewRepo(db), services, rows, nil).WithProjectTimeout(budget).WithAudit(auditSvc).
 		WithDbaasFactory(func(es *externalservice.ExternalService) (*dbaas.Service, error) {
-			if es.ID != "db" {
-				return dbaas.NewWithAPI(hangingDB{&kube}, es.DbaasConfig(), es.ID), nil
+			if h := hanging[es.ID]; h != nil {
+				return dbaas.NewWithAPI(h, es.DbaasConfig(), es.ID), nil
 			}
 			return dbaas.NewWithAPI(&kube, es.DbaasConfig(), es.ID), nil
 		})
+
+	// Production first looks for providers missing platform addresses. Its audited import and the provider calls share a deadline.
+	var first sync.Once
+	var discovery time.Time
+	cfg := db.Pool.Config()
+	cfg.PrepareConn = func(ctx context.Context, _ *pgx.Conn) (bool, error) {
+		first.Do(func() {
+			discovery, _ = ctx.Deadline()
+			if discovery.IsZero() || time.Until(discovery) > budget {
+				t.Errorf("provider discovery deadline %v exceeds the %v budget", discovery, budget)
+			}
+		})
+		return true, nil
+	}
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Pool.Close()
+	db.Pool = pool
+	ctx, cancel := context.WithTimeout(t.Context(), 3*budget)
+	defer cancel()
 	if _, err := job.Run(ctx); err != nil {
 		t.Fatal(err)
+	}
+	if n, err := auditSvc.Count(ctx, audit.Filter{ResourceID: "pve", Action: audit.ActionUpdate}); err != nil || n != 1 {
+		t.Errorf("platform address import: got %d audit events, want 1: %v", n, err)
+	}
+	for id, h := range hanging {
+		if h.deadline.IsZero() || !h.deadline.Equal(discovery) || h.err != context.DeadlineExceeded {
+			t.Errorf("%s: deadline %v, error %v; want a call that times out at discovery deadline %v", id, h.deadline, h.err, discovery)
+		}
 	}
 	if got, want := plainCopy(t, databaseNetwork(app)["allowedCidrs"]), any([]any{customer, after}); !reflect.DeepEqual(got, want) {
 		t.Errorf("the provider beside the hanging ones: allowed %v, want %v", got, want)
@@ -185,11 +229,19 @@ func TestPlatformAccessPassIsBounded(t *testing.T) {
 	}
 }
 
-type hangingDB struct{ *scheduledAccessDB }
+type hangingDB struct {
+	*scheduledAccessDB
+	deadline time.Time
+	err      error
+}
 
-func (hangingDB) ListApplications(ctx context.Context, _, _ string) ([]map[string]any, error) {
+func (h *hangingDB) ListApplications(ctx context.Context, _, _ string) ([]map[string]any, error) {
+	if ctx.Err() == nil {
+		h.deadline, _ = ctx.Deadline()
+	}
 	<-ctx.Done()
-	return nil, ctx.Err()
+	h.err = ctx.Err()
+	return nil, h.err
 }
 
 // The clients a deployment uses read a provider with more than 8 MiB of Applications. When a write gets no answer, the
@@ -240,6 +292,10 @@ func TestPlatformAccessOnALargeProvider(t *testing.T) {
 			{"answers", func(w http.ResponseWriter) { _, _ = w.Write([]byte("{}")) }, count, false},
 			{"refuses", func(w http.ResponseWriter) { http.Error(w, "{}", http.StatusConflict) }, count, false},
 			{"gives no answer", func(http.ResponseWriter) { panic(http.ErrAbortHandler) }, 1, true},
+			{"truncates the answer", func(w http.ResponseWriter) {
+				w.Header().Set("Content-Length", "2")
+				_, _ = w.Write([]byte("{"))
+			}, 1, true},
 		} {
 			t.Run(kind.name+" "+tt.name, func(t *testing.T) {
 				var writes atomic.Int64

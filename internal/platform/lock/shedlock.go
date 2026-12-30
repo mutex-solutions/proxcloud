@@ -35,10 +35,11 @@ func New(db *pgdoc.DB) *ShedLock {
 // and process: every ShedLock of the process reads the same clock, so a lock one of them releases "now" is free for
 // the next one a microsecond later, as it was when they all read the process's own clock.
 type dbClock struct {
-	mu       sync.Mutex
-	offset   time.Duration // the database's clock minus this process's
-	askedAt  time.Time
-	measured bool
+	mu         sync.Mutex
+	offset     time.Duration // the database's clock minus this process's
+	askedAt    time.Time
+	measured   bool
+	refreshing chan struct{}
 }
 
 var clocks sync.Map // *pgdoc.DB -> *dbClock
@@ -64,24 +65,51 @@ const (
 func (l *ShedLock) Now(ctx context.Context) time.Time {
 	c := l.clock
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if l.db != nil && l.db.Pool != nil && time.Since(c.askedAt) >= clockRefresh {
-		qctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		var dbNow time.Time
-		before := time.Now()
-		err := l.db.Pool.QueryRow(qctx, "SELECT clock_timestamp()").Scan(&dbNow)
-		cancel()
-		c.askedAt = time.Now()
-		if err == nil {
-			took := time.Since(before)
-			if offset := dbNow.Sub(before.Add(took / 2)); !c.measured || (offset-c.offset).Abs() > clockJitter {
-				c.offset, c.measured = offset, true
+	if ready := c.refreshing; ready != nil {
+		// Wait only at startup, before any caller has used this clock. During a refresh
+		// keep using the previous offset so an unrelated query cannot stall a release.
+		if c.askedAt.IsZero() {
+			c.mu.Unlock()
+			select {
+			case <-ready:
+			case <-ctx.Done():
 			}
-		} else {
+			c.mu.Lock()
+		}
+	} else if l.db != nil && l.db.Pool != nil && time.Since(c.askedAt) >= clockRefresh && ctx.Err() == nil {
+		c.refreshing = make(chan struct{})
+		c.mu.Unlock()
+		offset, err := l.clockOffset(ctx)
+		c.mu.Lock()
+		close(c.refreshing)
+		c.refreshing = nil
+		c.askedAt = time.Now()
+		if err != nil {
 			c.askedAt = c.askedAt.Add(-clockRefresh + 5*time.Second) // ask again soon, not on every call
+		} else if !c.measured || (offset-c.offset).Abs() > clockJitter {
+			c.offset, c.measured = offset, true
 		}
 	}
-	return time.Now().UTC().Add(c.offset)
+	now := time.Now().UTC().Add(c.offset)
+	c.mu.Unlock()
+	return now
+}
+
+func (l *ShedLock) clockOffset(ctx context.Context) (time.Duration, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	conn, err := l.db.Pool.Acquire(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Release()
+	// Measure only the query's round trip, not time queued for a connection.
+	var dbNow time.Time
+	before := time.Now()
+	if err := conn.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&dbNow); err != nil {
+		return 0, err
+	}
+	return dbNow.Sub(before.Add(time.Since(before) / 2)), nil
 }
 
 // Lock tries to acquire the named lock for up to atMostFor (the safety ceiling if the holder
@@ -168,10 +196,25 @@ func (l *ShedLock) HoldWork(ctx context.Context, name string, lease, wait time.D
 	if err != nil || !ok {
 		return nil, nil, false, err
 	}
+	// Still try to free the lock after cancellation, but don't let a blocked UPDATE hold up a timed pass.
+	// Allow one short round trip on either side of the deadline. On failure the lease expires normally.
+	unlock := func() {
+		budget := 5 * time.Second
+		if d, ok := ctx.Deadline(); ok {
+			budget = min(budget, max(time.Until(d), 100*time.Millisecond))
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), budget)
+		defer cancel()
+		// Use the cached database offset so a due refresh can't spend the UPDATE's budget.
+		l.clock.mu.Lock()
+		now := time.Now().UTC().Add(l.clock.offset)
+		l.clock.mu.Unlock()
+		_ = l.Unlock(cleanup, name, 0, at, now)
+	}
 	safe := lease * 5 / 6
 	left := safe - time.Since(asked)
 	if left <= 0 {
-		_ = l.Unlock(context.WithoutCancel(ctx), name, 0, at, l.Now(ctx))
+		unlock()
 		return nil, nil, false, fmt.Errorf("lock %s: the database took %s to grant it, of a lease of %s", name, time.Since(asked).Round(time.Millisecond), lease)
 	}
 	work, cancel := context.WithCancel(ctx)
@@ -212,7 +255,7 @@ func (l *ShedLock) HoldWork(ctx context.Context, name string, lease, wait time.D
 			cancel()
 			close(stop)
 			<-done
-			_ = l.Unlock(context.WithoutCancel(ctx), name, 0, at, l.Now(ctx))
+			unlock()
 		})
 	}, true, nil
 }

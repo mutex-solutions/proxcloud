@@ -4,4 +4,4 @@
 
 ### Added
 
-- Restricted managed databases now allow maintenance from the location's platform addresses without customers changing **Allowed CIDRs**. The next sync applies changes, including removals, without a database restart. Open databases stay open.
+- Restricted managed databases now allow maintenance from the location's platform addresses without customers changing **Allowed CIDRs**. The next sync applies changes, including removals, without changing the chart version. Open databases stay open.

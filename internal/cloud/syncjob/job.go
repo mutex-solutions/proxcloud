@@ -253,11 +253,6 @@ func (j *Job) Run(ctx context.Context) (int, error) {
 // Proxmox provider ready for setup. Never infer that from the stored checks: a scheduled run writes them too.
 func (j *Job) RunWithResult(ctx context.Context, serviceID string) (int, bool, error) {
 	ctx = withRunAnswers(withInventoryFailures(ctx))
-	if j.audit != nil {
-		if err := j.services.FillPlatformAccess(ctx, j.audit.Log); err != nil {
-			j.log.Warn("syncjob: could not fill platform addresses", "err", err)
-		}
-	}
 	j.syncPlatformAccess(ctx)
 	projects, err := j.projects.AllEnabled(ctx)
 	if err != nil {
@@ -887,17 +882,22 @@ func (j *Job) platformCIDRs(ctx context.Context, es *externalservice.ExternalSer
 
 // Reconcile access of clusters and databases before reading inventory so enabled projects also see the new lists on this
 // pass. It asks the providers, not the projects: a DISABLED project's services keep running, and follow too.
-// All providers at once, together bound like one project: a slow one delays neither the others nor the walk for long.
+// The audited import, provider lookup and parallel updates share one project's time limit.
 func (j *Job) syncPlatformAccess(ctx context.Context) {
-	services, err := j.services.ListByType(ctx, externalservice.TypeCloud)
-	if err != nil {
-		j.log.Error("syncjob: list services for platform access", "err", err)
-		return
-	}
 	if j.projectTimeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, j.projectTimeout)
 		defer cancel()
+	}
+	if j.audit != nil {
+		if err := j.services.FillPlatformAccess(ctx, j.audit.Log); err != nil {
+			j.log.Warn("syncjob: could not fill platform addresses", "err", err)
+		}
+	}
+	services, err := j.services.ListByType(ctx, externalservice.TypeCloud)
+	if err != nil {
+		j.log.Error("syncjob: list services for platform access", "err", err)
+		return
 	}
 	var wg sync.WaitGroup
 	defer wg.Wait()
