@@ -1,0 +1,208 @@
+package runners
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/actions/scaleset"
+)
+
+type runnerSessionFake struct {
+	out                 *scaleset.RunnerScaleSetMessage
+	setCapacity, cursor int
+	deleted             int
+	acquired            []int64
+	deleteErr           error
+}
+
+func (f *runnerSessionFake) GetMessage(_ context.Context, cursor, capacity int) (*scaleset.RunnerScaleSetMessage, error) {
+	f.cursor, f.setCapacity = cursor, capacity
+	return f.out, nil
+}
+func (f *runnerSessionFake) DeleteMessage(_ context.Context, id int) error {
+	f.deleted = id
+	return f.deleteErr
+}
+func (f *runnerSessionFake) AcquireJobs(_ context.Context, ids []int64) ([]int64, error) {
+	f.acquired = ids
+	return ids, nil
+}
+
+func allowRunner(context.Context) error { return nil }
+
+func TestRunnerScaleSetSessionPreservesCursorAndTimes(t *testing.T) {
+	p := fixture(t)
+	v := online(t, p, 9)
+	base := scaleset.JobMessageBase{JobID: "job-A", WorkflowRunID: 44, RunnerRequestID: 0, QueueTime: now.Add(-time.Hour), RunnerAssignTime: now}
+	f := &runnerSessionFake{out: &scaleset.RunnerScaleSetMessage{
+		MessageID: 100000003, Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 5, TotalRunningJobs: 1},
+		JobAssignedMessages:  []*scaleset.JobAssigned{{JobMessageBase: base}},
+		JobStartedMessages:   []*scaleset.JobStarted{{JobMessageBase: base, RunnerID: 9, RunnerName: v.RunnerName}},
+		JobCompletedMessages: []*scaleset.JobCompleted{{JobMessageBase: base, RunnerID: 9, RunnerName: v.RunnerName}, {Result: "canceled"}},
+	}}
+	session := ScaleSession{sdk: f, set: p.ScaleSetID, fence: allowRunner}
+	m, err := session.Poll(t.Context(), p.ScaleSetID, 100000002, p.Max)
+	if err != nil || f.cursor != 100000002 || f.setCapacity != p.Max || m.Assigned != 5 || len(m.Started) != 1 || len(m.Completed) != 1 || !m.Started[0].At.Equal(now) || !m.Completed[0].At.IsZero() || len(f.acquired) != 0 {
+		t.Fatalf("unexpected transition %+v fake=%+v err=%v", m, f, err)
+	}
+	vms := []VM{v}
+	m.RunnerIDs[v.RunnerName]++
+	if err := p.Apply(m, vms, now); !errors.Is(err, ErrConflict) || p.Stored != 0 || vms[0].State != Idle {
+		t.Fatalf("wrong GitHub runner ID changed ledger: %+v %+v %v", p, vms, err)
+	}
+	m.RunnerIDs[v.RunnerName]--
+	if err := p.Apply(m, vms, now); err != nil || p.Want(10) != p.Max || vms[0].State != Removing || vms[0].Job.Minutes() != 0 {
+		t.Fatalf("valid start/finish failed: %+v %+v %v", p, vms, err)
+	}
+	if err := session.Delete(t.Context(), 999, m.ID); err == nil || f.deleted != 0 {
+		t.Fatal("another scale set's ACK was sent")
+	}
+}
+
+func TestRunnerScaleSetLegacyOffersAndEmptyPoll(t *testing.T) {
+	f := &runnerSessionFake{out: &scaleset.RunnerScaleSetMessage{MessageID: 8, Statistics: &scaleset.RunnerScaleSetStatistic{}, JobAvailableMessages: []*scaleset.JobAvailable{
+		{AcquireJobURL: "https://untrusted.invalid/", JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: 5}},
+		{JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: 5}},
+	}}}
+	session := ScaleSession{sdk: f, set: 10, fence: allowRunner}
+	if _, err := session.Poll(t.Context(), 10, 0, 0); err != nil || len(f.acquired) != 0 {
+		t.Fatalf("draining accepted legacy jobs: %v %+v", err, f)
+	}
+	if _, err := session.Poll(t.Context(), 10, 0, 4); err != nil || !reflect.DeepEqual(f.acquired, []int64{5}) {
+		t.Fatalf("typed legacy request missing or repeated: %v %+v", err, f)
+	}
+	f.out = nil
+	if _, err := session.Poll(t.Context(), 10, 8, 4); !errors.Is(err, ErrNoMessage) {
+		t.Fatal(err)
+	}
+	f.deleteErr = scaleset.NotFoundError
+	if err := session.Delete(t.Context(), 10, 8); err != nil || f.deleted != 8 {
+		t.Fatalf("retry of already acknowledged message failed: %v", err)
+	}
+}
+
+func TestRunnerPollCommitsBeforeAckAndRecovers(t *testing.T) {
+	p := fixture(t)
+	p.Acknowledged, p.Stored = 6, 6
+	f := &runnerSessionFake{out: &scaleset.RunnerScaleSetMessage{MessageID: 7, Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 1}}}
+	session := ScaleSession{sdk: f, set: p.ScaleSetID, fence: allowRunner}
+	writes, acks := 0, 0
+	commit := func(_ context.Context, before Pool, m Message) error {
+		if f.deleted != 0 || before != p || m.ID != 7 {
+			t.Fatal("unexpected prior side effect or cursor")
+		}
+		writes++
+		p.Stored = m.ID
+		return nil
+	}
+	ack := func(_ context.Context, after Pool) error {
+		if f.deleted != 7 || after.Stored != 7 || writes != 1 {
+			t.Fatal("ACK cursor advanced out of order")
+		}
+		acks++
+		p.Acknowledged = after.Stored
+		return nil
+	}
+	lost := errors.New("commit lost")
+	if err := pollMessage(t.Context(), p, &session, func(context.Context, Pool, Message) error { return lost }, ack); !errors.Is(err, lost) || f.deleted != 0 || acks != 0 {
+		t.Fatalf("ACK after failed commit: %v", err)
+	}
+	f.deleteErr = errors.New("ACK lost")
+	if err := pollMessage(t.Context(), p, &session, commit, ack); err == nil || writes != 1 || acks != 0 || p.Stored != 7 || p.Acknowledged != 6 {
+		t.Fatalf("ACK failure was not recoverable: %+v %v", p, err)
+	}
+	f.cursor = 0
+	f.deleteErr = scaleset.NotFoundError
+	if err := pollMessage(t.Context(), p, &session, commit, ack); err != nil || acks != 1 || writes != 1 || f.cursor != 0 || p.Acknowledged != 7 {
+		t.Fatalf("pending ACK re-polled or applied twice: %+v %v", p, err)
+	}
+	f.out = nil
+	if err := pollMessage(t.Context(), p, &session, commit, ack); err != nil || acks != 1 || writes != 1 || f.cursor != 7 {
+		t.Fatalf("empty poll changed cursor: %+v %v", p, err)
+	}
+}
+
+type fakeScaleSetAPI struct {
+	ref       *scaleset.RunnerReference
+	set       *scaleset.RunnerScaleSet
+	list      []scaleset.RunnerScaleSet
+	removeErr error
+	removed   int64
+	deleted   int
+	created   *scaleset.RunnerScaleSet
+}
+
+func (f *fakeScaleSetAPI) GetRunnerScaleSetByID(context.Context, int) (*scaleset.RunnerScaleSet, error) {
+	return f.set, nil
+}
+func (f *fakeScaleSetAPI) ListRunnerScaleSets(context.Context, int) ([]scaleset.RunnerScaleSet, error) {
+	return f.list, nil
+}
+func (f *fakeScaleSetAPI) CreateRunnerScaleSet(_ context.Context, in *scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error) {
+	f.created = in
+	return f.set, nil
+}
+func (f *fakeScaleSetAPI) DeleteRunnerScaleSet(_ context.Context, id int) error {
+	f.deleted = id
+	return nil
+}
+func (f *fakeScaleSetAPI) GetRunner(context.Context, int) (*scaleset.RunnerReference, error) {
+	return f.ref, nil
+}
+func (f *fakeScaleSetAPI) RemoveRunner(_ context.Context, id int64) error {
+	f.removed = id
+	return f.removeErr
+}
+
+func TestRunnerScaleSetDoesNotAdoptOrDeleteForeign(t *testing.T) {
+	p := fixture(t)
+	remote := &scaleset.RunnerScaleSet{ID: 42, Name: p.Name, RunnerGroupID: int(p.Binding.GroupID), Labels: []scaleset.Label{{Name: p.Name}}, RunnerSetting: scaleset.RunnerSetting{DisableUpdate: true}, Statistics: &scaleset.RunnerScaleSetStatistic{}}
+	f := &fakeScaleSetAPI{set: remote, list: []scaleset.RunnerScaleSet{*remote}}
+	p.State, p.ScaleSetID = Paused, 0
+	s := ScaleSet{sdk: f, pool: p}
+	if _, err := s.Create(t.Context(), allowRunner); !errors.Is(err, ErrConflict) || f.created != nil {
+		t.Fatalf("unowned same label was adopted or overwritten: %v", err)
+	}
+	f.list = nil
+	if id, err := s.Create(t.Context(), allowRunner); err != nil || id != 42 || f.created.RunnerGroupID != 2 || len(f.created.Labels) != 1 {
+		t.Fatalf("create did not use the proved group and label: %d %v", id, err)
+	}
+	s.pool.ScaleSetID = 42
+	remote.RunnerGroupID++
+	if err := s.Remove(t.Context(), allowRunner); !errors.Is(err, ErrConflict) || f.deleted != 0 {
+		t.Fatalf("deleted another group's set: %v", err)
+	}
+	remote.RunnerGroupID--
+	remote.Statistics.TotalRegisteredRunners = 1
+	if err := s.Remove(t.Context(), allowRunner); !errors.Is(err, ErrConflict) || f.deleted != 0 {
+		t.Fatalf("deleted a non-empty set: %v", err)
+	}
+	remote.Statistics.TotalRegisteredRunners = 0
+	if err := s.Remove(t.Context(), allowRunner); err != nil || f.deleted != 42 {
+		t.Fatalf("quiescent owned set was not removed: %v", err)
+	}
+}
+
+func TestRunnerScaleSetIdleCleanupRequiresIdentityAndDeregistration(t *testing.T) {
+	p := fixture(t)
+	v := online(t, p, 22)
+	p.State = Draining
+	v.Placement.ServiceID = p.ServiceID
+	f := &fakeScaleSetAPI{ref: &scaleset.RunnerReference{ID: 22, Name: v.RunnerName, RunnerScaleSetID: 999}}
+	s := ScaleSet{sdk: f, pool: p}
+	if err := s.RemoveIdle(t.Context(), v, allowRunner); !errors.Is(err, ErrConflict) || f.removed != 0 {
+		t.Fatalf("deregistered foreign runner: %v", err)
+	}
+	f.ref.RunnerScaleSetID = int(p.ScaleSetID)
+	f.removeErr = scaleset.JobStillRunningError
+	if err := s.RemoveIdle(t.Context(), v, allowRunner); !errors.Is(err, scaleset.JobStillRunningError) || v.State != Idle {
+		t.Fatalf("busy refusal did not reach caller: %v", err)
+	}
+	f.removed, f.removeErr = 0, nil
+	if err := s.RemoveIdle(t.Context(), v, func(context.Context) error { return ErrBlocked }); !errors.Is(err, ErrBlocked) || f.removed != 0 {
+		t.Fatalf("deregistered after fence refused: %v", err)
+	}
+}

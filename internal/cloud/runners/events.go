@@ -72,6 +72,7 @@ type Message struct {
 	// No adapter currently sets it; timestamps from unqualified sources are
 	// useful for lifecycle/display but never for billing.
 	VerifiedJobTimes bool
+	RunnerIDs        map[string]int64 // SDK events must also match the persisted runner identity
 }
 
 // Apply stages the entire message before replacing the caller's records.
@@ -112,6 +113,9 @@ func (p *Pool) Apply(m Message, vms []VM, now time.Time) error {
 		if v == nil || e.RunID <= 0 || e.JobID == "" {
 			return ErrInvalid
 		}
+		if m.RunnerIDs != nil && (v.RunnerID <= 0 || m.RunnerIDs[e.RunnerName] != v.RunnerID) {
+			return ErrConflict
+		}
 		if name := owners[k]; name != "" && name != v.RunnerName {
 			return ErrConflict
 		}
@@ -138,6 +142,9 @@ func (p *Pool) Apply(m Message, vms []VM, now time.Time) error {
 		if v == nil || v.Job == nil {
 			continue
 		} // no proven start: no charge or forced removal
+		if m.RunnerIDs != nil && (v.RunnerID <= 0 || m.RunnerIDs[e.RunnerName] != v.RunnerID) {
+			return ErrConflict
+		}
 		j := v.Job
 		if j.RunID != e.RunID || j.JobID != e.JobID {
 			return ErrConflict

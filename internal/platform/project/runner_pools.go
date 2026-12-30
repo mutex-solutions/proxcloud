@@ -297,7 +297,7 @@ func (h *Handler) settleRunnerPools(ctx context.Context, project string) error {
 			if err != nil {
 				return err
 			}
-			if current.State != runners.Paused || current.ScaleSetID != 0 || current.Stored != current.Acknowledged {
+			if current.State != runners.Paused || current.ScaleSetID != 0 || current.SetCreatePending || current.Stored != current.Acknowledged {
 				pending = true
 				return nil
 			}
@@ -330,7 +330,7 @@ func runnerChange(current *runners.Pool, live int, op string, old, next runners.
 		current.Drain(live)
 		return nil
 	}
-	if current.Config != old.Config || current.Size != old.Size || current.State != runners.Paused || live != 0 || current.Stored != current.Acknowledged {
+	if current.Config != old.Config || current.Size != old.Size || current.State != runners.Paused || current.SetCreatePending || live != 0 || current.Stored != current.Acknowledged {
 		return runners.ErrConflict
 	}
 	if current.Binding.InstallationID != a.Binding.InstallationID || current.Binding.GroupID != a.Binding.GroupID {

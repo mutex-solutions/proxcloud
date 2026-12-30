@@ -968,7 +968,7 @@ flowchart TB
   cmp -->|"no"| ok
 ```
 
-### GitHub runner admission (implemented, external adapters not wired)
+### GitHub runner admission and scale-set bridge (no production worker)
 
 ```mermaid
 flowchart LR
@@ -976,8 +976,11 @@ flowchart LR
   classDef planned fill:#f2f2f2,stroke:#8a8a8a,stroke-dasharray:5 5,color:#555555
   api["Project manager"]:::impl --> preview["preview: flavor and quota only"]:::impl
   api --> gate["RunnerGate: fail closed when absent"]:::impl
-  app["Dedicated organization proof and private group"]:::planned -.-> gate
+  app["Dedicated organization proof and private group"]:::impl --> gate
   gate --> pool["runnerWrite: pool, quota row and audit in one commit"]:::impl
+  pool --> listener["Listener lease: private scale set, persist, ACK"]:::impl
+  listener --> sdk["GitHub Actions scale-set SDK (pinned)"]:::impl
+  listener --> hold
   pool --> hold["ReserveRunner: placement lease, quota lock, site and pool caps"]:::impl
   hold --> slot["runner_vm: STARTING through REMOVING hold capacity"]:::impl
   slot --> reconciler["Internal ReconcileRunnerVM: gated, stopped linked clone"]:::impl
@@ -986,10 +989,11 @@ flowchart LR
   pve -.-> worker["Qualified network, boot and one-job credential"]:::planned
 ```
 
-`Store.PollOnce` takes a separate listener lease per pool. `Pool.Apply` stores the
-message ID and job events in one transaction before session deletion. A pending
-acknowledgement is retried before polling. `Job.Minutes` computes evidence only;
-it does not send a charge to the billing engine.
+`Store.WithListener` holds a separate lease per pool around the SDK session.
+`Store.persistMessage` stores the message ID and job events in one transaction
+before acknowledging the message. A pending acknowledgement is retried before
+polling again. Empty polls leave the existing statistic and cursor unchanged.
+SDK job times are not qualified for billing.
 
 ## C4.4 Billing rating path
 

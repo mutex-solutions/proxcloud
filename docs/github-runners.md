@@ -93,8 +93,15 @@ without new reservations; no such worker is enabled here. GitHub enforces the
 group; a policy change could allow a public job in that interval. Fork approval
 settings are not checked. Only run trusted workflows: jobs have guest root.
 
-Remaining release work includes qualifying an image build and linked smoke, S0–S4
-validation, pinned scale-set adapter and reconciliation, the isolated runner
+The internal listener uses the pinned GitHub Actions scale-set SDK. It stores
+events before acknowledging their message, retains the cursor on an empty
+poll, and dispatches only through the existing project quota and slot checks.
+The scale-set bridge does not adopt an unrecorded set by name. An ambiguous
+create retains the pool reservation for operator review. Drain requires GitHub
+to confirm an idle runner's deregistration before the VM can be removed.
+
+Remaining release work includes qualifying an image build and linked smoke test, S0–S4
+validation, running the listener under a qualified site controller, the isolated runner
 network and firewall checks, one-time guest handoff, guest shutdown timer,
 address cleanup, operator setup and actual invoice rating. Do not
 publish the runner image to the tenant catalog or use a project server in its
@@ -143,6 +150,7 @@ Keep `timeout-minutes` within `longestMinutes`. The ledger allows 30 minutes
 after that limit and has a separate lifetime from slot reservation of four
 hours idle + one hour contingency + the job limit + 30 minutes. An early site
 cutoff means LOST. Missing GitHub start or finish times and LOST jobs yield
-zero proven minutes. Disk deltas represent logical VM bytes, not physical
+zero proven minutes. The listener's parsed timestamps are for lifecycle only;
+S1(l) must prove their billing provenance. Disk deltas represent logical VM bytes, not physical
 wear; missing counters are unknown. For live execution today, use separately
 managed runners, for example Actions Runner Controller in your own cluster.

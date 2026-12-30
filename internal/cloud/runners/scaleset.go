@@ -1,0 +1,250 @@
+package runners
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/actions/scaleset"
+	"github.com/google/uuid"
+	"github.com/mutex-solutions/proxcloud/internal/githubapp"
+)
+
+// ErrNoMessage is an empty long poll, not statistics reporting zero demand.
+var ErrNoMessage = errors.New("no runner scale-set message")
+
+// ScaleSet owns operations for one verified project binding only. The caller
+// must serialize mutations under the pool's listener lease and recheck grants.
+type ScaleSet struct {
+	sdk  scaleSetAPI
+	pool Pool
+}
+
+type scaleSetAPI interface {
+	GetRunnerScaleSetByID(context.Context, int) (*scaleset.RunnerScaleSet, error)
+	ListRunnerScaleSets(context.Context, int) ([]scaleset.RunnerScaleSet, error)
+	CreateRunnerScaleSet(context.Context, *scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error)
+	DeleteRunnerScaleSet(context.Context, int) error
+	GetRunner(context.Context, int) (*scaleset.RunnerReference, error)
+	RemoveRunner(context.Context, int64) error
+}
+
+func NewScaleSet(sdk *scaleset.Client, pool Pool) (ScaleSet, error) {
+	if sdk == nil || pool.ID == "" || pool.Validate() != nil || !pool.Binding.valid(pool.ProjectID, pool.Config, time.Now().UTC()) || !validSDKID(pool.Binding.GroupID) {
+		return ScaleSet{}, ErrBlocked
+	}
+	return ScaleSet{sdk: sdk, pool: pool}, nil
+}
+
+func validSDKID(id int64) bool { return id > 0 && int64(int(id)) == id }
+
+func (s ScaleSet) matches(set *scaleset.RunnerScaleSet, id int64) bool {
+	return set != nil && set.ID > 0 && (id == 0 || int64(set.ID) == id) && set.Name == s.pool.Name && int64(set.RunnerGroupID) == s.pool.Binding.GroupID &&
+		len(set.Labels) == 1 && set.Labels[0].Name == s.pool.Name && set.RunnerSetting.DisableUpdate
+}
+
+func (s ScaleSet) Read(ctx context.Context) (*scaleset.RunnerScaleSet, error) {
+	if s.sdk == nil || !validSDKID(s.pool.ScaleSetID) {
+		return nil, ErrBlocked
+	}
+	set, err := s.sdk.GetRunnerScaleSetByID(ctx, int(s.pool.ScaleSetID))
+	if err != nil {
+		return nil, githubapp.RunnerSDKError(err)
+	}
+	if !s.matches(set, s.pool.ScaleSetID) {
+		return nil, ErrConflict
+	}
+	return set, nil
+}
+
+// Create does not adopt an unrecorded set even if the label and group match.
+// A lost create response intentionally leaves a collision for operator review.
+func (s ScaleSet) Create(ctx context.Context, fence func(context.Context) error) (int64, error) {
+	if s.sdk == nil || fence == nil || s.pool.State != Paused || s.pool.SetCreatePending || s.pool.ScaleSetID != 0 || s.pool.Stored != s.pool.Acknowledged {
+		return 0, ErrBlocked
+	}
+	sets, err := s.sdk.ListRunnerScaleSets(ctx, int(s.pool.Binding.GroupID))
+	if err != nil {
+		return 0, githubapp.RunnerSDKError(err)
+	}
+	for _, set := range sets {
+		if strings.EqualFold(set.Name, s.pool.Name) {
+			return 0, ErrConflict
+		}
+	}
+	if err := fence(ctx); err != nil {
+		return 0, err
+	}
+	set, err := s.sdk.CreateRunnerScaleSet(ctx, &scaleset.RunnerScaleSet{
+		Name: s.pool.Name, RunnerGroupID: int(s.pool.Binding.GroupID),
+		Labels: []scaleset.Label{{Name: s.pool.Name, Type: "System"}}, RunnerSetting: scaleset.RunnerSetting{DisableUpdate: true},
+	})
+	if err != nil {
+		return 0, githubapp.RunnerSDKError(err)
+	}
+	if !s.matches(set, 0) {
+		return 0, ErrConflict
+	}
+	return int64(set.ID), nil
+}
+
+// Remove deletes only the exact ledger-owned set and requires an empty
+// provider-side registration/assignment view as well as a quiescent ledger.
+// Treat a bare 404 as uncertainty about scope/visibility, not proof of deletion.
+func (s ScaleSet) Remove(ctx context.Context, fence func(context.Context) error) error {
+	if fence == nil || s.pool.State != Paused || s.pool.Stored != s.pool.Acknowledged {
+		return ErrBlocked
+	}
+	set, err := s.Read(ctx)
+	if err != nil {
+		return err
+	}
+	n := set.Statistics
+	if n == nil || n.TotalAvailableJobs != 0 || n.TotalAcquiredJobs != 0 || n.TotalRegisteredRunners != 0 || n.TotalAssignedJobs != 0 || n.TotalRunningJobs != 0 || n.TotalBusyRunners != 0 || n.TotalIdleRunners != 0 {
+		return ErrConflict
+	}
+	if err := fence(ctx); err != nil {
+		return err
+	}
+	return githubapp.RunnerSDKError(s.sdk.DeleteRunnerScaleSet(ctx, set.ID))
+}
+
+// RemoveIdle is called from an IDLE ledger snapshot only. A stale snapshot
+// cannot stop an actual job: GitHub's successful deregistration is required
+// before the caller checkpoints removal. An API refusal leaves the VM alone.
+func (s ScaleSet) RemoveIdle(ctx context.Context, v VM, fence func(context.Context) error) error {
+	if s.sdk == nil || fence == nil || s.pool.State != Draining || !validSDKID(s.pool.ScaleSetID) || v.State != Idle || v.PoolID != s.pool.ID || v.Placement.ServiceID != s.pool.ServiceID || v.RunnerName == "" || !validSDKID(v.RunnerID) {
+		return ErrConflict
+	}
+	ref, err := s.sdk.GetRunner(ctx, int(v.RunnerID))
+	if err != nil {
+		return githubapp.RunnerSDKError(err)
+	}
+	if ref == nil || int64(ref.ID) != v.RunnerID || ref.Name != v.RunnerName || int64(ref.RunnerScaleSetID) != s.pool.ScaleSetID {
+		return ErrConflict
+	}
+	if err := fence(ctx); err != nil {
+		return err
+	}
+	return githubapp.RunnerSDKError(s.sdk.RemoveRunner(ctx, v.RunnerID))
+}
+
+type sdkSession interface {
+	GetMessage(context.Context, int, int) (*scaleset.RunnerScaleSetMessage, error)
+	DeleteMessage(context.Context, int) error
+	AcquireJobs(context.Context, []int64) ([]int64, error)
+}
+
+type ScaleSession struct {
+	sdk   sdkSession
+	set   int64
+	fence func(context.Context) error
+}
+
+func OpenScaleSession(ctx context.Context, sdk *scaleset.Client, set int64, owner string, fence func(context.Context) error) (*ScaleSession, func(context.Context) error, error) {
+	if sdk == nil || fence == nil || !validSDKID(set) || owner == "" {
+		return nil, nil, ErrBlocked
+	}
+	s, err := sdk.MessageSessionClient(ctx, int(set), owner)
+	if err != nil {
+		return nil, nil, githubapp.RunnerSDKError(err)
+	}
+	closeSession := func(ctx context.Context) error { return githubapp.RunnerSDKError(s.Close(ctx)) }
+	session := s.Session()
+	if session.SessionID == uuid.Nil || session.RunnerScaleSet == nil || int64(session.RunnerScaleSet.ID) != set || session.MessageQueueAccessToken == "" || session.MessageQueueURL == "" {
+		return nil, closeSession, ErrConflict
+	}
+	return &ScaleSession{sdk: s, set: set, fence: fence}, closeSession, nil
+}
+
+func (s *ScaleSession) Poll(ctx context.Context, set, cursor int64, capacity int) (Message, error) {
+	if set != s.set || !validSDKID(set) || cursor < 0 || int64(int(cursor)) != cursor || capacity < 0 || capacity > 1000 {
+		return Message{}, ErrConflict
+	}
+	if err := s.fence(ctx); err != nil {
+		return Message{}, err
+	}
+	m, err := s.sdk.GetMessage(ctx, int(cursor), capacity)
+	if err != nil {
+		return Message{}, githubapp.RunnerSDKError(err)
+	}
+	if m == nil {
+		return Message{}, ErrNoMessage
+	}
+	out, err := scaleMessage(set, cursor, m)
+	if err != nil {
+		return Message{}, err
+	}
+	if capacity > 0 && len(m.JobAvailableMessages) > 0 {
+		ids := make([]int64, 0, len(m.JobAvailableMessages))
+		seen := make(map[int64]bool, len(m.JobAvailableMessages))
+		for _, event := range m.JobAvailableMessages {
+			if event == nil || event.RunnerRequestID <= 0 {
+				return Message{}, ErrInvalid
+			}
+			if !seen[event.RunnerRequestID] {
+				seen[event.RunnerRequestID] = true
+				ids = append(ids, event.RunnerRequestID)
+			}
+		}
+		// Ignore event URLs: the SDK calls the current session's typed route.
+		if err := s.fence(ctx); err != nil {
+			return Message{}, err
+		}
+		if _, err := s.sdk.AcquireJobs(ctx, ids); err != nil {
+			return Message{}, githubapp.RunnerSDKError(err)
+		}
+	}
+	return out, nil
+}
+
+func (s *ScaleSession) Delete(ctx context.Context, set, id int64) error {
+	if set != s.set || !validSDKID(id) {
+		return ErrConflict
+	}
+	if err := s.fence(ctx); err != nil {
+		return err
+	}
+	err := s.sdk.DeleteMessage(ctx, int(id))
+	if errors.Is(err, scaleset.NotFoundError) {
+		return nil // this authenticated queue no longer has the exact stored ID
+	}
+	return githubapp.RunnerSDKError(err)
+}
+
+func scaleMessage(set, cursor int64, m *scaleset.RunnerScaleSetMessage) (Message, error) {
+	stats := m.Statistics
+	if int64(m.MessageID) <= cursor || stats == nil || stats.TotalAssignedJobs < 0 || stats.TotalRunningJobs < 0 || stats.TotalRunningJobs > stats.TotalAssignedJobs {
+		return Message{}, ErrInvalid
+	}
+	out := Message{ScaleSetID: set, ID: int64(m.MessageID), Assigned: stats.TotalAssignedJobs, Running: stats.TotalRunningJobs, RunnerIDs: map[string]int64{}}
+	identity := func(name string, id int, run int64, job string) bool {
+		if name == "" || len(name) > 128 || id <= 0 || run <= 0 || job == "" || len(job) > 256 || out.RunnerIDs[name] != 0 && out.RunnerIDs[name] != int64(id) {
+			return false
+		}
+		out.RunnerIDs[name] = int64(id)
+		return true
+	}
+	for _, e := range m.JobStartedMessages {
+		if e == nil || !identity(e.RunnerName, e.RunnerID, e.WorkflowRunID, e.JobID) {
+			return Message{}, ErrInvalid
+		}
+		out.Started = append(out.Started, Event{RunnerName: e.RunnerName, RunID: e.WorkflowRunID, JobID: e.JobID, At: e.RunnerAssignTime})
+	}
+	for _, e := range m.JobCompletedMessages {
+		if e == nil {
+			return Message{}, ErrInvalid
+		}
+		if e.RunnerName == "" && e.RunnerID == 0 {
+			continue // assignment canceled/requeued without a runner; statistics only
+		}
+		if !identity(e.RunnerName, e.RunnerID, e.WorkflowRunID, e.JobID) {
+			return Message{}, ErrInvalid
+		}
+		out.Completed = append(out.Completed, Event{RunnerName: e.RunnerName, RunID: e.WorkflowRunID, JobID: e.JobID, At: e.FinishTime})
+	}
+	// S1(l) has not proved that RunnerAssignTime represents actual job start.
+	// These times are for lifecycle only; no billing-verification marker is set.
+	return out, nil
+}

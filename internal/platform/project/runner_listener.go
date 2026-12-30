@@ -1,0 +1,249 @@
+package project
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/actions/scaleset"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
+	"github.com/mutex-solutions/proxcloud/internal/githubapp"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+)
+
+// ReconcileRunnerListener is one bounded pass by a future controller. It is
+// not invoked by startup or a request. A lease encloses open, poll, close and
+// deregistration, and the existing VM reconciler remains the only VM writer.
+func (h *Handler) ReconcileRunnerListener(ctx context.Context, project, pool string) error {
+	if h.cloud == nil {
+		return runners.ErrBlocked
+	}
+	ctx, cancel := context.WithTimeout(ctx, 110*time.Second)
+	defer cancel()
+	s := runners.NewStore(h.cloud.DB())
+	return s.WithListener(ctx, project, pool, func(work context.Context, p runners.Pool) error {
+		// Always progress already-authorized provider cleanup, even if the
+		// GitHub proof has since expired or the App has been uninstalled.
+		if err := h.reconcileListenerVMs(work, s, p, false); err != nil {
+			return err
+		}
+		p, err := s.Get(work, project, pool)
+		if err != nil {
+			return err
+		}
+		if p.State == runners.Paused && p.Stored == p.Acknowledged {
+			return nil
+		}
+		if p.ScaleSetID <= 0 || (p.State != runners.Active && p.State != runners.Draining && !(p.State == runners.Paused && p.Stored > p.Acknowledged)) {
+			return runners.ErrBlocked
+		}
+		sdk, a, err := h.runnerScaleSetSDK(work, p)
+		if err != nil {
+			return err
+		}
+		set, err := runners.NewScaleSet(sdk, p)
+		if err != nil {
+			return err
+		}
+		if _, err := set.Read(work); err != nil {
+			return err
+		}
+		fence := func(ctx context.Context) error { return h.fenceRunnerSet(ctx, p, a.Binding, s, false, nil) }
+		if err := fence(work); err != nil {
+			return err
+		}
+		session, closeSession, err := runners.OpenScaleSession(work, sdk, p.ScaleSetID, "proxcloud-"+p.ID, fence)
+		if closeSession != nil {
+			defer func() {
+				closeCtx, done := context.WithTimeout(context.WithoutCancel(work), 5*time.Second)
+				defer done()
+				_ = closeSession(closeCtx)
+			}()
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.PollLocked(work, p, session); err != nil {
+			return err
+		}
+		p, err = s.Get(work, project, pool)
+		if err != nil {
+			return err
+		}
+		if err := h.reconcileListenerVMs(work, s, p, p.State == runners.Active); err != nil {
+			return err
+		}
+		return h.dispatchRunnerSlot(work, s, p, a, set)
+	})
+}
+
+func (h *Handler) reconcileListenerVMs(ctx context.Context, s *runners.Store, p runners.Pool, prepare bool) error {
+	// Provider reconciliation takes its own VM lock; do not route those SQL
+	// operations through this pool's listener advisory-lock connection.
+	vms, err := s.VMs(ctx, p.ProjectID, p.ID, false)
+	if err != nil {
+		return err
+	}
+	for _, v := range vms {
+		if v.State != runners.Removing && !(v.State == runners.Starting && (prepare || p.State == runners.Draining)) {
+			continue
+		}
+		err := h.ReconcileRunnerVM(pgdoc.WithoutAdvisoryLockSession(ctx), p.ProjectID, p.ID, v.ID)
+		if err != nil && !errors.Is(err, runners.ErrVMPending) {
+			return err
+		}
+	}
+	return nil
+}
+
+func (h *Handler) dispatchRunnerSlot(ctx context.Context, s *runners.Store, p runners.Pool, a runners.Admission, set runners.ScaleSet) error {
+	vms, err := s.VMs(ctx, p.ProjectID, p.ID, false)
+	if err != nil {
+		return err
+	}
+	switch p.State {
+	case runners.Active:
+		if runners.Live(vms) >= p.Want(a.Effective) {
+			return nil
+		}
+		// One reservation per pass; admission and pool-site caps are re-read
+		// by ReserveRunner, not inferred from GitHub's assigned-job statistic.
+		_, err := h.ReserveRunner(pgdoc.WithoutAdvisoryLockSession(ctx), p.ProjectID, p.ID)
+		return err
+	case runners.Draining:
+		for _, v := range vms {
+			if v.State != runners.Idle {
+				continue
+			}
+			if err := set.RemoveIdle(ctx, v, func(ctx context.Context) error { return h.fenceRunnerSet(ctx, p, a.Binding, s, false, &v) }); err != nil {
+				return err
+			}
+			return s.Checkpoint(ctx, p.ProjectID, p.ID, v.ID, runners.Checkpoint{Step: "deregistered", RunnerID: v.RunnerID})
+		}
+	}
+	return nil
+}
+
+// ReconcileRunnerScaleSet creates a set for a quiescent paused pool, or removes
+// the exact stored set after drain. No set activation or cursor reuse occurs.
+// Unproven creates/deletes are left for operator review; nothing is adopted by name.
+func (h *Handler) ReconcileRunnerScaleSet(ctx context.Context, project, pool string, remove bool) error {
+	if h.cloud == nil || h.runnerGate == nil || h.runnerLinks == nil {
+		return runners.ErrBlocked
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	s := runners.NewStore(h.cloud.DB())
+	return s.WithListener(ctx, project, pool, func(work context.Context, p runners.Pool) error {
+		if err := s.VerifySetQuiescent(work, p); err != nil {
+			return err
+		}
+		if p.SetCreatePending {
+			return runners.ErrConflict
+		}
+		if remove && p.ScaleSetID == 0 {
+			return nil
+		}
+		sdk, a, err := h.runnerScaleSetSDK(work, p)
+		if err != nil {
+			return err
+		}
+		set, err := runners.NewScaleSet(sdk, p)
+		if err != nil {
+			return err
+		}
+		fence := func(ctx context.Context) error { return h.fenceRunnerSet(ctx, p, a.Binding, s, true, nil) }
+		if remove {
+			if err := set.Remove(work, fence); err != nil {
+				return err
+			}
+			return s.ConfirmSetRemoved(work, project, pool, p.ScaleSetID)
+		}
+		if p.ScaleSetID != 0 {
+			_, err := set.Read(work)
+			return err
+		}
+		id, err := set.Create(work, func(ctx context.Context) error {
+			if err := fence(ctx); err != nil {
+				return err
+			}
+			return s.BeginSetCreate(ctx, p)
+		})
+		if err != nil {
+			return err
+		}
+		return s.RecordSetCreated(work, p, id)
+	})
+}
+
+func (h *Handler) runnerScaleSetSDK(ctx context.Context, p runners.Pool) (*scaleset.Client, runners.Admission, error) {
+	a, err := h.resolveRunner(ctx, p.ProjectID, p.ID, p.Config)
+	if err != nil || !a.VMQualified || a.Binding.GroupID != p.Binding.GroupID || a.Binding.InstallationID != p.Binding.InstallationID || a.Binding.GrantRevision != p.Binding.GrantRevision || a.ScaleSetID != p.ScaleSetID {
+		return nil, a, runners.ErrBlocked
+	}
+	var app *githubapp.Client
+	var proof githubapp.RunnerOrganization
+	db := h.cloud.DB()
+	err = db.WithTx(ctx, func(tc context.Context) error {
+		var proj Project
+		if ok, err := db.C("project").GetForUpdate(tc, p.ProjectID, &proj); err != nil || !ok {
+			return runners.ErrBlocked
+		}
+		var grant runnerGrant
+		var err error
+		app, grant, proof, err = h.runnerAuthorization(tc, &proj)
+		if err != nil || grant.Revision != a.Binding.GrantRevision || proof.InstallationID != a.Binding.InstallationID {
+			return runners.ErrBlocked
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, a, err
+	}
+	sdk, err := app.RunnerScaleSetSDK(ctx, proof, p.Group, p.Binding.GroupID)
+	return sdk, a, err
+}
+
+func (h *Handler) fenceRunnerSet(ctx context.Context, expected runners.Pool, binding runners.Binding, s *runners.Store, quiescent bool, idle *runners.VM) error {
+	if time.Since(binding.CheckedAt) < 0 || time.Since(binding.CheckedAt) >= 5*time.Minute {
+		return runners.ErrBlocked
+	}
+	db := h.cloud.DB()
+	return db.WithTx(ctx, func(tc context.Context) error {
+		if err := db.LockXact(tc, pveQuotaLock(expected.ServiceID, expected.ProjectID)); err != nil {
+			return err
+		}
+		var proj Project
+		if ok, err := db.C("project").GetForUpdate(tc, expected.ProjectID, &proj); err != nil || !ok || !proj.HasService(expected.ServiceID) {
+			return runners.ErrBlocked
+		}
+		if err := h.checkRunnerRevision(tc, &proj, binding); err != nil {
+			return err
+		}
+		if err := h.sandboxBillingGate(tc, &proj); err != nil {
+			return err
+		}
+		var es externalservice.ExternalService
+		if ok, err := db.C("externalService").GetForUpdate(tc, expected.ServiceID, &es); err != nil || !ok || !es.IsProxmox() || es.IsDisabled() {
+			return runners.ErrBlocked
+		}
+		if err := h.runnerReservation(tc, expected); err != nil {
+			return err
+		}
+		if quiescent {
+			return s.VerifySetQuiescent(tc, expected)
+		}
+		if idle != nil {
+			return s.VerifyIdleRemoval(tc, expected, *idle)
+		}
+		current, err := s.Get(tc, expected.ProjectID, expected.ID)
+		if err != nil {
+			return err
+		}
+		if current.ScaleSetID != expected.ScaleSetID || current.Binding != expected.Binding || current.Config != expected.Config || current.State != expected.State {
+			return runners.ErrConflict
+		}
+		return nil
+	})
+}
