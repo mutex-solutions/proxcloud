@@ -108,7 +108,7 @@ parts are replaced when the sandbox templates and the controlled base prototype 
 built, until a release of pip or npm brings a fixed one: in each pip 26.3 that a
 Dockerfile there installs, the part of setuptools 70.3.0 (CVE-2025-47273) with the
 one of setuptools 81.0.0 (`deploy/templates/common/pip-vendored-setuptools.py`), and
-in npm, `tar` 7.5.22 with `tar` 8.1.3 (`deploy/templates/common/npm-tar8/`,
+in npm, `tar` 7.5.22 with `tar` 8.1.5 (`deploy/templates/common/npm-tar8/`,
 [#611](https://github.com/mutex-solutions/proxcloud/issues/611)). Other copies of pip
 stay as their publishers made them, with the part of setuptools 70.3.0 or older, and
 the scan does not list it: the pip 25.0.1 of the `python` template, the pip of Ubuntu
