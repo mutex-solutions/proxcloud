@@ -45,6 +45,36 @@ type HolderOperationRepo struct {
 func NewHolderOperationRepo(db *pgdoc.DB) *HolderOperationRepo {
 	return &HolderOperationRepo{db: db, leases: lock.NewLeases(db.Pool)}
 }
+
+// GuardedVolumeWrite joins the row write to a short transaction holding this
+// session's lease row. Check again after potentially blocking resource writes.
+// No provider I/O in fn. This is NOT atomic with earlier task settlement.
+func (s *Service) GuardedVolumeWrite(ctx context.Context, project string, fn func(context.Context) error) error {
+	if s.HolderOperations == nil {
+		return fn(ctx) // existing non-journaled adapter
+	}
+	h := holderFrom(ctx)
+	r, ok := s.HolderOperations.(*HolderOperationRepo)
+	if !ok || h == nil || h.store != r || h.scope != s.holderScope(project) || h.work.Err() != nil {
+		return lock.ErrLeaseLost
+	}
+	q, cancel := context.WithTimeout(ctx, h.budgets.DB)
+	defer cancel()
+	return r.db.WithTx(q, func(tc context.Context) error {
+		tx, err := r.db.Tx(tc)
+		if err != nil {
+			return err
+		}
+		if err := r.leases.CheckTx(tc, tx, h.lease); err != nil {
+			return err
+		}
+		if err := fn(tc); err != nil {
+			return err
+		}
+		return r.leases.CheckTx(tc, tx, h.lease)
+	})
+}
+
 func (r *HolderOperationRepo) Ensure(ctx context.Context) error {
 	if err := r.leases.Ensure(ctx); err != nil {
 		return err

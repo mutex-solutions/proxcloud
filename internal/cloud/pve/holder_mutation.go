@@ -56,9 +56,18 @@ func checkKeptDiskSlot(cfg VMConfig, slot, expected string, detached bool) error
 }
 
 func (s *Service) holderKeepProof(ctx context.Context, project, kind string, vm *ClusterResource, slot, expected string, detached bool) (holderProof, error) {
-	return s.holderProofForChecked(ctx, project, kind, vm, func(cfg VMConfig) error {
+	roles, guarded := ctx.Value(guardedRolesKey{}).(guardedRoles)
+	if boot, exists := roles[expected]; guarded && (!exists || boot || boundTo(ctx, vm.VMID) == nil) {
+		return holderProof{}, errGuardedRolesChanged
+	}
+	p, err := s.holderProofForChecked(ctx, project, kind, vm, func(cfg VMConfig) error {
 		return checkKeptDiskSlot(cfg, slot, expected, detached)
 	})
+	if guarded && err != nil {
+		// A clean read after a mismatch must not release this request's mark.
+		return p, errGuardedRolesChanged
+	}
+	return p, err
 }
 
 func (s *Service) holderKeepDetach(ctx context.Context, project string, vm *ClusterResource, slot, expected string) error {
@@ -72,19 +81,26 @@ func (s *Service) holderKeepDetach(ctx context.Context, project string, vm *Clus
 	})
 }
 
-func (s *Service) holderKeepMove(ctx context.Context, project string, vm, target *ClusterResource, slot, free, expected string) error {
-	// Prove the target before the final source reads, not between the last
-	// source read and dispatch. The journal then names the verified disk.
+func (s *Service) holderKeepMove(ctx context.Context, project string, vm, target *ClusterResource, slot, free string, observed *KeptVolume) error {
+	// Prove the target before the final source reads. Pin the observed target
+	// for this request; never derive the expected source ID by slot.
 	t, err := s.holderProofFor(ctx, project, "move", target)
 	if err != nil {
 		return err
 	}
-	p, err := s.holderKeepProof(ctx, project, "move", vm, slot, expected, true)
+	_, guarded := ctx.Value(guardedRolesKey{}).(guardedRoles)
+	if guarded && (free == "" || t.Source.Disks[free] != "") {
+		return errGuardedRolesChanged
+	}
+	p, err := s.holderKeepProof(ctx, project, "move", vm, slot, observed.VolID, true)
 	if err != nil {
 		return err
 	}
-	p.Slot, p.TargetSlot, p.Disk = slot, free, expected
+	p.Slot, p.TargetSlot, p.Disk = slot, free, observed.VolID
 	p.Target = &t.Source
+	if guarded {
+		p.observed = observed
+	}
 	return s.holderTask(ctx, p, s.HolderBudgets.defaults().Config, func(q context.Context) (UPID, error) {
 		return s.C.MoveDisk(q, vm.Node, vm.VMID, MoveDiskOpts{Disk: slot, TargetVMID: target.VMID, TargetDisk: free})
 	})

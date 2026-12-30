@@ -617,11 +617,14 @@ func (s *Service) attachNewServer(ctx context.Context, req CreateServerReq, node
 
 // vmBinding is what BindVM puts in a ctx.
 type vmBinding struct {
-	vmid  int
-	check func(ctx context.Context, tags string) error
-	uuid  string // the VM's, once it was read
-	seen  bool   // a positive identity check, even if its config had no UUID
-	gone  bool   // a look found no VM
+	vmid                int
+	check               func(ctx context.Context, tags string) error
+	uuid                string // the VM's, once it was read
+	seen                bool   // a positive identity check, even if its config had no UUID
+	gone                bool   // a look found no VM
+	requireUUID         bool   // guarded retirement proved the VM's current UUID
+	backupDeleteChecked bool   // guarded retirement proved absence under the backup-creation lock
+	backupDeleteProject string // the pool covered by that inventory
 }
 
 type vmBindingKey struct{}
@@ -653,11 +656,18 @@ func sameVM(ctx context.Context, vm *ClusterResource, cfg VMConfig) error {
 	if b == nil {
 		return nil
 	}
+	// ResolveVM and holder mutation proofs both read the bound source here.
+	// A role mismatch is sticky even if a later failure read looks clean.
+	if roles, ok := ctx.Value(guardedRolesKey{}).(guardedRoles); ok {
+		if err := roles.check(cfg); err != nil || vmConfigUUID(cfg) != b.uuid {
+			return errGuardedRolesChanged
+		}
+	}
 	if len(cfg) == 0 {
 		return fmt.Errorf("pve: vm %d answered no config", vm.VMID)
 	}
 	uuid := vmConfigUUID(cfg)
-	if b.gone || b.uuid != "" && uuid != "" && uuid != b.uuid {
+	if b.gone || uuid != b.uuid && (b.requireUUID || b.uuid != "" && uuid != "") {
 		return conflictf("The VM of this server was replaced by another one, which was not changed. Reload the page and try again")
 	}
 	b.uuid = cmp.Or(b.uuid, uuid)
@@ -714,8 +724,12 @@ func (s *Service) ResolveVM(ctx context.Context, projectID, externalID string) (
 			if IsBuildName(r.Name) {
 				return nil, fmt.Errorf("%w (vm %d)", ErrBuilding, vmid)
 			}
-			if boundTo(ctx, vmid) != nil {
-				cfg, err := s.C.GetVMConfig(ctx, r.Node, vmid)
+			if b := boundTo(ctx, vmid); b != nil {
+				read := s.C.GetVMConfig
+				if b.requireUUID {
+					read = s.C.GetVMConfigCurrent
+				}
+				cfg, err := read(ctx, r.Node, vmid)
 				if err == nil {
 					err = sameVM(ctx, r, cfg)
 				}
@@ -727,6 +741,9 @@ func (s *Service) ResolveVM(ctx context.Context, projectID, externalID string) (
 		}
 	}
 	if b := boundTo(ctx, vmid); b != nil {
+		if b.requireUUID {
+			return nil, conflictf("The server's VM is no longer visible; its deletion could not be verified")
+		}
 		b.gone = true
 	}
 	return nil, nil // vanished — caller archives the row
@@ -845,6 +862,18 @@ func (s *Service) deleteServer(ctx context.Context, projectID, externalID string
 			_ = s.C.WaitTask(ctx, up)
 		}
 	}
+	var proof holderProof
+	b := boundTo(ctx, vm.VMID)
+	guarded := b != nil && b.requireUUID
+	if guarded {
+		// Resolve again immediately before dispatch, not just before the
+		// stop/protection waits. An incomplete census is not a destroy.
+		vm, err = s.ResolveVM(ctx, projectID, externalID)
+		if err != nil {
+			return err
+		}
+		proof = holderProof{Kind: "delete", Pool: s.PoolFor(projectID), Source: holderVMIdentity{Node: vm.Node, VMID: vm.VMID, UUID: "uuid=" + b.uuid}}
+	}
 	if check != nil {
 		cfg, err := s.holderCurrentConfig(ctx, vm.Node, vm.VMID)
 		if err != nil {
@@ -859,7 +888,29 @@ func (s *Service) deleteServer(ctx context.Context, projectID, externalID string
 	}
 	up, err := s.C.DeleteVM(ctx, vm.Node, vm.VMID)
 	if err != nil {
+		if guarded && !holderRefused(err) {
+			return fmt.Errorf("%w: %w", ErrGuardedDestroyUncertain, err)
+		}
 		return err
+	}
+	if guarded {
+		parts := strings.Split(string(up), ":")
+		if !validHolderUPID(up, proof.Source) || parts[5] != "qmdestroy" || parts[6] != strconv.Itoa(vm.VMID) {
+			return fmt.Errorf("%w: destroy returned no valid task for this VM", ErrGuardedDestroyUncertain)
+		}
+		if observed := s.C.WaitTaskBounded(ctx, up, opTimeout); observed.Outcome != TaskSucceeded {
+			return fmt.Errorf("%w: destroy task was not verified: %w", ErrGuardedDestroyUncertain, observed.Err)
+		}
+		// Use the same positive pool read as the journaled path; a successful
+		// task plus an authorized pool read must confirm removal of this VM.
+		gone, err := s.holderDeleteEffect(ctx, &HolderOperation{Proof: proof, UPID: up})
+		if err != nil {
+			return fmt.Errorf("%w: cannot verify server removal: %w", ErrGuardedDestroyUncertain, err)
+		}
+		if !gone {
+			return fmt.Errorf("%w: cannot verify server removal in its pool", ErrGuardedDestroyUncertain)
+		}
+		return nil
 	}
 	return s.C.WaitTask(ctx, up)
 }

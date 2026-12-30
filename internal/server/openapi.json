@@ -3968,6 +3968,7 @@
   },
   "/api/v1/project/{id}/cloud/{resourceId}": {
    "delete": {
+    "description": "Delete a resource by its project row ID. Ordinary Proxmox server deletion removes backups. Before using ifNoBackups, verify support on all API replicas: older servers can ignore the parameter and the API level alone does not indicate support.",
     "operationId": "deleteProjectByIdCloudByResourceId",
     "parameters": [
      {
@@ -3985,15 +3986,37 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "in": "query",
+      "name": "type",
+      "description": "Only delete a row of this resource type, for example SERVER.",
+      "schema": {"type": "string"}
+     },
+     {
+      "in": "query",
+      "name": "ifNoBackups",
+      "description": "Specify once as true or false. True requires a confirmed Proxmox server and verified absence of its backups on the configured store. Never purges archives. A backup conflict returns 409 with errors.details.reason=server_has_backups; unknown inventory returns 503.",
+      "schema": {"type": "boolean", "default": false}
+     },
+     {
+      "in": "query",
+      "name": "deleteVolumes",
+      "description": "Destroy the Proxmox server's data volumes instead of keeping them. Does not override ifNoBackups.",
+      "schema": {"type": "boolean", "default": false}
      }
     ],
     "responses": {
      "200": {
       "$ref": "#/components/responses/Success"
      },
+     "202": {"description": "Deletion accepted."},
+     "400": {"$ref": "#/components/responses/Error"},
      "401": {
       "$ref": "#/components/responses/Unauthorized"
      },
+     "409": {"$ref": "#/components/responses/Error"},
+     "503": {"$ref": "#/components/responses/Error"},
      "default": {
       "$ref": "#/components/responses/Error"
      }

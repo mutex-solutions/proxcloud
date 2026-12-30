@@ -51,6 +51,7 @@ type holderProof struct {
 	Slot       string            `json:"slot,omitempty"`
 	TargetSlot string            `json:"targetSlot,omitempty"`
 	Disk       string            `json:"disk,omitempty"`
+	observed   *KeptVolume       // request-local output only; never part of durable evidence
 }
 
 type holderSessionKey struct{}
@@ -296,6 +297,8 @@ func (s *Service) holderProofForChecked(ctx context.Context, project, kind strin
 	cfg, err := s.holderCurrentConfig(ctx, vm.Node, vm.VMID)
 	if err == nil {
 		err = sameVM(ctx, vm, cfg)
+	} else if _, guarded := ctx.Value(guardedRolesKey{}).(guardedRoles); guarded && boundTo(ctx, vm.VMID) != nil {
+		err = errors.Join(errGuardedRolesChanged, err)
 	}
 	if err != nil {
 		return p, err
@@ -307,14 +310,22 @@ func (s *Service) holderProofForChecked(ctx context.Context, project, kind strin
 	}
 	p.Source.UUID = cfg.Str("smbios1")
 	p.Source.Disks = diskIdentity(cfg)
-	latest, err := s.holderIdentity(ctx, p.Pool, p.Source)
+	current, err := s.holderIdentity(ctx, p.Pool, p.Source)
 	if err == nil && check != nil {
-		if err = sameVM(ctx, vm, latest); err == nil {
-			err = check(latest)
+		if err = sameVM(ctx, vm, current); err == nil {
+			err = check(current)
 		}
-		if err == nil {
-			p.Source.Disks = diskIdentity(latest)
+	}
+	if roles, guarded := ctx.Value(guardedRolesKey{}).(guardedRoles); guarded && boundTo(ctx, vm.VMID) != nil {
+		// The ownership proof reads the source again. Do not dispatch on a
+		// stale slot or an unproved second read, even when disk counts match.
+		if err != nil || roles.check(current) != nil || !maps.Equal(p.Source.Disks, diskIdentity(current)) {
+			return p, errors.Join(errGuardedRolesChanged, err)
 		}
+	}
+	if err == nil && check != nil {
+		// Journal the final observation only after comparing both guarded maps.
+		p.Source.Disks = diskIdentity(current)
 	}
 	return p, err
 }
@@ -526,7 +537,28 @@ func (s *Service) holderEffect(ctx context.Context, p holderProof, failed bool) 
 		storage, _, _ := strings.Cut(p.Disk, ":")
 		// PVE reassign renames the disk. The task is stopped, the exact old disk
 		// left the source and a NEW same-storage disk occupies the reserved slot.
-		return p.Target.Disks[p.TargetSlot] == "" && strings.HasPrefix(v, storage+":") && strings.Contains(v, "vm-"+strconv.Itoa(p.Target.VMID)+"-"), nil
+		ok := p.Target.Disks[p.TargetSlot] == "" && strings.HasPrefix(v, storage+":") && strings.Contains(v, "vm-"+strconv.Itoa(p.Target.VMID)+"-")
+		if ok && !failed && p.observed != nil {
+			// A single source removal and a single target addition; never
+			// use a later occupant of the same slot as the observed result.
+			before := maps.Clone(p.Source.Disks)
+			delete(before, p.Slot)
+			after := diskIdentity(target)
+			if diskVol(after[p.TargetSlot]) != v || vmConfigUUID(target) == "" {
+				return false, nil
+			}
+			delete(after, p.TargetSlot)
+			if !maps.Equal(before, diskIdentity(cfg)) || !maps.Equal(after, p.Target.Disks) {
+				return false, nil
+			}
+			for _, raw := range after {
+				if diskVol(raw) == v {
+					return false, nil
+				}
+			}
+			p.observed.TargetVolID, p.observed.TargetUUID = v, vmConfigUUID(target)
+		}
+		return ok, nil
 	case "retype":
 		return !configHasVolume(cfg, p.Disk) && strings.HasPrefix(cfg.Str(p.Slot), p.Params["storage"]+":"), nil
 	case "resize":

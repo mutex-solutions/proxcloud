@@ -362,6 +362,69 @@ func (r *Repo) MarkMovingIfUnchanged(ctx context.Context, res *CloudResource, t 
 	return ok, err
 }
 
+func guardedVolumeFilter(res *CloudResource) pgdoc.M {
+	v, _ := res.Data["volume"].(map[string]any)
+	return pgdoc.M{"_id": res.ID, "type": TypeVolume, "serviceId": res.ServiceID, "projectId": res.ProjectID,
+		"externalId": res.ExternalID, "data.volume.vmid": v["vmid"], "data.volume.pveUUID": v["pveUUID"], "movingSince": nil}
+}
+
+// MarkGuardedVolume only acquires an unmarked row or releases this exact
+// acquisition on the same carrier. Unlike MarkMovingIfUnchanged it never
+// takes over an older mark and binds the project, service and old volume ID.
+func (r *Repo) MarkGuardedVolume(ctx context.Context, res *CloudResource, stamp *time.Time) (bool, error) {
+	filter := guardedVolumeFilter(res)
+	if res.Type != TypeVolume || res.ID == "" || res.ExternalID == "" || res.ServiceID == "" || res.ProjectID == "" ||
+		filter["data.volume.pveUUID"] == nil || filter["data.volume.vmid"] == nil || (stamp == nil) == (res.MovingSince == nil) {
+		return false, nil
+	}
+	if stamp == nil {
+		filter["movingSince"] = res.MovingSince.Format(time.RFC3339Nano)
+		return r.resources.SetFieldsOne(ctx, filter, nil, []string{"movingSince"})
+	}
+	ok, err := r.resources.SetFieldsOne(ctx, filter, pgdoc.M{"movingSince": *stamp}, nil)
+	if ok {
+		res.MovingSince = stamp
+	}
+	return ok, err
+}
+
+// FollowGuardedVolume is only for a move completed by this request. Never
+// replace a destination row, and publish the carrier data and new external
+// ID in the same conditional update that drops this acquisition's mark.
+func (r *Repo) FollowGuardedVolume(ctx context.Context, old, fresh *CloudResource, merge func(map[string]any, map[string]any)) error {
+	if old.MovingSince == nil || fresh.ExternalID == "" || old.ProjectID != fresh.ProjectID || old.Type != TypeVolume || fresh.Type != TypeVolume {
+		return ErrRowGone
+	}
+	return r.db.WithTx(ctx, func(tc context.Context) error {
+		if err := r.db.LockXact(tc, externalIDLock(old.ServiceID, fresh.ExternalID)); err != nil {
+			return err
+		}
+		taken, err := r.FindByServiceIDAndExternalID(tc, old.ServiceID, fresh.ExternalID)
+		if err != nil {
+			return err
+		}
+		if taken != nil {
+			return errors.New("cloud: guarded volume destination is occupied")
+		}
+		var cur CloudResource
+		if found, err := r.resources.GetForUpdate(tc, old.ID, &cur); err != nil {
+			return err
+		} else if !found {
+			return ErrRowGone
+		}
+		merge(cur.Data, fresh.Data)
+		filter := guardedVolumeFilter(old)
+		filter["movingSince"] = old.MovingSince.Format(time.RFC3339Nano)
+		now := time.Now().UTC()
+		ok, err := r.resources.SetFieldsOne(tc, filter, pgdoc.M{"externalId": fresh.ExternalID, "externalIdSince": now,
+			"updatedAt": now, "data": fresh.Data}, []string{"movingSince"})
+		if err == nil && !ok {
+			return ErrRowGone
+		}
+		return err
+	})
+}
+
 // SetPendingData replaces the data of res's row, by its id, while the row still has res's external id (a server create's
 // build name): false when it is gone or moved on. No updatedAt compare: the row was stamped by another process, whose
 // clock may run ahead of this one's.

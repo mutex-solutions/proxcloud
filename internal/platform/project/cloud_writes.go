@@ -779,6 +779,34 @@ func deleteType(q url.Values) (string, *httpx.HTTPError) {
 	return t, nil
 }
 
+func deleteBackupGuard(rawQuery string) (bool, *httpx.HTTPError) {
+	// URL.Query silently drops malformed pairs. Inspect raw pairs for this
+	// option without changing how legacy callers' unrelated keys are parsed.
+	seen, guard := false, false
+	for pair := range strings.SplitSeq(rawQuery, "&") {
+		if strings.Contains(pair, ";") {
+			for part := range strings.SplitSeq(pair, ";") {
+				key, _, _ := strings.Cut(part, "=")
+				if key, err := url.QueryUnescape(key); err == nil && key == "ifNoBackups" {
+					return false, httpx.BadRequest("Invalid separator for ifNoBackups")
+				}
+			}
+			continue
+		}
+		key, value, _ := strings.Cut(pair, "=")
+		key, keyErr := url.QueryUnescape(key)
+		if keyErr != nil || key != "ifNoBackups" {
+			continue
+		}
+		value, err := url.QueryUnescape(value)
+		if err != nil || seen || value != "true" && value != "false" {
+			return false, httpx.BadRequest("ifNoBackups must be a single true or false value")
+		}
+		seen, guard = true, value == "true"
+	}
+	return guard, nil
+}
+
 func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 	u, ok := h.principal(w, r)
 	if !ok {
@@ -805,7 +833,13 @@ func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, httpx.BadRequest("Project has no cloud service"))
 		return
 	}
-	wantType, herr := deleteType(r.URL.Query())
+	query := r.URL.Query()
+	wantType, herr := deleteType(query)
+	if herr != nil {
+		h.fail(w, herr)
+		return
+	}
+	guard, herr := deleteBackupGuard(r.URL.RawQuery)
 	if herr != nil {
 		h.fail(w, herr)
 		return
@@ -817,6 +851,10 @@ func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 	// A project-owned cache row, OR a USER-scoped KEYPAIR (blank projectId — see providers/write.go),
 	// which resourceOwnedBy can't match; authorize the latter by the caller's user id so a user only
 	// ever deletes their own. Either way WriteService.Delete keys on {serviceId, externalId}.
+	if guard {
+		h.cloudDeleteIfNoBackups(w, r, u, proj, resourceID, wantType, query.Get("deleteVolumes") == "true")
+		return
+	}
 	cr, err := h.ownedResource(r.Context(), resourceID, proj)
 	if err == nil && cr == nil && allowsUnscopedAccess(r.Context()) {
 		cr, err = h.ownedKeypair(r.Context(), resourceID, u)
@@ -965,6 +1003,67 @@ func (h *Handler) cloudDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	// No live-listed types exist on this fork — an unknown cache id is simply gone.
 	h.fail(w, httpx.NotFound("Resource not found"))
+}
+
+// cloudDeleteIfNoBackups deliberately cannot fall through to any unguarded route.
+func (h *Handler) cloudDeleteIfNoBackups(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, resourceID, wantType string, deleteVolumes bool) {
+	ctx := r.Context()
+	// ownedResource may finalize a migration as a side effect. The guarded route only reads.
+	cr, err := h.cloud.FindByID(ctx, resourceID)
+	if err != nil {
+		h.fail(w, httpx.AccessUnchecked(err))
+		return
+	}
+	if !resourceOwnedBy(cr, proj.ID) {
+		h.fail(w, httpx.NotFound("Resource not found"))
+		return
+	}
+	if wantType != "" && wantType != cr.Type {
+		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "This resource is a "+cr.Type+", not a "+wantType+". Nothing was deleted"))
+		return
+	}
+	if cr.Type != cloud.TypeServer {
+		h.fail(w, httpx.BadRequest("ifNoBackups applies only to a Proxmox server"))
+		return
+	}
+	if cr.PendingMigration != "" || cr.PendingCreate() {
+		h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "The server's creation or handover is not confirmed. Nothing was deleted"))
+		return
+	}
+	es, err := h.esSvc.Get(ctx, cr.ServiceID)
+	if err != nil || es == nil {
+		h.fail(w, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "The server's provider could not be read. Nothing was deleted").WithCause(err))
+		return
+	}
+	if !es.IsProxmox() {
+		h.fail(w, httpx.BadRequest("ifNoBackups applies only to a Proxmox server"))
+		return
+	}
+	if herr := h.pveApplianceGuard(ctx, es, proj, cr); herr != nil {
+		h.fail(w, herr)
+		return
+	}
+	if err := h.pveDeleteServerResource(ctx, es, proj, cr, deleteVolumes, true, func(ctx context.Context) error {
+		return h.cloud.DeleteAndArchive(ctx, cr, time.Now().UTC())
+	}); err != nil {
+		switch {
+		case errors.Is(err, pve.ErrServerHasBackups):
+			h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "This server has backups. Nothing was deleted").WithDetails(map[string]any{"reason": "server_has_backups"}))
+		case errors.Is(err, pve.ErrBackupStoreTopologyUnknown):
+			h.fail(w, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "The server's backup store backing and shared availability on its current node could not be verified. Nothing was deleted").WithCause(err))
+		case errors.Is(err, pve.ErrBackupInventoryUnknown):
+			h.fail(w, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "The server's backup inventory could not be verified. Nothing was deleted").WithCause(err))
+		case errors.Is(err, pve.ErrGuardedDestroyUncertain):
+			h.fail(w, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "The server's deletion is unconfirmed and requires reconciliation").WithCause(err))
+		case errors.Is(err, pve.ErrSeedCleanupPending):
+			h.fail(w, httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "An unfinished provider operation requires reconciliation before server deletion can continue").WithCause(err))
+		default:
+			h.fail(w, pveVolumeErr(err))
+		}
+		return
+	}
+	h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_DELETE", "", cr)
+	httpx.Accepted(w)
 }
 
 // cloudBulkAction handles the collection-level action (NO resourceId):

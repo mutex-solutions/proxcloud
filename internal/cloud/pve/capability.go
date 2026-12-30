@@ -8,7 +8,10 @@ package pve
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 )
@@ -307,6 +310,131 @@ func (c *Client) DetectStorage(ctx context.Context) (map[string]StorageCapabilit
 		cp.Nodes[r.Node] = st
 	}
 	return out, nil
+}
+
+// ErrBackupStoreTopologyUnknown is specific to guarded server deletion. An
+// existing store may continue to support CREATE_BACKUP without satisfying it.
+var ErrBackupStoreTopologyUnknown = errors.New("pve: backup-store backing or current-node status is unverified")
+
+// guardedBackupStore corroborates DetectStorage's cluster-level view with
+// uncached node status and explicit backing locators before trusting a single
+// node's empty backup inventory. This proof does not change CREATE_BACKUP.
+func (c *Client) guardedBackupStore(ctx context.Context, store, node string) (string, error) {
+	var defs []json.RawMessage
+	if err := c.inventoryRead(ctx, "/storage", nil, &defs); err != nil {
+		return "", err
+	}
+	var selected string
+	var selectedType string
+	var restrictedNodes []string
+	for _, raw := range defs {
+		var d struct {
+			StorageDef
+			Shared    json.RawMessage `json:"shared"`
+			Disable   json.RawMessage `json:"disable"`
+			Export    string          `json:"export"`
+			Datastore string          `json:"datastore"`
+			FSName    string          `json:"fs-name"`
+		}
+		if err := json.Unmarshal(raw, &d); err != nil {
+			return "", err
+		}
+		if d.Storage != store {
+			continue
+		}
+		if selected != "" || (d.Type != "pbs" && d.Type != "nfs" && d.Type != "cephfs") ||
+			(len(d.Shared) != 0 && string(d.Shared) != "1") || (len(d.Disable) != 0 && string(d.Disable) != "0") {
+			return "", fmt.Errorf("backup store does not have a unique enabled shared definition")
+		}
+		capability := classify(d.StorageDef)
+		if !capability.Shared || !capability.HasContent("backup") ||
+			(d.Nodes != "" && !slices.Contains(splitList(d.Nodes), node)) {
+			return "", fmt.Errorf("backup store is not a shared backup store available to this node")
+		}
+		switch d.Type {
+		case "nfs":
+			if !knownBackupLocator(d.Server) || !knownBackupLocator(d.Export) || !strings.HasPrefix(d.Export, "/") {
+				return "", fmt.Errorf("NFS backing requires an explicit server and absolute export")
+			}
+		case "pbs":
+			if !knownBackupLocator(d.Server) || !knownBackupLocator(d.Datastore) {
+				return "", fmt.Errorf("PBS backing requires an explicit server and datastore")
+			}
+		case "cephfs":
+			// Without monhost PVE uses the nodes' own Ceph configuration. This
+			// read cannot identify that backing or prove an implicit filesystem.
+			if !knownBackupLocator(d.Monhost) || !knownBackupLocator(d.FSName) {
+				return "", fmt.Errorf("CephFS backing requires explicit monitors and a filesystem name for guarded deletion")
+			}
+		}
+		// Compare backing properties as well as classification on the second
+		// read. Unimportant ordering/spacing and a storage.cfg digest can vary.
+		var props map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &props); err != nil {
+			return "", err
+		}
+		delete(props, "digest")
+		encoded, err := json.Marshal(props)
+		if err != nil {
+			return "", err
+		}
+		selected = string(encoded)
+		selectedType = d.Type
+		restrictedNodes = splitList(d.Nodes)
+	}
+	if selected == "" {
+		return "", fmt.Errorf("configured backup store is not visible in the cluster definitions")
+	}
+	var rows []ClusterResource
+	if err := c.inventoryRead(ctx, "/cluster/resources", url.Values{"type": {"storage"}}, &rows); err != nil {
+		return "", err
+	}
+	seen := make(map[string]bool)
+	for _, row := range rows {
+		if row.Storage != store {
+			continue
+		}
+		if row.Type != "storage" || row.Node == "" || seen[row.Node] || row.Shared != 1 ||
+			(len(restrictedNodes) != 0 && !slices.Contains(restrictedNodes, row.Node)) ||
+			(row.Content != "" && !slices.Contains(splitList(row.Content), "backup")) {
+			return "", fmt.Errorf("backup store has incomplete or inconsistent shared node status")
+		}
+		seen[row.Node] = true
+		if row.Node == node && !rowState(row).Active {
+			return "", fmt.Errorf("backup store is not active on the server's node")
+		}
+	}
+	if !seen[node] {
+		return "", fmt.Errorf("backup store activity on the server's node is unproved")
+	}
+	// pmxcfs's cluster census may still show the last known storage state.
+	// Require the exact local-aware status row as well, not a fallback or the
+	// absence of an error when listing a different store on this node.
+	var direct []NodeStorage
+	if err := c.inventoryRead(ctx, "/nodes/"+url.PathEscape(node)+"/storage", nil, &direct); err != nil {
+		return "", err
+	}
+	observed := false
+	for _, row := range direct {
+		if row.Storage != store {
+			continue
+		}
+		if observed || row.Type != selectedType || row.Active != 1 || row.Enabled != 1 || row.Shared != 1 ||
+			!slices.Contains(splitList(row.Content), "backup") {
+			return "", fmt.Errorf("the server's node did not confirm a unique active, enabled, shared backup store of the configured type")
+		}
+		observed = true
+	}
+	if !observed {
+		return "", fmt.Errorf("the backup store is missing from the server node's storage status")
+	}
+	// The definition is only compared in memory; it is not logged or returned
+	// to API callers. Capacity is intentionally not part of this observation.
+	return selected, nil
+}
+
+func knownBackupLocator(s string) bool {
+	return s != "" && s == strings.TrimSpace(s) && !strings.ContainsAny(s, "\x00\r\n\t")
 }
 
 func splitList(s string) []string {

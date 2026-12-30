@@ -2020,7 +2020,7 @@ node), never started, tagged `pc-holder`, in the project pool, created on demand
 
 - `POST /project/{id}/cloud` with type `VOLUME` and no `serverId` creates one, placed on the node with most free space
   on the profile's storage (or `availabilityZone`).
-- Deleting a server moves its data volumes to the holder, attached and detached alike; `?deleteVolumes=true` destroys
+- An ordinary server delete moves its data volumes to the holder, attached and detached alike; `?deleteVolumes=true` destroys
   them with the server. If a move fails the server is not deleted. A kept volume gets a new volid, named after the
   holder (`vm-<holder vmid>-disk-N`), and its `VOLUME` row follows it: same id, creation date and bill item, now
   `available`. It keeps the name the tenant gave it; one that was never named shows the derived name, which was
@@ -2042,8 +2042,12 @@ node), never started, tagged `pc-holder`, in the project pool, created on demand
   disk in the expected slot. The final destroy proof requires the VM to remain visible and the settled config to
   contain no data disk and, if applicable, the same boot disk. A refusal at that point can leave the VM stopped,
   with protection or backups already removed. This proof does not cover unreferenced storage or make the read
-  and destroy atomic with external Proxmox edits. These checks do not apply to `?deleteVolumes=true`.
-- **Move marks.** A retype, an attach to another server and a server's delete that keeps volumes mark a `VOLUME` row
+  and destroy atomic with external Proxmox edits. These retention checks do not apply to `?deleteVolumes=true`.
+- **Guarded delete.** [`ifNoBackups=true`](pve-server-backup-guard.md) requires a verified empty inventory for
+  this server, never purges archives, and retains the same final disk proof when keeping volumes. Even with
+  `deleteVolumes=true`, conflicting media, unresolved volume identities and pre-existing move marks block it.
+  Unlike an ordinary delete, it does not replace the volume row when a kept volume cannot be followed.
+- **Ordinary move marks.** A retype, an attach to another server and an ordinary delete that keeps volumes mark a `VOLUME` row
   (`movingSince`) while its disk changes volid, so that a sync which finds the old volid gone keeps the row. None of
   the three holds a lock the others hold when it marks.
   - A retype and an attach answer 409 for a volume marked less than 3 hours ago (`MoveKeepFor`) and take an older

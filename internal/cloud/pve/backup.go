@@ -13,6 +13,7 @@ package pve
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -25,6 +26,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 )
 
 const (
@@ -159,6 +161,168 @@ func (s *Service) ListServerBackups(ctx context.Context, projectID, externalID, 
 		return nil, err
 	}
 	return s.ownedBackups(ctx, rows, projectID, vm), nil
+}
+
+var (
+	ErrServerHasBackups       = errors.New("pve: this server has backups")
+	ErrBackupInventoryUnknown = errors.New("pve: the server's backup inventory is unknown")
+	// ErrGuardedDestroyUncertain requires reconciliation before another delete
+	// can use the provider. No successful retirement may be reported for it.
+	ErrGuardedDestroyUncertain = errors.New("pve: guarded server destruction requires reconciliation")
+)
+
+// CheckServerDeleteBackups is a read-only, fail-closed preflight for guarded
+// retirement. Call it with the server binding and the same provider lock as
+// backup creation, held through retirement. It is not a fence against PVE
+// writers that do not use that lock.
+func (s *Service) CheckServerDeleteBackups(ctx context.Context, server *cloud.CloudResource, store string) error {
+	projectID, externalID := server.ProjectID, server.ExternalID
+	if store == "" || s.ServiceID == "" || ctx.Value(seedLockKey{}) != s.ServiceID {
+		return ErrBackupInventoryUnknown
+	}
+	vm, err := s.ResolveVM(ctx, projectID, externalID)
+	if err != nil {
+		return err
+	}
+	if vm == nil || vm.NodeDown || vm.StatusErr != nil {
+		return ErrBackupInventoryUnknown
+	}
+	cfg, err := s.C.GetVMConfigCurrent(ctx, vm.Node, vm.VMID)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrBackupInventoryUnknown, err)
+	}
+	if err := validVMInventoryConfig(cfg); err != nil {
+		return fmt.Errorf("%w: %w", ErrBackupInventoryUnknown, err)
+	}
+	id, idErr := uuid.Parse(vmConfigUUID(cfg))
+	cached, cachedErr := uuid.Parse(vmRowUUID(server))
+	if idErr != nil || id == uuid.Nil || cachedErr != nil || cached != id {
+		return conflictf("The identity of this server could not be confirmed. Nothing was deleted")
+	}
+	b := boundTo(ctx, vm.VMID)
+	if b == nil {
+		return ErrBackupInventoryUnknown
+	}
+	if err := sameVM(ctx, vm, cfg); err != nil {
+		return err
+	}
+	// The legacy binding tolerates a missing UUID during restore/repair. A
+	// guarded delete cannot use that weaker proof after checking the archive.
+	b.requireUUID = true
+	if isHolder(cfg.Str("tags")) || cfg.Int("template") != 0 || vm.Template != 0 {
+		return conflictf("This VM is not a server. Nothing was deleted")
+	}
+	if cfg.Str("lock") != "" || vm.Lock != "" {
+		return conflictf("Server %s is busy with another operation. Nothing was deleted", vm.Name)
+	}
+	topology, err := s.C.guardedBackupStore(ctx, store, vm.Node)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrBackupStoreTopologyUnknown, err)
+	}
+	// PVE filters each archive after granting the storage listing. An empty
+	// response alone does not distinguish no backups from a token that cannot
+	// see this VM's backups. Prove the existing same-token grants on the exact
+	// objects before trusting the list (never fall back to a broader token).
+	checkVisibility := func() error {
+		if err := s.C.vmInventoryPermission(ctx, "/storage/"+store, "Datastore.AllocateSpace", false); err != nil {
+			return err
+		}
+		return s.C.vmInventoryPermission(ctx, "/vms/"+strconv.Itoa(vm.VMID), "VM.Backup", false)
+	}
+	if err := checkVisibility(); err != nil {
+		return fmt.Errorf("%w: %w", ErrBackupInventoryUnknown, err)
+	}
+	rows, err := s.C.StorageContents(ctx, vm.Node, store, "backup", vm.VMID)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrBackupInventoryUnknown, err)
+	}
+	if rows == nil {
+		return ErrBackupInventoryUnknown
+	}
+	uncertain := false
+	for _, r := range rows {
+		// A complete row from the provider’s scoped query can still name an
+		// unrelated project, provider or VM. An unlabelled or malformed entry
+		// cannot be used to prove absence.
+		if !strings.HasPrefix(r.VolID, store+":") || r.VolID == store+":" || r.Content != "backup" || r.VMID <= 0 {
+			uncertain = true
+			continue
+		}
+		if r.VMID != vm.VMID {
+			continue
+		}
+		fields, stamped := strings.CutPrefix(r.Notes, "proxcloud project=")
+		project, rest, complete := strings.Cut(fields, " ")
+		if !stamped || !complete || project == "" || rest == "" {
+			uncertain = true
+			continue
+		}
+		if project != projectID {
+			continue
+		}
+		if by, named := strings.CutPrefix(rest, backupService); named {
+			service, _, _ := strings.Cut(by, " ")
+			switch {
+			case service == s.ServiceID:
+				return ErrServerHasBackups
+			case service == "":
+				uncertain = true
+			}
+			continue
+		}
+		if !s.CheckBackupUUID { // same project and VM on a known single-provider site
+			return ErrServerHasBackups
+		}
+		archive, err := s.C.BackupConfig(ctx, vm.Node, r.VolID)
+		archived, parseErr := uuid.Parse(vmConfigUUID(archive))
+		if err != nil || parseErr != nil || archived == uuid.Nil {
+			uncertain = true
+			continue
+		}
+		if archived == id || s.BackupRestoreProof != "" && s.BackupRestoreProof == s.backupProof(projectID, vm.VMID,
+			ServerBackup{ID: r.VolID, CreatedAt: int64(r.CTime), SizeBytes: r.Size}, archived) {
+			return ErrServerHasBackups
+		}
+	}
+	if uncertain {
+		return ErrBackupInventoryUnknown
+	}
+	if err := checkVisibility(); err != nil {
+		return fmt.Errorf("%w: %w", ErrBackupInventoryUnknown, err)
+	}
+	currentTopology, err := s.C.guardedBackupStore(ctx, store, vm.Node)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrBackupStoreTopologyUnknown, err)
+	}
+	if topology != currentTopology {
+		return fmt.Errorf("%w: configured backup store changed during inventory", ErrBackupStoreTopologyUnknown)
+	}
+	// Preserve the legacy bulk path's known-active restore refusal; additionally
+	// refuse an observed active backup even if no archive is visible yet.
+	for _, task := range []string{"qmrestore", "vzdump"} {
+		running, err := s.C.TaskRunning(ctx, vm.Node, vm.VMID, task)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrBackupInventoryUnknown, err)
+		}
+		if running {
+			return conflictf("Server %s has an active backup or restore. Nothing was deleted", vm.Name)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Census alone did not pin the VM through inventory. Catch disappearance
+	// or replacement before the caller can mark any kept volumes.
+	currentVM, err := s.ResolveVM(ctx, projectID, externalID)
+	if err != nil {
+		return err
+	}
+	if currentVM == nil || currentVM.Node != vm.Node || currentVM.NodeDown || currentVM.StatusErr != nil {
+		return ErrBackupInventoryUnknown
+	}
+	b.backupDeleteChecked = true
+	b.backupDeleteProject = projectID
+	return nil
 }
 
 // CreateServerBackup archives a pool VM to the store and waits for it. A store that is not shared would
@@ -692,6 +856,101 @@ func (s *Service) DeleteServerBackups(ctx context.Context, projectID, externalID
 // leaves the server standing, stopped, with its backups gone, and a retried delete finishes it. A portal-side lock across
 // the server's actions would close it, add one if that ever happens.
 func (s *Service) RetireServer(ctx context.Context, projectID, externalID, backupStore string, keepVolumes bool) ([]KeptVolume, error) {
+	return s.retireServer(ctx, projectID, externalID, backupStore, keepVolumes, false, nil)
+}
+
+// RetireServerWithoutBackupPurge completes a guarded delete after successful
+// preflight under the backup-creation lock. A pending operation is observed
+// before prepare; losing the holder lease or leaving an unresolved intent
+// suppresses finish even when the caller's VM admission is still live.
+func (s *Service) RetireServerWithoutBackupPurge(ctx context.Context, projectID, externalID string, keepVolumes bool,
+	prepare func(context.Context, []VMDisk) error, finish func(context.Context, []KeptVolume, []VMDisk) error) error {
+	vmid, _ := strconv.Atoi(externalID)
+	if b := boundTo(ctx, vmid); b == nil || !b.backupDeleteChecked || b.backupDeleteProject != projectID || ctx.Value(seedLockKey{}) != s.ServiceID {
+		return ErrBackupInventoryUnknown
+	}
+	if s.HolderOperations != nil {
+		var release func()
+		var err error
+		ctx, release, err = s.beginHolders(ctx, projectID)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
+	disks, err := s.guardedSourceDisks(ctx, projectID, externalID, keepVolumes)
+	if err != nil {
+		return err
+	}
+	if err := prepare(ctx, disks); err != nil {
+		return err
+	}
+	if keepVolumes {
+		// Only this guarded invocation owns these marks. Never reconstruct a
+		// selection on retry from holder slots or a previously settled task.
+		ctx = context.WithValue(ctx, guardedRolesKey{}, newGuardedRoles(disks))
+	}
+	kept, retireErr := s.retireServer(ctx, projectID, externalID, "", keepVolumes, true, disks)
+	if err := s.holderCheck(ctx); err != nil {
+		return errors.Join(retireErr, err)
+	}
+	var remaining []VMDisk
+	if retireErr != nil && keepVolumes && s.HolderOperations != nil && !errors.Is(retireErr, errGuardedRolesChanged) {
+		// A stopped FAILED task can still have applied a move. No positive
+		// source readback means no authority to clear an unmatched mark.
+		remaining, _ = s.guardedSourceDisks(ctx, projectID, externalID, true)
+		if err := s.holderCheck(ctx); err != nil {
+			return errors.Join(retireErr, err)
+		}
+	}
+	return errors.Join(retireErr, finish(ctx, kept, remaining))
+}
+
+// A request-local source manifest, reduced only after each proved move. It
+// follows volume IDs rather than slot order (a detach changes the slot).
+type guardedRolesKey struct{}
+type guardedRoles map[string]bool // true = boot
+
+var errGuardedRolesChanged = conflictf("Server disk roles changed or could not be verified. Reconcile the volumes and protection before continuing")
+
+func newGuardedRoles(disks []VMDisk) guardedRoles {
+	return keepDiskRoles(disks)
+}
+
+func (roles guardedRoles) check(cfg VMConfig) error {
+	disks, err := keepServerDisks(cfg)
+	if err != nil || len(cfg) == 0 || len(disks) != len(roles) || !maps.Equal(roles, newGuardedRoles(disks)) {
+		return errGuardedRolesChanged
+	}
+	return nil
+}
+
+func (s *Service) guardedSourceDisks(ctx context.Context, projectID, externalID string, keepVolumes bool) ([]VMDisk, error) {
+	vm, err := s.ResolveVM(ctx, projectID, externalID)
+	if err != nil {
+		return nil, err
+	}
+	if vm == nil {
+		return nil, ErrBackupInventoryUnknown
+	}
+	read := s.C.GetVMConfigCurrent
+	if s.HolderOperations != nil {
+		read = s.holderCurrentConfig
+	}
+	cfg, err := read(ctx, vm.Node, vm.VMID)
+	if err != nil {
+		return nil, err
+	}
+	if err := sameVM(ctx, vm, cfg); err != nil {
+		return nil, err
+	}
+	if keepVolumes {
+		return verifiedKeepServerDisks(vm, cfg)
+	}
+	return guardedCascadeDisks(cfg)
+}
+
+func (s *Service) retireServer(ctx context.Context, projectID, externalID, backupStore string, keepVolumes, guarded bool, prepared []VMDisk) ([]KeptVolume, error) {
 	if s.HolderOperations != nil {
 		var release func()
 		var err error
@@ -702,7 +961,13 @@ func (s *Service) RetireServer(ctx context.Context, projectID, externalID, backu
 		defer release()
 	}
 	var expected map[string]bool
-	if backupStore != "" || keepVolumes {
+	if guarded {
+		// The guarded preflight verified the source before marking. The
+		// binding rechecks that manifest at protection removal and the mover.
+		if keepVolumes {
+			expected = keepDiskRoles(prepared)
+		}
+	} else if backupStore != "" || keepVolumes {
 		vm, err := s.ResolveVM(ctx, projectID, externalID)
 		if err != nil {
 			return nil, err
@@ -752,11 +1017,32 @@ func (s *Service) RetireServer(ctx context.Context, projectID, externalID, backu
 		if kept, err = s.keepServerVolumes(ctx, projectID, externalID, expected); err != nil {
 			return kept, fmt.Errorf("keep the server's volumes: %w", err)
 		}
+		if guarded {
+			// Marking and moving read different configurations. A disk changing
+			// role between them cannot silently disappear from the keep set.
+			pending := make(map[string]bool)
+			for _, d := range prepared {
+				if !d.Boot {
+					pending[d.VolID] = true
+				}
+			}
+			for _, k := range kept {
+				if !pending[k.VolID] {
+					return kept, errGuardedRolesChanged
+				}
+				delete(pending, k.VolID)
+			}
+			if len(pending) != 0 {
+				return kept, errGuardedRolesChanged
+			}
+		}
 	}
-	if backupStore != "" {
+	if backupStore != "" || guarded {
 		if err := s.stopForDelete(ctx, projectID, externalID); err != nil {
 			return kept, fmt.Errorf("stop the server: %w", err)
 		}
+	}
+	if backupStore != "" && !guarded {
 		if err := s.DeleteServerBackups(ctx, projectID, externalID, backupStore); err != nil {
 			return kept, fmt.Errorf("delete the server's backups: %w", err)
 		}

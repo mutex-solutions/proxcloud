@@ -214,11 +214,13 @@ func (s *Service) CreateDetachedVolume(ctx context.Context, projectID, node, sto
 }
 
 // KeptVolume is a data disk KeepServerVolumes moved to the holder: its volid on the server, and the holder and slot it
-// has now. The reassign gives the disk a new volid, so the slot is how the caller finds it again.
+// has now. A journaled guarded keep also pins the observed target from this
+// request's task proof. This in-memory result is never recreated on retry.
 type KeptVolume struct {
-	VolID  string
-	Holder int
-	Slot   string
+	VolID                   string
+	Holder                  int
+	Slot                    string
+	TargetVolID, TargetUUID string
 }
 
 // KeepServerVolumes moves every data volume of a server to its node's holder, attached and detached alike, so the
@@ -244,7 +246,11 @@ func (s *Service) keepServerVolumes(ctx context.Context, projectID, externalID s
 		}
 		defer release()
 	}
+	roles, guarded := ctx.Value(guardedRolesKey{}).(guardedRoles)
 	vm, err := s.ResolveVM(ctx, projectID, externalID)
+	if guarded && (err != nil || vm == nil) && !errors.Is(err, errGuardedRolesChanged) {
+		return nil, errors.Join(errGuardedRolesChanged, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -256,8 +262,12 @@ func (s *Service) keepServerVolumes(ctx context.Context, projectID, externalID s
 	}
 	cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
 	if err != nil {
+		if guarded {
+			return nil, errors.Join(errGuardedRolesChanged, err)
+		}
 		return nil, err
 	}
+	// Recheck this exact selection before the empty-set fast path or any move.
 	if err := sameVM(ctx, vm, cfg); err != nil {
 		return nil, err
 	}
@@ -266,9 +276,15 @@ func (s *Service) keepServerVolumes(ctx context.Context, projectID, externalID s
 	}
 	disks, err := verifiedKeepServerDisks(vm, cfg)
 	if err != nil {
+		if guarded {
+			return nil, errGuardedRolesChanged
+		}
 		return nil, err
 	}
 	if expected != nil && !maps.Equal(expected, keepDiskRoles(disks)) {
+		if guarded {
+			return nil, errGuardedRolesChanged
+		}
 		return nil, conflictf("The server's disk configuration changed while preparing to keep its volumes. Reload the page and try again")
 	}
 	var data []VMDisk
@@ -312,6 +328,9 @@ func (s *Service) keepServerVolumes(ctx context.Context, projectID, externalID s
 				return kept, err
 			}
 			if cfg, err = s.C.GetVMConfig(ctx, vm.Node, vm.VMID); err != nil {
+				if guarded {
+					return kept, errors.Join(errGuardedRolesChanged, err)
+				}
 				return kept, err
 			}
 			if err := sameVM(ctx, vm, cfg); err != nil {
@@ -328,6 +347,9 @@ func (s *Service) keepServerVolumes(ctx context.Context, projectID, externalID s
 				}
 			}
 			if slot == "" {
+				if guarded {
+					return kept, errGuardedRolesChanged
+				}
 				return kept, fmt.Errorf("pve: disk %s vanished while detaching", d.VolID)
 			}
 		}
@@ -342,10 +364,12 @@ func (s *Service) keepServerVolumes(ctx context.Context, projectID, externalID s
 			}
 		}
 		if s.HolderOperations != nil {
-			if err := s.holderKeepMove(ctx, projectID, vm, holder, slot, free, d.VolID); err != nil {
+			k := KeptVolume{VolID: d.VolID, Holder: holder.VMID, Slot: free}
+			if err := s.holderKeepMove(ctx, projectID, vm, holder, slot, free, &k); err != nil {
 				return kept, err
 			}
-			kept = append(kept, KeptVolume{VolID: d.VolID, Holder: holder.VMID, Slot: free})
+			kept = append(kept, k)
+			delete(roles, d.VolID)
 			continue
 		}
 		if _, err := s.holderKeepProof(ctx, projectID, "move", vm, slot, d.VolID, true); err != nil {
@@ -361,6 +385,7 @@ func (s *Service) keepServerVolumes(ctx context.Context, projectID, externalID s
 			return kept, err
 		}
 		kept = append(kept, KeptVolume{VolID: d.VolID, Holder: holder.VMID, Slot: free})
+		delete(roles, d.VolID)
 	}
 	return kept, nil
 }
@@ -381,6 +406,43 @@ func verifiedKeepServerDisks(vm *ClusterResource, cfg VMConfig) ([]VMDisk, error
 		return nil, fmt.Errorf("pve: vm %d reported disk capacity but its config names no data or boot disk", vm.VMID)
 	}
 	return disks, err
+}
+
+// A guarded cascade still needs consistent media and volume identities,
+// but it does not need to prove that a disk can be retained.
+func guardedCascadeDisks(cfg VMConfig) ([]VMDisk, error) {
+	for slot := range cfg {
+		if _, disk := diskSlotPrefix(slot); !disk {
+			continue
+		}
+		parts := strings.Split(cfg.Str(slot), ",")
+		media, err := diskMediaOption(slot, parts[1:])
+		if err != nil {
+			return nil, err
+		}
+		if media != "cdrom" {
+			store, volume, _ := strings.Cut(parts[0], ":")
+			if store == "" || volume == "" {
+				return nil, fmt.Errorf("pve: unknown disk on %s; cannot keep server volumes", slot)
+			}
+		}
+	}
+	return ParseDisks(cfg), nil
+}
+
+func diskMediaOption(slot string, options []string) (string, error) {
+	media := ""
+	for _, opt := range options {
+		key, value, _ := strings.Cut(opt, "=")
+		if strings.TrimSpace(key) != "media" {
+			continue
+		}
+		if key != "media" || media != "" || (value != "disk" && value != "cdrom") {
+			return "", fmt.Errorf("pve: ambiguous media on %s; cannot keep server volumes", slot)
+		}
+		media = value
+	}
+	return media, nil
 }
 
 // checkRetainedServerDisks allows only the original boot disk (if any) after the data disks have moved.
@@ -427,16 +489,9 @@ func keepServerDisks(cfg VMConfig) ([]VMDisk, error) {
 			return nil, fmt.Errorf("pve: invalid disk on %s; cannot keep server volumes", slot)
 		}
 		parts := strings.Split(raw, ",")
-		media := ""
-		for _, opt := range parts[1:] {
-			key, value, _ := strings.Cut(opt, "=")
-			if strings.TrimSpace(key) != "media" {
-				continue
-			}
-			if key != "media" || media != "" || (value != "disk" && value != "cdrom") {
-				return nil, fmt.Errorf("pve: ambiguous media on %s; cannot keep server volumes", slot)
-			}
-			media = value
+		media, err := diskMediaOption(slot, parts[1:])
+		if err != nil {
+			return nil, err
 		}
 		// bootSlot passes over a drive on any occurrence of media=cdrom.
 		// Reject a mismatch with ParseDisks' exact interpretation here.

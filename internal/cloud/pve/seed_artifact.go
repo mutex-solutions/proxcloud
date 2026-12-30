@@ -151,6 +151,13 @@ func (r *SeedArtifactRepo) withClaim(ctx context.Context, service, owner string,
 	// through the pool even if the advisory-lock session dies.
 	work := context.WithValue(pgdoc.WithoutAdvisoryLockSession(ctx), seedLockKey{}, service)
 	result := fn(context.WithValue(work, seedClaimKey{}, claim))
+	// A guarded destroy without a confirmed outcome must not release its
+	// write-ahead claim or another request could repeat an issued mutation.
+	// Journaled holder deletes normally use their own pending-operation record;
+	// this is the fail-closed fallback for the non-journaled destroy path.
+	if errors.Is(result, ErrGuardedDestroyUncertain) {
+		return result
+	}
 	cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	err = r.db.WithTx(cleanup, func(ctx context.Context) error {

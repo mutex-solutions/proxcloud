@@ -1024,6 +1024,185 @@ func (h *Handler) pveCreateKeypair(w http.ResponseWriter, r *http.Request, u *us
 
 // --- delete ---
 
+// pveDeleteServerResource leaves the legacy retirement and cleanup ordering alone.
+// Guarded deletion takes the same provider lock as CREATE_BACKUP, but remains
+// cancellable through preflight and cannot select the archive-purging path.
+func (h *Handler) pveDeleteServerResource(ctx context.Context, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, deleteVolumes, guard bool, archive func(context.Context) error) error {
+	unavailable := func(msg string) error {
+		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, msg)
+	}
+	// Legacy deletes already hold admission in pveDeleteResource. The guarded
+	// route comes here directly: acquire before any provider work or seed lock,
+	// and release only after volume cleanup and the server archive callback.
+	var preflight context.Context
+	var stopPreflight func() bool
+	if guard {
+		if h.serverRebuilds == nil || h.sdnLock == nil {
+			return unavailable("Server rebuild coordination is unavailable. Nothing was deleted")
+		}
+		var cancel context.CancelFunc
+		preflight, cancel = context.WithTimeout(ctx, cloudDeleteTimeout)
+		defer cancel()
+		// Only the requester can be detached at the commit point. HoldWork's
+		// renewal and cancellation must survive it, including inside the seed claim.
+		lifetime, end := context.WithTimeout(context.WithoutCancel(ctx), 2*cloudDeleteTimeout)
+		defer end()
+		stopPreflight = context.AfterFunc(preflight, end)
+		defer stopPreflight()
+		work, release, err := h.admitRebuild(lifetime, proj.ID, es.ID, cr.ExternalID)
+		if err != nil {
+			return err
+		}
+		defer release()
+		ctx = work
+	}
+	if h.pveFor == nil {
+		if guard {
+			return unavailable("Proxmox service not configured")
+		}
+		return fmt.Errorf("proxmox service not configured")
+	}
+	ps, err := h.pveFor(es)
+	if err != nil {
+		return err
+	}
+	store := es.PVEBackupStorage()
+	if guard {
+		if store == "" {
+			return pve.ErrBackupInventoryUnknown
+		}
+		if h.seeds == nil || h.seeds.artifacts == nil || ps.ServiceID != es.ID {
+			return unavailable("The backup coordination lock is unavailable. Nothing was deleted")
+		}
+	}
+	// Ask before the lock wait to refuse workers early and pin the VM we saw.
+	ctx = h.bindServer(ctx, proj, cr.ExternalID)
+	if _, err := ps.ResolveVM(ctx, proj.ID, cr.ExternalID); err != nil {
+		return err
+	}
+	marked := map[string]*keptMark{}
+	work := ctx
+	var cancelWork context.CancelFunc
+	defer func() {
+		if cancelWork != nil {
+			cancelWork()
+		}
+	}()
+	if !guard {
+		defer func() { h.pveUnmarkKept(work, proj, marked) }() // legacy cleanup, also on panic
+	}
+	var kept []pve.KeptVolume
+	// A reused number can already belong to a new server by the time we release its old records.
+	var began time.Time
+	retire := func(ctx context.Context) error {
+		if guard {
+			ps = h.pveBackupScope(ctx, ps)
+			if ps.CheckBackupUUID {
+				proof, err := h.cloud.BackupRestoreProof(ctx, cr)
+				if err != nil {
+					return fmt.Errorf("%w: %w", pve.ErrBackupInventoryUnknown, err)
+				}
+				ps.BackupRestoreProof = proof
+			}
+			if err := ps.CheckServerDeleteBackups(ctx, cr, store); err != nil {
+				return err
+			}
+			stopPreflight()
+			if err := preflight.Err(); err != nil {
+				return err
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			// From here effects must run through row archival even if the requester leaves.
+			work, cancelWork = context.WithTimeout(ctx, cloudDeleteTimeout)
+			ctx = work
+			// Keep the production holder journal across dispatch and task proof.
+			// A lost reply is not permission to send a second destroy on retry.
+			if ps.HolderOperations == nil && ps.HolderLock != nil {
+				return unavailable("The server destruction journal is unavailable. Nothing was deleted")
+			}
+		}
+		began = time.Now().UTC()
+		var err error
+		if guard {
+			prepare := func(ctx context.Context, disks []pve.VMDisk) error {
+				return ps.GuardedVolumeWrite(ctx, proj.ID, func(tc context.Context) error {
+					return h.pveGuardVolumeRows(tc, proj, cr, disks, deleteVolumes, marked)
+				})
+			}
+			finish := func(ctx context.Context, moved []pve.KeptVolume, remaining []pve.VMDisk) error {
+				for _, k := range moved {
+					if marked[k.VolID] == nil {
+						return volumeIdentityHold()
+					}
+				}
+				h.pveFollowKept(ctx, ps, es, proj, cr.ExternalID, moved, marked, true)
+				// Never release a moved row that failed to follow, or archive it
+				// by falling through to server cleanup. No retry adopts its mark.
+				for _, k := range moved {
+					if marked[k.VolID] != nil {
+						return volumeIdentityHold()
+					}
+				}
+				if len(marked) == 0 {
+					return ctx.Err()
+				}
+				return ps.GuardedVolumeWrite(ctx, proj.ID, func(tc context.Context) error {
+					return h.pveClearGuardedMarks(tc, remaining, marked)
+				})
+			}
+			err = ps.RetireServerWithoutBackupPurge(ctx, proj.ID, cr.ExternalID, !deleteVolumes, prepare, finish)
+		} else {
+			if !deleteVolumes {
+				h.pveMarkKept(ctx, ps, es, proj, cr.ExternalID, marked)
+			}
+			if store != "" {
+				ps = h.pveBackupScope(ctx, ps)
+			}
+			kept, err = ps.RetireServer(ctx, proj.ID, cr.ExternalID, store, !deleteVolumes)
+		}
+		if err != nil {
+			return err
+		}
+		h.pveReleaseSeed(ctx, ps, es.ID, cr.ExternalID, began)
+		h.forgetStaleEgress(ctx, es.ID, cr.ExternalID, began)
+		if h.pveReservations != nil {
+			if !guard {
+				ctx = context.WithoutCancel(ctx)
+			}
+			if _, err := h.pveReservations.col.DeleteMany(ctx, gpuHolds(es.ID, cr.ExternalID)); err != nil {
+				slog.Warn("release the GPUs of a deleted server", "server", cr.ExternalID, "err", err)
+			}
+		}
+		return nil
+	}
+	if h.seeds != nil {
+		err = h.seeds.artifacts.Locked(ctx, es.ID, retire)
+	} else {
+		err = retire(ctx)
+	}
+	if !guard {
+		h.pveFollowKept(work, ps, es, proj, cr.ExternalID, kept, marked, false) // also after failure: moved disks are on the holder
+		h.pveUnmarkKept(work, proj, marked)
+	}
+	if err != nil {
+		return err
+	}
+	// A failure to release addresses only leaks them until teardown; it cannot undo the VM destruction.
+	if h.publicIPs != nil {
+		if err := h.publicIPs.ReleaseServerBefore(work, es.ID, proj.ID, cr.ExternalID, began); err != nil {
+			slog.Error("pve delete: release public IPs", "project", proj.ID, "server", cr.ExternalID, "err", err)
+		}
+	}
+	h.pveArchiveServerVolumes(work, es, proj, cr.ExternalID)
+	h.pveSyncVolumes(work, es, proj)
+	if archive != nil {
+		return archive(work)
+	}
+	return nil
+}
+
 // pveDeleteResource deletes one cached resource on a proxmox provider.
 func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, deleteVolumes bool) error {
 	ctx = context.WithoutCancel(ctx) // see pveCreate
@@ -1043,68 +1222,7 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 			}
 			return nil // a failed create: there is no VM, only its row goes
 		}
-		if h.pveFor == nil {
-			return fmt.Errorf("proxmox service not configured")
-		}
-		ps, err := h.pveFor(es)
-		if err != nil {
-			return err
-		}
-		// Asked here too, before the wait for the locks, so that a cluster's machine is refused at once.
-		ctx = h.bindServer(ctx, proj, cr.ExternalID)
-		if _, err := ps.ResolveVM(ctx, proj.ID, cr.ExternalID); err != nil {
-			return err
-		}
-		marked := map[string]*keptMark{}
-		defer h.pveUnmarkKept(ctx, proj, marked) // on every way out, a panic included
-		var kept []pve.KeptVolume
-		// The number is free once the VM is gone, and what is made under it from began on can be the next server's.
-		var began time.Time
-		retire := func(ctx context.Context) error {
-			began = time.Now().UTC()
-			// Marked here, with the seed lock held: a mark set before would hold the project's sync back for that wait too.
-			if !deleteVolumes {
-				h.pveMarkKept(ctx, ps, es, proj, cr.ExternalID, marked)
-			}
-			store := es.PVEBackupStorage()
-			if store != "" {
-				ps = h.pveBackupScope(ctx, ps)
-			}
-			var err error
-			if kept, err = ps.RetireServer(ctx, proj.ID, cr.ExternalID, store, !deleteVolumes); err != nil {
-				return err
-			}
-			h.pveReleaseSeed(ctx, ps, es.ID, cr.ExternalID, began)
-			h.forgetStaleEgress(ctx, es.ID, cr.ExternalID, began)
-			if h.pveReservations != nil {
-				// What a failed restore held. A server that has the number by now is not built yet, so it restores nothing.
-				if _, err := h.pveReservations.col.DeleteMany(context.WithoutCancel(ctx), gpuHolds(es.ID, cr.ExternalID)); err != nil {
-					slog.Warn("release the GPUs of a deleted server", "server", cr.ExternalID, "err", err)
-				}
-			}
-			return nil
-		}
-		if h.seeds != nil {
-			err = h.seeds.artifacts.Locked(ctx, es.ID, retire)
-		} else {
-			err = retire(ctx)
-		}
-		h.pveFollowKept(ctx, ps, es, proj, cr.ExternalID, kept, marked) // also after a failure: what was moved is on the holder
-		h.pveUnmarkKept(ctx, proj, marked)                              // a mark protects nothing past the follow
-		if err != nil {
-			return err
-		}
-		// The VM and its public NIC are gone: its addresses go back to the pool. A
-		// failure only leaks the address (teardown frees it), so it never fails the
-		// delete of a VM that is already destroyed.
-		if h.publicIPs != nil {
-			if err := h.publicIPs.ReleaseServerBefore(ctx, es.ID, proj.ID, cr.ExternalID, began); err != nil {
-				slog.Error("pve delete: release public IPs", "project", proj.ID, "server", cr.ExternalID, "err", err)
-			}
-		}
-		h.pveArchiveServerVolumes(ctx, es, proj, cr.ExternalID)
-		h.pveSyncVolumes(ctx, es, proj) // a kept volume whose row could not follow it gets a new one
-		return nil
+		return h.pveDeleteServerResource(ctx, es, proj, cr, deleteVolumes, false, nil)
 	case cloud.TypeImage:
 		// A project template is a qemu template VM in the pool — same destroy path.
 		if h.pveFor == nil {
@@ -1238,6 +1356,81 @@ type keptMark struct {
 	set bool
 }
 
+func volumeIdentityHold() error {
+	return httpx.NewError(http.StatusConflict, http.StatusConflict, "Server volume identity is unresolved. Reconciliation is required before deletion can continue")
+}
+
+// pveGuardVolumeRows is a refusal, not recovery. An old mark can belong to
+// attach or retype. A missing source disk can be an interrupted keep whose
+// outer mark was already cleared. Neither allows even a cascading retry.
+func (h *Handler) pveGuardVolumeRows(ctx context.Context, proj *Project, server *cloud.CloudResource, disks []pve.VMDisk, cascade bool, marked map[string]*keptMark) error {
+	rows, err := h.cloud.FindByServiceProjectAndType(ctx, server.ServiceID, proj.ID, cloud.TypeVolume)
+	if err != nil {
+		return volumeIdentityHold()
+	}
+	byID := make(map[string]pve.VMDisk)
+	for _, d := range disks {
+		if _, duplicate := byID[d.VolID]; duplicate {
+			return volumeIdentityHold()
+		}
+		byID[d.VolID] = d
+	}
+	var keep []*cloud.CloudResource
+	for i := range rows {
+		r := &rows[i]
+		v, _ := r.Data["volume"].(map[string]any)
+		d, present := byID[r.ExternalID]
+		if strconv.Itoa(intAny(v["vmid"])) != server.ExternalID {
+			if present {
+				return volumeIdentityHold()
+			}
+			continue
+		}
+		if !present || r.MovingSince != nil || strAny(v["pveUUID"]) != strAny(server.Data["pveUUID"]) {
+			return volumeIdentityHold()
+		}
+		delete(byID, r.ExternalID) // a second row for this disk is ambiguous too
+		if !cascade && !d.Boot {
+			keep = append(keep, r)
+		}
+	}
+	for _, d := range byID {
+		if !d.Boot {
+			return volumeIdentityHold()
+		}
+	}
+	now := time.Now().UTC()
+	for _, r := range keep {
+		ok, err := h.cloud.MarkGuardedVolume(ctx, r, &now)
+		if err != nil || !ok {
+			return volumeIdentityHold() // roll back this batch before dispatch
+		}
+		marked[r.ExternalID] = &keptMark{row: r, set: true}
+	}
+	return nil
+}
+
+func (h *Handler) pveClearGuardedMarks(ctx context.Context, remaining []pve.VMDisk, marked map[string]*keptMark) error {
+	for id, m := range marked {
+		matches := 0
+		for _, d := range remaining {
+			if d.VolID == id {
+				if d.Boot || d.CDROM {
+					return volumeIdentityHold()
+				}
+				matches++
+			}
+		}
+		if matches != 1 {
+			return volumeIdentityHold()
+		}
+		if ok, err := h.cloud.MarkGuardedVolume(ctx, m.row, nil); err != nil || !ok {
+			return volumeIdentityHold()
+		}
+	}
+	return ctx.Err()
+}
+
 // pveMarkKept marks the rows of a server's data volumes as moving, for a delete that keeps them, and puts the rows it
 // wrote a mark on into marked, by volid. The delete's own tasks have the task poller sync the project, and a sync
 // between a disk's move and pveFollowKept archived the unmarked row, whose volid was gone (see AttachVolumeRow).
@@ -1314,8 +1507,8 @@ func (h *Handler) pveUnmarkKept(ctx context.Context, proj *Project, marked map[s
 // sync insert one for the new volid showed a new volume after the delete, under a new id, without the name it had
 // been given, with a new creation date and bill item (see AttachVolumeRow). Only a row this delete marked follows:
 // the mark kept a sync from archiving it once the disk had moved.
-// A volume that is not followed keeps its row where it was, and gets a new one as before.
-func (h *Handler) pveFollowKept(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, serverExtID string, kept []pve.KeptVolume, marked map[string]*keptMark) {
+// Guarded failures leave the mark and refuse archive; only legacy deletes may replace a row.
+func (h *Handler) pveFollowKept(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, serverExtID string, kept []pve.KeptVolume, marked map[string]*keptMark, guard bool) {
 	// How often a volume is not followed is read off this line.
 	skip := func(k pve.KeptVolume, reason string, err error) {
 		slog.Warn("pve delete: the kept volume's row does not follow it", "project", proj.ID, "server", serverExtID, "volume", k.VolID, "reason", reason, "err", err)
@@ -1368,6 +1561,20 @@ func (h *Handler) pveFollowKept(ctx context.Context, ps *pve.Service, es *extern
 		is, _ := rows[i].Data["volume"].(map[string]any)
 		if strAny(was["storage"]) != strAny(is["storage"]) || intAny(was["size"]) != intAny(is["size"]) {
 			skip(k, "the disk on the holder has another storage or size", nil)
+			continue
+		}
+		if guard {
+			if ps.HolderOperations != nil && (k.TargetVolID == "" || k.TargetVolID != rows[i].ExternalID || k.TargetUUID == "" || k.TargetUUID != strAny(is["pveUUID"])) {
+				skip(k, "the observed target changed or was not proved", nil)
+				continue
+			}
+			if err := ps.GuardedVolumeWrite(ctx, proj.ID, func(tc context.Context) error {
+				return h.cloud.FollowGuardedVolume(tc, cr, &rows[i], pve.CarryVolumeLabel)
+			}); err != nil {
+				skip(k, "guarded follow refused", err)
+				continue
+			}
+			delete(marked, k.VolID)
 			continue
 		}
 		// ChangeExternalID removes any row of this project under the new volid, with no history entry (a row of another

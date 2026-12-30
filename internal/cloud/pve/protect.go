@@ -491,6 +491,11 @@ func (s *Service) disableProtectionOn(ctx context.Context, vm *ClusterResource) 
 	if err != nil {
 		return err
 	}
+	if _, guarded := ctx.Value(guardedRolesKey{}).(guardedRoles); guarded {
+		if err := sameVM(ctx, vm, cfg); err != nil {
+			return err
+		}
+	}
 	jobs, err := s.C.ListReplicationJobs(ctx)
 	if err != nil {
 		return err

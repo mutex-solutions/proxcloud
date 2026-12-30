@@ -779,7 +779,7 @@ restore and delete. `serverBackupCreate` is present only when the configured sto
 accepting `backup` content and active on at least one node. `CREATE_BACKUP` checks live storage and may still answer
 `409` if the store is ineligible, unavailable on the server's node, or has insufficient room there.
 
-Deleting a server on a Proxmox provider (`DELETE /project/{id}/cloud/{resourceId}`
+By default, deleting a server on a Proxmox provider (`DELETE /project/{id}/cloud/{resourceId}`
 on its row) destroys the VM, its boot disk and its backups, and **keeps its data
 volumes**, attached and detached alike: each stays in the project as a detached
 volume (`available`, with a new `externalId`), still billed and still counted in
@@ -797,6 +797,24 @@ removing protection and again before moving volumes. Before destroying the VM,
 it checks that the VM is still visible and that no data disk remains in its
 configuration. A late refusal can leave the VM stopped, with protection or
 backups already removed.
+
+**Delete only if the server has no backups.** Use
+`DELETE /api/v1/project/{id}/cloud/{resourceId}?type=SERVER&ifNoBackups=true`.
+This applies only to a confirmed Proxmox server in the project. Specify `ifNoBackups` once,
+as `true` or `false`; malformed or repeated values return `400`. Omitting it or sending `false`
+keeps the default behavior above. `deleteVolumes=true` still opts into deleting data volumes;
+it does not override the backup guard.
+
+- `409` with `errors.details.reason` equal to `server_has_backups` means the configured store holds
+  a backup of this server. A pending handover, active rebuild or busy VM can also cause a conflict.
+- `503` if the configured backup store, inventory or visibility cannot be verified. Neither a backup
+  conflict nor an inconclusive inventory starts retirement. A missing store is not an empty store.
+- `202` on success. Guarded retirement never purges archives or falls back to the ordinary delete.
+  After retirement starts, failure is not a rollback: a moved volume or an unconfirmed destroy may
+  need [reconciliation](pve-server-backup-guard.md). Do not retry without the guard.
+
+Older servers can ignore an unknown query parameter and delete backups. There is no new API level
+for this option. Verify support on **every** API replica before using it, including during upgrades.
 
 **Proxmox server rebuild.** `REBUILD` with `data.imageId` answers `200` with the usual `data.result` server
 resource when the request is accepted. `data.server.status` on that resource is `REBUILD`; GET and list show
