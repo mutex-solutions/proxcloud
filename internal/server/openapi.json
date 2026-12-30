@@ -11177,7 +11177,7 @@
    },
    "post": {
      "operationId": "createProjectMediaFromURL", "tags": ["project"], "summary": "Import an ISO from a public URL or open a resumable browser upload",
-     "description": "Requires manage access, an enabled offer for the selected source and a qualified Proxmox node. The sizeBytes variant additionally requires a customer login session. No Proxmox build is qualified until S6 passes.",
+      "description": "Requires manage access, an enabled offer for the selected source and a qualified Proxmox node. Select gzip or bzip2 explicitly for a compressed URL; the raw browser upload variant requires a customer login session. No Proxmox build is qualified until S6 passes.",
     "parameters": [
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
      {"in": "header", "name": "x-service-id", "schema": {"type": "string"}},
@@ -11185,8 +11185,10 @@
     ],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {
       "type": "object", "additionalProperties": false, "required": ["name", "acceptedLicence"],
-      "oneOf": [{"required": ["url"]}, {"required": ["sizeBytes"]}],
-      "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 120}, "url": {"type": "string", "format": "uri"}, "sizeBytes": {"type": "integer", "minimum": 1}, "sha256": {"type": "string", "pattern": "^([a-fA-F0-9]{64})?$"}, "acceptedLicence": {"const": true}}
+       "oneOf": [{"required": ["url"]}, {"required": ["sizeBytes"], "properties": {"compression": {"const": ""}, "packedSha256": {"const": ""}}}],
+       "if": {"required": ["packedSha256"], "properties": {"packedSha256": {"minLength": 1}}},
+       "then": {"required": ["compression"], "properties": {"compression": {"enum": ["gzip", "bzip2"]}}},
+       "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 120}, "url": {"type": "string", "format": "uri"}, "sizeBytes": {"type": "integer", "minimum": 1}, "sha256": {"type": "string", "pattern": "^([a-fA-F0-9]{64})?$", "description": "SHA-256 of the raw ISO."}, "compression": {"type": "string", "enum": ["", "gzip", "bzip2"], "default": "", "description": "URL format; omit for a raw ISO."}, "packedSha256": {"type": "string", "pattern": "^([a-fA-F0-9]{64})?$", "description": "Optional SHA-256 of the exact compressed URL response bytes before unpacking. A mismatch prevents the PVE copy."}, "acceptedLicence": {"const": true}}
     }}}},
     "responses": {
       "201": {"description": "URL ISO ready, or browser session opened in uploading state.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProjectMediaResult"}}}},

@@ -114,6 +114,7 @@ function ProviderMedia({ pid, serviceId, region, providerPicker }: {
   const disk = quota.isSuccess && quota.data.serviceId === serviceId ? quota.data.storage?.gigabytes : undefined
   const caps = capabilities.isSuccess ? verifiedMediaCapabilities(capabilities.data, serviceId) : undefined
   const [importing, setImporting] = useState(false)
+  const [compression, setCompression] = useState("raw")
   const [browserISO, setBrowserISO] = useState<BrowserISOSelection>()
   const [progress, setProgress] = useState<BrowserISOProgress>()
   const [toDelete, setToDelete] = useState<CustomerMedia | null>(null)
@@ -153,7 +154,8 @@ function ProviderMedia({ pid, serviceId, region, providerPicker }: {
     const form = event.currentTarget
     const data = new FormData(form)
     const draft = { name: String(data.get("isoName") ?? ""), url: String(data.get("sourceUrl") ?? ""),
-      sha256: String(data.get("sha256") ?? ""), acceptedLicence: data.get("licence") === "on" }
+      sha256: String(data.get("sha256") ?? ""), acceptedLicence: data.get("licence") === "on",
+      compression: compression === "raw" ? "" : compression, packedSha256: String(data.get("packedSha256") ?? "") }
     const payload = mediaImportBody(draft)
     if (payload.error) { setNotice({ text: payload.error, error: true }); return }
     form.reset() // Drop the masked URL and consent immediately. Neither is put in a query or mutation cache.
@@ -225,7 +227,7 @@ function ProviderMedia({ pid, serviceId, region, providerPicker }: {
         <Button ref={refreshButton} variant="outline" disabled={busy || refreshing} onClick={() => void refresh(true)}>
           <RefreshCw className={refreshing ? "size-4 animate-spin" : "size-4"} /> Refresh
         </Button>
-        <Button ref={importButton} disabled={busy || !!disabledReason || reviewRequired} onClick={() => { setNotice(undefined); setImporting(true) }}>
+        <Button ref={importButton} disabled={busy || !!disabledReason || reviewRequired} onClick={() => { setNotice(undefined); setCompression("raw"); setImporting(true) }}>
           <Download className="size-4" /> Import from URL
         </Button>
         {browserISOAvailable(caps) && <Button disabled={busy || !!uploadReason || reviewRequired} onClick={() => { setNotice(undefined); setBrowserISO({}) }}>
@@ -255,21 +257,35 @@ function ProviderMedia({ pid, serviceId, region, providerPicker }: {
       <DialogContent onCloseAutoFocus={(event) => { event.preventDefault(); (importButton.current?.disabled ? refreshButton : importButton).current?.focus() }}>
         <DialogHeader>
           <DialogTitle>Import ISO from URL</DialogTitle>
-          <DialogDescription>Use a direct HTTP or HTTPS URL to an uncompressed installation ISO.</DialogDescription>
+          <DialogDescription>Use a direct HTTP or HTTPS URL to an installation ISO. Select the format if the download is compressed.</DialogDescription>
         </DialogHeader>
         <form className="grid gap-4" onSubmit={submitImport} autoComplete="off">
           <div className="grid gap-2"><Label htmlFor="iso-name">Name</Label><Input id="iso-name" name="isoName" required /></div>
           <div className="grid gap-2"><Label htmlFor="iso-url">Source URL (masked)</Label>
             <Input id="iso-url" name="sourceUrl" type="password" autoComplete="new-password" spellCheck={false} required />
           </div>
-          <div className="grid gap-2"><Label htmlFor="iso-sha256">SHA-256 checksum (optional)</Label>
+          <div className="grid gap-2"><Label htmlFor="iso-compression">Download format</Label>
+            <Select value={compression} onValueChange={(value) => { if (value) setCompression(value) }}>
+              <SelectTrigger id="iso-compression"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="raw">Uncompressed ISO</SelectItem>
+                <SelectItem value="gzip">gzip (.iso.gz)</SelectItem>
+                <SelectItem value="bzip2">bzip2 (.iso.bz2)</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          {compression !== "raw" && <div className="grid gap-2"><Label htmlFor="iso-packed-sha256">Compressed download SHA-256 (optional)</Label>
+            <Input id="iso-packed-sha256" name="packedSha256" spellCheck={false} />
+            <p className="text-xs text-muted-foreground">Use this field if the publisher lists a checksum for the gzip or bzip2 download.</p>
+          </div>}
+          <div className="grid gap-2"><Label htmlFor="iso-sha256">Uncompressed ISO SHA-256 (optional)</Label>
             <Input id="iso-sha256" name="sha256" spellCheck={false} />
             <p className="text-xs text-muted-foreground">Use the digest of the uncompressed ISO.</p>
           </div>
           <label className="flex items-start gap-2 text-sm"><input name="licence" type="checkbox" required className="mt-1 accent-primary" />
             I have the right to run this software here.
           </label>
-          <p className="text-xs text-muted-foreground">The project’s disk quota is reserved before the download. If the source does not report the size, the provider reserves up to its per-ISO limit.</p>
+          <p className="text-xs text-muted-foreground">Disk quota is reserved before the download. For a compressed download or an unknown length, the provider reserves its per-ISO limit. A successful import uses the uncompressed size.</p>
           {notice && <p className="text-sm text-destructive-text" role="alert">{notice.text}</p>}
           {disabledReason && <p className="text-sm text-muted-foreground" role="status">{disabledReason}</p>}
           <DialogFooter><Button type="button" variant="outline" onClick={() => { setImporting(false); setNotice(undefined) }}>Cancel</Button>

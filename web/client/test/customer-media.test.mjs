@@ -25,6 +25,17 @@ test("URL imports require fresh licence consent and a valid checksum without ech
   assert.equal(Object.hasOwn(media.mediaImportBody({ ...draft, sha256: "" }).body, "sha256"), false)
 })
 
+test("compressed URL drafts keep the packed and uncompressed checksum separate", () => {
+  const packedSha256 = "a".repeat(64)
+  for (const compression of ["gzip", "bzip2"]) {
+    assert.deepEqual(media.mediaImportBody({ ...draft, compression, packedSha256: ` ${packedSha256} ` }).body,
+      { ...draft, name: "Installer", compression, packedSha256 })
+  }
+  assert.match(media.mediaImportBody({ ...draft, packedSha256 }).error, /requires a gzip or bzip2 URL/)
+  assert.match(media.mediaImportBody({ ...draft, compression: "gzip", packedSha256: "short" }).error, /64 hexadecimal/)
+  assert.match(media.mediaImportBody({ ...draft, compression: "zip", packedSha256 }).error, /Choose an uncompressed/)
+})
+
 test("only an explicit scoped capability enables imports, and disk reservations count", () => {
   const caps = { serviceId: "pve", canManage: true, importEnabled: true, maxGiB: 8, maxPerProject: 10, projectCount: 8, urlMaxHours: 6 }
   assert.equal(media.verifiedMediaCapabilities(caps, "other"), undefined)

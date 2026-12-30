@@ -255,11 +255,13 @@ func (h *Handler) reserveMedia(ctx context.Context, p *Project, es *externalserv
 }
 
 type mediaCreateRequest struct {
-	Name            string `json:"name"`
-	URL             string `json:"url"`
-	Size            *int64 `json:"sizeBytes"`
-	SHA256          string `json:"sha256"`
-	AcceptedLicence bool   `json:"acceptedLicence"`
+	Name            string               `json:"name"`
+	URL             string               `json:"url"`
+	Size            *int64               `json:"sizeBytes"`
+	SHA256          string               `json:"sha256"`
+	Compression     media.URLCompression `json:"compression"`
+	PackedSHA256    string               `json:"packedSha256"`
+	AcceptedLicence bool                 `json:"acceptedLicence"`
 }
 
 func readMediaCreate(w http.ResponseWriter, r *http.Request) (mediaCreateRequest, error) {
@@ -275,6 +277,12 @@ func readMediaCreate(w http.ResponseWriter, r *http.Request) (mediaCreateRequest
 	}
 	if (in.URL == "") == (in.Size == nil) || in.Size != nil && *in.Size <= 0 {
 		return in, httpx.BadRequest("Provide exactly one of a URL or a positive exact sizeBytes")
+	}
+	if in.Size != nil && (in.Compression != media.URLRaw || in.PackedSHA256 != "") {
+		return in, httpx.BadRequest("Compression and packedSha256 are supported only for ISO URL imports")
+	}
+	if err := media.ValidateURLCompression(in.Compression, in.PackedSHA256); err != nil {
+		return in, mediaSourceError(err)
 	}
 	return in, nil
 }
@@ -323,6 +331,7 @@ func (h *Handler) createMedia(w http.ResponseWriter, r *http.Request) {
 	row := media.Row{ID: pgdoc.NewID(), ServiceID: es.ID, ProjectID: proj.ID, State: media.Fetching, Source: "url", Name: in.Name,
 		AcceptedBy: u.Sub, AcceptedAt: time.Now().UTC()}
 	stage := media.URLStage{Dir: h.mediaDir, Filename: "pc-iso-" + row.ID, URL: in.URL, SHA256: in.SHA256, MaxBytes: int64(m.MaxGiB) << 30,
+		Compression: in.Compression, PackedSHA256: in.PackedSHA256,
 		Timeout: time.Duration(m.URLMaxHours) * time.Hour, Stall: time.Minute, Blocked: importAlso(es.PVENetworkConfig().BlockedCIDRs)}
 	// Cleanup must always address the original reservation, including when a
 	// later journal write fails without returning a row.
@@ -390,7 +399,8 @@ func mediaSourceError(err error) error {
 	case errors.As(err, &safe):
 		return httpx.BadRequest(safe.Msg)
 	}
-	for _, validation := range []error{media.ErrCompressed, media.ErrDisk, media.ErrNotISO, media.ErrSize, media.ErrStalled, media.ErrDigest, media.ErrBadDigest, context.DeadlineExceeded} {
+	for _, validation := range []error{media.ErrCompressed, media.ErrDisk, media.ErrNotISO, media.ErrSize, media.ErrStalled, media.ErrDigest, media.ErrBadDigest,
+		media.ErrURLCompression, media.ErrBadPackedDigest, media.ErrPackedDigest, media.ErrPackedStream, context.DeadlineExceeded} {
 		if errors.Is(err, validation) {
 			return httpx.BadRequest(validation.Error())
 		}

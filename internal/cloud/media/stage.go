@@ -54,15 +54,17 @@ func (s Staged) Remove() error {
 type Reservation func(ctx context.Context, dir string, bytes int64) (release func(context.Context) error, err error)
 
 type URLStage struct {
-	Dir      string
-	Filename string // immutable reservation identity; local basename, never customer-supplied
-	URL      string
-	MaxBytes int64
-	Timeout  time.Duration
-	Stall    time.Duration
-	SHA256   string
-	Blocked  func(netip.Addr) bool
-	Reserve  Reservation
+	Dir          string
+	Filename     string // immutable reservation identity; local basename, never customer-supplied
+	URL          string
+	MaxBytes     int64
+	Timeout      time.Duration
+	Stall        time.Duration
+	SHA256       string
+	Compression  URLCompression
+	PackedSHA256 string
+	Blocked      func(netip.Addr) bool
+	Reserve      Reservation
 }
 
 type openURL func(context.Context, string, func(netip.Addr) bool) (*safeurl.Source, error)
@@ -78,10 +80,11 @@ func (a URLStage) stage(ctx context.Context, open openURL) (Staged, func(context
 		a.Filename == "" || a.Filename != filepath.Base(a.Filename) || a.Filename == "." || a.Filename == ".." {
 		return Staged{}, nil, fmt.Errorf("invalid ISO staging configuration")
 	}
-	if a.SHA256 != "" {
-		if raw, err := hex.DecodeString(a.SHA256); err != nil || len(raw) != sha256.Size {
-			return Staged{}, nil, ErrBadDigest
-		}
+	if a.SHA256 != "" && !validISODigest(a.SHA256) {
+		return Staged{}, nil, ErrBadDigest
+	}
+	if err := ValidateURLCompression(a.Compression, a.PackedSHA256); err != nil {
+		return Staged{}, nil, err
 	}
 	info, err := os.Lstat(a.Dir)
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
@@ -100,7 +103,7 @@ func (a URLStage) stage(ctx context.Context, open openURL) (Staged, func(context
 		return Staged{}, nil, ErrSize
 	}
 	held := a.MaxBytes
-	if src.Size >= 0 {
+	if a.Compression == URLRaw && src.Size >= 0 {
 		held = src.Size
 	}
 	release, err := a.Reserve(ctx, a.Dir, held)
@@ -122,7 +125,11 @@ func (a URLStage) stage(ctx context.Context, open openURL) (Staged, func(context
 		return releaseStaging(ctx, release)
 	}
 	r := &stallReader{r: src.Body, timeout: a.Stall, abort: abort}
-	s.Size, s.SHA256, err = stageISO(f, r, held, src.Size, a.SHA256)
+	if a.Compression == URLRaw {
+		s.Size, s.SHA256, err = stageISO(f, r, held, src.Size, a.SHA256)
+	} else {
+		s.Size, s.SHA256, err = stagePackedISO(fetchCtx, f, r, a.Compression, held, src.Size, a.SHA256, a.PackedSHA256)
+	}
 	if cause := context.Cause(fetchCtx); cause != nil {
 		err = cause
 	}

@@ -62,6 +62,31 @@ func TestMediaCreateRequiresLicenceAndIgnoresNoUnknownFields(t *testing.T) {
 	}
 }
 
+func TestMediaCreateCompressionOnlyAcceptsExplicitURLFormats(t *testing.T) {
+	sum := strings.Repeat("a", 64)
+	for _, c := range []struct {
+		payload string
+		format  media.URLCompression
+		valid   bool
+	}{
+		{`"url":"https://example.test/iso"`, media.URLRaw, true},
+		{`"url":"https://example.test/iso","compression":"gzip","packedSha256":"` + sum + `","sha256":"` + sum + `"`, media.URLGzip, true},
+		{`"url":"https://example.test/iso","compression":"bzip2"`, media.URLBzip2, true},
+		{`"sizeBytes":123`, media.URLRaw, true},
+		{`"sizeBytes":123,"compression":"gzip"`, media.URLRaw, false},
+		{`"sizeBytes":123,"packedSha256":"` + sum + `"`, media.URLRaw, false},
+		{`"url":"https://example.test/iso","compression":"zip"`, media.URLRaw, false},
+		{`"url":"https://example.test/iso","compression":"gzip","packedSha256":"not a digest"`, media.URLRaw, false},
+		{`"url":"https://example.test/iso","packedSha256":"` + sum + `"`, media.URLRaw, false},
+	} {
+		body := `{"name":"Test ISO","acceptedLicence":true,` + c.payload + `}`
+		got, err := readMediaCreate(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/media", strings.NewReader(body)))
+		if (err == nil) != c.valid || c.valid && got.Compression != c.format {
+			t.Errorf("%s: wanted valid=%t format=%q, got %+v; %v", c.payload, c.valid, c.format, got, err)
+		}
+	}
+}
+
 func TestMediaViewDoesNotExposeCatalogClaimsOrStorageDetails(t *testing.T) {
 	for _, owner := range []string{"", "own-project"} {
 		r := media.Row{ID: "id", ProjectID: owner, Name: "Test ISO", State: media.Ready, Volume: "private-store:iso/file", Node: "private-node",

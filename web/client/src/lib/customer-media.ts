@@ -30,12 +30,14 @@ export type MediaCapabilities = {
   projectCount: number
 }
 
-export type MediaDraft = { name: string; url: string; sha256: string; acceptedLicence: boolean }
+export type MediaDraft = { name: string; url: string; sha256: string; acceptedLicence: boolean; compression?: string; packedSha256?: string }
 
 export function mediaImportBody(draft: MediaDraft) {
   const name = draft.name.trim()
   const url = draft.url.trim()
   const sha256 = draft.sha256.trim()
+  const compression = draft.compression ?? ""
+  const packedSha256 = draft.packedSha256?.trim() ?? ""
   if (!name || [...name].length > 120 || /\p{Cc}/u.test(name)) return { error: "Enter an ISO name of 1–120 characters." } as const
   try {
     const parsed = new URL(url)
@@ -44,8 +46,10 @@ export function mediaImportBody(draft: MediaDraft) {
     return { error: "Enter a direct HTTP or HTTPS URL without a username or password." } as const
   }
   if (sha256 && !isMediaChecksum(sha256)) return { error: "Enter a 64-character hexadecimal SHA-256 checksum." } as const
+  if (compression !== "" && compression !== "gzip" && compression !== "bzip2") return { error: "Choose an uncompressed, gzip or bzip2 URL." } as const
+  if (packedSha256 && (!compression || !isMediaChecksum(packedSha256))) return { error: "A packed checksum requires a gzip or bzip2 URL and 64 hexadecimal characters." } as const
   if (!draft.acceptedLicence) return { error: "Confirm that you have the right to run this software here." } as const
-  const body = { name, url, ...(sha256 && { sha256 }), acceptedLicence: true }
+  const body = { name, url, ...(sha256 && { sha256 }), ...(compression && { compression }), ...(packedSha256 && { packedSha256 }), acceptedLicence: true }
   if (new TextEncoder().encode(JSON.stringify(body)).length > 16 * 1024) return { error: "The source URL is too long." } as const
   return { body } as const
 }
@@ -124,11 +128,13 @@ export async function deleteCustomerMedia(pid: string, serviceId: string, row: C
 
 // Never interpolate raw responses, exceptions or any part of a source URL into UI messages.
 const sourceRefusals = new Map([
-  ["this file is compressed; unpack it and upload the .iso", "The source file is compressed. Unpack it and use a URL to the uncompressed .iso."],
+  ["this file is compressed; unpack it and upload the .iso", "Select the matching gzip or bzip2 URL format, or use an uncompressed ISO. Nested compression is not supported."],
   ["this file has a disk-image header; choose an installation ISO", "The source is a disk image. Use an installation ISO instead."],
   ["this file does not contain an ISO 9660 or UDF descriptor", "The source does not contain an ISO 9660 or UDF descriptor."],
   ["the ISO is empty, does not match its stated size, or exceeds the configured limit", "The ISO was empty, its size did not match, or it exceeded the provider’s limit."],
   ["the ISO SHA-256 does not match the supplied digest", "The ISO did not match the supplied SHA-256 checksum."],
+  ["the compressed download SHA-256 does not match the supplied packed digest", "The compressed download did not match the supplied packed SHA-256 checksum."],
+  ["the compressed ISO download is incomplete or invalid for the selected format", "The compressed download was incomplete or did not match the selected format."],
   ["the ISO source stopped sending data", "The source stopped sending data."],
   ["This project has reached its limit of customer ISO files", "This project has reached its ISO count limit."],
   ["There is not enough staging space for this ISO", "The provider does not have enough staging space for this ISO."],

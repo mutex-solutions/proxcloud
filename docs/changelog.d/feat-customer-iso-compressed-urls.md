@@ -1,0 +1,1 @@
+On qualified providers that offer customer ISO imports, the ISO library can unpack gzip and bzip2 URL downloads and verify separate checksums for the download and the uncompressed ISO. File uploads from your device still require an uncompressed ISO.
