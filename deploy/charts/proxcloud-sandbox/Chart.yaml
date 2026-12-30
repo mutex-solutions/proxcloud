@@ -24,4 +24,5 @@ type: application
 # Retry-After instead of being remembered as "not found" for 10 seconds (#1179).
 # 0.2.8: newer upstream versions only: gVisor 20261225.0 (templates/node.yaml), busybox 1.38 and pause 3.10.2 (values.yaml).
 # 0.3.0: optional fenced namespace and portal permissions for sandbox template builds and imports.
-version: 0.3.0
+# 0.3.1: constrain source fetch and build attempts in the opt-in build namespace.
+version: 0.3.1

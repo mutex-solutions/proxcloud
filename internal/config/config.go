@@ -50,6 +50,7 @@ type Config struct {
 		GitHubBuildsLinkProjects  string // comma-separated exact project IDs; empty disables the link flow
 		GitHubBuildProjects       string // subset also allowed to queue builds
 		GitHubRunnersLinkProjects string // separate organization-admin flow; never enables VM execution
+		GitHubBuildExecutor       bool   // admit new attempts only on separately qualified sites
 		// ShutdownDelay is how long the pod stays up, already not ready, before it stops taking connections: the
 		// time the endpoint removal needs to reach every proxy.
 		ShutdownDelay time.Duration
@@ -394,6 +395,7 @@ func Load() (*Config, error) {
 	c.Server.GitHubBuildsLinkProjects = os.Getenv("PROXCLOUD_GITHUB_BUILDS_LINK_PROJECTS")
 	c.Server.GitHubBuildProjects = os.Getenv("PROXCLOUD_GITHUB_BUILD_PROJECTS")
 	c.Server.GitHubRunnersLinkProjects = os.Getenv("PROXCLOUD_GITHUB_RUNNERS_LINK_PROJECTS")
+	c.Server.GitHubBuildExecutor = os.Getenv("PROXCLOUD_GITHUB_BUILD_EXECUTOR") == "true"
 	if raw := os.Getenv("PROXCLOUD_PROJECT_TOKEN_MAX_DAYS"); raw != "" {
 		days, err := strconv.Atoi(raw)
 		if err != nil || days < 0 || days > 365 {

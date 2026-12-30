@@ -27,7 +27,7 @@ func TestSandboxBuildChartOff(t *testing.T) {
 				if err != nil {
 					t.Fatalf("helm template: %v\n%s", err, out)
 				}
-				out = bytes.ReplaceAll(out, []byte("proxcloud-sandbox-0.3.0"), []byte("proxcloud-sandbox-VERSION"))
+				out = bytes.ReplaceAll(out, []byte("proxcloud-sandbox-0.3.1"), []byte("proxcloud-sandbox-VERSION"))
 				if got := fmt.Sprintf("%x", sha256.Sum256(out)); got != want {
 					t.Errorf("disabled render differs from 0.2.8: got %s, want %s", got, want)
 				}

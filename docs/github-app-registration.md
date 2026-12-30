@@ -86,8 +86,8 @@ access logs: the browser can strip them only **after** its initial callback requ
 
 **Everybody who can push to this branch can change what this function runs,
 and that code can read the function's secrets.** Choose a protected branch.
-Only the latest observed head is queued, not every push. This preview does
-not include a production pod executor. Leave it off on serving sites: a new
+Only the latest observed head is queued, not every push. No site has been
+qualified to run builds by this change. Leave it off on serving sites: a new
 function with only a source has no serving deployment until a build succeeds.
 
 `PROXCLOUD_GITHUB_BUILD_PROJECTS` is a second, empty-by-default list of exact
@@ -135,3 +135,30 @@ retrieve archived output from `GET /api/v1/project/{id}/functions/{fn}/builds/{b
 The worker records log loss if capture cannot complete within ten minutes.
 Each rollout uses the push digest in the project's own registry, not a tag.
 A busy rollout or a suspended function holds a built image for a later pass.
+
+### Executor qualification (not an activation procedure)
+
+`PROXCLOUD_GITHUB_BUILD_EXECUTOR` defaults to false. The observer remains
+registered when starts are off. The queue and linking switches do not imply
+permission to dispatch. Even with all process switches on, the dispatcher
+requires separate site consent, shared placement, managed functions and a
+paired registry, current provider and firewall configuration, sandbox node
+capacity, and a function-specific network probe for the current platform run
+and BOM. The template worker's readiness bit does not qualify a function build.
+Before each start the portal also compares the live egress policy and verifies
+that dry-run pod creation without gVisor is denied by the named admission rule.
+
+**No probe producer or published fetch-helper pin ships with this slice.** Do
+not fabricate a probe receipt. Qualifying a site requires a separately approved
+platform run and measured isolation, resource, registry and cleanup tests.
+On a qualified shared site gVisor is the one wall between a customer's
+Dockerfile and a node of the platform cluster.
+
+The fetch helper rejects links (even internal symlinks), special archive entries,
+multiple top-level directories, over 100,000 entries and more than 1 GiB of
+compressed or expanded archive data. Only fetch receives the archive URL;
+only the trusted push stage gets the attempt login. Kaniko is pinned separately
+at the repository's known v1.29.4 digest. Its explicit confinement switches are
+the upstream [v1.29.4 feature flags](https://github.com/osscontainertools/kaniko/blob/v1.29.4/pkg/config/featureflags.go).
+The default public-base mirror is `mirror.gcr.io`, which can see the requested
+image names; an explicit empty list disables mirroring.
