@@ -42,15 +42,18 @@ func (a RunnerJobArchive) history(profileID string) History {
 // RecordRunnerJob archives a slot once. A zero may be corrected once without
 // rewriting its invoice month; LOST stays terminal. The deterministic key and
 // row lock make replay/update independent of a process or the GitHub cursor.
-func (r *Repo) RecordRunnerJob(ctx context.Context, a RunnerJobArchive) error {
+// Return only minutes actually recorded by this call. A rejected duplicate
+// or an ineligible correction must not publish a positive total on the VM.
+func (r *Repo) RecordRunnerJob(ctx context.Context, a RunnerJobArchive) (int, error) {
 	if a.SlotID == "" || a.PoolID == "" || a.ProjectID == "" || a.ServiceID == "" || a.JobID == "" || a.RunID <= 0 || a.At.IsZero() {
-		return errors.New("invalid runner archive identity")
+		return 0, errors.New("invalid runner archive identity")
 	}
 	if a.Minutes < 0 || a.Minutes > 7230 || a.Minutes > 0 && (!a.VerifiedStart || a.Lost || a.Start.IsZero() || a.Finish.Before(a.Start) || a.Finish.After(a.At) || a.VCPUs < 1 || a.VCPUs > 1024 || a.RAMMiB < 1 || a.RAMMiB > 1<<24 || !a.clockValid()) {
-		return errors.New("invalid runner archive total")
+		return 0, errors.New("invalid runner archive total")
 	}
 	h := a.history("")
-	return r.db.WithTx(ctx, func(tc context.Context) error {
+	recorded := 0
+	err := r.db.WithTx(ctx, func(tc context.Context) error {
 		if err := r.db.LockXact(tc, h.ID); err != nil {
 			return err
 		}
@@ -67,7 +70,7 @@ func (r *Repo) RecordRunnerJob(ctx context.Context, a RunnerJobArchive) error {
 					return err
 				}
 			}
-			if profileID != "" && a.Minutes > 0 {
+			if a.Minutes > 0 {
 				ok, err := r.claimRunnerClock(tc, a)
 				if err != nil {
 					return err
@@ -78,21 +81,30 @@ func (r *Repo) RecordRunnerJob(ctx context.Context, a RunnerJobArchive) error {
 				}
 			}
 			_, err = r.history.InsertOne(tc, a.history(profileID))
+			recorded = a.Minutes
 			return err
 		}
 		next, err := a.correct(old)
 		if err != nil || next == nil {
 			return err
 		}
-		if payer, _ := old.Data["billingProfileId"].(string); payer != "" && a.Minutes > 0 {
+		if a.Minutes > 0 {
 			ok, err := r.claimRunnerClock(tc, a)
 			if err != nil || !ok {
 				return err
 			}
 		}
-		_, err = r.history.Replace(tc, h.ID, next)
+		saved, err := r.history.Replace(tc, h.ID, next)
+		if err == nil && !saved {
+			return errors.New("runner history disappeared during correction")
+		}
+		recorded = a.Minutes
 		return err
 	})
+	if err != nil {
+		return 0, err
+	}
+	return recorded, nil
 }
 
 func (a RunnerJobArchive) correct(old History) (*History, error) {

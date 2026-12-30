@@ -54,14 +54,15 @@ func jobArchive(p Pool, v VM, at time.Time) *cloud.RunnerJobArchive {
 }
 
 func (s *Store) archiveJob(ctx context.Context, p Pool, v VM, at time.Time) error {
-	if v.Job != nil && v.Job.ClockRecorded {
+	if v.Job != nil && v.Job.RecordedMinutes > 0 {
 		// The positive proof marker, usage decision and claims previously
 		// committed in one transaction. Future provider changes cannot reopen it.
 		return nil
 	}
 	if archive := jobArchive(p, v, at); archive != nil {
 		if archive.Minutes <= 0 {
-			return s.cloud.RecordRunnerJob(ctx, *archive)
+			_, err := s.cloud.RecordRunnerJob(ctx, *archive)
+			return err
 		}
 		var es externalservice.ExternalService
 		found, err := s.db.C("externalService").Get(ctx, p.ServiceID, &es)
@@ -71,19 +72,25 @@ func (s *Store) archiveJob(ctx context.Context, p Pool, v VM, at time.Time) erro
 		if !found || !runnerUsageProvider(es, p, v) {
 			// A delivery cannot authorize billing for a replaced/disabled
 			// provider. Keep the terminal usage zero; do not stall its ACK.
-			v.Job.ClockRejected = true
 			archive.Minutes, archive.VerifiedStart, archive.Lost = 0, false, true
 			archive.Start, archive.Finish = v.Job.Start, time.Time{}
 			archive.EndDelivery, archive.RepositoryID, archive.Conclusion = 0, 0, ""
-		} else {
-			v.Job.ClockRecorded = true
 		}
+		// RecordRunnerJob joins this transaction. A successful no-op (e.g.
+		// another slot owns the job) is not an accepted execution interval.
+		recorded, err := s.cloud.RecordRunnerJob(ctx, *archive)
+		if err != nil {
+			return err
+		}
+		job := *v.Job
+		job.RecordedMinutes = recorded
+		job.ClockRejected = recorded == 0
+		v.Job = &job
 		if saved, err := s.vms.Replace(ctx, v.ID, &v); err != nil {
 			return err
 		} else if !saved {
 			return ErrConflict
 		}
-		return s.cloud.RecordRunnerJob(ctx, *archive)
 	}
 	return nil
 }

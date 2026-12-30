@@ -101,8 +101,8 @@ func TestRunnerRecordedClockReplayDoesNotReadRetiredProvider(t *testing.T) {
 	s := &Store{}
 	p := fixture(t)
 	v := meterRunner(t, p)
-	v.Job = &Job{Completed: true, ClockRecorded: true}
-	if err := s.archiveJob(t.Context(), p, v, now.Add(time.Hour)); err != nil || !v.Job.ClockRecorded || v.Job.ClockRejected {
+	v.Job = &Job{Completed: true, RecordedMinutes: 1}
+	if err := s.archiveJob(t.Context(), p, v, now.Add(time.Hour)); err != nil || v.Job.RecordedMinutes != 1 || v.Job.ClockRejected {
 		t.Fatalf("recorded proof reopened: %+v, %v", v.Job, err)
 	}
 }

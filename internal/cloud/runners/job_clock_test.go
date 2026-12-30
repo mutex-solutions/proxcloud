@@ -84,12 +84,24 @@ func TestRunnerTerminalClockThroughDelivery(t *testing.T) {
 					t.Fatal("uncommitted proof exposed as recorded minutes")
 				}
 				if j := vms[0].Job; j != nil {
-					j.ClockRecorded = got > 0 // stand in for successful slot+archive transaction
+					j.RecordedMinutes = got // stand in for successful slot+archive transaction
 					if ProvenJobMinutes(p, vms[0], recorded) != tc.want {
 						t.Fatal("public view used assignment or missing proof")
 					}
 					if tc.want > 0 && j.Minutes() != 4 {
 						t.Fatal("fixture did not distinguish four assignment minutes from one proven minute")
+					}
+					if tc.want > 0 {
+						later := p
+						later.ScaleSetID++
+						later.Binding.GrantRevision = "replacement"
+						if ProvenJobMinutes(later, vms[0], recorded) != got {
+							t.Fatal("pool changes rewrote recorded minutes")
+						}
+						j.ClockRejected = true
+						if ProvenJobMinutes(p, vms[0], recorded) != 0 {
+							t.Fatal("refused archive exposed as verified")
+						}
 					}
 				}
 				return nil
