@@ -1,6 +1,6 @@
 # Customer ISO media
 
-**No Proxmox build is qualified yet.** The project API has routes for URL imports, but the `server-media` offer cannot be enabled until S6 proves a supported build opens customer media as raw, read-only CDs. A green general Proxmox connection test is not such proof. These routes do not attach media, create a VM, or accept a browser file upload.
+**No Proxmox build is qualified yet.** The `server-media` offer cannot be enabled until S6 proves a supported build opens customer media as raw, read-only CDs. A green general Proxmox connection test is not such proof. The project API supports a guarded URL import and server installation flow, not browser file uploads.
 
 Configure a Proxmox provider's `config.media.storage` with a dedicated ISO-only storage ID, directory and backing path, distinct from `local`, Kubernetes bootstrap, server seeds, backups and image imports. A node-local directory store must be pinned to a single node; an NFS or CephFS store is shared. Check for aliases, symlinks and differently named mounts of the same backing storage at setup: API metadata alone cannot prove physical separation. Settings reserved for the media workflow are `stagingGiB`, `maxGiB` (default 8), `maxPerProject` (10), `urlMaxHours` (6), `url` and `upload` (both default true when the source is implemented).
 
@@ -19,10 +19,47 @@ Select a provider attached to the project using `x-service-id` or `?serviceId=` 
 | Method and path | Result |
 |---|---|
 | `GET /api/v1/project/{id}/media` | `200` with `data` listing the project's rows, including failed and checking rows. Ready catalog entries, if present, are included only when the offer is open; catalog claims and licence records are not returned. |
-| `GET /api/v1/project/{id}/media/capabilities` | `200` with `serviceId`, `importEnabled`, `canManage`, `maxGiB`, `maxPerProject`, `urlMaxHours` and `projectCount` in `data`. The count includes all project-owned rows across providers, not catalog entries. `canManage` reflects current management permission separately from the provider offer. Neither promises capacity nor replaces live node qualification. |
+| `GET /api/v1/project/{id}/media/capabilities` | `200` with `serviceId`, `importEnabled`, `installEnabled`, `canManage`, `maxGiB`, `maxPerProject`, `urlMaxHours` and `projectCount` in `data`. The count includes all project-owned rows across providers, not catalog entries. `canManage` is independent of the offer. `installEnabled` requires a qualified node with a bootable storage profile. The create job rechecks the selected files and placement. |
 | `POST /api/v1/project/{id}/media` | JSON: `{"name":"Installer","url":"https://example.org/installer.iso","acceptedLicence":true}`. Optional `sha256` is the hex digest of the uncompressed file. Waits for staging and the copy: `201` ready, `202` checking, or `422` failed when the copy finished with no file. Each of these responses has the row in `data`. Validation errors use the usual error envelope. |
 | `DELETE /api/v1/project/{id}/media/{mediaId}` | `204`, no body. Only the project's own rows are removable. `409` if claimed, still staging, referenced in visible VM configs or not verifiably settled. Closing the offer does not close cleanup. |
 
 Set `PROXCLOUD_UPLOAD_DIR` on the API to an absolute, private, operator-owned staging directory (mode `0700`), and set a positive `config.media.stagingGiB`. The API fetches HTTP(S) itself, checking redirect targets and dial addresses. It reserves staging and project disk quota before reading the body (the maximum size if length is unknown). A stall of one minute or the configured total deadline aborts the fetch. The API checks the ISO/UDF descriptor, rejects compressed and disk-image headers, and records measured size and SHA-256. It does not store the source URL, mount the file or execute it. These checks are not a substitute for S6. Staging holds are returned only after the private file is removed.
 
 The copy attempt is recorded before its multipart POST to PVE. An uncertain copy retains its disk quota and blocks other media, image, migration-file and template uploads on that provider. Do not resubmit a URL after a lost reply; list the rows first. DELETE can settle a known stopped task using its exact storage listing. An attempt with no task ID, a changed store/cluster, or an orphaned staging hold after an API crash needs operator investigation; there is no time-based unlock or automatic second POST. There is no operator reconciliation command or billing meter in this increment.
+
+## Install a server
+
+From **Compute → ISO media**, check that the file is ready on the selected provider. Choose **From an ISO** in server creation, select the installation disc and optional drivers disc, then set the size of the blank boot disk. Use the guest console to complete installation. The reserved network addresses are shown for manual configuration; the portal does not create a guest login.
+
+Once the provider offers both compute and installation media, use `POST /api/v1/project/{id}/cloud` with the normal server permissions and a project network. Replace `imageId` with `source`. Supply row IDs from this provider's media list, never Proxmox volume names. The optional `driversMediaId` must differ from `mediaId`.
+
+```json
+{
+  "type": "SERVER",
+  "data": {
+    "name": "installer-1",
+    "flavorId": "small",
+    "networkIds": ["project-network-id"],
+    "source": {"type": "media", "mediaId": "0123456789abcdef01234567"},
+    "hardware": {"profile": "bios", "compatible": false},
+    "rootVolume": {"sizeGiB": 32, "type": "standard"}
+  }
+}
+```
+
+Choose a bootable storage profile, or omit `rootVolume.type` to use the flavor or provider default. The disk must be at least the flavor size. Normal quota, storage capacity, firewall, security group, address and placement checks apply. `import`, `imageId`, login credentials, SSH keys, user data and metadata are mutually exclusive with this source. No seed or cloud-init drive is written, including when the operator has configured vendor data. BIOS uses `scsi0` and VirtIO networking, or `sata0` and e1000 with `compatible: true`. UEFI and Windows-specific profiles are not offered.
+
+`202` returns a `BUILD` server row. The durable job claims both files before attaching them, checks the exact cluster, storage backing, file inventory and qualified node, then configures the firewall before first start. If the rename or read-back is uncertain, the job looks for the same VM by UUID rather than replacing its disk. Unresolved claims may require operator investigation. Do not repeat a create after losing the response.
+
+Install through the graphical console. Use DHCP where provided; otherwise enter the reserved addresses in the guest. The installer boots first until you **stop the server and eject the media**, then start the server again. No automatic disk-first boot or hot eject is assumed. The server row reports `data.server.source` (`type`, `profile`, `compatible`, `attached`), `mediaAttached`, `addressMode: "reserved"` without an agent and `capabilities` for `ejectMedia`, `resetPassword`, `rebuild`, `protect`, `migrate` and `createImage`, each with `available` and an optional `reason`. A capability describes the media restriction only; normal server checks still apply.
+
+Send `{"action":"EJECT_MEDIA","data":{}}` or another action below to `POST /api/v1/project/{id}/cloud/{resourceId}/action`. The server must be stopped and free of conflicting tasks. Success returns `200` with the refreshed server in `data.result`. Invalid arguments return `400`; an incompatible state or unverified operation can return `409`. The offer remains off by default; an unavailable provider or missing coordination service can return `503`.
+
+| Action | `data` | Effect |
+|---|---|---|
+| `ATTACH_MEDIA` | `{"mediaId":"0123456789abcdef01234567","slot":"sata4"}` | Attach to an empty installer (`sata4`) or driver (`sata5`) slot, also for rescue on a normal server. |
+| `BOOT_FROM_MEDIA` | `{}` | Put `sata4` before the actual boot disk. Does not start the server. |
+| `EJECT_MEDIA` | `{}` | Remove both customer CDs and boot from disk. Available with the offer closed if the store identity is unchanged. |
+| `SET_GUEST_AGENT` | `{"installed":true}` | Enable or disable the agent device on an ISO-installed server. Install the software in the guest separately. Password reset requires the agent to answer. |
+
+Template rebuild is unavailable on ISO-installed servers. While media is attached, migration, protection, template rebuild and image capture are refused, including for shared stores until relocation has been qualified. Snapshots and backups retain their normal storage restrictions. On rollback or restore, the server stays stopped until customer CDs have been checked and reclaimed or dead references removed. The cleaner never removes the seed drive. Eject releases claims only after verifying the configuration; deleting a server releases claims but does not delete the media files.

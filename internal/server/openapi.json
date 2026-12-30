@@ -4176,6 +4176,27 @@
    "post": {
     "description": "For SERVER, a location offering serverImport accepts data.import instead of imageId: disks (1 to 16 items, each with format qcow2 or vmdk, url or uploadBytes, optional checksum), firmware (bios or uefi) and start (default true). Upload files to the returned server id in disk order. For DATABASE_CLUSTER create and restore, data.allowedCidrs takes only customer CIDRs. An empty list stays open; otherwise the location adds maintenance access separately. Platform fields are read-only (400). New empty PostgreSQL 18 clusters may opt into cluster-wide pg_stat_statements with data.queryStatistics: true if offered by the provider. The choice cannot be changed later; physical restores inherit it.",
     "operationId": "postProjectByIdCloud",
+    "requestBody": {
+     "required": true,
+     "content": {"application/json": {"schema": {
+      "type": "object", "required": ["type"],
+      "properties": {"type": {"type": "string"}, "data": {"type": "object"}},
+      "if": {"required": ["data"], "properties": {"type": {"const": "SERVER"}, "data": {"required": ["source"]}}},
+      "then": {"properties": {"data": {
+       "description": "Proxmox only. Requires the server-media offer, S6-qualified node and bootable storage. Returns a durable BUILD row (202). Install via console, then stop and EJECT_MEDIA. No credentials or cloud-init.",
+       "required": ["name", "flavorId", "source", "hardware", "rootVolume"],
+       "anyOf": [{"required": ["networkInterfaces"]}, {"required": ["networkIds"]}],
+       "properties": {
+        "imageId": false, "import": false, "keyName": false, "adminPass": false, "adminUser": false, "userData": false, "metadata": false, "password": false, "sshKeys": false,
+        "source": {"type": "object", "required": ["type", "mediaId"], "additionalProperties": false,
+         "properties": {"type": {"const": "media"}, "mediaId": {"type": "string", "pattern": "^[0-9a-f]{24}$"}, "driversMediaId": {"type": "string", "pattern": "^[0-9a-f]{24}$"}}},
+        "hardware": {"type": "object", "required": ["profile"], "additionalProperties": false,
+         "properties": {"profile": {"const": "bios"}, "compatible": {"type": "boolean", "default": false}}},
+        "rootVolume": {"type": "object", "required": ["sizeGiB"], "properties": {"sizeGiB": {"type": "integer", "minimum": 1}, "type": {"type": "string"}}}
+       }
+      }}}
+     }}}
+    },
     "parameters": [
      {
       "in": "path",
@@ -4361,6 +4382,12 @@
      "content": {"application/json": {"schema": {
       "type": "object", "required": ["action"],
       "allOf": [
+       {"if": {"properties": {"action": {"const": "ATTACH_MEDIA"}}},
+        "then": {"description": "Stopped, unprotected server; no volume names. Use sata4 for installation or sata5 for drivers.", "required": ["data"], "properties": {"data": {"required": ["mediaId", "slot"], "additionalProperties": false, "properties": {"mediaId": {"type": "string", "pattern": "^[0-9a-f]{24}$"}, "slot": {"enum": ["sata4", "sata5"]}}}}}},
+       {"if": {"properties": {"action": {"enum": ["EJECT_MEDIA", "BOOT_FROM_MEDIA"]}}},
+        "then": {"description": "Stopped server only. Eject drops both customer CDs and boots the disk; boot from media puts sata4 ahead of the disk until eject.", "properties": {"data": {"maxProperties": 0}}}},
+       {"if": {"properties": {"action": {"const": "SET_GUEST_AGENT"}}},
+        "then": {"description": "Stopped ISO-installed server only.", "required": ["data"], "properties": {"data": {"required": ["installed"], "additionalProperties": false, "properties": {"installed": {"type": "boolean"}}}}}},
        {"if": {"properties": {"action": {"const": "SET_NODE_GROUPS"}}},
         "then": {"properties": {"data": {"properties": {"expected": {"required": ["nodeGroups"], "maxProperties": 1}}}}}},
        {"if": {"properties": {"action": {"const": "UPDATE_CONFIG"}}},
@@ -5488,9 +5515,10 @@
     ],
     "responses": {
      "200": {"description": "Configured offer; does not reserve space or prove live node readiness.", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {
-      "type": "object", "required": ["serviceId", "importEnabled", "canManage", "maxGiB", "maxPerProject", "urlMaxHours", "projectCount"],
+      "type": "object", "required": ["serviceId", "importEnabled", "installEnabled", "canManage", "maxGiB", "maxPerProject", "urlMaxHours", "projectCount"],
       "properties": {
        "serviceId": {"type": "string"}, "importEnabled": {"type": "boolean"},
+       "installEnabled": {"type": "boolean", "description": "True only for a manager on an eligible project with a qualified boot location. Not a reservation."},
        "canManage": {"type": "boolean", "description": "Current cloud resource management permission, independent of the import offer."},
        "maxGiB": {"type": "integer", "minimum": 1}, "maxPerProject": {"type": "integer", "minimum": 1},
        "urlMaxHours": {"type": "integer", "minimum": 1}, "projectCount": {"type": "integer", "minimum": 0}
