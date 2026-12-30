@@ -31,6 +31,17 @@ Neither `*` nor `project:*` expands to it, including in delegation checks.
 scope and refuses expired rules on a failed refresh. It does not accept PATs,
 project tokens, service accounts or operator clients.
 
+`get_vault_metadata` is the only customer MCP tool for Vault. A private
+in-process marker distinguishes it from generic dispatch. The route requires
+the customer issuer, `proxcloud-mcp` client and audience, fresh SSO checks,
+project visibility and both Vault read and cloud resource read. Direct REST
+uses the existing console sign-in gate. Under the project and regional locks,
+`WithVaultMetadata` checks the protected site and independent continuity head
+before and after the portal inventory read. It never opens an OpenBao session,
+calls the data plane or reconciles inventory. Missing or pending records fail
+closed. The tool returns only four integers and discards error bodies. This
+is a recorded count, not live verification of the cluster or an access grant.
+
 `internal/platform/project/vault*.go` registers fixed project operations, not
 a proxy. It accepts one attached service and one attached Proxmox location.
 Both must match the project's region and the managed installation. A disabled

@@ -21,6 +21,7 @@ import (
 // Fixed operation names are also the only actions recorded in audit events.
 const (
 	vaultOverview  = "VAULT_OVERVIEW"
+	vaultMetadata  = "VAULT_METADATA"
 	vaultEnable    = "VAULT_ENABLE"
 	vaultAppList   = "VAULT_APP_LIST"
 	vaultAppCreate = "VAULT_APP_CREATE"
@@ -42,6 +43,7 @@ const (
 func (h *Handler) vaultRoutes(r chi.Router) {
 	const base = "/project/{id}/vault"
 	r.Get(base, h.vaultRoute(vaultOverview))
+	r.Get(base+"/metadata", h.vaultRoute(vaultMetadata))
 	r.Post(base+"/enable", h.vaultRoute(vaultEnable))
 	r.Get(base+"/approles", h.vaultRoute(vaultAppList))
 	r.Post(base+"/approles", h.vaultRoute(vaultAppCreate))
@@ -64,7 +66,7 @@ func vaultPermission(action string) string {
 	switch action {
 	case vaultOverview:
 		return rbac.ProjectCloudResourceRead
-	case vaultPaths, vaultVersions, vaultReveal, vaultKeys, vaultDecrypt:
+	case vaultMetadata, vaultPaths, vaultVersions, vaultReveal, vaultKeys, vaultDecrypt:
 		return rbac.VaultRead
 	case vaultWrite, vaultRestore, vaultDelete, vaultUndo, vaultEncrypt:
 		return rbac.VaultWrite

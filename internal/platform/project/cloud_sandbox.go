@@ -898,15 +898,26 @@ func (h *Handler) teardownTemplates(ctx context.Context, ss *sandbox.Service, p 
 	return errors.Join(errs...)
 }
 
+const sandboxListRefreshInterval = 2 * time.Second
+
 // refreshSandboxes live-reconciles the project's SANDBOX cache off the sandbox cluster: the
 // client list's read-through (a sandbox becomes RUNNING seconds after create; the 15-minute sync
 // is far too stale). Best-effort.
-func (h *Handler) refreshSandboxes(ctx context.Context, p *Project) {
+func (h *Handler) refreshSandboxes(ctx context.Context, p *Project, get func(context.Context, string) (*externalservice.ExternalService, error)) {
 	if h.sandboxFor == nil {
 		return
 	}
+	// Repeated lists (including subsequent pages) still read the cache. Only the first
+	// reconciles the project; a slow or failing provider must not queue more passes.
+	projectID := p.ID
+	if _, held := h.sandboxListRefreshes.LoadOrStore(projectID, struct{}{}); held {
+		return
+	}
+	defer func() {
+		time.AfterFunc(sandboxListRefreshInterval, func() { h.sandboxListRefreshes.Delete(projectID) })
+	}()
 	for _, svcID := range p.ServiceIDs() {
-		es, err := h.esSvc.Get(ctx, svcID)
+		es, err := get(ctx, svcID)
 		if err != nil || es == nil || !es.IsSandbox() {
 			continue
 		}
