@@ -31,6 +31,7 @@ Open **System → Cloud providers**, choose **Add provider**, and pick the **Pro
 | TLS certificate fingerprint | Optional SHA-256 pin for a self-signed cluster certificate (`pvenode cert info` prints it). Empty means the system CA pool is used. |
 | Skip TLS verification | Last resort. Prefer the fingerprint pin. |
 | Pool prefix | Default `pc-`. Each project gets the pool `<prefix><projectId>`, which is its tenancy boundary. Don't give your management pool a name that starts with this prefix. A second portal on the same cluster needs its own prefix. |
+| Guest DNS servers | Optional (`config.guestDns`). Up to three distinct IPv4 resolvers for new servers and load balancer appliances on networks without DHCP. The template's DNS takes precedence; if both are blank, guests inherit the node's DNS. |
 | Tenant network isolation | `Shared zone` (default) or `EVPN zone per project`. Both drop cross-tenant traffic with cluster firewall rules inside the CIDR pool, including other tenants' gateway addresses, and keep tenants off the nodes' management networks plus any **Networks tenants must not reach** you list; the EVPN mode also gives every project its own EVPN zone (VRF). The sync job puts these rules back within 15 minutes if they change, and a changed setting reaches existing projects the same way. Switching mode applies to new networks: existing ones stay in their zone until they are deleted. Widen the CIDR pool rather than move it: subnets left outside the pool lose the rule that separates them. |
 | EVPN controller | Only for `EVPN zone per project`: the controller every project zone uses. Blank means the default zone's controller. |
 
@@ -77,6 +78,11 @@ New projects are not attached to a further cluster until you turn on *Attach new
 If you had two clusters before this check existed, nothing changes for what runs. Run **Test connection** on each: it names what the two share.
 
 ## Proxmox resources
+
+Update **Guest DNS servers** on the provider's **Connection** tab. Choose resolvers reachable from tenant
+networks and from a single load balancer's public network. The setting does not change node DNS, DHCP, or
+existing guests. The `tenant-dns` check in Platform setup's **Network** step checks addresses against blocked
+networks for the default zone; it does not send DNS queries from guests.
 
 The provider's **Connection** tab has a **Proxmox resources** card with one JSON editor per configuration block. Each block saves on its own.
 

@@ -846,16 +846,22 @@ DHCP on the first NIC always the node's.
 
 ### DNS servers of customer servers
 
-No setting of the provider names them. What a server is given depends on its network:
+Set **Guest DNS servers** under **System → Cloud providers → [Proxmox provider] → Connection** to give new
+servers and load balancer appliances a fallback on networks without DHCP. Enter up to three distinct IPv4
+resolver addresses, one per line, in the order you want guests to use them. Through the admin API, set
+`config.guestDns`, for example `{"config":{"guestDns":["192.0.2.53","192.0.2.54"]}}` with addresses you operate
+or trust. Leave the field blank (send `[]` through the API) to use the Proxmox node's DNS when the template sets none.
 
 | Machine | DNS servers it is given |
 |---|---|
 | Server on a network with DHCP (simple zone) | the network's gateway, where the node's DHCP server answers; with a platform seed and a public address, its seed also names those of its Proxmox node |
-| Server on a network without DHCP (EVPN, VLAN, or a simple zone with `dhcp: false`) | the VM's cloud-init `nameserver`, which a clone takes over from its OS template, else those of its Proxmox node; the same on PVE's own cloud-init drive and, from v0.17.1, with a platform seed (above) |
+| Server on a network without DHCP (EVPN, VLAN, or a simple zone with `dhcp: false`) | the template's cloud-init `nameserver`, then the provider's Guest DNS servers if set, then the Proxmox node's DNS. Both the PVE drive and the platform seed use this choice. |
 | A load balancer's appliance | as a server without DHCP |
 
-The templates ProxCloud builds have no `nameserver`, so without a change by the operator it is the node's. Kubernetes
-workers, sandbox machines and the smoke-test VM have DNS settings of their own.
+The templates ProxCloud builds have no `nameserver`, so without a change by the operator it is the node's. The
+provider setting is written to the new VM's Cloud-Init settings. Changing or clearing it does not rewrite existing
+VMs, including during a rebuild. Kubernetes workers, sandbox machines, the smoke-test VM and migration repair
+keep their own network settings.
 
 **The DNS servers a server is given must be reachable from tenant networks.** The isolation rules drop what tenant
 networks send to the nodes' management networks and to `blockedCidrs`, DNS included, wherever a node routes it (EVPN and
@@ -870,9 +876,11 @@ packages, and the load balancer stays in `BUILD`.
 on the first three DNS servers of the node as they are, and the server then asks itself. With another DNS server beside
 it, names can resolve through that one. Read in the code of qemu-server 9.2.26 (PVE 9.3.1); not tried on a guest.
 
-The connection test warns about this (row `tenant-dns` of `?checks=all`, from v0.18.0; in Platform setup it is an item
-of the step **Network**). It compares addresses only: `ok` does not say that the DNS servers answer. What an operator
-can do today:
+The connection test (row `tenant-dns` of `?checks=all`, also under **Network** in Platform setup) compares the
+configured fallback with the blocked ranges; when it is unset, it checks the nodes' DNS instead. It checks the
+provider's default zone, not individual templates, and `ok` does not mean the resolvers answer from the guest.
+For servers with `egressPolicy: deny`, ProxCloud opens only UDP and TCP port 53 to the effective resolvers for DNS;
+this does not bypass network isolation or routing. Other ways to set DNS:
 
 - **Change the DNS servers of the nodes** (node, System, DNS) to ones that tenant networks and the public network
   reach. This changes what the node itself resolves with, so the new ones must know every name the node needs. New
@@ -891,8 +899,8 @@ can do today:
   - A server with a platform seed that was made before v0.17.1 has the node's DNS servers in its seed, also when it has a
     `nameserver`, until the seed is written again. With the outbound filter on `deny`, port 53 is open to its
     `nameserver` only, so it resolves no name when the two differ.
-  - The next version of the template does not have the setting, and the warning stays: the row reads the nodes only. For
-    the same reason it does not warn about a DNS server on a template that tenant networks do not reach.
+  - The next version of the template does not have the setting. The check does not inspect template DNS, so changing
+    a template does not clear a warning about the fallback or flag an unreachable resolver set on that template.
 
 ### Server power actions
 

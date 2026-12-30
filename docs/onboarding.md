@@ -55,12 +55,12 @@ What our site had before the first command:
 Read [managed-services.md, Prerequisites](managed-services.md#2-prerequisites) before you pick the addresses.
 
 **DNS servers of customer servers.** On a tenant network without DHCP (EVPN, VLAN, or a simple zone with `dhcp: false`)
-a server and a load balancer are given the DNS servers of their Proxmox node, unless their OS template sets some in
-Proxmox (those ProxCloud builds set none). The tenant networks must reach the ones they are given:
+a new server or load balancer uses its template's DNS, then **Guest DNS servers** on the Proxmox provider, then the
+node's DNS. The templates ProxCloud builds set none. The tenant networks must reach the ones guests are given:
 ProxCloud keeps tenant networks out of the nodes' management networks and the networks you block; on a VLAN zone the
 site's router decides, which no check can read. The public network must reach them too: a single load balancer asks
 from its public address. Otherwise names do not resolve and load balancers stay in `BUILD`. A loopback address
-(`127.0.0.1`) does not work, because the server then asks itself. Read them on every node with
+(`127.0.0.1`) does not work, because the server then asks itself. If you use node DNS, read it on every node with
 `pvesh get /nodes/<node>/dns` before the first customer server. When you change a node's DNS, new servers get it. An
 existing one on PVE's own cloud-init drive gets it at its next cold start and runs cloud-init's first-boot steps again,
 new SSH host keys among them (read in PVE's source, not tried on a lab). One with a platform seed gets it when that

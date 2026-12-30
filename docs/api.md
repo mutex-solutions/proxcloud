@@ -1003,7 +1003,8 @@ the outbound rules of its security groups name leaves it, plus DNS.
   failure changes nothing), then removes the record and the platform's rules.
 - DNS: the platform opens UDP and TCP 53 to the resolver the server was given,
   and nothing else: the vnet's gateway on a network with DHCP, the server's own
-  cloud-init `nameserver` or else the node's DNS on a network without DHCP.
+  cloud-init `nameserver` (including a provider fallback stored at create) or
+  else the node's DNS on a network without DHCP.
   Port 53 to any other address stays closed. **DNS answers every name**, so data
   can still leave a filtered server inside DNS lookups: the switch is not proof
   against that. IPv4 only: no IPv6 leaves a server the platform makes.
@@ -2720,6 +2721,12 @@ The two answers stand beside `config` in the body. They are not stored, and each
 the audit log with `resourceMetadata.operation`. A Proxmox provider stored while another exists gets
 `config.attachToNewProjects: false` when the body does not say. The server records `additionalCluster` beside `config`
 at creation. It stays `true` for a further cluster even after the original cluster is removed. Older rows may omit it.
+
+`config.guestDns` is an optional ordered array of up to three distinct plain unicast IPv4 resolver addresses. Invalid
+values (including loopback and link-local addresses) return `400`. An update that omits the key keeps the current value;
+`[]` or `null` clears it. New servers and load balancer appliances on networks without DHCP use these addresses if their
+template has no `nameserver`; without the setting they inherit their node's DNS as before. See
+[DNS servers of customer servers](cloud-integration.md#dns-servers-of-customer-servers).
 
 **Peer fence** (`/api/v1/admin/service/{id}/peer-fence`, Proxmox only):
 
