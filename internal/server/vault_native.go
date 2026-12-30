@@ -12,6 +12,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -70,11 +71,13 @@ func nativeError(w http.ResponseWriter, err error) {
 }
 
 func nativePeer(st *tls.ConnectionState) (id, pin string) {
-	if st == nil || len(st.VerifiedChains) == 0 || len(st.VerifiedChains[0]) == 0 || len(st.PeerCertificates) == 0 {
+	if st == nil || !st.HandshakeComplete || st.Version != tls.VersionTLS13 || len(st.VerifiedChains) == 0 || len(st.VerifiedChains[0]) == 0 || len(st.PeerCertificates) == 0 || st.PeerCertificates[0] == nil {
 		return "", ""
 	}
 	leaf := st.VerifiedChains[0][0]
-	if leaf == nil || leaf.IsCA || len(leaf.Raw) == 0 || !leaf.Equal(st.PeerCertificates[0]) || len(leaf.URIs) != 1 || leaf.URIs[0] == nil || time.Now().Before(leaf.NotBefore) || !time.Now().Before(leaf.NotAfter) {
+	if leaf == nil || leaf.IsCA || len(leaf.Raw) == 0 || !leaf.Equal(st.PeerCertificates[0]) || len(leaf.URIs) != 1 || leaf.URIs[0] == nil || time.Now().Before(leaf.NotBefore) || !time.Now().Before(leaf.NotAfter) ||
+		leaf.KeyUsage&x509.KeyUsageDigitalSignature == 0 || !slices.Equal(leaf.ExtKeyUsage, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}) || len(leaf.UnknownExtKeyUsage) != 0 ||
+		len(leaf.DNSNames)+len(leaf.IPAddresses)+len(leaf.EmailAddresses) != 0 {
 		return "", ""
 	}
 	m := edgeURI.FindStringSubmatch(leaf.URIs[0].String())

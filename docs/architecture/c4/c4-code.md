@@ -100,6 +100,13 @@ rollout, exact portal-only HAProxy config and Cilium egress to live resources.
 A changed service or missing lifecycle witness fails closed. This does not
 replace the grant, session, custody, continuity or quota checks in the project.
 
+The portal chart's `api.vaultNative` opt-in mounts only the three named TLS
+files and binds port 9446 on a separate ClusterIP Service. It adds no public
+route. Its NetworkPolicy limits this port to explicit edge egress `/32`s;
+operators must account for other additive policies and private routing. The
+TLS peer must present a digital-signature, clientAuth-only leaf with no other
+DNS/IP/email identities and exactly the installation URI SAN.
+
 `internal/platformlife/vault.go` checks the optional BOM identity and wave,
 and maps a non-secret `RenderVault` to Argo chart values and the private client
 endpoint. `Spec.Vault` selects a component only when explicitly enabled and

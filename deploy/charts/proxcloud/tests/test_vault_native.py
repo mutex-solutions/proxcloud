@@ -1,0 +1,88 @@
+"""Offline portal templates only: no dependency fetch, cluster or actual TLS data."""
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+import yaml
+
+
+CHART = Path(__file__).resolve().parents[1]
+NATIVE = {"enabled": True, "existingSecret": "operator-native-identity", "allowedSources": ["192.0.2.42/32"]}
+
+
+class PortalVaultNative(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        cls.chart = Path(temp.name) / "portal"
+        cls.chart.mkdir()
+        # Use the actual parent templates, helpers and values, not mock
+        # manifests; database/IdP subcharts are unrelated to this contract.
+        metadata = yaml.safe_load((CHART / "Chart.yaml").read_text())
+        metadata.pop("dependencies")
+        (cls.chart / "Chart.yaml").write_text(yaml.safe_dump(metadata))
+        shutil.copy(CHART / "values.yaml", cls.chart)
+        for rel in ("_helpers.tpl", "api/_ha.tpl", "api/configmap.yaml", "api/secret.yaml", "api/deployment.yaml",
+                    "api/service.yaml", "api/ingress.yaml", "api/vault-native.yaml", "gateway/httproutes.yaml"):
+            out = cls.chart / "templates" / rel
+            out.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(CHART / "templates" / rel, out)
+
+    def render(self, native=None, error=False, **extra):
+        api = {"existingSecret": "fixture-api", "ingress": {"enabled": True, "host": "api.invalid"}, **extra}
+        if native is not None:
+            api["vaultNative"] = native
+        values = {"api": api, "gateway": {"enabled": True, "parentRefs": [{"name": "public"}], "hostnames": {"api": "api.invalid"}}}
+        p = subprocess.run(["helm", "template", "fix", str(self.chart), "-f", "-"], input=yaml.safe_dump(values),
+                           capture_output=True, text=True, timeout=30)
+        if error:
+            self.assertNotEqual(p.returncode, 0)
+            return
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(p.stdout) if d}
+
+    def test_default_and_opt_in(self):
+        off, on = self.render(), self.render(NATIVE)
+        self.assertNotIn("vault-native", str(off))
+        name = "fix-proxcloud-api"
+        # The public API service/Ingress/HTTPRoute remain byte-for-byte
+        # equivalent as data, even when public routing is enabled.
+        for kind in ("Ingress", "HTTPRoute", "Service"):
+            self.assertEqual(off[kind, name], on[kind, name])
+        pod = on["Deployment", name]["spec"]["template"]["spec"]
+        app, = pod["containers"]
+        self.assertIn({"name":"vault-native", "containerPort":9446,"protocol":"TCP"}, app["ports"])
+        self.assertEqual(pod["securityContext"]["fsGroup"], 10001)
+        mount, = [m for m in app["volumeMounts"] if m["name"] == "vault-native-tls"]
+        root = "/etc/proxcloud/vault-native"
+        self.assertEqual(mount, {"name":"vault-native-tls", "mountPath":root,"readOnly":True})
+        vol, = [v["secret"] for v in pod["volumes"] if v["name"] == "vault-native-tls"]
+        self.assertEqual(vol, {"secretName":"operator-native-identity","optional":False,"defaultMode":0o440,
+                               "items":[{"key":k,"path":k} for k in ("tls.crt","tls.key","edge-client-ca.crt")]})
+        self.assertEqual({e["name"]: e["value"] for e in app["env"] if e["name"].startswith("PROXCLOUD_VAULT_NATIVE_")},
+                         {"PROXCLOUD_VAULT_NATIVE_ADDR":":9446", "PROXCLOUD_VAULT_NATIVE_TLS_CERT":root+"/tls.crt",
+                          "PROXCLOUD_VAULT_NATIVE_TLS_KEY":root+"/tls.key", "PROXCLOUD_VAULT_NATIVE_CLIENT_CA_FILE":root+"/edge-client-ca.crt"})
+        svc=on["Service","fix-proxcloud-vault-native"]["spec"]
+        self.assertEqual(svc, {"type":"ClusterIP","selector":on["Service",name]["spec"]["selector"],
+                               "ports":[{"name":"vault-native","targetPort":"vault-native","port":9446,"protocol":"TCP"}]})
+        rules = on["NetworkPolicy",name+"-vault-native"]["spec"]["ingress"]
+        self.assertEqual([r for r in rules if any(p["port"]==9446 for p in r["ports"])],
+                         [{"from":[{"ipBlock":{"cidr":"192.0.2.42/32"}}],"ports":[{"port":9446,"protocol":"TCP"}]}])
+        self.assertFalse(any(k in ("Certificate","Secret") for k, _ in on))
+
+    def test_refusals(self):
+        for opts in ({"enabled":"false"}, {"existingSecret":""}, {"existingSecret":"fixture-api"}, {"allowedSources":[]},
+                     {"allowedSources":["0.0.0.0/0"]}, {"allowedSources":["192.0.2.1/24"]},
+                     {"allowedSources":["192.0.2.1/32"]*2}, {"allowedSources":["224.0.0.2/32"]}, {"serviceType":"LoadBalancer"}):
+            with self.subTest(opts=opts): self.render(NATIVE | opts, error=True)
+        for extra in ({"port":9446}, {"managementPort":9446}, {"strategy":{"type":"Recreate"}},
+                      {"extraEnv":[{"name":"PROXCLOUD_VAULT_NATIVE_TLS_KEY", "value":"override"}]},
+                      {"extraVolumeMounts":[{"name":"other","mountPath":"/etc/proxcloud"}]}):
+            with self.subTest(extra=extra): self.render(NATIVE, error=True, **extra)
+
+
+if __name__ == "__main__":
+    unittest.main()

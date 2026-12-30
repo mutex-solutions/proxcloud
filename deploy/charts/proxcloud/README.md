@@ -26,6 +26,36 @@ acceptance have not been performed for this release. Use the source-build path
 below or explicitly pin a compatible verified set of images; do not treat a
 successful render/CI run as production acceptance.
 
+### Optional private listener for enrolled Vault edges
+
+`api.vaultNative.enabled` is off by default. On a site already running
+managed services, an operator may enable it for a compatible API image by
+setting `api.vaultNative.existingSecret` and `api.vaultNative.allowedSources`.
+Use a **dedicated pre-existing Secret** in the portal namespace. The chart
+projects exactly three keys, read-only, under `/etc/proxcloud/vault-native/`:
+
+| File | Purpose |
+|---|---|
+| `tls.crt` | Portal server certificate and chain for the edge's pinned `portalHost` |
+| `tls.key` | Matching portal server private key |
+| `edge-client-ca.crt` | Dedicated CA authorized to sign the native edge client certificates |
+
+The listener accepts only TLS 1.3 and a separately pinned client leaf with
+digital-signature usage, clientAuth as its sole extended key usage, and the
+single URI SAN `spiffe://proxcloud/vault-edge/<installationID>`. It does not
+accept a public web certificate, the private OpenBao client or a bearer alone.
+The API loads these files at startup: roll the Deployment when they rotate.
+Never put PEM data in Helm values or use the API/CSI credentials for this port.
+
+There is one dedicated **ClusterIP** Service, `<fullname>-vault-native:9446`.
+The general Ingress, HTTPRoutes, API and management Services do not route to
+it. The site must provide private, source-preserving reachability from the
+workload edge and an enforcing network-policy implementation. List the actual
+edge source IPv4 addresses seen at the portal, each as a `/32`. Review other
+policies selecting the API pods: Kubernetes NetworkPolicy grants are additive.
+Do not publish the Service through public ingress or a NodePort. Enabling it
+neither enables managed services nor enrolls an edge or makes Vault ready.
+
 ## Quick start (one command)
 
 Brings up api, ui, admin, PostgreSQL durable jobs and Keycloak with its realms on a

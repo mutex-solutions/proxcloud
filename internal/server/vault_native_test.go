@@ -45,12 +45,46 @@ func (s *nativeStub) VaultAppRead(_ context.Context, id, ns, token, path string,
 func nativeRequest() (*http.Request, *nativeStub) {
 	r := httptest.NewRequest("POST", "/v1/auth/approle/login", strings.NewReader(nativeBody))
 	u, _ := url.Parse("spiffe://proxcloud/vault-edge/pi-0123abcd")
-	cert := &x509.Certificate{Raw: []byte("fake verified leaf"), URIs: []*url.URL{u}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
-	r.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{cert}, VerifiedChains: [][]*x509.Certificate{{cert}}}
+	cert := &x509.Certificate{Raw: []byte("fake verified leaf"), URIs: []*url.URL{u}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	r.TLS = &tls.ConnectionState{HandshakeComplete: true, Version: tls.VersionTLS13, PeerCertificates: []*x509.Certificate{cert}, VerifiedChains: [][]*x509.Certificate{{cert}}}
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("X-Vault-Namespace", nativeTestNS)
 	_, pin := nativePeer(r.TLS)
 	return r, &nativeStub{pin: pin}
+}
+
+func TestVaultNativeDedicatedPeer(t *testing.T) {
+	for _, which := range []string{"handshake incomplete", "older TLS", "server auth", "dual use", "unrestricted", "DNS SAN", "second URI", "expired", "CA", "wrong usage"} {
+		t.Run(which, func(t *testing.T) {
+			r, _ := nativeRequest()
+			c := r.TLS.PeerCertificates[0]
+			switch which {
+			case "handshake incomplete":
+				r.TLS.HandshakeComplete = false
+			case "older TLS":
+				r.TLS.Version = tls.VersionTLS12
+			case "server auth":
+				c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+			case "dual use":
+				c.ExtKeyUsage = append(c.ExtKeyUsage, x509.ExtKeyUsageServerAuth)
+			case "unrestricted":
+				c.ExtKeyUsage = nil
+			case "DNS SAN":
+				c.DNSNames = []string{"vault.invalid"}
+			case "second URI":
+				c.URIs = append(c.URIs, c.URIs[0])
+			case "expired":
+				c.NotAfter = time.Now().Add(-time.Hour)
+			case "CA":
+				c.IsCA = true
+			case "wrong usage":
+				c.KeyUsage = x509.KeyUsageCertSign
+			}
+			if id, pin := nativePeer(r.TLS); id != "" || pin != "" {
+				t.Fatal("ambiguous or invalid peer accepted")
+			}
+		})
+	}
 }
 func TestVaultNativeDispatch(t *testing.T) {
 	r, s := nativeRequest()
