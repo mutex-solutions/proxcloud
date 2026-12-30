@@ -2,11 +2,15 @@ package project
 
 import (
 	"bytes"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"math"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,8 +21,8 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
 )
 
-// No env, tenant or database input may manufacture qualification. Intentionally
-// empty until independent measurement and source review on a specific site.
+// Public source contains only independently reviewed salted commitments. The
+// accompanying private site details stay in a local operator-owned file.
 //
 //go:embed runner-site-evidence-v1.json
 var runnerSiteEvidence []byte
@@ -28,7 +32,13 @@ type runnerEvidenceDoc struct {
 	Sites  []runnerSiteProof
 }
 
+type runnerCommitments struct {
+	Schema      int
+	Commitments []string
+}
+
 type runnerSiteProof struct {
+	Nonce                                               string // independent 256-bit random salt; never commit it
 	Service, ProviderGeneration, Cluster, NetworkDigest string
 	PoolLimit, SiteLimit, MaxCreating                   int
 	AllowedOrganizations                                []string
@@ -62,7 +72,7 @@ var (
 	runnerProofVersion = regexp.MustCompile(`^[0-9]{12}$`)
 )
 
-func readRunnerEvidence(raw []byte, pin func(string) bool, now time.Time) (runnerEvidenceDoc, error) {
+func readRunnerEvidence(raw []byte, approved map[string]bool, pin func(string) bool, now time.Time) (runnerEvidenceDoc, error) {
 	var doc runnerEvidenceDoc
 	if pin == nil || len(raw) > 512<<10 {
 		return doc, runners.ErrBlocked
@@ -75,7 +85,7 @@ func readRunnerEvidence(raw []byte, pin func(string) bool, now time.Time) (runne
 	services := map[string]bool{}
 	clusters := map[string]bool{} // avoids two allocations/caps on the same physical cluster
 	for _, site := range doc.Sites {
-		if services[site.Service] || clusters[site.Cluster] || !site.valid(pin, now) {
+		if !approved[runnerSiteCommitment(site)] || services[site.Service] || clusters[site.Cluster] || !site.valid(pin, now) {
 			return runnerEvidenceDoc{}, runners.ErrBlocked
 		}
 		services[site.Service], clusters[site.Cluster] = true, true
@@ -83,8 +93,17 @@ func readRunnerEvidence(raw []byte, pin func(string) bool, now time.Time) (runne
 	return doc, nil
 }
 
+func runnerSiteCommitment(site runnerSiteProof) string {
+	b, err := json.Marshal(site)
+	if err != nil {
+		return ""
+	}
+	h := sha256.Sum256(append([]byte("proxcloud/runner-site-evidence/v1\x00"), b...))
+	return "sha256:" + hex.EncodeToString(h[:])
+}
+
 func (s runnerSiteProof) valid(pin func(string) bool, now time.Time) bool {
-	if !runnerProofName.MatchString(s.Service) || !runnerHexDigest.MatchString(s.ProviderGeneration) || !runnerHexDigest.MatchString(s.Cluster) || !runnerHexDigest.MatchString(s.NetworkDigest) ||
+	if !runnerHexDigest.MatchString(s.Nonce) || strings.Count(s.Nonce, string(s.Nonce[0])) == len(s.Nonce) || !runnerProofName.MatchString(s.Service) || !runnerHexDigest.MatchString(s.ProviderGeneration) || !runnerHexDigest.MatchString(s.Cluster) || !runnerHexDigest.MatchString(s.NetworkDigest) ||
 		s.PoolLimit < 1 || s.PoolLimit > 1000 || s.SiteLimit < s.PoolLimit || s.SiteLimit > 1000 || s.MaxCreating < 1 || s.MaxCreating > 2 ||
 		len(s.Nodes) < 1 || len(s.Nodes) > 64 || len(s.AllowedOrganizations) < 1 || len(s.AllowedOrganizations) > 100 {
 		return false
@@ -147,8 +166,48 @@ func reviewedRunnerAddressCapacity(n RunnerNetworkSettings) (int, bool) {
 	return (1 << (32 - p.Bits())) - 3, true
 }
 
-func reviewedRunnerSiteConfig(now time.Time) (runnerEvidenceDoc, error) {
-	return readRunnerEvidence(runnerSiteEvidence, images.ReviewedRunnerArtifact, now)
+func reviewedRunnerSiteConfig(path string, now time.Time) (runnerEvidenceDoc, error) {
+	return loadRunnerSiteConfig(runnerSiteEvidence, path, images.ReviewedRunnerArtifact, now)
+}
+
+func loadRunnerSiteConfig(raw []byte, path string, pin func(string) bool, now time.Time) (runnerEvidenceDoc, error) {
+	var review runnerCommitments
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if d.Decode(&review) != nil || d.Decode(new(any)) != io.EOF || review.Schema != 1 || review.Commitments == nil || len(review.Commitments) > 64 {
+		return runnerEvidenceDoc{}, runners.ErrBlocked
+	}
+	if len(review.Commitments) == 0 || path == "" {
+		return runnerEvidenceDoc{Schema: 1, Sites: []runnerSiteProof{}}, nil
+	}
+	approved := map[string]bool{}
+	for _, commitment := range review.Commitments {
+		if !runnerManifest.MatchString(commitment) || approved[commitment] {
+			return runnerEvidenceDoc{}, runners.ErrBlocked
+		}
+		approved[commitment] = true
+	}
+	if !filepath.IsAbs(path) {
+		return runnerEvidenceDoc{}, runners.ErrBlocked
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || info.Size() <= 0 || info.Size() > 512<<10 {
+		return runnerEvidenceDoc{}, runners.ErrBlocked
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return runnerEvidenceDoc{}, runners.ErrBlocked
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) || opened.Mode() != info.Mode() || opened.Size() != info.Size() {
+		return runnerEvidenceDoc{}, runners.ErrBlocked
+	}
+	b, err := io.ReadAll(io.LimitReader(f, (512<<10)+1))
+	if err != nil || int64(len(b)) != opened.Size() {
+		return runnerEvidenceDoc{}, runners.ErrBlocked
+	}
+	return readRunnerEvidence(b, approved, pin, now)
 }
 
 func runnerStorageHeadroom(total int64, pct float64) (int64, bool) {

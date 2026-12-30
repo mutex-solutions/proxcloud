@@ -108,9 +108,15 @@ controller but does not qualify a site. Startup attaches the gate, runner
 address allocator and SDK registrar only when reviewed site data and a reviewed
 image pin exist. Setting the flag alone leaves VM execution unavailable.
 
-Site qualification in `internal/platform/project/runner-site-evidence-v1.json`
-must be reviewed in source; it cannot be supplied through environment, API or
-project settings. Each record binds the provider revision and cluster, the
+The public `internal/platform/project/runner-site-evidence-v1.json` holds only
+approved salted SHA-256 commitments. As a separate operator step, set
+`PROXCLOUD_GITHUB_RUNNER_SITE_FILE` to the absolute path of a private regular
+file readable only by the API user; keep it out of Git and deployment logs.
+The file is read at startup, and each site record needs an independent 256-bit
+random nonce. Its content cannot authorize itself: the runtime compares the
+versioned canonical record commitment against the compiled list before using
+any of its fields. Dates are rechecked even in a process started before expiry.
+Each record binds the provider revision and cluster, the
 exact node and installed Proxmox manager, local store type, full OCI manifest
 digest, pre-publication smoke and published config digests, and dedicated
 `pcrunzon`/`pcrunnet` topology fingerprint. It needs dated, expiring evidence
@@ -119,7 +125,9 @@ test, public image tag or unverified digest is not approval. The site supplies
 the pre-existing `proxcloud-runners` pool (comment `proxcloud: managed runner VMs`)
 and dedicated SDN objects; qualification never creates or changes them. Provider
 updates, firewall/topology drift and changes to the published template digest
-require review before new work can use them. Live readback is not a packet test.
+require review before new work can use them. The template version is the
+12-digit PVE `pc-v-` timestamp, while the managed import retains the full
+14-digit build timestamp and full manifest digest. Live readback is not a packet test.
 
 The stopped, detached linked clone in `proxcloud-runners` is not a job-ready
 guest. Execution still requires an independently qualified site, private image,

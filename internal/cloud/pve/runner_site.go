@@ -11,6 +11,41 @@ import (
 	"strings"
 )
 
+// RunnerClusterReady requires a complete online member view and quorum when
+// clustered. A standalone online member is allowed by the reviewed S-gates.
+func (c *Client) RunnerClusterReady(ctx context.Context, node string) error {
+	var rows []struct {
+		Type    string `json:"type"`
+		Name    string `json:"name"`
+		Quorate int    `json:"quorate"`
+		Online  int    `json:"online"`
+		Nodes   int    `json:"nodes"`
+	}
+	if err := c.get(ctx, "/cluster/status", nil, &rows); err != nil {
+		return err
+	}
+	cluster, count := false, 0
+	seen := map[string]bool{}
+	for _, r := range rows {
+		switch r.Type {
+		case "cluster":
+			if cluster || r.Name == "" || r.Quorate != 1 || r.Nodes < 1 {
+				return ErrRunnerVMIdentity
+			}
+			cluster, count = true, r.Nodes
+		case "node":
+			if r.Name == "" || seen[r.Name] || r.Online != 1 {
+				return ErrRunnerVMIdentity
+			}
+			seen[r.Name] = true
+		}
+	}
+	if !seen[node] || (cluster && count != len(seen)) || (!cluster && len(seen) != 1) {
+		return ErrRunnerVMIdentity
+	}
+	return nil
+}
+
 // RunnerManagerVersion reads the exact installed pve-manager build on the
 // candidate node; /version on the API endpoint could describe another node.
 func (c *Client) RunnerManagerVersion(ctx context.Context, node string) (string, error) {

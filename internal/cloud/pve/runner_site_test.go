@@ -68,3 +68,20 @@ func TestRunnerSiteManagerVersionIsPerNodeAndUnique(t *testing.T) {
 		}
 	}
 }
+
+func TestRunnerSiteRequiresQuorumOrStandaloneProof(t *testing.T) {
+	for _, tc := range []struct {
+		data string
+		pass bool
+	}{
+		{`[{"type":"node","name":"pve1","online":1}]`, true},
+		{`[{"type":"cluster","name":"site","quorate":1,"nodes":2},{"type":"node","name":"pve1","online":1},{"type":"node","name":"pve2","online":1}]`, true},
+		{`[{"type":"cluster","name":"site","quorate":0,"nodes":1},{"type":"node","name":"pve1","online":1}]`, false},
+		{`[{"type":"cluster","name":"site","quorate":1,"nodes":2},{"type":"node","name":"pve1","online":1}]`, false},
+	} {
+		_, c := fakePVE(t, fakeRoutes{"GET /api2/json/cluster/status": say(`{"data":` + tc.data + `}`)})
+		if err := c.RunnerClusterReady(t.Context(), "pve1"); (err == nil) != tc.pass {
+			t.Fatalf("qualification for %s: %v", tc.data, err)
+		}
+	}
+}

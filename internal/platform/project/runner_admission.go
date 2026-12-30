@@ -10,6 +10,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/images"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/templateupdates"
 )
@@ -26,8 +27,8 @@ var _ RunnerNetworkQualification = (*qualifiedRunnerSite)(nil)
 // ConfigureProductionRunnerSite is startup-only composition. A request flag,
 // the App connection and a published VM tag cannot populate reviewed evidence.
 // Return disabled on the release's intentional empty set, without any I/O.
-func (h *Handler) ConfigureProductionRunnerSite(templates *templateupdates.Service) (bool, error) {
-	proof, err := reviewedRunnerSiteConfig(time.Now().UTC())
+func (h *Handler) ConfigureProductionRunnerSite(templates *templateupdates.Service, privateSiteFile string) (bool, error) {
+	proof, err := reviewedRunnerSiteConfig(privateSiteFile, time.Now().UTC())
 	if err != nil || len(proof.Sites) == 0 {
 		return false, err
 	}
@@ -168,9 +169,22 @@ func (g *qualifiedRunnerSite) resolve(ctx context.Context, project, poolID strin
 		}
 		effective = 0
 	}
+	if !g.nodeStillQualified(site, node) {
+		return runners.Admission{}, runners.ErrBlocked
+	}
 	// Per-reservation PickNode is authoritative. Effective is an upper bound,
 	// not a promise that every site slot currently fits the sampled host.
 	return runners.Admission{Binding: binding, PoolLimit: site.PoolLimit, SiteLimit: site.SiteLimit, Effective: effective, ScaleSetID: p.ScaleSetID, Candidate: choices[node], VMQualified: true}, nil
+}
+
+func (g *qualifiedRunnerSite) nodeStillQualified(site runnerSiteProof, node string) bool {
+	now := time.Now().UTC()
+	for _, n := range site.Nodes {
+		if n.Node == node {
+			return n.valid(g.imagePin(), now)
+		}
+	}
+	return false
 }
 
 func (g *qualifiedRunnerSite) provider(ctx context.Context, site runnerSiteProof) (*externalservice.ExternalService, *pve.Service, error) {
@@ -182,6 +196,9 @@ func (g *qualifiedRunnerSite) provider(ctx context.Context, site runnerSiteProof
 	if err != nil || es == nil || !es.IsProxmox() || es.IsDisabled() || strings.HasPrefix(runners.VMGroup, es.PVEPoolPrefix()) || es.PVEConfig().InsecureTLS {
 		return nil, nil, runners.ErrBlocked
 	}
+	if err := g.dedicatedProjectResources(ctx, site); err != nil {
+		return nil, nil, err
+	}
 	ps, err := g.h.pveFor(es)
 	if err != nil || ps == nil || ps.C == nil || !runnerProviderNetworks(es.PVENetworkConfig(), site.Network) {
 		return nil, nil, runners.ErrBlocked
@@ -191,6 +208,45 @@ func (g *qualifiedRunnerSite) provider(ctx context.Context, site runnerSiteProof
 		return nil, nil, runners.ErrBlocked
 	}
 	return es, ps, nil
+}
+
+// Names can outlive provider prefix settings. Refuse even one persisted
+// project binding or tenant network row claiming the dedicated namespace.
+func (g *qualifiedRunnerSite) dedicatedProjectResources(ctx context.Context, site runnerSiteProof) error {
+	const pageSize = 256
+	for after := ""; ; {
+		var projects []struct {
+			ID       string `json:"id"`
+			Services []any  `json:"services"`
+		}
+		filter := pgdoc.M{}
+		if after != "" {
+			filter["_id"] = pgdoc.M{"$gt": after}
+		}
+		if err := g.h.cloud.DB().C("project").Find(ctx, filter, &projects, pgdoc.Sort(pgdoc.Asc("_id")), pgdoc.Limit(pageSize)); err != nil {
+			return runners.ErrBlocked
+		}
+		for _, row := range projects {
+			if row.ID <= after {
+				return runners.ErrBlocked
+			}
+			proj := Project{Services: row.Services}
+			if proj.ServicePool(site.Service) == runners.VMGroup {
+				return runners.ErrBlocked
+			}
+			after = row.ID
+		}
+		if len(projects) < pageSize {
+			break
+		}
+	}
+	for _, id := range []string{pve.RunnerVNet, pve.RunnerZone} {
+		row, err := g.h.cloud.FindByServiceIDAndExternalID(ctx, site.Service, id)
+		if err != nil || row != nil {
+			return runners.ErrBlocked
+		}
+	}
+	return nil
 }
 
 func runnerProviderNetworks(n externalservice.PVENetwork, settings RunnerNetworkSettings) bool {
@@ -226,7 +282,7 @@ func runnerProviderNetworks(n externalservice.PVENetwork, settings RunnerNetwork
 }
 
 func (g *qualifiedRunnerSite) checkNode(ctx context.Context, c *pve.Client, site runnerSiteProof, n runnerNodeProof, disk int) error {
-	if !n.valid(g.imagePin(), time.Now().UTC()) || c.ClusterCAFingerprint(ctx, n.Node) != site.Cluster {
+	if !n.valid(g.imagePin(), time.Now().UTC()) || c.ClusterCAFingerprint(ctx, n.Node) != site.Cluster || c.RunnerClusterReady(ctx, n.Node) != nil {
 		return runners.ErrBlocked
 	}
 	version, err := c.RunnerManagerVersion(ctx, n.Node)
@@ -260,7 +316,7 @@ func (g *qualifiedRunnerSite) Settings(ctx context.Context, p runners.Pool, v ru
 	}
 	for _, n := range site.Nodes {
 		if n.Node == v.Placement.Node && n.Store == v.Placement.Storage && n.Version == v.Placement.Version && n.Template == v.Placement.TemplateID {
-			if err := g.checkNode(ctx, ps.C, site, n, v.Placement.DiskGiB); err == nil {
+			if err := g.checkNode(ctx, ps.C, site, n, v.Placement.DiskGiB); err == nil && g.nodeStillQualified(site, n.Node) {
 				return site.Network, nil
 			}
 			break

@@ -1337,7 +1337,7 @@ func run() error {
 	if cfg.Server.GitHubRunnerController {
 		// Site and image release evidence are compiled independently of this
 		// switch. Do not partially start or make startup depend on a live API.
-		ready, err := projectH.ConfigureProductionRunnerSite(tuSvc)
+		ready, err := projectH.ConfigureProductionRunnerSite(tuSvc, cfg.Server.GitHubRunnerSiteFile)
 		if err != nil || !ready {
 			log.Warn("GitHub runner controller requested but release evidence or site wiring is unavailable")
 		} else if stop, wait, err := startManagedRunnerController(ctx, projectH, projectH.RunnerRuntimeConfigured, log); err != nil {
