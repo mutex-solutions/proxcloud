@@ -2,6 +2,7 @@ package runners
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ const (
 	MintIntent    = "mint-intent"
 	HandoffIntent = "handoff-intent"
 	Registered    = "registered"
+	MintReview    = "mint-review"
 )
 
 type RuntimeEffects interface {
@@ -175,6 +177,12 @@ func ReconcileRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh R
 			return e
 		}
 		j, e := gh.Mint(ctx, p, v)
+		if errors.Is(e, ErrConflict) {
+			x = v
+			x.State = Removing
+			x.Runtime = MintReview
+			return commit(x)
+		}
 		if e != nil || j.ID <= 0 || j.Name != v.RunnerName || j.Encoded == "" || len(j.Encoded) > 45000 || strings.ContainsAny(j.Encoded, "\r\n\x00") {
 			return ErrVMPending
 		}
@@ -191,6 +199,9 @@ func ReconcileRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh R
 		ob, e = pv.Verify(ctx, p, v)
 		if e != nil || ob.Stopped || ob.Absent || ob.UUID != v.UUID {
 			return ErrBlocked
+		}
+		if e = guard(ctx); e != nil {
+			return e
 		}
 		if e = pv.Deliver(ctx, p, v, j.Encoded); e != nil {
 			return ErrVMPending
@@ -237,18 +248,13 @@ func retireRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh Runn
 	}
 	// Detach registration before ordinary removal, but never let loss of GitHub
 	// keep a VM powered beyond its immutable host deadline. Hold the slot until BOTH cleanups complete.
-	clean := v.Runtime == NetworkIntent || v.Runtime == BootIntent
+	clean := v.Runtime == NetworkIntent || v.Runtime == BootIntent || v.Runtime == MintReview
 	if !clean {
 		r, e := gh.Observed(ctx, p, v)
 		if e == nil && r.Absent && r.ID == 0 && r.Name == "" && !r.Busy && !r.Online && v.RunnerID != 0 {
 			clean = true
 		}
-		if e == nil && registrationMatches(v, r) {
-			if v.RunnerID == 0 {
-				x := v
-				x.RunnerID = r.ID
-				return write(v, x)
-			}
+		if e == nil && v.RunnerID > 0 && registrationMatches(v, r) {
 			if r.StatusKnown && !r.Busy && !v.RemoveIntent {
 				x := v
 				x.RemoveIntent = true
@@ -260,7 +266,14 @@ func retireRuntime(ctx context.Context, p Pool, v VM, pv RuntimeEffects, gh Runn
 			} // a later read proves removal; a 404 alone is not proof
 		}
 	}
-	if !clean && now.Before(v.Deadline) {
+	cutoff := v.Deadline
+	if v.Job != nil && !v.Job.Deadline.IsZero() && v.Job.Deadline.Before(cutoff) {
+		cutoff = v.Job.Deadline
+	}
+	// An ambiguous mint cannot possibly have delivered: only a successful
+	// persisted registration transitions to handoff-intent. Stop that unused
+	// VM now, retaining its lease/slot for manual GitHub-side resolution.
+	if !clean && v.Runtime != MintIntent && now.Before(cutoff) {
 		return ErrVMPending
 	}
 	// Cleanup returns nil ONLY when the exact VM + its disks are gone, or pending on any uncertainty.

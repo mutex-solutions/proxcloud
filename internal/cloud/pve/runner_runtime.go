@@ -2,6 +2,7 @@ package pve
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"net"
 	"net/netip"
@@ -203,6 +204,15 @@ func (c *Client) CheckRunnerBoot(ctx context.Context, p RunnerBootProfile) (Runn
 	if err != nil || ob.Absent || w.UUID == "" || ob.UUID != w.UUID || !p.config(cfg, true) {
 		return ob, ErrRunnerVMIdentity
 	}
+	if !runnerTimerValid(cfg, p.Deadline, time.Now(), ob.Stopped) {
+		return ob, ErrRunnerVMIdentity
+	}
+	if !ob.Stopped {
+		live, err := c.GetVMConfigCurrent(ctx, w.Node, w.VMID)
+		if err != nil || vmConfigUUID(live) != w.UUID || !p.config(live, true) || live.Str("smbios1") != cfg.Str("smbios1") {
+			return ob, ErrRunnerVMIdentity
+		}
+	}
 	if err = c.RunnerSource(ctx, w.Node, p.TemplateID, p.Version, w.Store, p.Disk); err != nil {
 		return ob, err
 	}
@@ -210,6 +220,47 @@ func (c *Client) CheckRunnerBoot(ctx context.Context, p RunnerBootProfile) (Runn
 		return ob, err
 	}
 	return ob, c.runnerVMFence(ctx, p)
+}
+
+func runnerTimerValid(cfg VMConfig, deadline, now time.Time, stopped bool) bool {
+	var encoded, serial string
+	for _, field := range strings.Split(cfg.Str("smbios1"), ",") {
+		k, v, _ := strings.Cut(field, "=")
+		switch k {
+		case "base64":
+			if encoded != "" {
+				return false
+			}
+			encoded = v
+		case "serial":
+			if serial != "" {
+				return false
+			}
+			serial = v
+		}
+	}
+	raw, e := base64.StdEncoding.DecodeString(serial)
+	v, ok := strings.CutPrefix(string(raw), "pc-runner-life-")
+	m, e2 := strconv.Atoi(v)
+	return e == nil && e2 == nil && encoded == "1" && ok && strconv.Itoa(m) == v && m > 0 && m <= 7530 && now.Before(deadline) && (!stopped || time.Duration(m)*time.Minute <= deadline.Sub(now))
+}
+
+// Detach the recorded NIC only after the exact runtime guest has stopped. A
+// mismatching attachment is retained, not overwritten or destroyed by number.
+func (c *Client) DetachRunnerBoot(ctx context.Context, p RunnerBootProfile, fence func() error) error {
+	w := p.Identity
+	ob, cfg, e := c.runnerConfigOf(ctx, w)
+	if e != nil || w.UUID == "" || ob.UUID != w.UUID || !ob.Stopped || !p.config(cfg, true) {
+		return ErrRunnerVMIdentity
+	}
+	if e = fence(); e != nil {
+		return e
+	}
+	up, e := c.SetVMConfig(ctx, w.Node, w.VMID, map[string]string{"digest": cfg.Str("digest")}, "net0", "ipconfig0", "nameserver")
+	if e != nil || up == "" {
+		return ErrRunnerVMIdentity
+	}
+	return c.WaitTask(ctx, up)
 }
 
 // ArmRunnerBoot only adds the expected controls to a stopped VM. A conflicting

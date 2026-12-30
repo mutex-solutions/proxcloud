@@ -103,7 +103,7 @@ func (s *Store) writeVM(ctx context.Context, p Pool, owner, old, next VM) error 
 func (s *Store) VerifyVMAdmission(ctx context.Context, p Pool, id string, a Admission) error {
 	return s.locked(ctx, p.ProjectID, p.ID, func(tc context.Context, fresh *Pool) error {
 		if fresh.State != Active || fresh.Config != p.Config || fresh.Size != p.Size || fresh.ScaleSetID <= 0 || fresh.ScaleSetID != a.ScaleSetID || fresh.ScaleSetID != p.ScaleSetID ||
-			!a.VMQualified || a.SiteLimit < 1 || a.Effective < 1 || fresh.Activate(a.Binding, a.PoolLimit, time.Now().UTC()) != nil {
+			a.Binding.GrantRevision == "" || fresh.Binding.GrantRevision != a.Binding.GrantRevision || !a.VMQualified || a.SiteLimit < 1 || a.Effective < 1 || fresh.Activate(a.Binding, a.PoolLimit, time.Now().UTC()) != nil {
 			return ErrBlocked
 		}
 		var v VM
