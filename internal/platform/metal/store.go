@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS metal_receipts (
   recorded_by text NOT NULL,
   PRIMARY KEY (lease_id, revision)
 );
+ALTER TABLE metal_receipts ADD COLUMN IF NOT EXISTS ironic jsonb;
 CREATE TABLE IF NOT EXISTS metal_network_bindings (
   lease_id text PRIMARY KEY REFERENCES metal_leases(id),
   service_id text NOT NULL,
@@ -93,13 +94,14 @@ func lease(row row) (l Lease, err error) {
 }
 
 func receipt(row row) (r Receipt, err error) {
-	err = row.Scan(&r.Revision, &r.State, &r.Action, &r.EvidenceRef, &r.Observation, &r.RecordedAt, &r.RecordedBy)
+	err = row.Scan(&r.Revision, &r.State, &r.Action, &r.EvidenceRef, &r.Observation, &r.RecordedAt, &r.RecordedBy, &r.Ironic)
 	return r, rowError(err)
 }
 
 const machines = `SELECT id, identity, qualification_ref, enrolled_at, enrolled_by FROM metal_machines`
 const leases = `SELECT id, project_id, machine_id, request_id, approval_ref, generation, revision, state, created_at, created_by FROM metal_leases`
-const receipts = `SELECT revision, state, action, evidence_ref, observation, recorded_at, recorded_by FROM metal_receipts`
+const receiptColumns = `revision, state, action, evidence_ref, observation, recorded_at, recorded_by, ironic`
+const receipts = `SELECT ` + receiptColumns + ` FROM metal_receipts`
 
 func rowError(err error) error {
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -302,7 +304,7 @@ func (s *Store) Advance(ctx context.Context, id string, in Transition, actor str
 		}
 		out, err = receipt(tx.QueryRow(ctx, `INSERT INTO metal_receipts (lease_id, revision, state, action, evidence_ref, observation, recorded_at, recorded_by)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-RETURNING revision, state, action, evidence_ref, observation, recorded_at, recorded_by`,
+RETURNING `+receiptColumns,
 			id, l.Revision+1, state, in.Action, in.EvidenceRef, in.Observation, time.Now().UTC(), actor))
 		if err != nil {
 			return err

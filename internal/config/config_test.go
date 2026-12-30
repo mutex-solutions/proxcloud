@@ -20,6 +20,22 @@ func TestMetalAOptIn(t *testing.T) {
 	}
 }
 
+func TestMetalIronicSiteOptIn(t *testing.T) {
+	t.Setenv("PROXCLOUD_CONFIG_FILE", t.TempDir()+"/absent")
+	for _, tc := range []struct {
+		flag, site, socket string
+		ok                 bool
+	}{{"false", "", "", true}, {"true", "", "", true}, {"false", "site", "/gateway", false}, {"true", "", "/gateway", false}, {"true", "site", "", false}, {"true", "site", "/gateway", true}} {
+		t.Setenv("PROXCLOUD_METAL_A_ENABLED", tc.flag)
+		t.Setenv("PROXCLOUD_METAL_IRONIC_SITE", tc.site)
+		t.Setenv("PROXCLOUD_METAL_IRONIC_GATEWAY_SOCKET", tc.socket)
+		c, err := Load()
+		if (err == nil) != tc.ok || err == nil && (c.MetalIronicSite != tc.site || c.MetalIronicGateway != tc.socket) {
+			t.Fatalf("%+v: %v", tc, err)
+		}
+	}
+}
+
 func TestDurableJobsNoRabbitDefaultAndMigrationGuard(t *testing.T) {
 	t.Setenv("PROXCLOUD_CONFIG_FILE", t.TempDir()+"/absent")
 	t.Setenv("PROXCLOUD_DB_URL", "postgres://primary/db")

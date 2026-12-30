@@ -28,6 +28,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dbaascred"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/dnsnames"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/ironic"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/lbgw"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
@@ -787,6 +788,17 @@ func run() error {
 	if cfg.MetalAEnabled {
 		adminAPIH.SetMetal(metalStore)
 		adminAPIH.SetMetalBind(projectH.BindMetalNetwork)
+		if cfg.MetalIronicSite != "" {
+			reader, err := ironic.NewGateway(cfg.MetalIronicGateway)
+			if err != nil {
+				return err
+			}
+			controller, err := metal.NewIronicController(metalStore, cfg.MetalIronicSite, reader)
+			if err != nil {
+				return fmt.Errorf("invalid Metal Ironic controller configuration: %w", err)
+			}
+			adminAPIH.SetMetalIronic(controller.Reconcile)
+		}
 	}
 	if kcAccounts != nil {
 		adminAPIH.SetKeycloak(kcAccounts)

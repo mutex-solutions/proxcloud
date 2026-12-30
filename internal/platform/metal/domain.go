@@ -76,6 +76,9 @@ const (
 	BeginReturn    Action = "begin_return"
 	Quarantine     Action = "quarantine"
 	Retire         Action = "retire"
+	// ReconcileIronic is emitted only by the read-only operator controller,
+	// never accepted by the generic transition endpoint.
+	ReconcileIronic Action = "reconcile_ironic"
 )
 
 // Observation is an operator attestation, never a live probe. An omitted or
@@ -98,13 +101,14 @@ type Transition struct {
 }
 
 type Receipt struct {
-	Revision    int64        `json:"revision"`
-	State       State        `json:"state"`
-	Action      Action       `json:"action"`
-	EvidenceRef string       `json:"evidence_ref"`
-	Observation *Observation `json:"observation,omitempty"`
-	RecordedAt  time.Time    `json:"recorded_at"`
-	RecordedBy  string       `json:"recorded_by"`
+	Revision    int64           `json:"revision"`
+	State       State           `json:"state"`
+	Action      Action          `json:"action"`
+	EvidenceRef string          `json:"evidence_ref"`
+	Observation *Observation    `json:"observation,omitempty"`
+	RecordedAt  time.Time       `json:"recorded_at"`
+	RecordedBy  string          `json:"recorded_by"`
+	Ironic      *IronicEvidence `json:"ironic,omitempty"`
 }
 
 // References are opaque non-secret identifiers in an operator's ticket/evidence

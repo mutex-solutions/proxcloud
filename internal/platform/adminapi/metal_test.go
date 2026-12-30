@@ -82,3 +82,41 @@ func TestMetalBindRequiresOperator(t *testing.T) {
 		}
 	}
 }
+
+func TestMetalIronicOperatorBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		ledger, controller, operator bool
+		body                         string
+		want                         int
+	}{
+		{false, true, true, `{}`, 404}, {true, false, true, `{}`, 404}, {true, true, false, `{}`, 403},
+		{true, true, true, `{"endpoint":"forbidden"}`, 400}, {true, true, true, `{"outcome":"engine_record_only"}`, 400}, {true, true, true, `{"evidence_ref":"ref"}`, 409},
+	} {
+		h := NewHandler(nil, nil, nil, nil, nil, "ops", "control")
+		if tc.ledger {
+			h.SetMetal(metal.New(nil))
+		}
+		called := false
+		if tc.controller {
+			h.SetMetalIronic(func(_ context.Context, id string, in metal.IronicRequest, actor string) (metal.Receipt, bool, error) {
+				called = true
+				if actor == "" || id != "l1" || in.EvidenceRef != "ref" {
+					t.Fatal("missing command identity")
+				}
+				return metal.Receipt{}, false, metal.ErrConflict
+			})
+		}
+		router := chi.NewRouter()
+		h.Routes(router)
+		r := httptest.NewRequest("POST", "/metal/leases/l1/ironic/reconcile", strings.NewReader(tc.body))
+		rc := &httpx.RequestContext{Sub: "tenant", Issuer: "tenant", Azp: "web"}
+		if tc.operator {
+			rc = &httpx.RequestContext{Sub: "operator", Issuer: "ops", Azp: "control"}
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r.WithContext(httpx.WithRC(r.Context(), rc)))
+		if w.Code != tc.want || called != (tc.want == 409) {
+			t.Errorf("%+v: %d called=%v", tc, w.Code, called)
+		}
+	}
+}
