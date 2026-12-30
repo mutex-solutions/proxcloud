@@ -1,6 +1,6 @@
 import { useRef, useState, type FormEvent } from "react"
 import { useQueryClient } from "@tanstack/react-query"
-import { Disc3, Download, RefreshCw, Trash2 } from "lucide-react"
+import { Disc3, Download, RefreshCw, Trash2, Upload } from "lucide-react"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { EmptyState } from "@/components/empty-state"
 import { Badge } from "@/components/ui/badge"
@@ -9,12 +9,14 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { deleteCustomerMedia, importCustomerMedia, isMediaChecksum, mediaDeleteAllowed, mediaDeleteError, mediaImportBody,
+import { deleteCustomerMedia, importCustomerMedia, isMediaChecksum, isStagingBrowserISO, mediaDeleteAllowed, mediaDeleteError, mediaImportBody,
   mediaImportDisabledReason, mediaImportError, useCustomerMedia, useMediaCapabilities, verifiedMediaCapabilities,
   type CustomerMedia, type MediaCapabilities } from "@/lib/customer-media"
 import { fmtBytes, fmtGiB } from "@/lib/format"
 import { useLocations, useProjectId, useProjectQuota, useProjectServices } from "@/lib/hooks"
 import type { QuotaMetric } from "@/lib/types"
+import { browserISOAvailable, browserISOCreateReason, browserISODraft, browserISOError, completeBrowserISO, createBrowserISO, sendBrowserISO } from "@/lib/customer-media-upload"
+import { BrowserIsoDialog, type BrowserISOProgress, type BrowserISOSelection } from "./BrowserIsoDialog"
 
 export default function IsoMediaPage() {
   const pid = useProjectId()
@@ -52,8 +54,8 @@ const statuses: Record<string, { label: string; note?: string }> = {
   deleting: { label: "Deleting", note: "Deletion has not been confirmed." },
 }
 
-export function MediaTable({ rows, catalog, canManage, onDelete }: {
-  rows: CustomerMedia[]; catalog?: boolean; canManage?: boolean; onDelete?: (row: CustomerMedia) => void
+export function MediaTable({ rows, catalog, canManage, onDelete, onResume }: {
+  rows: CustomerMedia[]; catalog?: boolean; canManage?: boolean; onDelete?: (row: CustomerMedia) => void; onResume?: (row: CustomerMedia) => void
 }) {
   if (!rows.length) return <p className="text-sm text-muted-foreground">{catalog ? "No catalog ISOs are available on this provider." : "No project ISOs on this provider."}</p>
   return <div className="overflow-x-auto rounded-md border">
@@ -67,7 +69,9 @@ export function MediaTable({ rows, catalog, canManage, onDelete }: {
         {!catalog && canManage && <th scope="col" className="px-3 py-2"><span className="sr-only">Actions</span></th>}
       </tr></thead>
       <tbody className="divide-y">{rows.map((r) => {
-        const state = Object.hasOwn(statuses, r.state) ? statuses[r.state] : { label: "Unknown" }
+        const local = isStagingBrowserISO(r)
+        const state = local ? { label: "Staged upload", note: `${fmtBytes(r.offset ?? 0)} of ${fmtBytes(r.sizeBytes)} saved. Only the creator can resume it.` }
+          : Object.hasOwn(statuses, r.state) ? statuses[r.state] : { label: "Unknown" }
         return <tr key={r.id}>
           <th scope="row" className="max-w-xs px-3 py-3 align-top font-medium break-words">{r.name}</th>
           <td className="px-3 py-3 align-top"><Badge variant={r.state === "failed" ? "destructive" : "outline"}>{state.label}</Badge>
@@ -77,6 +81,9 @@ export function MediaTable({ rows, catalog, canManage, onDelete }: {
           <td className="px-3 py-3 whitespace-nowrap align-top tabular-nums">{r.sizeBytes > 0 ? fmtBytes(r.sizeBytes) : "—"}</td>
           <td className="max-w-56 min-w-32 px-3 py-3 break-all align-top font-mono text-xs">{isMediaChecksum(r.sha256) ? r.sha256 : "—"}</td>
           {!catalog && canManage && <td className="px-3 py-3 text-right align-top">
+            {local && onResume && <Button variant="outline" size="sm" className="mr-2" onClick={() => onResume(r)}>
+              {r.offset === r.sizeBytes ? "Finish" : "Resume"}
+            </Button>}
             {mediaDeleteAllowed(r) && <Button variant="outline" size="sm" aria-label={`Delete ${r.name}`} onClick={() => onDelete?.(r)}>
               <Trash2 className="size-4" /> Delete
             </Button>}
@@ -107,6 +114,8 @@ function ProviderMedia({ pid, serviceId, region, providerPicker }: {
   const disk = quota.isSuccess && quota.data.serviceId === serviceId ? quota.data.storage?.gigabytes : undefined
   const caps = capabilities.isSuccess ? verifiedMediaCapabilities(capabilities.data, serviceId) : undefined
   const [importing, setImporting] = useState(false)
+  const [browserISO, setBrowserISO] = useState<BrowserISOSelection>()
+  const [progress, setProgress] = useState<BrowserISOProgress>()
   const [toDelete, setToDelete] = useState<CustomerMedia | null>(null)
   const [busy, setBusy] = useState(false)
   const submitting = useRef(false)
@@ -121,6 +130,7 @@ function ProviderMedia({ pid, serviceId, region, providerPicker }: {
     : mediaImportDisabledReason(caps, disk) ?? (!rows ? "Load the ISO library before importing."
       : mine.some((r) => r.state === "checking") ? "This provider has an ISO copy still being checked. Resolve it before importing again." : undefined)
   const refreshing = library.isFetching || capabilities.isFetching
+  const uploadReason = browserISOCreateReason(caps, disk, rows)
 
   async function refresh(manual = false) {
     const [result] = await Promise.all([
@@ -176,19 +186,55 @@ function ProviderMedia({ pid, serviceId, region, providerPicker }: {
     })
   }
 
+  function submitBrowserISO(file: File | undefined, draft?: ReturnType<typeof browserISODraft>) {
+    if (!browserISO || submitting.current || !browserISOAvailable(caps) || reviewRequired) return
+    const selected = browserISO.row
+    if (!selected && (!file || !draft || uploadReason)) return
+    if (selected && !mine.some((r) => r.id === selected.id && isStagingBrowserISO(r))) return
+    setNotice(undefined)
+    setProgress({ bytes: selected?.offset ?? 0, size: selected?.sizeBytes ?? file?.size ?? 1 })
+    void run(async () => {
+      let phase: "create" | "append" | "complete" = selected ? "append" : "create"
+      try {
+        const row = selected ?? await createBrowserISO(pid, serviceId, draft!)
+        if (file) {
+          phase = "append"
+          await sendBrowserISO(pid, serviceId, row, file, (bytes) => setProgress({ bytes, size: file.size }))
+        }
+        phase = "complete"
+        setProgress({ bytes: row.sizeBytes, size: row.sizeBytes, verifying: true })
+        const state = await completeBrowserISO(pid, serviceId, row)
+        const text = state === "ready" ? "ISO upload complete." : state === "checking"
+          ? "The ISO copy is still checking and holds disk quota. Do not send it again."
+          : "The copy finished without an ISO. Review the failed entry in the library."
+        setNotice({ text, error: state === "failed" })
+      } catch (e) {
+        setReviewRequired(phase !== "append")
+        setNotice({ text: browserISOError(e, phase), error: true })
+      } finally {
+        setBrowserISO(undefined)
+        setProgress(undefined)
+      }
+    })
+  }
+
   return <div className="space-y-5">
     <div className="flex flex-wrap items-end justify-between gap-3">
-      {providerPicker(busy || importing || !!toDelete)}
-      <div className="flex gap-2">
+      {providerPicker(busy || importing || !!toDelete || !!browserISO)}
+      <div className="flex flex-wrap gap-2">
         <Button ref={refreshButton} variant="outline" disabled={busy || refreshing} onClick={() => void refresh(true)}>
           <RefreshCw className={refreshing ? "size-4 animate-spin" : "size-4"} /> Refresh
         </Button>
         <Button ref={importButton} disabled={busy || !!disabledReason || reviewRequired} onClick={() => { setNotice(undefined); setImporting(true) }}>
           <Download className="size-4" /> Import from URL
         </Button>
+        {browserISOAvailable(caps) && <Button disabled={busy || !!uploadReason || reviewRequired} onClick={() => { setNotice(undefined); setBrowserISO({}) }}>
+          <Upload className="size-4" /> Upload ISO
+        </Button>}
       </div>
     </div>
     {disabledReason && <p className="text-sm text-muted-foreground" role="status">{disabledReason}</p>}
+    {browserISOAvailable(caps) && uploadReason && <p className="text-sm text-muted-foreground" role="status">{uploadReason}</p>}
     {notice && !importing && <p className={notice.error ? "text-sm text-destructive-text" : "text-sm"} role={notice.error ? "alert" : "status"}>{notice.text}</p>}
     <MediaLimits caps={caps} disk={disk} />
     {library.isPending ? <p role="status">Loading ISO media…</p>
@@ -196,7 +242,8 @@ function ProviderMedia({ pid, serviceId, region, providerPicker }: {
       : <>
         <section className="space-y-2" aria-labelledby="project-isos">
           <h2 id="project-isos" className="text-base font-semibold">Project ISOs</h2>
-          <MediaTable rows={mine} canManage={!busy && caps?.canManage === true} onDelete={(row) => { setNotice(undefined); setToDelete(row) }} />
+          <MediaTable rows={mine} canManage={!busy && caps?.canManage === true} onDelete={(row) => { setNotice(undefined); setToDelete(row) }}
+            onResume={browserISOAvailable(caps) && !reviewRequired ? (row) => { setNotice(undefined); setBrowserISO({ row }) } : undefined} />
         </section>
         <section className="space-y-2" aria-labelledby="iso-catalog">
           <h2 id="iso-catalog" className="text-base font-semibold">Provider catalog</h2>
@@ -208,7 +255,7 @@ function ProviderMedia({ pid, serviceId, region, providerPicker }: {
       <DialogContent onCloseAutoFocus={(event) => { event.preventDefault(); (importButton.current?.disabled ? refreshButton : importButton).current?.focus() }}>
         <DialogHeader>
           <DialogTitle>Import ISO from URL</DialogTitle>
-          <DialogDescription>Use a direct HTTP or HTTPS URL to an uncompressed installation ISO. This form does not upload files from your device.</DialogDescription>
+          <DialogDescription>Use a direct HTTP or HTTPS URL to an uncompressed installation ISO.</DialogDescription>
         </DialogHeader>
         <form className="grid gap-4" onSubmit={submitImport} autoComplete="off">
           <div className="grid gap-2"><Label htmlFor="iso-name">Name</Label><Input id="iso-name" name="isoName" required /></div>
@@ -230,6 +277,8 @@ function ProviderMedia({ pid, serviceId, region, providerPicker }: {
         </form>
       </DialogContent>
     </Dialog>
+    {browserISO && <BrowserIsoDialog selection={browserISO} maxGiB={caps?.maxGiB ?? 0} busy={busy} progress={progress}
+      onClose={() => setBrowserISO(undefined)} onSubmit={submitBrowserISO} restoreFocus={() => refreshButton.current?.focus()} />}
     <Dialog open={!!toDelete} onOpenChange={(open) => { if (!open) setToDelete(null) }}>
       <DialogContent onCloseAutoFocus={(event) => { event.preventDefault(); refreshButton.current?.focus() }}>
         <DialogHeader><DialogTitle>Delete ISO</DialogTitle><DialogDescription>

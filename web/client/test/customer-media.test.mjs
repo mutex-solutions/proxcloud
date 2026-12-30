@@ -7,6 +7,7 @@ import { runnerImport } from "vite"
 globalThis.window = {}
 const options = { resolve: { alias: { "@": new URL("../src", import.meta.url).pathname } } }
 const { module: media } = await runnerImport("./src/lib/customer-media.ts", options)
+const { module: upload } = await runnerImport("./src/lib/customer-media-upload.ts", options)
 const { module: { MediaTable } } = await runnerImport("./src/pages/compute/IsoMediaPage.tsx", options)
 
 const secret = "https://downloads.example.test/installer.iso?sig=never-show-this"
@@ -43,15 +44,48 @@ test("project rows show checking/failure and allow safe deletion; catalog rows a
     { ...row, id: "bad", state: "failed", name: "Failed row", sourceUrl: secret },
     { ...row, id: "attached", name: "Attached ISO", usedBy: ["server"] },
     { ...row, id: "active", name: "Fetching ISO", state: "uploading" },
-  ] }))
+    { ...row, id: "staged", name: "Browser ISO", state: "uploading", source: "upload", offset: 101 },
+  ], onResume: () => {} }))
   assert.match(mine, /Delete &lt;Pending&gt;/)
   assert.match(mine, /Do not import it again/)
   assert.match(mine, /Delete Failed row/)
   assert.doesNotMatch(mine, /Delete Attached ISO|Delete Fetching ISO|never-show-this/)
+  assert.match(mine, /Delete Browser ISO/)
+  assert.match(mine, />Resume</)
   const catalog = renderToStaticMarkup(createElement(MediaTable, { catalog: true, canManage: true, rows: [{ ...row, catalog: true, sha256: digest }] }))
   assert.match(catalog, /Installer/)
   assert.match(catalog, new RegExp(digest))
   assert.doesNotMatch(catalog, /Delete/)
+})
+
+test("browser ISO resumes from HEAD after an append reply is lost", async () => {
+  const originalFetch = globalThis.fetch
+  const file = new Blob(["0123456789"])
+  const staged = { ...row, source: "upload", state: "uploading", sizeBytes: file.size, offset: 9 }
+  const offsets = []
+  let sent = 9
+  let puts = 0
+  try {
+    globalThis.fetch = async (url, opts) => {
+      assert.equal(opts.headers["x-service-id"], "pve")
+      if (opts.method === "HEAD") return new Response(null, { status: 204, headers: { "Upload-Offset": String(sent) } })
+      if (opts.method === "POST") {
+        assert.match(url, /\/complete$/)
+        return Response.json({ data: { ...staged, state: "checking" } }, { status: 202 })
+      }
+      puts++
+      assert.equal(opts.method, "PUT")
+      assert.match(url, /\/content\?offset=9$/)
+      assert.equal(await opts.body.text(), "9")
+      sent = 10
+      throw new Error("reply lost after server commit")
+    }
+    await assert.rejects(() => upload.sendBrowserISO("p", "pve", staged, file, (offset) => offsets.push(offset)))
+    await upload.sendBrowserISO("p", "pve", staged, file, (offset) => offsets.push(offset))
+    assert.equal(await upload.completeBrowserISO("p", "pve", staged), "checking")
+    assert.deepEqual(offsets, [9, 10])
+    assert.equal(puts, 1)
+  } finally { globalThis.fetch = originalFetch }
 })
 
 test("API returns distinct ready, checking, failed-row and unknown outcomes without retrying", async () => {

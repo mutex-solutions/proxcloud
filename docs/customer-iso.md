@@ -12,6 +12,8 @@ Run **Test connection** as a provider manager after saving the settings. Its `me
 
 Open **ISO media** in the project and select the Proxmox provider. The library separates your project files from catalog entries. The file count spans providers; disk quota is specific to the selected provider. Import by URL requires the offer, management permission and licence confirmation. After an unconfirmed request, refresh the library before trying again. Cleanup remains available to managers when imports are closed, but catalog and in-use files cannot be deleted here.
 
+When **Upload ISO** is available, select an uncompressed ISO and confirm your licence. If the connection breaks, reload the library and select **Resume** on the staged upload, then select the same unmodified file. The portal resumes at the last saved byte, not the last byte sent. If all bytes already arrived, select **Finish** to verify and copy without sending the file again. Only the original uploader can resume; project managers can delete the session. The optional publisher checksum verifies the final file's identity.
+
 ## Project API
 
 Select a provider attached to the project using `x-service-id` or `?serviceId=` (the header wins if both are present and valid). Without either the normal project compute-provider selection applies. Project tokens require `read` for listing and `manage` for creating or deleting, in addition to the caller's project permissions.

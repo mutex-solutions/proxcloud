@@ -7,6 +7,8 @@ export type CustomerMedia = {
   name: string
   state: string
   sizeBytes: number
+  source?: string
+  offset?: number
   sha256?: string
   catalog: boolean
   usedBy?: string[]
@@ -16,6 +18,8 @@ export type MediaCapabilities = {
   serviceId: string
   importEnabled: boolean
   installEnabled?: boolean
+  uploadEnabled?: boolean
+  uploadChunkBytes?: number
   canManage: boolean
   maxGiB: number
   maxPerProject: number
@@ -46,8 +50,10 @@ export function mediaImportBody(draft: MediaDraft) {
 export const isMediaChecksum = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/i.test(value)
 
 export function mediaDeleteAllowed(row: CustomerMedia) {
-  return row.catalog === false && !row.usedBy?.length && ["checking", "ready", "failed", "deleting"].includes(row.state)
+  return row.catalog === false && !row.usedBy?.length && (isStagingBrowserISO(row) || ["checking", "ready", "failed", "deleting"].includes(row.state))
 }
+
+export const isStagingBrowserISO = (row: CustomerMedia) => row.catalog === false && row.source === "upload" && row.state === "uploading"
 
 export function verifiedMediaCapabilities(caps: MediaCapabilities | undefined, serviceId: string) {
   return caps?.serviceId === serviceId && [caps.maxGiB, caps.maxPerProject, caps.urlMaxHours].every((n) => Number.isSafeInteger(n) && n > 0) &&
@@ -62,8 +68,9 @@ export function mediaImportDisabledReason(caps: MediaCapabilities | undefined, d
   return undefined
 }
 
-const mediaPath = (pid: string) => `/project/${encodeURIComponent(pid)}/media`
-const provider = (serviceId: string) => ({ "x-service-id": serviceId })
+export const mediaPath = (pid: string) => `/project/${encodeURIComponent(pid)}/media`
+export const mediaProviderHeader = (serviceId: string) => ({ "x-service-id": serviceId })
+const provider = mediaProviderHeader
 export const mediaListKey = (pid: string, serviceId: string) => ["customer-media", pid, serviceId] as const
 export const mediaCapabilitiesKey = (pid: string, serviceId: string) => ["customer-media-capabilities", pid, serviceId] as const
 
