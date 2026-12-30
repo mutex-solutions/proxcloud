@@ -112,6 +112,7 @@ func (e *Engine) targetItemsAmount(bill *Bill, plan *PricePlan, targets []Adjust
 			res := &BillingResource{ResourceType: it.ResourceType, ResourceID: it.ResourceID, Values: it.Metadata, BillingResourceType: brt}
 			if e.matchesAllFilters(target.Filters, res) {
 				total = total.Add(it.NetAmount)
+				break // targets select a set of bill items, not one charge per match
 			}
 		}
 	}
@@ -139,6 +140,12 @@ func (e *Engine) ApplySavingsContractDiscounts(bill *Bill, contracts []SavingsCo
 		c := &contracts[i]
 		usage := e.targetItemsAmount(bill, nil, c.Targets, catalog)
 		if usage.Cmp(c.MonthlyCommittedAmount) < 0 && !(c.PaidUpfront && usage.IsPositive()) {
+			// A prior pass may have counted overlapping targets more than once.
+			if bill.Status == BillStatusOpen && c.ID != "" {
+				bill.Adjustments = slices.DeleteFunc(bill.Adjustments, func(a BillAdjustment) bool {
+					return a.Type == AdjustmentTypeSavingsContract && a.ContractID == c.ID
+				})
+			}
 			continue
 		}
 		amt := savingsAdjustmentAmount(c, usage)
@@ -219,7 +226,8 @@ func (e *Engine) ApplyPriceAdjustmentRules(bill *Bill, rules []PriceAdjustmentRu
 				continue
 			}
 			plan = PricePlan{}
-		} else {
+		}
+		if bill.ScopedRates || bill.Status == BillStatusOpen {
 			// Replace even a tier that now gives zero. The first service may
 			// have met a different tier, or had its discount clamped.
 			bill.Adjustments = slices.DeleteFunc(bill.Adjustments, func(a BillAdjustment) bool {

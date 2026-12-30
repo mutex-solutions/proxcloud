@@ -295,6 +295,280 @@ func TestLBClusterStateConverges(t *testing.T) {
 		check("lost the alternative", false)
 		nodes[1].Drain.Ready = true
 		check("alternative recovered", true)
+		// The removal is stored while a pass that knows nothing of it is at the standby: the appliance that holds the
+		// address does not get the leaving worker, and the standby loses it with the next pass.
+		drained, err := store.State(ctx, "c1")
+		if err != nil || len(drained.DrainMembers) == 0 {
+			t.Fatalf("the state: %+v %v", drained, err)
+		}
+		before := *drained
+		before.DrainMembers = nil
+		if err := store.PutState(ctx, &before); err != nil {
+			t.Fatal(err)
+		}
+		has := func(vm string) bool {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return strings.Contains(f.guests[vm].loaded, worker1+":30080 check")
+		}
+		reloads := func() int {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return len(slices.DeleteFunc(slices.Clone(f.log), func(l string) bool { return l != "302 haproxy reload" }))
+		}
+		pass := func() {
+			t.Helper()
+			for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+				if ran, err := lbClusterTry(ctx, h, "c1"); err != nil || time.Now().After(deadline) {
+					t.Fatalf("pass: %v", err)
+				} else if ran {
+					return
+				}
+			}
+		}
+		n := reloads()
+		f.mu.Lock()
+		f.during = map[string]func(){"301": func() {
+			if err := store.PutState(ctx, drained); err != nil {
+				t.Error(err)
+			}
+		}}
+		f.mu.Unlock()
+		if pass(); !has("301") || has("302") || reloads() != n {
+			t.Fatalf("a removal stored during the standby's push: the leaving worker is on the standby %v, on the holder %v, whose HAProxy was reloaded %d times", has("301"), has("302"), reloads()-n)
+		}
+		if lb := read(); lb.Status != lbStatusActive || lb.Cluster.Services[0].State != lbgw.StateReady {
+			t.Fatalf("the balancer between the two passes: %s %q %+v", lb.Status, lb.StatusMessage, lb.Cluster.Services)
+		}
+		if pass(); has("301") || has("302") {
+			t.Fatal("the next pass left the leaving worker on an appliance")
+		}
+		drainDuringRead := func(start, drain func()) {
+			t.Helper()
+			gate := make(chan struct{})
+			f.mu.Lock()
+			f.gate = gate
+			f.mu.Unlock()
+			defer func() {
+				f.mu.Lock()
+				f.gate = nil
+				f.mu.Unlock()
+				close(gate)
+			}()
+			start()
+			for deadline, held := time.Now().Add(30*time.Second), false; !held; time.Sleep(20 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("no pass reached its reads")
+				}
+				f.mu.Lock()
+				held = f.gated > 0
+				f.mu.Unlock()
+			}
+			drain()
+		}
+		// The removal is stored after a pass read the state and withdrawn before that pass ends, by PUTs that find
+		// nothing due, while the standby (301) or the holder (302) takes the narrowed pools. An appliance not yet
+		// pushed does not get them. The converge brings the worker back by itself, long before lbPassEvery.
+		for _, at := range []string{"301", "302"} {
+			if err := store.PutState(ctx, &before); err != nil {
+				t.Fatal(err)
+			}
+			if pass(); !restored() {
+				t.Fatal("the full pools are not back")
+			}
+			n := reloads()
+			f.mu.Lock()
+			written := len(f.files)
+			f.during = map[string]func(){at: func() {
+				if err := store.PutState(ctx, &before); err != nil {
+					t.Error(err)
+				}
+			}}
+			f.mu.Unlock()
+			drainDuringRead(func() { go h.lbClusterConverge(ctx, "c1", true) }, func() {
+				if err := store.PutState(ctx, drained); err != nil {
+					t.Fatal(err)
+				}
+			})
+			narrow := map[string]int{"301": 1, "302": 2}[at] // the appliances that got the narrowed pools, and then the full ones
+			for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+				f.mu.Lock()
+				files := slices.Clone(f.files[written:])
+				f.mu.Unlock()
+				if len(files) >= 2*narrow && restored() {
+					for i, file := range files {
+						if strings.Contains(file, worker1+":30080 check") != (i >= narrow) {
+							t.Fatalf("withdrawn while %s took the removal: config %d of the pass and the one after it:\n%s", at, i, file)
+						}
+					}
+					if at == "301" && reloads() != n {
+						t.Fatal("withdrawn before the holder's turn: the holder was given another config all the same")
+					}
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("a removal withdrawn while %s took it: %d configs written, the full pools are back %v", at, len(files), restored())
+				}
+			}
+		}
+		// Worker 3 joins while only worker 1 serves Local traffic. Worker 2 briefly has an endpoint, then loses it
+		// during or after the holder's reload. The standby starts upgrading: only the exact undo may go ahead of it.
+		local := svc("a", 80, 30080)
+		local.ExternalTrafficPolicy, local.HealthCheckNodePort = "Local", 31080
+		local.Ports = append(local.Ports, lbgw.Port{Protocol: "UDP", Port: 80, NodePort: 30080})
+		extra := local
+		extra.Ports = append(slices.Clone(local.Ports), lbgw.Port{Protocol: "TCP", Port: 82, NodePort: 30082})
+		nodes[0].Drain.Local = []string{"a"}
+		for _, tc := range []struct {
+			narrow, restore string
+			catchUp         bool
+		}{
+			{}, {narrow: "UDP"}, {narrow: "TCP"}, {restore: "UDP"}, {restore: "TCP"}, {restore: "both"},
+			{narrow: "UDP", catchUp: true}, {narrow: "TCP", catchUp: true},
+		} {
+			refused := tc.narrow
+			state(local)
+			pass()
+			nodes = append(nodes, lbgw.Node{Name: "w3", Address: reserved[2]})
+			withdraw := local
+			if refused != "" {
+				// Only the other protocol narrowed. Change the refused one too: this is not an exact undo.
+				withdraw.Ports = append(slices.Clone(local.Ports), lbgw.Port{Protocol: refused, Port: 82, NodePort: 30082})
+			}
+			f.mu.Lock()
+			holder := f.guests["302"]
+			switch refused {
+			case "TCP":
+				holder.applyFails = "HAProxy refused the config"
+			case "UDP":
+				holder.lvsFails = "LVS refused the config"
+			}
+			f.during = map[string]func(){"302": func() {
+				if tc.catchUp {
+					return // leave the drain active and the standby available for the catch-up pass
+				}
+				f.set("301", func(g *lbGuest) { g.upgrading = true })
+				if tc.restore != "" {
+					return // inject the refusal only after both services have narrowed
+				}
+				nodes[1].Drain.Local = nil
+				if _, err := h.LBClusterState(ctx, &cred, []lbgw.Service{withdraw}, nodes, nil, nil); err != nil {
+					t.Error(err)
+				}
+			}}
+			f.mu.Unlock()
+			var target string
+			drainDuringRead(func() { state(local) }, func() {
+				target = lbAppliedHash(read()) // the admitted pair of configs, including worker 3
+				nodes[1].Drain.Local = []string{"a"}
+				state(local)
+			})
+			pass()
+			if tc.restore != "" {
+				failHA := tc.restore == "TCP" || tc.restore == "both"
+				failLVS := tc.restore == "UDP" || tc.restore == "both"
+				f.set("302", func(g *lbGuest) {
+					if strings.Contains(g.loaded, worker1+":30080 check") || strings.Contains(g.disk[lbGuestLVSFiles[0]], "real_server "+worker1+" 30080") {
+						t.Error("the holder must have narrowed both protocols before the restore")
+					}
+					if failHA {
+						g.applyFails = "HAProxy refused the restore"
+					}
+					if failLVS {
+						g.lvsFails = "LVS refused the restore"
+					}
+				})
+				nodes[1].Drain.Local = nil
+				state(local)
+				for range 2 {
+					pass()
+					if lb := read(); lb.Status != lbStatusError || lb.Appliances[1].DrainRestoreHash != target {
+						t.Errorf("%s refused the restore: want a refusal and the original target, got %s %q", tc.restore, lb.Status, lb.Appliances[1].DrainRestoreHash)
+					}
+				}
+				f.set("302", func(g *lbGuest) { g.applyFails, g.lvsFails = "", "" })
+				state(extra)
+				pass()
+				f.mu.Lock()
+				if strings.Contains(holder.loaded, worker1+":30080 check") == failHA || strings.Contains(holder.loaded, ":30082 check") ||
+					strings.Contains(holder.disk[lbGuestLVSFiles[0]], "real_server "+worker1+" 30080") == failLVS {
+					t.Errorf("%s refused the restore: only the accepted protocol should be back, with no extra listener", tc.restore)
+				}
+				f.mu.Unlock()
+				state(local)
+				pass()
+			}
+			if refused != "" {
+				if tc.catchUp {
+					if lb := read(); lb.Status != lbStatusError || lb.Appliances[1].DrainRestoreHash != target {
+						t.Errorf("%+v: want initial refusal and exact target %q, got %s %q", tc, target, lb.Status, lb.Appliances[1].DrainRestoreHash)
+					}
+					f.set("302", func(g *lbGuest) {
+						if strings.Contains(g.loaded, worker1+":30080 check") != (refused == "TCP") ||
+							strings.Contains(g.disk[lbGuestLVSFiles[0]], "real_server "+worker1+" 30080") != (refused == "UDP") {
+							t.Errorf("%s refused narrowing: only that protocol should still include worker 1", refused)
+						}
+					})
+				}
+				f.set("302", func(g *lbGuest) { g.applyFails, g.lvsFails = "", "" })
+				pass() // either the refused protocol catches up or the unrelated change still waits
+				f.mu.Lock()
+				udp := holder.disk[lbGuestLVSFiles[0]]
+				if strings.Contains(holder.loaded, worker1+":30080 check") != (!tc.catchUp && refused == "TCP") ||
+					strings.Contains(udp, "real_server "+worker1+" 30080") != (!tc.catchUp && refused == "UDP") ||
+					strings.Contains(holder.loaded, ":30082 check") || strings.Contains(udp, " 30082") {
+					t.Errorf("%+v: unexpected pools before the exact restore", tc)
+				}
+				if tc.catchUp {
+					f.guests["301"].upgrading = true
+				}
+				f.mu.Unlock()
+				if tc.catchUp {
+					if got := read().Appliances[1].DrainRestoreHash; got != target {
+						t.Errorf("%s caught up: want original target %q, got %q", refused, target, got)
+					}
+					nodes[1].Drain.Local = nil
+				}
+				state(local)
+				pass()
+			}
+			if lb := read(); lb.AppliedHash != target || lb.Appliances[1].DrainRestoreHash != "" || lb.Appliances[0].DrainRestoreHash != target {
+				t.Errorf("refused %+v: only the holder should have finished the exact restore", tc)
+			}
+			f.mu.Lock()
+			for id, g := range f.guests {
+				want := id == "302"
+				udp := g.disk[lbGuestLVSFiles[0]]
+				if strings.Contains(g.loaded, worker1+":30080 check") != want || !strings.Contains(g.loaded, reserved[2]+":30080 check") ||
+					strings.Contains(udp, "real_server "+worker1+" 30080") != want || !strings.Contains(udp, "real_server "+reserved[2]+" 30080") {
+					t.Errorf("refused %+v: after the withdrawal, appliance %s must have worker 3 and include worker 1 for TCP and UDP: %v", tc, id, want)
+				}
+			}
+			f.mu.Unlock()
+			state(extra)
+			pass()
+			f.mu.Lock()
+			if strings.Contains(holder.loaded, ":30082 check") {
+				t.Error("an unrelated listener went ahead of the busy standby")
+			}
+			mark := len(f.log)
+			f.guests["301"].upgrading = false
+			f.mu.Unlock()
+			if tc.catchUp {
+				pass()
+				f.mu.Lock()
+				pushes := slices.DeleteFunc(slices.Clone(f.log[mark:]), func(event string) bool { return !strings.HasSuffix(event, " reload") })
+				f.mu.Unlock()
+				if len(pushes) != 3 || pushes[2] != "302 haproxy reload" ||
+					!slices.Contains(pushes[:2], "301 haproxy reload") || !slices.Contains(pushes[:2], "301 lvs reload") {
+					t.Errorf("%+v: both standby reloads must precede the holder's unrelated listener, got %v", tc, pushes)
+				}
+			}
+			nodes = nodes[:len(nodes)-1]
+		}
+		// A pass that left the two appliances with different members also started the retries, which this package's tests
+		// space an hour apart (cloud_lb_wire_test.go): without its entry that loop ends, and the steps below get their own.
+		h.lbRetries.Delete("lbc-c1")
 		nodes[0].Drain, nodes[1].Drain = nil, nil
 		check("older controller during deletion", false)
 	})

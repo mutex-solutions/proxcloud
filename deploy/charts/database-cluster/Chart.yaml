@@ -142,4 +142,7 @@ type: application
 # nobody could write for 350 seconds, although another instance had taken over after 75. From 0.7.2 the proxies are replaced, as by
 # every bump, and so is the frontend of a ferretdb; no instance restarts, and the other engines render what 0.7.2 did. A mariadb whose
 # replica waits already does not get out by its own bump: a sync replaces the proxies last.
-version: 0.7.3
+#
+# 0.7.4 updates MariaDB's TCP proxy from HAProxy 3.0.33 to 3.0.35. From 0.7.3 only the proxies are replaced,
+# closing their open connections. The database instances do not restart.
+version: 0.7.4

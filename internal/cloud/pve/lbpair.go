@@ -185,6 +185,29 @@ func lbPairFiles(publicIface string) map[string]string {
 		// keepalived calls it with TYPE NAME STATE PRIORITY; the portal reads the state back. By a rename, as the
 		// product's own files reach the appliance (lbKeepalivedApply): the read never meets an empty state file.
 		lbNotifyScript: "#!/bin/sh\necho \"$3\" > " + lbStateFile + ".$$ && mv -f " + lbStateFile + ".$$ " + lbStateFile + "\n",
+		// The image's own upgrade restarts systemd-networkd. An Ubuntu image has a file for every NIC nobody configures
+		// (dracut's zzzz-dracut-default.network, DHCP), so the networkd that starts sets the public NIC up afresh: it
+		// took keepalived's address away, the pair moved and the open connections were cut (lab, 2026-12-29). And
+		// wherever it configures a NIC, the tenant's too, it deletes the rules and routes it did not make, the VIPs'
+		// among them. So the public NIC is none of its business, by a file that sorts before netplan's and cloud-init's,
+		// and what others made stays. networkd reads both when it starts: a push tells it nothing, as a running networkd
+		// that hands a NIC over could clear it.
+		lbNetworkdNIC:  "[Match]\nName=" + publicIface + "\n\n[Link]\nUnmanaged=yes\n",
+		lbNetworkdConf: "[Network]\nManageForeignRoutes=no\nManageForeignRoutingPolicyRules=no\n",
+		// The packages are upgraded by the image's own timers, and what an upgrade does to a running service is said
+		// here. HAProxy's own package reloads it. needrestart restarts whatever still runs a library that was replaced (on
+		// Ubuntu; on Debian it only lists that, unless its automatic mode is set): HAProxy is reloaded instead, which runs
+		// the new files and lets open connections end by themselves, and only while its master runs old ones, or an old
+		// worker with an open connection would bring a reload at every run of apt. keepalived and the UDP service, which is
+		// keepalived too, are left alone. keepalived's own package restarts it, which moves the addresses: not on the
+		// appliance that holds them. A pass reports replaced files still in use and refreshes the standby only
+		// (RefreshStandby); a reload alone does not pick up keepalived's new binary or libraries.
+		lbRestartHAProxy: "#!/bin/sh\ngrep -q ' /usr/.*(deleted)$' /proc/$(systemctl show -p MainPID --value haproxy.service)/maps || exit 0\n" +
+			"S=" + haproxyState + "\n" + haproxySaveState + "systemctl reload haproxy.service\n",
+		lbNeedrestart: "$nrconf{override_rc}{qr(^(keepalived|" + lvsService + ")\\.service$)} = 0;\n",
+		lbPolicy: "#!/bin/sh\n" + lbStandbyFn + `case "$1 $2" in keepalived*restart) standby ` + publicIface + ` || exit 101 ;; esac
+exit 0
+`,
 	}
 }
 
@@ -208,6 +231,27 @@ const lbWorkerFn = "worker() ( out=$(echo 'show proc' | socat -t1 - UNIX-CONNECT
 const (
 	lbSysctlFile = "/etc/sysctl.d/90-proxcloud-lb.conf"
 	lbDropIn     = "/etc/systemd/system/keepalived.service.d/proxcloud.conf"
+	// What keeps the image's own upgrades off the addresses and the open connections (lbPairFiles).
+	lbNetworkdNIC    = "/etc/systemd/network/05-proxcloud-lb.network"
+	lbNetworkdConf   = "/etc/systemd/networkd.conf.d/proxcloud-lb.conf"
+	lbNeedrestart    = "/etc/needrestart/conf.d/proxcloud-lb.conf"
+	lbRestartHAProxy = "/etc/needrestart/restart.d/haproxy.service"
+	lbPolicy         = "/usr/sbin/policy-rc.d" // Debian's: a package's script asks it before it touches a service
+	// Never infer standby from a missing notification or an address read that failed. Check both again in the
+	// guest just before a restart: the last pass's role can be stale, and a notification can lag the address.
+	lbStandbyFn = `standby() (
+  addrs=$(ip -o -4 addr show dev "$1") && [ -z "$addrs" ] && [ "$(cat ` + lbStateFile + ` 2>/dev/null)" = BACKUP ]
+)
+`
+	// Both keepalived processes write their own pid files. A package upgrade replaces the mapped inode; a
+	// config reload leaves it mapped. Report only the units that actually need a new process.
+	lbStaleFn = `stale() (
+  for unit in keepalived ` + lvsService + `; do
+    pid=$(cat /run/$unit.pid 2>/dev/null) || continue
+    grep -q ' /usr/.*(deleted)$' /proc/"$pid"/maps 2>/dev/null && echo "$unit"
+  done
+)
+`
 	// lbKeepalivedApply runs after the files are written: keepalived checks the new config before it is moved in, and
 	// a running keepalived reloads, which keeps its state; a stopped one is started. It answers 0 only when
 	// keepalived runs after the change: only then is the config's hash recorded.
@@ -223,10 +267,9 @@ const (
 	// keepalived's own package (lbPkgGateKeepalived).
 	lbKeepalivedApply = lbNoSSH + lbPkgGateKeepalived + `set -e
 F=/etc/keepalived/keepalived.conf
-chown root:root ` + lbCheckScript + `.new ` + lbNotifyScript + `.new ` + lbSysctlFile + `.new ` + lbDropIn + `.new $F.new
-chmod 0755 ` + lbCheckScript + `.new ` + lbNotifyScript + `.new
-chmod 0644 ` + lbSysctlFile + `.new ` + lbDropIn + `.new $F.new
-for f in ` + lbCheckScript + ` ` + lbNotifyScript + ` ` + lbSysctlFile + ` ` + lbDropIn + `; do mv -f $f.new $f; done
+put() { m=$1; shift; for f; do chown root:root $f.new; chmod $m $f.new; [ $f = $F ] || mv -f $f.new $f; done; }
+put 0755 ` + lbCheckScript + ` ` + lbNotifyScript + ` ` + lbRestartHAProxy + ` ` + lbPolicy + `
+put 0644 ` + lbSysctlFile + ` ` + lbDropIn + ` ` + lbNetworkdNIC + ` ` + lbNetworkdConf + ` ` + lbNeedrestart + ` $F
 sysctl -q -p ` + lbSysctlFile + `
 systemctl daemon-reload
 keepalived -t -f $F.new
@@ -266,7 +309,8 @@ func (s *Service) PushKeepalived(ctx context.Context, node string, vmid int, con
 	if err := s.lbReady(ctx, node, vmid, lbPairReady, lbPairInstall); err != nil {
 		return err
 	}
-	exit, _, stderr, err := s.C.GuestRun(ctx, node, vmid, guestTimeout, "mkdir", "-p", "/etc/systemd/system/keepalived.service.d", "/etc/keepalived")
+	exit, _, stderr, err := s.C.GuestRun(ctx, node, vmid, guestTimeout, "mkdir", "-p", "/etc/systemd/system/keepalived.service.d", "/etc/keepalived",
+		"/etc/systemd/network", "/etc/systemd/networkd.conf.d", "/etc/needrestart/conf.d", "/etc/needrestart/restart.d")
 	if err != nil {
 		return err
 	}
@@ -305,12 +349,39 @@ func (s *Service) StopKeepalived(ctx context.Context, node string, vmid int) err
 	return nil
 }
 
+// RefreshStandby picks up deferred keepalived updates after the peer has taken over. A change of role, a
+// package still being configured or a service already refreshed leaves nothing to do until the next pass.
+func (s *Service) RefreshStandby(ctx context.Context, node string, vmid int, publicIface string) error {
+	if !lbIfaceRe.MatchString(publicIface) {
+		return fmt.Errorf("keepalived: bad interface %q", publicIface)
+	}
+	script := lbPkgSettledFn + lbStandbyFn + lbStaleFn + `pkgsettled keepalived || exit 0
+units=$(stale)
+[ -n "$units" ] || exit 0
+for unit in $units; do
+  conf=/etc/keepalived/keepalived.conf
+  [ "$unit" != ` + lvsService + ` ] || conf=` + lvsConfig + `
+  keepalived -t -f "$conf" || exit 1
+done
+standby ` + publicIface + ` || exit 0
+systemctl try-restart $units`
+	exit, _, stderr, err := s.C.GuestRun(ctx, node, vmid, guestTimeout, "sh", "-c", script)
+	if err != nil {
+		return err
+	}
+	if exit != 0 {
+		return fmt.Errorf("refresh standby: %s", strings.TrimSpace(stderr))
+	}
+	return nil
+}
+
 // VRRPState is one appliance as the guest says it is.
 type VRRPState struct {
-	State    string // MASTER, BACKUP, FAULT, STOPPED (keepalived not running), UNKNOWN
-	HAProxy  bool   // HAProxy's master has a worker
-	HoldsVIP bool   // the public NIC carries a VIP
-	Serving  bool   // HAProxy listens on every bind of its config (lbServingFn)
+	State           string // MASTER, BACKUP, FAULT, STOPPED (keepalived not running), UNKNOWN
+	HAProxy         bool   // HAProxy's master has a worker
+	HoldsVIP        bool   // the public NIC carries a VIP
+	Serving         bool   // HAProxy listens on every bind of its config (lbServingFn)
+	KeepalivedStale bool   // the VRRP or UDP service still runs a replaced binary or library
 	// What the appliance's files hash to, "" when the guest did not say (sha256, "-" for a missing file): the
 	// HAProxy config, the VRRP keepalived's config, and the LVS files as LVSHash sums them. A pass compares them
 	// with what it recorded: a hash in a row says the appliance runs that file only while the file is still there
@@ -335,12 +406,12 @@ func (s *Service) ReadVRRPState(ctx context.Context, node string, vmid int, vip 
 	if a, err := netip.ParseAddr(vip); err == nil && a.Is4() {
 		holds = "ip -o -4 addr show | grep -qF ' " + a.String() + "/' && v=1 || v=0"
 	}
-	script := lbServingFn + lbWorkerFn + lvsServingFn + lvsSumFn + "sum() { [ -f $1 ] && sha256sum < $1 | cut -c1-64 || echo -; }\n" +
+	script := lbServingFn + lbWorkerFn + lvsServingFn + lvsSumFn + lbStaleFn + "sum() { [ -f $1 ] && sha256sum < $1 | cut -c1-64 || echo -; }\n" +
 		"s=$(cat " + lbStateFile + " 2>/dev/null); systemctl is-active -q keepalived || s=STOPPED; " +
 		// serving and lvsserving run in a subshell: their loops use variables of their own, and lvsserving's is v,
 		// which is the answer to "holds the address" here (with a UDP listener the holder read as holding nothing).
 		"worker && h=1 || h=0; " + holds + "; (serving) >/dev/null 2>&1 && c=1 || c=0; (lvsserving) >/dev/null 2>&1; case $? in 0) l=1 ;; 2) l=2 ;; *) l=0 ;; esac; " +
-		"echo \"${s:-UNKNOWN} $h $v $c $(sum " + haproxyConfig + ") $(sum /etc/keepalived/keepalived.conf) $(lvssum) $l\""
+		"old=$(stale); echo \"${s:-UNKNOWN} $h $v $c $(sum " + haproxyConfig + ") $(sum /etc/keepalived/keepalived.conf) $(lvssum) $l${old:+ stale}\""
 	if len(certs) > 0 {
 		script = lbCertStateFn + script + "; certstate"
 	}
@@ -361,6 +432,9 @@ func (s *Service) ReadVRRPState(ctx context.Context, node string, vmid int, vip 
 func ParseVRRPState(out string) VRRPState {
 	f := strings.Fields(out)
 	st := VRRPState{State: "UNKNOWN"}
+	if len(f) == 9 && f[8] == "stale" {
+		st.KeepalivedStale, f = true, f[:8]
+	}
 	if len(f) == 4 || len(f) == 8 {
 		switch f[0] {
 		case "MASTER", "BACKUP", "FAULT", "STOP", "STOPPED":

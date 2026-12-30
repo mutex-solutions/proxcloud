@@ -346,11 +346,108 @@ func TestCloudInitSlot(t *testing.T) {
 	if got := cloudInitSlot(VMConfig{"ide0": "local-zfs:vm-1-cloudinit,media=cdrom"}); got != "ide0" {
 		t.Fatalf("PVE drive: %q", got)
 	}
-	cfg := VMConfig{"ide2": "nas:iso/pcseed-1-a.iso,media=cdrom"}
-	if cloudInitSlot(cfg) != "ide2" || seedVolOf(cfg) != "nas:iso/pcseed-1-a.iso" {
+	cfg := VMConfig{"ide2": "nas:iso/pcseed-1-a1b2c3.iso,media=cdrom"}
+	if cloudInitSlot(cfg) != "ide2" || seedVolOf(cfg) != "nas:iso/pcseed-1-a1b2c3.iso" {
 		t.Fatalf("seed CD: %q %q", cloudInitSlot(cfg), seedVolOf(cfg))
 	}
 	if seedVolOf(VMConfig{"ide2": "nas:iso/ubuntu.iso,media=cdrom"}) != "" {
 		t.Fatal("a tenant CD is not a seed")
+	}
+}
+
+func TestSeedMediaSelection(t *testing.T) {
+	const generated = "nas:iso/" + testSeedName
+	const legacy = "nas:iso/pcseed-101-a1b2c3.iso"
+	const native = "nas:101/vm-101-cloudinit.qcow2"
+	const cd = ",media=cdrom"
+	for _, tt := range []struct {
+		name, drive, slot, seed, free string
+	}{
+		{"journaled seed", generated + cd, "ide2", generated, "ide2"},
+		{"journaled seed with an explicit file key", "file=" + generated + cd, "ide2", generated, "ide2"},
+		{"legacy seed", legacy + cd, "ide2", legacy, "ide2"},
+		{"legacy seed on a dotted storage ID", "nas.iso:iso/pcseed-101-a1b2c3.iso" + cd, "ide2", "nas.iso:iso/pcseed-101-a1b2c3.iso", "ide2"},
+		{"native file volume", native + cd + ",size=4M", "ide2", "", "ide2"},
+		{"native raw file volume", "nas:101/vm-101-cloudinit.raw" + cd, "ide2", "", "ide2"},
+		{"native block volume", "local-zfs:vm-101-cloudinit" + cd, "ide2", "", "ide2"},
+		{"native volume on a dotted storage ID", "local.zfs:vm-101-cloudinit" + cd, "ide2", "", "ide2"},
+		{"native template CD", "local-zfs:base-9300-cloudinit" + cd, "ide2", "", "ide2"},
+		{"native shorthand as CD", "local:cloudinit" + cd, "ide2", "", "ide2"},
+		{"unrelated installer CD", "nas:iso/install-cloudinit.iso" + cd, "", "", "ide2"},
+		{"unrelated installer CD on a dotted storage ID", "iso.three:iso/tools.iso" + cd, "", "", "ide2"},
+		{"journal-shaped CD on a non-journaled dotted storage ID", "nas.iso:iso/" + testSeedName + cd, "", "", "ide2"},
+		{"unrelated seed lookalike CD", "nas:iso/pcseed-documentation.iso" + cd, "", "", "ide2"},
+		{"unrelated abbreviated legacy lookalike CD", "nas:iso/pcseed-1-a.iso" + cd, "", "", "ide2"},
+		{"unrelated prefix-only lookalike CD", "nas:iso/pcseed-x.iso" + cd, "", "", "ide2"},
+		{"cloudinit storage name on a disk", "cloudinit-fast:vm-101-disk-0,size=10G", "", "", "ide0"},
+		{"ordinary template disk", "cloudinit-fast:base-9300-disk-0,size=6G", "", "", "ide0"},
+		{"ordinary template disk with CD media", "local.zfs:base-9300-disk-0" + cd, "", "", "ide0"},
+		{"template cloud-init lookalike with extra suffix", "local-zfs:base-9300-cloudinit-old" + cd, "", "", "ide0"},
+		{"cloudinit in an unrelated drive option", "nas:vm-101-disk-1,serial=cloudinit,size=10G", "", "", "ide0"},
+		{"media name inside an unrelated option", "nas:vm-101-disk-1,serial=media=cdrom,size=10G", "", "", "ide0"},
+		{"seed name outside ISO content path", "nas:images/iso/" + testSeedName + cd, "", "", "ide0"},
+		{"ordinary disk path with CD media", "nas:vm-101-disk-1" + cd, "", "", "ide0"},
+		{"seed without media", generated, "", "", "ide0"},
+		{"native without media", native, "", "", "ide0"},
+		{"template cloud-init volume without media", "local-zfs:base-9300-cloudinit", "", "", "ide0"},
+		{"template cloud-init volume with conflicting media", "local-zfs:base-9300-cloudinit" + cd + ",media=disk", "", "", "ide0"},
+		{"seed marked as disk", generated + ",media=disk", "", "", "ide0"},
+		{"conflicting media options", native + cd + ",media=disk", "", "", "ide0"},
+		{"conflicting file options", generated + cd + ",file=nas:vm-101-disk-1", "", "", "ide0"},
+		{"missing volume", cd, "", "", "ide0"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := VMConfig{"ide2": tt.drive}
+			if slot, seed := cloudInitSlot(cfg), seedVolOf(cfg); slot != tt.slot || seed != tt.seed {
+				t.Errorf("existing slot = %q, seed volume = %q; want %q, %q", slot, seed, tt.slot, tt.seed)
+			}
+			if free := freeSeedSlot(cfg); free != tt.free {
+				t.Errorf("fallback slot = %q; want %q", free, tt.free)
+			}
+		})
+	}
+	if got := freeSeedSlot(VMConfig{"ide2": nil}); got != "ide0" {
+		t.Errorf("null slot metadata: fallback slot = %q; want ide0", got)
+	}
+}
+
+func TestSeedMediaSelectionOrder(t *testing.T) {
+	const generated = "nas:iso/" + testSeedName
+	const legacy = "nas:iso/pcseed-101-a1b2c3.iso"
+	const cd = ",media=cdrom"
+	cfg := VMConfig{"ide0": "nas:iso/installer.iso" + cd, "ide1": "local:vm-101-cloudinit" + cd, "ide3": legacy + cd, "scsi1": generated + cd}
+	if slot, seed := seedMediaOf(cfg); slot != "ide1" || seed != "" {
+		t.Fatalf("existing slot = %q, seed volume = %q; want native ide1 before either seed CD", slot, seed)
+	}
+	delete(cfg, "ide1")
+	if slot, seed := seedMediaOf(cfg); slot != "ide3" || seed != legacy {
+		t.Fatalf("existing slot = %q, seed volume = %q; want ide3 before scsi1", slot, seed)
+	}
+	cfg = VMConfig{"ide2": "data:vm-101-disk-2", "ide0": "nas:iso/installer.iso" + cd}
+	if slot, free := cloudInitSlot(cfg), freeSeedSlot(cfg); slot != "" || free != "ide1" {
+		t.Fatalf("existing slot = %q, fallback = %q; want no seed and a truly empty slot, not the unrelated CD", slot, free)
+	}
+}
+
+func TestSeedMediaSelectionPreservesDisks(t *testing.T) {
+	const boot = "cloudinit-fast:vm-101-disk-0,size=10G"
+	const data = "cloudinit-fast:vm-101-disk-1,size=20G"
+	const generated = "nas:iso/" + testSeedName
+	cfg := VMConfig{"boot": "order=ide0", "ide0": boot, "ide2": data, "scsi1": data, "scsi30": generated + ",media=cdrom"}
+	if slot, seed := cloudInitSlot(cfg), seedVolOf(cfg); slot != "scsi30" || seed != generated {
+		t.Fatalf("existing slot = %q, seed volume = %q; want scsi30 and %q", slot, seed, generated)
+	}
+	delete(cfg, "scsi30")
+	if slot, fallback := cloudInitSlot(cfg), freeSeedSlot(cfg); slot != "" || fallback != "ide1" {
+		t.Fatalf("without existing seed: slot = %q, fallback = %q; want empty and ide1", slot, fallback)
+	}
+	if slot := bootSlot(cfg); slot != "ide0" {
+		t.Fatalf("boot slot = %q; want ide0", slot)
+	}
+	for _, slot := range []string{"ide1", "ide3", "sata0", "scsi30"} {
+		cfg[slot] = data
+	}
+	if slot, fallback := cloudInitSlot(cfg), freeSeedSlot(cfg); slot != "" || fallback != "" {
+		t.Fatalf("all candidate slots occupied by disks: slot = %q, fallback = %q; want neither", slot, fallback)
 	}
 }

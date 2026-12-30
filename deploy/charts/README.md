@@ -472,7 +472,7 @@ pullable; see [release readiness](../../docs/release-readiness.md).
 
 For `database-cluster`, `proxmox-kamaji-cluster` and `proxcloud-platform`, bump `version:` in `Chart.yaml`
 in the PR that changes the chart, merge, then have a maintainer deliberately cut
-the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.7.3`, Kubernetes `0.3.4`, platform
+the matching tag on the merged commit: a commit that is neither on `main` nor on a release branch is refused. The current source versions are database `0.7.4`, Kubernetes `0.3.4`, platform
 `0.1.10`, sandbox `0.3.0`, services gateway `0.5.2` and registry `0.2.0`. The gateway and registry can now use an existing cert-manager
 Issuer or ClusterIssuer. Services gateway `0.5.2` takes HAProxy 3.2.31; `0.5.1` retries the reads of the AWS SDKs too, which `0.4.2` left out; `0.4.2` retries an unanswered
 object read once; `0.4.1` takes a newer build of the HAProxy image, the same HAProxy 3.2.29; `0.4.0` can serve
@@ -485,6 +485,9 @@ password of a MariaDB database; `0.1.7` lets the Database provider enlarge a vol
 needs; `0.1.6` lets the Database provider delete a pod and a volume claim, which the rebuild of a database
 instance needs; `0.1.5` names the machines that answer for the load balancer addresses
 (`platform.metallb.nodeSelectors`; empty renders what `0.1.4` rendered).
+Database `0.7.4` updates the default `mariadb.haproxy.image` from `3.0.33-alpine` to `3.0.35-alpine`, pinned by digest.
+Moving a MariaDB database from `0.7.3` replaces its TCP proxies without restarting the database instances. Clients must reconnect.
+This source change does not move the platform BOM or existing database pins.
 Database `0.7.3` has the proxies of a MariaDB ask for little and keep to two machines, and they and the frontend of a FerretDB leave a lost machine after half a minute; a MariaDB database on it needs Kubernetes 1.31 or newer. Database `0.7.2` has a MariaDB of several instances write its binary log to the disk before it answers a commit. Database `0.7.1` lets the backup jobs of a MariaDB run on a machine whose memory databases have taken; no release pins it. Database `0.7.0` makes MariaDB ready to be sold and changes no other engine; no release pins it.
 Database `0.6.4` lets the backup schedule of a MariaDB change, limits the log that a PostgreSQL or
 FerretDB database keeps for an instance that does not read it, and lets the volumes of a MySQL database grow. Database `0.6.3` turns TCP keepalive on. Database `0.6.2` keeps the machine of a database that an eviction would stop, and restarts a PostgreSQL or

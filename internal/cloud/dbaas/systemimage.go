@@ -315,8 +315,9 @@ func systemImageState(app map[string]any, pods []map[string]any) (old bool, prim
 				// the runtime reports one (it may report only a digest).
 				actual, _, _ := strings.Cut(digStr(c, "image"), "@")
 				tag, _, _ := strings.Cut(image, "@")
-				if strings.Contains(actual, "postgresql:") && actual != tag {
-					all = false
+				if strings.Contains(actual, "postgresql:") {
+					old = old || strings.Contains(actual, "-"+PostgresOSBase) != moved
+					all = all && actual == tag
 				}
 				if labels["cnpg.io/instanceRole"] == "primary" {
 					primary = pulled

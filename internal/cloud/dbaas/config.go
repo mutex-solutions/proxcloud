@@ -40,6 +40,9 @@ func NamespaceFor(projectID string) string { return "pc-db-" + projectID }
 // so it lives here next to the other name derivations.
 func LBServiceName(dbID string) string { return dbID + "-lb" }
 
+// readLBServiceName is the chart-owned PostgreSQL reader LoadBalancer name.
+func readLBServiceName(dbID string) string { return dbID + "-ro-lb" }
+
 // CustomTLSSecretName is the proxcloud-owned BYO-certificate secret for an opensearch database's
 // customer domain (SET_CUSTOM_DOMAIN writes it; the chart mounts it on Dashboards when
 // values.opensearch.customDomain is set).

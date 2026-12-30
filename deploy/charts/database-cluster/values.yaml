@@ -317,7 +317,7 @@ mariadb:
   # proxy for the LB to target). Replicas forced to 1 when instances == 1.
   haproxy:
     replicas: 2
-    image: docker.io/library/haproxy:3.0.33-alpine@sha256:eec148bb95375dd4cc6392b0a6fa29923cbe176a617edbeda95aa65cf4886042
+    image: docker.io/library/haproxy:3.0.35-alpine@sha256:64918ebfb847619ea5017d8fda99a4da860684a1f02e371b56ae4b686298f174
     # -- From chart 0.7.3, for each proxy. The request is what a machine keeps
     # free for it: 300 connections that ask short queries took 30 MiB, 5000 of
     # them 96. Large transfers take more, up to the limit: 300 uploads took

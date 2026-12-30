@@ -33,7 +33,7 @@ RUN set -eu; export DEBIAN_FRONTEND=noninteractive; \
 FROM distro
 ARG REFRESH=local
 RUN set -eu; export DEBIAN_FRONTEND=noninteractive; \
-    pkgs="systemd-sysv procps iproute2 socat openssl tcpdump nftables keepalived haproxy"; \
+    pkgs="systemd-sysv procps iproute2 socat openssl tcpdump nftables keepalived haproxy needrestart"; \
     n=1; until apt-get update -qq && apt-get install -y -qq $pkgs >/dev/null; do \
       [ "$n" -lt 3 ] || { echo "mirror: apt-get did not install [$pkgs] in 3 tries (refresh $REFRESH): if the lines above are fetch errors, the distribution's mirror did not answer" >&2; exit 1; }; \
       n=$((n+1)); sleep 10; \

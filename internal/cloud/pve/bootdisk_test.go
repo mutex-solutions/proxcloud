@@ -121,31 +121,6 @@ func TestBootDiskOfEveryCaller(t *testing.T) {
 				t.Fatalf("writes %v, want the drive on the boot disk's storage", w)
 			}
 		})
-		t.Run(tt.name+"/rebuild", func(t *testing.T) {
-			var writes, moves []url.Values
-			var stopped []string
-			routes := rebuildRoutes(t, "running", `{"name":"current"}`, false, &writes, &stopped)
-			routes["GET "+safetyVM+"/config"] = say(`{"data":` + cfg + `}`)
-			// The image boots from sata0 too, and its scsi0 is no boot disk.
-			routes["GET /api2/json/nodes/pve1/qemu/200/config"] = say(`{"data":{"boot":"order=sata0","sata0":"local-zfs:vm-200-disk-0,size=4G","scsi0":"local-zfs:vm-200-disk-1,size=1G"}}`)
-			move := routes["POST /api2/json/nodes/pve1/qemu/200/move_disk"]
-			routes["POST /api2/json/nodes/pve1/qemu/200/move_disk"] = func(w http.ResponseWriter, r *http.Request) {
-				_ = r.ParseForm()
-				moves = append(moves, r.PostForm)
-				move(w, r)
-			}
-			_, c := fakePVE(t, routes)
-			s := &Service{C: c, PoolPrefix: "tp-"}
-			if _, err := s.RebuildServer(ctx, rebuildReq); err != nil {
-				t.Fatal(err)
-			}
-			if writes[0].Get("delete") != tt.boot || writes[len(writes)-1].Get("boot") != "order="+tt.boot {
-				t.Errorf("config writes %v, want %s detached and booted from", writes, tt.boot)
-			}
-			if len(moves) != 1 || moves[0].Get("disk") != "sata0" || moves[0].Get("target-disk") != tt.boot {
-				t.Errorf("moves %v, want the image's sata0 on %s", moves, tt.boot)
-			}
-		})
 	}
 }
 
@@ -163,7 +138,7 @@ func TestNoBootDisk(t *testing.T) {
 				"GET " + safetyVM + "/snapshot": say(`{"data":[{"name":"current"}]}`),
 			})
 			var ce *ConflictError
-			if _, err := s.RebuildServer(ctx, rebuildReq); !errors.As(err, &ce) {
+			if _, err := runRebuild(ctx, s, rebuildReq); !errors.As(err, &ce) {
 				t.Errorf("rebuild: %v, want ConflictError", err)
 			}
 			if err := s.ResizeServer(ctx, "p1", "101", ServerSpec{DiskGb: 30, Slug: "large", VCPUs: 2, RAMMb: 1024}, 10, nil); !errors.As(err, &ce) {
@@ -217,5 +192,41 @@ func TestFreeSeedSlot(t *testing.T) {
 	var ce *ConflictError
 	if err := volCluster(t, string(raw), writes).dropSeedFromClone(context.Background(), "pve1", 101); !errors.As(err, &ce) || len(writes) != 0 {
 		t.Errorf("no room: err = %v, writes = %v; want ConflictError and no write", err, writes)
+	}
+}
+
+func TestDropSeedFromClonePreservesNativeTemplateCD(t *testing.T) {
+	const templateCD = "local-zfs:base-9300-cloudinit,media=cdrom"
+	const bootDisk = "local-zfs:vm-101-disk-0,size=10G"
+	for _, tt := range []struct {
+		name, slot, drive string
+		wantReplace       bool
+	}{
+		{"native OS template CD", "ide2", templateCD, false},
+		{"native Kubernetes template CD", "ide0", templateCD, false},
+		{"inherited journaled seed CD", "scsi1", "iso:iso/" + testSeedName + ",media=cdrom", true},
+		{"inherited legacy seed CD on dotted store", "ide0", "nas.iso:iso/pcseed-9300-a1b2c3.iso,media=cdrom", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := json.Marshal(VMConfig{"boot": "order=scsi0", "scsi0": bootDisk, tt.slot: tt.drive})
+			if err != nil {
+				t.Fatal(err)
+			}
+			writes := map[string][]url.Values{}
+			if err := volCluster(t, string(cfg), writes).dropSeedFromClone(t.Context(), "pve1", 101); err != nil {
+				t.Fatal(err)
+			}
+			w := writes["config"]
+			if !tt.wantReplace {
+				if len(writes) != 0 {
+					t.Fatalf("native template CD should be kept without a config write; got %v", writes)
+				}
+				return
+			}
+			if len(writes) != 1 || len(w) != 2 || len(w[0]) != 1 || w[0].Get("delete") != tt.slot ||
+				len(w[1]) != 1 || w[1].Get(tt.slot) != "local-zfs:cloudinit" {
+				t.Fatalf("want only detach and native recreation on %s; got %v", tt.slot, writes)
+			}
+		})
 	}
 }

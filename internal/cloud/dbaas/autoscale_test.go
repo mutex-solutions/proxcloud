@@ -142,3 +142,106 @@ func TestAutoscaleTick(t *testing.T) {
 		t.Fatalf("no vpa: bumped=%d err=%v", bumped, err)
 	}
 }
+
+func TestMySQLAutoscaleRechecksLiveChartBeforeGrowth(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		wantCPU int
+		bumped  int
+	}{
+		{name: "disk only", wantCPU: 2},
+		{name: "CPU can still grow", wantCPU: 3, bumped: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, api, cfg := t.Context(), newFakeAPI(), testConfig()
+			cfg.ChartVersion = "0.6.4"
+			s := NewWithAPI(api, cfg, "svc-dbaas")
+			spec := testSpec(EngineMySQL, "8.4")
+			spec.StorageGiB = 20
+			if _, err := s.CreateDatabase(ctx, spec); err != nil {
+				t.Fatal(err)
+			}
+			appKey := key(cfg.ArgoNamespace, spec.ID)
+			appValues(api.apps[appKey])["autoscale"] = map[string]any{"enabled": true, "maxCpu": 3, "maxStorageGi": 100}
+			if tc.bumped > 0 {
+				api.vpas[key(NamespaceFor(spec.ProjectID), AutoscaleVPAName(spec.ID))] = map[string]any{"status": map[string]any{"recommendation": map[string]any{
+					"containerRecommendations": []any{map[string]any{"target": map[string]any{"cpu": "3"}}},
+				}}}
+			}
+			api.ops = nil
+			bumped, err := s.AutoscaleTick(ctx, spec.ProjectID, func(context.Context, string) (map[string]float64, error) {
+				// The list returned a growth-capable pin, but an operator restored the Application to an older
+				// chart before the subsequent live read. Keep the list snapshot separate from the live object.
+				live := plainJSON(api.apps[appKey]).(map[string]any)
+				dig(live, "spec", "source").(map[string]any)["targetRevision"] = "0.6.3"
+				api.apps[appKey] = live
+				return map[string]float64{"datadir-" + spec.ID + "-mysql-0": 0.9}, nil
+			})
+			live := api.apps[appKey]
+			storage, _ := appValues(live)["storage"].(map[string]any)
+			resources, _ := appValues(live)["resources"].(map[string]any)
+			if chart := digStr(live, "spec", "source", "targetRevision"); chart != "0.6.3" {
+				t.Fatalf("metrics callback did not change the live chart: %q", chart)
+			}
+			if size, cpu := intAt(storage, "sizeGi"), intAt(resources, "cpu"); err != nil || bumped != tc.bumped || size != 20 || cpu != tc.wantCPU || tc.bumped == 0 && len(api.ops) != 0 {
+				t.Errorf("stored %d GiB and %d CPU, changed=%d, error=%v, writes=%v; want 20 GiB and %d CPU, changed=%d", size, cpu, bumped, err, api.ops, tc.wantCPU, tc.bumped)
+			}
+		})
+	}
+}
+
+func TestAutoscaleTickRechecksLiveOptIn(t *testing.T) {
+	api, s, spec, c, name := fullDatabase(t, EnginePostgreSQL)
+	c["status"].(map[string]any)["phase"] = phaseHealthy
+	ctx := t.Context()
+	values := storedValues(api, spec.ID)
+	auto := map[string]any{"enabled": true, "maxCpu": 4, "maxMemoryGi": 8, "maxStorageGi": 100}
+	values["autoscale"] = auto
+	api.vpas[key(NamespaceFor(spec.ProjectID), AutoscaleVPAName(spec.ID))] = map[string]any{"status": map[string]any{"recommendation": map[string]any{
+		"containerRecommendations": []any{map[string]any{"target": map[string]any{"cpu": "4", "memory": "8Gi"}}},
+	}}}
+	api.ops = nil
+	n, err := s.AutoscaleTick(ctx, spec.ProjectID, func(context.Context, string) (map[string]float64, error) {
+		// An explicit opt-out may leave its ceilings in the Application.
+		auto["enabled"] = false
+		return map[string]float64{name + "-1": 0.9}, nil
+	})
+	values = storedValues(api, spec.ID)
+	resources := values["resources"].(map[string]any)
+	storage := values["storage"].(map[string]any)
+	if cpu, memory, size := intAt(resources, "cpu"), intAt(resources, "memoryGi"), intAt(storage, "sizeGi"); err != nil || n != 0 || cpu != 2 || memory != 4 || size != 20 || len(api.ops) != 0 {
+		t.Errorf("after opt-out: changed=%d error=%v, CPU=%d memory=%d disk=%d, writes=%v", n, err, cpu, memory, size, api.ops)
+	}
+}
+
+func TestAutoscaleTickOptOutSkipsFullClaims(t *testing.T) {
+	api, s, spec, c, name := fullDatabase(t, EnginePostgreSQL)
+	ctx := t.Context()
+	auto := map[string]any{"enabled": true, "maxStorageGi": 100}
+	storedValues(api, spec.ID)["autoscale"] = auto
+	// A prior increase is already stored, but not every claim grew. The tick normally repairs this even with no Application write.
+	ns := NamespaceFor(spec.ProjectID)
+	api.pvcs[key(ns, name+"-1")] = sizedClaim(name+"-1", name, "10Gi", "7")
+	var realPatches int
+	api.onPatch = func(_ string, dryRun bool) error {
+		if dryRun {
+			// The same shape as SET_AUTOSCALE off, after the tick has prepared its direct claim update.
+			delete(storedValues(api, spec.ID), "autoscale")
+		} else {
+			realPatches++
+		}
+		return nil
+	}
+	usage := func(context.Context, string) (map[string]float64, error) {
+		return map[string]float64{name + "-1": 1}, nil
+	}
+	api.ops = nil
+	if n, err := s.AutoscaleTick(ctx, spec.ProjectID, usage); err != nil || n != 0 || realPatches != 0 || claimSizes(api, c) != "10Gi 20Gi 20Gi" || len(api.ops) != 0 {
+		t.Fatalf("after opt-out: changed=%d error=%v, real claim patches=%d, claims=%s, writes=%v", n, err, realPatches, claimSizes(api, c), api.ops)
+	}
+	api.onPatch = nil
+	storedValues(api, spec.ID)["autoscale"] = auto
+	if n, err := s.AutoscaleTick(ctx, spec.ProjectID, usage); err != nil || n != 0 || claimSizes(api, c) != "20Gi 20Gi 20Gi" {
+		t.Errorf("after opting in again: changed=%d error=%v, claims=%s", n, err, claimSizes(api, c))
+	}
+}

@@ -23,6 +23,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
@@ -37,12 +38,13 @@ import (
 // rowsPVE fakes the pool pc-p1 on one node: each VM is its config's entries (slot → value). A disk reassign
 // (move_disk with target-vmid) takes the disk out of its slot and puts it into the target's under name moveTo (the
 // target's next free disk name when empty), unless moveFails. It also fakes what a rebuild and a rollback do to a
-// config: a clone (VM 200 with one 20G disk), config writes (a deleted disk slot parks its disk as unused0, a deleted
+// config: a clone (VM 200 with one 20G disk, under the name asked for), a start and a stop, config writes (a deleted disk slot parks its disk as unused0, a deleted
 // unusedN destroys it, a slot set to "<storage>:<GiB>" gets a new disk of that size), a VM's delete, and a rollback
 // to the config in snap.
 type rowsPVE struct {
 	mu        sync.Mutex
 	vms       map[int]map[string]string
+	on        map[int]bool      // the VMs a start left running
 	foreign   int               // a VM of another project's pool (pc-p2) in the cluster's list; 0: none
 	snap      map[string]string // the config a rollback of VM 101 brings back
 	moveTo    string
@@ -66,6 +68,14 @@ func (f *rowsPVE) set(vms map[int]map[string]string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.vms = vms
+}
+
+// status is a VM's power state. The caller holds mu.
+func (f *rowsPVE) status(id int) string {
+	if f.on[id] {
+		return "running"
+	}
+	return "stopped"
 }
 
 // resize has the disk in slot of VM id read as value: what a disk another request put there looks like.
@@ -113,7 +123,7 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 			}
 			for _, id := range ids {
 				out = append(out, map[string]any{"id": "qemu/" + strconv.Itoa(id), "type": "qemu", "vmid": id, "name": cmp.Or(f.listName[id], "srv"+strconv.Itoa(id)), "node": "pve1",
-					"pool": "pc-p1", "status": "stopped", "maxcpu": 1, "maxmem": 1 << 30, "maxdisk": 10 << 30, "tags": f.vms[id]["tags"]})
+					"pool": "pc-p1", "status": f.status(id), "maxcpu": 1, "maxmem": 1 << 30, "maxdisk": 10 << 30, "tags": f.vms[id]["tags"]})
 			}
 			if r.URL.Query().Get("type") == "vm" {
 				f.listReads++
@@ -136,14 +146,24 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 			data(map[string]any{"poolid": "pc-p1", "members": members})
 		case len(parts) == 2 && parts[0] == "pools": // the pool of another project: no VM
 			data(map[string]any{"poolid": parts[1], "members": []any{}})
+		case path == "/cluster/ha/resources":
+			data([]any{})
 		case path == "/access/permissions":
-			data(map[string]any{r.URL.Query().Get("path"): map[string]int{"VM.Audit": 1, "Sys.Audit": 1}})
+			data(map[string]any{r.URL.Query().Get("path"): map[string]int{"VM.Audit": 1, "VM.PowerMgmt": 1, "Sys.Audit": 1}})
 		case path == "/storage":
 			data([]map[string]any{{"storage": "local-zfs", "type": "zfspool", "content": "images"}, {"storage": "nas", "type": "zfspool", "content": "images"}})
 		case r.Method == http.MethodGet && len(parts) == 6 && parts[2] == "qemu" && parts[4] == "status":
-			data(map[string]any{"status": "stopped", "name": "srv" + parts[3], "maxdisk": 10239 << 20})
+			id, _ := strconv.Atoi(parts[3])
+			data(map[string]any{"status": f.status(id), "name": "srv" + parts[3], "maxdisk": 10239 << 20})
 		case r.Method == http.MethodPost && len(parts) == 6 && parts[2] == "qemu" && parts[4] == "status":
+			id, _ := strconv.Atoi(parts[3])
+			if f.on == nil {
+				f.on = map[int]bool{}
+			}
+			f.on[id] = parts[5] == "start"
 			data(upid)
+		case path == "/nodes/pve1/tasks":
+			data([]any{})
 		case path == "/cluster/replication":
 			data([]any{})
 		case path == "/cluster/nextid":
@@ -160,7 +180,8 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 			f.lockedClones--
 			http.Error(w, `{"errors":{"lock":"can't lock file '/var/lock/qemu-server/lock-9000.conf' - got timeout"}}`, http.StatusInternalServerError)
 		case r.Method == http.MethodPost && len(parts) == 5 && parts[4] == "clone":
-			f.vms[200] = map[string]string{"scsi0": "local-zfs:vm-200-disk-0,size=20G"}
+			_ = r.ParseForm()
+			f.vms[200] = map[string]string{"scsi0": "local-zfs:vm-200-disk-0,size=20G", "name": cmp.Or(r.PostForm.Get("name"), "srv200")}
 			data(upid)
 		case r.Method == http.MethodDelete && len(parts) == 4 && parts[2] == "qemu":
 			if f.keepVMs {
@@ -182,7 +203,7 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 				delete(f.vms[id], slot)
 			}
 			for k, v := range r.PostForm {
-				if k == "delete" {
+				if k == "delete" || k == "digest" {
 					continue
 				}
 				f.vms[id][k] = v[0]
@@ -214,7 +235,7 @@ func (f *rowsPVE) service(t *testing.T) *pve.Service {
 				http.Error(w, "no such VM", http.StatusInternalServerError)
 				return
 			}
-			cfg := map[string]any{"name": "srv" + parts[3], "smbios1": fmt.Sprintf("uuid=11111111-1111-4111-8111-%012d", id), "boot": "order=scsi0"}
+			cfg := map[string]any{"name": "srv" + parts[3], "smbios1": fmt.Sprintf("uuid=11111111-1111-4111-8111-%012d", id), "boot": "order=scsi0", "digest": "d"}
 			for slot, v := range vm {
 				cfg[slot] = v
 			}
@@ -568,6 +589,7 @@ func TestVolumeActionsKeepRowsEqualDisks(t *testing.T) {
 
 	// setup answers the rows' repo, row ids by external id, the request to an action (no body: the delete) and the
 	// reconcile a sync runs.
+	var rebuilt func(t *testing.T, rowID string) // waits for the end of a rebuild that was accepted on the last setup's site
 	setup := func(t *testing.T, f *rowsPVE, vms map[int]map[string]string) (*cloud.Repo, map[string]string, func(rowID, body string) *httptest.ResponseRecorder, func()) {
 		t.Helper()
 		db := freshPG(t)
@@ -578,6 +600,37 @@ func TestVolumeActionsKeepRowsEqualDisks(t *testing.T) {
 		ps := f.service(t)
 		f.set(vms)
 		h.SetProxmox(func(*externalservice.ExternalService) (*pve.Service, error) { return ps, nil })
+		jobs := durablejobs.New(db)
+		if err := jobs.Ensure(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.SetServerJobs(ctx, jobs, db); err != nil {
+			t.Fatal(err)
+		}
+		rebuilt = func(t *testing.T, rowID string) {
+			t.Helper()
+			run, stop := context.WithCancel(ctx)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				(&project.ServerJobRunner{Jobs: jobs, Handler: h, Poll: 10 * time.Millisecond, Lease: time.Minute, Log: slog.Default()}).Run(run)
+			}()
+			defer func() { stop(); <-done }()
+			for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				if left, err := db.C("pveServerRebuild").Count(ctx, pgdoc.M{"_id": rowID}); err != nil {
+					t.Fatal(err)
+				} else if left == 0 {
+					return
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the rebuild did not end")
+				}
+				// The wait before each look at a task.
+				if _, err := db.Pool.Exec(ctx, `UPDATE durable_job SET next_at=clock_timestamp() WHERE state='pending'`); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
 		router := chi.NewRouter()
 		h.Routes(router)
 		for coll, doc := range map[string]pgdoc.M{
@@ -907,6 +960,7 @@ func TestVolumeActionsKeepRowsEqualDisks(t *testing.T) {
 		if w := act(ids["101"], `{"action":"REBUILD","data":{"imageId":"debian-12"}}`); w.Code != http.StatusOK {
 			t.Fatalf("rebuild: %d %s", w.Code, w.Body.String())
 		}
+		rebuilt(t, ids["101"])
 		return repo, ids
 	}
 	t.Run("REBUILD archives the old boot disk's row", func(t *testing.T) {
@@ -924,16 +978,19 @@ func TestVolumeActionsKeepRowsEqualDisks(t *testing.T) {
 		f := &rowsPVE{lockedClones: 1, imageGone: true}
 		repo, ids, act, _ := setup(t, f, map[int]map[string]string{101: {"scsi0": boot + ",size=20G"}})
 		w := act(ids["101"], `{"action":"REBUILD","data":{"imageId":"debian-12"}}`)
-		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "is no longer available") {
-			t.Fatalf("rebuild from a VM that is no template: %d %s", w.Code, w.Body.String())
+		if w.Code != http.StatusOK {
+			t.Fatalf("rebuild: %d %s", w.Code, w.Body.String())
+		}
+		rebuilt(t, ids["101"])
+		if row, err := repo.FindByID(ctx, ids["101"]); err != nil || !strings.Contains(fmt.Sprint(row.Data["server"]), "is no longer available") {
+			t.Fatalf("rebuild from a VM that is no template: %+v %v", row, err)
 		}
 		if got := volumes(t, repo); len(got) != 1 || got[boot] != ids[boot] || len(f.vms) != 1 {
 			t.Fatalf("rows %v, VMs %v: want the server as it was", got, f.vms)
 		}
 	})
 	// Another server of the project is under a backup: the project's disks cannot be listed, so the reconcile does
-	// not run. The rebuild destroyed the old boot disk itself, and its row goes all the same. The new disk's row
-	// waits for the next sync.
+	// not run. The rebuild knows both boot disks itself: the old one's row goes and the new one's is there all the same.
 	t.Run("REBUILD while another server is locked", func(t *testing.T) {
 		f := &rowsPVE{}
 		f.afterMove = func() { // from the swap on, so the fixture's own first sync still runs
@@ -943,8 +1000,8 @@ func TestVolumeActionsKeepRowsEqualDisks(t *testing.T) {
 		}
 		repo, ids := rebuild(t, f)
 		got := volumes(t, repo)
-		if _, stays := got[boot]; stays || len(got) != 2 || got[vol] != ids[vol] {
-			t.Fatalf("rows %v: want the old boot disk's row gone and the others untouched", got)
+		if _, stays := got[boot]; stays || len(got) != 3 || got[vol] != ids[vol] || got["local-zfs:vm-101-disk-2"] == "" {
+			t.Fatalf("rows %v: want the new boot disk's row, the old one's gone and the others untouched", got)
 		}
 	})
 

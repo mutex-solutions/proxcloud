@@ -56,6 +56,12 @@ type lbAppliance struct {
 	// its support files, which no read answers). A pass compares it with the file's sum to tell a config changed
 	// behind the product from one the product is about to change itself.
 	KeepalivedConfHash string `json:"keepalivedConfHash,omitempty"`
+	// DrainRestoreHash names the exact HAProxy and UDP config this appliance's last late removal narrowed.
+	// Only a return to those pools may pass a busy standby; a new listener or worker must still wait.
+	DrainRestoreHash string `json:"drainRestoreHash,omitempty"`
+	// DrainNarrowHash names the narrowed target even if one service refused it. Catch-up to this exact
+	// target must keep DrainRestoreHash.
+	DrainNarrowHash string `json:"drainNarrowHash,omitempty"`
 	// CertGenerations is the generation of each certificate of the config, by id, when the appliance was last found to
 	// serve HAProxyHash. The hash names a certificate by its content, and content that came back (A, then B, then A
 	// again) has the hash of a read from before B. A certificate from before generations is not in it.
@@ -815,7 +821,12 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 		bindings map[string]lbClusterBinding
 	}
 	plans := map[*lbAppliance]target{}
+	admittedHA, admittedLVS := haproxy, lvs
 	for _, a := range order {
+		if h.lbDrainLate(ctx, lb) { // the appliance before this one may have other members, and takes the stored ones next
+			haproxy = lbRender(lb)
+			hhash, lvs = lbHash(haproxy), pve.RenderLVS(lb.LBSpec, lb.VIPs)
+		}
 		config, bindings := lbClusterBindings(lb, a, haproxy)
 		configHash := hhash
 		if config != haproxy {
@@ -913,6 +924,12 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 				a.Reason = "it waits for appliance " + untoldBy.ServerID + ", which did not take the change that tells it of this one"
 			}
 			continue
+		}
+		// The worker taken out late can have the only Local endpoint again. Undo just that removal without
+		// waiting a retry window for the standby. Never skip the ordering of keepalived or a certificate change.
+		restoring := a.DrainRestoreHash != "" && a.DrainRestoreHash == lbHash(config+lvs)
+		if behind && st.State == "MASTER" && st.HoldsVIP && !waitFor.HoldsVIP && keepalivedCurrent[a] && !lb.CertsHeld && restoring {
+			behind = false
 		}
 		// A config an appliance refused goes to no other one in this pass: the standby comes first (lbPushOrder), so
 		// what HAProxy does not take there never reaches the appliance that holds the address. One that does not
@@ -1018,6 +1035,30 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 				refuse(a, "udp", uerr)
 			}
 		}
+		// A reload cannot replace keepalived's executable. Wait for a natural handover, then update the idle
+		// standby only when the peer is seen serving. The guest checks its own role and addresses again.
+		if st.KeepalivedStale && st.State == "BACKUP" && !st.HoldsVIP && !pushed[a] && !lbReplacing(lb, time.Now().UTC()) {
+			peer := seen[lbPeerOf(lb, a)]
+			if peer.State == "MASTER" && (peer.HoldsVIP || vip == "") && peer.Serving && peer.HAProxy && (lvs == "" || peer.LVS) {
+				if err := h.lbStillEnabled(ctx, proj); err != nil {
+					return err
+				}
+				pushed[a] = true
+				if err := ps.RefreshStandby(ctx, a.Node, vmid, a.PublicIface); err != nil {
+					slog.Warn("load balancer: could not refresh standby after upgrade", "lb", lb.ID, "vm", a.ServerID)
+				}
+			}
+		}
+		tookHA, tookLVS := pushHAProxy && herr == nil, udp != "" && uerr == nil
+		// Either service can take a late removal alone. A different change supersedes it, but both
+		// narrowing and restoration can span passes. Keep the target until both services restore it.
+		switch {
+		case lb.Cluster != nil && lb.Cluster.late && !lb.CertsHeld &&
+			((tookHA && haproxy != admittedHA) || (tookLVS && lvs != admittedLVS)):
+			a.DrainRestoreHash, a.DrainNarrowHash = lbHash(admittedHA+admittedLVS), lbHash(config+lvs)
+		case a.DrainRestoreHash != "" && (tookHA || tookLVS) && !restoring && a.DrainNarrowHash != lbHash(config+lvs):
+			a.DrainRestoreHash, a.DrainNarrowHash = "", ""
+		}
 	}
 	// whole: nothing kept this pass from bringing the appliances the config of now. Without it the reads below say how each
 	// one is and whether it has a change still to take, and nothing new of which certificates it serves.
@@ -1058,6 +1099,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 		})
 	}
 	reads.Wait()
+	var stale []string
 	for i, a := range running {
 		if a.State == lbAppBuilding && a.HAProxyHash == "" {
 			continue
@@ -1071,6 +1113,9 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			st = *again[i]
 		}
 		a.Role, a.HoldsVIP = st.State, st.HoldsVIP
+		if st.KeepalivedStale {
+			stale = append(stale, a.ServerID)
+		}
 		if vip == "" { // a cluster's pair before its first Service, or after its last: the master holds the placeholder
 			a.HoldsVIP = st.State == "MASTER"
 		}
@@ -1117,6 +1162,9 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			lb.waiting = lb.waiting || (refused == nil && ok) // no try of the platform's brings a certificate
 		default:
 			if a.State, a.Reason = lbAppUp, ""; whole {
+				if a.DrainRestoreHash != "" && a.DrainRestoreHash == lbHash(haproxy+lvs) {
+					a.DrainRestoreHash, a.DrainNarrowHash = "", ""
+				}
 				a.CertGenerations = lb.certGens
 				if lb.Cluster != nil { // different ids can have the same file and need no reload
 					a.TLSBindings = plans[a].bindings
@@ -1145,7 +1193,8 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 		built, perr := time.Parse(time.RFC3339, lb.Cluster.BuiltAt)
 		stuck = stuck && (perr != nil || time.Since(built) > lbBuildTimeout)
 	}
-	status, message := lbPairStatus(lb.Appliances, stuck, lbReplacing(lb, time.Now().UTC()))
+	replacing := lbReplacing(lb, time.Now().UTC())
+	status, message := lbPairStatus(lb.Appliances, stuck, replacing)
 	switch {
 	case ok:
 		lb.Status, lb.StatusMessage = status, message
@@ -1157,6 +1206,17 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 	}
 	if refused != nil {
 		lb.Status, lb.StatusMessage = lbStatusError, refused.Error()
+	}
+	// The platform builds a cluster's missing standby itself (lbClusterBuild). Say so before appending any update warning.
+	if fault == nil && lb.Cluster != nil && len(lb.Appliances) == 1 && lb.Status == lbStatusDegraded && !replacing {
+		lb.StatusMessage = "One appliance carries the traffic, with no standby yet. The platform builds the second one itself; after a build that failed it tries again in a few minutes."
+		if lb.Cluster.BuildFault != "" {
+			lb.StatusMessage += " The last build failed: " + lb.Cluster.BuildFault + "."
+		}
+	}
+	if len(stale) != 0 {
+		lb.StatusMessage = strings.TrimSpace(lb.StatusMessage + " A keepalived update is pending on VM " + strings.Join(stale, ", ") +
+			". It takes effect on standby. If the address does not move, schedule maintenance to replace the appliances.")
 	}
 	// The row's hash says that an appliance serves this config (a cluster's Services are ready by it). The status
 	// alone does not: both appliances holding the address is DEGRADED whatever they run, and an appliance that is up

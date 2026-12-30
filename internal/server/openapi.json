@@ -4045,7 +4045,7 @@
   },
   "/api/v1/project/{id}/cloud/{resourceId}/action": {
    "post": {
-    "description": "Successful SECURITY_GROUP ADD_RULE, UPDATE_RULE and DELETE_RULE actions include result.rules: the firewall rule list after the write, in LIST_RULES format, or \"unavailable\" if the list could not be read. Do not replay the write on a failed readback. DATABASE_CLUSTER SET_ALLOWED_CIDRS replaces only customer data.allowedCidrs. For DATABASE_CLUSTER and KUBERNETES_CLUSTER, platform fields are refused (400). An earlier change or running sync returns 409. If UPDATE_SYSTEM_IMAGE cannot connect (409), the operator checks Platform addresses. For PostgreSQL, LIST_EXTENSIONS takes an optional data.database. ENABLE_EXTENSION and DISABLE_EXTENSION require data.database and data.name. To also enable missing prerequisites, list their exact names in data.dependencies. Disable uses RESTRICT. Each returns result.database, result.databases and result.extensions. See docs/api.md (API level 5).",
+    "description": "Successful SECURITY_GROUP ADD_RULE, UPDATE_RULE and DELETE_RULE actions include result.rules: the firewall rule list after the write, in LIST_RULES format, or \"unavailable\" if the list could not be read. Do not replay the write on a failed readback. DATABASE_CLUSTER SET_ALLOWED_CIDRS replaces only customer data.allowedCidrs. For DATABASE_CLUSTER and KUBERNETES_CLUSTER, platform fields are refused (400). An earlier change or running sync returns 409. If UPDATE_SYSTEM_IMAGE cannot connect (409), the operator checks Platform addresses. For PostgreSQL, LIST_EXTENSIONS takes an optional data.database. ENABLE_EXTENSION and DISABLE_EXTENSION require data.database and data.name. To also enable missing prerequisites, list their exact names in data.dependencies. Disable uses RESTRICT. Each returns result.database, result.databases and result.extensions (API level 5). From API level 6 SET_NODE_GROUPS and UPDATE_CONFIG accept data.expected. An invalid baseline returns 400; a stale one returns 409 without replacing the configuration. See docs/api.md.",
     "operationId": "postProjectByIdCloudByResourceIdAction",
     "parameters": [
      {
@@ -4069,10 +4069,38 @@
      "required": true,
      "content": {"application/json": {"schema": {
       "type": "object", "required": ["action"],
+      "allOf": [
+       {"if": {"properties": {"action": {"const": "SET_NODE_GROUPS"}}},
+        "then": {"properties": {"data": {"properties": {"expected": {"required": ["nodeGroups"], "maxProperties": 1}}}}}},
+       {"if": {"properties": {"action": {"const": "UPDATE_CONFIG"}}},
+        "then": {"properties": {"data": {"properties": {"expected": {"required": ["listeners", "pools"], "maxProperties": 2}}}}}}
+      ],
       "properties": {
        "action": {"type": "string"},
        "data": {"type": "object", "properties": {
-        "chartVersion": {"type": "string", "description": "For Kubernetes APPLY_PLATFORM_UPDATE, the provider's kubernetesPlatformVersion the caller confirmed. If it changed, the server returns 409 without updating the cluster. Omit to accept the current provider version."}
+        "expected": {"type": "object", "description": "API level 6: for SET_NODE_GROUPS, send nodeGroups copied from the cluster row's node_groups (read keys, not create keys). For UPDATE_CONFIG, send both listeners and pools exactly as returned in the loadbalancer row. A stale baseline returns 409 before replacement; read again and review the plan. Omit for an unconditional edit. Other actions such as MANAGE_ACCESS have their own expected fields.", "properties": {
+         "nodeGroups": {"type": "array", "minItems": 1, "items": {
+          "type": "object", "required": ["name", "flavor_id", "root_volume_gib"],
+          "properties": {
+           "name": {"type": "string", "pattern": "^[a-z][a-z0-9-]+[a-z0-9]$"},
+           "flavor_id": {"type": "string", "minLength": 1},
+           "root_volume_gib": {"type": "integer", "minimum": 1},
+           "autoscale": {"type": "boolean"},
+           "count": {"type": "integer", "minimum": 1},
+           "min": {"type": "integer", "minimum": 1},
+           "max": {"type": "integer", "minimum": 1},
+           "image_variant": {"type": "string"},
+           "labels": {"type": "object", "additionalProperties": {"type": "string"}},
+           "taints": {"type": "array", "items": {"type": "string"}}
+          },
+          "if": {"required": ["autoscale"], "properties": {"autoscale": {"const": true}}},
+          "then": {"required": ["min", "max"]},
+          "else": {"required": ["count"], "not": {"anyOf": [{"required": ["min"]}, {"required": ["max"]}]}}
+         }},
+         "listeners": {"type": ["array", "null"], "items": {"type": "object"}},
+         "pools": {"type": ["array", "null"], "items": {"type": "object"}}
+        }},
+         "chartVersion": {"type": "string", "description": "For Kubernetes APPLY_PLATFORM_UPDATE, the provider's kubernetesPlatformVersion the caller confirmed. If it changed, the server returns 409 without updating the cluster. Omit to accept the current provider version."}
        }}
       }
      }}}
@@ -4080,6 +4108,9 @@
     "responses": {
      "200": {
       "$ref": "#/components/responses/Success"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"

@@ -825,6 +825,10 @@ func kamajiStaying(mds []kamaji.MachineDeployment, named map[string]bool) func(n
 // quota against its worker rows and its MachineDeployments too (kamajiEnforceQuota). What the edit adds is held until
 // release, never nil, is called: once the values are written, or the edit is refused.
 func (h *Handler) KamajiCheckNodeGroups(ctx context.Context, proj *Project, compute *externalservice.ExternalService, d kamaji.ClusterDefaults, ks *kamaji.Service, cr *cloud.CloudResource, groups []kamaji.NodeGroup) (release func(), err error) {
+	return h.checkKamajiNodeGroups(ctx, proj, compute, d, ks, cr, groups, nil)
+}
+
+func (h *Handler) checkKamajiNodeGroups(ctx context.Context, proj *Project, compute *externalservice.ExternalService, d kamaji.ClusterDefaults, ks *kamaji.Service, cr *cloud.CloudResource, groups []kamaji.NodeGroup, expected nodeGroupBaseline) (release func(), err error) {
 	values, chart, err := ks.LiveValues(ctx, cr.ExternalID)
 	if err != nil && !errors.Is(err, kamaji.ErrNoCluster) {
 		err = errKamajiUnavailable.WithCause(err)
@@ -832,8 +836,17 @@ func (h *Handler) KamajiCheckNodeGroups(ctx context.Context, proj *Project, comp
 	if err != nil {
 		return func() {}, err
 	}
+	if err := expected.unchanged(values); err != nil {
+		return func() {}, err
+	}
+	prev := nodeGroupsFromCache(cr)
+	if expected != nil {
+		// With an explicit baseline, an omitted root disk must keep the live size,
+		// not the size on a stale cache row (which would replace the workers).
+		prev = nodeGroupsOf(kamaji.NodeGroupsFromValues(values), false)
+	}
 	target := kamajiTarget{ks: ks, id: cr.ExternalID, version: digAnyStr(values, "kubernetesVersion"), chart: chart, values: values}
-	if err := h.kamajiHydrateGroups(ctx, compute, d, target, groups, nodeGroupsFromCache(cr)); err != nil {
+	if err := h.kamajiHydrateGroups(ctx, compute, d, target, groups, prev); err != nil {
 		return func() {}, err
 	}
 	return h.kamajiHoldQuota(ctx, proj, compute, d, ks, cr, groups)

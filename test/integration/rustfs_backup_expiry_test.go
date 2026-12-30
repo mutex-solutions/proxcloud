@@ -369,11 +369,52 @@ func TestRustFSBucketFullOfRules(t *testing.T) {
 // sweepKube is a dbKube whose Secrets the sweep finds in every namespace.
 type sweepKube struct {
 	*dbKube
-	project string
+	project  string
+	services map[string]map[string]any // complete Service inventory by namespace/name
+}
+
+// newSweepKube starts with a known empty Service inventory: the backup sweep
+// fixtures have no Services unless the test explicitly seeds them.
+func newSweepKube(project string) *sweepKube {
+	return &sweepKube{dbKube: &dbKube{}, project: project, services: map[string]map[string]any{}}
 }
 
 func (k *sweepKube) ListSecretsAllNamespaces(ctx context.Context, _ string) ([]map[string]any, error) {
 	return k.ListSecrets(ctx, dbaas.NamespaceFor(k.project), "")
+}
+
+func (k *sweepKube) GetService(_ context.Context, ns, name string) (map[string]any, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.down || k.lbDown != "" && strings.Contains(name, k.lbDown) {
+		return nil, fmt.Errorf("the Service %s cannot be read", name)
+	}
+	if k.services == nil {
+		return nil, fmt.Errorf("the fixture has no explicit Service inventory")
+	}
+	return k.services[ns+"/"+name], nil
+}
+
+func (k *sweepKube) GetServiceForCleanup(ctx context.Context, ns, name string) (map[string]any, error) {
+	return k.GetService(ctx, ns, name)
+}
+
+func (k *sweepKube) ListServices(_ context.Context, ns string) ([]map[string]any, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.down || k.lbDown != "" {
+		return nil, fmt.Errorf("the Service inventory cannot be read")
+	}
+	if k.services == nil {
+		return nil, fmt.Errorf("the fixture has no explicit Service inventory")
+	}
+	var out []map[string]any
+	for key, svc := range k.services {
+		if strings.HasPrefix(key, ns+"/") {
+			out = append(out, svc)
+		}
+	}
+	return out, nil
 }
 
 // The maintenance jobs bring the rules to the buckets a site has, with the provider row as a platform run writes it: the
@@ -389,7 +430,7 @@ func TestJobsSetTheExpiryOfBackups(t *testing.T) {
 			"database": pgdoc.M{"backup": pgdoc.M{"platformManaged": true, "endpoint": "http://store.invalid:9000", "bucket": "cnpg-backups", "storeNamespace": "store", "adminApiUrl": store.AdminURL}}},
 		"secret": pgdoc.M{"backupAdminAccessKey": store.AdminAccessKey, "backupAdminSecretKey": store.AdminSecretKey, "kubeconfig": "apiVersion: v1\nkind: Config\ncurrent-context: x\n" +
 			"clusters:\n- name: x\n  cluster: {server: \"https://192.0.2.1:6443\"}\ncontexts:\n- name: x\n  context: {cluster: x, user: x}\nusers:\n- name: x\n  user: {token: fixture}\n"}})
-	kube := &sweepKube{&dbKube{}, live}
+	kube := newSweepKube(live)
 	if err := kube.ApplySecret(ctx, dbaas.NamespaceFor(live), dbaas.MarkerSecretName(database), nil, map[string]string{dbaas.LabelProject: live},
 		map[string]string{dbaas.AnnotationDeleteRequested: time.Now().UTC().Format(time.RFC3339), dbaas.AnnotationBackupRetention: "3"}); err != nil {
 		t.Fatal(err)

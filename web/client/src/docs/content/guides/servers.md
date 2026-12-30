@@ -35,7 +35,9 @@ Logging in there needs a password (**More actions → Set password**); a key pai
 
 Actions the cloud behind your project can't perform are not shown; on Proxmox there is no rescue action. With password login the password is set on the image's default account unless you name a username, which creates that sudo login user instead. The username `root` works too: the server then accepts root's password over SSH, which is exposed to password guessing; a normal user (with sudo) is safer, and the form warns when you pick `root`. The server's **Network** tab lists the addresses the guest reports.
 
-When you're done with a machine, **delete** it so it stops consuming compute and accruing charges. The boot disk goes with the server, and so do all of its backups. Its data volumes are kept, detached and still billed, unless you tick **Also delete this server's volumes** in the delete dialog. Copy off anything you want to keep first.
+When you're done with a machine, **delete** it so it stops consuming compute and accruing charges. The boot disk goes with the server, and so do all of its backups. By default, data volumes are kept, detached and still billed. The **Also delete this server's volumes** checkbox starts unchecked every time you open the dialog. Copy off anything you want to keep first.
+
+If a request to keep volumes is refused after it starts, ask your operator to check the server's high availability (HA) protection before trying again.
 
 A machine of a [Kubernetes cluster](/docs/guides/kubernetes) is in this list too, with a link to its cluster. It has no **Delete**, **Rebuild**, **Roll back** or **Restore**: the cluster would lose the node and not replace it. On the cluster's page, [replace the machine](/docs/guides/kubernetes#replace-a-node) or lower the count of its node group. While the project is suspended neither is possible: stop the machine, or delete the cluster. A machine of a node group you have removed goes with the next change of the cluster's node groups or its next upgrade; if it is still there after that, contact the operator. A machine whose cluster is gone is deleted here like any other server.
 

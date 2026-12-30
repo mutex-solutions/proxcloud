@@ -93,7 +93,7 @@ test is never replayed (`409`): a new one is started from Template updates, and 
 with the NVIDIA driver. A template
 import or sandbox mirror is replayed only when its receipt shows it died mid-flight.
 `Store.ClaimDead` re-acquires dead jobs for cleanup only for the kinds with a dead-job
-pass (`ClaimDeadKinds`: import, smoke, driver image, sandbox, server create — not the bulk attach).
+pass (`ClaimDeadKinds`: import, smoke, driver image, sandbox, server create and rebuild — not the bulk attach).
 
 `kamaji.release/v1` releases one deleted tenant Kubernetes cluster
 (docs/managed-k8s.md, "Deletion and orphan finalization"). The cluster's delete queues
@@ -141,6 +141,49 @@ second time. A job that died without ending its create (`lease_expired` on its l
 attempt) is ended by the runner's dead-job pass, once a lease: `Store.ClaimDead`, the
 row in `ERROR`, the reservation, record and `Idempotency-Key` released, last result
 `cleaned_up`. Never replayed (`409`): the tenant creates the server again.
+
+`pve.server.rebuild/v1` uses the server worker with a separate rebuild journal. The action atomically queues
+its job and records the source image and target VM identity. Before each Proxmox mutation, the worker checkpoints
+its intent under the current job lease, then records the returned task ID when present. Replacement workers
+observe live state before resuming the swap or restoring the old disk and boot order. The journal blocks conflicting
+actions even between claims. The audit result and removal of the active journal commit with job acknowledgement.
+Let active rebuilds finish before changing worker versions. Do not start rebuilds until the older API replicas have
+drained. A journal with an unverifiable Proxmox task is not safe to clear by age alone.
+A payload of a newer release waits 24 hours for a worker that reads it, as for every kind. After that a rebuild that has
+changed nothing ends with a fault on the server and its audit event (`newer_worker_timeout`). One that has begun stays
+pending with `rebuild_pending`, looked at every five minutes, and its server stays locked: only a worker of that release
+can finish or undo it.
+The seed CD of a rebuild is written under the provider's seed claim. The claim names the rebuild, so its next run takes
+over the claim of a run that died, once Proxmox shows how that run's writes ended. A claim that is still there when the
+seed is already in place, or when the rebuild ends, is dropped. An upload whose answer was lost stays
+fenced for the operator, and the rebuild goes back to the old disk.
+
+**If a rebuild stays pending:**
+
+- **Unproven disk move.** Proxmox can rename the volume on reassign. The worker marks the donor drive with a
+  temporary serial and records all target disks, including parked ones, in `State.MoveDisks` before the move.
+  It restores the original serial before boot. An older `pveServerRebuild` journal may lack this evidence even
+  when `NewDisk` is set. The worker will not infer ownership from the slot, filename or a successful task alone.
+  Keep the VM stopped (including its HA request) and preserve both disks and the donor. Save the journal and
+  compare the VM UUID and creation stamp, donor name, move task log, storage records and both VMs' current and
+  pending configurations against the pre-move inventory. Account for the old boot disk and every data disk.
+  If the original evidence is missing, leave the job locked and escalate for manual recovery from a verified backup.
+  Do not reconstruct `MoveDisks` from today's configuration, clear the job or force a start.
+- **HA stop not verified (`rebuild_ha_stop`).** Admission requires HA read access (`Sys.Audit` on `/`), even for
+  untagged VMs, and `VM.PowerMgmt` on the target. The default platform role grants both. A denied HA read,
+  missing power privilege or unsuitable HA state refuses the request before queuing; the worker rechecks before
+  cloning. For a listed resource, an omitted state or `enabled` means `started`, never stopped. A completed
+  `hastart` can still boot a stopped VM with the wrong instance-id. Before switching disks, restoring the old disk
+  or writing either seed, the worker checks active tasks, QEMU and the requested state of `vm:<id>` in
+  `/cluster/ha/resources`. It asks only that VM to stop and waits for its controller state (`ha.state` in QEMU
+  status) to be `stopped` as well. Once work has begun, a denied read or stop, an ambiguous state or a missing
+  resource for a protected or previously HA-managed VM keeps the job pending. Restore the provider's grants and
+  check the VM's HA resource and node status. Do not remove the resource or force a start. The worker retries automatically.
+- **Old seed not restored.** An unrecognized seed CD does not prove the original instance-id; the job waits
+  without booting or deleting either disk. If seed restoration fails, the worker verifies the stop through cleanup
+  and again at `stop-done`. It does not disable HA or prevent a later out-of-band start.
+  [Reconcile the seed](server-seed-safety.md#operator-status-and-recovery)
+  before allowing any start.
 
 `pve.server.power/v1` follows one Proxmox power task a server action answered at acceptance
 ([api.md](api.md), "Server power actions answer at acceptance", `cloud_server_power_job.go`). The request queues it

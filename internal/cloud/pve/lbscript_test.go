@@ -361,7 +361,7 @@ func TestPushesMoveEveryFileIn(t *testing.T) {
 			placed("keepalived's push", "/etc/keepalived/keepalived.conf", conf, 0o644)
 			for path, content := range lbPairFiles("pub0") {
 				mode := os.FileMode(0o644)
-				if path == lbCheckScript || path == lbNotifyScript {
+				if strings.HasPrefix(content, "#!/bin/sh\n") {
 					mode = 0o755
 				}
 				placed("keepalived's push", path, content, mode)
@@ -390,6 +390,49 @@ func TestPushesMoveEveryFileIn(t *testing.T) {
 	}
 }
 
+func TestKeepalivedRefreshRequiresAnIdleStandby(t *testing.T) {
+	for _, shell := range lbguesttest.Shells() {
+		t.Run(shell, func(t *testing.T) {
+			ps, g, _ := scriptGuest(t, shell)
+			g.Write("/run/proxcloud-lvs.pid", "41\n")
+			g.Write("/proc/41/maps", "0000 r-xp 0000 00:00 41 /usr/lib/libssl.so (deleted)\n")
+			refresh := func(want string) {
+				t.Helper()
+				g.Unstub("systemctl-calls")
+				if err := ps.RefreshStandby(context.Background(), "n1", 100, "pub0"); err != nil {
+					t.Fatal(err)
+				}
+				if got, _ := os.ReadFile(g.Path("stub/systemctl-calls")); string(got) != want {
+					t.Fatalf("refresh: got %q, want %q", got, want)
+				}
+			}
+			policy := func(want int) {
+				t.Helper()
+				if got, _, _ := g.Run(shell, lbPairFiles("pub0")[lbPolicy], "sh", "keepalived.service", "restart"); got != want {
+					t.Fatalf("package restart policy returned %d, want %d", got, want)
+				}
+			}
+			g.Stub("ip", "")
+			policy(101) // unknown role
+			g.Write(lbStateFile, "MASTER\n")
+			policy(101)
+			refresh("")
+			g.Write(lbStateFile, "BACKUP\n")
+			g.Unstub("ip")
+			refresh("") // address read failed
+			g.Stub("ip", "3: pub0    inet 203.0.113.10/24 scope global pub0\n")
+			policy(101) // role and interface disagree
+			refresh("")
+			g.Stub("ip", "")
+			policy(0)
+			g.Stub("dpkg-keepalived", "install ok unpacked\n")
+			refresh("")
+			g.Unstub("dpkg-keepalived")
+			refresh("try-restart proxcloud-lvs\n")
+		})
+	}
+}
+
 // The notify script writes keepalived's state where the state read finds it, by a rename: no read meets an empty
 // file, and nothing stays beside it.
 func TestNotifyScriptWritesTheStateByARename(t *testing.T) {
@@ -413,7 +456,7 @@ func TestNotifyScriptWritesTheStateByARename(t *testing.T) {
 // the upgrade that carries it: one reload of keepalived each, the standby first. Change it knowingly, and say so in
 // the release's upgrade note. v0.11.1-rc.2 changed the track script (it asks HAProxy's master again during a
 // reload, drill Q1-o1) and the notify script (it writes the state by a rename); the sysctl file and the unit drop-in
-// are those of v0.11.0.
+// are those of v0.11.0. v0.20.0 added the five files that keep the image's own upgrades off the holder.
 func TestLBPairFilesGolden(t *testing.T) {
 	golden(t, "lb-pair-files.txt", LBPairFilesDigest("ens19"))
 	files := lbPairFiles("ens19")

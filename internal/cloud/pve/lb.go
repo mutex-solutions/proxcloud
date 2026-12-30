@@ -781,6 +781,10 @@ const (
 	// haproxyState is where an apply saves what every member is (UP, DOWN) for the reload that follows. It stays on
 	// disk: a boot reads the state of the last apply, and a member that was DOWN then needs its two good checks.
 	haproxyState = "/var/lib/haproxy/server-state"
+	// haproxySaveState writes it, to $S; where HAProxy does not answer there is nothing to keep, and the file goes. An
+	// apply and needrestart's reload (lbRestartHAProxy) may run at once, so each has its own temporary file.
+	haproxySaveState = `if echo "show servers state" | socat -t5 - /run/haproxy/admin.sock > $S.$$ 2>/dev/null && [ "$(head -n1 $S.$$)" = 1 ]; then mv $S.$$ $S; else rm -f $S $S.$$; fi
+`
 	// lbServingFn defines serving(): HAProxy is active and listens on every TCP bind line of the config on disk; it
 	// prints what is missing otherwise. A master with a worker is not enough: the package's own first start runs
 	// the package's config, with no listener of the product's (drill N2-2: a pair refused connections for 458 s
@@ -831,8 +835,7 @@ const (
 	haproxyReload = lbNoSSH + lbPkgGateHAProxy + `set -e
 F=` + haproxyConfig + `
 S=` + haproxyState + `
-if echo "show servers state" | socat -t5 - /run/haproxy/admin.sock > $S.new 2>/dev/null && [ "$(head -n1 $S.new)" = 1 ]; then mv $S.new $S; else rm -f $S $S.new; fi
-chown root:root $F.new
+` + haproxySaveState + `chown root:root $F.new
 chmod 0644 $F.new
 haproxy -c -q -f $F.new
 cp $F $F.old

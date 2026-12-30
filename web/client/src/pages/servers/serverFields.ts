@@ -17,10 +17,9 @@ export function serverName(r: CloudResource): string {
 export function serverStatus(r: CloudResource): string | undefined {
   return (r.data?.server?.status as string) ?? r.status
 }
-// A server create answers before the server exists: its row reads BUILD until a job has built it (or ERROR, with
-// data.server.fault.message, when the build failed).
+// Poll while the server is being created or rebuilt. A job that fails also sets data.server.fault.message.
 export function serverBuilding(r: CloudResource): boolean {
-  return serverStatus(r) === "BUILD"
+  return serverStatus(r) === "BUILD" || serverStatus(r) === "REBUILD"
 }
 export function serverFault(r: CloudResource): string | undefined {
   return (r.data?.server?.fault as { message?: string } | undefined)?.message

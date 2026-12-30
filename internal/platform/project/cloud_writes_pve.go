@@ -1027,6 +1027,14 @@ func (h *Handler) pveCreateKeypair(w http.ResponseWriter, r *http.Request, u *us
 // pveDeleteResource deletes one cached resource on a proxmox provider.
 func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, deleteVolumes bool) error {
 	ctx = context.WithoutCancel(ctx) // see pveCreate
+	if (cr.Type == cloud.TypeServer || cr.Type == cloud.TypeVolume) && !cr.PendingCreate() {
+		work, release, err := h.admitRebuild(ctx, proj.ID, es.ID, h.rebuildVMs(ctx, cr, "")...)
+		if err != nil {
+			return err
+		}
+		defer release()
+		ctx = work
+	}
 	switch cr.Type {
 	case cloud.TypeServer:
 		if cr.PendingCreate() {
@@ -1422,11 +1430,28 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 			return true
 		}
 	}
-	if cr.Type == cloud.TypeServer && h.pveProtectionAction(w, r, u, proj, es, cr, action) {
-		return true
-	}
 	if action == "INVOKEACTION" {
 		action = strings.ToUpper(strAny(data["action"]))
+	}
+	if (cr.Type == cloud.TypeServer || cr.Type == cloud.TypeVolume) && !isRebuildRead(action) {
+		vms := h.rebuildVMs(ctx, cr, strAny(data["serverId"]))
+		if cr.Type == cloud.TypeServer && isQuickAction(action) {
+			if err := h.refuseRebuildVM(ctx, proj.ID, es.ID, vms...); err != nil {
+				h.fail(w, err)
+				return true
+			}
+		} else {
+			work, release, err := h.admitRebuild(ctx, proj.ID, es.ID, vms...)
+			if err != nil {
+				h.fail(w, err)
+				return true
+			}
+			defer release()
+			ctx, r = work, r.WithContext(work)
+		}
+	}
+	if cr.Type == cloud.TypeServer && h.pveProtectionAction(w, r, u, proj, es, cr, action) {
+		return true
 	}
 	ps, err := h.pveFor(es)
 	if err != nil || ps == nil {
@@ -1597,50 +1622,14 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 		if id := tpl.OnNode(vm.Node); id != 0 {
 			srcNode, srcID = vm.Node, id
 		}
-		req := pve.RebuildReq{ProjectID: proj.ID, ServerID: cr.ExternalID, TemplateVMID: srcID, TemplateNode: srcNode, ImageSlug: tpl.Slug}
-		req.SourceOK = h.cloneSourceOK(ps, es, proj, pve.CreateServerReq{ImageSlug: tpl.Slug, TemplateVMID: srcID, TemplateNode: srcNode, TargetNode: vm.Node})
-		req.CardsOK = func(ctx context.Context, node string, cfg pve.VMConfig) error {
-			if herr := nvidiaImageErr(ctx, ps, es, tpl.Slug, pve.GPUMappings(cfg, es.PVEGPUAliasOf), node); herr != nil {
-				return herr // not a nil *HTTPError in an error
-			}
-			return nil
-		}
-		// Delivered again with a new instance-id: the new disk's cloud-init runs everything once.
-		if h.seeds != nil {
-			if seed, err := h.seeds.ForServer(ctx, es.ID, proj.ID, cr.ExternalID); err == nil && seed != nil {
-				req.Reseed = func(ctx context.Context, node string, _ int) error {
-					iid, err := randomHex(8)
-					if err != nil {
-						return err
-					}
-					seed.InstanceID, seed.Node = "iid-"+iid, node
-					return h.pveWriteSeed(ctx, ps, es, seed, "")
-				}
-			}
-		}
-		destroyed, err := ps.RebuildServer(ctx, req)
-		// The boot disk is a new one with a new volid, and the old one is destroyed: its row must go, or the quota and
-		// the bill count the disk twice and the next disk PVE names like the old one takes the row over. Also after
-		// a failure: one past the swap (seed, start) has replaced the disk all the same.
-		h.pveRefreshServerRow(ctx, ps, proj, cr)
-		if !h.ReconcileVolumeRows(ctx, ps, es, proj) && destroyed != "" {
-			// The reconcile needs every VM of the project readable, and another server under a backup is not. This
-			// row needs no proof: the rebuild destroyed its disk itself. The new disk's row waits for the next sync.
-			if old, ferr := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, destroyed); ferr != nil || old == nil || old.Type != cloud.TypeVolume || old.ProjectID != proj.ID {
-				slog.Warn("rebuild: the destroyed boot disk's row", "project", proj.ID, "volume", destroyed, "err", ferr)
-			} else if aerr := h.cloud.DeleteAndArchive(ctx, old, time.Now().UTC()); aerr != nil {
-				slog.Error("rebuild: archive the destroyed boot disk's row", "project", proj.ID, "volume", destroyed, "err", aerr)
-			}
-		}
-		if err != nil {
+		if err := h.queueServerRebuild(ctx, ps, es, proj, u, cr, vm, *tpl, srcNode, srcID); err != nil {
 			var he *httpx.HTTPError
-			if !errors.As(err, &he) { // the image went away while its clone waited
+			if !errors.As(err, &he) {
 				he = pveVolumeErr(err)
 			}
 			h.fail(w, he)
 			return true
 		}
-		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)
 		httpx.OK(w, map[string]any{"result": *cr})
 		return true
 
@@ -2016,6 +2005,15 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		h.fail(w, herr)
 		return
 	}
+	if serverExt != "" {
+		work, release, err := h.admitRebuild(ctx, proj.ID, es.ID, serverExt)
+		if err != nil {
+			h.fail(w, err)
+			return
+		}
+		defer release()
+		ctx = work
+	}
 	if err := h.enforcePVEQuota(ctx, proj, es, pveQuotaDemand{DiskGb: sizeGiB}); err != nil {
 		h.fail(w, err)
 		return
@@ -2264,34 +2262,36 @@ func (h *Handler) pveCreatedVolume(ctx context.Context, es *externalservice.Exte
 	for attempt := 0; attempt < 6; attempt++ {
 		if attempt > 0 {
 			time.Sleep(2 * time.Second)
-			h.pveSyncVolumes(ctx, es, proj)
+			if found == nil {
+				h.pveSyncVolumes(ctx, es, proj)
+			}
 		}
-		var rows []cloud.CloudResource
-		if rows, err = h.cloud.FindByServiceProjectAndType(ctx, es.ID, proj.ID, cloud.TypeVolume); err != nil {
-			continue
-		}
-		err = errors.New("no row for the new disk")
-		for i := range rows {
-			vol, _ := rows[i].Data["volume"].(map[string]any)
-			if vol == nil || !is(&rows[i], vol) {
+		if found == nil {
+			var rows []cloud.CloudResource
+			if rows, err = h.cloud.FindByServiceProjectAndType(ctx, es.ID, proj.ID, cloud.TypeVolume); err != nil {
 				continue
 			}
-			if name == "" {
-				return &rows[i]
+			for i := range rows {
+				vol, _ := rows[i].Data["volume"].(map[string]any)
+				if vol != nil && is(&rows[i], vol) {
+					found = &rows[i]
+					break
+				}
 			}
-			// The named copy is written; rows[i] stays as stored, the answer should the write fail.
-			named := rows[i]
-			named.Data = maps.Clone(rows[i].Data)
-			nv := maps.Clone(vol)
-			nv[pve.VolumeLabel], nv["name"] = name, name
-			named.Data["volume"] = nv
-			now := time.Now().UTC()
-			named.UpdatedAt = &now
-			var saved *cloud.CloudResource
-			if saved, err = h.cloud.Insert(ctx, &named); err == nil {
-				return saved
+			if found == nil {
+				err = errors.New("no row for the new disk")
+				continue
 			}
-			found = &rows[i]
+		}
+		if name == "" {
+			return found
+		}
+		// Once selected, only this row can receive the label or serve as the create receipt.
+		var saved *cloud.CloudResource
+		if saved, err = h.cloud.SetVolumeName(ctx, found, pve.VolumeLabel, name); err == nil {
+			return saved
+		}
+		if errors.Is(err, cloud.ErrRowGone) {
 			break
 		}
 	}

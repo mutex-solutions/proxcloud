@@ -19,7 +19,7 @@ import {
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { apiFetch } from "@/lib/api"
+import { apiFetch, type CloudScope } from "@/lib/api"
 import { LocationContext, useCloudCursorList, useCloudFeatures, useCloudScope, useProjectId, useCanCreate } from "@/lib/hooks"
 import { timeAgo } from "@/lib/format"
 import type { CloudResource } from "@/lib/types"
@@ -57,9 +57,11 @@ export function ServerDeleteVolumes({ checked, onChange }: { checked: boolean; o
     )}
     <Alert>
       <CircleAlert />
-      <AlertTitle>Data volumes are kept</AlertTitle>
+      <AlertTitle>Data volumes are kept by default</AlertTitle>
       <AlertDescription className="grid gap-2">
         <span>The boot disk goes with the server. Other volumes stay in this project, detached and still billed.</span>
+        <span>If a request to keep volumes is refused after it starts, ask your operator to check high availability (HA)
+          protection before trying again.</span>
         <label className="flex items-center gap-2">
           <Checkbox checked={checked} onCheckedChange={(v) => onChange(v === true)} />
           Also delete this server's volumes
@@ -75,9 +77,11 @@ export function ServerDeleteVolumes({ checked, onChange }: { checked: boolean; o
 type PendingRow = {
   id: string
   name: string
-  action: "START" | "STOP" | "SOFTREBOOT" | "DELETE"
   label: string
-}
+} & ({ action: "START" | "STOP" | "SOFTREBOOT" } | ({ action: "DELETE" } & DeleteTarget))
+
+type DeleteTarget = { pid: string; id: string; scope?: CloudScope; deleteVolumes: boolean }
+const deletingKey = (pid: string, id: string) => `${pid}/${id}`
 
 const ACTION_VERB: Record<PendingRow["action"], string> = {
   START: "Start",
@@ -91,6 +95,7 @@ export function ServersPage() {
   const canCreate = useCanCreate("SERVER")
   const createURL = `/p/${pid}/servers/new${useContext(LocationContext)?.search ?? ""}`
   const scope = useCloudScope(pid)
+  const serviceId = scope?.serviceId, region = scope?.region
   const navigate = useNavigate()
   const qc = useQueryClient()
   const {
@@ -100,6 +105,11 @@ export function ServersPage() {
   const data = useMemo(() => all.filter((r) => !r.data?.server?.loadBalancerId), [all])
   const clusterOf = useServerCluster(pid, data, dataUpdatedAt)
   const [pending, setPending] = useState<PendingRow | null>(null)
+  // History can reuse this list across projects at the same location.
+  if (pending?.action === "DELETE" &&
+    (pending.pid !== pid || pending.scope?.serviceId !== serviceId || pending.scope?.region !== region)) {
+    setPending(null)
+  }
 
   const invalidate = () =>
     setTimeout(() => void qc.invalidateQueries({ queryKey: ["cloud", pid, "SERVER"] }), 1500)
@@ -118,35 +128,35 @@ export function ServersPage() {
     onError: (e: Error) => toast.error(e.message),
   })
 
-  const [deleteVolumes, setDeleteVolumes] = useState(false)
   // The delete answers once the VM is destroyed, seconds later: until the list drops the row it
   // reads "Deleting", not the "Active" of the row's last read.
   const [deletingIds, setDeletingIds] = useState<Set<string>>(new Set())
-  const markDeleting = (id: string, on: boolean) =>
+  const markDeleting = (pid: string, id: string, on: boolean) =>
     setDeletingIds((s) => {
       const next = new Set(s)
-      if (on) next.add(id)
-      else next.delete(id)
+      const key = deletingKey(pid, id)
+      if (on) next.add(key)
+      else next.delete(key)
       return next
     })
   const del = useMutation({
-    mutationFn: (id: string) =>
+    mutationFn: ({ pid, id, scope, deleteVolumes }: DeleteTarget) =>
       apiFetch(`/project/${pid}/cloud/${id}${deleteVolumes ? "?deleteVolumes=true" : ""}`, { method: "DELETE", cloud: scope }),
-    onMutate: (id) => markDeleting(id, true),
+    onMutate: ({ pid, id }) => markDeleting(pid, id, true),
     onSuccess: () => toast.success("Server deletion requested"),
     onError: (e: Error) => toast.error(e.message),
     // Each delete clears its own mark once the list has been read again: by then the row is gone,
     // or, when the destroy failed partway, it shows the state the server is really in. Several
     // deletes in flight each carry their own id.
-    onSettled: async (_d, _e, id) => {
+    onSettled: async (_d, _e, { pid, id }) => {
       await qc.invalidateQueries({ queryKey: ["cloud", pid, "SERVER"] })
-      markDeleting(id, false)
+      markDeleting(pid, id, false)
     },
   })
 
   const runPending = () => {
     if (!pending) return
-    if (pending.action === "DELETE") del.mutate(pending.id)
+    if (pending.action === "DELETE") del.mutate(pending)
     else act.mutate({ id: pending.id, action: pending.action })
     setPending(null)
   }
@@ -177,7 +187,7 @@ export function ServersPage() {
         id: "status",
         accessorFn: (r) => serverStatus(r) ?? "",
         header: sortableHeader("Status"),
-        cell: ({ row, getValue }) => <StatusBadge status={deletingIds.has(row.original.id) ? "DELETING" : getValue()} />,
+        cell: ({ row, getValue }) => <StatusBadge status={deletingIds.has(deletingKey(pid, row.original.id)) ? "DELETING" : getValue()} />,
       },
       {
         id: "flavor",
@@ -269,6 +279,9 @@ export function ServersPage() {
                             id: r.id,
                             name,
                             action: "DELETE",
+                            pid,
+                            scope: serviceId && region ? { serviceId, region } : undefined,
+                            deleteVolumes: false,
                             label: `delete "${name}" — this cannot be undone`,
                           })
                         }
@@ -284,8 +297,7 @@ export function ServersPage() {
         },
       },
     ],
-    // pid from route params is stable per mount; setters are stable.
-    [pid, deletingIds, clusterOf],
+    [pid, serviceId, region, deletingIds, clusterOf],
   )
 
   return (
@@ -344,13 +356,18 @@ export function ServersPage() {
         </>
       )}
 
-      <Dialog open={!!pending} onOpenChange={(o) => !o && setPending(null)} hasDraft={pending?.action === "DELETE" && deleteVolumes}>
+      <Dialog open={!!pending} onOpenChange={(o) => !o && setPending(null)} hasDraft={pending?.action === "DELETE" && pending.deleteVolumes}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{pending ? ACTION_VERB[pending.action] : ""} server</DialogTitle>
             <DialogDescription>Are you sure you want to {pending?.label}?</DialogDescription>
           </DialogHeader>
-          {pending?.action === "DELETE" && <ServerDeleteVolumes checked={deleteVolumes} onChange={setDeleteVolumes} />}
+          {pending?.action === "DELETE" && (
+            <ServerDeleteVolumes
+              checked={pending.deleteVolumes}
+              onChange={(deleteVolumes) => setPending((p) => p === pending ? { ...pending, deleteVolumes } : p)}
+            />
+          )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setPending(null)}>
               Cancel

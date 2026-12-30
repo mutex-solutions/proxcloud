@@ -1651,7 +1651,7 @@ class ScriptRealRunTests(unittest.TestCase):
                                 next(i for i, c in enumerate(calls) if " up -d" in c))
                 # The table, the kind and the state are the ones the API writes for a server create.
                 store = (ROOT / "internal/durablejobs/store.go").read_text()
-                kind = re.search(r'\bServerCreate = "([^"]+)"', store).group(1)
+                kind = re.search(r'\bServerCreate\s+= "([^"]+)"', store).group(1)
                 self.assertIn("UPDATE durable_job j SET state='running'", store)
                 [asked] = [c for c in calls if " exec -T postgres psql " in c]
                 self.assertTrue(asked.endswith("SELECT count(*) FROM durable_job WHERE kind = '%s' AND state = 'running'" % kind), asked)

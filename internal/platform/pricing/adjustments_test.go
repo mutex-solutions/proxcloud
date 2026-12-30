@@ -200,3 +200,56 @@ func TestPriceAdjustmentProviderScope(t *testing.T) {
 		}
 	}
 }
+
+func TestOverlappingTargetsCountEachItemOnce(t *testing.T) {
+	catalog := []*BillingResourceType{{ResourceType: "instance", Attributes: []ResourceAttribute{{Name: "region", Type: "string"}}}}
+	bill := &Bill{Items: []BillItem{
+		{ResourceType: "instance", NetAmount: d("100"), Metadata: map[string]any{"region": "eu"}},
+		{ResourceType: "instance", NetAmount: d("50"), Metadata: map[string]any{"region": "us"}},
+	}}
+	targets := []AdjustmentTarget{
+		{ResourceType: "instance"},
+		{ResourceType: "instance", Filters: []PricePlanRuleFilter{{AttributeName: "region", Operator: "eq", Value: "eu"}}},
+	}
+	e := NewEngine(nil)
+	e.ApplySavingsContractDiscounts(bill, []SavingsContractAdj{{
+		ID: "c1", MonthlyCommittedAmount: d("200"), DiscountRate: d("10"), Targets: targets,
+	}}, catalog)
+	if len(bill.Adjustments) != 0 {
+		t.Errorf("usage below commitment got adjustments: %+v", bill.Adjustments)
+	}
+	rule := PriceAdjustmentRule{ID: "r1", Enabled: true, Targets: targets, Tiers: []PriceAdjustmentTier{
+		{StartAmount: d("0"), Modifier: PriceAdjustmentModifier{AsPercentage: true, Value: d("10"), Operator: "subtract"}},
+	}}
+	e.ApplyPriceAdjustmentRules(bill, []PriceAdjustmentRule{rule}, nil, "", catalog)
+	if got := adjAmount(t, bill); !got.Equal(d("-15")) {
+		t.Fatalf("price adjustment = %s, want -15 on usage 150", got)
+	}
+}
+
+func TestRepriceOverlappingTargetsOnOpenBill(t *testing.T) {
+	for _, scoped := range []bool{false, true} {
+		e := NewEngine(nil)
+		previous := d("-20")
+		targets := []AdjustmentTarget{{ResourceType: "instance"}, {ResourceType: "instance"}}
+		bill := &Bill{Status: BillStatusOpen, ScopedRates: scoped,
+			Items: []BillItem{{ResourceType: "instance", NetAmount: d("100")}},
+			Adjustments: []BillAdjustment{
+				{Type: AdjustmentTypeSavingsContract, ContractID: "c1", Amount: &previous},
+				{Type: AdjustmentTypePriceAdjustmentRule, PriceAdjustmentRuleID: "r1", Amount: &previous},
+				{Type: AdjustmentTypeSavingsContract, ContractID: "unrelated", Amount: &previous},
+			},
+		}
+		contract := SavingsContractAdj{ID: "c1", MonthlyCommittedAmount: d("200"), DiscountRate: d("10"), Targets: targets}
+		rule := PriceAdjustmentRule{ID: "r1", Enabled: true, Targets: targets, Tiers: []PriceAdjustmentTier{
+			{StartAmount: d("200"), Modifier: PriceAdjustmentModifier{AsPercentage: true, Value: d("10"), Operator: "subtract"}},
+		}}
+		for range 2 {
+			e.ApplySavingsContractDiscounts(bill, []SavingsContractAdj{contract}, nil)
+			e.ApplyPriceAdjustmentRules(bill, []PriceAdjustmentRule{rule}, nil, "", nil)
+		}
+		if len(bill.Adjustments) != 1 || bill.Adjustments[0].ContractID != "unrelated" {
+			t.Errorf("scoped=%t: expected only the unrelated discount, got %+v", scoped, bill.Adjustments)
+		}
+	}
+}

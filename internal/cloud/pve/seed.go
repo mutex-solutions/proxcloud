@@ -293,25 +293,84 @@ func smbiosWithoutSerial(val string) string {
 	return strings.Join(keep, ",")
 }
 
-// cloudInitSlot finds the CD slot of a VM's cloud-init drive (PVE's own or a seed CD).
-func cloudInitSlot(cfg VMConfig) string {
-	for _, slot := range []string{"ide0", "ide1", "ide2", "ide3", "scsi1", "scsi30", "sata0"} {
-		v := cfg.Str(slot)
-		if strings.Contains(v, "cloudinit") || strings.Contains(v, "iso/"+SeedISOPrefix) {
-			return slot
+// Slot selection accepts dotted storage IDs. The artifact journal keeps its own
+// storage grammar; a recognizable attachment does not grant cleanup authority.
+const seedSlotStorageRE = `^[A-Za-z][A-Za-z0-9._-]*:`
+
+var (
+	nativeSeedVolumeRE = regexp.MustCompile(seedSlotStorageRE + `(?:cloudinit|(?:[0-9]+/)?(?:vm|base)-[0-9]+-cloudinit(?:\.(?:qcow2|raw|vmdk))?)$`)
+	legacySeedVolumeRE = regexp.MustCompile(seedSlotStorageRE + `iso/` + SeedISOPrefix + `[0-9]+-[a-z0-9]{6}\.iso$`)
+	seedSlotISOVolRE   = regexp.MustCompile(seedSlotStorageRE + `iso/[^/:=]+$`)
+)
+
+// seedCDVolume requires one explicit CD media option and an unambiguous file field.
+// A storage name or another drive option may contain either label on an ordinary disk.
+func seedCDVolume(raw string) string {
+	vol, options, _ := strings.Cut(raw, ",")
+	vol = strings.TrimPrefix(vol, "file=")
+	if vol == "" || strings.Contains(vol, "=") {
+		return ""
+	}
+	var cd bool
+	for option := range strings.SplitSeq(options, ",") {
+		key, value, ok := strings.Cut(option, "=")
+		if !ok || key == "" || key == "file" {
+			return ""
+		}
+		if key == "media" {
+			if cd || value != "cdrom" {
+				return ""
+			}
+			cd = true
 		}
 	}
+	if cd {
+		return vol
+	}
 	return ""
+}
+
+// seedMediaOf finds an existing Proxmox cloud-init drive or a ProxCloud seed CD.
+// The seed name identifies the attached media, not ownership for storage cleanup.
+func seedMediaOf(cfg VMConfig) (slot, seed string) {
+	for _, slot := range []string{"ide0", "ide1", "ide2", "ide3", "scsi1", "scsi30", "sata0"} {
+		raw, _ := cfg[slot].(string)
+		vol := seedCDVolume(raw)
+		if vol == "" {
+			continue
+		}
+		if _, _, _, _, current := ownedSeedVolume(vol); current || legacySeedVolumeRE.MatchString(vol) {
+			return slot, vol
+		}
+		if nativeSeedVolumeRE.MatchString(vol) {
+			return slot, ""
+		}
+	}
+	return "", ""
+}
+
+// cloudInitSlot finds the CD slot of a VM's cloud-init drive (PVE's own or a seed CD).
+func cloudInitSlot(cfg VMConfig) string {
+	slot, _ := seedMediaOf(cfg)
+	return slot
+}
+
+func emptySeedSlot(cfg VMConfig, slot string) bool {
+	v, present := cfg[slot]
+	raw, text := v.(string)
+	return !present || text && raw == ""
 }
 
 // freeSeedSlot is the slot a seed drive goes on when the VM has none (cloudInitSlot): ide2, in place of another CD too,
 // else the first empty slot cloudInitSlot looks at. scsi1 is left to volumes. A disk is never replaced: "" = no room.
 func freeSeedSlot(cfg VMConfig) string {
-	if strings.Contains(cfg.Str("ide2"), "media=cdrom") {
+	raw, _ := cfg["ide2"].(string)
+	vol := seedCDVolume(raw)
+	if vol == "none" || vol == "cdrom" || seedSlotISOVolRE.MatchString(vol) || nativeSeedVolumeRE.MatchString(vol) {
 		return "ide2"
 	}
 	for _, slot := range []string{"ide2", "ide0", "ide1", "ide3", "sata0", "scsi30"} {
-		if cfg.Str(slot) == "" {
+		if emptySeedSlot(cfg, slot) {
 			return slot
 		}
 	}
@@ -320,12 +379,16 @@ func freeSeedSlot(cfg VMConfig) string {
 
 // seedVolOf returns the volid of a VM's seed CD ("" = none).
 func seedVolOf(cfg VMConfig) string {
-	v := cfg.Str(cloudInitSlot(cfg))
-	if !strings.Contains(v, "iso/"+SeedISOPrefix) {
-		return ""
+	_, seed := seedMediaOf(cfg)
+	return seed
+}
+
+// SeedCDVolume returns the platform seed in the selected cloud-init slot only if it is a CD.
+func (cfg VMConfig) SeedCDVolume() string {
+	if slices.Contains(strings.Split(cfg.Str(cloudInitSlot(cfg)), ","), "media=cdrom") {
+		return seedVolOf(cfg)
 	}
-	vol, _, _ := strings.Cut(v, ",")
-	return vol
+	return ""
 }
 
 // PickSeedStorage is the storage a seed CD goes on for a VM on node: the configured one, else the
@@ -387,7 +450,7 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 	// freed is the slot a dropped cloud-init drive left, which can be one freeSeedSlot does not offer (scsi1).
 	current := func(freed string) (cfg VMConfig, slot string, err error) {
 		if cfg, err = s.VMConfigOf(ctx, node, vmid, artifact.VMUUID); err == nil {
-			if slot = freed; slot == "" || cfg.Str(slot) != "" {
+			if slot = freed; slot == "" || !emptySeedSlot(cfg, slot) {
 				slot = cmp.Or(cloudInitSlot(cfg), freeSeedSlot(cfg))
 			}
 			if slot == "" {
@@ -432,9 +495,9 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 	if err != nil {
 		return err
 	}
-	old := seedVolOf(cfg)
-	if cloudInitSlot(cfg) != "" && old == "" {
-		up, err := s.C.SetVMConfig(ctx, node, vmid, map[string]string{"digest": cfg.Str("digest")}, slot)
+	existing, old := seedMediaOf(cfg)
+	if existing != "" && old == "" {
+		up, err := s.C.SetVMConfig(ctx, node, vmid, map[string]string{"digest": cfg.Str("digest")}, existing)
 		if err == nil {
 			err = seedTaskID(up, node)
 		}
@@ -448,6 +511,9 @@ func (s *Service) attachSeedISO(ctx context.Context, node string, vmid int, stor
 		if err != nil {
 			return err
 		}
+	}
+	if err := s.SeedArtifacts.mutation(ctx, artifact, true); err != nil { // still ours after the upload's wait
+		return err
 	}
 	up, err = s.C.SetVMConfig(ctx, node, vmid, map[string]string{slot: artifact.Volume + ",media=cdrom", "digest": cfg.Str("digest")})
 	if err == nil {

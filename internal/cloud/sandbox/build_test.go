@@ -8,6 +8,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
+	"github.com/mutex-solutions/proxcloud/pkg/billingapi"
 )
 
 func TestRenderDockerfile(t *testing.T) {
@@ -161,6 +165,85 @@ func TestBuildState(t *testing.T) {
 	}
 	if d := buildData(pod("Running", map[string]any{"containerStatuses": []any{map[string]any{"name": "push", "state": map[string]any{"running": map[string]any{"startedAt": "2026-11-06T06:00:00Z"}}}}})); d["status"] != StatusRunning || d["runningSince"] != "2026-11-06T06:00:00Z" {
 		t.Errorf("running payload: %v", d)
+	}
+}
+
+func TestBuildPollingWaitsForTerminalPodPhase(t *testing.T) {
+	ctx := t.Context()
+	f := newFake()
+	s := NewWithAPI(f, testConfig(), "svc")
+	const startedAt, finishedAt = "2026-11-06T06:00:00Z", "2026-11-06T06:02:00Z"
+	digest := "sha256:" + strings.Repeat("a", 64)
+	pod := map[string]any{"metadata": map[string]any{
+		"name": "build-b1", "namespace": BuildNamespace, "labels": map[string]any{LabelProject: "p1"},
+	}}
+	for i, step := range []struct {
+		phase, build, usage string
+	}{
+		{"", BuildWaiting, StatusPending},
+		{"Running", BuildBuilding, StatusRunning},
+		{"Unknown", BuildBuilding, StatusPending},
+		{"Running", BuildBuilding, StatusRunning},
+		{"Succeeded", BuildReady, StatusDeleted},
+	} {
+		status := map[string]any{"phase": step.phase}
+		if step.phase != "" {
+			state := map[string]any{"running": map[string]any{"startedAt": startedAt}}
+			if step.phase == "Succeeded" {
+				state = map[string]any{"terminated": map[string]any{"startedAt": startedAt, "finishedAt": finishedAt, "message": digest}}
+			}
+			status["containerStatuses"] = []any{map[string]any{"name": "push", "state": state}}
+		}
+		pod["status"] = status
+		if err := f.ApplyCore(ctx, "pods", pod); err != nil {
+			t.Fatal(err)
+		}
+		st, err := s.BuildPodState(ctx, "p1", "b1")
+		if err != nil || st == nil {
+			t.Fatalf("poll %d: build state %v, err %v", i, st, err)
+		}
+		if st.Status != step.build {
+			t.Errorf("poll %d: pod phase %q reported build %q, want %q", i, step.phase, st.Status, step.build)
+		}
+		data, err := s.BuildData(ctx, "b1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantEnd := ""
+		if step.phase == "Succeeded" {
+			wantEnd = finishedAt
+			if st.Digest != digest {
+				t.Errorf("poll %d: digest %q, want %q", i, st.Digest, digest)
+			}
+		}
+		if data["status"] != step.usage || str(data["endedAt"]) != wantEnd {
+			t.Errorf("poll %d: usage status %v, endedAt %v; want %q, %q", i, data["status"], data["endedAt"], step.usage, wantEnd)
+		}
+	}
+}
+
+func TestBuildUsageWaitsForConfirmedPhase(t *testing.T) {
+	// A late poll sees a terminated container before Kubernetes reports the pod's final phase.
+	start := time.Date(2026, 11, 6, 6, 0, 0, 0, time.UTC)
+	end := start.Add(2 * time.Minute)
+	push := map[string]any{"name": "push", "state": map[string]any{"terminated": map[string]any{
+		"startedAt": start.Format(time.RFC3339), "finishedAt": end.Format(time.RFC3339), "message": "sha256:" + strings.Repeat("a", 64),
+	}}}
+	provider := billingresource.NewSandboxProvider()
+	for _, phase := range []string{"Unknown", "", "Succeeded"} {
+		pod := map[string]any{"status": map[string]any{"phase": phase, "containerStatuses": []any{push}}}
+		row := &cloud.CloudResource{ID: "b1", Data: buildData(pod)}
+		resources, err := provider.GetBillingInformation(t.Context(), billingapi.BillingContext{}, row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if phase != "Succeeded" {
+			if len(resources) != 0 || row.Data["endedAt"] != nil {
+				t.Errorf("phase %q must not advance billing or end usage: %+v", phase, row.Data)
+			}
+		} else if len(resources) != 1 || resources[0].DeletedAt == nil || !resources[0].DeletedAt.Equal(end) || row.Info == nil || row.Info.CreatedAt == nil || !row.Info.CreatedAt.Equal(start) {
+			t.Errorf("recovered build must be billable for exactly its two confirmed minutes: %+v", row)
+		}
 	}
 }
 

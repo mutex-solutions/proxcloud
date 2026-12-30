@@ -47,6 +47,8 @@ type K8sAPI interface {
 	DeleteCR(ctx context.Context, group, version, plural, ns, name string) error
 	MergePatchCR(ctx context.Context, group, version, plural, ns, name string, patch map[string]any) (map[string]any, error)
 	GetService(ctx context.Context, ns, name string) (map[string]any, error)
+	GetServiceForCleanup(ctx context.Context, ns, name string) (map[string]any, error)
+	ListServices(ctx context.Context, ns string) ([]map[string]any, error) // complete or an error
 	GetVPA(ctx context.Context, ns, name string) (map[string]any, error)
 	ListCRs(ctx context.Context, group, version, plural, ns, labelSelector string) ([]map[string]any, error)
 	ListPods(ctx context.Context, ns, labelSelector string) ([]map[string]any, error)
@@ -708,8 +710,8 @@ func (s *Service) FinalizeAllOrphans(ctx context.Context) (int, error) {
 
 // finalizeNamespace reaps finished-cascade database markers in one namespace. A marker is an
 // orphan only when ALL of: it is older than the finalize grace window (create-race guard), a
-// point-in-time GetApplication finds no Application, and the LB Service is gone (the cascade's
-// last tenant-facing object). The marker is then reaped, and the auth secret with it. A MariaDB database has volumes to
+// point-in-time GetApplication finds no Application, and its tenant-facing LB Services are gone.
+// The marker is then reaped, and the auth secret with it. A MariaDB database has volumes to
 // go first (sweepMariaDBVolumes); while they stay, so do its marker, its secrets and the namespace. It is not counted as
 // pending, because the teardown of the project may go on: RemoveProjectNamespace takes them along. A pod that still runs
 // holds the marker, the secrets and the namespace too, and is pending (podLeft).
@@ -748,19 +750,9 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 			}
 			continue // database alive (or deleting) — its marker is in use
 		}
-		// The marker records no engine, so probe BOTH tenant-facing LB names: the chart-owned
-		// `<id>-lb` and Strimzi's `<id>-kafka-external-bootstrap`. Either alive = the cascade is
-		// still winding down.
-		lbGone := true
-		for _, svcName := range []string{LBServiceName(dbID), LBServiceNameFor(EngineKafka, dbID)} {
-			if svc, err := s.api.GetService(ctx, ns, svcName); err != nil {
-				return pending, err
-			} else if svc != nil {
-				lbGone = false
-				break
-			}
-		}
-		if !lbGone {
+		if left, err := s.loadBalancerServiceLeft(ctx, ns, dbID, digStr(sec, "metadata", "annotations", AnnotationEngine)); err != nil {
+			return pending, err
+		} else if left {
 			pending++ // LB Service still winding down
 			continue
 		}
@@ -825,6 +817,65 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 		}
 	}
 	return pending, errors.Join(errs...)
+}
+
+// loadBalancerServiceLeft checks Kubernetes Service presence, not release of an
+// underlying address. A terminating Service still counts. Missing or unknown
+// engine annotations cannot rule out either set of additional Services.
+func (s *Service) loadBalancerServiceLeft(ctx context.Context, ns, dbID, engine string) (bool, error) {
+	// Preserve the original presence guards for the two reserved names.
+	for _, name := range []string{LBServiceName(dbID), LBServiceNameFor(EngineKafka, dbID)} {
+		if svc, err := s.api.GetService(ctx, ns, name); err != nil || svc != nil {
+			return svc != nil, err
+		}
+	}
+	_, knownEngine := Capabilities[engine]
+	if !knownEngine || engine == EnginePostgreSQL {
+		// The PostgreSQL reader has a reserved chart name in this project namespace.
+		reader := readLBServiceName(dbID)
+		svc, err := s.api.GetServiceForCleanup(ctx, ns, reader)
+		if err != nil {
+			return false, err
+		}
+		if svc != nil {
+			if typ := digStr(svc, "spec", "type"); typ == "LoadBalancer" {
+				return true, nil
+			} else if !knownNonLoadBalancerService(typ) {
+				return false, fmt.Errorf("database %s: unreadable reader Service type", dbID)
+			}
+		}
+	}
+	if !knownEngine || engine == EngineKafka {
+		services, err := s.api.ListServices(ctx, ns)
+		if err != nil {
+			return false, fmt.Errorf("database %s: list broker Services: %w", dbID, err)
+		}
+		for _, svc := range services {
+			name, owner := digStr(svc, "metadata", "name"), digStr(svc, "metadata", "labels", "strimzi.io/cluster")
+			if name == "" || digStr(svc, "metadata", "namespace") != ns {
+				return false, fmt.Errorf("database %s: incomplete Service identity", dbID)
+			}
+			// Strimzi identifies this Kafka cluster by an exact cluster label.
+			// Do not filter the API request by label: a cluster-named LB with a
+			// missing or conflicting label is ambiguous and must not be skipped.
+			if owner != dbID && !strings.HasPrefix(name, dbID+"-") {
+				continue
+			}
+			typ := digStr(svc, "spec", "type")
+			if knownNonLoadBalancerService(typ) {
+				continue
+			}
+			if typ == "LoadBalancer" && owner == dbID {
+				return true, nil
+			}
+			return false, fmt.Errorf("database %s: ambiguous ownership or type of Service %s", dbID, name)
+		}
+	}
+	return false, nil
+}
+
+func knownNonLoadBalancerService(typ string) bool {
+	return typ == "ClusterIP" || typ == "NodePort" || typ == "ExternalName"
 }
 
 // podLeft reports whether a pod of a deleted database is still there. The Application can go before the last one stops

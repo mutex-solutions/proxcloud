@@ -106,9 +106,9 @@ does not isolate its disk.
 
 | Privilege | Why |
 |---|---|
-| `Sys.Audit` | cluster status, node PCI scan, datacenter firewall options (the preflight, and the services sync's read of whether the site still enforces: `config.firewallEnforced`) |
+| `Sys.Audit` | cluster status, node PCI scan, datacenter firewall options (the preflight, and the services sync's read of whether the site still enforces: `config.firewallEnforced`); reading `/cluster/ha/resources` checks it on `/`, even for rebuilds of untagged servers |
 | `Sys.Modify` | cluster firewall security groups and tenant isolation rules (`/cluster/firewall/groups` and `/rules` check `Sys.Modify` on `/`); with managed services also the one rule that lets an installation's seed and node range reach the Proxmox API (comment `proxcloud:pve-api:<installation id>`, written by the install and every apply, deleted by Remove). No privilege was added for it |
-| `Sys.Console` | HA resources and rules of protected servers (`/cluster/ha/*` checks it on `/`) |
+| `Sys.Console` | manage HA resources and rules of protected servers (checked on `/`) |
 | `Pool.Allocate`, `Pool.Audit` | create, read, fill and delete project pools |
 | `VM.Allocate`, `VM.Clone` | clone templates into a project pool, delete VMs, convert snapshots to images |
 | `VM.Audit` | read VM config, status, snapshots and firewall (also the services sync's read of every VM's rule list for a group that is gone: `config.firewallEnforced`; a VM the token cannot see is not read) |
