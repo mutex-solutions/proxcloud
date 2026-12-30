@@ -18,12 +18,15 @@ A realm that did not answer is asked again after 1, 2 and 4 seconds, then every 
 seconds for two minutes, then after 8 and 16 seconds and every 30 seconds from
 there on (each wait up to a fifth shorter, so that replicas do not ask together).
 A realm found starts the short waits again for the ones still missing, and is not
-asked again itself. The log has one `oidc issuer discovery failed` line each time
-the error of a realm changes, not one per try, and one `oidc realm discovered` line per realm.
-Each realm's discovery request has a 10-second limit, and the realms are tried one
-after another (`main`, `admin`, `admin-api`), so a silent identity provider can hold
-one pass for up to 30 seconds when all three are configured; a realm found in the
-same pass restarts the short waits for the next one.
+asked again itself. The log has one `oidc issuer discovery failed` line per realm
+each time its error text changes, not one per try, and one `oidc realm discovered`
+line per realm.
+Each realm's discovery request has its own 10-second limit. The missing realms
+(`main`, `admin`, `admin-api`) are tried together in one pass, bounded by the
+configured realms, so a silent identity provider holds a pass for at most 10 seconds.
+A pass waits for every result before it sleeps or publishes, no attempt for the same
+realm overlaps the next pass, and cancelling the API context ends every in-flight
+request. A realm found in the same pass restarts the short waits for the next one.
 See `internal/oidc/oidc.go` (`DiscoverUntilFound`) and `pkg/auth/auth.go` (`SetRealms`).
 
 Token validation enforces **issuer + signature + expiry**. The client-ID check is

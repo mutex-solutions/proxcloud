@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -47,6 +48,16 @@ func DiscoverUntilFound(ctx context.Context, cfg *config.Config, log *slog.Logge
 
 func discoverUntilFound(ctx context.Context, cfg *config.Config, log *slog.Logger, publish func([]Realm),
 	now func() time.Time, sleep func(context.Context, time.Duration) bool) {
+	discoverUntilFoundWithJitter(ctx, cfg, log, publish, now, sleep, replicaJitter)
+}
+
+// replicaJitter shortens a wait by up to a fifth, so that replicas started together do not ask together.
+func replicaJitter(d time.Duration) time.Duration { return d - rand.N(d/5) }
+
+// discoverUntilFoundWithJitter is discoverUntilFound with the replica-jitter step injected, so tests can hold the
+// exact backoff schedule.
+func discoverUntilFoundWithJitter(ctx context.Context, cfg *config.Config, log *slog.Logger, publish func([]Realm),
+	now func() time.Time, sleep func(context.Context, time.Duration) bool, jitter func(time.Duration) time.Duration) {
 	var specs []config.OAuth2Realm
 	var realms []Realm
 	for _, s := range []struct {
@@ -66,21 +77,40 @@ func discoverUntilFound(ctx context.Context, cfg *config.Config, log *slog.Logge
 	delay, since := retryFirst, now()
 	for {
 		missing := false
+		// The missing realms are tried in parallel within one pass, bounded by the configured realms (three). Each
+		// has its own 10-second request timeout derived from ctx and at most one attempt per pass; a pass waits for
+		// every result before it sleeps or publishes, so cancellation stops all of them and no later pass overlaps
+		// an earlier attempt of the same realm.
+		var wg sync.WaitGroup
+		results := make([]struct {
+			verifier *oidc.IDTokenVerifier
+			err      error
+		}, len(realms))
 		for i := range realms {
 			if realms[i].Verifier != nil {
 				continue
 			}
-			verifier, err := discover(ctx, specs[i])
-			if err != nil {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				results[i].verifier, results[i].err = discover(ctx, specs[i])
+			}(i)
+		}
+		wg.Wait()
+		for i := range realms {
+			if realms[i].Verifier != nil {
+				continue
+			}
+			if err := results[i].err; err != nil {
 				missing = true
-				// Once per cause, not once per try.
+				// One line per realm each time its error text changes, not one per try.
 				if msg := err.Error(); msg != lastErr[i] {
 					lastErr[i] = msg
 					log.Warn("oidc issuer discovery failed (non-fatal)", "realm", realms[i].Name, "issuer", realms[i].IssuerURI, "err", err)
 				}
 				continue
 			}
-			realms[i].Verifier = verifier
+			realms[i].Verifier = results[i].verifier
 			log.Info("oidc realm discovered", "realm", realms[i].Name, "issuer", realms[i].IssuerURI)
 			delay, since = retryFirst, now()
 		}
@@ -88,8 +118,7 @@ func discoverUntilFound(ctx context.Context, cfg *config.Config, log *slog.Logge
 		if !missing {
 			return
 		}
-		// Up to a fifth less, so that replicas started together do not ask together.
-		if !sleep(ctx, delay-rand.N(delay/5)) {
+		if !sleep(ctx, jitter(delay)) {
 			return
 		}
 		ceiling := retryMax
