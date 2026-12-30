@@ -269,8 +269,28 @@ func diskIdentity(cfg VMConfig) map[string]string {
 	return out
 }
 func (s *Service) holderProofFor(ctx context.Context, project, kind string, vm *ClusterResource) (holderProof, error) {
+	return s.holderProofForChecked(ctx, project, kind, vm, nil)
+}
+
+// holderProofForChecked permits a keep-only check against each source read, including
+// the final ownership read. Other callers retain their existing proof semantics.
+func (s *Service) holderProofForChecked(ctx context.Context, project, kind string, vm *ClusterResource, check func(VMConfig) error) (holderProof, error) {
 	p := holderProof{Kind: kind, Pool: s.PoolFor(project), Source: holderVMIdentity{Node: vm.Node, VMID: vm.VMID}}
 	if holderFrom(ctx) == nil {
+		if check != nil {
+			for range 2 {
+				cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
+				if err == nil {
+					err = sameVM(ctx, vm, cfg)
+				}
+				if err == nil {
+					err = check(cfg)
+				}
+				if err != nil {
+					return p, err
+				}
+			}
+		}
 		return p, nil
 	}
 	cfg, err := s.holderCurrentConfig(ctx, vm.Node, vm.VMID)
@@ -280,9 +300,22 @@ func (s *Service) holderProofFor(ctx context.Context, project, kind string, vm *
 	if err != nil {
 		return p, err
 	}
+	if check != nil {
+		if err = check(cfg); err != nil {
+			return p, err
+		}
+	}
 	p.Source.UUID = cfg.Str("smbios1")
 	p.Source.Disks = diskIdentity(cfg)
-	_, err = s.holderIdentity(ctx, p.Pool, p.Source)
+	latest, err := s.holderIdentity(ctx, p.Pool, p.Source)
+	if err == nil && check != nil {
+		if err = sameVM(ctx, vm, latest); err == nil {
+			err = check(latest)
+		}
+		if err == nil {
+			p.Source.Disks = diskIdentity(latest)
+		}
+	}
 	return p, err
 }
 

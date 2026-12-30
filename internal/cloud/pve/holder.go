@@ -308,7 +308,7 @@ func (s *Service) keepServerVolumes(ctx context.Context, projectID, externalID s
 	for _, d := range data {
 		slot := d.Slot
 		if !strings.HasPrefix(slot, "unused") {
-			if err := s.holderConfig(ctx, projectID, vm, nil, slot); err != nil {
+			if err := s.holderKeepDetach(ctx, projectID, vm, slot, d.VolID); err != nil {
 				return kept, err
 			}
 			if cfg, err = s.C.GetVMConfig(ctx, vm.Node, vm.VMID); err != nil {
@@ -342,11 +342,14 @@ func (s *Service) keepServerVolumes(ctx context.Context, projectID, externalID s
 			}
 		}
 		if s.HolderOperations != nil {
-			if err := s.holderMove(ctx, projectID, vm, holder, slot, free); err != nil {
+			if err := s.holderKeepMove(ctx, projectID, vm, holder, slot, free, d.VolID); err != nil {
 				return kept, err
 			}
 			kept = append(kept, KeptVolume{VolID: d.VolID, Holder: holder.VMID, Slot: free})
 			continue
+		}
+		if _, err := s.holderKeepProof(ctx, projectID, "move", vm, slot, d.VolID, true); err != nil {
+			return kept, err
 		}
 		up, err := s.C.MoveDisk(ctx, vm.Node, vm.VMID, MoveDiskOpts{Disk: slot, TargetVMID: holder.VMID, TargetDisk: free})
 		if err != nil {
