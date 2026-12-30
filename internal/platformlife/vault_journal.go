@@ -52,7 +52,10 @@ func (e VaultFenceEntry) valid() bool {
 		return false
 	}
 	switch e.Action {
-	case "revoke_session", "revoke_login", "remove_grant", "delete_namespace", "cutover":
+	case "create_login", "revoke_login":
+		// Login subjects are immutable portal IDs, not role names or SecretIDs.
+		return len(e.SubjectID) == 24 && e.CreatedTime == "" && e.PathSHA256 == ""
+	case "revoke_session", "remove_grant", "delete_namespace", "cutover":
 		return e.CreatedTime == "" && e.PathSHA256 == ""
 	case "forget_item":
 		t, err := time.Parse(time.RFC3339Nano, e.CreatedTime)

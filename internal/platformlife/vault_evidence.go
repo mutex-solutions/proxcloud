@@ -246,6 +246,16 @@ func (j *VaultJobs) WithVaultRegistrationEvidence(ctx context.Context, id, locat
 }
 
 func (j *VaultJobs) withVerifiedVaultSite(ctx context.Context, id, location, region string, publishing bool, use func(context.Context, *Installation, bool) error) error {
+	return j.withVaultSiteOperation(ctx, id, location, region, publishing,
+		func(operation, _ context.Context, in *Installation, _ *vaultJobRecord, _ vaultEvidenceRuntime, growth bool) error {
+			return use(operation, in, growth)
+		})
+}
+
+// The ordinary operation leaves the expected receipt untouched. A journaled
+// grant change can replace it only after its durable commit on locked.
+func (j *VaultJobs) withVaultSiteOperation(ctx context.Context, id, location, region string, publishing bool,
+	use func(operation, locked context.Context, in *Installation, expected *vaultJobRecord, runtime vaultEvidenceRuntime, growth bool) error) error {
 	return j.Store.withVaultJob(ctx, id, func(locked context.Context, in *Installation, r *vaultJobRecord) error {
 		if !r.ready(in, location, region, time.Now().UTC()) {
 			return ErrVaultAccessClosed
@@ -286,7 +296,7 @@ func (j *VaultJobs) withVerifiedVaultSite(ctx context.Context, id, location, reg
 		if publishing {
 			operation = locked
 		}
-		if err := use(operation, in, growth); err != nil {
+		if err := use(operation, locked, in, r, rt, growth); err != nil {
 			return err
 		}
 		// A session loss during the project operation suppresses the result.
