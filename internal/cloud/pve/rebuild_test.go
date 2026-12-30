@@ -106,8 +106,7 @@ func TestSnapshotGuards(t *testing.T) {
 	if err := s.DeleteServerSnapshot(ctx, "p1", "101", "__replicate_x"); !errors.As(err, &ce) {
 		t.Fatalf("a replication snapshot must be refused, got %v", err)
 	}
-	// A snapshot the server does not have is not found after one read, before PVE is asked to delete it: that
-	// task would fail, and it reads as a failing backend (no delete or rollback route in this fake).
+	// The snapshot list is read, but no delete or rollback task is submitted for a missing snapshot.
 	var nf *NotFoundError
 	if err := s.DeleteServerSnapshot(ctx, "p1", "101", "gone"); !errors.As(err, &nf) {
 		t.Fatalf("deleting a missing snapshot: want not found, got %v", err)
@@ -125,9 +124,8 @@ func TestSnapshotGuards(t *testing.T) {
 	}
 }
 
-// A delete that names no snapshot of the server is not found, and no DELETE reaches PVE: the task PVE starts for it
-// fails, which the API answered as a failing backend (502). The empty name and ".." are not validated on this action
-// and went into the request's path.
+// The provider reads the snapshot list once and does not send a DELETE for a missing name.
+// The HTTP handler separately rejects an empty name before calling the provider.
 func TestDeleteServerSnapshotMissingIsNotFound(t *testing.T) {
 	var writes []url.Values
 	var stopped []string
@@ -178,7 +176,7 @@ func TestDeleteServerSnapshotNeededByReplication(t *testing.T) {
 		{"the jobs cannot be read", running, "", busy},
 		// Made up: the refusals' words in another failure.
 		{"another failure", "zfs error: dataset is busy, guest migration, replication job or lock left it so", live, ""},
-		{"a locked config", "VM is locked (snapshot-delete)", live, ""},
+		{"another delete is running", "VM is locked (snapshot-delete)", live, "A snapshot delete is already running. Try again in a moment"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var writes []url.Values

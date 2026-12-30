@@ -974,12 +974,15 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   then makes a new row for it, without the name the tenant gave it. Not tried on a lab.
   Replication's `__*` snapshots are hidden and refused.
   A delete that names a snapshot the server does not have answers 404 after one read of the server's snapshots;
-  Proxmox is not asked to delete it (before v0.14.1 the task was started, failed, and the answer was 502). A failure
-  of that read fails the delete, also for a snapshot the server has. A rollback to such a name answers 404 too, and
+  Proxmox is not asked to delete it (before v0.14.1 the task was started, failed, and the answer was 502). If two
+  deletes overlap, the failed request also answers 404 when a new read confirms the snapshot is gone. If another
+  delete is still running, the request can answer 409. An unreadable list does not prove a snapshot is gone.
+  A rollback to a missing name answers 404 too, and
   so does a restore or a delete of a backup that is not this server's; both answered 409 before. A rollback or a
   delete without a `name` answers 400 `name is required` before Proxmox is asked (before v0.15.0, 404).
   `DELETE_SNAPSHOT` asks Proxmox up to three times when the delete task ends on `can't lock file ... got timeout`
-  (v0.8.2). On the production acceptance of v0.8.0 a delete sent 4 s after a rollback had answered failed that way:
+  (v0.8.2), provided the snapshot is still listed with its original creation time. On the production acceptance
+  of v0.8.0 a delete sent 4 s after a rollback had answered failed that way:
   Proxmox waits 10 s for the VM's config lock and something still held it. The rollback request already waits for the
   rollback task and for the start task, so what held the lock was not found in the code; it has to be read off a
   node (`qm` tasks and `/var/lock/qemu-server/lock-<vmid>.conf` right after a rollback). With Proxmox's own wait the

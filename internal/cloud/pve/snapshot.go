@@ -170,12 +170,13 @@ func (s *Service) DeleteServerSnapshot(ctx context.Context, projectID, externalI
 	if isPlatformSnapshot(name) {
 		return conflictf("Snapshot %s belongs to the platform", name)
 	}
-	// PVE starts the delete of a snapshot that is not there and fails the task, which reads as a failing backend.
-	rows, err := s.C.ListSnapshots(ctx, vm.Node, vm.VMID)
+	// A missing name needs no delete task. Keep the listed creation time to detect a replacement
+	// of the same name before retrying after a lock timeout.
+	target, err := s.snapshotForDelete(ctx, vm, name)
 	if err != nil {
 		return err
 	}
-	if !slices.ContainsFunc(rows, func(r Snapshot) bool { return r.Name == name }) {
+	if target == nil {
 		return notFoundf("Server %s has no snapshot named %s", vm.Name, name)
 	}
 	// PVE waits 10 s for the VM's config lock and then fails the task with "can't lock file ... got timeout", before
@@ -187,6 +188,9 @@ func (s *Service) DeleteServerSnapshot(ctx context.Context, projectID, externalI
 		if err == nil {
 			err = s.C.WaitTask(ctx, up)
 		}
+		if err == nil || ctx.Err() != nil || IsUnauthorized(err) || IsForbidden(err) {
+			return err
+		}
 		var tf *TaskFailedError
 		if errors.As(err, &tf) && snapshotWaitsForReplication(tf.ExitStatus) {
 			// A job that is being removed makes no next copy, and a migration or a rollback holds the same lock.
@@ -196,10 +200,51 @@ func (s *Service) DeleteServerSnapshot(ctx context.Context, projectID, externalI
 			}
 			return conflictf("The server is busy with another operation. Try again in a moment")
 		}
-		if err == nil || attempt == snapshotLockAttempts || !strings.Contains(err.Error(), "can't lock file") {
+		// Another delete can finish after the first list, either before the provider accepts this
+		// request or while its task runs. Only a readable list proves that the snapshot is gone.
+		current, readErr := s.snapshotForDelete(ctx, vm, name)
+		if readErr == nil && current == nil {
+			return notFoundf("Server %s has no snapshot named %s", vm.Name, name)
+		}
+		if readErr == nil && current.SnapTime != target.SnapTime {
+			return conflictf("Snapshot %s was replaced. Refresh the server's snapshots before trying again", name)
+		}
+		if snapshotDeleteInProgress(err) {
+			return conflictf("A snapshot delete is already running. Try again in a moment")
+		}
+		if readErr != nil || attempt == snapshotLockAttempts || target.SnapTime <= 0 || !strings.Contains(err.Error(), "can't lock file") {
 			return err
 		}
 	}
+}
+
+func snapshotDeleteInProgress(err error) bool {
+	const busy = "VM is locked (snapshot-delete)"
+	var task *TaskFailedError
+	var api *APIError
+	return (errors.As(err, &task) && task.ExitStatus == busy) ||
+		(errors.As(err, &api) && api.Message == busy)
+}
+
+// snapshotForDelete distinguishes an absent snapshot from an unreadable list.
+func (s *Service) snapshotForDelete(ctx context.Context, vm *ClusterResource, name string) (*Snapshot, error) {
+	rows, err := s.C.ListSnapshots(ctx, vm.Node, vm.VMID)
+	if err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		return nil, errors.New("snapshot inventory unknown")
+	}
+	var found *Snapshot
+	for i := range rows {
+		if rows[i].Name == "" || (rows[i].Name == name && found != nil) {
+			return nil, errors.New("snapshot inventory has an invalid name")
+		}
+		if rows[i].Name == name {
+			found = &rows[i]
+		}
+	}
+	return found, nil
 }
 
 // snapshotLockAttempts is how often a snapshot delete asks for a VM's config lock before it reports the VM busy.
