@@ -106,6 +106,8 @@ flowchart TB
   classDef planned fill:#f2f2f2,stroke:#8a8a8a,stroke-dasharray:5 5,color:#555555
 
   ph["project cloud handlers<br/>cloud_writes_pve, cloud_network_pve"]:::impl
+  runners["runner pools<br/>preview and guarded ledger"]:::impl
+  runnerApp["Runners GitHub App and VM worker<br/>not wired"]:::planned
   quota["quota gate<br/>cloud_quota_pve, gpuquota"]:::impl
   pip["public IP pool<br/>publicip_pve"]:::impl
   lifecycle["bootstrap and teardown"]:::impl
@@ -127,6 +129,10 @@ flowchart TB
   truenas["TrueNAS client"]:::impl
 
   ph --> quota
+  ph --> runners
+  runners -->|"maximum reservation"| quota
+  runners -->|"RUNNER_POOL only"| repo
+  runnerApp -.-> runners
   ph --> pip
   ph --> seed
   seed -->|"commit before upload"| seedjournal
@@ -172,6 +178,7 @@ flowchart TB
 | Network handlers | `internal/platform/project/cloud_network_pve.go` (`pveCreateNetwork`, `pveDeleteNetwork`, `pvePickCIDR`, `pvePublicNetworkAction`, `pveTeardownNetworks`) | Network create/delete under the SDN apply lock, CIDR pick, public NIC attach/detach. | Implemented |
 | Quota | `internal/platform/project/cloud_quota_pve.go` (`checkPVEQuota`), `cloud_writes_pve.go` (`pveResizeDemand`, `enforcePVEGPUQuota`), `gpuquota.go`, `cloud_kamaji_gpu.go` (`gpusUsed`), `quota_usage.go` | Platform-side quota for servers, vCPUs, RAM, disk, networks, public IPs and GPUs; fails closed when usage cannot be read. GPUs count over all of a project's locations, node groups at their maximum, under a lock per project. | Implemented |
 | Public IP pool | `internal/platform/project/publicip_pve.go` (`PublicIPRepo`, `pickPublicIP`) | Per public network IPv4 pool in the `pvePublicIp` table; the primary key is the race guard. | Implemented |
+| Runner pools | `internal/cloud/runners`, `internal/platform/project/runner_pools.go`, `internal/platform/admin/runner_fleet.go` | [Quota preview and guarded VM ledger](../../github-runners.md); pool-level quota, per-VM holds, listener checkpoints and operator fleet read. | Implemented; preview only by default. App, live worker and rating not wired. |
 | Bootstrap | `internal/platform/project/bootstrap.go` (`BootstrapProxmoxOnto`) | Project pool, default security group; the provider default quota applies live to a project without its own. | Implemented |
 | Metal A ledger | `internal/platform/metal/`, `internal/platform/adminapi/metal.go`, `internal/platform/project/metal_deletion.go` | Operator-only, default-off ledger on primary PostgreSQL. A reservation and a project deletion status change lock the same project row. Machine and open-project uniqueness enforce exclusive holds. Operator receipts fence phase and identity; return releases the project hold only at permanent retirement. No connection to hardware or network providers. | Implemented (offline records only) |
 | Teardown | `internal/platform/project/teardown.go` (`TeardownProject`), `deletion.go` | Destroys pool VMs and the pool, vnets, EVPN zone, security groups, releases public IPs, archives cache rows, removes the project's invitations with their queued mail (`projectinvite.Repo.DeleteForProject`) and, once clean, its per-project rows (`dropProjectRows`). The job removes a `DELETED` project's document on a later sweep when its delete failed, never over resources still on record. A provider whose data a platform run deleted for good (`ExternalService.DataGoneSince`) is not asked (`teardownGone`). | Implemented |

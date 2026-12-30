@@ -796,6 +796,7 @@ from the `pvePublicIp` table, not the cache.
 |---|---|
 | Server create | `servers 1`, flavor vCPUs and RAM, root disk (the user's root size when given) |
 | Server resize | `pveResizeDemand` (shrinks count as 0) |
+| Runner pool preview / create / edit | `runnerDemand` reserves `max × flavor` once, including while paused. Preview checks only. A positive edit delta goes through the same project/provider quota lock. |
 | Volume create / extend | size, or the growth |
 | Network create | `networks 1` |
 | Public IP attach (new address) | `floatingIps 1` |
@@ -821,6 +822,27 @@ flowchart TB
   cmp -->|"yes"| deny
   cmp -->|"no"| ok
 ```
+
+### GitHub runner admission (implemented, external adapters not wired)
+
+```mermaid
+flowchart LR
+  classDef impl fill:#e6f4ea,stroke:#1e7e34,color:#0b3d1a
+  classDef planned fill:#f2f2f2,stroke:#8a8a8a,stroke-dasharray:5 5,color:#555555
+  api["Project manager"]:::impl --> preview["preview: flavor and quota only"]:::impl
+  api --> gate["RunnerGate: fail closed when absent"]:::impl
+  app["Dedicated organization proof and private group"]:::planned -.-> gate
+  gate --> pool["runnerWrite: pool, quota row and audit in one commit"]:::impl
+  pool --> hold["ReserveRunner: placement lease, quota lock, site and pool caps"]:::impl
+  hold --> slot["runner_vm: STARTING through REMOVING hold capacity"]:::impl
+  slot -.-> worker["One-job VM worker"]:::planned
+  worker -.-> gone["ConfirmDeleted: matching VMID and UUID release slot"]:::impl
+```
+
+`Store.PollOnce` takes a separate listener lease per pool. `Pool.Apply` stores the
+message ID and job events in one transaction before session deletion. A pending
+acknowledgement is retried before polling. `Job.Minutes` computes evidence only;
+it does not send a charge to the billing engine.
 
 ## C4.4 Billing rating path
 
