@@ -103,6 +103,66 @@ func TestVaultAppSessionCurrentGrant(t *testing.T) {
 	}
 }
 
+func TestVaultAppCreateProjection(t *testing.T) {
+	for _, mode := range []string{"eligible", "growth", "full", "no paths", "pending", "invalid inventory", "other binding", "not ready", "no proof", "missing admin", "missing read", "missing api", "project token", "lost membership", "wrong project"} {
+		t.Run(mode, func(t *testing.T) {
+			v, g, owner, f := runtimeFixture()
+			if _, err := resolveVaultBinding(t.Context(), g, g, g.target, owner, true); err != nil {
+				t.Fatal(err)
+			}
+			row, quota, err := v.appScope(t.Context(), g.target, owner.Organization, &g.in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			original := f
+			count := 19
+			switch mode {
+			case "full":
+				count = 20
+			case "no paths":
+				clear(quota.Secrets)
+			case "pending":
+				quota.Secrets["orders/db"] = vaultSlot{ID: pgdoc.NewID(), Pending: true}
+			case "invalid inventory":
+				quota.Secrets["orders/db"] = vaultSlot{}
+			case "other binding":
+				quota.Binding.ID = "other"
+			case "not ready":
+				row.Phase = vaultConfiguring
+			case "missing admin":
+				f.Patterns = []string{rbac.VaultRead, rbac.ProjectCloudResourceAPIAcc}
+			case "missing read":
+				f.Patterns = []string{rbac.VaultAdmin, rbac.ProjectCloudResourceAPIAcc}
+			case "missing api":
+				f.Patterns = []string{rbac.VaultRead, rbac.VaultAdmin}
+			case "project token":
+				f.Token = &httpx.ProjectToken{ProjectID: f.Project.ID, Level: "full"}
+			case "lost membership":
+				f.MembershipID = ""
+			case "wrong project":
+				f.Project = &rbac.ProjectFacts{ID: "other", Member: true}
+			}
+			checked := false
+			can := appCreationEligible(f, row, quota, count, mode != "growth", func() bool { checked = true; return mode != "no proof" })
+			if can != (mode == "eligible") || checked != (mode == "eligible" || mode == "no proof") {
+				t.Fatal("unexpected workload admission")
+			}
+			view := vaultAppListView{Logins: []vaultLoginView{}, CanCreateApp: can}
+			if view.current(original).CanCreateApp != can {
+				t.Fatal("final rights upgraded eligibility")
+			}
+			original.Patterns = []string{rbac.VaultAdmin}
+			if view.current(original).CanCreateApp {
+				t.Fatal("final rights retained reduced grant")
+			}
+			wire, _ := json.Marshal(view)
+			if !strings.Contains(string(wire), `"canCreateApp":`) {
+				t.Fatal("missing explicit decision")
+			}
+		})
+	}
+}
+
 type fakeGrantGate struct {
 	*runtimeGateFixture
 	entry platformlife.VaultFenceEntry

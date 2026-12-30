@@ -69,7 +69,10 @@ Vault read and cloud API rights. A verified grant journal must advance before
 the portal authorizes issuance or blocks a login. The generated policy permits
 one existing KV leaf, not a prefix. Each grant binds the opaque inventory ID,
 organization, transfer stamp, last suspension and namespace generation. The
-portal limits each binding to 20 outstanding logins. It stores the credential
+portal limits each binding to 20 outstanding logins. Only the login list reports
+`canCreateApp`, after checking current rights, journal support, native ingress,
+namespace, storage growth, a committed KV leaf and spare login capacity. A false
+result does not prevent cleanup. The portal stores the credential
 accessor, never the SecretID. Success audit and activation share a transaction;
 the SecretID is returned once. A failed or lost result requires inspection and
 revocation, not replay. Replacement means a separate new login in this slice.

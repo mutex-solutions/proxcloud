@@ -307,7 +307,7 @@ func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultReq
 	if err != nil || current == nil || current.OrganizationID != p.OrganizationID || !current.IsEnabled() || current.DisabledByOperator {
 		return nil, vault.ErrUnavailable
 	}
-	if q.action == vaultAppCreate && q.appEpoch != appEpoch(current) {
+	if (q.action == vaultAppCreate || q.action == vaultAppList) && q.appEpoch != appEpoch(current) {
 		return nil, vault.ErrUnavailable
 	}
 	now, err := h.policy.facts(ctx, u.Sub, current)
@@ -324,6 +324,9 @@ func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultReq
 	}
 	if q.action == vaultOverview {
 		return func() any { return answer().(vaultSummary).current(now) }, nil
+	}
+	if q.action == vaultAppList {
+		return func() any { return answer().(vaultAppListView).current(now) }, nil
 	}
 	return answer, nil
 }

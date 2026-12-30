@@ -81,6 +81,31 @@ type vaultLoginView struct {
 	Expires time.Time `json:"expiresAt,omitzero"`
 }
 
+type vaultAppListView struct {
+	Logins       []vaultLoginView `json:"logins"`
+	CanCreateApp bool             `json:"canCreateApp"`
+}
+
+// This projection can only narrow the result of verified site admission.
+// Listing and revocation stay available without the optional native ingress.
+func (view vaultAppListView) current(f rbac.Facts) vaultAppListView {
+	view.CanCreateApp = view.CanCreateApp && f.OrgMember && f.MembershipID != "" && vaultRights(f, vaultAppCreate) == nil
+	return view
+}
+
+func appCreationEligible(f rbac.Facts, scope vaultBindingRecord, quota *vaultQuota, count int, growth bool, prove func() bool) bool {
+	if !growth || count < 0 || count >= 20 || f.Project == nil || f.Project.ID != scope.Namespace.ProjectID || !f.OrgMember || f.MembershipID == "" ||
+		vaultRights(f, vaultAppCreate) != nil || scope.Phase != vaultReady || !scope.Namespace.Valid() || quota == nil || !quota.valid(scope.Namespace) {
+		return false
+	}
+	for _, slot := range quota.Secrets {
+		if !slot.Pending {
+			return prove != nil && prove()
+		}
+	}
+	return false
+}
+
 func (l vaultLogin) view(now time.Time) vaultLoginView {
 	state := l.State
 	if state == loginAuthorized {
@@ -183,8 +208,8 @@ func (v *vaultProvider) manageApps(ctx context.Context, t vaultTarget, q vaultRe
 	org := a.event.OrganizationID
 	var answer vaultAnswer
 	if q.action == vaultAppList {
-		err := v.access.WithVaultAccess(ctx, t.installation, t.service, t.location, t.region, func(ctx context.Context, in *platformlife.Installation, _ bool) error {
-			scope, _, err := v.appScope(ctx, t, org, in)
+		err := v.access.WithVaultAccess(ctx, t.installation, t.service, t.location, t.region, func(ctx context.Context, in *platformlife.Installation, growth bool) error {
+			scope, quota, err := v.appScope(ctx, t, org, in)
 			if err != nil {
 				return err
 			}
@@ -199,7 +224,11 @@ func (v *vaultProvider) manageApps(ctx context.Context, t vaultTarget, q vaultRe
 				}
 				views = append(views, l.view(time.Now()))
 			}
-			answer = func() any { return map[string]any{"logins": views} }
+			eligible := appCreationEligible(f, scope, quota, len(rows), growth, func() bool {
+				_, journal := v.access.(vaultGrantJournal)
+				return journal && v.nativeReady(ctx, in) && v.withAppNamespace(ctx, in, scope, func(vault.Namespace, string) error { return nil }) == nil
+			})
+			answer = func() any { return vaultAppListView{Logins: views, CanCreateApp: eligible} }
 			return nil
 		})
 		if err != nil {
