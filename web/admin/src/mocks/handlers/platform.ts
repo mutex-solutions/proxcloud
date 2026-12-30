@@ -150,7 +150,7 @@ const INSTALLATION: Shape = {
   name: true, preset: true, serviceId: true, provisionedBy: true, layout: true, rev: true,
   registryPrice: { name: true, timeUnit: true, resourceType: true, pricePlanId: true, applyMethod: true, prices: true, filters: true, modifiers: true },
   spec: {
-    registry: { enabled: true, host: true, address: true, sizeGiB: true, defaultQuotaGiB: true, portalURL: true, portalCA: true, tls: { mode: true, acmeEmail: true, issuerRef: { kind: true, name: true } } },
+    registry: { enabled: true, host: true, address: true, sizeGiB: true, defaultQuotaGiB: true, portalURL: true, portalCA: true, mirrors: { enabled: true, docker: true, github: true, quay: true, kubernetes: true, anyPublic: true, anonymous: true, max: true }, tls: { mode: true, acmeEmail: true, issuerRef: { kind: true, name: true } } },
     objectStore: OBJECT_STORE,
     sandbox: { placement: true, nodes: true, count: true, autoscale: AUTOSCALE, cores: true, memoryMiB: true, diskGiB: true, nodeRange: true, dns: true, proxyAddress: true, domain: true,
       tls: { mode: true }, system: { nodes: true, count: true, autoscale: AUTOSCALE, cores: true, memoryMiB: true, diskGiB: true },

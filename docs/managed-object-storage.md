@@ -22,8 +22,10 @@ below; `adminSources`, `caCert` and `host` exist for the API (`docs/api.md`).
 | Field | Meaning |
 |---|---|
 | `enabled` | Switches the pair on. Both RustFS stores and the services gateway render only while it is true. |
-| `tenantSizeGiB` | Size of the tenant store's data claim, 1 to 65536 GiB. Holds the customers' buckets and objects; not a place for backups. |
-| `internalCapacityGiB` | Size of the internal store's data claim, 1 to 65536 GiB, explicit (no default). Holds the platform's own buckets. |
+| `mode` | Omit or use `standalone` for the existing single-pod layout. `distributed` is an API opt-in for a new pair on four independent Proxmox hosts. |
+| `storageNodes` | Distributed only: exactly four distinct Proxmox host names. If the site has more than four hosts, select four. |
+| `tenantSizeGiB` | Size of each tenant-store data claim, 1 to 65536 GiB; one claim in standalone, four in distributed. Holds the customers' buckets and objects, not backups. |
+| `internalCapacityGiB` | Size of each internal-store data claim, 1 to 65536 GiB, explicit (no default); one claim in standalone, four in distributed. Holds the platform's own buckets. |
 | `storageProfile` | `std` only. The claims are on the platform cluster's `std` StorageClass, checked against the boot storage (ext4, WaitForFirstConsumer, Delete, expansion). |
 | `gatewayIP` | The IPv4 address of the gateway, from the platform's MetalLB pool, held by nothing else: it cannot be changed once a run built the stores. A save refuses ArgoCD's and sandbox-proxy's address. The Check row `object-store-address` fails while another LoadBalancer Service of the platform cluster has it, and a run stops before it creates the stores. The tenant frontend (443) and the admin frontend (9443, 9444) share it. |
 | `tlsSecretRef` | Optional name of the gateway's TLS Secret; empty uses the fixed `s3-gateway-tls`. Never a store's `-root` Secret. |
@@ -50,9 +52,57 @@ the root credentials away, so a run that was refused at the claims also keeps th
 
 **A built block keeps its settings**: a save may change only `tls` and `pagesWithoutCookies`, and every other diff answers `409
 object_store_preserved` with what holds it. So does a save that leaves the block out: send the block as you read it.
-Sizes cannot be changed or shrunk on a built pair. Switching the block off is a
+Sizes cannot be changed or shrunk on a built pair. For standalone, switching the block off is a
 separate, approved step, and so is a Remove of the installation: the API takes `deleteData: "delete the data"` after the operator's own backup
 ([managed-services.md](managed-services.md#optional-stateful-components-feature-selection-and-the-delete-data-approval)).
+
+## Distributed RustFS on four hosts
+
+Set `spec.objectStore.mode: distributed` and select `storageNodes` in the installation API before the first apply
+that builds the pair. Use the normal gateway configuration. For example (replace host names, IP and domain):
+
+```json
+{
+  "enabled": true,
+  "mode": "distributed",
+  "storageNodes": ["pve1", "pve2", "pve3", "pve4"],
+  "tenantSizeGiB": 100,
+  "internalCapacityGiB": 50,
+  "storageProfile": "std",
+  "gatewayIP": "192.0.2.40",
+  "host": "s3.example.org",
+  "pathStyle": true
+}
+```
+
+- Select four **physical** hosts on the same platform bridge, with independent local disks. Four Kubernetes VMs
+  on one Proxmox host, shared storage and nested hosts backed by the same physical disk do not meet this requirement.
+  The run verifies the four host names and the `std` class against a non-shared `lvmthin`, `lvm` or `zfspool` boot
+  store on each; the operator must confirm independent power, disks and failure domains. On Ceph, use RGW instead.
+- Each host gets one fixed, tainted `storage` worker (2 vCPUs, 8 GiB RAM, 20 GiB boot disk). Allow one more IP
+  per worker for rollouts, plus space for both data drives and 15% headroom on the host's boot store. The two
+  stores each run a four-member StatefulSet with one `std` claim per pod and required anti-affinity on the
+  physical-host zone; a stable headless Service is for peers, while the gateway and platform backups keep using
+  their existing private Service addresses. The tenant and internal stores have separate data and credentials.
+- The sizes are **per drive**, not usable S3 capacity. The four drives form one erasure set per store with two
+  parity shards for STANDARD. Neither parity nor a one-pod disruption budget is a backup or a guarantee of
+  site availability. Keep a verified copy outside the site. No automated off-site copy is installed.
+- There is **no in-place conversion**, rescale, PVC resize, storage-host change or automated decommission. An
+  existing standalone pair (including a partially built one) cannot switch modes, even with `deleteData`. Plan a
+  separate destination and an explicit S3-level migration: inventory objects and versions, copy, compare counts
+  and checksums, verify required bucket policies and retention, quiesce writers, and only then switch clients.
+  Retain the old store and its backups until rollback is no longer needed. Never point the new StatefulSet at
+  old claims or edit them to force adoption. Once a distributed run records its operation, automated switch-off
+  and Remove are refused, even with approval; arrange a separate backup and decommission plan.
+- Updating the portal alone does not change the running topology. Keep a portal build that understands
+  distributed mode; do not apply with an older portal. The deployed chart and image pins are unchanged.
+  Before a future pin change, check upstream format compatibility, take and verify an independent backup,
+  confirm all eight pods and drives are healthy, and watch the first pod rejoin before proceeding. Do not
+  roll back an on-disk format change unless the upstream release documents it. Host-loss, recovery with a
+  replacement disk, checksum continuity and live upgrade behavior still need a four-host drill.
+
+This opt-in is for the portal-managed Kubernetes path. The Ansible installer still uses its existing
+single-VM, TrueNAS app or external store paths; it will not migrate any of those installations.
 
 ## The gateway certificate
 
@@ -386,7 +436,7 @@ turns them on, which can restart it
 ([managed-dbaas.md](managed-dbaas.md#backups-and-restore)). An installer-registered provider (an operator store)
 is unchanged and keeps its own `cnpg-backups` bucket and `backups` prefix, with a key for each project from v0.19.1.
 
-## Capacity on the system group
+## Standalone capacity on the system group
 
 Both RustFS stores are single-pod standalone instances on the platform's `system` node group: one Deployment each
 on one proxmox-csi data claim, request 250m CPU and 512 MiB memory, memory limit 2 GiB, no toleration (the group
@@ -402,9 +452,9 @@ database and cluster controllers, MetalLB and the sandbox proxy when shared sand
   should grow its `system` machine first. A machine size change is its own apply **before** an upgrade: edited
   together with an upgrade it fails `unexpected_rollout` ([managed-services.md](managed-services.md#upgrade-between-boms)).
 
-## No copy outside the host
+## No independent copy
 
-**There is no replica of either store off this platform's storage.** Both stores are kept on the platform's own
+**There is no replica of either store off this platform's storage.** In standalone mode both stores are kept on the platform's own
 Proxmox storage through proxmox-csi: if that storage is lost, so are they. The Check row `object-store-copy` is
 always a warning that says so. Keep a copy elsewhere (a backup to another S3 endpoint or a mirror job) if the
 data matters; off-host copy is a later decision. Database backups land on the internal store, which is on the same
@@ -412,7 +462,7 @@ host storage.
 
 ## Limits
 
-- **Single node, no replication.** Each store is one RustFS process on one claim; there is no distributed erasure
+- **Standalone: single node, no replication.** Each store is one RustFS process on one claim; there is no distributed erasure
   set, no second replica, and no failover inside the store. A RustFS pod restart keeps the objects (the claim
   survives); a node or storage loss loses them.
 - **Path-style only**, one hostname `s3.<site>`; no virtual-host buckets, no website hosting.
@@ -457,7 +507,7 @@ none.
   buttons off and says why. No store was built, so no data is at stake and the setting can be taken back: switch the stores off in step 1 of the
   page and save, or save through the API without `spec.objectStore`. Then upgrade the platform, enable the stores again
   and apply. In `v0.16.0` this could not be undone.
-- **Upgrades with the store on**: the BOM moves the RustFS chart/image and the gateway chart like any other
+- **Upgrades with standalone storage on**: the BOM moves the RustFS chart/image and the gateway chart like any other
   pinned chart; the store rolls in place, one deployment per store, its data claim kept (`helm.sh/resource-policy:
   keep`). From gateway chart 0.3.3 to 0.4.0 no gateway pod is replaced: the two render the same. The BOMs from `0.19.0-rc.1` to `0.19.0` pin
   0.5.1, which also retries AWS SDK reads. Even from 0.4.2, with the same image, the configuration change replaces

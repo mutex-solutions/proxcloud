@@ -23,6 +23,7 @@ import { Snippet } from "@/pages/platform/SandboxApiKeys"
 import { ImageReport } from "./ImageReport"
 import { LifeCycle } from "./LifeCycle"
 import { LoadError, RegistryTokens } from "./RegistryTokens"
+import { Mirrors } from "./Mirrors"
 import { loginCommand, useRegistry, useRepositories, useTags, type RegistryTarget } from "./useRegistry"
 
 function Loading({ subject }: { subject: string }) {
@@ -368,6 +369,7 @@ export default function RegistryPage() {
       <Tabs key={`${pid}:${registry.target.cloud?.serviceId}`} defaultValue="images">
         <TabsList className="max-w-full flex-wrap">
           <TabsTrigger value="images">Images</TabsTrigger>
+          {info?.mirrors && <TabsTrigger value="mirrors">Mirrors</TabsTrigger>}
           <TabsTrigger value="lifecycle">Life cycle</TabsTrigger>
           <TabsTrigger value="tokens">Access tokens</TabsTrigger>
         </TabsList>
@@ -395,6 +397,9 @@ export default function RegistryPage() {
             that stays. The registry has no copy outside its host: do not keep the only copy of an image here.
           </p>
         </TabsContent>
+        {info?.mirrors && <TabsContent value="mirrors" className="min-w-0">
+          <Mirrors pid={pid} target={registry.target} prefix={`${info.host}/${info.prefix}`} />
+        </TabsContent>}
         <TabsContent value="lifecycle" className="min-w-0">
           <LifeCycle pid={pid} target={registry.target} />
         </TabsContent>

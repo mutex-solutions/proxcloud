@@ -173,7 +173,11 @@ func storeChartValues(b *BOM, in RenderInput, c Component) (map[string]any, erro
 		return nil, err
 	}
 	repository, ref := imageRepository(tag)
-	placement := placementValues(GroupSystem)
+	group := GroupSystem
+	if in.ObjectStore.distributed() {
+		group = groupStorage
+	}
+	placement := placementValues(group)
 	nodeSelector := placement["nodeSelector"]
 	tolerations := placement["tolerations"]
 	annotations := map[string]any{"proxcloud.io/root-credential-sum": in.StoreRootSums[c.Name]}
@@ -186,10 +190,14 @@ func storeChartValues(b *BOM, in RenderInput, c Component) (map[string]any, erro
 		map[string]any{"name": "RUSTFS_SFTP_ENABLE", "value": "false"},
 		map[string]any{"name": "RUSTFS_WEBDAV_ENABLE", "value": "false"},
 	}
-	if c.TmpDir != "" { // an apply of an older BOM renders as it did
-		env = append(env, map[string]any{"name": "TMPDIR", "value": c.TmpDir})
+	tmpDir := c.TmpDir
+	if in.ObjectStore.distributed() {
+		tmpDir = storeTmpDir
 	}
-	return map[string]any{
+	if tmpDir != "" { // an apply of an older BOM renders as it did
+		env = append(env, map[string]any{"name": "TMPDIR", "value": tmpDir})
+	}
+	v := map[string]any{
 		"fullnameOverride": c.Name,
 		"replicaCount":     1,
 		// The rustfs chart 1.0.7 reads the claim at mode.standalone.existingClaim.dataClaim (templates/pvc.yaml,
@@ -213,7 +221,13 @@ func storeChartValues(b *BOM, in RenderInput, c Component) (map[string]any, erro
 			"obs_log_directory": "", "console_enable": "false", "log_level": storeLogLevel, "obs_environment": "production",
 		}},
 		"extraEnv": env,
-	}, nil
+	}
+	if in.ObjectStore.distributed() {
+		if err := storeDistributedValues(in, c, v); err != nil {
+			return nil, err
+		}
+	}
+	return v, nil
 }
 
 // gatewayChartValues are the gateway chart's overrides when the run enables it: the enabled flag and the inputs
@@ -465,6 +479,10 @@ func (p Preflight) objectStoreChecks(ctx context.Context, b *BOM, in *Installati
 	out := []Check{
 		{ID: "object-store-copy", Status: CheckWarn, Message: "Both stores are kept on this platform's own storage. There is no copy outside the host: if that storage is lost, so are they. Keep a copy elsewhere if you need one."},
 	}
+	distributed := in.Spec.ObjectStore.distributed()
+	if distributed {
+		out[0].Message = "Each distributed store uses four local drives. This is not an independent backup: keep a verified copy outside this site."
+	}
 	route, err := b.storeGateway()
 	if err != nil {
 		return append(out, Check{ID: "object-store", Status: CheckFail, Message: "The BOM declares no object store route: " + err.Error()})
@@ -484,6 +502,9 @@ func (p Preflight) objectStoreChecks(ctx context.Context, b *BOM, in *Installati
 	}
 	// Ready: a Ready pod in each store namespace.
 	ready := Check{ID: "object-store-ready", Status: CheckOK, Message: "Both RustFS stores have a Ready pod."}
+	if distributed {
+		ready.Message = "Both distributed RustFS stores have all four Ready pods."
+	}
 	pods, perr := p.Workload.ListPodsAllNamespaces(ctx, "")
 	switch {
 	case perr != nil:
@@ -491,12 +512,15 @@ func (p Preflight) objectStoreChecks(ctx context.Context, b *BOM, in *Installati
 	default:
 		var missing []string
 		for _, tc := range []struct{ name, ns string }{{objectStoreTenant, route.Tenant}, {objectStoreInternal, route.Internal}} {
-			if !rustfsReady(tc.ns, pods) {
+			if distributed && !distributedStoreReady(tc.ns, tc.name, pods) || !distributed && !rustfsReady(tc.ns, pods) {
 				missing = append(missing, tc.name+" ("+tc.ns+")")
 			}
 		}
 		if len(missing) > 0 {
 			ready.Status, ready.Message = CheckWarn, "No Ready pod yet for "+strings.Join(missing, ", ")+"."
+			if distributed {
+				ready.Message = "Not all four RustFS pods are Ready for " + strings.Join(missing, ", ") + "."
+			}
 		}
 	}
 	out = append(out, ready)
@@ -522,10 +546,15 @@ func (p Preflight) objectStoreChecks(ctx context.Context, b *BOM, in *Installati
 	// recorded inventory the planned-fit rule no longer applies (growth is a separate calculation): the row is omitted.
 	if p.CAPI != nil && in.Status.storeInventory().empty() {
 		space := Check{ID: "object-store-space", Status: CheckOK, Message: "Every system node has room for both stores and their headroom."}
+		group := GroupSystem
+		if distributed {
+			group = groupStorage
+			space.Message = "Each of the four storage hosts has a supported node-local store with room for both drives and headroom."
+		}
 		defs, derr := p.CAPI.ListStorage(ctx)
 		byNode, nerr := map[string][]pve.NodeStorage{}, error(nil)
 		for _, u := range rollUnits(in.Spec.platformCluster()) {
-			if u.Group == GroupSystem && u.Machines > 0 {
+			if u.Group == group && u.Machines > 0 {
 				rows, err := p.CAPI.NodeStorages(ctx, u.Node)
 				if err != nil {
 					nerr = err
@@ -539,6 +568,9 @@ func (p Preflight) objectStoreChecks(ctx context.Context, b *BOM, in *Installati
 			space.Status, space.Message = CheckWarn, "Could not read the site's storages: "+derr.Error()
 		case nerr != nil:
 			space.Status, space.Message = CheckWarn, "Could not read a system node's storage: "+nerr.Error()
+			if distributed {
+				space.Status, space.Message = CheckFail, "Could not read a storage host's local disks: "+nerr.Error()
+			}
 		default:
 			if msg := freeSpaceProblem(in, defs, byNode); msg != "" {
 				space.Status, space.Message = CheckFail, msg
@@ -631,6 +663,11 @@ func (p Preflight) storeClaimsCheck(ctx context.Context, in *Installation, route
 			c.Status = CheckWarn
 		}
 		c.Message = "The platform cluster's volumes could not be read, so whether the stores can be created safely is not established: " + err.Error() + ". Check again once the platform cluster answers."
+	} else if in.Status.StoreDistributedOperation != "" {
+		c.Message = "The distributed claims match this installation's recorded operation."
+		if !storeClass(inv, in.Spec.Storage.Boot) || !distributedClaimNamesMatch(inv, route, in) {
+			c.Status, c.Message = CheckFail, "The distributed claim inventory does not match this installation's recorded operation. No existing claim will be adopted."
+		}
 	} else if _, why := storeClaimsRefused(inv, route, in.Spec.Storage.Boot); why != "" {
 		c.Status, c.Message = CheckFail, why
 	}
@@ -654,6 +691,9 @@ func (x *acq) storeClaimsStep(ctx context.Context, wl *kamajik8s.Client) error {
 		return permanent(CodeComponentUnhealthy, "spec.objectStore needs both capacities on std for the stores.")
 	}
 	if x.in.Status.StoreClaims != nil && storeJournalComplete(x.in.Status.StoreClaims) {
+		if s.distributed() {
+			return permanent(CodeObjectStorePreserved, "%s An existing standalone claim journal cannot become distributed.", ErrObjectStorePreserved)
+		}
 		return nil
 	}
 	if x.in.Status.StoreClaims != nil {
@@ -681,6 +721,9 @@ func (x *acq) storeClaimsStep(ctx context.Context, wl *kamajik8s.Client) error {
 			return waiting(CodeComponentUnhealthy, "The workload's std StorageClass does not exist yet: object storage waits for proxmox-csi.")
 		}
 		return classify(CodeWorkloadUnreachable, err)
+	}
+	if s.distributed() {
+		return x.distributedStoreClaims(ctx, wl, inv, route)
 	}
 	if code, why := storeClaimsRefused(inv, route, x.in.Spec.Storage.Boot); why != "" {
 		return permanent(code, "%s", why)
@@ -826,6 +869,9 @@ func (x *acq) storeFence(ctx context.Context, wl *kamajik8s.Client) error {
 		StoreFencePolicy(route.Tenant, objectStoreTenant, route.Namespace, sources),
 		StoreFencePolicy(route.Internal, objectStoreInternal, route.Namespace, sources),
 	} {
+		if x.in.Spec.ObjectStore.distributed() {
+			allowDistributedStorePeers(np)
+		}
 		if err := wl.ApplyCR(ctx, "cilium.io", "v2", "ciliumnetworkpolicies", np); err != nil {
 			if kamajik8s.NotFound(err) { // Cilium's CRD has not landed yet
 				return waiting(CodeComponentUnhealthy, "The CiliumNetworkPolicy CRD does not exist yet: the store ingress fence waits for Cilium.")

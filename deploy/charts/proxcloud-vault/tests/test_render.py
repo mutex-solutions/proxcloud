@@ -1,0 +1,160 @@
+"""Offline contracts: Helm and PyYAML. Optional HAProxy config parse, no listeners."""
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import unittest
+
+import yaml
+
+
+CHART = Path(__file__).resolve().parents[1]
+EXAMPLE = yaml.safe_load((CHART / "examples/values-enabled.yaml").read_text())
+HAPROXY = os.getenv("HAPROXY") or shutil.which("haproxy")
+
+
+def helm(values, namespace="vault", lint=False):
+    args = ["lint", "--strict"] if lint else ["template", "vault"]
+    return subprocess.run(["helm", *args, str(CHART), "-n", namespace, "-f", "-"],
+                          input=yaml.safe_dump(values), capture_output=True, text=True)
+
+
+def render(**changes):
+    result = helm(EXAMPLE | changes)
+    if result.returncode:
+        raise AssertionError(result.stderr)
+    return {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(result.stdout)}
+
+
+class VaultChart(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.docs = render()
+        cls.name = "bao-" + EXAMPLE["installationID"]
+        cls.edge = cls.name + "-edge"
+        cls.sts = cls.docs["StatefulSet", cls.name]["spec"]
+        cls.deploy = cls.docs["Deployment", cls.edge]["spec"]
+        cls.server = cls.sts["template"]["spec"]
+        cls.proxy = cls.deploy["template"]["spec"]
+        cls.cfg = cls.docs["ConfigMap", cls.edge]["data"]["haproxy.cfg"]
+
+    def test_disabled_and_invalid(self):
+        for v in ({}, EXAMPLE | {"enabled": False}):
+            result = helm(v, "default")
+            self.assertEqual((result.returncode, result.stdout.strip()), (0, ""), result.stderr)
+        for v in ({}, EXAMPLE):
+            result = helm(v, lint=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(helm(EXAMPLE, "default").returncode, 0)
+        self.assertNotEqual(helm({"enabled": True}).returncode, 0)
+        for changes in ({"replicas": 3}, {"sealKey": "not-accepted"}, {"image": "unpinned"},
+                        {"storageClass": ""}, {"sizeGiB": 1}, {"address": "999.9.9.9"},
+                        {"privateHost": "host.invalid\nbind :443"}, {"portalSources": []},
+                        {"portalSources": ["0.0.0.0/0"]}, {"portalSources": ["192.0.2.999/32"]},
+                        {"sealID": "../foo"}, {"installationID": "other"}):
+            with self.subTest(changes=changes):
+                self.assertNotEqual(helm(EXAMPLE | changes).returncode, 0)
+
+    def test_pinned_hardened_pods(self):
+        self.assertEqual(len(self.docs), 8)
+        self.assertFalse(any(kind == "Secret" for kind, _ in self.docs))
+        for workload, pod in [(self.sts, self.server), (self.deploy, self.proxy)]:
+            self.assertEqual(workload["replicas"], 1)
+            self.assertFalse(pod["automountServiceAccountToken"])
+            self.assertFalse(pod["enableServiceLinks"])
+            self.assertTrue(pod["securityContext"]["runAsNonRoot"])
+            self.assertEqual(pod["nodeSelector"], {"node-restriction.kubernetes.io/proxcloud-node-group": "system"})
+            container, = pod["containers"]
+            self.assertNotIn("env", container)
+            self.assertRegex(container["image"], r"@sha256:[0-9a-f]{64}$")
+            self.assertEqual(container["securityContext"], {
+                "allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}})
+            for mount in container["volumeMounts"]:
+                if mount["name"] != "raft":
+                    self.assertTrue(mount["readOnly"])
+        self.assertEqual(self.server["containers"][0]["image"],
+                         "docker.io/openbao/openbao@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908")
+        self.assertEqual(self.proxy["containers"][0]["image"],
+                         yaml.safe_load((CHART.parent / "proxcloud-services-gateway/values.yaml").read_text())["image"])
+
+    def test_retention_and_server_identity(self):
+        self.assertEqual(self.sts["updateStrategy"], {"type": "OnDelete"})
+        self.assertEqual(self.sts["persistentVolumeClaimRetentionPolicy"], {"whenDeleted": "Retain", "whenScaled": "Retain"})
+        claim, = self.sts["volumeClaimTemplates"]
+        self.assertEqual(claim["spec"]["accessModes"], ["ReadWriteOnce"])
+        self.assertEqual(claim["metadata"]["labels"], self.sts["selector"]["matchLabels"])
+        self.assertEqual(claim["metadata"]["annotations"]["helm.sh/resource-policy"], "keep")
+        self.assertEqual(claim["spec"]["resources"]["requests"]["storage"], "16Gi")
+        conf = json.loads(self.docs["ConfigMap", self.name]["data"]["server.json"])
+        self.assertEqual(conf["storage"], {"raft": {"node_id": self.name + "-0", "path": "/data"}})
+        self.assertEqual(conf["seal"], [{"static": {"current_key_id": EXAMPLE["sealID"], "current_key": "file:///seal/current.key"}}])
+        self.assertFalse(conf["ui"])
+        self.assertEqual(conf["audit"][0]["file"]["to-stdout"]["options"], {"file_path": "stdout", "log_raw": "false"})
+        self.assertEqual(self.docs["Service", self.name]["spec"]["clusterIP"], "None")
+        self.assertEqual(self.sts["serviceName"], self.name)
+        self.assertIn(f"verifyhost {self.name}-0.{self.name}.vault.svc ", self.cfg)
+
+    def test_init_material_is_only_a_bootstrap_mount(self):
+        self.assertNotIn("bootstrap", str(self.docs))
+        first = render(bootstrap=True)
+        pod = first["StatefulSet", self.name]["spec"]["template"]["spec"]
+        self.assertIn("-config=/bootstrap/initialize.json", pod["containers"][0]["command"])
+        self.assertEqual(pod["volumes"][-1]["secret"]["secretName"], self.name + "-bootstrap")
+        self.assertEqual(first["Deployment", self.edge]["spec"], self.deploy)
+        self.assertNotIn("seal", str(self.proxy))
+        self.assertNotIn("initialize.json", str(first["ConfigMap", self.name]))
+
+    def test_only_private_listener_and_bounded_network(self):
+        svc = self.docs["Service", self.edge]["spec"]
+        self.assertEqual(svc["ports"], [{"name": "private", "port": 9445, "targetPort": "private"}])
+        self.assertEqual(svc["externalTrafficPolicy"], "Local")
+        self.assertFalse(svc["allocateLoadBalancerNodePorts"])
+        self.assertEqual(svc["loadBalancerSourceRanges"], EXAMPLE["portalSources"])
+        edge = self.docs["CiliumNetworkPolicy", self.edge]["spec"]
+        server = self.docs["CiliumNetworkPolicy", self.name]["spec"]
+        self.assertEqual(edge["ingress"][0]["fromCIDR"], EXAMPLE["portalSources"])
+        self.assertEqual(server["egress"], [edge["egress"][1]])
+        self.assertEqual(server["egress"][0]["toEndpoints"][0]["matchLabels"]["k8s:k8s-app"], "kube-dns")
+        self.assertEqual(server["ingress"], [{"fromEndpoints": [self.deploy["selector"]],
+                                              "toPorts": [{"ports": [{"port": "8200", "protocol": "TCP"}]}]}])
+        self.assertEqual(edge["egress"][0]["toEndpoints"], [self.sts["selector"]])
+        self.assertEqual([row["toPorts"][0]["ports"][0]["port"] for row in edge["egress"]], ["8200", "53"])
+        self.assertIn("ca-file /tls/client-ca.crt verify required", self.cfg)
+        self.assertIn("http-check expect status 200", self.cfg)
+        self.assertIn("http-request return status 404 unless { url_beg /v1/ }", self.cfg)
+        self.assertIn("http-request return status 404 if { var(txn.route) -m str refused }", self.cfg)
+        self.assertEqual(re.findall(r"log-format (.*)", self.cfg), ["'{\"route\":\"%[var(txn.route)]\",\"status\":%ST}'"])
+
+    def test_private_route_shapes(self):
+        allowed = dict(re.findall(r"acl (\w+) url_reg (.+)", self.cfg))
+        self.assertEqual(set(allowed), {"namespaces", "engine", "kv", "kv_history", "key", "rotate", "operation"})
+        for uri in ("/ui/", "/v1/sys/init", "/v1/secret/data/../other", "/v1/secret/data/x%2Fy",
+                    "/v1/secret/data/a?version=1&version=2", "/v1/transit/keys/demo/config", "/v1/transit/export/x"):
+            self.assertFalse(any(re.fullmatch(pattern, uri) for pattern in allowed.values()))
+        for uri in ("/v1/secret/data/shop/db?version=5", "/v1/sys/mounts/secret", "/v1/transit/encrypt/demo",
+                    "/v1/sys/namespaces/p-" + "a" * 24 + "-" + "b" * 24):
+            self.assertEqual(sum(bool(re.fullmatch(pattern, uri)) for pattern in allowed.values()), 1)
+
+    @unittest.skipUnless(HAPROXY and hasattr(os, "memfd_create") and shutil.which("openssl"), "optional local HAProxy parser")
+    def test_haproxy_syntax(self):
+        # Keep a throwaway self-signed test identity in anonymous memory only.
+        fd = os.memfd_create("unit-test")
+        try:
+            test_cert = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                                        "-subj", "/CN=" + EXAMPLE["privateHost"], "-keyout", "-", "-out", "-"],
+                                       capture_output=True, check=True)
+            os.write(fd, test_cert.stdout)
+            path = f"/proc/self/fd/{fd}"
+            config = re.sub(r"/tls/(server.pem|client-ca.crt|server-ca.crt)", path, self.cfg)
+            result = subprocess.run([HAPROXY, "-c", "-f", "/dev/stdin"], input=config, text=True,
+                                    pass_fds=(fd,), capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        finally:
+            os.close(fd)
+
+
+if __name__ == "__main__":
+    unittest.main()

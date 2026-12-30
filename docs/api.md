@@ -3016,6 +3016,12 @@ are several, `errors.details.problems`.
 - `spec.objectStore` is reserved for the paired tenant and internal stores. `adminSources` lists the IPv4 CIDRs
   that may reach the gateway admin ports 9443/9444 (default `spec.seed.apiSources`). Use one to 16 CIDRs with
   prefixes from `/8` through `/32` that do not overlap the tenant pool, a sandbox or a public network.
+  Omitting `mode` is the same as `standalone`. Before the pair is built, `mode: "distributed"` opts in to four
+  RustFS members per store and requires `storageNodes` with exactly four distinct Proxmox host names on the
+  platform bridge. With this mode, `tenantSizeGiB` and `internalCapacityGiB` are per drive. Changing topology
+  after a run began building the pair returns `409 object_store_preserved`. Automated switch-off and Remove
+  of a distributed pair with a recorded operation are refused even with delete-data approval. See
+  [Distributed RustFS on four hosts](managed-object-storage.md#distributed-rustfs-on-four-hosts).
   `caCert` is an optional PEM bundle for a gateway certificate that is not from a public CA.
   When you enable the stores, set `spec.objectStore.host` to `s3.<site domain>` and
   `pathStyle` to `true`; the API rejects invalid new or changed values with `400 invalid_installation`.

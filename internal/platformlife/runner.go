@@ -754,6 +754,7 @@ func (x *acq) secrets() []string {
 	if r := sec.Registry; r != nil {
 		add(r.CloudflareToken)
 		add(r.PullKey)
+		add(r.MirrorKey)
 		add(r.SigningKey)
 		for _, line := range strings.Split(r.SigningKey, "\n") { // a message may hold the key on one line
 			if !strings.HasPrefix(line, "-----") {

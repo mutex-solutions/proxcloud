@@ -65,6 +65,22 @@ export function RegistrySettings({ value, onChange, installation, unavailable, i
               {field("registry-size", "sizeGiB", "Registry size (GiB)", fixed.size ? "The volume is there, and this release does not change its size." : "The volume for the images of all projects, on the boot store.", { placeholder: "200", locked: fixed.size, inputMode: "numeric" })}
               {field("registry-quota", "quotaGiB", "Quota of a project (GiB)", "What one project may store, the same for all. At most half the size. It can change later.", { inputMode: "numeric" })}
             </div>
+            <fieldset className="grid gap-2 text-sm" disabled={!canManage}>
+              <legend className="mb-1 font-medium">Pull-through mirrors</legend>
+              <label className="flex items-center gap-2">
+                <Checkbox checked={!!value.mirrors?.enabled} onCheckedChange={(on) => set({ mirrors: { ...value.mirrors, enabled: on === true } })} />
+                Enable a separate worker with outbound HTTPS access on port 443
+              </label>
+              {value.mirrors?.enabled && <>
+                <p className="text-xs text-muted-foreground">Requires registry chart 0.3.0 or newer. Docker prohibits mirroring for an unauthorized commercial service. Review its terms before selecting Docker Hub. Shared addresses may encounter abuse limits even with a login.</p>
+                {([ ["docker", "Docker Hub"], ["github", "GitHub (ghcr.io)"], ["quay", "Quay"], ["kubernetes", "registry.k8s.io (requires anonymous pulls)"], ["anyPublic", "Other public registry hosts"], ["anonymous", "Allow anonymous pulls"] ] as const).map(([key, label]) => (
+                  <label key={key} className="flex items-center gap-2">
+                    <Checkbox checked={!!value.mirrors?.[key]} onCheckedChange={(on) => set({ mirrors: { ...value.mirrors, [key]: on === true } })} />{label}
+                  </label>
+                ))}
+                <label>Mirrors per project <input className="ml-2 w-20 border p-1" type="number" min={1} max={20} value={value.mirrors.max || 5} onChange={(e) => set({ mirrors: { ...value.mirrors, max: Number(e.target.value) } })} /></label>
+              </>}
+            </fieldset>
             <fieldset className="grid content-start gap-1.5" aria-describedby={tlsProblem ? "registry-tls-error" : undefined}>
               <legend className="mb-1.5 text-sm font-medium">Certificate of the registry</legend>
               {TLS.filter(([mode]) => mode !== "issuer" || issuerOffered || value.tlsMode === mode).map(([mode, title, body]) => (

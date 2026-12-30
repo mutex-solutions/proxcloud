@@ -47,6 +47,9 @@ type Bill struct {
 	// ScopedRates limits adjustments to the plan's providers and keeps zero-rated resize intervals free.
 	// Bills already open, even those with ResizeRates, keep the old calculation.
 	ScopedRates bool `json:"scopedRates,omitempty"`
+	// PlanRates extends the variable-rate cap to minute and hour price changes
+	// on non-resizable resources. Keep the previous cap on bills already open.
+	PlanRates bool `json:"planRates,omitempty"`
 	// InvoiceNumber is the sequential document number (INV-<YYYY>-<seq>), stamped exactly once
 	// when the bill leaves OPEN; never renumbered.
 	InvoiceNumber string `json:"invoiceNumber,omitempty"`

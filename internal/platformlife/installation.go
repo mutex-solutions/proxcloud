@@ -194,6 +194,8 @@ type Status struct {
 	Providers *ProviderIDs `json:"providers,omitempty"`
 	// StoreClaims survives a failed run, even before a single volume exists.
 	StoreClaims *StoreClaimJournal `json:"storeClaims,omitempty"`
+	// StoreDistributedOperation is written before the first distributed StatefulSet sync.
+	StoreDistributedOperation string `json:"storeDistributedOperation,omitempty"`
 	// StoreBootstrapDone records that a run proved the portal reaches the internal store's admin frontend with the
 	// root credential (client.CheckRustFS, objectstore_run.go); no shared backup bucket is created. Cleared with the
 	// store records.
@@ -525,6 +527,12 @@ func (in *Installation) validate(stored *Spec) error {
 		bad("layout %q is not shared", in.Layout)
 	}
 	s := in.Spec
+	if problem := s.ObjectStore.topologyProblem(); problem != "" {
+		bad("%s", problem)
+	}
+	if s.ObjectStore.distributed() && s.Network.Routed() {
+		bad("spec.objectStore.mode distributed needs a shared bridge network across its four Proxmox hosts")
+	}
 	if store := s.ObjectStore; store.enabled() {
 		if stored == nil || !store.sameStores(stored.ObjectStore) {
 			for _, p := range store.storeClaimProblems() {
@@ -582,6 +590,9 @@ func (in *Installation) validate(stored *Spec) error {
 			}
 		}
 		for _, g := range s.sandboxGroups() {
+			nodes = append(nodes, g.Nodes...)
+		}
+		for _, g := range s.storageGroups() {
 			nodes = append(nodes, g.Nodes...)
 		}
 		if nodes = slices.Compact(slices.Sorted(slices.Values(nodes))); len(nodes) > 1 {
@@ -754,6 +765,10 @@ func (in *Installation) validate(stored *Spec) error {
 		if !slices.Equal(slices.Sorted(slices.Values(names)), slices.Sorted(slices.Values(NodeGroupNames))) {
 			bad("%s.nodeGroups: exactly the groups %s, once each", f, strings.Join(NodeGroupNames, ", "))
 		}
+		for _, g := range s.storageGroups() {
+			machines += g.Count
+			surge += len(g.Nodes)
+		}
 		if nodesOK && nodes.size() < uint64(machines+surge) {
 			bad("%s.nodeRange holds %d addresses; %d machines (%d of the control plane and its one more during an update) and %d rolling surges need %d", f, nodes.size(), machines, cp.Count(), surge, machines+surge)
 		}
@@ -765,7 +780,7 @@ func (in *Installation) validate(stored *Spec) error {
 			}
 		case ImageTemplates:
 			want := []string{cp.Node}
-			for _, g := range append(slices.Clone(c.NodeGroups), s.sandboxGroups()...) {
+			for _, g := range s.machineGroups() {
 				want = append(want, g.Nodes...)
 			}
 			for _, nd := range want {

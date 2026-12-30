@@ -394,6 +394,7 @@
 /api/v1/init/{projectId} GET
 /api/v1/internal/functions/activity POST
 /api/v1/internal/functions/{functionID}/wake POST
+/api/v1/internal/registry/mirror POST
 /api/v1/internal/registry/token GET
 /api/v1/internal/sandboxes/{sandboxID}/wake POST
 /api/v1/kyc/{projectId} POST
@@ -489,10 +490,13 @@
 /api/v1/project/{id}/quota-usage GET:read
 /api/v1/project/{id}/registry GET:read
 /api/v1/project/{id}/registry/cluster-access POST
+/api/v1/project/{id}/registry/image-report GET:read
 /api/v1/project/{id}/registry/lifecycle GET:read PUT:manage
 /api/v1/project/{id}/registry/lifecycle/preview POST:read
 /api/v1/project/{id}/registry/lifecycle/runs GET:read
 /api/v1/project/{id}/registry/lifecycle/runs/{run} GET:read
+/api/v1/project/{id}/registry/mirrors GET:read
+/api/v1/project/{id}/registry/mirrors/{host} PUT:manage
 /api/v1/project/{id}/registry/repositories GET:read
 /api/v1/project/{id}/registry/tags DELETE:manage GET:read
 /api/v1/project/{id}/registry/tokens GET POST

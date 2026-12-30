@@ -429,7 +429,7 @@ func (s *Store) seal(sec Secrets, f func(string) string) Secrets {
 		sec.StoreACME = &a
 	}
 	if sec.Registry != nil {
-		sec.Registry = &RegistrySecrets{SigningKey: opt(sec.Registry.SigningKey), PullKey: opt(sec.Registry.PullKey), CloudflareToken: opt(sec.Registry.CloudflareToken)}
+		sec.Registry = &RegistrySecrets{SigningKey: opt(sec.Registry.SigningKey), PullKey: opt(sec.Registry.PullKey), MirrorKey: opt(sec.Registry.MirrorKey), CloudflareToken: opt(sec.Registry.CloudflareToken)}
 	}
 	sec.K3sToken, sec.BootstrapToken = opt(sec.K3sToken), opt(sec.BootstrapToken)
 	return sec

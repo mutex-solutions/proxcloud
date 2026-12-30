@@ -124,7 +124,11 @@ func (h *Handler) registryMirrorPut(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if !slices.ContainsFunc(rows, func(v registryMirror) bool { return v.Host == host }) {
+		create := !slices.ContainsFunc(rows, func(v registryMirror) bool { return v.Host == host })
+		if create {
+			if err := db.C("registry_lifecycle").Ensure(ctx); err != nil {
+				return err
+			}
 			if len(rows) >= cfg.Mirrors.Max {
 				return conflict("This project already has the maximum number of mirrors")
 			}
@@ -147,6 +151,19 @@ func (h *Handler) registryMirrorPut(w http.ResponseWriter, r *http.Request) {
 			if !found || !current.IsEnabled() || !current.HasService(es.ID) {
 				return errNoRegistry
 			}
+			if create {
+				settings := lifecycleSettings{ProjectID: p.ID, ServiceID: es.ID}
+				if _, err := db.C("registry_lifecycle").Get(ctx, settings.key(), &settings); err != nil {
+					return err
+				}
+				if settings.Document.Mirrors == nil {
+					settings.Document.Mirrors = map[string]lifecyclePolicy{}
+				}
+				settings.Document.Mirrors[host] = defaultMirrorPolicy()
+				if err := h.saveLifecycle(ctx, p, &settings, now); err != nil {
+					return err
+				}
+			}
 			return db.C("registry_mirrors").Upsert(ctx, m.key(), &m)
 		})
 	})
@@ -158,6 +175,35 @@ func (h *Handler) registryMirrorPut(w http.ResponseWriter, r *http.Request) {
 	ev.ResourceMetadata = map[string]any{"field": "registryMirror", "serviceId": es.ID, "host": host, "anonymous": in.Anonymous}
 	h.audit.LogAsync(ev)
 	httpx.OK(w, m.mirrorView)
+}
+
+func defaultMirrorPolicy() lifecyclePolicy {
+	return lifecyclePolicy{Rules: []lifecycleRule{{Tags: "*", NotPulledDays: new(7)}}}
+}
+
+// A cache fill can move a tag while the portal holds its lock. Only remove
+// the version we observed, and leave the underlying digest to Zot.
+func (h *Handler) removeMirrorTag(ctx context.Context, service, repo string, tag registryTag, reg *ociRegistry, now time.Time) error {
+	c, err := lifecycleCursor(ctx, h.cloud.DB(), service, now)
+	if err != nil {
+		return err
+	}
+	if c.Seen == "" || !registryDigestRe.MatchString(tag.digest) {
+		return conflict("Wait for the registry activity report before removing a cached tag")
+	}
+	status, err := reg.removeLifecycleTag(ctx, repo, &lifecycleLine{Tag: tag.name, Digest: tag.digest}, c.Seen, false)
+	if err != nil {
+		return registryDown(err)
+	}
+	if status != "deleted" && status != "gone" {
+		return conflict("The cached tag or registry activity changed. Refresh before deleting")
+	}
+	_, err = h.cloud.DB().C("registry_tags").SetFields(ctx, pgdoc.M{"_id": service + "/" + repo + ":" + tag.name, "digest": tag.digest, "pushedAt": pgdoc.M{"$lte": now}}, pgdoc.M{"removed": true}, nil)
+	return err
+}
+
+func (m registryMirror) ready(cfg externalservice.RegistryConfig) bool {
+	return m.State == "ready" && cfg.Mirrors.Allows(m.Host, m.Username == "")
 }
 
 func (m *registryMirror) record(report *registry.MirrorReport, now time.Time) {

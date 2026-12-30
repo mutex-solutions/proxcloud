@@ -37,7 +37,7 @@ func (x *acq) registryOn() bool {
 // registryKeys makes the signing key and the pull key once, before the Applications render: the chart needs the public
 // half. No call to a cluster.
 func (x *acq) registryKeys(ctx context.Context) error {
-	if !x.registryOn() || x.sec.Registry != nil && x.sec.Registry.SigningKey != "" && x.sec.Registry.PullKey != "" {
+	if !x.registryOn() || x.sec.Registry != nil && x.sec.Registry.SigningKey != "" && x.sec.Registry.PullKey != "" && (!x.in.Spec.Registry.Mirrors.Enabled || x.sec.Registry.MirrorKey != "") {
 		return nil
 	}
 	keys, err := newRegistryKeys(x.sec.Registry)
@@ -50,6 +50,9 @@ func (x *acq) registryKeys(ctx context.Context) error {
 			sec.Registry = &RegistrySecrets{}
 		}
 		sec.Registry.SigningKey, sec.Registry.PullKey = cmp.Or(sec.Registry.SigningKey, keys.SigningKey), cmp.Or(sec.Registry.PullKey, keys.PullKey)
+		if x.in.Spec.Registry.Mirrors.Enabled && sec.Registry.MirrorKey == "" {
+			sec.Registry.MirrorKey = newMirrorKey()
+		}
 	})
 }
 
@@ -86,6 +89,18 @@ func (x *acq) registryPrepare(ctx context.Context, seed, wl *kamajik8s.Client) e
 	}
 	if err := x.registryResize(ctx, seed, wl); err != nil {
 		return err
+	}
+	if r.Mirrors.Enabled {
+		if x.sec.Registry == nil || len(x.sec.Registry.MirrorKey) < 32 {
+			return permanent(CodeComponentUnhealthy, "Missing registry worker key")
+		}
+		if err := x.registrySecret(ctx, wl, "registry-mirror", "Opaque", map[string]any{"token": x.sec.Registry.MirrorKey}); err != nil {
+			return err
+		}
+	} else if x.in.Status.Registry.Mirrors.Enabled {
+		if err := wl.DeleteSecret(ctx, FeatureRegistry, "registry-mirror"); err != nil {
+			return classify(CodeWorkloadUnreachable, err)
+		}
 	}
 	return x.registryCertificate(ctx, seed, wl)
 }

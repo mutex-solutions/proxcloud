@@ -6,6 +6,7 @@ portalURL: ""        # https://host[:port] of the portal's API as the front reac
 portalCA: ""         # PEM of the CA behind the portal's certificate. Empty = the image's own roots.
 passPublicKey: ""    # PEM (PKIX) of the Ed25519 key whose private half signs the portal's passes. Not a secret.
 uploadsPerProject: 8 # Uploads one project may run at the same time; more of them wait.
+mirrors: false       # Requires Secret registry-mirror (key: token) and a mirror-capable front image.
 
 imageReportClaim: "" # Optional existing claim of registry-exported reports. Mounted read-only; no report producer is installed.
 
