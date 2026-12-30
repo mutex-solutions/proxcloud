@@ -243,6 +243,7 @@
 /api/v1/admin/promotional-credits POST
 /api/v1/admin/promotional-credits/billing-profile/{billingProfileId} GET
 /api/v1/admin/promotional-credits/{id} DELETE GET PUT
+/api/v1/admin/runners/fleet GET
 /api/v1/admin/sandbox/abuse GET
 /api/v1/admin/sandbox/templates GET
 /api/v1/admin/savings-contracts GET
@@ -505,6 +506,13 @@
 /api/v1/project/{id}/resource-types GET:read
 /api/v1/project/{id}/resource/count GET
 /api/v1/project/{id}/resources/counts GET:read
+/api/v1/project/{id}/runner-pools GET POST
+/api/v1/project/{id}/runner-pools/preview POST
+/api/v1/project/{id}/runner-pools/{pool} DELETE GET PUT
+/api/v1/project/{id}/runner-pools/{pool}/drain POST
+/api/v1/project/{id}/runner-pools/{pool}/jobs GET
+/api/v1/project/{id}/runner-pools/{pool}/resume POST
+/api/v1/project/{id}/runner-pools/{pool}/vms GET
 /api/v1/project/{id}/s3-credentials GET:full
 /api/v1/project/{id}/s3-credentials/rotate POST
 /api/v1/project/{id}/s3-keys GET:full=list_s3_keys POST=create_s3_key
