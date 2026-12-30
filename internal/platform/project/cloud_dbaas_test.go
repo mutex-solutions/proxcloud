@@ -109,6 +109,23 @@ func TestDisplayNameBounded(t *testing.T) {
 	}
 }
 
+// Even without an object store, an engine that cannot back up refuses all
+// three actions. Only a backup-capable engine can report an empty list.
+func TestDbaasBackupEngineBeforeStore(t *testing.T) {
+	for _, action := range []string{"SET_BACKUP", "CREATE_BACKUP", "LIST_BACKUPS"} {
+		t.Run(action, func(t *testing.T) {
+			h, a, p, es, cr := readInvariantFixture(dbaas.EngineValkey, 1, false)
+			w := callReadInvariantAction(t, h, p, es, cr, action, map[string]any{})
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "engine valkey does not support backups") {
+				t.Fatalf("%d %s, want 400 for the engine, not the missing store", w.Code, w.Body)
+			}
+			if a.applies != 0 || a.secretWrites != 0 {
+				t.Fatal("refused backup action changed the database")
+			}
+		})
+	}
+}
+
 // A provider without a backup object store has no backups: the list is empty, and taking one is still refused.
 func TestDbaasListBackupsWithoutStore(t *testing.T) {
 	h, a, p, es, cr := readInvariantFixture(dbaas.EnginePostgreSQL, 1, false)

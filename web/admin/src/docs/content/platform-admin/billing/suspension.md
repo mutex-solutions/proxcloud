@@ -1,6 +1,6 @@
 # Automatic Suspension
 
-Automatic suspension is your defense against customers who keep consuming resources without paying. ProxCloud watches each billing profile, fires off escalating warnings as the account slides, and finally suspends it once the configured threshold is crossed: its running servers are paused and its running sandboxes are deleted ([What a suspension does](#what-a-suspension-does)).
+The automatic suspension policy sets when ProxCloud warns a customer and when it suspends their billing profile. A negative balance alone does not block new resources. Suspension disables the projects the profile pays for, pauses running servers, stops functions and **deletes running sandboxes**. [What a suspension does](#what-a-suspension-does) explains what customers keep.
 
 ## Turning it on and picking a trigger
 
@@ -55,7 +55,9 @@ Type: DUE_DATE
 
 ## What a suspension does
 
-Suspending a billing profile suspends the projects it pays for: those attached to it directly, and those in its organization with no profile of their own. Each project is set to `DISABLED`, its running sandboxes are deleted and its running VMs are suspended in Proxmox (`qm suspend`). Disks, volumes, buckets and snapshots are kept and the VMs come back on the resume. The deleted sandboxes do not: what was in a running sandbox and in no snapshot is lost. A suspended profile is rated nothing, and that time is not billed later, except that a monthly price not yet charged for the month is charged in full when the profile comes back. A reseller profile is never suspended automatically. Suspended profiles show their status under **Client area → Billing profiles**.
+Suspension applies to projects attached to the profile directly and to projects in its organizations with no profile of their own. ProxCloud sets each project to `DISABLED`, deletes its running sandboxes and pauses its running VMs in Proxmox (`qm suspend`). The function scheduler scales functions down to zero instances without deleting them. It skips functions while a rollout is in progress.
+
+Disks, volumes, buckets and snapshots are kept and the VMs come back on resume. The deleted sandboxes do not: what was in a running sandbox and in no snapshot is lost. A suspended profile is rated nothing, and that time is not billed later, except that a monthly price not yet charged for the month is charged in full when the profile comes back. A reseller profile is never suspended automatically. Suspended profiles show their status under **Client area → Billing profiles**.
 
 While a project is `DISABLED` its members can still read everything, stop VMs and delete resources. Creating anything, starting or rebooting a VM, opening its console, resizing, uploading objects and creating or rotating S3 keys all answer 409 with an explanation. S3 keys already issued keep working against the object store itself.
 

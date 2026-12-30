@@ -9,8 +9,8 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-// get_project_cost hands on the API's answer as it is, the missing figures included, and its description says that a
-// missing one is unknown and which amount is with tax.
+// Keep the distinction between project costs and shared funds, even when
+// permissions or a failed read leave only part of the answer available.
 func TestProjectCostToolPassesTheAnswerOn(t *testing.T) {
 	const answer = `{"data":{"currency":"USD","accountCredit":0,"payableCurrency":"EUR"}}`
 	root := chi.NewRouter()
@@ -22,7 +22,12 @@ func TestProjectCostToolPassesTheAnswerOn(t *testing.T) {
 	if status, body, err := h.dispatch(ctx, d, map[string]any{"id": "p1"}); err != nil || status != http.StatusOK || string(body) != answer {
 		t.Fatalf("get_project_cost = %d %s (%v), want %s", status, body, err, answer)
 	}
-	for _, part := range []string{"payableAmount is what is left to pay with tax on issued bills, in payableCurrency", "before tax", "a missing field is unknown, not zero"} {
+	for _, part := range []string{
+		"projects[id]", "all projects on the paying billing profile",
+		"payableAmount is what is left to pay with tax on issued bills, in payableCurrency",
+		"issued and open bills before tax", "a missing field is unknown, not zero",
+		"A negative balance alone does not block resource creation", "manually or by policy",
+	} {
 		if !strings.Contains(d.desc, part) {
 			t.Errorf("description lacks %q: %s", part, d.desc)
 		}
