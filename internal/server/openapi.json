@@ -370,6 +370,492 @@
      "outboxIds": {"type": "array", "items": {"type": "string"}}
     }
    },
+   "AccountIdentity": {
+    "type": "object",
+    "required": ["sub", "issuer"],
+    "properties": {
+     "sub": {"type": "string"},
+     "issuer": {"type": "string"},
+     "claims": {"type": "object", "additionalProperties": true}
+    }
+   },
+   "AccountDetails": {
+    "type": "object",
+    "required": ["sub", "consent", "customInfo", "language", "gravatarUrl"],
+    "properties": {
+     "id": {"type": "string"},
+     "sub": {"type": "string"},
+     "createdAt": {"type": "string", "format": "date-time"},
+     "consent": {"type": "array", "items": {"type": "string"}},
+     "customInfo": {"type": "object", "additionalProperties": true},
+     "firstName": {"type": "string"},
+     "lastName": {"type": "string"},
+     "email": {"type": "string"},
+     "emailConfirmedAt": {"type": "string", "format": "date-time"},
+     "tags": {"type": "array", "items": {"type": "string"}},
+     "identities": {"type": "array", "items": {"$ref": "#/components/schemas/AccountIdentity"}},
+     "language": {"type": "string", "enum": ["RO", "EN"]},
+     "gravatarUrl": {"type": "string"}
+    }
+   },
+   "AccountSignInMethod": {
+    "type": "object",
+    "required": ["provider", "userId"],
+    "properties": {
+     "provider": {"type": "string"},
+     "userId": {"type": "string"},
+     "userName": {"type": "string"},
+     "attachedAt": {"type": "string", "format": "date-time", "description": "When the API first saw this link; absent for links present at first read."}
+    }
+   },
+   "AccountUpdatedUser": {
+    "type": "object",
+    "required": ["sub", "modelVersion", "consent", "customInfo", "language"],
+    "properties": {
+     "id": {"type": "string"},
+     "sub": {"type": "string"},
+     "modelVersion": {"type": "integer"},
+     "consent": {"type": "array", "items": {"type": "string"}},
+     "customInfo": {"type": "object", "additionalProperties": true},
+     "firstName": {"type": "string"},
+     "lastName": {"type": "string"},
+     "email": {"type": "string"},
+     "emailConfirmedAt": {"type": "string", "format": "date-time"},
+     "ssoAlias": {"type": "string"},
+     "tags": {"type": "array", "items": {"type": "string"}},
+     "identities": {"type": "array", "items": {"$ref": "#/components/schemas/AccountIdentity"}},
+     "metadata": {"type": "object", "additionalProperties": true},
+     "createdAt": {"type": "string", "format": "date-time"},
+     "updatedAt": {"type": "string", "format": "date-time"},
+     "language": {"type": "string", "enum": ["RO", "EN"]}
+    }
+   },
+   "PromotionalCredit": {
+    "type": "object",
+    "properties": {
+     "id": {"type": "string"},
+     "code": {"type": "string"},
+     "billingProfileId": {"type": "string"},
+     "initialAmount": {"type": "number"},
+     "remainingAmount": {"type": "number"},
+     "expirationDate": {"type": "string", "format": "date-time"},
+     "createdAt": {"type": "string", "format": "date-time"},
+     "updatedAt": {"type": "string", "format": "date-time"}
+    }
+   },
+   "CollectTransaction": {
+    "type": "object",
+    "properties": {
+     "id": {"type": "string"},
+     "billId": {"type": "string"},
+     "orderId": {"type": "string"},
+     "billingProfileId": {"type": "string"},
+     "creditCardId": {"type": "string"},
+     "paymentGatewayId": {"type": "string"},
+     "invoiceGatewayId": {"type": "string"},
+     "externalId": {"type": "string"},
+     "externalInvoiceId": {"type": "string"},
+     "errorMessage": {"type": "string"},
+     "currency": {"type": "string"},
+     "status": {"type": "string"},
+     "amount": {"type": "number"},
+     "grossAmount": {"type": "number"},
+     "exchangeRate": {"type": "number"},
+     "metadata": {"type": "object", "additionalProperties": true},
+     "createdAt": {"type": "string", "format": "date-time"},
+     "updatedAt": {"type": "string", "format": "date-time"}
+    }
+   },
+   "AccountCreditTransaction": {
+    "type": "object",
+    "properties": {
+     "id": {"type": "string"},
+     "currency": {"type": "string"},
+     "orderId": {"type": "string"},
+     "externalId": {"type": "string"},
+     "billId": {"type": "string"},
+     "amount": {"type": "number"},
+     "grossAmount": {"type": "number"},
+     "invoiceGatewayId": {"type": "string"},
+     "paymentGatewayId": {"type": "string"},
+     "billingProfileId": {"type": "string"},
+     "externalInvoiceId": {"type": "string"},
+     "exchangeRate": {"type": "number"},
+     "status": {"type": "string"},
+     "gatewayMessage": {"type": "string"},
+     "invoiceDetails": {"type": "object", "additionalProperties": true},
+     "metadata": {"type": "object", "additionalProperties": true},
+     "accountCredit": {"type": "object", "additionalProperties": true},
+     "createdAt": {"type": "string", "format": "date-time"},
+     "updatedAt": {"type": "string", "format": "date-time"}
+    }
+   },
+   "CreditCard": {
+    "type": "object",
+    "properties": {
+     "id": {"type": "string"},
+     "billingProfileId": {"type": "string"},
+     "tokenId": {"type": "string"},
+     "tokenExpirationDate": {"type": "string", "format": "date-time"},
+     "panMasked": {"type": "string"},
+     "paymentGatewayId": {"type": "string"},
+     "metadata": {"type": "object", "additionalProperties": true},
+     "createdAt": {"type": "string", "format": "date-time"},
+     "updatedAt": {"type": "string", "format": "date-time"}
+    }
+   },
+   "CreditCardTransaction": {
+    "type": "object",
+    "properties": {
+     "id": {"type": "string"},
+     "billingProfileId": {"type": "string"},
+     "status": {"type": "string"},
+     "externalId": {"type": "string"},
+     "paymentGatewayId": {"type": "string"},
+     "invoiceGatewayId": {"type": "string"},
+     "currency": {"type": "string"},
+     "amount": {"type": "string", "description": "Decimal amount encoded as a JSON string."},
+     "exchangeRate": {"type": "string", "description": "Decimal exchange rate encoded as a JSON string."},
+     "errorMessage": {"type": "string"},
+     "createdAt": {"type": "string", "format": "date-time"},
+     "updatedAt": {"type": "string", "format": "date-time"}
+    }
+   },
+   "PaymentGateway": {
+    "type": "object",
+    "required": ["addCard", "addFunds", "minDeposit"],
+    "properties": {
+     "id": {"type": "string"},
+     "name": {"type": "string"},
+     "addCard": {"type": "boolean"},
+     "addFunds": {"type": "boolean"},
+     "thirdParty": {"type": "string"},
+     "metadata": {},
+     "minDeposit": {"type": "number"}
+    }
+   },
+   "BankTransferProofInput": {
+    "type": "object",
+    "required": ["fileName", "contentType", "dataBase64"],
+    "properties": {
+     "fileName": {"type": "string", "maxLength": 200},
+     "contentType": {"type": "string", "enum": ["application/pdf", "image/png", "image/jpeg"]},
+     "dataBase64": {"type": "string", "description": "Base64-encoded proof; decoded at most 2 MiB."}
+    }
+   },
+   "BankTransferProof": {
+    "type": "object",
+    "required": ["fileName", "contentType", "size"],
+    "properties": {
+     "fileName": {"type": "string"},
+     "contentType": {"type": "string"},
+     "size": {"type": "integer", "minimum": 0}
+    }
+   },
+   "BankTransfer": {
+    "type": "object",
+    "required": ["id"],
+    "properties": {
+     "id": {"type": "string"},
+     "status": {"type": "string", "enum": ["PENDING", "APPROVED", "REJECTED", "CANCELLED"]},
+     "paymentGatewayId": {"type": "string"},
+     "referenceNumber": {"type": "integer"},
+     "accountCreditTransactionId": {"type": "string"},
+     "billingProfileId": {"type": "string"},
+     "fullName": {"type": "string"},
+     "grossAmount": {"type": "string", "description": "Decimal amount stored as a JSON string."},
+     "currency": {"type": "string"},
+     "createdAt": {"type": "string", "format": "date-time"},
+     "billId": {"type": "string"},
+     "invoiceNumber": {"type": "string"},
+     "submittedAt": {"type": "string", "format": "date-time"},
+     "transferredAt": {"type": "string", "format": "date-time"},
+     "bankReference": {"type": "string"},
+     "note": {"type": "string"},
+     "proof": {"$ref": "#/components/schemas/BankTransferProof"},
+     "cancelledAt": {"type": "string", "format": "date-time"}
+    }
+   },
+   "BillingProfileUpdateRequest": {
+    "type": "object",
+    "properties": {
+     "firstName": {"type": "string"},
+     "lastName": {"type": "string"},
+     "currency": {"type": "string"},
+     "company": {"type": "boolean"},
+     "companyName": {"type": "string"},
+     "vatCode": {"type": "string"},
+     "address": {"type": "string"},
+     "city": {"type": "string"},
+     "county": {"type": "string"},
+     "country": {"type": "string"},
+     "zipCode": {"type": "string"},
+     "phone": {"type": "string"},
+     "contacts": {"type": "array", "items": {"$ref": "#/components/schemas/BillingContact"}},
+     "paymentMode": {"type": "string", "enum": ["PREPAID", "POSTPAID"]},
+     "paymentGatewayId": {"type": "string", "description": "Preferred payment gateway; an empty string clears the preference."}
+    }
+   },
+   "AddFundsRequest": {
+    "type": "object",
+    "required": ["amount", "paymentGatewayId"],
+    "properties": {
+     "billId": {"type": "string"},
+     "orderId": {"type": "string"},
+     "amount": {"oneOf": [{"type": "number"}, {"type": "string"}], "description": "Deposit amount; must be positive."},
+     "paymentGatewayId": {"type": "string"},
+     "savingsContractId": {"type": "string"}
+    }
+   },
+   "AddFundsResponse": {
+    "type": "object",
+    "required": ["netAmount", "grossAmount", "isNeededToBeHandled"],
+    "properties": {
+     "transactionId": {"type": "string"},
+     "externalPaymentId": {"type": "string"},
+     "externalInvoiceId": {"type": "string"},
+     "thirdParty": {"type": "string"},
+     "paymentFormUrl": {"type": "string"},
+     "metadata": {},
+     "netAmount": {"type": "number"},
+     "grossAmount": {"type": "number"},
+     "invoiceCurrency": {"type": "string"},
+     "isNeededToBeHandled": {"type": "boolean"}
+    }
+   },
+   "RegisterCardRequest": {
+    "type": "object",
+    "required": ["paymentGatewayId"],
+    "properties": {
+     "paymentGatewayId": {"type": "string"}
+    }
+   },
+   "RegisterCardResponse": {
+    "type": "object",
+    "properties": {
+     "transactionId": {"type": "string"},
+     "externalPaymentId": {"type": "string"},
+     "thirdParty": {"type": "string"},
+     "metadata": {}
+    }
+   },
+   "CollectRequest": {
+    "type": "object",
+    "required": ["cardId"],
+    "properties": {
+     "cardId": {"type": "string"},
+     "orderId": {"type": "string"},
+     "amount": {"oneOf": [{"type": "number"}, {"type": "string"}], "description": "Amount to charge; required unless orderId supplies the order price."}
+    }
+   },
+   "CollectBillRequest": {
+    "type": "object",
+    "properties": {
+     "cardId": {"type": "string", "description": "Blank uses the profile's current default card."}
+    }
+   },
+   "BankTransferSubmitRequest": {
+    "type": "object",
+    "properties": {
+     "transferredAt": {"type": "string", "format": "date-time", "description": "Optional RFC3339 timestamp."},
+     "bankReference": {"type": "string", "maxLength": 120},
+     "note": {"type": "string", "maxLength": 500},
+     "proof": {"$ref": "#/components/schemas/BankTransferProofInput"}
+    }
+   },
+   "PricePlanRuleFilter": {
+    "type": "object",
+    "properties": {
+     "attributeName": {"type": "string"},
+     "operator": {"type": "string"},
+     "value": {},
+     "values": {"type": "array", "items": {}}
+    }
+   },
+   "SavingsPlanTarget": {
+    "type": "object",
+    "required": ["filters"],
+    "properties": {
+     "resourceType": {"type": "string"},
+     "filters": {"type": "array", "items": {"$ref": "#/components/schemas/PricePlanRuleFilter"}}
+    }
+   },
+   "SavingsPlanTier": {
+    "type": "object",
+    "properties": {
+     "startAmount": {"type": "number"},
+     "discount": {"type": "number"}
+    }
+   },
+   "SavingsPlanSchedule": {
+    "type": "object",
+    "required": ["durationMonths"],
+    "properties": {
+     "durationMonths": {"type": "integer"},
+     "maxAmount": {"type": "number"},
+     "noUpfrontTiers": {"type": "array", "items": {"$ref": "#/components/schemas/SavingsPlanTier"}},
+     "upfrontTiers": {"type": "array", "items": {"$ref": "#/components/schemas/SavingsPlanTier"}}
+    }
+   },
+   "SavingsPlanBillingProfile": {
+    "type": "object",
+    "properties": {"billingProfileId": {"type": "string"}}
+   },
+   "SavingsPlan": {
+    "type": "object",
+    "required": ["available"],
+    "properties": {
+     "id": {"type": "string"},
+     "name": {"type": "string"},
+     "available": {"type": "boolean"},
+     "description": {"type": "string"},
+     "targets": {"type": "array", "items": {"$ref": "#/components/schemas/SavingsPlanTarget"}},
+     "savingSchedule": {"type": "array", "items": {"$ref": "#/components/schemas/SavingsPlanSchedule"}},
+     "accessMode": {"type": "string"},
+     "billingProfiles": {"type": "array", "items": {"$ref": "#/components/schemas/SavingsPlanBillingProfile"}},
+     "createdAt": {"type": "string", "format": "date-time"},
+     "updatedAt": {"type": "string", "format": "date-time"}
+    }
+   },
+   "SavingsContract": {
+    "type": "object",
+    "required": ["durationMonths", "paidUpfront"],
+    "properties": {
+     "id": {"type": "string"},
+     "billingProfileId": {"type": "string"},
+     "status": {"type": "string", "enum": ["ACTIVE", "EXPIRED", "CANCELLED", "PENDING_PAYMENT"]},
+     "savingsPlanId": {"type": "string"},
+     "savingsPlanName": {"type": "string"},
+     "durationMonths": {"type": "integer"},
+     "startDate": {"type": "string", "format": "date-time"},
+     "endDate": {"type": "string", "format": "date-time"},
+     "discountRate": {"type": "number"},
+     "targets": {"type": "array", "items": {"$ref": "#/components/schemas/SavingsPlanTarget"}},
+     "monthlyCommittedAmount": {"type": "number"},
+     "paidUpfront": {"type": "boolean"},
+     "upfrontAmount": {"type": "number"},
+     "orderId": {"type": "string"},
+     "createdAt": {"type": "string", "format": "date-time"},
+     "updatedAt": {"type": "string", "format": "date-time"}
+    }
+   },
+   "SavingsContractCreateRequest": {
+    "type": "object",
+    "required": ["savingsPlanId", "durationMonths", "monthlyCommittedAmount"],
+    "properties": {
+     "savingsPlanId": {"type": "string"},
+     "durationMonths": {"type": "integer"},
+     "monthlyCommittedAmount": {"oneOf": [{"type": "number"}, {"type": "string"}]},
+     "paidUpfront": {"type": "boolean"},
+     "startDate": {"type": "string", "enum": ["CURRENT_MONTH", "NEXT_MONTH"]}
+    }
+   },
+   "PromotionDeposit": {
+    "type": "object",
+    "required": ["enabled"],
+    "properties": {
+     "enabled": {"type": "boolean"},
+     "ratio": {"type": "number"},
+     "daysValid": {"type": "integer"}
+    }
+   },
+   "PromotionalCreditRedeemResult": {
+    "type": "object",
+    "properties": {
+     "id": {"type": "string"},
+     "createdAt": {"type": "string", "format": "date-time"},
+     "updatedAt": {"type": "string", "format": "date-time"},
+     "expirationDate": {"type": "string", "format": "date-time"},
+     "billingProfileId": {"type": "string"},
+     "code": {"type": "string"},
+     "initialAmount": {"type": "string", "description": "Decimal amount encoded as a JSON string."},
+     "remainingAmount": {"type": "string", "description": "Decimal amount encoded as a JSON string."}
+    }
+   },
+   "OrderItem": {
+    "type": "object",
+    "properties": {
+     "name": {"type": "string"},
+     "type": {"type": "string"},
+     "netAmount": {"type": "string", "description": "Decimal amount encoded as a JSON string."},
+     "taxAmount": {"type": "string", "description": "Decimal amount encoded as a JSON string."},
+     "resourceId": {"type": "string"},
+     "metadata": {"type": "object", "additionalProperties": true}
+    }
+   },
+   "Order": {
+    "type": "object",
+    "properties": {
+     "id": {"type": "string"},
+     "billingProfileId": {"type": "string"},
+     "netAmount": {"type": "string", "description": "Decimal amount encoded as a JSON string."},
+     "taxAmount": {"type": "string", "description": "Decimal amount encoded as a JSON string."},
+     "items": {"type": "array", "items": {"$ref": "#/components/schemas/OrderItem"}},
+     "status": {"type": "string", "enum": ["CREATED", "PAID"]},
+     "paidByTransactionId": {"type": "string"},
+     "createdAt": {"type": "string", "format": "date-time"},
+     "updatedAt": {"type": "string", "format": "date-time"}
+    }
+   },
+   "OrderItemInput": {
+    "type": "object",
+    "properties": {
+     "name": {"type": "string"},
+     "type": {"type": "string"},
+     "netAmount": {"oneOf": [{"type": "number"}, {"type": "string"}]},
+     "resourceId": {"type": "string"},
+     "metadata": {"type": "object", "additionalProperties": true}
+    }
+   },
+   "OrderRequest": {
+    "type": "object",
+    "required": ["items"],
+    "properties": {
+     "items": {"type": "array", "items": {"$ref": "#/components/schemas/OrderItemInput"}}
+    }
+   },
+   "PricingCycle": {
+    "type": "object",
+    "required": ["type", "value"],
+    "properties": {
+     "type": {"type": "string"},
+     "value": {"type": "number"}
+    }
+   },
+   "PricingResource": {
+    "type": "object",
+    "required": ["billingCycles"],
+    "properties": {
+     "resourceId": {"type": "string"},
+     "currency": {"type": "string"},
+     "billingCycles": {"type": "array", "items": {"$ref": "#/components/schemas/PricingCycle"}},
+     "error": {"type": "string"}
+    }
+   },
+   "PricingResourceRequest": {
+    "type": "object",
+    "required": ["resourceId", "resourceType"],
+    "properties": {
+     "resourceId": {"type": "string"},
+     "resourceType": {"type": "string"},
+     "values": {"type": "object", "additionalProperties": true}
+    }
+   },
+   "PricingTypesRequest": {
+    "type": "object",
+    "required": ["billingResources"],
+    "properties": {
+     "billingResources": {"type": "array", "items": {"$ref": "#/components/schemas/PricingResourceRequest"}}
+    }
+   },
+   "PublicBillingConfiguration": {
+    "type": "object",
+    "required": ["promotionCodesEnabled"],
+    "properties": {
+     "baseCurrency": {"type": "string"},
+     "promotionCodesEnabled": {"type": "boolean"}
+    }
+   },
    "EmptySuccess": {"type": "object", "maxProperties": 0},
    "ProjectMedia": {
     "type": "object",
@@ -1753,105 +2239,112 @@
   "/api/v1/account-credit-transactions": {
    "get": {
     "operationId": "getAccountCreditTransactions",
+    "parameters": [
+     {"in": "query", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
+     {"$ref": "#/components/parameters/OffsetListLimit"},
+     {"$ref": "#/components/parameters/OffsetListOffset"},
+     {"in": "query", "name": "after", "required": false, "description": "Keyset cursor: return transactions with ID before this marker.", "schema": {"type": "string"}},
+     {"in": "query", "name": "before", "required": false, "description": "Keyset cursor: return transactions with ID after this marker.", "schema": {"type": "string"}}
+    ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "The profile's SUCCESS/FAILED deposit and refund transactions; the caller needs billing_profile:read_transactions. Without paging parameters it answers offset paging; with a paging parameter it answers cursor markers.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data", "paging"],
+         "properties": {
+          "data": {"type": "array", "items": {"$ref": "#/components/schemas/AccountCreditTransaction"}},
+          "paging": {"$ref": "#/components/schemas/Paging"}
+         }
+        }
+       }
+      }
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "account-credit-transactions"
-    ]
+    "tags": ["account-credit-transactions"]
    }
   },
   "/api/v1/account-credit-transactions/{transactionId}": {
    "get": {
     "operationId": "getAccountCreditTransactionsByTransactionId",
-    "parameters": [
-     {
-      "in": "path",
-      "name": "transactionId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
-    ],
+    "parameters": [{"in": "path", "name": "transactionId", "required": true, "schema": {"type": "string"}}],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "One deposit or refund transaction visible to the caller's profile.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/AccountCreditTransaction"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "account-credit-transactions"
-    ]
+    "tags": ["account-credit-transactions"]
    }
   },
   "/api/v1/account-credit-transactions/{transactionId}/download/{downloadTxnId}": {
    "get": {
     "operationId": "getAccountCreditTransactionsByTransactionIdDownloadByDownloadTxnId",
     "parameters": [
-     {
-      "in": "path",
-      "name": "transactionId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "downloadTxnId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "transactionId", "required": true, "description": "Carries the billingProfileId (chi shares the node parameter name).", "schema": {"type": "string"}},
+     {"in": "path", "name": "downloadTxnId", "required": true, "description": "The account-credit transaction id.", "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Credit note (REFUNDED) or deposit receipt (SUCCESS) PDF.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"},
+       "Content-Disposition": {"schema": {"type": "string"}}
+      },
+      "content": {"application/pdf": {"schema": {"type": "string", "format": "binary"}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "account-credit-transactions"
-    ]
+    "tags": ["account-credit-transactions"]
    }
   },
   "/api/v1/account/audit": {
    "get": {
     "operationId": "getAccountAudit",
+    "parameters": [
+     {"in": "query", "name": "limit", "required": false, "description": "Cursor page size, clamped to 1..200; defaults to 50.", "schema": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}},
+     {"in": "query", "name": "after", "required": false, "description": "Forward cursor. Cannot be combined with before.", "schema": {"type": "string"}},
+     {"in": "query", "name": "before", "required": false, "description": "Backward cursor. Cannot be combined with after.", "schema": {"type": "string"}},
+     {"in": "query", "name": "resourceType", "required": false, "schema": {"type": "string"}},
+     {"in": "query", "name": "action", "required": false, "schema": {"type": "string"}},
+     {"in": "query", "name": "outcome", "required": false, "schema": {"type": "string", "enum": ["SUCCESS", "FAILURE"]}},
+     {"in": "query", "name": "search", "required": false, "schema": {"type": "string"}},
+     {"in": "query", "name": "from", "required": false, "schema": {"type": "string", "format": "date-time"}},
+     {"in": "query", "name": "to", "required": false, "schema": {"type": "string", "format": "date-time"}}
+    ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "The caller's own account audit events, cursor-paginated and newest first.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data", "paging"],
+         "properties": {
+          "data": {"type": "array", "items": {"$ref": "#/components/schemas/AuditEvent"}},
+          "paging": {"$ref": "#/components/schemas/Paging"}
+         }
+        }
+       }
+      }
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "account"
-    ]
+    "tags": ["account"]
    }
   },
   "/api/v1/account/details": {
@@ -1859,18 +2352,14 @@
     "operationId": "getAccountDetails",
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Account details, returned as a bare JSON object (no CustomHttpResponse envelope).",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AccountDetails"}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "account"
-    ]
+    "tags": ["account"]
    }
   },
   "/api/v1/account/name": {
@@ -1878,18 +2367,29 @@
     "operationId": "postAccountName",
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Updated user, returned as a bare JSON object (no CustomHttpResponse envelope).",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AccountUpdatedUser"}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "account"
-    ]
+    "tags": ["account"],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "firstName": {"type": "string", "maxLength": 100},
+         "lastName": {"type": "string", "maxLength": 100}
+        }
+       }
+      }
+     }
+    }
    }
   },
   "/api/v1/account/sign-in-methods": {
@@ -1897,18 +2397,24 @@
     "operationId": "getAccountSignInMethods",
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Identity-provider links Keycloak holds for the caller's account.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data"],
+         "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/AccountSignInMethod"}}}
+        }
+       }
+      }
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "501": {"$ref": "#/components/responses/Error"},
+     "502": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "account"
-    ]
+    "tags": ["account"]
    }
   },
   "/api/v1/affiliate/check": {
@@ -2339,18 +2845,15 @@
     "operationId": "getBillingConfigurationDefault",
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Public billing configuration: base currency and whether promotion codes are enabled.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/PublicBillingConfiguration"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "billing-configuration"
-    ]
+    "tags": ["billing-configuration"]
    }
   },
   "/api/v1/billing-profile": {
@@ -2396,18 +2899,29 @@
     "operationId": "postBillingProfile",
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Created billing-profile summary for the organization, built from its owner.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/BillingSummary"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "billing-profile"
-    ]
+    "tags": ["billing-profile"],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": ["organizationId"],
+        "properties": {"organizationId": {"type": "string", "description": "Organization the caller belongs to and may create a billing profile for."}}
+       }
+      }
+     }
+    }
    }
   },
   "/api/v1/billing-profile/countries": {
@@ -2453,30 +2967,17 @@
   "/api/v1/billing-profile/{billingProfileId}": {
    "delete": {
     "operationId": "deleteBillingProfileByBillingProfileId",
-    "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
-    ],
+    "parameters": [{"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}}],
     "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
+     "202": {
+      "description": "Billing profile deleted. No response body.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "409": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "billing-profile"
-    ]
+    "tags": ["billing-profile"]
    },
    "get": {
     "operationId": "getBillingProfileByBillingProfileId",
@@ -2521,30 +3022,26 @@
    },
    "put": {
     "operationId": "putBillingProfileByBillingProfileId",
-    "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
-    ],
+    "parameters": [{"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}}],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Updated billing-profile summary.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/BillingSummary"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "billing-profile"
-    ]
+    "tags": ["billing-profile"],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {"$ref": "#/components/schemas/BillingProfileUpdateRequest"}
+      }
+     }
+    }
    }
   },
   "/api/v1/billing-profile/{billingProfileId}/restricted": {
@@ -2634,30 +3131,17 @@
    },
    "post": {
     "operationId": "postBillingProfileByBillingProfileIdValidation",
-    "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
-    ],
+    "parameters": [{"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}}],
     "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
+     "501": {
+      "description": "Identity-validation provider is not configured; refusal is written after the profile access check.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "billing-profile"
-    ]
+    "tags": ["billing-profile"]
    }
   },
   "/api/v1/callbacks/auth/websso": {
@@ -2750,282 +3234,212 @@
   "/api/v1/card/{billingProfileId}": {
    "delete": {
     "operationId": "deleteCardByBillingProfileId",
-    "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
-    ],
+    "parameters": [{"in": "path", "name": "billingProfileId", "required": true, "description": "Carries the card id (chi shares the node parameter name).", "schema": {"type": "string"}}],
     "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
+     "204": {
+      "description": "Card deleted. No response body.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "card"
-    ]
+    "tags": ["card"]
    },
    "get": {
     "operationId": "getCardByBillingProfileId",
     "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
+     {"$ref": "#/components/parameters/OffsetListLimit"},
+     {"$ref": "#/components/parameters/OffsetListOffset"}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Stored cards of the profile.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data", "paging"],
+         "properties": {
+          "data": {"type": "array", "items": {"$ref": "#/components/schemas/CreditCard"}},
+          "paging": {"$ref": "#/components/schemas/OffsetPaging"}
+         }
+        }
+       }
+      }
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "card"
-    ]
+    "tags": ["card"]
    }
   },
   "/api/v1/card/{billingProfileId}/add": {
    "post": {
     "operationId": "postCardByBillingProfileIdAdd",
-    "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
-    ],
+    "parameters": [{"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}}],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Card-registration setup response with gateway metadata for browser confirmation.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/RegisterCardResponse"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "card"
-    ]
+    "tags": ["card"],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {"$ref": "#/components/schemas/RegisterCardRequest"}
+      }
+     }
+    }
    }
   },
   "/api/v1/card/{billingProfileId}/transactions/{transactionId}": {
    "get": {
     "operationId": "getCardByBillingProfileIdTransactionsByTransactionId",
     "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "transactionId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "transactionId", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "One card transaction scoped to the profile.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/CreditCardTransaction"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "card"
-    ]
+    "tags": ["card"]
    }
   },
   "/api/v1/card/{billingProfileId}/{cardId}/default": {
    "post": {
     "operationId": "postCardByBillingProfileIdByCardIdDefault",
     "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "cardId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "cardId", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Updated billing-profile summary with defaultCardId.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/BillingSummary"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "card"
-    ]
+    "tags": ["card"]
    }
   },
   "/api/v1/collect-transactions": {
    "get": {
     "operationId": "getCollectTransactions",
+    "parameters": [
+     {"in": "query", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
+     {"$ref": "#/components/parameters/OffsetListLimit"},
+     {"$ref": "#/components/parameters/OffsetListOffset"},
+     {"in": "query", "name": "after", "required": false, "description": "Keyset cursor: return transactions with ID before this marker.", "schema": {"type": "string"}},
+     {"in": "query", "name": "before", "required": false, "description": "Keyset cursor: return transactions with ID after this marker.", "schema": {"type": "string"}}
+    ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "The profile's SUCCESS/FAILED card collection transactions; the caller needs billing_profile:read_transactions. Without paging parameters it answers offset paging; with a paging parameter it answers cursor markers.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data", "paging"],
+         "properties": {
+          "data": {"type": "array", "items": {"$ref": "#/components/schemas/CollectTransaction"}},
+          "paging": {"$ref": "#/components/schemas/Paging"}
+         }
+        }
+       }
+      }
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "collect-transactions"
-    ]
+    "tags": ["collect-transactions"]
    }
   },
   "/api/v1/collect-transactions/{billingProfileId}": {
    "get": {
     "operationId": "getCollectTransactionsByBillingProfileId",
-    "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
-    ],
+    "parameters": [{"in": "path", "name": "billingProfileId", "required": true, "description": "Carries the transaction id (chi shares the node parameter name).", "schema": {"type": "string"}}],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "One card collection transaction visible to the caller's profile.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/CollectTransaction"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "collect-transactions"
-    ]
+    "tags": ["collect-transactions"]
    }
   },
   "/api/v1/collect-transactions/{billingProfileId}/bill/{billId}": {
    "get": {
     "operationId": "getCollectTransactionsByBillingProfileIdBillByBillId",
     "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "billId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "billId", "required": true, "schema": {"type": "string"}},
+     {"$ref": "#/components/parameters/OffsetListLimit"},
+     {"$ref": "#/components/parameters/OffsetListOffset"}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "The profile's collection transactions filtered to one bill.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data", "paging"],
+         "properties": {
+          "data": {"type": "array", "items": {"$ref": "#/components/schemas/CollectTransaction"}},
+          "paging": {"$ref": "#/components/schemas/OffsetPaging"}
+         }
+        }
+       }
+      }
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "collect-transactions"
-    ]
+    "tags": ["collect-transactions"]
    }
   },
   "/api/v1/collect-transactions/{billingProfileId}/download/{transactionId}": {
    "get": {
     "operationId": "getCollectTransactionsByBillingProfileIdDownloadByTransactionId",
     "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "transactionId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "transactionId", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Self-contained collection receipt PDF.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"},
+       "Content-Disposition": {"schema": {"type": "string"}}
+      },
+      "content": {"application/pdf": {"schema": {"type": "string", "format": "binary"}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "collect-transactions"
-    ]
+    "tags": ["collect-transactions"]
    }
   },
   "/api/v1/console/{token}/websockify": {
@@ -3536,57 +3950,40 @@
   "/api/v1/orders/{id}": {
    "get": {
     "operationId": "getOrdersById",
-    "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
-    ],
+    "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "One order visible through its billing profile; an absent or foreign order answers 404.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/Order"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "orders"
-    ]
+    "tags": ["orders"]
    },
    "post": {
     "operationId": "postOrdersById",
-    "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
-    ],
+    "parameters": [{"in": "path", "name": "id", "required": true, "description": "Carries the billingProfileId (chi shares the node parameter name).", "schema": {"type": "string"}}],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Created order in status CREATED with server-computed tax and totals.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/Order"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "orders"
-    ]
+    "tags": ["orders"],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {"$ref": "#/components/schemas/OrderRequest"}
+      }
+     }
+    }
    }
   },
   "/api/v1/organization-invites/accept/{token}": {
@@ -4362,302 +4759,237 @@
   "/api/v1/payment/deposit/{billingProfileId}": {
    "post": {
     "operationId": "postPaymentDepositByBillingProfileId",
-    "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
-    ],
+    "parameters": [{"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}}],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Deposit intent or manual bank-transfer response; metadata carries the gateway confirmation data or reference number.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/AddFundsResponse"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "payment"
-    ]
+    "tags": ["payment"],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {"$ref": "#/components/schemas/AddFundsRequest"}
+      }
+     }
+    }
    }
   },
   "/api/v1/payment/deposit/{billingProfileId}/card": {
    "post": {
     "operationId": "postPaymentDepositByBillingProfileIdCard",
-    "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
-    ],
+    "parameters": [{"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}}],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Terminal collect transaction for the saved-card deposit.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/CollectTransaction"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "payment"
-    ]
+    "tags": ["payment"],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {"$ref": "#/components/schemas/CollectRequest"}
+      }
+     }
+    }
    }
   },
   "/api/v1/payment/{billingProfileId}/bank-transfers": {
    "get": {
     "operationId": "getPaymentByBillingProfileIdBankTransfers",
     "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
+     {"$ref": "#/components/parameters/OffsetListLimit"},
+     {"$ref": "#/components/parameters/OffsetListOffset"}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "The profile's manual bank transfers, newest first; proof bytes are never listed.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data", "paging"],
+         "properties": {
+          "data": {"type": "array", "items": {"$ref": "#/components/schemas/BankTransfer"}},
+          "paging": {"$ref": "#/components/schemas/OffsetPaging"}
+         }
+        }
+       }
+      }
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "payment"
-    ]
+    "tags": ["payment"]
    }
   },
   "/api/v1/payment/{billingProfileId}/bank-transfers/{transferId}/cancel": {
    "post": {
     "operationId": "postPaymentByBillingProfileIdBankTransfersByTransferIdCancel",
     "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "transferId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "transferId", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Cancelled bank transfer with its linked deposit transaction cancelled.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/BankTransfer"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "409": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "payment"
-    ]
+    "tags": ["payment"]
    }
   },
   "/api/v1/payment/{billingProfileId}/bank-transfers/{transferId}/proof": {
    "get": {
     "operationId": "getPaymentByBillingProfileIdBankTransfersByTransferIdProof",
     "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "transferId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "transferId", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "The customer's proof-of-payment attachment in the content type it was uploaded with.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"},
+       "Content-Disposition": {"schema": {"type": "string"}}
+      },
+      "content": {
+       "application/pdf": {"schema": {"type": "string", "format": "binary"}},
+       "image/png": {"schema": {"type": "string", "format": "binary"}},
+       "image/jpeg": {"schema": {"type": "string", "format": "binary"}}
+      }
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "payment"
-    ]
+    "tags": ["payment"]
    }
   },
   "/api/v1/payment/{billingProfileId}/bank-transfers/{transferId}/submit": {
    "post": {
     "operationId": "postPaymentByBillingProfileIdBankTransfersByTransferIdSubmit",
     "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "transferId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "transferId", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Updated bank transfer with the reported payment details; proof reduced to metadata.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/BankTransfer"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "409": {"$ref": "#/components/responses/Error"},
+     "413": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "payment"
-    ]
+    "tags": ["payment"],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {"$ref": "#/components/schemas/BankTransferSubmitRequest"}
+      }
+     }
+    }
    }
   },
   "/api/v1/payment/{billingProfileId}/bill/{billId}/collect": {
    "post": {
     "operationId": "postPaymentByBillingProfileIdBillByBillIdCollect",
     "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "billId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "billId", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Terminal collect transaction for the bill charge; FAILED carries the gateway decline message.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/CollectTransaction"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "payment"
-    ]
+    "tags": ["payment"],
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/json": {
+       "schema": {"$ref": "#/components/schemas/CollectBillRequest"}
+      }
+     }
+    }
    }
   },
   "/api/v1/payment/{billingProfileId}/bill/{billId}/pay": {
    "post": {
     "operationId": "postPaymentByBillingProfileIdBillByBillIdPay",
     "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "billId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "billId", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Bill after paying it from the profile's credit balance.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/Bill"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "payment"
-    ]
+    "tags": ["payment"]
    }
   },
   "/api/v1/payment/{billingProfileId}/gateway": {
    "get": {
     "operationId": "getPaymentByBillingProfileIdGateway",
     "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
+     {"$ref": "#/components/parameters/OffsetListLimit"},
+     {"$ref": "#/components/parameters/OffsetListOffset"}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Available payment gateways for the profile.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data", "paging"],
+         "properties": {
+          "data": {"type": "array", "items": {"$ref": "#/components/schemas/PaymentGateway"}},
+          "paging": {"$ref": "#/components/schemas/OffsetPaging"}
+         }
+        }
+       }
+      }
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "payment"
-    ]
+    "tags": ["payment"]
    }
   },
   "/api/v1/platform-configuration/default": {
@@ -4721,74 +5053,70 @@
    "post": {
     "operationId": "postPricingByProjectIdServiceByExternalServiceId",
     "parameters": [
-     {
-      "in": "path",
-      "name": "projectId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "externalServiceId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "projectId", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "externalServiceId", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Monthly price preview for one billing resource; billingCycles is an empty array when nothing is priced.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/PricingResource"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "422": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "pricing"
-    ]
+    "tags": ["pricing"],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {"$ref": "#/components/schemas/PricingResourceRequest"}
+      }
+     }
+    }
    }
   },
   "/api/v1/pricing/{projectId}/service/{externalServiceId}/types": {
    "post": {
     "operationId": "postPricingByProjectIdServiceByExternalServiceIdTypes",
     "parameters": [
-     {
-      "in": "path",
-      "name": "projectId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "externalServiceId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "projectId", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "externalServiceId", "required": true, "schema": {"type": "string"}},
+     {"$ref": "#/components/parameters/OffsetListLimit"},
+     {"$ref": "#/components/parameters/OffsetListOffset"}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Price preview for a list of billing resources; a resource a rule cannot rate carries error with empty billingCycles.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data", "paging"],
+         "properties": {
+          "data": {"type": "array", "items": {"$ref": "#/components/schemas/PricingResource"}},
+          "paging": {"$ref": "#/components/schemas/OffsetPaging"}
+         }
+        }
+       }
+      }
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "pricing"
-    ]
+    "tags": ["pricing"],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {"$ref": "#/components/schemas/PricingTypesRequest"}
+      }
+     }
+    }
    }
   },
   "/api/v1/project": {
@@ -10186,299 +10514,223 @@
     "operationId": "getPromotionDeposit",
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Deposit-promotion configuration; disabled by default.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/PromotionDeposit"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "promotion"
-    ]
+    "tags": ["promotion"]
    }
   },
   "/api/v1/promotion/{billingProfileId}/code": {
    "post": {
     "operationId": "postPromotionByBillingProfileIdCode",
     "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
+     {"in": "query", "name": "code", "required": true, "schema": {"type": "string"}, "description": "Promotion code to redeem."}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "The promotional credit minted by the redeemed code.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/PromotionalCreditRedeemResult"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "promotion"
-    ]
+    "tags": ["promotion"]
    }
   },
   "/api/v1/promotional-credits/{billingProfileId}": {
    "get": {
     "operationId": "getPromotionalCreditsByBillingProfileId",
     "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
+     {"$ref": "#/components/parameters/OffsetListLimit"},
+     {"$ref": "#/components/parameters/OffsetListOffset"}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "The profile's promotional credits with remaining amount above 0.01.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data", "paging"],
+         "properties": {
+          "data": {"type": "array", "items": {"$ref": "#/components/schemas/PromotionalCredit"}},
+          "paging": {"$ref": "#/components/schemas/OffsetPaging"}
+         }
+        }
+       }
+      }
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "promotional-credits"
-    ]
+    "tags": ["promotional-credits"]
    }
   },
   "/api/v1/savings-contracts/{billingProfileId}": {
    "get": {
     "operationId": "getSavingsContractsByBillingProfileId",
-    "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
-    ],
+    "parameters": [{"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}}],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "The profile's savings contracts.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data"],
+         "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/SavingsContract"}}}
+        }
+       }
+      }
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "savings-contracts"
-    ]
+    "tags": ["savings-contracts"]
    },
    "post": {
     "operationId": "postSavingsContractsByBillingProfileId",
-    "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
-    ],
+    "parameters": [{"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}}],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Created savings contract, active or awaiting upfront payment.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/SavingsContract"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "savings-contracts"
-    ]
+    "tags": ["savings-contracts"],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {"$ref": "#/components/schemas/SavingsContractCreateRequest"}
+      }
+     }
+    }
    }
   },
   "/api/v1/savings-contracts/{billingProfileId}/{savingsContractId}": {
    "delete": {
     "operationId": "deleteSavingsContractsByBillingProfileIdBySavingsContractId",
     "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "savingsContractId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "savingsContractId", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "The cancelled savings contract.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/SavingsContract"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "savings-contracts"
-    ]
+    "tags": ["savings-contracts"]
    }
   },
   "/api/v1/savings-contracts/{billingProfileId}/{savingsContractId}/cancel-non-upfront": {
    "post": {
     "operationId": "postSavingsContractsByBillingProfileIdBySavingsContractIdCancelNonUpfront",
     "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "savingsContractId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "savingsContractId", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "The cancelled savings contract.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/SavingsContract"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "savings-contracts"
-    ]
+    "tags": ["savings-contracts"]
    }
   },
   "/api/v1/savings-contracts/{billingProfileId}/{savingsContractId}/eligible": {
    "get": {
     "operationId": "getSavingsContractsByBillingProfileIdBySavingsContractIdEligible",
     "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "savingsContractId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "savingsContractId", "required": true, "description": "Carries the savingsPlanId (chi shares the node parameter name).", "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Whether the profile has no active contract for the plan.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "boolean"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "savings-contracts"
-    ]
+    "tags": ["savings-contracts"]
    }
   },
   "/api/v1/savings-contracts/{billingProfileId}/{savingsContractId}/extend": {
    "post": {
     "operationId": "postSavingsContractsByBillingProfileIdBySavingsContractIdExtend",
     "parameters": [
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "savingsContractId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "savingsContractId", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "The extended savings contract.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/SavingsContract"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "savings-contracts"
-    ]
+    "tags": ["savings-contracts"]
    }
   },
   "/api/v1/savings-plans": {
    "get": {
     "operationId": "getSavingsPlans",
+    "parameters": [
+     {"in": "query", "name": "billingProfileId", "required": true, "schema": {"type": "string"}},
+     {"$ref": "#/components/parameters/OffsetListLimit"},
+     {"$ref": "#/components/parameters/OffsetListOffset"}
+    ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Available savings plans.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data", "paging"],
+         "properties": {
+          "data": {"type": "array", "items": {"$ref": "#/components/schemas/SavingsPlan"}},
+          "paging": {"$ref": "#/components/schemas/OffsetPaging"}
+         }
+        }
+       }
+      }
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "savings-plans"
-    ]
+    "tags": ["savings-plans"]
    }
   },
   "/api/v1/search/{projectId}": {
