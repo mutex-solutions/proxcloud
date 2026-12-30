@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query"
-import { apiFetch } from "@/lib/api"
+import { ApiError, apiFetch } from "@/lib/api"
 
 export type RunnerAccess = { purpose: string; organization: string }
 export const runnerProject = (pid: string) => `/project/${encodeURIComponent(pid)}`
@@ -12,4 +12,43 @@ export function useRunnerAccess(pid: string, enabled = true) {
 // An empty organization offers linking, not pool access. Neither outcome proves admission.
 export function runnerAccess(data?: RunnerAccess) {
   return data?.purpose === "runners" && typeof data.organization === "string" ? data : undefined
+}
+
+export type RunnerPlan = { name: string; organization: string; group: string; serviceId: string; flavorId: string; minIdle: number; max: number; longestMinutes: number }
+export type RunnerPool = RunnerPlan & { id: string; state: string; operation?: string; runsOn: string; assignedWaiting: number; size: { vcpus: number; ramMb: number; diskGb: number } }
+export type RunnerSlot = { id: string; state: string; reservedAt: string; deadline: string }
+export type RunnerJob = { vmId: string; job: { runId: number; jobId: string; completed: boolean; lost: boolean }; provenMinutes: number }
+
+export const poolPath = (pid: string, id: string) => `${runnerProject(pid)}/runner-pools/${encodeURIComponent(id)}`
+export function changePool(pid: string, id: string, op: 'resume' | 'drain' | 'delete', send = apiFetch) {
+  const base = poolPath(pid, id)
+  // A successful 202 can have no body. Never treat a mutation response as a fresh pool snapshot.
+  return op === 'delete' ? send(base, { method: 'DELETE' }) : send(`${base}/${op}`, { method: 'POST' })
+}
+
+export function poolActions(p: RunnerPool) {
+  return {
+    resume: p.state === 'PAUSED' && !p.operation,
+    drain: (!p.operation && (p.state === 'ACTIVE' || p.state === 'BLOCKED')) || p.operation === 'RESUME_PENDING',
+    remove: p.state === 'PAUSED' && !p.operation,
+  }
+}
+
+export function runnerError(error: Error) {
+  return error instanceof ApiError ? runnerHTTPError(error.status, error.message) : 'Runner data is unavailable. Refresh before trying again.'
+}
+
+export function runnerHTTPError(status: number, message: string) {
+  if (status === 409 && /^Quota exceeded for (servers|vcpus|ramMb|diskGb): \d+ in use, \d+ requested, limit \d+$/.test(message)) {
+    return `${message}. Reduce the pool maximum or ask for more quota.`
+  }
+  switch (status) {
+    case 400: return 'The pool settings are invalid. Check the name, private group, size and limits.'
+    case 401: case 403: return 'Access refused. Check your sign-in, project manage permission and billing status.'
+    case 404: return 'The pool or runner service is no longer available in this project.'
+    case 409: return 'Request conflicted with the current pool. Refresh the pool, check its name and wait for cleanup before retrying.'
+    case 429: return 'The request was limited. Check the maximum against project quota and wait before retrying.'
+    case 503: return 'Admission unavailable. Ask your operator to check the private group, site capacity and runner image.'
+    default: return 'The runner service could not confirm the request. Refresh before retrying.'
+  }
 }
