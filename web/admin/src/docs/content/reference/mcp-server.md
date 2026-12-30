@@ -85,6 +85,8 @@ curl -s -o /dev/null -m 30 -w '%{http_code} %{time_total}s\n' <authorization-ser
 curl -s -o /dev/null -m 30 -w '%{http_code} %{time_total}s\n' -X POST -H 'Authorization: Bearer <key>' -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' https://<api-host>/mcp
 ```
 
+Both metadata URLs answer `GET` and `HEAD`; a CLI health probe may use `curl -I` on `.well-known/oauth-protected-resource` (or its `/mcp` form) and gets the same headers without a body.
+
 | Result | What it means |
 |---|---|
 | 1 times out or cannot connect | The machine does not reach the API hostname: DNS, a private address, a VPN that is down. A client waits its connect limit here and then fails. |

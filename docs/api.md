@@ -3852,7 +3852,9 @@ full router, so authorization, DTO shapes, and audit are identical to a direct
 API call; `TestMCPToolRoutesExist` (`internal/server`) checks every tool's route
 against the router. The write rate limit counts that dispatched request and not the
 call of `/mcp`, so a tool call is limited as the same request sent to the API would
-be (`TestMCPToolCallsPassTheWriteLimit`). The tool catalog is documented at
+be (`TestMCPToolCallsPassTheWriteLimit`): a read, including a read action POST and
+an operator's read-only connection check, takes nothing; a write takes one request
+of the bucket. The tool catalog is documented at
 `/docs/reference/mcp-server` in the admin console.
 
 A request to `/mcp` is answered with one `application/json` body, which no proxy

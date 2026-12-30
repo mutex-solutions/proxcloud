@@ -386,7 +386,9 @@ that sits in a buffer (an MCP connect: 60 s measured behind nginx with
 buffering on and HTTP/1.0 to the API).
 The API marks these answers `X-Accel-Buffering: no`, which nginx obeys; where a
 proxy or CDN ignores the header, turn response buffering off for the API host
-(see the note at `api.ingress` in `values.yaml`).
+(see the note at `api.ingress` in `values.yaml`). Only nginx's handling of the
+header is tested; whether a particular ingress controller, Gateway or CDN
+honours it has not been tested here.
 
 **Managed object storage is egress from the API pod, not ingress.** When the
 managed-services platform's `spec.objectStore` is enabled, the API pod must

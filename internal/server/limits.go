@@ -4,7 +4,9 @@ package server
 // requests one principal may send. Both are per replica and in memory.
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"math"
 	"net/http"
 	"regexp"
@@ -34,6 +36,24 @@ const operatorBodyBytes = 16 << 20
 
 var mediaContentPath = regexp.MustCompile(`^/api/v1/project/[^/]+/media/[^/]+/content$`)
 var mediaCompletePath = regexp.MustCompile(`^/api/v1/project/[^/]+/media/[^/]+/complete$`)
+
+// projectActionPath matches the two cloud action routes whose action is in the JSON body.
+var projectActionPath = regexp.MustCompile(`^/api/v1/project/[^/]+/cloud/(?:[^/]+/)?action$`)
+
+// readOnlyAdminPosts are the admin POST connection checks and read-only probes that store nothing.
+var readOnlyAdminPosts = []*regexp.Regexp{
+	regexp.MustCompile(`^/api/v1/admin/service/object-store/test$`),
+	regexp.MustCompile(`^/api/v1/admin/service/proxmox/auth$`),
+	regexp.MustCompile(`^/api/v1/admin/service/[^/]+/metrics-test$`),
+	regexp.MustCompile(`^/api/v1/admin/service/[^/]+/object-store/test$`),
+	regexp.MustCompile(`^/api/v1/admin/service/[^/]+/sandbox/release-check$`),
+}
+
+// readOnlyPostPatterns are every POST-path pattern the write limiter leaves out, for the route test.
+func readOnlyPostPatterns() []*regexp.Regexp {
+	out := append([]*regexp.Regexp(nil), auth.ReadOnlyPostPatterns()...)
+	return append(out, readOnlyAdminPosts...)
+}
 
 func mediaUploadPath(r *http.Request) bool {
 	match := func(p string) bool {
@@ -229,9 +249,10 @@ func principalKey(r *http.Request) string {
 // takes one token, not two. The resource list is a POST because its filters are a body. It changes nothing of the
 // caller's, but it is not free: for the types KUBERNETES_CLUSTER, DATABASE_CLUSTER and SANDBOX every call reads the
 // cluster and brings the project's cached rows up to date before it answers, and since the list left this limit
-// nothing bounds that refresh. Every other POST takes a token, also one that only reads (the action routes and the
-// operator's connection tests): TestMCPToolCallsPassTheWriteLimit names those tools. The path is the one the router
-// matches on, the escaped one when the URL has it, so no request is one route here and another one there.
+// nothing bounds that refresh. A cloud action whose action name is a read (GET_, LIST_, SHOW_, IS_, DOWNLOAD,
+// PUBLIC_IMAGES) takes nothing either, and neither does an operator's read-only connection test. Every other POST
+// takes a token. The path is the one the router matches on, the escaped one when the URL has it, so no request is
+// one route here and another one there.
 func countedWrite(r *http.Request) bool {
 	switch r.Method {
 	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
@@ -245,7 +266,74 @@ func countedWrite(r *http.Request) bool {
 	if path == "/mcp" || strings.HasPrefix(path, "/mcp/") {
 		return false
 	}
-	return r.Method != http.MethodPost || !auth.ReadOnlyPost(path)
+	if r.Method != http.MethodPost {
+		return true
+	}
+	if auth.ReadOnlyPost(path) || readOnlyAdminPost(path) {
+		return false
+	}
+	return !(projectActionPath.MatchString(path) && readOnlyAction(r))
+}
+
+func readOnlyAdminPost(path string) bool {
+	for _, p := range readOnlyAdminPosts {
+		if p.MatchString(path) {
+			return true
+		}
+	}
+	return false
+}
+
+// readOnlyCloudAction reports whether a cloud action only reads. The classification follows the project's own
+// read actions (allowedWhileDisabled and isRebuildRead): every action that reads is named GET_, LIST_, SHOW_ or
+// IS_, plus DOWNLOAD and the public image catalog.
+func readOnlyCloudAction(action string) bool {
+	for _, prefix := range []string{"GET_", "LIST_", "SHOW_", "IS_"} {
+		if strings.HasPrefix(action, prefix) {
+			return true
+		}
+	}
+	switch action {
+	case "DOWNLOAD", "PUBLIC_IMAGES", "PUBLIC_IMAGES_AS_CLOUD_RESOURCE":
+		return true
+	}
+	return false
+}
+
+// maxActionReadBytes bounds what the limiter buffers to read the action name of a cloud action request. A body with
+// no declared length, or one larger than this, stays with the handler and is counted as a write.
+const maxActionReadBytes = 1 << 20
+
+type errReader struct{ err error }
+
+func (e errReader) Read([]byte) (int, error) { return 0, e.err }
+
+// readOnlyAction reads the action name of a cloud action POST and restores the request body for the handler. Any
+// read or JSON error leaves the body as it was and classifies the request as a write.
+func readOnlyAction(r *http.Request) bool {
+	if r.Body == nil || r.Body == http.NoBody || r.ContentLength < 0 || r.ContentLength > maxActionReadBytes {
+		return false
+	}
+	original := r.Body
+	data, err := io.ReadAll(original)
+	if err != nil {
+		r.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(data), errReader{err}), original}
+		return false
+	}
+	r.Body = struct {
+		io.Reader
+		io.Closer
+	}{bytes.NewReader(data), original}
+	var req struct {
+		Action string `json:"action"`
+	}
+	if json.Unmarshal(data, &req) != nil {
+		return false
+	}
+	return readOnlyCloudAction(req.Action)
 }
 
 // writeRateLimit answers 429 with Retry-After to a principal that sends mutating requests faster than its bucket
