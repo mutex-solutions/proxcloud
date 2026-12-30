@@ -1,5 +1,8 @@
 # No secret material belongs in values. The installation owns all Secret objects.
 enabled: false
+# Installation topology is not a live scale control. Three requires an explicit stage.
+replicas: 1
+haStage: ""
 installationID: ""
 sealID: ""
 storageClass: ""

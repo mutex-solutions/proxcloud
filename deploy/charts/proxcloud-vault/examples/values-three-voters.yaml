@@ -1,0 +1,3 @@
+# Offline final-stage fixture. Overlay on values-enabled.yaml. Not an install procedure.
+replicas: 3
+haStage: complete

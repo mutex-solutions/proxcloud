@@ -1,12 +1,19 @@
 {{- if .Values.enabled }}
 {{- if ne .Release.Namespace "vault" }}{{ fail "Managed Vault needs its own vault namespace" }}{{ end }}
 {{- $id := .Values.installationID }}
-{{- $server := dict "app" "proxcloud-vault" "installation" $id | toJson }}
-{{- $name := printf "bao-%s" $id }}
-{{- $host := printf "%s-0.%s.vault.svc" $name $name }}
+{{- $server := include "vault.serverLabels" . }}
+{{- $service := include "vault.service" . }}
+{{- $ha := eq (int .Values.replicas) 3 }}
+{{- range $i := until (include "vault.memberCount" . | int) }}
+{{- $name := include "vault.memberName" (dict "id" $id "index" $i) }}
+{{- $host := include "vault.memberHost" (dict "id" $id "index" $i "service" $service) }}
+{{- $config := printf "%s%s" $name (ternary "-ha" "" $ha) }}
+{{- $labels := $server | fromJson }}
+{{- if $ha }}{{- $_ := set $labels "member" (printf "%d" $i) }}{{- end }}
+---
 apiVersion: v1
 kind: ConfigMap
-metadata: {name: {{ $name }}, namespace: vault}
+metadata: {name: {{ $config }}, namespace: vault}
 data:
   server.json: |
     {
@@ -14,22 +21,29 @@ data:
       "disable_mlock": true,
       "api_addr": "https://{{ $host }}:8200",
       "cluster_addr": "https://{{ $host }}:8201",
-      "storage": {"raft": {"path": "/data", "node_id": "{{ $name }}-0"}},
+      "storage": {"raft": {"path": "/data", "node_id": "{{ $name }}-{{ $i }}"{{ if gt $i 0 }},
+        {{- $join := list }}
+        {{- range $j := until 3 }}{{ if ne $j $i }}
+          {{- $h := include "vault.memberHost" (dict "id" $id "index" $j "service" $service) }}
+          {{- $join = append $join (dict "leader_api_addr" (printf "https://%s:8200" $h) "leader_tls_servername" $h "leader_ca_cert_file" "/tls/ca.crt") }}
+        {{- end }}{{ end }}
+        "retry_join": {{ $join | toJson }}{{ end }}}},
       "listener": [{"tcp": {
         "address": "0.0.0.0:8200", "cluster_address": "0.0.0.0:8201",
         "tls_min_version": "tls12",
         "tls_cert_file": "/tls/tls.crt", "tls_key_file": "/tls/tls.key"
       }}],
       "seal": [{"static": {
-        "current_key_id": {{ .Values.sealID | toJson }},
+        "current_key_id": {{ $.Values.sealID | toJson }},
         "current_key": "file:///seal/current.key"
       }}],
       "audit": [{"file": {"to-stdout": {"options": {"file_path": "stdout", "log_raw": "false"}}}}]
     }
+{{- if eq $i 0 }}
 ---
 apiVersion: v1
 kind: Service
-metadata: {name: {{ $name }}, namespace: vault}
+metadata: {name: {{ $service }}, namespace: vault}
 spec:
   clusterIP: None
   publishNotReadyAddresses: true
@@ -37,6 +51,7 @@ spec:
   ports:
     - {name: api, port: 8200, targetPort: api}
     - {name: cluster, port: 8201, targetPort: cluster}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -45,24 +60,30 @@ metadata:
   namespace: vault
   annotations: {argocd.argoproj.io/sync-options: Prune=false, helm.sh/resource-policy: keep}
 spec:
-  serviceName: {{ $name }}
+  serviceName: {{ $service }}
   replicas: 1
+  {{- if $ha }}
+  ordinals: {start: {{ $i }}}
+  {{- end }}
   updateStrategy: {type: OnDelete}
   persistentVolumeClaimRetentionPolicy: {whenDeleted: Retain, whenScaled: Retain}
-  selector: {matchLabels: {{ $server }}}
+  selector: {matchLabels: {{ $labels | toJson }}}
   volumeClaimTemplates:
     - metadata:
-        name: raft
-        labels: {{ $server }}
+        name: {{ if $ha }}raft-bao-{{ $id }}-ha{{ else }}raft{{ end }}
+        labels: {{ $labels | toJson }}
         annotations: {argocd.argoproj.io/sync-options: Prune=false, helm.sh/resource-policy: keep}
       spec:
-        storageClassName: {{ .Values.storageClass | quote }}
+        storageClassName: {{ $.Values.storageClass | quote }}
         accessModes: [ReadWriteOnce]
-        resources: {requests: {storage: {{ .Values.sizeGiB }}Gi}}
+        resources: {requests: {storage: {{ $.Values.sizeGiB }}Gi}}
   template:
-    metadata: {labels: {{ $server }}}
+    metadata: {labels: {{ $labels | toJson }}}
     spec:
       nodeSelector: {node-restriction.kubernetes.io/proxcloud-node-group: system}
+      {{- if $ha }}
+      affinity: {{- include "vault.apart" $server | nindent 8 }}
+      {{- end }}
       automountServiceAccountToken: false
       enableServiceLinks: false
       terminationGracePeriodSeconds: 60
@@ -75,7 +96,7 @@ spec:
       containers:
         - name: openbao
           image: docker.io/openbao/openbao@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908
-          command: [bao, server, -config=/config/server.json{{ if .Values.bootstrap }}, -config=/bootstrap/initialize.json{{ end }}]
+          command: [bao, server, -config=/config/server.json{{ if and (eq $i 0) $.Values.bootstrap }}, -config=/bootstrap/initialize.json{{ end }}]
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -84,35 +105,36 @@ spec:
             - {name: api, containerPort: 8200}
             - {name: cluster, containerPort: 8201}
           readinessProbe:
-            httpGet: {scheme: HTTPS, port: api, path: /v1/sys/health}
+            httpGet: {scheme: HTTPS, port: api, path: "/v1/sys/health{{ if $ha }}?standbyok=true{{ end }}"}
             periodSeconds: 5
             timeoutSeconds: 3
           resources:
             requests: {cpu: 500m, memory: 1Gi}
             limits: {memory: 1Gi}
           volumeMounts:
-            - {name: raft, mountPath: /data}
+            - {name: {{ if $ha }}raft-bao-{{ $id }}-ha{{ else }}raft{{ end }}, mountPath: /data}
             - {name: config, mountPath: /config, readOnly: true}
             - {name: tls, mountPath: /tls, readOnly: true}
             - {name: seal, mountPath: /seal, readOnly: true}
-            {{- if .Values.bootstrap }}
+            {{- if and (eq $i 0) $.Values.bootstrap }}
             - {name: bootstrap, mountPath: /bootstrap, readOnly: true}
             {{- end }}
       volumes:
         - name: config
-          configMap: {name: {{ $name }}}
+          configMap: {name: {{ $config }}}
         - name: tls
-          secret: {secretName: {{ $name }}-tls, defaultMode: 0440}
+          secret: {secretName: {{ $config }}-tls, defaultMode: 0440}
         - name: seal
           secret:
-            secretName: {{ $name }}-seal-{{ .Values.sealID }}
+            secretName: {{ $service }}-seal-{{ $.Values.sealID }}
             defaultMode: 0440
             items: [{key: current.key, path: current.key}]
-        {{- if .Values.bootstrap }}
+        {{- if and (eq $i 0) $.Values.bootstrap }}
         - name: bootstrap
           secret:
-            secretName: {{ $name }}-bootstrap
+            secretName: {{ $service }}-bootstrap
             defaultMode: 0440
             items: [{key: initialize.json, path: initialize.json}]
         {{- end }}
+{{- end }}
 {{- end }}

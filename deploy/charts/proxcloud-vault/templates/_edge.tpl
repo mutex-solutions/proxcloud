@@ -1,6 +1,6 @@
 {{- define "vault.privateEdge" -}}
-{{- $name := printf "bao-%s" .Values.installationID }}
-{{- $host := printf "%s-0.%s.vault.svc" $name $name }}
+{{- $service := include "vault.service" . }}
+{{- $host := include "vault.memberHost" (dict "id" .Values.installationID "index" 0 "service" $service) }}
 global
   log stdout format raw local0
   maxconn 512
@@ -77,5 +77,8 @@ backend active
   http-request set-timeout server 30m if { var(txn.route) -m str snapshot restore }
   http-check send meth GET uri /v1/sys/health ver HTTP/1.1 hdr Host {{ $host }}
   http-check expect status 200
-  server voter {{ $host }}.cluster.local:8200 resolvers cluster init-addr none resolve-prefer ipv4 ssl ca-file /tls/server-ca.crt verify required verifyhost {{ $host }} sni str({{ $host }}) check check-sni {{ $host }}
+  {{- range $i := until (include "vault.memberCount" . | int) }}
+  {{- $host := include "vault.memberHost" (dict "id" $.Values.installationID "index" $i "service" $service) }}
+  server voter{{ if $i }}-{{ $i }}{{ end }} {{ $host }}.cluster.local:8200 resolvers cluster init-addr none resolve-prefer ipv4 ssl ca-file /tls/server-ca.crt verify required verifyhost {{ $host }} sni str({{ $host }}) check check-sni {{ $host }}
+  {{- end }}
 {{- end }}

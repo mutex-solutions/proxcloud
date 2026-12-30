@@ -1,0 +1,31 @@
+{{/* Each HA stage adds a fixed singleton StatefulSet, never resizes a data set. */}}
+{{- define "vault.memberCount" -}}
+{{- if eq .Values.haStage "complete" -}}3{{- else if eq .Values.haStage "join-one" -}}2{{- else -}}1{{- end -}}
+{{- end -}}
+
+{{- define "vault.memberName" -}}
+bao-{{ .id }}{{ if .index }}-peer-{{ .index }}{{ end }}
+{{- end -}}
+
+{{- define "vault.serverLabels" -}}
+{{- dict "app" (ternary "proxcloud-vault-ha" "proxcloud-vault" (eq (int .Values.replicas) 3)) "installation" .Values.installationID | toJson -}}
+{{- end -}}
+
+{{- define "vault.service" -}}
+bao-{{ .Values.installationID }}{{ if eq (int .Values.replicas) 3 }}-ha{{ end }}
+{{- end -}}
+
+{{- define "vault.edgeLabels" -}}
+{{- dict "app" (ternary "proxcloud-vault-ha-edge" "proxcloud-vault-edge" (eq (int .Values.replicas) 3)) "installation" .Values.installationID | toJson -}}
+{{- end -}}
+
+{{- define "vault.memberHost" -}}
+{{- include "vault.memberName" . }}-{{ .index }}.{{ .service }}.vault.svc
+{{- end -}}
+
+{{- define "vault.apart" -}}
+podAntiAffinity:
+  requiredDuringSchedulingIgnoredDuringExecution:
+    - labelSelector: {matchLabels: {{ . }}}
+      topologyKey: kubernetes.io/hostname
+{{- end -}}

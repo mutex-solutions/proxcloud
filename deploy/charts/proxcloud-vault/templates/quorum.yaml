@@ -1,0 +1,8 @@
+{{- if and .Values.enabled (eq (int .Values.replicas) 3) }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: bao-{{ .Values.installationID }}, namespace: vault}
+spec:
+  minAvailable: 2
+  selector: {matchLabels: {{ include "vault.serverLabels" . }}}
+{{- end }}

@@ -2,9 +2,11 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "additionalProperties": false,
-  "required": ["enabled", "installationID", "sealID", "storageClass", "sizeGiB", "bootstrap", "privateHost", "address", "portalSources"],
+  "required": ["enabled", "replicas", "haStage", "installationID", "sealID", "storageClass", "sizeGiB", "bootstrap", "privateHost", "address", "portalSources"],
   "properties": {
     "enabled": {"type": "boolean"},
+    "replicas": {"type": "integer", "enum": [1, 3]},
+    "haStage": {"type": "string", "enum": ["", "seed", "join-one", "complete"]},
     "bootstrap": {"type": "boolean"},
     "installationID": {"type": "string", "pattern": "^($|pi-[0-9a-f]{8})$"},
     "sealID": {"type": "string", "pattern": "^($|[a-z0-9][a-z0-9-]{0,62})$"},
@@ -17,6 +19,13 @@
       "items": {"type":"string", "pattern":"^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/32$"}
     }
   },
+  "allOf": [
+    {"if":{"properties":{"replicas":{"const":3}}},
+     "then":{"properties":{"haStage":{"enum":["seed","join-one","complete"]}}},
+     "else":{"properties":{"haStage":{"const":""}}}},
+    {"if":{"properties":{"haStage":{"enum":["join-one","complete"]}}},
+     "then":{"properties":{"bootstrap":{"const":false}}}}
+  ],
   "if": {"properties":{"enabled":{"const":true}}},
   "then": {"properties": {
     "installationID":{"minLength":1}, "sealID":{"minLength":1}, "storageClass":{"minLength":1},

@@ -1,6 +1,6 @@
 {{- if .Values.enabled }}
-{{- $name := printf "bao-%s-edge" .Values.installationID }}
-{{- $edge := dict "app" "proxcloud-vault-edge" "installation" .Values.installationID | toJson }}
+{{- $name := printf "%s-edge" (include "vault.service" .) }}
+{{- $edge := include "vault.edgeLabels" . }}
 {{- $cfg := include "vault.privateEdge" . | trim }}
 apiVersion: v1
 kind: ConfigMap
@@ -13,7 +13,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata: {name: {{ $name }}, namespace: vault}
 spec:
-  replicas: 1
+  replicas: {{ if eq (int .Values.replicas) 3 }}2{{ else }}1{{ end }}
   selector: {matchLabels: {{ $edge }}}
   template:
     metadata:
@@ -22,6 +22,9 @@ spec:
         checksum/config: {{ $cfg | sha256sum | quote }}
     spec:
       nodeSelector: {node-restriction.kubernetes.io/proxcloud-node-group: system}
+      {{- if eq (int .Values.replicas) 3 }}
+      affinity: {{- include "vault.apart" $edge | nindent 8 }}
+      {{- end }}
       automountServiceAccountToken: false
       enableServiceLinks: false
       securityContext:

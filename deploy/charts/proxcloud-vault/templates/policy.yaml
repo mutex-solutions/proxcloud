@@ -1,11 +1,11 @@
 {{- if .Values.enabled }}
-{{- $id := .Values.installationID }}
-{{- $server := dict "app" "proxcloud-vault" "installation" $id | toJson }}
-{{- $edge := dict "app" "proxcloud-vault-edge" "installation" $id | toJson }}
+{{- $service := include "vault.service" . }}
+{{- $server := include "vault.serverLabels" . }}
+{{- $edge := include "vault.edgeLabels" . }}
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
-  name: bao-{{ $id }}
+  name: {{ $service }}
   namespace: vault
   annotations: {argocd.argoproj.io/sync-wave: "-1", argocd.argoproj.io/sync-options: Prune=false, helm.sh/resource-policy: keep}
 spec:
@@ -13,15 +13,22 @@ spec:
   ingress:
     - fromEndpoints: [{matchLabels: {{ $edge }}}]
       toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
-  # A single voter has no peers or external issuer. No storage credentials.
+    {{- if eq (int .Values.replicas) 3 }}
+    - fromEndpoints: [{matchLabels: {{ $server }}}]
+      toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8201", protocol: TCP}]}]
+    {{- end }}
   egress:
+    {{- if eq (int .Values.replicas) 3 }}
+    - toEndpoints: [{matchLabels: {{ $server }}}]
+      toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8201", protocol: TCP}]}]
+    {{- end }}
     - toEndpoints: [{matchLabels: {"k8s:io.kubernetes.pod.namespace": kube-system, "k8s:k8s-app": kube-dns}}]
       toPorts: [{ports: [{port: "53", protocol: ANY}]}]
 ---
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
-  name: bao-{{ $id }}-edge
+  name: {{ $service }}-edge
   namespace: vault
   annotations: {argocd.argoproj.io/sync-wave: "-1"}
 spec:
