@@ -1,0 +1,163 @@
+package media
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+)
+
+const (
+	Fetching = "uploading"
+	Checking = "checking"
+	Ready    = "ready"
+	Failed   = "failed"
+	Deleting = "deleting"
+)
+
+var (
+	ErrNotFound = errors.New("media not found")
+	ErrState    = errors.New("media operation refused in its current state")
+	ErrInUse    = errors.New("media is in use by a server")
+)
+
+type Attempt struct {
+	Name, Node, Storage, UPID, Backing string
+	Size, CTime                        int64
+	StartedAt                          time.Time
+	Settled                            bool
+}
+
+// Row's internal fields (including UPID and the staging path) are never sent to
+// a project. No source URL is stored; it could be a signed URL.
+type Row struct {
+	ID           string    `json:"id"`
+	ServiceID    string    `json:"serviceId"`
+	ProjectID    string    `json:"projectId"`
+	Name         string    `json:"name"`
+	State        string    `json:"state"`
+	Size         int64     `json:"sizeBytes"`
+	Offset       int64     `json:"offset"`
+	SHA256       string    `json:"sha256,omitempty"`
+	Source       string    `json:"source"`
+	UsedBy       []string  `json:"usedBy,omitempty"`
+	AcceptedBy   string    `json:"acceptedBy"`
+	AcceptedAt   time.Time `json:"acceptedAt"`
+	ReadyAt      time.Time `json:"readyAt,omitempty"`
+	Volume       string    `json:"volume,omitempty"`
+	Node         string    `json:"node,omitempty"`
+	ClusterKey   string    `json:"clusterKey"`
+	StagingBytes int64     `json:"stagingBytes"`
+	Attempts     []Attempt `json:"attempts,omitempty"`
+}
+
+func (r Row) QuotaBytes() int64 {
+	if r.State == Failed {
+		return 0
+	}
+	return r.Size
+}
+
+func (r Row) InFlight() bool {
+	return slices.ContainsFunc(r.Attempts, func(a Attempt) bool { return !a.Settled })
+}
+
+type Repo struct{ col *pgdoc.Store }
+
+func NewRepo(db *pgdoc.DB) *Repo                 { return &Repo{col: db.C("pveCustomerMedia")} }
+func (r *Repo) Ensure(ctx context.Context) error { return r.col.Ensure(ctx) }
+
+func (r *Repo) List(ctx context.Context, filter pgdoc.M) ([]Row, error) {
+	rows := []Row{}
+	err := r.col.Find(ctx, filter, &rows)
+	return rows, err
+}
+
+func (r *Repo) UploadHold(ctx context.Context, serviceID string) error {
+	rows, err := r.List(ctx, pgdoc.M{"serviceId": serviceID, "state": Checking})
+	if err != nil {
+		return err
+	}
+	if len(rows) != 0 {
+		return ErrUploadHold
+	}
+	return nil
+}
+
+var ErrUploadHold = errors.New("an ISO copy may still occupy the provider's spool: reconcile it before uploading more data")
+
+// Insert is called inside the same transaction as the quota and staging checks.
+func (r *Repo) Insert(ctx context.Context, row *Row) error {
+	_, err := r.col.InsertOne(ctx, row)
+	return err
+}
+
+func (r *Repo) Get(ctx context.Context, serviceID, projectID, id string) (row Row, err error) {
+	found, err := r.col.Get(ctx, id, &row)
+	if err == nil && (!found || row.ServiceID != serviceID || row.ProjectID != projectID) {
+		err = ErrNotFound
+	}
+	return row, err
+}
+
+func (r *Repo) Edit(ctx context.Context, serviceID, projectID, id string, apply func(*Row) error) (row Row, err error) {
+	err = r.col.DB().WithTx(ctx, func(ctx context.Context) error {
+		found, err := r.col.GetForUpdate(ctx, id, &row)
+		if err != nil {
+			return err
+		}
+		if !found || row.ServiceID != serviceID || row.ProjectID != projectID {
+			return ErrNotFound
+		}
+		if err := apply(&row); err != nil {
+			return err
+		}
+		_, err = r.col.Replace(ctx, id, &row)
+		return err
+	})
+	return row, err
+}
+
+// Claim serializes against delete. A VM writer must acquire this before any
+// config task; release only once the reference is proven absent.
+func (r *Repo) Claim(ctx context.Context, serviceID, owner, id, server string, add bool) error {
+	if server == "" {
+		return ErrState
+	}
+	_, err := r.Edit(ctx, serviceID, owner, id, func(row *Row) error {
+		if add {
+			if row.State != Ready {
+				return ErrState
+			}
+			if !slices.Contains(row.UsedBy, server) {
+				row.UsedBy = append(row.UsedBy, server)
+			}
+		} else {
+			row.UsedBy = slices.DeleteFunc(row.UsedBy, func(s string) bool { return s == server })
+		}
+		return nil
+	})
+	return err
+}
+
+func (r *Repo) Delete(ctx context.Context, serviceID, owner, id string) error {
+	return r.col.DB().WithTx(ctx, func(ctx context.Context) error {
+		row, err := r.Edit(ctx, serviceID, owner, id, func(row *Row) error {
+			if len(row.UsedBy) != 0 {
+				return ErrInUse
+			}
+			if row.State != Deleting || row.InFlight() || row.StagingBytes != 0 || row.Volume != "" {
+				return fmt.Errorf("%w: files or reservations remain", ErrState)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		_, err = r.col.DeleteByID(ctx, row.ID)
+		return err
+	})
+}

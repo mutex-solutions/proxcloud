@@ -219,6 +219,13 @@ func (h *Handler) pveHeldAndRows(ctx context.Context, projectID, svcID string) (
 // It leaves the clusters' room to grow out: the checks of a cluster come here, and add their siblings' themselves.
 func (h *Handler) pveQuotaUsageOf(ctx context.Context, projectID, svcID string, held pveQuotaDemand, rows []cloud.CloudResource) (pveQuotaDemand, error) {
 	u := pveUsageOf(rows, svcID)
+	if h.mediaRepo != nil {
+		charged, err := h.mediaQuota(ctx, projectID, svcID)
+		if err != nil {
+			return pveQuotaDemand{}, err
+		}
+		u.DiskGb += charged
+	}
 	// A cluster's volume has its row at the next sync, and is in the CSI gateway's registry from its check on.
 	// ponytail: the larger of the two sums; disks from before the gateway that no registry row names yet, next to new ones
 	// without a row, count for less by the smaller sum until the sync.
@@ -323,6 +330,13 @@ func (h *Handler) CSIDiskQuota(ctx context.Context, projectID, serviceID string,
 			return pveQuotaDemand{}, err
 		}
 		u := pveUsageWithGap(pveUsageWithGap(pveUsageOf(rows, es.ID), held), reserve)
+		if h.mediaRepo != nil {
+			charged, err := h.mediaQuota(ctx, projectID, serviceID)
+			if err != nil {
+				return pveQuotaDemand{}, err
+			}
+			u.DiskGb += charged
+		}
 		n, err := csiUsed()
 		u.DiskGb += n
 		return u, err

@@ -29,6 +29,9 @@ type Service struct {
 	WorkLocks *pgdoc.DB
 	// HolderLock serialises holder use per project across API replicas (ShedLock.Wait). Nil = no lock: tools and tests.
 	HolderLock func(ctx context.Context, name string, atMostFor, wait time.Duration) (release func(), acquired bool, err error)
+	// UploadHold refuses provider uploads while a journalled ISO copy may still
+	// occupy PVE's spool disk after the upload lease has gone away.
+	UploadHold func(context.Context) error
 	// HolderOperations is mandatory in cmd/api; nil retains standalone tool compatibility.
 	HolderOperations HolderOperationStore
 	HolderBudgets    HolderBudgets

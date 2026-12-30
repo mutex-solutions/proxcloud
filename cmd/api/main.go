@@ -30,6 +30,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/lbgw"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/metrics"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/metricsjob"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/powerdns"
@@ -443,6 +444,11 @@ func run() error {
 	if err := holderOps.Ensure(context.Background()); err != nil {
 		return fmt.Errorf("holder operation store: %w", err)
 	}
+	isoMedia := media.NewRepo(pg)
+	if err := isoMedia.Ensure(context.Background()); err != nil {
+		return fmt.Errorf("ISO media store: %w", err)
+	}
+	projectH.SetPVEMedia(isoMedia, os.Getenv("PROXCLOUD_UPLOAD_DIR"))
 	// Public-NIC IP allocations (pgdoc `pvePublicIp`).
 	publicIPRepo := project.NewPublicIPRepo(pg)
 	// After each network apply the state sync looks whether tenants still reach the platform (syncjob/tenantpath.go).
@@ -457,6 +463,7 @@ func run() error {
 			return nil, err
 		}
 		s.WorkLocks = pg
+		s.UploadHold = func(ctx context.Context) error { return isoMedia.UploadHold(ctx, es.ID) }
 		s.HolderOperations = holderOps
 		s.SeedArtifacts = pve.NewSeedArtifactRepo(pg)
 		// Security group writes: one writer per provider, and the addresses a group's members are known by.

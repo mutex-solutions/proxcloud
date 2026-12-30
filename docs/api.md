@@ -64,6 +64,8 @@ before relying on it, even if the first response already says so.
 | 5 | `LIST_EXTENSIONS`, `ENABLE_EXTENSION` and `DISABLE_EXTENSION` on a managed PostgreSQL database |
 | 6 | Optional `data.expected` on `SET_NODE_GROUPS` and `UPDATE_CONFIG` protects a whole-set edit from overwriting a change since the last read |
 
+The [customer ISO media routes](customer-iso.md#project-api) are provider-gated. API level 6 alone does not indicate that a provider can import media.
+
 The header says nothing about the release, which a project token cannot read. It is absent for an anonymous caller and
 on an answer that refuses the credential itself: a `401`, the `403` of an organization's sign-in rules, and the `403`
 or `404` a project token gets outside its project or its routes. A change that raises the level adds its row here in
@@ -2637,13 +2639,13 @@ its resources on this provider are not billed until it is proved again, and that
 {"service":"database","offered":false}
 ```
 
-Except for `server-import`, `false` adds the name to `config.notOffered`; `true` removes it. You can set the initial list when you register a provider.
+Except for `server-import` and `server-media`, `false` adds the name to `config.notOffered`; `true` removes it. You can set the initial list when you register a provider.
 After that, only the offer route changes it. The API returns the updated provider (`200`) and records
 changes in the audit log. An invalid body or a product of another provider returns `400`; a missing provider returns `404`.
 
 | Provider | Service names | Exceptions |
 |---|---|---|
-| Proxmox | `compute`, `volume`, `load-balancer`, `server-import` | `server-import` sets `config.migration.customerFiles` (default `false`) and requires `compute` for new servers. Cluster workers, volumes and balancers requested by a cluster continue. |
+| Proxmox | `compute`, `volume`, `load-balancer`, `server-import`, `server-media` | `server-import` sets `config.migration.customerFiles` (default `false`) and requires `compute` for new servers. `server-media` is off by default and [has its own qualification checks](customer-iso.md). Cluster workers, volumes and balancers requested by a cluster continue. |
 | Kubernetes | `kubernetes`, `kubernetes-gpu` | `kubernetes` stops new clusters only. `kubernetes-gpu` stops new GPU groups and increases to their node count or autoscaling maximum. Scaling within that maximum and upgrades still work. Neither switch installs GPU support. |
 | Databases | `database` | A restore from a backup is allowed. |
 | Sandbox | `sandbox`, `functions` | Separate switches. A function can still deploy, wake and scale. |

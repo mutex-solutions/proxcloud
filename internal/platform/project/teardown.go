@@ -482,6 +482,11 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 				pveTeardownFailed = true
 				continue
 			}
+			if err := h.removeProjectMedia(ctx, es, p.ID); err != nil {
+				slog.Error("teardown: customer ISO media", "project", p.ID, "serviceId", svcID, "err", err)
+				pveTeardownFailed = true
+				continue
+			}
 			if nerr := h.pveTeardownNetworks(ctx, ps, p.ID); nerr != nil {
 				slog.Error("teardown: pve networks", "project", p.ID, "serviceId", svcID, "err", nerr)
 				pveTeardownFailed = true
@@ -563,6 +568,14 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	// ponytail: rows left with no failed leg behind them (a provider since removed) do not ask for a re-run, or a project
 	// could wedge the job's sweep forever. Report them and move on: the project's document then stays, DELETED, until a
 	// delete through the Admin API asks for another pass (DeletionJob.deleteProject, DeleteNowIdempotent).
+	// Unlike cache rows, an ISO journal may still own staging space or a live
+	// PVE copy, including when its provider binding has since disappeared.
+	if h.mediaRepo != nil {
+		rows, err := h.mediaRepo.List(ctx, pgdoc.M{"projectId": p.ID})
+		if err != nil || len(rows) != 0 {
+			pveTeardownFailed = true
+		}
+	}
 	p = stored
 	expect := p.Status
 	teardownOutcome(p, invitesLeft || registryErr != nil || certsLeft || dnsTokensLeft || cephRevokeFailed || dbaasCredFailed || pveTeardownFailed || zonesLeft || sandboxesLeft || functionsLeft || kamajiPending > 0 || dbaasPending > 0)

@@ -71,10 +71,30 @@ func (s *Service) LockImageImport(ctx context.Context, projectID string) (func()
 // ponytail: per provider, not per API node, because a provider has one API address in use at a time. One large upload holds
 // up every other project's for as long as it takes (409 meanwhile); a byte budget on the disk would let small ones through.
 func (s *Service) lockImportUpload(ctx context.Context) (func(), error) {
-	if s.HolderLock == nil {
+	release, err := s.takeImportUpload(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.UploadHold != nil {
+		if err := s.UploadHold(ctx); err != nil {
+			release()
+			return nil, conflictf("Cannot exclude an unfinished customer ISO copy on this provider")
+		}
+	}
+	return release, nil
+}
+
+func (s *Service) takeImportUpload(ctx context.Context) (func(), error) {
+	hold := s.HolderLock
+	if hold == nil && s.WorkLocks != nil {
+		hold = func(ctx context.Context, key string, _, _ time.Duration) (func(), bool, error) {
+			return s.WorkLocks.TryAdvisoryLock(ctx, key)
+		}
+	}
+	if hold == nil {
 		return func() {}, nil
 	}
-	release, acquired, err := s.HolderLock(ctx, "pve-image-upload-"+s.ServiceID, ImportTimeout+time.Minute, 0)
+	release, acquired, err := hold(ctx, "pve-image-upload-"+s.ServiceID, ImportTimeout+time.Minute, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -89,9 +109,13 @@ func (s *Service) lockImportUpload(ctx context.Context) (func(), error) {
 // Content-Length, so size must be exact. A client of its own: the shared timeout would bound the whole body (ctx bounds
 // this), and a connection reused from an earlier call can be closed under a body that cannot be sent again.
 func (c *Client) UploadImportFile(ctx context.Context, node, storage, filename string, src io.Reader, size int64, checksum, algorithm string) (UPID, error) {
+	return c.uploadSizedFile(ctx, node, storage, filename, "import", src, size, checksum, algorithm)
+}
+
+func (c *Client) uploadSizedFile(ctx context.Context, node, storage, filename, kind string, src io.Reader, size int64, checksum, algorithm string) (UPID, error) {
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
-	fields := [][2]string{{"content", "import"}}
+	fields := [][2]string{{"content", kind}}
 	if checksum != "" {
 		// pveproxy's parser wants these in this order: content, checksum-algorithm, checksum, the file (400 otherwise).
 		fields = append(fields, [2]string{"checksum-algorithm", algorithm}, [2]string{"checksum", checksum})
@@ -109,7 +133,7 @@ func (c *Client) UploadImportFile(ctx context.Context, node, storage, filename s
 	if err := w.Close(); err != nil {
 		return "", err
 	}
-	path := "/nodes/" + node + "/storage/" + url.PathEscape(storage) + "/upload"
+	path := "/nodes/" + url.PathEscape(node) + "/storage/" + url.PathEscape(storage) + "/upload"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL()+path, io.MultiReader(bytes.NewReader(head), src, &buf))
 	if err != nil {
 		return "", err
@@ -117,8 +141,11 @@ func (c *Client) UploadImportFile(ctx context.Context, node, storage, filename s
 	req.ContentLength = int64(len(head)) + size + int64(buf.Len())
 	t := c.http.Transport.(*http.Transport).Clone()
 	t.DisableKeepAlives = true
+	defer t.CloseIdleConnections()
 	var upid UPID
-	if err := c.sendBody(&http.Client{Transport: t}, req, w.FormDataContentType(), &upid); err != nil {
+	if err := c.sendBody(&http.Client{Transport: t, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse // the upload URL stays on its configured PVE endpoint
+	}}, req, w.FormDataContentType(), &upid); err != nil {
 		return "", err
 	}
 	return upid, nil

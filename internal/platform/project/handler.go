@@ -23,6 +23,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/function"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/lbgw"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
@@ -101,7 +102,9 @@ type Handler struct {
 	dbaasFor func(es *externalservice.ExternalService) (*dbaas.Service, error)
 	// pveFor builds the Proxmox VE service for a proxmox provider (admin-token client).
 	// Set via SetProxmox (nil = proxmox provisioning + VM writes are unavailable).
-	pveFor func(es *externalservice.ExternalService) (*pve.Service, error)
+	pveFor    func(es *externalservice.ExternalService) (*pve.Service, error)
+	mediaRepo *media.Repo
+	mediaDir  string
 	// pveFlavors is the Proxmox flavor catalog (SetPVEFlavors; nil = proxmox SERVER
 	// creates are unavailable).
 	pveFlavors *pveflavor.Repo
@@ -532,6 +535,9 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/project/{id}/cloud/{resourceId}/records", h.zoneRecords)
 	// cloud writes (project:cloud_resource:manage gated; INTERNAL network only).
 	r.Post("/project/{id}/cloud", h.cloudCreate)
+	r.Get("/project/{id}/media", h.listMedia)
+	r.Post("/project/{id}/media", h.createMedia)
+	r.Delete("/project/{id}/media/{mediaId}", h.deleteMedia)
 	// New DNS zones need project/provider/domain-scoped proof BEFORE creation.
 	r.Post("/project/{id}/dns-ownership", h.dnsOwnershipChallenge)
 	r.Get("/project/{id}/dns-ownership/{ownershipId}", h.dnsOwnershipStatus)
@@ -755,6 +761,17 @@ var billableRows = []struct{ rowType, what string }{
 // from rows: a row can lag a start, and not knowing refuses the change. A provider that has been removed has nothing left to ask:
 // the rows above still count what it left. A provider that is there and does not answer is not knowing.
 func (h *Handler) billableResource(ctx context.Context, proj *Project) (string, error) {
+	if h.mediaRepo != nil {
+		rows, err := h.mediaRepo.List(ctx, pgdoc.M{"projectId": proj.ID})
+		if err != nil {
+			return "", err
+		}
+		for _, row := range rows {
+			if row.QuotaBytes() > 0 {
+				return "customer ISO media", nil
+			}
+		}
+	}
 	for _, b := range billableRows {
 		rows, err := h.cloud.FindByProjectAndType(ctx, proj.ID, b.rowType)
 		if err != nil {

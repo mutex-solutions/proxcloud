@@ -110,7 +110,7 @@ func projectTokenRoute(r *http.Request, match *chi.Context) (string, string) {
 		"GET /registry", "GET /registry/repositories", "GET /registry/tags", "GET /registry/mirrors",
 		"GET /registry/lifecycle", "POST /registry/lifecycle/preview", "GET /registry/lifecycle/runs", "GET /registry/lifecycle/runs/{run}",
 		"GET /registry/image-report",
-		"GET /cloud/{resourceId}", "GET /cloud/{resourceId}/records",
+		"GET /cloud/{resourceId}", "GET /cloud/{resourceId}/records", "GET /media",
 		"POST /resource", "POST /cloud/action":
 		return id, rbac.ProjectCloudResourceRead
 	case "POST /cloud", "DELETE /cloud/{resourceId}", "POST /cloud/{resourceId}/action", "POST /cloud/{resourceId}/upload-bucket-file", "POST /cloud/{resourceId}/upload-server-disk/{slot}",
@@ -122,7 +122,7 @@ func projectTokenRoute(r *http.Request, match *chi.Context) (string, string) {
 		"DELETE /sandbox-templates/{templateId}/aliases", "GET /sandbox-templates/{templateId}/prepare", "POST /sandbox-templates/{templateId}/prepare",
 		"POST /sandbox-templates/builds", "POST /sandbox-templates/{templateId}/builds", "GET /sandbox-templates/{templateId}/builds/{buildId}/logs", "DELETE /sandbox-templates/{templateId}",
 		"POST /dns-ownership", "GET /dns-ownership/{ownershipId}", "POST /dns-ownership/{ownershipId}/verify", "DELETE /dns-ownership/{ownershipId}",
-		"POST /dns-lookup", "POST /dns-names/{nameId}/put-back":
+		"POST /dns-lookup", "POST /dns-names/{nameId}/put-back", "POST /media", "DELETE /media/{mediaId}":
 		return id, rbac.ProjectCloudResourceManage
 	case "GET /s3-credentials", "GET /s3-keys", "DELETE /s3-keys/{keyId}", "POST /dns-credentials", "PUT /dns-credentials/{credId}",
 		"DELETE /dns-credentials/{credId}", "POST /dns-credentials/{credId}/check":

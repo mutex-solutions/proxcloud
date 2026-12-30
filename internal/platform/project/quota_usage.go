@@ -170,12 +170,12 @@ func pveQuotaMetrics(limits map[string]any, u, reserved pveQuotaDemand) (*comput
 		return m
 	}
 	return &computeQuota{
-		Instances: metric("servers", u.Servers, reserved.Servers),
-		Cores:     metric("vcpus", u.VCPUs, reserved.VCPUs),
-		RAMMb:     metric("ramMb", u.RAMMb, reserved.RAMMb),
-	}, &storageQuota{
-		Gigabytes: metric("diskGb", u.DiskGb, reserved.DiskGb),
-	}
+			Instances: metric("servers", u.Servers, reserved.Servers),
+			Cores:     metric("vcpus", u.VCPUs, reserved.VCPUs),
+			RAMMb:     metric("ramMb", u.RAMMb, reserved.RAMMb),
+		}, &storageQuota{
+			Gigabytes: metric("diskGb", u.DiskGb, reserved.DiskGb),
+		}
 }
 
 // quotaUsage reports the ProxCloud-managed quota (GPU + resource keys) with usage
@@ -223,6 +223,14 @@ func (h *Handler) quotaUsage(w http.ResponseWriter, r *http.Request) {
 				out.Warnings = append(out.Warnings, "The room autoscaled clusters may still grow into is temporarily unavailable")
 			}
 			out.Compute, out.Storage = pveQuotaMetrics(limits, pveUsageOf(rows, svcID), reserve)
+			if h.mediaRepo != nil {
+				if charged, err := h.mediaQuota(r.Context(), proj.ID, svcID); err == nil {
+					out.Storage.Gigabytes.Used += charged
+				} else {
+					out.Storage = nil
+					out.Warnings = append(out.Warnings, "Disk usage including customer ISOs is temporarily unavailable")
+				}
+			}
 			if out.GPU.Reserved, err = h.kamajiGPUsHeld(r.Context(), rows, ""); err != nil {
 				out.Warnings = append(out.Warnings, "The GPUs that clusters may still get are temporarily unavailable")
 			}
