@@ -232,7 +232,7 @@ func (f *leftSite) serve(w http.ResponseWriter, r *http.Request) {
 		case "GET config":
 			ci := `,"ide2":"nas:9000/vm-9000-cloudinit.qcow2,media=cdrom"`
 			if f.seeded {
-				ci = `,"ide2":"iso:iso/` + SeedISOPrefix + `x.iso,media=cdrom"`
+				ci = `,"ide2":"iso:iso/` + testSeedName + `,media=cdrom"`
 			}
 			uuid := fmt.Sprintf("u-%d", id)
 			if id == 200 {
