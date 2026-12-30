@@ -130,12 +130,17 @@ func (c *Client) call(ctx context.Context, method, path, namespace, token string
 	case http.StatusConflict:
 		return ErrConflict
 	case http.StatusBadRequest:
-		// KV v2 reports stale CAS as 400, not 409. Never surface other
-		// diagnostic strings, even for a caller validation failure.
+		// OpenBao 2.7 also uses 400 for absent mounts and stale CAS.
+		// Only match the exact operation and diagnostic; never expose it.
 		var problem struct{ Errors []string }
-		if strings.HasPrefix(path, "secret/data/") && method == http.MethodPost &&
-			json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&problem) == nil && len(problem.Errors) == 1 &&
-			problem.Errors[0] == "check-and-set parameter did not match the current version" {
+		if json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&problem) != nil || len(problem.Errors) != 1 {
+			return ErrInvalid
+		}
+		if method == http.MethodGet && strings.HasPrefix(path, "sys/mounts/") &&
+			problem.Errors[0] == "No secret engine mount at "+strings.TrimPrefix(path, "sys/mounts/")+"/" {
+			return ErrNotFound
+		}
+		if strings.HasPrefix(path, "secret/data/") && method == http.MethodPost && problem.Errors[0] == "check-and-set parameter did not match the current version" {
 			return ErrConflict
 		}
 		return ErrInvalid

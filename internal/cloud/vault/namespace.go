@@ -47,25 +47,25 @@ type identity struct {
 	ID       string            `json:"id"`
 	Path     string            `json:"path"`
 	Metadata map[string]string `json:"custom_metadata"`
+	Locked   bool              `json:"locked"`
+	Tainted  bool              `json:"tainted"`
 }
 
-func (c *Client) lookup(ctx context.Context, provisioner string, intent Intent) (Binding, error) {
-	// System responses can expose fields at the top level, under data, or
-	// both. Do not accept a contradictory identity.
-	var result struct {
-		identity
-		Data *identity `json:"data"`
-	}
-	if err := c.call(ctx, http.MethodGet, "sys/namespaces/"+intent.Path, "", provisioner, nil, &result); err != nil {
-		return Binding{}, err
-	}
+// System responses can expose fields at the top level, under data, or
+// both. Do not accept a contradictory identity.
+type namespaceResponse struct {
+	identity
+	Data *identity `json:"data"`
+}
+
+func (result namespaceResponse) binding(intent Intent) (Binding, error) {
 	check := func(id identity) bool {
-		return namespaceID.MatchString(id.ID) && id.ID != "root" && id.Path == intent.Path+"/" &&
+		return !id.Locked && !id.Tainted && namespaceID.MatchString(id.ID) && id.ID != "root" && id.Path == intent.Path+"/" &&
 			id.Metadata["pc_project"] == intent.ProjectID && id.Metadata["pc_service"] == intent.ServiceID
 	}
 	id := result.identity
 	if result.Data != nil {
-		if (id.ID != "" || id.Path != "" || id.Metadata != nil) && (!check(id) || id.ID != result.Data.ID) {
+		if (id.ID != "" || id.Path != "" || id.Metadata != nil || id.Locked || id.Tainted) && (!check(id) || id.ID != result.Data.ID) {
 			return Binding{}, ErrIdentity
 		}
 		id = *result.Data
@@ -74,6 +74,14 @@ func (c *Client) lookup(ctx context.Context, provisioner string, intent Intent) 
 		return Binding{}, ErrIdentity
 	}
 	return Binding{Intent: intent, ID: id.ID}, nil
+}
+
+func (c *Client) lookup(ctx context.Context, provisioner string, intent Intent) (Binding, error) {
+	var result namespaceResponse
+	if err := c.call(ctx, http.MethodGet, "sys/namespaces/"+intent.Path, "", provisioner, nil, &result); err != nil {
+		return Binding{}, err
+	}
+	return result.binding(intent)
 }
 
 // CreateNamespace is only for the first attempt. A lost response or an
@@ -90,11 +98,19 @@ func (c *Client) CreateNamespace(ctx context.Context, provisioner string, intent
 		return Binding{}, err
 	}
 	metadata := map[string]string{"pc_project": intent.ProjectID, "pc_service": intent.ServiceID}
+	var created namespaceResponse
 	if err := c.call(ctx, http.MethodPost, "sys/namespaces/"+intent.Path, "", provisioner,
-		map[string]any{"custom_metadata": metadata}, nil); err != nil {
+		map[string]any{"custom_metadata": metadata}, &created); err != nil {
 		return Binding{}, err
 	}
-	return c.lookup(ctx, provisioner, intent)
+	expected, err := created.binding(intent)
+	if err != nil {
+		return Binding{}, err
+	}
+	if _, err := c.VerifyNamespace(ctx, provisioner, expected); err != nil {
+		return Binding{}, err
+	}
+	return expected, nil
 }
 
 // Namespace is scoped to one verified binding on this client. Obtain a fresh

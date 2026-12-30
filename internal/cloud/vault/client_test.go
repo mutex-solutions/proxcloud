@@ -161,7 +161,7 @@ func TestNamespaceLifecycleAndConcurrentCAS(t *testing.T) {
 					t.Error("bad create request")
 				}
 				metadata = in.Metadata
-				w.WriteHeader(204)
+				json.NewEncoder(w).Encode(map[string]any{"data": identity{ID: "5q39x", Path: intent.Path + "/", Metadata: metadata}})
 				return
 			}
 			if r.Method != "GET" {
@@ -171,7 +171,7 @@ func TestNamespaceLifecycleAndConcurrentCAS(t *testing.T) {
 				w.WriteHeader(404)
 				return
 			}
-			json.NewEncoder(w).Encode(map[string]any{"data": identity{"5q39x", intent.Path + "/", metadata}})
+			json.NewEncoder(w).Encode(map[string]any{"data": identity{ID: "5q39x", Path: intent.Path + "/", Metadata: metadata}})
 		case "/v1/secret/data/shop/db":
 			if len(r.Header.Values("X-Vault-Namespace")) != 1 || r.Header.Get("X-Vault-Namespace") != intent.Path || r.Header.Get("X-Vault-Token") != "child" {
 				t.Error("wrong child credentials")
@@ -253,10 +253,12 @@ func TestNamespaceMismatch(t *testing.T) {
 	i, _ := NewIntent(project, "s1")
 	b := Binding{i, "right"}
 	for _, id := range []identity{
-		{"other", i.Path + "/", map[string]string{"pc_project": project, "pc_service": "s1"}},
-		{"right", i.Path + "/child/", map[string]string{"pc_project": project, "pc_service": "s1"}},
-		{"right", i.Path + "/", map[string]string{"pc_project": project, "pc_service": "s2"}},
-		{"right", i.Path + "/", nil},
+		{ID: "other", Path: i.Path + "/", Metadata: map[string]string{"pc_project": project, "pc_service": "s1"}},
+		{ID: "right", Path: i.Path + "/child/", Metadata: map[string]string{"pc_project": project, "pc_service": "s1"}},
+		{ID: "right", Path: i.Path + "/", Metadata: map[string]string{"pc_project": project, "pc_service": "s2"}},
+		{ID: "right", Path: i.Path + "/"},
+		{ID: "right", Path: i.Path + "/", Metadata: map[string]string{"pc_project": project, "pc_service": "s1"}, Locked: true},
+		{ID: "right", Path: i.Path + "/", Metadata: map[string]string{"pc_project": project, "pc_service": "s1"}, Tainted: true},
 	} {
 		c := fake(t, func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != "GET" {
