@@ -66,7 +66,7 @@ class PostgreSQLCatalogTests(unittest.TestCase):
         self.assertIs(self.registration["no_log"], True)
         self.assertEqual(self.registration["loop_control"], {"label": "{{ item.name }}"})
 
-    def test_literal_database_payload_has_no_separate_update_task(self):
+    def test_only_the_backup_key_task_updates_a_provider_and_it_keeps_the_catalog(self):
         writes = []
         for task in self.tasks:
             request = task.get("proxcloud_api")
@@ -78,7 +78,15 @@ class PostgreSQLCatalogTests(unittest.TestCase):
                 payloads.extend(loop)
             if any(database_payload(body) for body in payloads):
                 writes.append((task["name"], request.get("method", "GET")))
-        self.assertEqual(writes, [(self.registration["name"], "POST")])
+        update = "Let the portal make a backup key for each project"
+        self.assertEqual(writes, [(self.registration["name"], "POST"), (update, "PUT")])
+        # It writes the row's own database block back, with another backup block in it and nothing else. The portal merges config
+        # by its top keys, so what is not named here, engines among it, comes from the row.
+        task = next(task for task in self.tasks if task["name"] == update)
+        self.assertEqual(task["proxcloud_api"]["body"], {
+            "config": {"database": "{{ item.config.database | combine({'backup': backup}) }}"},
+            "secret": {"backupAdminAccessKey": "{{ pc_rustfs_access_key }}", "backupAdminSecretKey": "{{ pc_rustfs_secret_key }}"}})
+        self.assertTrue(task["vars"]["backup"].startswith("{{ item.config.database.backup | combine({'adminApiUrl': "))
 
     def test_services_use_the_barman_pin_checked_for_base_restore(self):
         # This pin's ObjectStore CRD supports data.restoreAdditionalCommandArgs.

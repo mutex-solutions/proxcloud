@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -211,6 +212,62 @@ func EnsureProjectBackupUser(ctx context.Context, cfg ObjectStoreConfig, baseBuc
 	return r.putUserPolicy(ctx, user, ProjectBackupPolicy(baseBucket, projectID))
 }
 
+// SharedBackupUser is a project's limited user on a store where one bucket holds the backups of every project. The
+// provider is part of the name: two providers on one store would replace each other's secret and policy.
+func SharedBackupUser(projectID, serviceID string) string {
+	return BackupProjectUser(projectID) + "-" + serviceID
+}
+
+// SharedBackupPolicy is the canned policy of a SharedBackupUser. Each path is "<bucket>/<folder of one database>", and
+// what the backup tools need is allowed below these alone. Nothing here allows a change of an object's retention, or a
+// delete in spite of it. The one statement without a folder is ListBucket for a request that names no prefix: RustFS
+// takes a HeadBucket for that, and barman-cloud sends one before everything else. A listing without a prefix is the same
+// request to it, so the names of other files in the bucket can be read, not the files.
+func SharedBackupPolicy(paths []string) map[string]any {
+	folders := map[string][]string{}
+	for _, path := range slices.Sorted(slices.Values(paths)) {
+		bucket, folder, _ := strings.Cut(path, "/")
+		folders[bucket] = append(folders[bucket], folder+"*") // also <id>-binlog/; the ids have one length
+	}
+	statements := []any{map[string]any{"Effect": "Deny", "Action": BackupProjectPolicyDeny, "Resource": []any{s3ARNPrefix + "*"}}}
+	for _, bucket := range slices.Sorted(maps.Keys(folders)) {
+		arn := s3ARNPrefix + bucket
+		var prefixes, objects []any
+		for _, folder := range folders[bucket] {
+			prefixes, objects = append(prefixes, folder), append(objects, arn+"/"+folder)
+		}
+		statements = append(statements,
+			map[string]any{"Effect": "Allow", "Action": []any{"s3:GetBucketLocation"}, "Resource": []any{arn}},
+			map[string]any{"Effect": "Allow", "Action": []any{"s3:ListBucket"}, "Resource": []any{arn},
+				"Condition": map[string]any{"Null": map[string]any{"s3:prefix": "true"}}},
+			map[string]any{"Effect": "Allow", "Action": []any{"s3:ListBucket", "s3:ListBucketMultipartUploads", "s3:ListBucketVersions"}, "Resource": []any{arn},
+				"Condition": map[string]any{"StringLike": map[string]any{"s3:prefix": prefixes}}},
+			map[string]any{"Effect": "Allow", "Action": BackupProjectPolicyObject, "Resource": objects})
+	}
+	return map[string]any{"Version": "2012-10-17", "Statement": statements}
+}
+
+// EnsureSharedBackupUser creates or re-asserts a SharedBackupUser with this secret and the policy of these paths. The
+// bucket is the operator's and is left alone.
+func EnsureSharedBackupUser(ctx context.Context, cfg ObjectStoreConfig, user, secret string, paths []string) error {
+	valid := user != "" && adminValueRe.MatchString(user) && secret != "" && len(paths) > 0
+	for _, path := range paths {
+		bucket, folder, _ := strings.Cut(path, "/")
+		valid = valid && ValidBucketName(bucket) && folder != "" && !strings.ContainsAny(folder, "*?$") // patterns in a policy
+	}
+	if !valid {
+		return errors.New("rustfs: invalid shared backup user request")
+	}
+	r, err := internalAdmin(ctx, &cfg)
+	if err != nil {
+		return err
+	}
+	if err := r.adminJSON(ctx, "PUT", "/add-user", urlValues("accessKey", user), map[string]string{"secretKey": secret, "status": "enabled"}, nil); err != nil {
+		return fmt.Errorf("rustfs: set user %s: %w", user, err)
+	}
+	return r.putUserPolicy(ctx, user, SharedBackupPolicy(paths))
+}
+
 // ListProjectBackupFiles lists the object names under prefix in a project's backup bucket on the internal store, with
 // the store's root key. A bucket that is not there is an error: a database that backs up into it had it made first.
 func ListProjectBackupFiles(ctx context.Context, cfg ObjectStoreConfig, baseBucket, projectID, prefix string) ([]string, error) {
@@ -236,12 +293,11 @@ func ListProjectBackupFiles(ctx context.Context, cfg ObjectStoreConfig, baseBuck
 	return names, nil
 }
 
-// RemoveProjectBackupUser removes one project's limited backup user and its canned policy from the internal store
-// (project teardown, after every database of the project is gone). The project's bucket and the backup data in it
-// remain, as with the shared bucket before it. Already-absent user or policy is not an error.
-func RemoveProjectBackupUser(ctx context.Context, cfg ObjectStoreConfig, projectID string) error {
-	user := BackupProjectUser(projectID)
-	if !adminValueRe.MatchString(projectID) || projectID == "" {
+// RemoveBackupUser removes a project's limited backup user (BackupProjectUser, SharedBackupUser) and its canned policy
+// from the store (project teardown, after every database of the project is gone). The backup data remains, and so does the
+// bucket. Already-absent user or policy is not an error.
+func RemoveBackupUser(ctx context.Context, cfg ObjectStoreConfig, user string) error {
+	if user == "" || !adminValueRe.MatchString(user) {
 		return errors.New("rustfs: invalid project backup user request")
 	}
 	r, err := internalAdmin(ctx, &cfg)

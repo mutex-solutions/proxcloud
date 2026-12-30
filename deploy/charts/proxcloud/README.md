@@ -16,7 +16,7 @@ Three ways to install it:
 Docker Compose (`docker compose up` at the repo root) is the fourth option, for a
 single development machine.
 
-**Release status (2026-12-29):** the chart/BOM selects `v0.19.0`, the current stable
+**Release status (2026-12-29):** the chart/BOM selects `v0.19.1`, the current stable
 release (after the first stable `v0.4.0`; it has breaking API changes, see the
 changelog). Its tag publishes this chart version
 and the images; verify the actual public chart and image artifacts before
@@ -33,7 +33,7 @@ fresh cluster (kind, k3d, minikube or a real one) with no operators. Needs
 `helm` 3.8+, `kubectl` and a default StorageClass.
 
 **Images first.** The chart pulls `ghcr.io/mutex-solutions/proxcloud-{api,web,admin}`
-at the chart's `appVersion` (`v0.19.0`). **Verify the release's images are
+at the chart's `appVersion` (`v0.19.1`). **Verify the release's images are
 published and pullable before using these pull defaults.** Otherwise use images
 built from the checkout containing the PostgreSQL job engine, or explicitly pin a
 known compatible new image/tag/digest. Do not point the new chart at a v0.3.x API:
@@ -260,7 +260,8 @@ builds into its Secret or takes whole from `api.existingSecret` /
 `externalPostgresql.existingSecret`. `cnpg.keycloak` adds a role and database
 for the bundled Keycloak.
 
-**Optional backups**: `cnpg.backup.enabled` adds S3 base backups and WAL archiving
+**Optional backups**: the published chart 0.19.1 silently ignores `cnpg.backup`.
+In this checkout, `cnpg.backup.enabled` adds S3 base backups and WAL archiving
 with the platform's pinned Barman Cloud plugin. Supply an existing credentials
 Secret, not S3 credentials in values. See the [backup and restore runbook](../../../docs/portal-database-backup.md).
 
@@ -364,6 +365,11 @@ the error an install shows are in
 [`docs/managed-object-storage.md`](../../../docs/managed-object-storage.md#network-and-dns).
 
 ## Upgrading
+
+**If portal backups are enabled, do not switch to the published chart 0.19.1.**
+Keep a chart that supports backups and your `cnpg.backup` values. Before upgrading,
+[check the target render](../../../docs/portal-database-backup.md#enable-backups).
+Afterward, [verify fresh WAL and a new completed base backup](../../../docs/portal-database-backup.md#verify-the-first-backup-and-monitor-freshness).
 
 **Read [the migration runbook](../../../docs/postgres-jobs-migration.md) first.**
 Existing Helm upgrades fail rendering without explicit `jobsMigration.mode=retain`

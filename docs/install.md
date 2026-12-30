@@ -14,10 +14,10 @@ The stages are designed for convergent re-runs, but `make install` is **not** a 
 
 **Back up `inventory/mysite/generated/`.** It holds the encryption key, database passwords and Proxmox token secrets. The encryption key cannot be recovered, and without it the stored provider secrets are lost. The directory is gitignored.
 
-The BOM pins the broker-free chart/API at the stable release **v0.19.0** (after the
+The BOM pins the broker-free chart/API at the stable release **v0.19.1** (after the
 first stable `v0.4.0`); its tag publishes the images and app chart. Use
 `images.build: true` (default) from a checkout containing the new core, or set
-`images.build: false` once you have verified the `v0.19.0` chart and images are
+`images.build: false` once you have verified the `v0.19.1` chart and images are
 pullable from your site.
 `images.build: false` with an older Rabbit-dependent release is refused before
 stage 40 writes secrets; the pin itself is not proof that images/packages exist.
@@ -380,11 +380,15 @@ This is only a suggestion. It lands as `suggestedClass` on the provider, and the
 
 For `vm` and `truenas-app`, the public endpoint is `s3.<domain>` through the management ingress with `/rustfs/admin`, `/minio/admin` and the console blocked. The root credentials are generated, FTP, SFTP and WebDAV are off, and the internal buckets `cnpg-backups` and `etcd-snapshots` get versioning, Object Lock GOVERNANCE and a user limited to the bucket.
 
-[Portal database backups](portal-database-backup.md) are a manual opt-in. The installer creates the portal in stage 40, before stage 45 creates `cnpg-backups`, and installs Barman Cloud only on the split services cluster, not on the portal's management cluster. To reuse that bucket after installation, follow the runbook to install the plugin on the management cluster, create the backup Secret there, and add `cnpg.backup` to the values supplied to the portal's Argo CD Application. Use the store's public endpoint `https://s3.<domain>` with `pathStyle: true`, not its plain HTTP port; with `ingress.tls: none` there is only HTTP, which the chart refuses without `cnpg.backup.s3.allowInsecureEndpoint: true`. Retain that change in your site's configuration: the stock installer reapplies the Application on upgrade.
+[Portal database backups](portal-database-backup.md) are a manual opt-in. **The published `proxcloud` chart 0.19.1 (`images.build: false` with this BOM) silently ignores `cnpg.backup`.** Use a release that supports it, or use `images.build: true` from a checkout that includes `deploy/charts/proxcloud/templates/cnpg/backup.yaml`. Stage 35 packages that checkout's chart and stage 40 selects it in Argo CD. Building from the v0.19.1 tag does not add backup support.
+
+The installer creates the portal in stage 40, before stage 45 creates `cnpg-backups`, and installs Barman Cloud only on the split services cluster, not on the portal's management cluster. To reuse that bucket after installation, follow the runbook to install the plugin on the management cluster, create the backup Secret there, and set `spec.source.helm.valuesObject.cnpg.backup` on the portal's Argo CD Application. Use the store's public endpoint `https://s3.<domain>` with `pathStyle: true`, not its plain HTTP port; with `ingress.tls: none` there is only HTTP, which the chart refuses without `cnpg.backup.s3.allowInsecureEndpoint: true`.
 
 The off-site copy, OTLP metrics and k3s backups to the bucket are not automated.
 
 ## Day 2
+
+**If portal database backups are enabled, stop before `make upgrade` or a repeat `make install`.** Stage 40 reapplies the Application and has no inventory setting for `cnpg.backup`. Keep a chart that supports backups and include your backup values in the Application that stage 40 will apply. [Render the target chart with those values](portal-database-backup.md#enable-backups) before proceeding. Afterward, [verify fresh WAL in the bucket and a new completed base backup](portal-database-backup.md#verify-the-first-backup-and-monitor-freshness), even if Argo CD reports `Synced`.
 
 | Command | What it does |
 |---|---|
@@ -398,6 +402,7 @@ The off-site copy, OTLP metrics and k3s backups to the bucket are not automated.
 | `make mgmt-scale` | After adding servers to the inventory or raising `mgmt.vm.servers`: joins them to etcd. |
 | `make rustfs-upgrade VERSION=x.y.z` | Read the release notes and advisories first, and add the release digest to `versions.yml`. Stops RustFS, takes a VM snapshot, installs the pinned binary, verifies. |
 | `make rustfs-rollback` | Rolls the VM back to that snapshot, binary and data together. Anything written since is lost. |
+| `make backup-key` | Split mode, once after the first `make upgrade` to v0.19.1 or later: [changes the key of the backup bucket](#the-key-of-the-backup-bucket). |
 
 `add-node` needs SSH from the node to an existing member (`pvecm add --use_ssh`). On a 2-node cluster it does not set up the QDevice for you: it needs a machine outside the cluster.
 It also tries the [gateway MAC workaround](cloud-integration.md#gateway-mac-changes-on-simple-zones) on the new node when
@@ -484,6 +489,30 @@ The services subnet must be reachable from tenant networks (it holds the API end
 A re-run of stage 50 from a release that changed the control plane's kubeadm configuration in `services-cluster.yml.j2` (the release with kube-vip's 60 s lease and the kubelet's `node-ip` does) **replaces the services cluster's control plane machine**: Cluster API joins a second control plane VM and then deletes the first. That needs one spare address in the services network's range and room for one more control plane VM on its node while it lasts, and the API address can be away for up to a minute when the old machine's kube-vip does not release it. This roll has not run on a lab.
 
 Stage 50 cannot change the machines of a running cluster: a `ProxmoxMachineTemplate` is immutable, so a changed size, template or pool in `proxcloud.services` fails the apply. The default memory of the control plane machine is 6 GiB (4 GiB before release 0.17.0); a cluster that was built with 4 GiB keeps it, and the stage says so. A re-run of stage 50 that moves Cilium can take more memory than such a machine has ([measured on platform clusters of that size](managed-services.md#memory-of-the-control-plane)), and the stage does not check it. Moving an `allinone` site with a hand-built services cluster onto this stage means rebuilding that cluster.
+
+### The key of the backup bucket
+
+Up to v0.19.0 every database on the services cluster held one key, that of `cnpg-backups-svc`, and it reaches the backups of
+every project. From v0.19.1 stage 60 gives the portal the admin address of the object store, and the portal makes
+[a key for each project](managed-dbaas.md#one-key-for-each-project-on-an-operators-store), for new databases and for those that are
+there. No database restarts. The old key has to be changed once, because customers may have read it:
+
+```bash
+cd installer
+make upgrade    INVENTORY=inventory/mysite   # the new portal, and stage 60
+make backup-key INVENTORY=inventory/mysite   # a new secret for cnpg-backups-svc
+```
+
+`make backup-key` waits up to 20 minutes until no Secret on the services cluster has the old key. It stops and changes nothing
+while one has it, or while a PostgreSQL backup or recovery runs, and names them. Then it writes a new `generated/rustfs-cnpg-secret`, sets it on the store
+and on the provider, and takes the right to bypass the retention from that user. It can be run again.
+
+The new keys come from a [maintenance job](jobs-scheduling.md#maintenance-jobs) every 15 minutes. With `jobs.maintenance_enabled: false`, or
+while the database provider is `DISABLED`, no database gets one, and the command stops after its 20 minutes.
+
+The command looks at the services cluster only, and there at PostgreSQL backups and recoveries. If you registered another database cluster on
+this store, check that one first with the command in the linked section. With MariaDB or MySQL databases on this store, check first that their
+binlog archiving uses the new key.
 
 ## Sandbox cluster (split mode)
 
@@ -575,9 +604,9 @@ that reads its own images and the built-in ones only ([managed-sandbox.md §6](m
    the templates to the new digests once every node pre-pulled them (`imageAdoption: on`).
 
 The registry sync invokes `sandbox-proxy registry-users`, so its image must contain that subcommand; an
-older incompatible image stops with "unknown subcommand". The Docker workflow now builds five images, including
-`proxcloud-sandbox-proxy` and `proxcloud-sandbox-runtime`, and development tags are public. **Stage 35 still builds
-only API/web/admin**, and the BOM selects the stable release `v0.19.0`; this source pin does not prove its sandbox images were published or are pullable. On a source-build site,
+older incompatible image stops with "unknown subcommand". The Docker workflow now builds six images, including
+`proxcloud-sandbox-proxy`, `proxcloud-sandbox-runtime` and `proxcloud-sandbox-import`, and development tags are public. **Stage 35 still builds
+only API/web/admin**, and the BOM selects the stable release `v0.19.1`; this source pin does not prove its sandbox images were published or are pullable. On a source-build site,
 explicitly pin `sandbox.proxy.image` and `sandbox.runtime_image` to compatible, pullable development tags or digests;
 do not assume `<images.registry>/…:<release>` exists. A complete split/sandbox installation from coordinated public
 release artifacts has not been accepted yet.

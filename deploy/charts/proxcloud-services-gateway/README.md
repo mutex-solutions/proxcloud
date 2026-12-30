@@ -1,6 +1,6 @@
 # Managed-services gateway: S3
 
-Chart 0.5.1 is **off by default**. `enabled: false` renders no objects. A tag `proxcloud-services-gateway-v<version>`
+Chart 0.5.2 is **off by default**. `enabled: false` renders no objects. A tag `proxcloud-services-gateway-v<version>`
 publishes it via `.github/workflows/helm.yml` to the same OCI repository as the other charts. The platform BOM pins one
 published version, and a run enables it with `spec.objectStore`. Installing the chart by hand is not supported.
 
@@ -11,8 +11,8 @@ mapped to a name that might already exist. Supply the following inputs. Helm val
 provenance or availability:
 
 - `image`: a reviewed HAProxy image by `registry/repository@sha256:<64 lowercase hex digits>`, no tag. The default is
-  `docker.io/library/haproxy@sha256:c7c13243c8cc6793365e823506234e8d03857faa12eef4bedc1ae0cfc0da81a8` (HAProxy
-  3.2.29, the Docker Hub official image's multi-arch index digest). The image must provide `haproxy` on `PATH`, TLS
+  `docker.io/library/haproxy@sha256:8c2b495613c8d6181021046ed1d4601f1b0639706d83fbe3d90d77cac09ddd6a` (HAProxy
+  3.2.31, the Docker Hub official image's multi-arch index digest). The image must provide `haproxy` on `PATH`, TLS
   with separate key loading, the bandwidth filter and support for non-root UID 10001 (the chart runs it as UID
   10001, not the image's `haproxy` user). Validate the config with that build before use; Helm does not parse
   HAProxy syntax.
@@ -180,22 +180,27 @@ and the reload sidecar. They pull no image and send no request.
 `test_runtime.py` starts the rendered config on the chart's HAProxy image in front of the RustFS image of the platform
 BOM. It uploads with boto3 on its default settings (single, multipart, a pipe, zero bytes, the largest request), and
 sends over raw sockets what no client does: ambiguous framing, wrong sizes, endless bodies and checksums that do not
-match. A test store counts requests while it delays headers and pauses mid-download. The suite also stops a gateway
+match. A test store counts requests while it delays headers and pauses mid-download, and gives chunked answers to clients
+that stop reading. The suite also stops a gateway
 in the middle of a slow upload, which must finish, and opens pages from a bucket in Chromium
 (Playwright's image, pinned by digest), with `pagesWithoutCookies` and without it. CI runs both on a pull request that changes a chart or the BOM, so a new pin of either image is held to the
 same checks.
 
 ## Image pin
 
-The default image is the Docker Hub official `library/haproxy` 3.2.29 (the long-term 3.2 branch, the same branch the
-product's balancer appliance runs on Ubuntu 26.04), pinned by its multi-arch index digest. Chart 0.4.1 takes the build of
-2026-12-19: the same HAProxy on a newer Debian base, without the known faults of its `passwd` and `libzstd` packages
-(CVE-2026-150246, CVE-2026-124851), which the gateway does not run. Checked on 2026-12-25:
+The default image is the Docker Hub official `library/haproxy` 3.2.31 (the long-term 3.2 branch, the same branch the
+product's balancer appliance runs on Ubuntu 26.04), pinned by its multi-arch index digest. Checked on 2026-12-29:
 
+- **Why chart 0.5.2 moves from 3.2.29.** There, HAProxy could end itself: a chunked answer under the limit of 10 MiB/s
+  (`bwlim-out`), and a client that takes a burst and then stops reading. The end of the answer left a timer
+  behind, one thread turned in a loop, and the watchdog stopped the whole process with all its connections. 3.2.30 fixes it
+  (`BUG/MEDIUM: http-ana: always reset analyse_exp after data forwarding`). `StalledClient` in `tests/test_runtime.py` does
+  what such a client does: it ends 3.2.29 and not 3.2.31. RustFS 1.0.7 gave a Content-Length with every object, list and
+  error we asked for, and with those answers 3.2.29 did not end. No setting of the gateway keeps a chunked answer away.
 - **Licence**: HAProxy is GPL-2.0 with the OpenSSL linking exception (upstream `LICENSE`); the image ships it
   unmodified, as the product's balancer appliances do.
 - **Advisories**: the two HAProxy CVEs of December 2026 (CVE-2026-155439, QUIC `mux-quic`; CVE-2026-155440, HTTP/2
-  `mux-h2`) affect 3.2 before 3.2.29 and 3.4/3.5 before 3.4.10/3.5.1 respectively; 3.2.29 carries the fix. The
+  `mux-h2`) affect 3.2 before 3.2.29 and 3.4/3.5 before 3.4.10/3.5.1 respectively; 3.2.29 and later carry the fix. The
   chart enables neither QUIC (TLS over TCP only) nor HTTP/2 (`alpn http/1.1`, and from 0.3.2 `option
   disable-h2-upgrade`: up to 0.3.1 a client could still enter HTTP/2 by sending its preface), so neither path is
   reachable from the gateway. `haproxy -c` accepts the rendered config with that build.

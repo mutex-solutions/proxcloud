@@ -1016,7 +1016,12 @@ running, a lock timeout ("got timeout"), or an error mapped by `pveVolumeErr`.
   portal neither lists nor deletes the archives that name the old one. At most 7
   per server; 409 when the store lacks room for the server's provisioned disks plus `storageHeadroomPct`. Restore runs
   in place: PVE destroys the VM's disks and rebuilds them and the config from the archive, and a running server comes
-  back running. 409 up front, with nothing stopped, on a protected server, when the token lacks the privilege, when a
+  back running. The archive also holds the VM's firewall file. The portal keeps the server in the security groups it had
+  when the restore began, less those deleted since: every 5 s while the task runs, and once more after it, also when it
+  failed, and before the server starts (`waitKeepingGroups`, `setServerGroups`). Each group rule keeps its settings, and one
+  the archive does not have goes above the file's other rules. A lock per server (`lockServerGroups`) refuses adding or
+  removing a group with 409 for the whole restore. When the groups cannot be set the answer is 409 and the server stays
+  stopped. The file's other rules are the archive's. 409 up front, with nothing stopped, on a protected server, when the token lacks the privilege, when a
   volume (a detached one too) is not in the archive, when what the restore would produce breaks the project's quota
   (vCPUs, RAM, disk, GPUs), when another server has a GPU of the archive by now, or when the NICs changed since the backup. A volume counts as in the archive when the archive
   names its volid and its VOLUME row is older than the backup: PVE reuses disk names, so a disk added after another left
@@ -1147,13 +1152,13 @@ point (`proxmox.go` header):
   [C4.1 tenant network isolation](architecture/c4/c4-code.md#c41-tenant-network-isolation).
 - All of the above is enforced by the Proxmox firewall, and only while the datacenter firewall is on and every node
   runs nftables. Test connection checks both once; the services sync reads both again on every cycle
-  (`syncjob.checkFirewallEnforced`, `pve.Client.FirewallNotEnforcing`) and stores `config.firewallEnforced
+  (`syncjob.checkFirewallEnforced`, `pve.Service.CheckFirewall`) and stores `config.firewallEnforced
   {ok, reason, at}` on the provider. Not enforcing is an `ERROR` line (`alert=pve_firewall_not_enforced`) and an audit
   event once per change, a red row on the provider's page, and `firewallEnforced.ok: false` in the service a
   project's console reads. A VM whose rule list names a security group the cluster does not hold is not enforcing
   too, with the node and the VM named: Proxmox stops every firewall update on that node. A rule of the product's
-  groups that names an IP set that is gone is a warning only (Proxmox skips that rule). Nothing is refused or
-  repaired by it ([api.md](api.md)).
+  groups that names an IP set that is gone is a warning only (Proxmox skips that rule). Nothing is refused by it, and
+  one thing is repaired: a project's VM that names a deleted tenant group loses that reference ([api.md](api.md)).
 - Every SDN apply of the portal goes through `Service.ApplyAndWait`, which refuses it (`pve.ApplyRefused`,
   `applyguard.go`) while a node has a leg on the platform bridge that was added by hand (looked for only where a node may
   need one, `platformlife.Store.LegBridges`), a node or the SDN configuration has an edit that nobody applied, or a node

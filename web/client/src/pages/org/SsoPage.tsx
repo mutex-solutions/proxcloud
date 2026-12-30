@@ -233,7 +233,11 @@ function ProviderForm({ orgId, cfg }: { orgId: string; cfg: SsoConfig }) {
       <Card className="flex flex-col gap-4 p-5">
         <div>
           <h2 className="font-medium">Identity provider</h2>
-          <p className="text-sm text-muted-foreground">Register ProxCloud at your provider, then enter what it gives you.</p>
+          <p className="text-sm text-muted-foreground">
+            {cfg.configured
+              ? "Accounts are linked to this provider, so its protocol, URL and client ID are fixed. To use another one, remove single sign-on and set it up again."
+              : "Register ProxCloud at your provider, then enter what it gives you."}
+          </p>
         </div>
         <div className="grid gap-3 md:grid-cols-2">
           <CopyRow label="Redirect URI (OIDC)" value={cfg.redirectUri} />
@@ -242,7 +246,7 @@ function ProviderForm({ orgId, cfg }: { orgId: string; cfg: SsoConfig }) {
         <div className="grid gap-4 md:grid-cols-2">
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="sso-protocol">Protocol</Label>
-            <Select value={protocol} onValueChange={(v) => setProtocol(v as "oidc" | "saml")}>
+            <Select value={protocol} onValueChange={(v) => setProtocol(v as "oidc" | "saml")} disabled={cfg.configured}>
               <SelectTrigger id="sso-protocol"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="oidc">OpenID Connect</SelectItem>
@@ -262,6 +266,7 @@ function ProviderForm({ orgId, cfg }: { orgId: string; cfg: SsoConfig }) {
                 placeholder={protocol === "oidc" ? "https://idp.example.com/.well-known/openid-configuration" : "https://idp.example.com/metadata.xml"}
                 value={discoveryUrl}
                 onChange={(e) => setDiscoveryUrl(e.target.value)}
+                disabled={cfg.configured}
               />
               <Button variant="outline" disabled={!discoveryUrl.trim() || test.isPending} onClick={() => test.mutate()}>Test</Button>
             </div>
@@ -270,7 +275,7 @@ function ProviderForm({ orgId, cfg }: { orgId: string; cfg: SsoConfig }) {
             <>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="sso-client">Client ID</Label>
-                <Input id="sso-client" value={clientId} onChange={(e) => setClientId(e.target.value)} />
+                <Input id="sso-client" value={clientId} onChange={(e) => setClientId(e.target.value)} disabled={cfg.configured} />
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="sso-secret">Client secret</Label>

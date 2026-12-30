@@ -80,21 +80,23 @@ func TestValidateAccess(t *testing.T) {
 		dbs   []DBDatabase
 		users []DBUser
 	}{
-		"sql injection in user":     {nil, []DBUser{{Name: "alice; DROP TABLE x"}}},
-		"sql injection in database": {[]DBDatabase{{Name: "a`; DROP"}}, nil},
-		"quote in name":             {nil, []DBUser{{Name: "a'b"}}},
-		"backslash in name":         {nil, []DBUser{{Name: `a\b`}}},
-		"upper case":                {nil, []DBUser{{Name: "Alice"}}},
-		"leading digit":             {nil, []DBUser{{Name: "1alice"}}},
-		"empty":                     {nil, []DBUser{{Name: ""}}},
-		"too long":                  {nil, []DBUser{{Name: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}},
-		"reserved user":             {nil, []DBUser{{Name: "postgres"}}},
-		"reserved app user":         {nil, []DBUser{{Name: "app"}}},
-		"reserved database":         {[]DBDatabase{{Name: "postgres"}}, nil},
-		"duplicate user":            {nil, []DBUser{{Name: "alice"}, {Name: "alice"}}},
-		"duplicate database":        {[]DBDatabase{{Name: "orders"}, {Name: "orders"}}, nil},
-		"owner not a listed user":   {[]DBDatabase{{Name: "orders", Owner: "ghost"}}, nil},
-		"grant on unknown database": {nil, []DBUser{{Name: "alice", Databases: []string{"ghost"}}}},
+		"sql injection in user":                 {nil, []DBUser{{Name: "alice; DROP TABLE x"}}},
+		"sql injection in database":             {[]DBDatabase{{Name: "a`; DROP"}}, nil},
+		"quote in name":                         {nil, []DBUser{{Name: "a'b"}}},
+		"backslash in name":                     {nil, []DBUser{{Name: `a\b`}}},
+		"upper case":                            {nil, []DBUser{{Name: "Alice"}}},
+		"leading digit":                         {nil, []DBUser{{Name: "1alice"}}},
+		"empty":                                 {nil, []DBUser{{Name: ""}}},
+		"too long":                              {nil, []DBUser{{Name: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}},
+		"reserved user":                         {nil, []DBUser{{Name: "postgres"}}},
+		"reserved app user":                     {nil, []DBUser{{Name: "app"}}},
+		"reserved database":                     {[]DBDatabase{{Name: "postgres"}}, nil},
+		"user that YAML reads as a boolean":     {nil, []DBUser{{Name: "on"}}},
+		"database that YAML reads as a boolean": {[]DBDatabase{{Name: "true"}}, nil},
+		"duplicate user":                        {nil, []DBUser{{Name: "alice"}, {Name: "alice"}}},
+		"duplicate database":                    {[]DBDatabase{{Name: "orders"}, {Name: "orders"}}, nil},
+		"owner not a listed user":               {[]DBDatabase{{Name: "orders", Owner: "ghost"}}, nil},
+		"grant on unknown database":             {nil, []DBUser{{Name: "alice", Databases: []string{"ghost"}}}},
 	}
 	for name, tc := range bad {
 		if err := ValidateAccess(EnginePostgreSQL, tc.dbs, tc.users, nil); err == nil {
@@ -104,6 +106,9 @@ func TestValidateAccess(t *testing.T) {
 	// OpenSearch roles are an allowlist — an unknown role is a silent privilege grant otherwise.
 	if err := ValidateAccess(EngineOpenSearch, nil, []DBUser{{Name: "alice", Roles: []string{"readall"}}}, nil); err != nil {
 		t.Errorf("built-in role rejected: %v", err)
+	}
+	if err := ValidateAccess(EngineOpenSearch, nil, []DBUser{{Name: "on", Roles: []string{"readall"}}}, nil); err != nil {
+		t.Errorf("an OpenSearch name is part of a longer one: %v", err)
 	}
 	if err := ValidateAccess(EngineOpenSearch, nil, []DBUser{{Name: "alice", Roles: []string{"superuser"}}}, nil); err == nil {
 		t.Error("unknown opensearch role must be rejected")

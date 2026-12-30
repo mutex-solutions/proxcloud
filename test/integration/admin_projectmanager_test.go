@@ -85,6 +85,9 @@ func TestAdminProjectManagerLegs(t *testing.T) {
 		t.Fatalf("re-add want 400, got %d", w.Code)
 	}
 	// remove owner → 400
+	if w := do(http.MethodPost, "/admin/projects/manage", `{"userId":"user-1","projectId":"proj-1","role":"ADMIN"}`); w.Code != 400 || !strings.Contains(w.Body.String(), "OWNER or MEMBER") {
+		t.Fatalf("a role a project does not have: %d %s, want 400", w.Code, w.Body)
+	}
 	if w := do(http.MethodPost, "/admin/projects/manage/remove", `{"projectId":"proj-1","sub":"owner-sub"}`); w.Code != 400 {
 		t.Fatalf("owner remove want 400, got %d", w.Code)
 	}

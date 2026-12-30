@@ -100,3 +100,42 @@ func TestPVEBeforeRestoreRecordsLegacyBackupForRetry(t *testing.T) {
 		t.Fatalf("successful retry left a saved proof: %q, %v", proof, err)
 	}
 }
+
+// A disk that a restore brought back is as old as the archive, also when a step after the restore fails: a later restore
+// of the same archive must find it there.
+func TestPVERestoreDatesTheVolumesWhenALaterStepFails(t *testing.T) {
+	for _, refuse := range []string{"/cluster/firewall/groups", "/nodes/pve1/qemu/101/status/start"} {
+		t.Run(refuse, func(t *testing.T) {
+			ctx := context.Background()
+			fake := &gpuFake{vms: map[int]string{101: ""}}
+			g := newGPUPortal(ctx, t, fake)
+			row, err := g.h.cloud.Insert(ctx, &cloud.CloudResource{ServiceID: g.es.ID, ProjectID: g.proj.ID, Type: cloud.TypeServer, ExternalID: "101",
+				Data: map[string]any{"server": map[string]any{"name": "g", "status": "ACTIVE", "flavor": map[string]any{"vcpus": 1, "ram": 512, "disk": 10}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The row of a disk that had none when the restore began.
+			now := time.Now().UTC()
+			volume, err := g.h.cloud.Insert(ctx, &cloud.CloudResource{CreatedAt: &now, ServiceID: g.es.ID, ProjectID: g.proj.ID, Type: cloud.TypeVolume, ExternalID: "local:vm-disk-1",
+				Data: map[string]any{"volume": map[string]any{"vmid": 101}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			fake.mu.Lock()
+			fake.posted = func() {
+				fake.mu.Lock()
+				defer fake.mu.Unlock()
+				fake.refuse = refuse
+			}
+			fake.mu.Unlock()
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx)
+			if !g.h.pveBackupAction(w, r, &user.User{ID: "u"}, g.proj, g.es, row, "RESTORE_BACKUP", map[string]any{"id": "nas:backup/a"}) || w.Code < 400 {
+				t.Fatalf("restore: %d %s", w.Code, w.Body)
+			}
+			if volume, err = g.h.cloud.FindByID(ctx, volume.ID); err != nil || volume == nil || volume.DataSince == nil || volume.DataSince.Unix() != 10 {
+				t.Fatalf("the restored volume is %+v (%v), want it dated from the archive", volume, err)
+			}
+		})
+	}
+}

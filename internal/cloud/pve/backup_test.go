@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -22,6 +23,7 @@ func heldVolumes(context.Context, VMConfig, VMConfig) (map[string]RestoreVolume,
 
 // backupCluster fakes VM 101 on pve1 (pool tp-p1) with one archive of p1 and one of another project on nas-backup.
 type backupCluster struct {
+	mu        sync.Mutex // held by every request
 	s         *Service
 	vzdump    url.Values
 	restored  url.Values
@@ -39,6 +41,10 @@ type backupCluster struct {
 	storeDown bool   // the backup store answers its listing with an error
 	replica   int    // how many more listings still show job 101-0 being removed
 	afterCfg  string // the config a restore leaves, when it differs
+	// groups are the security groups the cluster holds, fw the rules of VM 101's firewall file as it is now, archiveFW
+	// the file a restore writes (nil = the archive has none), and startFW what the file said at the last start.
+	groups                 []string
+	fw, archiveFW, startFW []FirewallRule
 	// requestHook optionally observes/answers one fake HTTP request; nil preserves every existing route.
 	requestHook func(http.ResponseWriter, *http.Request) bool
 	// destroyedAfter is how many archives were gone when the VM was destroyed, -1 while it stands.
@@ -115,6 +121,9 @@ func newBackupCluster(t *testing.T) *backupCluster {
 			if b.afterCfg != "" {
 				b.cfg = b.afterCfg
 			}
+			if b.archiveFW != nil {
+				b.fw = slices.Clone(b.archiveFW)
+			}
 			task(w, r)
 		}),
 		"GET /api2/json/cluster/replication": func(w http.ResponseWriter, _ *http.Request) {
@@ -142,6 +151,7 @@ func newBackupCluster(t *testing.T) *backupCluster {
 		},
 		"POST /api2/json/nodes/pve1/qemu/101/status/start": func(w http.ResponseWriter, r *http.Request) {
 			b.started++
+			b.startFW = slices.Clone(b.fw)
 			task(w, r)
 		},
 		"DELETE /api2/json/nodes/pve1/storage/nas-backup/content/nas-backup:backup/old": guard("delete", func(w http.ResponseWriter, r *http.Request) {
@@ -164,8 +174,42 @@ func newBackupCluster(t *testing.T) *backupCluster {
 			fmt.Fprint(w, `{"data":{"status":"stopped","exitstatus":"OK"}}`)
 		},
 	}
+	const rules = "/api2/json/nodes/pve1/qemu/101/firewall/rules"
+	routes["GET /api2/json/cluster/firewall/groups"] = func(w http.ResponseWriter, _ *http.Request) {
+		rows := []FirewallGroup{}
+		for _, g := range b.groups {
+			rows = append(rows, FirewallGroup{Group: g, Comment: "st:p1:" + g})
+		}
+		reply(w, rows)
+	}
+	routes["GET /api2/json/cluster/firewall/ipset"] = func(w http.ResponseWriter, _ *http.Request) { reply(w, []any{}) }
+	routes["GET "+rules] = func(w http.ResponseWriter, _ *http.Request) {
+		rows := slices.Clone(b.fw)
+		for i := range rows {
+			rows[i].Pos, rows[i].Digest = i, fmt.Sprint(len(rows))
+		}
+		reply(w, rows)
+	}
+	routes["POST "+rules] = func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		f := r.PostForm
+		rule := FirewallRule{Type: f.Get("type"), Action: f.Get("action"), Iface: f.Get("iface"), Comment: f.Get("comment")}
+		if f.Get("enable") == "1" {
+			rule.Enable = 1
+		}
+		b.fw = append([]FirewallRule{rule}, b.fw...)
+		reply(w, nil)
+	}
+	for pos := range 8 {
+		routes[fmt.Sprintf("DELETE %s/%d", rules, pos)] = func(w http.ResponseWriter, _ *http.Request) {
+			b.fw = slices.Delete(b.fw, pos, pos+1)
+			reply(w, nil)
+		}
+	}
 	for path, route := range routes {
 		routes[path] = func(w http.ResponseWriter, r *http.Request) {
+			b.mu.Lock()
+			defer b.mu.Unlock()
 			if b.requestHook != nil && b.requestHook(w, r) {
 				return
 			}

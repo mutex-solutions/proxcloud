@@ -3,9 +3,11 @@
 to its bucket. Idempotent. Prints {"changed": bool}.
 Env: S3_URL, ROOT_ACCESS, ROOT_SECRET, RETENTION_DAYS, REGION (default us-east-1), FLAVOR (rustfs | rgw | external,
 default rustfs; external: ROOT_* is a plain S3 key that creates and keeps the bucket itself, no service user),
-BUCKETS = JSON {bucket: secret} or {bucket: {"secret": s, "lock": false}} for user <bucket>-svc.
+BUCKETS = JSON {bucket: secret} or {bucket: {"secret": s, "lock": false, "rotate": true}} for user <bucket>-svc.
 A locked bucket (the default) gets versioning and Object Lock GOVERNANCE (backups). "lock": false is a plain bucket for a
 consumer that deletes what it no longer needs (the sandbox registry's garbage collection).
+"rotate": true (rustfs) sets the secret of a user that is there; without it such a user keeps the one it has.
+The user of a locked bucket may do everything there but delete an object under retention.
 rustfs: the root key adds the user and a policy for its bucket. rgw: ROOT_* is an RGW user with users=* caps; the
 service user is made through the admin API and creates its own bucket, so it owns it and reaches nothing else."""
 import datetime
@@ -99,12 +101,16 @@ for bucket, spec in json.loads(os.environ["BUCKETS"]).items():
         continue
     changed = create_bucket(bucket, lock, ROOT) or changed
     policy = bucket + "-rw"
-    if call("GET", "/rustfs/admin/v3/user-info", "accessKey=" + user)[0] != 200:
+    arns = ["arn:aws:s3:::%s" % bucket, "arn:aws:s3:::%s/*" % bucket]
+    rules = [{"Effect": "Allow", "Action": ["s3:*"], "Resource": arns}]
+    if lock:
+        rules.append({"Effect": "Deny", "Action": ["s3:BypassGovernanceRetention"], "Resource": arns})
+    # Also for a user that is there: up to v0.19.0 its policy had no Deny.
+    admin("PUT", "add-canned-policy", "name=" + policy, {"Version": "2012-10-17", "Statement": rules})
+    missing = call("GET", "/rustfs/admin/v3/user-info", "accessKey=" + user)[0] != 200
+    if missing or spec.get("rotate"):
         admin("PUT", "add-user", "accessKey=" + user, {"secretKey": secret, "status": "enabled"})
-        admin("PUT", "add-canned-policy", "name=" + policy, {"Version": "2012-10-17", "Statement": [{
-            "Effect": "Allow", "Action": ["s3:*"],
-            "Resource": ["arn:aws:s3:::%s" % bucket, "arn:aws:s3:::%s/*" % bucket],
-        }]})
-        admin("POST", "idp/builtin/policy/attach", doc={"policies": [policy], "user": user})
         changed = True
+    if missing:
+        admin("POST", "idp/builtin/policy/attach", doc={"policies": [policy], "user": user})
 print(json.dumps({"changed": changed}))

@@ -426,19 +426,7 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 			}
 		}
 		err := ks.PatchClusterValues(r.Context(), cr.ExternalID, func(values map[string]any) error {
-			// signingAlgs is operator/advanced config the UI form doesn't carry — preserve the
-			// existing value unless the request explicitly sets it.
-			if _, sent := oidc["signingAlgs"]; !sent {
-				if prev := digAnyStr(values, "oidc", "signingAlgs"); prev != "" {
-					oidc["signingAlgs"] = prev
-				}
-			}
-			if block := kamaji.OIDCValues(oidc); block != nil {
-				values["oidc"] = block
-			} else {
-				delete(values, "oidc")
-			}
-			return nil
+			return kamaji.SetOIDC(values, oidc)
 		})
 		if err != nil {
 			h.fail(w, err)

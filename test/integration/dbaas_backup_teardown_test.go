@@ -38,12 +38,16 @@ func (*drainedDatabaseCluster) GetNamespace(context.Context, string) (map[string
 }
 
 func TestDbaasBackupTeardownRetriesPolicyRemoval(t *testing.T) {
+	t.Run("platform store", func(t *testing.T) { backupTeardownRetries(t, "cnpg-backup-p1", true) })
+	t.Run("operator store", func(t *testing.T) { backupTeardownRetries(t, "cnpg-backup-p1-db", false) })
+}
+
+func backupTeardownRetries(t *testing.T, backupUser string, platformManaged bool) {
 	ctx := t.Context()
 	db := freshPG(t)
 	enc := textcrypt.New("test-key")
 	const adminAccess, adminSecret = "fixture-internal-admin-access", "fixture-internal-admin-secret"
 	const projectID, neighborID, serviceID = "p1", "p2", "db"
-	const backupUser = "cnpg-backup-p1"
 	var userRemovals, policyRemovals atomic.Int32
 	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -69,7 +73,7 @@ func TestDbaasBackupTeardownRetriesPolicyRemoval(t *testing.T) {
 
 	mustInsert(t, db, "externalService", pgdoc.M{"_id": serviceID, "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
 		"config": pgdoc.M{"provider": "dbaas", "region": "r1", "platformInstallationId": "fixture-install",
-			"database": pgdoc.M{"backup": pgdoc.M{"platformManaged": true, "bucket": "fixture-backups", "prefix": "projects",
+			"database": pgdoc.M{"backup": pgdoc.M{"platformManaged": platformManaged, "bucket": "fixture-backups", "prefix": "projects",
 				"endpoint": "http://objectstore-internal-svc.store-internal.svc.cluster.local:9000", "storeNamespace": "store-internal", "adminApiUrl": store.URL}}},
 		"secret": pgdoc.M{"backupAdminAccessKey": enc.Encrypt(adminAccess), "backupAdminSecretKey": enc.Encrypt(adminSecret)}})
 	mustInsert(t, db, "project", pgdoc.M{"_id": projectID, "status": project.StatusDeleteInProgress,
