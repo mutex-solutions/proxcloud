@@ -41,6 +41,7 @@ selling, billing, and operating Proxmox VE private-cloud capacity (a Go backend,
 
 ## Locations and workloads
 
+- [Standalone Ironic package](ironic-packaging.md) — opt-in site engine manifests and network prerequisites; not a hardware activation path.
 - [Several Proxmox clusters](cloud-integration.md#several-proxmox-clusters) — add a location, review the network fence and choose which projects can use it. Customers and scripts can [select a project location](onboarding.md#switch-project-locations). Operators can [select an installation in Managed services](managed-services.md#this-path-or-the-installer).
 - [VM migration](cloud-integration.md#move-a-vm-from-another-site) — copy disk files, repair a Linux guest if needed, and hand it over. ESXi sources are beta; inventory and metadata reads were tested, but the portal still needs exported disk files. [Server creation from disk files](api.md#servers-from-disk-files) is a separate option, off by default.
 - [Public VM images](template-updates.md#1-github-integration) — import from the signed catalog without a GitHub token.

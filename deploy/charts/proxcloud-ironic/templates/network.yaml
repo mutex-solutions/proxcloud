@@ -1,0 +1,90 @@
+{{- if .Values.enabled }}
+{{- $name := include "proxcloud-ironic.name" . }}
+{{- $services := dict "portal" 6386 "agent" 6385 "install-media" 8443 "bmc-media" 8444 }}
+{{- range $port, $number := $services }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-{{ $port }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "proxcloud-ironic.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: engine
+  ports: [{name: https, port: {{ $number }}, targetPort: {{ $port }}}]
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-db
+spec:
+  clusterIP: None
+  selector:
+    {{- include "proxcloud-ironic.labels" . | nindent 4 }}
+    app.kubernetes.io/component: database
+  ports: [{name: mysql, port: 3306, targetPort: mysql}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-db
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "proxcloud-ironic.labels" . | nindent 6 }}
+      app.kubernetes.io/component: database
+  policyTypes: [Ingress, Egress]
+  egress: []
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "proxcloud-ironic.labels" . | nindent 14 }}
+              app.kubernetes.io/component: engine
+      ports: [{protocol: TCP, port: 3306}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-engine
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "proxcloud-ironic.labels" . | nindent 6 }}
+      app.kubernetes.io/component: engine
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{ipBlock: {cidr: {{ .Values.networks.portalProxy | quote }}}}]
+      ports: [{protocol: TCP, port: 6386}]
+    - from: [{ipBlock: {cidr: {{ .Values.networks.install | quote }}}}]
+      ports: [{protocol: TCP, port: 6385}, {protocol: TCP, port: 8443}]
+    - from: [{ipBlock: {cidr: {{ .Values.networks.bmc | quote }}}}]
+      ports: [{protocol: TCP, port: 8444}]
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "proxcloud-ironic.labels" . | nindent 14 }}
+              app.kubernetes.io/component: engine
+      ports: [{protocol: TCP, port: 8443}]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "proxcloud-ironic.labels" . | nindent 14 }}
+              app.kubernetes.io/component: database
+      ports: [{protocol: TCP, port: 3306}]
+    - to: [{ipBlock: {cidr: {{ .Values.networks.bmc | quote }}}}]
+      ports: [{protocol: TCP, port: 443}]
+    - to: [{ipBlock: {cidr: {{ .Values.networks.install | quote }}}}]
+      ports: [{protocol: TCP, port: 9999}, {protocol: TCP, port: 8443}]
+    - to: [{ipBlock: {cidr: {{ .Values.networks.dns | quote }}}}]
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "proxcloud-ironic.labels" . | nindent 14 }}
+              app.kubernetes.io/component: engine
+      ports: [{protocol: TCP, port: 8443}]
+{{- end }}

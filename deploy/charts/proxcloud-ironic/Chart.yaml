@@ -1,0 +1,6 @@
+apiVersion: v2
+name: proxcloud-ironic
+description: Opt-in standalone upstream Ironic site service, not a ProxCloud dependency
+type: application
+version: 0.1.0
+appVersion: 39.1.1.dev3

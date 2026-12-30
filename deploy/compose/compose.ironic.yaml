@@ -1,0 +1,187 @@
+# Standalone project only: do not merge into the default Compose stack.
+name: proxcloud-ironic
+
+x-engine: &engine
+  image: quay.io/metal3-io/ironic@sha256:90ca9694f1eecd085bf7765a23e0fc8f014477cefc7f0b70d8da20d4dd408ca7
+  platform: linux/amd64
+  profiles: [ironic]
+  user: '997:994'
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: [/tmp:mode=1777]
+  entrypoint: [/usr/bin/python3.12, -B, /package/start.py]
+
+x-package: &package
+  type: bind
+  source: ../charts/proxcloud-ironic/files
+  target: /package
+  read_only: true
+  bind: {create_host_path: false}
+x-db-login: &db-login
+  type: bind
+  source: ${IRONIC_SITE_DIR:-./ironic-site-required}/db/password
+  target: /run/ironic/db/password
+  read_only: true
+  bind: {create_host_path: false}
+x-rpc-login: &rpc-login
+  type: bind
+  source: ${IRONIC_SITE_DIR:-./ironic-site-required}/rpc
+  target: /run/ironic/rpc
+  read_only: true
+  bind: {create_host_path: false}
+x-media: &media
+  type: bind
+  source: ${IRONIC_SITE_DIR:-./ironic-site-required}/media
+  target: /shared
+  bind: {create_host_path: false}
+
+services:
+  mariadb:
+    image: docker.io/library/mariadb@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8
+    profiles: [ironic]
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: ironic
+      MARIADB_USER: ironic
+      MARIADB_ROOT_HOST: localhost
+      MARIADB_PASSWORD_FILE: /run/ironic/db/password
+      MARIADB_ROOT_PASSWORD_FILE: /run/ironic/db/root-password
+    healthcheck:
+      test: [CMD, healthcheck.sh, --connect, --innodb_initialized]
+      start_period: 30s
+      interval: 5s
+      timeout: 3s
+      retries: 24
+    networks: [database]
+    volumes:
+      - *db-login
+      - type: bind
+        source: ${IRONIC_SITE_DIR:-./ironic-site-required}/db/root-password
+        target: /run/ironic/db/root-password
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${IRONIC_SITE_DIR:-./ironic-site-required}/database
+        target: /var/lib/mysql
+        bind: {create_host_path: false}
+
+  schema:
+    <<: *engine
+    command: [schema]
+    environment: {DB_HOST: mariadb}
+    depends_on: {mariadb: {condition: service_healthy}}
+    networks: [database]
+    volumes: [*package, *db-login]
+
+  conductor:
+    <<: *engine
+    command: [conductor]
+    restart: unless-stopped
+    depends_on: {schema: {condition: service_completed_successfully}}
+    environment:
+      DB_HOST: mariadb
+      CONDUCTOR_HOST: ironic-conductor
+      API_BIND: ${IRONIC_COMPOSE_AGENT_IP:-172.31.251.2}
+      RPC_BIND: ${IRONIC_COMPOSE_RPC_IP:-172.31.253.2}
+      AGENT_URL: ${IRONIC_AGENT_URL:-}
+      INSTALL_MEDIA_URL: ${IRONIC_INSTALL_MEDIA_URL:-}
+      BMC_MEDIA_URL: ${IRONIC_BMC_MEDIA_URL:-}
+      IPA_KERNEL_SHA256: ${IRONIC_IPA_KERNEL_SHA256:-}
+      IPA_RAMDISK_SHA256: ${IRONIC_IPA_RAMDISK_SHA256:-}
+    networks:
+      install: {ipv4_address: '${IRONIC_COMPOSE_AGENT_IP:-172.31.251.2}'}
+      bmc: {}
+      database: {}
+      rpc:
+        ipv4_address: ${IRONIC_COMPOSE_RPC_IP:-172.31.253.2}
+        aliases: [ironic-conductor]
+    volumes:
+      - *package
+      - *db-login
+      - *rpc-login
+      - *media
+      - type: bind
+        source: ${IRONIC_SITE_DIR:-./ironic-site-required}/artifacts
+        target: /artifacts
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${IRONIC_SITE_DIR:-./ironic-site-required}/agent-tls
+        target: /run/ironic/tls
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${IRONIC_SITE_DIR:-./ironic-site-required}/bmc-ca
+        target: /run/ironic/bmc-ca
+        read_only: true
+        bind: {create_host_path: false}
+
+  portal-api:
+    <<: *engine
+    command: [portal]
+    restart: unless-stopped
+    depends_on: {schema: {condition: service_completed_successfully}}
+    environment:
+      DB_HOST: mariadb
+      API_BIND: ${IRONIC_COMPOSE_PORTAL_IP:-172.31.250.2}
+      PORTAL_URL: ${IRONIC_PORTAL_URL:-}
+    networks:
+      portal: {ipv4_address: '${IRONIC_COMPOSE_PORTAL_IP:-172.31.250.2}'}
+      database: {}
+      rpc: {}
+    volumes:
+      - *package
+      - *db-login
+      - *rpc-login
+      - type: bind
+        source: ${IRONIC_SITE_DIR:-./ironic-site-required}/portal
+        target: /run/ironic/portal
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${IRONIC_SITE_DIR:-./ironic-site-required}/portal
+        target: /run/ironic/tls
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${IRONIC_SITE_DIR:-./ironic-site-required}/agent-tls/ca.crt
+        target: /run/ironic/rpc-ca/ca.crt
+        read_only: true
+        bind: {create_host_path: false}
+
+  media:
+    <<: *engine
+    entrypoint: [/usr/sbin/httpd, -DFOREGROUND, -f, /package/media.conf]
+    restart: unless-stopped
+    environment:
+      INSTALL_BIND: ${IRONIC_COMPOSE_INSTALL_MEDIA_IP:-172.31.251.3}
+      BMC_BIND: ${IRONIC_COMPOSE_BMC_MEDIA_IP:-172.31.252.3}
+    networks:
+      install: {ipv4_address: '${IRONIC_COMPOSE_INSTALL_MEDIA_IP:-172.31.251.3}'}
+      bmc: {ipv4_address: '${IRONIC_COMPOSE_BMC_MEDIA_IP:-172.31.252.3}'}
+    volumes:
+      - *package
+      - <<: *media
+        read_only: true
+      - type: bind
+        source: ${IRONIC_SITE_DIR:-./ironic-site-required}/media-tls
+        target: /run/ironic/tls
+        read_only: true
+        bind: {create_host_path: false}
+
+networks:
+  portal:
+    external: true
+    name: ${IRONIC_COMPOSE_PORTAL_NETWORK:-ironic-portal-required}
+  install:
+    external: true
+    name: ${IRONIC_COMPOSE_INSTALL_NETWORK:-ironic-install-required}
+  bmc:
+    external: true
+    name: ${IRONIC_COMPOSE_BMC_NETWORK:-ironic-bmc-required}
+  rpc:
+    internal: true
+    ipam: {config: [{subnet: '${IRONIC_COMPOSE_RPC_SUBNET:-172.31.253.0/24}'}]}
+  database:
+    internal: true

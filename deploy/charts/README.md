@@ -1,4 +1,7 @@
-# deploy/charts — every Helm chart this repo ships
+# deploy/charts — Helm charts in this repository
+
+The standalone [Ironic site chart](../../docs/ironic-packaging.md) is a local, opt-in preview.
+The default render is empty; it is not a chart dependency, installer component or BOM pin.
 
 Seven charts live here, each published from its own tag. Two are off by default:
 [proxcloud-services-gateway](proxcloud-services-gateway/README.md), an opt-in S3 gateway that the platform BOM pins for

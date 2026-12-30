@@ -439,6 +439,30 @@ flowchart LR
   front -->|"counts bytes, read-only"| volume
 ```
 
+## C2f. Optional Ironic site service
+
+The [standalone Ironic package](../../ironic-packaging.md) is separate from the portal and off
+by default. The dashed lines show site paths that an operator must provide and qualify.
+
+```mermaid
+flowchart LR
+  portal["Site gateway (operator supplied)"] -.->|"Authenticated HTTPS; no agent callbacks"| api["Portal Ironic API"]
+  agent["Private install and cleaning agents"] -.->|"HTTPS callback"| engine["Ironic API + one conductor"]
+  engine -.->|"HTTPS agent commands"| agent
+  engine -.->|"Redfish HTTPS"| bmc["Private BMCs"]
+  agent -.->|"HTTPS OS images"| media["Private Apache media server"]
+  bmc -.->|"HTTPS boot ISO"| media
+  api -->|"Private authenticated RPC"| engine
+  api --> db["Dedicated MariaDB"]
+  engine --> db
+  schema["One-shot Ironic schema migration"] --> db
+  engine -->|"Writes generated media"| store["Working-media volume"]
+  media -->|"Reads scoped paths"| store
+```
+
+There is no tenant route, no Ironic provisioning in the default portal or platform workloads,
+and no link to the portal's PostgreSQL. Implemented manifests have offline render evidence only.
+
 ## Container table
 
 | Container | Technology | Runs where | Status |

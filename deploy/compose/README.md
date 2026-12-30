@@ -25,6 +25,8 @@ you pass `--version`.
 
 ## What is not included
 
+- **No bare-metal engine.** The separate [Ironic site package](../../docs/ironic-packaging.md) is
+  off by default and must not be merged into this Compose project.
 - **No Proxmox setup.** No provider, token, OS template or network is created. Connect your
   Proxmox VE cluster afterwards with the operator console's Platform setup page
   ([quickstart, A2](../../docs/quickstart.md#a2-connect-an-existing-proxmox-cluster)).

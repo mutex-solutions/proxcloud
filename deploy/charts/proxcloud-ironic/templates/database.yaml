@@ -1,0 +1,50 @@
+{{- if .Values.enabled }}
+{{- $name := include "proxcloud-ironic.name" . }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}-db
+spec:
+  serviceName: {{ $name }}-db
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "proxcloud-ironic.labels" . | nindent 6 }}
+      app.kubernetes.io/component: database
+  template:
+    metadata:
+      labels:
+        {{- include "proxcloud-ironic.labels" . | nindent 8 }}
+        app.kubernetes.io/component: database
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: mariadb
+          image: docker.io/library/mariadb@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8
+          securityContext:
+            allowPrivilegeEscalation: false
+          env:
+            - {name: MARIADB_DATABASE, value: ironic}
+            - {name: MARIADB_USER, value: ironic}
+            - {name: MARIADB_ROOT_HOST, value: localhost}
+            - {name: MARIADB_PASSWORD_FILE, value: /run/ironic/db/password}
+            - {name: MARIADB_ROOT_PASSWORD_FILE, value: /run/ironic/db/root-password}
+          ports: [{name: mysql, containerPort: 3306}]
+          readinessProbe:
+            exec: {command: [healthcheck.sh, --connect, --innodb_initialized]}
+          volumeMounts:
+            - {name: db-login, mountPath: /run/ironic/db, readOnly: true}
+            - {name: database, mountPath: /var/lib/mysql}
+      volumes:
+        - name: db-login
+          secret:
+            secretName: {{ .Values.existingSecrets.database | quote }}
+            defaultMode: 0400
+            items:
+              - {key: password, path: password}
+              - {key: root-password, path: root-password}
+        - name: database
+          persistentVolumeClaim: {claimName: {{ .Values.existingClaims.database | quote }}}
+{{- end }}

@@ -1,0 +1,32 @@
+enabled: false
+
+# Existing per-site Secrets/PVCs; this chart never creates or deletes their data.
+existingSecrets:
+  database: ""
+  rpc: ""
+  portal: ""
+  agentTLS: ""
+  mediaTLS: ""
+  bmcCA: ""
+existingClaims:
+  database: ""
+  media: ""
+  artifacts: ""
+
+# Explicit private HTTPS origins for the IPs/DNS names seen on each site network.
+endpoints:
+  portal: ""
+  agent: ""
+  installMedia: ""
+  bmcMedia: ""
+
+# IPv4 CIDRs as seen by the enforcing CNI, after any upstream NAT. /0 is refused.
+networks:
+  portalProxy: ""
+  install: ""
+  bmc: ""
+  dns: ""
+
+ipa:
+  kernelSHA256: ""
+  ramdiskSHA256: ""

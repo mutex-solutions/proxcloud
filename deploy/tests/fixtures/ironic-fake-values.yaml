@@ -1,0 +1,26 @@
+# Offline render fixture only. RFC 5737 documentation addresses; no real secrets.
+enabled: true
+existingSecrets:
+  database: fake-ironic-db
+  rpc: fake-ironic-rpc
+  portal: fake-ironic-portal
+  agentTLS: fake-ironic-agent-tls
+  mediaTLS: fake-ironic-media-tls
+  bmcCA: fake-ironic-bmc-ca
+existingClaims:
+  database: fake-ironic-database
+  media: fake-ironic-media
+  artifacts: fake-ironic-artifacts
+endpoints:
+  portal: https://portal.example.invalid:6386
+  agent: https://agent.example.invalid:6385
+  installMedia: https://install.example.invalid:8443
+  bmcMedia: https://bmc.example.invalid:8444
+networks:
+  portalProxy: 192.0.2.10/32
+  install: 198.51.100.0/24
+  bmc: 203.0.113.0/24
+  dns: 192.0.2.53/32
+ipa:
+  kernelSHA256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+  ramdiskSHA256: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'

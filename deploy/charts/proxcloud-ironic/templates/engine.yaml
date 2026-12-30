@@ -1,0 +1,138 @@
+{{- if .Values.enabled }}
+{{- include "proxcloud-ironic.validate" . }}
+{{- $name := include "proxcloud-ironic.name" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-package
+data:
+{{ (.Files.Glob "files/*").AsConfig | indent 2 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      {{- include "proxcloud-ironic.labels" . | nindent 6 }}
+      app.kubernetes.io/component: engine
+  template:
+    metadata:
+      annotations:
+        proxcloud.io/package-checksum: {{ (.Files.Glob "files/*").AsConfig | sha256sum | quote }}
+      labels:
+        {{- include "proxcloud-ironic.labels" . | nindent 8 }}
+        app.kubernetes.io/component: engine
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: {kubernetes.io/arch: amd64}
+      securityContext:
+        fsGroup: 994
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        - name: schema
+          image: {{ include "proxcloud-ironic.image" . }}
+          command: [/usr/bin/python3.12, -B, /package/start.py, schema]
+          securityContext:
+            {{- include "proxcloud-ironic.security" . | nindent 12 }}
+          env:
+            - {name: DB_HOST, value: {{ $name }}-db}
+          volumeMounts:
+            - {name: package, mountPath: /package, readOnly: true}
+            - {name: db-login, mountPath: /run/ironic/db, readOnly: true}
+            - {name: schema-tmp, mountPath: /tmp}
+      containers:
+        - name: conductor
+          image: {{ include "proxcloud-ironic.image" . }}
+          command: [/usr/bin/python3.12, -B, /package/start.py, conductor]
+          securityContext:
+            {{- include "proxcloud-ironic.security" . | nindent 12 }}
+          env:
+            - {name: DB_HOST, value: {{ $name }}-db}
+            - {name: CONDUCTOR_HOST, value: '127.0.0.1'}
+            - {name: RPC_BIND, value: '127.0.0.1'}
+            - {name: API_BIND, value: '0.0.0.0'}
+            - {name: AGENT_URL, value: {{ .Values.endpoints.agent | quote }}}
+            - {name: INSTALL_MEDIA_URL, value: {{ .Values.endpoints.installMedia | quote }}}
+            - {name: BMC_MEDIA_URL, value: {{ .Values.endpoints.bmcMedia | quote }}}
+            - {name: IPA_KERNEL_SHA256, value: {{ .Values.ipa.kernelSHA256 | quote }}}
+            - {name: IPA_RAMDISK_SHA256, value: {{ .Values.ipa.ramdiskSHA256 | quote }}}
+          ports: [{name: agent, containerPort: 6385}]
+          readinessProbe:
+            httpGet: {scheme: HTTPS, port: agent, path: /v1}
+          volumeMounts:
+            - {name: package, mountPath: /package, readOnly: true}
+            - {name: db-login, mountPath: /run/ironic/db, readOnly: true}
+            - {name: rpc, mountPath: /run/ironic/rpc, readOnly: true}
+            - {name: agent-tls, mountPath: /run/ironic/tls, readOnly: true}
+            - {name: bmc-ca, mountPath: /run/ironic/bmc-ca, readOnly: true}
+            - {name: media, mountPath: /shared}
+            - {name: artifacts, mountPath: /artifacts, readOnly: true}
+            - {name: conductor-tmp, mountPath: /tmp}
+        - name: portal-api
+          image: {{ include "proxcloud-ironic.image" . }}
+          command: [/usr/bin/python3.12, -B, /package/start.py, portal]
+          securityContext:
+            {{- include "proxcloud-ironic.security" . | nindent 12 }}
+          env:
+            - {name: DB_HOST, value: {{ $name }}-db}
+            - {name: API_BIND, value: '0.0.0.0'}
+            - {name: PORTAL_URL, value: {{ .Values.endpoints.portal | quote }}}
+          ports: [{name: portal, containerPort: 6386}]
+          readinessProbe:
+            httpGet: {scheme: HTTPS, port: portal, path: /v1}
+          volumeMounts:
+            - {name: package, mountPath: /package, readOnly: true}
+            - {name: db-login, mountPath: /run/ironic/db, readOnly: true}
+            - {name: rpc, mountPath: /run/ironic/rpc, readOnly: true}
+            - {name: portal, mountPath: /run/ironic/portal, readOnly: true}
+            - {name: portal, mountPath: /run/ironic/tls, readOnly: true}
+            - {name: rpc-ca, mountPath: /run/ironic/rpc-ca, readOnly: true}
+            - {name: portal-tmp, mountPath: /tmp}
+        - name: media
+          image: {{ include "proxcloud-ironic.image" . }}
+          command: [/usr/sbin/httpd, -DFOREGROUND, -f, /package/media.conf]
+          securityContext:
+            {{- include "proxcloud-ironic.security" . | nindent 12 }}
+          env:
+            - {name: INSTALL_BIND, value: '0.0.0.0'}
+            - {name: BMC_BIND, value: '0.0.0.0'}
+          ports:
+            - {name: install-media, containerPort: 8443}
+            - {name: bmc-media, containerPort: 8444}
+          readinessProbe:
+            tcpSocket: {port: install-media}
+          volumeMounts:
+            - {name: package, mountPath: /package, readOnly: true}
+            - {name: media-tls, mountPath: /run/ironic/tls, readOnly: true}
+            - {name: media, mountPath: /shared, readOnly: true}
+            - {name: media-tmp, mountPath: /tmp}
+      volumes:
+        - name: package
+          configMap: {name: {{ $name }}-package}
+        - name: db-login
+          secret:
+            secretName: {{ .Values.existingSecrets.database | quote }}
+            defaultMode: 0440
+            items: [{key: password, path: password}]
+        - name: rpc-ca
+          secret:
+            secretName: {{ .Values.existingSecrets.agentTLS | quote }}
+            defaultMode: 0440
+            items: [{key: ca.crt, path: ca.crt}]
+        {{- range $volume, $secret := dict "rpc" .Values.existingSecrets.rpc "portal" .Values.existingSecrets.portal "agent-tls" .Values.existingSecrets.agentTLS "media-tls" .Values.existingSecrets.mediaTLS "bmc-ca" .Values.existingSecrets.bmcCA }}
+        - name: {{ $volume }}
+          secret: {secretName: {{ $secret | quote }}, defaultMode: 0440}
+        {{- end }}
+        - name: media
+          persistentVolumeClaim: {claimName: {{ .Values.existingClaims.media | quote }}}
+        - name: artifacts
+          persistentVolumeClaim: {claimName: {{ .Values.existingClaims.artifacts | quote }}, readOnly: true}
+        {{- range list "schema" "conductor" "portal" "media" }}
+        - name: {{ . }}-tmp
+          emptyDir: {medium: Memory}
+        {{- end }}
+{{- end }}

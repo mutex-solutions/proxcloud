@@ -1,0 +1,137 @@
+# Standalone Ironic site package (preview)
+
+This package is off by default. It is not part of the ProxCloud Compose stack, application chart,
+platform BOM, installer or Stage A workflow. Use only one package per private site: either the
+standalone Compose profile on a dedicated management VM or the standalone Helm chart in a
+dedicated platform namespace. It does not activate hardware, a tenant feature or a release gate.
+Only offline rendering has been checked for this package; it is not qualified for production use.
+
+## What runs
+
+| Role | Runtime | Reach |
+|---|---|---|
+| Schema | `ironic-dbsync upgrade`, once before the APIs and conductor | MariaDB only |
+| Conductor | `ironic`, a combined API and conductor; one instance per site | Install agent API `6385`, outbound Redfish HTTPS `443` and IPA `9999` |
+| Portal API | `ironic-api`, no conductor or media mounts | Portal proxy only, HTTPS `6386`; lookups, heartbeats and inspection callbacks disabled |
+| Media | Apache from the same image | Install HTTPS `8443` (`/agent_images/`), BMC HTTPS `8444` (`/redfish/`); no directory indexes |
+| Database | Dedicated MariaDB, no SQLite fallback | TCP `3306`, private to the package |
+
+Conductor RPC is authenticated TLS JSON-RPC on `6189`, confined to loopback within the
+Helm engine Pod or the private Compose RPC network. It is not published. The agent API has no
+administrative user file entries; only Ironic's upstream public/version and agent routes work
+there. Media is not user-authenticated: generated boot ISOs may contain agent tokens, so
+network isolation is mandatory even with TLS. The portal-side API is not a tenant API.
+
+For [Metal A](metal-a.md), a separately enabled portal observation client expects a site-specific,
+operator-provided Unix-socket gateway. It forwards only the supported read to this package's
+portal API, authenticates there and verifies its CA and hostname. The gateway and its credential
+provisioning are not included. Do not point the portal at the combined API or media listeners.
+
+## Inputs and provenance
+
+- The [Metal3 Quay tag metadata](https://quay.io/api/v1/repository/metal3-io/ironic/tag/?specificTag=release-39.0)
+  identifies the pinned Linux amd64 image `sha256:90ca9694f1eecd085bf7765a23e0fc8f014477cefc7f0b70d8da20d4dd408ca7`.
+  Its [immutable build source](https://github.com/metal3-io/ironic-image/tree/9a8b43fb751880ff45ef0b4c15cead17cba1f127)
+  selects [OpenStack Ironic `eacfecc3`](https://opendev.org/openstack/ironic/commit/eacfecc398535f7e2ef8d5cd71ed3b2ab8eac8d3):
+  `39.1.1.dev3` on `stable/2026.2`, not exactly tag `39.1.0`. No Ironic patches, fork or image rebuild.
+- The [official Docker Hub MariaDB 11.8 index](https://hub.docker.com/v2/repositories/library/mariadb/tags/11.8)
+  returned `sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8`.
+  These are provenance checks of the registry references, not image signature verification,
+  scans, publication, mirroring or runtime qualification.
+- Stage operator-verified and mirrored [upstream IPA files](https://tarballs.opendev.org/openstack/ironic-python-agent/dib/files/)
+  as `ipa/ironic-python-agent.kernel` and `ipa/ironic-python-agent.initramfs` on the read-only source
+  artifact volume. The package has no default IPA URL or hash; the conductor refuses to start
+  if either SHA-256 differs from the operator-supplied value. Stage only approved/checksummed
+  OS images under `os-images/` on that volume. This package does not implement an OS artifact
+  pipeline or accept customer media.
+- Provide a separate **encrypted** MariaDB filesystem and separate private working-media
+  filesystem. Encrypt the media and its backups too. Back up the DB independently of the portal
+  PostgreSQL; it can contain BMC logins. Do not share any database, credentials, artifact mounts
+  or working directory across locations.
+
+### Private input files
+
+Compose uses paths under `IRONIC_SITE_DIR` on the dedicated management VM; Helm uses existing
+Secrets and PVCs in the release namespace. Do not put values in the repository, `.env`, Helm
+values or process arguments. Use read-only mounts and restrict host files to the intended
+service (the Ironic roles run as UID 997/GID 994). The startup helper passes only paths to the
+upstream binaries; oslo config with the database/RPC login is written in process-private tmpfs.
+MariaDB uses its official `_FILE` entrypoint contract, which reads the values internally during
+startup. A Secret reference is not encryption: enable Secret encryption at rest and restrict RBAC.
+
+| Compose subdirectory / Helm key | Required files or Secret data keys |
+|---|---|
+| `db` / `database` | `password`, `root-password`; only MariaDB mounts the root password |
+| `rpc` / `rpc` | `username`, `password` (ASCII letters, digits, `_` and `-`); `htpasswd` (matching bcrypt entry) |
+| `portal` / `portal` | `htpasswd` (bcrypt); `tls.crt`, `tls.key` |
+| `agent-tls` / `agentTLS` | `tls.crt`, `tls.key`, `ca.crt` |
+| `media-tls` / `mediaTLS` | `tls.crt`, `tls.key` |
+| `bmc-ca` / `bmcCA` | `ca.crt` (Redfish CA bundle) |
+
+Use CA-signed endpoint certificates with matching names. The conductor's certificate must
+also match `ironic-conductor` on Compose or IP SAN `127.0.0.1` on Helm for TLS RPC, and its CA
+bundle must cover the agent API and install media. Only the conductor writes the working-media
+volume: the install listener follows Ironic's cache links under `/agent_images/`. The BMC must
+trust the media CA. Use HTTPS
+for Redfish, preserve certificate verification on each node and select qualified HTTPS virtual
+media support explicitly; this package does not verify a BMC's settings. All public-facing
+addresses in this document refer to private site networks, not the Internet.
+
+## Rendering and site network boundary
+
+From the repository root, these commands render only; they do not start containers, pull images,
+apply manifests or handle credentials:
+
+```sh
+docker compose -f deploy/compose/compose.ironic.yaml config
+docker compose --profile ironic -f deploy/compose/compose.ironic.yaml config
+helm template ironic deploy/charts/proxcloud-ironic
+helm template ironic deploy/charts/proxcloud-ironic -f deploy/tests/fixtures/ironic-fake-values.yaml
+```
+
+**Compose.** Use `compose.ironic.yaml` alone, never as an overlay on a portal Compose file.
+All five roles require the `ironic` profile. The package publishes no host ports. Provide
+three distinct, non-bridged Docker networks bound/routed to the corresponding site sides:
+`IRONIC_COMPOSE_PORTAL_NETWORK`, `IRONIC_COMPOSE_INSTALL_NETWORK` and `IRONIC_COMPOSE_BMC_NETWORK`.
+Give each its own IPAM subnet. Set `IRONIC_COMPOSE_PORTAL_IP`, `IRONIC_COMPOSE_AGENT_IP`,
+`IRONIC_COMPOSE_INSTALL_MEDIA_IP` and `IRONIC_COMPOSE_BMC_MEDIA_IP` to addresses on those networks;
+pick a non-overlapping private `IRONIC_COMPOSE_RPC_SUBNET` and `IRONIC_COMPOSE_RPC_IP`.
+Supply `IRONIC_PORTAL_URL`, `IRONIC_AGENT_URL`, `IRONIC_INSTALL_MEDIA_URL`, `IRONIC_BMC_MEDIA_URL`
+as HTTPS origins with no path; supply `IRONIC_IPA_KERNEL_SHA256`, `IRONIC_IPA_RAMDISK_SHA256`.
+The media working bind is `media/`, data bind `database/`, and immutable sources bind `artifacts/`
+under the site directory. Set host/firewall route policies to allow exactly the paths above;
+attachment to an external Docker network is not a source allowlist or a replacement for site ACLs.
+
+**Helm.** Defaults render nothing. The explicit `enabled: true` path requires all inputs in
+[`values.yaml`](../deploy/charts/proxcloud-ironic/values.yaml) and references existing PVCs; it does
+not create public Services, node ports, host networking, ingress, CNI attachments or TLS Secrets.
+The four private ClusterIP Services and allowlisted NetworkPolicies are not a way to reach site
+hardware on their own. Use operator-supplied private routing/TCP passthrough or an equivalent
+site attachment that preserves source identities and enforces policy; do not merge the site
+networks. Verify the actual addresses seen by the enforcing CNI after DNAT/SNAT, site routing in
+both directions, and split DNS resolution. For conductor image-cache verification, the install
+media name must resolve to its ClusterIP from the Pod and to the private route from agents.
+If node-local DNS, secondary interfaces or node-originated traffic escape standard NetworkPolicy,
+enforce the same allowlist outside it or do not enable the site. NetworkPolicies are additive;
+never grant a wider exception via another policy. Use a dedicated namespace inaccessible to
+tenants. Do not run both packages for one site.
+
+## Qualification and lifecycle
+
+The native configuration disables debug and fast-track, enables node history, limits hardware
+to Redfish virtual media, and uses no DHCP/PXE or external OpenStack services. Full-device erase
+is configured, metadata-only erase is disabled, and automatic cleaning is **off** until an
+external identity/wire/erase guard qualifies the workflow. Do not treat Ironic `available` as
+proof of sanitization or `active` as proof of delivery. The powered-off hand-over interlock,
+lease/wire transitions, guarded return, backups, registry scan/signature gate, supported BMC
+matrix and optional vendor ISO/console flow are not supplied by this package.
+
+Before any live use, verify negative connectivity tests from tenant/peer networks, both TLS
+API paths, BMC media and IPA action TLS, per-device cleaning evidence, powered-off hand-over
+with interrupted deploys, and backups/restore in isolation. For an upgrade, freeze new work,
+drain and reconcile all leases, take and verify a backup, stop the old engine, and have exactly
+one schema runner upgrade the DB before starting the new engine. Do not use rolling or
+concurrent conductors. A Helm rollback or older digest does not undo a DB migration; rehearse
+restore with the proper matching versions while hardware traffic is fenced, then reconcile live
+state before releasing the fence. Turning the package off or removing its release must not
+remove the externally managed data.
