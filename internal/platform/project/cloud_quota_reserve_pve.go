@@ -34,16 +34,18 @@ import (
 // PVEReservation is one hold on a project's quota (collection pveQuotaReservation): a building server's, or what an edit
 // adds to a cluster's node groups until its values are written (kamajiHoldQuota).
 type PVEReservation struct {
-	ID        string      `json:"id"`
-	ServiceID string      `json:"serviceId"`
-	ProjectID string      `json:"projectId"`
-	VCPUs     int         `json:"vcpus"`
-	RAMMb     int         `json:"ramMb"`
-	DiskGb    int         `json:"diskGb"`
-	Servers   int         `json:"servers"`
-	GPUModel  string      `json:"gpuModel,omitempty"` // normalized alias
-	GPUCount  int         `json:"gpuCount,omitempty"`
-	GPUClaim  *vmGPUClaim `json:"gpuClaim,omitempty"` // bound atomically with queue ownership, never aged out
+	ID           string           `json:"id"`
+	ServiceID    string           `json:"serviceId"`
+	ProjectID    string           `json:"projectId"`
+	VCPUs        int              `json:"vcpus"`
+	RAMMb        int              `json:"ramMb"`
+	DiskGb       int              `json:"diskGb"`
+	Servers      int              `json:"servers"`
+	GPUModel     string           `json:"gpuModel,omitempty"` // normalized alias
+	GPUCount     int              `json:"gpuCount,omitempty"`
+	GPUClaim     *vmGPUClaim      `json:"gpuClaim,omitempty"` // bound atomically with queue ownership, never aged out
+	ClusterClaim *clusterGPUClaim `json:"clusterClaim,omitempty"`
+	Dispatched   bool             `json:"dispatched,omitempty"`
 	// GPUMappings are the PCI mappings the create picked on Node: no other create of the provider picks them meanwhile.
 	GPUMappings []string `json:"gpuMappings,omitempty"`
 	// Node is where a building server was placed: every later placement counts it there (pveQueuedServers).
@@ -84,9 +86,9 @@ func (r *PVEReservationRepo) active(ctx context.Context, filter pgdoc.M, now tim
 	}
 	live := rows[:0]
 	for _, row := range rows {
-		if row.GPUClaim != nil || row.ExpiresAt.After(now) {
+		if row.GPUClaim != nil || row.Dispatched || row.ExpiresAt.After(now) {
 			live = append(live, row)
-		} else if dropped, err := r.col.DeleteOne(ctx, pgdoc.M{"_id": row.ID, "expiresAt": row.ExpiresAt, "gpuClaim": nil}); err != nil {
+		} else if dropped, err := r.col.DeleteOne(ctx, pgdoc.M{"_id": row.ID, "expiresAt": row.ExpiresAt, "gpuClaim": nil, "dispatched": nil}); err != nil {
 			slog.Warn("pve quota: drop a reservation that ran out", "id", row.ID, "err", err)
 		} else if !dropped { // enqueue may have promoted it after our first read
 			var fresh PVEReservation
@@ -107,7 +109,7 @@ func (r *PVEReservationRepo) release(ctx context.Context, id string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
 	// A lost enqueue response must not release a claim already owned by a job.
-	if _, err := r.col.DeleteOne(ctx, pgdoc.M{"_id": id, "gpuClaim": nil}); err != nil {
+	if _, err := r.col.DeleteOne(ctx, pgdoc.M{"_id": id, "gpuClaim": nil, "dispatched": nil}); err != nil {
 		slog.Warn("pve quota: release a reservation; it runs out by itself", "id", id, "err", err)
 	}
 }
@@ -333,7 +335,7 @@ func (h *Handler) holdGPUsBack(ctx context.Context, ps *pve.Service, proj *Proje
 		}
 		ids = append(ids, card.MappingID)
 	}
-	unquota, err := h.enforcePVEGPURestore(work, proj, now, cr.ExternalID, cur, target)
+	unquota, err := h.checkRestoreGPUWork(&work, proj, now, cr.ExternalID, cur, target)
 	defer unquota()
 	if err != nil {
 		return err

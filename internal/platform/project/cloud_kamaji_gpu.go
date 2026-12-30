@@ -622,6 +622,7 @@ func (h *Handler) kamajiHoldGPUs(ctx context.Context, proj *Project, compute *ex
 	}
 	now := time.Now().UTC()
 	var ids []string
+	batch, _ := ctx.Value(gpuCreateKey{}).(*gpuCreateClaims)
 	release = func() {
 		for _, id := range ids {
 			h.pveReservations.release(ctx, id)
@@ -633,8 +634,17 @@ func (h *Handler) kamajiHoldGPUs(ctx context.Context, proj *Project, compute *ex
 	err = h.pveReservations.col.DB().WithTx(ctx, func(tc context.Context) error {
 		for model, n := range want {
 			id := pgdoc.NewID()
-			if _, err := h.pveReservations.col.InsertOne(tc, PVEReservation{ID: id, ServiceID: compute.ID, ProjectID: proj.ID,
-				GPUModel: model, GPUCount: n - have[model], CreatedAt: now, ExpiresAt: now.Add(pveReservationTTL())}); err != nil {
+			r := PVEReservation{ID: id, ServiceID: compute.ID, ProjectID: proj.ID, GPUModel: model, GPUCount: n - have[model], CreatedAt: now, ExpiresAt: now.Add(pveReservationTTL())}
+			if batch != nil {
+				if clusterID != "" || ks == nil || ks.ServiceID() != batch.owner.ServiceID {
+					return errGPUClaim
+				}
+				r.ClusterClaim = &batch.owner
+				if !batch.matches(r) {
+					return errGPUClaim
+				}
+			}
+			if _, err := h.pveReservations.col.InsertOne(tc, r); err != nil {
 				slog.Error("gpu quota: hold the GPUs of a node group", "project", proj.ID, "cluster", clusterID, "err", err)
 				return err
 			}
@@ -644,6 +654,9 @@ func (h *Handler) kamajiHoldGPUs(ctx context.Context, proj *Project, compute *ex
 	})
 	if err != nil {
 		return release, errQuotaUsageUnavailable().WithCause(err)
+	}
+	if batch != nil {
+		batch.ids = slices.Clone(ids)
 	}
 	return release, nil
 }

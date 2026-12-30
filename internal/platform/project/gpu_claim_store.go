@@ -2,11 +2,12 @@ package project
 
 import (
 	"context"
-	"github.com/mutex-solutions/proxcloud/internal/cloud"
-	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
 // Invoked inside the enqueue or job lease checkpoint transaction. Legacy
@@ -49,6 +50,11 @@ func (h *Handler) gpuCheckpoint(ctx context.Context, b *pveServerBuild, operatio
 			return errGPUClaim
 		}
 		c.VMID, c.UUID = b.VMID, b.vmUUID()
+	case "publish":
+		if c.Attempt != b.BuildName || c.UUID == "" || !strings.EqualFold(c.UUID, b.vmUUID()) || c.VMID != b.VMID {
+			return errGPUClaim
+		}
+		return nil
 	case "verify":
 		return nil
 	default:

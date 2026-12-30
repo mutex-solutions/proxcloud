@@ -791,7 +791,7 @@ func (h *Handler) finishServerJob(ctx context.Context, jobs *durablejobs.Store, 
 			}
 		}
 		if b.ClaimedGPU {
-			if err := h.gpuCheckpoint(tc, b, "verify"); err != nil {
+			if err := h.gpuCheckpoint(tc, b, "publish"); err != nil {
 				return err
 			}
 			if !published || !confirmedGPU(b, cr) {
@@ -844,6 +844,9 @@ func (h *Handler) failServerJob(ctx context.Context, jobs *durablejobs.Store, j 
 			// A remote attempt may still own the physical mappings. Preserve
 			// that generation until an operator reconciles the outcome.
 			if b.BuildName != "" {
+				if _, err := h.pveReservations.col.SetByID(tc, b.Plan.ReservationID, pgdoc.M{"vcpus": 0, "ramMb": 0, "diskGb": 0, "servers": 0}, nil); err != nil {
+					return err
+				}
 				b.Plan.ReservationID = ""
 			}
 		}
