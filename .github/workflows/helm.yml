@@ -1,6 +1,6 @@
 name: helm
 
-# Chart releases — seven charts, seven independent tag flows:
+# Chart releases — nine charts, nine independent tag flows:
 #   - PR touching deploy/charts/**, the platform BOM or this file: lint + template all charts, run the services
 #                                          gateway in front of the object store and the registry with
 #                                          the Docker client, publish nothing.
@@ -19,6 +19,8 @@ name: helm
 #                                          its own Chart.yaml version, same repo.
 #   - tag proxcloud-registry-v*:           the container registry chart of the managed platform, at its
 #                                          own Chart.yaml version, same repo.
+#   - tag proxcloud-vault-v*:              the opt-in Vault chart, at its own Chart.yaml version.
+#   - tag proxcloud-ironic-v*:             the opt-in Ironic chart, at its own Chart.yaml version.
 #
 # The DBaaS chart is deliberately NOT released off the app tag: a customer database pins a
 # chart version and keeps it until something explicitly moves it, so that chart's lifecycle
@@ -38,12 +40,15 @@ on:
       - "proxcloud-sandbox-v*"
       - "proxcloud-services-gateway-v*"
       - "proxcloud-registry-v*"
+      - "proxcloud-vault-v*"
+      - "proxcloud-ironic-v*"
   pull_request:
     branches:
       - main
       - "release/**"
     paths:
       - 'deploy/charts/**'
+      - 'deploy/tests/fixtures/ironic-fake-values.yaml'
       - 'deploy/platform/platform-bom.yaml'  # pins the RustFS image the services gateway is tested with
       - '.github/workflows/helm.yml'  # the registry chart's tests run its publish step
       - '.github/scripts/install_helm.sh'
@@ -199,6 +204,29 @@ jobs:
           cache: false
       - name: Test the registry with the Docker client
         run: /tmp/gwv/bin/python -B "$REGISTRY_CHART_DIR/tests/test_runtime.py" -v
+
+      - name: Lint and render the opt-in Vault chart
+        env: &vault-chart
+          CHART_NAME: proxcloud-vault
+          CHART_DIR: deploy/charts/proxcloud-vault
+          CHART_NAMESPACE: vault
+          CHART_EXAMPLE: deploy/charts/proxcloud-vault/examples/values-enabled.yaml
+        run: &lint-opt-in-chart |
+          set -euo pipefail
+          helm lint --strict "$CHART_DIR"
+          defaults=$(helm template review "$CHART_DIR" -n "$CHART_NAMESPACE")
+          if [[ -n "$defaults" ]]; then echo 'Chart must render nothing by default' >&2; exit 1; fi
+          helm lint --strict "$CHART_DIR" -n "$CHART_NAMESPACE" -f "$CHART_EXAMPLE"
+          enabled=$(helm template review "$CHART_DIR" -n "$CHART_NAMESPACE" -f "$CHART_EXAMPLE")
+          if [[ -z "$enabled" ]]; then echo 'Enabled example did not render' >&2; exit 1; fi
+
+      - name: Lint and render the opt-in Ironic chart
+        env: &ironic-chart
+          CHART_NAME: proxcloud-ironic
+          CHART_DIR: deploy/charts/proxcloud-ironic
+          CHART_NAMESPACE: ironic
+          CHART_EXAMPLE: deploy/tests/fixtures/ironic-fake-values.yaml
+        run: *lint-opt-in-chart
 
   # ---- tag v*: the proxcloud app chart at the tag version ----------------------
   publish:
@@ -507,7 +535,8 @@ jobs:
         run: python3 .github/scripts/release_policy.py chart
       - name: Install the pinned Helm release
         run: bash .github/scripts/install_helm.sh
-      - name: ghcr login
+      - &chart-login
+        name: ghcr login
         run: echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
 
       - name: Publish at the Chart.yaml version (tag must match)
@@ -530,3 +559,47 @@ jobs:
           done
           helm package "$REGISTRY_CHART_DIR" -d /tmp/pkg
           bash .github/scripts/publish_chart.sh "$OCI_REPO" "/tmp/pkg/$REGISTRY_CHART_NAME-$version.tgz"
+
+  # Independent chart tags only: publishing the archive never enables the service.
+  publish-vault-chart:
+    if: github.event_name == 'push' && startsWith(github.ref_name, 'proxcloud-vault-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env: *vault-chart
+    steps: &publish-opt-in-chart
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require the tagged commit on main or on a release branch
+        run: python3 .github/scripts/release_policy.py chart
+      - name: Install the pinned Helm release
+        run: bash .github/scripts/install_helm.sh
+      - name: Require the exact tag for this Chart.yaml
+        run: |
+          set -euo pipefail
+          version=$(helm show chart "$CHART_DIR" | awk '/^version:/ {print $2}')
+          if [[ -z "$version" || "$GITHUB_REF_NAME" != "$CHART_NAME-v$version" ]]; then
+            echo "Tag must match $CHART_NAME-v$version from $CHART_DIR/Chart.yaml" >&2
+            exit 1
+          fi
+      - name: Lint and render defaults and the enabled example
+        run: *lint-opt-in-chart
+      - *chart-login
+      - name: Package and publish the checked version
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#"$CHART_NAME"-v}"
+          helm package "$CHART_DIR" -d /tmp/pkg
+          bash .github/scripts/publish_chart.sh "$OCI_REPO" "/tmp/pkg/$CHART_NAME-$version.tgz"
+
+  publish-ironic-chart:
+    if: github.event_name == 'push' && startsWith(github.ref_name, 'proxcloud-ironic-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env: *ironic-chart
+    steps: *publish-opt-in-chart

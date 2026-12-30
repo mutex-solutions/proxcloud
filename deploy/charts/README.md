@@ -455,7 +455,7 @@ Published charts:
 
 `.github/workflows/helm.yml` gives each chart its own tag-driven release, because their
 lifecycles are independent (a customer database pins a chart version; the app releases on its
-own cadence). All seven go to `oci://ghcr.io/mutex-solutions/charts`.
+own cadence). The OCI repository is `oci://ghcr.io/mutex-solutions/charts`.
 
 | chart | release tag | version source |
 |---|---|---|
@@ -466,6 +466,13 @@ own cadence). All seven go to `oci://ghcr.io/mutex-solutions/charts`.
 | `proxcloud-sandbox` | `proxcloud-sandbox-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 | `proxcloud-services-gateway` | `proxcloud-services-gateway-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
 | `proxcloud-registry` | `proxcloud-registry-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails, and so does an image without a digest |
+| `proxcloud-vault` (opt-in) | `proxcloud-vault-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
+| `proxcloud-ironic` (opt-in) | `proxcloud-ironic-vX.Y.Z` | `Chart.yaml` — the tag must match or the job fails |
+
+Before the first Vault or Ironic tag, a repository owner must add both prefixes to the
+[`release-tags` ruleset](../../docs/ci-release.md#intended-controls-and-the-current-settings) so neither tag can be moved or deleted.
+Use the chart's `version`, not `appVersion`, on a commit merged into `main` or `release/vX.Y`.
+Publishing either chart does not pin it in the BOM or enable it at any site.
 
 The app chart/BOM selects the stable release `v0.19.1` (after the first stable
 `v0.4.0`); its tag publishes the app chart and images. Local

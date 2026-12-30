@@ -768,7 +768,7 @@ class ChartPublishTests(unittest.TestCase):
 
     # One tag flow each; `attest-chart` signs what `publish` pushed and pushes nothing.
     JOBS = ("publish", "publish-k8s-chart", "publish-db-chart", "publish-platform-chart", "publish-sandbox-chart",
-            "publish-gateway-chart", "publish-registry-chart")
+            "publish-gateway-chart", "publish-registry-chart", "publish-vault-chart", "publish-ironic-chart")
 
     def test_every_publish_job_pushes_through_the_script_only(self):
         jobs = workflow("helm.yml")["jobs"]
@@ -781,6 +781,45 @@ class ChartPublishTests(unittest.TestCase):
                 for run in runs:
                     self.assertNotIn("helm push", run)
                     self.assertNotIn("exit 0", run)  # the old skip of any published version, whatever its content
+
+    def test_opt_in_charts_require_their_own_exact_tag_before_packaging(self):
+        flow = workflow("helm.yml")
+        for service, other in (("vault", "ironic"), ("ironic", "vault")):
+            chart = "proxcloud-" + service
+            job = flow["jobs"][f"publish-{service}-chart"]
+            env = job["env"]
+            self.assertEqual((env["CHART_DIR"], env["CHART_NAME"]), ("deploy/charts/" + chart, chart))
+            self.assertIn(chart + "-v*", flow["on"]["push"]["tags"])
+            self.assertEqual(job["if"], f"github.event_name == 'push' && startsWith(github.ref_name, '{chart}-v')")
+            self.assertEqual(job["permissions"], {"contents": "read", "packages": "write"})
+            steps = job["steps"]
+            check = next(i for i, s in enumerate(steps) if "helm show chart" in s.get("run", ""))
+            login = next(i for i, s in enumerate(steps) if "helm registry login" in s.get("run", ""))
+            self.assertLess(check, login)
+            self.assertLess(login, len(steps) - 1)
+            version = yaml.safe_load((ROOT / env["CHART_DIR"] / "Chart.yaml").read_text())["version"]
+            # Exercise the actual tag check and package commands, never login or touch OCI.
+            with tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, ".github/scripts").mkdir(parents=True)
+                Path(tmp, ".github/scripts/publish_chart.sh").write_text('printf "publisher: %s %s\\n" "$1" "$2"\n')
+                fake_helm = '''import os, sys
+chart = os.environ["CHART_DIR"]
+if sys.argv[1:] == ["show", "chart", chart]:
+    print("version:", os.environ["SOURCE_VERSION"])
+elif sys.argv[1:] == ["package", chart, "-d", "/tmp/pkg"]:
+    print("packaged")
+else:
+    sys.exit("unexpected Helm invocation")
+'''
+                script = f'cd "{tmp}"\n' + steps[check]["run"] + "\n" + steps[-1]["run"]
+                for tag, allowed in ((f"{chart}-v{version}", True), (f"{chart}-v{version}-wrong", False),
+                                     (f"proxcloud-{other}-v{version}", False), (f"v{version}", False)):
+                    with self.subTest(chart=chart, tag=tag):
+                        result = run_with_fakes(script, {"helm": fake_helm}, {
+                            **env, "OCI_REPO": "oci://registry.invalid/charts", "GITHUB_REF_NAME": tag, "SOURCE_VERSION": version})
+                        self.assertEqual(result.returncode == 0, allowed, result.stderr)
+                        expected = ["packaged", f"publisher: oci://registry.invalid/charts /tmp/pkg/{chart}-{version}.tgz"]
+                        self.assertEqual(result.stdout.splitlines(), expected if allowed else [])
 
     def test_the_sandbox_chart_is_not_published_without_the_digest_of_its_images(self):
         steps = workflow("helm.yml")["jobs"]["publish-sandbox-chart"]["steps"]
