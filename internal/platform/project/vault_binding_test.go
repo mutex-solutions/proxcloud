@@ -116,6 +116,35 @@ func TestVaultBindingResumeAndReadOnlyRecheck(t *testing.T) {
 		}
 	}
 }
+func TestVaultBindingRejectsIncompleteOwnershipBeforeLookup(t *testing.T) {
+	for _, field := range []string{"org", "region", "location", "installation", "seal", "cluster"} {
+		t.Run(field, func(t *testing.T) {
+			target := vaultTarget{vaultProjectID, "vault", "pve", "az1", "pi-aabbccdd"}
+			owner := vaultOwner{"org", target.installation, target.location, target.region, "cluster", "seal"}
+			switch field {
+			case "org":
+				owner.Organization = ""
+			case "region":
+				owner.Region, target.region = "", ""
+			case "location":
+				owner.Location, target.location = "", ""
+			case "installation":
+				owner.Installation, target.installation = "", ""
+			case "seal":
+				owner.Seal = ""
+			case "cluster":
+				owner.Cluster = ""
+			}
+			for _, enable := range []bool{false, true} {
+				f := new(vaultBindingFixture)
+				if _, err := resolveVaultBinding(t.Context(), f, f, target, owner, enable); err != vault.ErrIdentity || len(f.events) != 0 {
+					t.Fatalf("incomplete scope reached storage: enable=%v err=%v events=%v", enable, err, f.events)
+				}
+			}
+		})
+	}
+}
+
 func TestVaultBindingDoesNotRetryAmbiguousCreate(t *testing.T) {
 	target := vaultTarget{vaultProjectID, "vault", "pve", "az1", "pi-aabbccdd"}
 	owner := vaultOwner{"org", target.installation, target.location, target.region, "cluster", "seal"}

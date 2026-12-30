@@ -107,6 +107,11 @@ func (r vaultBindingRecord) owned(t vaultTarget, owner vaultOwner) bool {
 // ID is ambiguous, even if lookup would now report absence. Do not dispatch
 // twice or guess that a namespace with matching metadata belongs to us.
 func resolveVaultBinding(ctx context.Context, store vaultBindings, setup vaultNamespaceSetup, t vaultTarget, owner vaultOwner, enable bool) (vault.Binding, error) {
+	if t.project == "" || t.service == "" || t.installation == "" || t.location == "" || t.region == "" ||
+		owner.Organization == "" || owner.Cluster == "" || owner.Seal == "" || owner.Installation != t.installation ||
+		owner.Location != t.location || owner.Region != t.region {
+		return vault.Binding{}, vault.ErrIdentity
+	}
 	id := t.project + ":" + t.service
 	row, found, err := store.load(ctx, id)
 	if err != nil {
@@ -117,7 +122,7 @@ func resolveVaultBinding(ctx context.Context, store vaultBindings, setup vaultNa
 			return vault.Binding{}, vault.ErrNotFound
 		}
 		intent, err := vault.NewIntent(t.project, t.service)
-		if err != nil || owner.Installation == "" || owner.Installation != t.installation || owner.Cluster == "" || owner.Seal == "" || owner.Location != t.location || owner.Region != t.region {
+		if err != nil {
 			return vault.Binding{}, vault.ErrIdentity
 		}
 		row = vaultBindingRecord{ID: id, Owner: owner, Namespace: vault.Binding{Intent: intent}, Phase: vaultCreating}
