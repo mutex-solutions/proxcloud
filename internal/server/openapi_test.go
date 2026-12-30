@@ -20,11 +20,14 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/shopspring/decimal"
 
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/mcp"
+	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/internal/platform/sso"
 	"github.com/mutex-solutions/proxcloud/pkg/auth"
 )
 
@@ -775,6 +778,325 @@ func TestOpenAPIBillingReadOperations(t *testing.T) {
 	}
 	if typed != 10 {
 		t.Errorf("typed billing-profile/bill read operations = %d, want 10", typed)
+	}
+}
+
+// TestOpenAPIOrgAuditRoleSSOShapes: the documented audit, role, permission and organization SSO shapes are the
+// ones the handlers and their lookup DTOs serialize.
+func TestOpenAPIOrgAuditRoleSSOShapes(t *testing.T) {
+	var doc map[string]any
+	if err := json.Unmarshal(openAPIJSON, &doc); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	domainZero := map[string]any{"domain": "", "verified": false, "recordName": "", "recordValue": ""}
+	domainFilled := map[string]any{"domain": "example.org", "verified": true, "verifiedAt": now, "recordName": "_proxcloud-challenge.example.org", "recordValue": "proxcloud-verify=abc"}
+	providerZero := map[string]any{
+		"configured": false, "alias": "", "redirectUri": "", "spMetadataUrl": "", "hasSecret": false,
+		"groupRoleMap": map[string]string{}, "defaultProjectIds": []string{},
+		"autoProvision": false, "trustEmail": false, "enabled": false, "enforceSso": false,
+		"breakGlassSubs": []string{}, "operatorDisabled": false, "domains": []any{},
+	}
+	providerFilled := map[string]any{
+		"configured": true, "alias": "org-abc", "redirectUri": "https://issuer/broker/org-abc/endpoint",
+		"spMetadataUrl": "https://issuer/broker/org-abc/endpoint/descriptor", "hasSecret": true,
+		"protocol": "oidc", "discoveryUrl": "https://idp.example.org/.well-known/openid-configuration",
+		"clientId": "client1", "scopes": "openid email profile", "providerName": "Company SSO",
+		"defaultRole": "MEMBER", "groupsClaim": "groups", "groupRoleMap": map[string]string{"admins": "MEMBER"},
+		"defaultProjectIds": []string{"p1"}, "autoProvision": true, "trustEmail": true, "enabled": true,
+		"enforceSso": true, "breakGlassSubs": []string{"owner1"}, "operatorDisabled": false,
+		"domains": []any{domainFilled},
+	}
+	viewZero := map[string]any{"id": "", "email": "", "projectId": "", "expiresAt": now, "mailConfigured": false, "inviteUrl": ""}
+	viewFilled := map[string]any{"id": "inv1", "email": "a@example.org", "projectId": "p1", "expiresAt": now, "mailConfigured": true, "inviteUrl": "https://console.example.org/join-project?invite-token=tok"}
+	mineZero := map[string]any{"token": "", "projectId": ""}
+	mineFilled := map[string]any{"token": "tok", "projectId": "p1", "expiresAt": now, "projectName": "prod"}
+	recordZero := map[string]any{"id": "inv1", "_id": "inv1", "email": "a@example.org", "projectId": "p1", "token": "tok", "expiresAt": now}
+	recordFilled := map[string]any{
+		"id": "inv1", "_id": "inv1", "email": "a@example.org", "projectId": "p1", "token": "tok",
+		"date": now, "expiresAt": now, "invitedBy": "sub1", "invitedByOperator": true,
+		"deliveryMode": "project-invite-outbox/v1", "outboxIds": []string{"out1"},
+	}
+
+	for _, tc := range []struct {
+		schema       string
+		zero, filled any
+	}{
+		{"AuditActor", audit.AuditActor{}, audit.AuditActor{Credential: "bearer", Type: audit.ActorUser, ID: "sub1", DisplayName: "Ada", IPAddress: "192.0.2.1", UserAgent: "test"}},
+		{"AuditPropertyChange", audit.PropertyChange{}, audit.PropertyChange{Field: "name", OldValue: "a", NewValue: "b"}},
+		{"AuditEvent", audit.AuditEvent{}, audit.AuditEvent{
+			ID: "e1", Timestamp: &now, RequestInterface: audit.InterfaceClientArea, EventContext: audit.ContextOrganization,
+			Action: audit.ActionUpdate, ResourceType: audit.ResourceOrganization, ResourceID: "org1", ResourceDisplayName: "Acme",
+			ResourceMetadata: map[string]any{"k": "v"}, Changes: []audit.PropertyChange{{Field: "name", OldValue: "a", NewValue: "b"}},
+			Actor:          &audit.AuditActor{Type: audit.ActorUser, ID: "sub1", DisplayName: "Ada", IPAddress: "192.0.2.1"},
+			OrganizationID: "org1", ProjectID: "p1", Outcome: audit.OutcomeSuccess, ErrorMessage: "boom", InternalReason: "detail",
+			Archived: true,
+		}},
+		{"OrganizationRole", org.RoleDto{}, org.RoleDto{
+			ID: "role1", Name: "FINANCE", Description: "read only", Permissions: []string{"project:read"},
+			ExpandedPermissions: []string{"project:read"}, CreatedAt: &now, UpdatedAt: &now, BuiltIn: true,
+		}},
+		{"OrganizationPermission", rbac.PermissionMeta{}, rbac.PermissionMeta{Key: "organization:read", Description: "Read the organization", ResourceType: "organization"}},
+		{"SSODomain", domainZero, domainFilled},
+		{"SSOProvider", providerZero, providerFilled},
+		{"SSOTestResult", sso.TestResult{}, sso.TestResult{OK: true, Issuer: "https://idp.example.org", Error: "not configured"}},
+		{"ProjectInviteView", viewZero, viewFilled},
+		{"ProjectInviteList", map[string]any{"mailConfigured": false, "invites": []any{}}, map[string]any{"mailConfigured": true, "invites": []any{viewFilled}}},
+		{"ProjectInviteMine", mineZero, mineFilled},
+		{"ProjectInviteRecord", recordZero, recordFilled},
+	} {
+		checkOpenAPISchemaShape(t, doc, tc.schema, tc.zero, tc.filled)
+	}
+
+	// SSOConfiguration mirrors the exported PutRequest fields; protocol and discoveryUrl are the required inputs.
+	ssoConfigSchema := openAPISchemaAt(t, doc, "SSOConfiguration")
+	configProps, _ := ssoConfigSchema["properties"].(map[string]any)
+	defaultProjects := []string{"p1"}
+	wantConfigProps := sortedJSONKeys(t, sso.PutRequest{
+		Protocol: "oidc", DiscoveryURL: "https://idp.example.org/.well-known/openid-configuration",
+		ClientID: "client1", ClientSecret: "secret", Scopes: "openid email profile", ProviderName: "Company SSO",
+		DefaultRole: "MEMBER", GroupsClaim: "groups", GroupRoleMap: map[string]string{"admins": "MEMBER"},
+		DefaultProjectIDs: &defaultProjects, AutoProvision: true, TrustEmail: true, Enabled: true, EnforceSSO: true,
+		BreakGlassSubs: []string{"owner1"},
+	})
+	if got := slices.Sorted(maps.Keys(configProps)); !slices.Equal(got, wantConfigProps) {
+		t.Errorf("SSOConfiguration: documented properties %v, serialized %v", got, wantConfigProps)
+	}
+	var configRequired []string
+	if raw, ok := ssoConfigSchema["required"].([]any); ok {
+		for _, v := range raw {
+			configRequired = append(configRequired, fmt.Sprint(v))
+		}
+	}
+	slices.Sort(configRequired)
+	if want := []string{"discoveryUrl", "protocol"}; !slices.Equal(configRequired, want) {
+		t.Errorf("SSOConfiguration: documented required %v, want %v", configRequired, want)
+	}
+}
+
+// TestOpenAPIOrgAndProjectInviteOperations: the audit, custom-role, organization-SSO and project-invite
+// operations name their actual request/response shapes, statuses, content types and paging query parameters.
+func TestOpenAPIOrgAndProjectInviteOperations(t *testing.T) {
+	var doc map[string]any
+	if err := json.Unmarshal(openAPIJSON, &doc); err != nil {
+		t.Fatal(err)
+	}
+	paths := doc["paths"].(map[string]any)
+	type opCase struct {
+		method, path string
+		status       string
+		kind         string
+		dataRef      string
+		pagingRef    string
+		query        []string
+		bodyProps    []string
+		bodyRequired []string
+		bodyRef      string
+	}
+	cases := []opCase{
+		{method: "GET", path: "/api/v1/organizations/{id}/audit", status: "200", kind: "list", dataRef: "#/components/schemas/AuditEvent", pagingRef: "#/components/schemas/Paging", query: []string{"limit", "after", "before", "resourceType", "action", "outcome", "search", "from", "to"}},
+		{method: "GET", path: "/api/v1/organizations/{id}/audit/export", status: "200", kind: "audit-export", query: []string{"resourceType", "action", "outcome", "search", "from", "to", "format"}},
+		{method: "GET", path: "/api/v1/organizations/{id}/roles", status: "200", kind: "list", dataRef: "#/components/schemas/OrganizationRole", pagingRef: "#/components/schemas/OffsetPaging", query: []string{"limit", "offset"}},
+		{method: "POST", path: "/api/v1/organizations/{id}/roles", status: "200", kind: "data", dataRef: "#/components/schemas/OrganizationRole", bodyProps: []string{"name", "description", "permissions"}, bodyRequired: []string{"name", "permissions"}},
+		{method: "GET", path: "/api/v1/organizations/{id}/roles/permissions", status: "200", kind: "list", dataRef: "#/components/schemas/OrganizationPermission", pagingRef: "#/components/schemas/OffsetPaging", query: []string{"limit", "offset"}},
+		{method: "GET", path: "/api/v1/organizations/{id}/roles/{roleId}", status: "200", kind: "data", dataRef: "#/components/schemas/OrganizationRole"},
+		{method: "PUT", path: "/api/v1/organizations/{id}/roles/{roleId}", status: "200", kind: "data", dataRef: "#/components/schemas/OrganizationRole", bodyProps: []string{"description", "permissions"}},
+		{method: "DELETE", path: "/api/v1/organizations/{id}/roles/{roleId}", status: "200", kind: "const", dataRef: "Successful operation"},
+		{method: "GET", path: "/api/v1/organizations/{id}/sso", status: "200", kind: "data", dataRef: "#/components/schemas/SSOProvider"},
+		{method: "PUT", path: "/api/v1/organizations/{id}/sso", status: "200", kind: "data", dataRef: "#/components/schemas/SSOProvider", bodyRef: "#/components/schemas/SSOConfiguration"},
+		{method: "DELETE", path: "/api/v1/organizations/{id}/sso", status: "200", kind: "const", dataRef: "Successful operation"},
+		{method: "POST", path: "/api/v1/organizations/{id}/sso/test", status: "200", kind: "data", dataRef: "#/components/schemas/SSOTestResult", bodyProps: []string{"protocol", "discoveryUrl"}},
+		{method: "POST", path: "/api/v1/organizations/{id}/sso/domains", status: "200", kind: "data", dataRef: "#/components/schemas/SSODomain", bodyProps: []string{"domain"}, bodyRequired: []string{"domain"}},
+		{method: "POST", path: "/api/v1/organizations/{id}/sso/domains/{domain}/verify", status: "200", kind: "data", dataRef: "#/components/schemas/SSODomain"},
+		{method: "DELETE", path: "/api/v1/organizations/{id}/sso/domains/{domain}", status: "200", kind: "const", dataRef: "Successful operation"},
+		{method: "POST", path: "/api/v1/project-invites/accept/{token}", status: "202", kind: "no-content"},
+		{method: "POST", path: "/api/v1/project-invites/decline/{token}", status: "202", kind: "no-content"},
+		{method: "POST", path: "/api/v1/project-invites/invite", status: "202", kind: "data", dataRef: "#/components/schemas/ProjectInviteView", bodyProps: []string{"email", "projectId"}, bodyRequired: []string{"email", "projectId"}},
+		{method: "GET", path: "/api/v1/project-invites/mine", status: "200", kind: "list", dataRef: "#/components/schemas/ProjectInviteMine", pagingRef: "#/components/schemas/OffsetPaging", query: []string{"limit", "offset"}},
+		{method: "GET", path: "/api/v1/project-invites/project/{projectId}", status: "200", kind: "data", dataRef: "#/components/schemas/ProjectInviteList"},
+		{method: "DELETE", path: "/api/v1/project-invites/project/{projectId}/{inviteId}", status: "200", kind: "empty-envelope"},
+		{method: "GET", path: "/api/v1/project-invites/{token}", status: "200", kind: "invite-lookup"},
+	}
+	if len(cases) != 22 {
+		t.Fatalf("operation table = %d, want 22", len(cases))
+	}
+	for _, tc := range cases {
+		pathItem, ok := paths[tc.path].(map[string]any)
+		if !ok {
+			t.Errorf("%s %s: path is not documented", tc.method, tc.path)
+			continue
+		}
+		op, ok := pathItem[strings.ToLower(tc.method)].(map[string]any)
+		if !ok {
+			t.Errorf("%s %s: operation is not documented", tc.method, tc.path)
+			continue
+		}
+		if _, ok := op["security"]; ok {
+			t.Errorf("%s %s: must inherit the bearer security requirement", tc.method, tc.path)
+		}
+		responses := op["responses"].(map[string]any)
+		resp, ok := responses[tc.status].(map[string]any)
+		if !ok {
+			t.Errorf("%s %s: response %s is not documented", tc.method, tc.path, tc.status)
+			continue
+		}
+		if _, generic := resp["$ref"]; generic {
+			t.Errorf("%s %s: %s is still the generic Success envelope", tc.method, tc.path, tc.status)
+		}
+		if _, ok := responses["401"]; !ok {
+			t.Errorf("%s %s: 401 is not documented", tc.method, tc.path)
+		}
+		if _, ok := responses["default"]; !ok {
+			t.Errorf("%s %s: default error is not documented", tc.method, tc.path)
+		}
+		headers, _ := resp["headers"].(map[string]any)
+		if header, ok := headers["X-Proxcloud-Api-Level"].(map[string]any); !ok || header["$ref"] != "#/components/headers/ApiLevel" {
+			t.Errorf("%s %s: %s does not declare the X-Proxcloud-Api-Level header", tc.method, tc.path, tc.status)
+		}
+		content, _ := resp["content"].(map[string]any)
+		switch tc.kind {
+		case "no-content":
+			if len(content) != 0 {
+				t.Errorf("%s %s: %s must not document a response body", tc.method, tc.path, tc.status)
+			}
+		case "audit-export":
+			csv, ok := content["text/csv"].(map[string]any)
+			if !ok || csv["schema"].(map[string]any)["type"] != "string" {
+				t.Errorf("%s %s: text/csv string response is not documented", tc.method, tc.path)
+			}
+			js, ok := content["application/json"].(map[string]any)
+			if !ok {
+				t.Errorf("%s %s: JSON export response is not documented", tc.method, tc.path)
+			} else {
+				jsSchema := js["schema"].(map[string]any)
+				if jsSchema["type"] != "array" || jsSchema["items"].(map[string]any)["$ref"] != "#/components/schemas/AuditEvent" {
+					t.Errorf("%s %s: JSON export must be a bare AuditEvent array, got %v", tc.method, tc.path, jsSchema)
+				}
+			}
+		case "empty-envelope":
+			schema := content["application/json"].(map[string]any)["schema"].(map[string]any)
+			if schema["$ref"] != "#/components/schemas/EmptySuccess" {
+				t.Errorf("%s %s: success schema = %v, want EmptySuccess", tc.method, tc.path, schema)
+			}
+		case "invite-lookup":
+			schema := content["application/json"].(map[string]any)["schema"].(map[string]any)
+			oneOf, _ := schema["oneOf"].([]any)
+			if len(oneOf) != 2 {
+				t.Errorf("%s %s: schema oneOf = %v, want data plus EmptySuccess", tc.method, tc.path, schema)
+			} else {
+				dataSchema := oneOf[0].(map[string]any)["properties"].(map[string]any)["data"].(map[string]any)
+				if dataSchema["$ref"] != "#/components/schemas/ProjectInviteRecord" || oneOf[1].(map[string]any)["$ref"] != "#/components/schemas/EmptySuccess" {
+					t.Errorf("%s %s: invite lookup oneOf = %v", tc.method, tc.path, oneOf)
+				}
+			}
+		default:
+			schema := content["application/json"].(map[string]any)["schema"].(map[string]any)
+			switch tc.kind {
+			case "list":
+				props := schema["properties"].(map[string]any)
+				if props["data"].(map[string]any)["items"].(map[string]any)["$ref"] != tc.dataRef {
+					t.Errorf("%s %s: list data schema does not reference %s", tc.method, tc.path, tc.dataRef)
+				}
+				if props["paging"].(map[string]any)["$ref"] != tc.pagingRef {
+					t.Errorf("%s %s: paging schema = %v, want %s", tc.method, tc.path, props["paging"], tc.pagingRef)
+				}
+			case "data":
+				dataSchema := schema["properties"].(map[string]any)["data"].(map[string]any)
+				if dataSchema["$ref"] != tc.dataRef {
+					t.Errorf("%s %s: data schema = %v, want %s", tc.method, tc.path, dataSchema, tc.dataRef)
+				}
+			case "const":
+				dataSchema := schema["properties"].(map[string]any)["data"].(map[string]any)
+				if dataSchema["type"] != "string" || dataSchema["const"] != tc.dataRef {
+					t.Errorf("%s %s: data schema = %v, want const %q", tc.method, tc.path, dataSchema, tc.dataRef)
+				}
+			}
+		}
+		if tc.bodyRef != "" || tc.bodyProps != nil {
+			rb, ok := op["requestBody"].(map[string]any)
+			if !ok {
+				t.Errorf("%s %s: requestBody is not documented", tc.method, tc.path)
+				continue
+			}
+			bodySchema := rb["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)
+			if tc.bodyRef != "" {
+				if bodySchema["$ref"] != tc.bodyRef {
+					t.Errorf("%s %s: request schema = %v, want %s", tc.method, tc.path, bodySchema, tc.bodyRef)
+				}
+			} else {
+				gotProps := slices.Sorted(maps.Keys(bodySchema["properties"].(map[string]any)))
+				wantProps := slices.Clone(tc.bodyProps)
+				slices.Sort(wantProps)
+				if !slices.Equal(gotProps, wantProps) {
+					t.Errorf("%s %s: request properties %v, want %v", tc.method, tc.path, gotProps, wantProps)
+				}
+				var gotRequired []string
+				if raw, ok := bodySchema["required"].([]any); ok {
+					for _, v := range raw {
+						gotRequired = append(gotRequired, fmt.Sprint(v))
+					}
+				}
+				slices.Sort(gotRequired)
+				wantRequired := slices.Clone(tc.bodyRequired)
+				slices.Sort(wantRequired)
+				if !slices.Equal(gotRequired, wantRequired) {
+					t.Errorf("%s %s: required request properties %v, want %v", tc.method, tc.path, gotRequired, wantRequired)
+				}
+			}
+		}
+		var gotQuery []string
+		if params, ok := op["parameters"].([]any); ok {
+			for _, raw := range params {
+				pm, _ := raw.(map[string]any)
+				if ref, ok := pm["$ref"].(string); ok {
+					parts := strings.Split(ref, "/")
+					components := doc["components"].(map[string]any)
+					parameters := components["parameters"].(map[string]any)
+					pm, _ = parameters[parts[len(parts)-1]].(map[string]any)
+				}
+				if pm["in"] == "query" {
+					gotQuery = append(gotQuery, fmt.Sprint(pm["name"]))
+				}
+			}
+		}
+		slices.Sort(gotQuery)
+		wantQuery := slices.Clone(tc.query)
+		slices.Sort(wantQuery)
+		if !slices.Equal(gotQuery, wantQuery) {
+			t.Errorf("%s %s: query parameters %v, want %v", tc.method, tc.path, gotQuery, wantQuery)
+		}
+	}
+	// No generic success reference remains under the covered organization and project-invite sub-families.
+	for p, raw := range paths {
+		if !(strings.HasPrefix(p, "/api/v1/organizations/{id}/audit") || strings.HasPrefix(p, "/api/v1/organizations/{id}/roles") ||
+			strings.HasPrefix(p, "/api/v1/organizations/{id}/sso") || strings.HasPrefix(p, "/api/v1/project-invites/")) {
+			continue
+		}
+		for method, opRaw := range raw.(map[string]any) {
+			op, ok := opRaw.(map[string]any)
+			if !ok {
+				continue
+			}
+			for status, respRaw := range op["responses"].(map[string]any) {
+				if resp, ok := respRaw.(map[string]any); ok && resp["$ref"] == "#/components/responses/Success" {
+					t.Errorf("%s %s %s: still references the generic Success response", strings.ToUpper(method), p, status)
+				}
+			}
+		}
+	}
+	// Runtime error outcomes worth naming explicitly.
+	for _, tc := range []struct{ method, path, status string }{
+		{"GET", "/api/v1/organizations/{id}/audit", "400"},
+		{"PUT", "/api/v1/organizations/{id}/sso", "409"},
+		{"POST", "/api/v1/project-invites/invite", "409"},
+		{"POST", "/api/v1/project-invites/accept/{token}", "404"},
+		{"POST", "/api/v1/project-invites/accept/{token}", "429"},
+		{"GET", "/api/v1/project-invites/{token}", "429"},
+	} {
+		op := paths[tc.path].(map[string]any)[strings.ToLower(tc.method)].(map[string]any)
+		if _, ok := op["responses"].(map[string]any)[tc.status]; !ok {
+			t.Errorf("%s %s: response %s is not documented", tc.method, tc.path, tc.status)
+		}
 	}
 }
 
