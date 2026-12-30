@@ -2791,12 +2791,23 @@
   "/api/v1/affiliate/check": {
    "get": {
     "operationId": "getAffiliateCheck",
+    "parameters": [
+     {"in": "query", "name": "cfy", "required": true, "schema": {"type": "string", "minLength": 1}, "description": "User or billing profile ID to check."}
+    ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Affiliate credit for a known ID, without a data envelope.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {
+       "type": "object", "required": ["amount"], "properties": {"amount": {"type": "integer", "const": 10}}
+      }}}
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
+     },
+     "404": {
+      "description": "Missing, empty or unknown cfy. Empty body.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}}
      },
      "default": {
       "$ref": "#/components/responses/Error"
@@ -2822,11 +2833,18 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "The project's billing profile, falling back to its organization's profile. No data envelope.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {
+       "type": "object", "required": ["cfyAff", "percent"],
+       "properties": {"cfyAff": {"type": "string"}, "percent": {"type": "string", "const": "20"}}
+      }}}
      },
+     "400": {"$ref": "#/components/responses/Error"},
      "401": {
       "$ref": "#/components/responses/Unauthorized"
      },
+     "404": {"$ref": "#/components/responses/Error"},
      "default": {
       "$ref": "#/components/responses/Error"
      }
@@ -2851,11 +2869,23 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Entries for the resolved billing profile, newest first. An empty log is []; no envelope or paging.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {
+       "type": "array", "items": {"type": "object", "properties": {
+        "id": {"type": "string"}, "billingProfileId": {"type": "string"},
+        "amount": {"description": "Affiliate amount in the stored JSON representation."},
+        "originAmount": {"description": "Original amount in the stored JSON representation."},
+        "createdAt": {"type": "string", "format": "date-time"},
+        "updatedAt": {"type": "string", "format": "date-time"}
+       }}
+      }}}
      },
+     "400": {"$ref": "#/components/responses/Error"},
      "401": {
       "$ref": "#/components/responses/Unauthorized"
      },
+     "404": {"$ref": "#/components/responses/Error"},
      "default": {
       "$ref": "#/components/responses/Error"
      }
@@ -3518,9 +3548,10 @@
   "/api/v1/callbacks/auth/websso": {
    "post": {
     "operationId": "postCallbacksAuthWebsso",
+    "description": "The external Web SSO callback is not configured. It does not issue a session or redirect.",
     "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
+     "501": {
+      "$ref": "#/components/responses/Error"
      },
      "default": {
       "$ref": "#/components/responses/Error"
@@ -3535,6 +3566,7 @@
   "/api/v1/callbacks/payment/{gateway}/card/confirm/{transactionId}": {
    "get": {
     "operationId": "getCallbacksPaymentByGatewayCardConfirmByTransactionId",
+    "description": "Confirm card registration. The callback passes the outer gate, but the handler requires a customer bearer with permission to manage payment methods on the transaction's billing profile. The stored transaction selects the gateway, not the path segment.",
     "parameters": [
      {
       "in": "path",
@@ -3555,13 +3587,17 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Card confirmation processed. Returns an empty JSON object, not a redirect.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EmptySuccess"}}}
      },
+     "400": {"$ref": "#/components/responses/Error"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
      "default": {
       "$ref": "#/components/responses/Error"
      }
     },
-    "security": [],
     "tags": [
      "callbacks"
     ]
@@ -3570,6 +3606,7 @@
   "/api/v1/callbacks/payment/{gateway}/funds/confirm/{transactionId}": {
    "get": {
     "operationId": "getCallbacksPaymentByGatewayFundsConfirmByTransactionId",
+    "description": "Confirm a deposit. The callback passes the outer gate, but the handler requires a customer bearer with permission to add funds on the transaction's billing profile. The stored transaction selects the gateway, not the path segment.",
     "parameters": [
      {
       "in": "path",
@@ -3590,13 +3627,17 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Deposit confirmation processed. Returns an empty JSON object, not a redirect.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EmptySuccess"}}}
      },
+     "400": {"$ref": "#/components/responses/Error"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
      "default": {
       "$ref": "#/components/responses/Error"
      }
     },
-    "security": [],
     "tags": [
      "callbacks"
     ]
