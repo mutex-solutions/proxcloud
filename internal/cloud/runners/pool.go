@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
 
 const (
@@ -184,7 +186,7 @@ func (p Pool) Reserve(id string, live, effective int, now time.Time) (VM, error)
 	if id == "" || live < 0 || live >= p.Want(effective) || !p.Binding.valid(p.ProjectID, p.Config, now) {
 		return VM{}, ErrBlocked
 	}
-	return VM{ID: id, PoolID: p.ID, State: Starting, BuildName: "pc-build-" + id, RunnerName: "pc-runner-" + id, ReservedAt: now, Deadline: now.Add(IdleLife + time.Hour + p.jobLife())}, nil
+	return VM{ID: id, PoolID: p.ID, State: Starting, BuildName: pve.NewBuildName(), RunnerName: "pc-runner-" + id, ReservedAt: now, Deadline: now.Add(IdleLife + time.Hour + p.jobLife())}, nil
 }
 
 func (p Pool) jobLife() time.Duration { return time.Duration(p.LongestMinutes)*time.Minute + Grace }

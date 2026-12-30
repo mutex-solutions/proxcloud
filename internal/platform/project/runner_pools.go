@@ -1,0 +1,373 @@
+package project
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/internal/platform/user"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
+)
+
+// RunnerGate resolves a stored, organization-admin-verified runners installation
+// and reads the group's effective policy by name. It must also require a ready
+// linked image, isolated network and healthy site. No App material crosses here.
+// For resume only, poolID identifies the existing pool whose scale set to read.
+type RunnerGate interface {
+	ResolveRunner(ctx context.Context, projectID, poolID string, config runners.Config) (runners.Admission, error)
+}
+
+func (h *Handler) SetRunnerGate(g RunnerGate) { h.runnerGate = g }
+
+func (h *Handler) runnerRoutes(r chi.Router) {
+	const base = "/project/{id}/runner-pools"
+	r.Get(base, h.runnerAPI("list"))
+	r.Post(base, h.runnerAPI("create"))
+	r.Post(base+"/preview", h.runnerAPI("preview"))
+	r.Get(base+"/{pool}", h.runnerAPI("get"))
+	r.Put(base+"/{pool}", h.runnerAPI("edit"))
+	r.Delete(base+"/{pool}", h.runnerAPI("delete"))
+	for _, op := range []string{"drain", "resume"} {
+		r.Post(base+"/{pool}/"+op, h.runnerAPI(op))
+	}
+	for _, op := range []string{"vms", "jobs"} {
+		r.Get(base+"/{pool}/"+op, h.runnerAPI(op))
+	}
+}
+
+// Even reads require manage: guest/read-only users have no runner access.
+func (h *Handler) runnerAPI(op string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		u, ok := h.principal(w, r)
+		if !ok {
+			return
+		}
+		project, ok := h.project(w, r, u, rbac.ProjectCloudResourceManage)
+		if !ok {
+			return
+		}
+		result, err := h.runnerRequest(w, r, u, project, op)
+		switch {
+		case err == nil:
+			httpx.OK(w, result)
+		case errors.Is(err, runners.ErrInvalid):
+			h.fail(w, httpx.BadRequest(err.Error()))
+		case errors.Is(err, runners.ErrBlocked):
+			httpx.Err(w, 503, 503, "Runner admission is unavailable. Check the private organization connection, site limits and runner image.")
+		case errors.Is(err, runners.ErrNotFound):
+			httpx.Err(w, 404, 404, "Runner pool not found")
+		case errors.Is(err, runners.ErrConflict):
+			h.fail(w, conflict("Runner pool changed, name is taken, or drain and cleanup have not finished"))
+		default:
+			h.fail(w, err)
+		}
+	}
+}
+
+type runnerView struct {
+	runners.Config
+	ID      string       `json:"id"`
+	State   string       `json:"state"`
+	Size    runners.Size `json:"size"`
+	RunsOn  string       `json:"runsOn"`
+	Waiting int          `json:"assignedWaiting"`
+}
+
+func runnerSummary(p runners.Pool) runnerView {
+	return runnerView{p.Config, p.ID, p.State, p.Size, "runs-on: " + p.Name, p.Waiting()}
+}
+
+func runnerConfig(w http.ResponseWriter, r *http.Request) (runners.Config, error) {
+	c := runners.DefaultConfig()
+	if err := json.UnmarshalRead(http.MaxBytesReader(w, r.Body, 8<<10), &c, json.RejectUnknownMembers(true)); err != nil {
+		return c, runners.ErrInvalid
+	}
+	return c, c.Validate()
+}
+
+func (h *Handler) runnerRequest(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, op string) (any, error) {
+	ctx := r.Context()
+	store := runners.NewStore(h.cloud.DB())
+	id := chi.URLParam(r, "pool")
+	if op == "list" {
+		pools, err := store.List(ctx, proj.ID)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]runnerView, 0, len(pools))
+		for _, p := range pools {
+			out = append(out, runnerSummary(p))
+		}
+		return out, nil
+	}
+	var old runners.Pool
+	var err error
+	if id != "" {
+		old, err = store.Get(ctx, proj.ID, id)
+		if err != nil {
+			return nil, err
+		}
+	}
+	switch op {
+	case "get":
+		return runnerSummary(old), nil
+	case "vms", "jobs":
+		vms, err := store.VMs(ctx, proj.ID, id, op == "jobs")
+		if err != nil {
+			return nil, err
+		}
+		out := []map[string]any{}
+		for _, v := range vms {
+			if op == "vms" && v.State != runners.Gone {
+				out = append(out, map[string]any{"id": v.ID, "state": v.State, "reservedAt": v.ReservedAt, "deadline": v.Deadline})
+			}
+			if op == "jobs" && v.Job != nil {
+				out = append(out, map[string]any{"vmId": v.ID, "job": v.Job, "provenMinutes": v.Job.Minutes()})
+			}
+		}
+		return out, nil
+	case "drain", "delete":
+		return h.runnerWrite(ctx, store, u, proj, op, old, old, nil, runners.Admission{})
+	}
+	c := old.Config
+	if op != "resume" {
+		c, err = runnerConfig(w, r)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if op == "edit" && (c.Name != old.Name || c.Organization != old.Organization || c.Group != old.Group || c.ServiceID != old.ServiceID) {
+		return nil, runners.ErrInvalid
+	}
+	if !proj.HasService(c.ServiceID) {
+		return nil, errNotAttached(c.ServiceID)
+	}
+	if err := h.sandboxBillingGate(ctx, proj); err != nil {
+		return nil, err
+	}
+	es, err := h.esSvc.Get(ctx, c.ServiceID)
+	if err != nil || es == nil || !es.IsProxmox() || es.IsDisabled() {
+		return nil, runners.ErrBlocked
+	}
+	fl, ferr := h.pveFlavorOf(ctx, c.FlavorID)
+	if ferr != nil {
+		return nil, ferr
+	}
+	if fl.GPUCount != 0 {
+		return nil, runners.ErrInvalid
+	}
+	size := runners.Size{VCPUs: fl.VCPUs, RAMMiB: fl.RAMMb, DiskGiB: fl.DiskGb}
+	if op == "preview" {
+		p := runners.Pool{Config: c, Size: size}
+		d := runnerDemand(p)
+		if err := h.enforcePVEQuota(ctx, proj, es, d); err != nil {
+			return nil, err
+		}
+		return map[string]any{"runsOn": "runs-on: " + c.Name, "quota": d.byKey(), "standby": c.MinIdle, "jobDeadlineMinutes": c.LongestMinutes + 30, "admissionConfigured": h.runnerGate != nil}, nil
+	}
+	if h.runnerGate == nil || h.pveReservations == nil {
+		return nil, runners.ErrBlocked
+	}
+	setOwner := ""
+	if op == "resume" {
+		setOwner = id
+	}
+	a, err := h.runnerGate.ResolveRunner(ctx, proj.ID, setOwner, c)
+	if err != nil || a.SiteLimit < 1 {
+		return nil, runners.ErrBlocked
+	}
+	if id == "" {
+		id = pgdoc.NewID()
+	}
+	p, err := runners.NewPool(id, proj.ID, c, size, a.Binding, a.PoolLimit, time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	return h.runnerWrite(ctx, store, u, proj, op, old, p, es, a)
+}
+
+func runnerDemand(p runners.Pool) pveQuotaDemand {
+	return pveQuotaDemand{Servers: p.Max, VCPUs: p.Max * p.Size.VCPUs, RAMMb: p.Max * p.Size.RAMMiB, DiskGb: p.Max * p.Size.DiskGiB}
+}
+
+// settleRunnerPools runs before the project cascade. Commit every drain even
+// if one pool still needs its listener or VM worker. A subsequent pass can
+// then remove the local pool and quota row together.
+func (h *Handler) settleRunnerPools(ctx context.Context, project string) error {
+	db := h.cloud.DB()
+	s := runners.NewStore(db)
+	pools, err := s.List(ctx, project)
+	if err != nil || len(pools) == 0 {
+		return err
+	}
+	if err := s.Ensure(ctx); err != nil {
+		return err
+	}
+	if err := h.cloud.Ensure(ctx); err != nil {
+		return err
+	}
+	var pending bool
+	for _, p := range pools {
+		err = db.WithTx(ctx, func(tc context.Context) error {
+			if err := db.LockXact(tc, pveQuotaLock(p.ServiceID, project)); err != nil {
+				return err
+			}
+			current, err := s.Change(tc, project, p.ID, func(current *runners.Pool, n int) error { current.Drain(n); return nil })
+			if err != nil {
+				return err
+			}
+			if current.State != runners.Paused || current.ScaleSetID != 0 || current.Stored != current.Acknowledged {
+				pending = true
+				return nil
+			}
+			if err := s.Delete(tc, project, p.ID); err != nil {
+				return err
+			}
+			_, err = h.cloud.EndRows(tc, pgdoc.M{"projectId": project, "serviceId": p.ServiceID, "type": cloud.TypeRunnerPool, "externalId": "runner-pool-" + p.ID}, time.Now().UTC())
+			return err
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if pending {
+		return errors.New("runner pools still draining or awaiting scale set removal")
+	}
+	return nil
+}
+
+func runnerRow(p runners.Pool, now time.Time) *cloud.CloudResource {
+	data := map[string]any{"name": p.Name, "minIdle": p.MinIdle}
+	for k, v := range runnerDemand(p).byKey() {
+		data[k] = v
+	}
+	return &cloud.CloudResource{ProjectID: p.ProjectID, ServiceID: p.ServiceID, Type: cloud.TypeRunnerPool, ExternalID: "runner-pool-" + p.ID, Data: data, CreatedAt: &now, UpdatedAt: &now}
+}
+
+func runnerChange(current *runners.Pool, live int, op string, old, next runners.Pool, a runners.Admission, now time.Time) error {
+	if op == "drain" {
+		current.Drain(live)
+		return nil
+	}
+	if current.Config != old.Config || current.Size != old.Size || current.State != runners.Paused || live != 0 || current.Stored != current.Acknowledged {
+		return runners.ErrConflict
+	}
+	if current.Binding.InstallationID != a.Binding.InstallationID || current.Binding.GroupID != a.Binding.GroupID {
+		return runners.ErrBlocked
+	}
+	if op == "edit" {
+		if current.ScaleSetID != 0 {
+			return runners.ErrConflict
+		}
+		*current = next
+		return nil
+	}
+	if op != "resume" || next.Size != current.Size || a.Effective < 1 || a.ScaleSetID <= 0 {
+		return runners.ErrBlocked
+	}
+	if err := current.ReplaceSet(a.ScaleSetID, live); err != nil {
+		return err
+	}
+	return current.Activate(a.Binding, a.PoolLimit, now)
+}
+
+// Pool maximum, quota row and audit either all commit or all roll back. A
+// drain/delete needs no live GitHub connection and cannot discard live VMs.
+func (h *Handler) runnerWrite(ctx context.Context, s *runners.Store, u *user.User, proj *Project, op string, old, p runners.Pool, es *externalservice.ExternalService, a runners.Admission) (runnerView, error) {
+	db := h.cloud.DB()
+	var out runnerView
+	if err := s.Ensure(ctx); err != nil {
+		return out, err
+	}
+	if err := h.cloud.Ensure(ctx); err != nil {
+		return out, err
+	}
+	if err := db.C("auditEvent").Ensure(ctx); err != nil {
+		return out, err
+	}
+	if op == "create" || op == "edit" {
+		// Prime the same usage tables read inside the quota transaction on new sites.
+		if _, err := h.pveQuotaUsage(ctx, proj.ID, p.ServiceID); err != nil {
+			return out, errQuotaUsageUnavailable()
+		}
+	}
+	err := db.WithTx(ctx, func(tc context.Context) error {
+		if err := db.LockXact(tc, pveQuotaLock(p.ServiceID, proj.ID)); err != nil {
+			return err
+		}
+		var fresh Project
+		ok, err := db.C("project").GetForUpdate(tc, proj.ID, &fresh)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return runners.ErrNotFound
+		}
+		if err := h.policy.RequireProjectPermission(tc, u.Sub, &fresh, rbac.ProjectCloudResourceManage); err != nil {
+			return err
+		}
+		if es != nil {
+			if !fresh.HasService(p.ServiceID) || fresh.Status != StatusEnabled {
+				return runners.ErrBlocked
+			}
+			if err := h.sandboxBillingGate(tc, &fresh); err != nil {
+				return err
+			}
+			var current externalservice.ExternalService
+			if ok, err := db.C("externalService").GetForUpdate(tc, es.ID, &current); err != nil || !ok || !current.IsProxmox() || current.IsDisabled() {
+				return runners.ErrBlocked
+			}
+			es = &current // use today's quota, not the snapshot from before the GitHub check
+		}
+		now := time.Now().UTC()
+		row := runnerRow(p, now)
+		action := audit.ActionUpdate
+		if op == "create" || op == "edit" {
+			if err := h.enforcePVEQuota(tc, &fresh, es, pveMissing(runnerDemand(p), runnerDemand(old))); err != nil {
+				return err
+			}
+		}
+		switch op {
+		case "create":
+			action = audit.ActionCreate
+			err = s.Create(tc, p)
+		case "delete":
+			action = audit.ActionDelete
+			err = s.Delete(tc, proj.ID, p.ID)
+		default:
+			p, err = s.Change(tc, proj.ID, p.ID, func(current *runners.Pool, live int) error { return runnerChange(current, live, op, old, p, a, now) })
+		}
+		if err != nil {
+			return err
+		}
+		if op == "delete" {
+			row, err = h.cloud.FindByServiceIDAndExternalID(tc, p.ServiceID, row.ExternalID)
+			if err != nil {
+				return err
+			}
+			if row == nil || row.Type != cloud.TypeRunnerPool || row.ProjectID != proj.ID {
+				return runners.ErrConflict
+			}
+			if err = h.cloud.DeleteAndArchive(tc, row, now); err != nil {
+				return err
+			}
+		} else if op == "create" || op == "edit" {
+			row, err = h.cloud.UpsertOwn(tc, row, nil)
+			if err != nil {
+				return err
+			}
+		}
+		out = runnerSummary(p)
+		return h.audit.Log(tc, newCloudResourceEvent(u, proj, action, op, row))
+	})
+	return out, err
+}

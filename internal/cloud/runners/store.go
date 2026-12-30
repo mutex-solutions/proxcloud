@@ -1,0 +1,334 @@
+package runners
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+)
+
+// Store serializes each pool's changes on its row. It never calls GitHub or
+// Proxmox inside a transaction. Project quota and audit participate in the
+// caller's transaction when Create, Change or Delete is called from the API.
+type Store struct {
+	db         *pgdoc.DB
+	pools, vms *pgdoc.Store
+}
+
+func NewStore(db *pgdoc.DB) *Store {
+	return &Store{db: db, pools: db.C("runner_pool"), vms: db.C("runner_vm")}
+}
+func (s *Store) Ensure(ctx context.Context) error {
+	if err := s.pools.Ensure(ctx); err != nil {
+		return err
+	}
+	return s.vms.Ensure(ctx)
+}
+
+func (s *Store) List(ctx context.Context, project string) ([]Pool, error) {
+	pools := []Pool{}
+	err := s.pools.Find(ctx, pgdoc.M{"projectId": project}, &pools)
+	return pools, err
+}
+func (s *Store) Get(ctx context.Context, project, id string) (Pool, error) {
+	var p Pool
+	ok, err := s.pools.Get(ctx, id, &p)
+	if err != nil {
+		return Pool{}, err
+	}
+	if !ok || p.ProjectID != project {
+		return Pool{}, ErrNotFound
+	}
+	return p, nil
+}
+
+// Create is for validated paused pools only. Runs-on labels route work at
+// organization scope, so two projects must not share one there.
+func (s *Store) Create(ctx context.Context, p Pool) error {
+	if p.State != Paused || p.ID == "" || p.Validate() != nil || !p.Binding.valid(p.ProjectID, p.Config, time.Now().UTC()) {
+		return ErrBlocked
+	}
+	return s.db.WithTx(ctx, func(tc context.Context) error {
+		name := strings.ToLower(p.Organization + "/" + p.Name)
+		if err := s.db.LockXact(tc, "runner-label:"+name); err != nil {
+			return err
+		}
+		var existing []Pool
+		if err := s.pools.Find(tc, pgdoc.M{}, &existing); err != nil {
+			return err
+		}
+		for _, other := range existing {
+			if strings.EqualFold(other.Organization, p.Organization) && strings.EqualFold(other.Name, p.Name) {
+				return ErrConflict
+			}
+		}
+		_, err := s.pools.InsertOne(tc, &p)
+		return err
+	})
+}
+
+func (s *Store) VMs(ctx context.Context, project, id string, jobs bool) ([]VM, error) {
+	if _, err := s.Get(ctx, project, id); err != nil {
+		return nil, err
+	}
+	var out []VM
+	filter := pgdoc.M{"poolId": id}
+	opts := []pgdoc.FindOpt{pgdoc.Sort(pgdoc.DescK("reservedAt", pgdoc.KTime))}
+	if jobs {
+		filter["job"] = pgdoc.M{"$ne": nil}
+		opts = append(opts, pgdoc.Limit(50))
+	} else {
+		filter["state"] = pgdoc.M{"$ne": Gone}
+	}
+	err := s.vms.Find(ctx, filter, &out, opts...)
+	return out, err
+}
+
+func (s *Store) locked(ctx context.Context, project, id string, fn func(context.Context, *Pool) error) error {
+	return s.db.WithTx(ctx, func(tc context.Context) error {
+		var p Pool
+		ok, err := s.pools.GetForUpdate(tc, id, &p)
+		if err != nil {
+			return err
+		}
+		if !ok || p.ProjectID != project {
+			return ErrNotFound
+		}
+		return fn(tc, &p)
+	})
+}
+
+func (s *Store) live(ctx context.Context, id string) (int, error) {
+	n, err := s.vms.Count(ctx, pgdoc.M{"poolId": id, "state": pgdoc.M{"$ne": Gone}})
+	return int(n), err
+}
+
+// Change is used for management operations, never VM side effects.
+func (s *Store) Change(ctx context.Context, project, id string, mutate func(*Pool, int) error) (Pool, error) {
+	var out Pool
+	err := s.locked(ctx, project, id, func(tc context.Context, p *Pool) error {
+		n, err := s.live(tc, id)
+		if err != nil {
+			return err
+		}
+		if err := mutate(p, n); err != nil {
+			return err
+		}
+		if p.ID != id || p.ProjectID != project || p.Validate() != nil || n > p.Max {
+			return ErrConflict
+		}
+		out = *p
+		_, err = s.pools.Replace(tc, id, p)
+		return err
+	})
+	return out, err
+}
+
+// ConfirmSetRemoved is called only after GitHub proves that this exact scale
+// set is gone. A delayed response cannot clear a replacement set's cursor.
+func (s *Store) ConfirmSetRemoved(ctx context.Context, project, id string, set int64) error {
+	_, err := s.Change(ctx, project, id, func(p *Pool, live int) error {
+		if set <= 0 || p.ScaleSetID != set || p.State != Paused || live != 0 || p.Stored != p.Acknowledged {
+			return ErrConflict
+		}
+		p.ScaleSetID, p.Stored, p.Acknowledged = 0, 0, 0
+		p.Assigned, p.Running, p.Observed = 0, 0, time.Time{}
+		return nil
+	})
+	return err
+}
+
+func (s *Store) Delete(ctx context.Context, project, id string) error {
+	return s.locked(ctx, project, id, func(tc context.Context, p *Pool) error {
+		n, err := s.live(tc, id)
+		if err != nil {
+			return err
+		}
+		if p.State != Paused || n != 0 || p.Stored != p.Acknowledged || p.ScaleSetID != 0 {
+			return ErrConflict
+		}
+		_, err = s.pools.DeleteByID(tc, id)
+		return err
+	})
+}
+
+// Admission must be freshly resolved outside SQL for the current pool. The
+// placement limit can reduce the target but never raise the customer's max.
+type Admission struct {
+	Binding                         Binding
+	PoolLimit, SiteLimit, Effective int
+	ScaleSetID                      int64
+}
+
+// ReserveOne serializes site-wide headroom, then rechecks the current pool
+// under its row lock. The new STARTING row is itself the durable slot hold.
+func (s *Store) ReserveOne(ctx context.Context, project, id string, a Admission) (VM, error) {
+	var v VM
+	err := s.db.WithTx(ctx, func(tc context.Context) error {
+		if err := s.db.LockXact(tc, "runner-site-capacity"); err != nil {
+			return err
+		}
+		return s.locked(tc, project, id, func(tc context.Context, p *Pool) error {
+			now := time.Now().UTC()
+			if p.State != Active || p.ScaleSetID != a.ScaleSetID || p.Activate(a.Binding, a.PoolLimit, now) != nil {
+				return ErrBlocked
+			}
+			total, err := s.vms.Count(tc, pgdoc.M{"state": pgdoc.M{"$ne": Gone}})
+			if err != nil {
+				return err
+			}
+			if total >= int64(a.SiteLimit) {
+				return ErrBlocked
+			}
+			n, err := s.live(tc, id)
+			if err != nil {
+				return err
+			}
+			v, err = p.Reserve(pgdoc.NewID(), n, a.Effective, now)
+			if err != nil {
+				return err
+			}
+			if _, err = s.vms.InsertOne(tc, &v); err != nil {
+				return err
+			}
+			_, err = s.pools.Replace(tc, id, p)
+			return err
+		})
+	})
+	if err != nil {
+		return VM{}, err
+	}
+	return v, nil
+}
+
+// Checkpoint never exposes a raw VM document to a client. A delayed worker
+// cannot overwrite a later start/finish event, or release an unproven clone.
+type Checkpoint struct {
+	Step     string
+	VMID     int
+	UUID     string
+	RunnerID int64
+}
+
+func (s *Store) Checkpoint(ctx context.Context, project, pool, id string, c Checkpoint) error {
+	return s.locked(ctx, project, pool, func(tc context.Context, p *Pool) error {
+		var v VM
+		ok, err := s.vms.GetForUpdate(tc, id, &v)
+		if err != nil {
+			return err
+		}
+		if !ok || v.PoolID != pool {
+			return ErrNotFound
+		}
+		switch c.Step {
+		case "cloned":
+			err = v.RecordClone(c.VMID, c.UUID)
+		case "online":
+			err = v.Online(c.RunnerID)
+		case "deregistered":
+			err = v.RetireIdle(c.RunnerID)
+		case "deleted":
+			err = v.ConfirmDeleted(c.VMID, c.UUID)
+		case "expired":
+			if !v.Expire(time.Now().UTC()) {
+				return ErrConflict
+			}
+		default:
+			return ErrInvalid
+		}
+		if err != nil {
+			return err
+		}
+		if _, err = s.vms.Replace(tc, id, &v); err != nil {
+			return err
+		}
+		if p.State == Draining && v.State == Gone {
+			n, err := s.live(tc, pool)
+			if err != nil {
+				return err
+			}
+			p.Drain(n)
+			_, err = s.pools.Replace(tc, pool, p)
+			return err
+		}
+		return nil
+	})
+}
+
+// Session is scoped to exactly one runner scale set by the GitHub adapter.
+// Delete must be idempotent (including an already acknowledged message).
+type Session interface {
+	Poll(ctx context.Context, set, cursor int64, capacity int) (Message, error)
+	Delete(ctx context.Context, set, id int64) error
+}
+
+// PollOnce uses a session-level database lease, not an open transaction, for
+// the long poll. On a crash even after remote ACK the next owner first retries
+// that ACK from Stored, then advances the durable cursor in a separate commit.
+func (s *Store) PollOnce(ctx context.Context, project, id string, session Session) error {
+	return s.db.WithTryAdvisoryLock(ctx, "runner-listener:"+id, func(ctx context.Context) error {
+		p, err := s.Get(ctx, project, id)
+		if err != nil {
+			return err
+		}
+		if p.ScaleSetID <= 0 || session == nil {
+			return ErrBlocked
+		}
+		if p.Stored == p.Acknowledged {
+			if p.State != Active && p.State != Draining {
+				return ErrBlocked
+			}
+			capacity := p.Max
+			if p.State == Draining {
+				capacity = 0
+			}
+			m, err := session.Poll(ctx, p.ScaleSetID, p.Acknowledged, capacity)
+			if err != nil {
+				return err
+			}
+			if m.ID <= p.Acknowledged || m.ScaleSetID != p.ScaleSetID {
+				return ErrConflict
+			}
+			err = s.locked(ctx, project, id, func(tc context.Context, current *Pool) error {
+				if current.ScaleSetID != p.ScaleSetID || current.Stored != p.Stored {
+					return ErrConflict
+				}
+				// Only load records named by events and any previous owner of a
+				// started job. A statistics-only poll touches no VM history.
+				var vms []VM
+				var matches []pgdoc.M
+				for _, e := range m.Started {
+					matches = append(matches, pgdoc.M{"runnerName": e.RunnerName}, pgdoc.M{"job.runId": e.RunID, "job.jobId": e.JobID})
+				}
+				for _, e := range m.Completed {
+					matches = append(matches, pgdoc.M{"runnerName": e.RunnerName})
+				}
+				if len(matches) > 0 {
+					if err := s.vms.Find(tc, pgdoc.M{"poolId": id, "$or": matches}, &vms); err != nil {
+						return err
+					}
+				}
+				if err := current.Apply(m, vms, time.Now().UTC()); err != nil {
+					return err
+				}
+				for i := range vms {
+					if _, err = s.vms.Replace(tc, vms[i].ID, &vms[i]); err != nil {
+						return err
+					}
+				}
+				_, err = s.pools.Replace(tc, id, current)
+				return err
+			})
+			if err != nil {
+				return err
+			}
+			p.Stored = m.ID
+		}
+		if err := session.Delete(ctx, p.ScaleSetID, p.Stored); err != nil {
+			return err
+		}
+		_, err = s.Change(ctx, project, id, func(current *Pool, _ int) error { return current.Acknowledge(p.ScaleSetID, p.Stored) })
+		return err
+	})
+}

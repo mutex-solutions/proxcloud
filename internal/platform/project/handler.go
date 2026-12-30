@@ -117,6 +117,8 @@ type Handler struct {
 	idempotencyMAC []byte
 	// pveReservations holds what building Proxmox servers take of their project's quota (SetPVEReservations).
 	pveReservations *PVEReservationRepo
+	// runnerGate resolves the project's private GitHub group and site gates. Nil disables admission.
+	runnerGate RunnerGate
 	// serverJobs and serverBuilds run Proxmox server creates as durable jobs (SetServerJobs, cloud_server_job_pve.go).
 	// nil: a create builds its server inside the request.
 	serverJobs     *durablejobs.Store
@@ -440,6 +442,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/project/{id}/resources/counts", h.resourceCounts)
 	r.Get("/project/{id}/resource/count", h.resourceStats)
 	r.Get("/project/{id}/quota-usage", h.quotaUsage)
+	h.runnerRoutes(r)
 	r.Get("/project/{id}/gpu-capacity", h.projectGPUCapacity)
 	r.Get("/project/{id}/resource-types", h.resourceTypes)
 	// TLS certificates of the project's load balancers (cloud_lb_certs.go).

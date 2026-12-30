@@ -251,6 +251,13 @@ func pveUsageOf(rows []cloud.CloudResource, svcID string) pveQuotaDemand {
 			continue
 		}
 		switch rows[i].Type {
+		case cloud.TypeRunnerPool:
+			// Count the whole reservation even while paused. Runner VMs have
+			// neither server/volume rows nor additional project quota holds.
+			u.Servers += intAny(rows[i].Data["servers"])
+			u.VCPUs += intAny(rows[i].Data["vcpus"])
+			u.RAMMb += intAny(rows[i].Data["ramMb"])
+			u.DiskGb += intAny(rows[i].Data["diskGb"])
 		case cloud.TypeServer:
 			u.Servers++
 			if srv, ok := rows[i].Data["server"].(map[string]any); ok {

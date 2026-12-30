@@ -65,7 +65,7 @@ func online(t *testing.T, p Pool, n int) VM {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.Online(99) == nil || v.RecordClone(n, "uuid") == nil && v.RecordClone(n, "other") == nil || v.Online(int64(n)) != nil {
+	if v.Online(99) == nil || v.RecordClone(n, "uuid") != nil || v.RecordClone(n, "other") == nil || v.Online(int64(n)) != nil {
 		t.Fatal("clone identity")
 	}
 	return v
@@ -77,7 +77,7 @@ func TestTwentyJobsNeverAFifthVM(t *testing.T) {
 		p.MinIdle = floor
 		var vms []VM
 		for n := 1; n <= 20; n++ {
-			id := int64(100000000 + n*101)
+			id := int64(100000001 + (n-1)*2)
 			m := Message{ScaleSetID: 42, ID: id, Assigned: 5, Running: 3}
 			if p.Apply(m, vms, now) != nil || p.Waiting() != 2 {
 				t.Fatal("statistic")
@@ -101,7 +101,7 @@ func TestTwentyJobsNeverAFifthVM(t *testing.T) {
 			e := Event{v.RunnerName, 22, fmt.Sprint(n), now}
 			done := e
 			done.At = now.Add(time.Second)
-			m.ID += 100
+			m.ID++
 			m.Started = []Event{e}
 			m.Completed = []Event{done}
 			if p.Apply(m, vms, now) != nil || v.Job.Minutes() != 1 || v.State != Removing || p.Apply(m, vms, now) != nil || p.Acknowledge(42, m.ID) != nil {
