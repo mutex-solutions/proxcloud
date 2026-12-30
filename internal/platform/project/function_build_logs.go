@@ -77,8 +77,6 @@ func (h *Handler) cleanBuilds(ctx context.Context) {
 			continue
 		}
 		job := b.job()
-		job.AttemptID, job.PodUID, job.DispatchedAt = a.ID, a.PodUID, a.DispatchedAt
-		job.Destination = b.RegistryHost + "/" + b.repository() + ":proxcloud-b-" + a.ID
 		now := time.Now().UTC()
 		if _, err := h.buildStore().SetByID(ctx, b.ID, pgdoc.M{"cleanupCheck": now.Unix()}, nil); err != nil {
 			continue

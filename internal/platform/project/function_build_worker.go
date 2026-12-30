@@ -69,6 +69,9 @@ func (h *Handler) launchAttempt(ctx context.Context, fn *functionDoc, b *buildRe
 		return errBuildDeferred
 	}
 	proposed := b.job()
+	if enabled, _ := h.buildOffer(ctx, proposed); !enabled {
+		return errBuildDeferred
+	}
 	if err := h.buildExecutor.Fence(ctx, proposed); err != nil {
 		return errBuildDeferred
 	}
@@ -78,6 +81,9 @@ func (h *Handler) launchAttempt(ctx context.Context, fn *functionDoc, b *buildRe
 	err = h.withSource(ctx, fn, func(tc context.Context, step ghStep, cur *functionDoc, id int64, r githubapp.Repository) error {
 		if err := h.sandboxBillingGate(tc, step.project); err != nil {
 			return err
+		}
+		if enabled, _ := h.buildOffer(tc, proposed); !enabled {
+			return errBuildDeferred
 		}
 		if err := h.fns.DB().LockXact(tc, "function-builds:site"); err != nil {
 			return err
@@ -151,6 +157,9 @@ func (h *Handler) launchAttempt(ctx context.Context, fn *functionDoc, b *buildRe
 			if err != nil || !ok || !current.matches(cur) || current.State != functionBuildBuilding || current.job() != job {
 				return cmp.Or(err, errBuildDeferred)
 			}
+			if enabled, _ := h.buildOffer(tc, job); !enabled {
+				return errBuildDeferred
+			}
 			uid, err := h.buildExecutor.Start(tc, job, archive, push)
 			if err != nil || uid == "" {
 				return errBuildDeferred
@@ -181,13 +190,14 @@ func (h *Handler) watchBuilds(ctx context.Context) {
 }
 func (h *Handler) watchAttempt(ctx context.Context, b *buildRecord) error {
 	job := b.job()
-	if job.AttemptID == "" {
+	if b.activeAttempt() == nil {
 		return errBuildDeferred
 	}
 	o, err := h.buildExecutor.Observe(ctx, job)
 	if err != nil {
 		return err
 	}
+	_, disabled := h.buildOffer(ctx, job)
 	now := time.Now().UTC()
 	stop := false
 	err = h.fns.DB().WithTx(ctx, func(tc context.Context) error {
@@ -201,7 +211,7 @@ func (h *Handler) watchAttempt(ctx context.Context, b *buildRecord) error {
 		if err != nil || !found || current.OpenAttempt != job.AttemptID {
 			return err
 		}
-		if !exists || !h.buildProjects[b.ProjectID] || h.buildLimit <= 0 {
+		if !exists || disabled {
 			current.State, current.EndedAt = functionBuildSuperseded, &now
 		}
 		// A missing read started before the create reply was recorded is

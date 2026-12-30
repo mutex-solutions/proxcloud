@@ -123,6 +123,9 @@ rolling hour, including retries and attempts of deleted functions. Each build
 has up to three attempts. An attempt is metered like a sandbox (1 CPU, 2 GiB
 RAM, 10 GiB disk) only from observed container start. Superseded work still
 counts. Leave the scheduler and observer installed when disabling starts.
+Switching builds off for the site stops active attempts and blocks rollout
+claims. A failed check of that setting defers new work without treating a
+temporary read error as a request to stop an existing attempt.
 
 The executor receives a short-lived GitHub archive URL for the frozen commit
 and a separate push login for one attempt tag. Neither belongs in build logs.

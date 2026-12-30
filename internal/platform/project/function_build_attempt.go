@@ -17,6 +17,9 @@ import (
 // Observe also recovers a lost Start reply by the attempt's unique identity;
 // an uncertain read is an error, never Missing. Stop preserves evidence.
 type FunctionBuildExecutor interface {
+	// Enabled reads the site's offer and binding in the caller's transaction.
+	// False with no error is a confirmed switch-off, not a capacity failure.
+	Enabled(context.Context, FunctionBuildJob) (bool, error)
 	Fence(context.Context, FunctionBuildJob) error
 	Start(ctx context.Context, job FunctionBuildJob, archiveURL string, pushConfig []byte) (podUID string, err error)
 	Observe(context.Context, FunctionBuildJob) (FunctionBuildObservation, error)
@@ -29,6 +32,16 @@ type FunctionBuildObservation = sandbox.FunctionBuildObservation
 
 func (h *Handler) SetFunctionBuildExecutor(exec FunctionBuildExecutor, siteLimit int) {
 	h.buildExecutor, h.buildLimit = exec, siteLimit
+}
+
+// An unreadable offer defers new work, but must not kill a pod or prevent
+// observation of its billable interval. Only confirmed disablement stops it.
+func (h *Handler) buildOffer(ctx context.Context, job FunctionBuildJob) (enabled, disabled bool) {
+	if h.buildExecutor == nil || h.buildLimit <= 0 || !h.buildProjects[job.ProjectID] {
+		return false, true
+	}
+	on, err := h.buildExecutor.Enabled(ctx, job)
+	return on && err == nil, !on && err == nil
 }
 
 type buildAttempt struct {
@@ -58,7 +71,8 @@ func (b *buildRecord) activeAttempt() *buildAttempt {
 }
 func (b *buildRecord) job() FunctionBuildJob {
 	j := FunctionBuildJob{ProjectID: b.ProjectID, ServiceID: b.ServiceID, FunctionID: b.FunctionID, BuildID: b.ID, RegistryID: b.RegistryID, Commit: b.Commit, RootDir: b.RootDir, Dockerfile: b.Dockerfile}
-	if a := b.activeAttempt(); a != nil {
+	if len(b.Attempts) != 0 {
+		a := &b.Attempts[len(b.Attempts)-1]
 		j.AttemptID, j.PodUID, j.DispatchedAt = a.ID, a.PodUID, a.DispatchedAt
 		j.Destination = b.RegistryHost + "/" + b.repository() + ":proxcloud-b-" + a.ID
 	}

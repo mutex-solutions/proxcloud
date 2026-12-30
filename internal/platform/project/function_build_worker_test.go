@@ -17,7 +17,35 @@ import (
 
 type fakeBuildWorker struct {
 	FunctionBuildExecutor
-	now time.Time
+	now      time.Time
+	enabled  bool
+	offerErr error
+}
+
+func (f fakeBuildWorker) Enabled(context.Context, FunctionBuildJob) (bool, error) {
+	return f.enabled, f.offerErr
+}
+
+func TestFunctionBuildOfferDistinguishesOffFromUnavailable(t *testing.T) {
+	fn, b := queuedFixture(t, time.Now().UTC())
+	h := &Handler{buildProjects: map[string]bool{fn.ProjectID: true}}
+	for _, tc := range []struct {
+		worker      fakeBuildWorker
+		limit       int
+		admit, stop bool
+	}{
+		{fakeBuildWorker{enabled: true}, 1, true, false},
+		{fakeBuildWorker{enabled: true}, 0, false, true},
+		{fakeBuildWorker{}, 1, false, true},
+		{fakeBuildWorker{offerErr: context.DeadlineExceeded}, 1, false, false},
+		{fakeBuildWorker{enabled: true, offerErr: context.DeadlineExceeded}, 1, false, false},
+	} {
+		h.SetFunctionBuildExecutor(tc.worker, tc.limit)
+		admit, stop := h.buildOffer(t.Context(), b.job())
+		if admit != tc.admit || stop != tc.stop {
+			t.Fatal(tc, admit, stop)
+		}
+	}
 }
 
 func (f fakeBuildWorker) Observe(_ context.Context, j FunctionBuildJob) (FunctionBuildObservation, error) {
@@ -88,6 +116,9 @@ func TestFunctionBuildDigestRollout(t *testing.T) {
 		t.Fatal(err)
 	}
 	b = &restored
+	if got := b.job(); got.AttemptID != job.AttemptID || got.PodUID != evidence.PodUID || got.Destination != job.Destination {
+		t.Fatal("lost attempt identity after terminal observation", got)
+	}
 	if b.digestImage() != "registry.example.invalid/p/functions/"+fn.ID+"@"+evidence.Digest {
 		t.Fatal(b.digestImage())
 	}

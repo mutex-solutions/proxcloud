@@ -119,6 +119,9 @@ func (h *Handler) deployBuild(ctx context.Context, fn *functionDoc, b *buildReco
 	if !b.matches(fn) || b.State != functionBuildBuilt || fn.DeployingID != "" || b.digestImage() == "" {
 		return errBuildDeferred
 	}
+	if enabled, _ := h.buildOffer(ctx, b.job()); !enabled {
+		return errBuildDeferred
+	}
 	// Commit revocations independently of a refused deployment transaction.
 	// The claim checks the same grant again under its own lock.
 	allowed := false
@@ -167,6 +170,9 @@ func (h *Handler) deployBuild(ctx context.Context, fn *functionDoc, b *buildReco
 				return err
 			}
 			if !ok || !current.bindDeployment(cur, fn, dep) {
+				return errBuildDeferred
+			}
+			if enabled, _ := h.buildOffer(tc, current.job()); !enabled {
 				return errBuildDeferred
 			}
 			bound, err = h.buildStore().Replace(tc, b.ID, &current)
