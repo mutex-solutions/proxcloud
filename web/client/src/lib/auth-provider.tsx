@@ -111,7 +111,8 @@ function userInitKey(profile?: { sub?: string; sid?: string; auth_time?: number 
 // for the init: on a first SSO sign-in it is what adds the person to their organization.
 export function AuthBridge({ children }: { children: React.ReactNode }) {
   const auth = useAuth()
-  const started = useRef(false)
+  const started = useRef("")
+  const [attempt, setAttempt] = useState(0)
   const initKey = userInitKey(auth.user?.profile)
   const [initDone, setInitDone] = useState(() => MOCK_ENABLED || sessionStorage.getItem("proxcloud.userInit") === initKey)
   const [refusal, setRefusal] = useState("")
@@ -126,15 +127,26 @@ export function AuthBridge({ children }: { children: React.ReactNode }) {
   useEndSessionOnRefusedRenewal()
 
   useEffect(() => {
-    if (!auth.isAuthenticated || started.current) return
+    if (!auth.isAuthenticated) return
     if (!auth.user?.id_token || sessionStorage.getItem("proxcloud.userInit") === initKey) return
-    started.current = true
+    const run = `${initKey ?? ""}#${attempt}`
+    if (started.current === run) return
+    started.current = run
     // A marker only: the API takes everything from the access token it already checked.
     apiFetchEnvelope("/user", { method: "POST", form: { init: "1" } })
       .then(() => sessionStorage.setItem("proxcloud.userInit", initKey ?? ""))
       .catch((e) => console.warn("user init failed", e))
       .finally(() => setInitDone(true))
-  }, [auth.isAuthenticated, auth.user, initKey])
+  }, [auth.isAuthenticated, auth.user, initKey, attempt])
+
+  const retry = () => {
+    setRefusal("")
+    // The refusal may have been the user init itself: let the effect run it again without reloading the page.
+    if (auth.isAuthenticated && auth.user?.id_token && sessionStorage.getItem("proxcloud.userInit") !== initKey) {
+      setInitDone(false)
+      setAttempt((n) => n + 1)
+    }
+  }
 
   if (refusal) {
     return (
@@ -142,8 +154,7 @@ export function AuthBridge({ children }: { children: React.ReactNode }) {
         <div className="flex max-w-md flex-col items-center gap-5 text-center" role="alert">
           <h1 className="font-display text-2xl font-medium">{refusal === "sso_unavailable" ? "Sign-in rules not available" : "Single sign-on required"}</h1>
           <p className="text-muted-foreground">{SSO_REFUSALS[refusal] ?? "Your session is not allowed by your organization's sign-in rules."}</p>
-          {/* A reload, so that the user init runs again as well: it may be what was refused. */}
-          {refusal === "sso_unavailable" ? <Button onClick={() => window.location.reload()}>Try again</Button> : null}
+          {refusal === "sso_unavailable" ? <Button onClick={retry}>Try again</Button> : null}
           <Button
             variant={refusal === "sso_unavailable" ? "outline" : "default"}
             onClick={() => {

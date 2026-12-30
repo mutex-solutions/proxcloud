@@ -27,16 +27,18 @@ const (
 // time in up, and sleeping moves the clock instead of waiting.
 type fakeIdP struct {
 	mu    sync.Mutex
+	test  *testing.T
 	t     time.Duration            // simulated time since the start
 	up    map[string]time.Duration // realm -> when it starts to answer
 	tries map[string][]time.Duration
 	waits []time.Duration
+	zero  bool          // a wait of zero was asked: the clock would not move
 	end   time.Duration // sleep reports "context ended" from here on
 	srv   *httptest.Server
 }
 
 func newFakeIdP(t *testing.T, end time.Duration, up map[string]time.Duration) *fakeIdP {
-	f := &fakeIdP{up: up, tries: map[string][]time.Duration{}, end: end}
+	f := &fakeIdP{test: t, up: up, tries: map[string][]time.Duration{}, end: end}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		realm := strings.Split(strings.TrimPrefix(r.URL.Path, "/realms/"), "/")[0]
 		f.mu.Lock()
@@ -65,6 +67,10 @@ func (f *fakeIdP) now() time.Time {
 func (f *fakeIdP) sleep(_ context.Context, d time.Duration) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if d <= 0 {
+		f.zero = true
+		return false // fail the test at once instead of spinning on an unchanged clock
+	}
 	f.waits = append(f.waits, d)
 	f.t += d
 	return f.t < f.end
@@ -82,6 +88,9 @@ func (f *fakeIdP) run(withAdmin bool) ([]Realm, string) {
 	var logged bytes.Buffer
 	discoverUntilFound(context.Background(), cfg, slog.New(slog.NewTextHandler(&logged, nil)),
 		func(r []Realm) { last = r }, f.now, f.sleep)
+	if f.zero {
+		f.test.Errorf("discovery asked for a wait of zero; the fake clock would not advance")
+	}
 	return last, logged.String()
 }
 
@@ -152,6 +161,21 @@ func TestRealmFoundRestartsTheShortWaits(t *testing.T) {
 	adminFound := f.tries["master"][len(f.tries["master"])-1]
 	if adminFound-adminUp > slow {
 		t.Errorf("admin realm found %v after it answered, want at most %v", adminFound-adminUp, slow)
+	}
+	// Finding the admin realm restarts the short waits for the customer realm still missing. Without it the next
+	// wait would still be at the slow ceiling, so this holds the shortening itself rather than a lucky jitter.
+	at, shortened := time.Duration(0), false
+	for _, w := range f.waits {
+		if at == adminFound {
+			shortened = true
+			if w > quick {
+				t.Errorf("wait after the admin realm was found is %v, want at most %v", w, quick)
+			}
+		}
+		at += w
+	}
+	if !shortened {
+		t.Fatalf("no wait recorded after the admin realm was found at %v", adminFound)
 	}
 	clients := f.tries["clients"]
 	if found := clients[len(clients)-1]; found-clientsUp > quick {

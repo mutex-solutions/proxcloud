@@ -20,6 +20,10 @@ there on (each wait up to a fifth shorter, so that replicas do not ask together)
 A realm found starts the short waits again for the ones still missing, and is not
 asked again itself. The log has one `oidc issuer discovery failed` line each time
 the error of a realm changes, not one per try, and one `oidc realm discovered` line per realm.
+Each realm's discovery request has a 10-second limit, and the realms are tried one
+after another (`main`, `admin`, `admin-api`), so a silent identity provider can hold
+one pass for up to 30 seconds when all three are configured; a realm found in the
+same pass restarts the short waits for the next one.
 See `internal/oidc/oidc.go` (`DiscoverUntilFound`) and `pkg/auth/auth.go` (`SetRealms`).
 
 Token validation enforces **issuer + signature + expiry**. The client-ID check is
@@ -505,6 +509,11 @@ then decides, on every request:
   Were "not there" accepted with none, deleting a turned-off provider would let its
   sessions back in;
 - the lookup fails: `sso_unavailable`.
+
+The customer console shows the refusal and, for `sso_unavailable`, a **Try again**
+button that retries the refused request and the first sign-in user initialization in
+place, without reloading the page. The operator console and the Admin API are outside
+this guard.
 
 This ends sessions whose `idp` claim names the provider, nothing else. An API token
 of such an account carries no `idp` and keeps working until its owner deletes it or

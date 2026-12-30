@@ -119,6 +119,10 @@ for (const { version, link } of [{ version: "1.2.3", link: true }, { version: "1
 
 test("when the sign-in rules cannot be checked, Try again opens the console once they can", async ({ page }) => {
   let refuse = true
+  let documents = 0
+  page.on("request", (request) => {
+    if (request.resourceType() === "document") documents++
+  })
   await fakeProviderAndApi(page)
   await page.addInitScript(([key, user]) => { sessionStorage.setItem(key, user) }, [
     `oidc.user:${ISSUER}:proxcloud-ui`,
@@ -129,9 +133,11 @@ test("when the sign-in rules cannot be checked, Try again opens the console once
   await page.goto("/")
   const notice = page.getByRole("alert").filter({ hasText: "The sign-in rules could not be checked just now." })
   await expect(notice.getByRole("button", { name: "Sign out" })).toBeVisible()
+  const loaded = documents
   refuse = false
   const init = signedIn(page) // the user init that was refused is made again
   await notice.getByRole("button", { name: "Try again" }).click()
   await init
   await expect(notice).toHaveCount(0)
+  expect(documents).toBe(loaded) // retried in place: the page was not reloaded
 })
