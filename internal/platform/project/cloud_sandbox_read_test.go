@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
@@ -50,4 +52,52 @@ func TestSandboxDetailRead(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSandboxListRefreshInterval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		attempts := 0
+		h := &Handler{sandboxFor: func(*externalservice.ExternalService) (*sandbox.Service, error) {
+			attempts++
+			return nil, errors.New("provider unavailable")
+		}}
+		p := &Project{ID: "p1", Services: []any{map[string]any{"serviceId": "sb1"}}}
+		es := &externalservice.ExternalService{ID: "sb1", Config: map[string]any{"provider": "sandbox"}}
+		get := func(context.Context, string) (*externalservice.ExternalService, error) { return es, nil }
+		started, release := make(chan struct{}), make(chan struct{})
+		go h.refreshSandboxes(ctx, p, func(ctx context.Context, id string) (*externalservice.ExternalService, error) {
+			close(started)
+			<-release
+			return get(ctx, id)
+		})
+		<-started
+		time.Sleep(2 * sandboxListRefreshInterval) // a slow pass still owns the project
+		h.refreshSandboxes(ctx, p, get)
+		if attempts != 0 {
+			t.Fatal("a second list started while the first was running")
+		}
+		h.refreshSandboxes(ctx, &Project{ID: "p2", Services: p.Services}, get)
+		if attempts != 1 {
+			t.Fatal("another project on the same service was throttled")
+		}
+		close(release)
+		synctest.Wait()
+		// A detail read still attempts its own provider during the failed list's cooldown.
+		row := &cloud.CloudResource{ID: "row", Type: cloud.TypeSandbox, ProjectID: p.ID, ServiceID: es.ID}
+		if got := h.readListedResource(ctx, p, es, row, func(context.Context, string) (*cloud.CloudResource, error) { return row, nil }); got != row || attempts != 3 {
+			t.Fatal("list cooldown affected detail read")
+		}
+		time.Sleep(sandboxListRefreshInterval - time.Nanosecond)
+		h.refreshSandboxes(ctx, p, get)
+		if attempts != 3 {
+			t.Fatal("list started during cooldown")
+		}
+		time.Sleep(time.Nanosecond)
+		synctest.Wait()
+		h.refreshSandboxes(ctx, p, get)
+		if attempts != 4 {
+			t.Fatal("duplicate list extended the cooldown")
+		}
+	})
 }
