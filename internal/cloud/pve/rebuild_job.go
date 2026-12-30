@@ -264,6 +264,14 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 			return err
 		}
 		switch st.Step {
+		case "remove-old":
+			// The config digest guards the disk and boot order, not a shutdown
+			// during the checkpoint. Require a fresh running guest before erase.
+			live, err := s.C.GetVMStatus(ctx, st.Node, st.VMID)
+			if err != nil || live.Lock != "" || live.Status != "running" || live.QMPStatus != "" && live.QMPStatus != "running" {
+				return errors.Join(ErrRebuildUnsettled, err, next(st.Step))
+			}
+			return s.holderCheck(ctx)
 		case "detach", "move", rebuildBoot, "resize", "seed", "restore-detach", "restore-disk", "restore-boot", "restore-seed":
 		case "restore-cleanup", "donor-cleanup":
 			if !st.KeepStopped {
@@ -786,10 +794,12 @@ func (s *Service) rebuildStep(ctx context.Context, req RebuildReq, st *RebuildSt
 					}
 					return ErrRebuildUnsettled
 				}
-				if vm.Status != "running" {
+				if vm.Status == "stopped" {
 					return next("start") // it ran and went off again: not proven, so the old disk stays
 				}
-				// The new disk was observed installed, configured and running, just now.
+				if vm.Status != "running" {
+					return ErrRebuildUnsettled // a pause is not a request to restart
+				}
 				return config(map[string]string{}, slot)
 			}
 			if configHasVolume(cfg, oldVol) || !st.Pending {
