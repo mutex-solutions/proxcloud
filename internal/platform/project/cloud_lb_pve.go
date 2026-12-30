@@ -121,8 +121,8 @@ type loadBalancer struct {
 	Left string `json:"left,omitempty"`
 	// settled is the last pair apply's word that no appliance holds a VIP the row no longer lists.
 	settled bool
-	// waiting is the last apply's word that a change is still to reach an appliance that could not take it now: the
-	// platform tries again by itself (lbRetry).
+	// waiting is the last apply's word that a change is still to reach an appliance that could not take it now, the first
+	// configuration of one that still boots or installs among them: the platform tries again by itself (lbRetry).
 	waiting bool
 	// started is the last pair apply's word that it started the stopped VM of an appliance: it is DEGRADED until a later
 	// apply reads that one.
@@ -411,8 +411,9 @@ func (h *Handler) lbPlugPublic(ctx context.Context, ps *pve.Service, es *externa
 	return nil
 }
 
-// lbConverge pushes the first config as soon as the appliance can take it. The sync's reconcile is the
-// backstop if this process dies first.
+// lbConverge pushes the first config as soon as the appliance can take it. When the time a build has is over it says so in
+// the log, and the retries its last apply queued go on (pveLBApply). The sync's reconcile is the backstop after them, and
+// if this process dies first.
 func (h *Handler) lbConverge(ctx context.Context, es *externalservice.ExternalService, proj *Project, externalID string) {
 	defer lbRecover("converge", externalID, nil)
 	ctx, cancel := context.WithTimeout(ctx, lbBuildTimeout)
@@ -427,6 +428,8 @@ func (h *Handler) lbConverge(ctx context.Context, es *externalservice.ExternalSe
 		}
 		select {
 		case <-ctx.Done():
+			slog.Warn("load balancer: a new load balancer is not ACTIVE in the time its build has; from here the platform's own retries, the next services sync and the next change go on with it",
+				"project", proj.ID, "lb", externalID, "status", status)
 			return
 		case <-time.After(lbConvergeEvery):
 		}
@@ -651,9 +654,9 @@ func (h *Handler) WaitForLoadBalancers(ctx context.Context, p *Project) error {
 	return errors.Join(errs...)
 }
 
-// lbApplyOnce is one apply under the balancer's lock. waiting: it left a change an appliance could not take now, an
-// appliance of a pair is down only because it could not be read (lbUnreachable), or another apply holds the lock, which
-// may have read a certificate before its new content was stored.
+// lbApplyOnce is one apply under the balancer's lock. waiting: it left a change, or a first configuration, an appliance
+// could not take now, an appliance of a pair is down only because it could not be read (lbUnreachable), or another apply
+// holds the lock, which may have read a certificate before its new content was stored.
 func (h *Handler) lbApplyOnce(ctx context.Context, es *externalservice.ExternalService, proj *Project, externalID string) (status string, waiting bool, err error) {
 	return h.lbApplyWhen(ctx, es, proj, externalID, nil)
 }
@@ -849,6 +852,7 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 			slog.Warn("load balancer: an appliance did not take a push; the reason is in the load balancer's status message", "lb", lb.ID, "vm", lb.ServerID,
 				"push", "haproxy", "role", "single", "class", pve.LBHoldClass(err))
 		}
+		lb.waiting = held // for its first configuration too
 		switch {
 		case !held:
 			lb.Status, lb.StatusMessage = lbStatusError, err.Error()
@@ -858,12 +862,8 @@ func (h *Handler) lbApplyLocked(ctx context.Context, es *externalservice.Externa
 			lb.Status, lb.StatusMessage = lbStatusBuild, ""
 		case hash != lb.AppliedHash && lb.Status == lbStatusDown: // the last config was found not served: the message says why
 			lb.StatusMessage += " A change waits for the load balancer's VM: " + lbHeldWhy(err) + "; " + lbRetrySays() + "."
-			lb.waiting = true
 		case hash != lb.AppliedHash: // the last config is served meanwhile
 			lb.StatusMessage = "A change waits for the load balancer's VM: " + lbHeldWhy(err) + ". The configuration of before the change is served meanwhile; " + lbRetrySays() + "."
-			lb.waiting = true
-		default: // the config was found not served and cannot be loaded now: tried again too
-			lb.waiting = true
 		}
 		return nil
 	}

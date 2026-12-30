@@ -812,7 +812,8 @@ sed -i '/^Package: haproxy$/,/^$/ s/^Status: install ok installed$/Status: insta
 // packages (lbInstallGuest), and it has no skip: every other test of PushHAProxy runs where the packages are in
 // already (TestLBApplianceTLS showed this line before the images were baked). Shown: the first push is held while the
 // product installs, and the next one after dpkg is done is served, on an appliance that has the line's packages and
-// no keepalived. The two guests run side by side.
+// no keepalived. The guest's own upgrade has dpkg's lock when the install starts, under a name that is not apt-get's or
+// dpkg's, as unattended-upgrades has: the one install waits for it. The two guests run side by side.
 func TestLBSingleApplianceInstalls(t *testing.T) {
 	for _, image := range []string{"debian:trixie", "ubuntu:26.04"} {
 		t.Run(image, func(t *testing.T) {
@@ -845,9 +846,24 @@ func TestLBSingleApplianceInstalls(t *testing.T) {
 				Pools: []pve.LBPool{{Name: "web", Protocol: "http", Algorithm: "roundrobin",
 					Members: []pve.LBMember{{ServerID: "101", Port: 8080, Weight: 1, Address: "10.0.0.11"}}}},
 			})
-			// The product starts its install on the first answer that is not "busy": a guest that never gave that
-			// answer had the packages, and showed nothing of the install.
-			installs := 0
+			g.run(ctx, `systemd-run --quiet --unit=guest-upgrade flock --fcntl /var/lib/dpkg/lock-frontend sleep infinity
+until ! flock --fcntl -n /var/lib/dpkg/lock-frontend true; do sleep 0.2; done`)
+			if _, err := ps.PushHAProxy(ctx, "n1", 100, config); !errors.Is(err, pve.ErrLBInstalling) {
+				t.Fatalf("the first push answered %v, want that it installs", err)
+			}
+			// The install waits: its apt-get is there for five looks in a row. One that gives up is gone after the first.
+			for deadline, looks := time.Now().Add(4*time.Minute), 0; looks < 5; time.Sleep(time.Second) {
+				if looks++; g.run(ctx, "pgrep -f '^apt-get install ' >/dev/null && echo yes || echo no") != "yes" {
+					looks = 0
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("no install waits for dpkg's lock, which the guest's own upgrade has")
+				}
+			}
+			g.run(ctx, "systemctl stop guest-upgrade")
+			// The product starts its install on the first answer that is not "busy". One was started, above: another one
+			// says that it did not wait to the end.
+			installs := 1
 			for deadline := time.Now().Add(8 * time.Minute); ; time.Sleep(time.Second) {
 				_, err := ps.PushHAProxy(ctx, "n1", 100, config)
 				if err == nil {
@@ -863,8 +879,8 @@ func TestLBSingleApplianceInstalls(t *testing.T) {
 					t.Fatalf("the appliance did not become ready: %v%s", err, g.mirror(ctx))
 				}
 			}
-			if installs == 0 {
-				t.Fatal("the first push was taken at once: the image has the single appliance's packages, and the install line did not run")
+			if installs != 1 {
+				t.Fatalf("the install was started %d times, want one that waited for dpkg's lock", installs)
 			}
 			const want = "haproxy=install ok installed socat=install ok installed iproute2=install ok installed keepalived="
 			if got := g.run(ctx, `for p in haproxy socat iproute2 keepalived; do printf '%s=%s ' $p "$(dpkg-query -W -f='${Status}' $p 2>/dev/null)"; done`); got != want {
@@ -888,7 +904,7 @@ func TestLBSingleApplianceInstalls(t *testing.T) {
 				}
 				t.Logf("the mirror did not answer this guest, and its install came from the image:%s", says)
 			}
-			t.Logf("%s; the install was started %d time(s)", g.run(ctx, "haproxy -v | head -1"), installs)
+			t.Log(g.run(ctx, "haproxy -v | head -1"))
 		})
 	}
 }

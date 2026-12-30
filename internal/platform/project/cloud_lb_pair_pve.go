@@ -602,6 +602,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 		}
 	}
 	lb.waiting = false
+	installing := false // an appliance no config ever reached still boots or installs
 	var running []*lbAppliance
 	for i := range lb.Appliances {
 		a := &lb.Appliances[i]
@@ -648,7 +649,7 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 		if a.TenantIface == "" || a.PublicIface == "" {
 			t, p, ierr := ps.LBIfaces(ctx, vm.Node, vm.VMID)
 			if ierr != nil {
-				a.State, a.Reason = lbAppBuilding, "it is booting"
+				a.State, a.Reason, installing = lbAppBuilding, "it is booting", true
 				continue
 			}
 			a.TenantIface, a.PublicIface = t, p
@@ -786,6 +787,8 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 			if waitFor == nil {
 				waitFor = a
 			}
+		} else {
+			installing = true
 		}
 		slog.Warn("load balancer: push held", "lb", lb.ID, "vm", a.ServerID, "push", what, "role", a.Role, "class", pve.LBHoldClass(err))
 	}
@@ -1134,6 +1137,9 @@ func (h *Handler) lbApplyPair(ctx context.Context, es *externalservice.ExternalS
 	case lb.HeldSince == "" && whole:
 		lb.HeldSince = time.Now().UTC().Format(time.RFC3339)
 	}
+	// An appliance at its first install is tried again in the same way. It opens no window, since nothing waits behind it: one
+	// it had opened would be over by the time an appliance that serves holds a change.
+	lb.waiting = lb.waiting || (installing && refused == nil)
 	stuck := whole && lbStuck(cr)
 	if lb.Cluster != nil { // its appliances may be built long after its row: the first builds failed
 		built, perr := time.Parse(time.RFC3339, lb.Cluster.BuiltAt)

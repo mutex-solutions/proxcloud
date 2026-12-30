@@ -83,7 +83,9 @@ seconds, then they are cancelled). The lock is released on a context of its own,
 it.
 
 The services sync also bounds each project (`PROXCLOUD_JOBS_SYNC_PROJECT_TIMEOUT`, 5 minutes) and starts its walk
-one project further at every run, so the projects a short run leaves out are the first of the next.
+one project further at every run, so the projects a short run leaves out are the first of the next. The pass over the
+platform addresses before that walk asks all providers at once and has the same limit in all. When a provider gives no
+answer to a write, the rest of its changes waits for the next run.
 
 A Proxmox cluster that does not answer costs a run one wait, not one for each project on it: at the first use of a
 provider, before the time limit of the project it comes with starts, the run reads `/version` once, with the client's
@@ -158,7 +160,7 @@ cron specs from `scheduler.go`. All specs are 6-field seconds-first, UTC.
 | `autoSuspensionJob` | `0 */30 * * * *` | every 30 minutes | 20m / 5m | Walk every `SUSPENDED` profile again (finishes a failed or partial suspension), retry the resume of every VM a suspension paused in a project no longer held, then run dunning → auto-suspend delinquent billing profiles |
 | `monthlyBill` | `0 30 0 * * *` | daily 00:30 | 1h / 30s | Finalize each profile's previous-month OPEN bill (OPEN → SENT/PAID) so it becomes collectable + dunnable; after the passes that bill the month's last hour and minute onto it |
 | `monthlyCollect` | `0 0 7 1,5,9,13,16 * *` | 07:00 on the 1st/5th/9th/13th/16th | 1h / 30s | Collect SENT bills via the stored card |
-| `servicesSync` | `0 */15 * * * *` | every 15 minutes | 14m / 30s | Sync every ENABLED project's cloud resources into the cache. A provider whose data a finished Remove, or an apply that switched object storage off, has deleted is not asked ([managed-services.md](managed-services.md#what-a-remove-ends)) |
+| `servicesSync` | `0 */15 * * * *` | every 15 minutes | 14m / 30s | Sync every ENABLED project's cloud resources into the cache. Before that, bring the [platform addresses](configuration.md#cloud-providers) to every restricted database and Kubernetes cluster, also of DISABLED projects. A provider whose data a finished Remove, or an apply that switched object storage off, has deleted is not asked ([managed-services.md](managed-services.md#what-a-remove-ends)) |
 | `databaseDisks` | `35 2/5 * * * *` | every 5 minutes, at :35 of minute 2, 7, … | 4m / 30s | Managed databases (none: one query per provider): how full the disk of each instance is, into the databases' rows. The volumes are read once per provider, in at most 20 s; what cannot be read is `unknown` on the row ([managed-dbaas.md](managed-dbaas.md#how-full-the-disk-is)) |
 | `pveStateSync` | `15 * * * * *` | every minute at :15 | 2m / 30s | Proxmox: SERVER, IMAGE and FLOATING_IP rows of every project off one `/cluster/resources` page per provider; heartbeat and staleness alert; for some minutes after a network apply, whether the workers of tenant clusters still report to their API servers (`config.tenantPath`) |
 | `sandboxStateSync` | `10 * * * * *` | every minute at :10 | 2m / 30s | Sandboxes: every enabled project's SANDBOX rows off the sandbox cluster before the minutely charge (pins each start, ends each vanished row). A disabled provider is read for the projects that still have a row on it. On a provider with no placement (sandboxes switched off) the rows that are left are ended and no cluster is asked. A failing read is one log line per provider and run |
