@@ -578,6 +578,7 @@ func run() error {
 		ks, err := newKamaji(es)
 		if err == nil {
 			ks.WorkerChangeGuard = metalStore.GuardWorkerRelease
+			ks.WorkerReleaseGuard = metalStore.GuardWorkerRelease
 			// An autoscaler a suspension paused runs again only for a project that is enabled by then.
 			ks.ProjectEnabled = func(ctx context.Context, projectID string) (bool, error) {
 				p, err := projectRepo.FindByID(ctx, projectID)
@@ -841,6 +842,11 @@ func run() error {
 					adminAPIH.SetMetalWorkerCheck(func(ctx context.Context, id string, in metal.WorkerCheck) (metal.WorkerReport, error) {
 						return projectH.MetalWorkerCheck(ctx, cfg.MetalIronicSite, id, in)
 					})
+					if cfg.MetalWorkerIntentEnabled {
+						adminAPIH.SetMetalWorkerIntent(func(ctx context.Context, id string, in metal.WorkerIntentRequest, actor string) (metal.WorkerIntent, bool, error) {
+							return projectH.RecordWorkerIntent(ctx, cfg.MetalIronicSite, id, in, actor, cloudRepo.LookupClusterLifecycle)
+						})
+					}
 				}
 			}
 		}

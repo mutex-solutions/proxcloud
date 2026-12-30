@@ -76,6 +76,9 @@ func (s *Store) RecordWorkerIntent(ctx context.Context, leaseID string, in Worke
 		}
 		out = WorkerIntent{WorkerIntentRequest: in, LeaseID: leaseID, MachineID: l.MachineID, ServiceID: serviceID, ClusterID: clusterID, Binding: now.Binding, VMMaximum: report.VMWorkersAtMaximum, CreatedAt: time.Now().UTC(), CreatedBy: actor}
 		_, err = tx.Exec(ctx, `INSERT INTO metal_worker_intents(id,lease_id,generation,project_id,service_id,cluster_id,app_uid,receipt) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, in.RequestID, leaseID, in.Generation, in.ProjectID, serviceID, clusterID, in.ApplicationUID, out)
+		if err == nil {
+			err = recordIntentRevision(ctx, tx, l, "worker_intent", in.RequestID, actor)
+		}
 		applied = err == nil
 		return err
 	})
@@ -123,6 +126,9 @@ func (s *Store) CancelWorkerIntent(ctx context.Context, id string, in CancelWork
 		if tag.RowsAffected() != 1 {
 			return ErrConflict
 		}
+		if err := recordIntentRevision(ctx, tx, l, "worker_intent_cancel", in.RequestID, actor); err != nil {
+			return err
+		}
 		out.Cancellation = c
 		applied = true
 		return nil
@@ -143,7 +149,24 @@ func checkWorkerCancellation(l Lease, hold WorkerIntent, in CancelWorkerIntent) 
 		}
 		return nil
 	}
-	if l.Revision != in.Revision || l.State != HandoverVerified {
+	// The create advanced the lease exactly once. A delayed competing create
+	// with the old revision can never reopen a hold after its cancellation.
+	if l.Revision != in.Revision+1 || l.State != HandoverVerified {
+		return ErrConflict
+	}
+	return nil
+}
+
+func recordIntentRevision(ctx context.Context, tx pgx.Tx, l Lease, action, requestID, actor string) error {
+	_, err := tx.Exec(ctx, `INSERT INTO metal_receipts(lease_id,revision,state,action,evidence_ref,recorded_at,recorded_by) VALUES($1,$2,$3,$4,$5,$6,$7)`, l.ID, l.Revision+1, l.State, action, action+"/"+requestID, time.Now().UTC(), actor)
+	if err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE metal_leases SET revision=revision+1 WHERE id=$1 AND generation=$2 AND revision=$3`, l.ID, l.Generation, l.Revision)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
 		return ErrConflict
 	}
 	return nil

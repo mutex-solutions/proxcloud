@@ -5,6 +5,8 @@ import (
 	"errors"
 	"reflect"
 	"strconv"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 )
 
 var errWorkerCapacity = errors.New("cluster is changing or its VM worker capacity cannot be verified")
@@ -14,6 +16,26 @@ func (s *Service) guardWorkerChange(ctx context.Context, id string, app map[stri
 		return nil
 	}
 	return s.WorkerChangeGuard(ctx, s.serviceID, digStr(app, "metadata", "labels", LabelProject), id, digStr(app, "metadata", "uid"))
+}
+
+// Unlike the advisory preflight an intent belongs only to a directly
+// acknowledged registered incarnation. Do not promote a matching name or UID
+// from a list to independent proof of the management target.
+func (s *Service) CheckWorkerRegistration(ctx context.Context, a *cloud.ClusterLifecycle, uid string) error {
+	if a == nil || s.cfg.Lifecycle == nil || a.Target != *s.cfg.Lifecycle || a.ArgoNamespace != s.cfg.ArgoNamespace || !a.Confirmed() || a.DeleteID != "" || a.ApplicationUID != uid {
+		return cloud.ErrClusterLifecycle
+	}
+	if err := s.checkRegistrationTarget(ctx); err != nil {
+		return err
+	}
+	app, err := s.liveApp(ctx, a.ClusterID)
+	if err != nil {
+		return err
+	}
+	if !s.ownedApp(app, a) {
+		return cloud.ErrClusterLifecycle
+	}
+	return nil
 }
 
 // WorkerSnapshot uses only management-side reads. Require a settled deployment

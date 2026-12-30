@@ -106,8 +106,15 @@ func (h *Handler) checkMetalWorker(ctx context.Context, site, leaseID string, in
 	}
 	report := metal.WorkerReport{LeaseID: leaseID, Generation: in.Generation, Revision: in.Revision, ClusterRowID: cr.ID, ApplicationUID: snap.ApplicationUID, VMWorkersAtMaximum: snap.VMMaximum}
 	if commit != nil {
-		if ks.WorkerChangeGuard == nil {
+		if ks.WorkerChangeGuard == nil || ks.WorkerReleaseGuard == nil || ks.LifecycleStore == nil || ks.Config().Lifecycle == nil {
 			return empty, metal.ErrConflict
+		}
+		a, err := ks.LifecycleStore.LookupClusterLifecycle(work, es.ID, in.ProjectID, cr.ExternalID)
+		if err != nil {
+			return empty, err
+		}
+		if err := ks.CheckWorkerRegistration(work, a, report.ApplicationUID); err != nil {
+			return empty, err
 		}
 		if err := commit(work, c, report, cr, compute, es); err != nil {
 			return empty, err
@@ -119,10 +126,10 @@ func (h *Handler) checkMetalWorker(ctx context.Context, site, leaseID string, in
 // A lifecycle check must read the authoritative local delete/generation record
 // in the insert transaction; the cluster row and Application GET alone cannot
 // exclude a delayed teardown. Nil is an unconditional refusal, not a fallback.
-type WorkerGenerationCheck func(ctx context.Context, serviceID, projectID, clusterID, rowID, appUID string) error
+type WorkerGenerationCheck func(ctx context.Context, serviceID, projectID, clusterID string) (*cloud.ClusterLifecycle, error)
 
 func (h *Handler) RecordWorkerIntent(ctx context.Context, site, leaseID string, in metal.WorkerIntentRequest, actor string, lifecycle WorkerGenerationCheck) (metal.WorkerIntent, bool, error) {
-	if lifecycle == nil {
+	if lifecycle == nil || h.metalNetwork == nil {
 		return metal.WorkerIntent{}, false, metal.ErrConflict
 	}
 	if saved, err := h.metalNetwork.WorkerIntent(ctx, leaseID, in.RequestID); err == nil {
@@ -171,13 +178,25 @@ func (h *Handler) RecordWorkerIntent(ctx context.Context, site, leaseID string, 
 			if !found || now.ServiceID != cr.ServiceID || now.ProjectID != in.ProjectID || now.ExternalID != cr.ExternalID || now.Region != site || now.Type != cloud.TypeKubernetesCluster {
 				return metal.ErrConflict
 			}
-			return lifecycle(ctx, es.ID, in.ProjectID, cr.ExternalID, cr.ID, r.ApplicationUID)
+			a, err := lifecycle(ctx, es.ID, in.ProjectID, cr.ExternalID)
+			if err != nil {
+				return err
+			}
+			cfg := es.KamajiConfig()
+			if !workerLifecycleMatches(a, cr, c, r, compute.PoolFor(in.ProjectID), cfg) {
+				return metal.ErrConflict
+			}
+			return nil
 		}
 		var err error
 		out, created, err = h.metalNetwork.RecordWorkerIntent(work, leaseID, in, c, r, es.ID, cr.ExternalID, actor, current)
 		return err
 	})
 	return out, created, err
+}
+
+func workerLifecycleMatches(a *cloud.ClusterLifecycle, cr *cloud.CloudResource, c metal.WorkerCandidate, r metal.WorkerReport, pool string, cfg kamaji.Config) bool {
+	return a != nil && cfg.Lifecycle != nil && cfg.Lifecycle.Valid() && cfg.Defaults.Shared == nil && a.Confirmed() && a.SecretUIDs[kamaji.CloudSecretName(cr.ExternalID)] != "" && a.DeleteID == "" && a.CreateID != "" && a.Target == *cfg.Lifecycle && a.ArgoNamespace == cfg.ArgoNamespace && a.RowID == cr.ID && a.ProjectID == c.Binding.ProjectID && a.ServiceID == cr.ServiceID && a.ClusterID == cr.ExternalID && a.ComputeID == c.Binding.ServiceID && a.ApplicationUID == r.ApplicationUID && a.Pool == pool && a.Bridge == c.Binding.VNet
 }
 
 func workerNetworkMatches(c metal.WorkerCandidate, clusterID, pool string, snap kamaji.WorkerSnapshot, rows []PublicIP) bool {
