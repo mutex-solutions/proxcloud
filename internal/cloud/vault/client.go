@@ -97,9 +97,9 @@ func (c *Client) validToken(token string) bool {
 }
 
 func (c *Client) call(ctx context.Context, method, path, namespace, token string, in, out any) error {
-	// The single token-free POST is a root AppRole login on the pinned mTLS
-	// transport. Never turn an omitted token on any other request into a login.
-	login := method == http.MethodPost && path == "auth/approle/login" && namespace == "" && token == ""
+	// The single token-free POST is an AppRole login on pinned mTLS. Child
+	// login is only called on the namespace returned by VerifyNamespace.
+	login := method == http.MethodPost && path == "auth/approle/login" && token == ""
 	if c == nil || c.http == nil || (!login && !c.validToken(token)) {
 		return ErrInvalid
 	}

@@ -58,6 +58,19 @@ frontend private
   http-request set-var(txn.route) str(scope-policy) if child_scope child_name scope_policy { method GET POST }
   http-request set-var(txn.route) str(scope-role) if child_scope child_name scope_role { method GET POST }
   http-request set-var(txn.route) str(scope-issue) if child_scope child_name scope_issue { method POST }
+  acl app_mount url -m str /v1/sys/auth
+  acl app_enable url -m str /v1/sys/auth/approle
+  acl app_config url_reg ^/v1/(sys/policies/acl|auth/approle/role)/pc-app-[0-9a-f]{24}$
+  acl app_id url_reg ^/v1/auth/approle/role/pc-app-[0-9a-f]{24}/role-id$
+  acl app_credential url_reg ^/v1/auth/approle/role/pc-app-[0-9a-f]{24}/(secret-id|secret-id-accessor/(lookup|destroy))$
+  acl app_revoke url -m str /v1/auth/token/revoke-accessor
+  http-request set-var(txn.route) str(app-mount) if child_scope child_name app_mount { method GET }
+  http-request set-var(txn.route) str(app-enable) if child_scope child_name app_enable { method POST }
+  http-request set-var(txn.route) str(app-config) if child_scope child_name app_config { method GET POST DELETE }
+  http-request set-var(txn.route) str(app-id) if child_scope child_name app_id { method GET }
+  http-request set-var(txn.route) str(app-credential) if child_scope child_name app_credential { method POST }
+  http-request set-var(txn.route) str(app-login) if child_scope child_name role_login { method POST }
+  http-request set-var(txn.route) str(app-revoke) if child_scope child_name app_revoke { method POST }
   http-request set-var(txn.route) str(revoke-self) if root_scope revoke_self { method POST }
   http-request set-var(txn.route) str(revoke-self) if child_scope child_name revoke_self { method POST }
   acl namespaces url_reg ^/v1/sys/namespaces/p-[0-9a-f]{24}-[0-9a-f]{24}$

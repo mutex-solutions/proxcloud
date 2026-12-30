@@ -138,7 +138,12 @@ class VaultChart(unittest.TestCase):
 
     def test_private_route_shapes(self):
         allowed = dict(re.findall(r"acl (\w+) url_reg (.+)", self.cfg))
-        self.assertEqual(set(allowed), {"namespaces", "engine", "kv", "kv_history", "kv_metadata", "kv_visibility", "key", "rotate", "operation", "scope_policy", "scope_role", "scope_issue"})
+        self.assertEqual(set(allowed), {"namespaces", "engine", "kv", "kv_history", "kv_metadata", "kv_visibility", "key", "rotate", "operation", "scope_policy", "scope_role", "scope_issue", "app_config", "app_id", "app_credential"})
+        self.assertIn("if child_scope child_name role_login { method POST }", self.cfg)
+        self.assertIn("if child_scope child_name app_credential { method POST }", self.cfg)
+        base = "/v1/auth/approle/role/pc-app-" + "a" * 24
+        self.assertRegex(base + "/secret-id-accessor/destroy", allowed["app_credential"])
+        self.assertNotRegex(base + "/custom-secret-id", allowed["app_credential"])
         self.assertIn("if root_scope role_login { method POST }", self.cfg)
         self.assertIn("if role_login { req.fhdr_cnt(X-Vault-Token) gt 0 }", self.cfg)
         self.assertIn("if child_scope child_name scope_issue { method POST }", self.cfg)
