@@ -54,6 +54,61 @@ func TestVolumeUIDMoveProof(t *testing.T) {
 	}
 }
 
+func TestVolumeUIDRestoreFence(t *testing.T) {
+	b := newBackupCluster(t)
+	b.s.FenceRestoreVolumes = func(context.Context) error { return cloud.ErrVolumeIdentity }
+	if _, err := b.s.RestoreServerBackup(t.Context(), "p1", "101", "nas-backup", "nas-backup:backup/old", heldVolumes); err != cloud.ErrVolumeIdentity || b.restored != nil {
+		t.Fatalf("restore dispatched with unverified disk: %v, %v", err, b.restored)
+	}
+}
+
+func TestVolumeUIDBind(t *testing.T) {
+	p := uidProof()
+	row := &cloud.CloudResource{UID: "disk", ID: "row", ExternalID: p.Disk, ProjectID: "p1", ServiceID: "svc", Data: map[string]any{"volume": map[string]any{"vmid": 101, "pveUUID": "src"}}}
+	ctx := WithVolumeMoves(t.Context(), VolumeMoves{row.ExternalID: row})
+	p.Volume = nil
+	if err := bindVolumeMove(ctx, &p); err != nil || p.Volume == nil || p.Volume.UID != row.UID {
+		t.Fatal(err, p.Volume)
+	}
+	p.Target.Disks[p.TargetSlot] = "occupied"
+	if err := bindVolumeMove(ctx, &p); err == nil {
+		t.Fatal("occupied destination")
+	}
+	delete(p.Target.Disks, p.TargetSlot)
+	p.Source.UUID = "uuid=different"
+	if err := bindVolumeMove(ctx, &p); err == nil {
+		t.Fatal("reused VMID")
+	}
+}
+
+func TestVolumeUIDTaskAndDelete(t *testing.T) {
+	p := uidProof()
+	if !validVolumeTask("UPID:pve1:0:0:0:qmmove:101-unused0>900-unused1:u:", p) {
+		t.Fatal("matching task refused")
+	}
+	for _, up := range []UPID{"UPID:pve1:0:0:0:qmmove:101-unused0>900-unused2:u:", "UPID:pve1:0:0:0:qmconfig:101:u:", "UPID:pve2:0:0:0:qmmove:101:u:"} {
+		if validVolumeTask(up, p) {
+			t.Fatalf("accepted foreign task %s", up)
+		}
+	}
+	p.Kind, p.Target, p.Volume.Delete, p.Delete = "config", nil, true, []string{"unused0"}
+	if !validVolumeTask("UPID:pve1:0:0:0:qmconfig:101:u:", p) || validVolumeTask(moveUPID, p) {
+		t.Fatal("delete task not pinned")
+	}
+	_, c := fakePVE(t, fakeRoutes{
+		"GET /api2/json/pools/tp-p1":                 say(`{"data":{"poolid":"tp-p1","members":[{"id":"qemu/101","type":"qemu","node":"pve1","vmid":101}]}}`),
+		"GET /api2/json/nodes/pve1/qemu/101/config":  say(`{"data":{"smbios1":"uuid=src"}}`),
+		"GET /api2/json/nodes/pve1/qemu/101/pending": say(`{"data":[]}`),
+	})
+	s := Service{C: c, PoolPrefix: "tp-", ServiceID: "svc"}
+	if row, ok, err := s.observeVolumeMove(t.Context(), p, false); err != nil || !ok || row != nil {
+		t.Fatal(row, ok, err)
+	}
+	if _, ok, _ := s.observeVolumeMove(t.Context(), p, true); ok {
+		t.Fatal("delete with failed task and changed disks was settled")
+	}
+}
+
 type uidJournal struct {
 	*memHolderStore
 	got *cloud.CloudResource

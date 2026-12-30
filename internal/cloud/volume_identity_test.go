@@ -49,3 +49,21 @@ func TestVolumeUIDArchive(t *testing.T) {
 		t.Fatal(h)
 	}
 }
+
+func TestVolumeUIDRestoreCAS(t *testing.T) {
+	cr := uidRow()
+	now := time.Now().UTC()
+	cr.MovingSince = &now
+	m := VolumeMove{RowID: cr.ID, UID: cr.UID, Service: cr.ServiceID, Project: cr.ProjectID, Source: cr.ExternalID, VMID: 100, UUID: "vm", Stamp: &now, Revision: InventorySnapshotHash(cr)}
+	if !m.restoredRow(cr) || !m.matches(cr) {
+		t.Fatal("exact row refused")
+	}
+	volumeData(cr)["size"] = 16
+	if m.restoredRow(cr) {
+		t.Fatal("stale snapshot accepted")
+	}
+	cr.UID = "replacement"
+	if m.matches(cr) {
+		t.Fatal("reused locator accepted")
+	}
+}

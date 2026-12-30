@@ -3,6 +3,7 @@ package project
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 
@@ -105,4 +106,55 @@ func (h *Handler) verifyVolumeUID(ctx context.Context, ps *pve.Service, es *exte
 
 func omitVolumeUID(cr *cloud.CloudResource) {
 	cr.UID, cr.VolumeBillingID = "", ""
+}
+
+// Bind the existing disks before a server keep, without writing any PVE
+// state or taking the holder lease across an inventory read.
+func (h *Handler) verifyServerVolumes(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, server *cloud.CloudResource) error {
+	if ps.HolderOperations == nil {
+		return cloud.ErrVolumeIdentity
+	}
+	cached, err := h.cloud.FindByServiceProjectAndType(ctx, es.ID, proj.ID, cloud.TypeVolume)
+	if err != nil {
+		return err
+	}
+	prov := ps.VolumeSyncProvider(h.pveRegion(proj, es), proj.ID, es.PVEVolumeProfileFunc())
+	listed, err := prov.List(ctx)
+	if err != nil {
+		return err
+	}
+	if err := prov.VerifyInventory(ctx, cached, listed); err != nil {
+		return err
+	}
+	byID := map[string]*cloud.CloudResource{}
+	for i := range listed {
+		v, _ := listed[i].Data["volume"].(map[string]any)
+		if fmt.Sprint(v["vmid"]) != server.ExternalID {
+			continue
+		}
+		listed[i].ServiceID = es.ID
+		byID[listed[i].ExternalID] = &listed[i]
+	}
+	for i := range cached {
+		row := &cached[i]
+		v, _ := row.Data["volume"].(map[string]any)
+		if fmt.Sprint(v["vmid"]) != server.ExternalID || pve.CSIClusterOf(row.Data) != "" {
+			continue
+		}
+		fresh := byID[row.ExternalID]
+		if fresh == nil || prov.Superseded(row, fresh) {
+			return cloud.ErrVolumeIdentity
+		}
+		if _, err := h.cloud.TouchVolumeUID(ctx, row, fresh); err != nil {
+			return err
+		}
+		delete(byID, row.ExternalID)
+	}
+	for _, fresh := range byID {
+		v, _ := fresh.Data["volume"].(map[string]any)
+		if v["bootable"] != true {
+			return cloud.ErrVolumeIdentity
+		}
+	}
+	return nil
 }

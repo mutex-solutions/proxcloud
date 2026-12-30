@@ -37,10 +37,11 @@ func (b HolderBudgets) defaults() HolderBudgets {
 }
 
 type holderVMIdentity struct {
-	Node  string            `json:"node"`
-	VMID  int               `json:"vmid"`
-	UUID  string            `json:"uuid"`
-	Disks map[string]string `json:"disks,omitempty"`
+	Node   string            `json:"node"`
+	VMID   int               `json:"vmid"`
+	UUID   string            `json:"uuid"`
+	Digest string            `json:"digest,omitempty"`
+	Disks  map[string]string `json:"disks,omitempty"`
 }
 type holderProof struct {
 	Kind       string            `json:"kind"`
@@ -257,10 +258,14 @@ func (s *Service) holderCurrentConfig(ctx context.Context, node string, id int) 
 			pendingDeleted[p.Key] = true
 		}
 	}
+	digest := current.Str("digest")
 	delete(current, "digest")
 	delete(merged, "digest")
 	if !configsMatchWithPendingDeletes(current, merged, pendingDeleted) {
 		return nil, errors.New("VM current and pending config differ")
+	}
+	if digest != "" {
+		current["digest"] = digest
 	}
 	return current, nil
 }
@@ -325,8 +330,11 @@ func (s *Service) holderProofForChecked(ctx context.Context, project, kind strin
 			return p, errors.Join(errGuardedRolesChanged, err)
 		}
 	}
-	if moves, _ := ctx.Value(volumeMovesKey{}).(VolumeMoves); err == nil && len(moves) > 0 && (kind == "move" || kind == "retype") && !maps.Equal(p.Source.Disks, diskIdentity(current)) {
-		return p, cloud.ErrVolumeIdentity
+	if moves, _ := ctx.Value(volumeMovesKey{}).(VolumeMoves); err == nil && moves.tracked() && (kind == "move" || kind == "retype" || kind == "config") {
+		if !maps.Equal(p.Source.Disks, diskIdentity(current)) || current.Str("digest") == "" {
+			return p, cloud.ErrVolumeIdentity
+		}
+		p.Source.Digest = current.Str("digest")
 	}
 	if err == nil && check != nil {
 		// Journal the final observation only after comparing both guarded maps.
@@ -389,7 +397,7 @@ func (s *Service) holderTask(ctx context.Context, p holderProof, budget time.Dur
 		}
 		return fmt.Errorf("%w: %v", holderPending(op), err)
 	}
-	if !validHolderUPID(up, p.Source) {
+	if !validHolderUPID(up, p.Source) || p.Volume != nil && !validVolumeTask(up, p) {
 		return fmt.Errorf("%w: mutation returned no valid task identity", holderPending(op))
 	}
 	op.UPID = up
@@ -414,7 +422,7 @@ func (s *Service) observeHolder(ctx context.Context, op *HolderOperation, recove
 	if h == nil {
 		return errors.New("holder recovery requires a lease")
 	}
-	if recovery && op.UPID == "" {
+	if recovery && (op.UPID == "" || op.Proof.Volume != nil && !validVolumeTask(op.UPID, op.Proof)) {
 		return holderPending(op)
 	} // no TTL/blank-config guess ever
 	budget := h.budgets.Config

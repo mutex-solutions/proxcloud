@@ -105,7 +105,19 @@ func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *use
 		}
 		request := pgdoc.NewID()
 		defer h.settleGPUHold(ctx, ps, proj, es, cr, request) // once the row says what the server has: the quota goes by one of the two
+		var replacing []cloud.VolumeMove
+		ps.FenceRestoreVolumes = func(tc context.Context) error {
+			var err error
+			replacing, err = h.cloud.FenceRestoreVolumes(tc, cr, ps.VolumeIdentity)
+			return err
+		}
 		archivedAt, err = ps.RestoreServerBackup(ctx, proj.ID, cr.ExternalID, store, id, h.pveRestoreGuard(ps, proj, es, cr, request))
+		if !archivedAt.IsZero() && len(replacing) != 0 {
+			if endErr := h.cloud.EndRestoredVolumes(ctx, replacing, time.Now().UTC()); endErr != nil {
+				h.fail(w, volumeIdentityHold())
+				return true
+			}
+		}
 	case "DELETE_BACKUP":
 		err = ps.DeleteServerBackup(ctx, proj.ID, cr.ExternalID, store, id)
 	}

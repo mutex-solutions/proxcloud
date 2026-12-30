@@ -139,6 +139,9 @@ func (r *HolderOperationRepo) Check(ctx context.Context, x lock.Lease) error {
 // Begin closes check/POST admission races: commit DISPATCHING before any I/O.
 // A successor may acquire the expired lease, but cannot get past this row.
 func (r *HolderOperationRepo) Begin(ctx context.Context, x lock.Lease, p holderProof) (op *HolderOperation, err error) {
+	if err := pgdoc.RequireNoTransaction(ctx); err != nil {
+		return nil, err
+	}
 	op = &HolderOperation{ID: uuid.NewString(), Scope: x.Name, Owner: x.Owner, Epoch: x.Epoch, State: "DISPATCHING", Proof: p}
 	err = r.db.WithTx(ctx, func(ctx context.Context) error {
 		tx, err := r.db.Tx(ctx)
@@ -192,6 +195,9 @@ func (r *HolderOperationRepo) RecordUPID(ctx context.Context, x lock.Lease, id s
 // Settle is CAS exactly once. Recovery may own a NEW lease, never a new POST.
 // The service, not an administrator-supplied boolean, supplies readback proof.
 func (r *HolderOperationRepo) Settle(ctx context.Context, x lock.Lease, op *HolderOperation, state string) error {
+	if err := pgdoc.RequireNoTransaction(ctx); err != nil {
+		return err
+	}
 	if state != "SUCCEEDED" && state != "FAILED" && state != "REFUSED" {
 		return fmt.Errorf("invalid holder settlement %q", state)
 	}
@@ -204,10 +210,12 @@ func (r *HolderOperationRepo) Settle(ctx context.Context, x lock.Lease, op *Hold
 			return err
 		}
 		if m := op.Proof.Volume; m != nil {
-			if (state == "SUCCEEDED") != (op.volumeResult != nil) {
+			if (state == "SUCCEEDED" && !m.Delete) != (op.volumeResult != nil) {
 				return cloud.ErrVolumeIdentity
 			}
-			if err := cloud.NewRepo(r.db).FinishVolumeMove(ctx, m, op.volumeResult, x.Epoch != op.Epoch || x.Owner != op.Owner, CarryVolumeLabel); err != nil {
+			result := *m
+			result.Delete = m.Delete && state == "SUCCEEDED"
+			if err := cloud.NewRepo(r.db).FinishVolumeMove(ctx, &result, op.volumeResult, x.Epoch != op.Epoch || x.Owner != op.Owner, CarryVolumeLabel); err != nil {
 				return err
 			}
 		}

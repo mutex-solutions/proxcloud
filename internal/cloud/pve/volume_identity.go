@@ -16,23 +16,22 @@ type volumeMovesKey struct{}
 type VolumeMoves map[string]*cloud.CloudResource
 
 func WithVolumeMoves(ctx context.Context, moves VolumeMoves) context.Context {
-	for _, row := range moves {
-		if row.UID != "" {
-			return context.WithValue(ctx, volumeMovesKey{}, moves)
-		}
-	}
-	return ctx
+	return context.WithValue(ctx, volumeMovesKey{}, moves)
 }
 
-// Guarded retirement selects the exact rows inside the holder session, after
-// preflight. The map is populated only once its acquisition transaction commits.
-func WithGuardedVolumeMoves(ctx context.Context, moves VolumeMoves) context.Context {
-	return context.WithValue(ctx, volumeMovesKey{}, moves)
+func (moves VolumeMoves) tracked() bool {
+	for _, row := range moves {
+		if row.UID != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func bindVolumeMove(ctx context.Context, p *holderProof) error {
 	moves, _ := ctx.Value(volumeMovesKey{}).(VolumeMoves)
-	if len(moves) == 0 || (p.Kind != "move" && p.Kind != "retype") {
+	deleting := p.Kind == "config" && len(p.Delete) == 1 && strings.HasPrefix(p.Delete[0], "unused") && p.Disk != ""
+	if !moves.tracked() || (!deleting && p.Kind != "move" && p.Kind != "retype") {
 		return nil
 	}
 	row := moves[p.Disk]
@@ -49,8 +48,29 @@ func bindVolumeMove(ctx context.Context, p *holderProof) error {
 		p.Kind == "move" && (p.Target == nil || p.TargetSlot == "" || p.Target.Disks[p.TargetSlot] != "" || p.Target.VMID == p.Source.VMID) {
 		return cloud.ErrVolumeIdentity
 	}
-	p.Volume = &cloud.VolumeMove{Project: row.ProjectID, Service: row.ServiceID, RowID: row.ID, UID: row.UID, Source: p.Disk, VMID: p.Source.VMID, UUID: uuid, Stamp: row.MovingSince}
+	p.Volume = &cloud.VolumeMove{Project: row.ProjectID, Service: row.ServiceID, RowID: row.ID, UID: row.UID, Source: p.Disk, VMID: p.Source.VMID, UUID: uuid, Stamp: row.MovingSince, Delete: deleting}
 	return nil
+}
+
+func validVolumeTask(up UPID, p holderProof) bool {
+	if !validHolderUPID(up, p.Source) {
+		return false
+	}
+	parts := strings.Split(string(up), ":")
+	if p.Volume.Delete {
+		return p.Kind == "config" && parts[5] == "qmconfig" && parts[6] == itoa(p.Source.VMID)
+	}
+	if parts[5] != "qmmove" && parts[5] != "qmmove2" {
+		return false
+	}
+	if parts[6] == itoa(p.Source.VMID) {
+		return true
+	}
+	expected := itoa(p.Source.VMID) + "-" + p.Slot
+	if p.Target != nil {
+		expected += ">" + itoa(p.Target.VMID) + "-" + p.TargetSlot
+	}
+	return parts[6] == expected
 }
 
 // A failed task may have had an effect. Only an unchanged source AND target
@@ -92,7 +112,12 @@ func movedDisk(p holderProof, src, dst VMConfig, failed bool) (VMDisk, bool) {
 	if vol == "" || storage == "" || !maps.Equal(before, after) || vmConfigUUID(cfg) == "" || isCSIDisk(vol) {
 		return zero, false
 	}
-	if p.Kind == "move" && !strings.Contains(vol, fmt.Sprintf("vm-%d-", p.Target.VMID)) {
+	vmid := p.Source.VMID
+	if p.Kind == "move" {
+		vmid = p.Target.VMID
+	}
+	name := strings.TrimPrefix(strings.TrimPrefix(vol, storage+":"), fmt.Sprintf("%d/", vmid))
+	if !strings.HasPrefix(name, fmt.Sprintf("vm-%d-", vmid)) {
 		return zero, false
 	}
 	for _, raw := range after {
@@ -117,6 +142,19 @@ func (s *Service) observeVolumeMove(ctx context.Context, p holderProof, failed b
 	src, err := s.holderIdentity(ctx, p.Pool, p.Source)
 	if err != nil {
 		return nil, false, err
+	}
+	if m.Delete {
+		if p.Kind != "config" || len(p.Delete) != 1 || p.Delete[0] != p.Slot || !strings.HasPrefix(p.Slot, "unused") || diskVol(p.Source.Disks[p.Slot]) != m.Source {
+			return nil, false, cloud.ErrVolumeIdentity
+		}
+		before := maps.Clone(p.Source.Disks)
+		if !failed {
+			if configHasVolume(src, m.Source) {
+				return nil, false, nil
+			}
+			delete(before, p.Slot)
+		}
+		return nil, maps.Equal(before, diskIdentity(src)), nil
 	}
 	var dst VMConfig
 	vm, cfg := p.Source, src

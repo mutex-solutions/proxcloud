@@ -687,6 +687,12 @@ func (s *Service) restoreServerBackup(ctx context.Context, projectID, externalID
 			recoveryProof = owned.proof
 		}
 	}
+	if s.FenceRestoreVolumes != nil {
+		if err := s.FenceRestoreVolumes(ctx); err != nil {
+			restart()
+			return time.Time{}, err
+		}
+	}
 	up, err := s.C.CreateVM(ctx, vm.Node, map[string]string{"vmid": strconv.Itoa(vm.VMID), "archive": volid, "force": "1"})
 	if err != nil {
 		// Refused before it began: the disks are intact, so the server goes back to how it was.

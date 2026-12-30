@@ -65,8 +65,10 @@ func volumeRefreshAllowed(cur, next *CloudResource) bool {
 	if cur.UID == "" && !next.VerifiedVolume {
 		return true
 	}
-	if cur.UID != "" && (!eligibleVolume(cur) || !eligibleVolume(next) || next.ID != "" && next.ID != cur.ID ||
-		fmt.Sprint(a["vmid"]) != fmt.Sprint(b["vmid"])) {
+	if cur.UID != "" && (!eligibleVolume(cur) || !eligibleVolume(next) || next.ID != "" && next.ID != cur.ID) {
+		return false
+	}
+	if a["vmid"] != nil && fmt.Sprint(a["vmid"]) != fmt.Sprint(b["vmid"]) {
 		return false
 	}
 	if u, _ := a["pveUUID"].(string); u != "" && u != b["pveUUID"] {
@@ -89,6 +91,7 @@ type VolumeMove struct {
 	UUID     string     `json:"uuid"`
 	Stamp    *time.Time `json:"stamp,omitempty"`
 	Revision string     `json:"revision,omitempty"`
+	Delete   bool       `json:"delete,omitempty"`
 }
 
 func (m *VolumeMove) matches(row *CloudResource) bool {
@@ -163,10 +166,17 @@ func (r *Repo) FinishVolumeMove(tc context.Context, m *VolumeMove, fresh *CloudR
 		return ErrVolumeIdentity
 	}
 	if fresh == nil {
+		if m.Delete {
+			if err := r.archive(tc, &cur, time.Now().UTC(), m.Revision); err != nil {
+				return err
+			}
+			_, err := r.resources.DeleteByID(tc, cur.ID)
+			return err
+		}
 		_, err := r.resources.SetByID(tc, cur.ID, nil, []string{"movingSince"})
 		return err
 	}
-	if !eligibleVolume(fresh) || fresh.ProjectID != m.Project || fresh.ServiceID != m.Service || fresh.ExternalID == m.Source {
+	if !eligibleVolume(fresh) || fresh.UID != m.UID || fresh.ID != m.RowID || fresh.ProjectID != m.Project || fresh.ServiceID != m.Service || fresh.ExternalID == m.Source {
 		return ErrVolumeIdentity
 	}
 	taken, err := r.resources.Exists(tc, matchByServiceExternal(fresh))
@@ -220,6 +230,14 @@ func (r *Repo) checkVolumeInsert(tc context.Context, row *CloudResource) error {
 		return ErrVolumeIdentity
 	}
 	if row.Info != nil && row.Info.UpdatedAt != nil {
+		retired, err := r.history.Exists(tc, pgdoc.M{"serviceId": row.ServiceID, "type": TypeVolume, "externalId": row.ExternalID,
+			"uid": pgdoc.M{"$ne": nil}, "deletedAt": pgdoc.M{"$gte": *row.Info.UpdatedAt}})
+		if err != nil {
+			return err
+		}
+		if retired {
+			return ErrVolumeIdentity
+		}
 		delete(filter, "movingSince")
 		filter["externalIdSince"] = pgdoc.M{"$gte": *row.Info.UpdatedAt}
 		stale, err := r.resources.Exists(tc, filter)
@@ -280,6 +298,9 @@ func (r *Repo) TouchVolumeUID(ctx context.Context, expected, fresh *CloudResourc
 			return ErrVolumeIdentity
 		}
 		if cur.UID != "" {
+			if cur.VolumeBillingID == "" {
+				return ErrVolumeIdentity
+			}
 			return nil
 		}
 		patch := pgdoc.M{}

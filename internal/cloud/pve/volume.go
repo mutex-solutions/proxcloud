@@ -520,7 +520,18 @@ func (s *Service) DeleteVolume(ctx context.Context, projectID string, vmid int, 
 	if !strings.HasPrefix(slot, "unused") {
 		return conflictf("Detach the volume before deleting it")
 	}
-	if err := s.holderConfig(ctx, projectID, vm, nil, slot); err != nil {
+	if moves, _ := ctx.Value(volumeMovesKey{}).(VolumeMoves); moves.tracked() {
+		p, err := s.holderProofFor(ctx, projectID, "config", vm)
+		if err != nil {
+			return err
+		}
+		p.Slot, p.Disk, p.Delete = slot, volID, []string{slot}
+		if err := s.holderTask(ctx, p, s.HolderBudgets.defaults().Config, func(q context.Context) (UPID, error) {
+			return s.C.SetVMConfig(q, vm.Node, vm.VMID, map[string]string{"digest": p.Source.Digest}, slot)
+		}); err != nil {
+			return err
+		}
+	} else if err := s.holderConfig(ctx, projectID, vm, nil, slot); err != nil {
 		return err
 	}
 	cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
@@ -613,7 +624,7 @@ func (s *Service) RetypeVolume(ctx context.Context, projectID string, vmid int, 
 		}
 		p.Slot, p.Disk, p.Params = d.Slot, volID, map[string]string{"storage": storage}
 		return s.holderTask(ctx, p, 0, func(q context.Context) (UPID, error) {
-			return s.C.MoveDisk(q, vm.Node, vm.VMID, MoveDiskOpts{Disk: d.Slot, Storage: storage, Delete: true})
+			return s.C.MoveDisk(q, vm.Node, vm.VMID, MoveDiskOpts{Disk: d.Slot, Storage: storage, Delete: true, Digest: p.Source.Digest})
 		})
 	}
 	up, err := s.C.MoveDisk(ctx, vm.Node, vm.VMID, MoveDiskOpts{Disk: d.Slot, Storage: storage, Delete: true})
