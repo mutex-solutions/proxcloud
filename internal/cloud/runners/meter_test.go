@@ -95,6 +95,18 @@ func TestRunnerUsageProviderGeneration(t *testing.T) {
 	}
 }
 
+func TestRunnerRecordedClockReplayDoesNotReadRetiredProvider(t *testing.T) {
+	// A settled job must be a no-op before any provider/history read. A nil
+	// store makes an accidental read fail the test, not hide it behind a fake.
+	s := &Store{}
+	p := fixture(t)
+	v := meterRunner(t, p)
+	v.Job = &Job{Completed: true, ClockRecorded: true}
+	if err := s.archiveJob(t.Context(), p, v, now.Add(time.Hour)); err != nil || !v.Job.ClockRecorded || v.Job.ClockRejected {
+		t.Fatalf("recorded proof reopened: %+v, %v", v.Job, err)
+	}
+}
+
 func meterRunner(t *testing.T, p Pool) VM {
 	t.Helper()
 	v := online(t, p, 1)

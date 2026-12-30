@@ -19,6 +19,7 @@ type Job struct {
 	ClockEnd      *jobClockEnd   `json:"clockEnd,omitempty"`
 	Cutoff        time.Time      `json:"siteCutoff,omitzero"`     // earliest planned host stop, never a finish witness
 	ClockRejected bool           `json:"clockRejected,omitempty"` // irrevocable provider-generation failure at recording
+	ClockRecorded bool           `json:"clockRecorded,omitempty"` // terminal proof already passed the recorder fence
 }
 
 func (j Job) Minutes() int {

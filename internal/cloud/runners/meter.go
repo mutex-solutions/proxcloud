@@ -53,37 +53,35 @@ func jobArchive(p Pool, v VM, at time.Time) *cloud.RunnerJobArchive {
 	return &archive
 }
 
-// ProvenJobMinutes is the public projection of the recorded interval. The
-// presented job DTO must not use Job.Minutes: that uses lifecycle clocks.
-// As before, proven minutes need not match a monetary invoice (e.g. no rate).
-func ProvenJobMinutes(p Pool, v VM, at time.Time) int {
-	if a := jobArchive(p, v, at); a != nil {
-		return a.Minutes
-	}
-	return 0
-}
-
 func (s *Store) archiveJob(ctx context.Context, p Pool, v VM, at time.Time) error {
+	if v.Job != nil && v.Job.ClockRecorded {
+		// The positive proof marker, usage decision and claims previously
+		// committed in one transaction. Future provider changes cannot reopen it.
+		return nil
+	}
 	if archive := jobArchive(p, v, at); archive != nil {
-		if archive.Minutes > 0 {
-			var es externalservice.ExternalService
-			found, err := s.db.C("externalService").Get(ctx, p.ServiceID, &es)
-			if err != nil {
-				return err
-			}
-			if !found || !runnerUsageProvider(es, p, v) {
-				// A delivery cannot authorize billing for a replaced/disabled
-				// provider. Keep the terminal usage zero; do not stall its ACK.
-				v.Job.ClockRejected = true
-				archive.Minutes, archive.VerifiedStart, archive.Lost = 0, false, true
-				archive.Start, archive.Finish = v.Job.Start, time.Time{}
-				archive.EndDelivery, archive.RepositoryID, archive.Conclusion = 0, 0, ""
-				if saved, err := s.vms.Replace(ctx, v.ID, &v); err != nil {
-					return err
-				} else if !saved {
-					return ErrConflict
-				}
-			}
+		if archive.Minutes <= 0 {
+			return s.cloud.RecordRunnerJob(ctx, *archive)
+		}
+		var es externalservice.ExternalService
+		found, err := s.db.C("externalService").Get(ctx, p.ServiceID, &es)
+		if err != nil {
+			return err
+		}
+		if !found || !runnerUsageProvider(es, p, v) {
+			// A delivery cannot authorize billing for a replaced/disabled
+			// provider. Keep the terminal usage zero; do not stall its ACK.
+			v.Job.ClockRejected = true
+			archive.Minutes, archive.VerifiedStart, archive.Lost = 0, false, true
+			archive.Start, archive.Finish = v.Job.Start, time.Time{}
+			archive.EndDelivery, archive.RepositoryID, archive.Conclusion = 0, 0, ""
+		} else {
+			v.Job.ClockRecorded = true
+		}
+		if saved, err := s.vms.Replace(ctx, v.ID, &v); err != nil {
+			return err
+		} else if !saved {
+			return ErrConflict
 		}
 		return s.cloud.RecordRunnerJob(ctx, *archive)
 	}
