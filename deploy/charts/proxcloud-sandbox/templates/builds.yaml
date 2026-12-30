@@ -38,7 +38,11 @@ kind: CiliumNetworkPolicy
 metadata: {name: build-egress, namespace: sbx-build}
 specs:
   - endpointSelector: {}
-    ingress: [{}] # An empty rule enables default deny; an empty list does not.
+    ingress: [{}]
+    {{- if ((.Values.functions.builds | default dict).enabled | default false) }}
+    # A positive deny, independently verified before every function build.
+    ingressDeny: [{fromEntities: [all]}]
+    {{- end }}
     egress:
       - toEndpoints:
           - matchLabels: {k8s:io.kubernetes.pod.namespace: kube-system, k8s:k8s-app: kube-dns}

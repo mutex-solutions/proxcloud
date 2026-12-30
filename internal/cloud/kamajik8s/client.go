@@ -959,6 +959,12 @@ func (c *Client) CreateCore(ctx context.Context, plural string, obj map[string]a
 	return err
 }
 
+// DryRunCreatePod exercises admission as this client, without storing a pod.
+func (c *Client) DryRunCreatePod(ctx context.Context, ns string, pod map[string]any) error {
+	_, err := c.do(ctx, http.MethodPost, corePath("pods", ns), url.Values{"dryRun": {"All"}}, pod, "")
+	return err
+}
+
 // CreateCoreUID returns the server-assigned identity for a subsequent independent read.
 func (c *Client) CreateCoreUID(ctx context.Context, plural string, obj map[string]any) (string, error) {
 	meta, _ := obj["metadata"].(map[string]any)

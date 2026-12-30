@@ -78,6 +78,10 @@ proxy:
 # list of Deployments.
 functions:
   enabled: false
+  # Additional isolation for GitHub build pods in the shared build namespace.
+  # Rendering the policy neither runs a build nor records probe evidence.
+  builds:
+    enabled: false
   # -- Where the proxy wakes a function and reports traffic: <portal API>/api/v1/internal/functions. Required when
   # enabled. Its bearer is PROXCLOUD_FUNCTION_WAKE_TOKEN, a second key of Secret sandbox-proxy-wake, which the run
   # writes; never a value here.
