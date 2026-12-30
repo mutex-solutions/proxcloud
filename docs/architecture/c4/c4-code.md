@@ -22,6 +22,12 @@ no installed service, tenant route or default network traffic.
 | `transit.go`: `Key`, `CreateKey`, `RotateKey`, `Encrypt`, `Decrypt` | Reject missing or unsafe key flags. The caller serializes key changes; rotation checks versions before and after, not server-side CAS. Workloads send their own token only to the named operation. OpenBao handles all cryptography. |
 | `snapshot.go`: `Snapshot`, `RestoreSnapshot` | The root-scoped private [Raft API](https://openbao.org/docs/api/system/storage/raft/) streams a bounded gzip response to a synchronous reader and requires clean EOF. Restore uses an explicit length, distinct temporary authority and no forced fallback. Transport success cannot prove recovery. |
 
+`internal/platform/rbac` treats the `vault:` family as opt-in for custom roles.
+Neither `*` nor `project:*` expands to it, including in delegation checks.
+`sso.Service.GuardVault` requires the customer issuer, console client and SSO
+scope and refuses expired rules on a failed refresh. It does not accept PATs,
+project tokens, service accounts or operator clients.
+
 The caller still owns authorization, audit, lifecycle and reservation of quota.
 Loopback mTLS fixtures exercise the contract, not a deployed OpenBao version.
 

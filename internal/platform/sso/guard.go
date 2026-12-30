@@ -40,6 +40,10 @@ type snapshotCache struct {
 const snapshotTTL = time.Minute
 
 func (s *Service) snapshot(ctx context.Context) (*snapshot, error) {
+	return s.readSnapshot(ctx, true)
+}
+
+func (s *Service) readSnapshot(ctx context.Context, allowStale bool) (*snapshot, error) {
 	s.snap.mu.Lock()
 	defer s.snap.mu.Unlock()
 	if s.snap.cur != nil && time.Since(s.snap.load) < snapshotTTL {
@@ -73,7 +77,7 @@ func (s *Service) snapshot(ctx context.Context) (*snapshot, error) {
 		s.snap.cur, s.snap.load = next, time.Now()
 		return next, nil
 	}
-	if s.snap.cur != nil { // retain the existing stale-rule policy, including retired aliases
+	if allowStale && s.snap.cur != nil { // retain the existing stale-rule policy, including retired aliases
 		// On other replicas an outage can delay new revocations beyond the normal one-minute TTL.
 		// A fresh or locally invalidated cache has no fallback and fails closed instead.
 		s.log.Warn("sso: keeping the previous rules", "err", err)
@@ -91,6 +95,21 @@ func (s *Service) invalidate() {
 // Guard decides whether an authenticated request may proceed. It returns "" or a refusal code. It
 // runs on every request, before any handler, so a refused identity never gets a ProxCloud user.
 func (s *Service) Guard(ctx context.Context, rc *httpx.RequestContext) string {
+	return s.guard(ctx, rc, true)
+}
+
+// GuardVault is an additional check on the verified interactive customer
+// session. No operator exemptions, non-interactive bearers or stale rules.
+func (s *Service) GuardVault(ctx context.Context, rc *httpx.RequestContext, client string) string {
+	if rc == nil || rc.Sub == "" || rc.PAT || rc.ProjectToken != nil || rc.SigV4KeyID != "" ||
+		rc.Issuer == "" || rc.Issuer != s.opt.MainIssuer || !rc.SSOScope || client == "" || rc.Azp != client ||
+		slices.Contains(s.opt.OperatorClients, client) {
+		return RefusedScopeMissing
+	}
+	return s.guard(ctx, rc, false)
+}
+
+func (s *Service) guard(ctx context.Context, rc *httpx.RequestContext, allowStale bool) string {
 	if rc == nil || rc.Sub == "" || rc.SigV4KeyID != "" || rc.Issuer != s.opt.MainIssuer || rc.ProjectToken.IsServiceAccount() {
 		return "" // Tenant sign-in rules bind people, not operators in their own realm, HMAC keys or service accounts.
 	}
@@ -98,7 +117,7 @@ func (s *Service) Guard(ctx context.Context, rc *httpx.RequestContext) string {
 	if operatorClient && rc.IdP != "" {
 		return s.refuse(rc, "", RefusedOperator) // only reachable when operators share the customer realm
 	}
-	snap, err := s.snapshot(ctx)
+	snap, err := s.readSnapshot(ctx, allowStale)
 	if err != nil {
 		return RefusedUnavailable
 	}
@@ -113,6 +132,9 @@ func (s *Service) Guard(ctx context.Context, rc *httpx.RequestContext) string {
 	// Keycloak starts no new session through it, but the ones it already gave out keep refreshing.
 	platform := false
 	if rc.IdP != "" && snap.byAlias[rc.IdP] == nil {
+		if !allowStale && user.OrgAlias(rc.IdP) != "" {
+			return RefusedIdPDisabled
+		}
 		state, err := s.realmProvider(ctx, rc.IdP)
 		if err != nil {
 			s.log.Warn("sso: reading the realm's identity provider", "alias", rc.IdP, "err", err)

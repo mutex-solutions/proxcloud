@@ -7,6 +7,10 @@ package rbac
 const (
 	IAMManage = "iam:manage"
 
+	VaultRead  = "vault:read"
+	VaultWrite = "vault:write"
+	VaultAdmin = "vault:admin"
+
 	OrganizationRead          = "organization:read"
 	OrganizationCreate        = "organization:create"
 	OrganizationUpdate        = "organization:update"
@@ -36,6 +40,9 @@ const (
 
 // descriptions for each permission (used in 403 messages).
 var descriptions = map[string]string{
+	VaultRead:                          "List Vault items, reveal secret versions and decrypt with Transit",
+	VaultWrite:                         "Write Vault secrets, change version visibility and encrypt with Transit",
+	VaultAdmin:                         "Manage Vault Transit keys (does not grant secret reads or writes)",
 	IAMManage:                          "Manage service accounts and their tokens",
 	OrganizationRead:                   "View organization details",
 	OrganizationCreate:                 "Create new organizations",
@@ -74,5 +81,5 @@ var AllPermissions = []string{
 	BillingProfileRead, BillingProfileCreate, BillingProfileUpdate, BillingProfileDelete,
 	BillingProfileReadInvoices, BillingProfileDownloadInvoices,
 	BillingProfileManagePaymentMethods, BillingProfileAddFunds, BillingProfileReadTransactions,
-	IAMManage,
+	IAMManage, VaultRead, VaultWrite, VaultAdmin,
 }

@@ -7,7 +7,7 @@ import (
 
 // MatchesPattern reports whether a granted pattern covers a permission key:
 //
-//	"*"            matches everything
+//	"*"            matches everything except Vault (explicit delegation only)
 //	exact equality
 //	"resource:*"   matches keys starting "resource:"
 func MatchesPattern(pattern, key string) bool {
@@ -15,7 +15,7 @@ func MatchesPattern(pattern, key string) bool {
 	case pattern == "" || key == "":
 		return false
 	case pattern == "*":
-		return true
+		return !strings.HasPrefix(key, "vault:")
 	case pattern == key:
 		return true
 	case strings.HasSuffix(pattern, ":*"):
@@ -54,7 +54,7 @@ func ExpandPatterns(patterns []string) []string {
 
 // Covers reports whether the granted patterns grant every permission the wanted patterns grant: the
 // test for "this role holds nothing its grantor does not". It compares what the patterns expand to,
-// so an OWNER must cover every resource family to grant "*".
+// so a legacy "*" cannot delegate even one of the Vault permissions.
 func Covers(granted, wanted []string) bool { return Missing(granted, wanted) == "" }
 
 // Missing is the first permission the wanted patterns grant and the granted ones do not; "" when Covers.

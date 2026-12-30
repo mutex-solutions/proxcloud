@@ -55,7 +55,7 @@ func TestRoleHasPermission(t *testing.T) {
 
 func TestRolePermissionsRaw(t *testing.T) {
 	owner := RolePermissions(RoleOwner)
-	want := []string{"organization:*", "project:*", "billing_profile:*", "iam:*"}
+	want := []string{"organization:*", "project:*", "billing_profile:*", "iam:*", "vault:*"}
 	if !reflect.DeepEqual(owner, want) {
 		t.Errorf("OWNER patterns = %v, want %v", owner, want)
 	}
@@ -68,6 +68,32 @@ func TestExpandPatterns_OwnerCoversAll(t *testing.T) {
 	got := ExpandPatterns(RolePermissions(RoleOwner))
 	if len(got) != len(AllPermissions) {
 		t.Errorf("OWNER expands to %d perms, want all %d", len(got), len(AllPermissions))
+	}
+}
+
+func TestVaultNeedsExplicitGrant(t *testing.T) {
+	legacy := []string{"*"}
+	if !IsValidPermission("vault:*") || Covers(legacy, RolePermissions(RoleAdmin)) || Covers(legacy, []string{"vault:*"}) {
+		t.Fatal("legacy wildcard can delegate Vault")
+	}
+	for _, key := range []string{VaultRead, VaultWrite, VaultAdmin} {
+		if !IsValidPermission(key) || Description(key) == "" || Covers(legacy, []string{key}) ||
+			!Covers([]string{"vault:*"}, []string{key}) || RoleHasPermission(RoleMember, key) {
+			t.Errorf("unexpected coverage for %s", key)
+		}
+		for _, role := range []string{RoleOwner, RoleAdmin, RoleMember, "CUSTOM"} {
+			p := person{role: role, orgMember: true, projectRole: RoleMember, custom: legacy}
+			if role != "CUSTOM" {
+				p.custom = nil
+			}
+			if got := Decide(p.facts(true), key); !got.Visible || got.Allowed != (role == RoleOwner || role == RoleAdmin) {
+				t.Errorf("%s: unexpected decision for %s", role, key)
+			}
+			p.projectRole = RoleOwner
+			if !Decide(p.facts(true), key).Allowed {
+				t.Errorf("project owner missing %s", key)
+			}
+		}
 	}
 }
 
