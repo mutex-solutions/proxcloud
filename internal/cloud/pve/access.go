@@ -155,13 +155,30 @@ func (c *Client) MintClusterTokens(ctx context.Context, clusterID string, sc Clu
 // (DeleteAPIToken). Proxmox wants Permissions.Modify of the caller on each mapping's path, and a token has no more than its
 // user: capmox@pve needs the role there too. When one is refused, those before it are taken back.
 func (c *Client) GrantClusterGPUs(ctx context.Context, clusterID string, mappings []string) error {
+	return c.grantClusterGPUs(ctx, context.WithoutCancel(ctx), clusterID, mappings)
+}
+
+// GrantExistingClusterGPUs grants mappings for an edit of a live cluster. Roll back earlier grants on refusal
+// only while the caller owns the Application lease: a new holder may already need them after cancellation.
+func (c *Client) GrantExistingClusterGPUs(ctx context.Context, clusterID string, mappings []string) error {
+	return c.grantClusterGPUs(ctx, ctx, clusterID, mappings)
+}
+
+func (c *Client) grantClusterGPUs(ctx, rollback context.Context, clusterID string, mappings []string) error {
 	row := func(ctx context.Context, mapping string, del bool) error {
 		return c.SetACL(ctx, "/mapping/pci/"+mapping, roleMapping, []string{capiUser + "!" + clusterID}, del)
 	}
 	for i, id := range mappings {
-		if err := row(ctx, id, false); err != nil {
+		err := ctx.Err()
+		if err == nil {
+			err = row(ctx, id, false)
+		}
+		if err != nil {
 			for _, done := range mappings[:i] {
-				if uerr := row(context.WithoutCancel(ctx), done, true); uerr != nil {
+				if rollback.Err() != nil {
+					break
+				}
+				if uerr := row(rollback, done, true); uerr != nil {
 					slog.Warn("pve: take back the GPUs of a cluster token", "cluster", clusterID, "mapping", done, "err", uerr)
 				}
 			}

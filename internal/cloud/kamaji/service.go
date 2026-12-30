@@ -733,6 +733,10 @@ func (s *Service) liveApp(ctx context.Context, clusterID string) (map[string]any
 // the cluster's lock (lockApp): a change that finds another one running waits for it, and answers 409 after appLockWait.
 // It never makes an Application: a cluster that is gone or being deleted, also after the write, is ErrNoCluster.
 func (s *Service) PatchClusterApp(ctx context.Context, clusterID string, mutate func(app map[string]any) error) error {
+	return s.patchClusterApp(ctx, clusterID, func(_ context.Context, app map[string]any) error { return mutate(app) })
+}
+
+func (s *Service) patchClusterApp(ctx context.Context, clusterID string, mutate func(context.Context, map[string]any) error) error {
 	ctx, release, err := s.HoldApp(ctx, clusterID)
 	if err != nil {
 		return err
@@ -748,7 +752,7 @@ func (s *Service) PatchClusterApp(ctx context.Context, clusterID string, mutate 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := mutate(app); err != nil {
+	if err := mutate(ctx, app); err != nil {
 		return err
 	}
 	// The provider's repair setting is the cluster's, at every change: a cluster that arrives on a chart with the
@@ -819,12 +823,20 @@ func (s *Service) PatchClusterValues(ctx context.Context, clusterID string, muta
 // PatchClusterChartValues is PatchClusterValues for a change that depends on the chart version the cluster is pinned
 // to (its own targetRevision, not the provider's pin for new clusters): what a chart does not read must not be written.
 func (s *Service) PatchClusterChartValues(ctx context.Context, clusterID string, mutate func(values map[string]any, chartVersion string) error) error {
-	return s.PatchClusterApp(ctx, clusterID, func(app map[string]any) error {
+	return s.PatchClusterChartValuesWithWork(ctx, clusterID, func(_ context.Context, values map[string]any, chartVersion string) error {
+		return mutate(values, chartVersion)
+	})
+}
+
+// PatchClusterChartValuesWithWork gives mutate the Application lease's work context. Use it for placement reads and
+// writes that must stop when the lease is lost, not the outer request context.
+func (s *Service) PatchClusterChartValuesWithWork(ctx context.Context, clusterID string, mutate func(work context.Context, values map[string]any, chartVersion string) error) error {
+	return s.patchClusterApp(ctx, clusterID, func(work context.Context, app map[string]any) error {
 		values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
 		if values == nil {
 			return fmt.Errorf("kamaji: cluster %s: application carries no values", clusterID)
 		}
-		if err := mutate(values, digStr(app, "spec", "source", "targetRevision")); err != nil {
+		if err := mutate(work, values, digStr(app, "spec", "source", "targetRevision")); err != nil {
 			return err
 		}
 		// When the values last changed: the status sync counts a machine that is not made yet from here, not from

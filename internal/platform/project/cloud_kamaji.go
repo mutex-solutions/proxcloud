@@ -352,38 +352,44 @@ func (h *Handler) kamajiAction(w http.ResponseWriter, r *http.Request, proj *Pro
 		defer release()
 		ctx, releaseImages := kamajiHoldImages(kamajiReadOnce(r.Context()))
 		defer releaseImages()
-		r = r.WithContext(ctx)
+		// Hydration may take the image lock: keep it outside the Application lock (place, image, Application).
 		// What the edit adds is held until the values are written, or the edit is refused.
-		unhold, err := h.KamajiCheckNodeGroups(r.Context(), proj, compute, d, ks, cr, groups)
+		unhold, err := h.KamajiCheckNodeGroups(ctx, proj, compute, d, ks, cr, groups)
 		defer func() { unhold() }()
 		if err != nil {
 			h.fail(w, err)
 			return true
 		}
-		placer := h.kamajiPlacer(r.Context(), ks, compute, proj, cr)
-		placer.chartPin = ks.Config().ChartVersion
-		placer.quota = func(groups []kamaji.NodeGroup) (err error) {
-			unhold() // the check would count this edit's own hold as used
-			unhold, err = h.kamajiHoldQuota(r.Context(), proj, compute, d, ks, cr, groups)
-			return err
-		}
 		var hadGPUs bool
-		err = ks.PatchClusterChartValues(r.Context(), cr.ExternalID, func(values map[string]any, chartVersion string) error {
+		err = ks.PatchClusterChartValuesWithWork(ctx, cr.ExternalID, func(work context.Context, values map[string]any, chartVersion string) error {
 			had := kamaji.GPUNodeGroups(values)
 			hadGPUs = len(had) > 0
+			placer := h.kamajiPlacer(work, ks, compute, proj, cr)
+			placer.chartPin = ks.Config().ChartVersion
+			placer.quota = func(groups []kamaji.NodeGroup) (err error) {
+				unhold() // the check would count this edit's own hold as used
+				unhold, err = h.kamajiHoldQuota(work, proj, compute, d, ks, cr, groups)
+				return err
+			}
 			if err := kamajiSetGroupsValues(values, chartVersion, groups, d, placer); err != nil {
 				return err
 			}
-			if err := h.kamajiGrantGPUs(r.Context(), compute, cr.ExternalID, had, groups); err != nil {
+			// The mutation's reads may have outlived the lease. Neither a new grant nor a provider mark
+			// should start then. A grant or mark already dispatched may have run; do not undo it.
+			if err := work.Err(); err != nil {
 				return err
 			}
-			return h.kamajiMarkScaled(r.Context(), es.ID, groups)
+			if err := h.kamajiGrantGPUs(work, compute, cr.ExternalID, had, groups); err != nil {
+				return err
+			}
+			return h.kamajiMarkScaled(work, es.ID, groups)
 		})
 		if err != nil {
 			h.fail(w, err)
 			return true
 		}
 		releaseImages() // the Application now protects the pin; do not hold the lock through the sync
+		// The edit's Application lock is released. Prune takes its own lock and reads the latest values.
 		kamajiPruneMachineDeployments(r.Context(), ks, proj.ID, cr.ExternalID)
 		// Keep both the quota fallback (kamajiReserve) and the node images on the row current, including after a group is removed.
 		if hadGPUs || slices.ContainsFunc(groups, func(g kamaji.NodeGroup) bool { return g.GPUs != nil }) ||

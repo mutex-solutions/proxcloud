@@ -331,7 +331,7 @@ func (h *Handler) kamajiGrantGPUs(ctx context.Context, compute *externalservice.
 	if err != nil {
 		return errPVEUnavailable
 	}
-	if err := ps.C.GrantClusterGPUs(ctx, clusterID, mappings); err != nil {
+	if err := ps.C.GrantExistingClusterGPUs(ctx, clusterID, mappings); err != nil {
 		if pve.IsForbidden(err) {
 			return gpuConflict("The operator must first let the portal give this cluster's Proxmox token the GPUs. The node groups were not changed, and trying again does not help until then.").
 				WithCause(fmt.Errorf("grant the cluster token its PCI mappings: %w", err))

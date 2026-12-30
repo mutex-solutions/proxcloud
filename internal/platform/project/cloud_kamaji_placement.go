@@ -956,14 +956,20 @@ func kamajiGPUMark(serviceID string) string { return serviceID + "/gpus" }
 // kamajiMarkScaled records serviceID there. A create and an edit call it under the place lock, right before they write a
 // group that autoscales or has GPUs. Nothing takes the mark away: an autoscaler stays with its cluster.
 func (h *Handler) kamajiMarkScaled(ctx context.Context, serviceID string, groups []kamaji.NodeGroup) error {
-	for id, is := range map[string]func(kamaji.NodeGroup) bool{
-		serviceID:                autoscales,
-		kamajiGPUMark(serviceID): func(g kamaji.NodeGroup) bool { return g.GPUs != nil },
+	for _, mark := range []struct {
+		id string
+		is func(kamaji.NodeGroup) bool
+	}{
+		{serviceID, autoscales},
+		{kamajiGPUMark(serviceID), func(g kamaji.NodeGroup) bool { return g.GPUs != nil }},
 	} {
-		if !slices.ContainsFunc(groups, is) {
+		if !slices.ContainsFunc(groups, mark.is) {
 			continue
 		}
-		if err := kamajiScaled(h.cloud.DB()).Upsert(ctx, id, pgdoc.M{"_id": id}); err != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := kamajiScaled(h.cloud.DB()).Upsert(ctx, mark.id, pgdoc.M{"_id": mark.id}); err != nil {
 			return err
 		}
 	}
