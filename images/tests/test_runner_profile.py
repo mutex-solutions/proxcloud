@@ -12,7 +12,7 @@ from images import build, runner_profile as runner, vm_sanitize
 class RunnerImageTest(unittest.TestCase):
     def setUp(self):
         self.release = {"runner": "2.3.4", "runner_sha256": "a" * 64, "go": "1.2.3", "go_sha256": "b" * 64,
-                        "images": ["docker.io/library/example@sha256:" + "c" * 64]}
+                        "ubuntu_sha256": "d" * 64, "images": ["docker.io/library/example@sha256:" + "c" * 64]}
 
     def test_unreviewed_inputs_never_contact_provider(self):
         api = Mock()
@@ -34,10 +34,11 @@ class RunnerImageTest(unittest.TestCase):
             api.call.return_value = {"template": 1, "name": name, "digest": "fixture-config",
                                      "tags": f"proxcloud;pc-building;pc-img-{args.os};pc-v-{version}"}
         a = argparse.Namespace(os=runner.SLUG,node="node",if_missing=False)
-        with patch.object(runner,"RELEASE",self.release), patch.object(build,"create_base",return_value=9201), \
+        with patch.object(runner,"reviewed_inputs",return_value=self.release), patch.object(build,"create_base",return_value=9201) as create, \
                 patch.object(build,"next_vmid",return_value=9202),patch.object(build,"packer", side_effect=packer), \
                 patch.object(build,"smoke_test",side_effect=AssertionError),patch.object(build,"prune_candidates",side_effect=AssertionError),contextlib.redirect_stdout(io.StringIO()):
             build.cmd_build(api,a,build.UBUNTU_2404)
+        self.assertEqual(create.call_args.args[2]["checksum"], self.release["ubuntu_sha256"])
         self.assertEqual([c.kwargs["tags"] for c in api.call.call_args_list if "tags" in c.kwargs],["proxcloud;pc-runner-candidate"])
 
     def test_boot_and_sanitizer_agree(self):

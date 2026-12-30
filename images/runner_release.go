@@ -6,18 +6,24 @@ import (
 	"encoding/hex"
 	"encoding/json/v2"
 	"regexp"
+	"time"
 )
 
-// Both documents are included in the binary. A new build input set invalidates
+// Reviewed release commitments are included in the binary. A new build input set invalidates
 // an older output even when an operator supplies its exact old OCI digest.
 // Nothing in the network, an environment variable, a PVE tag or a project request
-// can add a production pin. Release reviewers own these two versioned files.
+// can add a production pin. Release reviewers own the three versioned files.
 //
 //go:embed runner-release/inputs-v1.json
 var runnerInputs []byte
 
 //go:embed runner-release/published-v1.json
 var runnerPublished []byte
+
+// The private builder policy stays offline. Only its review commitment goes in this repository.
+//
+//go:embed runner-release/builder-v1.json
+var runnerBuilder []byte
 
 type releaseDoc[T any] struct {
 	Schema   int    `json:"schema"`
@@ -43,6 +49,7 @@ type runnerPublishedOutput struct {
 	Build        string `json:"build_version"`
 	Run          string `json:"export_run"`
 	Provenance   string `json:"provenance_sha256"`
+	Builder      string `json:"builder_sha256"`
 }
 
 const privateRunnerPackage = "ghcr.io/mutex-solutions/proxcloud-vm-ubuntu-2404-runner"
@@ -54,7 +61,7 @@ var runnerBuildStamp = regexp.MustCompile(`^[0-9]{14}$`)
 var runnerSource = regexp.MustCompile(`^[0-9a-f]{40}$`)
 var runnerExportRun = regexp.MustCompile(`^https://github\.com/mutex-solutions/proxcloud/actions/runs/[1-9][0-9]{0,19}$`)
 
-func approvedRunnerDigest(inputs, output []byte) string {
+func approvedRunnerDigest(inputs, output, builder []byte) string {
 	var ins releaseDoc[runnerBuildInputs]
 	var pub releaseDoc[runnerPublishedOutput]
 	if len(inputs) > 16384 || len(output) > 8192 || json.Unmarshal(inputs, &ins, json.RejectUnknownMembers(true)) != nil || json.Unmarshal(output, &pub, json.RejectUnknownMembers(true)) != nil || ins.Schema != 1 || pub.Schema != 1 || ins.Slug != "ubuntu-2404-runner" || pub.Slug != ins.Slug || ins.Reviewed == nil || pub.Reviewed == nil {
@@ -75,10 +82,17 @@ func approvedRunnerDigest(inputs, output []byte) string {
 	if o.Package != privateRunnerPackage || len(o.OCI) != 71 || o.OCI[:7] != "sha256:" || !runnerHex.MatchString(o.OCI[7:]) || o.Inputs != hex.EncodeToString(sum[:]) || !runnerHex.MatchString(o.Disk) || !runnerHex.MatchString(o.Manifest) || !runnerHex.MatchString(o.Evidence) || !runnerHex.MatchString(o.Provenance) || !runnerBuildStamp.MatchString(o.Build) || !runnerSource.MatchString(o.SourceCommit) || !runnerExportRun.MatchString(o.Run) {
 		return ""
 	}
+	if _, err := time.Parse("20060102150405", o.Build); err != nil {
+		return ""
+	}
+	var policy releaseDoc[string]
+	if len(builder) > 8192 || json.Unmarshal(builder, &policy, json.RejectUnknownMembers(true)) != nil || policy.Schema != 1 || policy.Slug != ins.Slug || policy.Reviewed == nil || !runnerHex.MatchString(*policy.Reviewed) || *policy.Reviewed != o.Builder {
+		return ""
+	}
 	return o.OCI
 }
 
-var reviewedRunnerDigest = approvedRunnerDigest(runnerInputs, runnerPublished)
+var reviewedRunnerDigest = approvedRunnerDigest(runnerInputs, runnerPublished, runnerBuilder)
 
 // ReviewedRunnerArtifact checks the full OCI artifact identity, not a template
 // tag, disk digest, or shortened digest. It grants no site or project authority.

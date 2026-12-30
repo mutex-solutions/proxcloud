@@ -400,7 +400,7 @@ def packer(a, base_vmid, vmid, name, version, iso=None):
         if a.os == runner_profile.SLUG:
             # Only reviewed, source-controlled pins; the Packer provisioner uploads the rendered script, not credentials.
             with tempfile.NamedTemporaryFile(mode="w", suffix=".sh", prefix="runner-release-") as script:
-                script.write(runner_profile.provisioning(runner_profile.RELEASE)); script.flush()
+                script.write(runner_profile.provisioning(a.runner_inputs)); script.flush()
                 with tempfile.NamedTemporaryFile(mode="w", suffix=".sh", prefix="runner-cleanup-") as cleanup:
                     with open(os.path.join(d,"scripts","cleanup.sh"), encoding="utf-8") as src:
                         cleanup.write("export PC_PRIVATE_RUNNER_BUILD=1\n"+src.read()); cleanup.flush()
@@ -449,7 +449,8 @@ def smoke_test(pve, a, vmid, name):
 
 def cmd_build(pve, a, img):
     if a.os == runner_profile.SLUG:
-        runner_profile.provisioning(runner_profile.RELEASE)  # before any PVE calls
+        a.runner_inputs = runner_profile.reviewed_inputs()  # before any PVE calls
+        img = dict(UBUNTU_2404, checksum=a.runner_inputs["ubuntu_sha256"])
     vms = pve.vms()
     if a.if_missing and versions_of(vms, a.os, a.node):
         print(json.dumps({"os": a.os, "node": a.node, "built": False}))
@@ -557,8 +558,8 @@ def main():
         if a.command != "build" or a.if_missing:
             p.error("the runner profile only assembles a private export candidate")
         try:
-            runner_profile.provisioning(runner_profile.RELEASE)
-        except ValueError as exc:
+            runner_profile.reviewed_inputs()
+        except (ValueError, OSError) as exc:
             p.error(str(exc))
     if a.command == "build" and not (a.build_ip and a.build_gateway):
         p.error("build needs --build-ip and --build-gateway (vendor images ship no guest agent to discover DHCP with)")

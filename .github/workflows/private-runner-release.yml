@@ -1,0 +1,24 @@
+name: Check private runner release contract
+
+# No disk, registry credential, private build evidence or attestation crosses into this public workflow.
+# Packaging, registry readback, signature verification and qualification stay in the private release environment.
+on:
+  workflow_dispatch:
+
+permissions: {}
+jobs:
+  contract:
+    if: github.repository == 'mutex-solutions/proxcloud' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check the offline contract against inert fixtures
+        run: python3 -m unittest images.tests.test_runner_release
+      - name: Refuse release unless a builder and inputs have been reviewed
+        run: python3 images/runner_release.py inputs > /dev/null

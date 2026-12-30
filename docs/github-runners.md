@@ -140,7 +140,7 @@ proven. These paths have only local fake evidence; no live runner is offered.
 ### Private runner image (not released)
 
 `ubuntu-2404-runner` is an explicit private assembly target, not a public OS.
-`images/runner_profile.py` has **no release pins**: the builder refuses before
+The [versioned release records](private-runner-release.md) have **no reviewed pins**: the builder refuses before
 contacting Proxmox. When reviewed pins exist, Packer checks SHA-256 before
 unpacking the runner and Go, preloads public Docker images by digest, and
 installs Git, Docker, buildx and Compose. The Docker and container-builder
