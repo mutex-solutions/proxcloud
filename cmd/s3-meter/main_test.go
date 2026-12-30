@@ -1,0 +1,26 @@
+package main
+
+import (
+	"io"
+	"strings"
+	"testing"
+)
+
+func TestS3MeterFlagsBeforeConnect(t *testing.T) {
+	t.Setenv("S3_METER_POSTGRES_DSN", "")
+	for _, tc := range []struct{ args, want string }{
+		{"collect -provider p -source a", "usage:"},
+		{"collect -provider p -source a -spool /unused", "DSN is required"},
+		{"reconcile -provider p -month 2027-00 -requests-a 1", "month must be"},
+		{"reconcile -provider p -month 2027-01 -requests-a 0 -requests-b 1", "all three"},
+		{"reconcile -provider p -month 2027-01 -requests-a -1 -requests-b 1 -gateway-response-bytes 0", "all three"},
+		{"reconcile -provider p -month 2027-01 -requests-a 0 -requests-b 0 -gateway-response-bytes 0", "DSN is required"},
+	} {
+		t.Run(tc.args, func(t *testing.T) {
+			err := run(t.Context(), strings.Fields(tc.args), nil, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want %q, got %v", tc.want, err)
+			}
+		})
+	}
+}

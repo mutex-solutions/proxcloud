@@ -35,6 +35,7 @@ import { parseSNATSources } from "./parseSNATSources"
 import { CheckRows } from "@/pages/setup/common"
 import { type PVECheck } from "@/pages/setup/shared"
 import { ProviderProjectsTab } from "./ProviderProjectsTab"
+import { S3UsagePreview } from "./S3UsagePreview"
 import { BlockVolumesCard, ClusterStorageCell, EnableBlockVolumesDialog, type ClusterStorage } from "./BlockVolumes"
 import { KamajiProviderForm } from "./kamajiProvider"
 import {
@@ -2441,6 +2442,7 @@ export default function CloudProviderDetailPage() {
         </TabsContent>
         <TabsContent value="services" className="mt-4">
           <ServicesTab id={id} provider={p} onOffers={() => setTab("offers")} />
+          {p.config?.provider === "rustfs" && !!p.config.platformInstallationId && <S3UsagePreview id={id} />}
         </TabsContent>
         <TabsContent value="configuration" className="mt-4">
           <ConfigurationTab id={id} provider={p} />

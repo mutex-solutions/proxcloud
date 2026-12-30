@@ -39,6 +39,17 @@ func TestCollectorCheckpointRecovery(t *testing.T) {
 	if err != nil || !ok || stored != next || next.Sequence != 1 || next.Duplicates != 1 || next.Skipped != 1 || next.SHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(content))) || len(seen) != 1 {
 		t.Fatalf("restart: %+v %v %v", next, ok, err)
 	}
+	if err := verifyCheckpoint(dir, stored); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyCheckpoint(t.TempDir(), stored); err == nil {
+		t.Fatal("missing checkpoint anchor accepted")
+	}
+	wrong := stored
+	wrong.SHA256 = "different"
+	if err := verifyCheckpoint(dir, wrong); err == nil {
+		t.Fatal("changed checkpoint anchor accepted")
+	}
 	wait, ok, err := collectNext(ctx, dir, stored, consume, commit)
 	if err != nil || ok || wait != stored {
 		t.Fatalf("caught up: %+v %v %v", wait, ok, err)

@@ -222,7 +222,32 @@ Only successful bucket-scoped requests count. Class A is PUT, POST and bucket-pa
 
 The ledger deduplicates by gateway-generated event ID and uses the UTC month of request start, even for delayed input. A bucket is matched to the portal inventory generation active over the logged second, including archived generations. Events without a unique match are listed separately, not added to project totals. A malformed record or conflicting duplicate stops the replay; accepted rows up to that point are committed, and the corrected export can be replayed. `skipped` is an input count, not an estimate of missing records.
 
-This is an operator preview, not a continuous log collector or a billing source. Keep the original archives for reconciliation: log rotation, pod loss, clock skew, and traffic bypassing the gateway can leave gaps. There is no automated completeness check, finalized-month adjustment, or request/egress charge, even if an operator configures prices elsewhere. The existing stored-size calculation and billing are unchanged.
+#### Continuous collection from a trusted spool
+
+`s3-meter collect` is an opt-in process on the operator's Linux host. It consumes files from an existing trusted log shipper; it does **not** install a Kubernetes agent, fetch pod logs, or expose an upload endpoint. Configure the shipper to authenticate its source, select only the intended gateway's HAProxy container stdout from both replicas (including replacements), strip its envelope, and keep the original archives. The `host` field is checked on eligible events but does not authenticate a producer. Never let tenants or another provider write the spool.
+
+For each independent sequence, assign a stable source name unique within this provider, a private directory and **one** collector. Keep the same name, sequence and directory across restarts. Have the shipper write a temporary file, finish and flush it, then atomically rename it **on the same filesystem** to `000000000001.ndjson`, `000000000002.ndjson`, and so on, in order. Persist the publisher's sequence; do not reuse a name, modify a published segment, or restart numbering when a pod restarts. Only publish whole newline-terminated records; each segment is at most 16 MiB and each record must fit the 64 KiB parser limit. The spool and all its parent directories must be controlled by trusted operators. The collector rejects a symlink as the spool or a segment and refuses group/other-writable directories (spool) and files (segments).
+
+```sh
+./s3-meter collect -provider PROVIDER_ID -source tenant-gateway-a -spool /var/lib/s3-meter/gateway-a
+```
+
+The process holds a PostgreSQL advisory lock for its provider and source, and waits five seconds between empty polls. It emits JSON after each segment: source, sequence, SHA-256 of the raw file and replay counters for **that segment attempt**, not lifetime totals. The cursor lives in the portal primary keyed by provider and source. It advances only after all eligible events commit; if the process stops earlier, restart it with the same arguments. Committed IDs replay as duplicates.
+
+On restart the collector verifies the last acknowledged file against the cursor digest. **Keep that file and every pending one in the hot spool.** Retire older acknowledged files only after independent archival. A missing or changed checkpoint file, a later segment without its predecessor, a conflicting event ID, a parse failure, or a database error stops the collector. Restore the missing original or correct the uncommitted segment from the trusted archive and restart; do not fill gaps with empty files. Earlier good rows remain in the ledger. If the cursor has already advanced, use `replay` on the original archive rather than renumbering or editing the cursor. Back up the ledger and cursors together.
+
+#### Check the observed totals
+
+Open the managed RustFS provider’s **Sync and metering → Gateway usage preview** and select the UTC month. It shows class A, class B and successful GET response bytes for the whole provider, then the subset without a unique owner. Do **not** add the second row to the first. Its read-only API is `GET /api/v1/admin/service/{id}/s3-usage-preview?month=YYYY-MM` (`admin:service:read`); it installs no schema. `ledgerAvailable: false` means the ledger table does not yet exist. A zero in an existing ledger means no matching observations, not proof that collection ran. For project and bucket-generation detail use `s3-meter report`.
+
+To compare the ledger with an independently counted provider-wide UTC month, supply all three counters (example values below). Count the same successful requests, including retries that reached the gateway, using the classes above. For the third counter use an independent sum of successful GET **gateway response bytes** under HAProxy `%B` semantics, **not** application download sizes or a TLS/network counter. If you have only client payload lengths, you cannot use them to validate this byte counter.
+
+```sh
+./s3-meter reconcile -provider PROVIDER_ID -month 2026-12 \
+  -requests-a 41 -requests-b 73 -gateway-response-bytes 450121
+```
+
+Reconciliation reads the existing ledger and prints expected, observed and signed **observed minus expected** totals (exact integer strings), plus the unmatched subset. A counter mismatch prints the result and exits nonzero. Investigate the affected month and source archives, compare gateway timestamps to the UTC boundary, restore missing segments, replay, then repeat the comparison. Matching counters do not prove coverage or ownership; different missing and extra events can cancel out. A silent producer, logs lost before the spool, client bypass, or clock skew can leave gaps without a missing sequence. No request/egress price or charge is applied, nor is a finalized month adjusted. Stored-size billing is unchanged.
 
 ### The size of a large bucket
 

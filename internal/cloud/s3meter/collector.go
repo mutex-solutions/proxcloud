@@ -59,8 +59,19 @@ func (l *Ledger) Collect(ctx context.Context, source, dir string, emit func(Chec
 	if !info.IsDir() || info.Mode().Perm()&0022 != 0 {
 		return errors.New("spool must be a trusted directory not writable by group or others")
 	}
+	release, acquired, err := l.db.TryAdvisoryLock(ctx, "s3-gateway-cursor:"+l.serviceID+":"+source)
+	if err != nil {
+		return err
+	}
+	if !acquired {
+		return errors.New("another collector owns this provider and source")
+	}
+	defer release()
 	c, err := l.checkpoint(ctx, source)
 	if err != nil {
+		return err
+	}
+	if err := verifyCheckpoint(dir, c); err != nil {
 		return err
 	}
 	for {
@@ -86,21 +97,66 @@ func (l *Ledger) Collect(ctx context.Context, source, dir string, emit func(Chec
 	}
 }
 
+// The most recent acknowledged file stays in the spool as a restart anchor.
+// A missing archive mount or an accidentally reused sequence must not look idle.
+func verifyCheckpoint(dir string, c Checkpoint) error {
+	if c.Sequence == 0 {
+		return nil
+	}
+	name := fmt.Sprintf("%012d.ndjson", c.Sequence)
+	f, _, err := openSegment(dir, name)
+	if err != nil {
+		return fmt.Errorf("checkpoint segment %s: %w", name, err)
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, segmentLimit+1))
+	if err != nil {
+		return err
+	}
+	if n > segmentLimit || hex.EncodeToString(h.Sum(nil)) != c.SHA256 {
+		return fmt.Errorf("segment %s does not match the committed checkpoint", name)
+	}
+	return nil
+}
+
+func openSegment(dir, name string) (*os.File, int64, error) {
+	// Never follow a link or block while inspecting a non-regular file.
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, 0, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, 0, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 || info.Size() > segmentLimit {
+		f.Close()
+		return nil, 0, fmt.Errorf("segment %s must be a trusted regular file at most 16 MiB", name)
+	}
+	return f, info.Size(), nil
+}
+
 func collectNext(ctx context.Context, dir string, previous Checkpoint, replay func(context.Context, io.Reader) (ReplayResult, error), advance func(context.Context, Checkpoint) error) (Checkpoint, bool, error) {
 	if previous.Sequence < 0 || previous.Sequence >= lastSequence {
 		return previous, false, errors.New("source sequence out of range")
 	}
 	seq := previous.Sequence + 1
 	name := fmt.Sprintf("%012d.ndjson", seq)
-	// Reject symlinks, FIFOs and devices without following or blocking on them.
-	f, err := os.OpenFile(filepath.Join(dir, name), os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	f, size, err := openSegment(dir, name)
 	if errors.Is(err, os.ErrNotExist) {
 		// No skipping gaps. Detect later ready segments, including out-of-order delivery.
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			return previous, false, err
 		}
+		// The producer might have published this segment (and its successor)
+		// between Open and ReadDir. Retry rather than diagnose a false gap.
 		for _, e := range entries {
+			if e.Name() == name {
+				return previous, false, nil
+			}
 			if len(e.Name()) == len(name) && segmentName.MatchString(e.Name()) && e.Name() > name {
 				return previous, false, fmt.Errorf("missing segment %s before %s", name, e.Name())
 			}
@@ -111,16 +167,9 @@ func collectNext(ctx context.Context, dir string, previous Checkpoint, replay fu
 		return previous, false, err
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return previous, false, err
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 || info.Size() > segmentLimit {
-		return previous, false, fmt.Errorf("segment %s must be a trusted regular file at most 16 MiB", name)
-	}
-	if info.Size() > 0 {
+	if size > 0 {
 		var b [1]byte
-		if _, err := f.ReadAt(b[:], info.Size()-1); err != nil {
+		if _, err := f.ReadAt(b[:], size-1); err != nil {
 			return previous, false, err
 		}
 		if b[0] != '\n' {
@@ -128,7 +177,7 @@ func collectNext(ctx context.Context, dir string, previous Checkpoint, replay fu
 		}
 	}
 	h := sha256.New()
-	r := &io.LimitedReader{R: f, N: info.Size() + 1}
+	r := &io.LimitedReader{R: f, N: size + 1}
 	result, err := replay(ctx, io.TeeReader(r, h))
 	if err != nil {
 		return previous, false, fmt.Errorf("segment %s: %w", name, err)

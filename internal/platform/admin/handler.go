@@ -422,6 +422,7 @@ func (h *Handler) Routes(r chi.Router) {
 		// External-service reads (base path /admin/service). Empty greenfield → []/404.
 		r.Get("/service", h.serviceList)
 		r.Get("/service/{id}", h.serviceByID)
+		r.Get("/service/{id}/s3-usage-preview", h.s3UsagePreview)
 		r.Get("/service/{id}/project/services", h.projectServices)
 		r.Get("/service/{id}/user/services", h.userServices)
 		// ExternalService live provider reads (cloud-admin) — see cloudadmin.go (routeCloudAdmin):

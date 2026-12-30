@@ -298,6 +298,7 @@
 /api/v1/admin/service/{id}/peer-fence GET PUT
 /api/v1/admin/service/{id}/project/services GET
 /api/v1/admin/service/{id}/quota PUT=set_provider_default_quota
+/api/v1/admin/service/{id}/s3-usage-preview GET
 /api/v1/admin/service/{id}/sandbox/release-check POST=get_sandbox_release_gates
 /api/v1/admin/service/{id}/sandbox/rotation-plan GET
 /api/v1/admin/service/{id}/seed-cleanup GET
