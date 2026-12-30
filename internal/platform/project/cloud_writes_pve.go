@@ -158,6 +158,9 @@ func (h *Handler) pveBuildServer(ctx context.Context, u *user.User, proj *Projec
 	// a row of its own (pveUsageOf), or it does not exist.
 	defer func() { release() }()
 	started := time.Now().UTC()
+	if ap == nil {
+		markCreateDispatch(ctx, es.ID, cloud.TypeServer, "")
+	}
 	cr, err := h.pveRunPlan(ctx, ps, es, proj, plan, ap)
 	if err != nil {
 		return nil, err
@@ -1027,6 +1030,7 @@ func (h *Handler) pveCreateKeypair(w http.ResponseWriter, r *http.Request, u *us
 		}
 		for _, row := range rows {
 			cr.ServiceID, cr.Region = row.ServiceID, row.Region
+			markCreateDispatch(ctx, es.ID, cloud.TypeKeypair, "")
 			saved, err = h.cloud.UpsertOwn(ctx, cr, nil)
 			if err != nil {
 				return err
@@ -2342,6 +2346,7 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		node, storage, err := ps.PlaceVolume(ctx, profile.StorageFor, zone, int64(sizeGiB)<<30, es.PVEStorageHeadroomPct())
 		volID := ""
 		if err == nil {
+			markCreateDispatch(ctx, es.ID, cloud.TypeVolume, "")
 			volID, err = ps.CreateDetachedVolume(ctx, proj.ID, node, storage, sizeGiB, es.PVEStorageHeadroomPct())
 		}
 		if err != nil {
@@ -2373,6 +2378,7 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		h.fail(w, httpx.BadRequest(fmt.Sprintf("Volume type %q is not available on the server's node", slug)))
 		return
 	}
+	markCreateDispatch(ctx, es.ID, cloud.TypeVolume, "")
 	slot, volID, err := ps.AddVolumeReceipt(ctx, proj.ID, serverExt, sizeGiB, storage, es.PVEStorageHeadroomPct())
 	if err != nil {
 		if errors.Is(err, pve.ErrStorageFull) {
@@ -2837,6 +2843,15 @@ func pveVolumeErr(err error) *httpx.HTTPError {
 	return upstreamErr(computeBackend, err)
 }
 
+// Only this one-write operation can turn a typed busy refusal back into
+// preflight. An HTTP 409 or Retry-After from some other provider cannot.
+func securityGroupCreateRefusal(ctx context.Context, err error) {
+	a, _ := ctx.Value(createAttemptKey{}).(*createAttempt)
+	if a != nil && a.kind == cloud.TypeSecurityGroup && (errors.Is(err, pve.ErrFirewallLockBusy) || errors.Is(err, pve.ErrFirewallBusy)) {
+		a.dispatched = false
+	}
+}
+
 // sgCreateErr maps the error of a security group create. A busy firewall is "try again" (pve.ErrFirewallBusy), not a
 // broken backend, and here it also says when: the create is one write to Proxmox, so the refusal came before anything
 // was made. Other firewall changes are several writes, and a busy answer there may follow one that went through
@@ -3097,7 +3112,9 @@ func (h *Handler) pveCreateSecurityGroup(w http.ResponseWriter, r *http.Request,
 	ctx := r.Context()
 	var id string
 	refused, err := h.securityGroupLimited(ctx, proj, es, ps, "securityGroups", "", 1, func() (err error) {
+		markCreateDispatch(ctx, es.ID, cloud.TypeSecurityGroup, "")
 		id, err = ps.CreateSecurityGroup(ctx, proj.ID, name)
+		securityGroupCreateRefusal(ctx, err)
 		return err
 	})
 	if refused != nil {
@@ -3188,6 +3205,7 @@ func (h *Handler) pveCreateImage(w http.ResponseWriter, r *http.Request, u *user
 		return
 	}
 	started := time.Now().UTC()
+	markCreateDispatch(ctx, es.ID, cloud.TypeImage, "")
 	vmid, cerr := ps.CreateImage(ctx, proj.ID, serverExt, name)
 	if cerr != nil {
 		// Also what the answer does not say: a VM the image was built from that could not be removed (pve.VMLeftError).

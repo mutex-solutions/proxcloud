@@ -310,6 +310,7 @@ func (h *Handler) pveCreateLoadBalancer(w http.ResponseWriter, r *http.Request, 
 		h.fail(w, err)
 		return
 	}
+	markCreateDispatch(ctx, es.ID, cloud.TypeLoadBalancer, row.ExternalID)
 	if row, err = h.cloud.Insert(ctx, row); err != nil {
 		h.fail(w, err)
 		return

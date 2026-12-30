@@ -144,10 +144,6 @@ func (h *Handler) SetServerJobs(ctx context.Context, jobs *durablejobs.Store, db
 
 // pveQueueServer is the request's part of a server create: plan it, then queue it. The quota stays held for the job.
 func (h *Handler) pveQueueServer(ctx context.Context, u *user.User, proj *Project, es *externalservice.ExternalService, data map[string]any) (*cloud.CloudResource, error) {
-	attempt, _ := ctx.Value(createAttemptKey{}).(*createAttempt)
-	if attempt != nil {
-		attempt.dispatched = false
-	}
 	plan, _, release, err := h.pvePlanServer(ctx, u, proj, es, data, nil)
 	if err != nil {
 		return nil, err
@@ -449,8 +445,8 @@ func (r *ServerJobRunner) RunOnce(ctx context.Context) (did bool, err error) {
 
 // CleanupDead ends one create whose job died before it ended the create: its last run's process stopped, so the job
 // went dead with lease_expired and nothing released what the create held. Under a new lease (durablejobs.ClaimDead)
-// it does what a failed build does: the row shows ERROR, the reservation and the record go, the Idempotency-Key is
-// free, and the job is dead with cleaned_up. What a run left in the cluster is the sync's: a clone under a build name
+// it does what a failed build does: the row shows ERROR, the reservation and the record go, and the key stays held
+// if a clone might have started. What a run left in the cluster is the sync's: a clone under a build name
 // is removed once it is older than any create (pve.RemoveStaleBuilds), a server that already had its name is adopted.
 // did reports whether a create was ended.
 func (r *ServerJobRunner) CleanupDead(ctx context.Context) (did bool, err error) {
@@ -812,8 +808,8 @@ func serverCreateUncertain(b *pveServerBuild, code string) bool {
 	return b.BuildName != ""
 }
 
-// failServerJob ends a create that did not make its server: its row shows ERROR and fault (row nil or fault "":
-// nothing to show), the reservation, the record and the Idempotency-Key go with it, the create's FAILURE event is
+// failServerJob ends an unsuccessful create: its row shows ERROR and fault (row nil or fault "":
+// nothing to show), its key is settled according to dispatch evidence, the create's FAILURE event is
 // written, and the job is dead with code. The row is written by its id, while it still has its build name: an
 // updatedAt the request's process stamped ahead of this one's clock must not keep it in BUILD.
 func (h *Handler) failServerJob(ctx context.Context, jobs *durablejobs.Store, j *durablejobs.Job, b *pveServerBuild, row *cloud.CloudResource, fault, code string) error {

@@ -409,6 +409,7 @@ func (h *Handler) shareCreate(w http.ResponseWriter, r *http.Request, u *user.Us
 		return
 	}
 	defer ts.C.Close()
+	markCreateDispatch(ctx, es.ID, cloud.TypeShare, "")
 	sh, err := ts.Create(ctx, proj.ID, name, protocol, sizeGiB, networks)
 	if err != nil {
 		h.fail(w, shareErr(err))

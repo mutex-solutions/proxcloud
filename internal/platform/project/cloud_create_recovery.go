@@ -52,10 +52,10 @@ func markCreateDispatch(ctx context.Context, serviceID, kind, externalID string)
 	}
 }
 
-// A nil patch releases the attempt. Only a known pre-dispatch refusal or a
-// documented pre-write conflict is sufficient. Absence of a response is not.
-func settleCreate(projectID string, status int, answer []byte, attempt *createAttempt, retryAfter string, now time.Time) pgdoc.M {
-	if status >= 400 && (attempt != nil && !attempt.dispatched || status == http.StatusConflict && retryAfter != "") {
+// A nil patch releases a known pre-dispatch refusal. No transport header,
+// status code or response text establishes that a dispatched write was inert.
+func settleCreate(projectID string, status int, answer []byte, attempt *createAttempt, now time.Time) pgdoc.M {
+	if status >= 400 && attempt != nil && !attempt.dispatched {
 		return nil
 	}
 	patch := pgdoc.M{"state": idempotencyStateUncertain}

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
@@ -267,6 +268,7 @@ func (h *Handler) pveImportImage(w http.ResponseWriter, r *http.Request, u *user
 		return
 	}
 	started := time.Now().UTC()
+	markCreateDispatch(ctx, es.ID, cloud.TypeImage, "")
 	vmid, disk, err := ps.ImportImage(ctx, proj.ID, pve.ImageImport{
 		Name: name, Format: format, Source: body, SourceSize: size, Checksum: checksum, ChecksumAlgorithm: algorithm,
 		Node: node, ImportStorage: store, DiskStorage: profile.StorageFor(node), HeadroomPct: es.PVEStorageHeadroomPct(),

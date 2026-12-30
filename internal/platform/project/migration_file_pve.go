@@ -327,6 +327,7 @@ func (h *Handler) queueFileServer(ctx context.Context, u *user.User, proj *Proje
 		if he := h.enforcePVEQuota(tc, &current, &provider, pveQuotaDemand{Servers: 1, VCPUs: m.VCPUs, RAMMb: m.RAMMb, DiskGb: m.diskGiB()}); he != nil {
 			return he
 		}
+		markCreateDispatch(tc, es.ID, cloud.TypeServer, "")
 		m.JobID, err = h.serverJobs.EnqueueTx(tc, durablejobs.ServerImport, m.ID+":1", payload, 20)
 		if err != nil {
 			return err

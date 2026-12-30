@@ -126,7 +126,7 @@ type Handler struct {
 	// NICs cannot attach).
 	publicIPs    *PublicIPRepo
 	metalNetwork *metal.Store
-	// idempotency remembers creates that carried an Idempotency-Key (SetIdempotency; nil = the header is ignored);
+	// idempotency remembers creates that carried an Idempotency-Key (nil refuses keyed requests);
 	// idempotencyMAC keys the HMAC of their bodies.
 	idempotency    *pgdoc.Store
 	idempotencyMAC []byte

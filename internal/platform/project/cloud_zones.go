@@ -235,6 +235,7 @@ func (h *Handler) zoneCreate(w http.ResponseWriter, r *http.Request, u *user.Use
 		// One project's valid proofs must not repeatedly monopolize the global
 		// namespace lock on a slow backend. Commit cooldown before upstream I/O;
 		// a busy lock or invalidated proof above never burns this attempt budget.
+		markCreateDispatch(ctx, es.ID, cloud.TypeDNSZone, "")
 		if err := h.dnsCreateCooldown(ctx, proj.ID); err != nil {
 			return err
 		}

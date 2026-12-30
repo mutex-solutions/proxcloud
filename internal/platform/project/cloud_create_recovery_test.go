@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -24,7 +26,7 @@ func TestCreateRecoverySettlement(t *testing.T) {
 		{"lost response", 0, "", "", "UNCERTAIN", "", ""},
 		{"provider error", 502, `{"errors":{"message":"private"}}`, "", "UNCERTAIN", "", ""},
 		{"conflict after dispatch", 409, "", "", "UNCERTAIN", "", ""},
-		{"busy before write", 409, "", "5", "", "", ""},
+		{"ambiguous provider conflict with Retry-After", 409, "", "5", "UNCERTAIN", "", ""},
 		{"invalid answer", 200, "{", "", "UNCERTAIN", "", ""},
 		{"rowless volume", 200, `{"data":{"projectId":"p","type":"VOLUME","serviceId":"svc","externalId":"storage:vol","data":{"volume":{"slot":"scsi1"}}}}`, "", "UNCERTAIN", "storage:vol", ""},
 		{"no slot adoption", 200, `{"data":{"projectId":"p","type":"VOLUME","serviceId":"svc","data":{"volume":{"slot":"scsi1","name":"private"}}}}`, "", "UNCERTAIN", "", ""},
@@ -34,7 +36,16 @@ func TestCreateRecoverySettlement(t *testing.T) {
 		{"server", 202, `{"data":{"id":"row","projectId":"p","type":"SERVER","serviceId":"svc","ephemeralData":{"password":"private"}}}`, "", "DONE", "", "row"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			set := settleCreate("p", tc.status, []byte(tc.answer), &createAttempt{dispatched: true}, tc.retry, now)
+			w := httptest.NewRecorder()
+			status := tc.status
+			if tc.retry != "" {
+				httpx.WriteError(w, httpx.NewError(tc.status, tc.status, "busy").WithRetryAfter(5))
+				if w.Header().Get("Retry-After") != tc.retry {
+					t.Fatal("missing Retry-After fixture")
+				}
+				status, tc.answer = w.Code, w.Body.String()
+			}
+			set := settleCreate("p", status, []byte(tc.answer), &createAttempt{dispatched: true}, now)
 			state, _ := set["state"].(string)
 			ext, _ := set["externalId"].(string)
 			row, _ := set["resourceId"].(string)
@@ -44,14 +55,47 @@ func TestCreateRecoverySettlement(t *testing.T) {
 			}
 		})
 	}
-	if got := settleCreate("p", 503, nil, &createAttempt{}, "", now); got != nil {
+	if got := settleCreate("p", 503, nil, &createAttempt{}, now); got != nil {
 		t.Fatal("pre-dispatch refusal held")
 	}
 	a := &createAttempt{}
 	ctx := context.WithValue(t.Context(), createAttemptKey{}, a)
 	markCreateDispatch(context.WithoutCancel(ctx), "svc", cloud.TypeDatabaseCluster, "pc-d-12345678")
-	if set := settleCreate("p", 500, nil, a, "", now); set["externalId"] != "pc-d-12345678" || set["state"] != "UNCERTAIN" {
+	if set := settleCreate("p", 500, nil, a, now); set["externalId"] != "pc-d-12345678" || set["state"] != "UNCERTAIN" {
 		t.Fatal(set)
+	}
+}
+
+func TestCreateRecoveryPreflight(t *testing.T) {
+	for _, kind := range []string{cloud.TypeNetwork, cloud.TypeSecurityGroup, cloud.TypeVolume, cloud.TypeLoadBalancer, cloud.TypeKeypair, cloud.TypeImage, "UNKNOWN"} {
+		t.Run(kind, func(t *testing.T) {
+			a := &createAttempt{}
+			r := httptest.NewRequest("POST", "/project/p/cloud", nil)
+			r = r.WithContext(context.WithValue(r.Context(), createAttemptKey{}, a))
+			w := httptest.NewRecorder()
+			(&Handler{}).pveCreate(w, r, nil, &Project{ID: "p"}, &externalservice.ExternalService{ID: "svc"}, kind, map[string]any{})
+			if w.Code != 400 || a.dispatched || settleCreate("p", w.Code, w.Body.Bytes(), a, time.Now()) != nil {
+				t.Fatalf("preflight %d %+v", w.Code, a)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		kind string
+		err  error
+		free bool
+	}{
+		{cloud.TypeSecurityGroup, pve.ErrFirewallBusy, true},
+		{cloud.TypeSecurityGroup, pve.ErrFirewallLockBusy, true},
+		{cloud.TypeSecurityGroup, httpx.NewError(409, 409, "busy").WithRetryAfter(5), false},
+		{cloud.TypeNetwork, pve.ErrFirewallBusy, false},
+	} {
+		a := &createAttempt{}
+		ctx := context.WithValue(t.Context(), createAttemptKey{}, a)
+		markCreateDispatch(ctx, "svc", tc.kind, "")
+		securityGroupCreateRefusal(ctx, tc.err)
+		if released := settleCreate("p", 409, nil, a, time.Now()) == nil; released != tc.free {
+			t.Errorf("%s %v released=%t", tc.kind, tc.err, released)
+		}
 	}
 }
 

@@ -322,8 +322,9 @@ This read does not call the provider, return row contents or expose account keyp
 | `UNCERTAIN` | Keep the key and identifiers, stop automation and reconcile. A returned external ID is a clue, not permission to adopt. A missing or foreign row, a rowless success or `CREATE_UNCONFIRMED` is not proof of absence. |
 | `FREE` | No retained record for this caller and project. Only within the original 24-hour window, on a fully upgraded site and with the same principal, can a client retry the same bytes, key and service. Never retry with a fresh key on that basis. |
 
-An unfinished or explicitly uncertain record has no automatic expiry. Provider failures without positive refusal
-evidence can therefore require operator review. Wait for all API replicas and job workers to upgrade before relying
+An unfinished or explicitly uncertain record has no automatic expiry. Validation before dispatch and a known
+first-write firewall lock refusal release the key. A provider's `Retry-After` alone does not release it. Provider
+failures without positive refusal evidence can therefore require operator review. Wait for all API replicas and job workers to upgrade before relying
 on recovery; older writers can free keys and level 6 alone does not establish support. A failed lookup or a `404`
 is not `FREE`.
 

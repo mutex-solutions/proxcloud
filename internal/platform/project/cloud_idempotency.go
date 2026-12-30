@@ -71,7 +71,7 @@ type idempotencyDoc struct {
 	ResourceType    string    `json:"resourceType,omitempty"`
 }
 
-// SetIdempotency wires the store of remembered creates (nil = the header is ignored) and the platform's encryption
+// SetIdempotency wires the store of remembered creates (nil refuses keyed creates and lookups) and the platform's encryption
 // key, from which the key of the bodies' HMAC is derived (its own label: the HMAC never equals another use's key).
 func (h *Handler) SetIdempotency(s *pgdoc.Store, platformKey string) {
 	h.idempotency = s
@@ -169,7 +169,7 @@ func (h *Handler) idempotentCreate(w http.ResponseWriter, r *http.Request, proj 
 		// be settled, or the retry is told "in progress" for half an hour.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()
-		set := settleCreate(proj.ID, status, answer, attempt, w.Header().Get("Retry-After"), time.Now().UTC())
+		set := settleCreate(proj.ID, status, answer, attempt, time.Now().UTC())
 		match := pgdoc.M{"_id": doc.ID, "attemptId": doc.AttemptID, "state": idempotencyStateRunning}
 		if set == nil {
 			if _, err := h.idempotency.DeleteOne(ctx, match); err != nil {

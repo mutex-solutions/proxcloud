@@ -368,6 +368,7 @@ func (h *Handler) createSandboxResource(ctx context.Context, proj *Project, es *
 			if err != nil {
 				return nil, err
 			}
+			markCreateDispatch(ctx, es.ID, cloud.TypeSandbox, "")
 			if err := ss.SetManagedTemplatePull(ctx, proj.ID, auth); err != nil {
 				return nil, err
 			}
@@ -379,6 +380,7 @@ func (h *Handler) createSandboxResource(ctx context.Context, proj *Project, es *
 	if err := ss.CheckCapacity(ctx, spec, h.sandboxMaxMachines(ctx, es)); err != nil {
 		return nil, err
 	}
+	markCreateDispatch(ctx, es.ID, cloud.TypeSandbox, "")
 	owner, pinStore, err := h.prepareRuntimeCreate(ctx, proj, es, ss, spec)
 	caller.ID = spec.ID
 	if err != nil {
