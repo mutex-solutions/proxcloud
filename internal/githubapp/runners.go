@@ -80,7 +80,13 @@ func (g runnerGroup) private() bool {
 // its immutable owner first, then mint only a short-lived runner-read token.
 // Re-read the matching group's detail, including effective enterprise policy.
 func (c *Client) PrivateRunnerGroup(ctx context.Context, org RunnerOrganization, name string) (int64, error) {
-	if c.app.Purpose != Runners || org.InstallationID <= 0 || org.OrganizationID <= 0 || org.GitHubUserID <= 0 || !ValidOrganization(org.Organization) || name == "" || len(name) > 100 {
+	return c.privateRunnerGroup(ctx, org, name, nil)
+}
+
+// A detail read can reuse this exact scoped read grant only after the owner
+// and effective private policy are known. No token leaves this package.
+func (c *Client) privateRunnerGroup(ctx context.Context, org RunnerOrganization, name string, detailRead func(int64, string) error) (int64, error) {
+	if c == nil || c.app.Purpose != Runners || org.InstallationID <= 0 || org.OrganizationID <= 0 || org.GitHubUserID <= 0 || !ValidOrganization(org.Organization) || name == "" || len(name) > 100 {
 		return 0, ErrConfig
 	}
 	jwt, err := c.jwt()
@@ -139,6 +145,11 @@ func (c *Client) PrivateRunnerGroup(ctx context.Context, org RunnerOrganization,
 	}
 	if detail.ID != id || detail.Name != name || !detail.private() {
 		return 0, ErrInstallation
+	}
+	if detailRead != nil {
+		if err := detailRead(id, grant.Token); err != nil {
+			return 0, err
+		}
 	}
 	return id, nil
 }
