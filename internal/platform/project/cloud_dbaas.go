@@ -183,6 +183,10 @@ func (h *Handler) dbaasDelete(ctx context.Context, es *externalservice.ExternalS
 	if err := ds.DeleteDatabaseRow(ctx, proj.ID, cr); err != nil {
 		return err
 	}
+	// A registered row stays visible until the database sweep verifies release.
+	if registration, err := h.cloud.DatabaseRegistration(ctx, cr); err != nil || registration != nil {
+		return err
+	}
 	return h.cloud.DeleteAndArchive(ctx, cr, time.Now().UTC())
 }
 

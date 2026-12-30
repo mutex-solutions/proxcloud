@@ -13,17 +13,23 @@ import (
 type heldFixture struct {
 	*p8Inventory
 	*cleanupMemory
-	registration          cloud.DatabaseRegistration
-	accepted              *time.Time
-	loseReply, failCommit bool
-	deletes               int
+	registration                                                               cloud.DatabaseRegistration
+	accepted                                                                   *time.Time
+	release                                                                    *cloud.DatabaseRelease
+	archived, objectsLeft, enginePresent, holdMarker, failArchive, failRelease bool
+	inventoryErr                                                               error
+	loseReply, failCommit                                                      bool
+	deletes                                                                    int
 }
 
 func (f *heldFixture) DatabaseRegistration(context.Context, *cloud.CloudResource) (*cloud.DatabaseRegistration, error) {
 	return &f.registration, nil
 }
 func (f *heldFixture) PendingDatabaseDeletes(context.Context, string, string, cloud.DatabaseTarget) ([]cloud.PendingDatabaseDelete, error) {
-	return []cloud.PendingDatabaseDelete{{Subject: f.bound, AcceptedAt: f.accepted, CreateOperation: f.registration.OperationID}}, nil
+	if f.archived {
+		return nil, nil
+	}
+	return []cloud.PendingDatabaseDelete{{Subject: f.bound, AcceptedAt: f.accepted, CreateOperation: f.registration.OperationID, Release: f.release}}, nil
 }
 func (f *heldFixture) AcceptDatabaseDelete(_ context.Context, c cloud.DatabaseCleanup, target cloud.DatabaseTarget, at time.Time) error {
 	if f.failCommit || c != f.bound || target != f.registration.Target {

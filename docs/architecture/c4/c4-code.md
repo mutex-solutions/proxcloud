@@ -1179,13 +1179,19 @@ For registered databases the locked row holds `DELETING` and the original billin
 row-driven maintenance sweep install a short-lived operation finalizer, request zero-grace deletion by UID
 and revision, then persist the matching Application's deletion timestamp before removing that finalizer.
 `DatabaseClusterProvider` uses this cutoff for both live and archived rows; unconfirmed intent holds the meter.
+`PendingDatabaseDeletes` scans by provider and original row, even without a marker. `finishRegisteredDelete`
+requires engine, Services, pod, PVC and PV checks plus credential cleanup and backup disposition. It commits
+`databaseRelease` on the live row. A later sweep rechecks inventory and removes only the recorded marker
+revision. After direct absence, `ArchiveDatabaseRelease` locks the external ID and row, copies the committed
+evidence and billing snapshot to history, then deletes the live row in the same transaction. The default
+DBaaS role does not grant the extra PVC/PV inventory permissions; see the operator guide before opt-in.
 
 For a managed database, both project teardown and single-row DELETE call `dbaas.Service.DeleteDatabaseRow`.
 While the Application exists, `cloud.Repo.BindDatabaseCleanup` locks the original row and commits the operation,
 project, provider, database, engine, namespaces and observed Application and marker UIDs before the conditional
 marker patch and Application delete. Archive copies this private binding to `cloudResourceHistory`, outside `data`.
 Both orphan sweeps re-read the marker and check Kubernetes Services. `RecordDatabaseServiceCheck` locks the
-matching archive and commits the first observation before reaping a bound marker. Failed writes retain the
+matching registered row or legacy archive and commits the first observation before reaping a bound marker. Failed writes retain the
 marker. The sweep checks the marker, Application and Services again after commit, then confirms marker
 absence by a direct read after deletion. Legacy unbound markers still use the prior cleanup path. The observation
 does not establish provider acceptance time, creation identity, storage release or address reclamation.

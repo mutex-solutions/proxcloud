@@ -226,7 +226,7 @@ func reconcileListed(ctx context.Context, p Provider, repo *cloud.Repo, serviceI
 			}
 			return repo.DeleteAndArchiveIfUnchanged(ctx, &proof, now)
 		}
-		if err := repo.DeleteAndArchive(ctx, cr, now); errors.Is(err, cloud.ErrDatabaseRegistration) {
+		if err := repo.DeleteAndArchive(ctx, cr, now); errors.Is(err, cloud.ErrDatabaseRegistration) || errors.Is(err, cloud.ErrDatabaseDeleting) {
 			return false, nil // a missing Application is not a registered database deletion
 		} else if err != nil {
 			return false, err
@@ -281,7 +281,9 @@ func reconcileListed(ctx context.Context, p Provider, repo *cloud.Repo, serviceI
 		if own != "" {
 			upsert = repo.UpsertOwn
 		}
-		if _, err := upsert(ctx, r, merge); err != nil {
+		if _, err := upsert(ctx, r, merge); errors.Is(err, cloud.ErrDatabaseRegistration) {
+			return nil
+		} else if err != nil {
 			return held(err)
 		}
 		st.Created++

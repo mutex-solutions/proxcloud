@@ -22,6 +22,13 @@ Kubernetes API origin. Do not reuse the registration for a replacement or restor
 address or with a copied Namespace UID. Freeze writes before retargeting and reconcile existing rows first.
 The operator attests to continuity; the portal cannot detect a cloned cluster with identical metadata.
 
+Before opting in, verify the provider can **list PVCs in each project namespace and list PVs cluster-wide**,
+in addition to the normal DBaaS rights. These extra read permissions are intentionally not granted by the
+default role. They expose cluster storage metadata; only enable this option on a dedicated cluster where
+that access is approved. The portal checks inventory before a registered create. Use the standard chart
+and operators whose pod and claim names contain the complete generated database ID as a hyphen-delimited
+component. A retained PV with a matching claim reference holds the row until the operator resolves it.
+
 The portal reserves the row, then requires matching creation responses for both the marker and Application.
 `CREATE_UNCONFIRMED` means the operator must check the original operation, provider and both Kubernetes
 objects. Preserve them; do not repeat a create or rebind by name. No automatic adoption or unconfirmed-row
@@ -32,6 +39,12 @@ UID- and revision-conditioned zero-grace delete. Do not remove this finalizer ma
 original acceptance timestamp through a portal crash. The periodic database maintenance job resumes the
 operation from the original row, not the queue. A broken registration, rejected patch or missing evidence
 leaves `DELETING` for investigation; restore access to the original target and let the sweep retry.
+
+After the Application disappears the sweep checks the engine object, tenant-facing Services, pods, PVCs
+and PV claim references, and handles credentials and retained backup expiry. It saves the Kubernetes
+release receipt before conditionally removing the marker. A later sweep rechecks inventory and confirms
+marker absence before archiving. Loss of the marker **before** the receipt requires intervention. A
+receipt does not certify physical media erasure, CSI backend destruction or MetalLB allocator state.
 
 ## Networking on Proxmox
 

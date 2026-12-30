@@ -38,6 +38,7 @@ type databaseArchive struct {
 	Registration *DatabaseRegistration `json:"databaseRegistration,omitempty"`
 	Binding      *DatabaseCleanup      `json:"databaseCleanup,omitempty"`
 	Check        *DatabaseServiceCheck `json:"databaseServiceCheck,omitempty"`
+	Release      *DatabaseRelease      `json:"databaseRelease,omitempty"`
 }
 
 var errDatabaseCheck = errors.New("cloud: database cleanup does not match its archive")
@@ -47,6 +48,7 @@ type databaseRow struct {
 	Registration *DatabaseRegistration `json:"databaseRegistration,omitempty"`
 	Binding      *DatabaseCleanup      `json:"databaseCleanup,omitempty"`
 	Check        *DatabaseServiceCheck `json:"databaseServiceCheck,omitempty"`
+	Release      *DatabaseRelease      `json:"databaseRelease,omitempty"`
 }
 
 func (c DatabaseCleanup) matches(row *CloudResource) bool {

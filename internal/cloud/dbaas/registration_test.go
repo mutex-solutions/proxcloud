@@ -19,6 +19,13 @@ type registrationFixture struct {
 	order                   []string
 }
 
+func (f *registrationFixture) GetCR(context.Context, string, string, string, string, string) (map[string]any, error) {
+	return nil, nil
+}
+func (f *registrationFixture) DatabaseObjectsLeft(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+
 func (f *registrationFixture) ReserveDatabase(_ context.Context, a cloud.DatabaseRegistration, row cloud.CloudResource) error {
 	f.order = append(f.order, "reserve")
 	if f.mode == "reserve failed" || a.RowID != row.ID || a.OperationID == "" || digStr(row.Data, "database", "status") != "CREATE_UNCONFIRMED" {

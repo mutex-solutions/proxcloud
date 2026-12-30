@@ -73,6 +73,7 @@ type PendingDatabaseDelete struct {
 	Subject         DatabaseCleanup
 	AcceptedAt      *time.Time
 	CreateOperation string
+	Release         *DatabaseRelease
 }
 
 func (r *Repo) PendingDatabaseDeletes(ctx context.Context, serviceID, projectID string, target DatabaseTarget) ([]PendingDatabaseDelete, error) {
@@ -89,7 +90,7 @@ func (r *Repo) PendingDatabaseDeletes(ctx context.Context, serviceID, projectID 
 		if row.Binding == nil || !row.deleting(*row.Binding) || row.Registration.Target != target {
 			return nil, errDatabaseCheck
 		}
-		out = append(out, PendingDatabaseDelete{Subject: *row.Binding, AcceptedAt: row.DatabaseMeter.AcceptedAt, CreateOperation: row.Registration.OperationID})
+		out = append(out, PendingDatabaseDelete{Subject: *row.Binding, AcceptedAt: row.DatabaseMeter.AcceptedAt, CreateOperation: row.Registration.OperationID, Release: row.Release})
 	}
 	return out, nil
 }

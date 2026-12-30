@@ -133,7 +133,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	// kamaji + dbaas rows first, split out of the bucket sweep entirely: tryTenantClient below can
 	// never build a client for them, and their delete is an
 	// ArgoCD Application delete on the management/DB cluster whose cascade runs asynchronously.
-	// Rows archive on a successful delete request; secrets / namespaces are reaped by FinalizeOrphans below once the cascade has actually finished.
+	// Registered database rows stay live until FinalizeOrphans verifies their release.
 	var kamajiServices, dbaasServices []string
 	{
 		var sweep []cloud.CloudResource
@@ -141,6 +141,17 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 		for i := range resources {
 			res := &resources[i]
 			es, gerr := h.esSvc.Get(ctx, res.ServiceID)
+			registered := false
+			if res.Type == cloud.TypeDatabaseCluster {
+				registration, err := h.cloud.DatabaseRegistration(ctx, res)
+				if err != nil {
+					return err
+				}
+				registered = registration != nil
+				if registered && (gerr != nil || es == nil || !es.IsDbaas() || h.dbaasFor == nil || registration.ApplicationUID == "" || registration.MarkerUID == "") {
+					return cloud.ErrDatabaseRegistration
+				}
+			}
 			if gerr != nil || es == nil || (!es.IsKamaji() && !es.IsDbaas()) {
 				sweep = append(sweep, *res)
 				continue
@@ -152,6 +163,9 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 				}
 				ds, derr := h.dbaasFor(es)
 				if derr != nil {
+					if registered {
+						return derr
+					}
 					slog.Error("teardown: build dbaas service", "project", p.ID, "serviceId", res.ServiceID, "err", derr)
 					sweep = append(sweep, *res)
 					continue
@@ -160,9 +174,15 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 					dbaasServices = append(dbaasServices, res.ServiceID)
 				}
 				if derr := ds.DeleteDatabaseRow(ctx, p.ID, res); derr != nil {
+					if registered {
+						return derr
+					}
 					slog.Error("teardown: delete dbaas database", "project", p.ID, "database", res.ExternalID, "err", derr)
 					sweep = append(sweep, *res)
 					continue
+				}
+				if registered {
+					continue // the row-driven sweep archives it
 				}
 				if aerr := h.cloud.DeleteAndArchive(ctx, res, now); aerr != nil {
 					slog.Error("teardown: archive dbaas database row", "project", p.ID, "database", res.ExternalID, "err", aerr)
@@ -274,13 +294,22 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	for _, svcID := range dbaasServices {
 		es, err := h.esSvc.Get(ctx, svcID)
 		if err != nil || es == nil || h.dbaasFor == nil {
+			dbaasPending++
 			continue
 		}
 		ds, err := h.dbaasFor(es)
 		if err != nil {
+			dbaasPending++
 			continue
 		}
 		pending, ferr := ds.FinalizeOrphans(ctx, p.ID)
+		if pending == 0 && ferr == nil {
+			live, err := h.cloud.FindByServiceProjectAndType(ctx, svcID, p.ID, cloud.TypeDatabaseCluster)
+			if err != nil {
+				return err
+			}
+			pending += len(live)
+		}
 		dbaasPending += pending
 		if ferr != nil {
 			slog.Warn("teardown: dbaas orphan finalize", "project", p.ID, "serviceId", svcID, "pending", pending, "err", ferr)

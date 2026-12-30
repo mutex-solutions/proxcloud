@@ -63,6 +63,15 @@ func (s *Service) CreateRegisteredDatabase(ctx context.Context, spec DatabaseSpe
 	if err := s.checkTarget(ctx); err != nil {
 		return nil, err
 	}
+	// Do not opt a site into a lifecycle its maintenance credential cannot
+	// verify. This reads only inventory and never authorizes a mutation.
+	inventory, ok := s.api.(releaseInventory)
+	if !ok {
+		return nil, cloud.ErrDatabaseRegistration
+	}
+	if left, err := inventory.DatabaseObjectsLeft(ctx, NamespaceFor(spec.ProjectID), spec.ID); err != nil || left {
+		return nil, cloud.ErrDatabaseRegistration
+	}
 	if app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, spec.ID); err != nil || app != nil {
 		return nil, cloud.ErrDatabaseRegistration
 	}

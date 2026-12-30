@@ -99,9 +99,10 @@ func (s *Service) DeleteDatabaseRow(ctx context.Context, projectID string, row *
 		return cloud.ErrDatabaseRegistration
 	}
 	if a != nil {
+		// The durable sweep owns an existing operation.
 		if row.DatabaseMeter != nil {
 			return nil
-		} // the durable sweep owns this operation
+		}
 		return s.startRegisteredDelete(ctx, *a)
 	}
 	return s.deleteDatabase(ctx, projectID, row.ExternalID, row.ID)

@@ -2280,6 +2280,8 @@ adopt an Application merely because it has the expected name.
 For a registered database, `DELETE` retains the row at `data.database.status = DELETING` and returns `202`
 on success. A failed or lost response can also leave a committed intent; read the same row before retrying.
 `data.deleteAcceptedAt`, when present, is the original zero-grace Kubernetes acceptance time, not the end of cleanup.
+`data.releaseVerifiedAt` records the Kubernetes cleanup check. The row remains `DELETING` until a subsequent
+sweep confirms marker absence and archives it. Both timestamps are UTC RFC3339 and read-only.
 For an unregistered database the row can still disappear before cleanup ends.
 When the Application is present the portal checks its project, service and marker, then conditions the delete on
 the observed Application UID. A missing or changed marker prevents that delete. The cleanup sweep records a

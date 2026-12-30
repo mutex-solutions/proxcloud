@@ -57,12 +57,23 @@ func (s *Service) resumeRegisteredDeletes(ctx context.Context, projectID string)
 		return 0, err
 	}
 	var errs []error
+	pending := len(rows)
 	for _, row := range rows {
+		if row.AcceptedAt != nil {
+			done, err := s.finishRegisteredDelete(ctx, row)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("database %s: %w", row.Subject.ExternalID, err))
+			}
+			if done {
+				pending--
+			}
+			continue
+		}
 		if err := s.driveAcceptance(ctx, row); err != nil {
 			errs = append(errs, fmt.Errorf("database %s: %w", row.Subject.ExternalID, err))
 		}
 	}
-	return len(rows), errors.Join(errs...)
+	return pending, errors.Join(errs...)
 }
 
 // Once the operation finalizer is on the Application a zero-grace delete

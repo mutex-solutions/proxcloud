@@ -207,6 +207,11 @@ func (r *Repo) upsert(ctx context.Context, res *CloudResource, merge func(cached
 				return err
 			}
 		} else {
+			if retired, err := r.retiredDatabase(tc, res); err != nil {
+				return err
+			} else if retired {
+				return ErrDatabaseRegistration
+			}
 			if res.CreatedAt != nil {
 				doc["createdAt"] = res.CreatedAt
 			}
@@ -676,9 +681,7 @@ func (r *Repo) DeleteAndArchive(ctx context.Context, res *CloudResource, now tim
 		}
 		if res.Type == TypeDatabaseCluster {
 			// Read the server-only cleanup binding under the lock, before DELETE.
-			if err := r.archive(tc, res, now); errors.Is(err, ErrDatabaseDeleting) {
-				return nil // only the registered release transaction can retire this row
-			} else if err != nil {
+			if err := r.archive(tc, res, now); err != nil {
 				return err
 			}
 			_, err := r.resources.DeleteByID(tc, res.ID)

@@ -94,6 +94,9 @@ func (r *Repo) InsertIfAbsent(ctx context.Context, res *CloudResource) (bool, er
 		if err != nil || found {
 			return err
 		}
+		if retired, err := r.retiredDatabase(tc, res); err != nil || retired {
+			return err
+		}
 		// A server that gets a new row has its protection billed on the old one's line up to now.
 		if err := r.settleAddons(tc, &CloudResource{Type: res.Type}, res.Data); err != nil {
 			return err
