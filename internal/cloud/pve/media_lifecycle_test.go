@@ -82,6 +82,9 @@ func TestMediaInstallLifecycle(t *testing.T) {
 		return s.ChangeMedia(ctx, "p1", "500", MediaChange{Action: action, ServerID: testServerID, Slot: "sata4", MediaID: testDiscID, Installed: true})
 	}
 	before := cfg.Str("tags")
+	if err := s.ChangeMedia(ctx, "p1", "500", MediaChange{Action: "ATTACH_MEDIA", ServerID: testServerID, Slot: "sata4", MediaID: testDiscID, ExpectedUUID: "replaced"}); err == nil || len(f.row.UsedBy) != 0 {
+		t.Fatal("accepted stale VM identity")
+	}
 	cfg["tags"] = addTag(before, tagProtected)
 	if err := change("ATTACH_MEDIA"); err == nil || len(f.row.UsedBy) != 0 {
 		t.Fatal("attached to protected VM")
@@ -93,7 +96,7 @@ func TestMediaInstallLifecycle(t *testing.T) {
 	if err := change("BOOT_FROM_MEDIA"); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.row.UsedBy) != 1 || cfg.Str("boot") != "order=sata4;sata0" || bootSlot(cfg) != "sata0" {
+	if len(f.row.UsedBy) != 1 || len(f.row.PendingAttach) != 0 || cfg.Str("boot") != "order=sata4;sata0" || bootSlot(cfg) != "sata0" {
 		t.Fatalf("%v: %v", cfg, f.row.UsedBy)
 	}
 	if _, _, err := s.ProtectableDisks(ctx, &ClusterResource{}, cfg); err == nil {
@@ -163,7 +166,7 @@ func TestMediaInstallClaimsSurviveUnknownAttach(t *testing.T) {
 	s, f := mediaLifecycleFake(t, &buildCluster{}, cfg, &running, true)
 	f.row.UsedBy = nil
 	err := s.ChangeMedia(t.Context(), "p1", "500", MediaChange{Action: "ATTACH_MEDIA", ServerID: testServerID, Slot: "sata4", MediaID: testDiscID})
-	if err == nil || len(f.row.UsedBy) != 1 || cfg.Str("sata4") != "" {
+	if err == nil || len(f.row.UsedBy) != 1 || f.row.PendingAttach[testServerID] == "" || cfg.Str("sata4") != "" {
 		t.Fatalf("lost claim or changed config: %v %+v", err, cfg)
 	}
 	cfg["sata4"] = testDisc + ",media=disk"

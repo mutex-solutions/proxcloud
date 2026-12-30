@@ -34,24 +34,27 @@ type Attempt struct {
 // Row's internal fields (including UPID and the staging path) are never sent to
 // a project. No source URL is stored; it could be a signed URL.
 type Row struct {
-	ID           string    `json:"id"`
-	ServiceID    string    `json:"serviceId"`
-	ProjectID    string    `json:"projectId"`
-	Name         string    `json:"name"`
-	State        string    `json:"state"`
-	Size         int64     `json:"sizeBytes"`
-	Offset       int64     `json:"offset"`
-	SHA256       string    `json:"sha256,omitempty"`
-	Source       string    `json:"source"`
-	UsedBy       []string  `json:"usedBy,omitempty"`
-	AcceptedBy   string    `json:"acceptedBy"`
-	AcceptedAt   time.Time `json:"acceptedAt"`
-	ReadyAt      time.Time `json:"readyAt,omitempty"`
-	Volume       string    `json:"volume,omitempty"`
-	Node         string    `json:"node,omitempty"`
-	ClusterKey   string    `json:"clusterKey"`
-	StagingBytes int64     `json:"stagingBytes"`
-	Attempts     []Attempt `json:"attempts,omitempty"`
+	ID        string   `json:"id"`
+	ServiceID string   `json:"serviceId"`
+	ProjectID string   `json:"projectId"`
+	Name      string   `json:"name"`
+	State     string   `json:"state"`
+	Size      int64    `json:"sizeBytes"`
+	Offset    int64    `json:"offset"`
+	SHA256    string   `json:"sha256,omitempty"`
+	Source    string   `json:"source"`
+	UsedBy    []string `json:"usedBy,omitempty"`
+	// An accepted attach can land after a lost HTTP response. Neither an
+	// empty config nor an elapsed lease proves that writer is done.
+	PendingAttach map[string]string `json:"pendingAttach,omitempty"`
+	AcceptedBy    string            `json:"acceptedBy"`
+	AcceptedAt    time.Time         `json:"acceptedAt"`
+	ReadyAt       time.Time         `json:"readyAt,omitempty"`
+	Volume        string            `json:"volume,omitempty"`
+	Node          string            `json:"node,omitempty"`
+	ClusterKey    string            `json:"clusterKey"`
+	StagingBytes  int64             `json:"stagingBytes"`
+	Attempts      []Attempt         `json:"attempts,omitempty"`
 }
 
 func (r Row) QuotaBytes() int64 {
@@ -144,6 +147,9 @@ func (r *Repo) Claim(ctx context.Context, serviceID, owner, id, server string, a
 				row.UsedBy = append(row.UsedBy, server)
 			}
 		} else {
+			if row.PendingAttach[server] != "" {
+				return ErrState
+			}
 			row.UsedBy = slices.DeleteFunc(row.UsedBy, func(s string) bool { return s == server })
 		}
 		return nil
@@ -151,10 +157,45 @@ func (r *Repo) Claim(ctx context.Context, serviceID, owner, id, server string, a
 	return err
 }
 
-// ReleaseExcept follows a verified current + pending config, or confirmed
-// server destruction. The caller serializes writes to this immutable server ID.
+// AttachIntent brackets only the actual attach POST. Claim precedes intent;
+// the operation nonce prevents a late acknowledgement clearing a newer one.
+func (r *Repo) AttachIntent(ctx context.Context, service, owner, id, server, nonce string, begin bool) error {
+	_, err := r.Edit(ctx, service, owner, id, func(row *Row) error {
+		if nonce == "" || row.State != Ready || !slices.Contains(row.UsedBy, server) {
+			return ErrState
+		}
+		if begin {
+			if row.PendingAttach[server] != "" {
+				return ErrState
+			}
+			if row.PendingAttach == nil {
+				row.PendingAttach = map[string]string{}
+			}
+			row.PendingAttach[server] = nonce
+		} else {
+			if row.PendingAttach[server] != nonce {
+				return ErrState
+			}
+			delete(row.PendingAttach, server)
+		}
+		return nil
+	})
+	return err
+}
+
+// ReleaseExcept follows a verified current + pending config. The caller
+// serializes writes to this immutable server ID.
 // Catalog claims belong to many projects; never clear the entire list.
 func (r *Repo) ReleaseExcept(ctx context.Context, service, project, server string, keep []string) error {
+	return r.releaseClaims(ctx, service, project, server, keep, false)
+}
+
+// A confirmed destroy invalidates the old digest, even for a delayed POST.
+func (r *Repo) ServerGone(ctx context.Context, service, project, server string) error {
+	return r.releaseClaims(ctx, service, project, server, nil, true)
+}
+
+func (r *Repo) releaseClaims(ctx context.Context, service, project, server string, keep []string, gone bool) error {
 	if service == "" || project == "" || server == "" {
 		return ErrState
 	}
@@ -166,7 +207,15 @@ func (r *Repo) ReleaseExcept(ctx context.Context, service, project, server strin
 		if row.ProjectID != "" && row.ProjectID != project || slices.Contains(keep, row.ID) {
 			continue
 		}
-		if err := r.Claim(ctx, service, row.ProjectID, row.ID, server, false); err != nil && !errors.Is(err, ErrNotFound) {
+		_, err := r.Edit(ctx, service, row.ProjectID, row.ID, func(current *Row) error {
+			if !gone && current.PendingAttach[server] != "" {
+				return ErrState
+			}
+			delete(current.PendingAttach, server)
+			current.UsedBy = slices.DeleteFunc(current.UsedBy, func(id string) bool { return id == server })
+			return nil
+		})
+		if err != nil && !errors.Is(err, ErrNotFound) {
 			return err
 		}
 	}

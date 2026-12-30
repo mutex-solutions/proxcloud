@@ -42,3 +42,24 @@ func TestMediaInstallPlacement(t *testing.T) {
 		t.Fatal("non-boot profile")
 	}
 }
+
+func TestMediaInstallActionContract(t *testing.T) {
+	for _, tc := range []struct {
+		action string
+		data   map[string]any
+		valid  bool
+	}{
+		{"ATTACH_MEDIA", map[string]any{"mediaId": "id", "slot": "sata4"}, true},
+		{"ATTACH_MEDIA", map[string]any{"mediaId": "id", "slot": "ide2"}, false},
+		{"ATTACH_MEDIA", map[string]any{"volume": "store:iso/other.iso", "slot": "sata4"}, false},
+		{"BOOT_FROM_MEDIA", nil, true},
+		{"EJECT_MEDIA", map[string]any{}, true},
+		{"EJECT_MEDIA", map[string]any{"slot": "ide2"}, false},
+		{"SET_GUEST_AGENT", map[string]any{"installed": "false"}, false},
+		{"SET_GUEST_AGENT", map[string]any{"installed": false}, true},
+	} {
+		if change, err := parseMediaChange(tc.action, "server", tc.data); (err == nil) != tc.valid || change.ServerID != "server" {
+			t.Fatalf("%+v: %+v %v", tc, change, err)
+		}
+	}
+}

@@ -20,6 +20,23 @@ const mediaVM = "/api2/json/nodes/pve1/qemu/500"
 
 type discFake struct{ row media.Row }
 
+func (f *discFake) AttachIntent(ctx context.Context, service, owner, id, server, nonce string, begin bool) error {
+	if _, err := f.Get(ctx, service, owner, id); err != nil {
+		return err
+	}
+	if !slices.Contains(f.row.UsedBy, server) {
+		return media.ErrState
+	}
+	if begin {
+		f.row.PendingAttach = map[string]string{server: nonce}
+	} else if f.row.PendingAttach[server] == nonce {
+		delete(f.row.PendingAttach, server)
+	} else {
+		return media.ErrState
+	}
+	return nil
+}
+
 func (f *discFake) ReleaseExcept(ctx context.Context, service, project, server string, keep []string) error {
 	if slices.Contains(keep, f.row.ID) {
 		return nil

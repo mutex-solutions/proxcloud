@@ -52,7 +52,7 @@ func (c *Client) mediaNodes(ctx context.Context, store string, qualified map[Med
 				r.Problem = "could not read exact Proxmox build"
 			case !qualified[r.Build]:
 				r.Problem = fmt.Sprintf("Proxmox build %s (%s) has no S6 qualification", r.Build.Version, r.Build.RepoID)
-			case storeErr != nil:
+			case storeErr != nil || stores == nil:
 				r.Problem = "could not read storage on the node"
 			case !slices.ContainsFunc(stores, func(s NodeStorage) bool {
 				return s.Storage == store && s.Active == 1 && s.Enabled == 1 && slices.Contains(strings.Split(s.Content, ","), "iso")

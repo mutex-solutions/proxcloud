@@ -372,6 +372,9 @@ func (s *Service) CreateServer(ctx context.Context, req CreateServerReq) (*cloud
 		// A VM with no row that keeps running would hold addresses the caller is about to give back.
 		return nil, undo(err)
 	}
+	if req.Install != nil {
+		cr.Data[vmUUIDKey] = uuid
+	}
 	if startErr != nil {
 		slog.Warn("pve create: the server was created but did not start", "project", req.ProjectID, "vmid", vmid, "node", node, "err", startErr)
 		cr.Data[DataCreateWarning] = createNotStarted
@@ -441,6 +444,9 @@ func (s *Service) ResumedServer(ctx context.Context, req CreateServerReq, vmid i
 			}
 		}
 		cr, err := s.readBackServer(ctx, r.Node, vmid, req)
+		if err == nil && req.Install != nil {
+			cr.Data[vmUUIDKey] = uuid
+		}
 		if err == nil && startErr != nil {
 			slog.Warn("pve create: the resumed server did not start", "project", req.ProjectID, "vmid", vmid, "err", startErr)
 			cr.Data[DataCreateWarning] = createNotStarted

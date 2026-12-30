@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 )
 
@@ -96,12 +98,15 @@ func (s *Service) mediaProtected(ctx context.Context, vm *ClusterResource, cfg V
 		return false, conflictf("Could not verify server protection")
 	}
 	for _, r := range ha {
+		if r.SID == "" {
+			return false, conflictf("Could not verify server protection")
+		}
 		if r.SID == "vm:"+strconv.Itoa(vm.VMID) {
 			return true, nil
 		}
 	}
 	jobs, err := s.C.ListReplicationJobs(ctx)
-	if err != nil || jobs == nil {
+	if err != nil || knownReplicationJobs(jobs) != nil {
 		return false, conflictf("Could not verify server replication")
 	}
 	return slices.ContainsFunc(jobs, func(j ReplicationJob) bool { return j.Guest == vm.VMID }), nil
@@ -126,6 +131,7 @@ func (s *Service) mediaConfig(ctx context.Context, vm *ClusterResource) (VMConfi
 
 type MediaChange struct {
 	Action, ServerID, MediaID, Slot string
+	ExpectedUUID                    string
 	Installed                       bool
 }
 
@@ -148,7 +154,10 @@ func (s *Service) ChangeMedia(ctx context.Context, project, external string, cha
 	if err != nil {
 		return err
 	}
-	if holder := mediaHolder(cfg.Str("tags")); holder != "" && holder != change.ServerID {
+	holder := mediaHolder(cfg.Str("tags"))
+	if holder != "" && holder != change.ServerID ||
+		change.ExpectedUUID != "" && vmConfigUUID(cfg) != change.ExpectedUUID ||
+		holder == "" && change.ExpectedUUID == "" {
 		return conflictf("The server identity changed; reload the page")
 	}
 	return s.reconcileMedia(ctx, project, vm, cfg, change)
@@ -171,6 +180,9 @@ func (s *Service) beforeMediaStart(ctx context.Context, project string, vm *Clus
 	tags := current.Str("tags")
 	if len(refs) == 0 && !HasTag(tags, mediaAttachedTag) && !HasTag(vm.Tags, mediaAttachedTag) && (!recovery || mediaHolder(vm.Tags) == "") {
 		return nil
+	}
+	if !recovery && len(refs) == 0 && HasTag(tags, mediaAttachedTag) {
+		return conflictf("The installation slots are inconsistent; verify the media before boot")
 	}
 	cfg, err := s.mediaConfig(ctx, vm)
 	if err != nil {
@@ -261,6 +273,7 @@ func (s *Service) reconcileMedia(ctx context.Context, project string, vm *Cluste
 		}
 	}
 	var keep, drop []string
+	var attachOwner string
 	for _, slot := range []string{"sata4", "sata5"} {
 		id := refs[slot]
 		if id == "" {
@@ -288,6 +301,7 @@ func (s *Service) reconcileMedia(ctx context.Context, project string, vm *Cluste
 				}
 				keep = append(keep, id)
 				if adding {
+					attachOwner = r.ProjectID
 					params[slot] = r.Volume + ",media=cdrom"
 				}
 				continue
@@ -312,12 +326,19 @@ func (s *Service) reconcileMedia(ctx context.Context, project string, vm *Cluste
 	if tags != cfg.Str("tags") {
 		params["tags"] = tags
 	}
+	var nonce string
 	if len(params) > 0 || len(drop) > 0 {
 		st, err := s.C.GetVMStatus(ctx, vm.Node, vm.VMID)
 		if err != nil || st.Status != "stopped" || st.Lock != "" {
 			return conflictf("Stop the server before repairing installation media")
 		}
 		params["digest"] = cfg.Str("digest")
+		if change.Action == "ATTACH_MEDIA" {
+			nonce = uuid.NewString()
+			if err := s.Media.AttachIntent(ctx, s.ServiceID, attachOwner, change.MediaID, change.ServerID, nonce, true); err != nil {
+				return conflictf("An ISO attachment could not be recorded or is still unresolved")
+			}
+		}
 		up, err := s.C.SetVMConfig(ctx, vm.Node, vm.VMID, params, drop...)
 		if err != nil || up == "" || s.C.WaitTask(ctx, up) != nil {
 			return conflictf("The ISO change is unconfirmed; the media remains reserved")
@@ -348,8 +369,16 @@ func (s *Service) reconcileMedia(ctx context.Context, project string, vm *Cluste
 	if agent, ok := params["agent"]; ok && (after.Str("agent") != agent || HasTag(after.Str("tags"), mediaAgentTag) != change.Installed) {
 		return media.ErrState
 	}
+	if nonce != "" {
+		if mediaHolder(after.Str("tags")) != change.ServerID {
+			return media.ErrState
+		}
+		return s.Media.AttachIntent(ctx, s.ServiceID, attachOwner, change.MediaID, change.ServerID, nonce, false)
+	}
 	if change.Action == "recover" || eject || len(drop) != 0 {
-		return s.Media.ReleaseExcept(ctx, s.ServiceID, project, change.ServerID, keep)
+		if err := s.Media.ReleaseExcept(ctx, s.ServiceID, project, change.ServerID, keep); err != nil {
+			return conflictf("The ISO claim is still unresolved; ask the operator to verify the media")
+		}
 	}
 	return nil
 }

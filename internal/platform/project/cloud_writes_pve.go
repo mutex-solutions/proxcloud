@@ -1197,7 +1197,7 @@ func (h *Handler) pveDeleteServerResource(ctx context.Context, es *externalservi
 		}
 		h.pveReleaseSeed(ctx, ps, es.ID, cr.ExternalID, began)
 		if h.mediaRepo != nil && cr.ID != "" {
-			if err := h.mediaRepo.ReleaseExcept(ctx, es.ID, proj.ID, cr.ID, nil); err != nil {
+			if err := h.mediaRepo.ServerGone(ctx, es.ID, proj.ID, cr.ID); err != nil {
 				return err
 			}
 		}
@@ -1707,6 +1707,7 @@ func (h *Handler) pveAction(w http.ResponseWriter, r *http.Request, u *user.User
 			return true
 		}
 		change, herr := parseMediaChange(action, cr.ID, data)
+		change.ExpectedUUID = strAny(cr.Data["pveUUID"])
 		if herr != nil {
 			h.fail(w, herr)
 			return true

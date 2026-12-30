@@ -177,7 +177,7 @@ func (h *Handler) releaseProjectDiscs(ctx context.Context, service, project stri
 		return err
 	}
 	for _, server := range servers {
-		if err := h.mediaRepo.ReleaseExcept(ctx, service, project, server.ID, nil); err != nil {
+		if err := h.mediaRepo.ServerGone(ctx, service, project, server.ID); err != nil {
 			return err
 		}
 	}

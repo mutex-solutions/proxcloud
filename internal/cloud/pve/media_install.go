@@ -43,6 +43,7 @@ var mediaID = regexp.MustCompile(`^[0-9a-f]{24}$`)
 type MediaLibrary interface {
 	Get(context.Context, string, string, string) (media.Row, error)
 	Claim(context.Context, string, string, string, string, bool) error
+	AttachIntent(context.Context, string, string, string, string, string, bool) error
 	ReleaseExcept(context.Context, string, string, string, []string) error
 }
 

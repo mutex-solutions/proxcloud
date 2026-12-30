@@ -709,6 +709,12 @@ func (s *Service) reconcileProtection(ctx context.Context, r ClusterResource) (p
 		}
 	}
 	if synced && !managed {
+		if s.Media != nil {
+			cfg, err := s.C.GetVMConfig(ctx, r.Node, r.VMID)
+			if err != nil || len(cfg) == 0 || refuseAttachedMedia(cfg) != nil {
+				return nil, false, conflictf("Could not verify a media-free VM before protection")
+			}
+		}
 		if err := s.C.AddHAResource(ctx, r.VMID); err != nil {
 			return nil, false, err
 		}
