@@ -1512,6 +1512,14 @@
      }}
     }
    },
+   "ManagedDeleteMeter": {
+    "type": "object", "readOnly": true, "required": ["priorStatus"],
+    "description": "Billing status of a registered database or Kubernetes control plane during deletion. Not proof of infrastructure cleanup.",
+    "properties": {
+     "priorStatus": {"type": "string", "description": "Status before deletion was requested."},
+     "acceptedAt": {"type": "string", "format": "date-time", "description": "Billing cutoff. Absent until the original deletion is confirmed accepted."}
+    }
+   },
    "ProjectUsageResource": {
     "type": "object", "description": "Cached resource. The payload in data depends on type. Creation-only ephemeral data is not stored.",
     "properties": {
@@ -1527,7 +1535,8 @@
      "pausedBySuspension": {"type": "boolean"}, "dataSince": {"type": "string", "format": "date-time"},
      "externalIdSince": {"type": "string", "format": "date-time"}, "powerTask": {"type": "string"},
      "movingSince": {"type": "string", "format": "date-time"},
-     "databaseDeleteMeter": {"type": "object", "required": ["priorStatus"], "properties": {"priorStatus": {"type": "string"}, "acceptedAt": {"type": "string", "format": "date-time"}}}
+     "databaseDeleteMeter": {"$ref": "#/components/schemas/ManagedDeleteMeter"},
+     "clusterDeleteMeter": {"$ref": "#/components/schemas/ManagedDeleteMeter"}
     }
    },
    "ProjectUsageResourcePaging": {
@@ -1948,7 +1957,8 @@
       "powerTask": {"type":"string", "description":"Task digest, not the provider task identifier."},
       "movingSince": {"type":"string", "format":"date-time"},
       "databaseDisk": {"type":"object", "additionalProperties":true},
-      "databaseDeleteMeter": {"type":"object", "required":["priorStatus"], "properties":{"priorStatus":{"type":"string"}, "acceptedAt":{"type":"string", "format":"date-time"}}}
+      "databaseDeleteMeter": {"$ref": "#/components/schemas/ManagedDeleteMeter"},
+      "clusterDeleteMeter": {"$ref": "#/components/schemas/ManagedDeleteMeter"}
      }
     },
     "CloudResourceResponse": {

@@ -130,7 +130,7 @@ type CloudResource struct {
 	ObservedDatabaseTarget DatabaseTarget `json:"-"`
 	ObservedClusterUID     string         `json:"-"`
 	ObservedClusterTarget  DatabaseTarget `json:"-"`
-	// Only registered database delete transactions write these billing fields.
+	// Only registered database and Kubernetes delete transactions write these billing fields.
 	DatabaseMeter *DatabaseDeleteMeter `json:"databaseDeleteMeter,omitempty"`
 	ClusterMeter  *DatabaseDeleteMeter `json:"clusterDeleteMeter,omitempty"`
 }

@@ -31,7 +31,7 @@ func TestKubernetesClusterBilling(t *testing.T) {
 		t.Errorf("values = %v", br.Values)
 	}
 
-	// Still provisioning (no endpoint yet) → not billed.
+	// Deletion intent alone is not a billing cutoff.
 	cr.ClusterMeter = &cloud.DatabaseDeleteMeter{PriorStatus: "READY"}
 	cr.Data["cluster"].(map[string]any)["status"] = "DELETING"
 	brs, _ = p.GetBillingInformation(t.Context(), billingapi.BillingContext{}, cr)
@@ -44,6 +44,13 @@ func TestKubernetesClusterBilling(t *testing.T) {
 	if brs[0].NotEligibleForBilling || !brs[0].DeletedAt.Equal(at) || brs[0].Values["status"] != "READY" || brs[0].Values["cp_replicas"] != float64(3) {
 		t.Fatal("lost final control-plane interval")
 	}
+	for _, start := range []time.Time{at.Add(-time.Nanosecond), at, at.Add(time.Hour)} {
+		brs, err := p.GetBillingInformation(t.Context(), billingapi.BillingContext{CycleStart: start}, cr)
+		if err != nil || len(brs) != 1 || brs[0].NotEligibleForBilling != !start.Before(at) || brs[0].DeletedAt == nil || !brs[0].DeletedAt.Equal(at) {
+			t.Fatalf("unexpected control-plane cutoff for cycle starting %v: %+v, %v", start, brs, err)
+		}
+	}
+	// Still provisioning (no endpoint yet) → not billed.
 	cr.ClusterMeter = nil
 	cr.Data = map[string]any{"cluster": map[string]any{"name": "new", "status": "PENDING"}}
 	brs, _ = p.GetBillingInformation(context.Background(), billingapi.BillingContext{}, cr)

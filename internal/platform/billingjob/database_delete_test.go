@@ -1,8 +1,10 @@
 package billingjob
 
 import (
-	"github.com/mutex-solutions/proxcloud/pkg/billingapi"
 	"testing"
+	"time"
+
+	"github.com/mutex-solutions/proxcloud/pkg/billingapi"
 )
 
 func TestDatabaseArchiveDuringMeter(t *testing.T) {
@@ -12,6 +14,19 @@ func TestDatabaseArchiveDuringMeter(t *testing.T) {
 	got := mergeEndedResources(live, archived)
 	if len(got) != 3 || got[0].ResourceType != "server" || got[1].ResourceType != "server" || got[2] != archived[0] {
 		t.Fatalf("merged: %+v", got)
+	}
+}
+
+func TestClusterArchiveDuringMeter(t *testing.T) {
+	type br = billingapi.BillingResource
+	cutoff := time.Date(2026, 12, 31, 23, 59, 59, 0, time.UTC)
+	ended := &br{ResourceID: "cluster", ResourceType: "kubernetes_cluster", DeletedAt: &cutoff}
+	worker := &br{ResourceID: "cluster", ResourceType: "server"}
+	other := &br{ResourceID: "other", ResourceType: "kubernetes_cluster"}
+	live := []*br{{ResourceID: "cluster", ResourceType: "kubernetes_cluster"}, worker, other}
+	got := mergeEndedResources(live, []*br{ended})
+	if len(got) != 3 || got[0] != worker || got[1] != other || got[2] != ended || !got[2].DeletedAt.Equal(cutoff) {
+		t.Fatal("archive must replace only the earlier control-plane projection")
 	}
 }
 

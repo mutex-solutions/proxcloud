@@ -197,12 +197,21 @@ func TestOpenAPICloudCoreUploadRequests(t *testing.T) {
 func TestOpenAPICloudCoreDTOWireKeys(t *testing.T) {
 	doc := cloudCoreDocument(t)
 	now := time.Now()
+	checkOpenAPISchemaShape(t, doc, "ManagedDeleteMeter", cloud.DatabaseDeleteMeter{}, cloud.DatabaseDeleteMeter{PriorStatus: "READY", AcceptedAt: &now})
 	checkOpenAPISchemaShape(t, doc, "CloudResource", cloud.CloudResource{}, cloud.CloudResource{
 		ID: "row", UID: "uid", VolumeBillingID: "volume", VerifiedVolume: true, ProjectID: "project", UserID: "user", ExternalID: "external", ServiceID: "service", Type: cloud.TypeServer,
 		PricePlan: "price", Region: "region", AvailabilityZone: "zone", Data: map[string]any{"server": map[string]any{}}, EphemeralData: map[string]any{"example": true},
 		CreatedAt: &now, UpdatedAt: &now, Info: &cloud.Info{}, PendingMigration: "migration", HandedOverAt: &now, PausedBySuspension: true, DataSince: &now, ExternalIDSince: &now,
-		PowerTask: "digest", MovingSince: &now, DatabaseDisk: map[string]any{"size": 1}, DatabaseMeter: &cloud.DatabaseDeleteMeter{},
+		PowerTask: "digest", MovingSince: &now, DatabaseDisk: map[string]any{"size": 1}, DatabaseMeter: &cloud.DatabaseDeleteMeter{}, ClusterMeter: &cloud.DatabaseDeleteMeter{},
 	})
+	for _, name := range []string{"CloudResource", "ProjectUsageResource"} {
+		for _, field := range []string{"databaseDeleteMeter", "clusterDeleteMeter"} {
+			s := cloudCoreObject(t, openAPISchemaAt(t, doc, name), "properties", field)
+			if s["$ref"] != "#/components/schemas/ManagedDeleteMeter" {
+				t.Errorf("%s.%s: missing removal meter contract", name, field)
+			}
+		}
+	}
 	checkOpenAPISchemaShape(t, doc, "CloudDNSRecordSet", dnsnames.Set{}, dnsnames.Set{
 		RRSet:   powerdns.RRSet{Name: "example.test.", Type: "A", TTL: 60, ChangeType: "REPLACE", Records: []powerdns.Record{{Content: "192.0.2.1"}}},
 		Managed: []dnsnames.Managed{{Owner: "another project", Values: []string{"192.0.2.1"}}},

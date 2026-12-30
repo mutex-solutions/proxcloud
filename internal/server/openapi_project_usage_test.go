@@ -25,6 +25,7 @@ func TestOpenAPIProjectUsageShapes(t *testing.T) {
 		Data: map[string]any{"volume": map[string]any{}}, CreatedAt: &now, UpdatedAt: &now, Info: &cloud.Info{CreatedAt: &now},
 		PendingMigration: "m", HandedOverAt: &now, PausedBySuspension: true, DataSince: &now, ExternalIDSince: &now,
 		PowerTask: "digest", MovingSince: &now, DatabaseMeter: &cloud.DatabaseDeleteMeter{PriorStatus: "READY"},
+		ClusterMeter: &cloud.DatabaseDeleteMeter{PriorStatus: "READY", AcceptedAt: &now},
 		DatabaseDisk: map[string]any{"usage": 1},
 	}
 	row.ShowDatabaseDisk(now) // list projection, not the stored disk reading or creation-only ephemeral data
