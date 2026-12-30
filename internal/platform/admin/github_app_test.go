@@ -160,4 +160,11 @@ func TestGitHubAppRegistration(t *testing.T) {
 	if changes != 3 {
 		t.Fatal("concurrent duplicate signalled a change")
 	}
+	h.githubAppCheck = func(context.Context, *githubapp.Client) error { return nil }
+	public["purpose"], public["appId"], public["clientId"], public["slug"] = "runners", 8, "runner-client", "runner-app"
+	do("PUT", path+"/"+id, 400)
+	do("POST", path, 200)
+	if len(store) != 3 || store["github-app-runners"]["generation"] == nil || store[id]["generation"] != first["generation"] {
+		t.Fatal("runner registration replaced builds")
+	}
 }

@@ -23,8 +23,28 @@ export default function RunnersPage() {
   const scope = useCloudScope(pid)
   return <>
     <PageHeader eyebrow="Platform" title="GitHub runners" description="Plan a pool of one-job VMs for a private GitHub organization runner group." />
+    <RunnerConnection key={pid} pid={pid} />
     {scope ? <RunnerPools key={`${pid}/${scope.serviceId}`} pid={pid} scope={scope} /> : <p>Select a compute location to plan a pool.</p>}
   </>
+}
+
+function RunnerConnection({ pid }: { pid: string }) {
+  const base = `/project/${encodeURIComponent(pid)}/github`
+  const status = useQuery({ queryKey: ["github-runners", pid], enabled: !!pid, retry: false,
+    queryFn: () => apiFetch<{ purpose: string; organization: string }>(`${base}?purpose=runners`) })
+  const [organization, setOrganization] = useState("")
+  const connect = useMutation({ mutationFn: (installed: boolean) => apiFetch<{url: string}>(`${base}/connect`, { body: {purpose: "runners", organization, installed} }),
+    onSuccess: ({url}) => { const target = new URL(url); if (target.origin === "https://github.com") window.location.assign(target.href) } })
+  if (status.data?.purpose !== "runners") return null
+  return <section className="mb-5 space-y-2" aria-label="GitHub runners connection">
+    <h2 className="font-medium">Connect an organization for runners</h2>
+    <p>{status.data.organization ? `Connected: ${status.data.organization}. A new connection replaces it.` : "No organization connected."}</p>
+    <p className="text-sm">Sign in as a GitHub organization administrator. Only use trusted workflows: jobs have guest root. Public repository groups are blocked; fork approval settings are not checked.</p>
+    <Label htmlFor="connect-runner-org">Organization login</Label><Input id="connect-runner-org" value={organization} maxLength={39} onChange={e => setOrganization(e.target.value)} />
+    <div className="flex gap-2"><Button variant="outline" disabled={!organization || connect.isPending} onClick={() => connect.mutate(false)}>Install runners App</Button>
+      <Button variant="outline" disabled={!organization || connect.isPending} onClick={() => connect.mutate(true)}>Connect installed runners App</Button></div>
+    {connect.isError && <p role="alert">Could not start the runner connection. Check the organization login and your project manage access.</p>}
+  </section>
 }
 
 function RunnerPools({ pid, scope }: { pid: string; scope: CloudScope }) {

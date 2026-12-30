@@ -6,7 +6,7 @@ import { takeGitHubReturn } from "@/lib/github-return"
 import { Button } from "@/components/ui/button"
 import type { Installation } from "./GitHubConnect"
 
-type List = { projectId: string; installations: Installation[] | null }
+type List = { projectId: string; installations?: Installation[] | null; purpose?: string; organization?: string }
 export default function GitHubCallback() {
   const auth = useAuth()
   const started = useRef(false), renewed = useRef(false)
@@ -29,10 +29,14 @@ export default function GitHubCallback() {
     const ret = takeGitHubReturn()
     if (ret?.approval && !ret.code) { setMessage("Approval requested. Connect again after the GitHub owner approves."); return }
     if (!ret?.code || !ret.state || ret.denied) { setMessage("No GitHub authorization to finish. Connect again."); return }
-    setMessage("Reading your authorized repositories…")
+    setMessage("Checking your GitHub authorization…")
     void apiFetch<List>("/github/callback", { body: { code: ret.code, state: ret.state } })
-      .then(result => { setState(ret.state); setList(result); setMessage("") })
-      .catch(() => setMessage("Could not verify the repository list. Your saved selection is unchanged. Connect again."))
+      .then(result => {
+        setList(result)
+        if (result.purpose === "runners") { setMessage(`Verified administrator access and connected ${result.organization} for runners. No pool was started.`); return }
+        setState(ret.state); setMessage("")
+      })
+      .catch(() => setMessage("Could not confirm the GitHub connection. Check the project's connection before trying again."))
   }, [auth.isAuthenticated, auth.isLoading])
   async function save() {
     setSaving(true)
@@ -42,7 +46,7 @@ export default function GitHubCallback() {
     } catch { setState(""); setMessage("Could not confirm the save. Check the project's repository list before connecting again.") }
   }
   return <main className="mx-auto max-w-xl space-y-4 p-6">
-    <h1 className="text-xl font-semibold">Connect GitHub repositories</h1>
+    <h1 className="text-xl font-semibold">Connect GitHub</h1>
     {message && <p role="status">{message}</p>}
     {state && list && <>
       <p>Choose the repositories project <strong>{list.projectId}</strong> may read. This replaces its previous selection, including repositories from other installations. Saving none removes them all.</p>
@@ -52,6 +56,6 @@ export default function GitHubCallback() {
           onChange={e => setIds(e.target.checked ? [...ids, r.id] : ids.filter(id => id !== r.id))} /> {r.full_name}</label>)}</fieldset>)}
       <Button disabled={saving} onClick={() => void save()}>{ids.length ? `Save ${ids.length} selected` : "Remove all repository grants"}</Button>
     </>}
-    <Link className="block underline" to={list ? `/p/${encodeURIComponent(list.projectId)}/functions` : "/"}>Return to console</Link>
+    <Link className="block underline" to={list ? `/p/${encodeURIComponent(list.projectId)}/${list.purpose === "runners" ? "runners" : "functions"}` : "/"}>Return to console</Link>
   </main>
 }

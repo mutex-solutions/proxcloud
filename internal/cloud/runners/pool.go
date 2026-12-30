@@ -69,6 +69,7 @@ type Binding struct {
 	AdminVerified  bool      `json:"adminVerified"`
 	PrivateOnly    bool      `json:"privateOnly"`
 	CheckedAt      time.Time `json:"checkedAt"`
+	GrantRevision  string    `json:"grantRevision,omitempty"`
 }
 
 func (b Binding) valid(project string, c Config, now time.Time) bool {

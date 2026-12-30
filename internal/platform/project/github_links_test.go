@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
 	"github.com/mutex-solutions/proxcloud/internal/githubapp"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
@@ -88,5 +89,57 @@ func TestGitHubProjectRejectsCallbackOverrides(t *testing.T) {
 		if w.Code != 400 {
 			t.Fatal(body, w.Code)
 		}
+	}
+}
+
+func TestRunnerLinkIsolated(t *testing.T) {
+	h := Handler{github: &gitHubLinks{projects: map[string]bool{"p": true}}}
+	if err := h.ConfigureRunnerLinks(t.Context(), nil, nil, nil, "", ""); err != nil || h.runnerLinks != nil || h.github == nil {
+		t.Fatal("defaults changed", err)
+	}
+	r := chi.NewRouter()
+	h.Routes(r)
+	for _, tc := range [][3]string{{"GET", "/project/p/github?purpose=runners", ""}, {"POST", "/project/p/github/connect", `{"purpose":"runners","organization":"example"}`}} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(tc[0], tc[1], strings.NewReader(tc[2])))
+		if w.Code != 404 || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal(w.Code)
+		}
+	}
+	h.runnerLinks = &gitHubLinks{projects: map[string]bool{"p": true}}
+	if err := h.runnerStep(t.Context(), "other", nil); err != ghOff {
+		t.Fatal("other project enabled")
+	}
+	for _, rc := range []*httpx.RequestContext{nil, {Sub: "user", PAT: true}, {Sub: "user", SigV4KeyID: "key"}, {Sub: "owner", ProjectToken: &httpx.ProjectToken{Level: "full"}}} {
+		if e := h.runnerStep(httpx.WithRC(t.Context(), rc), "p", nil); e == nil {
+			t.Fatal("accepted non-customer session")
+		}
+	}
+	for _, input := range []string{`{"purpose":"runners","organization":"example","installationId":8}`, `{"purpose":"runners","organization":"example","adminVerified":true}`} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("POST", "/project/p/github/connect", strings.NewReader(input)))
+		if w.Code != 400 {
+			t.Fatal(w.Code)
+		}
+	}
+	if _, err := h.resolveRunner(t.Context(), "p", "", runners.Config{}); err != runners.ErrBlocked {
+		t.Fatal("linking enabled VM admission")
+	}
+	row := runnerGrant{Revision: "r", LinkedBy: "linker", Generation: "g", Method: runnerProofMethod, GrantedAt: time.Unix(1, 0)}
+	k, _ := textcrypt.NewBlobKeys("fixture", map[string]string{"fixture": strings.Repeat("z", 32)})
+	kid, blob, err := k.Seal([]byte("proof"), row.aad("p"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		r runnerGrant
+		p string
+	}{{row, "other-project"}, {func() runnerGrant { x := row; x.Revision = "replacement"; return x }(), "p"}, {func() runnerGrant { x := row; x.Generation = "rotated"; return x }(), "p"}, {func() runnerGrant { x := row; x.Method = "repository-list"; return x }(), "p"}} {
+		if _, e := k.Open(kid, blob, tc.r.aad(tc.p)); e == nil {
+			t.Fatal("accepted transplanted evidence")
+		}
+	}
+	if _, e := k.Open(kid, blob, ghAAD("grant", githubapp.LinkScope{Project: "p", Subject: "linker", Generation: "g"}, "")); e == nil {
+		t.Fatal("evidence accepted for builds")
 	}
 }

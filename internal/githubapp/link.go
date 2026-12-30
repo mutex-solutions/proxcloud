@@ -18,14 +18,18 @@ var ErrState = errors.New("GitHub connection expired or changed; connect again")
 type LinkScope struct{ Project, Subject, Generation string }
 
 type linkState struct {
-	Project string `json:"p"`
-	Nonce   string `json:"n"`
-	Expires int64  `json:"e"`
+	Project string  `json:"p"`
+	Purpose Purpose `json:"purpose,omitempty"`
+	Nonce   string  `json:"n"`
+	Expires int64   `json:"e"`
 }
 
 // StateProject is an unverified routing hint ONLY. Call VerifyState with current
 // project authority, subject and registration generation before taking any action.
 func StateProject(token string) string { s, _, _, _ := parseState(token); return s.Project }
+
+// StatePurpose is also only a routing hint. Each client verifies its own MAC.
+func StatePurpose(token string) Purpose { s, _, _, _ := parseState(token); return s.Purpose }
 
 func parseState(token string) (s linkState, payload string, sig []byte, ok bool) {
 	if len(token) > 2048 {
@@ -64,7 +68,7 @@ func (c *Client) BeginLink(scope LinkScope, redirect string, installed bool) (st
 	if _, e := rand.Read(n); e != nil {
 		return "", "", ErrUnavailable
 	}
-	b, e := json.Marshal(linkState{scope.Project, base64.RawURLEncoding.EncodeToString(n), c.now().Add(30 * time.Minute).Unix()})
+	b, e := json.Marshal(linkState{Project: scope.Project, Purpose: c.app.Purpose, Nonce: base64.RawURLEncoding.EncodeToString(n), Expires: c.now().Add(30 * time.Minute).Unix()})
 	if e != nil {
 		return "", "", ErrConfig
 	}

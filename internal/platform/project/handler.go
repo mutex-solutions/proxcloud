@@ -125,7 +125,8 @@ type Handler struct {
 	// pveReservations holds what building Proxmox servers take of their project's quota (SetPVEReservations).
 	pveReservations *PVEReservationRepo
 	// runnerGate resolves the project's private GitHub group and site gates. Nil disables admission.
-	runnerGate RunnerGate
+	runnerGate  RunnerGate
+	runnerLinks *gitHubLinks // independent runners-purpose allowlist and grant store
 	// serverJobs and serverBuilds run Proxmox server creates as durable jobs (SetServerJobs, cloud_server_job_pve.go).
 	// nil: a create builds its server inside the request.
 	serverJobs     *durablejobs.Store

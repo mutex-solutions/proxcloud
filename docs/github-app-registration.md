@@ -6,8 +6,10 @@ any projects or start a platform run. It is separate from the `GitHub` token
 used for template packages.
 
 Use different Apps. The `builds` App needs **Contents: read**. The `agents`
-App needs **Contents: write** and **Pull requests: write**. Both may have the
-automatic **Metadata: read** permission. Do not grant any other permissions.
+App needs **Contents: write** and **Pull requests: write**. The separate
+[`runners` App](github-runners.md#connect-an-organization) needs only the organization
+permission **Self-hosted runners: write**. All may have the automatic **Metadata:
+read** permission. Do not grant any other permissions.
 
 Send `POST /api/v1/admin/integrations` using the existing operator API.
 The example shows placeholders, not usable credentials. Send the request

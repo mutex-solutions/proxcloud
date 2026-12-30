@@ -347,6 +347,9 @@ func run() error {
 	if err := projectH.ConfigureFunctionBuilds(cfg.Server.GitHubBuildProjects); err != nil {
 		return err
 	}
+	if err := projectH.ConfigureRunnerLinks(ctx, pg, enc, blobKeys, cfg.Self.UIBaseURL, cfg.Server.GitHubRunnersLinkProjects); err != nil {
+		return fmt.Errorf("GitHub runners link store: %w", err)
+	}
 	// New-zone ownership is mandatory; fail startup rather than serving creates
 	// without the durable one-use proof store after an incomplete upgrade.
 	dnsOwnership := pg.C("dns_ownership")

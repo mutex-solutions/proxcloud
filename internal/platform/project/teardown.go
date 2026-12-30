@@ -726,6 +726,8 @@ func (h *Handler) dropProjectRows(ctx context.Context, projectID string) {
 		{"sandbox API keys", h.sbKeys, of},
 		{"GitHub build link flow", h.cloud.DB().C(ghFlows), pgdoc.M{"_id": projectID}},
 		{"GitHub build links", h.cloud.DB().C(ghGrants), pgdoc.M{"_id": projectID}},
+		{"GitHub runner link flow", h.cloud.DB().C(runnerFlows), pgdoc.M{"_id": projectID}},
+		{"GitHub runner organization", h.cloud.DB().C(runnerGrants), pgdoc.M{"_id": projectID}},
 		{"load balancer certificates", h.lbCerts, of},
 		{"certificate alarms", h.certAlarms(), of},
 		{"server egress records", egressStore(h.cloud.DB()), of},

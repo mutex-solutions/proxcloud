@@ -18,12 +18,12 @@ import (
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
-// RunnerGate resolves a stored, organization-admin-verified runners installation
-// and reads the group's effective policy by name. It must also require a ready
-// linked image, isolated network and healthy site. No App material crosses here.
+// RunnerGate supplies site admission after the handler verifies the bound GitHub
+// group. It must require a ready linked image, isolated network and healthy
+// site. No App material crosses here; its output cannot replace the binding.
 // For resume and slot admission, poolID identifies the pool whose scale set to read.
 type RunnerGate interface {
-	ResolveRunner(ctx context.Context, projectID, poolID string, config runners.Config) (runners.Admission, error)
+	ResolveRunner(ctx context.Context, projectID, poolID string, config runners.Config, binding runners.Binding) (runners.Admission, error)
 }
 
 func (h *Handler) SetRunnerGate(g RunnerGate) { h.runnerGate = g }
@@ -50,7 +50,7 @@ func (h *Handler) ReserveRunner(ctx context.Context, projectID, poolID string) (
 		return runners.VM{}, err
 	}
 	defer release()
-	a, err := h.runnerGate.ResolveRunner(work, projectID, poolID, p.Config)
+	a, err := h.resolveRunner(work, projectID, poolID, p.Config)
 	if err != nil {
 		return runners.VM{}, runners.ErrBlocked
 	}
@@ -64,6 +64,9 @@ func (h *Handler) ReserveRunner(ctx context.Context, projectID, poolID string) (
 			return runners.ErrBlocked
 		}
 		if err := h.sandboxBillingGate(tc, &proj); err != nil {
+			return err
+		}
+		if err := h.checkRunnerRevision(tc, &proj, a.Binding); err != nil {
 			return err
 		}
 		var es externalservice.ExternalService
@@ -238,7 +241,7 @@ func (h *Handler) runnerRequest(w http.ResponseWriter, r *http.Request, u *user.
 		if err := h.enforcePVEQuota(ctx, proj, es, d); err != nil {
 			return nil, err
 		}
-		return map[string]any{"runsOn": "runs-on: " + c.Name, "quota": d.byKey(), "standby": c.MinIdle, "jobDeadlineMinutes": c.LongestMinutes + 30, "admissionConfigured": h.runnerGate != nil && h.pveReservations != nil && h.sdnLock != nil}, nil
+		return map[string]any{"runsOn": "runs-on: " + c.Name, "quota": d.byKey(), "standby": c.MinIdle, "jobDeadlineMinutes": c.LongestMinutes + 30, "admissionConfigured": h.runnerLinks != nil && h.runnerLinks.projects[proj.ID] && h.runnerGate != nil && h.pveReservations != nil && h.sdnLock != nil}, nil
 	}
 	if h.runnerGate == nil || h.pveReservations == nil || h.sdnLock == nil {
 		return nil, runners.ErrBlocked
@@ -247,7 +250,7 @@ func (h *Handler) runnerRequest(w http.ResponseWriter, r *http.Request, u *user.
 	if op == "resume" {
 		setOwner = id
 	}
-	a, err := h.runnerGate.ResolveRunner(ctx, proj.ID, setOwner, c)
+	a, err := h.resolveRunner(ctx, proj.ID, setOwner, c)
 	if err != nil || a.SiteLimit < 1 {
 		return nil, runners.ErrBlocked
 	}
@@ -385,6 +388,9 @@ func (h *Handler) runnerWrite(ctx context.Context, s *runners.Store, u *user.Use
 			return err
 		}
 		if es != nil {
+			if err := h.checkRunnerRevision(tc, &fresh, a.Binding); err != nil {
+				return err
+			}
 			if !fresh.HasService(p.ServiceID) || fresh.Status != StatusEnabled {
 				return runners.ErrBlocked
 			}

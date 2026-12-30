@@ -44,8 +44,19 @@ type Selection struct {
 // Exchange discovers installations using only GitHub's user-scoped APIs. The
 // redirect installation_id is not an input. No token leaves this method.
 func (c *Client) Exchange(ctx context.Context, code, redirectURI string) (Selection, error) {
-	if !identifier.MatchString(code) || redirectURI == "" {
+	if c.app.Purpose != Builds && c.app.Purpose != Agents {
 		return Selection{}, ErrConfig
+	}
+	token, userID, err := c.exchangeUser(ctx, code, redirectURI)
+	if err != nil {
+		return Selection{}, err
+	}
+	return c.repositoryChoices(ctx, token, userID)
+}
+
+func (c *Client) exchangeUser(ctx context.Context, code, redirectURI string) (string, int64, error) {
+	if !identifier.MatchString(code) || redirectURI == "" {
+		return "", 0, ErrConfig
 	}
 	var oauth struct {
 		Token string `json:"access_token"`
@@ -54,23 +65,27 @@ func (c *Client) Exchange(ctx context.Context, code, redirectURI string) (Select
 	}
 	params := map[string]string{"client_id": c.app.ClientID, "client_secret": c.app.ClientSecret, "code": code, "redirect_uri": redirectURI}
 	if _, err := c.do(ctx, request{url: "https://github.com/login/oauth/access_token", post: params, accept: "application/json"}, &oauth); err != nil {
-		return Selection{}, err
+		return "", 0, err
 	}
 	if oauth.Error != "" || oauth.Token == "" || !strings.EqualFold(oauth.Type, "bearer") {
-		return Selection{}, ErrResponse
+		return "", 0, ErrResponse
 	}
 	var user struct{ ID int64 }
 	if _, err := c.do(ctx, request{url: api + "/user", token: oauth.Token}, &user); err != nil {
-		return Selection{}, err
+		return "", 0, err
 	}
 	if user.ID <= 0 {
-		return Selection{}, ErrResponse
+		return "", 0, ErrResponse
 	}
-	installs, err := pages[installationRow](ctx, c, oauth.Token, "/user/installations", maxList)
+	return oauth.Token, user.ID, nil
+}
+
+func (c *Client) repositoryChoices(ctx context.Context, token string, userID int64) (Selection, error) {
+	installs, err := pages[installationRow](ctx, c, token, "/user/installations", maxList)
 	if err != nil {
 		return Selection{}, err
 	}
-	result := Selection{UserID: user.ID}
+	result := Selection{UserID: userID}
 	seen := make(map[int64]bool)
 	seenInstall := make(map[int64]bool)
 	for _, ins := range installs {
@@ -81,7 +96,7 @@ func (c *Client) Exchange(ctx context.Context, code, redirectURI string) (Select
 		if ins.SuspendedAt != nil {
 			continue
 		}
-		rows, err := pages[repositoryRow](ctx, c, oauth.Token, fmt.Sprintf("/user/installations/%d/repositories", ins.ID), maxList-len(seen))
+		rows, err := pages[repositoryRow](ctx, c, token, fmt.Sprintf("/user/installations/%d/repositories", ins.ID), maxList-len(seen))
 		if err != nil {
 			return Selection{}, err
 		}
@@ -100,9 +115,12 @@ func (c *Client) Exchange(ctx context.Context, code, redirectURI string) (Select
 }
 
 type installationRow struct {
-	ID          int64
-	AppID       int64 `json:"app_id"`
-	Account     struct{ Login string }
+	ID      int64
+	AppID   int64 `json:"app_id"`
+	Account struct {
+		Login, Type string
+		ID          int64
+	}
 	SuspendedAt *time.Time `json:"suspended_at"`
 }
 
@@ -121,6 +139,7 @@ func pages[T any](ctx context.Context, c *Client, token, path string, limit int)
 			Total         *int `json:"total_count"`
 			Installations []T
 			Repositories  []T
+			Groups        []T `json:"runner_groups"`
 		}
 		h, err := c.do(ctx, request{url: api + path + fmt.Sprintf("?per_page=100&page=%d", page), token: token}, &response)
 		if err != nil {
@@ -129,6 +148,8 @@ func pages[T any](ctx context.Context, c *Client, token, path string, limit int)
 		rows := response.Repositories
 		if path == "/user/installations" {
 			rows = response.Installations
+		} else if strings.HasSuffix(path, "/actions/runner-groups") {
+			rows = response.Groups
 		}
 		if rows == nil || response.Total == nil || *response.Total > limit || *response.Total < 0 || (total != -1 && total != *response.Total) {
 			return nil, ErrIncomplete
@@ -162,7 +183,7 @@ type Access struct {
 }
 
 func (c *Client) Open(ctx context.Context, installationID int64, repo Repository) (*Access, error) {
-	if installationID <= 0 || !repo.valid() {
+	if (c.app.Purpose != Builds && c.app.Purpose != Agents) || installationID <= 0 || !repo.valid() {
 		return nil, ErrConfig
 	}
 	jwt, err := c.jwt()

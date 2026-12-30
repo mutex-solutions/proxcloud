@@ -5343,7 +5343,7 @@
   "/api/v1/project/{id}/github": {
    "get": {
     "operationId": "getProjectByIdGithub",
-    "parameters": [{"in":"path","name":"id","required":true,"schema":{"type":"string"}},{"in":"query","name":"purpose","required":true,"schema":{"const":"builds"}}],
+    "parameters": [{"in":"path","name":"id","required":true,"schema":{"type":"string"}},{"in":"query","name":"purpose","required":true,"schema":{"type":"string","enum":["builds","runners"]}}],
     "responses": {"200":{"$ref":"#/components/responses/Success"},"401":{"$ref":"#/components/responses/Unauthorized"},"default":{"$ref":"#/components/responses/Error"}},
     "tags": ["project"]
    }
@@ -5352,6 +5352,7 @@
    "post": {
     "operationId": "postProjectByIdGithubConnect",
     "parameters": [{"in":"path","name":"id","required":true,"schema":{"type":"string"}}],
+    "requestBody": {"required":true,"content":{"application/json":{"schema":{"oneOf":[{"type":"object","required":["purpose"],"properties":{"purpose":{"const":"builds"},"installed":{"type":"boolean"}},"additionalProperties":false},{"type":"object","required":["purpose","organization"],"properties":{"purpose":{"const":"runners"},"organization":{"type":"string","maxLength":39},"installed":{"type":"boolean"}},"additionalProperties":false}]}}}},
     "responses": {"200":{"$ref":"#/components/responses/Success"},"401":{"$ref":"#/components/responses/Unauthorized"},"default":{"$ref":"#/components/responses/Error"}},
     "tags": ["project"]
    }

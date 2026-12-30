@@ -4,7 +4,7 @@ Open **Platform → GitHub runners** on a Proxmox project where you can manage
 cloud resources. Select an active, non-GPU size with a root disk. **Preview
 quota** checks the project's current quota, not GitHub access or node availability.
 It does not reserve anything. A proposed `runs-on` line does not mean a runner
-is online. There is no live GitHub App, VM worker or charging in this slice.
+is online. Linking an organization does not enable a VM worker or charging.
 
 ## Example
 
@@ -45,13 +45,51 @@ IDs, project network overrides and VM identities.
 `GET /api/v1/admin/runners/fleet` requires both `admin:service:read` and
 `admin:cloud_resource:read`. Counts are observations, never admission decisions.
 
+## Connect an organization
+
+Register a [separate GitHub App](github-app-registration.md) with purpose
+`runners`. Its only requested right is organization **Self-hosted runners:
+write** (`organization_self_hosted_runners`); automatic Metadata read is fine.
+Set the user authorization callback to `https://<client-console>/github/callback`
+and request user authorization during installation. Keep callback query strings
+out of ingress logs. On every API replica, set `PROXCLOUD_GITHUB_RUNNERS_LINK_PROJECTS`
+to the comma-separated exact project IDs allowed to connect; empty disables it.
+Neither registration nor this allowlist enables VM execution.
+
+In **Platform → GitHub runners**, a signed-in project manager enters the
+organization login and starts installation or authorization. The API uses the
+same three session endpoints as Builds with purpose `runners`: the connect
+body adds `organization`, the callback needs only `code` and `state`, and GET
+returns the saved organization name. Even this GET requires manage permission.
+An installation in the [user's list](https://docs.github.com/en/rest/apps/installations#list-app-installations-accessible-to-the-user-access-token)
+is not enough. The portal also calls [list organization runners](https://docs.github.com/en/rest/actions/self-hosted-runners#list-self-hosted-runners-for-an-organization)
+with the **user's** App token. If GitHub does not confirm admin access, linking
+fails without requesting more scopes or changing the old grant. This protocol
+has been checked against local fakes, not a live organization.
+
+The one-use state expires in 30 minutes and is bound to the project, session
+subject, App purpose, and registration generation. A new connect supersedes
+unfinished attempts. Success replaces that project's one runner organization;
+another project must prove its own grant. The project stores the portal linker,
+time, method, and sealed GitHub user, organization and installation IDs. It
+does not persist or return an access token. The link records GitHub admin
+authority at connection time, not continuing membership. Uninstall or suspend
+the App on GitHub to stop further admissions. Replacing the local registration
+invalidates old grants and flows. A linker without current project manage
+permission cannot authorize admission.
+
 ## Before enabling execution
 
 There is deliberately no operator switch to bypass the unresolved gates.
-The site must supply `project.RunnerGate` backed by the **runners** App, not
-repository access from Builds. Require an organization administrator's proof,
-the stored project binding and an effective private-only group policy. Recheck
-before each creation and at least every five minutes. GitHub enforces the
+After the portal checks the runner grant, the site must independently supply
+`project.RunnerGate` for image, network, provider and scale-set readiness.
+For pool creation, edits, resume and each slot reservation the portal rechecks
+the bound installation owner, requests only a runner-read installation token,
+looks up the group by exact name and reads its [current policy](https://docs.github.com/en/rest/actions/self-hosted-runner-groups#get-a-self-hosted-runner-group-for-an-organization).
+Public, ambiguous, incomplete or unverifiable inherited policies are denied.
+Bindings older than five minutes cannot authorize a new slot. A live worker
+must also recheck before each credential and at least every five minutes, even
+without new reservations; no such worker is enabled here. GitHub enforces the
 group; a policy change could allow a public job in that interval. Fork approval
 settings are not checked. Only run trusted workflows: jobs have guest root.
 

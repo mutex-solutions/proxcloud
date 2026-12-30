@@ -41,6 +41,10 @@ type gitHubLinks struct {
 // ConfigureGitHubLinks is intentionally independent of the admin registration.
 // An empty allowlist is a no-op, including database initialization.
 func (h *Handler) ConfigureGitHubLinks(ctx context.Context, db *pgdoc.DB, enc *textcrypt.Encryptor, keys *textcrypt.BlobKeys, console, allow string) error {
+	return configureLinks(ctx, &h.github, db, enc, keys, console, allow, ghFlows, ghGrants)
+}
+
+func configureLinks(ctx context.Context, dest **gitHubLinks, db *pgdoc.DB, enc *textcrypt.Encryptor, keys *textcrypt.BlobKeys, console, allow, flows, grants string) error {
 	projects := map[string]bool{}
 	for _, id := range strings.Split(allow, ",") {
 		if id = strings.TrimSpace(id); id != "" {
@@ -48,18 +52,18 @@ func (h *Handler) ConfigureGitHubLinks(ctx context.Context, db *pgdoc.DB, enc *t
 		}
 	}
 	if len(projects) == 0 {
-		h.github = nil
+		*dest = nil
 		return nil
 	}
 	if keys == nil || enc == nil || !enc.HasKey() {
 		return ghUnavailable
 	}
-	for _, col := range []string{ghApps, ghFlows, ghGrants} {
+	for _, col := range []string{ghApps, flows, grants} {
 		if err := db.C(col).Ensure(ctx); err != nil {
 			return err
 		}
 	}
-	h.github = &gitHubLinks{db, projects, enc, keys, strings.TrimRight(console, "/") + "/github/callback"}
+	*dest = &gitHubLinks{db, projects, enc, keys, strings.TrimRight(console, "/") + "/github/callback"}
 	return nil
 }
 
@@ -143,7 +147,10 @@ func (s ghStep) grant(ctx context.Context, policy *Policy) (githubapp.Selection,
 // transaction or lock spans a GitHub request. Rotation competes on the same
 // registration row; once it commits old grants cannot be read or selected.
 func (h *Handler) ghStep(ctx context.Context, project, perm string, fn func(context.Context, ghStep) error) error {
-	g := h.github
+	return h.linkStep(ctx, h.github, githubapp.Builds, project, perm, fn)
+}
+
+func (h *Handler) linkStep(ctx context.Context, g *gitHubLinks, purpose githubapp.Purpose, project, perm string, fn func(context.Context, ghStep) error) error {
 	if g == nil || !g.projects[project] {
 		return ghOff
 	}
@@ -151,7 +158,7 @@ func (h *Handler) ghStep(ctx context.Context, project, perm string, fn func(cont
 	if rc == nil || rc.Sub == "" || rc.ProjectToken != nil || rc.PAT || rc.SigV4KeyID != "" {
 		return httpx.Forbidden("Use your customer sign-in to connect GitHub")
 	}
-	return h.withBuildApp(ctx, project, rc.Sub, func(ctx context.Context, s ghStep) error {
+	return g.withApp(ctx, purpose, project, rc.Sub, func(ctx context.Context, s ghStep) error {
 		visible, err := h.svc.canAccess(ctx, rc.Sub, s.project, perm)
 		if err != nil {
 			return err
@@ -169,7 +176,10 @@ func (h *Handler) ghStep(ctx context.Context, project, perm string, fn func(cont
 // Background work has no user session. Its authority comes only from the
 // saved selection and its linker's current project right, checked by grant.
 func (h *Handler) withBuildApp(ctx context.Context, project, subject string, fn func(context.Context, ghStep) error) error {
-	g := h.github
+	return h.github.withApp(ctx, githubapp.Builds, project, subject, fn)
+}
+
+func (g *gitHubLinks) withApp(ctx context.Context, purpose githubapp.Purpose, project, subject string, fn func(context.Context, ghStep) error) error {
 	if g == nil || !g.projects[project] {
 		return ghOff
 	}
@@ -182,26 +192,34 @@ func (h *Handler) withBuildApp(ctx context.Context, project, subject string, fn 
 		if !ok || p.Deleting() {
 			return ghOff
 		}
-		var row ghRegistration
-		ok, err = g.db.C(ghApps).GetForUpdate(ctx, "github-app-builds", &row)
+		client, generation, err := g.app(ctx, purpose)
 		if err != nil {
 			return err
 		}
-		if !ok || row.Generation == "" || row.ThirdParty != "GitHubApp" || row.Config.Purpose != githubapp.Builds {
-			return ghOff
-		}
-		cfg := row.Config
-		cfg.ClientSecret = g.enc.Decrypt(row.Secret.ClientSecret)
-		cfg.PrivateKey = g.enc.Decrypt(row.Secret.PrivateKey)
-		if cfg.ClientSecret == row.Secret.ClientSecret || cfg.PrivateKey == row.Secret.PrivateKey {
-			return ghUnavailable
-		}
-		client, e := githubapp.New(cfg)
-		if e != nil {
-			return ghUnavailable
-		}
-		return fn(ctx, ghStep{g, githubapp.LinkScope{Project: project, Subject: subject, Generation: row.Generation}, client, &p})
+		return fn(ctx, ghStep{g, githubapp.LinkScope{Project: project, Subject: subject, Generation: generation}, client, &p})
 	})
+}
+
+func (g *gitHubLinks) app(ctx context.Context, purpose githubapp.Purpose) (*githubapp.Client, string, error) {
+	var row ghRegistration
+	ok, err := g.db.C(ghApps).GetForUpdate(ctx, "github-app-"+string(purpose), &row)
+	if err != nil {
+		return nil, "", err
+	}
+	if !ok || row.Generation == "" || row.ThirdParty != "GitHubApp" || row.Config.Purpose != purpose {
+		return nil, "", ghOff
+	}
+	cfg := row.Config
+	cfg.ClientSecret = g.enc.Decrypt(row.Secret.ClientSecret)
+	cfg.PrivateKey = g.enc.Decrypt(row.Secret.PrivateKey)
+	if cfg.ClientSecret == row.Secret.ClientSecret || cfg.PrivateKey == row.Secret.PrivateKey {
+		return nil, "", ghUnavailable
+	}
+	client, e := githubapp.New(cfg)
+	if e != nil {
+		return nil, "", ghUnavailable
+	}
+	return client, row.Generation, nil
 }
 
 func ghDecode(w http.ResponseWriter, r *http.Request, out any) bool {
@@ -226,19 +244,28 @@ func (h *Handler) ghAvailable(w http.ResponseWriter, id string) bool {
 	return true
 }
 func (h *Handler) githubConnect(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	id := chi.URLParam(r, "id")
-	if !h.ghAvailable(w, id) {
+	if h.runnerLinks == nil && !h.ghAvailable(w, id) {
 		return
 	}
 	var req struct {
-		Purpose   githubapp.Purpose `json:"purpose"`
-		Installed bool              `json:"installed"`
+		Purpose      githubapp.Purpose `json:"purpose"`
+		Installed    bool              `json:"installed"`
+		Organization string            `json:"organization"`
 	}
 	if !ghDecode(w, r, &req) {
 		return
 	}
-	if req.Purpose != githubapp.Builds {
+	if req.Purpose == githubapp.Runners {
+		h.runnerConnect(w, r, id, req.Organization, req.Installed)
+		return
+	}
+	if req.Purpose != githubapp.Builds || req.Organization != "" {
 		httpx.WriteError(w, ghOff)
+		return
+	}
+	if !h.ghAvailable(w, id) {
 		return
 	}
 	var location string
@@ -256,6 +283,10 @@ func (h *Handler) githubConnect(w http.ResponseWriter, r *http.Request) {
 }
 func (h *Handler) githubGet(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	if r.URL.Query().Get("purpose") == string(githubapp.Runners) {
+		h.runnerLinkStatus(w, r, id)
+		return
+	}
 	if !h.ghAvailable(w, id) {
 		return
 	}
@@ -293,7 +324,8 @@ func (f ghFlow) matches(state, phase string, now time.Time) bool {
 	return f.Digest == ghDigest(state) && f.Phase == phase && f.Expires > now.Unix()
 }
 func (h *Handler) githubCallback(w http.ResponseWriter, r *http.Request) {
-	if !h.ghAvailable(w, "") {
+	w.Header().Set("Cache-Control", "no-store")
+	if h.runnerLinks == nil && !h.ghAvailable(w, "") {
 		return
 	}
 	var req struct {
@@ -305,6 +337,14 @@ func (h *Handler) githubCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := githubapp.StateProject(req.State)
+	if githubapp.StatePurpose(req.State) == githubapp.Runners {
+		if req.Code == "" || req.RepositoryIDs != nil {
+			httpx.WriteError(w, ghStale)
+			return
+		}
+		h.runnerCallback(w, r, id, req.Code, req.State)
+		return
+	}
 	if id == "" || (req.Code != "") == (req.RepositoryIDs != nil) {
 		httpx.WriteError(w, ghStale)
 		return

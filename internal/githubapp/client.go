@@ -27,6 +27,7 @@ type Purpose string
 const (
 	Builds      Purpose = "builds"
 	Agents      Purpose = "agents"
+	Runners     Purpose = "runners"
 	api                 = "https://api.github.com"
 	maxResponse         = 4 << 20
 )
@@ -77,7 +78,7 @@ func transport() *http.Client {
 }
 
 func New(cfg Config) (*Client, error) {
-	if (cfg.Purpose != Builds && cfg.Purpose != Agents) || cfg.AppID <= 0 || !clientID.MatchString(cfg.ClientID) ||
+	if (cfg.Purpose != Builds && cfg.Purpose != Agents && cfg.Purpose != Runners) || cfg.AppID <= 0 || !clientID.MatchString(cfg.ClientID) ||
 		!identifier.MatchString(cfg.Slug) || cfg.ClientSecret == "" || len(cfg.ClientSecret) > 1024 || len(cfg.PrivateKey) > 16384 {
 		return nil, ErrConfig
 	}
@@ -219,6 +220,9 @@ func checkPermissions(purpose Purpose, got map[string]string) error {
 	if purpose == Builds && len(got) == 1 && got["contents"] == "read" {
 		return nil
 	}
+	if purpose == Runners && len(got) == 1 && got[runnerPermission] == "write" {
+		return nil
+	}
 	if purpose == Agents && len(got) == 2 && got["contents"] == "write" && got["pull_requests"] == "write" {
 		return nil
 	}
@@ -231,7 +235,7 @@ func ConvertManifest(ctx context.Context, purpose Purpose, code string) (Config,
 }
 
 func (c *Client) convert(ctx context.Context, purpose Purpose, code string) (Config, error) {
-	if !identifier.MatchString(code) || (purpose != Builds && purpose != Agents) {
+	if !identifier.MatchString(code) || (purpose != Builds && purpose != Agents && purpose != Runners) {
 		return Config{}, ErrConfig
 	}
 	var app struct {
