@@ -69,7 +69,7 @@ func runtimeFixture() (vaultProvider, *runtimeGateFixture, vaultOwner, rbac.Fact
 		if g.row.ID != id || g.row.Phase != vaultReady || s.binding != g.row.Namespace {
 			return nil, vault.ErrIdentity
 		}
-		return &vaultQuota{vaultLedger: vaultLedger{s.binding, map[string]vaultSlot{"orders/db": {ID: pgdoc.NewID()}}, map[string]vaultSlot{}}, growth: true, secretLimit: 100, keyLimit: 10}, nil
+		return &vaultQuota{vaultLedger: vaultLedger{Binding: s.binding, Secrets: map[string]vaultSlot{"orders/db": {ID: pgdoc.NewID()}}, Keys: map[string]vaultSlot{}}, growth: true, secretLimit: 100, keyLimit: 10}, nil
 	}}
 	return v, g, owner, f
 }

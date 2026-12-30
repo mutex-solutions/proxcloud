@@ -43,6 +43,9 @@ type vaultLedger struct {
 	Binding vault.Binding        `json:"binding"`
 	Secrets map[string]vaultSlot `json:"secrets"`
 	Keys    map[string]vaultSlot `json:"keys"`
+	// Every durable reservation/completion changes this revision. A restored
+	// or legacy ledger without revision does not prove a continuous hour.
+	InventoryRevision string `json:"inventoryRevision,omitempty"`
 }
 
 type vaultSlot struct {
@@ -96,6 +99,7 @@ func loadVaultQuota(ctx context.Context, db *pgdoc.DB, id string, site vaultSite
 		return nil, vault.ErrUnavailable
 	}
 	return &vaultQuota{l, site.secretLimit, site.keyLimit, site.growth, func(ctx context.Context, l vaultLedger) error {
+		l.InventoryRevision = pgdoc.NewID()
 		if updated, err := store.Replace(ctx, id, l); err != nil || !updated {
 			return vault.ErrUnavailable
 		}

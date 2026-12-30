@@ -219,7 +219,7 @@ func TestVaultReservationAndCAS(t *testing.T) {
 	intent, _ := vault.NewIntent(vaultProjectID, "vault")
 	binding := vault.Binding{Intent: intent, ID: "ns"}
 	var saves []bool
-	l := vaultQuota{vaultLedger: vaultLedger{binding, map[string]vaultSlot{}, map[string]vaultSlot{}}, secretLimit: 1, keyLimit: 1, growth: true, save: func(_ context.Context, row vaultLedger) error {
+	l := vaultQuota{vaultLedger: vaultLedger{Binding: binding, Secrets: map[string]vaultSlot{}, Keys: map[string]vaultSlot{}}, secretLimit: 1, keyLimit: 1, growth: true, save: func(_ context.Context, row vaultLedger) error {
 		b, _, err := pgdoc.Marshal(row)
 		if err != nil || strings.Contains(string(b), "private-") || !row.valid(binding) {
 			t.Fatal("unsafe inventory")

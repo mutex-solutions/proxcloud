@@ -234,6 +234,25 @@ func (j *VaultJobs) WithVaultAccess(ctx context.Context, id, service, location, 
 	})
 }
 
+// VaultUsageContinuity is a receipt of the region's protected recovery fence,
+// not provider credentials or an upstream secret name. Read it from within
+// WithVaultAccess; a restore/fence advance prevents matching observations.
+func (j *VaultJobs) VaultUsageContinuity(ctx context.Context, in *Installation, location, region string) (string, error) {
+	if j == nil || j.Store == nil || in == nil {
+		return "", ErrVaultAccessClosed
+	}
+	r, err := j.Store.vaultJob(ctx, in.ID)
+	if err != nil || !r.ready(in, location, region, time.Now().UTC()) {
+		return "", ErrVaultAccessClosed
+	}
+	body, err := json.Marshal([]any{r.ClusterID, r.SealID, r.Head, r.Site.WorkloadDigest})
+	if err != nil {
+		return "", ErrVaultAccessClosed
+	}
+	digest := sha256.Sum256(body)
+	return hex.EncodeToString(digest[:]), nil
+}
+
 // WithVaultRegistrationEvidence holds the regional lock and requires actual
 // headroom before allowing the guarded publisher to write its provider. The
 // callback receives the regional lock-owning session for that commit.

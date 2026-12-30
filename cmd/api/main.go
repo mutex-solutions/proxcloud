@@ -853,6 +853,7 @@ func run() error {
 	mcpH := mcpsrv.New(log, hmacLookup, cfg.Auth.Main.IssuerURI, cfg.Auth.Admin.IssuerURI, cfg.Self.APIBaseURL)
 	mcpH.SetRequireAudience(cfg.Auth.MCPRequireAudience)
 	metricsRepo := metrics.NewRepo(pg)
+	vaultMetering := os.Getenv("PROXCLOUD_VAULT_METERING_ENABLED") == "true" && cfg.Jobs.PlatformEnabled && !cfg.Jobs.MaintenanceOff && cfg.Billing.Provider != billingprovider.External
 	chargeJob := billingjob.New(billingjob.Deps{
 		DB:               pg,
 		Billing:          billingRepo,
@@ -863,6 +864,7 @@ func run() error {
 		Engine:           pricing.NewEngine(nil),
 		Cloud:            cloudRepo,
 		Registry:         billingRegistry(metricsRepo),
+		VaultMetering:    vaultMetering,
 	})
 	// A project moving to another paying profile is settled on both by the charge job, in the move's own
 	// transaction (billingjob.Service.MoveProject). Native only: under the external provider the bills
@@ -1679,6 +1681,12 @@ func run() error {
 	// The maintenance jobs have a scheduler of their own, because turning the other one on also starts billing.
 	maintenance := scheduler.New(lock.New(pg))
 	registerMaintenance(maintenance, maintenanceJobs(dnsCreds, projectH.DNSNames(), projectH, syncJob, lostMachines, vaultJobs), log)
+	if vaultMetering && vaultJobs != nil {
+		// Two short sampling windows bracket each completed UTC hour. Never
+		// qualify an interval across a missing sample or a changed ledger.
+		registerMaintenance(maintenance, []scheduler.Job{{Name: "vaultUsage", Spec: "5 5,50 * * * *", AtMostFor: 5 * time.Minute,
+			AtLeastFor: time.Minute, Fn: projectH.ReconcileVaultUsage}}, log)
+	}
 	vaultJobs.ReportDisabled(ctx)
 	adminH.SetDNSCredentials(dnsCreds)
 	adminH.SetMaintenanceOff(cfg.Jobs.MaintenanceOff)

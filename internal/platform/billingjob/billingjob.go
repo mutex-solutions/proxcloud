@@ -45,6 +45,8 @@ type Deps struct {
 	// tests/legacy direct callers may omit it and retain lazy table creation.
 	DB  *pgdoc.DB
 	Now func() time.Time
+	// VaultMetering opts into native, evidence-only Vault receipt settlement.
+	VaultMetering bool
 }
 
 type Service struct {
@@ -171,6 +173,11 @@ func (s *Service) Prepare(ctx context.Context) error {
 			return err
 		}
 	}
+	if s.d.VaultMetering {
+		if err := cloud.NewVaultUsageRepo(s.d.DB).Ensure(ctx); err != nil {
+			return err
+		}
+	}
 	if err := s.d.Pricing.PrepareCharges(ctx); err != nil {
 		return err
 	}
@@ -239,6 +246,11 @@ func (s *Service) chargeBillingResource(
 		// An ACTIVE profile gets its bill opened even with nothing on it, as before. A suspended one
 		// with nothing to move needs none.
 		if !active && len(resources) == 0 {
+			if timeUnit == pricing.TimeUnitMinute && cycleTimestamp.Before(cycleEnd) && s.d.VaultMetering {
+				if err := s.vaultCharges(ctx, profile, bc, es, cycleStart, cycleEnd, cycleTimestamp); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		plans, rules, err := s.chargeRules(ctx, profile, es.ID, cycleStart, units...)
@@ -263,6 +275,11 @@ func (s *Service) chargeBillingResource(
 		// service, which performs exactly this FromAPIResources + ChargeBillingResources step.
 		if _, err := pricing.ChargeBillingResources(ctx, s.d.Pricing, s.d.Engine, rc, bc, profile.ID, rules, pricing.FromAPIResources(resources), cycleStart, cycleEnd, cycleTimestamp, profile.Currency, adjust); err != nil {
 			return err
+		}
+		if timeUnit == pricing.TimeUnitMinute && cycleTimestamp.Before(cycleEnd) && s.d.VaultMetering {
+			if err := s.vaultCharges(ctx, profile, bc, es, cycleStart, cycleEnd, cycleTimestamp); err != nil {
+				return err
+			}
 		}
 	}
 	if runnerRatesConfigured && cycleTimestamp.Before(cycleEnd) {

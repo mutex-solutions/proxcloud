@@ -75,7 +75,7 @@ func (s vaultBindingStore) advance(ctx context.Context, old, next vaultBindingRe
 			initial := struct {
 				ID string `json:"id"`
 				vaultLedger
-			}{next.ID, vaultLedger{Binding: next.Namespace, Secrets: map[string]vaultSlot{}, Keys: map[string]vaultSlot{}}}
+			}{next.ID, vaultLedger{Binding: next.Namespace, Secrets: map[string]vaultSlot{}, Keys: map[string]vaultSlot{}, InventoryRevision: pgdoc.NewID()}}
 			if _, err := s.db.C("vault_inventory").InsertOne(ctx, initial); err != nil {
 				return vault.ErrIdentity
 			}

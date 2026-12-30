@@ -1,0 +1,5 @@
+## 2026-12-30: Evidence-backed Vault metering
+
+- Private, bounded metadata-only walks must exactly match the generation's confirmed inventory; incomplete, pending or contradictory observations do not prove a count. The last good count and timestamp remain separate from billable receipts. No secret or key labels, values or credentials enter either billing record.
+- Vault hours are immutable, keyed by project, service, and UTC hour. Matching observations bracket each whole hour and bind the installation, recovery fence, namespace generation, ledger revision, payer, and one explicit flat hourly rate. The native minute pass settles observed hourly receipts idempotently under the profile lock, including an open prior invoice. Hours accumulate on one project/service line per invoice so money rounds once, not per hour. The pass does not reopen issued or missing invoices.
+- Both collection and settlement require `PROXCLOUD_VAULT_METERING_ENABLED=true`, the managed platform, maintenance, and native billing. No rates are seeded. Chart ACLs, rate setup, backup/restore continuity, and L4 money/suspension/teardown behavior still need live qualification.
