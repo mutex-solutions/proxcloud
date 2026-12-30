@@ -12,11 +12,6 @@ Open **System → Billing configuration**, remain on the **Business details** ta
 
 ## Decide once, before launch
 
-Set the currency during initial setup and then treat it as fixed. Changing it after customers already have bills, credits, and price plans denominated in the old currency is a bad idea — ProxCloud does no conversion, so every historical amount would silently be reread in the new unit.
+Choose the currency before you set prices or onboard customers. Changing the base currency does not convert amounts on price plans, bills or credits. Existing billing profiles keep their currency. If it differs from the new base currency, card collection fails before the card is charged: the collector has no exchange-rate source.
 
-Also make sure the currency is supported all the way through before you commit:
-
-- your **payment gateway** (Stripe, for example) has to accept charges in it, and
-- your **invoicing gateway** has to be able to issue documents in it.
-
-There is no multi-currency mode and no exchange-rate handling anywhere. If you sell in several currencies, run a separate ProxCloud deployment per market.
+Check that your payment gateway accepts charges in the currency you choose. Invoices use the [built-in PDF generator](/docs/platform-admin/billing/invoicing), not an invoicing gateway.

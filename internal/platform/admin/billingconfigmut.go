@@ -127,8 +127,7 @@ var billingConfigMutableKeys = []string{
 	"autoActivationFlow", "suspensionConfiguration", "savingsContractNotificationConfig",
 }
 
-// billingConfigCreate handles createConfiguration (POST): save the body → single(saved). Only
-// settings.timeUnitLimits is validated (the charge reads it). Gated ADMIN_BILLING_CONFIG_UPDATE.
+// billingConfigCreate checks the currency and time unit limits before saving the configuration.
 func (h *Handler) billingConfigCreate(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, billingConfigUpdatePerm) {
 		return
@@ -136,6 +135,10 @@ func (h *Handler) billingConfigCreate(w http.ResponseWriter, r *http.Request) {
 	var req billingConfigReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
+		return
+	}
+	if err := validateBaseCurrency(req.BaseCurrency); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 	if err := validateTimeUnitLimits(req.Settings); err != nil {
@@ -258,14 +261,20 @@ func (h *Handler) billingConfigUpdateInvoiceGateway(w http.ResponseWriter, r *ht
 	httpx.OK(w, shapeDoc(existing))
 }
 
-// validateBillingConfig runs the configuration validator (the update path):
-//   - baseCurrency must be present → 400 "Base Currency is required "
-//   - if address.country is non-blank, it must be a valid country → 400 "Country is not valid "
-//
-// Both surface as HTTP 400 (code 400).
-func (h *Handler) validateBillingConfig(req billingConfigReq) *httpx.HTTPError {
-	if req.BaseCurrency == "" {
+// Currency comparisons in billing are exact; store the same code the currency selector returns.
+func validateBaseCurrency(code string) *httpx.HTTPError {
+	if code == "" {
 		return httpx.BadRequest(msgBaseCurrencyRequired)
+	}
+	if !billing.CurrencyKnown(code) {
+		return httpx.BadRequest("baseCurrency must be a code from the billing currency list")
+	}
+	return nil
+}
+
+func (h *Handler) validateBillingConfig(req billingConfigReq) *httpx.HTTPError {
+	if err := validateBaseCurrency(req.BaseCurrency); err != nil {
+		return err
 	}
 	if country := addressCountry(req.Address); country != "" {
 		if !countryExists(country) {

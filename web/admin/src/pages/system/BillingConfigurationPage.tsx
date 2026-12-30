@@ -478,6 +478,12 @@ export default function BillingConfigurationPage() {
                         ))}
                       </SelectContent>
                     </Select>
+                    {cfg.baseCurrency && cfg.baseCurrency !== form.baseCurrency ? (
+                      <p role="alert" className="text-sm text-destructive">
+                        Changing the base currency does not convert prices, bills or credits. Existing billing profiles
+                        keep their currency; card collection fails if it differs from the new base currency.
+                      </p>
+                    ) : null}
                   </Field>
                   <Field label="Business name" id="bc-business">
                     <Input id="bc-business" value={form.businessName} onChange={(e) => set({ businessName: e.target.value })} />

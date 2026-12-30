@@ -2,9 +2,15 @@ package admin
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 func TestBillingConfigReqDoc_OmitsBlankOptionals(t *testing.T) {
@@ -111,6 +117,21 @@ func TestValidateBillingConfig(t *testing.T) {
 		t.Fatal("want error for invalid country")
 	} else if err.Status != 400 || err.Msg != msgCountryNotValid {
 		t.Errorf("country err = (%d,%q), want (400,%q)", err.Status, err.Msg, msgCountryNotValid)
+	}
+}
+
+func TestBillingConfigRejectsInvalidBaseCurrencyBeforeStorage(t *testing.T) {
+	r := chi.NewRouter()
+	(&Handler{adminIssuer: "operator"}).routeBillingConfigMut(r)
+	ctx := httpx.WithRC(t.Context(), &httpx.RequestContext{Issuer: "operator"})
+	for method, path := range map[string]string{http.MethodPost: "/billing/configuration", http.MethodPut: "/billing/configuration/cfg"} {
+		for _, body := range []string{`{}`, `{"baseCurrency":""}`, `{"baseCurrency":"ZZZ"}`, `{"baseCurrency":"usd"}`, `{"baseCurrency":" USD"}`} {
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body)))
+			if w.Code != http.StatusBadRequest || !strings.Contains(strings.ToLower(w.Body.String()), "currency") {
+				t.Errorf("%s %s: got %d %s, want 400 for base currency", method, body, w.Code, w.Body)
+			}
+		}
 	}
 }
 
