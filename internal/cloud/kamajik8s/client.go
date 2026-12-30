@@ -619,6 +619,15 @@ func (c *Client) DeleteApplication(ctx context.Context, ns, name string) error {
 	return c.delete(ctx, fmt.Sprintf(pathApplications, ns), name)
 }
 
+// DeleteApplicationUID cannot delete a replacement after a database marker has
+// been bound. Absence is idempotent, not an acceptance timestamp.
+func (c *Client) DeleteApplicationUID(ctx context.Context, ns, name, uid string) error {
+	if uid == "" {
+		return errors.New("delete application requires UID")
+	}
+	return c.deleteIf(ctx, fmt.Sprintf(pathApplications, ns), name, map[string]any{"uid": uid})
+}
+
 // GetService returns a core/v1 Service, or nil when absent. Read-only: the dbaas provider reads
 // the LB ingress IP back off .status.loadBalancer.ingress of chart-rendered LoadBalancer Services.
 func (c *Client) GetService(ctx context.Context, ns, name string) (map[string]any, error) {

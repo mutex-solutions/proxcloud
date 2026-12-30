@@ -347,10 +347,19 @@ func TestDatabaseMariaDBRestoreOfADeletedOne(t *testing.T) {
 	restore(sources[3].ExternalID, 1, http.StatusOK, "")
 	restore(sources[3].ExternalID, 3, http.StatusOK, "")
 
-	if pending, err := dbaas.NewWithAPI(k, dbaas.Config{ArgoNamespace: "argocd"}, "db").FinalizeOrphans(t.Context(), "p1"); err != nil || pending != 0 {
+	sweep := dbaas.NewWithAPI(k, dbaas.Config{ArgoNamespace: "argocd"}, "db")
+	sweep.SetCleanupStore(rows)
+	if pending, err := sweep.FinalizeOrphans(t.Context(), "p1"); err != nil || pending != 0 {
 		t.Fatalf("sweep: %d pending, %v", pending, err)
 	}
 	for _, n := range []int{1, 3} {
+		var archive struct {
+			Check cloud.DatabaseServiceCheck `json:"databaseServiceCheck"`
+		}
+		found, err := rows.DB().C("cloudResourceHistory").FindOne(t.Context(), pgdoc.M{"cloudResourceId": sources[n].ID}, &archive)
+		if err != nil || !found || archive.Check.RowID != sources[n].ID || archive.Check.ExternalID != sources[n].ExternalID || archive.Check.ObservedAt.IsZero() {
+			t.Fatalf("cleanup receipt for %s: %+v %v", sources[n].ID, archive.Check, err)
+		}
 		restore(sources[n].ExternalID, 1, http.StatusConflict, "was deleted")
 	}
 	waitAudit(t, rows.DB(), func(events []pgdoc.M) bool {

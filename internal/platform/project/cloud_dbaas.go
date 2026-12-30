@@ -164,7 +164,7 @@ func (h *Handler) dbaasDelete(ctx context.Context, es *externalservice.ExternalS
 	if err != nil {
 		return err
 	}
-	if err := ds.DeleteDatabase(ctx, proj.ID, cr.ExternalID); err != nil {
+	if err := ds.DeleteDatabaseRow(ctx, proj.ID, cr); err != nil {
 		return err
 	}
 	return h.cloud.DeleteAndArchive(ctx, cr, time.Now().UTC())

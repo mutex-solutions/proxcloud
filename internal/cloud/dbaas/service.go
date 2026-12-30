@@ -20,6 +20,7 @@ import (
 
 	"golang.org/x/mod/semver"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
@@ -44,6 +45,7 @@ type K8sAPI interface {
 	EndSync(ctx context.Context, ns, name, startedAt string) error
 	ListApplications(ctx context.Context, ns, labelSelector string) ([]map[string]any, error)
 	DeleteApplication(ctx context.Context, ns, name string) error
+	DeleteApplicationUID(ctx context.Context, ns, name, uid string) error
 	DeleteCR(ctx context.Context, group, version, plural, ns, name string) error
 	MergePatchCR(ctx context.Context, group, version, plural, ns, name string, patch map[string]any) (map[string]any, error)
 	GetService(ctx context.Context, ns, name string) (map[string]any, error)
@@ -76,6 +78,7 @@ type Service struct {
 	textOrder     textOrderCheck
 	rebuilds      *ImageRebuilds
 	actionDB      *pgdoc.DB
+	cleanup       CleanupStore
 }
 
 // SetActionDB shares the cluster lock across portal replicas. An Application's
@@ -530,6 +533,10 @@ var errChartWithoutOSBase = httpx.NewError(http.StatusConflict, http.StatusConfl
 // that answers an error may have arrived all the same, and another one may be under way, so the note stays; when the
 // database goes on, the sweep takes it back (dropStaleNote).
 func (s *Service) DeleteDatabase(ctx context.Context, projectID, dbID string) error {
+	return s.deleteDatabase(ctx, projectID, dbID, "")
+}
+
+func (s *Service) deleteDatabase(ctx context.Context, projectID, dbID, rowID string) error {
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, dbID)
 	if err != nil {
 		return err
@@ -537,14 +544,30 @@ func (s *Service) DeleteDatabase(ctx context.Context, projectID, dbID string) er
 	if app != nil && !managedBy(app) {
 		return fmt.Errorf("dbaas: database %s is not managed by proxcloud — refusing to delete", dbID)
 	}
-	if err := s.noteDelete(ctx, projectID, dbID, app); err != nil {
+	var binding *cloud.DatabaseCleanup
+	var revision string
+	if rowID != "" {
+		binding, revision, err = s.bindCleanup(ctx, projectID, dbID, rowID, app)
+		if err != nil {
+			return err
+		}
+		if app == nil && binding != nil {
+			return s.endRebuild(ctx, projectID, dbID)
+		}
+	}
+	if err := s.noteDelete(ctx, projectID, dbID, app, binding, revision); err != nil {
 		return fmt.Errorf("dbaas: note the delete: %w", err)
 	}
 	if app != nil {
 		if err := s.cascadeInBackground(ctx, app, dbID); err != nil {
 			return err
 		}
-		if err := s.api.DeleteApplication(ctx, s.cfg.ArgoNamespace, dbID); err != nil {
+		if binding != nil {
+			err = s.api.DeleteApplicationUID(ctx, s.cfg.ArgoNamespace, dbID, binding.ApplicationUID)
+		} else {
+			err = s.api.DeleteApplication(ctx, s.cfg.ArgoNamespace, dbID)
+		}
+		if err != nil {
 			return fmt.Errorf("dbaas: delete application: %w", err)
 		}
 		s.endSync(ctx, app, dbID)
@@ -599,8 +622,12 @@ func (s *Service) cascadeInBackground(ctx context.Context, app map[string]any, d
 	}
 	finalizers = slices.Clone(finalizers)
 	finalizers[at] = foreground + "/background"
+	meta := map[string]any{"finalizers": finalizers}
+	if uid := digStr(app, "metadata", "uid"); uid != "" {
+		meta["uid"], meta["resourceVersion"] = uid, digStr(app, "metadata", "resourceVersion")
+	}
 	_, err := s.api.MergePatchCR(ctx, "argoproj.io", "v1alpha1", "applications", s.cfg.ArgoNamespace, dbID,
-		map[string]any{"metadata": map[string]any{"finalizers": finalizers}})
+		map[string]any{"metadata": meta})
 	if err != nil && !kamajik8s.NotFound(err) {
 		return fmt.Errorf("dbaas: prepare the delete: %w", err)
 	}
@@ -610,9 +637,15 @@ func (s *Service) cascadeInBackground(ctx context.Context, app map[string]any, d
 // noteDelete writes on the database's marker when a delete was asked for, its engine, how long it kept its backups, and for
 // a MariaDB database the Application, which a restore of its backups still needs (restoreSource). A database without a
 // marker has nothing the sweep would find.
-func (s *Service) noteDelete(ctx context.Context, projectID, dbID string, app map[string]any) error {
+func (s *Service) noteDelete(ctx context.Context, projectID, dbID string, app map[string]any, binding *cloud.DatabaseCleanup, revision string) error {
 	note := map[string]any{AnnotationDeleteRequested: time.Now().UTC().Format(time.RFC3339)}
-	patch := map[string]any{"metadata": map[string]any{"annotations": note}}
+	meta := map[string]any{"annotations": note}
+	patch := map[string]any{"metadata": meta}
+	if binding != nil {
+		meta["uid"], meta["resourceVersion"] = binding.MarkerUID, revision
+		note[cleanupRow], note[cleanupOperation] = binding.RowID, binding.OperationID
+		note[cleanupApplication], note[cleanupMarker] = binding.ApplicationUID, binding.MarkerUID
+	}
 	if engine := digStr(appValues(app), "engine"); engine != "" {
 		note[AnnotationEngine] = engine
 		if dig(appValues(app), "backup", "enabled") != true {
@@ -632,7 +665,7 @@ func (s *Service) noteDelete(ctx context.Context, projectID, dbID string, app ma
 		}
 	}
 	err := s.api.MergePatchCore(ctx, "secrets", NamespaceFor(projectID), MarkerSecretName(dbID), patch)
-	if kamajik8s.NotFound(err) {
+	if binding == nil && kamajik8s.NotFound(err) {
 		return nil
 	}
 	return err
@@ -652,7 +685,8 @@ func (s *Service) dropStaleNote(ctx context.Context, ns string, marker map[strin
 	name := digStr(marker, "metadata", "name")
 	err := s.api.MergePatchCore(ctx, "secrets", ns, name, map[string]any{
 		"metadata": map[string]any{"resourceVersion": digStr(marker, "metadata", "resourceVersion"),
-			"annotations": map[string]any{AnnotationDeleteRequested: nil, AnnotationBackupRetention: nil}},
+			"annotations": map[string]any{AnnotationDeleteRequested: nil, AnnotationBackupRetention: nil,
+				cleanupRow: nil, cleanupOperation: nil, cleanupApplication: nil, cleanupMarker: nil}},
 		"data": map[string]any{markerApplication: nil}})
 	if err != nil {
 		slog.WarnContext(ctx, "dbaas: the note of a delete that failed stays on the marker until the next sweep", "marker", name, "namespace", ns, "error", err)
@@ -757,18 +791,21 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 			}
 			continue // database alive (or deleting) — its marker is in use
 		}
-		if left, err := s.loadBalancerServiceLeft(ctx, ns, dbID, digStr(sec, "metadata", "annotations", AnnotationEngine)); err != nil {
-			return pending, err
-		} else if left {
-			pending++ // LB Service still winding down
-			continue
-		}
 		// The listing can be from before the delete. The wish was noted before the Application went, so a marker that is read
 		// now has it.
+		listed := sec
 		if sec, err = s.api.GetCore(ctx, "secrets", ns, name); err != nil {
 			return pending, err
 		} else if sec == nil {
 			continue // another sweep was faster
+		}
+		if left, err := s.checkCleanup(ctx, ns, projectID, dbID, listed, sec); err != nil {
+			errs = append(errs, fmt.Errorf("database %s: check Services: %w", dbID, err))
+			pending++
+			continue
+		} else if left {
+			pending++ // LB Service still winding down
+			continue
 		}
 		if gone, err := s.sweepMariaDBVolumes(ctx, ns, dbID, sec); err != nil {
 			errs = append(errs, fmt.Errorf("database %s: %w", dbID, err))

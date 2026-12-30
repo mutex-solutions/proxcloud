@@ -375,6 +375,7 @@ func run() error {
 		ds, err := es.DbaasService(dbaasCredRepo)
 		if err == nil {
 			ds.SetImageRebuilds(imageRebuilds)
+			ds.SetCleanupStore(cloudRepo)
 		}
 		return ds, err
 	}

@@ -678,6 +678,22 @@ func TestSetScaleAndMergePatchCore(t *testing.T) {
 	}
 }
 
+func TestDeleteApplicationUID(t *testing.T) {
+	var got string
+	c := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		got = r.Method + " " + r.URL.Path + " " + string(body)
+		w.WriteHeader(http.StatusConflict)
+	})
+	if err := c.DeleteApplicationUID(t.Context(), "argo", "db", ""); err == nil || got != "" {
+		t.Fatalf("missing UID: %v %s", err, got)
+	}
+	if err := c.DeleteApplicationUID(t.Context(), "argo", "db", "old"); !Conflict(err) ||
+		!strings.HasPrefix(got, "DELETE /apis/argoproj.io/v1alpha1/namespaces/argo/applications/db ") || !strings.Contains(got, `"preconditions":{"uid":"old"}`) {
+		t.Fatalf("replacement: %v %s", err, got)
+	}
+}
+
 // An object is deleted only at the revision it was read at: a changed one is a Conflict, one that is gone already is no error.
 func TestDeleteCoreRevision(t *testing.T) {
 	var got string

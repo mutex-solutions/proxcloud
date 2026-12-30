@@ -225,6 +225,12 @@ func (f *fakeAPI) ListApplications(_ context.Context, ns, labelSelector string) 
 	}
 	return out, nil
 }
+func (f *fakeAPI) DeleteApplicationUID(ctx context.Context, ns, name, uid string) error {
+	if app := f.apps[key(ns, name)]; app != nil && digStr(app, "metadata", "uid") != uid {
+		return &kamajik8s.APIError{Status: 409, Message: "wrong generation"}
+	}
+	return f.DeleteApplication(ctx, ns, name)
+}
 func (f *fakeAPI) DeleteApplication(_ context.Context, ns, name string) error {
 	f.ops = append(f.ops, "delapp:"+name)
 	if f.onDelete != nil {

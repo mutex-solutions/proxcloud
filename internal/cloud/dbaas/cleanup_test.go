@@ -1,0 +1,140 @@
+package dbaas
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
+)
+
+type cleanupMemory struct {
+	bound            cloud.DatabaseCleanup
+	checks           []cloud.DatabaseServiceCheck
+	bindErr, saveErr error
+	onBind           func()
+}
+
+func (m *cleanupMemory) BindDatabaseCleanup(_ context.Context, c cloud.DatabaseCleanup) (cloud.DatabaseCleanup, error) {
+	if m.bindErr != nil {
+		return cloud.DatabaseCleanup{}, m.bindErr
+	}
+	if m.onBind != nil {
+		m.onBind()
+	}
+	if m.bound.RowID != "" {
+		c.OperationID = m.bound.OperationID
+		if c != m.bound {
+			return cloud.DatabaseCleanup{}, errCleanupIdentity
+		}
+	}
+	m.bound = c
+	return c, nil
+}
+
+func (m *cleanupMemory) RecordDatabaseServiceCheck(_ context.Context, c cloud.DatabaseServiceCheck) error {
+	if c.DatabaseCleanup != m.bound {
+		return errCleanupIdentity
+	}
+	if m.saveErr != nil {
+		return m.saveErr
+	}
+	m.checks = append(m.checks, c)
+	return nil
+}
+
+func cleanupFixture(t *testing.T, engine string) (*p8Inventory, *Service, *cleanupMemory, *cloud.CloudResource) {
+	t.Helper()
+	f, s := p8Fixture(t, engine, false)
+	marker := f.secrets[key(NamespaceFor(p8Project), MarkerSecretName(p8ID))]
+	marker["metadata"].(map[string]any)["uid"] = "marker-1"
+	spec := testSpec(engine, s.cfg.Engines[engine].Default)
+	spec.ID = p8ID
+	app := BuildApplication(s.cfg, spec, s.serviceID, "", BuildValues(s.cfg, spec))
+	meta := app["metadata"].(map[string]any)
+	meta["uid"], meta["resourceVersion"] = "application-1", "2"
+	f.apps[key(s.cfg.ArgoNamespace, p8ID)] = app
+	m := &cleanupMemory{}
+	s.SetCleanupStore(m)
+	f.ops = nil
+	return f, s, m, &cloud.CloudResource{Type: cloud.TypeDatabaseCluster, ID: "row", ExternalID: p8ID, ServiceID: p8Service, ProjectID: p8Project}
+}
+
+func TestDatabaseCleanupReceipt(t *testing.T) {
+	for _, engine := range []string{EnginePostgreSQL, EngineKafka} {
+		t.Run(engine, func(t *testing.T) {
+			f, s, store, row := cleanupFixture(t, engine)
+			if err := s.DeleteDatabaseRow(t.Context(), p8Project, row); err != nil {
+				t.Fatal(err)
+			}
+			if store.bound.ApplicationUID != "application-1" || store.bound.MarkerUID != "marker-1" || store.bound.OperationID == "" || store.bound.RowID != row.ID {
+				t.Fatalf("subject: %+v", store.bound)
+			}
+			ops := slices.Clone(f.ops)
+			if err := s.DeleteDatabaseRow(t.Context(), p8Project, row); err != nil || !slices.Equal(ops, f.ops) {
+				t.Fatalf("duplicate delete: %v %v", err, f.ops)
+			}
+			// Simulate a restart. Only the provider objects and store survive.
+			s = NewWithAPI(f, testConfig(), p8Service)
+			s.SetCleanupStore(store)
+			name := f.putService(p8ID, "-ro-lb", "LoadBalancer", false)
+			if engine == EngineKafka {
+				delete(f.services, key(NamespaceFor(p8Project), name))
+				name = f.putService(p8ID, "-pool-external-7", "LoadBalancer", true)
+			}
+			if n, err := s.FinalizeAllOrphans(t.Context()); err != nil || n != 1 || len(store.checks) != 0 {
+				t.Fatalf("live Service: %d %v", n, err)
+			}
+			delete(f.services, key(NamespaceFor(p8Project), name))
+			store.saveErr = errors.New("archive not committed")
+			if n, err := s.FinalizeOrphans(t.Context(), p8Project); n != 1 || !errors.Is(err, store.saveErr) {
+				t.Fatalf("store error: %d %v", n, err)
+			}
+			if marker, auth, ns := f.cleanupState(); !marker || !auth || !ns {
+				t.Fatal("reaped on failed commit")
+			}
+			store.saveErr = nil
+			f.failDelete[MarkerSecretName(p8ID)] = true
+			if n, err := s.FinalizeAllOrphans(t.Context()); n != 1 || err == nil || len(store.checks) != 1 {
+				t.Fatalf("marker delete failure: %d %v", n, err)
+			}
+			check := store.checks[0]
+			if check.DatabaseCleanup != store.bound || check.MarkerRevision != "11" || check.ObservedAt.IsZero() {
+				t.Fatalf("check: %+v", check)
+			}
+			delete(f.failDelete, MarkerSecretName(p8ID))
+			if n, err := s.FinalizeAllOrphans(t.Context()); n != 0 || err != nil || len(store.checks) != 2 {
+				t.Fatalf("retry: %d %v", n, err)
+			}
+			if marker, auth, ns := f.cleanupState(); marker || auth || ns {
+				t.Fatal("cleanup stranded")
+			}
+		})
+	}
+}
+
+func TestDatabaseCleanupFences(t *testing.T) {
+	for _, mode := range []string{"bind failed", "wrong project", "marker changed", "app changed", "wrong service"} {
+		t.Run(mode, func(t *testing.T) {
+			f, s, m, row := cleanupFixture(t, EnginePostgreSQL)
+			app := f.apps[key(s.cfg.ArgoNamespace, p8ID)]["metadata"].(map[string]any)
+			sec := f.secrets[key(NamespaceFor(p8Project), MarkerSecretName(p8ID))]["metadata"].(map[string]any)
+			switch mode {
+			case "bind failed":
+				m.bindErr = errors.New("uncertain commit")
+			case "wrong project":
+				row.ProjectID = "other"
+			case "marker changed":
+				m.onBind = func() { sec["resourceVersion"] = "9" }
+			case "app changed":
+				m.onBind = func() { app["uid"] = "replacement" }
+			case "wrong service":
+				app["labels"].(map[string]any)[LabelService] = "other"
+			}
+			if err := s.DeleteDatabaseRow(t.Context(), p8Project, row); err == nil || slices.Contains(f.ops, "delapp:"+p8ID) {
+				t.Fatalf("unsafe delete: %v %v", err, f.ops)
+			}
+		})
+	}
+}

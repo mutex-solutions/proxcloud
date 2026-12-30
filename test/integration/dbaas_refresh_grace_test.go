@@ -113,7 +113,8 @@ func (k *dbKube) ListSecrets(_ context.Context, ns, _ string) ([]map[string]any,
 	var out []map[string]any
 	for at, secret := range k.secrets {
 		if name, ok := strings.CutPrefix(at, ns+"/"); ok {
-			out = append(out, map[string]any{"metadata": map[string]any{"name": name, "namespace": ns, "labels": secret.labels, "annotations": secret.annotations}})
+			out = append(out, map[string]any{"metadata": map[string]any{"name": name, "namespace": ns, "labels": secret.labels, "annotations": secret.annotations,
+				"uid": "fixture-" + name, "resourceVersion": "1"}})
 		}
 	}
 	return out, nil
@@ -166,6 +167,15 @@ func (k *dbKube) MergePatchCR(context.Context, string, string, string, string, s
 func (k *dbKube) DeleteApplication(_ context.Context, _, name string) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	delete(k.apps, name)
+	return nil
+}
+func (k *dbKube) DeleteApplicationUID(_ context.Context, _, name, uid string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if app := k.apps[name]; app != nil && app["metadata"].(map[string]any)["uid"] != uid {
+		return &kamajik8s.APIError{Status: http.StatusConflict}
+	}
 	delete(k.apps, name)
 	return nil
 }
@@ -320,7 +330,9 @@ func dbRigInRegions(t *testing.T, regions map[string]string, services ...string)
 	ph := project.NewHandler(project.NewService(project.NewRepo(db), orgRepo, billingRepo, users, nil), project.NewPolicy(org.NewPolicy(orgRepo)),
 		org.NewService(orgRepo, billingRepo, nil), users, audit.NewService(audit.NewRepo(db), slog.Default()), billingRepo, rows, esSvc, nil, nil, "r1")
 	ph.SetDbaas(func(es *externalservice.ExternalService) (*dbaas.Service, error) {
-		return dbaas.NewWithAPI(kubes[es.ID], es.DbaasConfig(), es.ID), nil
+		s := dbaas.NewWithAPI(kubes[es.ID], es.DbaasConfig(), es.ID)
+		s.SetCleanupStore(rows)
+		return s, nil
 	})
 	router := chi.NewRouter()
 	ph.Routes(router)

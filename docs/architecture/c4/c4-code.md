@@ -1119,6 +1119,15 @@ deletion job (`internal/platform/project/deletion.go`, through the
 (`internal/platform/project/teardown.go:76`). Every Proxmox leg is idempotent, so a
 failed teardown reports incomplete and can be re-run.
 
+For a managed database, both project teardown and single-row DELETE call `dbaas.Service.DeleteDatabaseRow`.
+While the Application exists, `cloud.Repo.BindDatabaseCleanup` locks the original row and commits the operation,
+project, provider, database, engine, namespaces and observed Application and marker UIDs before the conditional
+marker patch and Application delete. Archive copies this private binding to `cloudResourceHistory`, outside `data`.
+Both orphan sweeps re-read the marker and check Kubernetes Services. `RecordDatabaseServiceCheck` locks the
+matching archive and commits the first observation before reaping a bound marker. Failed writes retain the
+marker; retries repeat the inventory. Legacy unbound markers still use the prior cleanup path. The observation
+does not establish provider acceptance time, creation identity, storage release or address reclamation.
+
 ```mermaid
 sequenceDiagram
   autonumber

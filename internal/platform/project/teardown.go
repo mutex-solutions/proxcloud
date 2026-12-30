@@ -154,7 +154,7 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 				if !contains(dbaasServices, res.ServiceID) {
 					dbaasServices = append(dbaasServices, res.ServiceID)
 				}
-				if derr := ds.DeleteDatabase(ctx, p.ID, res.ExternalID); derr != nil {
+				if derr := ds.DeleteDatabaseRow(ctx, p.ID, res); derr != nil {
 					slog.Error("teardown: delete dbaas database", "project", p.ID, "database", res.ExternalID, "err", derr)
 					sweep = append(sweep, *res)
 					continue

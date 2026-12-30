@@ -2228,6 +2228,12 @@ error}`) and, on a restored one, `database.restored_from` (`{id, backup_at}`, wi
 `503` when the store does not answer, and then nothing was created
 ([managed-dbaas.md](managed-dbaas.md#the-backups-of-a-mariadb-database)).
 
+For a managed database, `DELETE` still answers `202` and the row can disappear before cleanup ends.
+When the Application is present the portal checks its project, service and marker, then conditions the delete on
+the observed Application UID. A missing or changed marker prevents that delete. The cleanup sweep records a
+separate internal check of Kubernetes LoadBalancer Services before removing a bound marker. Neither `202` nor
+a later `404` proves release of an address, a disk or a backup. There is no new client-visible receipt or API level.
+
 From v0.18.0 the row of a MariaDB database has `database.storage_restarts: true` when a larger disk restarts its instances: with
 several instances and backups, from chart 0.7.0 on. It goes by what the database runs with, also while `database.backup.policy`
 is `unavailable`.

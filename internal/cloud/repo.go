@@ -597,6 +597,14 @@ func (r *Repo) DeleteAndArchive(ctx context.Context, res *CloudResource, now tim
 		if err != nil {
 			return err
 		}
+		if res.Type == TypeDatabaseCluster {
+			// Read the server-only cleanup binding under the lock, before DELETE.
+			if err := r.archive(tc, res, now); err != nil {
+				return err
+			}
+			_, err := r.resources.DeleteByID(tc, res.ID)
+			return err
+		}
 		if res.ID != "" {
 			if _, err := r.resources.DeleteByID(tc, res.ID); err != nil {
 				return err
@@ -633,7 +641,7 @@ func (r *Repo) EndRows(ctx context.Context, filter pgdoc.M, at time.Time) (n int
 		if err != nil {
 			return err
 		}
-		ended, err := pgx.CollectRows(deleted, func(row pgx.CollectableRow) (res CloudResource, err error) {
+		ended, err := pgx.CollectRows(deleted, func(row pgx.CollectableRow) (res databaseRow, err error) {
 			var id string
 			var doc []byte
 			if err = row.Scan(&id, &doc); err == nil {
@@ -654,7 +662,7 @@ func (r *Repo) EndRows(ctx context.Context, filter pgdoc.M, at time.Time) (n int
 			if slices.Contains(archived, ended[i].ID) {
 				continue // idempotent per cloudResourceId, like archive
 			}
-			doc, _, err := pgdoc.Marshal(historyOf(&ended[i], at))
+			doc, _, err := pgdoc.Marshal(databaseArchive{History: historyOf(&ended[i].CloudResource, at), Binding: ended[i].Binding})
 			if err != nil {
 				return err
 			}
@@ -673,6 +681,20 @@ func (r *Repo) archive(ctx context.Context, res *CloudResource, now time.Time, s
 	if res.PendingMigration != "" {
 		return errors.New("cloud: migration handover is not confirmed")
 	}
+	var binding *DatabaseCleanup
+	if res.Type == TypeDatabaseCluster {
+		var row databaseRow
+		found, err := r.resources.GetForUpdate(ctx, res.ID, &row)
+		if err != nil {
+			return err
+		}
+		if found && row.Binding != nil {
+			if !row.Binding.matches(res) || !row.Binding.matches(&row.CloudResource) {
+				return errDatabaseCheck
+			}
+			binding = row.Binding
+		}
+	}
 	exists, err := r.history.Exists(ctx, pgdoc.M{"cloudResourceId": res.ID})
 	if err != nil {
 		return err
@@ -686,7 +708,7 @@ func (r *Repo) archive(ctx context.Context, res *CloudResource, now time.Time, s
 	}
 	h := historyOf(res, now)
 	h.SourceSnapshotHash = hash
-	_, err = r.history.InsertOne(ctx, h)
+	_, err = r.history.InsertOne(ctx, databaseArchive{History: h, Binding: binding})
 	return err
 }
 
