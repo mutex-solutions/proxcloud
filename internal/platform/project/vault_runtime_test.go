@@ -1,0 +1,236 @@
+package project
+
+import (
+	"context"
+	"errors"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/internal/platformlife"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
+)
+
+type runtimeGateFixture struct {
+	vaultBindingFixture
+	target vaultTarget
+	in     platformlife.Installation
+	growth bool
+}
+
+func (g *runtimeGateFixture) WithVaultAccess(ctx context.Context, id, service, location, region string, use func(context.Context, *platformlife.Installation, bool) error) error {
+	if err := g.step("evidence"); err != nil {
+		return err
+	}
+	if id != g.target.installation || service != g.target.service || location != g.target.location || region != g.target.region {
+		return vault.ErrIdentity
+	}
+	if err := use(ctx, &g.in, g.growth); err != nil {
+		return err
+	}
+	return g.step("exit")
+}
+func (g *runtimeGateFixture) WithVaultProvisioner(_ context.Context, _ *platformlife.Installation, _ func(*vault.Client, string) error) error {
+	g.step("login")
+	return errors.New("private login error")
+}
+func (g *runtimeGateFixture) withChild(ctx context.Context, use func(vaultData, string) error) error {
+	if err := g.step("issue"); err != nil {
+		return err
+	}
+	ns := fixtureVaultData{write: func(token, path string, cas uint64, fields map[string]string) (uint64, error) {
+		if token != "child" || path != "orders/db" || cas != 2 || fields["name"] != "example" {
+			return 0, vault.ErrInvalid
+		}
+		return 3, g.step("mutation")
+	}}
+	if err := use(ns, "child"); err != nil {
+		return err
+	}
+	return g.step("revoke")
+}
+func runtimeFixture() (vaultProvider, *runtimeGateFixture, vaultOwner, rbac.Facts) {
+	target := vaultTarget{vaultProjectID, "store", "site", "az1", "pi-1234abcd"}
+	owner := vaultOwner{"org", target.installation, target.location, target.region, "cluster", "seal"}
+	g := &runtimeGateFixture{target: target, growth: true}
+	g.in.ID, g.in.ServiceID = target.installation, target.location
+	g.in.Status.Providers = &platformlife.ProviderIDs{Vault: target.service}
+	g.in.Status.Vault = &platformlife.VaultStatus{SealID: owner.Seal, Workload: platformlife.VaultWorkload{ClusterID: owner.Cluster}}
+	f := rbac.Facts{OrgMember: true, MembershipID: "membership", Role: rbac.RoleAdmin, Patterns: rbac.RolePermissions(rbac.RoleAdmin), Project: &rbac.ProjectFacts{ID: target.project, Member: true}}
+	v := vaultProvider{access: g, login: g, bindings: g, hasInventory: func(context.Context, string) (bool, error) { return false, nil }, quota: func(_ context.Context, id string, s vaultSite) (*vaultQuota, error) {
+		if err := g.step("inventory"); err != nil {
+			return nil, err
+		}
+		if g.row.ID != id || g.row.Phase != vaultReady || s.binding != g.row.Namespace {
+			return nil, vault.ErrIdentity
+		}
+		return &vaultQuota{vaultLedger: vaultLedger{s.binding, map[string]vaultSlot{"orders/db": {ID: pgdoc.NewID()}}, map[string]vaultSlot{}}, growth: true, secretLimit: 100, keyLimit: 10}, nil
+	}}
+	return v, g, owner, f
+}
+func TestVaultRuntimeOuterGates(t *testing.T) {
+	for _, tc := range []struct {
+		mode   string
+		events []string
+	}{
+		{"INTENT", []string{"INTENT"}}, {"evidence", []string{"INTENT", "evidence"}}, {"drift", []string{"INTENT", "evidence"}},
+		{"no space", []string{"INTENT", "evidence"}}, {"load", []string{"INTENT", "evidence", "load"}}, {"login", []string{"INTENT", "evidence", "load", "login"}},
+		{"exit", []string{"INTENT", "evidence", "load", "exit"}}, {"disabled", []string{"INTENT", "evidence", "load", "exit"}},
+	} {
+		v, g, owner, f := runtimeFixture()
+		g.fail = tc.mode
+		q := vaultRequest{project: g.target.project, service: g.target.service, location: g.target.location, action: vaultEnable}
+		switch tc.mode {
+		case "drift":
+			g.in.ServiceID = "other"
+		case "no space":
+			g.growth = false
+		case "disabled", "exit":
+			q.action = vaultOverview
+		}
+		a := vaultAudit{event: audit.ClientUserEvent("test", ""), service: q.service, attempt: pgdoc.NewID(), log: func(_ context.Context, e audit.AuditEvent) error { return g.step(e.Outcome) }}
+		a.event.OrganizationID, a.event.ProjectID, a.event.Action = owner.Organization, q.project, q.action
+		answer, err := v.run(t.Context(), g.target, q, f, &a)
+		if !slices.Equal(g.events, tc.events) {
+			t.Errorf("%s: got %v", tc.mode, g.events)
+		}
+		if tc.mode == "disabled" {
+			if err != nil || answer == nil || answer().(vaultSummary).State != "disabled" {
+				t.Error("missing disabled overview")
+			}
+		} else if err == nil || answer != nil {
+			t.Errorf("%s: failed gate released answer", tc.mode)
+		}
+	}
+}
+func TestVaultOverviewEnableEligibility(t *testing.T) {
+	for _, mode := range []string{"absent", "retry", "stale generation", "unowned", "creating", "orphan inventory", "inventory outage", "growth", "missing admin", "missing manage", "membership lost", "wrong project", "token", "site drift", "fence lost"} {
+		t.Run(mode, func(t *testing.T) {
+			v, g, owner, f := runtimeFixture()
+			q := vaultRequest{project: g.target.project, service: g.target.service, location: g.target.location, action: vaultOverview}
+			a := vaultAudit{event: audit.ClientUserEvent("test", ""), service: q.service, attempt: pgdoc.NewID(), log: func(_ context.Context, e audit.AuditEvent) error { return g.step(e.Outcome) }}
+			a.event.OrganizationID, a.event.ProjectID, a.event.Action = owner.Organization, q.project, q.action
+			switch mode {
+			case "retry", "stale generation", "unowned", "creating":
+				i, _ := vault.NewIntent(q.project, q.service)
+				g.row = vaultBindingRecord{ID: q.project + ":" + q.service, Owner: owner, Namespace: vault.Binding{Intent: i, ID: "child"}, Phase: vaultConfiguring}
+				if mode == "creating" {
+					g.row.Phase = vaultCreating
+					g.row.Namespace.ID = ""
+				}
+				if mode == "unowned" {
+					g.row.Owner.Organization = "other"
+				}
+			case "growth":
+				g.growth = false
+			case "missing admin":
+				f.Patterns = []string{"*"}
+			case "missing manage":
+				f.Patterns = []string{rbac.ProjectCloudResourceRead, rbac.VaultAdmin}
+			case "membership lost":
+				f.MembershipID = ""
+			case "wrong project":
+				f.Project.ID = "different"
+			case "token":
+				f.Token = &httpx.ProjectToken{Level: "full", ProjectID: q.project}
+			case "site drift":
+				g.in.Status.Providers.Vault = "other"
+			case "fence lost":
+				g.fail = "exit"
+			}
+			before := g.row
+			v.hasInventory = func(_ context.Context, id string) (bool, error) {
+				if id != q.project+":"+q.service {
+					t.Fatal("wrong inventory")
+				}
+				if mode == "inventory outage" {
+					return false, vault.ErrUnavailable
+				}
+				return mode == "orphan inventory", nil
+			}
+			v.verifyPending = func(_ context.Context, in *platformlife.Installation, b vault.Binding) error {
+				if in != &g.in || b != before.Namespace || mode != "retry" && mode != "stale generation" {
+					t.Fatal("unexpected verify")
+				}
+				g.step("check")
+				if mode == "stale generation" {
+					return vault.ErrIdentity
+				}
+				return nil
+			}
+			answer, err := v.run(t.Context(), g.target, q, f, &a)
+			if g.row != before || slices.Contains(g.events, "login") || slices.Contains(g.events, "intent") || slices.Contains(g.events, "create") || slices.Contains(g.events, "prepare") {
+				t.Fatal("GET provisioned or changed state")
+			}
+			want := mode == "absent" || mode == "retry"
+			if err != nil {
+				if want || answer != nil {
+					t.Error("unexpected refusal or staged result")
+				}
+				return
+			}
+			s := answer().(vaultSummary)
+			if s.State != "disabled" || s.Service != q.service || s.Location != q.location || s.CanEnable != want || s.Admin {
+				t.Fatal("wrong projection")
+			}
+			if mode == "retry" && !slices.Contains(g.events, "check") {
+				t.Fatal("retry offered without ownership read")
+			}
+			f.Patterns = []string{"*"}
+			if s.current(f).CanEnable {
+				t.Fatal("retained permission after reduction")
+			}
+		})
+	}
+}
+
+func TestVaultRuntimeScopedMutation(t *testing.T) {
+	for _, fail := range []string{"", "verify", "inventory", "issue", "revoke"} {
+		v, g, owner, f := runtimeFixture()
+		if _, err := resolveVaultBinding(t.Context(), g, g, g.target, owner, true); err != nil {
+			t.Fatal(err)
+		}
+		g.events = nil
+		g.fail = fail
+		q := vaultRequest{action: vaultWrite, path: "orders/db", cas: 2, fields: map[string]string{"name": "example"}}
+		a := new(vaultAudit)
+		answer, err := v.serve(t.Context(), g, g.target, owner, true, q, f, a)
+		switch fail {
+		case "":
+			if err != nil || answer == nil || a.item == "" || a.version != 3 || !slices.Equal(g.events, []string{"load", "verify", "inventory", "issue", "mutation", "revoke"}) {
+				t.Error("incorrect mutation sequence", g.events)
+			}
+		default:
+			if answer != nil || err == nil || fail != "revoke" && slices.Contains(g.events, "mutation") {
+				t.Error("failed gate released result", fail)
+			}
+		}
+	}
+}
+func TestVaultEnableContract(t *testing.T) {
+	_, _, _, f := runtimeFixture()
+	for _, grants := range [][]string{{rbac.VaultAdmin}, {rbac.ProjectCloudResourceManage}, {"*"}, {rbac.VaultAdmin, rbac.ProjectCloudResourceManage}} {
+		f.Patterns = grants
+		if (vaultRights(f, vaultEnable) == nil) != (len(grants) == 2) {
+			t.Error("enable requires both rights")
+		}
+	}
+	for _, body := range []string{"{}", "", `{"namespace":"mine"}`, `{"growth":true}`, `{"serviceId":"other"}`} {
+		r := httptest.NewRequest("POST", "/?serviceId=svc&location=site", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		q := vaultRequest{project: vaultProjectID, action: vaultEnable}
+		if (q.parse(r) == nil) != (body == "{}") {
+			t.Error("enable accepted an alternative selector")
+		}
+	}
+	for action, role := range map[string]string{vaultVersions: vault.ProjectKVRead, vaultReveal: vault.ProjectKVRead, vaultWrite: vault.ProjectKVWrite, vaultDelete: vault.ProjectKVWrite, vaultUndo: vault.ProjectKVWrite, vaultRestore: vault.ProjectKVRestore, vaultDecrypt: vault.ProjectTransitRead, vaultKeys: vault.ProjectTransitRead, vaultEncrypt: vault.ProjectTransitWrite, vaultRotate: vault.ProjectTransitAdmin, vaultCreate: vault.ProjectTransitAdmin, vaultPaths: "", vaultOverview: "", vaultEnable: "", "unknown": ""} {
+		if vaultOperationRole(action) != role {
+			t.Error("operation role mismatch", action)
+		}
+	}
+}

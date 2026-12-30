@@ -66,7 +66,10 @@ func TestVaultNoFallbackOrUnboundService(t *testing.T) {
 		for _, kind := range []string{"vault", "proxmox"} {
 			id := kind + region
 			p.Services = append(p.Services, map[string]any{"serviceId": id, "provider": kind, "region": region})
-			providers = append(providers, projectProvider{&externalservice.ExternalService{ID: id, Type: externalservice.TypeCloud, Status: externalservice.StatusPrivate, Config: map[string]any{"provider": kind, "platformInstallationId": "installation-" + region, "services": map[string]any{"vault": map[string]any{region: true}}}}, "proxmox" + region})
+			providers = append(providers, projectProvider{&externalservice.ExternalService{ID: id, Type: externalservice.TypeCloud, Status: externalservice.StatusPrivate, Config: map[string]any{
+				"provider": kind, "platformInstallationId": "installation-" + region, "services": map[string]any{"vault": map[string]any{region: true}},
+				"region": region, "regions": map[string]any{region: map[string]any{}}, externalservice.AttachPolicyKey: false,
+			}}, "proxmox" + region})
 		}
 	}
 	q := vaultRequest{project: p.ID, service: "vaultr1", location: "proxmoxr2"}
@@ -83,28 +86,13 @@ func TestVaultNoFallbackOrUnboundService(t *testing.T) {
 		t.Fatal("cross-region operation allowed")
 	}
 	q.location = "proxmoxr1"
+	if _, on, _ := vaultAttachment(p, providers, q); on {
+		t.Fatal("service document credential admitted")
+	}
+	providers[0].Secret = nil
 	target, enabled, err := vaultAttachment(p, providers, q)
 	if err != nil || !enabled || target.region != "r1" {
 		t.Fatal("matching location rejected")
-	}
-	intent, _ := vault.NewIntent(p.ID, q.service)
-	s := vaultSite{target: target, binding: vault.Binding{Intent: intent, ID: "ns"}, client: &vault.Client{}, provisioner: "provisioner", child: "child"}
-	if !s.matches(target) {
-		t.Fatal("expected bound client")
-	}
-	other := target
-	other.installation = "other"
-	if s.matches(other) {
-		t.Fatal("different installation admitted")
-	}
-	s.child = s.provisioner
-	if s.matches(target) {
-		t.Fatal("provisioner admitted for data")
-	}
-	s.child = "child"
-	s.binding.ProjectID = pgdoc.NewID()
-	if s.matches(target) {
-		t.Fatal("different project admitted")
 	}
 	providers[0].Status = externalservice.StatusDisabled
 	if _, on, _ := vaultAttachment(p, providers, q); on {
@@ -173,7 +161,7 @@ func TestVaultClosedRouter(t *testing.T) {
 	for _, tc := range []struct {
 		suffix string
 		code   int
-	}{{"/reveal", 503}, {"/keys/demo/encrypt", 503}, {"/keys/demo/export", 404}, {"/enable", 404}, {"/sys/init", 404}, {"/token", 404}} {
+	}{{"/reveal", 503}, {"/keys/demo/encrypt", 503}, {"/keys/demo/export", 404}, {"/enable", 503}, {"/sys/init", 404}, {"/token", 404}} {
 		req := httptest.NewRequest("POST", "/project/"+vaultProjectID+"/vault"+tc.suffix, nil)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req.WithContext(httpx.WithRC(t.Context(), &httpx.RequestContext{Sub: "user"})))

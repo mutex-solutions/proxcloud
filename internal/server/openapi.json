@@ -79,7 +79,7 @@
    "VaultVersion": {"type": "object", "required": ["version"], "properties": {"version": {"type": "integer", "minimum": 1}}, "additionalProperties": false},
    "VaultKey": {"type": "object", "required": ["name", "latestVersion", "minDecryptionVersion"], "properties": {"name": {"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"}, "latestVersion": {"type": "integer", "minimum": 1}, "minDecryptionVersion": {"type": "integer", "minimum": 1}}, "additionalProperties": false},
    "VaultHistory": {"type": "object", "required": ["currentVersion", "versions"], "properties": {"currentVersion": {"type": "integer", "minimum": 1}, "versions": {"type": "array", "items": {"type": "object", "required": ["version", "deleted", "destroyed"], "properties": {"version": {"type": "integer", "minimum": 1}, "deleted": {"type": "boolean"}, "destroyed": {"type": "boolean"}}, "additionalProperties": false}}}, "additionalProperties": false},
-   "VaultSummary": {"type": "object", "required": ["state", "serviceId", "location", "secretCount", "keyCount", "secretLimit", "keyLimit", "canRead", "canWrite", "canAdmin"], "properties": {"state": {"type": "string", "enum": ["disabled", "ready"]}, "serviceId": {"type": "string"}, "location": {"type": "string"}, "secretCount": {"type": "integer", "minimum": 0}, "keyCount": {"type": "integer", "minimum": 0}, "secretLimit": {"type": "integer", "minimum": 0}, "keyLimit": {"type": "integer", "minimum": 0}, "canRead": {"type": "boolean"}, "canWrite": {"type": "boolean"}, "canAdmin": {"type": "boolean"}}, "additionalProperties": false},
+   "VaultSummary": {"type": "object", "required": ["state", "serviceId", "location", "secretCount", "keyCount", "secretLimit", "keyLimit", "canRead", "canWrite", "canAdmin", "canEnable"], "properties": {"state": {"type": "string", "enum": ["disabled", "ready"]}, "serviceId": {"type": "string"}, "location": {"type": "string"}, "secretCount": {"type": "integer", "minimum": 0}, "keyCount": {"type": "integer", "minimum": 0}, "secretLimit": {"type": "integer", "minimum": 0}, "keyLimit": {"type": "integer", "minimum": 0}, "canRead": {"type": "boolean"}, "canWrite": {"type": "boolean"}, "canAdmin": {"type": "boolean"}, "canEnable": {"type": "boolean", "description": "Explicit eligibility to request enable or continue a verified pending setup. Requires disabled state, site evidence, growth capacity, Vault admin and cloud manage. Missing or false means do not offer. POST always rechecks."}}, "additionalProperties": false},
    "RunnerPoolConfig": {
     "type": "object", "additionalProperties": false,
     "required": ["name", "organization", "serviceId", "flavorId", "max"],
@@ -8774,6 +8774,24 @@
     "description": "Managed Vault is disabled by default. Interactive customer session only. Requires project:cloud_resource:read. No-store. A 409 requires refreshing state; never retry an ambiguous mutation blindly.",
     "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
     "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultSummary"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/project/{id}/vault/enable": {
+   "post": {
+    "operationId": "postProjectVaultEnable",
+    "tags": ["project"],
+    "summary": "Create or verify the project namespace on a verified managed Vault attachment",
+    "description": "Requires an interactive customer session, vault:admin and project:cloud_resource:manage. Explicit service and location only. Existing ready namespaces are verified without repair. Disabled sites, unverified custody, unavailable growth evidence or ambiguous creation stay closed.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false}}}},
+    "responses": {
+     "200": {"description": "Verified project status", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultSummary"}}}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "409": {"description": "Project or namespace state conflict"},
+     "429": {"description": "Request budget exceeded"},
+     "503": {"description": "Admission, audit or provider unavailable"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
    }
   },
   "/api/v1/project/{id}/vault/secrets": {

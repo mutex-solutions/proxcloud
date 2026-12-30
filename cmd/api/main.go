@@ -801,7 +801,7 @@ func run() error {
 		ssoH = sso.NewHandler(ssoSvc, orgPolicy, users, cfg.Auth.Main.IssuerURI, adminH.Require)
 		authn.SetGuard(ssoSvc.Guard)
 		projectH.SetTokenGuard(ssoSvc.GuardToken)
-		projectH.SetVaultGuard(ssoSvc, cfg.Auth.Main.ClientID) // policy only; no live binding source
+		projectH.SetVaultGuard(ssoSvc, cfg.Auth.Main.ClientID)
 		inviteH.SetSSORule(ssoSvc.OutsideRequiredSSO)
 		acct.SetProvisioner(ssoSvc)
 		orgH.SetMemberRemovedHook(ssoSvc.OnMemberRemoved)
@@ -1348,6 +1348,8 @@ func run() error {
 		// owned-disk observations alone open no access.
 		vaultJobs = platformlife.NewVaultJobs(platformStore, !cfg.Jobs.MaintenanceOff, log, nil)
 		adminH.SetVaultRegistration(vaultJobs)
+		// Project operations enter the same installation fence as recovery.
+		projectH.SetVaultRuntime(vaultJobs)
 		// What an off of v0.12.0-rc.2 left on the sandbox provider (its dead identity), before any job reads it.
 		if _, err := adminH.PlatformSandboxOffRepair(ctx); err != nil {
 			log.Error("platform: the sandbox providers of switched-off sandboxes could not be checked; the next start tries again", "err", err)

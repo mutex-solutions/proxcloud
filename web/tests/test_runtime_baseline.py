@@ -136,6 +136,12 @@ class ConsoleRoutesTests(unittest.TestCase):
         ("POST", "/mcp", 404, None),
         ("GET", "/mcp/", 404, None),
         ("GET", "/mcp/sse", 404, None),
+        ("GET", "/MCP", 404, None),
+        ("POST", "/MCP", 404, None),
+        ("GET", "/MCP/", 404, None),
+        ("GET", "/.well-known", 404, None),
+        ("GET", "/.well-known/", 404, None),
+        ("GET", "/.WELL-KNOWN/oauth-protected-resource", 404, None),
         ("GET", "/.well-known/oauth-protected-resource", 404, None),
         ("GET", "/.well-known/oauth-protected-resource/mcp", 404, None),
         ("GET", "/.well-known/oauth-authorization-server", 404, None),
@@ -204,6 +210,25 @@ class ConsoleRoutesTests(unittest.TestCase):
                     self.assertEqual(body, self.FILES[served])
                 else:
                     self.assertNotIn("<title>console</title>", body)
+
+
+class ConsoleMetadataGuardTests(unittest.TestCase):
+    """The console's nginx guard is offline-checkable: the API/MCP metadata paths and their case variants answer 404,
+    while the SPA's own routes still fall through to the page. This complements the Docker-backed ConsoleRoutesTests."""
+
+    PATH_RE = re.compile(r"location\s+(~\*?)\s+(\S+)\s*\{")
+
+    def test_metadata_guard_matches_case_and_bare_well_known(self):
+        conf = (ROOT / "web/nginx.conf").read_text(encoding="utf-8")
+        match = self.PATH_RE.search(conf)
+        self.assertIsNotNone(match, "console nginx.conf has no regex location for the metadata guard")
+        flags = re.IGNORECASE if match.group(1) == "~*" else 0
+        guard = re.compile(match.group(2).replace(r"\/", "/"), flags)
+        for path in ("/mcp", "/mcp/", "/mcp/sse", "/MCP", "/Mcp/", "/.well-known", "/.well-known/",
+                     "/.WELL-KNOWN/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"):
+            self.assertRegex(path, guard)
+        for path in ("/", "/mcp-server", "/well-known/x", "/MCP-server", "/api/v1/mcp"):
+            self.assertNotRegex(path, guard)
 
 
 if __name__ == "__main__":

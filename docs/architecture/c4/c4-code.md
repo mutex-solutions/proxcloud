@@ -11,7 +11,7 @@ Status legend: [README.md](README.md). Everything on this page is **Implemented*
 ## Managed Vault: private client (dormant)
 
 `internal/cloud/vault` implements a subset of the OpenBao HTTP API. There is
-no installed service, live binding resolver or default network traffic.
+no installed service, implicit project enable or default network traffic.
 
 | Boundary | Invariant |
 | --- | --- |
@@ -33,10 +33,16 @@ project tokens, service accounts or operator clients.
 `internal/platform/project/vault*.go` registers fixed project operations, not
 a proxy. It accepts one attached service and one attached Proxmox location.
 Both must match the project's region and the managed installation. A disabled
-attachment can show a disabled overview, never a secret. No provider document
-can enable operations: the private resolver is unset. A future resolver must
-independently prove custody, backup, unrolled recovery history, audit health,
-current generation and local storage headroom. Generic project teardown stops
+attachment can show a disabled overview, never a secret. `vault_runtime.go`
+uses `VaultJobs.WithVaultAccess` for the regional custody, audit, backup and
+journal gate before obtaining a provisioner. Its callback encloses namespace
+verification, quota, scoped login, operation and revocation. Missing evidence
+blocks access. `POST /enable` needs Vault admin plus cloud manage, an existing
+attachment, and independently measured storage headroom. `GET` reports
+`canEnable` only with those checks, no existing inventory, and either no binding
+or a configuring binding whose generation and live namespace ID match. It
+never creates or repairs a namespace. The deployment does
+not supply an active provider or assume that headroom. Generic teardown stops
 on a Vault attachment or a remaining Vault resource, not a namespace delete.
 
 The API rechecks visibility, rights, suspension and attachments under the
@@ -53,8 +59,9 @@ and is limited to once an hour and 100 key versions, with no silent trim.
 outcome before releasing a response. Audit failure withholds values but cannot
 undo an upstream write. Logs use a fixed label and status only. The private
 edge permits read-only KV metadata and one-version delete/undelete operations
-through the typed client. No permanent purge, session issuance, native router,
-reconciliation job, enable or removal path is installed by this slice.
+through the typed client. Two fixed inventory queries refuse a nonempty mount
+before first publication. No permanent purge, customer session issuance, native
+router, reconciliation job or removal path is installed by this slice.
 
 Loopback mTLS fixtures exercise the contract, not a deployed OpenBao version.
 

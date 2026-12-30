@@ -21,6 +21,7 @@ import (
 // Fixed operation names are also the only actions recorded in audit events.
 const (
 	vaultOverview = "VAULT_OVERVIEW"
+	vaultEnable   = "VAULT_ENABLE"
 	vaultPaths    = "VAULT_PATHS"
 	vaultVersions = "VAULT_VERSIONS"
 	vaultReveal   = "VAULT_REVEAL"
@@ -38,6 +39,7 @@ const (
 func (h *Handler) vaultRoutes(r chi.Router) {
 	const base = "/project/{id}/vault"
 	r.Get(base, h.vaultRoute(vaultOverview))
+	r.Post(base+"/enable", h.vaultRoute(vaultEnable))
 	r.Get(base+"/secrets", h.vaultRoute(vaultPaths))
 	r.Get(base+"/versions", h.vaultRoute(vaultVersions))
 	r.Post(base+"/reveal", h.vaultRoute(vaultReveal))
@@ -60,7 +62,7 @@ func vaultPermission(action string) string {
 		return rbac.VaultRead
 	case vaultWrite, vaultRestore, vaultDelete, vaultUndo, vaultEncrypt:
 		return rbac.VaultWrite
-	case vaultCreate, vaultRotate:
+	case vaultEnable, vaultCreate, vaultRotate:
 		return rbac.VaultAdmin
 	}
 	return ""
@@ -150,6 +152,7 @@ func (q *vaultRequest) parse(r *http.Request) error {
 	}
 	read := func(k string, dst any) bool { raw := obj[k]; delete(obj, k); return json.Unmarshal(raw, dst) == nil }
 	switch q.action {
+	case vaultEnable: // empty object only; all binding and installation details are server-derived
 	case vaultWrite, vaultRestore, vaultReveal, vaultDelete, vaultUndo:
 		if !read("path", &q.path) || !vault.ValidPath(q.path) {
 			return vault.ErrInvalid

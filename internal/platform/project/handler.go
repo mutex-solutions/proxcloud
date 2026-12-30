@@ -44,7 +44,7 @@ import (
 
 type Handler struct {
 	vaultGuard    func(context.Context, *httpx.RequestContext) error
-	vaultProvider vaultProvider // nil until verified provisioning and recovery are available
+	vaultProvider *vaultProvider // nil without managed services
 	vaultRates    vaultRates
 
 	github        *gitHubLinks    // nil until explicitly enabled for named projects

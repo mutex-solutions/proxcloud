@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -277,16 +278,17 @@ func TestMCPToolListIsCompressedNotTheStream(t *testing.T) {
 }
 
 // TestMCPResourceMetadataInBothForms asks for the RFC 9728 document without a credential, through the gate: the form
-// with the resource's path (/mcp) after the well-known name answers what the root form answers.
+// with the resource's path (/mcp) after the well-known name answers what the root form answers, and HEAD answers
+// the headers of GET without a body (CLI probes and caches use it).
 func TestMCPResourceMetadataInBothForms(t *testing.T) {
 	router := appRouter(auth.New(slog.Default()), mcp.New(slog.Default(), nil, "https://auth.example.com/realms/main",
 		"https://auth.example.com/realms/admin", "https://api.example.com"))
-	get := func(path string) *httptest.ResponseRecorder {
+	send := func(method, path string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		router.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		router.ServeHTTP(w, httptest.NewRequest(method, path, nil))
 		return w
 	}
-	root, withPath := get("/.well-known/oauth-protected-resource"), get("/.well-known/oauth-protected-resource/mcp")
+	root, withPath := send("GET", "/.well-known/oauth-protected-resource"), send("GET", "/.well-known/oauth-protected-resource/mcp")
 	if root.Code != 200 || !strings.Contains(root.Body.String(), `"resource":"https://api.example.com/mcp"`) {
 		t.Fatalf("root form: %d %s", root.Code, root.Body)
 	}
@@ -295,8 +297,17 @@ func TestMCPResourceMetadataInBothForms(t *testing.T) {
 		t.Errorf("path form: %d %q %s\nwant the root form's: %s", withPath.Code, withPath.Header().Get("Content-Type"),
 			withPath.Body, root.Body)
 	}
+	for _, path := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"} {
+		get := send("GET", path)
+		head := send("HEAD", path)
+		if head.Code != 200 || head.Body.Len() != 0 || head.Header().Get("Content-Type") != get.Header().Get("Content-Type") ||
+			head.Header().Get("Content-Length") != strconv.Itoa(get.Body.Len()) {
+			t.Errorf("HEAD %s: %d body %q Content-Type %q Content-Length %q, want GET's headers without a body (GET length %d)",
+				path, head.Code, head.Body, head.Header().Get("Content-Type"), head.Header().Get("Content-Length"), get.Body.Len())
+		}
+	}
 	// No other path under the name is opened by it: no route serves one, so it answers 404.
-	if w := get("/.well-known/oauth-protected-resource/other"); w.Code != 404 {
+	if w := send("GET", "/.well-known/oauth-protected-resource/other"); w.Code != 404 {
 		t.Errorf("another path under the well-known name: %d, want 404", w.Code)
 	}
 }

@@ -132,8 +132,10 @@ func bound(rc *httpx.RequestContext) bool {
 
 func (h *Handler) Routes(r chi.Router) {
 	r.Get("/.well-known/oauth-protected-resource", h.resourceMetadata)
+	r.Head("/.well-known/oauth-protected-resource", h.resourceMetadata)
 	// RFC 9728 puts the resource's path after the well-known name: a client that builds the URL from /mcp asks here.
 	r.Get("/.well-known/oauth-protected-resource/mcp", h.resourceMetadata)
+	r.Head("/.well-known/oauth-protected-resource/mcp", h.resourceMetadata)
 	r.Handle("/mcp", h.gate())
 	r.Handle("/mcp/*", h.gate())
 }
@@ -148,11 +150,17 @@ func (h *Handler) resourceMetadata(w http.ResponseWriter, r *http.Request) {
 		servers = append(servers, h.mainIssuer)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	var body bytes.Buffer
+	_ = json.NewEncoder(&body).Encode(map[string]any{
 		"resource":                 h.baseURL + "/mcp",
 		"authorization_servers":    servers,
 		"bearer_methods_supported": []string{"header"},
 	})
+	w.Header().Set("Content-Length", strconv.Itoa(body.Len()))
+	if r.Method == http.MethodHead {
+		return
+	}
+	_, _ = w.Write(body.Bytes())
 }
 
 var apiKeyRe = regexp.MustCompile(`^(pk[0-9a-f]{32})\.(sk[0-9a-f]{40})$`)
