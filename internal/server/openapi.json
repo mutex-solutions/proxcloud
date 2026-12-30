@@ -192,6 +192,77 @@
    "ProjectMediaResult": {
     "type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/ProjectMedia"}}
    },
+   "ProjectMembership": {
+    "type": "object",
+    "required": ["sub", "role"],
+    "properties": {
+     "sub": {"type": "string", "description": "Subject ID of the member."},
+     "role": {"type": "string", "enum": ["OWNER", "MEMBER"], "description": "Project role: OWNER (project administration) or MEMBER."}
+    }
+   },
+   "Project": {
+    "type": "object",
+    "required": ["name", "status", "memberships", "organizationId", "customInfo", "services", "publicNetworksVisible"],
+    "properties": {
+     "id": {"type": "string"},
+     "name": {"type": "string"},
+     "status": {"type": "string", "enum": ["ENABLED", "DISABLED", "SCHEDULED_FOR_DELETION", "DELETE_IN_PROGRESS", "DELETED"], "description": "Project lifecycle status."},
+     "data": {"description": "Opaque project data; omitted when null."},
+     "owner": {"type": "string", "description": "Deprecated. Subject ID of the project owner: the stored creator while they hold OWNER, otherwise an OWNER member. Omitted when no member holds OWNER."},
+     "memberships": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectMembership"}},
+     "organizationId": {"type": "string"},
+     "billingProfileId": {"type": "string", "description": "The project's own billing profile ID; omitted when none."},
+     "customInfo": {"type": "object", "additionalProperties": true},
+     "services": {
+      "type": "array",
+      "description": "Attached provider bindings.",
+      "items": {"type": "object", "additionalProperties": true, "properties": {"serviceId": {"type": "string"}}}
+     },
+     "publicNetworkIds": {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": "Allowed external network IDs. Omitted means all public networks are allowed; an empty array allows none."
+     },
+     "publicNetworksVisible": {"type": "boolean", "description": "Whether the client may choose the external network for a public NIC."},
+     "quota": {"type": "object", "additionalProperties": true, "description": "Admin-managed per-project quota configuration."},
+     "scheduledForDeletionAt": {"type": "string", "format": "date-time"},
+     "createdAt": {"type": "string", "format": "date-time"},
+     "updatedAt": {"type": "string", "format": "date-time"}
+    }
+   },
+   "ProjectView": {
+    "type": "object",
+    "required": ["name", "status", "organizationId", "memberships", "resourcesCount", "publicNetworksVisible", "gpuCapacityVisible"],
+    "properties": {
+     "id": {"type": "string"},
+     "name": {"type": "string"},
+     "status": {"type": "string", "enum": ["ENABLED", "DISABLED", "SCHEDULED_FOR_DELETION", "DELETE_IN_PROGRESS", "DELETED"], "description": "Project lifecycle status."},
+     "billingProfileId": {"type": "string", "description": "The project's own billing profile ID; omitted when none."},
+     "organizationId": {"type": "string"},
+     "memberships": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectMembership"}},
+     "createdAt": {"type": "string", "format": "date-time"},
+     "resourcesCount": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectResourceCount"}},
+     "publicNetworksVisible": {"type": "boolean", "description": "Whether the client may choose the external network for a public NIC."},
+     "gpuCapacityVisible": {"type": "boolean", "description": "Whether the client dashboard shows the region's cluster GPU capacity."}
+    }
+   },
+   "ProjectResourceCount": {
+    "type": "object",
+    "required": ["type", "count"],
+    "properties": {"type": {"type": "string"}, "count": {"type": "integer", "minimum": 0}}
+   },
+   "ProjectMember": {
+    "type": "object",
+    "required": ["sub"],
+    "properties": {
+     "userId": {"type": "string"},
+     "sub": {"type": "string"},
+     "firstName": {"type": "string"},
+     "lastName": {"type": "string"},
+     "email": {"type": "string"},
+     "role": {"type": "string", "enum": ["OWNER", "MEMBER"], "description": "Project role: OWNER (project administration) or MEMBER."}
+    }
+   },
    "DatabasePlatformAccess": {
     "type": "object", "readOnly": true, "required": ["cidrs", "reason"],
     "properties": {
@@ -3157,7 +3228,24 @@
     "operationId": "getProject",
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Projects visible to the caller.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data", "paging"],
+         "properties": {
+          "data": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectView"}},
+          "paging": {"$ref": "#/components/schemas/OffsetPaging"}
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -3168,13 +3256,31 @@
     },
     "tags": [
      "project"
+    ],
+    "parameters": [
+     {"$ref": "#/components/parameters/OffsetListLimit"},
+     {"$ref": "#/components/parameters/OffsetListOffset"}
     ]
    },
    "post": {
     "operationId": "postProject",
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Created project.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data"],
+         "properties": {"data": {"$ref": "#/components/schemas/Project"}}
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -3185,7 +3291,27 @@
     },
     "tags": [
      "project"
-    ]
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": ["name", "organizationId"],
+        "properties": {
+         "name": {"type": "string", "minLength": 1, "description": "Project name; must not be empty."},
+         "organizationId": {"type": "string", "description": "Organization that owns the project."},
+         "memberSubs": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "Subject IDs of organization members to add to the project. Omit or leave empty to add every member of the organization; the creator is always included. Organization OWNER/ADMIN become project OWNER, everyone else MEMBER."
+         }
+        }
+       }
+      }
+     }
+    }
    }
   },
   "/api/v1/project-invites/accept/{token}": {
@@ -3390,11 +3516,34 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "in": "query",
+      "name": "cascade",
+      "required": false,
+      "description": "Accepted for compatibility and ignored; the deletion job applies its own grace period.",
+      "schema": {
+       "type": "boolean"
+      }
      }
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Project scheduled for deletion.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data"],
+         "properties": {"data": {"$ref": "#/components/schemas/Project"}}
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -3421,7 +3570,21 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Project and its embedded memberships and service bindings.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data"],
+         "properties": {"data": {"$ref": "#/components/schemas/Project"}}
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -3715,7 +3878,21 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Project after cancelling its scheduled deletion.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data"],
+         "properties": {"data": {"$ref": "#/components/schemas/Project"}}
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -5283,11 +5460,34 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "in": "query",
+      "name": "sub",
+      "required": true,
+      "description": "Subject ID of the member to remove.",
+      "schema": {
+       "type": "string"
+      }
      }
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Project after removing the membership.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data"],
+         "properties": {"data": {"$ref": "#/components/schemas/Project"}}
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -5310,11 +5510,30 @@
       "schema": {
        "type": "string"
       }
-     }
+     },
+     {"$ref": "#/components/parameters/OffsetListLimit"},
+     {"$ref": "#/components/parameters/OffsetListOffset"}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Project members, resolved to their profile details when available.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data", "paging"],
+         "properties": {
+          "data": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectMember"}},
+          "paging": {"$ref": "#/components/schemas/OffsetPaging"}
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -5341,7 +5560,21 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Project after adding the member.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data"],
+         "properties": {"data": {"$ref": "#/components/schemas/Project"}}
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -5352,7 +5585,26 @@
     },
     "tags": [
      "project"
-    ]
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": ["userSub"],
+        "properties": {
+         "userSub": {"type": "string", "description": "Subject ID of an organization member to add."},
+         "role": {
+          "type": "string",
+          "enum": ["OWNER", "MEMBER", ""],
+          "description": "Project role to grant: OWNER (project administration) or MEMBER. Omit or send an empty string for MEMBER."
+         }
+        }
+       }
+      }
+     }
+    }
    }
   },
   "/api/v1/project/{id}/members/{sub}/role": {
@@ -5378,7 +5630,21 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Project after updating the member's role.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data"],
+         "properties": {"data": {"$ref": "#/components/schemas/Project"}}
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -5389,7 +5655,25 @@
     },
     "tags": [
      "project"
-    ]
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": ["role"],
+        "properties": {
+         "role": {
+          "type": "string",
+          "enum": ["OWNER", "MEMBER"],
+          "description": "Project role: OWNER (project administration) or MEMBER."
+         }
+        }
+       }
+      }
+     }
+    }
    }
   },
   "/api/v1/project/{id}/now": {
@@ -5407,7 +5691,21 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Project flagged for deletion by the deletion job.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data"],
+         "properties": {"data": {"$ref": "#/components/schemas/Project"}}
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -5436,7 +5734,21 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Project after moving to the target organization.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data"],
+         "properties": {"data": {"$ref": "#/components/schemas/Project"}}
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -5447,7 +5759,21 @@
     },
     "tags": [
      "project"
-    ]
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": ["organizationId"],
+        "properties": {
+         "organizationId": {"type": "string", "description": "Target organization that will own and bill the project."}
+        }
+       }
+      }
+     }
+    }
    }
   },
   "/api/v1/project/{id}/public-networks": {
@@ -6138,7 +6464,21 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Project after renaming.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data"],
+         "properties": {"data": {"$ref": "#/components/schemas/Project"}}
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -6149,7 +6489,19 @@
     },
     "tags": [
      "project"
-    ]
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {"name": {"type": "string", "minLength": 1, "description": "New project name."}}
+       }
+      }
+     }
+    }
    }
   },
   "/api/v1/project/{id}/resource": {

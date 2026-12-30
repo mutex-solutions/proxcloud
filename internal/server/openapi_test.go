@@ -15,10 +15,12 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mutex-solutions/proxcloud/internal/platform/mcp"
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/pkg/auth"
 )
@@ -284,6 +286,188 @@ func TestOpenAPIPermissionRefusal(t *testing.T) {
 		got, want := slices.Sorted(maps.Keys(doc.Components.Schemas[schema].Properties)), slices.Sorted(maps.Keys(sent))
 		if !slices.Equal(got, want) {
 			t.Errorf("%s: documented %v, sent %v", schema, got, want)
+		}
+	}
+}
+
+func sortedJSONKeys(t *testing.T, v any) []string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent map[string]any
+	if err := json.Unmarshal(b, &sent); err != nil {
+		t.Fatal(err)
+	}
+	return slices.Sorted(maps.Keys(sent))
+}
+
+// TestOpenAPIProjectShapes: the documented project, list, member and resource-count shapes are the ones the project
+// types serialize. A populated value fixes the documented properties (including fields deliberately kept out of API
+// answers); a zero value fixes the required set, since omitempty fields are the ones a zero value leaves out.
+func TestOpenAPIProjectShapes(t *testing.T) {
+	var doc struct {
+		Components struct {
+			Schemas map[string]struct {
+				Required   []string       `json:"required"`
+				Properties map[string]any `json:"properties"`
+			} `json:"schemas"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(openAPIJSON, &doc); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		schema       string
+		zero, filled any
+	}{
+		{
+			"Project", project.Project{},
+			project.Project{
+				ID: "p1", Name: "prod", Status: project.StatusEnabled, Data: map[string]any{"k": "v"}, Owner: "sub1",
+				Memberships: []project.Membership{{Sub: "sub1", Role: project.RoleOwner}}, OrganizationID: "org1",
+				BillingProfileID: "bp1", CustomInfo: map[string]any{"k": "v"},
+				Services: []any{map[string]any{"serviceId": "svc1"}}, PublicNetworkIds: []string{"net1"},
+				PublicNetworksVisible: true, GpuCapacityVisible: true, Quota: map[string]any{"gpu": map[string]any{"*": 1}},
+				ProvisionFailures: map[string]project.ProvisionFailure{"svc1": {Message: "failed", At: now}},
+				FunctionQuota:     map[string]any{"functions": 1}, ScheduledForDeletionAt: &now,
+				StatusBeforeDeletion: project.StatusEnabled, DisabledByOperator: true, BillingStoppedAt: &now,
+				CreatedAt: &now, UpdatedAt: &now,
+			},
+		},
+		{
+			"ProjectView", project.ProjectView{},
+			project.ProjectView{
+				ID: "p1", Name: "prod", Status: project.StatusEnabled, BillingProfileID: "bp1", OrganizationID: "org1",
+				Memberships: []project.Membership{{Sub: "sub1", Role: project.RoleMember}}, CreatedAt: &now,
+				ResourcesCount:        []project.ResourceCount{{Type: "SERVER", Count: 1}},
+				PublicNetworksVisible: true, GpuCapacityVisible: true,
+			},
+		},
+		{"ProjectMembership", project.Membership{}, project.Membership{Sub: "sub1", Role: project.RoleOwner}},
+		{
+			"ProjectMember", project.ProjectUser{},
+			project.ProjectUser{UserID: "u1", Sub: "sub1", FirstName: "Ada", LastName: "Lovelace", Email: "ada@example.org", Role: project.RoleOwner},
+		},
+		{"ProjectResourceCount", project.ResourceCount{}, project.ResourceCount{Type: "SERVER", Count: 1}},
+	} {
+		schema, ok := doc.Components.Schemas[tc.schema]
+		if !ok {
+			t.Errorf("schema %s is not documented", tc.schema)
+			continue
+		}
+		gotProps := slices.Sorted(maps.Keys(schema.Properties))
+		wantProps := sortedJSONKeys(t, tc.filled)
+		if !slices.Equal(gotProps, wantProps) {
+			t.Errorf("%s: documented properties %v, serialized %v", tc.schema, gotProps, wantProps)
+		}
+		gotRequired := slices.Clone(schema.Required)
+		slices.Sort(gotRequired)
+		wantRequired := sortedJSONKeys(t, tc.zero)
+		if !slices.Equal(gotRequired, wantRequired) {
+			t.Errorf("%s: documented required %v, always serialized %v", tc.schema, gotRequired, wantRequired)
+		}
+	}
+}
+
+// TestOpenAPIProjectOperations: the project CRUD and membership operations name their request bodies, query parameters
+// and response data schemas.
+func TestOpenAPIProjectOperations(t *testing.T) {
+	var doc map[string]any
+	if err := json.Unmarshal(openAPIJSON, &doc); err != nil {
+		t.Fatal(err)
+	}
+	paths := doc["paths"].(map[string]any)
+	for _, tc := range []struct {
+		method, path string
+		dataRef      string
+		body         []string
+		required     []string
+		query        []string
+	}{
+		{"GET", "/api/v1/project", "#/components/schemas/ProjectView", nil, nil, []string{"limit", "offset"}},
+		{"POST", "/api/v1/project", "#/components/schemas/Project", []string{"name", "organizationId", "memberSubs"}, []string{"name", "organizationId"}, nil},
+		{"GET", "/api/v1/project/{id}", "#/components/schemas/Project", nil, nil, nil},
+		{"DELETE", "/api/v1/project/{id}", "#/components/schemas/Project", nil, nil, []string{"cascade"}},
+		{"DELETE", "/api/v1/project/{id}/now", "#/components/schemas/Project", nil, nil, nil},
+		{"DELETE", "/api/v1/project/{id}/cancel", "#/components/schemas/Project", nil, nil, nil},
+		{"POST", "/api/v1/project/{id}/rename", "#/components/schemas/Project", []string{"name"}, []string{"name"}, nil},
+		{"PUT", "/api/v1/project/{id}/organization", "#/components/schemas/Project", []string{"organizationId"}, []string{"organizationId"}, nil},
+		{"GET", "/api/v1/project/{id}/members", "#/components/schemas/ProjectMember", nil, nil, []string{"limit", "offset"}},
+		{"POST", "/api/v1/project/{id}/members", "#/components/schemas/Project", []string{"userSub", "role"}, []string{"userSub"}, nil},
+		{"PUT", "/api/v1/project/{id}/members/{sub}/role", "#/components/schemas/Project", []string{"role"}, []string{"role"}, nil},
+		{"DELETE", "/api/v1/project/{id}/members", "#/components/schemas/Project", nil, nil, []string{"sub"}},
+	} {
+		pathItem, ok := paths[tc.path].(map[string]any)
+		if !ok {
+			t.Errorf("%s %s: path is not documented", tc.method, tc.path)
+			continue
+		}
+		op, ok := pathItem[strings.ToLower(tc.method)].(map[string]any)
+		if !ok {
+			t.Errorf("%s %s: operation is not documented", tc.method, tc.path)
+			continue
+		}
+		resp := op["responses"].(map[string]any)["200"].(map[string]any)
+		schema := resp["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)
+		data := schema["properties"].(map[string]any)["data"].(map[string]any)
+		ref, _ := data["$ref"].(string)
+		if data["type"] == "array" {
+			ref, _ = data["items"].(map[string]any)["$ref"].(string)
+		}
+		if ref != tc.dataRef {
+			t.Errorf("%s %s: data schema = %q, want %q", tc.method, tc.path, ref, tc.dataRef)
+		}
+		rb, hasBody := op["requestBody"].(map[string]any)
+		if (tc.body != nil) != hasBody {
+			t.Errorf("%s %s: requestBody present = %v, want %v", tc.method, tc.path, hasBody, tc.body != nil)
+			continue
+		}
+		if hasBody {
+			bodySchema := rb["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)
+			gotBody := slices.Sorted(maps.Keys(bodySchema["properties"].(map[string]any)))
+			wantBody := slices.Clone(tc.body)
+			slices.Sort(wantBody)
+			if !slices.Equal(gotBody, wantBody) {
+				t.Errorf("%s %s: request properties %v, want %v", tc.method, tc.path, gotBody, wantBody)
+			}
+			gotRequired := slices.Clone(tc.required)
+			slices.Sort(gotRequired)
+			if raw, ok := bodySchema["required"].([]any); ok {
+				documented := make([]string, len(raw))
+				for i, v := range raw {
+					documented[i] = v.(string)
+				}
+				slices.Sort(documented)
+				if !slices.Equal(documented, gotRequired) {
+					t.Errorf("%s %s: required request properties %v, want %v", tc.method, tc.path, documented, gotRequired)
+				}
+			} else if len(gotRequired) > 0 {
+				t.Errorf("%s %s: no required request properties documented, want %v", tc.method, tc.path, gotRequired)
+			}
+		}
+		var gotQuery []string
+		if params, ok := op["parameters"].([]any); ok {
+			for _, raw := range params {
+				pm, _ := raw.(map[string]any)
+				if ref, ok := pm["$ref"].(string); ok {
+					parts := strings.Split(ref, "/")
+					components := doc["components"].(map[string]any)
+					parameters := components["parameters"].(map[string]any)
+					pm, _ = parameters[parts[len(parts)-1]].(map[string]any)
+				}
+				if pm["in"] == "query" {
+					gotQuery = append(gotQuery, fmt.Sprint(pm["name"]))
+				}
+			}
+		}
+		slices.Sort(gotQuery)
+		wantQuery := slices.Clone(tc.query)
+		slices.Sort(wantQuery)
+		if !slices.Equal(gotQuery, wantQuery) {
+			t.Errorf("%s %s: query parameters %v, want %v", tc.method, tc.path, gotQuery, wantQuery)
 		}
 	}
 }
