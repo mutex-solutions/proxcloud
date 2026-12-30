@@ -24,6 +24,8 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { StatusBadge } from "@/components/status-badge"
 import { Textarea } from "@/components/ui/textarea"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
+import { useCustomerMedia, useMediaCapabilities } from "@/lib/customer-media"
+import { canInstallFromMedia, mediaRootMinimum, mediaServerRequest, readyInstallMedia, readyMediaSelection } from "@/lib/server-media"
 import {
   sameService, useCloudList, useCanCreate, useLocationForm, useFlavorCategories, useImageGroups, useLocations, useProject, useProjectGpuCapacity, useProjectId,
   useProjectQuota, usePublicNetworks, useUIMenu,
@@ -214,6 +216,17 @@ export default function CreateServerPage() {
   const features = new Set(scope ? (init.data?.features?.[scope.serviceId] ?? []) : [])
   const [fileLocation, setFileLocation] = useState<string>()
   const fromFiles = features.has("serverImport") && !!selectedLoc && fileLocation === locOf(selectedLoc)
+  const [isoDraft, setIsoDraft] = useState<{ pid: string; location: string; mediaId: string; driversMediaId: string; compatible: boolean }>()
+  const chosenISO = selectedLoc && isoDraft?.pid === pid && isoDraft.location === locOf(selectedLoc) ? isoDraft : undefined
+  const fromISO = !!chosenISO
+  const mediaServiceId = scope?.serviceId ?? ""
+  const mediaCaps = useMediaCapabilities(pid, mediaServiceId, selectedLoc?.provider === "proxmox")
+  const isoAvailable = selectedLoc?.provider === "proxmox" && mediaCaps.isSuccess && canInstallFromMedia(mediaCaps.data, mediaServiceId)
+  const isoLibrary = useCustomerMedia(pid, mediaServiceId, fromISO && isoAvailable)
+  const isoRows = isoAvailable && isoLibrary.isSuccess ? isoLibrary.data : undefined
+  const readyISOs = readyInstallMedia(isoRows)
+  const installISO = readyISOs.find((r) => r.id === chosenISO?.mediaId)
+  const isoReady = !!chosenISO && readyMediaSelection(isoRows, chosenISO.mediaId, chosenISO.driversMediaId)
   const [disks, setDisks] = useState([newDisk(0)])
   const [firmware, setFirmware] = useState("bios")
   const [start, setStart] = useState(true)
@@ -243,8 +256,8 @@ export default function CreateServerPage() {
   // clusters get is hidden too.
   const bootableFlavors = useMemo(
     () => (flavors.data ?? []).filter((f) => !(f.data?.ephemeral ?? 0) && !(f.data?.swap ?? 0) && flavorIsFor("server", f) &&
-      (!fromFiles || !gpuFromFlavor(f.data?.extra_specs))),
-    [flavors.data, fromFiles],
+      (!(fromFiles || fromISO) || !gpuFromFlavor(f.data?.extra_specs))),
+    [flavors.data, fromFiles, fromISO],
   )
   const flavorSections = useMemo(() => buildFlavorSections(bootableFlavors, flavorCats.data ?? []), [bootableFlavors, flavorCats.data])
   // The project's own images (made from a server) are cloned by their template id, a VM number of their own location.
@@ -269,7 +282,7 @@ export default function CreateServerPage() {
   const secgroups = useCloudList(pid, "SECURITY_GROUP")
   // publicNetworksVisible=false → offer only own private networks (no shared/external infra).
   const netsVisible = project?.publicNetworksVisible === true
-  const networkRows = (networks.data ?? []).filter((row) => sameService(row, { serviceId }) && ((!fromFiles && netsVisible) || isPrivateNetwork(row)))
+  const networkRows = (networks.data ?? []).filter((row) => sameService(row, { serviceId }) && ((!(fromFiles || fromISO) && netsVisible) || isPrivateNetwork(row)))
 
   const [pickedImageId, setImageId] = useState<string>()
   const [flavorId, setFlavorId] = useState<string>() // = flavor externalId
@@ -334,8 +347,9 @@ export default function CreateServerPage() {
     if (!pickedImageId) return wantsDriver(f) ? driverImages[0] : undefined
     return isDriverImage(pickedImageId) && refusedDrivers[gpuKey(f)] ? undefined : allImages.find((image) => String(image.id) === pickedImageId)
   }
-  const selectedImage = fromFiles ? undefined : imageFor(selectedFlavor)
+  const selectedImage = fromFiles || fromISO ? undefined : imageFor(selectedFlavor)
   const imageId = selectedImage && String(selectedImage.id)
+  const bootSourceReady = fromISO ? isoReady : !!selectedImage
   const rootSizeGiB = typedRootSizeGiB ?? rootDefaultDisk(selectedFlavor, selectedImage)
   const offersDriver = wantsDriver(selectedFlavor) && driverImages.length > 0
   const shownImageSections = offersDriver
@@ -347,7 +361,7 @@ export default function CreateServerPage() {
   // An operator's own image can have a driver too, and its name is all there is to tell.
   const lacksDriver = offersDriver && !!selectedImage && (images.data ?? []).includes(selectedImage) &&
     !/nvidia|cuda|gpu/i.test(`${selectedImage.id} ${selectedImage.name}`)
-  const minimumRootSizeGiB = imageMinimumDisk(selectedImage)
+  const minimumRootSizeGiB = fromISO ? mediaRootMinimum(selectedFlavor?.data?.disk) : imageMinimumDisk(selectedImage)
   // A profile that refuses boot disks (HDD capacity storage) is not offered for the boot volume.
   const availableVolumeTypes = useMemo(
     () => (volumeTypes.data ?? []).filter((type) => type.extra_specs?.bootDisk !== false),
@@ -364,7 +378,7 @@ export default function CreateServerPage() {
   const defaultVolumeType = availableVolumeTypes.find((type) => type.default)?.name ?? ""
   const selectedRootVolumeType = resolveVolumeType(rootVolumeType || defaultVolumeType)
   // A provider without boot-time data volumes never receives (or quota-checks) stale drafts.
-  const resolvedDataVolumes = (!fromFiles && features.has("createDataVolumes") ? dataVolumes : []).map((volume) => ({
+  const resolvedDataVolumes = (!fromFiles && !fromISO && features.has("createDataVolumes") ? dataVolumes : []).map((volume) => ({
     ...volume,
     type: resolveVolumeType(volume.type),
   }))
@@ -375,7 +389,7 @@ export default function CreateServerPage() {
   const capacityViolations = gpuCapacityViolations(gpuCapacity.data, selectedFlavor, sameSocket)
   // Shown together under the flavor step — both are "this flavor won't fit" reasons.
   const flavorGateViolations = [...computeQuotaViolations, ...capacityViolations]
-  const volumeRequests = selectedFlavor && selectedImage
+  const volumeRequests = selectedFlavor && bootSourceReady
     ? [
         { sizeGiB: rootSizeGiB, type: selectedRootVolumeType, label: "Root volume" },
         ...resolvedDataVolumes.map((volume, index) => ({
@@ -411,7 +425,7 @@ export default function CreateServerPage() {
   const keypairName = (r: CloudResource) => (r.data?.keypair?.name as string) ?? r.name ?? ""
   const sgName = (r: CloudResource) => (r.data?.securityGroup?.name as string) ?? r.name ?? ""
 
-  useLocationForm(!!(fromFiles || imageId || flavorId || rootVolumeType || dataVolumes.length || netIds.length ||
+  useLocationForm(!!(fromFiles || fromISO || imageId || flavorId || rootVolumeType || dataVolumes.length || netIds.length ||
     networkName || spreadGroup || spreadStrict || gpuSameSocket || Object.keys(metadata).length || keyName ||
     loginMethod !== "key" || username || password || userData || sgNames.length || name))
 
@@ -421,6 +435,10 @@ export default function CreateServerPage() {
   // hashes it, so the password itself never sits on the server's seed. root is accepted, with sshd
   // opened to root password login; the form warns about it.
   const requestBody = (adminPass: string, preview = false) => {
+    if (chosenISO) return mediaServerRequest({
+      name, flavorId, sizeGiB: rootSizeGiB, type: selectedRootVolumeType, networkId: netIds[0], subnet,
+      mediaId: chosenISO.mediaId, driversMediaId: chosenISO.driversMediaId, compatible: chosenISO.compatible,
+    })
     if (fromFiles) return {
       type: "SERVER",
       data: {
@@ -476,7 +494,7 @@ export default function CreateServerPage() {
   const volumeResources: BillingResource[] =
     fromFiles && selectedRootVolumeType
       ? [volumeBillingResource("unit", 1, typeOf(selectedRootVolumeType), selectedRootVolumeType, true)]
-      : selectedFlavor && selectedImage && rootSizeValid && dataVolumesValid && selectedRootVolumeType
+      : selectedFlavor && bootSourceReady && rootSizeValid && dataVolumesValid && selectedRootVolumeType
       ? [
           volumeBillingResource("root", rootSizeGiB, typeOf(selectedRootVolumeType), selectedRootVolumeType, true),
           ...resolvedDataVolumes.map((volume) =>
@@ -502,11 +520,11 @@ export default function CreateServerPage() {
     },
     {
       key: "root",
-      label: fromFiles ? `Storage per GiB, ${typeLabel(selectedRootVolumeType)}` : selectedFlavor && selectedImage
+      label: fromFiles ? `Storage per GiB, ${typeLabel(selectedRootVolumeType)}` : selectedFlavor && bootSourceReady
         ? `Boot volume, ${fmtGiB(rootSizeGiB)}${selectedRootVolumeType ? ` ${typeLabel(selectedRootVolumeType)}` : ""}`
         : "Boot volume",
       price: volumePrice(fromFiles ? "unit" : "root"),
-      set: fromFiles ? !!selectedRootVolumeType : !!selectedFlavor && !!selectedImage,
+      set: fromFiles ? !!selectedRootVolumeType : !!selectedFlavor && bootSourceReady,
     },
     ...resolvedDataVolumes.map((volume, index) => ({
       key: `data:${volume.id}`,
@@ -548,12 +566,20 @@ export default function CreateServerPage() {
     void qc.invalidateQueries({ queryKey: ["cloud", pid, "SERVER"] })
     void qc.invalidateQueries({ queryKey: ["cloud", pid, "VOLUME"] })
     void qc.invalidateQueries({ queryKey: ["project-quota", pid] })
+    if (fromISO) void qc.invalidateQueries({ queryKey: ["customer-media", pid, mediaServiceId] })
     navigate(`/p/${pid}/servers`)
   }
   const create = useMutation({
     // refusable: the GPU model and location (gpuKey) that a driver image is sent for, "" when none is. The answer is about that,
     // and the form can show something else by then.
     mutationFn: async (_refusable: string) => {
+      if (chosenISO) {
+        const [live, list] = await Promise.all([mediaCaps.refetch(), isoLibrary.refetch()])
+        if (!live.isSuccess || !canInstallFromMedia(live.data, mediaServiceId)) throw new Error("ISO installation is not available on this provider.")
+        if (!list.isSuccess || !readyMediaSelection(list.data, chosenISO.mediaId, chosenISO.driversMediaId)) {
+          throw new Error("The selected ISOs are no longer ready on this provider.")
+        }
+      }
       // Refresh immediately before submit as well as checking on flavor change.
       // This narrows the race window; the cluster scheduler remains the final authority.
       const latestQuota = await projectQuota.refetch()
@@ -614,14 +640,14 @@ export default function CreateServerPage() {
   }
 
   const ready =
-    !!scope && (fromFiles ? filesReady : !!imageId) && !!selectedFlavor && availableVolumeTypes.length > 0 &&
+    !!scope && (fromFiles ? filesReady : bootSourceReady) && !!selectedFlavor && availableVolumeTypes.length > 0 &&
     !!selectedRootVolumeType && (fromFiles || (rootSizeValid && dataVolumesValid)) &&
-    netIds.length > 0 && isValidServerName(name.trim())
+    netIds.length > 0 && (!fromISO || networkRows.some((n) => n.externalId === netIds[0])) && isValidServerName(name.trim())
 
   // What still blocks Create — shown next to the disabled button so nobody
   // has to scroll back up hunting for the unfinished step.
   const missing = [
-    fromFiles ? !filesReady && "valid disk files" : !imageId && "an image",
+    fromFiles ? !filesReady && "valid disk files" : fromISO ? !isoReady && "ready installation media" : !imageId && "an image",
     !selectedFlavor && "a flavor",
     availableVolumeTypes.length === 0 && "an enabled storage type",
     !selectedRootVolumeType && "a boot storage type",
@@ -689,6 +715,7 @@ export default function CreateServerPage() {
                       onClick={() => {
                         setLocKey(locOf(l))
                         setFileLocation(undefined)
+                        setIsoDraft(undefined)
                         setDisks([newDisk(0)])
                         setFirmware("bios")
                         setStart(true)
@@ -711,20 +738,57 @@ export default function CreateServerPage() {
               </div>
             </Section>}
 
-            <Section n={picker ? 2 : 1} title="Image" done={fromFiles ? filesReady : !!selectedImage}>
-              {features.has("serverImport") && (
+            <Section n={picker ? 2 : 1} title={fromISO ? "Installation media" : "Image"} done={fromFiles ? filesReady : bootSourceReady}>
+              {(features.has("serverImport") || isoAvailable || fromISO) && (
                 <div className="mb-4 flex flex-wrap gap-2">
-                  <Button variant={fromFiles ? "outline" : "default"} size="sm" aria-pressed={!fromFiles}
-                    disabled={create.isPending} onClick={() => { setFileLocation(undefined); setDisks([newDisk(0)]) }}>From an image</Button>
-                  <Button variant={fromFiles ? "default" : "outline"} size="sm" aria-pressed={fromFiles} disabled={create.isPending}
+                  <Button variant={fromFiles || fromISO ? "outline" : "default"} size="sm" aria-pressed={!fromFiles && !fromISO}
+                    disabled={create.isPending} onClick={() => { setIsoDraft(undefined); setFileLocation(undefined); setDisks([newDisk(0)]) }}>From an image</Button>
+                  {features.has("serverImport") && <Button variant={fromFiles ? "default" : "outline"} size="sm" aria-pressed={fromFiles} disabled={create.isPending}
                     onClick={() => {
+                      setIsoDraft(undefined)
                       setFileLocation(selectedLocKey)
                       if (selectedGpu) setFlavorId(undefined)
                       if (!networkRows.some((n) => netIds.includes(n.externalId ?? "") && isPrivateNetwork(n))) setNetIds([])
-                    }}>From a disk file</Button>
+                    }}>From a disk file</Button>}
+                  {(isoAvailable || fromISO) && <Button variant={fromISO ? "default" : "outline"} size="sm" aria-pressed={fromISO}
+                    disabled={create.isPending || !isoAvailable} onClick={() => {
+                      if (!selectedLocKey || fromISO) return
+                      setFileLocation(undefined)
+                      setIsoDraft({ pid, location: selectedLocKey, mediaId: "", driversMediaId: "", compatible: false })
+                      if (selectedGpu) setFlavorId(undefined)
+                      if (!networkRows.some((n) => netIds.includes(n.externalId ?? "") && isPrivateNetwork(n))) { setNetIds([]); setSubnet("") }
+                    }}>From an ISO</Button>}
                 </div>
               )}
-              {fromFiles ? (
+              {chosenISO ? (
+                <div className="grid max-w-md gap-4">
+                  <p className="text-sm text-muted-foreground">Start with a blank disk. Install through the graphical console, then stop the server and eject the ISO before booting from disk.</p>
+                  {!isoAvailable ? <p role="alert">ISO installation is no longer available on this provider.</p>
+                    : isoLibrary.isPending ? <p role="status">Loading ISO media…</p>
+                    : isoLibrary.isError ? <p role="alert">ISO media could not be loaded. <Button variant="outline" size="sm" onClick={() => void isoLibrary.refetch()}>Retry</Button></p>
+                    : !readyISOs.length ? <p className="text-sm">No ready installation ISOs on this provider. <Link className="underline" to={`/p/${pid}/iso-media`}>Open ISO media</Link></p>
+                    : <>
+                      <div className="grid gap-2"><Label htmlFor="boot-iso">Installation ISO</Label>
+                        <Select value={installISO?.id ?? ""} disabled={create.isPending} onValueChange={(mediaId) => setIsoDraft({ ...chosenISO, mediaId,
+                          driversMediaId: chosenISO.driversMediaId === mediaId ? "" : chosenISO.driversMediaId })}>
+                          <SelectTrigger id="boot-iso"><SelectValue placeholder="Choose an ISO" /></SelectTrigger>
+                          <SelectContent>{readyISOs.map((r) => <SelectItem key={r.id} value={r.id}>{r.name}{r.catalog ? " (catalog)" : ""}</SelectItem>)}</SelectContent>
+                        </Select>
+                      </div>
+                      <div className="grid gap-2"><Label htmlFor="driver-iso">Drivers ISO (optional)</Label>
+                          <Select value={readyISOs.some((r) => r.id === chosenISO.driversMediaId) ? chosenISO.driversMediaId : chosenISO.driversMediaId ? "" : ":none"} disabled={create.isPending || !installISO}
+                          onValueChange={(id) => setIsoDraft({ ...chosenISO, driversMediaId: id === ":none" ? "" : id })}>
+                          <SelectTrigger id="driver-iso"><SelectValue placeholder="The selected drivers ISO is no longer ready" /></SelectTrigger>
+                          <SelectContent><SelectItem value=":none">None</SelectItem>{readyISOs.filter((r) => r.id !== chosenISO.mediaId).map((r) =>
+                            <SelectItem key={r.id} value={r.id}>{r.name}{r.catalog ? " (catalog)" : ""}</SelectItem>)}</SelectContent>
+                        </Select>
+                      </div>
+                      <p className="text-sm">Firmware: BIOS</p>
+                      <label className="flex items-center gap-2 text-sm"><Checkbox checked={chosenISO.compatible} disabled={create.isPending}
+                        onCheckedChange={(v) => setIsoDraft({ ...chosenISO, compatible: v === true })} /> Use compatible SATA disk and e1000 network devices</label>
+                    </>}
+                </div>
+              ) : fromFiles ? (
                 <div className="grid gap-4">
                   <p className="text-sm text-muted-foreground">
                     Linux only. Put the boot disk first. Use self-contained QCOW2 or VMDK files, up to 16 disks, 200 GiB and one hour each. Keep this page open while uploading.
@@ -944,7 +1008,7 @@ export default function CreateServerPage() {
             <Section
               n={picker ? 4 : 3}
               title="Storage"
-              done={!!selectedFlavor && !!selectedRootVolumeType && (fromFiles || (!!selectedImage && rootSizeValid && dataVolumesValid && storageQuotaViolations.length === 0))}
+              done={!!selectedFlavor && !!selectedRootVolumeType && (fromFiles || (bootSourceReady && rootSizeValid && dataVolumesValid && storageQuotaViolations.length === 0))}
             >
               {volumeTypes.isLoading ? (
                 <Skeleton className="h-32" />
@@ -987,11 +1051,11 @@ export default function CreateServerPage() {
                           min={minimumRootSizeGiB}
                           step={1}
                           value={rootSizeGiB}
-                          disabled={!selectedFlavor || !selectedImage}
+                          disabled={!selectedFlavor || !bootSourceReady}
                           onChange={(event) => setTypedRootSizeGiB(Number(event.target.value))}
                         />
                         <p className={cn("text-xs text-muted-foreground", !rootSizeValid && "text-destructive-text")}>
-                          Defaults from the flavor; minimum {minimumRootSizeGiB} GiB for the selected image.
+                          Defaults from the flavor; minimum {minimumRootSizeGiB} GiB{fromISO ? " for the blank boot disk." : " for the selected image."}
                         </p>
                       </div>}
                       <div className="grid content-start gap-2">
@@ -1019,7 +1083,7 @@ export default function CreateServerPage() {
                     </div>
                   </div>
 
-                  {!fromFiles && features.has("createDataVolumes") && (
+                  {!fromFiles && !fromISO && features.has("createDataVolumes") && (
                     <div className="grid gap-3 border-t border-border pt-5">
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div>
@@ -1201,7 +1265,9 @@ export default function CreateServerPage() {
               )}
             </Section>
 
-            {fromFiles ? <Section n={picker ? 6 : 5} title="Access" done>
+            {fromISO ? <Section n={picker ? 6 : 5} title="Access" done>
+              <p className="text-sm text-muted-foreground">Create your login and configure networking in the guest through the graphical console. The portal does not inject credentials or cloud-init. Some installers need internet access to download packages.</p>
+            </Section> : fromFiles ? <Section n={picker ? 6 : 5} title="Access" done>
               <p className="text-sm text-muted-foreground">Use your existing login. Repair disables cloud-init and sets one private address on a network without DHCP. The default security group applies. Use a load balancer for incoming public traffic.</p>
             </Section> : <Section n={picker ? 6 : 5} title="Access" hint="Optional" done={loginMethod === "key" ? !!keyName : !!password}>
               <div className="grid gap-5">
@@ -1535,7 +1601,7 @@ export default function CreateServerPage() {
                     <CircleAlert className="mt-px size-3.5 shrink-0" aria-hidden="true" />
                     Over the project quota. See {flavorGateViolations.length > 0 ? "Flavor" : "Storage"} for what does not fit.
                   </p>
-                ) : selectedFlavor && selectedImage && projectQuota.data && !quotaUnavailable && !storageQuotaUnavailable ? (
+                ) : selectedFlavor && bootSourceReady && projectQuota.data && !quotaUnavailable && !storageQuotaUnavailable ? (
                   <p className="flex items-start gap-2 text-xs text-muted-foreground">
                     <CircleCheck className="mt-px size-3.5 shrink-0 text-success" aria-hidden="true" />
                     Fits the project quota as of now.

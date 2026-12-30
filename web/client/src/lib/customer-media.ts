@@ -15,6 +15,7 @@ export type CustomerMedia = {
 export type MediaCapabilities = {
   serviceId: string
   importEnabled: boolean
+  installEnabled?: boolean
   canManage: boolean
   maxGiB: number
   maxPerProject: number

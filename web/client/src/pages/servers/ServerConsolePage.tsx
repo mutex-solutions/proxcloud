@@ -22,9 +22,10 @@ import { Textarea } from "@/components/ui/textarea"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { apiFetch } from "@/lib/api"
-import { useCloudResource, useCloudScope, useLocationForm, useProjectId } from "@/lib/hooks"
+import { useCloudResource, useServiceScope, useLocationForm, useProjectId } from "@/lib/hooks"
 import { useOnChange } from "@/lib/use-on-change"
 import { cn } from "@/lib/utils"
+import { GuestInstallNetwork } from "./GuestInstallNetwork"
 
 type ConsoleState = "connecting" | "connected" | "disconnected" | "error"
 type Scope = { serviceId: string; region: string }
@@ -66,8 +67,8 @@ function consoleSessionEnded(info: ConsoleInfo, sessionAgeMs: number): boolean {
 export default function ServerConsolePage() {
   const pid = useProjectId()
   const { resourceId = "" } = useParams()
-  const scope = useCloudScope(pid)
   const { data: server } = useCloudResource(pid, resourceId)
+  const scope = useServiceScope(pid, server?.serviceId)
   // The tab the user picked, or none yet: then the page opens on the console that shows something.
   const [picked, setPicked] = useState<string | null>(null)
   const serialPointer = useRef<HTMLButtonElement | null>(null)
@@ -76,7 +77,8 @@ export default function ServerConsolePage() {
   // primitives instead — depending on the object reconnects the socket on EVERY render.
   const serviceId = scope?.serviceId
   const region = scope?.region
-  const ready = Boolean(pid && resourceId && serviceId && region)
+  const fromISO = server?.data?.server?.source?.type === "media"
+  const ready = Boolean(pid && resourceId && serviceId && region && (!server?.serviceId || serviceId === server.serviceId))
 
   // A cloud image shows its display on the serial port (vga serial0): the graphical console then shows one line, so
   // the page opens on Serial. Nothing connects until the answer is in; a failed read opens Graphical as before.
@@ -88,7 +90,7 @@ export default function ServerConsolePage() {
     staleTime: Infinity,
   })
   const serialDisplay = info.data?.serialDisplay === true
-  const tab = picked ?? (info.isPending ? "" : serialDisplay ? "serial" : "vnc")
+  const tab = picked ?? (info.isPending ? "" : serialDisplay && !fromISO ? "serial" : "vnc")
 
   const name = (server?.data?.server?.name as string) ?? server?.name ?? resourceId
 
@@ -105,6 +107,8 @@ export default function ServerConsolePage() {
           <div className="truncate font-medium">{name}</div>
         </div>
       </div>
+
+      {fromISO && server && <GuestInstallNetwork server={server} />}
 
       <Tabs value={tab} onValueChange={setPicked}>
         <TabsList>

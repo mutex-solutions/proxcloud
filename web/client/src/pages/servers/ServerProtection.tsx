@@ -23,7 +23,7 @@ const LABEL = { syncing: "First sync running", active: "Protected", degraded: "P
 
 // The add-on: automatic restart on another node if this node fails, with a copy of the disks there unless they are on
 // shared storage.
-export function ServerProtection({ pid, resourceId }: { pid: string; resourceId: string }) {
+export function ServerProtection({ pid, resourceId, blockedReason }: { pid: string; resourceId: string; blockedReason?: string }) {
   const qc = useQueryClient()
   const key = ["server-protection", pid, resourceId]
   const action = (name: string) =>
@@ -76,14 +76,14 @@ export function ServerProtection({ pid, resourceId }: { pid: string; resourceId:
             <AlertDescription>{p.error}</AlertDescription>
           </Alert>
         ) : null}
-        {!p && data && !data.available ? <p className="text-muted-foreground">{data.reason}</p> : null}
+        {!p && (blockedReason || (data && !data.available)) ? <p className="text-muted-foreground">{blockedReason || data?.reason}</p> : null}
         <div>
           {p ? (
             <Button variant="outline" size="sm" disabled={change.isPending} onClick={() => change.mutate("DISABLE_PROTECTION")}>
               <ShieldOff className="size-4" /> Remove protection
             </Button>
           ) : (
-            <Button size="sm" disabled={change.isPending || !data?.available} onClick={() => change.mutate("ENABLE_PROTECTION")}>
+            <Button size="sm" disabled={!!blockedReason || change.isPending || !data?.available} onClick={() => change.mutate("ENABLE_PROTECTION")}>
               <ShieldCheck className="size-4" /> Enable protection
             </Button>
           )}

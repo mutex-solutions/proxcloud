@@ -40,6 +40,8 @@ import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ApiError, apiFetch, type CloudScope } from "@/lib/api"
+import { mediaListKey } from "@/lib/customer-media"
+import { mediaActionReason, mediaEjectReason, type ServerMediaView } from "@/lib/server-media"
 import { isValidServerName, SERVER_NAME_RULE } from "@/lib/server-name"
 import { fmtBytes, fmtDateTime, fmtGiB, fmtMiB, fmtMoney, fmtRate, timeAgo } from "@/lib/format"
 import { gpuFromFlavor, sameGpus } from "@/lib/quota"
@@ -52,13 +54,14 @@ import {
   serverName, serverStatus, useServerCluster, type PricePreview, type ServerAddress,
 } from "./serverFields"
 import { DriverImageNote } from "./DriverImageNote"
+import { GuestInstallNetwork } from "./GuestInstallNetwork"
 
 const ACTION_LABELS: Record<string, string> = {
   START: "Start", STOP: "Stop", SOFTREBOOT: "Reboot", HARDREBOOT: "Hard reboot", RESIZE: "Resize", RENAME: "Rename",
-  REBUILD: "Rebuild",
+  REBUILD: "Rebuild", EJECT_MEDIA: "Eject ISO",
 }
 
-type PendingAction = { action: string; title: string; label: string; destructive?: boolean } | null
+type PendingAction = { action: string; title: string; label: string; destructive?: boolean; target?: DeleteTarget } | null
 type FormDialog = "rename" | "resize" | "rebuild" | "password" | null
 type DeleteTarget = { pid: string; id: string; scope?: CloudScope }
 
@@ -132,6 +135,9 @@ export function ServerDetailPage() {
         toast.success(`Rescue started — admin password: ${d.result}`, { duration: 30000 })
       } else if (p.action === "SET_PASSWORD") {
         toast.success(`Password set for user ${(d?.result as { username?: string } | undefined)?.username ?? "(default)"}`)
+      } else if (p.action === "EJECT_MEDIA") {
+        toast.success("Installation media ejected")
+        if (scope) void qc.invalidateQueries({ queryKey: mediaListKey(pid, scope.serviceId) })
       } else {
         toast.success(`${ACTION_LABELS[p.action] ?? "Action"} requested`)
       }
@@ -148,6 +154,7 @@ export function ServerDetailPage() {
 
   const serviceId = scope?.serviceId, region = scope?.region
   const deleteTarget = { pid, id: resourceId, scope }
+  if (pending?.target && !sameDeleteTarget(pending.target, deleteTarget)) setPending(null)
   const [deleteDraft, setDeleteDraft] = useState<(DeleteTarget & { deleteVolumes: boolean }) | null>(null)
   // The detail route reuses this page for another server; the confirmation stays with its original target.
   if (deleteDraft && !sameDeleteTarget(deleteDraft, deleteTarget)) setDeleteDraft(null)
@@ -224,6 +231,17 @@ export function ServerDetailPage() {
 
   const s = server.data?.server ?? {}
   const status = serverStatus(server)
+  const media = s as ServerMediaView
+  const fromISO = media.source?.type === "media"
+  const reservedAddresses = fromISO && media.addressMode === "reserved"
+  const attachedISO = fromISO && media.source?.attached === true
+  const ejectReason = error ? "Refresh the server before ejecting its ISO."
+    : mediaEjectReason(media, status, !!scope && !!server.serviceId && scope.serviceId === server.serviceId)
+  const passwordReason = mediaActionReason(media, "resetPassword")
+  const rebuildReason = mediaActionReason(media, "rebuild")
+  const protectReason = mediaActionReason(media, "protect")
+  const migrateReason = mediaActionReason(media, "migrate")
+  const imageReason = mediaActionReason(media, "createImage")
   const ext = server.externalId ?? ""
   const name = serverName(server)
   const flavor = serverFlavorParts(server)
@@ -311,6 +329,7 @@ export function ServerDetailPage() {
                 </DropdownMenuItem>
                 {features.has("serverRebuild") && !machineOf && (
                   <DropdownMenuItem
+                    disabled={!!rebuildReason}
                     onClick={() => {
                       setRebuildImage("")
                       setDialog("rebuild")
@@ -334,6 +353,7 @@ export function ServerDetailPage() {
                 )}
                 {features.has("serverPassword") && (
                   <DropdownMenuItem
+                    disabled={!!passwordReason}
                     onClick={() => {
                       setPasswordVal("")
                       setDialog("password")
@@ -382,6 +402,23 @@ export function ServerDetailPage() {
       </div>
 
       <FirewallNotEnforcingBanner pid={pid} />
+
+      {fromISO && <section aria-label="Installation media" className="mb-4 grid gap-2 rounded-md border p-3 text-sm">
+        <h2 className="font-semibold">Installation media</h2>
+        <p>{attachedISO ? "Open the graphical console to install the operating system. After installing, stop the server, eject the ISO, then start it from disk."
+          : media.source?.attached === false ? "No installation ISO is attached." : "The attached medium could not be verified."}</p>
+        <p className="text-muted-foreground">Set up your login inside the guest; the portal does not configure it for you.</p>
+        {attachedISO && <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" disabled={!!ejectReason || act.isPending}
+            aria-describedby={ejectReason ? "iso-eject-reason" : undefined}
+            onClick={() => setPending({ action: "EJECT_MEDIA", title: "Eject ISO", label: "eject the installation media and boot from disk on the next start", target: deleteTarget })}>Eject ISO</Button>
+          {ejectReason && <p id="iso-eject-reason" className="text-muted-foreground">{ejectReason}</p>}
+        </div>}
+        {features.has("serverRebuild") && rebuildReason && <p className="text-muted-foreground">Rebuild: {rebuildReason}</p>}
+        {features.has("serverPassword") && passwordReason && <p className="text-muted-foreground">Set password: {passwordReason}</p>}
+        {attachedISO && migrateReason && <p className="text-muted-foreground">Move server: {migrateReason}</p>}
+      </section>}
+      {reservedAddresses && <div className="mb-4"><GuestInstallNetwork server={server} /></div>}
 
       {machineOf ? (
         <p className="mb-4 border border-border bg-muted p-3 text-sm">
@@ -470,11 +507,11 @@ export function ServerDetailPage() {
                   </DetailItem>
                 ) : null}
                 {imageName ? <DetailItem label="Image">{imageName}</DetailItem> : null}
-                <DetailItem label={privateAddrs.length > 1 ? "Private IPs" : "Private IP"} mono={privateAddrs.length > 0}>
+                <DetailItem label={reservedAddresses ? "Reserved private IP" : privateAddrs.length > 1 ? "Private IPs" : "Private IP"} mono={privateAddrs.length > 0}>
                   <AddressLines addrs={privateAddrs} />
                 </DetailItem>
                 {publicAddrs.length > 0 ? (
-                  <DetailItem label={publicAddrs.length > 1 ? "Public IPs" : "Public IP"} mono>
+                  <DetailItem label={reservedAddresses ? "Reserved public IP" : publicAddrs.length > 1 ? "Public IPs" : "Public IP"} mono>
                     <AddressLines addrs={publicAddrs} />
                   </DetailItem>
                 ) : null}
@@ -489,7 +526,7 @@ export function ServerDetailPage() {
               </DetailList>
             </Panel>
             <div className="grid gap-4">
-              <ServerAccess pid={pid} server={server} scope={scope} canAttach={features.has("publicIp")} canSetPassword={features.has("serverPassword")} />
+              {!fromISO && <ServerAccess pid={pid} server={server} scope={scope} canAttach={features.has("publicIp")} canSetPassword={features.has("serverPassword")} />}
               <ServerCost price={server.pricePlan as PricePreview | undefined} />
             </div>
           </div>
@@ -516,7 +553,7 @@ export function ServerDetailPage() {
         </TabsContent>
 
         <TabsContent value="protection" className="mt-4">
-          <ServerProtection pid={pid} resourceId={resourceId} />
+          <ServerProtection pid={pid} resourceId={resourceId} blockedReason={protectReason} />
         </TabsContent>
 
         <TabsContent value="volumes" className="mt-4">
@@ -541,7 +578,7 @@ export function ServerDetailPage() {
 
         {features.has("serverSnapshots") && (
           <TabsContent value="snapshots" className="mt-4">
-            <SnapshotsTab pid={pid} server={server} scope={scope} />
+            <SnapshotsTab pid={pid} server={server} scope={scope} blockedReason={imageReason} />
           </TabsContent>
         )}
 
@@ -562,8 +599,11 @@ export function ServerDetailPage() {
               Cancel
             </Button>
             <Button
+              disabled={pending?.action === "EJECT_MEDIA" && (!!ejectReason || act.isPending)}
               onClick={() => {
-                if (pending) act.mutate({ action: pending.action })
+                if (pending?.action === "EJECT_MEDIA") {
+                  if (!ejectReason && !act.isPending && sameDeleteTarget(pending.target ?? null, deleteTarget)) act.mutate({ action: pending.action, data: {} })
+                } else if (pending) act.mutate({ action: pending.action })
                 setPending(null)
               }}
             >
@@ -1741,8 +1781,8 @@ function DiskSnapshotsTab({ pid, resourceId, scope, canRestore }: { pid: string;
 // ── Images tab: IMAGE list scoped by dataAssociatedTo=<server externalId> (listImages) + create
 // image = POST /cloud {type:IMAGE, data:{name, serverId:<cache id>, imageType:snapshot}}. ──
 function SnapshotsTab({
-  pid, server, scope,
-}: { pid: string; server: CloudResource; scope?: CloudScope }) {
+  pid, server, scope, blockedReason,
+}: { pid: string; server: CloudResource; scope?: CloudScope; blockedReason?: string }) {
   const ext = server.externalId ?? ""
   const qc = useQueryClient()
   const snaps = useCloudList(pid, "IMAGE", `&dataAssociatedTo=${ext}`)
@@ -1776,9 +1816,10 @@ function SnapshotsTab({
   return (
     <div className="grid gap-4">
       <div>
-        <Button size="sm" onClick={() => setOpen(true)}>
+        <Button size="sm" disabled={!!blockedReason} onClick={() => setOpen(true)}>
           <Camera className="size-4" /> Create image
         </Button>
+        {blockedReason && <p className="mt-2 text-sm text-muted-foreground">{blockedReason}</p>}
       </div>
 
       {snaps.isLoading ? (
@@ -1836,7 +1877,7 @@ function SnapshotsTab({
             <Button variant="outline" onClick={() => setOpen(false)}>
               Cancel
             </Button>
-            <Button disabled={!snapName.trim() || create.isPending} onClick={() => create.mutate()}>
+            <Button disabled={!!blockedReason || !snapName.trim() || create.isPending} onClick={() => create.mutate()}>
               <Camera className="size-4" /> Create image
             </Button>
           </DialogFooter>
