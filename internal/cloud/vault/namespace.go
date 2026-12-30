@@ -1,0 +1,120 @@
+package vault
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"net/http"
+	"regexp"
+)
+
+// Intent is saved under the project lock BEFORE creation. Never reuse a
+// generation after removal or generate a fresh one for a retry.
+type Intent struct {
+	ProjectID string `json:"projectId"`
+	ServiceID string `json:"serviceId"`
+	Path      string `json:"path"`
+}
+
+// Binding contains only non-secret ownership metadata.
+type Binding struct {
+	Intent
+	ID string `json:"id"`
+}
+
+var (
+	docID       = regexp.MustCompile(`^[0-9a-f]{24}$`)
+	namespaceID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
+	serviceID   = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
+)
+
+func NewIntent(project, service string) (Intent, error) {
+	if !docID.MatchString(project) || !serviceID.MatchString(service) {
+		return Intent{}, ErrInvalid
+	}
+	var generation [12]byte
+	rand.Read(generation[:])
+	return Intent{ProjectID: project, ServiceID: service, Path: "p-" + project + "-" + hex.EncodeToString(generation[:])}, nil
+}
+
+func (i Intent) valid() bool {
+	prefix := "p-" + i.ProjectID + "-"
+	return docID.MatchString(i.ProjectID) && serviceID.MatchString(i.ServiceID) &&
+		len(i.Path) == len(prefix)+24 && i.Path[:len(prefix)] == prefix && docID.MatchString(i.Path[len(prefix):])
+}
+
+type identity struct {
+	ID       string            `json:"id"`
+	Path     string            `json:"path"`
+	Metadata map[string]string `json:"custom_metadata"`
+}
+
+func (c *Client) lookup(ctx context.Context, provisioner string, intent Intent) (Binding, error) {
+	// System responses can expose fields at the top level, under data, or
+	// both. Do not accept a contradictory identity.
+	var result struct {
+		identity
+		Data *identity `json:"data"`
+	}
+	if err := c.call(ctx, http.MethodGet, "sys/namespaces/"+intent.Path, "", provisioner, nil, &result); err != nil {
+		return Binding{}, err
+	}
+	check := func(id identity) bool {
+		return namespaceID.MatchString(id.ID) && id.ID != "root" && id.Path == intent.Path+"/" &&
+			id.Metadata["pc_project"] == intent.ProjectID && id.Metadata["pc_service"] == intent.ServiceID
+	}
+	id := result.identity
+	if result.Data != nil {
+		if (id.ID != "" || id.Path != "" || id.Metadata != nil) && (!check(id) || id.ID != result.Data.ID) {
+			return Binding{}, ErrIdentity
+		}
+		id = *result.Data
+	}
+	if !check(id) {
+		return Binding{}, ErrIdentity
+	}
+	return Binding{Intent: intent, ID: id.ID}, nil
+}
+
+// CreateNamespace is only for the first attempt. A lost response or an
+// existing path without a recorded ID requires operator reconciliation;
+// never overwrite metadata, adopt the path or recreate a missing binding.
+func (c *Client) CreateNamespace(ctx context.Context, provisioner string, intent Intent) (Binding, error) {
+	if !intent.valid() {
+		return Binding{}, ErrInvalid
+	}
+	if _, err := c.lookup(ctx, provisioner, intent); err != ErrNotFound {
+		if err == nil {
+			err = ErrIdentity
+		}
+		return Binding{}, err
+	}
+	metadata := map[string]string{"pc_project": intent.ProjectID, "pc_service": intent.ServiceID}
+	if err := c.call(ctx, http.MethodPost, "sys/namespaces/"+intent.Path, "", provisioner,
+		map[string]any{"custom_metadata": metadata}, nil); err != nil {
+		return Binding{}, err
+	}
+	return c.lookup(ctx, provisioner, intent)
+}
+
+// Namespace is scoped to one verified binding on this client. Obtain a fresh
+// handle under the project lock at each reconciliation/cutover. The provisioner
+// token is never retained on it; data calls require their own child token.
+type Namespace struct {
+	client *Client
+	path   string
+}
+
+func (c *Client) VerifyNamespace(ctx context.Context, provisioner string, b Binding) (Namespace, error) {
+	if !b.Intent.valid() || !namespaceID.MatchString(b.ID) || b.ID == "root" {
+		return Namespace{}, ErrInvalid
+	}
+	got, err := c.lookup(ctx, provisioner, b.Intent)
+	if err != nil {
+		return Namespace{}, err
+	}
+	if got != b {
+		return Namespace{}, ErrIdentity
+	}
+	return Namespace{client: c, path: b.Path}, nil
+}

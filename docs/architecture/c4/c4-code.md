@@ -8,6 +8,20 @@ invariants the code holds. Four sequence diagrams follow.
 
 Status legend: [README.md](README.md). Everything on this page is **Implemented**.
 
+## Managed Vault: private client (dormant)
+
+`internal/cloud/vault` implements a subset of the OpenBao HTTP API. There is
+no installed service, portal route, startup hook or default network traffic.
+
+| Boundary | Invariant |
+| --- | --- |
+| `client.go`: `New`, `call` | The installation supplies the IP, DNS name, CA and client identity for private mTLS on 9445. No proxy, ambient credentials or redirects. Bounded responses and fixed errors keep URLs and upstream diagnostics out of errors. |
+| `namespace.go`: `NewIntent`, `CreateNamespace`, `VerifyNamespace` | Persist the fresh path under the project lock before create. Read back the [OpenBao namespace](https://openbao.org/docs/api/system/namespaces/) and persist its ID. Reconcile against both plus project and service metadata. A pre-existing path without a recorded ID requires operator intervention. |
+| `kv.go`: `Namespace.Read`, `Write`, `Restore` | Only a verified namespace supplies the header. Data calls take their own child token. Every write includes CAS; restore copies a historical value conditional on the last observed current version. Only an explicit `Reveal` returns fields. |
+
+The caller still owns authorization, audit, lifecycle and reservation of quota.
+Loopback mTLS fixtures exercise the contract, not a deployed OpenBao version.
+
 ## Sandbox runtime parity core (EE port)
 
 **What / why:** add bounded phased startup, Ready-clock lifetime, shared environment
