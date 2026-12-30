@@ -326,6 +326,36 @@ func TestKeepServerVolumesAnswersWhereEachDiskWent(t *testing.T) {
 	}
 }
 
+func TestKeepServerVolumesMedia(t *testing.T) {
+	for _, tc := range []struct {
+		name, disk string
+		refuse     bool
+	}{
+		{"storage name", "cloudinit-fast:vm-101-disk-1", false},
+		{"path not media", "nas:101/vm-101-cloudinit.raw,media=disk", false},
+		{"unknown media", "nas:101/vm-101-disk-1.raw,media=unknown", true},
+		{"conflicting media", "nas:101/vm-101-disk-1.raw,media=disk,media=cdrom", true},
+		{"unknown disk", "cloudinit-fast:", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := fmt.Sprintf(`{"boot":"order=ide2;ide3;scsi0","ide2":"nas:vm-101-cloudinit,media=cdrom","ide3":"iso:iso/pcseed-101-example.iso,media=cdrom","scsi0":"nas:vm-101-disk-0,size=10G","unused0":%q}`, tc.disk)
+			writes := map[string][]url.Values{}
+			s := volCluster(t, cfg, writes, fakeRoutes{"GET " + carrierPath + "/config": say(`{"data":{"tags":"pc-holder;proxcloud"}}`)})
+			kept, err := s.KeepServerVolumes(t.Context(), "p1", "101")
+			if tc.refuse {
+				if err == nil || len(writes) != 0 || len(kept) != 0 {
+					t.Fatalf("ambiguous media: kept=%v writes=%v err=%v", kept, writes, err)
+				}
+				return
+			}
+			id, _, _ := strings.Cut(tc.disk, ",")
+			if err != nil || len(kept) != 1 || kept[0].VolID != id || len(writes["move"]) != 1 || writes["move"][0].Get("disk") != "unused0" || len(writes["config"]) != 0 {
+				t.Fatalf("expected only the data disk to move: kept=%v writes=%v err=%v", kept, writes, err)
+			}
+		})
+	}
+}
+
 // Everything that picks, fills or drops a holder runs under the lock, and refuses when it is busy.
 func TestHolderOperationsTakeTheLock(t *testing.T) {
 	ops := []struct {

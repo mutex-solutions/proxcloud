@@ -250,9 +250,13 @@ func (s *Service) KeepServerVolumes(ctx context.Context, projectID, externalID s
 	if s.HolderOperations != nil && HasTag(cfg.Str("tags"), tagProtected) {
 		return nil, conflictf("Disable protection before keeping this server's volumes")
 	}
+	disks, err := keepServerDisks(cfg)
+	if err != nil {
+		return nil, err
+	}
 	var data []VMDisk
-	for _, d := range ParseDisks(cfg) {
-		if !d.Boot && !strings.Contains(d.VolID, "cloudinit") {
+	for _, d := range disks {
+		if !d.Boot {
 			data = append(data, d)
 		}
 	}
@@ -332,6 +336,36 @@ func (s *Service) KeepServerVolumes(ctx context.Context, projectID, externalID s
 		kept = append(kept, KeptVolume{VolID: d.VolID, Holder: holder.VMID, Slot: free})
 	}
 	return kept, nil
+}
+
+// keepServerDisks rejects ambiguous media before ParseDisks can discard a
+// drive (for example, two contradictory media options). Real cloud-init
+// and seed CDs carry media=cdrom; neither a storage nor a filename is media.
+func keepServerDisks(cfg VMConfig) ([]VMDisk, error) {
+	for slot := range cfg {
+		if _, disk := diskSlotPrefix(slot); !disk {
+			continue
+		}
+		parts := strings.Split(cfg.Str(slot), ",")
+		media := ""
+		for _, opt := range parts[1:] {
+			key, value, _ := strings.Cut(opt, "=")
+			if strings.TrimSpace(key) != "media" {
+				continue
+			}
+			if key != "media" || media != "" || (value != "disk" && value != "cdrom") {
+				return nil, fmt.Errorf("pve: ambiguous media on %s; cannot keep server volumes", slot)
+			}
+			media = value
+		}
+		if media != "cdrom" {
+			store, volume, _ := strings.Cut(parts[0], ":")
+			if store == "" || volume == "" {
+				return nil, fmt.Errorf("pve: unknown disk on %s; cannot keep server volumes", slot)
+			}
+		}
+	}
+	return ParseDisks(cfg), nil
 }
 
 // dropEmptyHolder removes a holder with no disk left. Best effort: an empty holder costs nothing but a vmid, and
