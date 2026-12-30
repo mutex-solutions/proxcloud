@@ -15,6 +15,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/s3meter"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/billingjob"
 )
 
 func main() {
@@ -27,8 +28,8 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
-	const usage = "usage: s3-meter replay -provider ID < gateway.ndjson | collect -provider ID -source NAME -spool DIR | report -provider ID -month YYYY-MM | reconcile -provider ID -month YYYY-MM -requests-a N -requests-b N -gateway-response-bytes N"
-	if len(args) == 0 || (args[0] != "replay" && args[0] != "report" && args[0] != "collect" && args[0] != "reconcile") {
+	const usage = "usage: s3-meter replay -provider ID < gateway.ndjson | collect -provider ID -source NAME -spool DIR | report -provider ID -month YYYY-MM | reconcile -provider ID -month YYYY-MM -requests-a N -requests-b N -gateway-response-bytes N | authorize -provider ID -month YYYY-MM -payer ID -plan ID | seal -provider ID < signed-envelope.json | post -provider ID -month YYYY-MM -seal SHA256 -payer ID -plan ID"
+	if len(args) == 0 || (args[0] != "replay" && args[0] != "report" && args[0] != "collect" && args[0] != "reconcile" && args[0] != "seal" && args[0] != "post" && args[0] != "authorize") {
 		return errors.New(usage)
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
@@ -46,7 +47,15 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		flags.Int64Var(&expected.RequestsB, "requests-b", -1, "independent class B count")
 		flags.Int64Var(&expected.GatewayResponseBytes, "gateway-response-bytes", -1, "independent successful GET HAProxy %B sum, not payload bytes")
 	}
-	if args[0] == "report" || args[0] == "reconcile" {
+	var digest, payer, plan string
+	if args[0] == "post" {
+		flags.StringVar(&digest, "seal", "", "exact confirmed month evidence digest")
+	}
+	if args[0] == "post" || args[0] == "authorize" {
+		flags.StringVar(&payer, "payer", "", "billing profile")
+		flags.StringVar(&plan, "plan", "", "explicit assigned S3 plan")
+	}
+	if args[0] == "report" || args[0] == "reconcile" || args[0] == "post" || args[0] == "authorize" {
 		month = flags.String("month", "", "UTC usage month in YYYY-MM")
 	}
 	if err := flags.Parse(args[1:]); err != nil || *provider == "" || flags.NArg() != 0 || (args[0] == "collect" && (spool == "" || source == "")) {
@@ -62,6 +71,12 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	if args[0] == "reconcile" && (expected.RequestsA < 0 || expected.RequestsB < 0 || expected.GatewayResponseBytes < 0) {
 		return errors.New("all three independent nonnegative counters are required")
 	}
+	if args[0] == "post" && (digest == "" || payer == "" || plan == "" || os.Getenv("PROXCLOUD_BILLING_PROVIDER") != "native") {
+		return errors.New("post requires an explicit native billing provider, confirmed seal, payer and plan")
+	}
+	if args[0] == "authorize" && (payer == "" || plan == "" || os.Getenv("PROXCLOUD_BILLING_PROVIDER") != "native") {
+		return errors.New("authorize requires an explicit native billing provider, payer and plan")
+	}
 	dsn := os.Getenv("S3_METER_POSTGRES_DSN")
 	if dsn == "" {
 		return errors.New("S3_METER_POSTGRES_DSN is required")
@@ -72,6 +87,17 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	}
 	defer db.Close(ctx)
 	enc := json.NewEncoder(out)
+	if args[0] == "post" {
+		l, err := s3meter.ForProvider(ctx, db, *provider)
+		if err != nil {
+			return err
+		}
+		id, err := billingjob.PostS3Period(ctx, db, l, *month, digest, payer, plan)
+		if err != nil {
+			return err
+		}
+		return enc.Encode(map[string]string{"billId": id, "month": *month, "evidenceSHA256": digest})
+	}
 	if args[0] == "reconcile" {
 		ledger, err := s3meter.ForProvider(ctx, db, *provider)
 		if err != nil {
@@ -99,6 +125,20 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	}
 	if args[0] == "collect" {
 		return ledger.Collect(ctx, source, spool, func(c s3meter.Checkpoint) error { return enc.Encode(c) })
+	}
+	if args[0] == "seal" {
+		p, err := ledger.Seal(ctx, in, os.Getenv("S3_METER_COUNTER_PUBLIC_KEY"), os.Getenv("S3_METER_OWNERSHIP_PUBLIC_KEY"))
+		if err != nil {
+			return err
+		}
+		return enc.Encode(p)
+	}
+	if args[0] == "authorize" {
+		d, err := billingjob.AuthorizeS3Tariff(ctx, db, *provider, *month, payer, plan)
+		if err != nil {
+			return err
+		}
+		return enc.Encode(map[string]string{"month": *month, "plan": plan, "ruleSHA256": d})
 	}
 	if month != nil {
 		report, err := ledger.Monthly(ctx, start)

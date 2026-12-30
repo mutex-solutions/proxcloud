@@ -247,7 +247,7 @@ To compare the ledger with an independently counted provider-wide UTC month, sup
   -requests-a 41 -requests-b 73 -gateway-response-bytes 450121
 ```
 
-Reconciliation reads the existing ledger and prints expected, observed and signed **observed minus expected** totals (exact integer strings), plus the unmatched subset. A counter mismatch prints the result and exits nonzero. Investigate the affected month and source archives, compare gateway timestamps to the UTC boundary, restore missing segments, replay, then repeat the comparison. Matching counters do not prove coverage or ownership; different missing and extra events can cancel out. A silent producer, logs lost before the spool, client bypass, or clock skew can leave gaps without a missing sequence. No request/egress price or charge is applied, nor is a finalized month adjusted. Stored-size billing is unchanged.
+Reconciliation reads the existing ledger and prints expected, observed and signed **observed minus expected** totals (exact integer strings), plus the unmatched subset. A counter mismatch prints the result and exits nonzero. Investigate the affected month and source archives, compare gateway timestamps to the UTC boundary, restore missing segments, replay, then repeat the comparison. Matching counters do not prove coverage or ownership; different missing and extra events can cancel out. A silent producer, logs lost before the spool, client bypass, or clock skew can leave gaps without a missing sequence. Replay, collection, reconciliation and the console preview never charge. For the separate opt-in path to an open native bill, see [Verified S3 periods](s3-verified-periods.md). Stored-size billing is unchanged.
 
 ### The size of a large bucket
 

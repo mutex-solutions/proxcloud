@@ -16,6 +16,7 @@ func Catalog() []*billingapi.BillingResourceType {
 		kubernetesClusterType(),
 		databaseClusterType(),
 		bucketType(),
+		{ResourceType: "s3_verified_period", Attributes: []billingapi.ResourceAttribute{{Name: "requests_a", Type: "number"}, {Name: "requests_b", Type: "number"}, {Name: "payload_egress_gb", Type: "number"}}},
 		shareType(),
 		serverProtectionType(),
 		serverSnapshotType(),

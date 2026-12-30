@@ -8,9 +8,12 @@ import (
 
 func TestS3MeterFlagsBeforeConnect(t *testing.T) {
 	t.Setenv("S3_METER_POSTGRES_DSN", "")
+	t.Setenv("PROXCLOUD_BILLING_PROVIDER", "external")
 	for _, tc := range []struct{ args, want string }{
 		{"collect -provider p -source a", "usage:"},
 		{"collect -provider p -source a -spool /unused", "DSN is required"},
+		{"post -provider p -month 2027-01 -seal h -plan plan -payer payer", "explicit native"},
+		{"authorize -provider p -month 2027-01 -plan plan -payer payer", "explicit native"},
 		{"reconcile -provider p -month 2027-00 -requests-a 1", "month must be"},
 		{"reconcile -provider p -month 2027-01 -requests-a 0 -requests-b 1", "all three"},
 		{"reconcile -provider p -month 2027-01 -requests-a -1 -requests-b 1 -gateway-response-bytes 0", "all three"},

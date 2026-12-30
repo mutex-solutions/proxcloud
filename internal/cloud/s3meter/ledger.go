@@ -81,6 +81,18 @@ func Open(ctx context.Context, db *pgdoc.DB, serviceID string) (*Ledger, error) 
 			service_id text NOT NULL, source text NOT NULL, seq bigint NOT NULL DEFAULT 0,
 			digest text NOT NULL DEFAULT '', inserted bigint NOT NULL DEFAULT 0, duplicates bigint NOT NULL DEFAULT 0,
 			unattributed bigint NOT NULL DEFAULT 0, skipped bigint NOT NULL DEFAULT 0, PRIMARY KEY(service_id,source))`)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS s3_verified_period(service_id text NOT NULL,month text NOT NULL,evidence text NOT NULL,snapshot text NOT NULL,projection jsonb NOT NULL,sealed_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(service_id,month))`)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS s3_period_posting(service_id text NOT NULL,month text NOT NULL,payer text NOT NULL,plan text NOT NULL,bill text NOT NULL,posted_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(service_id,month,payer),FOREIGN KEY(service_id,month) REFERENCES s3_verified_period(service_id,month))`)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS s3_period_tariff(service_id text NOT NULL,month text NOT NULL,payer text NOT NULL,plan text NOT NULL,rule_digest text NOT NULL,currency text NOT NULL,authorized_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(service_id,month,payer))`)
 		return err
 	}); err != nil {
 		return nil, err
