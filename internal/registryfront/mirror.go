@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/registry"
@@ -13,7 +14,23 @@ import (
 
 var mirrorClient = &http.Client{Timeout: 61 * time.Second, Transport: &http.Transport{DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext, IdleConnTimeout: time.Minute}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
-// The portal passes only a one-use candidate id and test reference, not its
+func (f *Front) mirrorEgress(w http.ResponseWriter, r *http.Request) {
+	if f.MirrorURL != "" {
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, f.MirrorURL+"/egress?host="+url.QueryEscape(r.URL.Query().Get("host")), nil)
+		if err == nil {
+			if res, err := mirrorClient.Do(req); err == nil {
+				res.Body.Close()
+				if res.StatusCode == 204 {
+					w.WriteHeader(204)
+					return
+				}
+			}
+		}
+	}
+	w.WriteHeader(503)
+}
+
+// The portal passes only a temporary candidate id and test reference, not its
 // credential. The worker gets the candidate directly from the portal.
 func (f *Front) checkMirror(w http.ResponseWriter, r *http.Request) {
 	var check registry.MirrorRequest

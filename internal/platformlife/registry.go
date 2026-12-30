@@ -634,6 +634,55 @@ type registryVolumeUse struct {
 	FreeShare  *float64                    `json:"freeShare"`
 }
 
+// The registry front relays this fixed probe without forwarding its pass.
+func mirrorEgressCheck(ctx context.Context, c *http.Client, host string, keys *RegistrySecrets, policy MirrorSpec) Check {
+	check := Check{ID: "registry-mirror-egress", Status: CheckWarn, Message: "No built-in upstream selected. Verify outbound HTTPS from the mirror worker to custom hosts separately."}
+	key, err := keys.key()
+	if err != nil {
+		check.Message = "No registry signing key is available for the worker check."
+		return check
+	}
+	pass, _, err := registry.Sign(key, registry.Claims{Subject: "portal", Audience: host, Portal: registry.PortalClaim{Kind: registry.KindPortal}}, time.Now(), nil)
+	if err != nil {
+		check.Message = "Could not sign the worker check."
+		return check
+	}
+	var failed, checked []string
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	for _, up := range []struct {
+		name    string
+		enabled bool
+	}{{"ghcr.io", policy.GitHub}, {"docker.io", policy.Docker}, {"quay.io", policy.Quay}, {"registry.k8s.io", policy.Kubernetes}} {
+		if !up.enabled {
+			continue
+		}
+		checked = append(checked, up.name)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+"/mirror/egress?host="+up.name, nil)
+		if err != nil {
+			failed = append(failed, up.name)
+			continue
+		}
+		req.Header.Set("Authorization", "Bearer "+pass)
+		res, err := c.Do(req)
+		if err != nil {
+			failed = append(failed, up.name)
+			continue
+		}
+		res.Body.Close()
+		if res.StatusCode != 204 {
+			failed = append(failed, up.name)
+		}
+	}
+	if len(failed) != 0 {
+		check.Message = "The mirror worker could not confirm HTTPS access on port 443 to: " + strings.Join(failed, ", ") + "."
+	} else if len(checked) > 0 {
+		check.Status = CheckOK
+		check.Message = "The mirror worker reached the registry API over HTTPS: " + strings.Join(checked, ", ") + ". This does not test project logins or layer downloads."
+	}
+	return check
+}
+
 func registryUsed(ctx context.Context, c *http.Client, host string, keys *RegistrySecrets) (registryVolumeUse, error) {
 	var u struct {
 		Volume     registryVolumeUse           `json:"volume"`
@@ -711,7 +760,11 @@ func (p Preflight) registryChecks(ctx context.Context, in *Installation) []Check
 	built := st.registered()
 	out := []Check{{ID: "registry-copy", Status: CheckWarn, Message: "The images are on one disk of the platform's own storage. There is no copy outside the host: if that storage is lost, so are they."}}
 	if r.Mirrors.Enabled {
-		out = append(out, Check{ID: "registry-mirror-egress", Status: CheckWarn, Message: "Verify outbound HTTPS (443) from the registry mirror worker to each enabled upstream. The portal cannot test that path directly."})
+		if built && st.Mirrors.Enabled {
+			out = append(out, mirrorEgressCheck(ctx, registryClient(net.JoinHostPort(st.Address, "443"), nil), st.Host, p.Registry, st.Mirrors))
+		} else {
+			out = append(out, Check{ID: "registry-mirror-egress", Status: CheckWarn, Message: "Apply the mirror worker first, then run Check to verify its outbound HTTPS access."})
+		}
 	}
 	if p.Workload != nil && st == nil {
 		c := Check{ID: "registry-namespace", Status: CheckOK, Message: "Namespace " + FeatureRegistry + " and StorageClass " + registryClass + " are free on the platform cluster."}

@@ -2,6 +2,8 @@ package platformlife
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -40,5 +42,29 @@ func TestRegistryMirrorOptIn(t *testing.T) {
 	next, err := AdoptProvider([]map[string]any{body}, RegistryProviderBody(in, keys, false))
 	if err != nil || next == nil || dig(next, "config", "registry", "mirrors") != nil {
 		t.Fatal("stale mirror settings", err)
+	}
+}
+
+func TestRegistryMirrorEgressCheck(t *testing.T) {
+	keys, err := newRegistryKeys(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	front := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/mirror/egress" || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+			t.Error("expected a portal pass")
+		}
+		if r.URL.Query().Get("host") == "ghcr.io" {
+			w.WriteHeader(204)
+			return
+		}
+		w.WriteHeader(503)
+	}))
+	defer front.Close()
+	check := func(p MirrorSpec) Check {
+		return mirrorEgressCheck(t.Context(), front.Client(), strings.TrimPrefix(front.URL, "https://"), keys, p)
+	}
+	if check(MirrorSpec{GitHub: true}).Status != CheckOK || check(MirrorSpec{GitHub: true, Docker: true}).Status != CheckWarn || check(MirrorSpec{AnyPublic: true}).Status != CheckWarn {
+		t.Fatal("egress status")
 	}
 }

@@ -55,3 +55,37 @@ func TestMirrorFront(t *testing.T) {
 		t.Error("cached image unavailable with worker down")
 	}
 }
+
+func TestMirrorProbesArePortalOnly(t *testing.T) {
+	r := newRig(t, t.TempDir(), nil)
+	var calls atomic.Int32
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		calls.Add(1)
+		if q.Header.Get("Authorization") != "" {
+			t.Error("forwarded portal pass")
+		}
+		switch q.URL.Path {
+		case "/egress":
+			w.WriteHeader(204)
+		case "/resolve":
+			w.Header().Set("Mirror-Checked", "candidate")
+		default:
+			t.Error(q.URL.Path)
+		}
+	}))
+	defer worker.Close()
+	r.front.MirrorURL = worker.URL
+	user := r.user(projA, projA+"/app:pull", mib)
+	portal := r.sign(claims{"proxcloud": portalClaim("portal", "", "", 0)})
+	for path, method := range map[string]string{"/mirror/check": "POST", "/mirror/egress?host=ghcr.io": "GET"} {
+		for _, token := range []string{user, portal} {
+			res, _ := r.do(method, path, token, strings.NewReader(`{"checkId":"candidate"}`))
+			if (res.StatusCode == 204) != (token == portal) {
+				t.Errorf("%s: %d", path, res.StatusCode)
+			}
+		}
+	}
+	if calls.Load() != 2 {
+		t.Error("unexpected worker calls")
+	}
+}

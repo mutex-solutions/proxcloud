@@ -54,3 +54,25 @@ func TestMirrorRealmLoginRecipients(t *testing.T) {
 		})
 	}
 }
+
+func TestMirrorEgressProbe(t *testing.T) {
+	w := testWorker(t, 1, nil)
+	calls := 0
+	w.public.Transport = handler(func(out http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.String() != "https://registry-1.docker.io/v2/" || r.Header.Get("Authorization") != "" {
+			t.Error("unexpected probe")
+		}
+		out.WriteHeader(401)
+	})
+	for host, want := range map[string]int{"docker.io": 204, "other.example": 400} {
+		out := httptest.NewRecorder()
+		w.ServeHTTP(out, httptest.NewRequest("GET", "/egress?host="+host, nil))
+		if out.Code != want {
+			t.Errorf("%s: %d", host, out.Code)
+		}
+	}
+	if calls != 1 {
+		t.Error("expected one ping")
+	}
+}

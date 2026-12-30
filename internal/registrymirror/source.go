@@ -1,6 +1,7 @@
 package registrymirror
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -42,6 +43,38 @@ func sourceClient() *http.Client {
 		req.Header.Del("Referer")
 		return nil
 	}}
+}
+
+// The operator's Check goes through the worker's actual egress policy. This
+// fixed, unauthenticated ping is not an arbitrary URL or a project pull.
+func (w *Worker) egress(out http.ResponseWriter, r *http.Request) {
+	host := r.URL.Query().Get("host")
+	switch host {
+	case "docker.io":
+		host = "registry-1.docker.io"
+	case "ghcr.io", "quay.io", "registry.k8s.io":
+	default:
+		out.WriteHeader(400)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+"/v2/", nil)
+	if err != nil {
+		out.WriteHeader(503)
+		return
+	}
+	res, err := w.public.Do(req)
+	if err != nil {
+		out.WriteHeader(503)
+		return
+	}
+	res.Body.Close()
+	if res.StatusCode == http.StatusOK || res.StatusCode == http.StatusUnauthorized {
+		out.WriteHeader(204)
+		return
+	}
+	out.WriteHeader(503)
 }
 
 var challengeField = regexp.MustCompile(`(?i)(?:^|,)[ \t]*(realm|service)="([^"\\]*)"`)

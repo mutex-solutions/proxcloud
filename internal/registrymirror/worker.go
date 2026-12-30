@@ -51,6 +51,10 @@ func New(ctx context.Context, host, portal, key string) (*Worker, error) {
 }
 
 func (w *Worker) ServeHTTP(out http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && r.URL.Path == "/egress" {
+		w.egress(out, r)
+		return
+	}
 	var req registry.MirrorRequest
 	if r.Method != "POST" || r.URL.Path != "/resolve" || json.NewDecoder(http.MaxBytesReader(out, r.Body, 1024)).Decode(&req) != nil {
 		out.WriteHeader(400)
