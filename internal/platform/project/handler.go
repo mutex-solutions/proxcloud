@@ -486,6 +486,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/project/{id}/registry/lifecycle/preview", h.registryLifecyclePreview)
 	r.Get("/project/{id}/registry/lifecycle/runs", h.registryLifecycleRuns)
 	r.Get("/project/{id}/registry/lifecycle/runs/{run}", h.registryLifecycleRuns)
+	r.Get("/project/{id}/registry/image-report", h.registryImageReport)
 	r.Get("/project/{id}/sandbox-templates", h.consoleTemplateList)
 	r.Get("/project/{id}/sandbox-templates/capabilities", h.consoleTemplateCapabilities)
 	r.Post("/project/{id}/sandbox-templates/import", h.consoleTemplateImport)

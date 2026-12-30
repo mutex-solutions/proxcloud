@@ -40,10 +40,12 @@ const (
 //	REGISTRY_UPSTREAM             Zot in this pod, http://127.0.0.1:5000. Nothing else may reach it
 //	REGISTRY_UPLOADS_PER_PROJECT  how many writes of one project (opening, sending and ending an upload, a
 //	                              manifest) run at a time (default 8). More of them wait
+//	REGISTRY_REPORT_DIR           optional read-only mount of already exported image reports, separate from image storage
 func registryFrontConfig(env func(string) string, log *slog.Logger) (registryfront.Config, error) {
 	c := registryfront.Config{Host: env("REGISTRY_HOST"), PortalURL: env("REGISTRY_PORTAL_URL"), Zot: env("REGISTRY_UPSTREAM"),
 		MirrorURL: env("REGISTRY_MIRROR_URL"),
 		Storage: env("REGISTRY_DATA_DIR"), UploadsPerProject: registryUploads, Log: log}
+	c.ReportDirectory = env("REGISTRY_REPORT_DIR")
 	var errs []error
 	for _, k := range []string{"REGISTRY_HOST", "REGISTRY_PORTAL_URL", "REGISTRY_UPSTREAM", "REGISTRY_DATA_DIR", "REGISTRY_PUBLIC_KEY_FILE", "REGISTRY_TLS_DIR"} {
 		if env(k) == "" {

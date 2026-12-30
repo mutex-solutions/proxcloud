@@ -7,6 +7,8 @@ portalCA: ""         # PEM of the CA behind the portal's certificate. Empty = th
 passPublicKey: ""    # PEM (PKIX) of the Ed25519 key whose private half signs the portal's passes. Not a secret.
 uploadsPerProject: 8 # Uploads one project may run at the same time; more of them wait.
 
+imageReportClaim: "" # Optional existing claim of registry-exported reports. Mounted read-only; no report producer is installed.
+
 images:
   # The front: cmd/sandbox-proxy, subcommand registry-front, built by docker.yml from main. An enabled render and the
   # publish job both refuse an image without a digest.

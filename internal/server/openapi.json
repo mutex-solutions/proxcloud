@@ -5509,6 +5509,38 @@
     }
    }
   },
+  "/api/v1/project/{id}/registry/image-report": {
+   "get": {
+    "operationId": "getProjectByIdRegistryImageReport",
+    "tags": ["project"],
+    "summary": "Read an existing registry image report by exact digest",
+    "description": "Requires project:cloud_resource:read. This read does not trigger report generation. MISSING has no counts; STALE has the last exported counts, older than 24 hours. An invalid or unavailable export returns 503.",
+    "parameters": [
+     {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+     {"name": "repository", "in": "query", "required": true, "description": "Repository name without the project prefix", "schema": {"type": "string"}},
+     {"name": "digest", "in": "query", "required": true, "schema": {"type": "string", "pattern": "^(sha256:[0-9a-f]{64}|sha512:[0-9a-f]{128})$"}},
+     {"name": "serviceId", "in": "query", "schema": {"type": "string"}},
+     {"name": "location", "in": "query", "schema": {"type": "string"}}
+    ],
+    "responses": {
+     "200": {"description": "Report status for the requested digest", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {
+      "type": "object",
+      "required": ["repository", "digest", "status"],
+      "properties": {
+       "repository": {"type": "string"},
+       "digest": {"type": "string"},
+       "status": {"type": "string", "enum": ["CURRENT", "STALE", "MISSING"]},
+       "reportedAt": {"type": "string", "format": "date-time"},
+       "counts": {"type": "object", "required": ["critical", "high", "medium", "low", "unknown"], "properties": {
+        "critical": {"type": "integer", "minimum": 0}, "high": {"type": "integer", "minimum": 0}, "medium": {"type": "integer", "minimum": 0}, "low": {"type": "integer", "minimum": 0}, "unknown": {"type": "integer", "minimum": 0}
+       }}
+      }
+     }}}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
   "/api/v1/project/{id}/registry/repositories": {
    "get": {
     "operationId": "getProjectByIdRegistryRepositories",

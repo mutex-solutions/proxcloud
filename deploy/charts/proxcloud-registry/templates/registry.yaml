@@ -94,6 +94,9 @@ spec:
             - {name: REGISTRY_UPSTREAM, value: "http://127.0.0.1:5000"}
             - {name: REGISTRY_DATA_DIR, value: /var/lib/registry}
             - {name: REGISTRY_PUBLIC_KEY_FILE, value: /etc/registry/pass.pub}
+            {{- if .Values.imageReportClaim }}
+            - {name: REGISTRY_REPORT_DIR, value: /var/lib/registry-reports}
+            {{- end }}
             - {name: REGISTRY_TLS_DIR, value: /etc/registry-tls}
             - {name: REGISTRY_UPLOADS_PER_PROJECT, value: {{ .Values.uploadsPerProject | int64 | quote }}}
             {{- if .Values.portalCA }}
@@ -110,10 +113,16 @@ spec:
             - {name: config, mountPath: /etc/registry, readOnly: true}
             - {name: tls, mountPath: /etc/registry-tls, readOnly: true}
             - {name: data, mountPath: /var/lib/registry, readOnly: true}  # Counts the bytes of a project.
+            {{- if .Values.imageReportClaim }}
+            - {name: image-reports, mountPath: /var/lib/registry-reports, readOnly: true}
+            {{- end }}
       volumes:
         - {name: config, configMap: {name: registry}}
         - {name: tls, secret: {secretName: {{ .Values.tls.secretName | quote }}, defaultMode: 0440}}
         - {name: data, persistentVolumeClaim: {claimName: registry-data}}
+        {{- if .Values.imageReportClaim }}
+        - {name: image-reports, persistentVolumeClaim: {claimName: {{ .Values.imageReportClaim | quote }}, readOnly: true}}
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service

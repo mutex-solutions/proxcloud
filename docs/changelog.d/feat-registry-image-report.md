@@ -1,0 +1,1 @@
+The container registry can show an existing vulnerability summary for the exact image digest on a tag row. The console labels reports older than 24 hours as stale and distinguishes missing reports from reports with zero findings. Viewing a report never starts a scan.
