@@ -13,9 +13,9 @@ import (
 	"unicode/utf8"
 )
 
-func decodeServiceList(raw []byte, out any) error {
+func decodeServiceInventory(raw []byte, out any) error {
 	// Reuse the bounded inventory decoder that rejects duplicate JSON keys,
-	// which would otherwise silently overwrite items or the continuation.
+	// which would otherwise silently overwrite identity, type or continuation.
 	bad := errors.New("invalid Service inventory JSON")
 	if !utf8.Valid(raw) {
 		return bad
@@ -34,20 +34,49 @@ func decodeServiceList(raw []byte, out any) error {
 	return nil
 }
 
+// GetServiceForCleanup checks the exact identity of the Service. Only a 404
+// means absent; malformed or ambiguous successful responses return an error.
+// This is separate from GetService, which serves endpoint projection.
+func (c *Client) GetServiceForCleanup(ctx context.Context, ns, name string) (map[string]any, error) {
+	path := fmt.Sprintf(pathServices, url.PathEscape(ns)) + "/" + url.PathEscape(name)
+	svc, _, err := c.sendDecoded(ctx, http.MethodGet, path, nil, nil, "", nil, maxAnswer, decodeServiceInventory)
+	if NotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	meta, _ := svc["metadata"].(map[string]any)
+	if svc["apiVersion"] != "v1" || svc["kind"] != "Service" || meta["namespace"] != ns || meta["name"] != name {
+		return nil, fmt.Errorf("kubernetes api: invalid Service identity for %s/%s", ns, name)
+	}
+	return svc, nil
+}
+
 // ListServices reads all Services in a namespace at one resource version, or
 // returns an error without partial results. Unlike the generic display lists,
 // callers use this inventory to decide whether deletion cleanup can proceed.
 func (c *Client) ListServices(ctx context.Context, ns string) ([]map[string]any, error) {
 	path := fmt.Sprintf(pathServices, url.PathEscape(ns))
-	query := url.Values{"limit": {strconv.Itoa(listPage)}}
-	left := max(c.maxList, maxAnswer)
+	query := url.Values{}
+	left, limit := max(c.maxList, maxAnswer), listPage
 	seenCursors, seenNames := map[string]bool{}, map[string]bool{}
 	var revision string
 	var services []map[string]any
 	expected := -1
 	incomplete := fmt.Errorf("kubernetes api: incomplete Service inventory in namespace %s", ns)
 	for {
-		page, size, err := c.sendDecoded(ctx, http.MethodGet, path, query, nil, "", nil, min(left, maxAnswer), decodeServiceList)
+		query.Set("limit", strconv.Itoa(limit))
+		page, size, err := c.sendDecoded(ctx, http.MethodGet, path, query, nil, "", nil, min(left, maxAnswer), decodeServiceInventory)
+		if errors.Is(err, errTooLarge) && limit > 1 {
+			// Retry the same continuation with fewer items. A server may ignore
+			// the limit; a complete page within the byte budget still counts.
+			limit = max(limit/5, 1)
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -57,7 +86,7 @@ func (c *Client) ListServices(ctx context.Context, ns string) ([]map[string]any,
 		meta, _ := page["metadata"].(map[string]any)
 		rv := strValue(meta["resourceVersion"])
 		items, itemsOK := page["items"].([]any)
-		if page["kind"] != "ServiceList" || page["apiVersion"] != "v1" || rv == "" || (revision != "" && revision != rv) || !itemsOK || len(items) > listPage {
+		if page["kind"] != "ServiceList" || page["apiVersion"] != "v1" || rv == "" || (revision != "" && revision != rv) || !itemsOK {
 			return nil, incomplete
 		}
 		revision = rv

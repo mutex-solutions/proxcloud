@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- Database deletion keeps its cleanup marker while a PostgreSQL reader or Kafka broker LoadBalancer Service still exists, or the relevant Service inventory cannot be verified.
-
 ## [0.19.1] - 2026-12-29
 
 A security patch for `v0.19.0`, without a candidate. It fixes seven faults in access control and isolation, which are in

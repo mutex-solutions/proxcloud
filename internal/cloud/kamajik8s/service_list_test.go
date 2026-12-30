@@ -79,3 +79,57 @@ func TestListServicesCompleteInventory(t *testing.T) {
 		})
 	}
 }
+
+func TestListServicesPageSize(t *testing.T) {
+	const ns = "pc-db-p1"
+	const item = `{"metadata":{"namespace":"pc-db-p1","name":%q},"spec":{"type":"ClusterIP"}}`
+	const start = `{"apiVersion":"v1","kind":"ServiceList","metadata":{"resourceVersion":"42"},"items":[`
+	t.Run("complete page may exceed requested item count", func(t *testing.T) {
+		var items []string
+		for i := range listPage + 1 {
+			items = append(items, fmt.Sprintf(item, fmt.Sprintf("svc-%d", i)))
+		}
+		c := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("limit") != strconv.Itoa(listPage) || r.URL.Query().Has("continue") {
+				t.Errorf("unexpected request %s", r.URL.RawQuery)
+			}
+			_, _ = io.WriteString(w, start+strings.Join(items, ",")+`]}`)
+		})
+		itemsRead, err := c.ListServices(t.Context(), ns)
+		if err != nil || len(itemsRead) != listPage+1 {
+			t.Fatalf("read %d items, err=%v", len(itemsRead), err)
+		}
+	})
+	t.Run("retry an oversized continuation with the same cursor", func(t *testing.T) {
+		observed := make(chan string, 8)
+		c := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+			q := r.URL.Query()
+			cursor, limit := q.Get("continue"), q.Get("limit")
+			observed <- cursor + ":" + limit
+			switch cursor + ":" + limit {
+			case ":500":
+				_, _ = io.WriteString(w, strings.Replace(start, `"42"`, `"42","continue":"two"`, 1)+`]}`)
+			case "two:500":
+				// A complete response even though the remaining byte budget
+				// cannot hold it. The same continuation must be retried.
+				_, _ = io.WriteString(w, start+strings.Repeat(" ", maxAnswer)+`]}`)
+			case "two:100":
+				_, _ = io.WriteString(w, start+fmt.Sprintf(item, "svc-2")+`]}`)
+			default:
+				t.Errorf("unexpected request %s", r.URL.RawQuery)
+				w.WriteHeader(http.StatusBadRequest)
+			}
+		})
+		itemsRead, err := c.ListServices(t.Context(), ns)
+		if err != nil || len(itemsRead) != 1 {
+			t.Fatalf("read %d items, err=%v", len(itemsRead), err)
+		}
+		var got []string
+		for len(observed) > 0 {
+			got = append(got, <-observed)
+		}
+		if want := []string{":500", "two:500", "two:100"}; !slices.Equal(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	})
+}

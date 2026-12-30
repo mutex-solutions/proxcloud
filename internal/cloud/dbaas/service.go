@@ -47,6 +47,7 @@ type K8sAPI interface {
 	DeleteCR(ctx context.Context, group, version, plural, ns, name string) error
 	MergePatchCR(ctx context.Context, group, version, plural, ns, name string, patch map[string]any) (map[string]any, error)
 	GetService(ctx context.Context, ns, name string) (map[string]any, error)
+	GetServiceForCleanup(ctx context.Context, ns, name string) (map[string]any, error)
 	ListServices(ctx context.Context, ns string) ([]map[string]any, error) // complete or an error
 	GetVPA(ctx context.Context, ns, name string) (map[string]any, error)
 	ListCRs(ctx context.Context, group, version, plural, ns, labelSelector string) ([]map[string]any, error)
@@ -819,8 +820,8 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 }
 
 // loadBalancerServiceLeft checks Kubernetes Service presence, not release of an
-// underlying address. A terminating Service still counts. Old markers can lack
-// an engine; check both sets of additional Services in that case.
+// underlying address. A terminating Service still counts. Missing or unknown
+// engine annotations cannot rule out either set of additional Services.
 func (s *Service) loadBalancerServiceLeft(ctx context.Context, ns, dbID, engine string) (bool, error) {
 	// Preserve the original presence guards for the two reserved names.
 	for _, name := range []string{LBServiceName(dbID), LBServiceNameFor(EngineKafka, dbID)} {
@@ -828,10 +829,11 @@ func (s *Service) loadBalancerServiceLeft(ctx context.Context, ns, dbID, engine 
 			return svc != nil, err
 		}
 	}
-	if engine == "" || engine == EnginePostgreSQL {
+	_, knownEngine := Capabilities[engine]
+	if !knownEngine || engine == EnginePostgreSQL {
 		// The PostgreSQL reader has a reserved chart name in this project namespace.
 		reader := readLBServiceName(dbID)
-		svc, err := s.api.GetService(ctx, ns, reader)
+		svc, err := s.api.GetServiceForCleanup(ctx, ns, reader)
 		if err != nil {
 			return false, err
 		}
@@ -843,7 +845,7 @@ func (s *Service) loadBalancerServiceLeft(ctx context.Context, ns, dbID, engine 
 			}
 		}
 	}
-	if engine == "" || engine == EngineKafka {
+	if !knownEngine || engine == EngineKafka {
 		services, err := s.api.ListServices(ctx, ns)
 		if err != nil {
 			return false, fmt.Errorf("database %s: list broker Services: %w", dbID, err)

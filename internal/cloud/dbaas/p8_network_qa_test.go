@@ -2,7 +2,11 @@ package dbaas
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
@@ -38,6 +42,90 @@ func (f *p8Inventory) ListServices(ctx context.Context, ns string) ([]map[string
 		return nil, f.listErr
 	}
 	return f.fakeAPI.ListServices(ctx, ns)
+}
+
+type p8ReaderWire struct {
+	*p8Inventory
+	client *kamajik8s.Client
+}
+
+func (f *p8ReaderWire) GetService(ctx context.Context, ns, name string) (map[string]any, error) {
+	return f.client.GetService(ctx, ns, name)
+}
+
+func (f *p8ReaderWire) GetServiceForCleanup(ctx context.Context, ns, name string) (map[string]any, error) {
+	return f.client.GetServiceForCleanup(ctx, ns, name)
+}
+
+func TestP8NetworkReaderWireIdentityAndJSON(t *testing.T) {
+	const clusterIP = `{"apiVersion":"v1","kind":"Service","metadata":{"name":"pc-d-00000001-ro-lb","namespace":"pc-db-p1"},"spec":{"type":"ClusterIP"}}`
+	for _, tc := range []struct {
+		name, body        string
+		status            int
+		keep, expectError bool
+	}{
+		{"CorrectClusterIP", clusterIP, http.StatusOK, false, false},
+		{"CorrectLoadBalancer", strings.Replace(clusterIP, `"ClusterIP"`, `"LoadBalancer"`, 1), http.StatusOK, true, false},
+		{"Absent", "", http.StatusNotFound, false, false},
+		{"Unreadable", "", http.StatusForbidden, true, true},
+		{"WrongName", strings.Replace(clusterIP, p8ID, p8Sibling, 1), http.StatusOK, true, true},
+		{"WrongNamespace", strings.Replace(clusterIP, "pc-db-p1", "pc-db-p2", 1), http.StatusOK, true, true},
+		{"WrongKind", strings.Replace(clusterIP, `"Service"`, `"Pod"`, 1), http.StatusOK, true, true},
+		{"WrongAPIVersion", strings.Replace(clusterIP, `"v1"`, `"v2"`, 1), http.StatusOK, true, true},
+		{"DuplicateType", strings.Replace(clusterIP, `"type":`, `"type":"LoadBalancer","type":`, 1), http.StatusOK, true, true},
+		{"MissingIdentity", `{"spec":{"type":"ClusterIP"}}`, http.StatusOK, true, true},
+		{"TruncatedJSON", clusterIP[:len(clusterIP)-1], http.StatusOK, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, s := p8Fixture(t, EnginePostgreSQL, true)
+			base := "/api/v1/namespaces/" + NamespaceFor(p8Project) + "/services/"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					t.Errorf("unexpected Service method: %s", r.Method)
+					http.Error(w, "method", http.StatusMethodNotAllowed)
+					return
+				}
+				switch r.URL.Path {
+				case base + LBServiceName(p8ID), base + LBServiceNameFor(EngineKafka, p8ID):
+					w.WriteHeader(http.StatusNotFound)
+				case base + readLBServiceName(p8ID):
+					w.WriteHeader(tc.status)
+					_, _ = io.WriteString(w, tc.body)
+				default:
+					t.Errorf("unexpected Service path: %s", r.URL.Path)
+					http.Error(w, "path", http.StatusBadRequest)
+				}
+			}))
+			t.Cleanup(server.Close)
+			client, err := kamajik8s.New(fmt.Sprintf(`
+apiVersion: v1
+kind: Config
+current-context: fixture
+clusters:
+- name: fixture
+  cluster:
+    server: %q
+contexts:
+- name: fixture
+  context:
+    cluster: fixture
+    user: fixture
+users:
+- name: fixture
+  user:
+    token: fake-reader-token
+`, server.URL))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.api = &p8ReaderWire{p8Inventory: f, client: client}
+			pending, err := s.FinalizeOrphans(t.Context(), p8Project)
+			marker, auth, namespace := f.cleanupState()
+			if (err != nil) != tc.expectError || marker != tc.keep || auth != tc.keep || namespace != tc.keep || !tc.expectError && (pending != 0) != tc.keep {
+				t.Fatalf("pending=%d err=%v marker=%t auth=%t namespace=%t; want keep=%t error=%t", pending, err, marker, auth, namespace, tc.keep, tc.expectError)
+			}
+		})
+	}
 }
 
 func (f *p8Inventory) DeleteCoreUID(ctx context.Context, plural, ns, name, uid string) error {
@@ -102,6 +190,8 @@ func TestP8NetworkRegressionHeldUntilLastOwnedService(t *testing.T) {
 		{"PostgreSQLReader", EnginePostgreSQL, "-lb", "-ro-lb", false},
 		{"KafkaBroker", EngineKafka, "-kafka-external-bootstrap", "-pool-external-7", true},
 		{"LegacyKafkaMarker", "", "-kafka-external-bootstrap", "-pool-external-7", true},
+		{"UnknownEngineReader", "postgres", "-lb", "-ro-lb", false},
+		{"UnknownEngineBroker", "unexpected", "-kafka-external-bootstrap", "-pool-external-7", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, s := p8Fixture(t, tc.engine, true)
