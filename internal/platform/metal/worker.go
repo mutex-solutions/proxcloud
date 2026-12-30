@@ -1,6 +1,9 @@
 package metal
 
-import "context"
+import (
+	"context"
+	"github.com/jackc/pgx/v5"
+)
 
 // WorkerCheck names an existing portal cluster row, never a caller-supplied
 // provider, network, machine address or Kubernetes API endpoint.
@@ -17,13 +20,21 @@ type WorkerCandidate struct {
 }
 
 func (s *Store) WorkerCandidate(ctx context.Context, id, site string, in WorkerCheck) (WorkerCandidate, error) {
+	return workerCandidate(ctx, s.db.Pool, id, site, in)
+}
+
+type workerReader interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func workerCandidate(ctx context.Context, q workerReader, id, site string, in WorkerCheck) (WorkerCandidate, error) {
 	if !validID(id) || !validID(in.ProjectID) || !validID(in.ClusterRowID) || !validID(site) || in.Generation < 1 || in.Revision < 1 {
 		return WorkerCandidate{}, ErrInvalid
 	}
 	// One primary-DB snapshot, re-read after remote observations. No transaction
 	// is held across a provider call. No inventory record does NOT mean CPU-only.
 	var c WorkerCandidate
-	err := s.db.Pool.QueryRow(ctx, `SELECT b.binding,l.machine_id,d.site,m.identity->>'proxmox_node'
+	err := q.QueryRow(ctx, `SELECT b.binding,l.machine_id,d.site,m.identity->>'proxmox_node'
 FROM metal_leases l
 JOIN metal_machines m ON m.id=l.machine_id
 JOIN metal_gpu_inventories hw ON hw.machine_id=m.id AND hw.card_count=0

@@ -52,6 +52,11 @@ func (h *Handler) routeMetal(r chi.Router) {
 		if h.metalWorker != nil {
 			r.Post("/leases/{id}/worker-check", h.metalWorkerCheck)
 		}
+		if h.metalIntent != nil {
+			r.Post("/leases/{id}/worker-intents", h.recordWorkerIntent)
+			r.Get("/leases/{id}/worker-intents/{request}", h.readWorkerIntent)
+			r.Post("/leases/{id}/worker-intents/{request}/cancel", h.cancelWorkerIntent)
+		}
 		if h.metalBind != nil {
 			r.Get("/leases/{id}/network", h.metalGetNetwork)
 			r.Post("/leases/{id}/network", h.metalBindNetwork)
