@@ -56,6 +56,17 @@ reconciliation job, enable or removal path is installed by this slice.
 
 Loopback mTLS fixtures exercise the contract, not a deployed OpenBao version.
 
+`platformlife.Store.WithVaultProvisioner` re-reads the installation, obtains
+its workload client via the seed, and checks the recorded disk, seal and
+active OpenBao cluster before posting to the fixed AppRole login path.
+The portal mTLS key and provisioner AppRole are separately blob-sealed to
+this workload. TLS-only maintenance need not decrypt the AppRole. A verified
+namespace may request one of six fixed operation roles with a 60-second
+ceiling and no default or identity policies. Both child and parent tokens
+are revoked when their callbacks finish. A lost issuance response still
+depends on the configured role's hard TTL. These are credential checks,
+not a substitute for custody, current backup, quota or project authorization.
+
 The [private Vault chart](../../../deploy/charts/proxcloud-vault/README.md)
 renders only on explicit enable. `templates/_edge.tpl` admits the client's
 method/path shapes on private mTLS port 9445, selecting only an active voter.
