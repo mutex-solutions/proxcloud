@@ -116,8 +116,8 @@ func (h *BillingHandler) Routes(r chi.Router) {
 	r.Post("/payment/deposit/{billingProfileId}/card", h.depositByCard)
 	// pay a SENT bill with a saved card (the retry after a failed automatic charge).
 	r.Post("/payment/{billingProfileId}/bill/{billId}/collect", h.collectBill)
-	// Gateway confirm callbacks (whitelisted in auth — no bearer; finalizes the txn). The {gateway}
-	// segment is informational (stripe / airwallex): the transaction knows its gateway.
+	// Gateway confirmations resolve a customer and check the transaction's profile permission
+	// even on the callback allowlist. The transaction selects the gateway, not the path.
 	r.Get("/callbacks/payment/{gateway}/funds/confirm/{transactionId}", h.stripeFundsConfirm)
 	// register a card (SetupIntent) + list saved cards + the card-confirm callback.
 	r.Post("/card/{billingProfileId}/add", h.addCard)
@@ -793,10 +793,6 @@ func (h *BillingHandler) depositByCard(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, billing.CollectTransactionToDto(txn))
 }
 
-// stripeFundsConfirm is the whitelisted
-// redirect target Stripe sends the browser back to. Finalizes the transaction (retrieve the
-// PaymentIntent → credit on success) then 302-redirects to the UI (never errors to the user —
-// failures still redirect to the UI base URL).
 // stripeFundsConfirm finalizes a deposit: the client fetches it (cross-origin, api host)
 // after confirming the PaymentIntent in-page, so it returns 200 — a redirect to the UI base
 // would be followed cross-origin by fetch and fail CORS ("Failed to fetch").
@@ -869,8 +865,6 @@ func (h *BillingHandler) listCards(w http.ResponseWriter, r *http.Request) {
 	httpx.List(w, r, cards)
 }
 
-// stripeCardConfirm is the whitelisted redirect
-// target finalizing card registration (retrieve SetupIntent → store card) then 302 to the UI.
 // stripeCardConfirm finalizes an add-card (retrieves the SetupIntent, stores the card): the
 // client fetches it cross-origin after the in-page SetupIntent confirmation, so it returns 200
 // (a redirect to the UI base would be followed by fetch cross-origin and fail CORS).
