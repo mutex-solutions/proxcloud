@@ -301,14 +301,16 @@ func TestChartMariaDBProxiesApart(t *testing.T) {
 // MariaDB and its proxy are named by tag and digest where a new database can get them. The operator reads the version from
 // the tag.
 func TestChartMariaDBImages(t *testing.T) {
-	pinned := regexp.MustCompile(`^docker\.io/library/(mariadb|haproxy):[0-9.]+(-alpine)?@sha256:[0-9a-f]{64}$`)
+	pinned := regexp.MustCompile(`^docker\.io/library/mariadb:[0-9.]+@sha256:[0-9a-f]{64}$`)
+	const proxy = "docker.io/library/haproxy:3.0.35-alpine@sha256:64918ebfb847619ea5017d8fda99a4da860684a1f02e371b56ae4b686298f174"
 	for _, version := range []string{"11.4", "11.8"} {
 		objects := mariaDBChart(t, version, 1, nil)
+		if image := digStr(objects["MariaDB "], "spec", "image"); !pinned.MatchString(image) {
+			t.Errorf("%s: %q", version, image)
+		}
 		containers := dig(objects["Deployment -haproxy"], "spec", "template", "spec", "containers").([]any)
-		for _, image := range []string{digStr(objects["MariaDB "], "spec", "image"), digStr(containers[0].(map[string]any), "image")} {
-			if !pinned.MatchString(image) {
-				t.Errorf("%s: %q", version, image)
-			}
+		if image := digStr(containers[0].(map[string]any), "image"); image != proxy {
+			t.Errorf("%s: HAProxy image %q, want %q", version, image, proxy)
 		}
 	}
 }
