@@ -932,6 +932,209 @@
     "required": ["type", "count"],
     "properties": {"type": {"type": "string"}, "count": {"type": "integer", "minimum": 0}}
    },
+   "ProjectUsageCosts": {
+    "type": "object",
+    "description": "Figures that cannot be read are omitted. Without billing profile read access only currency may be present. Credits and outstanding amounts cover the paying profile; the top-level costs cover this project.",
+    "properties": {
+     "currency": {"type": "string", "description": "Base currency of the net figures."},
+     "balance": {"type": "number"}, "accountCredit": {"type": "number"}, "promotionalCredits": {"type": "number"},
+     "dueAmount": {"type": "number"}, "payableAmount": {"type": "number"}, "payableCurrency": {"type": "string"},
+     "projects": {"type": "object", "description": "This project's costs keyed by its ID.", "additionalProperties": {"$ref": "#/components/schemas/BillingCostInfo"}},
+     "billingProfileCostInfo": {"$ref": "#/components/schemas/BillingCostInfo"},
+     "currentMonthCosts": {"type": "number"}, "lastMonthCosts": {"type": "number"},
+     "proratedMonthEndCosts": {"type": "number", "description": "Same value as forecastedMonthEndCosts."},
+     "forecastedMonthEndCosts": {"type": "number"}, "forecastApproximate": {"type": "boolean"},
+     "forecastApproximateReasons": {"type": "array", "items": {"type": "string"}},
+     "forecastUnratedTypes": {"type": "array", "items": {"type": "string"}}
+    }
+   },
+   "ProjectUsageInitHold": {
+    "type": "object", "required": ["status", "reason"],
+    "properties": {
+     "status": {"type": "string"}, "billingProfileStatus": {"type": "string"},
+     "reason": {"type": "string", "enum": ["disabled_by_operator", "billing_profile_inactive", "billing_profile_suspended", "billing_profile_missing", "scheduled_for_deletion", "deletion_in_progress", "deleted", "not_enabled"]}
+    }
+   },
+   "ProjectUsageGPUCapacity": {
+    "type": "object", "required": ["visible", "capacity", "warnings"],
+    "properties": {
+     "visible": {"type": "boolean"}, "region": {"type": "string"}, "warnings": {"type": "array", "items": {"type": "string"}},
+     "capacity": {"type": "array", "items": {
+      "type": "object", "required": ["model", "available", "total", "maxPerServer", "maxOnOneSocket"],
+      "properties": {
+       "model": {"type": "string"}, "available": {"type": "integer"}, "total": {"type": "integer"},
+       "maxPerServer": {"type": "integer"}, "maxOnOneSocket": {"type": "integer"},
+       "kubernetes": {"type": "object", "required": ["available", "total", "maxPerServer"], "properties": {
+        "available": {"type": "integer"}, "total": {"type": "integer"}, "maxPerServer": {"type": "integer"}
+       }}
+      }
+     }}
+    }
+   },
+   "ProjectUsageMetadataOption": {
+    "type": "object", "required": ["key", "userEditable", "showInline", "options"],
+    "properties": {
+     "id": {"type": "string"}, "key": {"type": "string"}, "displayName": {"type": "string"},
+     "description": {"type": "string"}, "type": {"type": "string"}, "userEditable": {"type": "boolean"}, "showInline": {"type": "boolean"},
+     "options": {"type": "array", "items": {"type": "object", "required": ["enabled"], "properties": {
+      "enabled": {"type": "boolean", "const": true}, "value": {"type": "string"}, "displayName": {"type": "string"}
+     }}},
+     "numericRange": {"type": "object", "properties": {"min": {"type": "number"}, "max": {"type": "number"}, "unit": {"type": "string"}}}
+    }
+   },
+   "ProjectUsagePublicNetwork": {
+    "type": "object", "required": ["id", "name"], "properties": {"id": {"type": "string"}, "name": {"type": "string"}}
+   },
+   "ProjectUsageMetric": {
+    "type": "object", "required": ["used", "reserved", "limit"],
+    "properties": {
+     "used": {"type": "integer"}, "reserved": {"type": "integer", "description": "Additional room held for autoscaling."},
+     "limit": {"type": "integer", "description": "A negative limit means unlimited."}
+    }
+   },
+   "ProjectUsageFunctionResources": {
+    "type": "object", "required": ["functions", "vcpus", "ramMb"],
+    "properties": {"functions": {"type": "integer"}, "vcpus": {"type": "number"}, "ramMb": {"type": "integer"}}
+   },
+   "ProjectUsageQuota": {
+    "type": "object", "required": ["serviceId", "region", "gpu", "warnings"],
+    "properties": {
+     "serviceId": {"type": "string"}, "region": {"type": "string"}, "warnings": {"type": "array", "items": {"type": "string"}},
+     "limits": {"type": "object", "additionalProperties": true},
+     "gpu": {"type": "object", "required": ["limits", "usage", "usageAvailable"], "properties": {
+      "limits": {"type": "object", "additionalProperties": {"type": "integer"}},
+      "usage": {"type": "object", "additionalProperties": {"type": "integer"}}, "usageAvailable": {"type": "boolean"},
+      "reserved": {"type": "object", "additionalProperties": {"type": "integer"}}
+     }},
+     "compute": {"type": "object", "required": ["instances", "cores", "ramMb"], "properties": {
+      "instances": {"$ref": "#/components/schemas/ProjectUsageMetric"}, "cores": {"$ref": "#/components/schemas/ProjectUsageMetric"},
+      "ramMb": {"$ref": "#/components/schemas/ProjectUsageMetric"}
+     }},
+     "storage": {"type": "object", "required": ["gigabytes"], "properties": {"gigabytes": {"$ref": "#/components/schemas/ProjectUsageMetric"}}},
+     "network": {"type": "object", "required": ["networks", "floatingIps", "addresses"], "properties": {
+      "networks": {"$ref": "#/components/schemas/ProjectUsageMetric"}, "floatingIps": {"$ref": "#/components/schemas/ProjectUsageMetric"},
+      "addresses": {"type": "array", "items": {"type": "object", "required": ["ip", "networkId", "kind"], "properties": {
+       "ip": {"type": "string"}, "networkId": {"type": "string"}, "kind": {"type": "string", "enum": ["server", "loadBalancer", "service", "kept", "releasing"]},
+       "name": {"type": "string"}, "resourceId": {"type": "string"}, "cluster": {"type": "string"}, "clusterName": {"type": "string"},
+       "since": {"type": "string", "format": "date-time"}
+      }}}
+     }},
+     "functions": {"type": "object", "required": ["limits", "usage"], "description": "Usage is reserved capacity, not measured consumption.", "properties": {
+      "limits": {"$ref": "#/components/schemas/ProjectUsageFunctionResources"}, "usage": {"$ref": "#/components/schemas/ProjectUsageFunctionResources"}
+     }}
+    }
+   },
+   "ProjectUsageResource": {
+    "type": "object", "description": "Cached resource. The payload in data depends on type. Creation-only ephemeral data is not stored.",
+    "properties": {
+     "id": {"type": "string"}, "uid": {"type": "string", "format": "uuid"}, "volumeBillingId": {"type": "string"},
+     "projectId": {"type": "string"}, "userId": {"type": "string"}, "externalId": {"type": "string"}, "serviceId": {"type": "string"},
+     "type": {"type": "string"}, "region": {"type": "string"}, "availabilityZone": {"type": "string"}, "pricePlan": {},
+     "data": {"type": "object", "additionalProperties": true, "properties": {
+      "database": {"$ref": "#/components/schemas/DatabaseAccess"}, "cluster": {"$ref": "#/components/schemas/DatabaseAccess"}
+     }},
+     "createdAt": {"type": "string", "format": "date-time"}, "updatedAt": {"type": "string", "format": "date-time"},
+     "info": {"type": "object", "properties": {"createdAt": {"type": "string", "format": "date-time"}, "updatedAt": {"type": "string", "format": "date-time"}}},
+     "pendingMigration": {"type": "string"}, "handedOverAt": {"type": "string", "format": "date-time"},
+     "pausedBySuspension": {"type": "boolean"}, "dataSince": {"type": "string", "format": "date-time"},
+     "externalIdSince": {"type": "string", "format": "date-time"}, "powerTask": {"type": "string"},
+     "movingSince": {"type": "string", "format": "date-time"},
+     "databaseDeleteMeter": {"type": "object", "required": ["priorStatus"], "properties": {"priorStatus": {"type": "string"}, "acceptedAt": {"type": "string", "format": "date-time"}}}
+    }
+   },
+   "ProjectUsageResourcePaging": {
+    "type": "object", "required": ["limit", "offset", "total"],
+    "description": "With no paging parameters, total counts all rows. Cursor pages report offset and total as zero and omit absent markers.",
+    "properties": {
+     "limit": {"type": "integer", "minimum": 1}, "offset": {"type": "integer", "const": 0}, "total": {"type": "integer", "minimum": 0},
+     "nextMarker": {"type": "string"}, "prevMarker": {"type": "string"}
+    }
+   },
+   "ProjectUsageCounts": {
+    "type": "object", "required": ["TOTAL"], "properties": {"TOTAL": {"type": "integer", "minimum": 0}},
+    "additionalProperties": {"type": "integer", "minimum": 0}, "examples": [{"SERVER": 2, "VOLUME": 1, "TOTAL": 3}]
+   },
+   "ProjectUsageResourceLocation": {
+    "type": "object", "required": ["counts", "order", "name", "country", "displayName", "serviceName", "serviceId", "region", "provider", "resourceTypes"],
+    "properties": {
+     "counts": {"$ref": "#/components/schemas/ProjectUsageCounts"}, "order": {"type": "integer"},
+     "name": {"type": "string"}, "country": {"type": "string"}, "displayName": {"type": "string"},
+     "serviceName": {"type": "string"}, "serviceId": {"type": "string"}, "region": {"type": "string"}, "provider": {"type": "string"},
+     "resourceTypes": {"type": "array", "items": {"type": "string"}}, "location": {"type": "string"},
+     "s3Endpoint": {"type": "string"}, "s3Region": {"type": "string"}, "computeServiceId": {"type": "string"}
+    }
+   },
+   "ProjectUsageStats": {
+    "type": "object",
+    "required": ["servers", "volumes", "zones", "sshKeys", "edges", "images", "hostingAccounts", "networks", "floatingIps", "routers", "clusters", "ports", "securityGroups", "subnets", "loadBalancers", "objectStorages", "unpaidBills", "applicationCredentials", "credentials", "users", "stacks", "shareGroups", "shareGroupSnapshots", "shares", "shareSnapshots", "securityServices", "shareNetworks", "volumeSnapshots", "volumeBackups", "bareMetalServers"],
+    "properties": {
+     "servers": {"type": "integer"}, "volumes": {"type": "integer"}, "zones": {"type": "integer"}, "sshKeys": {"type": "integer"},
+     "edges": {"type": "integer"}, "images": {"type": "integer"}, "hostingAccounts": {"type": "integer"}, "networks": {"type": "integer"},
+     "floatingIps": {"type": "integer"}, "routers": {"type": "integer"}, "clusters": {"type": "integer"}, "ports": {"type": "integer"},
+     "securityGroups": {"type": "integer"}, "subnets": {"type": "integer"}, "loadBalancers": {"type": "integer"}, "objectStorages": {"type": "integer"},
+     "unpaidBills": {"type": "integer"}, "applicationCredentials": {"type": "integer"}, "credentials": {"type": "integer"}, "users": {"type": "integer"},
+     "stacks": {"type": "integer"}, "shareGroups": {"type": "integer"}, "shareGroupSnapshots": {"type": "integer"}, "shares": {"type": "integer"},
+     "shareSnapshots": {"type": "integer"}, "securityServices": {"type": "integer"}, "shareNetworks": {"type": "integer"},
+     "volumeSnapshots": {"type": "integer"}, "volumeBackups": {"type": "integer"}, "bareMetalServers": {"type": "integer"}
+    }
+   },
+   "ProjectUsageServiceDetail": {
+    "type": "object", "required": ["id", "name", "type", "status", "shared"],
+    "properties": {"id": {"type": "string"}, "name": {"type": "string"}, "type": {"type": "string"}, "status": {"type": "string"}, "shared": {"type": "boolean", "const": false}}
+   },
+   "ProjectUsageServiceLocation": {
+    "type": "object", "required": ["name", "serviceId", "region", "provider", "country", "displayName", "order"],
+    "properties": {
+     "name": {"type": "string"}, "serviceId": {"type": "string"}, "region": {"type": "string"}, "provider": {"type": "string"},
+     "country": {"type": "string"}, "displayName": {"type": "string"}, "order": {"type": "integer", "const": 0}
+    }
+   },
+   "ProjectUsageService": {
+    "type": "object", "required": ["id", "name", "type", "status", "provider"],
+    "description": "Provider-specific public capabilities. Vault returns only the five required fields and, when known, location.",
+    "properties": {
+     "id": {"type": "string"}, "name": {"type": "string"}, "type": {"type": "string"}, "status": {"type": "string"},
+     "provider": {"type": "string"}, "location": {"type": "string"}, "shared": {"type": "boolean"},
+     "components": {"type": "array", "items": {}}, "groups": {"type": "array", "items": {}},
+     "regions": {"type": "object", "additionalProperties": true}, "services": {"type": "object", "additionalProperties": true},
+     "firewallEnforced": {"type": "object", "required": ["ok", "at"], "properties": {"ok": {"type": "boolean"}, "at": {"type": "string", "format": "date-time"}}},
+     "platform_access": {"$ref": "#/components/schemas/DatabasePlatformAccess"},
+     "kubernetesVersions": {"type": "array", "items": {"type": "string"}}, "kubernetesPlatformVersion": {"type": "string"},
+     "kubernetesImageVariants": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}}},
+     "kubernetesFlavorIds": {"type": "array", "items": {"type": "string"}},
+     "kubernetesHA": {"type": "object", "required": ["available"], "properties": {"available": {"type": "boolean"}, "message": {"type": "string"}}},
+     "kubernetesBlockVolumes": {"type": "object", "required": ["available", "existing"], "properties": {"available": {"type": "boolean"}, "existing": {"type": "boolean"}, "message": {"type": "string"}}},
+     "sandboxTemplates": {"type": "array", "items": {"type": "object", "required": ["name", "image", "description", "cpu", "memoryGiB", "gpu", "egressMbps"], "properties": {
+      "name": {"type": "string"}, "image": {"type": "string"}, "description": {"type": "string"}, "cpu": {"type": "integer"}, "memoryGiB": {"type": "integer"},
+      "gpu": {"type": ["object", "null"], "properties": {"model": {"type": "string"}, "count": {"type": "integer"}}}, "egressMbps": {"type": "integer"}
+     }}},
+     "sandboxGpuModels": {"type": ["array", "null"], "items": {"type": "string"}}, "sandboxE2B": {"type": "boolean"},
+     "sandboxLimits": {"type": "object", "required": ["maxCpu", "maxMemoryGiB", "maxGpus", "maxTimeoutSeconds", "defaultTimeoutSeconds", "maxConcurrent", "maxConcurrentGpus", "egressMbps"], "properties": {
+      "maxCpu": {"type": "integer"}, "maxMemoryGiB": {"type": "integer"}, "maxGpus": {"type": "integer"}, "maxTimeoutSeconds": {"type": "integer"},
+      "defaultTimeoutSeconds": {"type": "integer"}, "maxConcurrent": {"type": "integer"}, "maxConcurrentGpus": {"type": "integer"}, "egressMbps": {"type": "integer"}
+     }},
+     "functions": {"type": "object", "required": ["domain", "minInstances", "maxMinInstances", "idleSeconds", "minIdleSeconds", "maxIdleSeconds", "maxCpuMillis", "maxMemoryMi", "maxFunctions", "maxInstances", "defaultConcurrency", "maxConcurrency"], "properties": {
+      "domain": {"type": "string"}, "minInstances": {"type": "integer"}, "maxMinInstances": {"type": "integer"}, "idleSeconds": {"type": "integer"},
+      "minIdleSeconds": {"type": "integer"}, "maxIdleSeconds": {"type": "integer"}, "maxCpuMillis": {"type": "integer"}, "maxMemoryMi": {"type": "integer"},
+      "maxFunctions": {"type": "integer"}, "maxInstances": {"type": "integer"}, "defaultConcurrency": {"type": "integer"}, "maxConcurrency": {"type": "integer"}
+     }},
+     "databaseEngines": {"type": "object", "additionalProperties": {"type": "object", "required": ["versions", "replicas"], "properties": {
+      "versions": {"type": ["array", "null"], "items": {"type": "string"}}, "default": {"type": "string"}, "replicas": {"type": "array", "items": {"type": "integer"}},
+      "retiredVersions": {"type": "array", "items": {"type": "string"}}, "queryStatisticsVersions": {"type": "array", "items": {"type": "string"}},
+      "beta": {"type": "boolean"}, "closed": {"type": "boolean"}, "backupDataGiB": {"type": "integer"}
+     }}},
+     "databasePlatformVersion": {"type": "string"}, "databaseStorageClasses": {"type": "array", "items": {"type": "string"}},
+     "databaseMaxNewReplicas": {"type": "integer"}, "databasePlacementNote": {"type": "string"}, "databaseAutoscaleRefusal": {"type": "string"},
+     "databaseBackupConfigured": {"type": "boolean"}, "databaseBackupPolicy": {"type": "string"},
+     "databaseParameters": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "object", "required": ["name", "kind", "help"], "properties": {
+      "name": {"type": "string"}, "kind": {"type": "string"}, "help": {"type": "string"}, "min": {"type": "string"}, "max": {"type": "string"},
+      "enum": {"type": "array", "items": {"type": "string"}}, "restart": {"type": "boolean"}
+     }}}},
+     "databaseLimits": {"type": "object", "required": ["maxCpu", "maxMemoryGiB", "maxStorageGiB"], "properties": {
+      "maxCpu": {"type": "integer"}, "maxMemoryGiB": {"type": "integer"}, "maxStorageGiB": {"type": "integer"}
+     }}
+    }
+   },
    "ProjectMember": {
     "type": "object",
     "required": ["sub"],
@@ -5770,68 +5973,49 @@
   },
   "/api/v1/project/{id}/billing": {
    "get": {
+    "description": "Read the paying billing profile, falling back to the organization’s profile.",
     "operationId": "getProjectByIdBilling",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Success.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/BillingSummary"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "503": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{id}/billing/{billingProfileId}": {
    "post": {
+    "description": "Change the paying profile within this project’s organization. Both profiles must be unsuspended with nonnegative balances. Requires project update and billing profile update permissions.",
     "operationId": "postProjectByIdBillingByBillingProfileId",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "billingProfileId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "billingProfileId", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Success.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/Project"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "409": {"$ref": "#/components/responses/Error", "description": "Project deletion, a concurrent change, or billable resources prevent moving to the requested profile."},
+     "503": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{id}/cancel": {
@@ -6566,31 +6750,24 @@
   },
   "/api/v1/project/{id}/cost-info": {
    "get": {
+    "description": "Read project costs and forecast, with profile-wide balances when permitted.",
     "operationId": "getProjectByIdCostInfo",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Success.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/ProjectUsageCosts"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "503": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{id}/dns-credentials": {
@@ -7403,90 +7580,82 @@
   },
   "/api/v1/project/{id}/gpu-capacity": {
    "get": {
+    "description": "Read per-model GPU capacity. Hidden capacity returns visible=false and empty arrays before provider selection. Unavailable readings return warnings with a partial or empty result.",
     "operationId": "getProjectByIdGpuCapacity",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"name": "x-service-id", "in": "header", "description": "Attached service ID. Takes precedence over serviceId; if neither is specified, prefers Proxmox, then the first attached service.", "schema": {"type": "string"}},
+     {"name": "serviceId", "in": "query", "description": "Explicit service ID. Must be nonempty and attached even if the header is also sent.", "schema": {"type": "string", "minLength": 1}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Success.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/ProjectUsageGPUCapacity"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "503": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{id}/init": {
    "post": {
+    "description": "Open the project and bootstrap its services idempotently. A billing or operator hold prevents activation.",
     "operationId": "postProjectByIdInit",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Project opened. The response is an empty JSON object.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "maxProperties": 0}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "409": {
+      "description": "The project could not be opened. A hold includes status and reason; a concurrent change may omit details.",
+      "content": {"application/json": {"schema": {"type": "object", "required": ["errors"], "properties": {
+       "errors": {"type": "object", "required": ["code", "message"], "properties": {"code": {"type": "integer", "const": 409}, "message": {"type": "string"}, "details": {"$ref": "#/components/schemas/ProjectUsageInitHold"}}}
+      }}}}
      },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "503": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{id}/instance-metadata-options": {
    "get": {
-    "description": "Project tokens cannot list instance metadata options.",
+    "description": "List enabled global and matching metadata options in creation order. Project tokens cannot list instance metadata options.",
     "operationId": "getProjectByIdInstanceMetadataOptions",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"name": "x-service-id", "in": "header", "description": "Include options offered by this service as well as global options.", "schema": {"type": "string"}},
+     {"name": "x-region-id", "in": "header", "description": "Region for service-specific metadata options.", "schema": {"type": "string"}},
+     {"$ref": "#/components/parameters/OffsetListLimit"},
+     {"$ref": "#/components/parameters/OffsetListOffset"}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "List and offset paging.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data", "paging"], "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectUsageMetadataOption"}}, "paging": {"$ref": "#/components/schemas/OffsetPaging"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "503": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{id}/media": {
@@ -7940,61 +8109,54 @@
   },
   "/api/v1/project/{id}/public-networks": {
    "get": {
-    "description": "The public networks this project may attach a server to, each with `id` and `name`, on the provider named by `x-service-id`. A project token of any level can read it (API level 3).",
+    "description": "List the public networks this project may attach a server to on the selected provider. A project token of any level can read this list (API level 3).",
     "operationId": "getProjectByIdPublicNetworks",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"name": "x-service-id", "in": "header", "description": "Attached service ID. Takes precedence over serviceId; if neither is specified, prefers Proxmox, then the first attached service.", "schema": {"type": "string"}},
+     {"name": "serviceId", "in": "query", "description": "Explicit service ID. Must be nonempty and attached even if the header is also sent.", "schema": {"type": "string", "minLength": 1}},
+     {"$ref": "#/components/parameters/OffsetListLimit"},
+     {"$ref": "#/components/parameters/OffsetListOffset"}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "List and offset paging.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data", "paging"], "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectUsagePublicNetwork"}}, "paging": {"$ref": "#/components/schemas/OffsetPaging"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "503": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{id}/quota-usage": {
    "get": {
+    "description": "Read service quota and usage. Missing provider-specific sections are not zero usage; check warnings and gpu.usageAvailable.",
     "operationId": "getProjectByIdQuotaUsage",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"name": "x-service-id", "in": "header", "description": "Attached service ID. Takes precedence over serviceId; if neither is specified, prefers Proxmox, then the first attached service.", "schema": {"type": "string"}},
+     {"name": "serviceId", "in": "query", "description": "Explicit service ID. Must be nonempty and attached even if the header is also sent.", "schema": {"type": "string", "minLength": 1}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Success.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/ProjectUsageQuota"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "503": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{id}/registry": {
@@ -9004,119 +9166,107 @@
   },
   "/api/v1/project/{id}/resource": {
    "post": {
-    "description": "Server lists omit data.server.networkIds and data.server.securityGroupIds. Read the individual server for live NIC and group IDs. DATABASE_CLUSTER and KUBERNETES_CLUSTER rows contain allowed_cidrs (customer entries only) and read-only platform_access {cidrs, reason} in data.database and data.cluster, respectively.",
+    "description": "List cached resources. No request body is read. With no nonempty paging parameter this returns the full list. Any nonempty limit, offset, after or before selects cursor paging by descending ID (default 50, maximum 200). Server lists omit data.server.networkIds and data.server.securityGroupIds. Read the individual server for live NIC and group IDs. DATABASE_CLUSTER and KUBERNETES_CLUSTER rows contain allowed_cidrs (customer entries only) and read-only platform_access {cidrs, reason} in data.database and data.cluster, respectively.",
     "operationId": "postProjectByIdResource",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"name": "type", "in": "query", "description": "Exact resource type. When omitted, lists all project types. KEYPAIR lists only the caller’s account keys, not available to project tokens; it ignores location. UID lookup requires exactly one type=VOLUME.", "schema": {"type": "string"}},
+     {"name": "location", "in": "query", "description": "Proxmox location ID of this project. Excludes enabled providers at other known locations; retains rows with unknown or disabled providers.", "schema": {"type": "string", "minLength": 1}},
+     {"name": "uid", "in": "query", "description": "One canonical lowercase version 4 UUID for a VOLUME. Requires one x-service-id header for an attached Proxmox provider, no location, and at most one matching serviceId query value. A verified match returns a one-row list; a miss returns an empty list.", "schema": {"type": "string", "format": "uuid", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$"}},
+     {"name": "x-service-id", "in": "header", "description": "Required exactly once for uid; not a filter for an ordinary list.", "schema": {"type": "string"}},
+     {"name": "serviceId", "in": "query", "description": "Only checked for uid; if specified, must match x-service-id.", "schema": {"type": "string"}},
+     {"name": "limit", "in": "query", "description": "Activates cursor paging. Nonpositive values use 50, values above 200 are clamped to 200.", "schema": {"type": "integer"}},
+     {"name": "after", "in": "query", "description": "Return the page after this resource ID in descending ID order (nextMarker).", "schema": {"type": "string"}},
+     {"name": "before", "in": "query", "description": "Return the page before this resource ID (prevMarker). Takes precedence over after.", "schema": {"type": "string"}},
+     {"name": "offset", "in": "query", "description": "Activates cursor paging but does not skip rows. Use after or before to move between pages.", "schema": {"type": "integer", "minimum": 0}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Resource list and paging.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data", "paging"], "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectUsageResource"}}, "paging": {"$ref": "#/components/schemas/ProjectUsageResourcePaging"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error", "description": "Malformed query or invalid pagination, location, or volume UID selection."},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "409": {"$ref": "#/components/responses/Error", "description": "Volume identity is unresolved or cannot be verified."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Project access or the requested volume service could not be verified."},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{id}/resource-types": {
    "get": {
+    "description": "List locations, counts and offered resource types. A project that is not enabled returns an empty list. A retained location may have no current offerings.",
     "operationId": "getProjectByIdResourceTypes",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"$ref": "#/components/parameters/OffsetListLimit"},
+     {"$ref": "#/components/parameters/OffsetListOffset"}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "List and offset paging.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data", "paging"], "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectUsageResourceLocation"}}, "paging": {"$ref": "#/components/schemas/OffsetPaging"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "503": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{id}/resource/count": {
    "get": {
+    "description": "Read fixed counters for project resources, caller identity resources and the paying profile’s sent bills.",
     "operationId": "getProjectByIdResourceCount",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Success.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/ProjectUsageStats"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "503": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{id}/resources/counts": {
    "get": {
+    "description": "Read counts keyed by resource type plus TOTAL. By default one security group per service is subtracted. With location or includeDefaultGroups=true, counts include default groups but exclude deleted sandboxes and template builds.",
     "operationId": "getProjectByIdResourcesCounts",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"name": "location", "in": "query", "description": "Proxmox location ID of this project. Excludes enabled providers at other known locations; retains rows with unknown or disabled providers.", "schema": {"type": "string", "minLength": 1}},
+     {"name": "includeDefaultGroups", "in": "query", "description": "Only the literal true selects raw list counts when location is absent.", "schema": {"type": "boolean", "default": false}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Success.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/ProjectUsageCounts"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "503": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{id}/runner-pools": {
@@ -10932,106 +11082,76 @@
   },
   "/api/v1/project/{projectId}/service": {
    "get": {
-    "description": "A managed database or Kubernetes provider includes read-only platform_access {cidrs, reason} for the create form and, for databases, the restore form.",
+    "description": "List attached services with provider-specific capabilities. A managed database or Kubernetes provider includes read-only platform_access {cidrs, reason} for the create form and, for databases, the restore form.",
     "operationId": "getProjectByProjectIdService",
     "parameters": [
-     {
-      "in": "path",
-      "name": "projectId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "projectId", "required": true, "schema": {"type": "string"}},
+     {"$ref": "#/components/parameters/OffsetListLimit"},
+     {"$ref": "#/components/parameters/OffsetListOffset"}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "List and offset paging.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data", "paging"], "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectUsageService"}}, "paging": {"$ref": "#/components/schemas/OffsetPaging"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "503": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{projectId}/service/{serviceType}": {
    "get": {
+    "description": "Read one attached service by ID. This returns fewer fields than the service list.",
     "operationId": "getProjectByProjectIdServiceByServiceType",
     "parameters": [
-     {
-      "in": "path",
-      "name": "projectId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "serviceType",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "projectId", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "serviceType", "required": true, "schema": {"type": "string"}, "description": "Attached service ID, despite the parameter name."}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Success.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/ProjectUsageServiceDetail"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "503": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{projectId}/service/{serviceType}/location": {
    "get": {
+    "description": "List regions for attached services whose type matches serviceType exactly.",
     "operationId": "getProjectByProjectIdServiceByServiceTypeLocation",
     "parameters": [
-     {
-      "in": "path",
-      "name": "projectId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "serviceType",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "projectId", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "serviceType", "required": true, "schema": {"type": "string"}, "description": "Service type, not a service ID (for example, CLOUD)."},
+     {"$ref": "#/components/parameters/OffsetListLimit"},
+     {"$ref": "#/components/parameters/OffsetListOffset"}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "List and offset paging.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data", "paging"], "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectUsageServiceLocation"}}, "paging": {"$ref": "#/components/schemas/OffsetPaging"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "400": {"$ref": "#/components/responses/Error"},
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "503": {"$ref": "#/components/responses/Error"},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/promotion/deposit": {
