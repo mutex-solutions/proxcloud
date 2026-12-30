@@ -38,7 +38,10 @@ uses `VaultJobs.WithVaultAccess` for the regional custody, audit, backup and
 journal gate before obtaining a provisioner. Its callback encloses namespace
 verification, quota, scoped login, operation and revocation. Missing evidence
 blocks access. `POST /enable` needs Vault admin plus cloud manage, an existing
-attachment, and independently measured storage headroom. The deployment does
+attachment, and independently measured storage headroom. `GET` reports
+`canEnable` only with those checks, no existing inventory, and either no binding
+or a configuring binding whose generation and live namespace ID match. It
+never creates or repairs a namespace. The deployment does
 not supply an active provider or assume that headroom. Generic teardown stops
 on a Vault attachment or a remaining Vault resource, not a namespace delete.
 

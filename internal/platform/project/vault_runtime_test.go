@@ -13,6 +13,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 type runtimeGateFixture struct {
@@ -61,7 +62,7 @@ func runtimeFixture() (vaultProvider, *runtimeGateFixture, vaultOwner, rbac.Fact
 	g.in.Status.Providers = &platformlife.ProviderIDs{Vault: target.service}
 	g.in.Status.Vault = &platformlife.VaultStatus{SealID: owner.Seal, Workload: platformlife.VaultWorkload{ClusterID: owner.Cluster}}
 	f := rbac.Facts{OrgMember: true, MembershipID: "membership", Role: rbac.RoleAdmin, Patterns: rbac.RolePermissions(rbac.RoleAdmin), Project: &rbac.ProjectFacts{ID: target.project, Member: true}}
-	v := vaultProvider{access: g, login: g, bindings: g, quota: func(_ context.Context, id string, s vaultSite) (*vaultQuota, error) {
+	v := vaultProvider{access: g, login: g, bindings: g, hasInventory: func(context.Context, string) (bool, error) { return false, nil }, quota: func(_ context.Context, id string, s vaultSite) (*vaultQuota, error) {
 		if err := g.step("inventory"); err != nil {
 			return nil, err
 		}
@@ -107,6 +108,87 @@ func TestVaultRuntimeOuterGates(t *testing.T) {
 		}
 	}
 }
+func TestVaultOverviewEnableEligibility(t *testing.T) {
+	for _, mode := range []string{"absent", "retry", "stale generation", "unowned", "creating", "orphan inventory", "inventory outage", "growth", "missing admin", "missing manage", "membership lost", "wrong project", "token", "site drift", "fence lost"} {
+		t.Run(mode, func(t *testing.T) {
+			v, g, owner, f := runtimeFixture()
+			q := vaultRequest{project: g.target.project, service: g.target.service, location: g.target.location, action: vaultOverview}
+			a := vaultAudit{event: audit.ClientUserEvent("test", ""), service: q.service, attempt: pgdoc.NewID(), log: func(_ context.Context, e audit.AuditEvent) error { return g.step(e.Outcome) }}
+			a.event.OrganizationID, a.event.ProjectID, a.event.Action = owner.Organization, q.project, q.action
+			switch mode {
+			case "retry", "stale generation", "unowned", "creating":
+				i, _ := vault.NewIntent(q.project, q.service)
+				g.row = vaultBindingRecord{ID: q.project + ":" + q.service, Owner: owner, Namespace: vault.Binding{Intent: i, ID: "child"}, Phase: vaultConfiguring}
+				if mode == "creating" {
+					g.row.Phase = vaultCreating
+					g.row.Namespace.ID = ""
+				}
+				if mode == "unowned" {
+					g.row.Owner.Organization = "other"
+				}
+			case "growth":
+				g.growth = false
+			case "missing admin":
+				f.Patterns = []string{"*"}
+			case "missing manage":
+				f.Patterns = []string{rbac.ProjectCloudResourceRead, rbac.VaultAdmin}
+			case "membership lost":
+				f.MembershipID = ""
+			case "wrong project":
+				f.Project.ID = "different"
+			case "token":
+				f.Token = &httpx.ProjectToken{Level: "full", ProjectID: q.project}
+			case "site drift":
+				g.in.Status.Providers.Vault = "other"
+			case "fence lost":
+				g.fail = "exit"
+			}
+			before := g.row
+			v.hasInventory = func(_ context.Context, id string) (bool, error) {
+				if id != q.project+":"+q.service {
+					t.Fatal("wrong inventory")
+				}
+				if mode == "inventory outage" {
+					return false, vault.ErrUnavailable
+				}
+				return mode == "orphan inventory", nil
+			}
+			v.verifyPending = func(_ context.Context, in *platformlife.Installation, b vault.Binding) error {
+				if in != &g.in || b != before.Namespace || mode != "retry" && mode != "stale generation" {
+					t.Fatal("unexpected verify")
+				}
+				g.step("check")
+				if mode == "stale generation" {
+					return vault.ErrIdentity
+				}
+				return nil
+			}
+			answer, err := v.run(t.Context(), g.target, q, f, &a)
+			if g.row != before || slices.Contains(g.events, "login") || slices.Contains(g.events, "intent") || slices.Contains(g.events, "create") || slices.Contains(g.events, "prepare") {
+				t.Fatal("GET provisioned or changed state")
+			}
+			want := mode == "absent" || mode == "retry"
+			if err != nil {
+				if want || answer != nil {
+					t.Error("unexpected refusal or staged result")
+				}
+				return
+			}
+			s := answer().(vaultSummary)
+			if s.State != "disabled" || s.Service != q.service || s.Location != q.location || s.CanEnable != want || s.Admin {
+				t.Fatal("wrong projection")
+			}
+			if mode == "retry" && !slices.Contains(g.events, "check") {
+				t.Fatal("retry offered without ownership read")
+			}
+			f.Patterns = []string{"*"}
+			if s.current(f).CanEnable {
+				t.Fatal("retained permission after reduction")
+			}
+		})
+	}
+}
+
 func TestVaultRuntimeScopedMutation(t *testing.T) {
 	for _, fail := range []string{"", "verify", "inventory", "issue", "revoke"} {
 		v, g, owner, f := runtimeFixture()

@@ -114,6 +114,14 @@ type vaultSummary struct {
 	Read        bool   `json:"canRead"`
 	Write       bool   `json:"canWrite"`
 	Admin       bool   `json:"canAdmin"`
+	CanEnable   bool   `json:"canEnable"`
+}
+
+// Recheck both permissions at the final membership read. The site decision
+// can only be reduced here; no permission by itself enables an installation.
+func (s vaultSummary) current(now rbac.Facts) vaultSummary {
+	s.CanEnable = s.CanEnable && s.State == "disabled" && vaultRights(now, vaultEnable) == nil
+	return s
 }
 
 type vaultAudit struct {
@@ -293,6 +301,9 @@ func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultReq
 	matched, on, err := vaultAttachment(current, providers, q)
 	if err != nil || !on || matched != target {
 		return nil, vault.ErrUnavailable
+	}
+	if q.action == vaultOverview {
+		return func() any { return answer().(vaultSummary).current(now) }, nil
 	}
 	return answer, nil
 }

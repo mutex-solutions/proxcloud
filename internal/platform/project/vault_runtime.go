@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 )
@@ -21,10 +22,12 @@ type vaultProvisioner interface {
 }
 
 type vaultProvider struct {
-	access   vaultAccess
-	login    vaultProvisioner
-	bindings vaultBindings
-	quota    func(context.Context, string, vaultSite) (*vaultQuota, error)
+	access        vaultAccess
+	login         vaultProvisioner
+	bindings      vaultBindings
+	quota         func(context.Context, string, vaultSite) (*vaultQuota, error)
+	hasInventory  func(context.Context, string) (bool, error)
+	verifyPending func(context.Context, *platformlife.Installation, vault.Binding) error
 }
 
 // SetVaultRuntime uses one installation store for the site gate and the
@@ -37,6 +40,15 @@ func (h *Handler) SetVaultRuntime(jobs *platformlife.VaultJobs) {
 	db := jobs.Store.DB
 	h.vaultProvider = &vaultProvider{
 		access: jobs, login: jobs.Store, bindings: vaultBindingStore{db},
+		hasInventory: func(ctx context.Context, id string) (bool, error) {
+			return db.C("vault_inventory").Exists(ctx, pgdoc.M{"_id": id})
+		},
+		verifyPending: func(ctx context.Context, in *platformlife.Installation, b vault.Binding) error {
+			return jobs.Store.WithVaultProvisioner(ctx, in, func(client *vault.Client, token string) error {
+				_, err := client.VerifyNamespace(ctx, token, b)
+				return err
+			})
+		},
 		quota: func(ctx context.Context, id string, site vaultSite) (*vaultQuota, error) {
 			return loadVaultQuota(ctx, db, id, site)
 		},
@@ -198,12 +210,28 @@ func (v *vaultProvider) run(ctx context.Context, t vaultTarget, q vaultRequest, 
 			if err != nil || found && !row.owned(t, owner) {
 				return vault.ErrUnavailable
 			}
-			if !found && q.action != vaultEnable {
-				if q.action != vaultOverview {
-					return vault.ErrNotFound
+			if q.action == vaultOverview && (!found || row.Phase == vaultConfiguring) {
+				summary := vaultSummary{State: "disabled", Service: t.service, Location: t.location}
+				if growth && vaultRights(f, vaultEnable) == nil {
+					// Never offer a second generation over orphaned inventory. For a
+					// retry only verify the recorded namespace; GET must not install
+					// missing engines, change roles, issue a child or write intent.
+					if v.hasInventory == nil {
+						return vault.ErrUnavailable
+					}
+					if exists, err := v.hasInventory(locked, id); err != nil || exists {
+						return vault.ErrUnavailable
+					}
+					if found && (v.verifyPending == nil || v.verifyPending(locked, in, row.Namespace) != nil) {
+						return vault.ErrUnavailable
+					}
+					summary.CanEnable = true
 				}
-				answer = func() any { return vaultSummary{State: "disabled", Service: t.service, Location: t.location} }
+				answer = func() any { return summary }
 				return nil
+			}
+			if !found && q.action != vaultEnable {
+				return vault.ErrNotFound
 			}
 			if found && row.Phase != vaultReady && (q.action != vaultEnable || row.Phase != vaultConfiguring) {
 				return vault.ErrConflict
