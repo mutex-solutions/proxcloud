@@ -2038,6 +2038,13 @@ node), never started, tagged `pc-holder`, in the project pool, created on demand
   is listed late), or when the disk in the holder's slot has another storage or size than the row. The row does not
   follow either when the new volid already has a row that no sync made during this delete; that row stays. Each such
   case is logged as `pve delete: the kept volume's row does not follow it`, with the reason.
+- **Retention checks.** The boot disk and drives marked `media=cdrom`, including native cloud-init and NoCloud seed
+  CDs, are not moved to the holder. A regular disk is eligible even if its storage or filename contains `cloudinit`.
+  For a delete that keeps volumes, an unavailable VM config, ambiguous disk metadata, or disk capacity reported without
+  any disk in the config blocks the delete. ProxCloud checks before removing protection and compares disk IDs and boot
+  roles on a fresh read before moving volumes. If the second
+  check fails, the server stays, but protection may already have been removed. The check does not apply to
+  `?deleteVolumes=true`.
 - **Move marks.** A retype, an attach to another server and a server's delete that keeps volumes mark a `VOLUME` row
   (`movingSince`) while its disk changes volid, so that a sync which finds the old volid gone keeps the row. None of
   the three holds a lock the others hold when it marks.

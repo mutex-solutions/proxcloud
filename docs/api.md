@@ -789,7 +789,11 @@ the project's detached volumes on that node, not the deleted server), when its
 row cannot follow the disk: for example a type change or an attach of that
 volume is under way, or the project's disks cannot be listed after the delete.
 `?deleteVolumes=true` destroys the data volumes with the server. If a volume
-cannot be kept the server is not deleted.
+cannot be kept the server is not deleted. When keeping volumes, ProxCloud uses the
+drive's `media` option, not its storage or filename, to distinguish data disks
+from CD drives such as cloud-init and seed ISOs. It checks disk metadata before
+removing protection and checks the disk roles again before moving volumes. If
+the second check fails, protection may already have been removed.
 
 **A machine of a Kubernetes cluster is not deleted as a server (from v0.18.0).** The workers of a project's clusters are
 servers of the project. Deleting one there would take the node away without the cluster's knowledge, and nothing would

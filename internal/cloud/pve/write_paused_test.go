@@ -78,9 +78,15 @@ func TestPausedVMNeedsStoppingBeforeItsConfigChanges(t *testing.T) {
 			}
 		}
 		return fakeRoutes{
-			"GET /api2/json/cluster/resources":                                say(`{"data":[{"type":"qemu","vmid":101,"node":"pve1","pool":"tp-p1","status":"running","name":"a"},{"type":"qemu","vmid":900,"node":"pve1","pool":"tp-p1","status":"stopped","name":"pc-holder-pve1","tags":"pc-holder;proxcloud"}]}`),
-			"GET /api2/json/nodes/pve1/qemu/101/status/current":               say(`{"data":{"status":"running","qmpstatus":"paused","name":"a"}}`),
-			"GET /api2/json/nodes/pve1/qemu/101/config":                       say(`{"data":{"name":"a","scsi0":"zfs:vm-101-disk-0,size=10G","scsi1":"zfs:vm-101-disk-1,size=1G"}}`),
+			"GET /api2/json/cluster/resources":                  say(`{"data":[{"type":"qemu","vmid":101,"node":"pve1","pool":"tp-p1","status":"running","name":"a"},{"type":"qemu","vmid":900,"node":"pve1","pool":"tp-p1","status":"stopped","name":"pc-holder-pve1","tags":"pc-holder;proxcloud"}]}`),
+			"GET /api2/json/nodes/pve1/qemu/101/status/current": say(`{"data":{"status":"running","qmpstatus":"paused","name":"a"}}`),
+			"GET /api2/json/nodes/pve1/qemu/101/config": func(w http.ResponseWriter, _ *http.Request) {
+				slot := "scsi1"
+				if len(*calls) == 2 && (*calls)[1] == "config" {
+					slot = "unused0" // PVE parks the data disk on detach.
+				}
+				fmt.Fprintf(w, `{"data":{"name":"a","scsi0":"zfs:vm-101-disk-0,size=10G",%q:"zfs:vm-101-disk-1,size=1G"}}`, slot)
+			},
 			"GET /api2/json/nodes/pve1/qemu/900/config":                       say(`{"data":{"name":"pc-holder-pve1","tags":"pc-holder;proxcloud"}}`),
 			"POST /api2/json/nodes/pve1/qemu/101/status/stop":                 note("stop"),
 			"POST /api2/json/nodes/pve1/qemu/101/status/shutdown":             note("shutdown"),

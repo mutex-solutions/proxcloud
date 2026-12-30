@@ -681,8 +681,9 @@ func (s *Service) DeleteServerBackups(ctx context.Context, projectID, externalID
 
 // RetireServer deletes a server for good, in the one order that loses nothing on a refusal. It lists the backups first: a
 // store that cannot answer would refuse further on, with the server already stopped and its volumes on the holder, and now
-// it refuses with nothing changed. Protection next, waiting for pvesr to remove the replica: HA would restart the VM, and a
-// replicated disk cannot leave it. Then the volumes that outlive it; if one cannot move the server stays, and its data with it. Then a hard stop, which must work: the
+// it refuses with nothing changed. When keeping volumes, verify their roles before removing protection. Then wait for
+// pvesr to remove the replica: HA would restart the VM, and a replicated disk cannot leave it. Check the volume roles
+// again before moving them; if one cannot move the server stays, and its data with it. Then a hard stop, which must work: the
 // destroy refuses a running VM. Its backups next, since nothing brings one back, and they cannot wait for the destroy (see
 // DeleteServerBackups). backupStore "" = the provider keeps no backups. It answers the volumes it kept, and that list
 // counts with an error too: they are on the holder whether or not the server went (see KeepServerVolumes).
@@ -699,15 +700,33 @@ func (s *Service) RetireServer(ctx context.Context, projectID, externalID, backu
 		}
 		defer release()
 	}
-	if backupStore != "" {
+	var expected map[string]bool
+	if backupStore != "" || keepVolumes {
 		vm, err := s.ResolveVM(ctx, projectID, externalID)
 		if err != nil {
 			return nil, err
 		}
-		if vm != nil { // a VM already gone has no archive the token could reach
+		if vm == nil && keepVolumes { // a confirmed absent VM has no disks to retain
+			return nil, nil
+		}
+		if vm != nil && backupStore != "" { // an absent VM has no archive the token could reach
 			if _, err := s.C.StorageContents(ctx, vm.Node, backupStore, "backup", vm.VMID); err != nil {
 				return nil, fmt.Errorf("list the server's backups: %w", backupDenied(err, backupStore))
 			}
+		}
+		if keepVolumes {
+			cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
+			if err == nil {
+				err = sameVM(ctx, vm, cfg)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("keep the server's volumes: %w", err)
+			}
+			disks, err := verifiedKeepServerDisks(vm, cfg)
+			if err != nil {
+				return nil, fmt.Errorf("keep the server's volumes: %w", err)
+			}
+			expected = keepDiskRoles(disks)
 		}
 	}
 	if err := s.DisableProtectionAndWait(ctx, projectID, externalID); err != nil {
@@ -716,7 +735,7 @@ func (s *Service) RetireServer(ctx context.Context, projectID, externalID, backu
 	var kept []KeptVolume
 	if keepVolumes {
 		var err error
-		if kept, err = s.KeepServerVolumes(ctx, projectID, externalID); err != nil {
+		if kept, err = s.keepServerVolumes(ctx, projectID, externalID, expected); err != nil {
 			return kept, fmt.Errorf("keep the server's volumes: %w", err)
 		}
 	}
