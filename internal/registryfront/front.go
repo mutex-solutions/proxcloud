@@ -68,6 +68,7 @@ type Config struct {
 	Zot               string            // http://127.0.0.1:5000
 	Storage           string            // Zot's storage directory
 	UploadsPerProject int
+	ReportDirectory   string // optional directory of pre-existing registry reports; not Zot's image storage
 	Log               *slog.Logger
 }
 
@@ -204,6 +205,9 @@ func (f *Front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	portal := p.Portal.Kind == kindPortal
 	switch {
+	case r.URL.Path == registry.ImageReportPath:
+		f.imageReport(w, r, p)
+		return
 	case r.URL.Path == "/usage" && r.Method == http.MethodGet && portal:
 		f.usage(w)
 		return

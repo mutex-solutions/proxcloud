@@ -52,10 +52,16 @@ func (in *Installation) optionalMiB(group string) int {
 	if err != nil || bom == nil {
 		return 0
 	}
+	return bom.optionalMiB(group)
+}
+
+func (bom *BOM) optionalMiB(group string) int {
 	n := 0
 	for _, c := range bom.Components {
 		switch {
 		case c.Feature == "" || c.Cluster != ClusterWorkload || cmp.Or(c.Group, GroupSystem) != group:
+		case c.Feature == FeatureVault:
+			n += vaultMemberMiB + vaultEdgeMiB
 		case c.Stateful:
 			n += statefulComponentMiB
 		case databaseOperatorOf(&c) != nil:

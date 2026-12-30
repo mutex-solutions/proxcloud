@@ -417,6 +417,12 @@ func (b *BOM) Validate() error {
 			kamajiController = &b.Components[i]
 		}
 		switch {
+		// Reserve all four identifiers. In particular, dropping the feature
+		// key must not turn the stateful Vault chart into an unconditional app.
+		case c.Name == FeatureVault || c.Feature == FeatureVault || c.Chart.Name == vaultChart || c.Namespace == FeatureVault:
+			if err := b.validateVaultComponent(c); err != nil {
+				bad("%s: %v", field, err)
+			}
 		case c.Name == servicesGateway || c.Chart.Name == servicesGatewayChart:
 			gateway = &b.Components[i]
 			if c.Name != servicesGateway || c.Chart.Name != servicesGatewayChart || c.Chart.Repo != ownRepo+"charts" ||

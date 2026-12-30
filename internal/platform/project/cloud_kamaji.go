@@ -185,6 +185,7 @@ func (h *Handler) kamajiDelete(ctx context.Context, es *externalservice.External
 		return err
 	}
 	h.dropClusterRegistryTokens(ctx, proj, cr)
+	h.dropClusterRegistryAttachments(ctx, cr)
 	return nil
 }
 

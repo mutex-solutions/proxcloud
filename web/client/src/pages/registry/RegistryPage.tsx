@@ -20,6 +20,7 @@ import { LocationContext, locationName, useLocations, useProjectId, useUIMenu } 
 import type { Location, Registry, RegistryTag, RegistryTagDeleted } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { Snippet } from "@/pages/platform/SandboxApiKeys"
+import { ImageReport } from "./ImageReport"
 import { LifeCycle } from "./LifeCycle"
 import { LoadError, RegistryTokens } from "./RegistryTokens"
 import { Mirrors } from "./Mirrors"
@@ -146,6 +147,7 @@ function TagList({ pid, target, repository, onDelete }: { pid: string; target: R
                   </div>
                 )}
               </dl>
+              <ImageReport key={tag.digest} pid={pid} target={target} repository={repository} tag={tag.name} digest={tag.digest} />
             </li>
           )
         })}

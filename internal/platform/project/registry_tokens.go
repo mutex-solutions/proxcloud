@@ -677,7 +677,7 @@ func (h *Handler) registryPassFor(r *http.Request, scopes []string) (string, tim
 		if proj.Deleting() {
 			return "", none, registryDenied("this project is being deleted")
 		}
-		used = h.regTokens.DB().C("registry_attachments")
+		used = h.regTokens.DB().C(registryAttachmentsCollection)
 		if err := checkRegistryAttachment(ctx, used, &tok, es.ID); err != nil {
 			return "", none, err
 		}

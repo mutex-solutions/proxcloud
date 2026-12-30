@@ -22,7 +22,7 @@ import { fmtDate, timeAgo } from "@/lib/format"
 import { useProjectServices } from "@/lib/hooks"
 import type { RegistryToken } from "@/lib/types"
 import { Snippet } from "@/pages/platform/SandboxApiKeys"
-import { UseInCluster } from "./UseInCluster"
+import { RegistryAttachments } from "./RegistryAttachments"
 import { loginCommand, useRegistryInfo, type RegistryTarget } from "./useRegistry"
 
 export function LoadError({ subject, error, retry }: { subject: string; error: Error; retry: () => void }) {
@@ -140,6 +140,7 @@ function CreateDialog({ pid, target, onClose }: { pid: string; target: RegistryT
 
 export function RegistryTokens({ pid, target, canCreate }: { pid: string; target: RegistryTarget; canCreate: boolean }) {
   const qc = useQueryClient()
+  const registry = useRegistryInfo(pid, target, canCreate).data
   // The picker is for new tokens. Filtering by registry would hide tokens from disabled registries.
   const tokens = useQuery({
     queryKey: ["registry", pid, "tokens", target.search],
@@ -208,12 +209,11 @@ export function RegistryTokens({ pid, target, canCreate }: { pid: string; target
       <div className="flex items-center justify-between gap-4 max-sm:flex-wrap">
         <p className="text-sm text-muted-foreground">
           For docker login, CI and clusters. A token reaches the images of this project only and acts as the member who
-          made it: it stops working when that member leaves the project. One made with Use in cluster stops when its
+          made it: it stops working when that member leaves the project. A pull Secret's token stops when its
           cluster is deleted.
         </p>
         {canCreate && (
           <div className="flex gap-2 max-sm:flex-wrap">
-            <UseInCluster pid={pid} target={target} />
             <Button onClick={() => setCreating(true)}><Plus aria-hidden="true" /> New access token</Button>
           </div>
         )}
@@ -226,6 +226,7 @@ export function RegistryTokens({ pid, target, canCreate }: { pid: string; target
         <EmptyState icon={KeyRound} title="No access tokens" hint={canCreate ? "To push your first image, create one with the access Pull and push." : undefined} />
       )}
 
+      {(canCreate || registry) && <RegistryAttachments pid={pid} target={target} canCreate={canCreate} imagePrefix={registry && `${registry.host}/${registry.prefix}`} />}
       {creating && <CreateDialog pid={pid} target={target} onClose={() => setCreating(false)} />}
 
       <Dialog open={!!toRevoke} onOpenChange={(o) => !o && !revoke.isPending && setToRevoke(null)}>

@@ -1,7 +1,7 @@
-// "Use in cluster": the portal writes a pull login of the project's registry into a namespace of one of its clusters.
+// The pull Secret remains available for workers without registry identity.
 import { useContext, useId, useState } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Boxes, TriangleAlert } from "lucide-react"
+import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { TriangleAlert } from "lucide-react"
 
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -13,25 +13,41 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { apiFetch } from "@/lib/api"
 import { LocationContext, locationName, useProjectServices } from "@/lib/hooks"
-import type { RegistryTarget } from "./useRegistry"
-import type { CloudResource } from "@/lib/types"
+import { useRegistryClusters, type RegistryTarget } from "./useRegistry"
 import { Snippet } from "@/pages/platform/SandboxApiKeys"
 
 type Access = { namespace: string; secretName: string; tokenId: string; tokenName: string }
 
-// Two clusters can have one name, so the id is there too.
-const label = (c: CloudResource) => (c.data?.cluster?.name ? `${c.data.cluster.name} (${c.externalId})` : c.externalId)
-
-function UseInClusterDialog({ pid, target, onClose }: { pid: string; target: RegistryTarget; onClose: () => void }) {
-  const qc = useQueryClient()
-  const id = useId()
+export function RegistryClusterPicker({ pid, id, value, onChange, clusters, disabled = false }: {
+  pid: string; id: string; value: string; onChange: (id: string) => void; clusters: ReturnType<typeof useRegistryClusters>; disabled?: boolean
+}) {
   const places = useContext(LocationContext)
   const services = useProjectServices(places ? pid : "")
-  // Any cluster in the project can pull from the selected registry.
-  const clusters = useQuery({
-    queryKey: ["cloud", pid, "KUBERNETES_CLUSTER"],
-    queryFn: () => apiFetch<CloudResource[]>(`/project/${pid}/resource?type=KUBERNETES_CLUSTER`, { method: "POST" }),
-  })
+  return (
+    <div className="grid gap-2">
+      <Label htmlFor={id}>Cluster</Label>
+      <Select value={value} onValueChange={onChange} disabled={disabled || !clusters.data?.length}>
+        <SelectTrigger id={id} className="w-full">
+          <SelectValue placeholder={clusters.isPending ? "Loading clusters…" : clusters.data?.length ? "Choose a cluster" : "No cluster in this project"} />
+        </SelectTrigger>
+        <SelectContent>
+          {clusters.data?.map((c) => {
+            const at = services.data?.find((s) => s.id === c.serviceId)?.location
+            const place = places?.byService.get(c.serviceId ?? "") ?? places?.choices.find((p) => p.location === at)
+            const location = place ? locationName(place) : places && (at || c.region)
+            const label = c.data?.cluster?.name ? `${c.data.cluster.name} (${c.externalId})` : c.externalId
+            return <SelectItem key={c.id} value={c.id}>{label}{location && ` · ${location}`}</SelectItem>
+          })}
+        </SelectContent>
+      </Select>
+    </div>
+  )
+}
+
+export function PullSecretDialog({ pid, target, onClose }: { pid: string; target: RegistryTarget; onClose: () => void }) {
+  const qc = useQueryClient()
+  const id = useId()
+  const clusters = useRegistryClusters(pid)
   const [picked, setPicked] = useState("")
   const [namespace, setNamespace] = useState("default")
   // The only cluster needs no choice.
@@ -47,7 +63,7 @@ function UseInClusterDialog({ pid, target, onClose }: { pid: string; target: Reg
     <Dialog open onOpenChange={(o) => !o && !give.isPending && onClose()}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>{made ? "The cluster can pull" : "Use in cluster"}</DialogTitle>
+          <DialogTitle>{made ? "The cluster can pull" : "Pull Secret in a namespace"}</DialogTitle>
           <DialogDescription className="wrap-anywhere">
             {made
               ? `The namespace ${made.namespace} has the Secret ${made.secretName}. Name it in every pod that uses an image of this project:`
@@ -64,22 +80,7 @@ function UseInClusterDialog({ pid, target, onClose }: { pid: string; target: Reg
           </div>
         ) : (
           <form id={`${id}-form`} className="grid gap-4" onSubmit={(e) => { e.preventDefault(); give.mutate() }}>
-            <div className="grid gap-2">
-              <Label htmlFor={`${id}-cluster`}>Cluster</Label>
-              <Select value={clusterId} onValueChange={setPicked} disabled={!clusters.data?.length}>
-                <SelectTrigger id={`${id}-cluster`} className="w-full">
-                  <SelectValue placeholder={clusters.isPending ? "Loading clusters…" : clusters.data?.length ? "Choose a cluster" : "No cluster in this project"} />
-                </SelectTrigger>
-                <SelectContent>
-                  {clusters.data?.map((c) => {
-                    const at = services.data?.find((s) => s.id === c.serviceId)?.location
-                    const place = places?.byService.get(c.serviceId ?? "") ?? places?.choices.find((p) => p.location === at)
-                    const location = place ? locationName(place) : places && (at || c.region)
-                    return <SelectItem key={c.id} value={c.id}>{label(c)}{location && ` · ${location}`}</SelectItem>
-                  })}
-                </SelectContent>
-              </Select>
-            </div>
+            <RegistryClusterPicker pid={pid} id={`${id}-cluster`} value={clusterId} onChange={setPicked} clusters={clusters} disabled={give.isPending} />
             <div className="grid gap-2">
               <Label htmlFor={`${id}-namespace`}>Namespace</Label>
               <Input
@@ -113,15 +114,5 @@ function UseInClusterDialog({ pid, target, onClose }: { pid: string; target: Reg
         </DialogFooter>
       </DialogContent>
     </Dialog>
-  )
-}
-
-export function UseInCluster({ pid, target }: { pid: string; target: RegistryTarget }) {
-  const [open, setOpen] = useState(false)
-  return (
-    <>
-      <Button variant="outline" onClick={() => setOpen(true)}><Boxes aria-hidden="true" /> Use in cluster</Button>
-      {open && <UseInClusterDialog pid={pid} target={target} onClose={() => setOpen(false)} />}
-    </>
   )
 }

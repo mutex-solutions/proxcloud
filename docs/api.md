@@ -1754,7 +1754,22 @@ if more than one matches, name the registry. For `DELETE /registry/tokens/{token
 selects the login. To revoke a token from a detached registry, name that registry by ID. The same rules apply to
 service account registry tokens.
 
-Use in cluster: `POST /api/v1/project/{id}/registry/cluster-access` `{clusterId, namespace}`, with
+Managed cluster attachments use `project:cloud_resource:manage` and select the registry as above. `clusterId` is the ID of a
+managed Kubernetes cloud-resource row in the same project (not the external ID). Under `/api/v1/project/{id}/registry`:
+
+| Route | Result |
+|---|---|
+| `GET /attachments` | Rows with `clusterId`, `clusterName`, `scope`, `namespaces`, `state`, `readyNodes`, `totalNodes`, `lastUsedAt?`. Last use is a recorded identity credential exchange, not proof that an image was downloaded. |
+| `PUT /attachments/{clusterId}` | `{scope: "cluster"}` for all current and future namespaces or `{scope: "namespaces", namespaces: [...]}` for 1–100 DNS-label names. Idempotent; names need not exist, and the tenant API need not be reachable. Returns `{attached: true}`. |
+| `DELETE /attachments/{clusterId}` | Idempotently revokes identity access on an owned cluster. Returns `{attached: false}`; existing Secrets and running pods are unchanged. |
+| `GET /attachments/{clusterId}/namespaces` | Current namespace names for the picker, `409` if the cluster does not answer. |
+| `POST /attachments/{clusterId}/repair` | Reapplies the identity audience RBAC objects on a compatible, previously attached cluster. Returns `{repaired: true}`. |
+
+States are `ready`, `waitingForNodes`, `needsUpdate` (the chart does not configure this registry), `tooOld`, `ruleMissing`, and
+`unreachable`. Worker counts describe the nodes observed by the portal when it could check them. No attachment creates a token,
+patches a ServiceAccount, or changes a node. Cloud resource IDs outside the project return `404`.
+
+Legacy pull Secret: `POST /api/v1/project/{id}/registry/cluster-access` `{clusterId, namespace}`, with
 `project:cloud_resource:manage`, gives one namespace of the project's Kubernetes cluster a pull login. `clusterId` is the `id`
 of the cluster's cloud resource. The portal makes a pull-only token of the kind `cluster` and writes it into the cluster as the
 Secret `proxcloud-registry` (`kubernetes.io/dockerconfigjson`, for `<registry host>/<project id>` only), which a pod names in

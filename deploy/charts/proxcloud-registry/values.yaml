@@ -8,6 +8,8 @@ passPublicKey: ""    # PEM (PKIX) of the Ed25519 key whose private half signs th
 uploadsPerProject: 8 # Uploads one project may run at the same time; more of them wait.
 mirrors: false       # Requires Secret registry-mirror (key: token) and a mirror-capable front image.
 
+imageReportClaim: "" # Optional existing claim of registry-exported reports. Mounted read-only; no report producer is installed.
+
 images:
   # The front: cmd/sandbox-proxy, subcommand registry-front, built by docker.yml from main. An enabled render and the
   # publish job both refuse an image without a digest.

@@ -36,6 +36,16 @@ func registryAttachmentID(registryID, serviceID, clusterID string) string {
 	return registryID + "/" + serviceID + "/" + clusterID
 }
 
+func (a registryAttachment) belongsTo(projectID, registryID, serviceID, clusterID string) bool {
+	return a.RegistryID == registryID && a.ServiceID == serviceID && a.RefID == clusterID &&
+		a.ProjectID == projectID && a.ClusterProjectID == projectID
+}
+
+func (a registryAttachment) permits(tok *registryToken, registryID string) bool {
+	return a.belongsTo(tok.ProjectID, registryID, tok.ServiceID, tok.RefID) &&
+		(a.Scope == attachmentCluster || a.Scope == attachmentNamespaces && slices.Contains(a.Namespaces, tok.Namespace))
+}
+
 // checkRegistryAttachment runs on every exchange, including when the signing key is cached.
 func checkRegistryAttachment(ctx context.Context, rows *pgdoc.Store, tok *registryToken, registryID string) error {
 	var a registryAttachment
@@ -43,9 +53,7 @@ func checkRegistryAttachment(ctx context.Context, rows *pgdoc.Store, tok *regist
 	if err != nil {
 		return err
 	}
-	if !found || a.RegistryID != registryID || a.ServiceID != tok.ServiceID || a.RefID != tok.RefID ||
-		a.ProjectID != tok.ProjectID || a.ClusterProjectID != tok.ProjectID ||
-		!(a.Scope == "cluster" || a.Scope == "namespaces" && slices.Contains(a.Namespaces, tok.Namespace)) {
+	if !found || !a.permits(tok, registryID) {
 		return registryDenied(fmt.Sprintf("namespace %s of cluster %s is not attached to this registry", tok.Namespace, tok.RefID))
 	}
 	tok.ID, tok.LastUsedAt = a.ID, a.LastUsedAt

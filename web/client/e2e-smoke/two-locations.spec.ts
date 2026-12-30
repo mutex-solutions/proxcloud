@@ -884,6 +884,7 @@ test("registry lists, tags and cluster access use the chosen provider, not the f
   expect((await tags).headers()["x-service-id"]).toBe("other")
   await page.getByRole("tab", { name: "Access tokens" }).click()
   await page.getByRole("button", { name: "Use in cluster" }).click()
+  await page.getByRole("button", { name: "Other ways: a pull Secret in a namespace" }).click()
   const picker = page.getByLabel("Cluster", { exact: true })
   await expect(picker).toBeEnabled()
   await picker.click()

@@ -1,10 +1,9 @@
 import { useQuery } from "@tanstack/react-query"
 import { useProviderChoice } from "@/components/provider-choice"
-import { useCursorList, useLocations, useProjectServices } from "@/lib/hooks"
+import { useCursorList, useLocations, useProject, useProjectServices } from "@/lib/hooks"
 import { apiFetch, type CloudScope } from "@/lib/api"
-import type { Registry, RegistryLifecycleState, RegistryTag } from "@/lib/types"
+import type { CloudResource, Registry, RegistryLifecycleState, RegistryTag } from "@/lib/types"
 import { useAuth } from "@/lib/auth"
-import { useProject } from "@/lib/hooks"
 import { useOrg } from "@/pages/org/useOrg"
 
 // The server enforces the right. Hide management controls from readers.
@@ -33,6 +32,14 @@ export function useRegistry(pid: string, enabled = true) {
 }
 
 export type RegistryTarget = { cloud?: CloudScope; search: string; key: (string | undefined)[] }
+
+export function useRegistryClusters(pid: string) {
+  // Any cluster in the project can pull from the selected registry; don't send the registry's location.
+  return useQuery({
+    queryKey: ["cloud", pid, "KUBERNETES_CLUSTER"],
+    queryFn: () => apiFetch<CloudResource[]>(`/project/${pid}/resource?type=KUBERNETES_CLUSTER`, { method: "POST" }),
+  })
+}
 
 export function useRegistryInfo(pid: string, { cloud, search, key }: RegistryTarget, enabled = true) {
   return useQuery({
