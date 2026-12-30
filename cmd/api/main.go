@@ -451,6 +451,9 @@ func run() error {
 	}
 	projectH.SetSandboxSafety(pg.C("sandbox_safety"), mailSvc)
 	// Proxmox VE — enables proxmox provisioning (project pool) + the VM write surface.
+	if err := cloudRepo.EnsureVolumeIdentities(context.Background()); err != nil {
+		return fmt.Errorf("volume identity store: %w", err)
+	}
 	holderOps := pve.NewHolderOperationRepo(pg)
 	if err := holderOps.Ensure(context.Background()); err != nil {
 		return fmt.Errorf("holder operation store: %w", err)

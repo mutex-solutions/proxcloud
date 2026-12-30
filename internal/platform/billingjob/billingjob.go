@@ -431,21 +431,22 @@ func (s *Service) projectResources(ctx context.Context, pbc billingapi.BillingCo
 	if err != nil {
 		return nil, err
 	}
-	return mergeEndedDatabases(brs, archived), nil
+	return mergeEndedResources(brs, archived), nil
 }
 
 // Archive can commit between the two reads. Prefer its final snapshot without
 // collapsing multi-line resources (e.g. a server and its add-ons).
-func mergeEndedDatabases(live, archived []*billingapi.BillingResource) []*billingapi.BillingResource {
-	ended := map[string]bool{}
+func mergeEndedResources(live, archived []*billingapi.BillingResource) []*billingapi.BillingResource {
+	type key struct{ kind, id string }
+	ended := map[key]bool{}
 	for _, b := range archived {
-		if b != nil && b.ResourceType == "database_cluster" {
-			ended[b.ResourceID] = true
+		if b != nil && (b.ResourceType == "database_cluster" || b.ResourceType == "volume") {
+			ended[key{b.ResourceType, b.ResourceID}] = true
 		}
 	}
 	if len(ended) != 0 {
 		live = slices.DeleteFunc(live, func(b *billingapi.BillingResource) bool {
-			return b != nil && b.ResourceType == "database_cluster" && ended[b.ResourceID]
+			return b != nil && ended[key{b.ResourceType, b.ResourceID}]
 		})
 	}
 	return append(live, archived...)

@@ -42,8 +42,12 @@ func (p *VolumeProvider) GetBillingInformation(_ context.Context, _ billingapi.B
 		dn = fmt.Sprintf("volume-%vgb-%v", vol["size"], vol["volume_type"])
 	}
 	values["display_name"] = dn
+	id := cr.ID
+	if cr.UID != "" && cr.VolumeBillingID != "" {
+		id = cr.VolumeBillingID
+	}
 	return []*billingapi.BillingResource{{
-		ResourceID:            cr.ID,
+		ResourceID:            id,
 		ProjectID:             cr.ProjectID,
 		ResourceType:          "volume",
 		Values:                values,

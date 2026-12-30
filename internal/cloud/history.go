@@ -13,6 +13,8 @@ type History struct {
 	SourceSnapshotHash string               `json:"sourceSnapshotHash,omitempty"`
 	ID                 string               `json:"id,omitempty"`
 	CloudResourceID    string               `json:"cloudResourceId,omitempty"`
+	UID                string               `json:"uid,omitempty"`
+	VolumeBillingID    string               `json:"volumeBillingId,omitempty"`
 	ProjectID          string               `json:"projectId,omitempty"`
 	ExternalID         string               `json:"externalId,omitempty"`
 	ServiceID          string               `json:"serviceId,omitempty"`

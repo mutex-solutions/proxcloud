@@ -171,6 +171,9 @@ func (r *Repo) upsert(ctx context.Context, res *CloudResource, merge func(cached
 			if own && res.ProjectID != "" && cur.ProjectID != res.ProjectID {
 				return &ExternalIDHeldError{ExternalID: res.ExternalID, ProjectID: cur.ProjectID, RowID: id}
 			}
+			if !volumeRefreshAllowed(&cur, res) {
+				return ErrRowGone
+			}
 			if merge != nil && res.Data != nil {
 				merge(cur.Data, res.Data)
 			}
@@ -261,6 +264,9 @@ func (r *Repo) update(ctx context.Context, res *CloudResource, own bool) (*Cloud
 		if own && res.ProjectID != "" && cur.ProjectID != res.ProjectID {
 			return &ExternalIDHeldError{ExternalID: res.ExternalID, ProjectID: cur.ProjectID, RowID: id}
 		}
+		if !volumeRefreshAllowed(&cur, res) {
+			return ErrRowGone
+		}
 		// OCC guard: proceed only when stored updatedAt ≤ incoming. An incoming write without a
 		// timestamp is rejected. A stored row without one is older than any read: rejecting it
 		// would leave the row out of every sync, for good.
@@ -315,10 +321,13 @@ func (r *Repo) ChangeExternalID(ctx context.Context, res *CloudResource, externa
 			return err
 		}
 		var cur databaseRow
-		if found, err := r.resources.Get(tc, res.ID, &cur); err != nil {
+		if found, err := r.resources.GetForUpdate(tc, res.ID, &cur); err != nil {
 			return err
 		} else if !found {
 			return ErrRowGone
+		}
+		if cur.UID != "" {
+			return ErrVolumeIdentity
 		}
 		if cur.Registration != nil {
 			return ErrDatabaseRegistration
@@ -329,6 +338,9 @@ func (r *Repo) ChangeExternalID(ctx context.Context, res *CloudResource, externa
 			return err
 		}
 		for i := range held {
+			if held[i].UID != "" {
+				return ErrVolumeIdentity
+			}
 			if held[i].Registration != nil {
 				return ErrDatabaseRegistration
 			}
@@ -679,6 +691,18 @@ func (r *Repo) DeleteAndArchive(ctx context.Context, res *CloudResource, now tim
 		if err != nil {
 			return err
 		}
+		if res.Type == TypeVolume && res.ID != "" {
+			var cur CloudResource
+			found, err := r.resources.GetForUpdate(tc, res.ID, &cur)
+			if err != nil || !found {
+				return err // a superseded projection is not a second deletion
+			}
+			if cur.Type != res.Type || cur.ProjectID != res.ProjectID || cur.ServiceID != res.ServiceID || cur.ExternalID != res.ExternalID ||
+				cur.UID != "" && (cur.MovingSince != nil || res.UID != "" && cur.UID != res.UID) {
+				return ErrVolumeIdentity
+			}
+			res = &cur
+		}
 		if res.Type == TypeDatabaseCluster {
 			// Read the server-only cleanup binding under the lock, before DELETE.
 			if err := r.archive(tc, res, now); err != nil {
@@ -806,6 +830,8 @@ func (r *Repo) archive(ctx context.Context, res *CloudResource, now time.Time, s
 func historyOf(res *CloudResource, deletedAt time.Time) History {
 	return History{
 		CloudResourceID: res.ID,
+		UID:             res.UID,
+		VolumeBillingID: res.VolumeBillingID,
 		Region:          res.Region,
 		ServiceID:       res.ServiceID,
 		Type:            res.Type,

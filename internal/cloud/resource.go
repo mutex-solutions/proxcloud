@@ -73,7 +73,13 @@ type Info struct {
 // persistence. There is NO optimistic-lock version field
 // other than `UpdatedAt` (the OCC comparison key).
 type CloudResource struct {
-	ID               string         `json:"id,omitempty"`
+	ID string `json:"id,omitempty"`
+	// UID and VolumeBillingID belong to the logical disk, not its current
+	// provider projection. Only the volume identity transaction writes them.
+	UID             string `json:"uid,omitempty"`
+	VolumeBillingID string `json:"volumeBillingId,omitempty"`
+	// VerifiedVolume is set only after the PVE inventory proof, never by JSON.
+	VerifiedVolume   bool           `json:"-"`
 	ProjectID        string         `json:"projectId,omitempty"`
 	UserID           string         `json:"userId,omitempty"`
 	ExternalID       string         `json:"externalId,omitempty"`
@@ -143,7 +149,7 @@ const MoveKeepFor = 3 * time.Hour
 
 // Moving reports whether the portal is moving the resource to a new external id (see MovingSince).
 func (r *CloudResource) Moving(now time.Time) bool {
-	return r.MovingSince != nil && now.Sub(*r.MovingSince) < MoveKeepFor
+	return r.MovingSince != nil && (r.UID != "" || now.Sub(*r.MovingSince) < MoveKeepFor)
 }
 
 // ServerIsVolumeBacked recognizes both the platform marker and the legacy
