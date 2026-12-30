@@ -1,0 +1,10 @@
+# No secret material belongs in values. The installation owns all Secret objects.
+enabled: false
+installationID: ""
+sealID: ""
+storageClass: ""
+sizeGiB: 16
+bootstrap: false
+privateHost: ""
+address: ""
+portalSources: []

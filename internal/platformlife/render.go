@@ -63,6 +63,8 @@ type RenderInput struct {
 	// a pod annotation of the store chart, so a changed credential rolls the store's pod, which reads it only at start.
 	// Never the credential itself.
 	StoreRootSums map[string]string
+	// StoreDistributedOperation identifies the PVC templates created for this installation.
+	StoreDistributedOperation string
 	// Registry is spec.registry with what was built of it; nil: the settings ask for none.
 	Registry *RenderRegistry
 	// Databases is spec.databases: which engines the databases provider offers. nil: PostgreSQL alone.
@@ -264,7 +266,7 @@ func announcers(b *BOM, groups []RenderNodeGroup) []string {
 		return out
 	}
 	for _, g := range groups {
-		if g.Name != GroupSystem && g.Name != SandboxGroup && g.Max == 0 {
+		if g.Name != GroupSystem && g.Name != SandboxGroup && g.Name != groupStorage && g.Max == 0 {
 			out = append(out, g.Name)
 		}
 	}
@@ -868,6 +870,9 @@ func componentPart(b *BOM, c Component, in RenderInput) (part, error) {
 			return part{}, fmt.Errorf("platform: component %s/%s is rendered only with spec.objectStore enabled", c.Cluster, c.Name)
 		}
 		v, err := storeChartValues(b, in, c)
+		if in.ObjectStore.distributed() {
+			group = groupStorage
+		}
 		return part{values: v, pin: group}, err
 	case "workload/" + servicesGateway:
 		if in.ObjectStore == nil || !in.ObjectStore.enabled() {

@@ -10,18 +10,19 @@ import (
 	"strings"
 )
 
-// ObjectStoreSpec holds both stores, never credentials. This build understands
-// the settings so whole-document writes can preserve them. It cannot provision,
-// resize or retire either store. A declaration in a BOM is not sufficient.
+// ObjectStoreSpec holds both stores, never credentials. Empty mode is standalone.
 type ObjectStoreSpec struct {
-	Enabled             bool   `json:"enabled"`
-	TenantSizeGiB       int    `json:"tenantSizeGiB,omitempty"`
-	InternalCapacityGiB int    `json:"internalCapacityGiB,omitempty"`
-	StorageProfile      string `json:"storageProfile,omitempty"`
-	GatewayIP           string `json:"gatewayIP,omitempty"`
-	TLSSecretRef        string `json:"tlsSecretRef,omitempty"`
-	Host                string `json:"host,omitempty"`
-	PathStyle           bool   `json:"pathStyle,omitempty"`
+	Enabled bool   `json:"enabled"`
+	Mode    string `json:"mode,omitempty"`
+	// StorageNodes selects four distinct physical PVE hosts for distributed mode only.
+	StorageNodes        []string `json:"storageNodes,omitempty"`
+	TenantSizeGiB       int      `json:"tenantSizeGiB,omitempty"`
+	InternalCapacityGiB int      `json:"internalCapacityGiB,omitempty"`
+	StorageProfile      string   `json:"storageProfile,omitempty"`
+	GatewayIP           string   `json:"gatewayIP,omitempty"`
+	TLSSecretRef        string   `json:"tlsSecretRef,omitempty"`
+	Host                string   `json:"host,omitempty"`
+	PathStyle           bool     `json:"pathStyle,omitempty"`
 	// AdminSources are the CIDRs allowed to reach the admin ports (the LB source ranges and the HAProxy src ACL).
 	// Empty = spec.seed.apiSources.
 	AdminSources []string `json:"adminSources,omitempty"`
@@ -99,6 +100,9 @@ func storeJournalComplete(j *StoreClaimJournal) bool {
 // With the store's BOM components shipped, an enabled pair is provisioned by a run (objectstore_run.go); a partial
 // claim journal still blocks, and records without the enabled pair keep their refusals.
 func (in *Installation) ObjectStoreBlocked() bool {
+	if in.Status.StoreDistributedOperation != "" && !in.Spec.ObjectStore.distributed() {
+		return true
+	}
 	if in.Spec.ObjectStore.enabled() {
 		return !storeComponentsInBOM() || (in.Status.StoreClaims != nil && !storeJournalComplete(in.Status.StoreClaims))
 	}
@@ -114,6 +118,9 @@ var errStoreRemove = fmt.Errorf("%w. A Remove deletes the disks of both stores: 
 // refuses it, also those of an enabled pair a run completed (which an ordinary apply or upgrade goes on with).
 func (in *Installation) storeRefusal(kind string, approved bool) error {
 	st := &in.Status
+	if st.StoreDistributedOperation != "" && (kind == RunRemove || !in.Spec.ObjectStore.distributed()) {
+		return errDistributedStoreTeardown
+	}
 	if kind == RunRemove && !approved && (in.ObjectStoreBlocked() || !st.storeInventory().empty() || st.StoreBootstrapDone || st.ObjectStore != nil) {
 		return errStoreRemove
 	}
@@ -129,6 +136,7 @@ func (s *ObjectStoreSpec) clone() *ObjectStoreSpec {
 	}
 	value := *s
 	value.AdminSources = slices.Clone(s.AdminSources)
+	value.StorageNodes = slices.Clone(s.StorageNodes)
 	if s.TLS != nil {
 		t := *s.TLS
 		value.TLS = &t
@@ -152,14 +160,15 @@ func (in *Installation) storeClaimContext() storeClaimContext {
 // A boolean is insufficient: a callback could drop just one of the two stores.
 // Copy the matching rows before calling it, including the nested timestamp.
 type storeInventory struct {
-	components []ComponentStatus
-	volumes    []Volume
-	claims     *StoreClaimJournal
+	components           []ComponentStatus
+	volumes              []Volume
+	claims               *StoreClaimJournal
+	distributedOperation string
 }
 
 // empty reports no store records at all: no claim journal, no store component and no store volume.
 func (i storeInventory) empty() bool {
-	return i.claims == nil && len(i.components) == 0 && len(i.volumes) == 0
+	return i.claims == nil && len(i.components) == 0 && len(i.volumes) == 0 && i.distributedOperation == ""
 }
 
 // storesBegun reports that the settings ask for the object stores and a run has begun to install them: the journal of a
@@ -169,7 +178,7 @@ func (in *Installation) storesBegun() bool {
 }
 
 func (st *Status) storeInventory() storeInventory {
-	out := storeInventory{claims: st.StoreClaims.clone()}
+	out := storeInventory{claims: st.StoreClaims.clone(), distributedOperation: st.StoreDistributedOperation}
 	for _, c := range st.Components {
 		if !isStoreComponent(c.Name) {
 			continue
@@ -190,7 +199,7 @@ func (st *Status) storeInventory() storeInventory {
 
 func (saved storeInventory) matches(st *Status) bool {
 	current := st.storeInventory()
-	return reflect.DeepEqual(saved.claims, current.claims) && slices.Equal(saved.volumes, current.volumes) && reflect.DeepEqual(saved.components, current.components)
+	return saved.distributedOperation == current.distributedOperation && reflect.DeepEqual(saved.claims, current.claims) && slices.Equal(saved.volumes, current.volumes) && reflect.DeepEqual(saved.components, current.components)
 }
 
 // dropStoreRecords removes the recorded ownership of the store components: their component rows, volumes and the
@@ -223,6 +232,9 @@ func (s *ObjectStoreSpec) sameStores(other *ObjectStoreSpec) bool {
 	a, b := s.clone(), other.clone()
 	a.TLS, b.TLS = nil, nil
 	a.PagesWithoutCookies, b.PagesWithoutCookies = false, false
+	a.Mode, b.Mode = cmp.Or(a.Mode, StoreStandalone), cmp.Or(b.Mode, StoreStandalone)
+	slices.Sort(a.StorageNodes)
+	slices.Sort(b.StorageNodes)
 	return a.equal(b)
 }
 
@@ -251,6 +263,9 @@ func (in *Installation) StoreHeldBy(sec *Secrets) []string {
 	st := &in.Status
 	if st.StoreClaims != nil {
 		out = append(out, "a run's claim journal (status.storeClaims)")
+	}
+	if st.StoreDistributedOperation != "" {
+		out = append(out, "a run's distributed store operation (status.storeDistributedOperation)")
 	}
 	inv := st.storeInventory()
 	for _, c := range inv.components {
@@ -300,6 +315,9 @@ func (s *Spec) PreserveObjectStore(stored *Spec, heldBy []string, approveDelete 
 		old = stored.ObjectStore
 	}
 	request := s.ObjectStore
+	if old.distributed() && len(heldBy) > 0 && !request.enabled() {
+		return errDistributedStoreTeardown
+	}
 	free := old == nil || len(heldBy) == 0
 	switch {
 	case request == nil && !free:

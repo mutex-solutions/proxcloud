@@ -52,11 +52,8 @@ func (in *Installation) ClusterNodes() []string {
 	var nodes []string
 	for _, c := range in.Spec.Clusters {
 		nodes = append(nodes, c.ControlPlane.Node)
-		for _, g := range c.NodeGroups {
-			nodes = append(nodes, g.Nodes...)
-		}
 	}
-	for _, g := range in.Spec.sandboxGroups() { // of either mode: they boot the same node image
+	for _, g := range in.Spec.machineGroups() { // all groups boot the same node image
 		nodes = append(nodes, g.Nodes...)
 	}
 	return slices.Compact(slices.Sorted(slices.Values(nodes)))

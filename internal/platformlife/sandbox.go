@@ -172,11 +172,14 @@ func (s Spec) sandboxGroups() []NodeGroup {
 	return nil
 }
 
-// platformCluster is the platform cluster as a run builds it: spec.clusters[0], with the sandbox group after its node
-// groups when the placement is shared. The render, the roll's units and room, the capacity row and every machine
+// platformCluster is the platform cluster as a run builds it: spec.clusters[0], with the derived storage and shared sandbox groups.
+// The render, the roll's units and room, the capacity row and every machine
 // count read the cluster through it; nothing else may add a group.
 func (s Spec) platformCluster() ClusterSpec {
 	c := s.Clusters[0]
+	if groups := s.storageGroups(); len(groups) > 0 {
+		c.NodeGroups = append(slices.Clone(c.NodeGroups), groups...)
+	}
 	if s.sandboxMode() == SandboxShared {
 		c.NodeGroups = append(slices.Clone(c.NodeGroups), s.sandboxGroups()...)
 	}
@@ -190,7 +193,7 @@ func (s Spec) machineGroups() []NodeGroup {
 		return s.sandboxGroups()
 	}
 	if s.sandboxMode() == SandboxSeparate {
-		return append(slices.Clone(s.Clusters[0].NodeGroups), s.sandboxGroups()...)
+		return append(slices.Clone(s.platformCluster().NodeGroups), s.sandboxGroups()...)
 	}
 	return s.platformCluster().NodeGroups
 }
