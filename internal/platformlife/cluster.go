@@ -2880,6 +2880,13 @@ func platformVolumes(ctx context.Context, b *BOM, in *Installation, wl *kamajik8
 	if err != nil {
 		return nil, err
 	}
+	// The active BOM deliberately does not select Vault. Its chart's PVC
+	// prefix is a stop signal, never evidence that a volume can be adopted.
+	for _, pv := range pvs {
+		if str(pv, "spec", "claimRef", "namespace") == FeatureVault && strings.HasPrefix(str(pv, "spec", "claimRef", "name"), "raft-bao-pi-") {
+			return nil, ErrVaultPreserved
+		}
+	}
 	owner := map[string]string{}
 	for _, c := range b.Components {
 		if _, has := owner[c.Namespace]; c.Cluster == ClusterWorkload && (!has || c.Stateful) {

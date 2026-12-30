@@ -1,0 +1,149 @@
+package platformlife
+
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"reflect"
+	"slices"
+	"strings"
+
+	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
+)
+
+// No cleanup or recovery flow is enabled yet. Even explicit generic data
+// deletion consent does not authorize abandoning a Vault generation.
+var ErrVaultPreserved = errors.New("managed Vault state is present: this build cannot change or remove it; preserve the seal, storage and backups")
+
+type VaultStatus struct {
+	SealID string `json:"sealId"`
+}
+
+// VaultSeal belongs only in platformSecret, never in Spec, status or values.
+type VaultSeal struct {
+	Generation string `json:"generation"`
+	KeyID      string `json:"keyId"`
+	Sealed     string `json:"sealed"`
+}
+
+func (VaultSeal) String() string     { return "[sealed vault key]" }
+func (v VaultSeal) GoString() string { return v.String() }
+
+func vaultVolume(v Volume) bool {
+	return v.Component == FeatureVault || strings.HasPrefix(v.PVC, FeatureVault+"/")
+}
+
+func (in *Installation) vaultRecorded() bool {
+	return in.Status.Vault != nil || slices.ContainsFunc(in.Status.Volumes, vaultVolume) ||
+		slices.ContainsFunc(in.Status.Components, func(c ComponentStatus) bool { return c.Name == FeatureVault })
+}
+
+func vaultAAD(id, generation string) []byte {
+	return []byte("vault-seal\x00" + id + "\x00" + generation)
+}
+
+// withKey limits plaintext lifetime to the synchronous consumer of the binary
+// Secret mount. The callback must not retain, persist or log its argument.
+func (v *VaultSeal) withKey(keys *textcrypt.BlobKeys, id, generation string, use func([]byte) error) error {
+	if v == nil || !vaultInstallationID.MatchString(id) || !vaultSealID.MatchString(generation) || v.Generation != generation || use == nil {
+		return textcrypt.ErrBlob
+	}
+	blob, err := base64.StdEncoding.Strict().DecodeString(v.Sealed)
+	if err != nil || base64.StdEncoding.EncodeToString(blob) != v.Sealed {
+		return textcrypt.ErrBlob
+	}
+	plain, err := keys.Open(v.KeyID, blob, vaultAAD(id, generation))
+	if err != nil {
+		return err
+	}
+	defer clear(plain)
+	if len(plain) != 32 {
+		return textcrypt.ErrBlob
+	}
+	return use(plain)
+}
+
+// PrepareVaultSeal is for an explicit fresh-install checkpoint under the
+// platform-run lock, after the lifecycle owner has proved the disk is new.
+// No runner invokes it automatically. Reuse requires both records and a
+// successful authenticated open; never infer freshness from missing keys.
+func (in *Installation) PrepareVaultSeal(keys *textcrypt.BlobKeys, sec *Secrets, fresh bool) error {
+	if sec == nil || sec.ID != in.ID || !vaultInstallationID.MatchString(in.ID) {
+		return ErrVaultPreserved
+	}
+	if in.Status.Vault != nil {
+		return sec.Vault.withKey(keys, in.ID, in.Status.Vault.SealID, func([]byte) error { return nil })
+	}
+	if !fresh || sec.Vault != nil || in.vaultRecorded() || !in.Spec.ObjectStore.enabled() || in.Spec.ObjectStore.InternalCapacityGiB <= 0 {
+		return ErrVaultPreserved
+	}
+	var generation [16]byte
+	rand.Read(generation[:])
+	sealID := hex.EncodeToString(generation[:])
+	var key [32]byte
+	defer clear(key[:])
+	rand.Read(key[:])
+	keyID, blob, err := keys.Seal(key[:], vaultAAD(in.ID, sealID))
+	if err != nil {
+		return err
+	}
+	sec.Vault = &VaultSeal{Generation: sealID, KeyID: keyID, Sealed: base64.StdEncoding.EncodeToString(blob)}
+	in.Status.Vault = &VaultStatus{SealID: sealID}
+	return nil
+}
+
+// Snapshot by value: callbacks may edit pointed-to fields in place. Allow
+// unchanged records even without the key so a refused run can end cleanly.
+type sealCheckpoint struct {
+	id                           string
+	recorded, hasStatus, hasSeal bool
+	status                       VaultStatus
+	seal                         VaultSeal
+	components                   []ComponentStatus
+	volumes                      []Volume
+}
+
+func vaultCheckpoint(in *Installation, sec *Secrets) sealCheckpoint {
+	v := sealCheckpoint{id: in.ID, recorded: in.vaultRecorded(), hasStatus: in.Status.Vault != nil, hasSeal: sec.Vault != nil}
+	if v.hasStatus {
+		v.status = *in.Status.Vault
+	}
+	if v.hasSeal {
+		v.seal = *sec.Vault
+	}
+	for _, c := range in.Status.Components {
+		if c.Name != FeatureVault {
+			continue
+		}
+		if c.AppliedAt != nil {
+			applied := *c.AppliedAt
+			c.AppliedAt = &applied
+		}
+		v.components = append(v.components, c)
+	}
+	for _, vol := range in.Status.Volumes {
+		if vaultVolume(vol) {
+			v.volumes = append(v.volumes, vol)
+		}
+	}
+	return v
+}
+
+func (before sealCheckpoint) check(keys *textcrypt.BlobKeys, run *Run, in *Installation, sec *Secrets) error {
+	after := vaultCheckpoint(in, sec)
+	if !before.recorded && !before.hasSeal && !after.recorded && !after.hasSeal {
+		return nil
+	}
+	if before.id != in.ID || sec.ID != in.ID || run.InstallationID != in.ID {
+		return ErrVaultPreserved
+	}
+	if reflect.DeepEqual(before, after) {
+		return nil
+	}
+	if before.recorded || before.hasSeal || run.Kind != RunApply || !after.hasStatus || !after.hasSeal ||
+		len(after.components)+len(after.volumes) > 0 || !in.Spec.ObjectStore.enabled() || in.Spec.ObjectStore.InternalCapacityGiB <= 0 {
+		return ErrVaultPreserved
+	}
+	return in.PrepareVaultSeal(keys, sec, false)
+}

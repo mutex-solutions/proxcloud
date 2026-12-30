@@ -59,6 +59,9 @@ type Secrets struct {
 	StoreACME *StoreACME `json:"storeAcme,omitempty"`
 	// Registry are the keys of the container registry and its own DNS token (registry.go), each sealed.
 	Registry *RegistrySecrets `json:"registry,omitempty"`
+	// Vault is already sealed with BlobKeys. Neither Store.seal nor Secrets
+	// converts it to plaintext. Only a generation-bound operation opens it.
+	Vault *VaultSeal `json:"vault,omitempty"`
 	// EnrolledAt is the time (of the node's clock) the last stored enrollment line was printed: a line that is not
 	// newer is a replay and is refused (SaveEnrollment). 0 = no line was stored.
 	EnrolledAt int64     `json:"enrolledAt,omitempty"`
@@ -88,7 +91,7 @@ type SeedKubeconfig struct {
 type Store struct {
 	DB  *pgdoc.DB
 	enc *textcrypt.Encryptor
-	// Keys seal the operator's certificates (SaveCertificate); nil: none is stored.
+	// Keys seal operator certificates and Vault generations; nil: no new blobs.
 	Keys *textcrypt.BlobKeys
 }
 
@@ -209,6 +212,9 @@ func (s *Store) Update(ctx context.Context, id string, rev int64, approveDelete 
 		}
 		// A callback may edit a pointed-to field in place. Keep the original
 		// pair as the comparison and audit baseline under the run lock.
+		if old.vaultRecorded() {
+			return ErrVaultPreserved
+		}
 		input := old
 		input.Spec.ObjectStore = old.Spec.ObjectStore.clone()
 		if input.Spec.ObjectStore != nil && input.Spec.ObjectStore.TLS != nil {
@@ -228,6 +234,9 @@ func (s *Store) Update(ctx context.Context, id string, rev int64, approveDelete 
 		sec, err := s.Secrets(ctx, id)
 		if err != nil {
 			return err
+		}
+		if next.vaultRecorded() || sec != nil && sec.Vault != nil {
+			return ErrVaultPreserved
 		}
 		if err := next.Spec.PreserveObjectStore(&old.Spec, old.StoreHeldBy(sec), approveDelete); err != nil {
 			return err
@@ -430,6 +439,10 @@ func (s *Store) seal(sec Secrets, f func(string) string) Secrets {
 	}
 	if sec.Registry != nil {
 		sec.Registry = &RegistrySecrets{SigningKey: opt(sec.Registry.SigningKey), PullKey: opt(sec.Registry.PullKey), MirrorKey: opt(sec.Registry.MirrorKey), CloudflareToken: opt(sec.Registry.CloudflareToken)}
+	}
+	if sec.Vault != nil {
+		sealed := *sec.Vault
+		sec.Vault = &sealed
 	}
 	sec.K3sToken, sec.BootstrapToken = opt(sec.K3sToken), opt(sec.BootstrapToken)
 	return sec

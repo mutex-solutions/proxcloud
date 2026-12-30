@@ -411,6 +411,9 @@ func (x *acq) execute(ctx context.Context) end {
 	// PVCs. Stop even a resumed run before filtering the BOM, re-inventorying
 	// volumes or disabling a provider. Remove confirmation is not data consent.
 	// A Remove an earlier portal started without the approval ends here too.
+	if sec != nil && sec.Vault != nil {
+		return x.finish(ctx, RunFailed, CodeVaultPreserved, ErrVaultPreserved.Error())
+	}
 	if err := in.dataRefusal(run.Kind, run.DeleteData); err != nil {
 		return x.finish(ctx, RunFailed, dataRefusalCode(err), err.Error())
 	}

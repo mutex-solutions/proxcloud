@@ -943,11 +943,14 @@ var ErrRegistryPreserved = fmt.Errorf("the container registry was left as it is:
 // asksForDeleteData: a Remove deletes a recorded volume of this component only with the approval. Not isStoreComponent:
 // switching object storage off deletes every volume of that list.
 func asksForDeleteData(component string) bool {
-	return component == FeatureRegistry || isStoreComponent(component)
+	return component == FeatureRegistry || component == FeatureVault || isStoreComponent(component)
 }
 
 // dataRefusal is storeRefusal with the registry's: why a run of kind may not start or go on without the approval, or nil.
 func (in *Installation) dataRefusal(kind string, approved bool) error {
+	if in.vaultRecorded() {
+		return ErrVaultPreserved
+	}
 	err := in.storeRefusal(kind, approved)
 	if kind == RunRemove && !approved && (in.Status.Registry != nil || in.registryMade()) {
 		if err == nil {
@@ -960,6 +963,9 @@ func (in *Installation) dataRefusal(kind string, approved bool) error {
 
 // dataRefusalCode is the code of a dataRefusal.
 func dataRefusalCode(err error) string {
+	if errors.Is(err, ErrVaultPreserved) {
+		return CodeVaultPreserved
+	}
 	if errors.Is(err, ErrObjectStorePreserved) {
 		return CodeObjectStorePreserved
 	}

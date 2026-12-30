@@ -162,6 +162,8 @@ func platformStoreErr(w http.ResponseWriter, err error) bool {
 		platformErr(w, http.StatusConflict, platformlife.CodeObjectStorePreserved, err.Error(), nil)
 	case errors.Is(err, platformlife.ErrRegistryPreserved):
 		platformErr(w, http.StatusConflict, platformlife.CodeRegistryPreserved, err.Error(), nil)
+	case errors.Is(err, platformlife.ErrVaultPreserved):
+		platformErr(w, http.StatusConflict, platformlife.CodeVaultPreserved, platformlife.ErrVaultPreserved.Error(), nil)
 	case errors.Is(err, platformlife.ErrNoEncryptionKey):
 		platformErr(w, http.StatusConflict, "no_encryption_key", err.Error(), nil)
 	case errors.Is(err, platformlife.ErrBadConfirm):

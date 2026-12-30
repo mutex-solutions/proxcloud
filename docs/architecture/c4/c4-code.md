@@ -40,6 +40,17 @@ store admin fence. The selected BOM counts 1,280 MiB for voter and edge on
 each eligible system node. These are chart requests, not measured capacity,
 live address reservation or evidence that backups are available.
 
+`platformlife/vault_seal.go` prepares a 32-byte binary seal only for an
+explicitly fresh installation checkpoint. `BlobKeys` authenticates the
+installation, `vault-seal` purpose and generation. Only the generation ID
+goes into status. `Store.Mutate` checks the pair before committing the
+installation and sealed secret in the existing transaction. A retry must
+open that generation; a missing half cannot authorize a replacement. No
+runner generates it yet. Until recovery is supported, recorded Vault state
+blocks changes, including a queued Remove with generic data deletion consent.
+A chart-shaped Raft claim discovered in volume inventory also blocks Remove;
+this is not a complete offline disk inventory or permission to adopt a disk.
+
 ## GitHub App and build state
 
 `internal/githubapp` speaks to GitHub.com only. `Check` tests an App key and

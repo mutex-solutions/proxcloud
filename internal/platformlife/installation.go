@@ -234,6 +234,8 @@ type Status struct {
 	ObjectStore *ObjectStoreStatus `json:"objectStore,omitempty"`
 	// Registry is what a run built for spec.registry, or began to: registryFixed keeps it in the settings.
 	Registry *RegistryStatus `json:"registry,omitempty"`
+	// Vault names a recorded seal generation, never the key or its ciphertext.
+	Vault *VaultStatus `json:"vault,omitempty"`
 }
 
 // ObjectStoreStatus is what a run built for spec.objectStore.tls. TLSCA is the public CA certificate only (PEM), the

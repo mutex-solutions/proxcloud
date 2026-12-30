@@ -369,11 +369,18 @@ func (s *Store) Mutate(ctx context.Context, runID string, fn func(*Run, *Install
 		}
 		settings, inventory := in.Spec.ObjectStore.clone(), in.Status.storeInventory()
 		claims := in.storeClaimContext()
-		originalRun, originalInstallation := run.ID, run.InstallationID
+		vault := vaultCheckpoint(in, sec)
+		originalRun, originalInstallation, originalKind := run.ID, run.InstallationID, run.Kind
 		// Read before fn: an approved deletion covers the run's own settings, never a pair fn turns on.
 		deleting := run.deleteDataAllowed(in)
 		if err := fn(run, in, sec); err != nil {
 			return err
+		}
+		if err := vault.check(s.Keys, run, in, sec); err != nil {
+			return err
+		}
+		if (sec.Vault != nil || in.vaultRecorded()) && (run.ID != originalRun || run.InstallationID != originalInstallation || run.Kind != originalKind) {
+			return ErrVaultPreserved
 		}
 		// A failed or cancelled run may record its outcome, but a checkpoint
 		// must not change the pair or erase either member's ownership records.
@@ -399,7 +406,7 @@ func (s *Store) Mutate(ctx context.Context, runID string, fn func(*Run, *Install
 				return err
 			}
 		}
-		if sec.CAPI == nil && sec.CSI == nil && sec.K3sToken == "" && sec.SeedKubeconfig == nil && sec.BootstrapToken == "" && len(sec.Certificates) == 0 && sec.StoreACME == nil && sec.Registry == nil {
+		if sec.CAPI == nil && sec.CSI == nil && sec.K3sToken == "" && sec.SeedKubeconfig == nil && sec.BootstrapToken == "" && len(sec.Certificates) == 0 && sec.StoreACME == nil && sec.Registry == nil && sec.Vault == nil {
 			_, err := s.secrets().DeleteByID(tc, in.ID)
 			return err
 		}
