@@ -1271,8 +1271,10 @@ right after an edit an object still asks for what the older values gave it, and 
 takes away (a scale-down together with the move) does not stand in for one that is not made yet. An object that is
 not made yet, has no status or is being deleted counts 0. Until then the old workers stay Ready and serve, on the
 version they had. So the group never has fewer ready workers than its `count` because of this delete, also when the
-new image is on none of the nodes the group was on, and also on a cluster whose chart does not check room for the
-replacements (before 0.1.13, [placement](#9-how-a-cluster-lands-on-proxmox)).
+new image is on none of the nodes the group was on. On a chart before 0.1.13 the room for the workers that move to
+newly used nodes is checked before the edit is written ([placement](#9-how-a-cluster-lands-on-proxmox)). If a node
+comes back into a kept group's image before the move ends, the kept old object on it is rendered with the workers it
+still runs, not at 0: its placement keeps them, so they are not drained before the replacements are ready.
 
 The object is then deleted with no request of the tenant, by the next pass that reads the cluster: the services sync
 (every 15 minutes), or any list of the project's clusters or read of one cluster, which run the same read
@@ -1441,7 +1443,9 @@ How many replicas each node runs depends on the cluster's chart version:
 
 - **Chart 0.1.12 and older:** the chart splits `machineCount` evenly over the image string's entries, the first
   entries taking the remainder, blind to what is free. A full node still gets its share and its machines hang
-  (`no_capacity` under "Provisioning status").
+  (`no_capacity` under "Provisioning status") on a scale-up or same-node rolling change. A group moved to other nodes
+  is checked for room before the edit is written: the workers the new even split puts on a node beyond the old split
+  must fit there, or the edit is refused (`only K of N new workers fit`). No `machinePlacement` is written.
 - **Chart 0.1.13 and later:** ProxCloud decides and stores the split per group (`machinePlacement: {<node>:
   <replicas>}` in the Application's values; `node_groups[i].placement` in the API). The chart renders exactly that.
 
@@ -1621,8 +1625,8 @@ What it does not do:
   together, 1 node to 2 larger ones: the old node left after the new ones were Ready, 4 minutes in all.
 - **Existing clusters are untouched** until an operator sets the provider's `chartVersion` to 0.1.13 and bumps each
   cluster (**Bump** on the provider page, or the tenant's *Apply platform update*). A cluster on an older chart gets
-  no `machinePlacement` and no check, exactly as before. After the bump its render is the same until its node groups
-  change. Later charts keep the placement of 0.1.13. The platform BOM names the chart for tenant clusters
+  no `machinePlacement` and no placement write; a group moved to other nodes is still checked for room before the edit
+  as described above. After the bump its render is the same until its node groups change. Later charts keep the placement of 0.1.13. The platform BOM names the chart for tenant clusters
   (`tenantCharts.kubernetes` in `deploy/platform/platform-bom.yaml`, or `GET /api/v1/admin/platform/bom` on a running
   portal): a managed-services platform installed from this
   release registers its Kubernetes provider with that version as `chartVersion`, and an installer-built

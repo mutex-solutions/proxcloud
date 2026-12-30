@@ -384,9 +384,10 @@ type kamajiCheckClone func(node string, before, after kamaji.GroupPlacement, run
 
 // kamajiApplyPlacement places the groups of rendered (NodeGroupValues' output, images resolved) against prev and
 // writes machinePlacement into each, and machinePlacementMax into each that autoscales. live is how many machines the
-// cluster's groups run per node, and may be scaled to (kamaji.Service.LiveReplicas); it is read only when a group
-// autoscales before or after the edit, and is nil at a create. Its unready then takes the place of the parameter: of two
-// reads the autoscaler can add a machine in between, which would count as built.
+// cluster's groups run per node, and may be scaled to (kamaji.Service.LiveReplicas); it is read when a group autoscales
+// before or after the edit, and when a node returns into a fixed group's image so the kept old deployment there can
+// keep its workers; it is nil at a create. Its unready then takes the place of the parameter: of two reads the
+// autoscaler can add a machine in between, which would count as built.
 //
 // A maximum is held on the nodes: the snapshot counts every group's shares as used (kamajiPendingWorkers), this
 // cluster's too, so a group keeps the shares it holds and only what it asks for on top is placed. What does not fit is
@@ -403,9 +404,16 @@ func kamajiApplyPlacement(prev []kamaji.GroupPlacement, rendered []any, snapshot
 	}
 	asked := slices.Clone(next) // before kamajiTemporaryCounts
 	scales := func(g kamaji.GroupPlacement) bool { return g.Autoscale }
+	// A node that comes back into a group's image before a move has ended may still hold the group's kept old
+	// MachineDeployment. Reading what runs lets a fixed group keep those workers in its baseline instead of rendering
+	// the returned object at 0 while the replacements are not ready.
+	returns := slices.ContainsFunc(next, func(g kamaji.GroupPlacement) bool {
+		i := slices.IndexFunc(prev, func(p kamaji.GroupPlacement) bool { return p.Name == g.Name })
+		return i >= 0 && slices.ContainsFunc(g.Nodes(), func(node string) bool { return !slices.Contains(prev[i].Nodes(), node) })
+	})
 	var running, most map[string]map[string]int
 	var addressErr *httpx.HTTPError
-	if live != nil && (slices.ContainsFunc(prev, scales) || slices.ContainsFunc(next, scales)) {
+	if live != nil && (slices.ContainsFunc(prev, scales) || slices.ContainsFunc(next, scales) || returns) {
 		var err error
 		if running, most, unready, err = live(); err != nil {
 			return errKamajiUnavailable.WithCause(err)
@@ -442,6 +450,7 @@ func kamajiApplyPlacement(prev []kamaji.GroupPlacement, rendered []any, snapshot
 	}
 	if running != nil {
 		prev = kamajiLiveBaseline(prev, next, running, grown)
+		prev = kamajiReturnedBaseline(prev, next, running)
 	}
 	if oneNode != nil {
 		oneNode = sync.OnceValues(oneNode)
@@ -610,6 +619,89 @@ func kamajiLiveBaseline(prev, next []kamaji.GroupPlacement, running map[string]m
 		out[i].Placement = base
 	}
 	return out
+}
+
+// kamajiReturnedBaseline puts the workers that still run on a node coming back into a fixed group's image into prev's
+// placement. The node was not in the image before the edit, so the stored placement could not name it; without this
+// the chart would render the kept old MachineDeployment there at 0 before the group's replacements are ready.
+func kamajiReturnedBaseline(prev, next []kamaji.GroupPlacement, running map[string]map[string]int) []kamaji.GroupPlacement {
+	out := slices.Clone(prev)
+	for i := range out {
+		j := slices.IndexFunc(next, func(g kamaji.GroupPlacement) bool { return g.Name == out[i].Name })
+		if j < 0 || out[i].Autoscale || next[j].Autoscale {
+			continue // an autoscaled group keeps all that runs in kamajiLiveBaseline
+		}
+		var base map[string]int
+		for node, n := range running[out[i].Name] {
+			if n <= 0 || slices.Contains(out[i].Nodes(), node) || !slices.Contains(next[j].Nodes(), node) {
+				continue
+			}
+			if base == nil {
+				base = maps.Clone(out[i].Baseline())
+			}
+			base[node] = n
+		}
+		if base != nil {
+			out[i].Placement = base
+		}
+	}
+	return out
+}
+
+// kamajiCheckOldChartMove checks room for the workers a moved node group takes to newly used nodes on a cluster chart
+// before 0.1.13. Such a chart renders the even split of the group's count over the image's nodes and ignores
+// machinePlacement, so only the extra workers the new split puts on a node beyond the old split are checked, on that
+// node, against the same capacity snapshot as a placement. A group whose image names the same nodes keeps its rolling
+// replacement unchecked as before; a new group is not a move.
+func kamajiCheckOldChartMove(prev, next []kamaji.GroupPlacement, snapshot func() (*kamajiCapacity, *httpx.HTTPError)) *httpx.HTTPError {
+	var snap *kamajiCapacity
+	read := func() (*kamajiCapacity, *httpx.HTTPError) {
+		if snap != nil {
+			return snap, nil
+		}
+		if snapshot == nil {
+			return nil, errPVEUnavailable
+		}
+		var herr *httpx.HTTPError
+		if snap, herr = snapshot(); herr != nil {
+			return nil, herr
+		}
+		if snap == nil {
+			return nil, errPVEUnavailable
+		}
+		return snap, nil
+	}
+	for _, g := range next {
+		i := slices.IndexFunc(prev, func(p kamaji.GroupPlacement) bool { return p.Name == g.Name })
+		if i < 0 {
+			continue
+		}
+		old := prev[i]
+		oldNodes, newNodes := old.Nodes(), g.Nodes()
+		if slices.Equal(oldNodes, newNodes) {
+			continue
+		}
+		oldSplit, newSplit := kamaji.EvenSplit(old.Count, oldNodes), kamaji.EvenSplit(g.Count, newNodes)
+		for _, node := range newNodes {
+			need := newSplit[node]
+			if slices.Contains(oldNodes, node) {
+				need -= oldSplit[node]
+			}
+			if need <= 0 {
+				continue
+			}
+			c, herr := read()
+			if herr != nil {
+				return herr
+			}
+			there := g
+			there.Image = fmt.Sprintf("%s=%d", node, kamaji.ImageTemplates(g.Image)[node])
+			if _, herr := c.placeNew(there, nil, need, false); herr != nil {
+				return herr
+			}
+		}
+	}
+	return nil
 }
 
 // kamajiKept sums placement over the nodes that hold g's image, and over all of them.
@@ -1123,7 +1215,7 @@ type kamajiPlacer struct {
 	vms func() ([]pve.ClusterResource, error)
 	// freeMem is each node's free memory, for the scale-down order; nil when it could not be read.
 	freeMem func() map[string]int64
-	// live is kamaji.Service.LiveReplicas, read when a group autoscales.
+	// live is kamaji.Service.LiveReplicas, read when a group autoscales or a node returns into a fixed group's image.
 	live kamajiLive
 	// quota checks the project's quota for the node groups as they are about to be written.
 	quota func(groups []kamaji.NodeGroup) error
@@ -1135,7 +1227,8 @@ type kamajiPlacer struct {
 
 // edit runs inside a values patch, after the node groups are rendered and their images settled: on a cluster whose
 // own chart reads machinePlacement it places rendered against prev, the groups the live values held. On an older
-// chart it writes nothing and reads nothing, exactly as before placement existed.
+// chart it writes no machinePlacement and reads nothing unless a group moves to newly used nodes, which is checked for
+// room before the edit is written (kamajiCheckOldChartMove).
 //
 // The shares of a maximum are never below what runs, so a group may be written larger than the request asked for: after
 // a lower maximum, and after a fixed size that ArgoCD has not applied yet. Only here is that number known, so the cap on
@@ -1143,6 +1236,19 @@ type kamajiPlacer struct {
 // passes the cap.
 func (p kamajiPlacer) edit(chartVersion, version string, prev []kamaji.GroupPlacement, values map[string]any, rendered []any) error {
 	if !kamaji.ChartHasPlacement(chartVersion) {
+		storage := digAnyStr(values, "proxmox", "storage")
+		next := kamaji.GroupPlacements(map[string]any{"nodeGroups": rendered})
+		if len(next) != len(rendered) {
+			return fmt.Errorf("kamaji: %d node groups rendered, %d read back", len(rendered), len(next))
+		}
+		if herr := kamajiCheckOldChartMove(prev, next, func() (*kamajiCapacity, *httpx.HTTPError) {
+			if p.snapshot == nil {
+				return nil, errPVEUnavailable
+			}
+			return p.snapshot(storage)
+		}); herr != nil {
+			return herr
+		}
 		return nil
 	}
 	storage := digAnyStr(values, "proxmox", "storage")

@@ -439,12 +439,26 @@ func TestKamajiValuePatches(t *testing.T) {
 	if err := validateNodeGroupShapes(want(5), kamaji.ClusterDefaults{}); err == nil || !strings.Contains(err.Error(), "rootVolumeGiB is required") {
 		t.Errorf("group without rootVolumeGiB, no provider default: %v", err)
 	}
+	// The upgrade moves the group off pve3: the old chart still writes no placement, but checks room for the worker
+	// the chart will place on pve1 in the new even split.
 	values = live(nil)
 	if err := kamajiUpgradeValues(values, "0.1.12", v136, d, placer()); err != nil {
 		t.Fatal(err)
 	}
-	if g := group(values); values["kubernetesVersion"] != v136 || g.Image != d.Versions[v136] || g.Placement != nil || len(reads) != 0 {
+	if g := group(values); values["kubernetesVersion"] != v136 || g.Image != d.Versions[v136] || g.Placement != nil ||
+		!slices.Equal(reads, []string{"snapshot local-zfs"}) {
 		t.Errorf("0.1.12 upgrade: %+v, reads %v", g, reads)
+	}
+	// With no room on the node that receives the moved worker the upgrade is refused and the values are unchanged.
+	values = live(nil)
+	tightOld := placer()
+	tightOld.snapshot = func(storage string) (*kamajiCapacity, *httpx.HTTPError) {
+		reads = append(reads, "snapshot "+storage)
+		return placeSite(4, 64, 64), nil
+	}
+	if err := kamajiUpgradeValues(values, "0.1.12", v136, d, tightOld); err == nil || group(values).Image != d.Versions[v135] ||
+		values["kubernetesVersion"] != v135 {
+		t.Errorf("0.1.12 upgrade with no room for the moved worker: %v, values %+v", err, group(values))
 	}
 
 	// From 0.1.13: the three workers on pve1 stay, the two new ones are placed on the storage the cluster uses.
@@ -858,6 +872,123 @@ func TestKamajiPlaceCreate(t *testing.T) {
 	s = spec(9)
 	if err := kamajiPlaceCreate(d, s, site(20, 20), nil); err == nil || s.NodeGroups[0].Placement != nil {
 		t.Errorf("nine workers on room for four: err %v, placement %v", err, s.NodeGroups[0].Placement)
+	}
+}
+
+// A node group moved to other nodes on a chart before 0.1.13 is checked for room before the edit is written, although
+// that chart ignores machinePlacement and splits the count evenly itself. A rolling image change on the same nodes
+// stays unchecked and reads nothing.
+func TestKamajiOldChartMoveChecksRoom(t *testing.T) {
+	const v1, v2, v3 = "1.35.10", "1.36.1", "1.37.2"
+	d := kamaji.ClusterDefaults{RootVolumeGiB: 40, Versions: map[string]string{
+		v1: "pve1=9201", v2: "pve2=9302", v3: "pve2=9302,pve3=9303",
+	}}
+	values := func(version, image string, count int) map[string]any {
+		return map[string]any{"kubernetesVersion": version, "proxmox": map[string]any{"storage": "local-zfs"},
+			"nodeGroups": []any{map[string]any{"name": "workers", "machineFlavor": "small", "machineCount": float64(count),
+				"machineCores": float64(2), "machineMemoryMiB": float64(8192), "machineImageId": image,
+				"machineRootVolume": map[string]any{"diskSize": float64(40)}}}}
+	}
+	run := func(values map[string]any, placer kamajiPlacer) (int, error) {
+		reads := 0
+		snapshot := placer.snapshot
+		placer.snapshot = func(storage string) (*kamajiCapacity, *httpx.HTTPError) {
+			reads++
+			if snapshot == nil {
+				return nil, errPVEUnavailable
+			}
+			return snapshot(storage)
+		}
+		err := kamajiUpgradeValues(values, "0.1.12", v2, d, placer)
+		return reads, err
+	}
+	unready := func() map[string]map[string]int { return nil }
+
+	// Moving the two workers from pve1 to pve2 needs both to fit there; a full pve2 refuses before writing anything.
+	v := values(v1, "pve1=9201", 2)
+	reads, err := run(v, kamajiPlacer{unready: unready, snapshot: func(string) (*kamajiCapacity, *httpx.HTTPError) { return placeSite(64, 4, 64), nil }})
+	if err == nil || !strings.Contains(err.Error(), `Node group "workers": only 0 of 2 new workers fit`) || reads != 1 {
+		t.Fatalf("old-chart move with no room on the new node: err=%v reads=%d", err, reads)
+	}
+	if g := kamaji.GroupPlacements(v)[0]; g.Image != "pve1=9201" || v["kubernetesVersion"] != v1 {
+		t.Fatalf("refused old-chart move changed the values: %+v", g)
+	}
+	// An unavailable or missing snapshot also refuses the move, rather than letting it through unchecked.
+	for name, placer := range map[string]kamajiPlacer{
+		"unavailable": {unready: unready, snapshot: func(string) (*kamajiCapacity, *httpx.HTTPError) { return nil, errPVEUnavailable }},
+		"missing":     {unready: unready},
+	} {
+		v = values(v1, "pve1=9201", 2)
+		reads, err = run(v, placer)
+		herr, ok := err.(*httpx.HTTPError)
+		if !ok || herr.Status != http.StatusServiceUnavailable || reads != 1 || kamaji.GroupPlacements(v)[0].Image != "pve1=9201" {
+			t.Fatalf("old-chart move with %s snapshot: err=%v reads=%d group=%+v", name, err, reads, kamaji.GroupPlacements(v)[0])
+		}
+	}
+	// A missing snapshot on a real move is refused too, not silently treated as nothing to check.
+	v = values(v1, "pve1=9201", 2)
+	if err := kamajiUpgradeValues(v, "0.1.12", v2, d, kamajiPlacer{unready: unready}); err == nil || err.Error() != errPVEUnavailable.Error() ||
+		kamaji.GroupPlacements(v)[0].Image != "pve1=9201" {
+		t.Fatalf("old-chart move with no snapshot reader: err=%v group=%+v", err, kamaji.GroupPlacements(v)[0])
+	}
+	// With room it passes, and still writes no machinePlacement.
+	v = values(v1, "pve1=9201", 2)
+	reads, err = run(v, kamajiPlacer{unready: unready, snapshot: func(string) (*kamajiCapacity, *httpx.HTTPError) { return placeSite(64, 64, 64), nil }})
+	if err != nil || reads != 1 || kamaji.GroupPlacements(v)[0].Placement != nil || kamaji.GroupPlacements(v)[0].Image != "pve2=9302" {
+		t.Fatalf("old-chart move with room: err=%v reads=%d group=%+v", err, reads, kamaji.GroupPlacements(v)[0])
+	}
+	// A rolling upgrade on the same nodes checks nothing and reads nothing, even on a full site or with no snapshot.
+	d.Versions[v2] = "pve1=9301"
+	v = values(v1, "pve1=9201", 2)
+	reads, err = run(v, kamajiPlacer{unready: unready})
+	if err != nil || reads != 0 || kamaji.GroupPlacements(v)[0].Image != "pve1=9301" {
+		t.Fatalf("old-chart rolling upgrade: err=%v reads=%d group=%+v", err, reads, kamaji.GroupPlacements(v)[0])
+	}
+	// Two moved groups share one snapshot and its remaining room: pve2 fits two workers, so the second group's two fail.
+	d.Versions[v2] = "pve2=9302"
+	v = values(v1, "pve1=9201", 2)
+	second := maps.Clone(v["nodeGroups"].([]any)[0].(map[string]any))
+	second["name"] = "batch"
+	v["nodeGroups"] = append(v["nodeGroups"].([]any), second)
+	reads, err = run(v, kamajiPlacer{unready: unready, snapshot: func(string) (*kamajiCapacity, *httpx.HTTPError) { return placeSite(64, 20, 64), nil }})
+	if err == nil || !strings.Contains(err.Error(), `Node group "batch": only 0 of 2 new workers fit`) || reads != 1 {
+		t.Fatalf("old-chart move of two groups on one snapshot: err=%v reads=%d", err, reads)
+	}
+}
+
+// A kept old MachineDeployment whose node returns into a fixed group's image before a move ends must keep the workers
+// it still runs: values place them on that node instead of rendering the object at 0 while the new workers are not ready.
+func TestKamajiReturnedNodeKeepsKeptWorkers(t *testing.T) {
+	const v136, v137 = "1.36.1", "1.37.2"
+	d := kamaji.ClusterDefaults{RootVolumeGiB: 40, Versions: map[string]string{v136: "pve2=9302", v137: "pve1=9401,pve2=9302"}}
+	values := map[string]any{
+		"kubernetesVersion": v136,
+		"proxmox":           map[string]any{"storage": "local-zfs"},
+		"nodeGroups": []any{map[string]any{
+			"name": "workers", "machineFlavor": "small", "machineCount": float64(2), "machineCores": float64(2),
+			"machineMemoryMiB": float64(8192), "machineImageId": "pve2=9302",
+			"machineRootVolume": map[string]any{"diskSize": float64(40)},
+			"machinePlacement":  map[string]any{"pve2": float64(2)},
+		}},
+	}
+	p := kamajiPlacer{
+		unready: func() map[string]map[string]int { return map[string]map[string]int{"workers": {"pve2": 2}} },
+		live: func() (now, most, unready map[string]map[string]int, err error) {
+			return map[string]map[string]int{"workers": {"pve1": 2, "pve2": 2}},
+				map[string]map[string]int{"workers": {"pve1": 2, "pve2": 2}},
+				map[string]map[string]int{"workers": {"pve1": 0, "pve2": 2}}, nil
+		},
+		snapshot: func(string) (*kamajiCapacity, *httpx.HTTPError) {
+			t.Fatal("returning a node's kept workers needs no capacity snapshot")
+			return nil, nil
+		},
+	}
+	if err := kamajiUpgradeValues(values, "0.1.13", v137, d, p); err != nil {
+		t.Fatal(err)
+	}
+	g := kamaji.GroupPlacements(values)[0]
+	if g.Placement["pve1"] != 2 || g.Placement["pve2"] != 0 || g.Count != 2 {
+		t.Fatalf("placement after the old node returned: %v (count %d), want the 2 kept workers on pve1 and 0 on pve2", g.Placement, g.Count)
 	}
 }
 
