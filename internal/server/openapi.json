@@ -395,6 +395,494 @@
      "role": {"type": "string", "enum": ["OWNER", "MEMBER"], "description": "Project role: OWNER (project administration) or MEMBER."}
     }
    },
+   "ProjectCertACME": {
+    "type": "object",
+    "required": ["names", "authority", "keyType"],
+    "properties": {
+     "names": {"type": "array", "items": {"type": "string"}, "description": "Supply 1–20 distinct domain names after normalization. Wildcards are allowed, but not alongside a name they cover."},
+     "authority": {"type": "string"},
+     "keyType": {"type": "string", "enum": ["ecdsa-p256", "rsa-2048"]}
+    },
+    "additionalProperties": false
+   },
+    "ProjectCertCreate": {
+    "type": "object",
+    "properties": {
+     "name": {"type": "string", "description": "Trimmed name, up to 32 lowercase letters, digits and dashes."},
+     "certificate": {"type": ["string", "null"], "writeOnly": true, "description": "PEM with the leaf first, then its intermediates (at most 5 certificates). Together with the private key, at most 16 KiB."},
+     "privateKey": {"type": ["string", "null"], "writeOnly": true, "description": "Matching PEM private key (PKCS #8, PKCS #1 or SEC 1, without a passphrase). Never returned."},
+      "acme": {"anyOf": [{"$ref": "#/components/schemas/ProjectCertCheck"}, {"type": "null"}]}
+     },
+     "oneOf": [
+      {"required": ["name", "certificate", "privateKey"], "properties": {"certificate": {"type": "string", "minLength": 1}, "privateKey": {"type": "string", "minLength": 1}, "acme": {"type": "null"}}},
+      {"required": ["acme"], "properties": {"certificate": {"enum": ["", null]}, "privateKey": {"enum": ["", null]}, "acme": {"type": "object"}}}
+     ]
+   },
+   "ProjectCertReplace": {
+    "type": "object",
+    "properties": {
+     "certificate": {"type": ["string", "null"], "writeOnly": true, "description": "PEM with the leaf first, then its intermediates (at most 5 certificates). Together with the private key, at most 16 KiB."},
+     "privateKey": {"type": ["string", "null"], "writeOnly": true, "description": "Matching PEM private key (PKCS #8, PKCS #1 or SEC 1, without a passphrase). Never returned."},
+      "acme": {"anyOf": [{"$ref": "#/components/schemas/ProjectCertACMEInput"}, {"type": "null"}]},
+     "acceptLostNames": {"type": "boolean", "description": "Confirm the name-loss warning for the given generation."},
+     "generation": {"type": "integer", "minimum": 0, "description": "Generation from errors.details when confirming lost names."}
+    },
+     "oneOf": [
+      {"required": ["certificate", "privateKey"], "properties": {"certificate": {"type": "string", "minLength": 1}, "privateKey": {"type": "string", "minLength": 1}, "acme": {"type": "null"}}},
+      {"required": ["acme"], "properties": {"certificate": {"enum": ["", null]}, "privateKey": {"enum": ["", null]}, "acme": {"type": "object"}}}
+     ]
+    },
+    "ProjectCertACMEInput": {
+     "type": "object",
+     "properties": {
+      "names": {"type": ["array", "null"], "items": {"type": "string"}, "description": "Supply 1–20 distinct domain names after normalization. Wildcards are allowed, but not alongside a name they cover. On replace only, omitted or empty reuses the current names."},
+      "authority": {"type": ["string", "null"], "description": "ID from certificate-options. Omitted or empty keeps the existing authority if still offered, else uses the first offered authority."},
+      "keyType": {"enum": ["ecdsa-p256", "rsa-2048", "", null], "description": "Omitted or empty keeps the existing managed key type, else defaults to ecdsa-p256."}
+     }
+    },
+    "ProjectCertCheck": {
+     "$ref": "#/components/schemas/ProjectCertACMEInput",
+     "required": ["names"],
+     "properties": {"names": {"type": "array", "minItems": 1}}
+    },
+    "ProjectCertReplaceConflict": {
+     "$ref": "#/components/schemas/ErrorEnvelope",
+     "properties": {
+      "errors": {
+       "properties": {
+        "details": {
+         "type": "object",
+         "description": "Present when the caller can explicitly confirm losing certificate names.",
+         "required": ["lostNames", "generation"],
+         "properties": {
+          "lostNames": {"type": "array", "items": {"type": "string"}},
+          "generation": {"type": "integer", "minimum": 0}
+         }
+        }
+       }
+      }
+     }
+    },
+   "ProjectCertRenew": {
+    "type": "object",
+    "properties": {
+     "revokeOld": {"type": "boolean", "description": "Revoke superseded content after rollout, waiting at most 24 hours."},
+     "revokeNow": {"type": "boolean", "description": "Revoke without waiting for rollout; takes precedence over revokeOld."},
+     "generation": {"type": "integer", "default": 0, "description": "With a revocation flag, the last generation to revoke (0 means current). Otherwise ignored."}
+    }
+   },
+   "ProjectCertPlace": {
+    "type": "object",
+    "required": ["kind", "ref", "name", "state"],
+    "properties": {
+     "kind": {"type": "string", "description": "For example load-balancer or app, or certificate while awaiting a successor before revocation."},
+     "ref": {"type": "string"},
+     "name": {"type": "string"},
+     "state": {"type": "string", "enum": ["CURRENT", "PARTIAL", "UPDATING", "BEHIND", "WAITING"]},
+     "reason": {"type": "string"}
+    },
+    "additionalProperties": false
+   },
+   "ProjectCertRevocation": {
+    "type": "object",
+    "required": ["state", "generation", "askedAt", "revokeAt"],
+    "properties": {
+     "state": {"type": "string", "enum": ["WAITING", "REVOKING", "REVOKED"]},
+     "generation": {"type": "integer"},
+     "askedAt": {"type": "string", "format": "date-time"},
+     "revokeAt": {"type": "string", "format": "date-time"},
+     "revokedAt": {"type": "string", "format": "date-time"},
+     "waitsFor": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectCertPlace"}},
+     "message": {"type": "string"},
+     "nextTryAt": {"type": "string", "format": "date-time"}
+    },
+    "additionalProperties": false
+   },
+   "ProjectCertAlarm": {
+    "type": "object",
+    "required": ["message"],
+    "properties": {
+     "message": {"type": "string"},
+     "mail": {"type": "string", "enum": ["sent", "failed", "skipped"]}
+    },
+    "additionalProperties": false
+   },
+   "ProjectCertView": {
+    "type": "object",
+    "required": ["id", "name", "createdAt", "generation", "status", "subject", "issuer", "dnsNames", "notBefore", "notAfter", "fingerprint", "keyType", "chainLength", "file", "source", "names", "usedBy", "places"],
+    "properties": {
+     "id": {"type": "string"},
+     "name": {"type": "string"},
+     "createdAt": {"type": ["string", "null"], "format": "date-time"},
+     "updatedAt": {"type": "string", "format": "date-time"},
+     "generation": {"type": "integer", "minimum": 0},
+     "status": {"type": "string", "enum": ["ISSUING", "WAITING", "ACTIVE", "RENEW_FAILED", "ACTION_NEEDED"]},
+     "subject": {"type": "string"},
+     "issuer": {"type": "string"},
+     "dnsNames": {"type": "array", "items": {"type": "string"}, "description": "Subject alternative names, including IP addresses."},
+     "notBefore": {"type": "string", "format": "date-time"},
+     "notAfter": {"type": "string", "format": "date-time"},
+     "fingerprint": {"type": "string", "description": "SHA-256 of the leaf, hexadecimal, or empty before issuance."},
+     "keyType": {"type": "string", "description": "Key description of current content, such as RSA 2048 or ECDSA P-256."},
+     "chainLength": {"type": "integer", "minimum": 0},
+     "file": {"type": "string", "description": "SHA-256 of the chain, or empty before issuance."},
+     "source": {"type": "string", "enum": ["upload", "acme"]},
+     "names": {"type": "array", "items": {"type": "string"}},
+     "acme": {"$ref": "#/components/schemas/ProjectCertACME"},
+     "reason": {"type": "string"},
+     "nextTryAt": {"type": "string", "format": "date-time"},
+     "renewAt": {"type": "string", "format": "date-time"},
+     "items": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectDNSTodoItem"}},
+     "alarms": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectCertAlarm"}},
+     "public": {"type": "boolean"},
+     "revoked": {"type": "boolean"},
+     "revocation": {"$ref": "#/components/schemas/ProjectCertRevocation"},
+     "mayServe": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectCertPlace"}},
+     "usedBy": {"type": "array", "items": {"type": "string"}},
+     "places": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectCertPlace"}},
+     "warnings": {"type": "array", "items": {"type": "string"}}
+    },
+    "additionalProperties": false,
+    "description": "Metadata and deployment status. The PEM chain and private key are not returned."
+   },
+   "ProjectCertAuthority": {
+    "type": "object",
+    "required": ["id", "name", "public"],
+    "properties": {
+     "id": {"type": "string"},
+     "name": {"type": "string"},
+     "public": {"type": "boolean"}
+    },
+    "additionalProperties": false
+   },
+   "ProjectDNSProviderField": {
+    "type": "object",
+    "required": ["name", "label", "help", "secret", "optional", "kind"],
+    "properties": {
+     "name": {"type": "string"},
+     "label": {"type": "string"},
+     "help": {"type": "string"},
+     "secret": {"type": "boolean"},
+     "optional": {"type": "boolean"},
+     "kind": {"type": "string", "enum": ["line", "text", "choice"]},
+     "choices": {"type": "array", "items": {"type": "string"}},
+     "max": {"type": "integer", "minimum": 1},
+     "pattern": {"type": "string"}
+    },
+    "additionalProperties": false
+   },
+   "ProjectDNSProvider": {
+    "type": "object",
+    "required": ["id", "name", "levels", "reach", "fields", "zones", "writes", "proof", "guide", "wait", "poll", "ttl"],
+    "properties": {
+     "id": {"type": "string"},
+     "name": {"type": "string"},
+     "levels": {"type": "array", "items": {"type": "string", "enum": ["certificates", "records"]}},
+     "reach": {"type": "string"},
+     "fields": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectDNSProviderField"}},
+     "zones": {"type": "string", "enum": ["list", "named"]},
+     "writes": {"type": "string"},
+     "proof": {"type": "string"},
+     "guide": {"type": "string"},
+     "wait": {"type": "integer"},
+     "poll": {"type": "integer"},
+     "ttl": {"type": "integer", "minimum": 0}
+    },
+    "additionalProperties": false,
+    "description": "Provider form metadata. wait, poll and ttl are in seconds; ttl 0 means the zone supplies the TTL."
+   },
+   "ProjectDNSProviderSummary": {
+    "type": "object",
+    "required": ["id", "name", "levels", "reach"],
+    "properties": {
+     "id": {"type": "string"},
+     "name": {"type": "string"},
+     "levels": {"type": "array", "items": {"type": "string", "enum": ["certificates", "records"]}},
+     "reach": {"type": "string"}
+    },
+    "additionalProperties": false
+   },
+   "ProjectCertOptions": {
+    "type": "object",
+    "required": ["providers"],
+    "properties": {
+     "providers": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectDNSProvider"}},
+     "authorities": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectCertAuthority"}},
+     "clusterAnnotation": {"type": "string"},
+     "clustersToUpdate": {"type": "array", "items": {"type": "string"}}
+    },
+    "additionalProperties": false
+   },
+   "ProjectCertOptionsSummary": {
+    "type": "object",
+    "required": ["providers"],
+    "properties": {
+     "providers": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectDNSProviderSummary"}}
+    },
+    "additionalProperties": false
+   },
+   "ProjectDNSCredentialCreate": {
+    "type": "object",
+    "required": ["name", "provider"],
+    "properties": {
+     "name": {"type": "string", "description": "Trimmed name of 1–32 lowercase letters, digits or dashes; starts and ends with a letter or digit."},
+     "provider": {"type": "string", "description": "Provider ID from certificate-options."},
+     "fields": {"type": "object", "additionalProperties": {"type": "string"}, "writeOnly": true, "description": "Provider-specific text fields from certificate-options, including secrets. Never returned."},
+     "token": {"type": "string", "writeOnly": true, "description": "Legacy Cloudflare token; send instead of fields. Never returned."}
+    },
+    "oneOf": [{"required": ["fields"], "not": {"required": ["token"]}}, {"required": ["token"], "not": {"required": ["fields"]}, "properties": {"provider": {"const": "cloudflare"}}}]
+   },
+   "ProjectDNSCredentialReplace": {
+    "type": "object",
+    "properties": {
+     "name": {"type": "string", "description": "Trimmed name of 1–32 lowercase letters, digits or dashes; starts and ends with a letter or digit."},
+     "provider": {"type": "string", "description": "If supplied, must be the current provider. A nonempty legacy token implies cloudflare."},
+     "fields": {"type": "object", "additionalProperties": {"type": "string"}, "writeOnly": true, "description": "Provider-specific text fields from certificate-options, including secrets. Never returned."},
+     "token": {"type": "string", "writeOnly": true, "description": "Legacy Cloudflare token; send instead of fields. Never returned."}
+    },
+    "anyOf": [{"required": ["name"], "properties": {"name": {"type": "string", "minLength": 1}}}, {"required": ["fields"]}, {"required": ["token"], "properties": {"token": {"type": "string", "minLength": 1}}}],
+    "not": {"required": ["fields", "token"]}
+   },
+   "ProjectDNSCredentialCheckInput": {
+    "type": "object",
+    "properties": {
+     "name": {"type": "string", "description": "Optional domain or wildcard. If omitted or blank, only refreshes the visible domains."}
+    }
+   },
+   "ProjectDNSCredentialZone": {
+    "type": "object",
+    "required": ["name", "zoneId", "active", "editable"],
+    "properties": {
+     "name": {"type": "string"},
+     "zoneId": {"type": "string"},
+     "active": {"type": "boolean"},
+     "editable": {"type": "boolean"},
+     "checkedAt": {"type": "string", "format": "date-time"},
+     "provedFor": {"type": "string"},
+     "nameServers": {"type": "array", "items": {"type": "string"}}
+    },
+    "additionalProperties": false
+   },
+   "ProjectDNSCredentialProbe": {
+    "type": "object",
+    "required": ["name", "value"],
+    "properties": {
+     "name": {"type": "string"},
+     "value": {"type": "string"}
+    },
+    "additionalProperties": false,
+    "description": "Test TXT record to remove; the value is not the provider credential."
+   },
+   "ProjectDNSCredentialView": {
+    "type": "object",
+    "required": ["id", "name", "provider", "levels", "zones", "createdAt"],
+    "properties": {
+     "id": {"type": "string"},
+     "name": {"type": "string"},
+     "provider": {"type": "string"},
+     "levels": {"type": ["array", "null"], "items": {"type": "string", "enum": ["certificates", "records"]}},
+     "zones": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectDNSCredentialZone"}},
+     "createdAt": {"type": ["string", "null"], "format": "date-time"},
+     "checkedAt": {"type": "string", "format": "date-time"},
+     "problem": {"type": "string"},
+     "pending": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectDNSCredentialProbe"}},
+     "leftover": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectDNSCredentialProbe"}}
+    },
+    "additionalProperties": false
+   },
+   "ProjectDNSCredentialSummary": {
+    "type": "object",
+    "required": ["id", "name", "provider", "levels", "domains"],
+    "properties": {
+     "id": {"type": "string"},
+     "name": {"type": "string"},
+     "provider": {"type": "string"},
+     "levels": {"type": ["array", "null"], "items": {"type": "string", "enum": ["certificates", "records"]}},
+     "domains": {"type": "array", "items": {"type": "string"}}
+    },
+    "additionalProperties": false
+   },
+   "ProjectDNSCredentialCheckResult": {
+    "type": "object",
+    "required": ["ok", "message"],
+    "properties": {
+     "ok": {"type": "boolean"},
+     "zone": {"type": "string"},
+     "record": {"type": "string"},
+     "message": {"type": "string"}
+    },
+    "additionalProperties": false
+   },
+    "ProjectDNSCredentialChecked": {
+     "type": "object",
+     "description": "Credential metadata with a check result; credential values are not returned.",
+     "required": ["id", "name", "provider", "levels", "zones", "createdAt", "check"],
+     "properties": {
+      "id": {"type": "string"},
+      "name": {"type": "string"},
+      "provider": {"type": "string"},
+      "levels": {"type": ["array", "null"], "items": {"type": "string", "enum": ["certificates", "records"]}},
+      "zones": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectDNSCredentialZone"}},
+      "createdAt": {"type": ["string", "null"], "format": "date-time"},
+      "checkedAt": {"type": "string", "format": "date-time"},
+      "problem": {"type": "string"},
+      "pending": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectDNSCredentialProbe"}},
+      "leftover": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectDNSCredentialProbe"}},
+      "check": {"$ref": "#/components/schemas/ProjectDNSCredentialCheckResult"}
+     },
+     "additionalProperties": false
+   },
+   "ProjectDNSCredentialDeleted": {
+    "type": "object",
+    "required": ["id", "leftover"],
+    "properties": {
+     "id": {"type": "string"},
+     "leftover": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectDNSCredentialProbe"}}
+    },
+    "additionalProperties": false
+   },
+   "ProjectDNSLabelValue": {
+    "type": "object",
+    "required": ["label", "value"],
+    "properties": {
+     "label": {"type": "string"},
+     "value": {"type": "string"}
+    },
+    "additionalProperties": false
+   },
+   "ProjectDNSTodoItem": {
+    "type": "object",
+    "required": ["id", "kind", "required", "title", "values", "state", "checkedAt"],
+    "properties": {
+     "id": {"type": "string"},
+     "kind": {"type": "string"},
+     "required": {"type": "boolean"},
+     "title": {"type": "string"},
+     "values": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectDNSLabelValue"}},
+     "state": {"type": "string", "enum": ["READY", "WAITING", "CONFLICT", "ERROR"]},
+     "checkedAt": {"type": ["string", "null"], "format": "date-time"},
+     "message": {"type": "string"},
+     "replace": {"type": "array", "items": {"type": "string"}}
+    },
+    "additionalProperties": false
+   },
+   "ProjectDNSRestoredRecord": {
+    "type": "object",
+    "required": ["content", "disabled"],
+    "properties": {
+     "content": {"type": "string"},
+     "disabled": {"type": "boolean"},
+     "proxied": {"type": "boolean"}
+    },
+    "additionalProperties": false
+   },
+   "ProjectDNSRestoredSet": {
+    "type": "object",
+    "required": ["name", "type", "records"],
+    "properties": {
+     "name": {"type": "string"},
+     "type": {"type": "string"},
+     "records": {"type": ["array", "null"], "items": {"$ref": "#/components/schemas/ProjectDNSRestoredRecord"}},
+     "ttl": {"type": "integer"},
+     "changetype": {"type": "string"}
+    },
+    "additionalProperties": false
+   },
+   "ProjectDNSNameView": {
+    "type": "object",
+    "required": ["id", "kind", "required", "title", "values", "state", "checkedAt", "name", "type", "owner", "wanted", "ttl"],
+    "properties": {
+     "id": {"type": "string"},
+     "kind": {"type": "string"},
+     "required": {"type": "boolean"},
+     "title": {"type": "string"},
+     "values": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectDNSLabelValue"}},
+     "state": {"type": "string", "enum": ["READY", "WAITING", "CONFLICT", "ERROR"]},
+     "checkedAt": {"type": ["string", "null"], "format": "date-time"},
+     "message": {"type": "string"},
+     "replace": {"type": "array", "items": {"type": "string"}},
+     "name": {"type": "string"},
+     "type": {"type": "string"},
+     "owner": {"type": "string"},
+     "wanted": {"type": ["array", "null"], "items": {"type": "string"}},
+     "ttl": {"type": "integer"},
+     "replaced": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectDNSRestoredSet"}}
+    },
+    "additionalProperties": false
+   },
+   "ProjectDNSLookupInput": {
+    "type": "object",
+    "required": ["name"],
+    "properties": {
+     "name": {"type": "string", "minLength": 1, "description": "Domain or DNS record name to look up through public DNS."}
+    }
+   },
+   "ProjectDNSLookupResult": {
+    "type": "object",
+    "required": ["name", "nameServers", "signed"],
+    "properties": {
+     "name": {"type": "string"},
+     "nameServers": {"type": "array", "items": {"type": "string"}},
+     "signed": {"type": "boolean", "description": "The zone has a DS record in its parent."},
+     "zone": {"type": "string"},
+     "provider": {"type": "string"},
+     "alias": {"type": "string"},
+     "addresses": {"type": "array", "items": {"type": "string"}},
+     "pointer": {"type": "array", "items": {"type": "string"}},
+     "here": {"type": "string", "description": "Name of a zone of this project that holds the name."}
+    },
+    "additionalProperties": false
+   },
+   "ProjectDNSOwnershipStart": {
+    "type": "object",
+    "required": ["serviceId", "name"],
+    "properties": {
+     "serviceId": {"type": "string", "minLength": 1, "description": "ID of an available PowerDNS service attached to this project."},
+     "name": {"type": "string", "minLength": 1, "description": "Domain below a recognized public suffix."}
+    },
+    "additionalProperties": false
+   },
+   "ProjectDNSOwnershipVerify": {
+    "type": "object",
+    "required": ["serviceId"],
+    "properties": {
+     "serviceId": {"type": "string", "minLength": 1, "description": "ID of an available PowerDNS service attached to this project."}
+    },
+    "additionalProperties": false
+   },
+   "ProjectDNSOwnershipStatus": {
+    "type": "object",
+    "required": ["id", "serviceId", "name", "state", "recordName", "recordType", "expiresAt", "verifiedUntil", "nextVerifyAt"],
+    "properties": {
+     "id": {"type": "string"},
+     "serviceId": {"type": "string"},
+     "name": {"type": "string", "description": "Canonical domain name with a final dot."},
+     "state": {"type": "string", "enum": ["PENDING", "VERIFIED", "EXPIRED", "CONSUMED", "CANCELLED"]},
+     "recordName": {"type": "string"},
+     "recordType": {"type": "string", "const": "TXT"},
+     "expiresAt": {"type": "string", "format": "date-time"},
+     "verifiedUntil": {"type": ["string", "null"], "format": "date-time"},
+     "nextVerifyAt": {"type": ["string", "null"], "format": "date-time"}
+    },
+    "additionalProperties": false
+   },
+   "ProjectDNSOwnershipChallenge": {
+    "type": "object",
+    "required": ["id", "serviceId", "name", "state", "recordName", "recordType", "expiresAt", "verifiedUntil", "nextVerifyAt", "recordValue"],
+    "properties": {
+     "id": {"type": "string"},
+     "serviceId": {"type": "string"},
+     "name": {"type": "string", "description": "Canonical domain name with a final dot."},
+     "state": {"type": "string", "enum": ["PENDING", "VERIFIED", "EXPIRED", "CONSUMED", "CANCELLED"]},
+     "recordName": {"type": "string"},
+     "recordType": {"type": "string", "const": "TXT"},
+     "expiresAt": {"type": "string", "format": "date-time"},
+     "verifiedUntil": {"type": ["string", "null"], "format": "date-time"},
+     "nextVerifyAt": {"type": ["string", "null"], "format": "date-time"},
+     "recordValue": {"type": "string", "description": "Publish this exact TXT value at recordName. Only returned when starting the challenge."}
+    },
+    "additionalProperties": false
+   },
    "Project": {
     "type": "object",
     "required": ["name", "status", "memberships", "organizationId", "customInfo", "services", "publicNetworksVisible"],
@@ -5501,259 +5989,202 @@
   "/api/v1/project/{id}/certificate-options": {
    "get": {
     "operationId": "getProjectByIdCertificateOptions",
+    "description": "List DNS credential providers, and in the full view when available, certificate authorities and Kubernetes certificate annotation support. Requires `project:cloud_resource:read`.",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"name": "view", "in": "query", "description": "Use summary for the reduced view. Other values and omission return the full view.", "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Certificate and DNS provider options.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"anyOf": [{"$ref": "#/components/schemas/ProjectCertOptions"}, {"$ref": "#/components/schemas/ProjectCertOptionsSummary"}]}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing the required project permission."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project or requested resource was not found or is not visible."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Project access could not be checked or a required service is unavailable."},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{id}/certificates": {
    "get": {
     "operationId": "getProjectByIdCertificates",
+    "description": "List the project’s certificates, newest first. Requires `project:cloud_resource:read`.",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Certificate list, possibly empty.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectCertView"}}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing the required project permission."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project or requested resource was not found or is not visible."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Project access could not be checked or a required service is unavailable."},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    },
    "post": {
     "operationId": "postProjectByIdCertificates",
+    "description": "Upload a certificate and key, or request managed issuance. Issuance is asynchronous; the row may initially have no certificate content. An omitted ACME name is derived from the requested domains. Requires `project:cloud_resource:manage`.",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}
     ],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProjectCertCreate"}}}},
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Stored certificate metadata.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/ProjectCertView"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "400": {"$ref": "#/components/responses/Error", "description": "The certificate name, PEM upload or ACME request is invalid."},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing the required project permission."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project or requested resource was not found or is not visible."},
+     "409": {"$ref": "#/components/responses/Error", "description": "The name or managed certificate already exists, the project reached its certificate limit, or managed issuance is unavailable for this project or site."},
+     "413": {"$ref": "#/components/responses/Error", "description": "Request exceeds the API-wide body size limit."},
+     "429": {"$ref": "#/components/responses/Error", "description": "The configured per-caller write rate limit was exceeded."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Certificate storage or its encryption key is unavailable."},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{id}/certificates/check": {
    "post": {
     "operationId": "postProjectByIdCertificatesCheck",
+    "description": "Check how DNS proof can be supplied and which limits would delay a managed order. Does not create an order. Requires `project:cloud_resource:manage`.",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}
     ],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProjectCertCheck"}}}},
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "DNS proof and limit items, possibly empty.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectDNSTodoItem"}}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "400": {"$ref": "#/components/responses/Error", "description": "The requested names, key type or authority are invalid."},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing the required project permission."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project or requested resource was not found or is not visible."},
+     "409": {"$ref": "#/components/responses/Error", "description": "The site does not offer managed issuance."},
+     "413": {"$ref": "#/components/responses/Error", "description": "Request exceeds the API-wide body size limit."},
+     "429": {"$ref": "#/components/responses/Error", "description": "The project reached 20 certificate checks per minute, or the configured per-caller write rate limit was exceeded."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Project access could not be checked or a required service is unavailable."},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{id}/certificates/{certId}": {
    "delete": {
     "operationId": "deleteProjectByIdCertificatesByCertId",
+    "description": "Delete a certificate that is no longer used. An outstanding revocation continues. Requires `project:cloud_resource:manage`.",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "certId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "certId", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Deleted; data is an empty object.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/EmptySuccess"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing the required project permission."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project or requested resource was not found or is not visible."},
+     "409": {"$ref": "#/components/responses/Error", "description": "A listener or another place still uses the certificate."},
+     "429": {"$ref": "#/components/responses/Error", "description": "The configured per-caller write rate limit was exceeded."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Project access could not be checked or a required service is unavailable."},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    },
    "get": {
     "operationId": "getProjectByIdCertificatesByCertId",
+    "description": "Read one certificate, including the places that use it. Requires `project:cloud_resource:read`.",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "certId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "certId", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Certificate metadata.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/ProjectCertView"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing the required project permission."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project or requested resource was not found or is not visible."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Project access could not be checked or a required service is unavailable."},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    },
    "put": {
     "operationId": "putProjectByIdCertificatesByCertId",
+    "description": "Replace uploaded content or update managed ACME settings under the same ID. Omitted ACME fields preserve the existing settings where possible. Requires `project:cloud_resource:manage`.",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "certId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "certId", "required": true, "schema": {"type": "string"}}
     ],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProjectCertReplace"}}}},
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Updated certificate metadata.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/ProjectCertView"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "400": {"$ref": "#/components/responses/Error", "description": "The upload or ACME request is invalid."},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing the required project permission."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project or requested resource was not found or is not visible."},
+      "409": {
+       "description": "The project is inactive, managed settings cannot be changed, or the change would lose names. If confirmable, resend acceptLostNames with the generation from errors.details.",
+       "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+       "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProjectCertReplaceConflict"}}}
+      },
+     "413": {"$ref": "#/components/responses/Error", "description": "Request exceeds the API-wide body size limit."},
+     "429": {"$ref": "#/components/responses/Error", "description": "The configured per-caller write rate limit was exceeded."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Certificate storage or the encryption key required for upload is unavailable."},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{id}/certificates/{certId}/renew": {
    "post": {
     "operationId": "postProjectByIdCertificatesByCertIdRenew",
+    "description": "Send an empty JSON object to request a renewal or another try. Revocation flags also request revocation of old managed content; the result does not imply revocation has finished. Requires `project:cloud_resource:manage`.",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "certId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "certId", "required": true, "schema": {"type": "string"}}
     ],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProjectCertRenew"}}}},
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Certificate metadata and revocation state, when requested.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/ProjectCertView"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "400": {"$ref": "#/components/responses/Error", "description": "The JSON or requested revocation generation is invalid."},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing the required project permission."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project or requested resource was not found or is not visible."},
+     "409": {"$ref": "#/components/responses/Error", "description": "The project is inactive, the portal cannot renew or revoke this certificate, or nothing remains to revoke."},
+     "413": {"$ref": "#/components/responses/Error", "description": "Request exceeds the API-wide body size limit."},
+     "429": {"$ref": "#/components/responses/Error", "description": "The three-renewals-per-seven-days limit or the configured per-caller write rate limit was exceeded."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Project access could not be checked or a required service is unavailable."},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{id}/cloud": {
@@ -6217,399 +6648,310 @@
   "/api/v1/project/{id}/dns-credentials": {
    "get": {
     "operationId": "getProjectByIdDnsCredentials",
+    "description": "List the project’s DNS credentials, newest first. The summary shows visible domain names instead of zone and test-record metadata. Credential values are never returned. Requires `project:cloud_resource:read`.",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"name": "view", "in": "query", "description": "Use summary for the reduced view. Other values and omission return the full view.", "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Full or summary credential list, possibly empty.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"anyOf": [{"type": "array", "items": {"$ref": "#/components/schemas/ProjectDNSCredentialView"}}, {"type": "array", "items": {"$ref": "#/components/schemas/ProjectDNSCredentialSummary"}}]}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing the required project permission."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project or requested resource was not found or is not visible."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Project access could not be checked or a required service is unavailable."},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    },
    "post": {
     "operationId": "postProjectByIdDnsCredentials",
+    "description": "Store a DNS credential after reading its visible domains. This call writes no test record. Requires `project:cloud_resource:api_access`.",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}
     ],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProjectDNSCredentialCreate"}}}},
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Stored credential metadata, without secret values.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/ProjectDNSCredentialView"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "400": {"$ref": "#/components/responses/Error", "description": "The name, provider or fields are invalid, the provider refused the credential, or it sees no eligible domain."},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing the required project permission."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project or requested resource was not found or is not visible."},
+     "409": {"$ref": "#/components/responses/Error", "description": "The project is inactive, the name is taken, or the project already has ten credentials."},
+     "413": {"$ref": "#/components/responses/Error", "description": "Request exceeds the API-wide body size limit."},
+     "429": {"$ref": "#/components/responses/Error", "description": "The configured per-caller write rate limit was exceeded."},
+     "502": {"$ref": "#/components/responses/Error", "description": "The provider could not be read."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Credential storage or its encryption key is unavailable."},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{id}/dns-credentials/{credId}": {
    "delete": {
     "operationId": "deleteProjectByIdDnsCredentialsByCredId",
+    "description": "Delete a DNS credential that no connected zone or certificate still needs. Test records that could not be removed are reported in leftover. Requires `project:cloud_resource:api_access`.",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "credId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "credId", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Deleted credential ID and remaining test records.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/ProjectDNSCredentialDeleted"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing the required project permission."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project or requested resource was not found or is not visible."},
+     "409": {"$ref": "#/components/responses/Error", "description": "Another operation is in progress or a connected zone or certificate needs this credential."},
+     "429": {"$ref": "#/components/responses/Error", "description": "The configured per-caller write rate limit was exceeded."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Project access could not be checked or a required service is unavailable."},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    },
    "put": {
     "operationId": "putProjectByIdDnsCredentialsByCredId",
+    "description": "Rename or replace a DNS credential without changing its provider. An empty legacy token leaves the credential value unchanged. Requires `project:cloud_resource:api_access`.",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "credId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "credId", "required": true, "schema": {"type": "string"}}
     ],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProjectDNSCredentialReplace"}}}},
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Updated credential metadata, without secret values.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/ProjectDNSCredentialView"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "400": {"$ref": "#/components/responses/Error", "description": "No change was supplied, the name or replacement fields are invalid, or the provider refuses the replacement."},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing the required project permission."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project or requested resource was not found or is not visible."},
+     "409": {"$ref": "#/components/responses/Error", "description": "The project is inactive, the name is taken, or another credential operation is in progress."},
+     "413": {"$ref": "#/components/responses/Error", "description": "Request exceeds the API-wide body size limit."},
+     "429": {"$ref": "#/components/responses/Error", "description": "The configured per-caller write rate limit was exceeded."},
+     "502": {"$ref": "#/components/responses/Error", "description": "The provider could not be read."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Credential storage or its encryption key is unavailable."},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{id}/dns-credentials/{credId}/check": {
    "post": {
     "operationId": "postProjectByIdDnsCredentialsByCredIdCheck",
+    "description": "Refresh visible domains and, when given a name, test writing and removing its ACME challenge TXT record. A definitive check failure may return check.ok false rather than an HTTP error. Requires `project:cloud_resource:api_access`.",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "credId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "credId", "required": true, "schema": {"type": "string"}}
     ],
+    "requestBody": {"required": false, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProjectDNSCredentialCheckInput"}}}},
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Credential metadata and check result.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/ProjectDNSCredentialChecked"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "400": {"$ref": "#/components/responses/Error", "description": "The body or name is invalid, or the provider rejects the domain listing."},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing the required project permission."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project or requested resource was not found or is not visible."},
+     "409": {"$ref": "#/components/responses/Error", "description": "The project is inactive or another credential operation is in progress."},
+     "413": {"$ref": "#/components/responses/Error", "description": "Request exceeds the API-wide body size limit."},
+     "429": {"$ref": "#/components/responses/Error", "description": "The configured per-caller write rate limit was exceeded."},
+     "502": {"$ref": "#/components/responses/Error", "description": "The provider could not be reached or a test write returned an uncertain result."},
+     "503": {"$ref": "#/components/responses/Error", "description": "The credential cannot be read or the credential service is unavailable."},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{id}/dns-lookup": {
    "post": {
     "operationId": "postProjectByIdDnsLookup",
+    "description": "Look up the serving zone, nameservers, DNSSEC delegation and available A, CNAME or reverse PTR data in public DNS. Requires `project:cloud_resource:read`.",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}
     ],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProjectDNSLookupInput"}}}},
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Public DNS lookup result.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/ProjectDNSLookupResult"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "400": {"$ref": "#/components/responses/Error", "description": "The body or name is invalid."},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing the required project permission."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project or requested resource was not found or is not visible."},
+     "413": {"$ref": "#/components/responses/Error", "description": "Request exceeds the API-wide body size limit."},
+     "429": {"$ref": "#/components/responses/Error", "description": "The project reached 20 DNS lookups per minute, or the configured per-caller write rate limit was exceeded."},
+     "502": {"$ref": "#/components/responses/Error", "description": "No resolver answered a DNS query."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Project access could not be checked or a required service is unavailable."},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{id}/dns-names": {
    "get": {
     "operationId": "getProjectByIdDnsNames",
+    "description": "List the DNS records the portal wants to maintain for this project and their status. Requires `project:cloud_resource:read`.",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Managed DNS names, possibly empty.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/ProjectDNSNameView"}}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing the required project permission."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project or requested resource was not found or is not visible."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Project access could not be checked or a required service is unavailable."},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{id}/dns-names/{nameId}/put-back": {
    "post": {
     "operationId": "postProjectByIdDnsNamesByNameIdPutBack",
+    "description": "Restore the DNS records the portal replaced if the current record is still safe to replace. Other conflicting records of the same owner may change; the response describes only the requested record. Requires `project:cloud_resource:manage`.",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "nameId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "nameId", "required": true, "schema": {"type": "string"}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "The requested managed name after restoration.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/ProjectDNSNameView"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing the required project permission."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project or requested resource was not found or is not visible."},
+      "409": {"$ref": "#/components/responses/Error", "description": "The project is inactive, the DNS zone is busy, there is nothing to restore, the record changed, or other records block restoration."},
+     "429": {"$ref": "#/components/responses/Error", "description": "The configured per-caller write rate limit was exceeded."},
+     "502": {"$ref": "#/components/responses/Error", "description": "The DNS provider was unavailable."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Project access could not be checked or a required service is unavailable."},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{id}/dns-ownership": {
    "post": {
     "operationId": "postProjectByIdDnsOwnership",
+    "description": "Start a provider-specific ownership challenge for one new DNS zone. Publish the returned TXT value. A pending challenge does not reserve the domain. Requires `project:cloud_resource:manage`.",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}
     ],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProjectDNSOwnershipStart"}}}},
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Pending challenge with the TXT value.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}, "Cache-Control": {"schema": {"type": "string", "const": "no-store"}}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/ProjectDNSOwnershipChallenge"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "400": {"$ref": "#/components/responses/Error", "description": "The body is invalid or the name is too long for the ownership TXT record."},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing the required project permission."},
+     "404": {"$ref": "#/components/responses/Error", "description": "The project or its chosen DNS service is unavailable or not visible."},
+     "409": {"$ref": "#/components/responses/Error", "description": "The domain is ineligible, the project is inactive, or the DNS zone limit was reached."},
+     "413": {"$ref": "#/components/responses/Error", "description": "Request exceeds the API-wide body size limit."},
+     "429": {"$ref": "#/components/responses/Error", "description": "Another ownership request is running, the challenge quota was reached, or the configured per-caller write rate limit was exceeded."},
+     "502": {"$ref": "#/components/responses/Error", "description": "The DNS verification configuration could not be read."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Project access could not be checked or a required service is unavailable."},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{id}/dns-ownership/{ownershipId}": {
    "delete": {
     "operationId": "deleteProjectByIdDnsOwnershipByOwnershipId",
+    "description": "Cancel the specified challenge. A consumed challenge remains consumed. Requires `project:cloud_resource:manage`.",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "ownershipId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "ownershipId", "required": true, "schema": {"type": "string"}},
+     {"name": "serviceId", "in": "query", "required": true, "description": "ID of the attached PowerDNS service that owns the challenge.", "schema": {"type": "string", "minLength": 1}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Challenge status after cancellation.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/ProjectDNSOwnershipStatus"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing the required project permission."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project or requested resource was not found or is not visible."},
+     "429": {"$ref": "#/components/responses/Error", "description": "Another ownership request is running or the configured per-caller write rate limit was exceeded."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Project access could not be checked or a required service is unavailable."},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    },
    "get": {
     "operationId": "getProjectByIdDnsOwnershipByOwnershipId",
+    "description": "Read a challenge for the specified service. The TXT value is not returned again. Requires `project:cloud_resource:manage`.",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "ownershipId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "ownershipId", "required": true, "schema": {"type": "string"}},
+     {"name": "serviceId", "in": "query", "required": true, "description": "ID of the attached PowerDNS service that owns the challenge.", "schema": {"type": "string", "minLength": 1}}
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Current challenge status.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}, "Cache-Control": {"schema": {"type": "string", "const": "no-store"}}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/ProjectDNSOwnershipStatus"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing the required project permission."},
+     "404": {"$ref": "#/components/responses/Error", "description": "Project or requested resource was not found or is not visible."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Project access could not be checked or a required service is unavailable."},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{id}/dns-ownership/{ownershipId}/verify": {
    "post": {
     "operationId": "postProjectByIdDnsOwnershipByOwnershipIdVerify",
+    "description": "Verify the exact publicly visible TXT value. No zone is created; a fresh verified challenge can authorize one zone create. Requires `project:cloud_resource:manage`.",
     "parameters": [
-     {
-      "in": "path",
-      "name": "id",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     },
-     {
-      "in": "path",
-      "name": "ownershipId",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "ownershipId", "required": true, "schema": {"type": "string"}}
     ],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProjectDNSOwnershipVerify"}}}},
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Verified challenge status without its TXT value.",
+      "headers": {"X-Proxcloud-Api-Level": {"$ref": "#/components/headers/ApiLevel"}, "Cache-Control": {"schema": {"type": "string", "const": "no-store"}}},
+      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/ProjectDNSOwnershipStatus"}}}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
-     "default": {
-      "$ref": "#/components/responses/Error"
-     }
+     "401": {"$ref": "#/components/responses/Unauthorized"},
+     "400": {"$ref": "#/components/responses/Error", "description": "The body is invalid; provide only serviceId."},
+     "403": {"$ref": "#/components/responses/Error", "description": "Missing the required project permission."},
+     "404": {"$ref": "#/components/responses/Error", "description": "The project, provider or challenge was not found or is not visible."},
+     "409": {"$ref": "#/components/responses/Error", "description": "The project is inactive, the challenge expired or changed, the zone is unavailable, or the exact TXT value was not seen."},
+     "413": {"$ref": "#/components/responses/Error", "description": "Request exceeds the API-wide body size limit."},
+     "429": {"$ref": "#/components/responses/Error", "description": "Another ownership request is running, the 10-second verification backoff is active, or the configured per-caller write rate limit was exceeded."},
+     "502": {"$ref": "#/components/responses/Error", "description": "The DNS configuration, verification resolver or upstream DNS API was unavailable."},
+     "503": {"$ref": "#/components/responses/Error", "description": "Project access could not be checked or a required service is unavailable."},
+     "default": {"$ref": "#/components/responses/Error"}
     },
-    "tags": [
-     "project"
-    ]
+    "tags": ["project"]
    }
   },
   "/api/v1/project/{id}/functions": {
