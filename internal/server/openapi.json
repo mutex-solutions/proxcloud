@@ -1432,7 +1432,83 @@
     ],
     "type": "object"
    },
-   "CustomHttpResponse": {
+    "CloudResource": {
+     "type": "object",
+     "description": "Cloud resource projection. Fields may be omitted; in particular a freshly created volume may not have a row ID yet, and an account SSH key does not have a project ID. Data varies by resource type and provider.",
+     "properties": {
+      "id": {"type": "string", "description": "Platform row ID, not the provider's externalId."},
+      "projectId": {"type": "string"},
+      "userId": {"type": "string"},
+      "serviceId": {"type": "string"},
+      "externalId": {"type": "string"},
+      "type": {"type": "string"},
+      "region": {"type": "string"},
+      "availabilityZone": {"type": "string"},
+      "uid": {"type": "string"},
+      "volumeBillingId": {"type": "string"},
+      "pricePlan": {},
+      "data": {"type": "object", "additionalProperties": true},
+      "ephemeralData": {"type": "object", "description": "One-time values, when returned by an applicable create; not stored or replayed.", "additionalProperties": true},
+      "createdAt": {"type": "string", "format": "date-time"},
+      "updatedAt": {"type": "string", "format": "date-time"},
+      "info": {"type":"object", "properties":{"createdAt":{"type":"string", "format":"date-time"}, "updatedAt":{"type":"string", "format":"date-time"}}},
+      "pendingMigration": {"type":"string"},
+      "handedOverAt": {"type":"string", "format":"date-time"},
+      "pausedBySuspension": {"type":"boolean"},
+      "dataSince": {"type":"string", "format":"date-time"},
+      "externalIdSince": {"type":"string", "format":"date-time"},
+      "powerTask": {"type":"string", "description":"Task digest, not the provider task identifier."},
+      "movingSince": {"type":"string", "format":"date-time"},
+      "databaseDisk": {"type":"object", "additionalProperties":true},
+      "databaseDeleteMeter": {"type":"object", "required":["priorStatus"], "properties":{"priorStatus":{"type":"string"}, "acceptedAt":{"type":"string", "format":"date-time"}}}
+     }
+    },
+    "CloudResourceResponse": {
+     "type": "object", "required": ["data"],
+     "properties": {"data": {"$ref": "#/components/schemas/CloudResource"}}
+    },
+    "CloudCollectionActionResponse": {
+     "type": "object", "required": ["data"],
+     "properties": {"data": {"type": "object", "required": ["result"], "properties": {
+      "result": {"type": "array", "items": {"type": ["object", "string"]}, "description": "Catalog actions return objects (flavors, images, image resource rows or volume types); load balancer or file share warnings return strings. Unhandled actions return an empty array."}
+     }}}
+    },
+    "CloudResourceActionResponse": {
+     "type": "object", "required": ["data"],
+     "properties": {"data": {"oneOf": [
+      {"type": "object", "required": ["result"], "additionalProperties": true, "properties": {
+       "result": {"type": ["object", "array", "string", "boolean", "number", "null"], "description": "Provider/action-dependent result: for example a resource projection, rows, a status string, a boolean, or an action-specific object. Additional fields can accompany result (for example backupStarted or credentials)."}
+      }},
+      {"description": "Direct resource projection for load balancer UPDATE_CONFIG and REPLACE_APPLIANCES.", "allOf": [
+       {"$ref": "#/components/schemas/CloudResource"}, {"required": ["id", "type"], "properties":{"type":{"const":"LOAD_BALANCER"}}, "not": {"required": ["result"]}}
+      ]}
+     ]}}
+    },
+    "CloudDNSRecordSet": {
+     "type": "object", "required": ["name", "type", "records"],
+     "properties": {
+      "name": {"type": "string"}, "type": {"type": "string"},
+      "ttl": {"type": "integer"}, "changetype": {"type": "string"},
+      "records": {"type": ["array", "null"], "items": {"type": "object", "required": ["content", "disabled"], "properties": {
+       "content": {"type": "string"}, "disabled": {"type": "boolean"}, "proxied": {"type": "boolean"}
+      }}},
+      "managed": {"type": "array", "items": {"type": "object", "required": ["owner", "values"], "properties": {
+       "nameId": {"type": "string", "description": "Omitted for records managed by another project or by the site."},
+       "owner": {"type": "string"}, "values": {"type": "array", "items": {"type": "string"}}
+      }}}
+     }
+    },
+    "CloudDNSRecordsResponse": {
+     "type": "object", "required": ["data"],
+     "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/CloudDNSRecordSet"}}}
+    },
+    "CloudServerDiskUploadResponse": {
+     "type": "object", "required": ["data"],
+     "properties": {"data": {"type": "object", "required": ["uploaded"], "properties": {
+      "uploaded": {"type": "boolean", "const": true}
+     }}}
+    },
+    "CustomHttpResponse": {
     "description": "The envelope of the customer API. Null fields are omitted on the wire.",
     "properties": {
      "authRedirect": {
@@ -6350,8 +6426,10 @@
       }}}
      }}}
     },
-    "parameters": [
-     {"in":"header", "name":"Idempotency-Key", "description":"One printable ASCII key per create and caller. Query the create key before retrying any ambiguous result.", "schema":{"type":"string", "pattern":"^[!-~]{1,255}$"}},
+     "parameters": [
+      {"in":"header", "name":"Idempotency-Key", "description":"One printable ASCII key per create and caller. Query the create key before retrying any ambiguous result.", "schema":{"type":"string", "pattern":"^[!-~]{1,255}$"}},
+      {"in":"header", "name":"x-service-id", "description":"Select an attached provider. A volume or image made from an existing server row uses that server's provider.", "schema":{"type":"string"}},
+      {"in":"query", "name":"serviceId", "description":"Attached provider when x-service-id is not sent.", "schema":{"type":"string", "minLength":1}},
      {
       "in": "path",
       "name": "id",
@@ -6361,16 +6439,26 @@
       }
      }
     ],
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "202": {
-      "$ref": "#/components/responses/Success"
-     },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
+     "responses": {
+      "200": {
+       "description": "The selected provider returned the created resource projection. Where supported, creation can return one-time values (for example a generated SSH private key or an SMB password). A repeat with a retained idempotency key may return the current row, without one-time values.",
+       "headers": {"X-Proxcloud-Api-Level": {"$ref":"#/components/headers/ApiLevel"}, "Idempotency-Replayed": {"schema":{"type":"string", "const":"true"}}},
+       "content": {"application/json":{"schema":{"$ref":"#/components/schemas/CloudResourceResponse"}}}
+      },
+      "202": {
+       "description": "Contains the resource row: a queued Proxmox server build/import, or a registered database whose creation is not yet confirmed. Read the row by its id to follow progress; acceptance does not mean the resource is ready.",
+       "headers": {"X-Proxcloud-Api-Level": {"$ref":"#/components/headers/ApiLevel"}, "Idempotency-Replayed": {"schema":{"type":"string", "const":"true"}}},
+       "content": {"application/json":{"schema":{"allOf":[{"$ref":"#/components/schemas/CloudResourceResponse"}, {"properties":{"data":{"required":["id", "type"], "properties":{"type":{"enum":["SERVER", "DATABASE_CLUSTER"]}}}}}]}}}
+      },
+      "400": {"$ref": "#/components/responses/Error"},
+      "401": {
+       "$ref": "#/components/responses/Unauthorized"
+      },
+      "403": {"$ref": "#/components/responses/Error"},
+      "409": {"$ref": "#/components/responses/Error"},
+      "413": {"$ref": "#/components/responses/Error"},
+      "422": {"$ref": "#/components/responses/Error"},
+      "503": {"$ref": "#/components/responses/Error"},
      "default": {
       "$ref": "#/components/responses/Error"
      }
@@ -6380,10 +6468,16 @@
     ]
    }
   },
-  "/api/v1/project/{id}/cloud/action": {
-   "post": {
-    "operationId": "postProjectByIdCloudAction",
-    "parameters": [
+   "/api/v1/project/{id}/cloud/action": {
+    "post": {
+     "description": "Read-only catalog action scoped to the project and selected attached provider. Proxmox handles LIST_FLAVORS, PUBLIC_IMAGES, PUBLIC_IMAGES_AS_CLOUD_RESOURCE, LIST_VOLUME_TYPES and LIST_LOAD_BALANCER_WARNINGS; TrueNAS handles LIST_SHARE_WARNINGS. An unhandled action returns an empty result array.",
+     "operationId": "postProjectByIdCloudAction",
+     "requestBody": {"required":true, "content":{"application/json":{"schema":{
+      "type":"object", "properties":{"action":{"type":"string"}, "type":{"type":"string"}, "data":{"type":"object", "properties":{"resizeServerId":{"type":"string", "description":"Optional project server row ID for the Proxmox LIST_FLAVORS resize catalog."}}}}
+     }}}},
+     "parameters": [
+      {"in":"header", "name":"x-service-id", "description":"Select an attached provider.", "schema":{"type":"string"}},
+      {"in":"query", "name":"serviceId", "description":"Attached provider when x-service-id is not sent.", "schema":{"type":"string", "minLength":1}},
      {
       "in": "path",
       "name": "id",
@@ -6393,13 +6487,19 @@
       }
      }
     ],
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
+     "responses": {
+      "200": {
+       "description": "The action's catalog objects, warning strings, or an empty list.",
+       "headers": {"X-Proxcloud-Api-Level": {"$ref":"#/components/headers/ApiLevel"}},
+       "content": {"application/json":{"schema":{"$ref":"#/components/schemas/CloudCollectionActionResponse"}}}
+      },
+      "400": {"$ref": "#/components/responses/Error"},
+      "401": {
+       "$ref": "#/components/responses/Unauthorized"
+      },
+      "403": {"$ref": "#/components/responses/Error"},
+      "404": {"$ref": "#/components/responses/Error"},
+      "409": {"$ref": "#/components/responses/Error"},
      "default": {
       "$ref": "#/components/responses/Error"
      }
@@ -6429,7 +6529,7 @@
   },
   "/api/v1/project/{id}/cloud/{resourceId}": {
    "delete": {
-    "description": "Delete a resource by its project row ID. Ordinary Proxmox server deletion removes backups. Before using ifNoBackups, verify support on all API replicas: older servers can ignore the parameter and the API level alone does not indicate support.",
+     "description": "Delete a resource by its row ID, not its provider ID. The row must belong to this project, except that an account caller may delete its own account SSH key. For a hosted Cloudflare zone, this disconnects the zone; it does not delete the zone from Cloudflare. Ordinary Proxmox server deletion removes backups. Before using ifNoBackups, verify support on all API replicas: older servers can ignore the parameter and the API level alone does not indicate support.",
     "operationId": "deleteProjectByIdCloudByResourceId",
     "parameters": [
      {
@@ -6467,15 +6567,14 @@
       "schema": {"type": "boolean", "default": false}
      }
     ],
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "202": {"description": "Deletion accepted."},
-     "400": {"$ref": "#/components/responses/Error"},
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
+     "responses": {
+      "202": {"description": "Deletion accepted. No response body. Some resource types continue cleanup asynchronously.", "headers":{"X-Proxcloud-Api-Level":{"$ref":"#/components/headers/ApiLevel"}}},
+      "400": {"$ref": "#/components/responses/Error"},
+      "401": {
+       "$ref": "#/components/responses/Unauthorized"
+      },
+      "403": {"$ref": "#/components/responses/Error"},
+      "404": {"$ref": "#/components/responses/Error"},
      "409": {"$ref": "#/components/responses/Error"},
      "503": {"$ref": "#/components/responses/Error"},
      "default": {
@@ -6508,16 +6607,30 @@
      }
     ],
     "responses": {
-     "200": {
-      "description": "Cloud resource, including the access lists for a managed database.",
-      "content": {"application/json": {"schema": {"allOf": [
-       {"$ref": "#/components/schemas/CustomHttpResponse"},
-       {"type": "object", "properties": {"data": {"type": "object", "properties": {"data": {"type": "object", "properties": {"database": {"$ref": "#/components/schemas/DatabaseAccess"}}}}}}}
-      ]}}}
+      "200": {
+       "description": "Cloud resource, including the access lists for a managed database.",
+       "headers": {"X-Proxcloud-Api-Level": {"$ref":"#/components/headers/ApiLevel"}},
+       "content": {"application/json": {"schema": {"allOf": [
+        {"$ref": "#/components/schemas/CloudResourceResponse"},
+        {"properties": {"data": {"properties": {"data": {"properties": {
+         "database": {"$ref": "#/components/schemas/DatabaseAccess"},
+         "server": {"type":"object", "properties":{
+          "networkIds":{"oneOf":[{"type":"object", "additionalProperties":{"type":"string"}}, {"const":"unavailable"}]},
+          "securityGroupIds":{"oneOf":[{"type":"array", "items":{"type":"string"}}, {"const":"unavailable"}]}
+         }},
+         "loadbalancer": {"type":"object", "properties":{"flavorId":{"type":"string"}}},
+         "objectLockEnabled": {"type":"boolean"},
+         "cluster": {"type":"object", "properties":{
+          "allowed_cidrs":{"type":"array", "items":{"type":"string"}}, "platform_access":{"$ref":"#/components/schemas/DatabasePlatformAccess"}
+         }}
+        }}}}}}
+       ]}}}
      },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
+      "401": {
+       "$ref": "#/components/responses/Unauthorized"
+      },
+      "403": {"$ref": "#/components/responses/Error"},
+      "404": {"$ref": "#/components/responses/Error"},
      "default": {
       "$ref": "#/components/responses/Error"
      }
@@ -6540,10 +6653,11 @@
        "type": "string"
       }
      },
-     {
-      "in": "path",
-      "name": "resourceId",
-      "required": true,
+      {
+       "in": "path",
+       "name": "resourceId",
+       "description": "Project-owned platform row ID, not the provider's external ID. This route requires cloud resource manage permission even for read actions.",
+       "required": true,
       "schema": {
        "type": "string"
       }
@@ -6597,7 +6711,9 @@
     },
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+       "description": "This action runs against the owned row's provider. Most handlers return data.result (including scalar, list, resource or action-specific results); load balancer UPDATE_CONFIG and REPLACE_APPLIANCES return the updated row directly in data. A successful action does not always mean its backend operation has finished.",
+       "headers": {"X-Proxcloud-Api-Level": {"$ref":"#/components/headers/ApiLevel"}},
+       "content": {"application/json":{"schema":{"$ref":"#/components/schemas/CloudResourceActionResponse"}}}
      },
      "400": {
       "$ref": "#/components/responses/Error"
@@ -6605,9 +6721,13 @@
      "401": {
       "$ref": "#/components/responses/Unauthorized"
      },
+      "403": {"$ref": "#/components/responses/Error"},
+      "404": {"$ref": "#/components/responses/Error"},
      "409": {
       "$ref": "#/components/responses/Error"
      },
+      "501": {"$ref": "#/components/responses/Error"},
+      "503": {"$ref": "#/components/responses/Error"},
      "default": {
       "$ref": "#/components/responses/Error"
      }
@@ -6617,9 +6737,10 @@
     ]
    }
   },
-  "/api/v1/project/{id}/cloud/{resourceId}/records": {
-   "get": {
-    "operationId": "getProjectByIdCloudByResourceIdRecords",
+   "/api/v1/project/{id}/cloud/{resourceId}/records": {
+    "get": {
+     "description": "List live record sets of a DNS zone whose row belongs to this project. Requires cloud resource read or manage permission. This GET puts the record-set array directly in data, unlike LIST_RECORDS via the resource action route, which puts it in data.result.",
+     "operationId": "getProjectByIdCloudByResourceIdRecords",
     "parameters": [
      {
       "in": "path",
@@ -6638,13 +6759,17 @@
       }
      }
     ],
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
+     "responses": {
+      "200": {
+       "description": "DNS record sets and any portal-managed values. An empty zone returns an empty array.",
+       "headers": {"X-Proxcloud-Api-Level": {"$ref":"#/components/headers/ApiLevel"}},
+       "content": {"application/json":{"schema":{"$ref":"#/components/schemas/CloudDNSRecordsResponse"}}}
+      },
+      "401": {
+       "$ref": "#/components/responses/Unauthorized"
+      },
+      "403": {"$ref": "#/components/responses/Error"},
+      "404": {"$ref": "#/components/responses/Error"},
      "default": {
       "$ref": "#/components/responses/Error"
      }
@@ -6654,10 +6779,14 @@
     ]
    }
   },
-  "/api/v1/project/{id}/cloud/{resourceId}/upload-bucket-file": {
-   "post": {
-    "operationId": "postProjectByIdCloudByResourceIdUploadBucketFile",
-    "parameters": [
+   "/api/v1/project/{id}/cloud/{resourceId}/upload-bucket-file": {
+    "post": {
+     "description": "Stream raw object bytes to the bucket row owned by the project, on the bucket's provider. Provide Content-Length, including zero for an empty object. Content-Type is stored on the object; when omitted it defaults to application/octet-stream.",
+     "operationId": "postProjectByIdCloudByResourceIdUploadBucketFile",
+     "requestBody": {"required":true, "content":{"*/*":{"schema":{"type":"string", "format":"binary"}}}},
+     "parameters": [
+      {"in":"query", "name":"objectName", "required":true, "schema":{"type":"string", "minLength":1}},
+      {"in":"header", "name":"Content-Length", "required":true, "schema":{"type":"integer", "format":"int64", "minimum":0}},
      {
       "in": "path",
       "name": "id",
@@ -6675,13 +6804,15 @@
       }
      }
     ],
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
+     "responses": {
+      "204": {"description":"Object uploaded. No response body.", "headers":{"X-Proxcloud-Api-Level":{"$ref":"#/components/headers/ApiLevel"}}},
+      "400": {"$ref": "#/components/responses/Error"},
+      "401": {
+       "$ref": "#/components/responses/Unauthorized"
+      },
+      "403": {"$ref": "#/components/responses/Error"},
+      "404": {"$ref": "#/components/responses/Error"},
+      "503": {"$ref": "#/components/responses/Error"},
      "default": {
       "$ref": "#/components/responses/Error"
      }
@@ -6691,9 +6822,9 @@
     ]
    }
   },
-  "/api/v1/project/{id}/cloud/{resourceId}/upload-server-disk/{slot}": {
-   "post": {
-    "description": "Stream one disk of a pending server in this project. Use the zero-based disk index and the declared uploadBytes as Content-Length. One hour and 200 GiB per file.",
+   "/api/v1/project/{id}/cloud/{resourceId}/upload-server-disk/{slot}": {
+    "post": {
+     "description": "Stream one disk of a pending server in this project. Use the zero-based disk index and the declared uploadBytes as Content-Length. One hour and 200 GiB per file. A repeat of a completed upload returns the same receipt without replacing its disk.",
     "operationId": "postProjectByIdCloudByResourceIdUploadServerDiskBySlot",
     "parameters": [
      {
@@ -6712,14 +6843,15 @@
        "type": "string"
       }
      },
-     {
-      "in": "path",
-      "name": "slot",
-      "required": true,
-      "schema": {
-       "type": "string"
-      }
-     }
+      {
+       "in": "path",
+       "name": "slot",
+       "required": true,
+       "schema": {
+        "type": "integer", "minimum": 0, "maximum": 15
+       }
+      },
+      {"in":"header", "name":"Content-Length", "required":true, "schema":{"type":"integer", "format":"int64", "minimum":1, "maximum":214748364800}}
     ],
     "requestBody": {
      "content": {
@@ -6732,13 +6864,19 @@
      },
      "required": true
     },
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "401": {
-      "$ref": "#/components/responses/Unauthorized"
-     },
+     "responses": {
+      "200": {
+       "description": "The file was accepted or an earlier upload already completed. This receipt does not mean the server is ready.",
+       "headers": {"X-Proxcloud-Api-Level": {"$ref":"#/components/headers/ApiLevel"}},
+       "content": {"application/json":{"schema":{"$ref":"#/components/schemas/CloudServerDiskUploadResponse"}}}
+      },
+      "400": {"$ref": "#/components/responses/Error"},
+      "401": {
+       "$ref": "#/components/responses/Unauthorized"
+      },
+      "403": {"$ref": "#/components/responses/Error"},
+      "404": {"$ref": "#/components/responses/Error"},
+      "409": {"description":"Import not accepting this upload. If errors.details.reason is upload_busy, wait and retry the same disk.", "content":{"application/json":{"schema":{"$ref":"#/components/schemas/ErrorEnvelope"}}}},
      "default": {
       "$ref": "#/components/responses/Error"
      }
