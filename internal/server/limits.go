@@ -6,6 +6,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"io"
 	"math"
 	"net/http"
@@ -243,14 +244,14 @@ func principalKey(r *http.Request) string {
 	return ""
 }
 
-// countedWrite reports whether r takes a token of its principal's bucket: a mutating request, except two that are
-// no write of their own. The MCP endpoint carries a tool call, which its handler sends through this router again
+// countedWrite reports whether r takes a token of its principal's bucket.
+// The MCP endpoint carries a tool call, which its handler sends through this router again
 // as the REST request it is: that request is counted, so a tool that reads takes nothing and a tool that writes
 // takes one token, not two. The resource list is a POST because its filters are a body. It changes nothing of the
 // caller's, but it is not free: for the types KUBERNETES_CLUSTER, DATABASE_CLUSTER and SANDBOX every call reads the
 // cluster and brings the project's cached rows up to date before it answers, and since the list left this limit
-// nothing bounds that refresh. A cloud action whose action name is a read (GET_, LIST_, SHOW_, IS_, DOWNLOAD,
-// PUBLIC_IMAGES) takes nothing either, and neither does an operator's read-only connection test. Every other POST
+// nothing bounds that refresh. An explicitly listed read action takes nothing either,
+// and neither does an operator's read-only connection test. Every other POST
 // takes a token. The path is the one the router matches on, the escaped one when the URL has it, so no request is
 // one route here and another one there.
 func countedWrite(r *http.Request) bool {
@@ -284,17 +285,12 @@ func readOnlyAdminPost(path string) bool {
 	return false
 }
 
-// readOnlyCloudAction reports whether a cloud action only reads. The classification follows the project's own
-// read actions (allowedWhileDisabled and isRebuildRead): every action that reads is named GET_, LIST_, SHOW_ or
-// IS_, plus DOWNLOAD and the public image catalog.
+// Only reviewed read actions are exempt. A new action does not acquire an
+// exemption from its name; the MCP tool inventory test checks both directions.
 func readOnlyCloudAction(action string) bool {
-	for _, prefix := range []string{"GET_", "LIST_", "SHOW_", "IS_"} {
-		if strings.HasPrefix(action, prefix) {
-			return true
-		}
-	}
 	switch action {
-	case "DOWNLOAD", "PUBLIC_IMAGES", "PUBLIC_IMAGES_AS_CLOUD_RESOURCE":
+	case "GET_KUBECONFIG", "GET_CONNECTION_INFO", "GET_ACCESS", "GET_LOGS", "GET_PROTECTION",
+		"LIST_BACKUPS", "LIST_SNAPSHOTS", "LIST_FLAVORS", "PUBLIC_IMAGES", "PUBLIC_IMAGES_AS_CLOUD_RESOURCE":
 		return true
 	}
 	return false
@@ -315,7 +311,7 @@ func readOnlyAction(r *http.Request) bool {
 		return false
 	}
 	original := r.Body
-	data, err := io.ReadAll(original)
+	data, err := io.ReadAll(io.LimitReader(original, maxActionReadBytes+1))
 	if err != nil {
 		r.Body = struct {
 			io.Reader
@@ -326,14 +322,23 @@ func readOnlyAction(r *http.Request) bool {
 	r.Body = struct {
 		io.Reader
 		io.Closer
-	}{bytes.NewReader(data), original}
-	var req struct {
-		Action string `json:"action"`
-	}
-	if json.Unmarshal(data, &req) != nil {
+	}{io.MultiReader(bytes.NewReader(data), original), original}
+	if int64(len(data)) != r.ContentLength || len(data) > maxActionReadBytes {
 		return false
 	}
-	return readOnlyCloudAction(req.Action)
+	// Reject duplicate keys and case aliases: the limiter must not classify
+	// a different action than a handler using a case-insensitive decoder.
+	var fields map[string]json.RawMessage
+	if jsonv2.Unmarshal(data, &fields) != nil {
+		return false
+	}
+	for name := range fields {
+		if name != "action" && strings.EqualFold(name, "action") {
+			return false
+		}
+	}
+	var action string
+	return json.Unmarshal(fields["action"], &action) == nil && readOnlyCloudAction(action)
 }
 
 // writeRateLimit answers 429 with Retry-After to a principal that sends mutating requests faster than its bucket

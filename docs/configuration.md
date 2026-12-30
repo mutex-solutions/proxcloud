@@ -60,10 +60,10 @@ The write rate is per principal (the authenticated user, personal access token o
 and in memory: with N pods a principal gets up to N times the rate. Requests the gate identifies nobody on (a
 payment callback, an invite link) are not limited here, and neither is the sandbox API (`/e2b`), which has its
 own quotas. These POSTs take nothing: a call of the MCP endpoint (`/mcp`), the resource list
-(`POST /api/v1/project/{id}/resource`), a cloud action whose JSON `action` is a read (`GET_`, `LIST_`, `SHOW_` or
-`IS_` prefix, `DOWNLOAD`, `PUBLIC_IMAGES` or `PUBLIC_IMAGES_AS_CLOUD_RESOURCE`) and an operator's read-only
-connection check (`metrics-test`, `object-store/test`, `service/proxmox/auth`, `sandbox/release-check`) also take
-nothing; the action name is read from the request body, which is restored unchanged for the handler. The tool call
+(`POST /api/v1/project/{id}/resource`), the listed read actions below (including the alternative
+`PUBLIC_IMAGES_AS_CLOUD_RESOURCE` form), and the operator's read-only connection checks
+(`metrics-test`, `object-store/test`, `service/proxmox/auth`, `sandbox/release-check`). The limiter inspects
+only unambiguous JSON with a known length up to 1 MiB and restores the body unchanged for the handler. The tool call
 inside an MCP call is counted as the API request it runs: a tool that reads takes nothing, a tool that writes takes
 one request of the bucket.
 

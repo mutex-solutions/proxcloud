@@ -264,6 +264,9 @@ func TestReadOnlyActionsAreNotCountedAsWrites(t *testing.T) {
 		{"create backup", "/api/v1/project/p1/cloud/r1/action", `{"action":"CREATE_BACKUP"}`},
 		{"invoke wrapper is not classified", "/api/v1/project/p1/cloud/r1/action", `{"action":"INVOKEACTION","data":{"action":"LIST_FLAVORS"}}`},
 		{"missing action", "/api/v1/project/p1/cloud/r1/action", `{}`},
+		{"unknown action with read prefix", "/api/v1/project/p1/cloud/r1/action", `{"action":"GET_FUTURE_ACTION"}`},
+		{"duplicate action", "/api/v1/project/p1/cloud/r1/action", `{"action":"LIST_BACKUPS","action":"LIST_BACKUPS"}`},
+		{"case alias", "/api/v1/project/p1/cloud/r1/action", `{"action":"GET_ACCESS","Action":"GET_ACCESS"}`},
 		{"unreadable body", "/api/v1/project/p1/cloud/r1/action", `{`},
 		{"escaped action path", "/api/v1/project/p1/cloud/r1/%61ction", `{"action":"LIST_BACKUPS"}`},
 		{"write admin route", "/api/v1/admin/service/sb1", `{}`},
@@ -277,6 +280,20 @@ func TestReadOnlyActionsAreNotCountedAsWrites(t *testing.T) {
 				t.Fatalf("second call: status %d body %q %s, want 429", w.Code, got, w.Body)
 			}
 		})
+	}
+}
+
+func TestReadActionInspectionIsBoundedAndRestoresBody(t *testing.T) {
+	for _, n := range []int64{-1, 0, 12, maxActionReadBytes + 1} {
+		body := `{"action":"LIST_BACKUPS"}` + strings.Repeat(" ", maxActionReadBytes)
+		r := httptest.NewRequest("POST", "/api/v1/project/p/cloud/r/action", strings.NewReader(body))
+		r.ContentLength = n
+		if !countedWrite(r) {
+			t.Fatalf("length %d: uncertain body was exempt", n)
+		}
+		if got, err := io.ReadAll(r.Body); err != nil || string(got) != body {
+			t.Fatalf("length %d: downstream body changed: %v", n, err)
+		}
 	}
 }
 
