@@ -98,7 +98,8 @@ func (s *Service) holderKeepMove(ctx context.Context, project string, vm, target
 	}
 	p.Slot, p.TargetSlot, p.Disk = slot, free, observed.VolID
 	p.Target = &t.Source
-	if guarded {
+	moves, _ := ctx.Value(volumeMovesKey{}).(VolumeMoves)
+	if guarded || moves[p.Disk] != nil && moves[p.Disk].UID != "" {
 		p.observed = observed
 	}
 	return s.holderTask(ctx, p, s.HolderBudgets.defaults().Config, func(q context.Context) (UPID, error) {

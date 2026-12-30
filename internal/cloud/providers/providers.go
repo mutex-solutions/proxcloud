@@ -379,7 +379,7 @@ func reconcileListed(ctx context.Context, p Provider, repo *cloud.Repo, serviceI
 		// isNeededToUpdate: skip the write when the cloud object is unchanged (unless healing Info). A
 		// KeyedComparer provider uses the per-key compareMaps (number-width + list-order tolerant);
 		// others fall back to the whole-data JSON compare.
-		if !infoHeal && !healBucket {
+		if !infoHeal && !healBucket && !(r.VerifiedVolume && cached.UID == "" && cached.PendingMigration == "") {
 			if kc, ok := p.(KeyedComparer); ok {
 				if dataEqualKeyed(cached.Data, r.Data, kc.CompareKeys()) {
 					continue

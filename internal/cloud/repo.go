@@ -135,6 +135,9 @@ func (r *Repo) upsert(ctx context.Context, res *CloudResource, merge func(cached
 	}
 	var out CloudResource
 	err := r.db.WithTx(ctx, func(tc context.Context) error {
+		if err := r.lockVolumeInventory(tc, res); err != nil {
+			return err
+		}
 		if err := r.db.LockXact(tc, externalIDLock(res.ServiceID, res.ExternalID)); err != nil {
 			return err
 		}
@@ -210,6 +213,9 @@ func (r *Repo) upsert(ctx context.Context, res *CloudResource, merge func(cached
 				return err
 			}
 		} else {
+			if err := r.checkVolumeInsert(tc, res); err != nil {
+				return err
+			}
 			if retired, err := r.retiredDatabase(tc, res); err != nil {
 				return err
 			} else if retired {
@@ -362,6 +368,19 @@ func (r *Repo) ChangeExternalID(ctx context.Context, res *CloudResource, externa
 
 // MarkMoving sets (t) or clears (nil) CloudResource.MovingSince.
 func (r *Repo) MarkMoving(ctx context.Context, res *CloudResource, t *time.Time) error {
+	if res.Type == TypeVolume {
+		if res.UID != "" {
+			return ErrVolumeIdentity
+		}
+		ok, err := r.MarkMovingIfUnchanged(ctx, res, t)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return ErrVolumeIdentity
+		}
+		return nil
+	}
 	var err error
 	if t == nil {
 		_, err = r.resources.SetByID(ctx, res.ID, nil, []string{"movingSince"})
@@ -378,6 +397,12 @@ func (r *Repo) MarkMoving(ctx context.Context, res *CloudResource, t *time.Time)
 // statement, which reports whether it wrote. An error leaves open whether it did.
 func (r *Repo) MarkMovingIfUnchanged(ctx context.Context, res *CloudResource, t *time.Time) (bool, error) {
 	filter := pgdoc.M{"_id": res.ID, "movingSince": nil}
+	if res.Type == TypeVolume {
+		if res.UID != "" {
+			return false, ErrVolumeIdentity
+		}
+		filter["uid"], filter["externalId"], filter["serviceId"], filter["projectId"] = nil, res.ExternalID, res.ServiceID, res.ProjectID
+	}
 	if res.MovingSince != nil {
 		// The stored text, not the instant: a timestamptz would round the nanoseconds a mark is written with.
 		filter["movingSince"] = res.MovingSince.Format(time.RFC3339Nano)
@@ -395,8 +420,12 @@ func (r *Repo) MarkMovingIfUnchanged(ctx context.Context, res *CloudResource, t 
 
 func guardedVolumeFilter(res *CloudResource) pgdoc.M {
 	v, _ := res.Data["volume"].(map[string]any)
+	var uid any
+	if res.UID != "" {
+		uid = res.UID
+	}
 	return pgdoc.M{"_id": res.ID, "type": TypeVolume, "serviceId": res.ServiceID, "projectId": res.ProjectID,
-		"externalId": res.ExternalID, "data.volume.vmid": v["vmid"], "data.volume.pveUUID": v["pveUUID"], "movingSince": nil}
+		"externalId": res.ExternalID, "data.volume.vmid": v["vmid"], "data.volume.pveUUID": v["pveUUID"], "movingSince": nil, "uid": uid}
 }
 
 // MarkGuardedVolume only acquires an unmarked row or releases this exact
@@ -423,7 +452,7 @@ func (r *Repo) MarkGuardedVolume(ctx context.Context, res *CloudResource, stamp 
 // replace a destination row, and publish the carrier data and new external
 // ID in the same conditional update that drops this acquisition's mark.
 func (r *Repo) FollowGuardedVolume(ctx context.Context, old, fresh *CloudResource, merge func(map[string]any, map[string]any)) error {
-	if old.MovingSince == nil || fresh.ExternalID == "" || old.ProjectID != fresh.ProjectID || old.Type != TypeVolume || fresh.Type != TypeVolume {
+	if old.UID != "" || old.MovingSince == nil || fresh.ExternalID == "" || old.ProjectID != fresh.ProjectID || old.Type != TypeVolume || fresh.Type != TypeVolume {
 		return ErrRowGone
 	}
 	return r.db.WithTx(ctx, func(tc context.Context) error {

@@ -493,6 +493,8 @@ func run() error {
 			return err == nil && store == s.MediaStore
 		}
 		s.HolderOperations = holderOps
+		s.VolumeIdentity, _ = es.Config["volumeIdentity"].(bool)
+		s.VolumeProfile = es.PVEVolumeProfileFunc()
 		s.SeedArtifacts = pve.NewSeedArtifactRepo(pg)
 		// Security group writes: one writer per provider, and the addresses a group's members are known by.
 		s.FirewallLock = lock.New(pg).Hold

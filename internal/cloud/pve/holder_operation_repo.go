@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 )
@@ -16,14 +17,15 @@ import (
 // HolderOperation is evidence, never a replayable command. Pending rows have NO
 // expiry. Losing an HTTP answer, DB connection or worker must not admit a writer.
 type HolderOperation struct {
-	ID        string      `json:"id"`
-	Scope     string      `json:"scope"`
-	Owner     string      `json:"owner"`
-	Epoch     int64       `json:"epoch"`
-	State     string      `json:"state"`
-	UPID      UPID        `json:"upid,omitempty"`
-	Proof     holderProof `json:"proof"`
-	CreatedAt time.Time   `json:"createdAt"`
+	ID           string               `json:"id"`
+	Scope        string               `json:"scope"`
+	Owner        string               `json:"owner"`
+	Epoch        int64                `json:"epoch"`
+	State        string               `json:"state"`
+	UPID         UPID                 `json:"upid,omitempty"`
+	Proof        holderProof          `json:"proof"`
+	CreatedAt    time.Time            `json:"createdAt"`
+	volumeResult *cloud.CloudResource // re-observed on every recovery; never a command
 }
 
 type HolderOperationStore interface {
@@ -137,12 +139,12 @@ func (r *HolderOperationRepo) Check(ctx context.Context, x lock.Lease) error {
 // Begin closes check/POST admission races: commit DISPATCHING before any I/O.
 // A successor may acquire the expired lease, but cannot get past this row.
 func (r *HolderOperationRepo) Begin(ctx context.Context, x lock.Lease, p holderProof) (op *HolderOperation, err error) {
-	body, err := json.Marshal(p)
-	if err != nil {
-		return nil, err
-	}
 	op = &HolderOperation{ID: uuid.NewString(), Scope: x.Name, Owner: x.Owner, Epoch: x.Epoch, State: "DISPATCHING", Proof: p}
-	err = pgx.BeginFunc(ctx, r.db.Pool, func(tx pgx.Tx) error {
+	err = r.db.WithTx(ctx, func(ctx context.Context) error {
+		tx, err := r.db.Tx(ctx)
+		if err != nil {
+			return err
+		}
 		if err := r.leases.CheckTx(ctx, tx, x); err != nil {
 			return err
 		}
@@ -153,7 +155,16 @@ func (r *HolderOperationRepo) Begin(ctx context.Context, x lock.Lease, p holderP
 		if pending != nil {
 			return holderPending(pending)
 		}
-		err := tx.QueryRow(ctx, `INSERT INTO "pveHolderOperation" (id,scope,owner,epoch,state,proof)
+		if p.Volume != nil {
+			if err := cloud.NewRepo(r.db).BeginVolumeMove(ctx, p.Volume); err != nil {
+				return err
+			}
+		}
+		body, err := json.Marshal(p)
+		if err != nil {
+			return err
+		}
+		err = tx.QueryRow(ctx, `INSERT INTO "pveHolderOperation" (id,scope,owner,epoch,state,proof)
 			SELECT $1,$2,$3,$4,'DISPATCHING',$5 FROM "operationLease"
 			WHERE name=$2 AND owner=$3 AND epoch=$4 AND until_at>clock_timestamp() RETURNING created_at`, op.ID, op.Scope, op.Owner, op.Epoch, body).Scan(&op.CreatedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -184,9 +195,21 @@ func (r *HolderOperationRepo) Settle(ctx context.Context, x lock.Lease, op *Hold
 	if state != "SUCCEEDED" && state != "FAILED" && state != "REFUSED" {
 		return fmt.Errorf("invalid holder settlement %q", state)
 	}
-	return pgx.BeginFunc(ctx, r.db.Pool, func(tx pgx.Tx) error {
+	return r.db.WithTx(ctx, func(ctx context.Context) error {
+		tx, err := r.db.Tx(ctx)
+		if err != nil {
+			return err
+		}
 		if err := r.leases.CheckTx(ctx, tx, x); err != nil {
 			return err
+		}
+		if m := op.Proof.Volume; m != nil {
+			if (state == "SUCCEEDED") != (op.volumeResult != nil) {
+				return cloud.ErrVolumeIdentity
+			}
+			if err := cloud.NewRepo(r.db).FinishVolumeMove(ctx, m, op.volumeResult, x.Epoch != op.Epoch || x.Owner != op.Owner, CarryVolumeLabel); err != nil {
+				return err
+			}
 		}
 		tag, err := tx.Exec(ctx, `UPDATE "pveHolderOperation" SET state=$4,settled_at=clock_timestamp()
 			WHERE id=$1 AND scope=$2 AND upid=$3 AND settled_at IS NULL

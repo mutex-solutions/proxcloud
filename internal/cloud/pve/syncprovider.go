@@ -445,6 +445,7 @@ func (p *VolumeSyncProvider) ListReadable(ctx context.Context) ([]cloud.CloudRes
 }
 
 func (p *VolumeSyncProvider) list(ctx context.Context, skip func(ClusterResource, error) bool) ([]cloud.CloudResource, error) {
+	started := nowUTC() // a delayed inline list must not resurrect a moved source
 	var err error
 	p.inventory, err = p.svc.readVMInventory(ctx, p.projectID, p.Type(), nil, false)
 	if err != nil {
@@ -462,7 +463,6 @@ func (p *VolumeSyncProvider) list(ctx context.Context, skip func(ClusterResource
 	if err != nil {
 		return nil, err
 	}
-	now := nowUTC()
 	var out []cloud.CloudResource
 	for _, r := range vms {
 		cfg := p.inventory.configs[r.VMID]
@@ -475,7 +475,7 @@ func (p *VolumeSyncProvider) list(ctx context.Context, skip func(ClusterResource
 		if err != nil {
 			return nil, vmInventoryError(p.Type(), itoa0(r.VMID), "disk inventory incomplete", err)
 		}
-		out = append(out, p.volumeRows(r, cfg, disks, now)...)
+		out = append(out, p.volumeRows(r, cfg, disks, started)...)
 	}
 	return out, nil
 }

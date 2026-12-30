@@ -1145,11 +1145,30 @@ func (h *Handler) pveDeleteServerResource(ctx context.Context, es *externalservi
 		}
 		began = time.Now().UTC()
 		var err error
+		moves := pve.VolumeMoves{}
 		if guard {
+			ctx = pve.WithGuardedVolumeMoves(ctx, moves)
 			prepare := func(ctx context.Context, disks []pve.VMDisk) error {
-				return ps.GuardedVolumeWrite(ctx, proj.ID, func(tc context.Context) error {
+				err := ps.GuardedVolumeWrite(ctx, proj.ID, func(tc context.Context) error {
 					return h.pveGuardVolumeRows(tc, proj, cr, disks, deleteVolumes, marked)
 				})
+				if err != nil {
+					return err
+				}
+				for id, m := range marked {
+					if m.row.UID != "" {
+						if ps.HolderOperations == nil {
+							return volumeIdentityHold()
+						}
+						moves[id] = m.row
+					}
+				}
+				if len(moves) != 0 {
+					for id, m := range marked {
+						moves[id] = m.row
+					}
+				}
+				return nil
 			}
 			finish := func(ctx context.Context, moved []pve.KeptVolume, remaining []pve.VMDisk) error {
 				for _, k := range moved {
@@ -1175,6 +1194,21 @@ func (h *Handler) pveDeleteServerResource(ctx context.Context, es *externalservi
 			err = ps.RetireServerWithoutBackupPurge(ctx, proj.ID, cr.ExternalID, !deleteVolumes, prepare, finish)
 		} else {
 			if !deleteVolumes {
+				rows, e := h.cloud.FindByServiceProjectAndType(ctx, es.ID, proj.ID, cloud.TypeVolume)
+				if e != nil {
+					return e
+				}
+				for i := range rows {
+					v, _ := rows[i].Data["volume"].(map[string]any)
+					if strconv.Itoa(intAny(v["vmid"])) != cr.ExternalID {
+						continue
+					}
+					if rows[i].UID != "" && (rows[i].MovingSince != nil || ps.HolderOperations == nil) {
+						return volumeIdentityHold()
+					}
+					moves[rows[i].ExternalID] = &rows[i]
+				}
+				ctx = pve.WithVolumeMoves(ctx, moves)
 				h.pveMarkKept(ctx, ps, es, proj, cr.ExternalID, marked)
 			}
 			if store != "" {
@@ -1316,10 +1350,16 @@ func (h *Handler) pveDeleteResource(ctx context.Context, es *externalservice.Ext
 		if herr := csiVolumeGuard(cr); herr != nil {
 			return herr
 		}
+		if cr.UID != "" && cr.MovingSince != nil {
+			return volumeIdentityHold()
+		}
 		// Only a detached disk (unusedN) is deleted on its own; an attached one is 409.
 		ps, err := h.pveFor(es)
 		if err != nil {
 			return err
+		}
+		if (ps.VolumeIdentity || cr.UID != "") && h.verifyVolumeUID(ctx, ps, es, proj, cr) != nil {
+			return volumeIdentityHold()
 		}
 		vol, _ := cr.Data["volume"].(map[string]any)
 		if err := ps.DeleteVolume(ctx, proj.ID, intAny(vol["vmid"]), cr.ExternalID); err != nil {
@@ -1497,7 +1537,7 @@ func (h *Handler) pveMarkKept(ctx context.Context, ps *pve.Service, es *external
 	now := time.Now().UTC()
 	for i := range rows {
 		vol, _ := rows[i].Data["volume"].(map[string]any)
-		if strconv.Itoa(intAny(vol["vmid"])) != serverExtID || rows[i].ExternalID == boot || rows[i].Moving(now) {
+		if rows[i].UID != "" || strconv.Itoa(intAny(vol["vmid"])) != serverExtID || rows[i].ExternalID == boot || rows[i].Moving(now) {
 			continue
 		}
 		ok, err := h.cloud.MarkMovingIfUnchanged(ctx, &rows[i], &now)
@@ -1540,6 +1580,20 @@ func (h *Handler) pveFollowKept(ctx context.Context, ps *pve.Service, es *extern
 	}
 	var follow []pve.KeptVolume
 	for _, k := range kept {
+		if !guard && marked[k.VolID] == nil {
+			if row, err := h.cloud.FindByServiceIDAndExternalID(ctx, es.ID, k.TargetVolID); err == nil && row != nil && row.UID != "" && row.ProjectID == proj.ID {
+				continue
+			}
+		}
+		if m := marked[k.VolID]; m != nil && m.row.UID != "" {
+			// Settlement already published the exact disk under the lease. Never
+			// run the legacy follow against a later occupant of that slot.
+			if cur, err := h.cloud.FindByID(ctx, m.row.ID); err == nil && cur != nil && cur.UID == m.row.UID &&
+				cur.MovingSince == nil && cur.ExternalID == k.TargetVolID && k.TargetUUID != "" {
+				delete(marked, k.VolID)
+			}
+			continue
+		}
 		if m := marked[k.VolID]; m == nil || !m.set {
 			skip(k, "this delete has no mark on its row: it has none, another move's mark is on it, or the mark could not be written", nil)
 			continue
@@ -2295,6 +2349,9 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 		}
 		h.pveSyncVolumes(ctx, es, proj)
 		created := h.pveCreatedVolume(ctx, es, proj, name, func(cr *cloud.CloudResource, _ map[string]any) bool { return volID != "" && cr.ExternalID == volID })
+		if created != nil && (ps.VolumeIdentity || created.UID != "") && h.verifyVolumeUID(ctx, ps, es, proj, created) != nil {
+			omitVolumeUID(created)
+		}
 		if created == nil {
 			created = h.pveVolumeFallback(es, proj, volID, map[string]any{
 				"name": firstNonEmpty(name, detachedVolumeName(volID)), "size": sizeGiB, "status": "available",
@@ -2330,6 +2387,9 @@ func (h *Handler) pveCreateVolume(w http.ResponseWriter, r *http.Request, u *use
 	created := h.pveCreatedVolume(ctx, es, proj, name, func(_ *cloud.CloudResource, vol map[string]any) bool {
 		return intAny(vol["vmid"]) == vm.VMID && strAny(vol["slot"]) == slot
 	})
+	if created != nil && (ps.VolumeIdentity || created.UID != "") && h.verifyVolumeUID(ctx, ps, es, proj, created) != nil {
+		omitVolumeUID(created)
+	}
 	if created == nil {
 		created = h.pveVolumeFallback(es, proj, "", map[string]any{
 			"name": firstNonEmpty(name, vm.Name+"-"+slot), "size": sizeGiB, "status": "in-use",
@@ -2603,6 +2663,14 @@ func (h *Handler) ReconcileVolumeRows(ctx context.Context, ps *pve.Service, es *
 // nodes can leave the disk on a carrier under a new name: the row does not follow there, the caller's reconcile
 // replaces it.
 func (h *Handler) AttachVolumeRow(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, vmid int, target string) error {
+	if cr.UID != "" {
+		if ps.HolderOperations == nil || cr.MovingSince != nil {
+			return volumeIdentityHold()
+		}
+		ctx = pve.WithVolumeMoves(ctx, pve.VolumeMoves{cr.ExternalID: cr})
+		_, err := ps.AttachVolume(ctx, proj.ID, vmid, cr.ExternalID, target)
+		return err
+	}
 	if target == "" || target == strconv.Itoa(vmid) {
 		_, err := ps.AttachVolume(ctx, proj.ID, vmid, cr.ExternalID, target) // the volid stays
 		return err
@@ -2638,6 +2706,14 @@ func (h *Handler) AttachVolumeRow(ctx context.Context, ps *pve.Service, es *exte
 func (h *Handler) RetypeVolumeRow(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, cr *cloud.CloudResource, vmid int, slot, storage string) error {
 	ctx = context.WithoutCancel(ctx)
 	wctx, cancel := context.WithTimeout(ctx, cloud.MoveKeepFor) // past it the mark keeps nothing anyway
+	if cr.UID != "" {
+		defer cancel()
+		if ps.HolderOperations == nil || cr.MovingSince != nil {
+			return volumeIdentityHold()
+		}
+		wctx = pve.WithVolumeMoves(wctx, pve.VolumeMoves{cr.ExternalID: cr})
+		return ps.RetypeVolume(wctx, proj.ID, vmid, cr.ExternalID, storage, es.PVEStorageHeadroomPct())
+	}
 	err := ps.RetypeVolume(wctx, proj.ID, vmid, cr.ExternalID, storage, es.PVEStorageHeadroomPct())
 	cancel()
 	if h.pveFollowVolume(ctx, ps, es, proj, cr, vmid, slot, storage) && err != nil {
@@ -2834,6 +2910,10 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 		return true
 	}
 	var aerr error
+	if action != "LIST_ATTACH_TARGETS" && (ps.VolumeIdentity || cr.UID != "") && h.verifyVolumeUID(ctx, ps, es, proj, cr) != nil {
+		h.fail(w, volumeIdentityHold())
+		return true
+	}
 	renamed := false
 	switch action {
 	case "EXTEND":
@@ -2944,9 +3024,11 @@ func (h *Handler) pveVolumeAction(w http.ResponseWriter, r *http.Request, u *use
 		// failed: what the slot holds says whether the disk moved. From here on the request may be cut, the move not.
 		ctx = context.WithoutCancel(ctx)
 		now := time.Now().UTC()
-		if err := h.cloud.MarkMoving(ctx, cr, &now); err != nil {
-			h.fail(w, err)
-			return true
+		if cr.UID == "" {
+			if err := h.cloud.MarkMoving(ctx, cr, &now); err != nil {
+				h.fail(w, err)
+				return true
+			}
 		}
 		aerr = h.RetypeVolumeRow(ctx, ps, es, proj, cr, vmid, strAny(vol["slot"]), storage)
 		// A retype renames the disk too. A row that could not follow (its new id is held by a row of another project)

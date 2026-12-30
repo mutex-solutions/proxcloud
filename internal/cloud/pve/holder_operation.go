@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 )
 
@@ -51,6 +52,7 @@ type holderProof struct {
 	Slot       string            `json:"slot,omitempty"`
 	TargetSlot string            `json:"targetSlot,omitempty"`
 	Disk       string            `json:"disk,omitempty"`
+	Volume     *cloud.VolumeMove `json:"volume,omitempty"`
 	observed   *KeptVolume       // request-local output only; never part of durable evidence
 }
 
@@ -323,6 +325,9 @@ func (s *Service) holderProofForChecked(ctx context.Context, project, kind strin
 			return p, errors.Join(errGuardedRolesChanged, err)
 		}
 	}
+	if moves, _ := ctx.Value(volumeMovesKey{}).(VolumeMoves); err == nil && len(moves) > 0 && (kind == "move" || kind == "retype") && !maps.Equal(p.Source.Disks, diskIdentity(current)) {
+		return p, cloud.ErrVolumeIdentity
+	}
 	if err == nil && check != nil {
 		// Journal the final observation only after comparing both guarded maps.
 		p.Source.Disks = diskIdentity(current)
@@ -347,6 +352,10 @@ func (s *Service) holderTask(ctx context.Context, p holderProof, budget time.Dur
 	}
 	// A cleanup caller may have stripped cancellation. Never strip the lease
 	// owner's cancellation/deadline when dispatching or observing a mutation.
+	if err := bindVolumeMove(ctx, &p); err != nil {
+		return err
+	}
+	moves, _ := ctx.Value(volumeMovesKey{}).(VolumeMoves)
 	ctx = h.work
 	if err := s.holderCheck(ctx); err != nil {
 		return err
@@ -390,7 +399,15 @@ func (s *Service) holderTask(ctx context.Context, p holderProof, budget time.Dur
 	if err != nil {
 		return fmt.Errorf("%w: task reply could not be saved", holderPending(op))
 	}
-	return s.observeHolder(ctx, op, false)
+	if err := s.observeHolder(ctx, op, false); err != nil {
+		return err
+	}
+	if op.volumeResult != nil {
+		// The next cross-node hop must start at this exact carrier.
+		delete(moves, p.Disk)
+		moves[op.volumeResult.ExternalID] = op.volumeResult
+	}
+	return nil
 }
 func (s *Service) observeHolder(ctx context.Context, op *HolderOperation, recovery bool) error {
 	h := holderFrom(ctx)
@@ -434,7 +451,9 @@ func (s *Service) observeHolder(ctx context.Context, op *HolderOperation, recove
 		// A create rejected before writing the destination cannot have an effect to read back.
 		ok := op.Proof.Kind == "create" && vmidTaken(r.Err, op.Proof.Source.VMID)
 		var err error
-		if !ok {
+		if op.Proof.Volume != nil {
+			op.volumeResult, ok, err = s.observeVolumeMove(settle, op.Proof, r.Outcome == TaskFailed)
+		} else if !ok {
 			ok, err = s.holderEffect(settle, op.Proof, r.Outcome == TaskFailed)
 		}
 		if !ok && r.Outcome == TaskSucceeded && op.Proof.Kind == "delete" {

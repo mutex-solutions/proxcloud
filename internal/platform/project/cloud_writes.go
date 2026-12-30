@@ -182,7 +182,16 @@ func (h *Handler) cloudResourceList(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	typ := r.URL.Query().Get("type")
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		h.fail(w, httpx.BadRequest("Invalid resource query"))
+		return
+	}
+	if query.Has("uid") {
+		h.listVolumeUID(w, r, proj)
+		return
+	}
+	typ := query.Get("type")
 	// Types that need a read-through refresh or a non-project scope before the cache answers.
 	switch typ {
 	case cloud.TypeKubernetesCluster:
@@ -252,6 +261,11 @@ func (h *Handler) cloudResourceList(w http.ResponseWriter, r *http.Request) {
 	h.stampServerEgress(r.Context(), proj.ID, stampRows(out))
 	h.stampServerRebuilds(r.Context(), proj.ID, stampRows(out))
 	showDatabaseDisks(out)
+	for i := range out {
+		if out[i].Type == cloud.TypeVolume && out[i].MovingSince != nil {
+			omitVolumeUID(&out[i])
+		}
+	}
 	if pg.Active {
 		httpx.CursorList(w, out, pg.Limit, next, prev)
 		return
@@ -336,9 +350,14 @@ func (h *Handler) cloudGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var networkIDs, securityGroupIDs any = "unavailable", "unavailable"
+	volumeVerified := false
 	// Best-effort live refresh — never fail the read if the cloud is unreachable.
 	if es, eerr := h.esSvc.Get(r.Context(), cr.ServiceID); eerr == nil && es != nil {
 		switch {
+		case es.IsProxmox() && cr.Type == cloud.TypeVolume && (cr.UID != "" || es.Config["volumeIdentity"] == true):
+			if ps, err := h.pveFor(es); err == nil {
+				volumeVerified = h.verifyVolumeUID(r.Context(), ps, es, proj, cr) == nil
+			}
 		case es.IsProxmox() && cr.Type == cloud.TypeServer:
 			if ps, perr := h.pveFor(es); perr == nil {
 				vm := h.pveRefreshServerRow(r.Context(), ps, proj, cr)
@@ -358,6 +377,9 @@ func (h *Handler) cloudGet(w http.ResponseWriter, r *http.Request) {
 	}
 	// Attach the monthly price (the FE server-detail Pricing tab reads model.vps.pricePlan). Set
 	// AFTER the refresh/persist so the computed preview isn't written to the cache.
+	if cr.Type == cloud.TypeVolume && !volumeVerified {
+		omitVolumeUID(cr)
+	}
 	h.attachPricePlan(r.Context(), proj, cr)
 	h.stampServerEgress(r.Context(), proj.ID, []*cloud.CloudResource{cr})
 	h.stampServerRebuilds(r.Context(), proj.ID, []*cloud.CloudResource{cr})

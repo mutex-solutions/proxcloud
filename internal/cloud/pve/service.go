@@ -39,6 +39,10 @@ type Service struct {
 	// HolderOperations is mandatory in cmd/api; nil retains standalone tool compatibility.
 	HolderOperations HolderOperationStore
 	HolderBudgets    HolderBudgets
+	// VolumeIdentity enables new bindings only. Existing UIDs always follow
+	// their journal, including during recovery with issuance turned off.
+	VolumeIdentity bool
+	VolumeProfile  VolumeProfileFunc
 	// SeedArtifacts authorizes exact files created by this installation. SeedReader
 	// is a separately provisioned, globally readable credential (never auto-granted).
 	SeedArtifacts *SeedArtifactRepo

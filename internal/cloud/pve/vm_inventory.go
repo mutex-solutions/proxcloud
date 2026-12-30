@@ -674,7 +674,15 @@ func (p *ServerSyncProvider) VerifyInventory(ctx context.Context, cached, listed
 	return p.inventory.verify(ctx, cloud.TypeServer, cached, listed)
 }
 func (p *VolumeSyncProvider) VerifyInventory(ctx context.Context, cached, listed []cloud.CloudResource) error {
-	return p.inventory.verify(ctx, cloud.TypeVolume, cached, listed)
+	if err := p.inventory.verify(ctx, cloud.TypeVolume, cached, listed); err != nil {
+		return err
+	}
+	if p.svc.VolumeIdentity && p.svc.HolderOperations != nil {
+		for i := range listed {
+			listed[i].VerifiedVolume = true
+		}
+	}
+	return nil
 }
 func (p *ImageSyncProvider) VerifyInventory(ctx context.Context, cached, listed []cloud.CloudResource) error {
 	return p.inventory.verify(ctx, cloud.TypeImage, cached, listed)

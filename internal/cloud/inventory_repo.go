@@ -98,12 +98,18 @@ func (r *Repo) InsertIfAbsent(ctx context.Context, res *CloudResource) (bool, er
 	}
 	inserted := false
 	err := r.db.WithTx(ctx, func(tc context.Context) error {
+		if err := r.lockVolumeInventory(tc, res); err != nil {
+			return err
+		}
 		if err := r.db.LockXact(tc, externalIDLock(res.ServiceID, res.ExternalID)); err != nil {
 			return err
 		}
 		var cur CloudResource
 		_, found, err := r.resources.FindOneForUpdate(tc, matchByServiceExternal(res), &cur)
 		if err != nil || found {
+			return err
+		}
+		if err := r.checkVolumeInsert(tc, res); err != nil {
 			return err
 		}
 		if retired, err := r.retiredDatabase(tc, res); err != nil || retired {
