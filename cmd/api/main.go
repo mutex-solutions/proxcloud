@@ -577,6 +577,7 @@ func run() error {
 	kamajiFactory := func(es *externalservice.ExternalService) (*kamaji.Service, error) {
 		ks, err := newKamaji(es)
 		if err == nil {
+			ks.WorkerChangeGuard = metalStore.GuardWorkerRelease
 			// An autoscaler a suspension paused runs again only for a project that is enabled by then.
 			ks.ProjectEnabled = func(ctx context.Context, projectID string) (bool, error) {
 				p, err := projectRepo.FindByID(ctx, projectID)

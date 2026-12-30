@@ -9,6 +9,13 @@ import (
 
 var errWorkerCapacity = errors.New("cluster is changing or its VM worker capacity cannot be verified")
 
+func (s *Service) guardWorkerChange(ctx context.Context, id string, app map[string]any) error {
+	if s.WorkerChangeGuard == nil {
+		return nil
+	}
+	return s.WorkerChangeGuard(ctx, s.serviceID, digStr(app, "metadata", "labels", LabelProject), id, digStr(app, "metadata", "uid"))
+}
+
 // WorkerSnapshot uses only management-side reads. Require a settled deployment
 // for every rendered image pin; a removed group, rolling replacement, missing
 // count or unreadable autoscaler maximum is not evidence of a free slot.

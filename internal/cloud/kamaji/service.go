@@ -81,6 +81,9 @@ type Service struct {
 	RegistryHosts func(context.Context) ([]string, error)
 	// WorkerProxmox opens the recorded Proxmox provider to check a worker replacement. Nil: tools without Proxmox access.
 	WorkerProxmox func(ctx context.Context, computeID string) (*pve.Service, error)
+	// WorkerChangeGuard is always wired on the portal, independently of the Metal
+	// routes. Check before mutation callbacks: those may grant resources themselves.
+	WorkerChangeGuard func(context.Context, string, string, string, string) error
 }
 
 const (
@@ -749,6 +752,9 @@ func (s *Service) patchClusterApp(ctx context.Context, clusterID string, mutate 
 	if !managedBy(app) {
 		return fmt.Errorf("kamaji: cluster %s is not managed by proxcloud — refusing to modify", clusterID)
 	}
+	if err := s.guardWorkerChange(ctx, clusterID, app); err != nil {
+		return err
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -1169,6 +1175,9 @@ func (s *Service) pruneMachineDeployments(ctx context.Context, projectID, cluste
 	var gone []string
 	var errs []error
 	for _, name := range dueMachineDeployments(clusterID, values, mds, replacedOnly) {
+		if err := s.guardWorkerChange(ctx, clusterID, app); err != nil {
+			return gone, err
+		}
 		if err := ctx.Err(); err != nil {
 			return gone, errors.Join(append(errs, err)...)
 		}

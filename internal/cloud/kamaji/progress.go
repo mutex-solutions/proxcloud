@@ -745,12 +745,20 @@ func ReplaceMachineError(err error) error {
 // deletes the VM. A Machine that is the last Ready node of its group is only replaced with confirm: its pods have
 // nowhere to go in that group until the new node is Ready.
 func (s *Service) ReplaceMachine(ctx context.Context, clusterID, machine string, confirm bool) error {
+	ctx, release, err := s.HoldApp(ctx, clusterID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, clusterID)
 	if err != nil {
 		return err
 	}
 	if app == nil || !managedBy(app) || digStr(app, "metadata", "labels", LabelService) != s.serviceID {
 		return ErrClusterNotFound
+	}
+	if err := s.guardWorkerChange(ctx, clusterID, app); err != nil {
+		return err
 	}
 	ns := NamespaceFor(digStr(app, "metadata", "labels", LabelProject))
 	machines, err := s.api.ListCRs(ctx, capiGroup, capiVersion, "machines", ns, labelClusterName+"="+clusterID)
