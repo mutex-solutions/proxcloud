@@ -77,6 +77,10 @@ type fnCluster struct {
 	// pulling are the ones whose pod is on a machine with its container not created yet (the kubelet pulls the
 	// image), by when the pod was made: not ready, and no failure to tell.
 	pulling map[string]time.Time
+	// staleReady, by Deployment name (the function id, like pulling and starting), keeps status.readyReplicas at that
+	// count after a scale change: the Deployment controller has not observed the new replica count yet. The rest of
+	// the status follows the spec.
+	staleReady map[string]int
 	// nsCreated is when a namespace was made, as the cluster tells it (absent = it tells none).
 	nsCreated map[string]time.Time
 	// hold makes EnsureNamespace wait until so many callers are in it at once (or 3 s pass), then lets them all go:
@@ -218,6 +222,9 @@ func (c *fnCluster) settle(dep map[string]any) {
 			c.cached = map[string]bool{}
 		}
 		c.cached[depImage(dep)] = replicas > 0 || c.cached[depImage(dep)]
+	}
+	if stale, ok := c.staleReady[name]; ok {
+		st["readyReplicas"] = stale
 	}
 	dep["status"] = st
 }
@@ -1088,6 +1095,87 @@ func TestFunctionSuspendedShowsWhatRuns(t *testing.T) {
 		t.Errorf("after the reaper: %v, %v instances shown; record %d, cluster %d",
 			st, n, e.fn(running).Instances, e.cluster.replicas("fn-p", running))
 	}
+}
+
+// The answers of a suspend, a scale-settings PATCH and a zero-floor resume follow the record while the cluster
+// still counts the old instance: either because its status has not caught up yet, or because the stop failed and
+// the cluster kept its replica. The deploy sync repeats a stop the cluster did not take.
+func TestFunctionSuspendPatchResumeWhileClusterKeepsInstance(t *testing.T) {
+	base := "/project/p/functions/"
+	ready := func(e *fnEnv, id string) int {
+		return intAny(mapAt(e.cluster.get("fn-p", id), "status")["readyReplicas"])
+	}
+
+	t.Run("status still counts a ready replica after a successful suspend", func(t *testing.T) {
+		e := newFnEnv(t)
+		id := e.ready(`{"name":"api","image":"nginx:1"}`)
+		if e.cluster.replicas("fn-p", id) != 1 || ready(e, id) != 1 {
+			t.Fatalf("serving: %d desired, %d ready", e.cluster.replicas("fn-p", id), ready(e, id))
+		}
+		e.cluster.staleReady = map[string]int{id: 1}
+		code, data := e.call("owner-p", "POST", base+id+"/action", `{"action":"suspend"}`)
+		if code != 200 || data["status"] != fnSuspended || data["instances"] != float64(0) || data["suspended"] != true {
+			t.Fatalf("suspend answer while status still counts one: %d %v", code, data)
+		}
+		if e.cluster.replicas("fn-p", id) != 0 || ready(e, id) != 1 || e.fn(id).Instances != 0 {
+			t.Fatalf("after suspend: %d desired, %d ready, record %d", e.cluster.replicas("fn-p", id), ready(e, id), e.fn(id).Instances)
+		}
+
+		code, data = e.call("owner-p", "PATCH", base+id, `{"idleSeconds":120}`)
+		if code != 200 || data["status"] != fnSuspended || data["instances"] != float64(0) || data["suspended"] != true || data["idleSeconds"] != float64(120) {
+			t.Fatalf("PATCH answer while status still counts one: %d %v", code, data)
+		}
+		if ready(e, id) != 1 {
+			t.Fatalf("after PATCH: cluster ready count %d, want the stale one", ready(e, id))
+		}
+
+		code, data = e.call("owner-p", "POST", base+id+"/action", `{"action":"resume"}`)
+		if code != 200 || data["status"] != fnIdle || data["instances"] != float64(0) || data["suspended"] != false || data["idleSeconds"] != float64(120) {
+			t.Fatalf("zero-floor resume answer while status still counts one: %d %v", code, data)
+		}
+		if e.fn(id).Instances != 0 || ready(e, id) != 1 {
+			t.Fatalf("after resume: record %d instances, cluster ready %d", e.fn(id).Instances, ready(e, id))
+		}
+	})
+
+	t.Run("stop the cluster did not take", func(t *testing.T) {
+		e := newFnEnv(t)
+		id := e.ready(`{"name":"api","image":"nginx:1"}`)
+		down := &kamajik8s.APIError{Status: http.StatusServiceUnavailable}
+		e.cluster.fail = map[string]error{"SetScale": down}
+		code, body := e.raw("owner-p", "POST", base+id+"/action", `{"action":"suspend"}`)
+		e.cluster.fail = nil
+		if code != 503 {
+			t.Fatalf("suspend while the cluster refuses the stop: %d %s, want 503", code, body)
+		}
+		fn := e.fn(id)
+		if !fn.Suspended || fn.Instances != 0 || e.row(id).Data["status"] != functionRowSuspended {
+			t.Fatalf("after the failed stop: record %+v, row %v", fn, e.row(id).Data)
+		}
+		if e.cluster.replicas("fn-p", id) != 1 || ready(e, id) != 1 {
+			t.Fatalf("cluster kept %d desired, %d ready; want both 1", e.cluster.replicas("fn-p", id), ready(e, id))
+		}
+
+		code, data := e.call("owner-p", "PATCH", base+id, `{"idleSeconds":120}`)
+		if code != 200 || data["status"] != fnSuspended || data["instances"] != float64(0) || data["suspended"] != true || data["idleSeconds"] != float64(120) {
+			t.Fatalf("PATCH answer after the failed stop: %d %v", code, data)
+		}
+		code, data = e.call("owner-p", "POST", base+id+"/action", `{"action":"resume"}`)
+		if code != 200 || data["status"] != fnIdle || data["instances"] != float64(0) || data["suspended"] != false || data["idleSeconds"] != float64(120) {
+			t.Fatalf("zero-floor resume answer after the failed stop: %d %v", code, data)
+		}
+		if e.cluster.replicas("fn-p", id) != 1 {
+			t.Fatalf("after resume the cluster counts %d instances, want the old one until the sync", e.cluster.replicas("fn-p", id))
+		}
+
+		e.sync()
+		if e.cluster.replicas("fn-p", id) != 0 {
+			t.Fatalf("deploy sync left %d instances of a recorded zero", e.cluster.replicas("fn-p", id))
+		}
+		if _, data = e.call("owner-p", "GET", base+id, ""); data["status"] != fnIdle || data["instances"] != float64(0) {
+			t.Fatalf("after the sync: %v", data)
+		}
+	})
 }
 
 // A rollback is held to the provider's per-function limits of today, as an update is: after the operator lowers
