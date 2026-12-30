@@ -79,6 +79,14 @@ hide guessable labels. `vault_export.go` streams only the journal, sealed
 snapshot and manifest, and returns size and SHA-256 only for a complete
 bundle. This is neither immutable storage nor proof of an off-site copy.
 
+`vault_retention.go` uses `EnsureInternalBucket` with the same pinned HTTP
+transport for both limited accounts. The writer can put journal records and
+snapshots and abort multipart uploads; the reader can list the one bucket,
+read the journal and fetch specific snapshot versions. Neither policy grants
+delete or lifecycle changes. `RetentionDays` admits one to seven whole days
+of four copies plus two working slots; `Health` marks six-hour due and
+twelve-hour critical thresholds. These are checks, not active expiry jobs.
+
 ## GitHub App and build state
 
 `internal/githubapp` speaks to GitHub.com only. `Check` tests an App key and

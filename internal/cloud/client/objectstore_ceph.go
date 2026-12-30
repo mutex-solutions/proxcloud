@@ -78,6 +78,9 @@ type ObjectStoreConfig struct {
 	CABundle string
 	// PolicyLock coordinates RustFS policy writers across API replicas.
 	PolicyLock func(context.Context, string) func() `json:"-"`
+	// InternalHTTP is set only by trusted installation code to bind a private
+	// gateway to its recorded address, TLS trust and redirect policy.
+	InternalHTTP *http.Client `json:"-"`
 }
 
 // cephBackend holds the RGW S3 (project) + Admin Ops (admin) clients for one project scope.
@@ -125,6 +128,9 @@ func newCephBackend(cfg ObjectStoreConfig) (*cephBackend, error) {
 			return nil, fmt.Errorf("cloud: object store caCert is not a PEM certificate bundle")
 		}
 		httpClient.Transport = &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}, IdleConnTimeout: 90 * time.Second}
+	}
+	if cfg.InternalHTTP != nil {
+		httpClient = cfg.InternalHTTP
 	}
 	b := &cephBackend{
 		s3Endpoint:      strings.TrimRight(cfg.S3Endpoint, "/"),
