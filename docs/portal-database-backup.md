@@ -49,6 +49,24 @@ Confirm the new `Backup` reaches `completed`. A failed backup shows its phase an
 
 If you already scrape the CNPG Prometheus endpoint, use the plugin's `barman_cloud_cloudnative_pg_io_last_available_backup_timestamp` and `barman_cloud_cloudnative_pg_io_last_failed_backup_timestamp` in your existing alerts. Alert on missing/zero success, `time() - last_available > 93600` for the daily example, or `last_failed > last_available` (the short names here refer to those timestamp metrics). Don't make a running database or API unready just because backup storage is down.
 
+### Optional Prometheus Operator alerts
+
+When the schedule is active, set `cnpg.backup.alerts.enabled: true` to render a
+`PrometheusRule`. This does not install monitoring, create a scrape target or
+enable backups. Leave alerts off during WAL-only staging. Check that the site's
+Prometheus selects rules in the release namespace, add its required metadata
+labels under `cnpg.backup.alerts.labels`, and verify Alertmanager delivery.
+
+Use a Prometheus scraping **one Kubernetes cluster** with `namespace` and `pod`
+labels on the Barman metrics above. The rules take the latest timestamps across
+the release's CNPG instance pods (`<cluster>-<number>`). A missing scrape, absent
+or zero success timestamp, or success older than `cnpg.backup.alerts.maxAgeSeconds`
+(default 93600) triggers `ProxCloudPortalBackupStale` after ten minutes. Adjust
+that limit for the schedule plus grace. A failure newer than the last success
+triggers `ProxCloudPortalBackupFailed` after ten minutes. Confirm the selected
+series in Prometheus; another database must not satisfy these checks. Continue
+checking WAL progress independently. Neither alert proves PITR is possible.
+
 ## Restore into a separate cluster
 
 This procedure proves that a backup can be restored and lets you read the data in it. It ends with SQL checks and is **not a cutover**: the original portal can keep running and writing, so the copy misses everything written after the point it was restored to.

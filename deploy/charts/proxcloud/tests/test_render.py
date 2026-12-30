@@ -3,6 +3,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,8 @@ sys.path.insert(0, str(ROOT / "deploy/tests"))
 import test_durable_jobs
 
 SECRETS = ("--set", "api.encryptionKey=validation-only,postgresql.auth.password=validation-only")
+BACKUP = ("cnpg.backup.enabled=true,cnpg.backup.s3.destinationPath=s3://cnpg-backups/portal,"
+          "cnpg.backup.s3.credsSecret=backup-writer")
 
 
 def render(*args):
@@ -231,8 +234,7 @@ class PortalChart(unittest.TestCase):
         self.assertEqual([d for d in with_schedule if d["kind"] != "ScheduledBackup"], docs)
 
     def test_cnpg_backup_invalid_config(self):
-        configured = ("cnpg.backup.enabled=true,cnpg.backup.s3.destinationPath=s3://cnpg-backups/portal,"
-                      "cnpg.backup.s3.credsSecret=backup-writer")
+        configured = BACKUP
         for override, error in (
             ("cnpg.enabled=false", "requires cnpg.enabled"),
             ("cnpg.backup.s3.destinationPath=", "cnpg.backup.s3.destinationPath"),
@@ -254,6 +256,65 @@ class PortalChart(unittest.TestCase):
                                          "cnpg.backup.s3.allowInsecureEndpoint=true"))
         store, = (d["spec"] for d in docs if d["kind"] == "ObjectStore")
         self.assertEqual(store["configuration"]["endpointURL"], "http://backup.example.test")
+
+    def test_cnpg_backup_alerts_opt_in(self):
+        base = (*SECRETS, "-f", CHART / "values-ha.yaml", "--set", BACKUP + ",cnpg.clusterName=portal-db")
+        original = list(yaml.safe_load_all(render(*base)))
+        alerts = list(yaml.safe_load_all(render(*base, "--set", "cnpg.backup.alerts.enabled=true,"
+                                                "cnpg.backup.alerts.labels.release=monitoring")))
+        rule, = (d for d in alerts if d["kind"] == "PrometheusRule")
+        self.assertEqual([d for d in alerts if d != rule], original)
+        self.assertEqual(rule["metadata"]["labels"]["release"], "monitoring")
+        group, = rule["spec"]["groups"]
+        self.assertEqual(group["name"], "pc-test.portal-db.backups")
+        stale, failed = group["rules"]
+        self.assertIn("> 93600", stale["expr"])
+        for alert in (stale, failed):
+            self.assertIn('{namespace="pc-test",pod=~"portal-db-[0-9]+"}', alert["expr"])
+            self.assertEqual(alert["for"], "10m")
+        cluster, = (d["spec"] for d in alerts if d["kind"] == "Cluster")
+        self.assertTrue(cluster["postgresql"]["synchronous"]["failoverQuorum"])
+        self.assertTrue(cluster["plugins"][0]["isWALArchiver"])
+        for flag, override, error in (
+            ("--set", "cnpg.backup.enabled=false,cnpg.backup.alerts.enabled=true", "requires enabled backups"),
+            ("--set", "cnpg.backup.alerts.enabled=true,cnpg.backup.schedule=", "nonempty schedule"),
+            ("--set", "cnpg.backup.alerts.enabled=true,cnpg.backup.alerts.maxAgeSeconds=0", "maxAgeSeconds"),
+            ("--set-string", "cnpg.backup.enabled=false", "cnpg.backup.enabled must be a boolean"),
+            ("--set-string", "cnpg.backup.alerts.enabled=false", "alerts.enabled must be a boolean"),
+            ("--set-string", "cnpg.backup.s3.allowInsecureEndpoint=false", "allowInsecureEndpoint must be a boolean"),
+        ):
+            with self.subTest(override=override):
+                result = subprocess.run(["helm", "template", "regression", str(CHART), *base, flag, override],
+                                        capture_output=True, text=True, timeout=120)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
+
+    @unittest.skipUnless(shutil.which("promtool"), "optional promtool for PromQL evaluation")
+    def test_cnpg_backup_alert_expressions(self):
+        docs = yaml.safe_load_all(render(*SECRETS, "--set", BACKUP + ",cnpg.clusterName=portal-db,"
+                                       "cnpg.backup.alerts.enabled=true,cnpg.backup.alerts.maxAgeSeconds=1800"))
+        spec, = (d["spec"] for d in docs if d["kind"] == "PrometheusRule")
+        stale, failed = spec["groups"][0]["rules"]
+
+        def series(value, pod="portal-db-1", namespace="pc-test", metric="available"):
+            return {"series": f'barman_cloud_cloudnative_pg_io_last_{metric}_backup_timestamp'
+                              f'{{namespace="{namespace}",pod="{pod}"}}', "values": f"{value}x60"}
+
+        def case(inputs, firing=None):
+            return {"interval": "1m", "input_series": inputs, "alert_rule_test": [
+                {"eval_time": "60m", "alertname": rule["alert"], "exp_alerts": [
+                    {"exp_labels": rule["labels"], "exp_annotations": rule["annotations"]}
+                ] if firing == rule else []} for rule in (stale, failed)]}
+
+        tests = [case([], stale), case([series(0)], stale), case([series(600)], stale),
+                 case([series(3000, namespace="other"), series(3000, pod="portal-db-2-backup")], stale),
+                 case([series(3000), series(3300, metric="failed")], failed),
+                 case([series(600), series(3000, pod="portal-db-2"), series(1200, metric="failed")])]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "rules.yaml").write_text(yaml.safe_dump(spec))
+            (root / "tests.yaml").write_text(yaml.safe_dump({"rule_files": ["rules.yaml"], "tests": tests}))
+            subprocess.run(["promtool", "test", "rules", "tests.yaml"], cwd=root, check=True, timeout=60)
 
     def test_restore_runbook_allows_the_connections_of_the_ha_preset(self):
         # PostgreSQL pauses recovery for good when the WAL asks for more than the restored cluster allows.

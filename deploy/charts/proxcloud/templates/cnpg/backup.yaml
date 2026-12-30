@@ -1,9 +1,15 @@
 {{- $backup := .Values.cnpg.backup | default dict }}
+{{- if and (hasKey $backup "enabled") (not (kindIs "bool" $backup.enabled)) }}
+{{- fail "cnpg.backup.enabled must be a boolean" }}
+{{- end }}
 {{- if $backup.enabled }}
 {{- if not .Values.cnpg.enabled }}
 {{- fail "cnpg.backup.enabled requires cnpg.enabled" }}
 {{- end }}
 {{- $s3 := $backup.s3 }}
+{{- if and (hasKey $s3 "allowInsecureEndpoint") (not (kindIs "bool" $s3.allowInsecureEndpoint)) }}
+{{- fail "cnpg.backup.s3.allowInsecureEndpoint must be a boolean" }}
+{{- end }}
 {{- $name := include "proxcloud.cnpgClusterName" . }}
 {{- $retention := toString $backup.retentionDays }}
 {{- $schedule := trim $backup.schedule }}

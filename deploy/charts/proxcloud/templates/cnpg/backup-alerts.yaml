@@ -1,0 +1,49 @@
+{{- $backup := .Values.cnpg.backup | default dict -}}
+{{- $alerts := $backup.alerts | default dict -}}
+{{- if and (hasKey $alerts "enabled") (not (kindIs "bool" $alerts.enabled)) -}}
+{{- fail "cnpg.backup.alerts.enabled must be a boolean" -}}
+{{- end -}}
+{{- if $alerts.enabled -}}
+{{- if not (and $backup.enabled (trim $backup.schedule)) -}}
+{{- fail "cnpg.backup.alerts.enabled requires enabled backups and a nonempty schedule" -}}
+{{- end -}}
+{{- if not (regexMatch `^[1-9][0-9]{0,9}$` (toString $alerts.maxAgeSeconds)) -}}
+{{- fail "cnpg.backup.alerts.maxAgeSeconds must be a positive integer (at most ten digits)" -}}
+{{- end -}}
+{{- $cluster := include "proxcloud.cnpgClusterName" . -}}
+{{- /* Prometheus label regexes are anchored. Only numbered CNPG instance pods, not backup jobs. */ -}}
+{{- $match := printf `{namespace=%q,pod=~%q}` .Release.Namespace (printf "%s-[0-9]+" (regexQuoteMeta $cluster)) -}}
+{{- $success := printf "max(barman_cloud_cloudnative_pg_io_last_available_backup_timestamp%s)" $match -}}
+{{- $failure := printf "max(barman_cloud_cloudnative_pg_io_last_failed_backup_timestamp%s)" $match -}}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ printf "%s-backups" $cluster | quote }}
+  labels:
+    {{- merge (include "proxcloud.labels" . | fromYaml) ($alerts.labels | default dict) | toYaml | nindent 4 }}
+spec:
+  groups:
+    - name: {{ printf "%s.%s.backups" .Release.Namespace $cluster | quote }}
+      rules:
+        - alert: ProxCloudPortalBackupStale
+          expr: |-
+            (({{ $success }} or vector(0)) <= 0)
+            or (time() - {{ $success }} > {{ $alerts.maxAgeSeconds }})
+          for: 10m
+          labels:
+            severity: warning
+            namespace: {{ .Release.Namespace | quote }}
+            cnpg_cluster: {{ $cluster | quote }}
+          annotations:
+            summary: "Portal base backup is missing or stale. Check CNPG scrapes, the backup schedule and S3."
+        - alert: ProxCloudPortalBackupFailed
+          expr: |-
+            {{ $failure }} > ({{ $success }} or vector(0))
+          for: 10m
+          labels:
+            severity: warning
+            namespace: {{ .Release.Namespace | quote }}
+            cnpg_cluster: {{ $cluster | quote }}
+          annotations:
+            summary: "The latest portal base backup failed. Check the CNPG Backup status and events."
+{{- end }}

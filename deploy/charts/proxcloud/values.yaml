@@ -460,6 +460,12 @@ cnpg:
     # CNPG cron: seconds first (02:00 in the operator's time zone). Empty stages WAL without a schedule.
     schedule: "0 0 2 * * *"
     retentionDays: 30
+    # Optional Prometheus Operator rules for scheduled base backups. Requires existing
+    # CNPG scrapes with namespace and pod labels; see docs/portal-database-backup.md.
+    alerts:
+      enabled: false
+      maxAgeSeconds: 93600 # 26 hours for the daily schedule; adjust for your cadence
+      labels: {} # Additional metadata labels for the site's Prometheus rule selector
     s3:
       destinationPath: "" # Required when enabled: s3://bucket/prefix, dedicated to this portal
       endpoint: ""       # Optional for AWS S3; HTTPS, see allowInsecureEndpoint

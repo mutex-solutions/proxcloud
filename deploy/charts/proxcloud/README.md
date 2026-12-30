@@ -296,7 +296,9 @@ for the bundled Keycloak.
 **Optional backups**: the published chart 0.19.1 silently ignores `cnpg.backup`.
 In this checkout, `cnpg.backup.enabled` adds S3 base backups and WAL archiving
 with the platform's pinned Barman Cloud plugin. Supply an existing credentials
-Secret, not S3 credentials in values. See the [backup and restore runbook](../../../docs/portal-database-backup.md).
+Secret, not S3 credentials in values. `cnpg.backup.alerts.enabled` separately
+opts into Prometheus Operator rules for stale or failed base backups. See the
+[backup and restore runbook](../../../docs/portal-database-backup.md).
 
 **Optional reader**: `PROXCLOUD_DB_READ_URL` serves history/metrics reads only.
 Missing/empty means primary fallback; a configured reader failure returns 503 for
