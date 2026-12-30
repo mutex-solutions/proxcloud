@@ -259,10 +259,11 @@ func (s *Service) ImportImage(ctx context.Context, projectID string, req ImageIm
 	}
 	// Empty first: the disk and CD need a VM already in the pool. Named from the start, or the sampler bills the
 	// VM as a server for as long as import-from runs (the config, name included, lands when the task ends).
-	o, made := CloneOpts{Name: imageBuildPrefix + req.Name, Storage: req.DiskStorage}, false
+	o, made := CloneOpts{Name: imageBuildPrefix + req.Name, Pool: s.PoolFor(projectID), Storage: req.DiskStorage}, false
+	lost := make(map[int]bool)
 	err = PastLeftVolumes(ctx, s.C, req.Node, 0, func() (CloneOpts, error) {
-		id, _, err := s.takeVMIDRetry(ctx, o, func(id int) (UPID, error) {
-			return s.C.CreateVM(ctx, req.Node, map[string]string{"vmid": strconv.Itoa(id), "pool": s.PoolFor(projectID), "name": o.Name})
+		id, _, err := s.takeVMIDRetry(ctx, o, lost, func(id int) (UPID, error) {
+			return s.C.CreateVM(ctx, req.Node, map[string]string{"vmid": strconv.Itoa(id), "pool": o.Pool, "name": o.Name})
 		})
 		o.NewID, made = id, err == nil
 		if err != nil {

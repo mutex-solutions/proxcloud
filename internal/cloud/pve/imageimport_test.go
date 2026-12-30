@@ -38,6 +38,7 @@ type importCluster struct {
 	onCreate         func()
 	onRootCheck      func()
 	take299          bool       // another VM takes the first selected ID
+	locked299        bool       // another create holds 299's lock but has no config yet: nextid still returns 299
 	left             bool       // the lowest free number is 299, whose cloud-init drive is on the storage already
 	held299          bool       // VM 299 is there
 	deleted299       url.Values // the parameters it was destroyed with
@@ -108,9 +109,10 @@ func newImportCluster(t *testing.T) *importCluster {
 			}
 			fmt.Fprintf(w, `{"data":{"rootfs":{"total":%d,"avail":%d}}}`, int64(100)<<30, b.rootAvail)
 		},
+		"GET /api2/json/cluster/options": say(`{"data":{"keyboard":"de"}}`),
 		"GET /api2/json/cluster/nextid": func(w http.ResponseWriter, r *http.Request) {
 			next := "300"
-			if b.left || b.take299 && !b.held299 {
+			if b.left || b.take299 && !b.held299 || b.locked299 {
 				next = cmp.Or(r.URL.Query().Get("vmid"), "299")
 			}
 			if b.held299 && r.URL.Query().Get("vmid") == "299" {
@@ -120,7 +122,8 @@ func newImportCluster(t *testing.T) *importCluster {
 			}
 			fmt.Fprintf(w, `{"data":%q}`, next)
 		},
-		"POST /api2/json/nodes/pve1/qemu/299/config": func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintf(w, `{"data":%q}`, left) },
+		"GET /api2/json/nodes/pve1/tasks/UPID:pve1:0:0:0:qmcreate-lock:299:u:/status": say(`{"data":{"status":"stopped","exitstatus":"can't lock file '/var/lock/qemu-server/lock-299.conf' - got timeout"}}`),
+		"POST /api2/json/nodes/pve1/qemu/299/config":                                  func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintf(w, `{"data":%q}`, left) },
 		"GET /api2/json/nodes/pve1/tasks/" + left + "/status": func(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprintf(w, `{"data":{"status":"stopped","exitstatus":%q}}`, fmt.Sprintf(leftOn["zfs"], 299))
 		},
@@ -144,6 +147,10 @@ func newImportCluster(t *testing.T) *importCluster {
 		},
 		"POST /api2/json/nodes/pve1/qemu": func(w http.ResponseWriter, r *http.Request) {
 			_ = r.ParseForm()
+			if b.locked299 && r.PostForm.Get("vmid") == "299" {
+				fmt.Fprint(w, `{"data":"UPID:pve1:0:0:0:qmcreate-lock:299:u:"}`)
+				return
+			}
 			if b.take299 && r.PostForm.Get("vmid") == "299" {
 				b.held299 = true
 				fmt.Fprint(w, `{"data":"UPID:pve1:0:0:0:qmcreate:299:u:"}`)
@@ -242,6 +249,20 @@ func TestImageImportTakesAFreshVMID(t *testing.T) {
 	id, _, err := b.s.ImportImage(t.Context(), "p1", goodImport())
 	if err != nil || id != 300 || !b.held299 || b.deleted299 != nil || b.deletedVM || !b.template {
 		t.Fatalf("image %d: %v, foreign VM held %v, deleted %v, template %v", id, err, b.held299, b.deleted299, b.template)
+	}
+}
+
+// A locked id with no config yet is still handed out by nextid; the import
+// retries under the next free id instead of dispatching 299 again.
+func TestImageImportSkipsLostIDWhenNextIDRepeats(t *testing.T) {
+	shortCloneBackoff(t)
+	b := newImportCluster(t)
+	b.locked299 = true
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	id, _, err := b.s.ImportImage(ctx, "p1", goodImport())
+	if err != nil || id != 300 || b.created.Get("vmid") != "300" || b.deleted299 != nil || b.deletedVM || !b.template {
+		t.Fatalf("image %d: %v, created %v, deleted %v, template %v", id, err, b.created, b.deleted299, b.template)
 	}
 }
 

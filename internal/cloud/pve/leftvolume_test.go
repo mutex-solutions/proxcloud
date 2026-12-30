@@ -72,26 +72,27 @@ func TestLeftVolume(t *testing.T) {
 // there already; such a clone leaves nothing. A clone that runs is not in its pool yet: it has its number, and the token
 // neither lists nor reads it.
 type leftSite struct {
-	mu      sync.Mutex
-	vms     map[int]string // number → name
-	left    map[int]bool   // numbers whose cloud-init drive is on the storage without a VM
-	text    string         // what the storage says of it
-	taken   int            // another VM wins this number just before the clone
-	seeded  bool           // the source has no cloud-init drive, so only the config write after the clone makes one
-	cloning time.Duration  // how long the task of a clone runs, its number held
-	running map[int]bool   // the clones at work
-	then    string         // the VM that has the number of the first clone once that has ended
-	locked  bool           // it is locked: Proxmox refuses every write to it
-	mute    bool           // whether a number is free is not answered
-	keeps   string         // a destroy: "refused", or "failed" in its task
-	next    string         // the datacenter's next-id option
-	after   func()         // runs once the task of the first clone has ended
-	uuid    string         // server 200's
-	asked   int            // how often it was asked whether a number is free
-	clones  []int          // the number of every clone and create, in order
-	deletes []url.Values   // every destroy's parameters, its number as "vmid"
-	exits   map[string]string
-	n       int
+	mu       sync.Mutex
+	vms      map[int]string // number → name
+	left     map[int]bool   // numbers whose cloud-init drive is on the storage without a VM
+	text     string         // what the storage says of it
+	taken    int            // another VM wins this number just before the clone
+	lockRace int            // another create holds this number's lock but has no config yet: nextid still returns it
+	seeded   bool           // the source has no cloud-init drive, so only the config write after the clone makes one
+	cloning  time.Duration  // how long the task of a clone runs, its number held
+	running  map[int]bool   // the clones at work
+	then     string         // the VM that has the number of the first clone once that has ended
+	locked   bool           // it is locked: Proxmox refuses every write to it
+	mute     bool           // whether a number is free is not answered
+	keeps    string         // a destroy: "refused", or "failed" in its task
+	next     string         // the datacenter's next-id option
+	after    func()         // runs once the task of the first clone has ended
+	uuid     string         // server 200's
+	asked    int            // how often it was asked whether a number is free
+	clones   []int          // the number of every clone and create, in order
+	deletes  []url.Values   // every destroy's parameters, its number as "vmid"
+	exits    map[string]string
+	n        int
 }
 
 func newLeftSite(left ...int) *leftSite {
@@ -181,6 +182,11 @@ func (f *leftSite) serve(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"data":{"status":"stopped","exitstatus":%q}}`, exit)
 	case strings.HasSuffix(path, "/clone"):
 		id, _ := strconv.Atoi(r.PostForm.Get("newid"))
+		if id == f.lockRace {
+			f.clones = append(f.clones, id)
+			up(fmt.Sprintf("can't lock file '/var/lock/qemu-server/lock-%d.conf' - got timeout", id))
+			return
+		}
 		f.clones, f.vms[id] = append(f.clones, id), r.PostForm.Get("name")
 		if id == f.taken {
 			f.vms[id] = "someone's"
@@ -536,6 +542,21 @@ func TestAnImageTakesAFreshVMID(t *testing.T) {
 	id, err := s.CreateImage(t.Context(), "p1", "200", "golden")
 	if err != nil || id != 119 || !slices.Equal(f.clones, []int{118, 119}) || len(f.deletes) != 0 || f.vms[118] != "someone's" {
 		t.Fatalf("image %d: %v, clones %v, deletes %v, VM 118 %q", id, err, f.clones, f.deletes, f.vms[118])
+	}
+}
+
+// A lock collision can leave nextid handing out the same id again because the
+// competitor has not written its config yet; the image retry must skip it.
+func TestAnImageSkipsLostIDWhenNextIDRepeats(t *testing.T) {
+	shortCloneBackoff(t)
+	f := newLeftSite()
+	f.lockRace = 118
+	s := &Service{C: f.client(t), PoolPrefix: "tp-"}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	id, err := s.CreateImage(ctx, "p1", "200", "golden")
+	if err != nil || id != 119 || !slices.Equal(f.clones, []int{118, 119}) || len(f.deletes) != 0 || f.vms[119] == "" {
+		t.Fatalf("image %d: %v, clones %v, deletes %v, VM 119 %q", id, err, f.clones, f.deletes, f.vms[119])
 	}
 }
 

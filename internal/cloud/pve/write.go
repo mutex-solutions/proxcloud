@@ -1250,8 +1250,9 @@ func (s *Service) CreateImage(ctx context.Context, projectID, serverExtID, name 
 		return conflictf("Server %s changed while its image was made. Create the image again", vm.Name)
 	}
 	o := CloneOpts{Name: imageBuildPrefix + name, Pool: s.PoolFor(projectID), Full: true}
+	lost := make(map[int]bool)
 	if err := PastLeftVolumes(ctx, s.C, vm.Node, vm.VMID, func() (CloneOpts, error) {
-		err := s.cloneForImage(ctx, vm, &o, sourceOK)
+		err := s.cloneForImage(ctx, vm, &o, lost, sourceOK)
 		return o, err
 	}); err != nil {
 		return 0, err
@@ -1281,9 +1282,9 @@ var errImageSourceChanged = errors.New("pve: image source changed")
 
 // cloneForImage makes the VM an image of vm is built from: a clone without vm's identity stamp and seed. o.NewID is its
 // number, also next to an error; a VM that is not known to be gone then is a VMLeftError.
-func (s *Service) cloneForImage(ctx context.Context, vm *ClusterResource, o *CloneOpts, sourceOK func(context.Context) error) error {
+func (s *Service) cloneForImage(ctx context.Context, vm *ClusterResource, o *CloneOpts, lost map[int]bool, sourceOK func(context.Context) error) error {
 	var sourceErr error
-	id, _, err := s.takeVMIDRetry(ctx, *o, func(id int) (UPID, error) {
+	id, _, err := s.takeVMIDRetry(ctx, *o, lost, func(id int) (UPID, error) {
 		if sourceErr = sourceOK(ctx); sourceErr != nil {
 			return "", errImageSourceChanged
 		}
@@ -1452,6 +1453,10 @@ const (
 // ponytail: only the portal's creates wait for each other. Cluster API's provider and a person in Proxmox can still take
 // the id in between, and a lock that is not to be had is no reason to refuse the create.
 func (s *Service) takeVMID(ctx context.Context, start func(id int) (UPID, error)) (int, UPID, error) {
+	return s.takeVMIDSkipping(ctx, nil, start)
+}
+
+func (s *Service) takeVMIDSkipping(ctx context.Context, lost map[int]bool, start func(id int) (UPID, error)) (int, UPID, error) {
 	if s.FirewallLock != nil { // any name: it is the provider's lock across API replicas
 		release, acquired, err := s.FirewallLock(ctx, "pve-vmid-"+s.ServiceID, vmidLockLease, vmidLockWait)
 		if err != nil || !acquired {
@@ -1460,7 +1465,7 @@ func (s *Service) takeVMID(ctx context.Context, start func(id int) (UPID, error)
 			defer release()
 		}
 	}
-	id, err := s.C.NextID(ctx)
+	id, err := s.C.nextID(ctx, lost)
 	if err != nil {
 		return 0, "", err
 	}
@@ -1484,16 +1489,21 @@ func (s *Service) takeVMID(ctx context.Context, start func(id int) (UPID, error)
 
 // takeVMIDRetry repeats only a rejected create. A wait with no terminal answer
 // does not authorize a retry or cleanup. A start that already waited (holderTask) returns no UPID.
-func (s *Service) takeVMIDRetry(ctx context.Context, o CloneOpts, start func(int) (UPID, error)) (int, UPID, error) {
+// Keep lost IDs through a broader left-volume retry if the caller supplies the map.
+func (s *Service) takeVMIDRetry(ctx context.Context, o CloneOpts, lost map[int]bool, start func(int) (UPID, error)) (int, UPID, error) {
+	if lost == nil {
+		lost = make(map[int]bool)
+	}
 	for attempt := 0; ; attempt++ {
-		id, up, err := s.takeVMID(ctx, start)
-		refused := vmidCreateRefused(err, id)
+		id, up, err := s.takeVMIDSkipping(ctx, lost, start)
+		refused := up == "" && vmidCreateRefused(err, id)
 		if err == nil {
 			err = s.C.WaitTask(ctx, up)
 		}
 		if !refused && !vmidTaken(err, id) {
 			return id, up, err
 		}
+		lost[id] = true
 		slog.Warn("pve: VM ID taken; retrying", "vmid", id, "name", o.Name, "pool", o.Pool, "attempt", attempt+1, "err", err)
 		if !sleepCtx(ctx, cloneBackoff(attempt)) {
 			return id, up, err

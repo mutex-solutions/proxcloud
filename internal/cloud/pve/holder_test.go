@@ -187,13 +187,19 @@ func TestNewHolderLostCreateAnswer(t *testing.T) {
 
 func TestHolderTakesAFreshVMID(t *testing.T) {
 	for _, fenced := range []bool{false, true} {
-		for name, refusal := range map[string]string{
-			"task collision":   "",
-			"held ID":          "VM 900 already exists on node 'pve1'",
-			"create race":      "unable to create VM 900 - VM 900 already exists",
-			"create lock race": "unable to create VM 900 - can't lock file '/var/lock/qemu-server/lock-900.conf' - got timeout",
+		for name, tc := range map[string]struct {
+			refusal string
+			stuck   bool // nextid keeps returning 900 despite the collision
+		}{
+			"task collision":                   {},
+			"held ID":                          {refusal: "VM 900 already exists on node 'pve1'"},
+			"create race":                      {refusal: "unable to create VM 900 - VM 900 already exists"},
+			"create lock race":                 {refusal: "unable to create VM 900 - can't lock file '/var/lock/qemu-server/lock-900.conf' - got timeout"},
+			"task collision, nextid repeats":   {stuck: true},
+			"create lock race, nextid repeats": {refusal: "unable to create VM 900 - can't lock file '/var/lock/qemu-server/lock-900.conf' - got timeout", stuck: true},
 		} {
 			t.Run(fmt.Sprintf("fenced=%t/%s", fenced, name), func(t *testing.T) {
+				refusal := tc.refusal
 				const first = "UPID:pve1:0:0:0:qmcreate:900:u:"
 				const second = "UPID:pve1:0:0:0:qmcreate:901:u:"
 				const config = "UPID:pve1:0:0:0:qmconfig:901:u:"
@@ -202,7 +208,16 @@ func TestHolderTakesAFreshVMID(t *testing.T) {
 				cfg := VMConfig{}
 				rows := `{"data":[{"id":"qemu/901","type":"qemu","node":"pve1","vmid":901,"pool":"tp-p1"}]}`
 				_, c := fakePVE(t, fakeRoutes{
-					"GET /api2/json/cluster/nextid": func(w http.ResponseWriter, _ *http.Request) {
+					"GET /api2/json/cluster/options": say(`{"data":{"keyboard":"de"}}`),
+					"GET /api2/json/cluster/nextid": func(w http.ResponseWriter, r *http.Request) {
+						if q := r.URL.Query().Get("vmid"); q != "" {
+							fmt.Fprintf(w, `{"data":%q}`, q)
+							return
+						}
+						if tc.stuck {
+							fmt.Fprint(w, `{"data":"900"}`)
+							return
+						}
 						fmt.Fprintf(w, `{"data":"%d"}`, 900+len(tried))
 					},
 					"GET /api2/json/cluster/resources": say(rows),
@@ -251,7 +266,9 @@ func TestHolderTakesAFreshVMID(t *testing.T) {
 				if fenced {
 					s.HolderOperations, s.HolderBudgets = m, smallHolderBudgets()
 				}
-				holder, err := s.newHolder(t.Context(), "p1", "pve1", tagHolder)
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				holder, err := s.newHolder(ctx, "p1", "pve1", tagHolder)
 				if err != nil || holder.VMID != 901 || !slices.Equal(tried, []string{"900", "901"}) || m.pending != nil {
 					t.Fatalf("holder %+v: %v, attempts %v, pending: %+v", holder, err, tried, m.pending)
 				}

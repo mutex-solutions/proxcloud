@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -121,5 +122,61 @@ func TestACreateGoesOnWithoutTheVMIDLock(t *testing.T) {
 		if id, _, err := s.cloneRetry(t.Context(), "pve1", 9000, CloneOpts{Name: "b", Full: true}, nil, nil); err != nil || id != 200 {
 			t.Errorf("%s: %d %v", name, id, err)
 		}
+	}
+}
+
+// PVE can keep handing out an id whose lock another create holds before its
+// config exists. A retry must move on instead of dispatching the same id again.
+func TestTakeVMIDRetrySkipsLostIDWhenNextIDRepeats(t *testing.T) {
+	shortCloneBackoff(t)
+	const (
+		first  = "UPID:pve1:0:0:0:qmcreate:900:u:"
+		second = "UPID:pve1:0:0:0:qmcreate:901:u:"
+	)
+	var tried []string
+	_, c := fakePVE(t, map[string]func(http.ResponseWriter, *http.Request){
+		"GET /api2/json/cluster/nextid": func(w http.ResponseWriter, r *http.Request) {
+			if q := r.URL.Query().Get("vmid"); q != "" {
+				fmt.Fprintf(w, `{"data":%q}`, q)
+				return
+			}
+			fmt.Fprint(w, `{"data":"900"}`) // still free to nextid: no config yet
+		},
+		"GET /api2/json/cluster/options": say(`{"data":{"keyboard":"de"}}`),
+		"POST /api2/json/nodes/pve1/qemu": func(w http.ResponseWriter, r *http.Request) {
+			_ = r.ParseForm()
+			id := r.PostForm.Get("vmid")
+			tried = append(tried, id)
+			if id == "900" {
+				fmt.Fprintf(w, `{"data":%q}`, first)
+				return
+			}
+			fmt.Fprintf(w, `{"data":%q}`, second)
+		},
+		"GET /api2/json/nodes/pve1/tasks/" + first + "/status":  say(`{"data":{"status":"stopped","exitstatus":"can't lock file '/var/lock/qemu-server/lock-900.conf' - got timeout"}}`),
+		"GET /api2/json/nodes/pve1/tasks/" + second + "/status": say(`{"data":{"status":"stopped","exitstatus":"OK"}}`),
+	})
+	s := &Service{C: c}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	id, _, err := s.takeVMIDRetry(ctx, CloneOpts{Name: "b"}, nil, func(id int) (UPID, error) {
+		return s.C.CreateVM(ctx, "pve1", map[string]string{"vmid": strconv.Itoa(id)})
+	})
+	if err != nil || id != 901 || len(tried) != 2 || tried[0] != "900" || tried[1] != "901" {
+		t.Fatalf("id %d, %v after attempts %v", id, err, tried)
+	}
+}
+
+// A number lost to a collision is skipped by nextID but stays available to
+// other operations of the process.
+func TestNextIDSkipsLostNumber(t *testing.T) {
+	f := newLeftSite()
+	client := f.client(t)
+	id, err := client.nextID(t.Context(), map[int]bool{118: true})
+	if err != nil || id != 119 {
+		t.Fatalf("nextID with 118 lost: %d, %v", id, err)
+	}
+	if id, err := client.NextID(t.Context()); err != nil || id != 118 {
+		t.Fatalf("plain NextID: %d, %v", id, err)
 	}
 }

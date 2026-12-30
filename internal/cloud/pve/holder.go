@@ -85,7 +85,7 @@ func (s *Service) newHolder(ctx context.Context, projectID, node, tags string) (
 	pool := s.PoolFor(projectID)
 	identity := uuid.NewString()
 	// The token holds VM.Config.* only on VMs in the pool; set just the identity at create time.
-	vmid, up, err := s.takeVMIDRetry(ctx, CloneOpts{Pool: pool}, func(id int) (UPID, error) {
+	vmid, up, err := s.takeVMIDRetry(ctx, CloneOpts{Pool: pool}, nil, func(id int) (UPID, error) {
 		return s.C.CreateVM(ctx, node, map[string]string{"vmid": strconv.Itoa(id), "pool": pool, "smbios1": "uuid=" + identity})
 	})
 	if err != nil {

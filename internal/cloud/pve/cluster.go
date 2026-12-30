@@ -132,13 +132,19 @@ var sha256Fingerprint = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // A number whose volumes are still on a storage (PassOver) is free to Proxmox and of no use: the answer is then a free one
 // after it, below the end of the datacenter's next-id range.
 func (c *Client) NextID(ctx context.Context) (int, error) {
+	return c.nextID(ctx, nil)
+}
+
+// nextID also skips numbers lost by this operation that PVE may still advertise (e.g. a competing create holds the
+// destination lock but hasn't published its config). Unlike a left volume, this is not a provider-wide exclusion.
+func (c *Client) nextID(ctx context.Context, lost map[int]bool) (int, error) {
 	// PVE returns the id as a JSON string.
 	var s string
 	if err := c.get(ctx, "/cluster/nextid", nil, &s); err != nil {
 		return 0, err
 	}
 	first, err := strconv.Atoi(s)
-	if err != nil || !c.passedOver(first) {
+	if err != nil || !lost[first] && !c.passedOver(first) {
 		return first, err
 	}
 	end := nextIDEnd
@@ -148,7 +154,7 @@ func (c *Client) NextID(ctx context.Context) (int, error) {
 	} else if m := nextIDUpper.FindSubmatch(options["next-id"]); m != nil {
 		end, _ = strconv.Atoi(string(m[1]))
 	}
-	return c.freeVMID(ctx, first+1, end)
+	return c.freeVMID(ctx, first+1, end, lost)
 }
 
 // nextIDEnd is where Proxmox's own search for a free id ends when the datacenter's options set no other upper end; the end
@@ -160,16 +166,16 @@ var nextIDUpper = regexp.MustCompile(`upper\W+(\d{1,9})`)
 // FreeVMID is an id from `from` on that no guest of the cluster has and that is not passed over (PassOver): Proxmox was
 // asked for this very id.
 func (c *Client) FreeVMID(ctx context.Context, from int) (int, error) {
-	return c.freeVMID(ctx, from, max(nextIDEnd, from+1))
+	return c.freeVMID(ctx, from, max(nextIDEnd, from+1), nil)
 }
 
 // freeVMID asks for the first ids one by one. After those it looks ahead in steps that double until an id is free, and then
 // between the last taken id and that one: a thousand taken ids in a row cost some fifty questions, not a thousand for each
 // create. When every step meets a taken id, in a range that is nearly full, the first maxAsked are asked one by one.
-func (c *Client) freeVMID(ctx context.Context, from, end int) (int, error) {
+func (c *Client) freeVMID(ctx context.Context, from, end int, lost map[int]bool) (int, error) {
 	const oneByOne, maxAsked = 32, 500
 	free := func(id int) (bool, error) {
-		if c.passedOver(id) {
+		if lost[id] || c.passedOver(id) {
 			return false, nil
 		}
 		return c.VMIDFree(ctx, id)
@@ -206,7 +212,7 @@ func (c *Client) freeVMID(ctx context.Context, from, end int) (int, error) {
 		}
 	}
 	if found == 0 {
-		return 0, fmt.Errorf("pve: no free VM id found from %d to %d, without those that a volume without a VM is in the way of", from, end-1)
+		return 0, fmt.Errorf("pve: no usable VM id found from %d to %d", from, end-1)
 	}
 	return found, nil
 }
