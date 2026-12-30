@@ -32,6 +32,8 @@ func TestCreateRecoverySettlement(t *testing.T) {
 		{"no slot adoption", 200, `{"data":{"projectId":"p","type":"VOLUME","serviceId":"svc","data":{"volume":{"slot":"scsi1","name":"private"}}}}`, "", "UNCERTAIN", "", ""},
 		{"rowless network", 200, `{"data":{"projectId":"p","type":"NETWORK","serviceId":"svc","externalId":"net1"}}`, "", "UNCERTAIN", "net1", ""},
 		{"unconfirmed database", 202, `{"data":{"id":"dbrow","projectId":"p","type":"DATABASE_CLUSTER","serviceId":"svc","externalId":"db1","data":{"database":{"status":"CREATE_UNCONFIRMED"}}}}`, "", "UNCERTAIN", "db1", "dbrow"},
+		{"unconfirmed cluster", 202, `{"data":{"id":"krow","projectId":"p","type":"KUBERNETES_CLUSTER","serviceId":"svc","externalId":"pc-c-12345678","data":{"cluster":{"status":"CREATE_UNCONFIRMED"}}}}`, "", "UNCERTAIN", "pc-c-12345678", "krow"},
+		{"confirmed cluster", 200, `{"data":{"id":"krow","projectId":"p","type":"KUBERNETES_CLUSTER","serviceId":"svc","externalId":"pc-c-12345678","data":{"cluster":{"status":"PENDING"}}}}`, "", "DONE", "pc-c-12345678", "krow"},
 		{"wrong project", 200, `{"data":{"id":"other","projectId":"elsewhere","externalId":"private","serviceId":"svc","type":"VOLUME"}}`, "", "UNCERTAIN", "", ""},
 		{"server", 202, `{"data":{"id":"row","projectId":"p","type":"SERVER","serviceId":"svc","ephemeralData":{"password":"private"}}}`, "", "DONE", "", "row"},
 	} {

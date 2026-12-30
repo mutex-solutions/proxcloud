@@ -11,8 +11,9 @@ the portal release. Do not assume that a particular provider version, registry e
    plans; a project token cannot use the account's SSH key library.
 2. Read `GET /api/v1/project/{project}/resource-types`. Require the [API level](api.md#api-level) on
    **every replica** before using a numbered feature. Level 3 enables project-token public network reads,
-   4 adds plan fields, and 6 adds whole-set comparisons. Level 6 does **not** assert support for create-key
-   lookup, `converged`, `ifNoBackups` or registered database lifecycle. Confirm the deployment separately.
+   4 adds plan fields, 6 adds whole-set comparisons and 7 identifies the create-key lookup contract. Verify
+   the job worker rollout separately. Level 7 does **not** attest to `converged`, `ifNoBackups`, volume UID
+   qualification or registration of a specific database or cluster.
 3. Match the resource kind and region to one entry. Require an explicit service if ambiguous. Use that
    entry's `serviceId` and `region` in `x-service-id` and `x-region-id`; `location` groups related services
    but is not the target of a write. Compute and managed Kubernetes services can have different IDs.

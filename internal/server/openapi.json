@@ -9435,7 +9435,7 @@
    "get": {
     "operationId":"getProjectCloudCreateByKey",
     "tags":["project"],
-    "description":"Read a create receipt for the same project, issuer and subject. No provider call. FREE only means no retained key; never infer absence of an object outside the retention window. UNCERTAIN is not permission to retry.",
+    "description":"API level 7: read a create receipt for the same project, issuer and subject. No provider call. FREE only means no retained key; never infer absence of an object outside the retention window. UNCERTAIN is not permission to retry. Verify the rollout of all API replicas and workers before relying on recovery.",
     "parameters":[
      {"in":"path","name":"id","required":true,"schema":{"type":"string"}},
      {"in":"path","name":"key","required":true,"schema":{"type":"string","pattern":"^[!-~]{1,255}$"}}

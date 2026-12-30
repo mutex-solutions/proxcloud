@@ -67,6 +67,7 @@ before relying on it, even if the first response already says so.
 | 4 | Live NIC network and security group IDs on server detail reads; load balancer flavor, bucket object lock and cluster allowed CIDRs on resource reads; `result.rules` on security group rule writes |
 | 5 | `LIST_EXTENSIONS`, `ENABLE_EXTENSION` and `DISABLE_EXTENSION` on a managed PostgreSQL database |
 | 6 | Optional `data.expected` on `SET_NODE_GROUPS` and `UPDATE_CONFIG` protects a whole-set edit from overwriting a change since the last read |
+| 7 | [Create-key lookup](#creating-a-resource-once-idempotency-key) for the same caller and project. An unconfirmed registered cluster or database is `UNCERTAIN`, even when the response already includes a row ID. |
 
 The [customer ISO media routes](customer-iso.md#project-api) and [server installation actions](customer-iso.md#install-a-server) are provider-gated. API level 6 alone does not indicate that a provider can import or boot media. `SERVER` accepts `data.source.type: "media"` instead of `imageId` only with qualified media and a bootable storage profile. The stopped-server actions are `ATTACH_MEDIA`, `BOOT_FROM_MEDIA`, `EJECT_MEDIA` and `SET_GUEST_AGENT`.
 
@@ -328,9 +329,9 @@ This read does not call the provider, return row contents or expose account keyp
 
 An unfinished or explicitly uncertain record has no automatic expiry. Validation before dispatch and a known
 first-write firewall lock refusal release the key. A provider's `Retry-After` alone does not release it. Provider
-failures without positive refusal evidence can therefore require operator review. Wait for all API replicas and job workers to upgrade before relying
-on recovery; older writers can free keys and level 6 alone does not establish support. A failed lookup or a `404`
-is not `FREE`.
+failures without positive refusal evidence can therefore require operator review. Wait for every API replica to
+reach level 7 or later and for all job workers to upgrade before relying on recovery. The header identifies only
+the responding replica, not the writer of an earlier key. A failed lookup or a `404` is not `FREE`.
 
 The customer console sends a key with every server create: one per submission, reused while the form is unchanged
 and replaced when the form changes or a create succeeds. On a `409` with `Retry-After` it goes to Servers and says the
