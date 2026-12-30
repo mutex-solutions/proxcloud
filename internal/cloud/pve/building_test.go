@@ -605,7 +605,7 @@ func TestUndoLooksAgainAfterItsStop(t *testing.T) {
 			return err
 		},
 		"the sweep": func(ctx context.Context, s *Service) error {
-			return s.RemoveStaleBuilds(ctx, "p1", func(int, time.Time) {})
+			return s.RemoveStaleBuilds(ctx, "p1", func(int, string, time.Time) {})
 		},
 	}
 	for _, c := range []struct {
@@ -942,7 +942,7 @@ func TestRemoveStaleBuilds(t *testing.T) {
 	old := newBuildName(time.Now().Add(-buildingGrace - time.Minute))
 	sweep := func(s *Service, projectID string) ([]int, error) {
 		var removed []int
-		err := s.RemoveStaleBuilds(context.Background(), projectID, func(vmid int, _ time.Time) { removed = append(removed, vmid) })
+		err := s.RemoveStaleBuilds(context.Background(), projectID, func(vmid int, _ string, _ time.Time) { removed = append(removed, vmid) })
 		return removed, err
 	}
 	for _, c := range []struct {
@@ -988,20 +988,24 @@ func TestRemoveStaleBuilds(t *testing.T) {
 			t.Fatalf("removed = %v, err = %v", removed, err)
 		}
 	})
-	t.Run("the caller hears of each destroy at once, with a time from before it", func(t *testing.T) {
+	t.Run("the caller hears of each destroy at once, with identity and cutoff", func(t *testing.T) {
 		b := &buildCluster{name: old}
+		const uuid = "e8234a0d-be19-4a36-84fe-898b786d9be6"
 		var destroyedAt time.Time
 		routes := b.routes()
 		destroy := routes["DELETE /api2/json/nodes/pve1/qemu/500"]
-		s := b.service(t, fakeRoutes{"DELETE /api2/json/nodes/pve1/qemu/500": func(w http.ResponseWriter, r *http.Request) {
-			destroyedAt = time.Now()
-			destroy(w, r)
-		}})
+		s := b.service(t, fakeRoutes{
+			"GET /api2/json/nodes/pve1/qemu/500/config": say(fmt.Sprintf(`{"data":{"name":%q,"smbios1":"uuid=%s"}}`, old, uuid)),
+			"DELETE /api2/json/nodes/pve1/qemu/500": func(w http.ResponseWriter, r *http.Request) {
+				destroyedAt = time.Now()
+				destroy(w, r)
+			},
+		})
 		calls := 0
-		err := s.RemoveStaleBuilds(context.Background(), "p1", func(vmid int, began time.Time) {
+		err := s.RemoveStaleBuilds(context.Background(), "p1", func(vmid int, vmUUID string, began time.Time) {
 			calls++
-			if vmid != 500 || b.deleted != 1 || !began.Before(destroyedAt) {
-				t.Errorf("vmid %d after %d destroys, began %v, destroy at %v", vmid, b.deleted, began, destroyedAt)
+			if vmid != 500 || vmUUID != uuid || b.deleted != 1 || !began.Before(destroyedAt) {
+				t.Errorf("vmid %d UUID %q after %d destroys, began %v, destroy at %v", vmid, vmUUID, b.deleted, began, destroyedAt)
 			}
 		})
 		if err != nil || calls != 1 {
@@ -1028,7 +1032,7 @@ func TestRemoveStaleBuildsTakesOldDonors(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			b := &buildCluster{name: c.vmName, lock: c.lock}
 			var removed []int
-			err := b.service(t, nil).RemoveStaleBuilds(context.Background(), c.project, func(vmid int, _ time.Time) { removed = append(removed, vmid) })
+			err := b.service(t, nil).RemoveStaleBuilds(context.Background(), c.project, func(vmid int, _ string, _ time.Time) { removed = append(removed, vmid) })
 			if err != nil || len(removed) != 0 || (b.deleted == 1) != c.destroyed {
 				t.Fatalf("removed = %v, err = %v, destroys = %d, want destroyed = %v", removed, err, b.deleted, c.destroyed)
 			}

@@ -762,17 +762,17 @@ func (j *Job) syncProxmoxService(ctx context.Context, p *project.Project, es *ex
 	return count
 }
 
-// sweptReleaseTimeout bounds freeing a destroyed build's addresses, which runs past the end of the sync's context.
+// sweptReleaseTimeout bounds cleanup after a build's destroy, which runs past the end of the sync's context.
 const sweptReleaseTimeout = 30 * time.Second
 
 // removeStaleBuilds destroys the VMs a create left unfinished in the project's pool (pve.RemoveStaleBuilds) and frees
 // the address each held right after its destroy: such a VM never had a row, so nothing else frees its allocation (the
 // orphan pass flags it every minute and skips the project's floating IPs). The release does not end with the sync's
-// context (the project bound, the run limit, a shutdown), since the VM is already gone, and takes only this project's
-// allocations of that vmid made before the destroy: the vmid may be a new create's by then. Its seed has no row
-// either and goes with the seed sweep.
+// context (the project bound, the run limit, a shutdown), since the VM is already gone. The policy record is also
+// removed if it matches the build's UUID. Both cleanups are scoped to this project and to state from before the
+// destroy: the vmid may be a new create's by then. Its seed has no row either and goes with the seed sweep.
 func (j *Job) removeStaleBuilds(ctx context.Context, ps *pve.Service, p *project.Project, es *externalservice.ExternalService) {
-	err := ps.RemoveStaleBuilds(ctx, p.ID, func(vmid int, destroyBegan time.Time) {
+	err := ps.RemoveStaleBuilds(ctx, p.ID, func(vmid int, vmUUID string, destroyBegan time.Time) {
 		id := strconv.Itoa(vmid)
 		if j.ipInventory != nil {
 			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sweptReleaseTimeout)
@@ -780,6 +780,14 @@ func (j *Job) removeStaleBuilds(ctx context.Context, ps *pve.Service, p *project
 			cancel()
 			if err != nil {
 				j.log.Error("syncjob: free the addresses of a removed unfinished server", "project", p.ID, "serviceId", es.ID, "vmid", vmid, "err", err)
+			}
+		}
+		if j.cloud != nil && j.cloud.DB() != nil && vmUUID != "" {
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sweptReleaseTimeout)
+			err := project.ForgetSweptBuildEgress(rctx, j.cloud.DB(), es.ID, p.ID, id, vmUUID, destroyBegan)
+			cancel()
+			if err != nil {
+				j.log.Error("syncjob: drop the outbound policy record of a removed unfinished server", "project", p.ID, "serviceId", es.ID, "vmid", vmid, "err", err)
 			}
 		}
 		if j.audit != nil {

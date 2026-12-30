@@ -213,14 +213,14 @@ func (s *Service) undoClone(ctx context.Context, vmid int, up UPID, buildName st
 }
 
 // RemoveStaleBuilds destroys the VMs of the project's pool whose create never finished: under a build name,
-// unlocked, and older than buildingGrace. It calls removed right after each destroy it confirmed, with the vmid and
-// the time the destroy began, so the caller frees what that VM held (its address) before the sweep goes on: the vmid
-// is free from then on and a new create may take it, so only what was there before that time was the VM's. Every
+// unlocked, and older than buildingGrace. It calls removed once the build is gone, with its vmid, config UUID (if
+// known), and the time the destroy began. The caller frees the build's address and policy record before the sweep
+// goes on: a new create may already have the freed vmid, so only older state from the build can be cleared. Every
 // doubt leaves the VM for the next sync: a lock, a node that is down, a config that cannot be read or no longer has
 // the name (a create that finished meanwhile). A rebuild's donor left as old goes the same way; it held no address,
 // so removed is not called for it. A lock that outlives the grace is logged (a task that died can leave one, and only
 // an operator can clear it).
-func (s *Service) RemoveStaleBuilds(ctx context.Context, projectID string, removed func(vmid int, destroyBegan time.Time)) error {
+func (s *Service) RemoveStaleBuilds(ctx context.Context, projectID string, removed func(vmid int, vmUUID string, destroyBegan time.Time)) error {
 	rows, err := s.C.ClusterResources(ctx, "vm")
 	if err != nil {
 		return err
@@ -250,7 +250,8 @@ func (s *Service) RemoveStaleBuilds(ctx context.Context, projectID string, remov
 		}
 		var left *VMLeftError
 		began := time.Now()
-		if err := s.undoBuild(ctx, r.Node, r.VMID, r.Name, vmConfigUUID(cfg), nil); errors.As(err, &left) {
+		vmUUID := vmConfigUUID(cfg)
+		if err := s.undoBuild(ctx, r.Node, r.VMID, r.Name, vmUUID, nil); errors.As(err, &left) {
 			problems = append(problems, fmt.Errorf("pve: remove unfinished build %d: not confirmed destroyed", r.VMID))
 			continue
 		}
@@ -260,7 +261,7 @@ func (s *Service) RemoveStaleBuilds(ctx context.Context, projectID string, remov
 		}
 		slog.Warn("pve: removed a server whose create never finished", "vmid", r.VMID, "name", r.Name, "node", r.Node, "pool", pool, "since", since.UTC())
 		if removed != nil {
-			removed(r.VMID, began)
+			removed(r.VMID, vmUUID, began)
 		}
 	}
 	return errors.Join(problems...)

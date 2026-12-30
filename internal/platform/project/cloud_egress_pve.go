@@ -167,6 +167,34 @@ func (h *Handler) forgetStaleEgress(ctx context.Context, serviceID, serverID str
 	}
 }
 
+// egressDeleteFilter matches a specific record, not just its recyclable VM number. Old documents without
+// a UUID can only match another UUID-less document, never a newer policy that knows its VM's identity.
+func egressDeleteFilter(id, projectID, vmUUID string) pgdoc.M {
+	filter := pgdoc.M{"_id": id, "projectId": projectID, "vmUuid": vmUUID}
+	if vmUUID == "" {
+		filter["vmUuid"] = nil // omitempty on serverEgress
+	}
+	return filter
+}
+
+// ForgetSweptBuildEgress removes only the policy of the unfinished VM the sweep found gone. Unlike a
+// read of an existing (possibly legacy) record, a sweep without the VM's UUID cannot identify a record.
+func ForgetSweptBuildEgress(ctx context.Context, db *pgdoc.DB, serviceID, projectID, serverID, vmUUID string, destroyBegan time.Time) error {
+	return forgetSweptBuildEgress(ctx, func(ctx context.Context, filter pgdoc.M) (int64, error) {
+		return egressStore(db).DeleteMany(ctx, filter)
+	}, serviceID, projectID, serverID, vmUUID, destroyBegan)
+}
+
+func forgetSweptBuildEgress(ctx context.Context, deleteMatching func(context.Context, pgdoc.M) (int64, error), serviceID, projectID, serverID, vmUUID string, destroyBegan time.Time) error {
+	if vmUUID == "" {
+		return nil
+	}
+	filter := egressDeleteFilter(egressID(serviceID, serverID), projectID, vmUUID)
+	filter["at"] = pgdoc.M{"$lt": destroyBegan.UTC()}
+	_, err := deleteMatching(ctx, filter)
+	return err
+}
+
 // stampServerEgress puts egressPolicy (what was asked) and, on a filtered server, egressEnforced (whether the last
 // read found it so) on server rows about to be answered. Never stored. A failed read stamps nothing.
 func (h *Handler) stampServerEgress(ctx context.Context, projectID string, rows []*cloud.CloudResource) {
@@ -259,13 +287,16 @@ func reconcileOneEgress(ctx context.Context, db *pgdoc.DB, a *audit.Service, ps 
 	if found, err := store.Get(ctx, listed.ID, &rec); err != nil || !found {
 		return err
 	}
+	if rec.ProjectID != listed.ProjectID || rec.VMUUID != listed.VMUUID {
+		return nil // another VM's policy took over this id since the list
+	}
 	vm, err := ps.ResolveVM(ctx, rec.ProjectID, rec.ServerID)
 	switch {
 	// Tested first: ErrBuilding wraps ErrNotInProject, and a create writes its record before its build gets its name.
 	case errors.Is(err, pve.ErrBuilding):
 		return nil
 	case errors.Is(err, pve.ErrNotInProject): // another project's pool holds the vmid: this server is gone
-		_, err = store.DeleteByID(ctx, rec.ID)
+		_, err = store.DeleteMany(ctx, egressDeleteFilter(rec.ID, rec.ProjectID, rec.VMUUID))
 		return err
 	case err != nil:
 		return err
@@ -277,7 +308,7 @@ func reconcileOneEgress(ctx context.Context, db *pgdoc.DB, a *audit.Service, ps 
 		return err
 	}
 	if rec.VMUUID != "" && st.UUID != "" && st.UUID != rec.VMUUID { // the vmid changed hands
-		_, err = store.DeleteByID(ctx, rec.ID)
+		_, err = store.DeleteMany(ctx, egressDeleteFilter(rec.ID, rec.ProjectID, rec.VMUUID))
 		return err
 	}
 	if st.Enforced && st.RulesMatch {
