@@ -676,7 +676,9 @@ func (r *Repo) DeleteAndArchive(ctx context.Context, res *CloudResource, now tim
 		}
 		if res.Type == TypeDatabaseCluster {
 			// Read the server-only cleanup binding under the lock, before DELETE.
-			if err := r.archive(tc, res, now); err != nil {
+			if err := r.archive(tc, res, now); errors.Is(err, ErrDatabaseDeleting) {
+				return nil // only the registered release transaction can retire this row
+			} else if err != nil {
 				return err
 			}
 			_, err := r.resources.DeleteByID(tc, res.ID)
@@ -762,7 +764,6 @@ func (r *Repo) archive(ctx context.Context, res *CloudResource, now time.Time, s
 		return errors.New("cloud: migration handover is not confirmed")
 	}
 	var binding *DatabaseCleanup
-	var registration *DatabaseRegistration
 	if res.Type == TypeDatabaseCluster {
 		var row databaseRow
 		found, err := r.resources.GetForUpdate(ctx, res.ID, &row)
@@ -770,10 +771,10 @@ func (r *Repo) archive(ctx context.Context, res *CloudResource, now time.Time, s
 			return err
 		}
 		if found && row.Registration != nil {
-			if row.Binding == nil {
-				return ErrDatabaseRegistration
+			if row.DatabaseMeter != nil {
+				return ErrDatabaseDeleting
 			}
-			registration = row.Registration
+			return ErrDatabaseRegistration
 		}
 		if found && row.Binding != nil {
 			if !row.Binding.matches(res) || !row.Binding.matches(&row.CloudResource) {
@@ -795,7 +796,7 @@ func (r *Repo) archive(ctx context.Context, res *CloudResource, now time.Time, s
 	}
 	h := historyOf(res, now)
 	h.SourceSnapshotHash = hash
-	_, err = r.history.InsertOne(ctx, databaseArchive{History: h, Binding: binding, Registration: registration})
+	_, err = r.history.InsertOne(ctx, databaseArchive{History: h, Binding: binding})
 	return err
 }
 
@@ -811,6 +812,7 @@ func historyOf(res *CloudResource, deletedAt time.Time) History {
 		ExternalID:      res.ExternalID,
 		ProjectID:       res.ProjectID,
 		DeletedAt:       &deletedAt,
+		DatabaseMeter:   res.DatabaseMeter,
 	}
 }
 

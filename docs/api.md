@@ -2277,7 +2277,10 @@ On a provider explicitly configured for [database lifecycle registration](manage
 do not repeat the create with another key, and ask the operator to reconcile it. A subsequent list cannot
 adopt an Application merely because it has the expected name.
 
-For a managed database, `DELETE` still answers `202` and the row can disappear before cleanup ends.
+For a registered database, `DELETE` retains the row at `data.database.status = DELETING` and returns `202`
+on success. A failed or lost response can also leave a committed intent; read the same row before retrying.
+`data.deleteAcceptedAt`, when present, is the original zero-grace Kubernetes acceptance time, not the end of cleanup.
+For an unregistered database the row can still disappear before cleanup ends.
 When the Application is present the portal checks its project, service and marker, then conditions the delete on
 the observed Application UID. A missing or changed marker prevents that delete. The cleanup sweep records a
 separate internal check of Kubernetes LoadBalancer Services before removing a bound marker. Neither `202` nor

@@ -71,7 +71,7 @@ func GetArchivedBillingResources(ctx context.Context, repo *cloud.Repo, registry
 		}
 		cr := &cloud.CloudResource{
 			ID: h.CloudResourceID, ProjectID: h.ProjectID, ExternalID: h.ExternalID, ServiceID: h.ServiceID,
-			Type: h.Type, Region: h.Region, Data: h.Data, CreatedAt: h.CreatedAt, HandedOverAt: h.HandedOverAt,
+			Type: h.Type, Region: h.Region, Data: h.Data, CreatedAt: h.CreatedAt, HandedOverAt: h.HandedOverAt, DatabaseMeter: h.DatabaseMeter,
 		}
 		brs, err := p.GetBillingInformation(ctx, bc, cr)
 		if err != nil {

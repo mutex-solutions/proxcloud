@@ -17,7 +17,7 @@ func NewDatabaseClusterProvider() *DatabaseClusterProvider { return &DatabaseClu
 
 func (p *DatabaseClusterProvider) Type() string { return cloud.TypeDatabaseCluster }
 
-func (p *DatabaseClusterProvider) GetBillingInformation(_ context.Context, _ billingapi.BillingContext, cr *cloud.CloudResource) ([]*billingapi.BillingResource, error) {
+func (p *DatabaseClusterProvider) GetBillingInformation(_ context.Context, bc billingapi.BillingContext, cr *cloud.CloudResource) ([]*billingapi.BillingResource, error) {
 	values := map[string]any{}
 	notEligible := true
 	if d, ok := mapAt(cr.Data, "database"); ok {
@@ -55,14 +55,24 @@ func (p *DatabaseClusterProvider) GetBillingInformation(_ context.Context, _ bil
 		values["endpoint"] = endpoint
 		notEligible = endpoint == ""
 	}
-	return []*billingapi.BillingResource{{
+	br := &billingapi.BillingResource{
 		ResourceID:            cr.ID,
 		ProjectID:             cr.ProjectID,
 		ResourceType:          "database_cluster",
 		Values:                values,
 		BillingResourceType:   databaseClusterType(),
 		NotEligibleForBilling: notEligible,
-	}}, nil
+	}
+	if meter := cr.DatabaseMeter; meter != nil {
+		// Preserve the last billable projection including status-based price
+		// filters. Intent holds the watermark without writing the interval off.
+		values["status"] = meter.PriorStatus
+		br.DeletedAt = meter.AcceptedAt
+		if meter.AcceptedAt == nil || !meter.AcceptedAt.After(bc.CycleStart) {
+			br.NotEligibleForBilling = true
+		}
+	}
+	return []*billingapi.BillingResource{br}, nil
 }
 
 func databaseClusterType() *billingapi.BillingResourceType {

@@ -406,14 +406,38 @@ func (s *Service) billingResources(ctx context.Context, bc pricing.BillingContex
 // when first rated, so an archived row owes it nothing.
 func (s *Service) projectResources(ctx context.Context, pbc billingapi.BillingContext, projectID, serviceID, timeUnit string, cycleStart time.Time) ([]*billingapi.BillingResource, error) {
 	brs, err := billingresource.GetBillingResources(ctx, s.d.Cloud, s.d.Registry, projectID, serviceID, pbc)
-	if err != nil || timeUnit == pricing.TimeUnitMonth {
+	if err != nil {
 		return brs, err
+	}
+	if timeUnit == pricing.TimeUnitMonth {
+		// Accepted database deletes are retained for cleanup, not for a new
+		// prepaid charge. Already-paid months are not refunded here.
+		return slices.DeleteFunc(brs, func(b *billingapi.BillingResource) bool {
+			return b != nil && b.ResourceType == "database_cluster" && b.DeletedAt != nil
+		}), nil
 	}
 	archived, err := billingresource.GetArchivedBillingResources(ctx, s.d.Cloud, s.d.Registry, projectID, serviceID, cycleStart, pbc)
 	if err != nil {
 		return nil, err
 	}
-	return append(brs, archived...), nil
+	return mergeEndedDatabases(brs, archived), nil
+}
+
+// Archive can commit between the two reads. Prefer its final snapshot without
+// collapsing multi-line resources (e.g. a server and its add-ons).
+func mergeEndedDatabases(live, archived []*billingapi.BillingResource) []*billingapi.BillingResource {
+	ended := map[string]bool{}
+	for _, b := range archived {
+		if b != nil && b.ResourceType == "database_cluster" {
+			ended[b.ResourceID] = true
+		}
+	}
+	if len(ended) != 0 {
+		live = slices.DeleteFunc(live, func(b *billingapi.BillingResource) bool {
+			return b != nil && b.ResourceType == "database_cluster" && ended[b.ResourceID]
+		})
+	}
+	return append(live, archived...)
 }
 
 // writeOffStale marks what a provider with stale state reports as not billed, the time written off,

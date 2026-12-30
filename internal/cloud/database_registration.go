@@ -138,7 +138,7 @@ func (r *Repo) ConfirmDatabase(ctx context.Context, a DatabaseRegistration, appU
 // Allows only a projection from this generation to refresh a registered row.
 func (r databaseRow) accepts(next *CloudResource) bool {
 	a := r.Registration
-	return a == nil || a.matches(&r.CloudResource) && next.Type == TypeDatabaseCluster && next.ProjectID == a.ProjectID &&
+	return a == nil || r.DatabaseMeter == nil && a.matches(&r.CloudResource) && next.Type == TypeDatabaseCluster && next.ProjectID == a.ProjectID &&
 		next.ExternalID == a.ExternalID && next.ServiceID == a.ServiceID && a.ApplicationUID != "" &&
 		next.ObservedDatabaseUID == a.ApplicationUID && next.ObservedDatabaseTarget == a.Target
 }

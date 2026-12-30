@@ -628,6 +628,19 @@ func (c *Client) DeleteApplicationUID(ctx context.Context, ns, name, uid string)
 	return c.deleteIf(ctx, fmt.Sprintf(pathApplications, ns), name, map[string]any{"uid": uid})
 }
 
+// DeleteHeldApplication requires the revision on which the caller proved the
+// operation finalizer. Only the subsequent GET can establish acceptance time.
+func (c *Client) DeleteHeldApplication(ctx context.Context, ns, name, uid, revision string) error {
+	if uid == "" || revision == "" {
+		return errors.New("database delete requires UID and revision")
+	}
+	_, err := c.do(ctx, http.MethodDelete, fmt.Sprintf(pathApplications, ns)+"/"+url.PathEscape(name), nil, map[string]any{
+		"apiVersion": "v1", "kind": "DeleteOptions", "gracePeriodSeconds": 0,
+		"preconditions": map[string]any{"uid": uid, "resourceVersion": revision},
+	}, "")
+	return err
+}
+
 // GetService returns a core/v1 Service, or nil when absent. Read-only: the dbaas provider reads
 // the LB ingress IP back off .status.loadBalancer.ingress of chart-rendered LoadBalancer Services.
 func (c *Client) GetService(ctx context.Context, ns, name string) (map[string]any, error) {

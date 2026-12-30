@@ -550,19 +550,16 @@ func (s *Service) DeleteDatabase(ctx context.Context, projectID, dbID string) er
 	if s.cfg.Lifecycle != nil {
 		return cloud.ErrDatabaseRegistration
 	}
-	return s.deleteDatabase(ctx, projectID, dbID, "", nil)
+	return s.deleteDatabase(ctx, projectID, dbID, "")
 }
 
-func (s *Service) deleteDatabase(ctx context.Context, projectID, dbID, rowID string, registration *cloud.DatabaseRegistration) error {
+func (s *Service) deleteDatabase(ctx context.Context, projectID, dbID, rowID string) error {
 	app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, dbID)
 	if err != nil {
 		return err
 	}
 	if app != nil && !managedBy(app) {
 		return fmt.Errorf("dbaas: database %s is not managed by proxcloud — refusing to delete", dbID)
-	}
-	if registration != nil && (app == nil || digStr(app, "metadata", "uid") != registration.ApplicationUID) {
-		return cloud.ErrDatabaseRegistration
 	}
 	var binding *cloud.DatabaseCleanup
 	var revision string
@@ -749,7 +746,9 @@ func (s *Service) FinalizeOrphans(ctx context.Context, projectID string) (int, e
 	if err != nil {
 		return 0, err
 	}
-	return s.finalizeNamespace(ctx, ns, projectID, secrets)
+	n, err := s.finalizeNamespace(ctx, ns, projectID, secrets)
+	more, sweepErr := s.resumeRegisteredDeletes(ctx, projectID)
+	return n + more, errors.Join(err, sweepErr)
 }
 
 // FinalizeAllOrphans is the service-level orphan sweep, run by a maintenance job: it scans EVERY
@@ -785,7 +784,8 @@ func (s *Service) FinalizeAllOrphans(ctx context.Context) (int, error) {
 			errs = append(errs, err)
 		}
 	}
-	return pending, errors.Join(errs...)
+	more, err := s.resumeRegisteredDeletes(ctx, "")
+	return pending + more, errors.Join(append(errs, err)...)
 }
 
 // finalizeNamespace reaps finished-cascade database markers in one namespace. A marker is an
@@ -802,6 +802,11 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 		name := digStr(sec, "metadata", "name")
 		dbID, isMarker := strings.CutSuffix(name, markerSuffix)
 		if !isMarker || !restoreDatabaseID.MatchString(dbID) { // the Secret of a customer's user can end like a marker too
+			continue
+		}
+		if digStr(sec, "metadata", "annotations", createOperation) != "" {
+			// Only the row-driven sweep may act on registered objects. A create
+			// without a confirmed response never becomes a legacy orphan.
 			continue
 		}
 		if created, err := time.Parse(time.RFC3339, digStr(sec, "metadata", "creationTimestamp")); err == nil {
@@ -847,7 +852,7 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 		if sec == nil {
 			continue // another sweep was faster
 		}
-		if binding == nil && digStr(sec, "metadata", "annotations", createOperation) != "" {
+		if digStr(sec, "metadata", "annotations", createOperation) != "" {
 			pending++ // ambiguous create, or a registered Application lost outside the portal
 			continue
 		}
@@ -937,6 +942,11 @@ func (s *Service) loadBalancerServiceLeft(ctx context.Context, ns, dbID, engine 
 		}
 	}
 	_, knownEngine := Capabilities[engine]
+	if !knownEngine || engine == EngineOpenSearch {
+		if svc, err := s.api.GetService(ctx, ns, dbID+"-dash-lb"); err != nil || svc != nil {
+			return svc != nil, err
+		}
+	}
 	if !knownEngine || engine == EnginePostgreSQL {
 		// The PostgreSQL reader has a reserved chart name in this project namespace.
 		reader := readLBServiceName(dbID)

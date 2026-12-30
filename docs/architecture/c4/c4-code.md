@@ -1175,6 +1175,11 @@ lock. `kamajik8s.CreateDatabaseObject` sends one collection POST per marker and 
 matching 201 replies can bind their UIDs to that operation. Inventory carries a transient UID and target,
 never a registration; unconfirmed or changed generations cannot refresh the original row.
 
+For registered databases the locked row holds `DELETING` and the original billing inputs. The API and
+row-driven maintenance sweep install a short-lived operation finalizer, request zero-grace deletion by UID
+and revision, then persist the matching Application's deletion timestamp before removing that finalizer.
+`DatabaseClusterProvider` uses this cutoff for both live and archived rows; unconfirmed intent holds the meter.
+
 For a managed database, both project teardown and single-row DELETE call `dbaas.Service.DeleteDatabaseRow`.
 While the Application exists, `cloud.Repo.BindDatabaseCleanup` locks the original row and commits the operation,
 project, provider, database, engine, namespaces and observed Application and marker UIDs before the conditional

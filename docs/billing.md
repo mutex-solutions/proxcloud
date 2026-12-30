@@ -177,6 +177,12 @@ attribute schema (`BillingResourceType`):
 | `function` | `FunctionProvider` (`function.go`) | `status`, `vcpus` and `ram_gb` (one instance's size times the running count), `instances`, `gpu_count` and `gpu_model` (always 0 and empty). Priced with `minute` rules, charged by its running intervals (below): the wall minutes with at least one instance, each interval from the minute it started to its end rounded up to whole minutes, at least one | at zero instances; while a start has not been seen serving (billed back from its start once it has); a start ended as void; a provider whose function sync has not listed its cluster for 30 minutes (written off, see *Metering staleness*) |
 | `registry` | `RegistryProvider` (`registry.go`) | `size_gb` (what the project has stored in the container registry, layers without a tag and unfinished uploads included, rounded up). The last measurement, at most about 10 minutes old; a registry that cannot be read keeps the last one. The line begins when the first bytes are measured, and follows the size up and down (`variableRate`). A pass that runs late bills the size at the moment it closes: the row keeps its changes of size for 7 days (`sizes`). Hours that no pass closed are billed at the size they had: *Resources whose values change*, below | while nothing is stored: that time is written off |
 
+For [registered databases](managed-dbaas.md#database-lifecycle-registration), delete intent holds the parent
+charge without advancing its watermark. The zero-grace Application deletion timestamp ends the charge, not
+the later archive. The original endpoint, status and quantities still price the last interval. A retained
+row with confirmed acceptance cannot start a new prepaid month. This does not refund a prepaid month or
+automatically reconcile a late acceptance against an already issued invoice.
+
 Every resource additionally gets `region` and `service_id` stamped in (so plan
 filters on those resolve) and `createdAt` (drives mid-month proration) — see
 `stampResourceValues`. A special attribute name **`existence`** always rates to

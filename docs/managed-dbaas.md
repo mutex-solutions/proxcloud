@@ -27,6 +27,12 @@ The portal reserves the row, then requires matching creation responses for both 
 objects. Preserve them; do not repeat a create or rebind by name. No automatic adoption or unconfirmed-row
 removal is provided. No API-level increase is implied by this option.
 
+Registered deletes add `proxcloud.io/database-delete-acceptance` to the Application's finalizers before a
+UID- and revision-conditioned zero-grace delete. Do not remove this finalizer manually: it preserves the
+original acceptance timestamp through a portal crash. The periodic database maintenance job resumes the
+operation from the original row, not the queue. A broken registration, rejected patch or missing evidence
+leaves `DELETING` for investigation; restore access to the original target and let the sweep retry.
+
 ## Networking on Proxmox
 
 No tenant network is involved. The chart's `<id>-lb` LoadBalancer Service gets its address from

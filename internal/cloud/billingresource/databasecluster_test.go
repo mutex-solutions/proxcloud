@@ -3,10 +3,44 @@ package billingresource
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/pkg/billingapi"
 )
+
+func TestDatabaseDeleteMeter(t *testing.T) {
+	now := time.Now().UTC()
+	row := &cloud.CloudResource{ID: "row", Type: cloud.TypeDatabaseCluster, Data: map[string]any{"deleteAcceptedAt": "2000-01-01T00:00:00Z", "database": map[string]any{
+		"status": "DELETING", "endpoint": "db", "cpu": 2, "replicas": 3, "storage_gib": 42, "read_endpoint_lb": true,
+	}}}
+	read := func(cycle time.Time) *billingapi.BillingResource {
+		brs, err := NewDatabaseClusterProvider().GetBillingInformation(t.Context(), billingapi.BillingContext{CycleStart: cycle}, row)
+		if err != nil || len(brs) != 1 {
+			t.Fatalf("read: %v %v", brs, err)
+		}
+		return brs[0]
+	}
+	if read(time.Time{}).DeletedAt != nil {
+		t.Fatal("free-form cutoff trusted")
+	}
+	row.DatabaseMeter = &cloud.DatabaseDeleteMeter{PriorStatus: "READY"}
+	if b := read(time.Time{}); !b.NotEligibleForBilling || b.SkipInterval || b.DeletedAt != nil {
+		t.Fatal("intent should freeze the watermark")
+	}
+	row.DatabaseMeter.AcceptedAt = &now
+	b := read(now.Add(-time.Hour))
+	if b.NotEligibleForBilling || !b.DeletedAt.Equal(now) || b.Values["status"] != "READY" || b.Values["vcpus_total"] != 6.0 || b.Values["storage_gb_total"] != 126.0 || b.Values["read_endpoint_lb"] != 1.0 {
+		t.Fatalf("lost final interval: %+v", b)
+	}
+	if !read(now).NotEligibleForBilling {
+		t.Fatal("charged in next cycle")
+	}
+	row.Data["database"].(map[string]any)["endpoint"] = ""
+	if !read(time.Time{}).NotEligibleForBilling {
+		t.Fatal("charged without readiness")
+	}
+}
 
 func TestDatabaseClusterBilling(t *testing.T) {
 	p := NewDatabaseClusterProvider()

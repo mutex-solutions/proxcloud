@@ -46,6 +46,7 @@ type databaseRow struct {
 	CloudResource
 	Registration *DatabaseRegistration `json:"databaseRegistration,omitempty"`
 	Binding      *DatabaseCleanup      `json:"databaseCleanup,omitempty"`
+	Check        *DatabaseServiceCheck `json:"databaseServiceCheck,omitempty"`
 }
 
 func (c DatabaseCleanup) matches(row *CloudResource) bool {
@@ -84,7 +85,15 @@ func (r *Repo) BindDatabaseCleanup(ctx context.Context, c DatabaseCleanup, targe
 			}
 			return nil
 		}
-		ok, err := r.resources.SetByID(tc, c.RowID, pgdoc.M{"databaseCleanup": c}, nil)
+		patch := pgdoc.M{"databaseCleanup": c}
+		if row.Registration != nil {
+			meter, err := row.beginDatabaseDelete(c)
+			if err != nil {
+				return err
+			}
+			patch["databaseDeleteMeter"], patch["data.database.status"] = meter, "DELETING"
+		}
+		ok, err := r.resources.SetByID(tc, c.RowID, patch, nil)
 		if err == nil && !ok {
 			return errDatabaseCheck
 		}
@@ -120,6 +129,27 @@ func (r *Repo) RecordDatabaseServiceCheck(ctx context.Context, c DatabaseService
 		return err
 	}
 	return r.db.WithTx(ctx, func(tc context.Context) error {
+		var live databaseRow
+		found, err := r.resources.GetForUpdate(tc, c.RowID, &live)
+		if err != nil {
+			return err
+		}
+		if found {
+			if !live.deleting(c.DatabaseCleanup) || live.DatabaseMeter.AcceptedAt == nil || c.MarkerRevision == "" || c.ObservedAt.IsZero() {
+				return errDatabaseCheck
+			}
+			if live.Check != nil {
+				if live.Check.DatabaseCleanup != c.DatabaseCleanup || live.Check.ObservedAt.IsZero() {
+					return errDatabaseCheck
+				}
+				return nil
+			}
+			ok, err := r.resources.SetByID(tc, c.RowID, pgdoc.M{"databaseServiceCheck": c}, nil)
+			if err == nil && !ok {
+				return errDatabaseCheck
+			}
+			return err
+		}
 		var h databaseArchive
 		id, found, err := r.history.FindOneForUpdate(tc, pgdoc.M{"cloudResourceId": c.RowID}, &h)
 		if err != nil {

@@ -694,6 +694,18 @@ func TestDeleteApplicationUID(t *testing.T) {
 	}
 }
 
+func TestDeleteHeldApplication(t *testing.T) {
+	var got string
+	c := testServer(t, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = string(b)
+		w.WriteHeader(http.StatusNotFound)
+	})
+	if err := c.DeleteHeldApplication(t.Context(), "argo", "db", "uid", "rev"); !NotFound(err) || !strings.Contains(got, `"gracePeriodSeconds":0`) || !strings.Contains(got, `"preconditions":{"resourceVersion":"rev","uid":"uid"}`) {
+		t.Fatalf("delete: %s %v", got, err)
+	}
+}
+
 // An object is deleted only at the revision it was read at: a changed one is a Conflict, one that is gone already is no error.
 func TestDeleteCoreRevision(t *testing.T) {
 	var got string
