@@ -429,7 +429,13 @@ func (h *Handler) register(srv *sdk.Server, d toolDef) {
 	srv.AddTool(&sdk.Tool{Name: d.name, Description: d.desc, InputSchema: schema, Annotations: toolAnnotations(d)},
 		func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
 			var args map[string]any
-			if len(req.Params.Arguments) > 0 {
+			if d.name == vaultToolName {
+				var err error
+				args, err = vaultArguments(req.Params.Arguments)
+				if err != nil {
+					return errResult(errVaultArguments.Error()), nil
+				}
+			} else if len(req.Params.Arguments) > 0 {
 				if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {
 					return errResult(fmt.Sprintf("bad arguments: %v", err)), nil
 				}
@@ -500,6 +506,13 @@ func (h *Handler) dispatch(ctx context.Context, d toolDef, args map[string]any) 
 	c, _ := ctx.Value(credKey{}).(cred)
 	if c.jwt == "" && c.pk == "" {
 		return 0, nil, fmt.Errorf("no credential in context")
+	}
+	if d.name == vaultToolName {
+		// Do not reflect unknown parameter names or accept a generic route.
+		if !validVaultTool(d, args) {
+			return 0, nil, errVaultArguments
+		}
+		ctx = context.WithValue(ctx, vaultToolKey{}, true)
 	}
 
 	if d.strict {
@@ -606,6 +619,9 @@ func (h *Handler) dispatch(ctx context.Context, d toolDef, args map[string]any) 
 
 	rec := httptest.NewRecorder()
 	h.root.ServeHTTP(rec, req)
+	if d.name == vaultToolName {
+		return vaultToolResponse(rec.Code, rec.Body.Bytes())
+	}
 	return rec.Code, rec.Body.Bytes(), nil
 }
 

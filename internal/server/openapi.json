@@ -15571,6 +15571,22 @@
     "responses": {"200": {"description": "Audited result", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"$ref": "#/components/schemas/VaultHistory"}}, "additionalProperties": false}}}}, "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "State, quota or version conflict"}, "429": {"description": "Request budget exceeded"}, "503": {"description": "Vault, policy, admission or audit unavailable"}, "default": {"$ref": "#/components/responses/Error"}}
    }
   },
+  "/api/v1/project/{id}/vault/metadata": {
+   "get": {
+    "operationId": "getProjectVaultMetadata",
+    "tags": ["project"],
+    "summary": "Read settled Vault inventory counts and limits only",
+    "description": "Requires vault:read and project:cloud_resource:read for the selected project and location. Customer console sign-in or the dedicated get_vault_metadata MCP tool only; no PAT or project token. Not a live health check. Never returns item names, paths, access grants, endpoints or values.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{24}$"}}, {"$ref": "#/components/parameters/VaultLocation"}, {"$ref": "#/components/parameters/VaultServiceId"}],
+    "responses": {
+     "200": {"description": "Portal inventory; no-store", "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["data"], "properties": {"data": {
+      "type": "object", "additionalProperties": false, "required": ["secretCount", "keyCount", "secretLimit", "keyLimit"],
+      "properties": {"secretCount": {"type": "integer", "minimum": 0, "maximum": 100}, "keyCount": {"type": "integer", "minimum": 0, "maximum": 10}, "secretLimit": {"type": "integer", "minimum": 1, "maximum": 100}, "keyLimit": {"type": "integer", "minimum": 1, "maximum": 10}}
+     }}}}}},
+     "401": {"$ref": "#/components/responses/Unauthorized"}, "409": {"description": "Project or inventory unsettled"}, "503": {"description": "Site, audit, policy or inventory unavailable"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
   "/api/v1/project/{id}/vault/reveal": {
    "post": {
     "operationId": "postProjectVaultReveal",
