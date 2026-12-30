@@ -121,6 +121,8 @@ type Config struct {
 	// DefaultRegion is the region assumed when a provider doc names none
 	// (PROXCLOUD_DEFAULT_REGION / proxcloud.default-region, default "default").
 	DefaultRegion string
+	// MetalAEnabled mounts only the Stage A operator ledger, not hardware or network automation.
+	MetalAEnabled bool
 	// Jobs gates the in-process scheduled jobs (charge cron + cloud metrics ingestion).
 	// OFF by default: a plain deploy stays dormant until the gated live rating run flips
 	// PROXCLOUD_JOBS_SCHEDULER_ENABLED=true (so deploys never charge bills unexpectedly).
@@ -328,6 +330,13 @@ func Load() (*Config, error) {
 	c.Auth.MCPRequireAudience = boolEnv("PROXCLOUD_AUTH_MCP_REQUIRE_AUDIENCE") || k.Bool("auth.mcp-require-audience")
 
 	c.DefaultRegion = firstNonEmpty(envOr("PROXCLOUD_DEFAULT_REGION", k.String("proxcloud.default-region")), "default")
+	switch strings.ToLower(envOr("PROXCLOUD_METAL_A_ENABLED", k.String("proxcloud.metal.a-enabled"))) {
+	case "", "false":
+	case "true":
+		c.MetalAEnabled = true
+	default:
+		return nil, fmt.Errorf("invalid PROXCLOUD_METAL_A_ENABLED: use true or false")
+	}
 
 	// Scheduled jobs (charge cron + cloud metrics) — OFF unless explicitly enabled.
 	c.Jobs.SchedulerEnabled = boolEnv("PROXCLOUD_JOBS_SCHEDULER_ENABLED") || k.Bool("proxcloud.jobs.scheduler-enabled")

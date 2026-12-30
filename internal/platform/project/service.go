@@ -472,7 +472,7 @@ func (s *Service) DeleteNowIdempotent(ctx context.Context, id string) (p *Projec
 	if p.ScheduledForDeletionAt != nil {
 		switch p.Status {
 		case StatusDeleteInProgress:
-			return p, false, nil
+			return p, false, s.repo.checkNoMetalLease(ctx, id)
 		case StatusDeleted:
 			if left, err := s.repo.ResourcesLeft(ctx, id); err != nil || left == 0 {
 				return p, false, err

@@ -1,0 +1,157 @@
+package adminapi
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
+)
+
+// SetMetal enables the operator-only ledger. The persisted deletion fence is
+// wired separately and is never disabled by removing the routes.
+func (h *Handler) SetMetal(store *metal.Store) { h.metal = store }
+
+func (h *Handler) routeMetal(r chi.Router) {
+	if h.metal == nil {
+		return
+	}
+	r.Route("/metal", func(r chi.Router) {
+		r.Get("/machines", h.metalMachines)
+		r.Post("/machines", h.metalEnroll)
+		r.Get("/leases", h.metalLeases)
+		r.Post("/leases", h.metalReserve)
+		r.Get("/leases/{id}", h.metalLease)
+		r.Get("/leases/{id}/receipts", h.metalReceipts)
+		r.Post("/leases/{id}/transitions", h.metalAdvance)
+	})
+}
+
+func metalError(w http.ResponseWriter, err error) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, metal.ErrInvalid):
+		badRequest(w, err.Error())
+	case errors.Is(err, metal.ErrNotFound):
+		apiNotFoundMsg(w, err.Error())
+	case errors.Is(err, metal.ErrConflict):
+		conflict(w, err.Error())
+	default:
+		failed(w, err, "Metal ledger unavailable")
+	}
+	return true
+}
+
+// Reject unknown attributes to avoid silently accepting, for example, a BMC
+// password or an unsupported network field in an operator input document.
+func metalBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10))
+	d.DisallowUnknownFields()
+	if d.Decode(v) != nil || d.Decode(new(any)) != io.EOF {
+		badRequest(w, "Malformed Metal request body")
+		return false
+	}
+	return true
+}
+
+func (h *Handler) metalMachines(w http.ResponseWriter, r *http.Request) {
+	p, ok := listParams(w, r)
+	if !ok {
+		return
+	}
+	rows, err := h.metal.Machines(r.Context(), p.Marker, p.Limit+1)
+	if !metalError(w, err) {
+		items, next := pageOut(p, rows, func(m metal.Machine) string { return m.ID })
+		writeList(w, items, next)
+	}
+}
+
+func (h *Handler) metalEnroll(w http.ResponseWriter, r *http.Request) {
+	var in metal.Enrollment
+	if !metalBody(w, r, &in) {
+		return
+	}
+	m, err := h.metal.Enroll(r.Context(), in, h.actorEvent(r).Actor.ID)
+	if !metalError(w, err) {
+		h.logAdmin(r, "CREATE", "METAL_MACHINE", m.ID, "")
+		writeCreated(w, m)
+	}
+}
+
+func (h *Handler) metalLeases(w http.ResponseWriter, r *http.Request) {
+	p, ok := listParams(w, r)
+	if !ok {
+		return
+	}
+	rows, err := h.metal.Leases(r.Context(), p.Marker, p.Limit+1)
+	if !metalError(w, err) {
+		items, next := pageOut(p, rows, func(l metal.Lease) string { return l.ID })
+		writeList(w, items, next)
+	}
+}
+
+func (h *Handler) metalReserve(w http.ResponseWriter, r *http.Request) {
+	var in metal.Reservation
+	if !metalBody(w, r, &in) {
+		return
+	}
+	l, created, err := h.metal.Reserve(r.Context(), in, h.actorEvent(r).Actor.ID)
+	if metalError(w, err) {
+		return
+	}
+	if created {
+		h.logAdmin(r, "CREATE", "METAL_LEASE", l.ID, "")
+		writeCreated(w, l)
+	} else {
+		writeEntity(w, l)
+	}
+}
+
+func (h *Handler) metalLease(w http.ResponseWriter, r *http.Request) {
+	l, err := h.metal.Lease(r.Context(), chi.URLParam(r, "id"))
+	if !metalError(w, err) {
+		writeEntity(w, l)
+	}
+}
+
+func (h *Handler) metalReceipts(w http.ResponseWriter, r *http.Request) {
+	p, ok := listParams(w, r)
+	if !ok {
+		return
+	}
+	var marker int64
+	if p.Marker != "" {
+		var err error
+		if marker, err = strconv.ParseInt(p.Marker, 10, 64); err != nil || marker <= 0 {
+			badRequest(w, "Metal receipt marker must be a positive revision")
+			return
+		}
+	}
+	rows, err := h.metal.Receipts(r.Context(), chi.URLParam(r, "id"), marker, p.Limit+1)
+	if !metalError(w, err) {
+		items, next := pageOut(p, rows, func(r metal.Receipt) string { return strconv.FormatInt(r.Revision, 10) })
+		writeList(w, items, next)
+	}
+}
+
+func (h *Handler) metalAdvance(w http.ResponseWriter, r *http.Request) {
+	var in metal.Transition
+	if !metalBody(w, r, &in) {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	receipt, applied, err := h.metal.Advance(r.Context(), id, in, h.actorEvent(r).Actor.ID)
+	if metalError(w, err) {
+		return
+	}
+	if applied {
+		h.logAdmin(r, "UPDATE", "METAL_LEASE", id, "")
+		writeCreated(w, receipt)
+	} else {
+		writeEntity(w, receipt)
+	}
+}

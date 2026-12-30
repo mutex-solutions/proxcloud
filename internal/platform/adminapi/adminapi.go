@@ -25,6 +25,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
@@ -55,6 +56,7 @@ type Handler struct {
 	// moveOrganization wraps an organization update that changes the profile it pays with
 	// (project.Handler.MoveOrganizationBilling). nil → the write alone.
 	moveOrganization func(ctx context.Context, orgID, profileID string, write func(ctx context.Context) error) error
+	metal            *metal.Store // nil: do not expose the Metal operator routes
 }
 
 // identityAccounts makes and removes login accounts (sso.KCAdmin).
@@ -110,6 +112,7 @@ func (h *Handler) Routes(r chi.Router) {
 	h.routeBills(r)
 	h.routeAccountCredits(r)
 	h.routeServiceProviders(r)
+	h.routeMetal(r)
 }
 
 // gate authorizes /admin-api/v1: a SigV4-authenticated request passes; a bearer passes only

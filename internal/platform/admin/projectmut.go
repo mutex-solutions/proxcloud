@@ -819,6 +819,16 @@ func (h *Handler) projectScheduleDeletion(w http.ResponseWriter, r *http.Request
 	if err := h.projectCloud.CanDelete(r.Context(), id); httpx.WriteError(w, err) {
 		return
 	}
+	if h.projectCloud.ScheduleDelete != nil {
+		if httpx.WriteError(w, h.projectCloud.ScheduleDelete(r.Context(), id, current)) {
+			return
+		}
+		updated, err := h.repo.FindDoc(r.Context(), projectCollection, id)
+		if !httpx.WriteError(w, err) {
+			httpx.OK(w, shapeDoc(updated))
+		}
+		return
+	}
 	// Pre-check passed → flip SCHEDULED_FOR_DELETION + stamp scheduledForDeletionAt.
 	now := time.Now().UTC()
 	if !h.setProjectStatus(w, r, id, current, pgdoc.M{"status": project.StatusScheduledForDeletion, "statusBeforeDeletion": current, "scheduledForDeletionAt": now}) {

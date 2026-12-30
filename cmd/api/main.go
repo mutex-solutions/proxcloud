@@ -62,6 +62,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/mail"
 	mcpsrv "github.com/mutex-solutions/proxcloud/internal/platform/mcp"
 	"github.com/mutex-solutions/proxcloud/internal/platform/message"
+	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
 	"github.com/mutex-solutions/proxcloud/internal/platform/order"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/payment"
@@ -297,6 +298,11 @@ func run() error {
 	// Project slice (memberships embedded; reuses the org service/policy for
 	// org-level gates + the billing stub for the new-project status decision).
 	projectRepo := project.NewRepo(pg)
+	metalStore := metal.New(pg)
+	if err := metalStore.Ensure(ctx); err != nil {
+		return fmt.Errorf("ensure Metal lease deletion fence: %w", err)
+	}
+	projectRepo.SetMetalBlockingLease(metalStore.BlockingLease)
 	go func() {
 		if err := projectRepo.EnsureIndexes(ctx); err != nil {
 			log.Warn("ensure project indexes", "err", err)
@@ -765,6 +771,9 @@ func run() error {
 		go ssoSvc.Run(ctx)
 	}
 	adminAPIH := adminapi.NewHandler(pg, orgRepo, users, esSvc, auditSvc, cfg.Auth.AdminAPI.IssuerURI, cfg.Auth.AdminAPI.ClientID)
+	if cfg.MetalAEnabled {
+		adminAPIH.SetMetal(metalStore)
+	}
 	if kcAccounts != nil {
 		adminAPIH.SetKeycloak(kcAccounts)
 	}
@@ -991,7 +1000,8 @@ func run() error {
 		},
 		// Before a project is scheduled for deletion: the deletion job runs in this installation and the project
 		// resolves (a deeper "no locked resources" gate could go here later).
-		CanDelete: projectSvc.CanScheduleDeletion,
+		CanDelete:      projectSvc.CanScheduleDeletion,
+		ScheduleDelete: projectSvc.ScheduleDeletionByOperator,
 		// Delete the project now: the deletion job's next sweep tears it down, and retries until it is clean.
 		DeleteNow: func(ctx context.Context, projectID string) error {
 			_, err := projectSvc.DeleteNow(ctx, projectID)

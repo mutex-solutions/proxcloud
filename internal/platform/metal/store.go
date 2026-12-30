@@ -1,0 +1,337 @@
+package metal
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+)
+
+type Store struct{ db *pgdoc.DB }
+
+func New(db *pgdoc.DB) *Store { return &Store{db: db} }
+
+// Ensure is required even when the operator routes are off: saved holds still
+// protect project deletion. DDL is serialized across API replicas.
+func (s *Store) Ensure(ctx context.Context) error {
+	return s.db.WithTx(ctx, func(ctx context.Context) error {
+		if err := s.db.LockXact(ctx, "schema:metal-a"); err != nil {
+			return err
+		}
+		tx, err := s.db.Tx(ctx)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+CREATE TABLE IF NOT EXISTS metal_machines (
+  id text PRIMARY KEY,
+  identity jsonb NOT NULL,
+  qualification_ref text NOT NULL,
+  enrolled_at timestamptz NOT NULL,
+  enrolled_by text NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS metal_machine_serial ON metal_machines ((identity->>'serial'));
+CREATE UNIQUE INDEX IF NOT EXISTS metal_machine_mac ON metal_machines ((identity->>'data_mac'));
+CREATE UNIQUE INDEX IF NOT EXISTS metal_machine_switch_port ON metal_machines ((identity->>'site'), (identity->>'switch'), (identity->>'switch_port'));
+CREATE UNIQUE INDEX IF NOT EXISTS metal_machine_wire ON metal_machines ((identity->>'site'), (identity->>'wire_vlan'));
+CREATE TABLE IF NOT EXISTS metal_machine_disks (
+  serial text PRIMARY KEY,
+  machine_id text NOT NULL REFERENCES metal_machines(id)
+);
+CREATE TABLE IF NOT EXISTS metal_leases (
+  id text PRIMARY KEY,
+  project_id text NOT NULL,
+  machine_id text NOT NULL UNIQUE REFERENCES metal_machines(id),
+  request_id text NOT NULL,
+  approval_ref text NOT NULL,
+  generation bigint GENERATED ALWAYS AS IDENTITY,
+  revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
+  state text NOT NULL CHECK (state IN ('reserved','offline_handover_verified','returning','quarantined','retired')),
+  created_at timestamptz NOT NULL,
+  created_by text NOT NULL,
+  UNIQUE (project_id, request_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS metal_live_project ON metal_leases (project_id) WHERE state <> 'retired';
+CREATE TABLE IF NOT EXISTS metal_receipts (
+  lease_id text NOT NULL REFERENCES metal_leases(id),
+  revision bigint NOT NULL,
+  evidence_ref text NOT NULL UNIQUE,
+  action text NOT NULL,
+  state text NOT NULL,
+  observation jsonb,
+  recorded_at timestamptz NOT NULL,
+  recorded_by text NOT NULL,
+  PRIMARY KEY (lease_id, revision)
+);`)
+		return err
+	})
+}
+
+type row interface{ Scan(...any) error }
+
+func machine(row row) (m Machine, err error) {
+	err = row.Scan(&m.ID, &m.Identity, &m.QualificationRef, &m.EnrolledAt, &m.EnrolledBy)
+	return m, rowError(err)
+}
+
+func lease(row row) (l Lease, err error) {
+	err = row.Scan(&l.ID, &l.ProjectID, &l.MachineID, &l.RequestID, &l.ApprovalRef, &l.Generation, &l.Revision, &l.State, &l.CreatedAt, &l.CreatedBy)
+	return l, rowError(err)
+}
+
+func receipt(row row) (r Receipt, err error) {
+	err = row.Scan(&r.Revision, &r.State, &r.Action, &r.EvidenceRef, &r.Observation, &r.RecordedAt, &r.RecordedBy)
+	return r, rowError(err)
+}
+
+const machines = `SELECT id, identity, qualification_ref, enrolled_at, enrolled_by FROM metal_machines`
+const leases = `SELECT id, project_id, machine_id, request_id, approval_ref, generation, revision, state, created_at, created_by FROM metal_leases`
+const receipts = `SELECT revision, state, action, evidence_ref, observation, recorded_at, recorded_by FROM metal_receipts`
+
+func rowError(err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
+}
+
+func writeError(err error) error {
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.Code == "23505" {
+		return ErrConflict
+	}
+	return err
+}
+
+func (s *Store) Enroll(ctx context.Context, in Enrollment, actor string) (Machine, error) {
+	var err error
+	in.Identity, err = in.Identity.canonical()
+	if err != nil || !validID(in.QualificationRef) || actor == "" {
+		return Machine{}, ErrInvalid
+	}
+	m := Machine{ID: pgdoc.NewID(), Enrollment: in, EnrolledAt: time.Now().UTC(), EnrolledBy: actor}
+	err = s.db.WithTx(ctx, func(ctx context.Context) error {
+		tx, err := s.db.Tx(ctx)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO metal_machines (id, identity, qualification_ref, enrolled_at, enrolled_by) VALUES ($1,$2,$3,$4,$5)`,
+			m.ID, in.Identity, in.QualificationRef, m.EnrolledAt, actor); err != nil {
+			return err
+		}
+		for _, serial := range in.Identity.DiskSerials {
+			if _, err := tx.Exec(ctx, `INSERT INTO metal_machine_disks (serial, machine_id) VALUES ($1,$2)`, serial, m.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return Machine{}, writeError(err)
+	}
+	return m, nil
+}
+
+// lockProject is also the project deletion write lock. No provider calls run
+// while it is held. The project package owns project status changes.
+func (s *Store) lockProject(ctx context.Context, id string) (string, error) {
+	var p struct {
+		Status string `json:"status"`
+	}
+	found, err := s.db.C("project").GetForUpdate(ctx, id, &p)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "", ErrNotFound
+	}
+	return p.Status, nil
+}
+
+// BlockingLease returns the live lease for the project, even for quarantined or
+// returning machines. A caller making a consequential project status change
+// must check under the project row lock in the same transaction as the change.
+// A read alone is suitable as a backstop after deletion is already committed.
+func (s *Store) BlockingLease(ctx context.Context, projectID string) (string, error) {
+	var q interface {
+		QueryRow(context.Context, string, ...any) pgx.Row
+	} = s.db.Pool
+	if pgdoc.RejectInheritedTransaction(ctx) != nil {
+		tx, err := s.db.Tx(ctx)
+		if err != nil {
+			return "", err
+		}
+		q = tx
+	}
+	var id string
+	err := q.QueryRow(ctx, `SELECT id FROM metal_leases WHERE project_id=$1 AND state <> 'retired'`, projectID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
+// Reserve takes one project's one Stage A seat and the machine's only ever
+// assignment. A retry of the same request returns its original lease (including
+// its current state). Two independent projects contend on the DB constraint.
+func (s *Store) Reserve(ctx context.Context, in Reservation, actor string) (Lease, bool, error) {
+	if !validID(in.ProjectID) || !validID(in.MachineID) || !validID(in.RequestID) || !validID(in.ApprovalRef) || actor == "" {
+		return Lease{}, false, ErrInvalid
+	}
+	var l Lease
+	var created bool
+	err := s.db.WithTx(ctx, func(ctx context.Context) error {
+		status, err := s.lockProject(ctx, in.ProjectID)
+		if err != nil {
+			return err
+		}
+		tx, err := s.db.Tx(ctx)
+		if err != nil {
+			return err
+		}
+		l, err = lease(tx.QueryRow(ctx, leases+` WHERE project_id=$1 AND request_id=$2`, in.ProjectID, in.RequestID))
+		if err == nil {
+			if l.Reservation != in {
+				return ErrConflict
+			}
+			return nil
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		if status != "ENABLED" {
+			return fmt.Errorf("%w: project is not enabled", ErrConflict)
+		}
+		if _, err := machine(tx.QueryRow(ctx, machines+` WHERE id=$1`, in.MachineID)); err != nil {
+			return err
+		}
+		l, err = lease(tx.QueryRow(ctx, `INSERT INTO metal_leases (id, project_id, machine_id, request_id, approval_ref, state, created_at, created_by)
+VALUES ($1,$2,$3,$4,$5,'reserved',$6,$7)
+RETURNING id, project_id, machine_id, request_id, approval_ref, generation, revision, state, created_at, created_by`,
+			pgdoc.NewID(), in.ProjectID, in.MachineID, in.RequestID, in.ApprovalRef, time.Now().UTC(), actor))
+		created = err == nil
+		return err
+	})
+	if err != nil {
+		return Lease{}, false, writeError(err)
+	}
+	return l, created, nil
+}
+
+// Advance fences action, project, generation and expected revision, then saves
+// the immutable receipt and state change together. An exact command replay
+// returns its receipt without reapplying the change, even after later actions.
+func (s *Store) Advance(ctx context.Context, id string, in Transition, actor string) (Receipt, bool, error) {
+	if !validID(id) || !validID(in.ProjectID) || !validID(in.EvidenceRef) || in.Generation <= 0 || in.Revision <= 0 || actor == "" {
+		return Receipt{}, false, ErrInvalid
+	}
+	switch in.Action {
+	case VerifyHandover, Retire:
+		if in.Observation != nil {
+			obs := *in.Observation
+			var err error
+			obs.Identity, err = obs.Identity.canonical()
+			if err != nil || in.Action == VerifyHandover && len(obs.SanitizationRefs) != 0 || len(obs.SanitizationRefs) > 64 {
+				return Receipt{}, false, ErrInvalid
+			}
+			if len(obs.SanitizationRefs) == 0 {
+				obs.SanitizationRefs = nil
+			}
+			in.Observation = &obs
+		}
+	case BeginReturn, Quarantine:
+		if in.Observation != nil {
+			return Receipt{}, false, ErrInvalid
+		}
+	default:
+		return Receipt{}, false, ErrInvalid
+	}
+	var out Receipt
+	var applied bool
+	err := s.db.WithTx(ctx, func(ctx context.Context) error {
+		status, err := s.lockProject(ctx, in.ProjectID)
+		if err != nil {
+			return err
+		}
+		tx, err := s.db.Tx(ctx)
+		if err != nil {
+			return err
+		}
+		l, err := lease(tx.QueryRow(ctx, leases+` WHERE id=$1 AND project_id=$2 FOR UPDATE`, id, in.ProjectID))
+		if err != nil {
+			return err
+		}
+		if l.Generation != in.Generation {
+			return ErrConflict
+		}
+		if in.Revision < l.Revision {
+			out, err = receipt(tx.QueryRow(ctx, receipts+` WHERE lease_id=$1 AND revision=$2`, id, in.Revision+1))
+			if errors.Is(err, ErrNotFound) || err == nil && (out.Action != in.Action || out.EvidenceRef != in.EvidenceRef || !reflect.DeepEqual(out.Observation, in.Observation)) {
+				return ErrConflict
+			}
+			return err
+		}
+		if in.Revision != l.Revision || in.Action == VerifyHandover && status != "ENABLED" {
+			return ErrConflict
+		}
+		m, err := machine(tx.QueryRow(ctx, machines+` WHERE id=$1`, l.MachineID))
+		if err != nil {
+			return err
+		}
+		state, err := decide(l.State, in, m.Identity)
+		if err != nil {
+			return err
+		}
+		out, err = receipt(tx.QueryRow(ctx, `INSERT INTO metal_receipts (lease_id, revision, state, action, evidence_ref, observation, recorded_at, recorded_by)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+RETURNING revision, state, action, evidence_ref, observation, recorded_at, recorded_by`,
+			id, l.Revision+1, state, in.Action, in.EvidenceRef, in.Observation, time.Now().UTC(), actor))
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE metal_leases SET revision=$2, state=$3 WHERE id=$1`, id, out.Revision, state)
+		applied = err == nil
+		return err
+	})
+	if err != nil {
+		return Receipt{}, false, writeError(err)
+	}
+	return out, applied, nil
+}
+
+func (s *Store) Machines(ctx context.Context, marker string, limit int) ([]Machine, error) {
+	rows, err := s.db.Pool.Query(ctx, machines+` WHERE id >= $1 ORDER BY id LIMIT $2`, marker, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Machine, error) { return machine(row) })
+}
+
+func (s *Store) Leases(ctx context.Context, marker string, limit int) ([]Lease, error) {
+	rows, err := s.db.Pool.Query(ctx, leases+` WHERE id >= $1 ORDER BY id LIMIT $2`, marker, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Lease, error) { return lease(row) })
+}
+
+func (s *Store) Lease(ctx context.Context, id string) (Lease, error) {
+	return lease(s.db.Pool.QueryRow(ctx, leases+` WHERE id=$1`, id))
+}
+
+func (s *Store) Receipts(ctx context.Context, id string, marker int64, limit int) ([]Receipt, error) {
+	if _, err := s.Lease(ctx, id); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Pool.Query(ctx, receipts+` WHERE lease_id=$1 AND revision >= $2 ORDER BY revision LIMIT $3`, id, marker, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Receipt, error) { return receipt(row) })
+}

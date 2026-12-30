@@ -15,7 +15,8 @@ import (
 // Repo backs the `project` collection. Memberships are embedded in the document
 // (stored inline), so member queries use jsonb containment on `memberships`.
 type Repo struct {
-	col *pgdoc.Store
+	col                *pgdoc.Store
+	metalBlockingLease func(context.Context, string) (string, error)
 }
 
 func NewRepo(db *pgdoc.DB) *Repo {
@@ -116,6 +117,25 @@ func (r *Repo) ChangeBillingProfile(ctx context.Context, p *Project, expect stri
 
 // saveIfStatus writes set and the status fields of p where the stored project matches filter and has status expect.
 func (r *Repo) saveIfStatus(ctx context.Context, p *Project, filter pgdoc.M, expect string, set pgdoc.M) (bool, error) {
+	if r.metalBlockingLease != nil && p.Deleting() {
+		var ok bool
+		err := r.col.DB().WithTx(ctx, func(ctx context.Context) error {
+			stored, err := r.findForUpdate(ctx, p.ID)
+			if err != nil || stored == nil || stored.Status != expect {
+				return err
+			}
+			if err := r.checkNoMetalLease(ctx, p.ID); err != nil {
+				return err
+			}
+			ok, err = r.writeStatus(ctx, p, filter, expect, set)
+			return err
+		})
+		return ok, err
+	}
+	return r.writeStatus(ctx, p, filter, expect, set)
+}
+
+func (r *Repo) writeStatus(ctx context.Context, p *Project, filter pgdoc.M, expect string, set pgdoc.M) (bool, error) {
 	filter["_id"], filter["status"] = p.ID, expect
 	set["status"] = p.Status
 	set["scheduledForDeletionAt"] = p.ScheduledForDeletionAt
@@ -402,6 +422,9 @@ func (r *Repo) Delete(ctx context.Context, id string) error {
 			OrganizationID string `json:"organizationId"`
 		}
 		if _, err := r.col.GetForUpdate(ctx, id, &p); err != nil {
+			return err
+		}
+		if err := r.checkNoMetalLease(ctx, id); err != nil {
 			return err
 		}
 		if _, err := r.col.DeleteByID(ctx, id); err != nil {

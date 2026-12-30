@@ -260,6 +260,8 @@ type ProjectCloudOps struct {
 	// CanDelete is the live pre-check gating a project-deletion schedule (project resolves / tenant
 	// reachable). nil → the endpoint stays 501.
 	CanDelete func(ctx context.Context, projectID string) error
+	// ScheduleDelete persists the schedule through the shared project status fence.
+	ScheduleDelete func(ctx context.Context, projectID, expectedStatus string) error
 	// DeleteNow flags a project for immediate deletion; the deletion job's next sweep tears it down. nil → 501.
 	DeleteNow func(ctx context.Context, projectID string) error
 	// HoldForMove answers whether a move of an ENABLED project onto this own profile and organization has to disable it, and refuses

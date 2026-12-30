@@ -74,6 +74,10 @@ func (j *DeletionJob) deleteProject(ctx context.Context, p *Project) bool {
 		j.log.Warn("project deletion: check open migrations", "id", p.ID, "err", err)
 		return false
 	}
+	if err := j.repo.checkNoMetalLease(ctx, p.ID); err != nil {
+		j.log.Warn("project deletion: check Metal hold", "id", p.ID, "err", err)
+		return false
+	}
 	if p.Status == StatusDeleted {
 		// Torn down in an earlier sweep, the document's delete failed. A teardown that left resources ends DELETED too: that
 		// document stays, as the only thing that still says whose they are.

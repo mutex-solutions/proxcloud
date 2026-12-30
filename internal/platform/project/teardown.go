@@ -83,6 +83,12 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	if err != nil {
 		return err
 	}
+	if h.svc.repo.metalBlockingLease != nil && p.Status != StatusDeleteInProgress {
+		return fmt.Errorf("project teardown needs a committed delete-in-progress status")
+	}
+	if err := h.svc.repo.checkNoMetalLease(ctx, projectID); err != nil {
+		return err
+	}
 	if err := h.settleTemplateWorkersBeforeTeardown(ctx, p); err != nil {
 		return err
 	}

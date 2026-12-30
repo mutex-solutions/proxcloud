@@ -5,6 +5,21 @@ import (
 	"testing"
 )
 
+func TestMetalAOptIn(t *testing.T) {
+	t.Setenv("PROXCLOUD_CONFIG_FILE", t.TempDir()+"/absent")
+	for _, v := range []string{"", "false", "true", "mistyped"} {
+		t.Setenv("PROXCLOUD_METAL_A_ENABLED", v)
+		c, err := Load()
+		if v == "mistyped" {
+			if err == nil || !strings.Contains(err.Error(), "PROXCLOUD_METAL_A_ENABLED") {
+				t.Fatalf("invalid flag did not fail closed: %v", err)
+			}
+		} else if err != nil || c.MetalAEnabled != (v == "true") {
+			t.Fatalf("configuration for %q: %v, %v", v, c, err)
+		}
+	}
+}
+
 func TestDurableJobsNoRabbitDefaultAndMigrationGuard(t *testing.T) {
 	t.Setenv("PROXCLOUD_CONFIG_FILE", t.TempDir()+"/absent")
 	t.Setenv("PROXCLOUD_DB_URL", "postgres://primary/db")
