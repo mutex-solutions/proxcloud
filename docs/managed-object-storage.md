@@ -156,6 +156,24 @@ To stop new buckets without losing usage updates, use [New resources](cloud-inte
   before [using it for billing](cloud-integration.md#sizes-after-a-restart-of-a-rustfs-store).
   On a platform release before 0.18.0 [the sizes can be wrong, and far too small](#the-size-of-a-large-bucket).
 
+### Request and egress metering preview
+
+The services gateway chart source from 0.5.3 emits `s3_usage` records on the tenant frontend. An operator can archive raw HAProxy stdout from **both replicas** and replay an export for one specific managed RustFS provider. Use only trusted exports; do not accept uploads from customers. Strip any log-collector envelope before replay. Records contain no object key, client IP, headers or signed query parameters. Earlier gateway versions lack the required ID and timestamp and cannot be backfilled from their access logs. Publishing and pinning the new chart is separate from this preview.
+
+With `S3_METER_POSTGRES_DSN` supplied through the operator's secret mechanism for the portal primary (initialization creates the ledger and its index):
+
+```sh
+go build -o ./s3-meter ./cmd/s3-meter
+./s3-meter replay -provider PROVIDER_ID < gateway.ndjson
+./s3-meter report -provider PROVIDER_ID -month 2026-12
+```
+
+Only successful bucket-scoped requests count. Class A is PUT, POST and bucket-path GET (including lists); class B is the other eligible requests. Service-root, OPTIONS, non-2xx and the admin/internal frontends are excluded. The egress figure sums HAProxy's `%B` response bytes for successful GETs, including range responses. It is not object size or TLS wire bytes. One GB is 1,000,000,000 bytes; the report also gives the integer counter total.
+
+The ledger deduplicates by gateway-generated event ID and uses the UTC month of request start, even for delayed input. A bucket is matched to the portal inventory generation active over the logged second, including archived generations. Events without a unique match are listed separately, not added to project totals. A malformed record or conflicting duplicate stops the replay; accepted rows up to that point are committed, and the corrected export can be replayed. `skipped` is an input count, not an estimate of missing records.
+
+This is an operator preview, not a continuous log collector or a billing source. Keep the original archives for reconciliation: log rotation, pod loss, clock skew, and traffic bypassing the gateway can leave gaps. There is no automated completeness check, finalized-month adjustment, or request/egress charge, even if an operator configures prices elsewhere. The existing stored-size calculation and billing are unchanged.
+
 ### The size of a large bucket
 
 **On a platform release before 0.18.0 a store stops counting once one of its buckets has several thousand folders** (it happened with

@@ -311,8 +311,12 @@ class GatewayTest(unittest.TestCase):
         self.assertIn("set-var(txn.bucket) path,word(1,/) if bucket_path", self.cfg)
         log = re.findall(r"log-format '(.+)'", self.cfg)[0]
         sample = json.loads(log.replace("%ST", "200").replace("%B", "42"))
-        self.assertEqual(sample, {"host": "%[var(txn.host)]", "bucket": "%[var(txn.bucket)]",
-                                  "method": "%[var(txn.method)]", "status": 200, "bytes_sent": 42})
+        self.assertEqual(sample, {"record": "s3_usage", "version": 1,
+                                  "host": "%[var(txn.host)]", "bucket": "%[var(txn.bucket)]",
+                                  "method": "%[var(txn.method)]", "status": 200, "bytes_sent": 42,
+                                  "event_id": "%[var(txn.meter_id)]", "started_at": "%trg",
+                                  "scope": "%[var(txn.meter_scope)]"})
+        self.assertIn("set-var(txn.meter_id) uuid(4) if bucket_path", self.cfg)
 
     def test_path_policy(self):
         # Evaluate only the simple regexes in the rendered ACLs, not a proxy simulation.

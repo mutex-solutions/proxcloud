@@ -155,9 +155,6 @@ func TestServicesGatewayMoveChangesOnlyTheConfig(t *testing.T) {
 			config, deployment := "ConfigMap/gateway-"+c.Name, "Deployment/gateway-"+c.Name
 			pods[o.Chart.Version] = jsonOf(dig(was[deployment], "spec", "template"))
 			want := []string{config, deployment}
-			if o.Chart.Version == "0.5.1" { // 0.5.2 only takes a newer HAProxy
-				want = []string{deployment}
-			}
 			if strings.Contains(string(tree), "\nversion: "+o.Chart.Version+"\n") {
 				want = nil
 			}
@@ -187,8 +184,12 @@ func TestServicesGatewayMoveChangesOnlyTheConfig(t *testing.T) {
 					}
 				}
 			}
-			if images = slices.Compact(images); len(images) != 2 || !gatewayImagePinned(images[0]) || !gatewayImagePinned(images[1]) {
-				t.Fatalf("chart %s to the tree: images %v, want one pinned image in each chart, and another one", o.Chart.Version, images)
+			wantImages := 2
+			if o.Chart.Version == "0.5.2" { // 0.5.3 changes the log format, not the image.
+				wantImages = 1
+			}
+			if images = slices.Compact(images); len(images) != wantImages || slices.ContainsFunc(images, func(image string) bool { return !gatewayImagePinned(image) }) {
+				t.Fatalf("chart %s to the tree: images %v, want %d distinct pinned images", o.Chart.Version, images, wantImages)
 			}
 			if !sameJSON(was[deployment], is[deployment]) {
 				t.Errorf("chart %s to the tree changes the Deployment in more than its image, checksum/config and, before 0.3.3, how a pod stops", o.Chart.Version)

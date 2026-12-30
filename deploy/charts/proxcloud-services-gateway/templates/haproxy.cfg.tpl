@@ -36,8 +36,9 @@ defaults
 
 frontend tenant_https
   bind 0.0.0.0:8443 ssl crt /etc/gateway/tls/server.pem ssl-min-ver TLSv1.2 strict-sni alpn http/1.1
-  # Only log fields assigned after validation. Never log the URI, headers or query.
-  log-format '{"host":"%[var(txn.host)]","bucket":"%[var(txn.bucket)]","method":"%[var(txn.method)]","status":%ST,"bytes_sent":%B}'
+  # Only log safe fields. Never log the URI, headers or query. %trg is the
+  # start of the HTTP request in UTC, not the response or log delivery time.
+  log-format '{"record":"s3_usage","version":1,"host":"%[var(txn.host)]","bucket":"%[var(txn.bucket)]","method":"%[var(txn.method)]","status":%ST,"bytes_sent":%B,"event_id":"%[var(txn.meter_id)]","started_at":"%trg","scope":"%[var(txn.meter_scope)]"}'
   stick-table type ip size 100k expire 30s store http_req_rate(1s)
   http-request track-sc0 src
   http-request deny deny_status 429 if { sc_http_req_rate(0) gt {{ int $s3.requestsPerSecond }} }
@@ -110,6 +111,10 @@ frontend tenant_https
   # No root, bucket list, request body or subresource (including multipart uploadId).
   # x-id only names the operation: the AWS SDKs send ?x-id=GetObject with every object they read.
   acl object_path path -m reg ^/[^/]+/+[^/]
+  # Generate once for the admitted tenant request, not on backend retry or log delivery.
+  http-request set-var(txn.meter_id) uuid(4) if bucket_path
+  http-request set-var(txn.meter_scope) str(bucket) if bucket_path !object_path
+  http-request set-var(txn.meter_scope) str(object) if bucket_path object_path
   acl read_query url -m reg '^[^?]*[?]?$'
   # Strip values up to the next raw '&' before decoding names. Keep '=' as the end of each name;
   # an encoded '=' inside a name must not create that marker. Never change the signed request.
