@@ -33,7 +33,7 @@ func (h *Handler) SetRunnerGate(g RunnerGate) { h.runnerGate = g }
 // Re-read the project's usage gate under its quota lock, but do not ask for
 // another server on top of the pool's existing maximum reservation.
 func (h *Handler) ReserveRunner(ctx context.Context, projectID, poolID string) (runners.VM, error) {
-	if h.runnerGate == nil || h.sdnLock == nil || h.pveReservations == nil {
+	if !h.managedRunnersEnabled() || h.runnerGate == nil || h.sdnLock == nil || h.pveReservations == nil {
 		return runners.VM{}, runners.ErrBlocked
 	}
 	db := h.cloud.DB()
@@ -52,7 +52,7 @@ func (h *Handler) ReserveRunner(ctx context.Context, projectID, poolID string) (
 	defer release()
 	a, err := h.resolveRunner(work, projectID, poolID, p.Config)
 	if err != nil {
-		return runners.VM{}, runners.ErrBlocked
+		return runners.VM{}, err
 	}
 	var vm runners.VM
 	err = db.WithTx(work, func(tc context.Context) error {
@@ -127,6 +127,10 @@ func (h *Handler) runnerAPI(op string) http.HandlerFunc {
 		result, err := h.runnerRequest(w, r, u, project, op)
 		switch {
 		case err == nil:
+			if view, ok := result.(runnerView); ok && (op == "resume" || op == "delete") && view.Operation != "" {
+				httpx.Accepted(w)
+				return
+			}
 			httpx.OK(w, result)
 		case errors.Is(err, runners.ErrInvalid):
 			h.fail(w, httpx.BadRequest(err.Error()))
@@ -144,15 +148,16 @@ func (h *Handler) runnerAPI(op string) http.HandlerFunc {
 
 type runnerView struct {
 	runners.Config
-	ID      string       `json:"id"`
-	State   string       `json:"state"`
-	Size    runners.Size `json:"size"`
-	RunsOn  string       `json:"runsOn"`
-	Waiting int          `json:"assignedWaiting"`
+	ID        string              `json:"id"`
+	State     string              `json:"state"`
+	Size      runners.Size        `json:"size"`
+	RunsOn    string              `json:"runsOn"`
+	Waiting   int                 `json:"assignedWaiting"`
+	Operation runners.PoolControl `json:"operation,omitempty"`
 }
 
 func runnerSummary(p runners.Pool) runnerView {
-	return runnerView{p.Config, p.ID, p.State, p.Size, "runs-on: " + p.Name, p.Waiting()}
+	return runnerView{p.Config, p.ID, p.State, p.Size, "runs-on: " + p.Name, p.Waiting(), p.Control}
 }
 
 func runnerConfig(w http.ResponseWriter, r *http.Request) (runners.Config, error) {
@@ -205,6 +210,9 @@ func (h *Handler) runnerRequest(w http.ResponseWriter, r *http.Request, u *user.
 		}
 		return out, nil
 	case "drain", "delete":
+		if op == "delete" && old.ScaleSetID != 0 && !h.managedRunnersEnabled() {
+			return nil, runners.ErrBlocked
+		}
 		return h.runnerWrite(ctx, store, u, proj, op, old, old, nil, runners.Admission{})
 	}
 	c := old.Config
@@ -241,9 +249,9 @@ func (h *Handler) runnerRequest(w http.ResponseWriter, r *http.Request, u *user.
 		if err := h.enforcePVEQuota(ctx, proj, es, d); err != nil {
 			return nil, err
 		}
-		return map[string]any{"runsOn": "runs-on: " + c.Name, "quota": d.byKey(), "standby": c.MinIdle, "jobDeadlineMinutes": c.LongestMinutes + 30, "admissionConfigured": h.runnerLinks != nil && h.runnerLinks.projects[proj.ID] && h.runnerGate != nil && h.pveReservations != nil && h.sdnLock != nil}, nil
+		return map[string]any{"runsOn": "runs-on: " + c.Name, "quota": d.byKey(), "standby": c.MinIdle, "jobDeadlineMinutes": c.LongestMinutes + 30, "admissionConfigured": h.managedRunnersEnabled() && h.runnerLinks != nil && h.runnerLinks.projects[proj.ID] && h.runnerGate != nil && h.pveReservations != nil && h.sdnLock != nil}, nil
 	}
-	if h.runnerGate == nil || h.pveReservations == nil || h.sdnLock == nil {
+	if !h.managedRunnersEnabled() || h.runnerGate == nil || h.pveReservations == nil || h.sdnLock == nil {
 		return nil, runners.ErrBlocked
 	}
 	setOwner := ""
@@ -251,7 +259,7 @@ func (h *Handler) runnerRequest(w http.ResponseWriter, r *http.Request, u *user.
 		setOwner = id
 	}
 	a, err := h.resolveRunner(ctx, proj.ID, setOwner, c)
-	if err != nil || a.SiteLimit < 1 {
+	if err != nil || !a.VMQualified || a.SiteLimit < 1 {
 		return nil, runners.ErrBlocked
 	}
 	if id == "" {
@@ -293,7 +301,12 @@ func (h *Handler) settleRunnerPools(ctx context.Context, project string) error {
 			if err := db.LockXact(tc, pveQuotaLock(p.ServiceID, project)); err != nil {
 				return err
 			}
-			current, err := s.Change(tc, project, p.ID, func(current *runners.Pool, n int) error { current.Drain(n); return nil })
+			current, err := s.Change(tc, project, p.ID, func(current *runners.Pool, n int) error {
+				if current.SetCreatePending {
+					return nil // ambiguous remote create: keep the reservation and block project deletion
+				}
+				return current.RequestDelete(n, true)
+			})
 			if err != nil {
 				return err
 			}
@@ -325,31 +338,34 @@ func runnerRow(p runners.Pool, now time.Time) *cloud.CloudResource {
 	return &cloud.CloudResource{ProjectID: p.ProjectID, ServiceID: p.ServiceID, Type: cloud.TypeRunnerPool, ExternalID: "runner-pool-" + p.ID, Data: data, CreatedAt: &now, UpdatedAt: &now}
 }
 
-func runnerChange(current *runners.Pool, live int, op string, old, next runners.Pool, a runners.Admission, now time.Time) error {
+func runnerChange(current *runners.Pool, live int, op string, old, next runners.Pool, a runners.Admission, _ time.Time) error {
 	if op == "drain" {
+		if current.SetCreatePending {
+			return runners.ErrConflict
+		}
+		if current.Control == runners.ResumePool {
+			current.Control = ""
+		}
 		current.Drain(live)
 		return nil
 	}
 	if current.Config != old.Config || current.Size != old.Size || current.State != runners.Paused || current.SetCreatePending || live != 0 || current.Stored != current.Acknowledged {
 		return runners.ErrConflict
 	}
-	if current.Binding.InstallationID != a.Binding.InstallationID || current.Binding.GroupID != a.Binding.GroupID {
+	if current.Binding.InstallationID != a.Binding.InstallationID || current.Binding.GroupID != a.Binding.GroupID || current.Binding.GrantRevision != a.Binding.GrantRevision || !a.VMQualified {
 		return runners.ErrBlocked
 	}
 	if op == "edit" {
-		if current.ScaleSetID != 0 {
+		if current.ScaleSetID != 0 || current.Control != "" {
 			return runners.ErrConflict
 		}
 		*current = next
 		return nil
 	}
-	if op != "resume" || next.Size != current.Size || a.Effective < 1 || a.ScaleSetID <= 0 {
+	if op != "resume" || next.Size != current.Size || a.Effective < 1 || a.ScaleSetID != current.ScaleSetID {
 		return runners.ErrBlocked
 	}
-	if err := current.ReplaceSet(a.ScaleSetID, live); err != nil {
-		return err
-	}
-	return current.Activate(a.Binding, a.PoolLimit, now)
+	return current.RequestResume(live)
 }
 
 // Pool maximum, quota row and audit either all commit or all roll back. A
@@ -421,15 +437,24 @@ func (h *Handler) runnerWrite(ctx context.Context, s *runners.Store, u *user.Use
 			action = audit.ActionCreate
 			err = s.Create(tc, p)
 		case "delete":
-			action = audit.ActionDelete
-			err = s.Delete(tc, proj.ID, p.ID)
+			if p.ScaleSetID != 0 {
+				p, err = s.Change(tc, proj.ID, p.ID, func(current *runners.Pool, live int) error {
+					if current.ScaleSetID != old.ScaleSetID || current.Config != old.Config {
+						return runners.ErrConflict
+					}
+					return current.RequestDelete(live, false)
+				})
+			} else {
+				action = audit.ActionDelete
+				err = s.Delete(tc, proj.ID, p.ID)
+			}
 		default:
 			p, err = s.Change(tc, proj.ID, p.ID, func(current *runners.Pool, live int) error { return runnerChange(current, live, op, old, p, a, now) })
 		}
 		if err != nil {
 			return err
 		}
-		if op == "delete" {
+		if op == "delete" && action == audit.ActionDelete {
 			row, err = h.cloud.FindByServiceIDAndExternalID(tc, p.ServiceID, row.ExternalID)
 			if err != nil {
 				return err

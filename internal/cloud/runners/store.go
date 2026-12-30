@@ -148,7 +148,7 @@ func (s *Store) Change(ctx context.Context, project, id string, mutate func(*Poo
 // set is gone. A delayed response cannot clear a replacement set's cursor.
 func (s *Store) ConfirmSetRemoved(ctx context.Context, project, id string, set int64) error {
 	_, err := s.Change(ctx, project, id, func(p *Pool, live int) error {
-		if set <= 0 || p.ScaleSetID != set || p.State != Paused || live != 0 || p.Stored != p.Acknowledged {
+		if set <= 0 || p.ScaleSetID != set || p.State != Paused || p.Control != DeletePool || live != 0 || p.Stored != p.Acknowledged {
 			return ErrConflict
 		}
 		p.ScaleSetID, p.Stored, p.Acknowledged = 0, 0, 0
@@ -160,7 +160,7 @@ func (s *Store) ConfirmSetRemoved(ctx context.Context, project, id string, set i
 
 func (s *Store) VerifySetQuiescent(ctx context.Context, expected Pool) error {
 	return s.locked(ctx, expected.ProjectID, expected.ID, func(tc context.Context, current *Pool) error {
-		if current.Config != expected.Config || current.Size != expected.Size || current.Binding != expected.Binding || current.ScaleSetID != expected.ScaleSetID || current.State != Paused || current.Stored != current.Acknowledged {
+		if current.Config != expected.Config || current.Size != expected.Size || current.Binding != expected.Binding || current.ScaleSetID != expected.ScaleSetID || current.Control != expected.Control || current.State != Paused || current.Stored != current.Acknowledged {
 			return ErrConflict
 		}
 		n, err := s.live(tc, current.ID)
@@ -179,7 +179,7 @@ func (s *Store) VerifySetQuiescent(ctx context.Context, expected Pool) error {
 // the local reservation. A same-name remote set does not prove its owner.
 func (s *Store) BeginSetCreate(ctx context.Context, expected Pool) error {
 	_, err := s.Change(ctx, expected.ProjectID, expected.ID, func(current *Pool, live int) error {
-		if current.Config != expected.Config || current.Size != expected.Size || current.Binding != expected.Binding || current.ScaleSetID != 0 || current.SetCreatePending || current.State != Paused || live != 0 || current.Stored != current.Acknowledged {
+		if current.Config != expected.Config || current.Size != expected.Size || current.Binding != expected.Binding || current.ScaleSetID != 0 || current.SetCreatePending || current.State != Paused || current.Control != ResumePool || live != 0 || current.Stored != current.Acknowledged {
 			return ErrConflict
 		}
 		current.SetCreatePending = true
@@ -193,7 +193,7 @@ func (s *Store) BeginSetCreate(ctx context.Context, expected Pool) error {
 // never adopt this set; no cursor may carry over to a new remote set.
 func (s *Store) RecordSetCreated(ctx context.Context, expected Pool, set int64) error {
 	_, err := s.Change(ctx, expected.ProjectID, expected.ID, func(current *Pool, live int) error {
-		if current.Config != expected.Config || current.Size != expected.Size || current.Binding != expected.Binding || current.ScaleSetID != 0 || !current.SetCreatePending || current.State != Paused || live != 0 || current.Stored != current.Acknowledged {
+		if current.Config != expected.Config || current.Size != expected.Size || current.Binding != expected.Binding || current.ScaleSetID != 0 || !current.SetCreatePending || current.State != Paused || current.Control != ResumePool || live != 0 || current.Stored != current.Acknowledged {
 			return ErrConflict
 		}
 		current.SetCreatePending = false
@@ -228,7 +228,7 @@ func (s *Store) Delete(ctx context.Context, project, id string) error {
 		if err != nil {
 			return err
 		}
-		if p.State != Paused || n != 0 || p.Stored != p.Acknowledged || p.ScaleSetID != 0 || p.SetCreatePending {
+		if p.State != Paused || n != 0 || p.Stored != p.Acknowledged || p.ScaleSetID != 0 || p.SetCreatePending || p.Control == ResumePool {
 			return ErrConflict
 		}
 		_, err = s.pools.DeleteByID(tc, id)
@@ -258,7 +258,7 @@ func (s *Store) ReserveOne(ctx context.Context, project, id string, a Admission)
 		}
 		return s.locked(tc, project, id, func(tc context.Context, p *Pool) error {
 			now := time.Now().UTC()
-			if p.State != Active || p.ScaleSetID != a.ScaleSetID || p.Activate(a.Binding, a.PoolLimit, now) != nil {
+			if p.State != Active || p.Control != "" || !a.VMQualified || p.ScaleSetID != a.ScaleSetID || p.Activate(a.Binding, a.PoolLimit, now) != nil {
 				return ErrBlocked
 			}
 			total, err := s.vms.Count(tc, pgdoc.M{"state": pgdoc.M{"$ne": Gone}})
@@ -391,13 +391,19 @@ func (s *Store) WithListener(ctx context.Context, project, id string, fn func(co
 	if err := s.ensureMeter(ctx); err != nil {
 		return err
 	}
-	return s.db.WithTryAdvisoryLock(ctx, "runner-listener:"+id, func(ctx context.Context) error {
+	called := false
+	err := s.db.WithTryAdvisoryLock(ctx, "runner-listener:"+id, func(ctx context.Context) error {
+		called = true
 		p, err := s.Get(ctx, project, id)
 		if err != nil {
 			return err
 		}
 		return fn(context.WithValue(ctx, listenerLockKey{}, listenerLockScope{s, id, project}), p)
 	})
+	if !called && err == nil {
+		return ErrLeaseBusy
+	}
+	return err
 }
 
 // PollLocked is for a caller that opened a remote session inside WithListener.

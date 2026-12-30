@@ -37,9 +37,9 @@ IDs, project network overrides and VM identities.
 | `GET` or `GET /{pool}` | Project's pools or one pool; another project's ID gives 404. |
 | `POST` | With a verified private group and site admission, reserve the maximum and create a paused pool. Otherwise 503. |
 | `PUT /{pool}` | Replace sizing while paused and fully cleaned up. Name, group, organization and provider cannot change. |
-| `POST /{pool}/resume` | Requires renewed admission and a verified scale set. |
+| `POST /{pool}/resume` | In a qualified runtime, returns 202 and queues resume for a paused, empty pool. The controller records a new set or revalidates the owned one before activating. |
 | `POST /{pool}/drain` | Stop new reservations; a busy VM keeps its slot until removal is proven. |
-| `DELETE /{pool}` | Require paused, no live VMs, no outstanding acknowledgement and confirmed scale-set removal. Release quota. |
+| `DELETE /{pool}` | Requires paused, no live VMs and no outstanding acknowledgement. If a set remains, returns 202; quota is released only after confirmed set removal. |
 | `GET /{pool}/vms` or `GET /{pool}/jobs` | Live slots or the latest 50 job records by VM reservation date. Proven minutes are not an invoice. |
 
 `GET /api/v1/admin/runners/fleet` requires both `admin:service:read` and
@@ -99,6 +99,13 @@ poll, and dispatches only through the existing project quota and slot checks.
 The scale-set bridge does not adopt an unrecorded set by name. An ambiguous
 create retains the pool reservation for operator review. Drain requires GitHub
 to confirm an idle runner's deregistration before the VM can be removed.
+
+The controller scans bounded pool pages, lets other organizations proceed when
+one installation rate limits, and cancels its passes on shutdown. Pending
+resume and delete appear as `operation` on a pool read; ordinary drain does not
+automatically resume. `PROXCLOUD_GITHUB_RUNNER_CONTROLLER=true` requests the
+controller but does not qualify a site. The binary ships without a default
+runtime or gate, so setting that flag alone leaves VM execution unavailable.
 
 The stopped, detached linked clone in `proxcloud-runners` is not a job-ready
 guest. Execution still requires an independently qualified site, private image,

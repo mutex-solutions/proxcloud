@@ -1,0 +1,82 @@
+package runners
+
+import (
+	"context"
+	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+)
+
+type PoolControl string
+
+const (
+	ResumePool PoolControl = "RESUME_PENDING"
+	DeletePool PoolControl = "DELETE_PENDING"
+)
+
+// RequestResume records an authorized intent, not a GitHub write or activation.
+func (p *Pool) RequestResume(live int) error {
+	if p.State != Paused || live != 0 || p.Stored != p.Acknowledged || p.SetCreatePending || p.Control != "" && p.Control != ResumePool {
+		return ErrConflict
+	}
+	p.Control = ResumePool
+	return nil
+}
+
+// RequestDelete retains max quota until the exact set is removed and the
+// transaction deleting local state succeeds. Project teardown may request
+// this while VMs are still draining; explicit API delete is quiescent only.
+func (p *Pool) RequestDelete(live int, teardown bool) error {
+	if live < 0 || p.SetCreatePending || !teardown && (p.State != Paused || live != 0 || p.Stored != p.Acknowledged || p.Control != "" && p.Control != DeletePool) {
+		return ErrConflict
+	}
+	p.Drain(live)
+	p.Control = DeletePool
+	return nil
+}
+
+// FinishResume only activates the exact set already owned by the ledger. A
+// site verdict can verify that set; it cannot supply or replace its identity.
+func (p *Pool) FinishResume(live int, a Admission, now time.Time) error {
+	if p.Control != ResumePool || p.State != Paused || live != 0 || p.Stored != p.Acknowledged || p.SetCreatePending ||
+		p.ScaleSetID <= 0 || a.ScaleSetID != p.ScaleSetID || !a.VMQualified || a.Effective < 1 || a.SiteLimit < 1 ||
+		p.Binding.GrantRevision == "" || p.Binding.GrantRevision != a.Binding.GrantRevision {
+		return ErrBlocked
+	}
+	if err := a.Candidate.Check(*p); err != nil {
+		return err
+	}
+	if err := p.Activate(a.Binding, a.PoolLimit, now); err != nil {
+		return err
+	}
+	p.Control = ""
+	return nil
+}
+
+// RunnerWork returns a bounded keyset page of watched states. Paused pools
+// without a command or a recorded set have no effects left to reconcile.
+func (s *Store) RunnerWork(ctx context.Context, after string, limit int) ([]PoolWork, error) {
+	if limit < 1 || limit > ControllerPage {
+		return nil, ErrInvalid
+	}
+	filter := pgdoc.M{
+		"binding.installationId": pgdoc.M{"$gt": 0},
+		"$or": []pgdoc.M{
+			{"state": pgdoc.M{"$in": []string{Active, Draining, Blocked}}},
+			{"control": pgdoc.M{"$in": []string{string(ResumePool), string(DeletePool)}}},
+			{"state": Paused, "scaleSetId": pgdoc.M{"$gt": 0}}, // includes old rows with an unacknowledged message
+		},
+	}
+	if after != "" {
+		filter["_id"] = pgdoc.M{"$gt": after}
+	}
+	var pools []Pool
+	if err := s.pools.Find(ctx, filter, &pools, pgdoc.Sort(pgdoc.Asc("_id")), pgdoc.Limit(int64(limit))); err != nil {
+		return nil, err
+	}
+	out := make([]PoolWork, 0, len(pools))
+	for _, p := range pools {
+		out = append(out, PoolWork{p.ID, p.ProjectID, p.Binding.InstallationID})
+	}
+	return out, nil
+}

@@ -1,0 +1,230 @@
+package runners
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"sync"
+	"time"
+)
+
+// PoolWork is a persisted pool reference, never an instruction from the browser.
+// InstallationID is used only to share backoff between pools of the same App.
+type PoolWork struct {
+	PoolID, ProjectID string
+	InstallationID    int64
+}
+
+// WorkSource returns a bounded page in increasing PoolID order, strictly after
+// the supplied cursor. It must not include idle paused pools without an intent.
+type WorkSource interface {
+	RunnerWork(context.Context, string, int) ([]PoolWork, error)
+}
+
+// PassFunc reconciles one persisted pool. It must take the site's cross-replica
+// lease before external work and re-read the pool, grant and admission there.
+type PassFunc func(context.Context, PoolWork) error
+
+const (
+	ControllerWorkers       = 4
+	ControllerPage          = 64
+	ControllerInterval      = 5 * time.Second
+	controllerPassTimeout   = 2 * time.Minute
+	controllerHistoryWindow = 30 * time.Minute
+)
+
+// RetryAfterError contains a sanitized provider retry delay, not response
+// data. Its installation-wide hold applies to every pool of that App grant.
+type RetryAfterError struct{ After time.Duration }
+
+func (e *RetryAfterError) Error() string { return "runner installation rate limited" }
+
+// ErrLeaseBusy means this pool's reconciliation is already under a lease.
+// Its short delay does not spend the pool's failure backoff.
+var ErrLeaseBusy = errors.New("runner pool is already being reconciled")
+
+type retryWindow struct {
+	until time.Time
+	tries int
+}
+
+// Controller schedules bounded long-poll/cleanup passes. The single dispatch
+// loop owns cursor and backoffs; at most one worker per installation is in
+// flight on this replica, so a rate-limited pool cannot starve another site.
+// Persistence, cross-replica leases and the quota/cap checks live in the Pass.
+type Controller struct {
+	Source   WorkSource
+	Pass     PassFunc
+	Log      *slog.Logger
+	Workers  int
+	Interval time.Duration
+}
+
+type controllerState struct {
+	after         string
+	nextPage      time.Time
+	queue         []PoolWork
+	pool          map[string]retryWindow
+	installations map[int64]time.Time
+	inFlight      map[string]int64
+}
+
+func newControllerState() *controllerState {
+	return &controllerState{
+		pool:          make(map[string]retryWindow),
+		installations: make(map[int64]time.Time),
+		inFlight:      make(map[string]int64),
+	}
+}
+
+type passResult struct {
+	work PoolWork
+	err  error
+}
+
+func (c Controller) Run(ctx context.Context) error {
+	if c.Source == nil || c.Pass == nil {
+		return ErrBlocked
+	}
+	if c.Interval <= 0 {
+		c.Interval = ControllerInterval
+	}
+	if c.Workers < 1 || c.Workers > ControllerPage {
+		c.Workers = ControllerWorkers
+	}
+	if c.Log == nil {
+		c.Log = slog.Default()
+	}
+	state := newControllerState()
+	done := make(chan passResult, c.Workers)
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	tick := time.NewTicker(c.Interval)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		now := time.Now()
+		if state.shouldRead(now) {
+			read, stop := context.WithTimeout(ctx, c.Interval)
+			page, err := c.Source.RunnerWork(read, state.after, ControllerPage)
+			stop()
+			if err == nil {
+				err = state.addPage(page, now, c.Interval)
+			}
+			if err != nil && ctx.Err() == nil {
+				state.nextPage = now.Add(c.Interval)
+				c.Log.Warn("runner controller could not read the work queue")
+			}
+		}
+		for _, work := range state.take(now, c.Workers) {
+			workers.Go(func() {
+				pass, stop := context.WithTimeout(ctx, controllerPassTimeout)
+				defer stop()
+				done <- passResult{work, c.Pass(pass, work)}
+			})
+		}
+		select {
+		case <-ctx.Done():
+		case <-tick.C:
+		case result := <-done:
+			state.finish(time.Now(), c.Interval, result)
+		}
+	}
+	return nil
+}
+
+func (s *controllerState) shouldRead(now time.Time) bool {
+	return len(s.queue) < ControllerPage && !now.Before(s.nextPage)
+}
+
+func (s *controllerState) addPage(page []PoolWork, now time.Time, interval time.Duration) error {
+	last := s.after
+	if len(page) > ControllerPage {
+		return ErrInvalid
+	}
+	for _, work := range page {
+		if work.PoolID <= last || work.ProjectID == "" || work.InstallationID < 1 {
+			return ErrInvalid
+		}
+		last = work.PoolID
+	}
+	for _, work := range page {
+		if _, running := s.inFlight[work.PoolID]; running || now.Before(s.pool[work.PoolID].until) || now.Before(s.installations[work.InstallationID]) ||
+			slices.ContainsFunc(s.queue, func(q PoolWork) bool { return q.PoolID == work.PoolID }) {
+			continue
+		}
+		// Queued references stay bounded. Entries not admitted to this page
+		// get another turn when the keyset scan wraps, not a duplicate slot.
+		if len(s.queue) >= 2*ControllerPage {
+			break
+		}
+		s.queue = append(s.queue, work)
+	}
+	if len(page) < ControllerPage {
+		s.after = ""
+		s.nextPage = now.Add(interval)
+	} else {
+		s.after = last
+	}
+	for id, state := range s.pool {
+		if now.Sub(state.until) > controllerHistoryWindow {
+			delete(s.pool, id)
+		}
+	}
+	for id, until := range s.installations {
+		if !now.Before(until) {
+			delete(s.installations, id)
+		}
+	}
+	return nil
+}
+
+func (s *controllerState) take(now time.Time, workers int) []PoolWork {
+	var out []PoolWork
+	used := make(map[int64]bool, len(s.inFlight))
+	for _, installation := range s.inFlight {
+		used[installation] = true
+	}
+	s.queue = slices.DeleteFunc(s.queue, func(q PoolWork) bool {
+		if now.Before(s.installations[q.InstallationID]) || now.Before(s.pool[q.PoolID].until) {
+			return true // rediscover after the backoff; never block other pages
+		}
+		if len(s.inFlight) >= workers || used[q.InstallationID] {
+			return false
+		}
+		s.inFlight[q.PoolID] = q.InstallationID
+		used[q.InstallationID] = true
+		out = append(out, q)
+		return true
+	})
+	return out
+}
+
+func (s *controllerState) finish(now time.Time, interval time.Duration, result passResult) {
+	work := result.work
+	delete(s.inFlight, work.PoolID)
+	retry := s.pool[work.PoolID]
+	var limit *RetryAfterError
+	switch {
+	case result.err == nil:
+		retry = retryWindow{until: now.Add(interval)}
+	case errors.As(result.err, &limit):
+		delay := limit.After
+		if delay <= 0 {
+			delay = time.Minute
+		}
+		retry.until = now.Add(delay)
+		if retry.until.After(s.installations[work.InstallationID]) {
+			s.installations[work.InstallationID] = retry.until
+		}
+	case errors.Is(result.err, ErrLeaseBusy):
+		retry.until = now.Add(interval)
+	case errors.Is(result.err, ErrNotFound):
+		delete(s.pool, work.PoolID)
+		return
+	default:
+		retry.tries = min(retry.tries+1, 7)
+		retry.until = now.Add(min(5*time.Minute, interval<<uint(retry.tries-1)))
+	}
+	s.pool[work.PoolID] = retry
+}

@@ -1021,7 +1021,8 @@ flowchart LR
   api --> gate["RunnerGate: fail closed when absent"]:::impl
   app["Dedicated organization proof and private group"]:::impl --> gate
   gate --> pool["runnerWrite: pool, quota row and audit in one commit"]:::impl
-  pool --> listener["Listener lease: private scale set, persist, ACK"]:::impl
+  pool --> controller["Default-off controller: fair pool passes and control intents"]:::impl
+  controller --> listener["Listener lease: private scale set, persist, ACK"]:::impl
   listener --> sdk["GitHub Actions scale-set SDK (pinned)"]:::impl
   listener --> hold
   pool --> hold["ReserveRunner: placement lease, quota lock, site and pool caps"]:::impl

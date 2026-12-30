@@ -30,4 +30,11 @@ func TestRunnerListenerCleanupIsIndependentOfAdmission(t *testing.T) {
 	if runnerListenerVMWork(p, v, true, now) {
 		t.Fatal("already prepared VM should not stall other slots")
 	}
+	if runnerRuntimeOwnsVM(v) {
+		t.Fatal("an unstamped legacy VM unexpectedly has a durable runtime owner")
+	}
+	v.Runtime = "boot-intent"
+	if !runnerRuntimeOwnsVM(v) {
+		t.Fatal("durable runtime ownership must not depend on adapter readiness")
+	}
 }

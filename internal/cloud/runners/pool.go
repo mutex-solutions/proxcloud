@@ -86,16 +86,17 @@ type Pool struct {
 	ID        string `json:"id"`
 	ProjectID string `json:"projectId"`
 	Config
-	Size             Size      `json:"size"`
-	Binding          Binding   `json:"binding"`
-	State            string    `json:"state"`
-	ScaleSetID       int64     `json:"scaleSetId"`
-	SetCreatePending bool      `json:"setCreatePending,omitempty"`
-	Stored           int64     `json:"stored"`
-	Acknowledged     int64     `json:"acknowledged"`
-	Assigned         int       `json:"assigned"`
-	Running          int       `json:"running"`
-	Observed         time.Time `json:"observed"`
+	Size             Size        `json:"size"`
+	Binding          Binding     `json:"binding"`
+	State            string      `json:"state"`
+	Control          PoolControl `json:"control,omitempty"`
+	ScaleSetID       int64       `json:"scaleSetId"`
+	SetCreatePending bool        `json:"setCreatePending,omitempty"`
+	Stored           int64       `json:"stored"`
+	Acknowledged     int64       `json:"acknowledged"`
+	Assigned         int         `json:"assigned"`
+	Running          int         `json:"running"`
+	Observed         time.Time   `json:"observed"`
 }
 
 func NewPool(id, project string, c Config, size Size, b Binding, limit int, now time.Time) (Pool, error) {

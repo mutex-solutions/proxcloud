@@ -38,7 +38,16 @@ func (h *Handler) ReconcileRunnerListener(ctx context.Context, project, pool str
 		if p.ScaleSetID <= 0 || (p.State != runners.Active && p.State != runners.Draining && !(p.State == runners.Paused && p.Stored > p.Acknowledged)) {
 			return runners.ErrBlocked
 		}
-		sdk, a, err := h.runnerScaleSetSDK(work, p)
+		if p.State == runners.Active && h.runnerControllerReady != nil && !h.managedRunnersEnabled() {
+			return runners.ErrBlocked
+		}
+		var sdk *scaleset.Client
+		var a runners.Admission
+		if p.State == runners.Draining || p.State == runners.Paused {
+			sdk, a.Binding, err = h.runnerRemovalSDK(work, p)
+		} else {
+			sdk, a, err = h.runnerScaleSetSDK(work, p)
+		}
 		if err != nil {
 			return err
 		}
@@ -86,17 +95,28 @@ func (h *Handler) reconcileListenerVMs(ctx context.Context, s *runners.Store, p 
 		return err
 	}
 	now := time.Now().UTC()
+	var first error
 	for _, v := range vms {
-		if !runnerListenerVMWork(p, v, prepare, now) {
+		if !runnerListenerVMWork(p, v, prepare, now) &&
+			!(runnerRuntimeOwnsVM(v) && (v.State == runners.Idle || v.State == runners.Busy)) &&
+			!(prepare && h.managedRunnersEnabled() && v.State == runners.Starting) {
 			continue
 		}
 		err := h.ReconcileRunnerVM(pgdoc.WithoutAdvisoryLockSession(ctx), p.ProjectID, p.ID, v.ID)
-		if errors.Is(err, runners.ErrVMPending) {
+		if errors.Is(err, runners.ErrVMPending) || errors.Is(err, runners.ErrBlocked) {
 			continue // one unproven generation must not stall other VMs
 		}
-		return err // at most one completed transition in this phase of the pass
+		if err != nil {
+			if first == nil {
+				first = err
+			}
+			continue
+		}
+		if v.State == runners.Starting || v.State == runners.Removing {
+			break // at most one completed allocating/removing transition in this phase
+		}
 	}
-	return nil
+	return first
 }
 
 func runnerListenerVMWork(p runners.Pool, v runners.VM, prepare bool, now time.Time) bool {
@@ -128,7 +148,9 @@ func (h *Handler) dispatchRunnerSlot(ctx context.Context, s *runners.Store, p ru
 		return err
 	case runners.Draining:
 		for _, v := range vms {
-			if v.State != runners.Idle {
+			if v.State != runners.Idle || runnerRuntimeOwnsVM(v) {
+				// Managed runtime owns deregistration (intent and proof). The
+				// pre-runtime listener adapter is only a guarded legacy fallback.
 				continue
 			}
 			if err := set.RemoveIdle(ctx, v, func(ctx context.Context) error { return h.fenceRunnerSet(ctx, p, a.Binding, s, false, &v) }); err != nil {
@@ -154,13 +176,20 @@ func (h *Handler) ReconcileRunnerScaleSet(ctx context.Context, project, pool str
 		if err := s.VerifySetQuiescent(work, p); err != nil {
 			return err
 		}
-		if p.SetCreatePending {
+		if p.SetCreatePending || remove && p.Control != runners.DeletePool || !remove && p.Control != runners.ResumePool {
 			return runners.ErrConflict
 		}
 		if remove && p.ScaleSetID == 0 {
 			return nil
 		}
-		sdk, a, err := h.runnerScaleSetSDK(work, p)
+		var sdk *scaleset.Client
+		var a runners.Admission
+		var err error
+		if remove {
+			sdk, a.Binding, err = h.runnerRemovalSDK(work, p)
+		} else {
+			sdk, a, err = h.runnerScaleSetSDK(work, p)
+		}
 		if err != nil {
 			return err
 		}
@@ -194,7 +223,10 @@ func (h *Handler) ReconcileRunnerScaleSet(ctx context.Context, project, pool str
 
 func (h *Handler) runnerScaleSetSDK(ctx context.Context, p runners.Pool) (*scaleset.Client, runners.Admission, error) {
 	a, err := h.resolveRunner(ctx, p.ProjectID, p.ID, p.Config)
-	if err != nil || !a.VMQualified || a.Binding.GroupID != p.Binding.GroupID || a.Binding.InstallationID != p.Binding.InstallationID || a.Binding.GrantRevision != p.Binding.GrantRevision || a.ScaleSetID != p.ScaleSetID {
+	if err != nil {
+		return nil, a, err
+	}
+	if !a.VMQualified || a.Binding.GroupID != p.Binding.GroupID || a.Binding.InstallationID != p.Binding.InstallationID || a.Binding.GrantRevision != p.Binding.GrantRevision || a.ScaleSetID != p.ScaleSetID {
 		return nil, a, runners.ErrBlocked
 	}
 	var app *githubapp.Client
@@ -230,7 +262,22 @@ func (h *Handler) fenceRunnerSet(ctx context.Context, expected runners.Pool, bin
 			return err
 		}
 		var proj Project
-		if ok, err := db.C("project").GetForUpdate(tc, expected.ProjectID, &proj); err != nil || !ok || !proj.HasService(expected.ServiceID) {
+		if ok, err := db.C("project").GetForUpdate(tc, expected.ProjectID, &proj); err != nil || !ok {
+			return runners.ErrBlocked
+		}
+		if (quiescent && expected.Control == runners.DeletePool) || expected.State == runners.Draining || (expected.State == runners.Paused && expected.Stored > expected.Acknowledged) {
+			if err := h.checkRunnerRemovalRevision(tc, &proj, binding); err != nil {
+				return err
+			}
+			if quiescent {
+				return s.VerifySetQuiescent(tc, expected)
+			}
+			if idle != nil {
+				return s.VerifyIdleRemoval(tc, expected, *idle)
+			}
+			return verifyRunnerPollScope(tc, s, expected)
+		}
+		if !proj.HasService(expected.ServiceID) {
 			return runners.ErrBlocked
 		}
 		if err := h.checkRunnerRevision(tc, &proj, binding); err != nil {
@@ -252,13 +299,17 @@ func (h *Handler) fenceRunnerSet(ctx context.Context, expected runners.Pool, bin
 		if idle != nil {
 			return s.VerifyIdleRemoval(tc, expected, *idle)
 		}
-		current, err := s.Get(tc, expected.ProjectID, expected.ID)
-		if err != nil {
-			return err
-		}
-		if current.ScaleSetID != expected.ScaleSetID || current.Binding != expected.Binding || current.Config != expected.Config || current.State != expected.State {
-			return runners.ErrConflict
-		}
-		return nil
+		return verifyRunnerPollScope(tc, s, expected)
 	})
+}
+
+func verifyRunnerPollScope(ctx context.Context, s *runners.Store, expected runners.Pool) error {
+	current, err := s.Get(ctx, expected.ProjectID, expected.ID)
+	if err != nil {
+		return err
+	}
+	if current.ScaleSetID != expected.ScaleSetID || current.Binding != expected.Binding || current.Config != expected.Config || current.State != expected.State || current.Control != expected.Control {
+		return runners.ErrConflict
+	}
+	return nil
 }

@@ -25,7 +25,10 @@ func (c *Client) RunnerScaleSetSDK(ctx context.Context, proof RunnerOrganization
 		return nil, ErrConfig
 	}
 	actual, err := c.PrivateRunnerGroup(ctx, proof, name)
-	if err != nil || actual != group {
+	if err != nil {
+		return nil, err
+	}
+	if actual != group {
 		return nil, ErrInstallation
 	}
 	httpClient := *c.http
