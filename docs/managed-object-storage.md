@@ -35,10 +35,11 @@ below; `adminSources`, `caCert` and `host` exist for the API (`docs/api.md`).
 | `caCert` | Optional PEM bundle the portal verifies the gateway certificate against when it is not from a public CA (written to the `rustfs` provider row as `config.caCert`). |
 | `tls` | The gateway's certificate source: `mode`, and `acmeEmail` for the ACME mode (below). |
 | `pagesWithoutCookies` | `true`: a web page opened from a bucket runs without cookies ([below](#pages-from-buckets)). Absent is off. The form has it on for a new pair. Needs gateway chart 0.4.0 or newer in the platform's release; a save is refused without it. |
+| `meterEventHeader` | API opt-in, default off. Include `X-ProxCloud-S3-Event-Id` on eligible successful tenant bucket responses for [independent observation](s3-verified-periods.md#prepare-a-draft-from-two-site-archives). Requires gateway chart 0.5.4 or newer in the platform BOM; publishing and pinning the new chart is separate. No charge or measurement is enabled by the header. |
 
 When you enable object storage or change its settings, the API checks the claim sizes, storage profile and gateway
 settings before saving. In particular, `spec.objectStore.host` must be `s3.<site domain>` in lower case, such as
-`s3.example.org`. An otherwise valid API `PUT` that edits other fields or only `tls` and `pagesWithoutCookies` can
+`s3.example.org`. An otherwise valid API `PUT` that edits other fields or only `tls`, `pagesWithoutCookies` and `meterEventHeader` can
 retain invalid claim or gateway settings from an earlier release. The console may block submission
 when editing TLS on such a block. New applies stop at validation ([Upgrade](#upgrade)).
 
@@ -50,7 +51,7 @@ provider, or the stores' root credentials, which a run seals when it reaches the
 (`workload-platform`). The installation then answers what holds the block in `objectStoreHeldBy`. Only a Remove takes
 the root credentials away, so a run that was refused at the claims also keeps the block: repair the cause and apply.
 
-**A built block keeps its settings**: a save may change only `tls` and `pagesWithoutCookies`, and every other diff answers `409
+**A built block keeps its settings**: a save may change only `tls`, `pagesWithoutCookies` and `meterEventHeader`, and every other diff answers `409
 object_store_preserved` with what holds it. So does a save that leaves the block out: send the block as you read it.
 Sizes cannot be changed or shrunk on a built pair. For standalone, switching the block off is a
 separate, approved step, and so is a Remove of the installation: the API takes `deleteData: "delete the data"` after the operator's own backup
@@ -502,7 +503,7 @@ host storage.
   From chart 0.4.2, if the store sends no bytes for 12 s on a single-object GET or HEAD, the gateway tries once more
   with the usual 60 s timeout, without shortening the time allowed for pauses in a download. The AWS SDKs get this second try from chart 0.5.1.
 - **Quota is fail-open** for a short window after a bucket is created and is not a billing guarantee.
-- **Settings cannot change on a built pair** except the certificate source and `pagesWithoutCookies`; the two claims cannot be enlarged.
+- **Settings cannot change on a built pair** except the certificate source, `pagesWithoutCookies` and `meterEventHeader`; the two claims cannot be enlarged.
   Invalid claim settings an earlier release stored stop new applies at validation ([Upgrade](#upgrade)).
 - **Single site.** The provider is the installation's own gateway; no cross-site replication.
 
@@ -515,7 +516,7 @@ none.
 
 - **Enabling on an upgraded site**: upgrade to the BOM that declares the store components, make sure the `system`
   group has room (grow the machines as its own apply **first**; see Capacity), then switch the block on and apply.
-  An enabled block on a BOM without the components is refused, and so is any diff of a built block but `tls` and `pagesWithoutCookies`.
+  An enabled block on a BOM without the components is refused, and so is any diff of a built block but `tls`, `pagesWithoutCookies` and `meterEventHeader`.
   `v0.16.0` itself refuses this apply on every platform that already runs (`object_store_preserved`, in stage
   `workload-platform`); a later release does not. Upgrade the portal, then apply again. The plan shows the first
   enable as the change `object-store`. The apply stops, with nothing created, at a volume that is bound to or was
@@ -546,7 +547,7 @@ none.
   the pin.
 - **Invalid claim settings from an earlier release**: an enabled block whose `tenantSizeGiB` or
   `internalCapacityGiB` is outside 1 to 65536 GiB, or whose `storageProfile` is not `std`. The portal upgrade keeps
-  it as stored. Otherwise valid API `PUT` requests can still save unrelated changes or edit only `tls` and `pagesWithoutCookies`; the console
+  it as stored. Otherwise valid API `PUT` requests can still save unrelated changes or edit only `tls`, `pagesWithoutCookies` and `meterEventHeader`; the console
   may block TLS edits on an invalid block. Apply preflight names each invalid field, and new applies stop at
   validation, including certificate changes and upgrades (including the seed part). A resumed run that already
   passed validation does not repeat that stage. A save corrects them as long as no run built the stores; on a built

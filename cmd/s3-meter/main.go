@@ -28,7 +28,10 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
-	const usage = "usage: s3-meter replay -provider ID < gateway.ndjson | collect -provider ID -source NAME -spool DIR | report -provider ID -month YYYY-MM | reconcile -provider ID -month YYYY-MM -requests-a N -requests-b N -gateway-response-bytes N | authorize -provider ID -month YYYY-MM -payer ID -plan ID | seal -provider ID < signed-envelope.json | post -provider ID -month YYYY-MM -seal SHA256 -payer ID -plan ID"
+	if len(args) > 0 && args[0] == "draft" {
+		return draft(ctx, args[1:], out)
+	}
+	const usage = "usage: s3-meter replay -provider ID < gateway.ndjson | collect -provider ID -source NAME -spool DIR | report -provider ID -month YYYY-MM | reconcile -provider ID -month YYYY-MM -requests-a N -requests-b N -gateway-response-bytes N | draft -provider ID -month YYYY-MM -counters FILE -owners FILE -out NEW_FILE | authorize -provider ID -month YYYY-MM -payer ID -plan ID | seal -provider ID < signed-envelope.json | post -provider ID -month YYYY-MM -seal SHA256 -payer ID -plan ID"
 	if len(args) == 0 || (args[0] != "replay" && args[0] != "report" && args[0] != "collect" && args[0] != "reconcile" && args[0] != "seal" && args[0] != "post" && args[0] != "authorize") {
 		return errors.New(usage)
 	}

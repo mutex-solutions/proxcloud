@@ -265,7 +265,6 @@ func TestServicesGatewayPagesWithoutCookies(t *testing.T) {
 	}
 }
 
-// A gateway move is a row of the plan only where object storage runs, and the row says what the move cuts.
 func TestS3MeterHeaderGate(t *testing.T) {
 	in := storeRunInstallation(t)
 	s := in.Spec.ObjectStore
@@ -311,6 +310,7 @@ func TestS3MeterHeaderTenantOnly(t *testing.T) {
 	}
 }
 
+// A gateway move is a row of the plan only where object storage runs, and the row says what the move cuts.
 func TestServicesGatewayMoveInThePlan(t *testing.T) {
 	old, ok := Lookup(previousSHA256["0.16.1"])
 	if !ok {
