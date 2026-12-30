@@ -41,6 +41,7 @@ type vaultJobRecord struct {
 	Attempting        bool
 	Failure           string
 	Recovery          vaultRecovery
+	Site              *vaultSiteRecord `json:",omitempty"`
 }
 
 // Any nonempty phase is a durable fence. There is intentionally no automatic
