@@ -4638,6 +4638,7 @@
      }}}
     },
     "parameters": [
+     {"in":"header", "name":"Idempotency-Key", "description":"One printable ASCII key per create and caller. Query the create key before retrying any ambiguous result.", "schema":{"type":"string", "pattern":"^[!-~]{1,255}$"}},
      {
       "in": "path",
       "name": "id",
@@ -4693,6 +4694,24 @@
     "tags": [
      "project"
     ]
+   }
+  },
+  "/api/v1/project/{id}/cloud/creates/{key}": {
+   "get": {
+    "operationId":"getProjectCloudCreateByKey",
+    "tags":["project"],
+    "description":"Read a create receipt for the same project, issuer and subject. No provider call. FREE only means no retained key; never infer absence of an object outside the retention window. UNCERTAIN is not permission to retry.",
+    "parameters":[
+     {"in":"path","name":"id","required":true,"schema":{"type":"string"}},
+     {"in":"path","name":"key","required":true,"schema":{"type":"string","pattern":"^[!-~]{1,255}$"}}
+    ],
+    "responses":{
+     "200":{"description":"Create state and non-secret identifiers only.","headers":{"Cache-Control":{"schema":{"type":"string","const":"no-store"}},"X-Proxcloud-Api-Level":{"$ref":"#/components/headers/ApiLevel"},"Retry-After":{"$ref":"#/components/headers/RetryAfter"}},
+      "content":{"application/json":{"schema":{"type":"object","required":["data"],"properties":{"data":{"type":"object","additionalProperties":false,"required":["state"],"properties":{
+       "state":{"type":"string","enum":["FREE","IN_PROGRESS","DONE","UNCERTAIN"]},"resourceId":{"type":"string"},"serviceId":{"type":"string"},"type":{"type":"string"},"externalId":{"type":"string"}
+      }}}}}}},
+     "401":{"$ref":"#/components/responses/Unauthorized"},"default":{"$ref":"#/components/responses/Error"}
+    }
    }
   },
   "/api/v1/project/{id}/cloud/{resourceId}": {

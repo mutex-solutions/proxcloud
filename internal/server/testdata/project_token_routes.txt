@@ -463,6 +463,7 @@
 /api/v1/project/{id}/certificates/{certId}/renew POST:manage
 /api/v1/project/{id}/cloud POST:manage=create_bucket,create_database,create_dns_zone,create_kubernetes_cluster,create_sandbox,create_server,create_volume
 /api/v1/project/{id}/cloud/action POST:manage=list_flavors,list_public_images
+/api/v1/project/{id}/cloud/creates/{key} GET:read
 /api/v1/project/{id}/cloud/{resourceId} DELETE:manage=delete_bucket,delete_database,delete_dns_zone,delete_kubernetes_cluster,delete_sandbox,delete_server,delete_volume GET:read=get_cloud_resource
 /api/v1/project/{id}/cloud/{resourceId}/action POST:manage=attach_volume,create_backup,create_server_snapshot,delete_dns_record,delete_server_backup,delete_server_snapshot,detach_volume,disable_server_protection,enable_kubernetes_block_volumes,enable_kubernetes_ha,enable_server_protection,exec_in_sandbox,get_database_connection,get_kubeconfig,get_sandbox_access,get_sandbox_logs,get_server_protection,list_backups,list_server_snapshots,restore_server_backup,rollback_server_snapshot,server_action,set_database_access,set_database_parameters,set_dns_record,set_kubernetes_node_groups,set_sandbox_timeout,upgrade_kubernetes_cluster
 /api/v1/project/{id}/cloud/{resourceId}/records GET:read=list_dns_records

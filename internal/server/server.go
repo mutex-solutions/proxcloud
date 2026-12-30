@@ -44,6 +44,9 @@ func redactPath(p string) string {
 	if strings.Contains(p, "/vault/") || strings.HasSuffix(p, "/vault") {
 		return "/vault"
 	}
+	if prefix, _, ok := strings.Cut(p, "/cloud/creates/"); ok {
+		p = prefix + "/cloud/creates/REDACTED"
+	}
 	return tokenPaths.ReplaceAllString(p, "${1}REDACTED")
 }
 

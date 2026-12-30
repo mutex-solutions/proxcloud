@@ -111,6 +111,7 @@ func (h *Handler) kamajiCreate(w http.ResponseWriter, r *http.Request, u *user.U
 		h.fail(w, err)
 		return
 	}
+	markCreateDispatch(ctx, es.ID, cloud.TypeKubernetesCluster, spec.ID)
 	sec, err := h.kamajiProvisionCluster(ctx, proj, compute, ks, &spec)
 	if err != nil {
 		h.fail(w, err)

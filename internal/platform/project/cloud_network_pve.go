@@ -162,6 +162,7 @@ func (h *Handler) pveCreateNetwork(w http.ResponseWriter, r *http.Request, u *us
 		if herr != nil {
 			return herr
 		}
+		markCreateDispatch(ctx, es.ID, cloud.TypeNetwork, "")
 		if netCfg.Isolation == pve.IsolationEVPN {
 			if zone, err = ps.EnsureProjectZone(ctx, proj.ID, zone, netCfg.EVPNController); err != nil {
 				return fmt.Errorf("ensure project zone: %w", err)
@@ -176,6 +177,7 @@ func (h *Handler) pveCreateNetwork(w http.ResponseWriter, r *http.Request, u *us
 			return err
 		}
 		// A new network's subnet is allowed to its project before it goes live.
+		markCreateDispatch(ctx, es.ID, cloud.TypeNetwork, res.Vnet)
 		if err := ps.ReconcileIsolation(ctx, proj.ID, netCfg.CIDRPool, netCfg.BlockedCIDRs, netCfg.SandboxCIDRs, es.PVESandboxEndpoints()...); err != nil {
 			_ = ps.DeleteNetwork(ctx, proj.ID, res.Vnet)
 			return fmt.Errorf("isolation: %w", err)

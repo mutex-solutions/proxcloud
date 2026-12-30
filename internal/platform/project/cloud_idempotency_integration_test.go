@@ -56,6 +56,7 @@ func TestCreateIdempotencyKey(t *testing.T) {
 	create := func(proj *Project, key, body string, fail bool, during func()) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", "/project/"+proj.ID+"/cloud", strings.NewReader(body))
 		r = r.WithContext(httpx.WithRC(r.Context(), as))
+		r = r.WithContext(context.WithValue(r.Context(), createAttemptKey{}, &createAttempt{}))
 		if key != "" {
 			r.Header.Set(IdempotencyKeyHeader, key)
 		}
@@ -141,7 +142,7 @@ func TestCreateIdempotencyKey(t *testing.T) {
 		}
 	}
 
-	// A create that failed made nothing to repeat: the same key runs again.
+	// This fake refuses before dispatch: the same key runs again.
 	if w := create(p1, "key-fail", body, true, nil); w.Code != http.StatusBadGateway {
 		t.Fatalf("failed create: %d", w.Code)
 	}
@@ -220,7 +221,7 @@ func TestCreateIdempotencyKey(t *testing.T) {
 		t.Fatalf("the key of a deleted resource: %d, %d created", w.Code, made.Load()-before)
 	}
 
-	// A key whose request died with its pod (still IN_PROGRESS) and a finished one both run out.
+	// Only completed keys run out.
 	if _, err := col.SetFields(ctx, pgdoc.M{"projectId": "p1"}, pgdoc.M{"expiresAt": time.Now().UTC().Add(-time.Minute)}, nil); err != nil {
 		t.Fatal(err)
 	}

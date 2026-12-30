@@ -1,0 +1,7 @@
+## 2026-12-30: recover a keyed cloud create
+
+**What changed:** A project read route checks the caller's retained create state. The server queue binds the receipt transactionally. Other creates settle by attempt ID; uncertain outcomes do not expire automatically.
+
+**Why:** Losing an answer or failing to write a resource row must not automatically allow a duplicate create.
+
+**C4 updated:** `c4-code.md`. Existing `cloudIdempotency` documents; no new service or API level.

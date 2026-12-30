@@ -294,19 +294,38 @@ know whether the server exists. With the header:
 | used by a request that still runs | `409`, `Retry-After: 10`; nothing is created |
 | used by a create that succeeded, same body and provider | the status of the first answer and the resource it created **as it is now**, with the response header `Idempotency-Replayed: true`; nothing is created |
 | used with a different body or provider | `422` |
-| used by a create that failed | the create runs again (a failure frees the key, and so does a server whose build failed after its `202`) |
+| refused before any effect was possible | the same key can be used again |
+| dispatched but the result is uncertain, including a success without a row ID | `409` without `Retry-After`; look up the key and reconcile instead of sending another create |
 | used by a create whose resource was deleted since | `409` |
 
 A key is the caller's: it is kept per project and per signed-in user (the token's issuer and subject), so another
 member of the project who sends the same key and body gets a create of their own, never the first member's resource
-(a keypair, which has no project, included). It is kept for 24 hours after a successful create, and for 30 minutes
-when its request never finished (the API pod was restarted): until then a retry is answered `409`. What is stored is
+(a keypair, which has no project, included). A completed key is kept for 24 hours. An unfinished request
+becomes uncertain after 30 minutes, not available for reuse. What is stored is
 a hash of the key, an HMAC-SHA256 of the body under a key derived from the platform's encryption key
 (`proxcloud.encryption.default.key`, so a server's `adminPass` in the body cannot be tested against what is stored),
-the requested provider (`x-service-id`, else `?serviceId=`, else empty), the status and the resource's id, never the
+the requested provider (`x-service-id`, else `?serviceId=`, else empty), the attempt ID, status and available resource identifiers, never the
 body or the answer. Older records without a provider field still compare only the body. A replay answers the
 resource's row: a secret that a create shows once (a generated private key) is not shown again. Without the header
 a create behaves as before. A create body is at most 1 MiB (`413`).
+
+**Recover a create.** `GET /api/v1/project/{id}/cloud/creates/{key}` requires project cloud read access. Use the same
+issuer and subject as the create, including when switching to a read token. Percent-encode the key as one URL
+segment. Use a random UUID, never a secret: intermediaries may log URLs. The response is `200`, `Cache-Control: no-store`,
+with `data.state` and, when known, `resourceId`, `serviceId`, `type` and the original `externalId` inside `data`.
+This read does not call the provider, return row contents or expose account keypairs.
+
+| `state` | Client action |
+|---|---|
+| `IN_PROGRESS` | Poll after `Retry-After` seconds. |
+| `DONE` | Read `resourceId` in the same project. A queued server still needs to finish building. |
+| `UNCERTAIN` | Keep the key and identifiers, stop automation and reconcile. A returned external ID is a clue, not permission to adopt. A missing or foreign row, a rowless success or `CREATE_UNCONFIRMED` is not proof of absence. |
+| `FREE` | No retained record for this caller and project. Only within the original 24-hour window, on a fully upgraded site and with the same principal, can a client retry the same bytes, key and service. Never retry with a fresh key on that basis. |
+
+An unfinished or explicitly uncertain record has no automatic expiry. Provider failures without positive refusal
+evidence can therefore require operator review. Wait for all API replicas and job workers to upgrade before relying
+on recovery; older writers can free keys and level 6 alone does not establish support. A failed lookup or a `404`
+is not `FREE`.
 
 The customer console sends a key with every server create: one per submission, reused while the form is unchanged
 and replaced when the form changes or a create succeeds. On a `409` with `Retry-After` it goes to Servers and says the

@@ -551,6 +551,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/project/{id}/resource", h.cloudResourceList)
 	// GET /{projectId}/cloud/{id} → one cached resource, refreshed where supported (cloudGet).
 	r.Get("/project/{id}/cloud/{resourceId}", h.cloudGet)
+	r.Get("/project/{id}/cloud/creates/{key}", h.cloudCreateLookup)
 	r.Get("/project/{id}/cloud/{resourceId}/records", h.zoneRecords)
 	// cloud writes (project:cloud_resource:manage gated; INTERNAL network only).
 	r.Post("/project/{id}/cloud", h.cloudCreate)

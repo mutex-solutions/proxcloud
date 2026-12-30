@@ -9,8 +9,8 @@ package project
 //   - once it succeeded, a request with the same key, body and provider is answered with the resource it made,
 //     as it is now, and the status of the first answer (header Idempotency-Replayed: true);
 //   - the same key with another body or provider is answered 422;
-//   - a first request that failed frees the key: the retry runs. So does a server create that answered 202 and whose
-//     job then failed: the record keeps the job's id for that (cloud_server_job_pve.go).
+//   - a known pre-effect refusal frees the key. A lost response, interrupted
+//     dispatch or success without a row does not establish that nothing was made.
 //
 // What is kept is the key's hash, an HMAC of the body, the requested provider, the status and the id of the row:
 // never the body or the answer, which may hold a secret. The HMAC key derives from the platform's encryption key.
@@ -42,29 +42,33 @@ const (
 	IdempotencyReplayedHeader = "Idempotency-Replayed"
 
 	idempotencyKeyMax = 255
-	// idempotencyRunning is how long a key stays taken by a request nobody finished (its pod died): longer than any
-	// create and its rollback.
+	// The observation deadline changes IN_PROGRESS to UNCERTAIN, never FREE.
 	idempotencyRunning = 30 * time.Minute
 	// idempotencyKept is how long a finished create's key answers with its resource.
 	idempotencyKept = 24 * time.Hour
 
-	idempotencyStateRunning = "IN_PROGRESS"
-	idempotencyStateDone    = "DONE"
+	idempotencyStateRunning   = "IN_PROGRESS"
+	idempotencyStateDone      = "DONE"
+	idempotencyStateUncertain = "UNCERTAIN"
 )
 
 // idempotencyDoc is one remembered create (collection cloudIdempotency). Its id is the hash of project, caller and
 // key, so the primary key is the guard: of two requests with one key, one insert wins.
 type idempotencyDoc struct {
-	ID          string    `json:"id"`
-	ProjectID   string    `json:"projectId"`
-	RequestHash string    `json:"requestHash"`
-	ServiceID   *string   `json:"serviceId,omitempty"` // nil on old records; "" when the request used the default
-	State       string    `json:"state"`
-	Status      int       `json:"status,omitempty"`
-	ResourceID  string    `json:"resourceId,omitempty"`
-	JobID       string    `json:"jobId,omitempty"` // the job that builds the resource (a server create's 202)
-	CreatedAt   time.Time `json:"createdAt"`
-	ExpiresAt   time.Time `json:"expiresAt"`
+	ID              string    `json:"id"`
+	ProjectID       string    `json:"projectId"`
+	RequestHash     string    `json:"requestHash"`
+	ServiceID       *string   `json:"serviceId,omitempty"` // nil on old records; "" when the request used the default
+	State           string    `json:"state"`
+	Status          int       `json:"status,omitempty"`
+	ResourceID      string    `json:"resourceId,omitempty"`
+	JobID           string    `json:"jobId,omitempty"` // the job that builds the resource (a server create's 202)
+	CreatedAt       time.Time `json:"createdAt"`
+	ExpiresAt       time.Time `json:"expiresAt,omitzero"` // no expiry for an unresolved operation
+	AttemptID       string    `json:"attemptId,omitempty"`
+	ExternalID      string    `json:"externalId,omitempty"`
+	ActualServiceID string    `json:"actualServiceId,omitempty"`
+	ResourceType    string    `json:"resourceType,omitempty"`
 }
 
 // SetIdempotency wires the store of remembered creates (nil = the header is ignored) and the platform's encryption
@@ -99,11 +103,15 @@ func (h *Handler) idempotentCreate(w http.ResponseWriter, r *http.Request, proj 
 	nothing := func(int, []byte) {}
 	key := r.Header.Get(IdempotencyKeyHeader)
 	caller := httpx.RC(r.Context())
-	if key == "" || h.idempotency == nil || caller == nil {
+	if len(r.Header.Values(IdempotencyKeyHeader)) == 0 {
 		return nothing, false
 	}
-	if !validIdempotencyKey(key) {
+	if len(r.Header.Values(IdempotencyKeyHeader)) != 1 || !validIdempotencyKey(key) {
 		h.fail(w, httpx.BadRequest("Idempotency-Key must be 1 to "+strconv.Itoa(idempotencyKeyMax)+" printable ASCII characters without spaces"))
+		return nothing, true
+	}
+	if h.idempotency == nil || caller == nil || caller.Sub == "" {
+		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Create recovery is unavailable")
 		return nothing, true
 	}
 	ctx := r.Context()
@@ -114,10 +122,10 @@ func (h *Handler) idempotentCreate(w http.ResponseWriter, r *http.Request, proj 
 	doc := idempotencyDoc{
 		ID: idempotencyID(proj.ID, caller, key), ProjectID: proj.ID,
 		RequestHash: hex.EncodeToString(mac.Sum(nil)), ServiceID: &serviceID,
-		State: idempotencyStateRunning, CreatedAt: now, ExpiresAt: now.Add(idempotencyRunning),
+		State: idempotencyStateRunning, CreatedAt: now, AttemptID: pgdoc.NewID(),
 	}
 	// Keys that ran out are dropped as the project's next keyed create comes by.
-	if _, err := h.idempotency.DeleteMany(ctx, pgdoc.M{"projectId": proj.ID, "expiresAt": pgdoc.M{"$lt": now}}); err != nil {
+	if _, err := h.idempotency.DeleteMany(ctx, pgdoc.M{"projectId": proj.ID, "state": idempotencyStateDone, "expiresAt": pgdoc.M{"$lt": now}}); err != nil {
 		slog.Warn("idempotency: drop keys that ran out", "project", proj.ID, "err", err)
 	}
 	_, err := h.idempotency.InsertOne(ctx, doc)
@@ -139,6 +147,8 @@ func (h *Handler) idempotentCreate(w http.ResponseWriter, r *http.Request, proj 
 		switch {
 		case seen.RequestHash != doc.RequestHash || (seen.ServiceID != nil && *seen.ServiceID != serviceID):
 			h.fail(w, httpx.NewError(http.StatusUnprocessableEntity, http.StatusUnprocessableEntity, "This Idempotency-Key was used with a different request"))
+		case seen.createState(now) == idempotencyStateUncertain:
+			h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "The create result is uncertain. Check its key and reconcile before creating again"))
 		case seen.State != idempotencyStateDone:
 			w.Header().Set("Retry-After", "10")
 			h.fail(w, httpx.NewError(http.StatusConflict, http.StatusConflict, "A request with this Idempotency-Key is still in progress"))
@@ -147,35 +157,37 @@ func (h *Handler) idempotentCreate(w http.ResponseWriter, r *http.Request, proj 
 		}
 		return nothing, true
 	}
+	attempt, _ := ctx.Value(createAttemptKey{}).(*createAttempt)
+	if attempt != nil {
+		attempt.keyID, attempt.attemptID = doc.ID, doc.AttemptID
+	}
 	return func(status int, answer []byte) {
+		if attempt != nil && attempt.queued {
+			return
+		}
 		// The request's context may be over (the client hung up while the server was built); the key must still
 		// be settled, or the retry is told "in progress" for half an hour.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()
-		id, jobID := "", ""
-		if status >= 200 && status < 300 {
-			id, jobID = createdResourceID(answer)
-		}
-		if id == "" {
-			// Failed, or an answer that names no row: nothing to repeat, the key is free again.
-			if _, err := h.idempotency.DeleteByID(ctx, doc.ID); err != nil {
+		set := settleCreate(proj.ID, status, answer, attempt, w.Header().Get("Retry-After"), time.Now().UTC())
+		match := pgdoc.M{"_id": doc.ID, "attemptId": doc.AttemptID, "state": idempotencyStateRunning}
+		if set == nil {
+			if _, err := h.idempotency.DeleteOne(ctx, match); err != nil {
 				slog.Warn("idempotency: free the key of a create that made nothing", "project", proj.ID, "err", err)
 			}
 			return
 		}
-		set := pgdoc.M{"state": idempotencyStateDone, "status": status, "resourceId": id, "expiresAt": time.Now().UTC().Add(idempotencyKept)}
-		if jobID != "" {
-			set["jobId"] = jobID
-		}
-		if _, err := h.idempotency.SetByID(ctx, doc.ID, set, nil); err != nil {
-			slog.Error("idempotency: record a create's result; its key answers 'in progress' until it runs out", "project", proj.ID, "err", err)
+		if changed, err := h.idempotency.SetFieldsOne(ctx, match, set, nil); err != nil || !changed {
+			slog.Error("idempotency: could not settle original create attempt", "project", proj.ID, "err", err)
 			return
 		}
+		id, _ := set["resourceId"].(string)
+		jobID, _ := set["jobId"].(string)
 		// A server's build may have failed before this record named its job: the job then freed no key. Its row
 		// already shows it (the job writes the row before it frees keys), so the key is freed here.
 		if jobID != "" {
-			if row, err := h.cloud.FindByID(ctx, id); err == nil && row != nil && row.PendingCreate() && serverCreateFailedRow(row) {
-				if _, err := h.idempotency.DeleteByID(ctx, doc.ID); err != nil {
+			if row, err := h.cloud.FindByID(ctx, id); err == nil && row != nil && row.PendingCreate() && serverCreateFailedRow(row) && row.Data["createUncertain"] != true {
+				if _, err := h.idempotency.DeleteOne(ctx, pgdoc.M{"_id": doc.ID, "attemptId": doc.AttemptID, "jobId": jobID, "state": idempotencyStateDone}); err != nil {
 					slog.Warn("idempotency: free the key of a server whose build failed", "project", proj.ID, "err", err)
 				}
 			}

@@ -644,6 +644,8 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	attempt := &createAttempt{}
+	r = r.WithContext(context.WithValue(r.Context(), createAttemptKey{}, attempt))
 	finish, handled := h.idempotentCreate(w, r, proj, head)
 	if handled {
 		return
@@ -712,6 +714,7 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 	// Connecting a hosted zone can also replace its token. Check the offer there,
 	// where we can tell a new connection from an existing one.
 	if es.IsHostedDNS() {
+		attempt.dispatched = true
 		h.zoneConnect(w, r, u, proj, es, req)
 		return
 	}
@@ -728,14 +731,19 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Past dispatch a status code alone cannot prove that nothing was made.
+	// DB, cluster and network handlers narrow this boundary after validation.
+	attempt.dispatched = true
 	switch {
 	case es.IsSandbox():
 		h.sandboxCreate(w, r, u, proj, es, req)
 		return
 	case es.IsKamaji():
+		attempt.dispatched = false
 		h.kamajiCreate(w, r, u, proj, es, req)
 		return
 	case es.IsDbaas():
+		attempt.dispatched = false
 		h.dbaasCreate(w, r, u, proj, es, req)
 		return
 	case es.IsTrueNAS():
@@ -745,9 +753,11 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 		h.zoneCreate(w, r, u, proj, es, req)
 		return
 	case es.IsProxmox():
+		attempt.dispatched = req.Type != cloud.TypeNetwork
 		h.pveCreate(w, r, u, proj, es, req.Type, req.Data)
 		return
 	}
+	attempt.dispatched = false
 	ws, region, ok := h.tenantWriteService(r.Context(), w, proj, svcID, true)
 	if !ok {
 		return
@@ -765,6 +775,7 @@ func (h *Handler) cloudCreate(w http.ResponseWriter, r *http.Request) {
 	if uid == "" {
 		uid = u.Sub
 	}
+	attempt.dispatched = true
 	cr, err := ws.Create(r.Context(), svcID, region, proj.ID, uid, req)
 	if err != nil {
 		// The ceph-s3 bucket namespace is GLOBAL (no RGW tenants — see client.ObjectStoreConfig), so a name may

@@ -90,6 +90,7 @@ func (h *Handler) dbaasCreate(w http.ResponseWriter, r *http.Request, u *user.Us
 		h.fail(w, err)
 		return
 	}
+	markCreateDispatch(r.Context(), es.ID, cloud.TypeDatabaseCluster, spec.ID)
 	if cfg.Lifecycle != nil {
 		row, err := ds.CreateRegisteredDatabase(r.Context(), spec, region)
 		if row == nil {
