@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -77,23 +78,27 @@ func mediaConflict(msg string) *httpx.HTTPError {
 }
 
 type mediaLimits struct {
-	ServiceID      string `json:"serviceId"`
-	ImportEnabled  bool   `json:"importEnabled"`
-	InstallEnabled bool   `json:"installEnabled"`
-	CanManage      bool   `json:"canManage"`
-	MaxGiB         int    `json:"maxGiB"`
-	MaxPerProject  int    `json:"maxPerProject"`
-	URLMaxHours    int    `json:"urlMaxHours"`
-	ProjectCount   int64  `json:"projectCount"`
+	ServiceID        string `json:"serviceId"`
+	ImportEnabled    bool   `json:"importEnabled"`
+	InstallEnabled   bool   `json:"installEnabled"`
+	UploadEnabled    bool   `json:"uploadEnabled"`
+	CanManage        bool   `json:"canManage"`
+	MaxGiB           int    `json:"maxGiB"`
+	MaxPerProject    int    `json:"maxPerProject"`
+	URLMaxHours      int    `json:"urlMaxHours"`
+	ProjectCount     int64  `json:"projectCount"`
+	UploadChunkBytes int    `json:"uploadChunkBytes"`
 }
 
 // This projects only the configured offer. Live node qualification, capacity,
 // permissions and the locked reservation are still checked on each import.
 func (h *Handler) mediaLimits(es *externalservice.ExternalService, count int64) mediaLimits {
 	m := es.PVEMediaSettings()
-	enabled := h.mediaDir != "" && !es.IsDisabled() && es.Offered(externalservice.OfferServerMedia) && m.URL &&
-		m.StagingGiB > 0 && m.StagingGiB <= 1<<20 && m.MaxGiB <= 1<<20 && m.URLMaxHours <= 24*7
-	return mediaLimits{ServiceID: es.ID, ImportEnabled: enabled, MaxGiB: m.MaxGiB,
+	_, storeErr := es.PVEMediaStore()
+	enabled := filepath.IsAbs(h.mediaDir) && storeErr == nil && !es.IsDisabled() && es.Offered(externalservice.OfferServerMedia) &&
+		m.StagingGiB > 0 && m.StagingGiB <= 1<<20 && m.MaxGiB <= 1<<20
+	return mediaLimits{ServiceID: es.ID, ImportEnabled: enabled && m.URL && m.URLMaxHours <= 24*7,
+		UploadEnabled: enabled && m.Upload && h.mediaUploadEnabled, UploadChunkBytes: media.UploadChunkSize, MaxGiB: m.MaxGiB,
 		MaxPerProject: m.MaxPerProject, URLMaxHours: m.URLMaxHours, ProjectCount: count}
 }
 
@@ -125,6 +130,7 @@ func (h *Handler) mediaCapabilities(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		limits.InstallEnabled = h.mediaInstallAvailable(ctx, es)
 	}
+	limits.UploadEnabled = limits.UploadEnabled && mediaBrowserSession(r)
 	w.Header().Set("Cache-Control", "no-store")
 	httpx.OK(w, limits)
 }
@@ -188,7 +194,7 @@ func (h *Handler) reserveMedia(ctx context.Context, p *Project, es *externalserv
 		}
 	}
 	return db.WithTx(ctx, func(ctx context.Context) error {
-		// All project/provider URL reservations conservatively share one disk
+		// All project/provider ISO reservations conservatively share one disk
 		// budget, even on clusters where different pods have separate volumes.
 		if err := db.LockXact(ctx, "pve-customer-media-staging"); err != nil {
 			return err
@@ -209,6 +215,15 @@ func (h *Handler) reserveMedia(ctx context.Context, p *Project, es *externalserv
 			return herr
 		}
 		settings := es.PVEMediaSettings()
+		if row.Source == media.UploadSource {
+			n, err := h.mediaRepo.OpenUploadCount(ctx, p.ID)
+			if err != nil {
+				return err
+			}
+			if n != 0 {
+				return mediaConflict("This project already has a staged browser ISO; resume or remove it first")
+			}
+		}
 		count, err := h.mediaRepo.ProjectCount(ctx, p.ID)
 		if err != nil {
 			return err
@@ -239,6 +254,7 @@ func (h *Handler) reserveMedia(ctx context.Context, p *Project, es *externalserv
 type mediaCreateRequest struct {
 	Name            string `json:"name"`
 	URL             string `json:"url"`
+	Size            *int64 `json:"sizeBytes"`
 	SHA256          string `json:"sha256"`
 	AcceptedLicence bool   `json:"acceptedLicence"`
 }
@@ -248,11 +264,14 @@ func readMediaCreate(w http.ResponseWriter, r *http.Request) (mediaCreateRequest
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&in); err != nil || dec.Decode(new(any)) != io.EOF {
-		return in, httpx.BadRequest("Provide the ISO name, source URL and licence confirmation")
+		return in, httpx.BadRequest("Provide the ISO name, URL or exact file size, and licence confirmation")
 	}
 	in.Name = strings.TrimSpace(in.Name)
-	if in.Name == "" || utf8.RuneCountInString(in.Name) > 120 || strings.ContainsFunc(in.Name, unicode.IsControl) || in.URL == "" || !in.AcceptedLicence {
-		return in, httpx.BadRequest("Provide an ISO name of 1–120 characters, a URL and licence confirmation")
+	if in.Name == "" || utf8.RuneCountInString(in.Name) > 120 || strings.ContainsFunc(in.Name, unicode.IsControl) || !in.AcceptedLicence {
+		return in, httpx.BadRequest("Provide an ISO name of 1–120 characters and licence confirmation")
+	}
+	if (in.URL == "") == (in.Size == nil) || in.Size != nil && *in.Size <= 0 {
+		return in, httpx.BadRequest("Provide exactly one of a URL or a positive exact sizeBytes")
 	}
 	return in, nil
 }
@@ -276,13 +295,17 @@ func (h *Handler) createMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m := es.PVEMediaSettings()
-	if !h.mediaLimits(es, 0).ImportEnabled {
-		h.fail(w, mediaUnavailable())
-		return
-	}
 	in, err := readMediaCreate(w, r)
 	if err != nil {
 		h.fail(w, err)
+		return
+	}
+	if in.Size != nil {
+		h.createMediaUpload(w, r, u.Sub, proj, es, in)
+		return
+	}
+	if !h.mediaLimits(es, 0).ImportEnabled {
+		h.fail(w, mediaUnavailable())
 		return
 	}
 	ps, ok := h.pveService(w, es)
@@ -338,7 +361,10 @@ func (h *Handler) createMedia(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	row = result
+	writeMediaResult(w, result)
+}
+
+func writeMediaResult(w http.ResponseWriter, row media.Row) {
 	if row.State == media.Checking {
 		view := showMedia(row)
 		httpx.Raw(w, http.StatusAccepted, httpx.Response[mediaView]{Data: &view})
@@ -542,17 +568,23 @@ func (h *Handler) deleteMedia(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) removeMedia(ctx context.Context, es *externalservice.ExternalService, projectID, id string) error {
-	unlock, acquired, err := h.cloud.DB().TryAdvisoryLock(ctx, "pve-customer-media-delete-"+id)
-	if err != nil {
-		return err
-	}
-	if !acquired {
-		return media.ErrState
-	}
-	defer unlock()
+	return h.withMediaLock(ctx, id, func(ctx context.Context) error {
+		return h.removeMediaLocked(ctx, es, projectID, id)
+	})
+}
+
+func (h *Handler) removeMediaLocked(ctx context.Context, es *externalservice.ExternalService, projectID, id string) error {
 	row, err := h.mediaRepo.Get(ctx, es.ID, projectID, id)
 	if err != nil {
 		return err
+	}
+	if row.Source == media.UploadSource && len(row.Attempts) == 0 {
+		return h.removeUnpushedUploadLocked(ctx, row)
+	}
+	if row.Source == media.UploadSource && row.StagingBytes != 0 {
+		if err := h.cleanUploadStage(ctx, row, nil); err != nil {
+			return err
+		}
 	}
 	if h.pveFor == nil {
 		return mediaUnavailable()

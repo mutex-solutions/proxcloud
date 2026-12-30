@@ -107,9 +107,10 @@ type Handler struct {
 	dbaasFor func(es *externalservice.ExternalService) (*dbaas.Service, error)
 	// pveFor builds the Proxmox VE service for a proxmox provider (admin-token client).
 	// Set via SetProxmox (nil = proxmox provisioning + VM writes are unavailable).
-	pveFor    func(es *externalservice.ExternalService) (*pve.Service, error)
-	mediaRepo *media.Repo
-	mediaDir  string
+	pveFor             func(es *externalservice.ExternalService) (*pve.Service, error)
+	mediaRepo          *media.Repo
+	mediaDir           string
+	mediaUploadEnabled bool
 	// pveFlavors is the Proxmox flavor catalog (SetPVEFlavors; nil = proxmox SERVER
 	// creates are unavailable).
 	pveFlavors *pveflavor.Repo
@@ -551,6 +552,9 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/project/{id}/media/capabilities", h.mediaCapabilities)
 	r.Post("/project/{id}/media", h.createMedia)
 	r.Delete("/project/{id}/media/{mediaId}", h.deleteMedia)
+	r.Put("/project/{id}/media/{mediaId}/content", h.appendMediaUpload)
+	r.Head("/project/{id}/media/{mediaId}/content", h.headMediaUpload)
+	r.Post("/project/{id}/media/{mediaId}/complete", h.completeMediaUpload)
 	// New DNS zones need project/provider/domain-scoped proof BEFORE creation.
 	r.Post("/project/{id}/dns-ownership", h.dnsOwnershipChallenge)
 	r.Get("/project/{id}/dns-ownership/{ownershipId}", h.dnsOwnershipStatus)

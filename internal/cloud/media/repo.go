@@ -46,15 +46,20 @@ type Row struct {
 	UsedBy    []string `json:"usedBy,omitempty"`
 	// An accepted attach can land after a lost HTTP response. Neither an
 	// empty config nor an elapsed lease proves that writer is done.
-	PendingAttach map[string]string `json:"pendingAttach,omitempty"`
-	AcceptedBy    string            `json:"acceptedBy"`
-	AcceptedAt    time.Time         `json:"acceptedAt"`
-	ReadyAt       time.Time         `json:"readyAt,omitempty"`
-	Volume        string            `json:"volume,omitempty"`
-	Node          string            `json:"node,omitempty"`
-	ClusterKey    string            `json:"clusterKey"`
-	StagingBytes  int64             `json:"stagingBytes"`
-	Attempts      []Attempt         `json:"attempts,omitempty"`
+	PendingAttach  map[string]string `json:"pendingAttach,omitempty"`
+	AcceptedBy     string            `json:"acceptedBy"`
+	AcceptedAt     time.Time         `json:"acceptedAt"`
+	ReadyAt        time.Time         `json:"readyAt,omitempty"`
+	Volume         string            `json:"volume,omitempty"`
+	Node           string            `json:"node,omitempty"`
+	ClusterKey     string            `json:"clusterKey"`
+	StagingBytes   int64             `json:"stagingBytes"`
+	Attempts       []Attempt         `json:"attempts,omitempty"`
+	StageVolume    string            `json:"stageVolume,omitempty"`
+	StageDigest    string            `json:"stageDigest,omitempty"`
+	UploadStore    string            `json:"uploadStore,omitempty"`
+	UploadRevision string            `json:"uploadRevision,omitempty"`
+	UploadUntil    int64             `json:"uploadUntil,omitempty"` // Unix seconds, advanced only by committed appends
 }
 
 func (r Row) QuotaBytes() int64 {
@@ -85,6 +90,16 @@ func (r *Repo) ProjectCount(ctx context.Context, projectID string) (int64, error
 		return 0, ErrState
 	}
 	return r.col.Count(ctx, pgdoc.M{"projectId": projectID})
+}
+
+func (r *Repo) OpenUploadCount(ctx context.Context, projectID string) (int64, error) {
+	return r.col.Count(ctx, pgdoc.M{"projectId": projectID, "source": UploadSource, "stagingBytes": pgdoc.M{"$gt": 0}})
+}
+
+func (r *Repo) ExpiredUploads(ctx context.Context, volume string, now time.Time) ([]Row, error) {
+	rows := []Row{}
+	err := r.col.Find(ctx, pgdoc.M{"source": UploadSource, "stageVolume": volume, "uploadUntil": pgdoc.M{"$gt": 0, "$lte": now.Unix()}}, &rows)
+	return rows, err
 }
 
 func (r *Repo) UploadHold(ctx context.Context, serviceID string) error {

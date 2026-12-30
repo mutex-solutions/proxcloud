@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 	"github.com/mutex-solutions/proxcloud/pkg/auth"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -31,6 +32,22 @@ type Limits struct {
 // provider's kubeconfig and CA bundle, an invoice template with its images).
 const operatorBodyBytes = 16 << 20
 
+var mediaContentPath = regexp.MustCompile(`^/api/v1/project/[^/]+/media/[^/]+/content$`)
+var mediaCompletePath = regexp.MustCompile(`^/api/v1/project/[^/]+/media/[^/]+/complete$`)
+
+func mediaUploadPath(r *http.Request) bool {
+	match := func(p string) bool {
+		switch r.Method {
+		case http.MethodPut, http.MethodHead:
+			return mediaContentPath.MatchString(p)
+		case http.MethodPost:
+			return mediaCompletePath.MatchString(p)
+		}
+		return false
+	}
+	return match(r.URL.Path) || match(r.URL.RawPath)
+}
+
 // bodyLimits are the routes whose bodies are not held to Limits.MaxBodyBytes, first match wins. limit 0 leaves the
 // body to the handler, which streams it or has its own, larger cap. Every route that reads more than the default has
 // to be here: the cap is applied before the router knows the handler.
@@ -39,6 +56,7 @@ var bodyLimits = []struct {
 	path   *regexp.Regexp
 	limit  int64
 }{
+	{http.MethodPut, mediaContentPath, media.UploadChunkSize},
 	// A bucket object is streamed to the object store with its Content-Length; the bucket's quota is its bound.
 	{http.MethodPost, regexp.MustCompile(`^/api/v1/project/[^/]+/cloud/[^/]+/upload-bucket-file$`), 0},
 	// The disk handler streams one declared file. Signed requests buffer their
@@ -54,6 +72,11 @@ var bodyLimits = []struct {
 
 // bodyLimitFor is the cap for one request: -1 = none.
 func bodyLimitFor(method, path string, def int64) int64 {
+	// This cap is exact, even if the operator has disabled the default or set
+	// it higher. Neither signature verification nor the handler may exceed it.
+	if method == http.MethodPut && mediaContentPath.MatchString(path) {
+		return media.UploadChunkSize
+	}
 	for _, l := range bodyLimits {
 		if (l.method == "" || l.method == method) && l.path.MatchString(path) {
 			if l.limit == 0 {
@@ -93,7 +116,15 @@ func writeLimitError(w http.ResponseWriter, r *http.Request, status int, code, m
 func bodyLimit(def int64) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			limit := bodyLimitFor(r.Method, r.URL.Path, def)
+			path := r.URL.Path
+			if r.URL.RawPath != "" {
+				path = r.URL.RawPath // same path chi will route on
+			}
+			limit := bodyLimitFor(r.Method, path, def)
+			if mediaUploadPath(r) && strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256") {
+				writeLimitError(w, r, http.StatusForbidden, "FORBIDDEN", "Use a signed-in customer session for browser ISO uploads")
+				return
+			}
 			if strings.Contains(r.URL.Path, "/upload-server-disk/") && strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256") {
 				limit = def
 				if limit <= 0 {

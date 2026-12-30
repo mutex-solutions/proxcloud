@@ -204,6 +204,14 @@ api:
   extraVolumes: []
   extraVolumeMounts: []
 
+  # Optional persistent ISO staging (docs/customer-iso.md). Pre-create a 0700
+  # directory owned by uid 10001 as the named subPath on this existing PVC.
+  # More than one API pod requires an RWX volume with working POSIX file locks.
+  isoStaging:
+    existingClaim: ""
+    subPath: "proxcloud-iso"
+    shared: false
+
   service:
     type: ClusterIP
     port: 8080

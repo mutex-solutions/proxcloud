@@ -5495,19 +5495,20 @@
     }
    },
    "post": {
-    "operationId": "createProjectMediaFromURL", "tags": ["project"], "summary": "Stage and verify an uncompressed ISO from a public URL",
-    "description": "Requires manage access, an enabled URL offer and a qualified Proxmox node. No Proxmox build is qualified until S6 passes.",
+     "operationId": "createProjectMediaFromURL", "tags": ["project"], "summary": "Import an ISO from a public URL or open a resumable browser upload",
+     "description": "Requires manage access, an enabled offer for the selected source and a qualified Proxmox node. The sizeBytes variant additionally requires a customer login session. No Proxmox build is qualified until S6 passes.",
     "parameters": [
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
      {"in": "header", "name": "x-service-id", "schema": {"type": "string"}},
      {"in": "query", "name": "serviceId", "schema": {"type": "string", "minLength": 1}}
     ],
     "requestBody": {"required": true, "content": {"application/json": {"schema": {
-     "type": "object", "additionalProperties": false, "required": ["name", "url", "acceptedLicence"],
-     "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 120}, "url": {"type": "string", "format": "uri"}, "sha256": {"type": "string", "pattern": "^([a-fA-F0-9]{64})?$"}, "acceptedLicence": {"const": true}}
+      "type": "object", "additionalProperties": false, "required": ["name", "acceptedLicence"],
+      "oneOf": [{"required": ["url"]}, {"required": ["sizeBytes"]}],
+      "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 120}, "url": {"type": "string", "format": "uri"}, "sizeBytes": {"type": "integer", "minimum": 1}, "sha256": {"type": "string", "pattern": "^([a-fA-F0-9]{64})?$"}, "acceptedLicence": {"const": true}}
     }}}},
     "responses": {
-     "201": {"description": "Ready: copy task stopped successfully and its file was verified.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProjectMediaResult"}}}},
+      "201": {"description": "URL ISO ready, or browser session opened in uploading state.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProjectMediaResult"}}}},
      "202": {"description": "Checking: storage outcome unknown. Do not resubmit the URL.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProjectMediaResult"}}}},
      "422": {"description": "Copy task settled without a file; the row is failed.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProjectMediaResult"}}}},
      "401": {"$ref": "#/components/responses/Unauthorized"}, "default": {"$ref": "#/components/responses/Error"}
@@ -5524,10 +5525,11 @@
     ],
     "responses": {
      "200": {"description": "Configured offer; does not reserve space or prove live node readiness.", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {
-      "type": "object", "required": ["serviceId", "importEnabled", "installEnabled", "canManage", "maxGiB", "maxPerProject", "urlMaxHours", "projectCount"],
+      "type": "object", "required": ["serviceId", "importEnabled", "installEnabled", "uploadEnabled", "uploadChunkBytes", "canManage", "maxGiB", "maxPerProject", "urlMaxHours", "projectCount"],
       "properties": {
        "serviceId": {"type": "string"}, "importEnabled": {"type": "boolean"},
        "installEnabled": {"type": "boolean", "description": "True only for a manager on an eligible project with a qualified boot location. Not a reservation."},
+       "uploadEnabled": {"type": "boolean"}, "uploadChunkBytes": {"type": "integer", "const": 33554432},
        "canManage": {"type": "boolean", "description": "Current cloud resource management permission, independent of the import offer."},
        "maxGiB": {"type": "integer", "minimum": 1}, "maxPerProject": {"type": "integer", "minimum": 1},
        "urlMaxHours": {"type": "integer", "minimum": 1}, "projectCount": {"type": "integer", "minimum": 0}
@@ -5547,6 +5549,51 @@
      {"in": "query", "name": "serviceId", "schema": {"type": "string", "minLength": 1}}
     ],
     "responses": {"204": {"description": "Removed; no response body."}, "401": {"$ref": "#/components/responses/Unauthorized"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}}
+   }
+  },
+  "/api/v1/project/{id}/media/{mediaId}/content": {
+   "parameters": [
+    {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+    {"in": "path", "name": "mediaId", "required": true, "schema": {"type": "string"}},
+    {"in": "header", "name": "x-service-id", "schema": {"type": "string"}},
+    {"in": "query", "name": "serviceId", "schema": {"type": "string", "minLength": 1}}
+   ],
+   "head": {
+    "operationId": "headProjectMediaUpload", "tags": ["project"], "summary": "Read the committed ISO upload offset",
+    "description": "Customer login session and current project management permission are required; only the upload creator may resume it.",
+    "responses": {
+     "204": {"description": "Committed offset.", "headers": {"Upload-Offset": {"schema": {"type": "integer", "minimum": 0}}}},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
+   },
+   "put": {
+    "operationId": "appendProjectMediaUpload", "tags": ["project"], "summary": "Append one contiguous ISO chunk up to 32 MiB",
+    "description": "Customer login session only. Requires the exact current offset and a positive Content-Length. On a lost reply, use HEAD to resume.",
+    "parameters": [{"in": "query", "name": "offset", "required": true, "schema": {"type": "integer", "minimum": 0}}],
+    "requestBody": {"required": true, "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}},
+    "responses": {
+     "204": {"description": "Chunk synced and offset committed.", "headers": {"Upload-Offset": {"schema": {"type": "integer", "minimum": 1}}}},
+     "409": {"$ref": "#/components/responses/Error"}, "413": {"$ref": "#/components/responses/Error"},
+     "429": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/project/{id}/media/{mediaId}/complete": {
+   "post": {
+    "operationId": "completeProjectMediaUpload", "tags": ["project"], "summary": "Validate and copy a fully staged browser ISO",
+    "description": "Requires the creator's customer login session, project management permission, live qualification and an exact completed size. Takes no body.",
+    "parameters": [
+     {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
+     {"in": "path", "name": "mediaId", "required": true, "schema": {"type": "string"}},
+     {"in": "header", "name": "x-service-id", "schema": {"type": "string"}},
+     {"in": "query", "name": "serviceId", "schema": {"type": "string", "minLength": 1}}
+    ],
+    "responses": {
+     "201": {"description": "Ready; an exact storage listing was verified.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProjectMediaResult"}}}},
+     "202": {"description": "Checking; do not send the file again.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProjectMediaResult"}}}},
+     "422": {"description": "Copy finished without a file.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProjectMediaResult"}}}},
+     "default": {"$ref": "#/components/responses/Error"}
+    }
    }
   },
   "/api/v1/project/{id}/members": {

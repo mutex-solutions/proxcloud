@@ -1,3 +1,8 @@
+{{- $iso := .Values.api.isoStaging | default dict -}}
+{{- $isoClaim := $iso.existingClaim | default "" -}}
+{{- if and $isoClaim (gt (int .Values.api.replicas) 1) (not $iso.shared) -}}
+{{- fail "api.isoStaging with multiple API replicas requires a shared RWX PVC and api.isoStaging.shared=true" -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -52,6 +57,12 @@ spec:
               containerPort: {{ .Values.api.csiGateway.port }}
             {{- end }}
           env:
+            {{- if $isoClaim }}
+            - name: PROXCLOUD_UPLOAD_DIR
+              value: /var/lib/proxcloud/iso-staging
+            - name: PROXCLOUD_UPLOAD_RESUMABLE
+              value: "true"
+            {{- end }}
             {{- if .Values.api.csiGateway.enabled }}
             - name: PROXCLOUD_CSI_GATEWAY_ADDR
               value: {{ printf ":%v" .Values.api.csiGateway.port | quote }}
@@ -255,8 +266,13 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- if or .Values.api.applicationYml .Values.api.extraVolumeMounts .Values.api.csiGateway.enabled }}
+          {{- if or .Values.api.applicationYml .Values.api.extraVolumeMounts .Values.api.csiGateway.enabled $isoClaim }}
           volumeMounts:
+            {{- if $isoClaim }}
+            - name: iso-staging
+              mountPath: /var/lib/proxcloud/iso-staging
+              subPath: {{ $iso.subPath | default "proxcloud-iso" | quote }}
+            {{- end }}
             {{- if .Values.api.csiGateway.enabled }}
             - name: csi-gateway-tls
               mountPath: /etc/proxcloud/csi-gateway
@@ -272,8 +288,13 @@ spec:
             {{- toYaml . | nindent 12 }}
             {{- end }}
           {{- end }}
-      {{- if or .Values.api.applicationYml .Values.api.extraVolumes .Values.api.csiGateway.enabled }}
+      {{- if or .Values.api.applicationYml .Values.api.extraVolumes .Values.api.csiGateway.enabled $isoClaim }}
       volumes:
+        {{- if $isoClaim }}
+        - name: iso-staging
+          persistentVolumeClaim:
+            claimName: {{ $isoClaim | quote }}
+        {{- end }}
         {{- if .Values.api.csiGateway.enabled }}
         # cert-manager renews it in place; the listener reads the files again on a handshake a minute after the last.
         - name: csi-gateway-tls
