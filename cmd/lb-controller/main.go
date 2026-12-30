@@ -74,6 +74,9 @@ func main() {
 	kubeconfig := flag.String("kubeconfig", "/etc/tenant/kubeconfig", "the tenant cluster's admin kubeconfig (admin.svc)")
 	gatewayURL := flag.String("gateway-url", "", "https://<host>:<port> of the portal's gateway listener")
 	gatewayDir := flag.String("gateway-dir", "/etc/lb-gateway", "the gateway Secret: token (lb@proxcloud!<id>=<secret>) and ca.crt")
+	drainCluster := flag.String("drain-cluster", "", "serve only the optional infrastructure deletion webhook for this cluster")
+	drainNamespace := flag.String("drain-namespace", "", "project namespace of the webhook's cluster")
+	drainUser := flag.String("drain-user", "", "management cluster's CAPI controller service account username")
 	defaultClass := flag.Bool("default", false, "also own the Services of type LoadBalancer without a class")
 	interval := flag.Duration("interval", 10*time.Second, "time between two turns; with -watch, between two turns while the portal is still building or a turn failed")
 	watch := flag.Bool("watch", false, "watch the cluster's Services, Nodes, the TLS Secrets its Services name and, while a worker drains, EndpointSlices, and take a turn within a second of a change")
@@ -82,6 +85,14 @@ func main() {
 	if !strings.HasPrefix(*gatewayURL, "https://") {
 		log.Error("lb-controller: -gateway-url must be https://<host>:<port>")
 		os.Exit(2)
+	}
+	gw := &gateway{url: *gatewayURL, dir: *gatewayDir}
+	if *drainCluster != "" {
+		if err := serveDrain(*drainCluster, *drainNamespace, *drainUser, gw, log); err != nil {
+			log.Error("lb-controller: drain webhook", "err", err)
+			os.Exit(1)
+		}
+		return
 	}
 	kc, err := os.ReadFile(*kubeconfig)
 	if err != nil {
@@ -93,7 +104,6 @@ func main() {
 		log.Error("lb-controller: kubeconfig", "err", err)
 		os.Exit(1)
 	}
-	gw := &gateway{url: *gatewayURL, dir: *gatewayDir}
 	c := &controller{api: api, put: gw.put, defaultClass: *defaultClass, log: log,
 		watching: *watch, interval: *interval, resync: resyncEvery, debounce: debounce, authGrace: authGrace}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
@@ -229,24 +239,32 @@ func protocol1(req *lbgw.Request) *lbgw.Request {
 	return out
 }
 
-func (g *gateway) put(ctx context.Context, req *lbgw.Request) (*lbgw.Answer, error) {
+func (g *gateway) client() (*http.Client, string, error) {
 	token, err := os.ReadFile(filepath.Join(g.dir, "token"))
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	ca, err := os.ReadFile(filepath.Join(g.dir, "ca.crt"))
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(ca) {
-		return nil, errors.New("gateway: ca.crt holds no certificate")
+		return nil, "", errors.New("gateway: ca.crt holds no certificate")
 	}
 	client := &http.Client{
 		Timeout: 30 * time.Second,
 		// A new transport per call (a new CA may come); no idle connection outlives it.
 		Transport:     &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}, DisableKeepAlives: true},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	return client, strings.TrimSpace(string(token)), nil
+}
+
+func (g *gateway) put(ctx context.Context, req *lbgw.Request) (*lbgw.Answer, error) {
+	client, token, err := g.client()
+	if err != nil {
+		return nil, err
 	}
 	// send is one request: the answer's status, the protocol the portal says it speaks (0: it did not say) and
 	// the answer's body.
@@ -255,7 +273,7 @@ func (g *gateway) put(ctx context.Context, req *lbgw.Request) (*lbgw.Answer, err
 		if err != nil {
 			return 0, 0, nil, err
 		}
-		r.Header.Set("Authorization", "PVEAPIToken="+strings.TrimSpace(string(token)))
+		r.Header.Set("Authorization", "PVEAPIToken="+token)
 		r.Header.Set(lbgw.ProtocolHeader, strconv.Itoa(lbgw.Protocol))
 		r.Header.Set("Content-Type", "application/json")
 		res, err := client.Do(r)

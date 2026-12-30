@@ -1,0 +1,126 @@
+{{- if .Values.enabled }}
+{{- $cluster := required "cluster is required" .Values.cluster }}
+{{- $name := printf "%s-lb-drain" $cluster }}
+{{- $ns := .Release.Namespace }}
+{{- if or (not (regexMatch "^pc-c-[a-z0-9-]+$" $cluster)) (gt (len $name) 63) (not (regexMatch "^pc-[a-z0-9-]+$" $ns)) }}{{ fail "use the cluster id and its pc-<project> namespace" }}{{ end }}
+{{- if not (regexMatch "^system:serviceaccount:[a-z0-9-]+:[a-z0-9.-]+$" .Values.capiUser) }}{{ fail "capiUser must name the CAPI controller service account" }}{{ end }}
+{{- if not (regexMatch "^https://[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+:[0-9]+$" .Values.gatewayURL) }}{{ fail "gatewayURL must be https://IPv4:port" }}{{ end }}
+{{- $gw := splitList ":" (trimPrefix "https://" .Values.gatewayURL) }}
+{{- $labels := dict "app.kubernetes.io/name" "proxcloud-worker-drain" "proxcloud.io/cluster-id" $cluster }}
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata: {name: {{ $name }}-bootstrap}
+spec: {selfSigned: {}}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: {{ $name }}-ca}
+spec:
+  isCA: true
+  commonName: {{ $name }}-ca
+  secretName: {{ $name }}-ca
+  issuerRef: {name: {{ $name }}-bootstrap, kind: Issuer}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata: {name: {{ $name }}}
+spec: {ca: {secretName: {{ $name }}-ca}}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: {{ $name }}}
+spec:
+  dnsNames: [{{ $name }}.{{ $ns }}.svc]
+  secretName: {{ $name }}-tls
+  issuerRef: {name: {{ $name }}, kind: Issuer}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: {{ $name }}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {{ toJson $labels }}}
+  template:
+    metadata: {labels: {{ toJson $labels }}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: webhook
+          image: {{ required "image is required" .Values.image | quote }}
+          command: ["/usr/local/bin/lb-controller"]
+          args:
+            - --drain-cluster={{ $cluster }}
+            - --drain-namespace={{ $ns }}
+            - --drain-user={{ .Values.capiUser }}
+            - --gateway-url={{ .Values.gatewayURL }}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 128Mi}}
+          readinessProbe: {tcpSocket: {port: 9443}}
+          volumeMounts:
+            - {name: gateway, mountPath: /etc/lb-gateway, readOnly: true}
+            - {name: tls, mountPath: /etc/drain-tls, readOnly: true}
+      volumes:
+        - name: gateway
+          secret:
+            secretName: {{ $cluster }}-lb-gateway
+            items: [{key: token, path: token}, {key: ca.crt, path: ca.crt}]
+        - name: tls
+          secret: {secretName: {{ $name }}-tls}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: {{ $name }}}
+spec:
+  selector: {{ toJson $labels }}
+  ports: [{port: 443, targetPort: 9443}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: {{ $name }}}
+spec:
+  podSelector: {matchLabels: {{ toJson $labels }}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{ipBlock: {cidr: {{ required "apiServerCIDR is required" .Values.apiServerCIDR | quote }}}}]
+      ports: [{port: 9443, protocol: TCP}]
+  egress:
+    - to: [{ipBlock: {cidr: {{ printf "%s/32" (first $gw) | quote }}}}]
+      ports: [{port: {{ int (last $gw) }}, protocol: TCP}]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: {{ $name }}.{{ $ns }}.proxcloud.io
+  annotations:
+    cert-manager.io/inject-ca-from: {{ $ns }}/{{ $name }}
+webhooks:
+  - name: {{ $name }}.{{ $ns }}.proxcloud.io
+    admissionReviewVersions: [v1]
+    sideEffects: None
+    failurePolicy: Ignore
+    matchPolicy: Exact
+    timeoutSeconds: 5
+    namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $ns }}}}
+    objectSelector:
+      matchLabels: {cluster.x-k8s.io/cluster-name: {{ $cluster }}}
+      matchExpressions: [{key: cluster.x-k8s.io/control-plane, operator: DoesNotExist}]
+    matchConditions:
+      - name: first-controller-delete
+        expression: >-
+          request.userInfo.username == '{{ .Values.capiUser }}' && request.dryRun != true &&
+          oldObject != null && !has(oldObject.metadata.deletionTimestamp) &&
+          has(oldObject.spec.providerID) && oldObject.spec.providerID.startsWith('proxmox://') &&
+          has(oldObject.metadata.ownerReferences) && oldObject.metadata.ownerReferences.exists(o,
+            o.kind == 'Machine' && has(o.controller) && o.controller)
+    rules:
+      - operations: [DELETE]
+        apiGroups: [infrastructure.cluster.x-k8s.io]
+        apiVersions: [v1alpha2]
+        resources: [proxmoxmachines]
+        scope: Namespaced
+    clientConfig:
+      service: {namespace: {{ $ns }}, name: {{ $name }}, path: /drain, port: 443}
+{{- end }}

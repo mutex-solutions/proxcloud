@@ -1907,7 +1907,7 @@ pveum acl modify /pool/pc-<projectId> --tokens 'csi@pve!gateway-<…>' --roles P
 A PersistentVolume on a node-local store (`zfspool`, `lvmthin`) carries its PVE node as its zone, so its pod runs only on
 workers of that node; on a shared store (NFS, RBD) it follows the pod to any worker.
 
-**Load balancers of a cluster's Services: the gateway side.** The same listener serves one more call, for a cluster's
+**Load balancers of a cluster's Services: the gateway side.** The same listener serves the state call for a cluster's
 load balancer controller (below; chart 0.1.17, which the platform BOM pins for new tenant clusters from v0.11.0, and 0.1.19 from v0.11.1). `PUT /lb/v1/state` (`internal/cloud/lbgw`, `cmd/api` sends `/lb/v1/` there and every
 other path to the CSI gateway, unchanged) takes `Authorization: PVEAPIToken=lb@proxcloud!<clusterId>=<secret>`, the
 header `ProxCloud-LB-Protocol` (1, or 2 from v0.11.1: below) and a body of at most 64 KiB: the Services of type
@@ -1915,8 +1915,8 @@ LoadBalancer the controller owns (uid, ports with protocol, port and node port, 
 `healthCheckNodePort`, `loadBalancerSourceRanges`, the PROXY annotation, the IP families; with protocol 2 also the
 load balancer annotations, the session affinity, the nodes of a node selector and the hashes of its TLS Secrets) and the nodes' InternalIPs. Nothing in it names a
 project, network or VM. The credential (`lbGatewayCredential`, `_id` = the cluster id: project, compute and Kubernetes
-provider, the cluster's network; only the secret's SHA-256; last seen written at most once a minute) allows this one
-call for its own cluster, and minting it again rotates it.
+provider, the cluster's network; only the secret's SHA-256; last seen written at most once a minute) allows this call
+and the [optional read-only drain wait](#optional-worker-drain-wait) for its own cluster. Minting it again rotates it.
 
 - Each Service is checked on its own, and a refused one gets a reason the controller turns into an Event: a UDP port
   from a controller that speaks protocol 1 refuses the whole Service (`UDPNotSupported`), a port that is neither TCP
@@ -2156,8 +2156,8 @@ second one of the `proxcloud-api` image: no image, tag or workflow of its own.
   keep their usual membership rules. Each extra lookup has a two-second timeout. If the other worker stops being
   ready during a long drain, the next update restores the usual pool. While a worker is cordoned and a Service is
   `Local`, the controller also watches the EndpointSlices, so a lost endpoint on the other worker is sent within
-  two seconds instead of at the next 30-second resync. The portal only reads Machines. It does not hold up
-  deletion or override Cluster API's checks on pod eviction and volume detachment.
+  two seconds instead of at the next 30-second resync. The portal only reads Machines. It never overrides
+  Cluster API's checks on pod eviction and volume detachment.
 
   An early removal lasts only while the controller keeps reporting. If no update arrives for 90 seconds, the
   portal restores the usual pools, so a worker that is stuck in its drain serves again if the other one fails
@@ -2165,7 +2165,8 @@ second one of the `proxcloud-api` image: no image, tag or workflow of its own.
   controller's next update or the next services sync (every 15 minutes).
 
   Update both the portal and the cluster's controller for early removal. No chart change is required. With only
-  one side updated, pools follow the previous rules. Cluster API does not wait for the appliances to reload.
+  one side updated, pools follow the previous rules. By default Cluster API does not wait for the appliances
+  to reload. An operator can opt into the [bounded wait](#optional-worker-drain-wait) per cluster.
   An early removal that is stored while the portal is updating the appliances also goes to each one that has not been
   updated yet, if nothing else in the cluster's Services or workers changed since that round began. If something did,
   such as a worker that joined, the removal waits for the next round. A removal that arrives between the two appliances
@@ -2779,6 +2780,60 @@ isolation between every tenant behind that NAT (see "TrueNAS file shares" in `cl
 drop tenant traffic to the nodes' management network, so a NAS with only an address there cannot be mounted at all:
 `mountHost` must be an address tenants can reach.
 Full-tier sites (ceph-csi CephFS) are not built yet.
+
+### Optional worker drain wait
+
+For a Kamaji cluster with the portal's paired balancer, an **operator opt-in**, not part of the tenant chart.
+Use it only after qualifying the deletion order on your management cluster. On the normal Cluster API path the
+Machine has a deletion timestamp, Cluster API cordons and drains its Node and waits for volume detach, then requests
+deletion of the referenced `ProxmoxMachine`. The webhook sees the **first DELETE before that object is marked for
+deletion**. CAPMOX processes that deletion with its finalizer, checks VM identity and requests stop and destroy;
+the finalizer disappearing and the tenant Node disappearing are both too late. See the `DeleteVM` changes in
+[`delete-identity`](../deploy/capmox/patches/capmox-v0.9.2-delete-identity.patch). This is not a guard on direct
+Proxmox operations, out-of-band shutdowns, an already deleting infrastructure object, or a provider that stops a
+VM earlier. It adds no finalizer, Machine annotation or Kubernetes permission.
+
+The webhook only considers a DELETE by the specified CAPI service account in this project and cluster. It sends
+one `POST /lb/v1/drain` on the existing authenticated gateway. It has the same cluster-scoped gateway Secret as
+the controller (including its authority to PUT state), but neither a tenant kubeconfig nor a service-account token.
+The portal checks the deleting Machine's owner identity (name and UID), infrastructure reference and provider ID
+against the accepted drain. The Machine's IPv4 InternalIP must match the controller's cordoned Node and a reserved
+worker address. **If the drain PUT has not landed yet, it does not wait.** Nor does it wait when no Service selects
+that worker, a selected Service lacks a usable alternative, or an older controller supplies no hints. The wait
+uses only stored results, never calls the admitting API server or either appliance, and never initiates a reload.
+
+For up to three seconds it looks every 300 ms for an uninterrupted decision and the pair's acknowledgment.
+The regular apply must have observed both distinct appliances serving the exact HAProxy and relevant UDP files,
+one holder and one standby, with no pending change. A status of `ACTIVE` or the holder's hash alone is not enough.
+All affected pools must contain the remaining workers and none may still contain the departing address. A changed
+decision, missing evidence, controller silence over 40 seconds or timeout lets deletion proceed unconfirmed. There
+is at most one wait per cluster and eight per gateway replica; excess requests pass through. The webhook always
+allows deletion, bounds its own call to four seconds, and uses `failurePolicy: Ignore` with a five-second API-server
+timeout. These are limits per admission attempt, not a bound on Kubernetes retries or the whole replacement.
+
+**Installation and rollback.** Requires Kubernetes 1.30+ with admission match conditions, cert-manager with CA
+injection, the updated gateway and a matching pinned `proxcloud-api` image. The standalone operator chart
+[`deploy/mgmt-cluster/worker-drain`](../deploy/mgmt-cluster/worker-drain) renders nothing by default. Review its
+render in the existing `pc-<project>` namespace. Supply the **actual** CAPI Machine controller service-account
+username, the management API server's source CIDR as seen by the pod, and the same `https://IPv4:port` gateway URL
+as the cluster's controller. Ensure the CNI enforces the policy and the webhook can be reached only by the API
+server. Do not use a broad CIDR. Use one Helm release per cluster and the services cluster context, not the seed
+or the tenant cluster. Example render only:
+
+```sh
+helm template "$CLUSTER-drain" deploy/mgmt-cluster/worker-drain --namespace "$PROJECT_NS" \
+  --set enabled=true --set-string cluster="$CLUSTER",image="$API_IMAGE",gatewayURL="$LB_GATEWAY" \
+  --set-string capiUser="$CAPI_USER",apiServerCIDR="$APISERVER_CIDR"
+```
+
+After approval, use the same arguments with `helm upgrade --install` in place of `helm template`. Check that the
+Certificate is Ready, the webhook has its CA bundle, and the Deployment is available. Uninstall that release before
+removing the cluster or its namespace; the webhook configuration is cluster-scoped. Without it ordinary early pool
+removal continues. Check `worker drain before infrastructure deletion` and `confirmed` in the webhook log. No log
+does not establish success: the API server can skip the call. The acknowledgment is a recent reload and serving
+check, not a packet probe. A late withdrawal, slow reload or separate failure can still interrupt connections.
+Real-site qualification remains: trace both reloads, infrastructure DELETE and VM stop in order, then repeat the
+two-worker rolling upgrade with new connections every 250 ms and measure how many take over one second (#1508).
 
 ### A storage driver that can format a disk
 

@@ -1,5 +1,5 @@
-// Package lbgw is the load balancer gateway: the one call a tenant cluster's load balancer controller makes, PUT
-// /lb/v1/state, on the gateway listener next to the CSI gateway (cmd/api routes /lb/v1/ here).
+// Package lbgw is the load balancer gateway: PUT /lb/v1/state and the optional read-only worker drain wait,
+// on the gateway listener next to the CSI gateway (cmd/api routes /lb/v1/ here).
 //
 // The controller presents a per-cluster credential (lb@proxcloud!<clusterId>) and sends the cluster's whole desired
 // state: its Services of type LoadBalancer and its nodes' addresses. Nothing in the request names a project, a network
@@ -240,11 +240,12 @@ type Handler struct {
 	Audit func(audit.AuditEvent)
 	Log   *slog.Logger
 
-	mu      sync.Mutex
-	audited map[string]string    // cluster -> the refusals last audited
-	denied  map[string]time.Time // known cluster and reason -> when a refused credential was last audited
-	rates   map[string]rate      // cluster -> its bucket of calls (overLimit)
-	now     func() time.Time     // the tests' clock; nil = time.Now
+	mu         sync.Mutex
+	drainWaits map[string]bool      // at most one in-flight advisory wait per cluster
+	audited    map[string]string    // cluster -> the refusals last audited
+	denied     map[string]time.Time // known cluster and reason -> when a refused credential was last audited
+	rates      map[string]rate      // cluster -> its bucket of calls (overLimit)
+	now        func() time.Time     // the tests' clock; nil = time.Now
 }
 
 // The limit on an authenticated cluster's calls: a bucket of rateBurst calls that gets one back every rateEvery, so
@@ -352,6 +353,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", strconv.Itoa(secs))
 		writeRefusal(w, &Refusal{http.StatusTooManyRequests, ReasonTooManyRequests,
 			fmt.Sprintf("This cluster sends load balancer changes faster than the portal takes them. Nothing changed; the next ones are taken in %d s", secs)})
+		return
+	}
+	if r.URL.Path == DrainPath {
+		h.serveDrain(w, r, cred) // not a controller heartbeat or a change of protocol
 		return
 	}
 	// The protocol the controller names is kept with its last call, and written at once when it changes: a cluster
@@ -462,10 +467,10 @@ func (h *Handler) auditDenied(d *denial, remote string) {
 
 func (h *Handler) serve(ctx context.Context, w http.ResponseWriter, r *http.Request, cred *Credential) (*Answer, error) {
 	if r.URL.Path != StatePath || r.URL.RawQuery != "" {
-		return nil, &Refusal{http.StatusNotFound, "", "lb gateway: the one call is PUT " + StatePath}
+		return nil, &Refusal{http.StatusNotFound, "", "lb gateway: send state with PUT " + StatePath}
 	}
 	if r.Method != http.MethodPut {
-		return nil, &Refusal{http.StatusMethodNotAllowed, "", "lb gateway: the one call is PUT " + StatePath}
+		return nil, &Refusal{http.StatusMethodNotAllowed, "", "lb gateway: send state with PUT " + StatePath}
 	}
 	protocol, err := strconv.Atoi(r.Header.Get(ProtocolHeader))
 	if err != nil || protocol < MinProtocol {
