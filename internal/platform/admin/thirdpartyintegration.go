@@ -79,6 +79,10 @@ func (h *Handler) integrationCreate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
 	}
+	if req.ThirdParty == githubAppType {
+		h.saveGitHubApp(w, r, req, "")
+		return
+	}
 	name := req.Name
 	if name == "" {
 		name = req.ThirdParty
@@ -141,12 +145,20 @@ func (h *Handler) integrationUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
 	}
+	if req.ThirdParty == githubAppType {
+		h.saveGitHubApp(w, r, req, id)
+		return
+	}
 	existing, err := h.repo.FindDoc(r.Context(), integrationCollection, id)
 	if httpx.WriteError(w, err) {
 		return
 	}
 	if existing == nil {
 		httpx.WriteError(w, httpx.NotFound(fmt.Sprintf("ThirdParty Integration with id %s not found", id)))
+		return
+	}
+	if existing["thirdParty"] == githubAppType {
+		httpx.WriteError(w, httpx.BadRequest("A GitHub App integration cannot change its type"))
 		return
 	}
 	if req.ThirdParty == templateupdates.ThirdPartyGitHub || existing["thirdParty"] == templateupdates.ThirdPartyGitHub {

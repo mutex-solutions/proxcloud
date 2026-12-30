@@ -293,6 +293,7 @@ var ThirdPartyCatalog = []ThirdPartyStats{
 	// GitHub holds the personal access token (classic, read:packages) every GitHub/GHCR call of
 	// the template updates uses (docs/template-updates.md). Write-only secret: {"token": "ghp_…"}.
 	{"GitHub", []string{"Packages"}, false},
+	{githubAppType, []string{"Repositories"}, false},
 }
 
 // DefaultPlatformBranding reads the default platformConfiguration's branding (name/logo/faviconUrl)

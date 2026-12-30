@@ -164,6 +164,9 @@ type Handler struct {
 	githubOptions templateupdates.Options
 	// githubCountFn overrides the GitHub integration count (tests only; nil = the repository).
 	githubCountFn func(ctx context.Context) (int64, error)
+	// Separate from the template PAT: production uses GitHub.com and the integration store.
+	githubAppCheck githubAppCheck
+	githubAppStore githubAppStore
 	// jobsScheduler is PROXCLOUD_JOBS_SCHEDULER_ENABLED (SetJobsScheduler): the setup status warns without it.
 	jobsScheduler bool
 	// apiBaseURL is PROXCLOUD_SELF_API_BASE_URL (SetAPIBaseURL): the setup status names it as the seed URL.

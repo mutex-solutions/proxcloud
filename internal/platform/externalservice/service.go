@@ -39,6 +39,12 @@ func NewService(repo *Repo, enc *textcrypt.Encryptor) *Service {
 	return &Service{repo: repo, enc: enc}
 }
 
+// HasEncryptionKey lets integrations that require sealed credentials refuse
+// writes when the legacy text encryptor would pass plaintext through.
+func (s *Service) HasEncryptionKey() bool {
+	return s != nil && s.enc != nil && s.enc.HasKey()
+}
+
 // Get finds a service by id and decrypts it, or returns a not-found error.
 func (s *Service) Get(ctx context.Context, id string) (*ExternalService, error) {
 	if !serviceIDRe.MatchString(id) {
