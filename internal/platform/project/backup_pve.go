@@ -109,10 +109,16 @@ func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *use
 	case "DELETE_BACKUP":
 		err = ps.DeleteServerBackup(ctx, proj.ID, cr.ExternalID, store, id)
 	}
+	if action == "RESTORE_BACKUP" {
+		// The disks are new volumes, whatever the archive named them, and a failed restore destroyed the old ones: a row
+		// whose volid the restore did not bring back must go and stop billing.
+		h.ReconcileVolumeRows(ctx, ps, es, proj)
+		if !archivedAt.IsZero() { // the disks are back, also when a later step failed
+			h.pveDateRestoredVolumes(ctx, es, proj, cr.ExternalID, archivedAt)
+		}
+	}
 	if err != nil {
 		if action == "RESTORE_BACKUP" {
-			// A reconcile, not only a refresh: a failed restore destroyed the disks, and their rows must stop billing.
-			h.ReconcileVolumeRows(ctx, ps, es, proj)
 			h.pveRefreshServerRow(ctx, ps, proj, cr)
 		}
 		var quota *httpx.HTTPError
@@ -122,12 +128,6 @@ func (h *Handler) pveBackupAction(w http.ResponseWriter, r *http.Request, u *use
 		}
 		h.fail(w, pveVolumeErr(err))
 		return true
-	}
-	if action == "RESTORE_BACKUP" {
-		// The disks are new volumes, whatever the archive named them: a row whose volid the restore did not bring back
-		// must go, as after a failed one.
-		h.ReconcileVolumeRows(ctx, ps, es, proj)
-		h.pveDateRestoredVolumes(ctx, es, proj, cr.ExternalID, archivedAt)
 	}
 	h.pveRefreshServerRow(ctx, ps, proj, cr)
 	h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", action, cr)

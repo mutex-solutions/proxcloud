@@ -1,0 +1,43 @@
+# Use inventory order among answers, not task completion order. Never confuse SSH with a healthy k3s API.
+- name: Probe the management servers
+  hosts: mgmt
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Probe local k3s and sample the clock
+      pc_mgmt_probe:
+      register: pc_mgmt_response
+      ignore_unreachable: true
+      ignore_errors: true
+
+- name: Select a management server for this run
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Record the management answers
+      ansible.builtin.set_fact:
+        pc_mgmt_answers: "{{ groups['mgmt'] | default([]) | pc_mgmt_answers(hostvars) }}"
+    - name: Prefer the first healthy API, or the first SSH answer before k3s exists
+      ansible.builtin.set_fact:
+        pc_mgmt_ready: "{{ pc_mgmt_answers | dict2items | selectattr('value.state', 'eq', 'ready') | map(attribute='key') | first | default('') }}"
+        pc_mgmt_target: >-
+          {{ (pc_mgmt_answers | dict2items | selectattr('value.state', 'eq', 'ready') | map(attribute='key') | first)
+             | default(pc_mgmt_answers | first | default('')) }}
+    - name: Compare management host clocks
+      vars:
+        problem: >-
+          {{ 'cannot sample all management VM clocks before they are reachable' if pc.mgmt.placement == 'pve-vm'
+             and groups['mgmt'] | default([]) | length < pc.mgmt.vm.servers and pc.mgmt.vm.servers > 1 else
+             groups['mgmt'] | default([]) | pc_mgmt_clock_problem(pc_mgmt_answers) }}
+      ansible.builtin.include_tasks: tasks/mgmt-ha-check.yml
+    - name: Reserve HA for a future release
+      ansible.builtin.assert:
+        that: pc.mgmt.ha | string | lower in ['off', 'false']
+        fail_msg: Management HA (mgmt.ha on) is not available yet; set mgmt.ha to "off".
+        quiet: true
+    - name: Refuse management work without an answer
+      when: not pc_mgmt_probe_optional | default(false)
+      ansible.builtin.assert:
+        that: pc_mgmt_target | length > 0
+        fail_msg: No management server answered over SSH.
+        quiet: true

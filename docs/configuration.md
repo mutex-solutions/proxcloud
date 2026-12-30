@@ -205,7 +205,8 @@ or the seed's API sources if those are empty, only when the setting is absent. A
 The page shows the source of an automatic value; the audit log records imports and edits. Review those sources on
 upgrade, especially if they include administrators' workstations. Save `cidrs: []` to keep the list empty, or set
 `enabled: false` with the list to stop adding it. Existing [databases](managed-dbaas.md#networking-on-proxmox)
-and [Kubernetes clusters](managed-k8s.md#kubernetes-api-access) follow at the next sync, not immediately.
+and [Kubernetes clusters](managed-k8s.md#kubernetes-api-access) follow at the next services sync, not immediately. This
+includes those of disabled projects and of a service that is no longer offered, because they keep running.
 No customer server or security group changes.
 
 Proxmox VE clusters, Ceph RGW stores and the managed K8s/DBaaS management
@@ -250,7 +251,7 @@ pause, and there is no `QUEUE_ENABLED` setting.
 | Worker concurrency | `PROXCLOUD_JOBS_WORKER_CONCURRENCY` | — (env only) | `2` | `1..16` bounded workers per API pod (`api.jobs.workerConcurrency`). Always active, using the writable primary. |
 | Poll interval | `PROXCLOUD_JOBS_POLL_INTERVAL` | — (env only) | `1s` | Go duration, `100ms..1m` (`api.jobs.pollInterval`). |
 | Lease duration | `PROXCLOUD_JOBS_LEASE_DURATION` | — (env only) | `1m` | Go duration, `10s..10m` (`api.jobs.leaseDuration`); engine uses database-time owner+epoch CAS fencing. |
-| Sync project timeout | `PROXCLOUD_JOBS_SYNC_PROJECT_TIMEOUT` | — (env only) | `5m` | The most one project's pass may take in the 15-minute services sync, so a project whose provider hangs cannot use up the run for the projects after it. Go duration; `0` = no bound. |
+| Sync project timeout | `PROXCLOUD_JOBS_SYNC_PROJECT_TIMEOUT` | — (env only) | `5m` | The most one project's pass may take in the 15-minute services sync, so a project whose provider hangs cannot use up the run for the projects after it. The pass over the platform addresses before the projects has the same limit. Go duration; `0` = no bound. |
 | Legacy Rabbit fanout | `PROXCLOUD_JOBS_RABBIT_FANOUT` | `proxcloud.jobs.rabbit-fanout` | `false` | **true refuses startup**, including a true YAML setting. Stop producers, drain/reconcile and record old queue evidence before clearing. |
 
 Storage placement is configured per Proxmox provider too, not through env. The

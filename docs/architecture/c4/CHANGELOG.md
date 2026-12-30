@@ -4,6 +4,94 @@ Every architecture change lands here in the same PR that changes the code and th
 diagrams: what changed, why, and which diagrams were updated. Newest first. Format
 and rules: [README.md](README.md#maintenance-rule).
 
+## 2026-12-29: HAProxy 3.2.31 in the services gateway chart
+
+**What changed**
+- Chart `proxcloud-services-gateway` 0.5.2 runs HAProxy 3.2.31. Its configuration is that of 0.5.1.
+- The platform BOM pins 0.5.2. An upgrade from 0.19.0 replaces the two gateway pods one after the other and restarts nothing else.
+
+**Why**
+- HAProxy 3.2.29 ends itself when a client under the bandwidth limit stops reading a chunked answer, and with it every connection of that pod. RustFS gave no such answer in our tests.
+
+**Diagrams updated:** none. The connections stay the same. Updated the chart's row in `c2-containers.md`.
+
+## 2026-12-29: every organization SAML provider checks signatures
+
+**What changed**
+- `representation` sets `validateSignature` for SAML as it does for OIDC, and `metadata` refuses SAML metadata that names no signing certificate. `Test` says the same before a save.
+- The reconcile loop (`syncInstance`) turns the check on for a SAML instance that has it off. An instance without a certificate then refuses every sign-in; the loop logs an error for it until it is saved with one.
+
+**Why**
+- Keycloak's metadata import turns the check on only when the metadata names a certificate or asks for signed requests. A provider without a certificate has nothing to check with, so refusing its sign-ins is the only safe state.
+
+**Diagrams updated:** none. The connections stay the same. Updated the component description in `c3-components.md`.
+
+## 2026-12-29: a backup key for each project on an operator's RustFS store
+
+**What changed**
+- With `config.database.backup.adminApiUrl` the portal calls the admin API of an operator's RustFS store, the installer's
+  too, and keeps one limited user for each project there (`dbaascred.Repo.EnsureShared`). The maintenance job `backupExpiry`
+  writes its key into the backup Secrets of the databases (`dbaas.LimitBackupKeys`). Bucket and prefix stay.
+- The policy names the folders the databases are wired to, and the source of a restore. A pass asks for them, and the teardown
+  of a project removes the user (`dbaascred.Repo.Revoke`), under the lock of that project's user.
+- A database provider reads long lists of its cluster like the platform does (`kamajik8s.NewPlatform`, 128 MiB instead of 8).
+
+**Why**
+- All projects share one bucket on such a store, and every database held the key of the whole bucket.
+
+**Diagrams updated:** none. The portal already calls the admin API of this store for tenant buckets. Updated the DBaaS and
+Kubernetes API client rows in `c3-components.md`.
+
+## 2026-12-29: the server behind an organization's identity provider is fixed
+
+**What changed**
+- `sso.Service.Put` refuses another protocol, metadata URL or client ID for a configured provider, and `push` refuses metadata that names another issuer. The issuer (SAML: entity ID) is stored in the provider's document (`Issuer`); the reconcile loop takes it from the Keycloak instance for providers saved before. A lost instance is made again only with that issuer.
+- `Repo.exclusive` runs the changes of one provider in Keycloak and the database one after the other on all replicas (advisory lock `sso-provider:<alias>`). The metadata is fetched before the lock. A save that finds the provider changed since it read it answers 409. An instance left under a draft's alias is deleted before the first save makes a new one.
+
+**Why**
+- Keycloak links accounts to the alias of a provider. The alias may only ever stand for the server the accounts were linked to.
+
+**Diagrams updated:** none. The connections stay the same. Updated the component description in `c3-components.md`.
+
+## 2026-12-29: the project role OWNER is decided on the locked project
+
+**What changed**
+- `project.Policy.OwnerCheck` asks `rbac.Decide` for every permission a project `OWNER` holds before the role is given, changed or taken away.
+- `project.Service` changes members under the lock of the organization (`org.Repo.InOrganization`) and the lock of the project row. Status changes and renames no longer write the members.
+
+**Why**
+- `project:manage_members` alone was enough to give a role that holds more. A write from an earlier read could undo a role change.
+
+**Diagrams updated:** none. The RBAC row in `c3-components.md` names the check.
+
+## 2026-12-29: A project's gateway answers DNS, DHCP and ping only
+
+**What changed**
+- The project's `IN ACCEPT` in the cluster firewall (`projectIsolationRules`) is now three: UDP 53 and 67, TCP 53, and ICMP. The `FORWARD ACCEPT` between the project's subnets and the provider-wide DROPs stay as they were.
+- `setProjectIsolation` adds the new rules before it removes one it replaces, unless that one names a subnet the project no longer has.
+- A project with a subnet outside the current `cidrPool` gets two `IN DROP`s of its own (`retainedGatewayDrops`): the provider-wide DROP names the current pool only.
+
+**Why**
+- A gateway address in a simple zone is an address of the Proxmox node. The former rule accepted every port there, which includes ssh and the Proxmox API.
+- The sync rolls the rules out to projects that are in use. Their DNS and DHCP keep an ACCEPT at every step as long as the provider-wide DROPs do not change in the same sync; a change of those rebuilds the list as before.
+
+**Diagrams updated:** none; the text of `c4-code.md` (C4.1) names the rules.
+
+## 2026-12-29: a restore keeps the server's security groups
+
+**What changed**
+- Server backups: the restore reads the server's groups before it begins and sets them again, under the firewall lock,
+  while the task runs and before the server starts. It holds a lock of the server's own for all of that time
+  (`FirewallLock`, one name per server), which adding and removing a group take too.
+- Services sync: the read of the site's firewall state also deletes a project VM's reference to a tenant group that is
+  gone. It wrote nothing to Proxmox before.
+
+**Why**
+- Proxmox restores the firewall file of the archive, and a node applies no firewall change while a VM on it names a
+  missing group.
+
+**Diagrams updated:** none, the connections stay the same. Updated the server backups row in `c3-components.md`.
+
 ## 2026-12-28: Retry refused handovers and bill from confirmation
 
 **What changed**

@@ -1,0 +1,66 @@
+- name: Create the k3s config directory
+  ansible.builtin.file: {path: /etc/rancher/k3s/config.yaml.d, state: directory, mode: "0755"}
+- name: Check for the existing systemd unit
+  ansible.builtin.stat: {path: /etc/systemd/system/k3s.service}
+  register: pc_k3s_unit
+- name: Read the unit written by the old installer
+  when: pc_k3s_unit.stat.exists
+  ansible.builtin.slurp: {src: /etc/systemd/system/k3s.service}
+  register: pc_k3s_unit_raw
+  no_log: true
+- name: Check for managed k3s config
+  ansible.builtin.stat: {path: /etc/rancher/k3s/config.yaml.d/90-proxcloud.yaml}
+  register: pc_k3s_file
+- name: Read the managed k3s config
+  when: pc_k3s_file.stat.exists
+  ansible.builtin.slurp: {src: /etc/rancher/k3s/config.yaml.d/90-proxcloud.yaml}
+  register: pc_k3s_file_raw
+  no_log: true
+
+- name: Read the join token from the seed, not the first inventory host
+  when: pc_k3s_join
+  delegate_to: "{{ pc_k3s_seed }}"
+  ansible.builtin.slurp: {src: /var/lib/rancher/k3s/server/node-token}
+  register: pc_k3s_token_raw
+  no_log: true
+
+- name: Plan managed k3s settings
+  vars:
+    old_file: "{{ (pc_k3s_file_raw.content | default('e30=') | b64decode | from_yaml) or {} }}"
+    old_unit: "{{ pc_k3s_unit_raw.content | default('') | b64decode | pc_k3s_legacy_flags }}"
+    options: "{{ pc.mgmt.k3s_extra_args | pc_k3s_options(ansible_host | default(inventory_hostname)) }}"
+  block:
+    - name: Detect effective config changes (ignoring one-time bootstrap and join flags)
+      ansible.builtin.set_fact:
+        pc_k3s_changed: "{{ options != (old_file | dict2items | rejectattr('key', 'in', ['cluster-init', 'server', 'token']) | items2dict | combine(old_unit)) }}"
+    - name: Record a pending restart before changing a running server's config
+      when: pc_k3s_unit.stat.exists and pc_k3s_changed
+      ansible.builtin.copy:
+        dest: /etc/rancher/k3s/.proxcloud-restart
+        content: ''
+        mode: '0600'
+    - name: Write the k3s config
+      vars:
+        join: "{{ {'server': 'https://' ~ seed_address ~ ':6443', 'token': pc_k3s_token_raw.content | b64decode | trim}
+                   if pc_k3s_join else {} }}"
+        seed_address: "{{ hostvars[pc_k3s_seed].ansible_host | default(pc_k3s_seed) }}"
+        config: "{{ options | combine({'cluster-init': true} if pc_k3s_bootstrap else join) }}"
+      ansible.builtin.copy:
+        dest: /etc/rancher/k3s/config.yaml.d/90-proxcloud.yaml
+        content: "{{ config | to_nice_yaml }}"
+        mode: '0600'
+      no_log: true
+
+# Change the installed unit itself, so it no longer overrides the settings in the config file.
+# Daemon reload does not stop the running process. A version upgrade already restarts it.
+- name: Remove legacy command-line flags from the k3s unit
+  when: pc_k3s_unit.stat.exists
+  ansible.builtin.replace:
+    path: /etc/systemd/system/k3s.service
+    regexp: '^ExecStart=(\S+)\s+(?:\\\n\s*)?server\b[^\n]*(?:(?<=\\)\n[^\n]*)*'
+    replace: 'ExecStart=\1 server'
+  register: pc_k3s_unit_cleaned
+  no_log: true
+- name: Check for a pending k3s restart
+  ansible.builtin.stat: {path: /etc/rancher/k3s/.proxcloud-restart}
+  register: pc_k3s_pending

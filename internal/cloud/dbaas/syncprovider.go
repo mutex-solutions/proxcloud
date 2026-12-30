@@ -2,7 +2,6 @@ package dbaas
 
 import (
 	"context"
-	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -15,11 +14,10 @@ import (
 // arrow pointing dbaas→cloud only). One Application = one cached resource; the LB Service
 // enriches it with the tenant-side endpoint.
 type DatabaseSyncProvider struct {
-	PlatformCIDRs []string // nil for a read-through, non-nil for the regular sync (empty removes grants)
-	svc           *Service
-	region        string
-	projectID     string
-	unread        map[string]bool // databases whose writer Service the last List could not read
+	svc       *Service
+	region    string
+	projectID string
+	unread    map[string]bool // databases whose writer Service the last List could not read
 }
 
 // SyncProvider builds the read-sync provider for one project (syncjob leg).
@@ -84,11 +82,6 @@ func (p *DatabaseSyncProvider) List(ctx context.Context) ([]cloud.CloudResource,
 			continue
 		}
 		values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)
-		if p.PlatformCIDRs != nil {
-			if err := p.syncPlatformAccess(ctx, app); err != nil {
-				slog.WarnContext(ctx, "dbaas: platform addresses wait for the next sync", "database", id, "err", err)
-			}
-		}
 		readerHost := ""
 		if EffectiveReadEndpoint(engine, values["instances"], dig(values, "network", "readEndpoint")) {
 			readerHost = s.readHost(ctx, ns, id, engine, host)

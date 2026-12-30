@@ -783,3 +783,6 @@ func (f *pairWire) set(vm string, change func(*lbGuest)) {
 	defer f.mu.Unlock()
 	change(f.guests[vm])
 }
+
+// fresh is a guest no configuration ever reached.
+func fresh(g *lbGuest) { *g = lbGuest{packages: "installed", haproxy: true} }

@@ -42,6 +42,7 @@ type fwSite struct {
 	unreadable bool           // the options answer 500
 	failPath   string         // one read to refuse during the setup check
 	vmGroup    string         // the group VM 101 names ("web" is held)
+	vmPool     string         // the pool of VM 101 ("" = none: not a server of a project)
 	productSet string         // the set a rule of the product group "web" names ("" = none; "held" is held)
 	writes     []string
 }
@@ -57,6 +58,11 @@ func (f *fwSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	path := strings.TrimPrefix(r.URL.Path, "/api2/json")
 	write := func(v any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
+	if r.Method == http.MethodDelete && path == "/nodes/n1/qemu/101/firewall/rules/0" && f.vmPool != "" {
+		f.vmGroup = ""
+		write(nil)
+		return
+	}
 	if r.Method != http.MethodGet {
 		f.writes = append(f.writes, r.Method+" "+path)
 		f.t.Errorf("the check wrote to Proxmox: %s %s", r.Method, path)
@@ -79,9 +85,11 @@ func (f *fwSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/cluster/firewall/rules", path == "/cluster/firewall/groups/foreign":
 		write([]any{map[string]any{"pos": 0, "type": "in", "action": "ACCEPT", "source": "+dc/gone", "enable": 1, "comment": "an operator's own rule"}})
 	case path == "/cluster/resources" && r.URL.Query().Get("type") == "vm":
-		write([]any{map[string]any{"type": "qemu", "node": "n1", "vmid": 101, "name": "tenant-web", "status": "running"}})
+		write([]any{map[string]any{"type": "qemu", "node": "n1", "vmid": 101, "name": "tenant-web", "status": "running", "pool": f.vmPool}})
 	case path == "/cluster/resources" && r.URL.Query().Get("type") == "node":
 		write([]any{map[string]any{"type": "node", "node": "n1", "status": "online"}, map[string]any{"type": "node", "node": "n2", "status": "online"}})
+	case path == "/nodes/n1/qemu/101/firewall/rules" && f.vmGroup == "":
+		write([]any{})
 	case path == "/nodes/n1/qemu/101/firewall/rules":
 		write([]any{map[string]any{"pos": 0, "type": "group", "action": f.vmGroup, "enable": 1}})
 	case path == "/cluster/firewall/groups":
@@ -181,7 +189,8 @@ func TestSyncReadyForSetup(t *testing.T) {
 //   - a VM whose rule list names a group the cluster does not hold turns it red with the node and the VM named (spike
 //     V9: Proxmox then stops every firewall update on that node and still answers 200);
 //   - a product rule that names a missing set is a warning for the operator (one WARN line), the state stays ok;
-//   - the check writes nothing to Proxmox.
+//   - a server of a project that names a deleted group of the product loses that reference in the same pass;
+//   - the check writes nothing else to Proxmox.
 func TestSyncReportsASiteWhoseFirewallIsNotEnforcing(t *testing.T) {
 	ctx := context.Background()
 	db := freshPG(t)
@@ -402,6 +411,12 @@ func TestSyncReportsASiteWhoseFirewallIsNotEnforcing(t *testing.T) {
 	pass(func(f *fwSite) { f.productSet = "held" })
 	if st, _ = stored(); !st.OK || st.Warning != "" {
 		t.Fatalf("pass 11: stored %+v", st)
+	}
+	// 12. A server of a project names a deleted group of the product: the pass takes the reference out, and the site
+	// enforces. Every other pass wrote nothing.
+	pass(func(f *fwSite) { f.vmPool, f.vmGroup = "pc-p1", "g0delete" })
+	if st, _ = stored(); !st.OK || site.vmGroup != "" {
+		t.Fatalf("pass 12: stored %+v, the server names %q:\n%s", st, site.vmGroup, logged.String())
 	}
 	rows("FIREWALL_ENFORCED", 2)
 	rows("FIREWALL_NOT_ENFORCED", 3)

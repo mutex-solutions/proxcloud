@@ -448,6 +448,21 @@ cnpg:
   keycloak:
     enabled: false
     existingSecret: ""
+  # Portal base backups and continuous WAL archiving. Requires the platform's pinned Barman Cloud plugin
+  # in the CNPG operator namespace (see docs/portal-database-backup.md).
+  backup:
+    enabled: false
+    # CNPG cron: seconds first (02:00 in the operator's time zone). Empty stages WAL without a schedule.
+    schedule: "0 0 2 * * *"
+    retentionDays: 30
+    s3:
+      destinationPath: "" # Required when enabled: s3://bucket/prefix, dedicated to this portal
+      endpoint: ""       # Optional for AWS S3; HTTPS, see allowInsecureEndpoint
+      # Only for a store on a network you trust: base backups and WAL cross it readable. false refuses an http:// endpoint.
+      allowInsecureEndpoint: false
+      credsSecret: ""    # Required existing Secret: ACCESS_KEY_ID and ACCESS_SECRET_KEY
+      caCertSecret: ""   # Optional existing Secret: ca.crt (private HTTPS CA)
+      pathStyle: false   # Enable for endpoints that require path-style addressing
 
 # ----------------------------------------------------------------------------
 # Legacy RabbitMQ — RETENTION/MIGRATION ONLY. Not connected to the new API.

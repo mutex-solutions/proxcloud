@@ -618,6 +618,9 @@ func (s ClusterSpec) Validate(d ClusterDefaults) error {
 	if err := cloud.StrictCIDRs(s.AllowedCIDRs, nil); err != nil {
 		return fmt.Errorf("cluster: allowedCidrs: %w", err)
 	}
+	if err := ValidateOIDC(s.OIDC); err != nil {
+		return fmt.Errorf("cluster: %w", err)
+	}
 	seen := map[string]bool{}
 	for _, ng := range s.NodeGroups {
 		if ng.Name == "" || ng.FlavorID == "" {

@@ -6,7 +6,7 @@
 # The base is pinned by digest (Dependabot moves it, .github/dependabot.yml). REFRESH is part of the cache key of each
 # package layer: CI passes the ISO week (test.yml), so the first run of a week installs from the mirror again and a
 # later run takes the layer from the cache, for as long as the cache keeps it.
-FROM debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 AS distro
+FROM debian:trixie@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c AS distro
 
 # Target "install": the guest of the two tests of the product's own install lines, TestLBApplianceServesWhatIsRecorded
 # and TestLBSingleApplianceInstalls. What those tests need of their own is installed, as a cloud image has it: systemd,

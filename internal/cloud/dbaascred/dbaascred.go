@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
@@ -26,6 +27,8 @@ type Credential struct {
 	AccessKey string     `json:"accessKey"`
 	SecretKey string     `json:"secretKey"` // encrypted at rest, decrypted on read
 	CreatedAt *time.Time `json:"createdAt,omitempty"`
+	// Paths is what the user may reach on a store with one bucket for all projects (client.SharedBackupPolicy).
+	Paths []string `json:"paths,omitempty"`
 }
 
 // Repo persists the per-project backup credentials (secret key encrypted via the shared textcrypt key).
@@ -53,6 +56,61 @@ func (r *Repo) Get(ctx context.Context, projectID, serviceID string) (*Credentia
 	return &c, nil
 }
 
+// EnsureShared is Ensure for an operator's store with one bucket for all projects: the user reaches the paths of the
+// project's databases, those asked for now and every one before. Two creates at once would otherwise each write a policy
+// without the other's database. paths is asked under the lock that Revoke takes: when it names none, the project needs no
+// user, and none is made.
+// ponytail: a path stays after its database is gone (it is the project's own); drop them when a policy nears RustFS's 1 MiB,
+// at more than 10,000 databases of one project.
+func (r *Repo) EnsureShared(ctx context.Context, admin client.ObjectStoreConfig, projectID, serviceID string, paths func(context.Context) ([]string, error)) (accessKey, secretKey string, err error) {
+	if projectID == "" || serviceID == "" {
+		return "", "", errors.New("dbaas backup credential: project and service are required")
+	}
+	_, err = r.db.WithAdvisoryLock(ctx, "dbaas-backup-cred:"+projectID+":"+serviceID, false, func() error {
+		asked, err := paths(ctx)
+		if err != nil || len(asked) == 0 {
+			return err
+		}
+		c, err := r.Get(ctx, projectID, serviceID)
+		if err != nil {
+			return err
+		}
+		user, had := client.SharedBackupUser(projectID, serviceID), 0
+		if c == nil || c.AccessKey != user {
+			secret, err := newSecret()
+			if err != nil {
+				return err
+			}
+			c = &Credential{ProjectID: projectID, ServiceID: serviceID, AccessKey: user, SecretKey: secret}
+		} else {
+			had = len(c.Paths)
+		}
+		c.Paths = append(c.Paths, asked...)
+		slices.Sort(c.Paths)
+		c.Paths = slices.Compact(c.Paths)
+		if err := client.EnsureSharedBackupUser(ctx, admin, user, c.SecretKey, c.Paths); err != nil {
+			return err
+		}
+		accessKey, secretKey = user, c.SecretKey
+		if len(c.Paths) == had {
+			return nil
+		}
+		return r.Save(ctx, c)
+	})
+	if err != nil {
+		return "", "", err
+	}
+	return accessKey, secretKey, nil
+}
+
+func newSecret() (string, error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw), nil
+}
+
 // Save upserts the credential (encrypting the secret key).
 func (r *Repo) Save(ctx context.Context, c *Credential) error {
 	c.ID = credID(c.ProjectID, c.ServiceID)
@@ -65,9 +123,16 @@ func (r *Repo) Save(ctx context.Context, c *Credential) error {
 	return r.col.Upsert(ctx, c.ID, &stored)
 }
 
-// Delete removes a project's stored credential.
-func (r *Repo) Delete(ctx context.Context, projectID, serviceID string) error {
-	_, err := r.col.DeleteByID(ctx, credID(projectID, serviceID))
+// Revoke removes a project's user from the store and then its record, which stays while the store does not answer. It takes
+// the lock of Ensure and EnsureShared, so neither makes the user again in between.
+func (r *Repo) Revoke(ctx context.Context, admin client.ObjectStoreConfig, projectID, serviceID, user string) error {
+	_, err := r.db.WithAdvisoryLock(ctx, "dbaas-backup-cred:"+projectID+":"+serviceID, false, func() error {
+		if err := client.RemoveBackupUser(ctx, admin, user); err != nil {
+			return err
+		}
+		_, err := r.col.DeleteByID(ctx, credID(projectID, serviceID))
+		return err
+	})
 	return err
 }
 
@@ -98,11 +163,10 @@ func (r *Repo) Ensure(ctx context.Context, admin client.ObjectStoreConfig, bucke
 			accessKey, secretKey = c.AccessKey, c.SecretKey
 			return client.EnsureProjectBackupUser(ctx, admin, bucket, projectID, c.SecretKey)
 		}
-		raw := make([]byte, 32)
-		if _, rerr := rand.Read(raw); rerr != nil {
+		secret, rerr := newSecret()
+		if rerr != nil {
 			return rerr
 		}
-		secret := hex.EncodeToString(raw)
 		if uerr := client.EnsureProjectBackupUser(ctx, admin, bucket, projectID, secret); uerr != nil {
 			return uerr
 		}

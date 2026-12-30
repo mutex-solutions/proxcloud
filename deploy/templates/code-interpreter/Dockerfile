@@ -22,9 +22,8 @@ RUN apt-get update && apt-get upgrade -y \
  && npm install -g npm@11.21.2 \
  && rm -rf /var/lib/apt/lists/* \
  && echo 'export NODE_OPTIONS="--use-openssl-ca${NODE_OPTIONS:+ $NODE_OPTIONS}"' > /etc/profile.d/node-ca.sh
-# npm 11.21.2 bundles tar 7.5.22 (CVE-2026-140229 and twenty more advisories, fixed only in tar 8), and no npm
-# release bundles tar 8 yet: put tar 8.1.3 (pinned sha512) into npm and port npm's tar calls to it. Remove when
-# an npm release bundles tar >= 8.0.2 (#611; common/npm-tar8/npm-tar8.sh). The kit stays in the image as a record.
+# Replace npm's bundled tar 7.5.22 with the checksum-pinned tar 8.1.5 and adapt npm's tar calls.
+# See common/npm-tar8/npm-tar8.sh for when to remove the shim.
 COPY common/npm-tar8/ /opt/proxcloud-npm-tar8/
 RUN /opt/proxcloud-npm-tar8/npm-tar8.sh && /opt/proxcloud-npm-tar8/smoke.sh
 # pip 26.3 vendors a part of setuptools 70.3.0 (CVE-2025-47273), and no pip release vendors a fixed one yet: the

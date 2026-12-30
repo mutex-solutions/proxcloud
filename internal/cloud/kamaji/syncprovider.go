@@ -2,12 +2,15 @@ package kamaji
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"reflect"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 )
 
 // ClusterSyncProvider lists a project's kamaji clusters → KUBERNETES_CLUSTER cloud resources.
@@ -112,12 +115,17 @@ func (s *Service) SyncPlatformAccess(ctx context.Context, cidrs []string) error 
 	if err != nil {
 		return err
 	}
-	for _, app := range apps {
+	// In no fixed order: one Application whose write always times out must not keep the ones behind it waiting.
+	for _, i := range rand.Perm(len(apps)) {
+		app := apps[i]
 		id := digStr(app, "metadata", "name")
 		if id == "" || dig(app, "metadata", "deletionTimestamp") != nil {
 			continue
 		}
 		if err := s.syncPlatformAccess(ctx, app, id, cidrs); err != nil {
+			if errors.Is(err, kamajik8s.ErrUnreachable) {
+				return fmt.Errorf("cluster %s: %w", id, err) // each further write could wait as long
+			}
 			slog.WarnContext(ctx, "kamaji: platform addresses wait for the next sync", "cluster", id, "err", err)
 		}
 	}

@@ -1265,6 +1265,28 @@ func dbaasSSOFields(d map[string]any) (map[string]any, error) {
 	if len(sso) > 0 && (sso["connectUrl"] == nil || sso["clientId"] == nil) {
 		return nil, fmt.Errorf("sso needs at least connectUrl and clientId (or send nothing to disable)")
 	}
+	// The values end in the settings file of Dashboards, a YAML document of the operator: nothing may depend on its quotes.
+	for k, v := range sso {
+		if strings.HasSuffix(k, "Url") {
+			u, err := cloud.PlainURL(v.(string), 2048)
+			if err != nil {
+				return nil, fmt.Errorf("sso.%s %w", k, err)
+			}
+			if u.Scheme != "https" && u.Scheme != "http" {
+				return nil, fmt.Errorf("sso.%s must be a full http or https URL", k)
+			}
+			continue
+		}
+		words := []string{v.(string)}
+		if k == "scope" {
+			words = strings.Split(v.(string), " ")
+		}
+		for _, w := range words {
+			if err := cloud.PlainText(w, 2048); err != nil {
+				return nil, fmt.Errorf("sso.%s %w", k, err)
+			}
+		}
+	}
 	return sso, nil
 }
 

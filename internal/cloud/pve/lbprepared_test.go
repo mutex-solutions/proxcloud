@@ -293,7 +293,7 @@ func TestUnpreparedImageInstallsAndSaysWhy(t *testing.T) {
 					return // no flock on this machine: the install line itself did not run
 				}
 				apt := stubLines(g, "apt-calls")
-				if want := []string{"update_-qq", "install_-y_-qq_haproxy_socat_keepalived_iproute2"}; installing && !slices.Equal(apt, want) {
+				if want := []string{"update_-qq", "install_-y_-qq_-oDPkg::Lock::Timeout=3600_haproxy_socat_keepalived_iproute2"}; installing && !slices.Equal(apt, want) {
 					t.Fatalf("the install ran apt-get %v, want %v", apt, want)
 				}
 				if !installing && len(apt) != 0 {

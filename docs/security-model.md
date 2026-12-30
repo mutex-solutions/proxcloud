@@ -20,7 +20,8 @@ To report a vulnerability, follow the [security policy](../SECURITY.md).
 - **Project traffic.** ProxCloud assigns non-overlapping private subnets and maintains Proxmox cluster
   firewall rules. The rules allow traffic between a project's own subnets, block cross-project
   traffic within the configured tenant range, and block access to management and configured blocked
-  networks. An optional EVPN zone gives each project its own routing domain; **the firewall is still
+  networks. Where Proxmox holds a subnet's gateway, that address belongs to the node: a project reaches
+  DNS, DHCP and ping on its own gateways and no other port. An optional EVPN zone gives each project its own routing domain; **the firewall is still
   required**. Tenant-facing service endpoints and external routes must be configured separately.
   See [Tenant network isolation](architecture/c4/c4-code.md#c41-tenant-network-isolation) and
   [provider networking](cloud-integration.md#tenancy-the-pool-is-the-boundary-the-platform-db-decides-the-rest).

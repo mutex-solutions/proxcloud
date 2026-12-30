@@ -1,4 +1,4 @@
-# Stage 20: OS templates, built from the first mgmt host (it can reach the build VM). The pipeline in
+# Stage 20: OS templates, built from the selected management host (it can reach the build VM). The pipeline in
 # .github/workflows/vm-templates.yml runs the same images/build.py on a schedule; an existing version is
 # left alone here unless `make templates`.
 - name: Work out where templates go
@@ -25,7 +25,7 @@
         pc_template_nodes: "{{ pc_nodes | pc_template_nodes(pc_default_shared | bool, pc.templates.per_node) }}"
 
 - name: Build the templates
-  hosts: mgmt[0]
+  hosts: "{{ hostvars.localhost.pc_mgmt_target | default('mgmt:&!mgmt', true) }}"
   gather_facts: false
   vars:
     lh: "{{ hostvars.localhost }}"

@@ -1,0 +1,389 @@
+#!/usr/bin/env python3
+"""Offline management preflight, inventory election, bootstrap, and k3s unit migration."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import yaml
+
+from test_programs import INSTALLER, PLAYBOOKS, script
+
+sys.path.insert(0, str(INSTALLER / 'filter_plugins'))
+from management import clock_problem, failure_domain_problem, k3s_options, legacy_flags, vm_disks
+
+
+def ansible(directory, hosts, plays, *options, **variables):
+    inventory = directory / 'hosts.yml'
+    inventory.write_text(yaml.safe_dump({'mgmt': {'hosts': hosts}}, sort_keys=False))
+    book = directory / 'test.yml'
+    book.write_text(yaml.safe_dump(plays, sort_keys=False))
+    (directory / 'vars.yml').write_text(yaml.safe_dump(variables))
+    return subprocess.run([str(Path(sys.executable).with_name('ansible-playbook')), '-i', str(inventory),
+                           '-e', '@' + str(directory / 'vars.yml'), *options, str(book)],
+                          cwd=INSTALLER, capture_output=True, text=True,
+                          env=dict(os.environ, ANSIBLE_CONFIG=str(INSTALLER / 'ansible.cfg'), PATH=str(directory) + ':' + os.environ['PATH']))
+
+
+class Preflight(unittest.TestCase):
+    def test_three_actual_nodes_and_independent_storage(self):
+        fs = [{'storage': 'local-lvm', 'type': 'lvmthin'}, {'storage': 'pool', 'type': 'rbd'},
+              {'storage': 'mount', 'type': 'dir', 'shared': 1}]
+        vms = [{'node': n, 'stores': ['local-lvm']} for n in ['pve1', 'pve2', 'pve3']]
+        self.assertEqual(failure_domain_problem(vms, fs, False), '')
+        self.assertTrue(failure_domain_problem(vms[:1], fs, False))
+        self.assertTrue(failure_domain_problem([vms[0], vms[0], vms[2]], fs, True))
+        self.assertEqual(vm_disks({'scsi0': 'file=pool:vm-1,size=60G', 'ide2': 'other:cloudinit,media=cdrom'}), ['pool'])
+        for shared in ('pool', 'mount'):
+            vms[0]['stores'] = vms[1]['stores'] = [shared]
+            self.assertIn('share ' + shared, failure_domain_problem(vms, fs, False))
+            self.assertEqual(failure_domain_problem(vms, fs, True), '')
+            self.assertIn('share ', failure_domain_problem(vms, fs, 'yes'))
+        vms[1]['stores'] = []
+        self.assertIn('cannot verify storage', failure_domain_problem(vms, fs, True))
+
+    def test_preflight_reads_live_locations_and_disks_instead_of_inventory(self):
+        rows = [{'type': 'qemu', 'vmid': 9001 + i, 'node': 'pve' + str(i + 1), 'pool': 'system'} for i in range(3)]
+        disk = 'local-lvm:disk'
+        reads = []
+
+        class PVE(BaseHTTPRequestHandler):
+            def do_GET(self):
+                reads.append(self.path)
+                if self.path == '/cluster/resources?type=vm':
+                    data = rows
+                elif any(self.path == f"/nodes/{vm['node']}/qemu/{vm['vmid']}/config" for vm in rows):
+                    data = {'scsi0': disk} if disk else None  # what Proxmox answers for a VM that just moved away
+                else:
+                    self.send_error(404)
+                    return
+                self.send_response(200 if data else 500)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(json.dumps({'data': data}).encode())
+
+            def log_message(self, *args):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), PVE) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                stage = [{'hosts': 'localhost', 'gather_facts': False, 'tasks': [
+                    {'ansible.builtin.include_tasks': str(PLAYBOOKS / 'tasks/check-mgmt-domains.yml')}
+                ]}]
+                variables = dict(pc_api='http://127.0.0.1:' + str(server.server_port), pc_nodes=['pve1', 'pve2', 'pve3'],
+                                 pc_storage_rows=[{'storage': 'local-lvm', 'type': 'lvmthin'}, {'storage': 'pool', 'type': 'rbd'}],
+                                 pc={'pve': {'system_pool': 'system'}, 'mgmt': {'ha': 'off', 'placement': 'pve-vm', 'vm': {'vmid_base': 9001, 'servers': 3,
+                                     'nodes': ['pve1', 'pve2', 'pve3'], 'storage': 'local-lvm', 'storage_redundant': False}}})
+                for node, volume, warning in [('pve3', 'local-lvm:disk', ''), ('pve2', 'local-lvm:disk', 'different Proxmox nodes'),
+                                              ('pve3', 'pool:disk', 'management VM disks share pool'),
+                                              ('pve3', None, 'cannot verify storage for all management VM disks')]:
+                    rows[-1]['node'], disk = node, volume
+                    reads.clear()
+                    result = ansible(Path(tmp), {}, stage, **variables)
+                    out = result.stdout + result.stderr
+                    self.assertEqual(result.returncode, 0, out)
+                    self.assertIn(f'/nodes/{node}/qemu/9003/config', reads)
+                    if warning:
+                        self.assertIn(warning, " ".join(out.split()))
+                    else:
+                        self.assertNotIn('WARNING: Management HA', out)
+                rows[-1]['pool'] = 'customer'
+                result = ansible(Path(tmp), {}, stage, **variables)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn('VM ID 9003 is taken', ' '.join(result.stdout.split()))
+            finally:
+                server.shutdown()
+                thread.join()
+
+    def test_stage_25_touches_only_its_own_vms(self):
+        """A guest that only has the number of a management VM, on any node, gets no write; a management VM that moved is found."""
+        rows, names, writes = [], {}, []
+
+        class PVE(BaseHTTPRequestHandler):
+            def answer(self, data):
+                self.send_response(200 if data else 500)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(json.dumps({'data': data}).encode())
+
+            def do_GET(self):
+                vm = names.get(self.path.split('/')[-2])
+                self.answer(rows if self.path.startswith('/cluster/resources') else vm and {'name': vm} if self.path.endswith('/config')
+                            else {'status': 'stopped', 'exitstatus': 'OK'})
+
+            def do_POST(self):
+                writes.append(self.path)
+                self.answer('UPID:1')
+
+            do_PUT = do_POST
+
+            def log_message(self, *args):
+                pass
+
+        stage = yaml.safe_load((PLAYBOOKS / '25-mgmt-vms.yml').read_text().replace('include_tasks: tasks/', 'include_tasks: %s/tasks/' % PLAYBOOKS))[0]
+        stage['tasks'] = [t for t in stage['tasks'] if t.get('name') != 'Log in']
+        with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), PVE) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                vm = dict(servers=1, vmid_base=9001, nodes=['pve1'], ips=['192.0.2.30/24'], gateway='192.0.2.1', nameserver='', user='debian',
+                          storage='local-lvm', cores=2, memory=4096, disk=60, bridge='vmbr0', vlan=0, os='debian-13')
+                variables = dict(pc_api='http://127.0.0.1:' + str(server.server_port), pc_nodes=['pve1', 'pve2'], pc_ssh_public_key='ssh-ed25519 AAAA',
+                                 pc={'pve': {'system_pool': 'system'}, 'mgmt': {'placement': 'pve-vm', 'ssh_common_args': '', 'vm': vm}})
+                for pool, name, said in [('customer', 'pc-mgmt-1', 'taken by a guest outside the pool'), ('system', 'other', 'is named other, not pc-mgmt-1'),
+                                         ('system', 'pc-mgmt-1', '')]:
+                    rows[:] = [{'type': 'qemu', 'vmid': 9001, 'node': 'pve2', 'pool': pool}]
+                    names['9001'] = name
+                    writes.clear()
+                    result = ansible(Path(tmp), {}, [stage], **variables)
+                    out = ' '.join((result.stdout + result.stderr).split())
+                    self.assertEqual(result.returncode, 2 if said else 0, out)
+                    self.assertIn(said, out)
+                    # Its own clone without settings is an interrupted run: configured, resized and started where it is now.
+                    self.assertEqual(writes, [] if said else ['/nodes/pve2/qemu/9001/' + w for w in ('config', 'resize', 'status/start')])
+                # Three servers: the last one is judged before a template is built or the first one is written.
+                vm.update(servers=3, ips=['192.0.2.%d/24' % i for i in (30, 31, 32)])
+                rows[:] = [{'type': 'qemu', 'vmid': 9001 + i, 'node': 'pve%d' % (i + 1), 'pool': 'system'} for i in range(3)]
+                names['9002'] = 'pc-mgmt-2'
+                for name, nodes, said in [('other', 3, 'is named other, not pc-mgmt-3'), ('', 3, 'VM 9003 on pve3 could not be read'),
+                                          ('', 2, '')]:  # its node is down: left alone, and no reason to stop
+                    names['9003'] = name
+                    writes.clear()
+                    variables['pc_nodes'] = ['pve1', 'pve2', 'pve3'][:nodes]
+                    result = ansible(Path(tmp), {}, [stage], **variables)
+                    out = ' '.join((result.stdout + result.stderr).split())
+                    self.assertEqual(result.returncode, 2 if said else 0, out)
+                    self.assertIn(said, out)
+                    self.assertEqual('TASK [Ensure a base template' in out, not said, out)
+                    self.assertEqual(writes, [] if said else ['/nodes/pve%d/qemu/900%d/%s' % (i, i, w) for i in (1, 2)
+                                                              for w in ('config', 'resize', 'status/start')])
+            finally:
+                server.shutdown()
+                thread.join()
+
+    def test_250_ms_bound_subtracts_ssh_time(self):
+        hosts = ['a', 'b']
+        for second, message in [((245, 250), ''), ((255, 265), 'more than'), ((245, 255), 'cannot verify')]:
+            replies = {h: {'clock': [n * 10**6 for n in b]} for h, b in zip(hosts, [(0, 0), second])}
+            result = clock_problem(hosts, replies)
+            if message:
+                self.assertIn(message, result)
+            else:
+                self.assertEqual(result, '')
+        self.assertIn('not all', clock_problem(hosts, {'a': {'clock': [0, 0]}}))
+
+    def test_off_warns_and_on_refuses(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            for mode in ('off', 'on'):
+                result = ansible(d, {}, [{'hosts': 'localhost', 'gather_facts': False, 'tasks': [
+                    {'ansible.builtin.include_tasks': str(PLAYBOOKS / 'tasks/mgmt-ha-check.yml')}
+                ]}], pc={'mgmt': {'ha': mode}}, problem='clock bound not met')
+                self.assertEqual(result.returncode, 0 if mode == 'off' else 2, result.stdout + result.stderr)
+                self.assertIn('WARNING:' if mode == 'off' else 'not available yet', result.stdout)
+
+
+class Selection(unittest.TestCase):
+    def test_rendered_inventory_selects_a_survivor_and_never_bootstraps_when_uncertain(self):
+        local = {'ansible_connection': 'local', 'ansible_become': False}
+        lost = {'ansible_host': '127.0.0.1', 'ansible_port': 1, 'ansible_ssh_timeout': 1}
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            stage = yaml.safe_load((PLAYBOOKS / '30-mgmt-cluster.yml').read_text())[0]
+            # Test the real serial guard with the real probe. Do not run installers or systemd on the build machine.
+            remember = [task for task in stage['tasks'] if task['name'] in (
+                'Remember that this site has a management cluster', 'Record the successful bootstrap for the remaining batches')]
+            stage['tasks'] = [{'ansible.builtin.debug': {
+                'msg': 'ROLLOUT={{ inventory_hostname }} join={{ pc_k3s_join }} init={{ pc_k3s_bootstrap }}'}}] + remember
+            probe = yaml.safe_load((PLAYBOOKS / 'mgmt-probe.yml').read_text())
+            next(t for t in probe[-1]['tasks'] if t['name'] == 'Compare management host clocks')[
+                'ansible.builtin.include_tasks'] = str(PLAYBOOKS / 'tasks/mgmt-ha-check.yml')
+            chose = {'hosts': "{{ hostvars.localhost.pc_mgmt_target }}", 'gather_facts': False, 'tasks': [
+                {'ansible.builtin.debug': {'msg': 'SELECTED={{ inventory_hostname }}'}}]}
+            settings = dict(pc={'mgmt': {'ha': 'off', 'placement': 'ssh'}}, pc_gen=str(d))
+            for hosts, ready, selected, rolls, init in [
+                ({'one': local}, True, 'one', ['one'], False),
+                ({'one': local}, False, 'one', ['one'], True),
+                ({'one': local, 'two': local, 'three': local}, False, 'one', ['one', 'two', 'three'], True),
+                ({'lost': lost, 'two': local, 'three': local}, True, 'two', ['two', 'three'], False),
+                ({'lost': lost, 'two': local, 'three': local}, False, '', [], False),
+            ]:
+                with self.subTest(hosts=hosts, ready=ready):
+                    (d / 'mgmt-cluster-initialized').unlink(missing_ok=True)
+                    script(d / 'k3s', 'exit ' + ('0' if ready else '1'))
+                    result = ansible(d, hosts, [*probe, stage, chose], **settings)
+                    output = result.stdout + result.stderr
+                    self.assertEqual(result.returncode, 0 if selected else 2, output)
+                    self.assertEqual(re.findall(r'ROLLOUT=(\S+)', output), rolls, output)
+                    if selected:
+                        self.assertIn('SELECTED=' + selected, output)
+                    else:
+                        self.assertIn('Bootstrap is allowed only on a fresh site', output)
+                    self.assertEqual(output.count('init=True'), int(init), output)
+                    self.assertEqual(output.count('join=True'), len(rolls) - 1 if init else 0, output)
+            (d / 'mgmt-cluster-initialized').touch()
+            result = ansible(d, {'replacement': local}, [*probe, stage], **settings)
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertNotIn('ROLLOUT=', result.stdout)
+
+
+K3S = r'''D=$(dirname "$0")
+case "$*" in
+  --version) cat "$D/version-$HOST" ;;
+  *"get --raw /version") echo "{\"gitVersion\": \"$(cat "$D/version-$HOST")\"}" ;;
+  *--server=https://*) h=${*#*https://}; [ -e "$D/up-${h%%:*}" ] ;;
+  *"get nodes"*) cat "$D/nodes" ;;
+  *"get --raw /readyz") [ -e "$D/up-$HOST" ] ;;
+esac
+'''
+# The installer script of k3s, as far as the stage sees it: a server of the pinned version that is up, with its unit.
+CURL = r'''D=$(dirname "$0")
+while [ "$1" != -o ]; do shift; done
+cat > "$2" <<EOF
+echo "$HOST" >> "$D/installed"
+echo "\$INSTALL_K3S_VERSION" > "$D/version-$HOST"
+touch "$D/up-$HOST" "$D/up-"
+grep -qs "^$HOST " "$D/nodes" || echo "$HOST $HOST" >> "$D/nodes"
+mkdir -p "$D/$HOST/etc/systemd/system" "$D/$HOST/var/lib/rancher/k3s/server/db/etcd/member"
+echo secret > "$D/$HOST/var/lib/rancher/k3s/server/node-token"
+printf '[Service]\nExecStart=/usr/local/bin/k3s server\n' > "$D/$HOST/etc/systemd/system/k3s.service"
+EOF
+'''
+
+
+class Rollout(unittest.TestCase):
+    """The real tasks of stage 30 on three servers of this machine, each with its own /etc and /var/lib in a directory."""
+
+    def test_a_restart_waits_for_the_quorum_and_a_second_run_changes_nothing(self):
+        local = {'ansible_connection': 'local', 'ansible_become': False}
+        lost = {'ansible_host': '127.0.0.1', 'ansible_port': 1, 'ansible_ssh_timeout': 1}
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+
+            def own(book):  # as JSON, where a template is always inside quotes
+                text = json.dumps(yaml.safe_load((PLAYBOOKS / book).read_text())).replace('/var/lib/rancher/k3s/server/node-token', tmp + '/{{ pc_k3s_seed }}/var/lib/rancher/k3s/server/node-token')
+                return re.sub(r'(?<![\w}])/(etc|var/lib)/', tmp + r'/{{ inventory_hostname }}/\1/', text)
+            (d / 'k3s-config.yml').write_text(own('tasks/k3s-config.yml'))
+            stage = json.loads(own('30-mgmt-cluster.yml').replace('tasks/k3s-config.yml', tmp + '/k3s-config.yml'))[0]
+            stage['tasks'] = [t for t in stage['tasks'] if t['name'] != 'Let the processes of one container signal each other']
+            stage['environment'] = {'HOST': '{{ inventory_hostname }}'}
+            for task in stage['tasks']:
+                if unit := task.pop('ansible.builtin.systemd_service', None):
+                    task['ansible.builtin.debug'] = {'msg': 'RESTARTED={{ inventory_hostname }}' if 'state' in unit else 'reloaded'}
+            probe = yaml.safe_load((PLAYBOOKS / 'mgmt-probe.yml').read_text().replace('tasks/', str(PLAYBOOKS) + '/tasks/'))
+            script(d / 'k3s', K3S)
+            script(d / 'curl', CURL)
+
+            def run(version, args='', down=(), **more):
+                (d / 'installed').write_text('')
+                for h in down:
+                    (d / ('up-' + h)).unlink()
+                result = ansible(d, {h: lost if h in down else local for h in ('one', 'two', 'three')}, [*probe, stage], pc_gen=tmp,
+                                 pc_ver={'k3s': version}, pc_local_registry='',
+                                 pc={'images': {'build': False}, 'mgmt': {'ha': 'off', 'placement': 'ssh', 'k3s_extra_args': args}}, **more)
+                for h in down:
+                    (d / ('up-' + h)).touch()
+                out = result.stdout + result.stderr
+                self.assertEqual(result.returncode, 0, out)
+                conf = {h: (d / h / 'etc/rancher/k3s/config.yaml.d/90-proxcloud.yaml').read_bytes() for h in ('one', 'two', 'three')}
+                return (d / 'installed').read_text().split(), re.findall(r'RESTARTED=(\w+)', out), conf, ' '.join(out.split())
+
+            every = ['one', 'two', 'three']
+            installed, restarted, first, out = run('v1')
+            self.assertEqual((installed, restarted), (every, []), out)
+            installed, restarted, conf, out = run('v1')
+            self.assertEqual((installed, restarted, conf), ([], [], first), out)  # started and joined servers alike
+            # One of three is down. A new version and a new setting both wait: a second one down is no quorum.
+            for version, args in (('v2', ''), ('v1', '--kubelet-arg=a=1')):
+                installed, restarted, _, out = run(version, args, down=['one'])
+                self.assertEqual((installed, restarted, out.count('2 of 3 etcd members are ready')), ([], [], 2), out)
+            # Back again: what waited is done, one after the other.
+            installed, restarted, _, out = run('v1', '--kubelet-arg=a=1')
+            self.assertEqual((installed, restarted), ([], every), out)
+            self.assertEqual(run('v2', '--kubelet-arg=a=1')[:2], (every, []))
+            # The first server failed after its restart: it still answers over SSH, and the next one is not touched.
+            (d / 'up-one').unlink()
+            installed, restarted, _, out = run('v3', '--kubelet-arg=a=1')
+            self.assertEqual((installed, restarted), ([], []), out)
+            # It is gone for good. Without its Node the other two still cannot lose one, and the warning says what helps.
+            (d / 'up-one').touch()
+            (d / 'nodes').write_text('two two\nthree three\n')
+            installed, restarted, _, out = run('v3', '--kubelet-arg=a=1', down=['one'])
+            self.assertEqual((installed, restarted, out.count('2 of 2 etcd members are ready')), ([], [], 2), out)
+            self.assertIn('put an empty server in its place', out)
+            self.assertNotIn('or remove the Node', out)
+            # An empty server in its place joins, and the others follow.
+            shutil.rmtree(d / 'one')
+            for name in ('up-one', 'version-one'):
+                (d / name).unlink()
+            installed, restarted, _, out = run('v3', '--kubelet-arg=a=1', pc_mgmt_answers={
+                'one': {'state': 'fresh'}, 'two': {'state': 'ready'}, 'three': {'state': 'ready'}})
+            self.assertEqual((installed, restarted), (every, []), out)
+
+
+class ServicesKubeconfig(unittest.TestCase):
+    def test_the_selected_server_gets_it_in_every_stage_that_starts_with_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            script(d / 'k3s', 'echo a3ViZQ==\n')
+            (d / 'role.yml').write_text((PLAYBOOKS / 'tasks/services-kubeconfig.yml').read_text().replace('/root/', tmp + '/'))
+            result = ansible(d, {'other': {'ansible_connection': 'local'}}, [{'hosts': 'mgmt', 'gather_facts': False, 'tasks': [
+                {'ansible.builtin.include_tasks': str(d / 'role.yml')}]}])
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual((d / 'services.kubeconfig').read_text(), 'kube')
+            # No services cluster yet, or no k3s: --check skipped what makes them, so it goes on at once. A real run waits and fails.
+            (d / 'role.yml').write_text((d / 'role.yml').read_text().replace('delay: 20', 'delay: 0'))
+            for answer in ('exit 1', 'exit 0'):
+                script(d / 'k3s', 'echo x >> %s/asked; %s\n' % (tmp, answer))
+                for options, code, asked in ((['--check'], 0, 1), ([], 2, 3)):
+                    (d / 'asked').write_text('')
+                    result = ansible(d, {'other': {'ansible_connection': 'local'}}, [{'hosts': 'mgmt', 'gather_facts': False, 'tasks': [
+                        {'ansible.builtin.include_tasks': str(d / 'role.yml'), 'vars': {'services_kubeconfig_retries': 2}}]}], *options)
+                    self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                    self.assertEqual((d / 'asked').read_text().count('x'), asked)
+                    self.assertEqual((d / 'services.kubeconfig').read_text(), 'kube')
+        # make upgrade has no stage 50. The registry and the entry follow stage 55 on the same server.
+        for stage, use in (('47-backup-key.yml', 'KUBECONFIG: /root/services.kubeconfig'),
+                           ('55-sandbox-cluster.yml', '{{ kc }}'), ('60-register.yml', 'KUBECONFIG=/root/services.kubeconfig')):
+            text = (PLAYBOOKS / stage).read_text()
+            self.assertLess(0, text.find('include_tasks: tasks/services-kubeconfig.yml'))
+            self.assertLess(text.find('include_tasks: tasks/services-kubeconfig.yml'), text.index(use), stage)
+
+
+class Config(unittest.TestCase):
+    def test_legacy_flags_and_config_changes(self):
+        legacy = "[Service]\nExecStart=/usr/local/bin/k3s \\\n    server \\\n        '--server' \\\n        'https://old:6443' \\\n        '--token=secret' \\\n        '--write-kubeconfig-mode' \\\n        '600' \\\n        '--tls-san=192.0.2.2' \\\n        '--kubelet-arg=foo=one two' \\\n        '--kubelet-arg=bar=1'\nRestart=always\n"
+        options = "--kubelet-arg 'foo=one two' --kubelet-arg=bar=1"
+        self.assertEqual(legacy_flags(legacy), k3s_options(options, '192.0.2.2'))
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            p = d / 'etc/systemd/system/k3s.service'
+            p.parent.mkdir(parents=True)
+            p.write_text(legacy)
+            conf = d / 'etc/rancher/k3s/config.yaml.d/90-proxcloud.yaml'
+            pending = d / 'etc/rancher/k3s/.proxcloud-restart'
+            role = d / 'role.yml'
+            role.write_text((PLAYBOOKS / 'tasks/k3s-config.yml').read_text().replace('/etc/', str(d) + '/etc/'))
+            hosts = {'node': {'ansible_connection': 'local', 'ansible_host': '192.0.2.2'}}
+            for args, restart in ((options, False), (options, False), (options + ' --kubelet-arg=baz=2', True)):
+                result = ansible(d, hosts, [{'hosts': 'mgmt', 'gather_facts': False, 'tasks': [
+                    {'ansible.builtin.include_tasks': str(role)}]}], pc={'mgmt': {'k3s_extra_args': args}},
+                    pc_k3s_join=False, pc_k3s_bootstrap=False, pc_k3s_seed='node')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(yaml.safe_load(conf.read_text()), k3s_options(args, '192.0.2.2'))
+                self.assertEqual(conf.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(p.read_text(), '[Service]\nExecStart=/usr/local/bin/k3s server\nRestart=always\n')
+                self.assertEqual(pending.exists(), restart)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -42,7 +44,12 @@ type fakeKeycloak struct {
 	realmDeny bool // a write of the realm's settings answers 403 (no manage-realm)
 	realmPuts int  // writes of the realm's settings
 	users     map[string]*fakeKCUser
-	puts      int // instance writes
+	puts      int         // instance writes
+	issuer    string      // the issuer or entity ID the parsed metadata names; "" is https://customer.test
+	noCert    bool        // the parsed SAML metadata names no signing certificate
+	artifact  string      // the address for artifacts in imported SAML metadata
+	onImport  func()      // runs while a metadata document is read
+	onMapper  func() bool // runs once a save wrote the instance, before it writes the mapper; false refuses the mapper
 }
 
 type fakeKCUser struct {
@@ -146,10 +153,31 @@ func newFakeKeycloak(t *testing.T) *fakeKeycloak {
 		case strings.HasSuffix(r.URL.Path, "/.well-known/openid-configuration"):
 			_, _ = w.Write([]byte(`{"issuer":"https://customer.test","authorization_endpoint":"https://customer.test/a","token_endpoint":"https://customer.test/t"}`))
 		case strings.HasSuffix(r.URL.Path, "/identity-provider/import-config"):
-			_, _ = w.Write([]byte(`{"issuer":"https://customer.test","tokenUrl":"https://customer.test/t"}`))
+			key, endpoint, issuer := "issuer", "tokenUrl", cmp.Or(f.issuer, "https://customer.test")
+			if r.FormValue("providerId") == "saml" {
+				key, endpoint = "idpEntityId", "singleSignOnServiceUrl"
+			}
+			if f.onImport != nil {
+				f.onImport()
+			}
+			out := map[string]string{key: issuer, endpoint: "https://customer.test/t"}
+			if key == "idpEntityId" { // as Keycloak 26.8.4: the check of signatures is on only with a certificate
+				if out["validateSignature"] = strconv.FormatBool(!f.noCert); !f.noCert {
+					out["signingCertificate"] = "MIIa,MIIb"
+				}
+				out["artifactResolutionServiceUrl"] = f.artifact
+			}
+			_ = json.NewEncoder(w).Encode(out)
 		case strings.HasSuffix(r.URL.Path, "/mappers"):
 			if r.Method == http.MethodGet {
 				_, _ = w.Write([]byte(`[]`))
+			} else if f.onMapper != nil {
+				f.mu.Unlock() // the hook may talk to this server
+				ok := f.onMapper()
+				f.mu.Lock()
+				if !ok {
+					w.WriteHeader(http.StatusInternalServerError)
+				}
 			}
 		case r.URL.Path == prefix && r.Method == http.MethodPost:
 			var rep map[string]any
@@ -1012,5 +1040,290 @@ func TestSSOProvisionDefaultProjectsStillInOrg(t *testing.T) {
 	}
 	if got, ok := provision("bob"); ok && (got == nil || len(got) > 0) {
 		t.Fatalf("no default project left, yet asked for %v (nil is every project)", got)
+	}
+}
+
+// Accounts stay linked to a provider's alias, so what stands behind the alias is fixed: another protocol, metadata URL,
+// client ID, issuer or entity ID needs a new provider with a new alias. Everything else can be saved.
+func TestSSOProviderSourceIsFixed(t *testing.T) {
+	ctx := context.Background()
+	actor := &user.User{Sub: "actor"}
+	for _, protocol := range []string{"oidc", "saml"} {
+		t.Run(protocol, func(t *testing.T) {
+			e := newSSOEnv(t)
+			id := e.org(t, "Acme", "owner")
+			e.verified(t, id, "acme.test")
+			p := e.configure(t, id, func(r *sso.PutRequest) { r.Protocol = protocol })
+			good := sso.PutRequest{Protocol: protocol, DiscoveryURL: p.DiscoveryURL, ClientID: p.ClientID, Enabled: true, TrustEmail: true}
+			issuerKey := map[string]string{"oidc": "issuer", "saml": "idpEntityId"}[protocol]
+
+			refused := func(name string, req sso.PutRequest) {
+				t.Helper()
+				before, _ := json.Marshal(e.kc.instances[p.Alias])
+				_, err := e.svc.Put(ctx, actor, id, req)
+				if he, ok := err.(*httpx.HTTPError); !ok || he.Status != http.StatusConflict || !strings.Contains(err.Error(), "add it again") {
+					t.Errorf("%s: want 409 with what to do, got %v", name, err)
+				}
+				if after, _ := json.Marshal(e.kc.instances[p.Alias]); string(after) != string(before) {
+					t.Errorf("%s: the instance changed: %s", name, after)
+				}
+				if stored, err := e.repo.ProviderForOrg(ctx, id); err != nil || stored.Protocol != protocol || stored.DiscoveryURL != p.DiscoveryURL || stored.ClientID != p.ClientID {
+					t.Errorf("%s: the stored provider changed: %+v %v", name, stored, err)
+				}
+			}
+			other := good
+			other.Protocol, other.ClientSecret = map[string]string{"oidc": "saml", "saml": "oidc"}[protocol], "s"
+			refused("protocol", other)
+			other = good
+			other.DiscoveryURL = e.kc.URL + "/realms/y/.well-known/openid-configuration"
+			refused("metadata URL", other)
+			if protocol == "oidc" {
+				other = good
+				other.ClientID = "another"
+				refused("client ID", other)
+			}
+			e.kc.issuer = "https://other.test"
+			refused("issuer behind the same URL", good)
+			e.kc.issuer = ""
+
+			// The same source: a new secret, roles and the rest are saved.
+			good.ClientSecret, good.ProviderName, good.DiscoveryURL = "renewed", "New name", " "+good.DiscoveryURL+" "
+			if _, err := e.svc.Put(ctx, actor, id, good); err != nil {
+				t.Fatalf("a change that keeps the source: %v", err)
+			}
+			rep := e.kc.instances[p.Alias]
+			cfg := rep["config"].(map[string]any)
+			if rep["displayName"] != "New name" || cfg[issuerKey] != "https://customer.test" || (protocol == "oidc" && cfg["clientSecret"] != "renewed") {
+				t.Fatalf("not saved: %v", rep)
+			}
+
+			// Removed and added again: any source, under a new alias, with nothing of the old one left.
+			if err := e.svc.Delete(ctx, actor, id); err != nil {
+				t.Fatal(err)
+			}
+			if _, there := e.kc.instances[p.Alias]; there {
+				t.Fatal("the old instance is still in Keycloak")
+			}
+			e.kc.issuer = "https://other.test"
+			good.DiscoveryURL = e.kc.URL + "/realms/y/.well-known/openid-configuration"
+			again, err := e.svc.Put(ctx, actor, id, good)
+			if err != nil || again.Alias == p.Alias {
+				t.Fatalf("added again: %+v %v", again, err)
+			}
+		})
+	}
+}
+
+// Keycloak checks who signed the answers of every SAML provider: metadata without a signing certificate is refused, and
+// the reconcile turns the check on for an instance without it, also when that instance has no certificate and so
+// refuses every sign-in from then on.
+func TestSSOSAMLSignaturesAreChecked(t *testing.T) {
+	e := newSSOEnv(t)
+	ctx := context.Background()
+	id := e.org(t, "Acme", "owner")
+	actor := &user.User{Sub: "actor"}
+	req := sso.PutRequest{Protocol: "saml", DiscoveryURL: e.kc.URL + "/realms/x/.well-known/openid-configuration", Enabled: true}
+
+	e.kc.noCert = true
+	_, err := e.svc.Put(ctx, actor, id, req)
+	wantStatus(t, err, http.StatusBadRequest)
+	if !strings.Contains(err.Error(), "signing certificate") || len(e.kc.instances) != 0 {
+		t.Fatalf("%v, instances %v", err, e.kc.instances)
+	}
+	if res := e.svc.Test(ctx, actor, id, "saml", req.DiscoveryURL); res.OK || !strings.Contains(res.Error, "signing certificate") {
+		t.Fatalf("the test of the same metadata: %+v", res)
+	}
+	e.kc.noCert, e.kc.artifact = false, "ftp://customer.test/artifact" // Keycloak calls it at a sign-in, as it does the others
+	_, err = e.svc.Put(ctx, actor, id, req)
+	wantStatus(t, err, http.StatusBadRequest)
+	e.kc.artifact = ""
+	if res := e.svc.Test(ctx, actor, id, "saml", req.DiscoveryURL); !res.OK {
+		t.Fatalf("the test of metadata with a certificate: %+v", res)
+	}
+	p, err := e.svc.Put(ctx, actor, id, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := func() map[string]any { return e.kc.instances[p.Alias]["config"].(map[string]any) }
+	if cfg()["validateSignature"] != "true" || cfg()["signingCertificate"] != "MIIa,MIIb" {
+		t.Fatalf("saved: %v", cfg())
+	}
+
+	for _, certificate := range []string{"MIIa,MIIb", ""} {
+		cfg()["validateSignature"], cfg()["signingCertificate"] = "false", certificate
+		if err := e.svc.Reconcile(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if cfg()["validateSignature"] != "true" || cfg()["signingCertificate"] != certificate || cfg()["idpEntityId"] == nil {
+			t.Fatalf("certificate %q after the reconcile: %v", certificate, cfg())
+		}
+		puts := e.kc.puts
+		if err := e.svc.Reconcile(ctx); err != nil || e.kc.puts != puts {
+			t.Fatalf("certificate %q: written again (%v)", certificate, err)
+		}
+	}
+
+	// A save of that provider: refused while the metadata names no certificate, and the check stays on.
+	e.kc.noCert = true
+	_, err = e.svc.Put(ctx, actor, id, req)
+	wantStatus(t, err, http.StatusBadRequest)
+	if cfg()["validateSignature"] != "true" {
+		t.Fatalf("after the refusal: %v", cfg())
+	}
+	e.kc.noCert = false
+	if _, err := e.svc.Put(ctx, actor, id, req); err != nil || cfg()["signingCertificate"] != "MIIa,MIIb" {
+		t.Fatalf("saved with a certificate: %v %v", err, cfg())
+	}
+}
+
+// The first save of a draft reads the tenant's metadata server, which can take its time. A provider saved in the
+// meantime is not replaced when that answer comes.
+func TestSSOSlowFirstSaveDoesNotReplaceProvider(t *testing.T) {
+	e := newSSOEnv(t)
+	ctx := context.Background()
+	id := e.org(t, "Acme", "owner")
+	draft, err := e.svc.Draft(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.kc.onImport = func() {
+		p := *draft
+		p.Protocol, p.DiscoveryURL, p.ClientID, p.Enabled = "oidc", "https://first.test/d", "first", true
+		if err := e.repo.SaveProvider(ctx, &p); err != nil {
+			t.Error(err)
+		}
+		e.kc.instances[p.Alias] = map[string]any{"alias": p.Alias, "providerId": "oidc", "config": map[string]any{"issuer": "https://customer.test", "clientId": "first"}}
+	}
+	_, err = e.svc.Put(ctx, &user.User{Sub: "actor"}, id, sso.PutRequest{Protocol: "oidc",
+		DiscoveryURL: e.kc.URL + "/x/.well-known/openid-configuration", ClientID: "second", ClientSecret: "s", Enabled: true})
+	wantStatus(t, err, http.StatusConflict)
+	if stored, err := e.repo.ProviderForOrg(ctx, id); err != nil || stored.ClientID != "first" {
+		t.Fatalf("stored: %+v %v", stored, err)
+	}
+	if cfg := e.kc.instances[draft.Alias]["config"].(map[string]any); cfg["clientId"] != "first" {
+		t.Fatalf("instance: %v", cfg)
+	}
+}
+
+// An instance a failed first save left under a draft's alias belongs to nobody: the next save starts afresh.
+func TestSSODraftReplacesLeftoverInstance(t *testing.T) {
+	e := newSSOEnv(t)
+	id := e.org(t, "Acme", "owner")
+	draft, err := e.svc.Draft(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.kc.instances[draft.Alias] = map[string]any{"alias": draft.Alias, "internalId": "left", "providerId": "oidc", "config": map[string]any{"issuer": "https://other.test"}}
+	p := e.configure(t, id, nil)
+	if rep := e.kc.instances[p.Alias]; p.Alias != draft.Alias || rep["internalId"] != nil || rep["config"].(map[string]any)["issuer"] != "https://customer.test" {
+		t.Fatalf("alias %s, instance %v", p.Alias, rep)
+	}
+}
+
+// A provider whose instance is lost from Keycloak comes back only with the issuer it was saved with. A provider saved
+// before the issuer was stored gets it from its instance; without either it is not made again.
+func TestSSOLostInstanceKeepsIssuer(t *testing.T) {
+	for _, protocol := range []string{"oidc", "saml"} {
+		t.Run(protocol, func(t *testing.T) {
+			e := newSSOEnv(t)
+			ctx := context.Background()
+			id := e.org(t, "Acme", "owner")
+			p := e.configure(t, id, func(r *sso.PutRequest) { r.Protocol = protocol })
+			req := sso.PutRequest{Protocol: protocol, DiscoveryURL: p.DiscoveryURL, ClientID: p.ClientID, Enabled: true}
+			lose := func(issuer string) {
+				e.kc.mu.Lock()
+				defer e.kc.mu.Unlock()
+				delete(e.kc.instances, p.Alias)
+				e.kc.issuer = issuer
+			}
+			there := func() bool {
+				e.kc.mu.Lock()
+				defer e.kc.mu.Unlock()
+				return e.kc.instances[p.Alias] != nil
+			}
+			forget := func() { // as a release that did not store the issuer left it
+				t.Helper()
+				if n, err := e.db.C("org_identity_provider").SetFields(ctx, pgdoc.M{"organizationId": id}, pgdoc.M{}, []string{"issuer"}); err != nil || n != 1 {
+					t.Fatal(n, err)
+				}
+			}
+			refused := func(name string) {
+				t.Helper()
+				_, err := e.svc.Put(ctx, &user.User{Sub: "actor"}, id, req)
+				if he, ok := err.(*httpx.HTTPError); !ok || he.Status != http.StatusConflict {
+					t.Errorf("%s: save: want 409, got %v", name, err)
+				}
+				if there() {
+					t.Fatalf("%s: a save made the instance again", name)
+				}
+				if err := e.svc.Reconcile(ctx); err == nil || there() {
+					t.Fatalf("%s: the reconcile made the instance again (%v)", name, err)
+				}
+			}
+
+			lose("https://other.test")
+			refused("another issuer")
+			lose("")
+			if err := e.svc.Reconcile(ctx); err != nil || !there() {
+				t.Fatalf("the same issuer: instance %t, %v", there(), err)
+			}
+
+			forget()
+			if err := e.svc.Reconcile(ctx); err != nil { // takes the issuer from the instance
+				t.Fatal(err)
+			}
+			lose("https://other.test")
+			refused("another issuer, the first one taken from the instance")
+			lose("")
+			if _, err := e.svc.Put(ctx, &user.User{Sub: "actor"}, id, req); err != nil || !there() {
+				t.Fatalf("a save with the same issuer: instance %t, %v", there(), err)
+			}
+
+			forget()
+			lose("")
+			refused("no issuer known")
+		})
+	}
+}
+
+// Changes of one provider run one after the other on every replica. A save that comes while another one is between
+// Keycloak and the database is refused and touches nothing; the operator's stop waits and is not lost.
+func TestSSOChangesOfAProviderAreSerialized(t *testing.T) {
+	e := newSSOEnv(t)
+	ctx := context.Background()
+	id := e.org(t, "Acme", "owner")
+	req := sso.PutRequest{Protocol: "oidc", DiscoveryURL: e.kc.URL + "/realms/x/.well-known/openid-configuration", ClientID: "c", ClientSecret: "s", Enabled: true}
+	calls, second := 0, error(nil)
+	e.kc.onMapper = func() bool {
+		if calls++; calls > 1 {
+			return false // a second save that gets this far fails and takes its instance away
+		}
+		_, second = e.svc.Put(ctx, &user.User{Sub: "actor"}, id, req)
+		return true
+	}
+	p, err := e.svc.Put(ctx, &user.User{Sub: "actor"}, id, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.kc.instances[p.Alias] == nil {
+		t.Fatal("the save succeeded and its instance is gone")
+	}
+	wantStatus(t, second, http.StatusConflict)
+
+	stopped := make(chan error, 1)
+	e.kc.onMapper = func() bool {
+		go func() { stopped <- e.svc.OperatorSetDisabled(ctx, "operator", id, true) }()
+		time.Sleep(300 * time.Millisecond) // long enough for a stop that does not wait
+		return true
+	}
+	if _, err := e.svc.Put(ctx, &user.User{Sub: "actor"}, id, req); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-stopped; err != nil {
+		t.Fatal(err)
+	}
+	stored, err := e.repo.ProviderForOrg(ctx, id)
+	if err != nil || !stored.OperatorDisabled || e.kc.instances[p.Alias]["enabled"] != false {
+		t.Fatalf("the operator's stop is lost: %+v, instance %v, %v", stored, e.kc.instances[p.Alias], err)
 	}
 }

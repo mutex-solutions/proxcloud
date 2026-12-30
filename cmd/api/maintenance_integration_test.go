@@ -113,15 +113,20 @@ func TestStopDrainsMaintenance(t *testing.T) {
 	}
 }
 
-// upkeepCluster is a database cluster that nobody has a database on.
+// upkeepCluster is a database cluster with nothing but the backup Secret of one database.
 type upkeepCluster struct {
 	dbaas.K8sAPI
 	sweeps *atomic.Int32
 }
 
+func (upkeepCluster) ListApplications(context.Context, string, string) ([]map[string]any, error) {
+	return nil, nil
+}
+
 func (c upkeepCluster) ListSecretsAllNamespaces(context.Context, string) ([]map[string]any, error) {
 	c.sweeps.Add(1)
-	return nil, nil
+	return []map[string]any{{"metadata": map[string]any{"name": dbaas.BackupSecretName("pc-d-aaaaaaa1"), "namespace": dbaas.NamespaceFor("p1"),
+		"labels": map[string]any{dbaas.LabelProject: "p1"}}}}, nil
 }
 
 // A site with the scheduler off, as installed, cleans up after deleted databases and gives its backup buckets their rules
@@ -131,10 +136,15 @@ func TestBackupUpkeepRunsWithBillingOff(t *testing.T) {
 	if _, err := db.C("externalService").InsertOne(t.Context(), pgdoc.M{"_id": "db", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic, "config": pgdoc.M{"provider": "dbaas"}}); err != nil {
 		t.Fatal(err)
 	}
-	var sweeps, rules atomic.Int32
+	var sweeps, rules, keys atomic.Int32
 	services := externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key"))
 	databases := syncjob.New(project.NewRepo(db), services, cloud.NewRepo(db), nil).WithDbaasFactory(func(es *externalservice.ExternalService) (*dbaas.Service, error) {
 		return dbaas.NewWithAPI(upkeepCluster{sweeps: &sweeps}, dbaas.Config{
+			Backup: dbaas.BackupConfig{LimitedKeys: true},
+			SharedKey: func(context.Context, string, func(context.Context) ([]string, error)) (string, string, error) {
+				keys.Add(1)
+				return "", "", nil
+			},
 			BackupProjects: func(context.Context) ([]string, error) { return []string{"p1"}, nil },
 			ExpireBackups:  func(context.Context, string, []string, time.Time) error { rules.Add(1); return nil },
 		}, es.ID), nil
@@ -155,7 +165,7 @@ func TestBackupUpkeepRunsWithBillingOff(t *testing.T) {
 	startTimers(&config.Config{}, sched, maintenance, log)
 	time.Sleep(3500 * time.Millisecond)
 	drainTimers(t.Context(), log, sched, maintenance)
-	if sweeps.Load() == 0 || rules.Load() == 0 {
-		t.Errorf("%d sweeps and %d buckets with the scheduler off", sweeps.Load(), rules.Load())
+	if sweeps.Load() == 0 || rules.Load() == 0 || keys.Load() == 0 {
+		t.Errorf("%d sweeps, %d buckets and %d looks at the backup keys with the scheduler off", sweeps.Load(), rules.Load(), keys.Load())
 	}
 }

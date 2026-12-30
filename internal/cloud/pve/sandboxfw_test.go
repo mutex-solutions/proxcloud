@@ -420,6 +420,8 @@ func (f *sandboxFake) serve(w http.ResponseWriter, r *http.Request) {
 			delete(f.groups, g)
 			reply(w, nil)
 		}
+	case p == "/nodes/pve1/firewall/options":
+		reply(w, map[string]any{"nftables": 1})
 	case strings.HasPrefix(p, "/nodes/pve1/tasks/"):
 		reply(w, map[string]any{"status": "stopped", "exitstatus": "OK"})
 	case p == "/cluster/nextid":

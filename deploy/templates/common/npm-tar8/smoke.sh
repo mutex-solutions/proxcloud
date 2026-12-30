@@ -1,12 +1,11 @@
 #!/bin/sh
-# smoke.sh: fail unless the npm on PATH bundles tar 8.0.2 or later, the first tar with the fix of every advisory
-# of #611; then pack, install, ci and npx with that npm, offline; then a download with a wrong integrity.
+# smoke.sh: check the tar version and exercise npm pack, install, ci, npx and integrity-error rollback.
 set -eu
 NPM=$(dirname "$(dirname "$(readlink -f "$(command -v npm)")")")
-node -e 'const v = require(process.argv[1] + "/node_modules/tar/package.json").version
-  const [major, minor, patch] = v.split(".").map(Number)
-  if (major < 8 || (major === 8 && minor === 0 && patch < 2)) {
-    console.error(`npm bundles tar ${v}; tar 8.0.2 or later is needed (#611)`)
+node -e 'const modules = process.argv[1] + "/node_modules"
+  const v = require(modules + "/tar/package.json").version
+  if (!require(modules + "/semver").satisfies(v, ">=8.1.5")) {
+    console.error(`npm bundles tar ${v}; tar 8.1.5 or later is needed`)
     process.exit(1)
   }' "$NPM"
 work=$(mktemp -d)

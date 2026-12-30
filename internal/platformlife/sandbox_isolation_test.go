@@ -120,7 +120,7 @@ func (r *isolationRig) synced(t *testing.T) {
 	}
 }
 
-// tenant gives the site one project with a network: its two ACCEPTs sit on top, as a network create leaves them.
+// tenant gives the site one project with a network: two ACCEPTs of it sit on top, where a network create leaves them.
 func (r *isolationRig) tenant() {
 	const c = "proxcloud:isolation:proj1"
 	r.pve.clusterRules = append([]pve.FirewallRule{

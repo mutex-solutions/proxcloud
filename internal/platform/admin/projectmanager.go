@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -29,7 +30,7 @@ import (
 //	if project status == DISABLED                   → 400 "Project is suspended. Cannot add user to project"
 //	if memberships already contains user.sub        → 400 "User is already added to project"
 //	if user is not a member of the project's org    → 400 "User must be a member of the organization before being added to a project"
-//	append {sub:user.sub, role:req.role}; save project   [PERSISTED state]
+//	append {sub:user.sub, role:OWNER|MEMBER}; save project   [PERSISTED state]
 //	provision the user on the live external services     [CLOUD, not wired]
 //	return the project
 //
@@ -110,6 +111,10 @@ func (h *Handler) projectManagerAddUser(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteError(w, httpx.BadRequest("Invalid request body"))
 		return
 	}
+	role, err := project.ParseRole(req.Role)
+	if httpx.WriteError(w, err) {
+		return
+	}
 	proj, err := h.repo.projectByID(r.Context(), req.ProjectID)
 	if httpx.WriteError(w, err) {
 		return
@@ -157,7 +162,7 @@ func (h *Handler) projectManagerAddUser(w http.ResponseWriter, r *http.Request) 
 	// there is no per-user cloud grant to make here (this mirrors the client-side AddMember, which is
 	// datastore-only). Returning the project after the persist also avoids the prior state-leak where the
 	// membership was written but the caller received a 501.
-	if err := h.repo.addProjectMembership(r.Context(), req.ProjectID, u.Sub, req.Role); httpx.WriteError(w, err) {
+	if err := h.repo.addProjectMembership(r.Context(), req.ProjectID, u.Sub, role); httpx.WriteError(w, err) {
 		return
 	}
 	updated, err := h.repo.projectByID(r.Context(), req.ProjectID)

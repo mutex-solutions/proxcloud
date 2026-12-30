@@ -39,9 +39,12 @@ func TestPlatformAccessSyncAndSystemImage(t *testing.T) {
 	delete(network, "clientAllowedCidrs") // legacy database
 	network["allowedCidrs"] = []any{clientIP}
 	provider := s.SyncProvider("r", spec.ProjectID)
-	provider.PlatformCIDRs = []string{portalIP}
+	platform := []string{portalIP}
 	read := func() map[string]any {
 		t.Helper()
+		if err := s.SyncPlatformAccess(ctx, platform); err != nil {
+			t.Fatal(err)
+		}
 		rows, err := provider.List(ctx)
 		if err != nil || len(rows) != 1 {
 			t.Fatalf("list: %d rows, %v", len(rows), err)
@@ -84,13 +87,13 @@ func TestPlatformAccessSyncAndSystemImage(t *testing.T) {
 		}
 		return check(ctx, conn, roots, name, version)
 	}
-	provider.PlatformCIDRs = []string{"192.0.2.21/32"}
+	platform = []string{"192.0.2.21/32"}
 	read()
 	if !reflect.DeepEqual(network["allowedCidrs"], []any{clientIP, "192.0.2.21/32"}) {
 		t.Fatalf("removed address stayed: %v", network)
 	}
 	applied()
-	provider.PlatformCIDRs = []string{}
+	platform = []string{}
 	read()
 	if !reflect.DeepEqual(network["allowedCidrs"], []any{clientIP}) {
 		t.Fatalf("off: %v", network)
@@ -99,7 +102,7 @@ func TestPlatformAccessSyncAndSystemImage(t *testing.T) {
 	if err := s.UpdateSystemImage(ctx, spec.ProjectID, spec.ID); !isConflict(err) || !strings.Contains(err.Error(), unreachableDatabase) {
 		t.Fatalf("missing portal: %v", err)
 	}
-	provider.PlatformCIDRs = []string{portalIP}
+	platform = []string{portalIP}
 	read()
 	applied()
 	if err := s.UpdateSystemImage(ctx, spec.ProjectID, spec.ID); err != nil {
@@ -112,9 +115,7 @@ func TestPlatformAccessOpenAndRestore(t *testing.T) {
 	n := appValues(app)["network"].(map[string]any)
 	SetAllowedCIDRs(n, []any{}, nil)
 	markApplied(api, spec.ID)
-	p := s.SyncProvider("r", spec.ProjectID)
-	p.PlatformCIDRs = []string{portalIP}
-	if _, err := p.List(t.Context()); err != nil || len(api.ops) != 0 || !reflect.DeepEqual(n["allowedCidrs"], []any{}) {
+	if err := s.SyncPlatformAccess(t.Context(), []string{portalIP}); err != nil || len(api.ops) != 0 || !reflect.DeepEqual(n["allowedCidrs"], []any{}) {
 		t.Fatalf("open: %v, %v, %v", n, api.ops, err)
 	}
 	SetAllowedCIDRs(n, []any{clientIP}, []string{"192.0.2.21/32"})

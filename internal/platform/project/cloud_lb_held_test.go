@@ -297,6 +297,53 @@ func TestLBSingleTakesAChangeWhileAptRuns(t *testing.T) {
 	}
 }
 
+// An appliance that still boots or installs waits for its first configuration, and the platform's own retries go on for it
+// as for a change that is held, on a pair and on a balancer of one VM, however old the balancer is. It opens no window
+// (HeldSince): the one the appliances behind a held change wait for is a change's alone.
+func TestLBFirstInstallIsTriedAgain(t *testing.T) {
+	ctx := context.Background()
+	long := time.Now().Add(-24 * time.Hour)
+	proj, cr := &Project{ID: "p1"}, &cloud.CloudResource{CreatedAt: &long}
+	for name, c := range map[string]struct {
+		guest  lbGuest
+		reason string
+	}{
+		"boots":                     {lbGuest{agentDown: true}, "it is booting"},
+		"installs":                  {lbGuest{}, pve.LBInstallingWhy},
+		"waits for the guest's apt": {lbGuest{aptRunning: true}, "its package manager is at work on a package the load balancer runs"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, f, es, lb := lbApplyFixture(t)
+			lb.Appliances[0].TenantIface, lb.Appliances[0].PublicIface = "", ""
+			f.set("301", func(g *lbGuest) { *g = c.guest })
+			for range 2 {
+				if err := h.lbApplyPair(ctx, es, proj, cr, lb); err != nil || lb.Status != lbStatusDegraded || lb.Appliances[0].Reason != c.reason || !lb.waiting || lb.HeldSince != "" {
+					t.Fatalf("a pair with one appliance ready: %v, %s %q, waiting %v since %q, %+v", err, lb.Status, lb.StatusMessage, lb.waiting, lb.HeldSince, lb.Appliances)
+				}
+			}
+			f.set("301", fresh)
+			if err := h.lbApplyPair(ctx, es, proj, cr, lb); err != nil || lb.Status != lbStatusActive || lb.waiting || lb.HeldSince != "" {
+				t.Fatalf("the pair once it is ready: %v, %s %q, waiting %v since %q", err, lb.Status, lb.StatusMessage, lb.waiting, lb.HeldSince)
+			}
+
+			f.set("301", func(g *lbGuest) { *g = c.guest })
+			one := &loadBalancer{ID: "abc", Name: "web", Status: lbStatusBuild, NetworkID: "v1", PublicNetworkID: "vmbr1", ServerID: "301", PrivateIP: "10.0.0.31", PublicIP: "203.0.113.10"}
+			for _, of := range []struct {
+				cr     *cloud.CloudResource
+				status string
+			}{{&cloud.CloudResource{}, lbStatusBuild}, {cr, lbStatusError}} {
+				if err := h.lbApplyLocked(ctx, es, proj, of.cr, one); err != nil || one.Status != of.status || !one.waiting {
+					t.Fatalf("one VM: %v, %s %q, want %s, waiting %v", err, one.Status, one.StatusMessage, of.status, one.waiting)
+				}
+			}
+			f.set("301", fresh)
+			if err := h.lbApplyLocked(ctx, es, proj, cr, one); err != nil || one.Status != lbStatusActive || one.waiting {
+				t.Fatalf("one VM once it is ready: %v, %s %q, waiting %v", err, one.Status, one.StatusMessage, one.waiting)
+			}
+		})
+	}
+}
+
 // A pass that cannot bring a pair anything, for as long as an operator needs to mend it, still says how the appliances are:
 // the one an earlier pass started is up again, and the row does not keep the DEGRADED of that pass. Nothing is pushed
 // after the fault, no address counts as given up, and the pass answers with the error.

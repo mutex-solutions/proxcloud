@@ -88,6 +88,10 @@ and revocation observed between requests.
    in [auth.md](auth.md#organization-roles-and-what-follows-them).
 5. Resolve an IdP-verified email, then perform existing membership and audit work.
 
+A project has the roles `OWNER` and `MEMBER`. `project:manage_members` is enough for
+`MEMBER`; giving, changing or removing `OWNER` requires all that a project `OWNER` holds
+on the project (`project.Policy.OwnerCheck`), decided on the locked project row.
+
 Native PostgreSQL tests check real handler/repository/policy results, including
 ordinary invitation success, authorized custom-role success, denied POWER/wildcard
 role assignment, no row after denial, and invalid role/body refusal. This deliberately

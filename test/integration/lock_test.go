@@ -7,6 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/lock"
 )
@@ -180,6 +183,188 @@ func TestShedLockHoldOutlivesItsLeaseAndADeadHolderDoesNot(t *testing.T) {
 	time.Sleep(lease / 2) // an extend still running would push lockUntil out again
 	if ok, err := other.Lock(ctx, "lbc-c1", lease, time.Now().UTC()); err != nil || !ok {
 		t.Fatalf("the lock was held after its release: ok=%v err=%v", ok, err)
+	}
+}
+
+// The same short UPDATE must free the lock whether the work finishes early, just before its deadline or just after.
+func TestShedLockReleaseAroundDeadline(t *testing.T) {
+	ctx, db := t.Context(), freshPG(t)
+	if err := db.C("shedLock").Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// With the database an hour behind, a release using process time would leave the lock held.
+	if _, err := db.Pool.Exec(ctx, `CREATE FUNCTION slow_release() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN PERFORM pg_sleep(CASE WHEN NEW.id LIKE 'blocked%' THEN 0.6 ELSE 0.07 END); RETURN NEW; END $$;
+		CREATE TRIGGER slow_release BEFORE UPDATE ON "shedLock" FOR EACH ROW EXECUTE FUNCTION slow_release();
+		CREATE FUNCTION public.clock_timestamp() RETURNS timestamptz LANGUAGE sql AS $$
+			SELECT pg_catalog.clock_timestamp() - interval '1 hour' $$;
+		DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET search_path = public, pg_catalog', current_database()); END $$`); err != nil {
+		t.Fatal(err)
+	}
+	db.Pool.Reset()
+	l := lock.New(db)
+	for _, tt := range []struct {
+		name    string
+		left    time.Duration
+		blocked bool
+	}{
+		{"early", 300 * time.Millisecond, false},
+		{"just before", 35 * time.Millisecond, false},
+		{"just after", 0, false},
+		{"blocked before", 35 * time.Millisecond, true},
+		{"blocked after", 0, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			run, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+			defer cancel()
+			_, release, ok, err := l.HoldWork(run, tt.name, 30*time.Second, 0)
+			if err != nil || !ok {
+				t.Fatalf("hold: ok=%v err=%v", ok, err)
+			}
+			deadline, _ := run.Deadline()
+			if tt.left == 0 {
+				<-run.Done()
+			} else {
+				time.Sleep(time.Until(deadline) - tt.left)
+			}
+			start := time.Now()
+			release()
+			if tt.left > 0 && !start.Before(deadline) {
+				t.Fatal("missed the pre-deadline window")
+			}
+			if took := time.Since(start); took < 70*time.Millisecond || took > 300*time.Millisecond {
+				t.Errorf("release with %s left took %s", deadline.Sub(start), took)
+			}
+			var held bool
+			err = db.Pool.QueryRow(ctx, `SELECT (doc->>'lockUntil')::timestamptz > clock_timestamp() FROM "shedLock" WHERE id=$1`, tt.name).Scan(&held)
+			if err != nil || held != tt.blocked {
+				t.Errorf("release with %s left: held=%v, want %v: %v", deadline.Sub(start), held, tt.blocked, err)
+			}
+		})
+	}
+}
+
+func TestShedLockReleaseWithClockRefreshDue(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		left time.Duration
+	}{{"before", 75 * time.Millisecond}, {"after", 0}} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, db := t.Context(), freshPG(t)
+			if _, err := db.Pool.Exec(ctx, `CREATE FUNCTION public.clock_timestamp() RETURNS timestamptz LANGUAGE sql AS $$
+				SELECT pg_catalog.clock_timestamp() FROM pg_sleep(0.5) $$;
+				DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET search_path = public, pg_catalog', current_database()); END $$`); err != nil {
+				t.Fatal(err)
+			}
+			db.Pool.Reset()
+			l := lock.New(db)
+			// Fail the first sample so a retry is due in five seconds, before the first lease extension.
+			sample, stop := context.WithTimeout(ctx, 100*time.Millisecond)
+			defer stop()
+			l.Now(sample)
+			if sample.Err() != context.DeadlineExceeded {
+				t.Fatal("expected the slow clock query to time out")
+			}
+			run, cancel := context.WithTimeout(ctx, 5500*time.Millisecond)
+			defer cancel()
+			_, release, ok, err := l.HoldWork(run, tt.name, 30*time.Second, 0)
+			if err != nil || !ok {
+				t.Fatalf("hold: ok=%v err=%v", ok, err)
+			}
+			deadline, _ := run.Deadline()
+			if tt.left == 0 {
+				<-run.Done()
+			} else {
+				time.Sleep(time.Until(deadline) - tt.left)
+			}
+			start := time.Now()
+			release()
+			if tt.left > 0 && !start.Before(deadline) {
+				t.Fatal("missed the pre-deadline window")
+			}
+			if took := time.Since(start); took > 300*time.Millisecond {
+				t.Errorf("release waited %s for the clock", took)
+			}
+			var until time.Time
+			if err := db.Pool.QueryRow(ctx, `SELECT (doc->>'lockUntil')::timestamptz FROM "shedLock" WHERE id=$1`, tt.name).Scan(&until); err != nil {
+				t.Fatal(err)
+			}
+			if remaining := time.Until(until); remaining > 0 {
+				t.Errorf("release with %s left kept the lock for another %s", deadline.Sub(start), remaining)
+			}
+		})
+	}
+}
+
+func TestShedLockReleaseDuringClockRefresh(t *testing.T) {
+	ctx, db := t.Context(), freshPG(t)
+	// Give this database a distinct clock so a refresh that just returns process time cannot pass.
+	if _, err := db.Pool.Exec(ctx, `CREATE FUNCTION public.clock_timestamp() RETURNS timestamptz LANGUAGE sql AS $$
+		SELECT pg_catalog.clock_timestamp() + interval '1 hour' $$`); err != nil {
+		t.Fatal(err)
+	}
+	l := lock.New(db)
+	cfg := db.Pool.Config()
+	cfg.ConnConfig.RuntimeParams["search_path"] = "public,pg_catalog"
+	db.Pool.Close()
+	l.Now(ctx) // failed sample: the next refresh is due in five seconds instead of a minute
+	started := make(chan struct{})
+	type refresh struct{}
+	cfg.PrepareConn = func(ctx context.Context, conn *pgx.Conn) (bool, error) {
+		if ctx.Value(refresh{}) != nil {
+			close(started)
+			_, err := conn.Exec(ctx, "SELECT pg_sleep(1.5)")
+			return true, err
+		}
+		return true, nil
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Pool = pool
+	run, cancel := context.WithTimeout(ctx, 5500*time.Millisecond)
+	defer cancel()
+	var releases []func()
+	for _, name := range []string{"before", "after"} {
+		_, release, ok, err := l.HoldWork(run, name, 30*time.Second, 0)
+		if err != nil || !ok {
+			t.Fatalf("hold: ok=%v err=%v", ok, err)
+		}
+		releases = append(releases, release)
+	}
+	time.Sleep(5 * time.Second)
+	refreshed := make(chan time.Time, 1)
+	go func() { refreshed <- lock.New(db).Now(context.WithValue(ctx, refresh{}, true)) }()
+	select {
+	case <-started:
+	case <-run.Done():
+		t.Fatal("clock refresh did not start before the work deadline")
+	}
+	inventory, stop := context.WithTimeout(ctx, time.Second)
+	defer stop()
+	if now := l.Now(inventory); run.Err() != nil || time.Since(now).Abs() > 200*time.Millisecond {
+		t.Error("a concurrent clock reader did not return the cached time before the work deadline")
+	}
+	releases[0]()
+	if run.Err() != nil {
+		t.Error("release waited for the refresh past the work deadline")
+	}
+	<-run.Done()
+	releases[1]()
+	var free int
+	if err := db.Pool.QueryRow(inventory, `SELECT count(*) FROM "shedLock" WHERE (doc->>'lockUntil')::timestamptz <= pg_catalog.clock_timestamp()`).Scan(&free); err != nil || free != 2 {
+		t.Errorf("before inventory deadline: %d locks free, want 2: %v", free, err)
+	}
+	// Waiting for a connection is not part of the clock query's round trip.
+	now := <-refreshed
+	var dbNow time.Time
+	if err := db.Pool.QueryRow(ctx, "SELECT public.clock_timestamp()").Scan(&dbNow); err != nil {
+		t.Fatal(err)
+	}
+	if delta := now.Sub(dbNow); delta.Abs() > 200*time.Millisecond || l.Now(ctx).Sub(dbNow).Abs() > 200*time.Millisecond {
+		t.Errorf("refreshed clock off by %s, cached time %v, database time %v", delta, l.Now(ctx), dbNow)
 	}
 }
 

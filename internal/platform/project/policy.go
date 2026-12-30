@@ -31,6 +31,11 @@ func (p *Policy) RequireProjectPermission(ctx context.Context, sub string, proj 
 	if err != nil || d.Allowed {
 		return err
 	}
+	return p.refuse(ctx, d, proj, permKey, "You do not have permission to perform this action on this project: "+rbac.Description(permKey))
+}
+
+// refuse is the 403 with text and, in its details, what is missing and what the person holds (rbac.Refusal).
+func (p *Policy) refuse(ctx context.Context, d rbac.Decision, proj *Project, permKey, text string) error {
 	var at, in *rbac.Place
 	if d.Visible {
 		at = &rbac.Place{ID: proj.ID, Name: proj.Name}
@@ -38,8 +43,24 @@ func (p *Policy) RequireProjectPermission(ctx context.Context, sub string, proj 
 			in = p.org.Place(ctx, proj.OrganizationID)
 		}
 	}
-	return httpx.Forbidden("You do not have permission to perform this action on this project: " + rbac.Description(permKey)).
-		WithDetails(d.Refusal(permKey, at, in))
+	return httpx.Forbidden(text).WithDetails(d.Refusal(permKey, at, in))
+}
+
+// OwnerCheck is the rule for the project role OWNER, given, changed or taken away by sub: whoever does it must hold on the
+// project all that an OWNER of it holds. The 403 names the first permission that is missing.
+func (p *Policy) OwnerCheck(sub string) OwnerCheck {
+	return func(ctx context.Context, proj *Project) error {
+		f, err := p.facts(ctx, sub, proj)
+		if err != nil {
+			return err
+		}
+		for _, key := range rbac.ExpandPatterns(rbac.RolePermissions(rbac.RoleAdmin)) {
+			if d := rbac.Decide(f, key); !d.Allowed {
+				return p.refuse(ctx, d, proj, key, "The project role OWNER holds permissions you do not hold on this project, so you cannot grant, change or remove it")
+			}
+		}
+		return nil
+	}
 }
 
 // HasProjectPermission is RequireProjectPermission as a yes or no. An error is a read that failed: not a no.

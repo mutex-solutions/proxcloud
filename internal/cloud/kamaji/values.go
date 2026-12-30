@@ -233,7 +233,8 @@ func AddonValues(picks map[string]bool) map[string]any {
 }
 
 // OIDCValues renders the chart's oidc block from the customer-supplied config — shared by
-// BuildValues and the SET_OIDC action. nil (= OIDC disabled) when issuerUrl is empty.
+// BuildValues and SetOIDC. nil (= OIDC disabled) when issuerUrl is empty. The chart writes the values
+// into the API server's arguments without quotes, so ValidateOIDC comes first on every path.
 func OIDCValues(oidc map[string]string) map[string]any {
 	issuer := oidc["issuerUrl"]
 	if issuer == "" {
@@ -246,6 +247,70 @@ func OIDCValues(oidc map[string]string) map[string]any {
 		}
 	}
 	return out
+}
+
+// oidcSigningAlgs are the algorithms the Kubernetes API server takes in --oidc-signing-algs. It does not start with another one.
+var oidcSigningAlgs = []string{"RS256", "RS384", "RS512", "ES256", "ES384", "ES512", "PS256", "PS384", "PS512"}
+
+// ValidateOIDC is the rule for the sign-in block of a cluster, at create and in SetOIDC. Without an issuer the block is off
+// and nothing of it is used.
+func ValidateOIDC(oidc map[string]string) error {
+	issuer := oidc["issuerUrl"]
+	if issuer == "" {
+		return nil
+	}
+	u, err := cloud.PlainURL(issuer, 2048)
+	if err != nil {
+		return fmt.Errorf("oidc.issuerUrl %w", err)
+	}
+	// The API server asks for the same.
+	if u.Scheme != "https" || u.User != nil || strings.ContainsAny(issuer, "?#") {
+		return fmt.Errorf("oidc.issuerUrl must be an https URL without a user, a query or a fragment")
+	}
+	if oidc["clientId"] == "" {
+		return fmt.Errorf("oidc.clientId is required with oidc.issuerUrl")
+	}
+	for _, k := range []string{"clientId", "usernameClaim", "usernamePrefix", "groupsClaim", "groupsPrefix"} {
+		v := oidc[k]
+		if v == "" || k == "usernamePrefix" && v == "-" { // the chart's default, and the API server's word for no prefix
+			continue
+		}
+		if strings.HasSuffix(k, "Prefix") {
+			if head, colon := strings.CutSuffix(v, ":"); colon {
+				v = head + "-" // "oidc:" is the usual one; the length stays
+			}
+		}
+		if err := cloud.PlainText(v, 256); err != nil {
+			return fmt.Errorf("oidc.%s %w", k, err)
+		}
+	}
+	if algs := oidc["signingAlgs"]; algs != "" && !validSigningAlgs(algs) {
+		return fmt.Errorf("oidc.signingAlgs must be a comma-separated list, without spaces, of at most nine of %s", strings.Join(oidcSigningAlgs, ", "))
+	}
+	return nil
+}
+
+// validSigningAlgs: every name is five characters long, so a list with each of them once is the longest.
+func validSigningAlgs(list string) bool {
+	return len(list) < 6*len(oidcSigningAlgs) && !slices.ContainsFunc(strings.Split(list, ","), func(a string) bool { return !slices.Contains(oidcSigningAlgs, a) })
+}
+
+// SetOIDC replaces the sign-in block of live values, or takes it away when issuerUrl is empty. The console's form has no
+// signingAlgs, so stored ones stay when none are sent, unless the API server does not know them: then its default holds.
+func SetOIDC(values map[string]any, oidc map[string]string) error {
+	if err := ValidateOIDC(oidc); err != nil {
+		return httpx.BadRequest(err.Error())
+	}
+	block := OIDCValues(oidc)
+	if block == nil {
+		delete(values, "oidc")
+		return nil
+	}
+	if prev := digStr(values, "oidc", "signingAlgs"); block["signingAlgs"] == nil && validSigningAlgs(prev) {
+		block["signingAlgs"] = prev
+	}
+	values["oidc"] = block
+	return nil
 }
 
 // EnableAutoscaler turns the cluster's autoscaler on once a node group of values autoscales. Nothing turns it off

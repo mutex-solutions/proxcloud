@@ -140,7 +140,7 @@ type Config struct {
 		PollInterval      time.Duration
 		LeaseDuration     time.Duration
 		// SyncProjectTimeout bounds one project's pass in the services sync, so one project whose provider hangs
-		// cannot use up the run's time for all the projects after it.
+		// cannot use up the run's time for all the projects after it. It also bounds the pass over the platform addresses.
 		SyncProjectTimeout time.Duration
 		// TemplateUpdatesVM turns on the VM template update executor (docs/template-updates.md):
 		// admins may enqueue imports of published GHCR VM artifacts as new Proxmox templates and
