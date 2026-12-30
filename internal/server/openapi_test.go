@@ -18,8 +18,11 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/shopspring/decimal"
 
+	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/mcp"
+	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/pkg/auth"
@@ -469,6 +472,309 @@ func TestOpenAPIProjectOperations(t *testing.T) {
 		if !slices.Equal(gotQuery, wantQuery) {
 			t.Errorf("%s %s: query parameters %v, want %v", tc.method, tc.path, gotQuery, wantQuery)
 		}
+	}
+}
+
+// openAPISchemaAt returns one documented schema as a map.
+func openAPISchemaAt(t *testing.T, doc map[string]any, name string) map[string]any {
+	t.Helper()
+	components := doc["components"].(map[string]any)
+	schemas := components["schemas"].(map[string]any)
+	schema, ok := schemas[name].(map[string]any)
+	if !ok {
+		t.Fatalf("schema %s is not documented", name)
+	}
+	return schema
+}
+
+// checkOpenAPISchemaShape compares a documented schema with the JSON keys of a populated Go value
+// (its properties) and a zero value (its always-serialized required properties).
+func checkOpenAPISchemaShape(t *testing.T, doc map[string]any, name string, zero, filled any, extraProperties ...string) {
+	t.Helper()
+	schema := openAPISchemaAt(t, doc, name)
+	props, _ := schema["properties"].(map[string]any)
+	gotProps := slices.Sorted(maps.Keys(props))
+	wantProps := append([]string{}, sortedJSONKeys(t, filled)...)
+	wantProps = append(wantProps, extraProperties...)
+	slices.Sort(wantProps)
+	wantProps = slices.Compact(wantProps)
+	if !slices.Equal(gotProps, wantProps) {
+		t.Errorf("%s: documented properties %v, serialized %v", name, gotProps, wantProps)
+	}
+	var gotRequired []string
+	if raw, ok := schema["required"].([]any); ok {
+		for _, v := range raw {
+			gotRequired = append(gotRequired, fmt.Sprint(v))
+		}
+	}
+	slices.Sort(gotRequired)
+	wantRequired := sortedJSONKeys(t, zero)
+	if !slices.Equal(gotRequired, wantRequired) {
+		t.Errorf("%s: documented required %v, always serialized %v", name, gotRequired, wantRequired)
+	}
+}
+
+// TestOpenAPIBillingShapes: the documented billing-profile, bill and cost shapes are the ones the
+// handlers' DTOs serialize, and internal fields (the identity-validation document, bill rating
+// internals and stored profile settings) are not part of the customer read contract.
+func TestOpenAPIBillingShapes(t *testing.T) {
+	var doc map[string]any
+	if err := json.Unmarshal(openAPIJSON, &doc); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	dec := decimal.NewFromInt(5)
+
+	// BillingSummary is built by Summary.MarshalJSON. Financials are omitted when a figure cannot
+	// be read, and validationStatus is an optional field of the wire struct.
+	summarySchema := openAPISchemaAt(t, doc, "BillingSummary")
+	summaryProps, _ := summarySchema["properties"].(map[string]any)
+	bp := billing.BillingProfile{
+		ID: "bp1", OrganizationID: "org1", Status: billing.StatusActive, Email: "ada@example.org",
+		FirstName: "Ada", LastName: "Lovelace", Currency: "EUR", Company: true, CompanyName: "Acme",
+		VatCode: "RO1", TaxPayer: true, Address: "1 Main St", City: "Bucharest", County: "Ilfov",
+		Country: "RO", ZipCode: "010101", Phone: "+40123456789", DefaultCardID: "card1",
+		PaymentMode: billing.PaymentModePostpaid, PaymentGatewayID: "gw1", OverwriteSuspension: true,
+		Contacts:              []billing.Contact{{Name: "Ada", Email: "ada@example.org"}},
+		PricePlanConfig:       &billing.PricePlanConfiguration{PricePlanIDs: []string{"plan1"}, IncludePublicPricePlans: true, AssignedSince: map[string]time.Time{"plan1": now}, PublicSince: &now},
+		CustomInfo:            map[string]any{"k": "v"},
+		Verifications:         []any{map[string]any{"k": "v"}},
+		ActivationConstraints: []billing.ActivationConstraintPassed{{Source: "EMAIL", PassedAt: &now}},
+		CreatedAt:             &now, UpdatedAt: &now, ActivatedAt: &now,
+	}
+	wantSummaryProps := sortedJSONKeys(t, billing.ToSummary(&bp))
+	wantSummaryProps = append(wantSummaryProps, "validationStatus")
+	slices.Sort(wantSummaryProps)
+	if got := slices.Sorted(maps.Keys(summaryProps)); !slices.Equal(got, wantSummaryProps) {
+		t.Errorf("BillingSummary: documented properties %v, serialized %v", got, wantSummaryProps)
+	}
+	zeroSummary := billing.ToSummary(&billing.BillingProfile{})
+	wantSummaryRequired := sortedJSONKeys(t, zeroSummary)
+	for _, optional := range []string{"balance", "accountCredit", "currentMonthUsage", "promotionalCredit"} {
+		if i := slices.Index(wantSummaryRequired, optional); i >= 0 {
+			wantSummaryRequired = slices.Delete(wantSummaryRequired, i, i+1)
+		}
+	}
+	var gotSummaryRequired []string
+	if raw, ok := summarySchema["required"].([]any); ok {
+		for _, v := range raw {
+			gotSummaryRequired = append(gotSummaryRequired, fmt.Sprint(v))
+		}
+	}
+	slices.Sort(gotSummaryRequired)
+	if !slices.Equal(gotSummaryRequired, wantSummaryRequired) {
+		t.Errorf("BillingSummary: documented required %v, always serialized %v", gotSummaryRequired, wantSummaryRequired)
+	}
+
+	bill := billing.BillDto{
+		ID: "bill1", Status: string(pricing.BillStatusSent),
+		Items: []billing.BillItemDto{{
+			Name: "vm", ResourceID: "r1", ResourceType: "instance", ProjectID: "p1",
+			Currency: "EUR", NetAmount: json.Number("12.34"),
+		}},
+		BillingCycle:  &pricing.BillBillingCycle{StartDate: &now, EndDate: &now},
+		InvoiceNumber: "INV-2026-1", InvoiceCurrency: "EUR", BillingProfileID: "bp1",
+		GrossAmount: json.Number("13.00"), NetAmount: json.Number("12.34"), UnpaidGrossAmount: json.Number("13.00"),
+		AppliedAccountCredits:     []pricing.AppliedAccountCredit{{Currency: "EUR", Amount: &dec, InvoiceCurrency: "EUR", GrossAmount: &dec, ExchangeRate: &dec, AccountCreditID: "ac1"}},
+		CollectedAmounts:          []pricing.AppliedCollectedCredit{{Currency: "EUR", Amount: &dec, InvoiceCurrency: "EUR", GrossAmount: &dec, ExchangeRate: &dec, CollectTransactionID: "tx1"}},
+		AppliedPromotionalCredits: []pricing.AppliedPromotionalCredit{{Currency: "EUR", Amount: &dec, InvoiceCurrency: "EUR", GrossAmount: &dec, ExchangeRate: &dec, PromotionalCreditID: "pc1"}},
+		Adjustments:               []pricing.BillAdjustment{{Amount: &dec, Type: pricing.AdjustmentTypeSavingsContract, Description: "discount", ContractID: "c1", SavingsPlanName: "plan", StartDateContract: &now, EndDateContract: &now, PriceAdjustmentRuleID: "r1", PriceAdjustmentRuleName: "rule"}},
+		Year:                      2026, Month: 12, SentAt: &now, DueAt: &now, CreatedAt: &now, UpdatedAt: &now,
+	}
+	ciZero := billing.CostInfoMap(decimal.Zero, decimal.Zero, map[string]any{}, map[string]any{}, []any{})
+	ciFilled := billing.CostInfoMap(decimal.NewFromInt(1), decimal.NewFromInt(2),
+		map[string]any{"Compute": json.Number("1")}, map[string]any{"Networking": json.Number("2")},
+		[]any{map[string]any{
+			"resource":       map[string]any{"id": "r1", "type": "SERVER", "name": "web", "data": map[string]any{"server": map[string]any{"id": "r1"}}},
+			"currentCost":    json.Number("1"),
+			"forecastedCost": json.Number("1"),
+		}})
+	costResourceZero := map[string]any{"id": "", "type": "", "name": "", "data": map[string]any{}}
+	costResourceFilled := map[string]any{"id": "r1", "type": "SERVER", "name": "web", "data": map[string]any{"server": map[string]any{"id": "r1"}}, "createdAt": now}
+	topPriceZero := map[string]any{"resource": costResourceZero, "currentCost": json.Number("0"), "forecastedCost": json.Number("0")}
+	topPriceFilled := map[string]any{"resource": costResourceFilled, "currentCost": json.Number("1"), "forecastedCost": json.Number("1")}
+	costOverviewZero := map[string]any{"billingProfileCostInfo": ciZero, "projects": map[string]any{"p1": ciZero}, "currency": ""}
+	costOverviewFilled := map[string]any{"billingProfileCostInfo": ciFilled, "projects": map[string]any{"p1": ciFilled}, "currency": "EUR"}
+
+	for _, tc := range []struct {
+		schema       string
+		zero, filled any
+	}{
+		{"BillingContact", billing.Contact{}, billing.Contact{Name: "Ada", Email: "ada@example.org"}},
+		{"BillingPricePlanConfiguration", billing.PricePlanConfiguration{}, billing.PricePlanConfiguration{PricePlanIDs: []string{"plan1"}, IncludePublicPricePlans: true, AssignedSince: map[string]time.Time{"plan1": now}, PublicSince: &now}},
+		{"BillingActivationConstraint", billing.ActivationConstraintPassed{}, billing.ActivationConstraintPassed{Source: "EMAIL", PassedAt: &now}},
+		{"BillingProfileRestricted", billing.Restricted{}, billing.Restricted{BillingProfileID: "bp1", Restricted: true, Reason: "You have outstanding bills"}},
+		{"BillingIdentityValidation", billing.IdentityValidation{}, billing.IdentityValidation{ID: "v1", Sub: "sub1", BillingProfileID: "bp1", Country: "RO", Status: "APPROVED", CreatedAt: &now, UpdatedAt: &now}},
+		{"BillingCountry", billing.Country{}, billing.Country{Name: "Romania", Alpha2: "RO", Alpha3: "ROU", Numeric: 642}},
+		{"InvoiceGateway", billing.InvoiceGatewayDTO{}, billing.InvoiceGatewayDTO{ID: "gw1", Name: "Stripe", Metadata: map[string]any{}}},
+		{"BillItem", billing.BillItemDto{}, billing.BillItemDto{Name: "vm", ResourceID: "r1", ResourceType: "instance", ProjectID: "p1", Currency: "EUR", NetAmount: json.Number("12.34")}},
+		{"BillBillingCycle", pricing.BillBillingCycle{}, pricing.BillBillingCycle{StartDate: &now, EndDate: &now}},
+		{"AppliedAccountCredit", pricing.AppliedAccountCredit{}, pricing.AppliedAccountCredit{Currency: "EUR", Amount: &dec, InvoiceCurrency: "EUR", GrossAmount: &dec, ExchangeRate: &dec, AccountCreditID: "ac1"}},
+		{"AppliedPromotionalCredit", pricing.AppliedPromotionalCredit{}, pricing.AppliedPromotionalCredit{Currency: "EUR", Amount: &dec, InvoiceCurrency: "EUR", GrossAmount: &dec, ExchangeRate: &dec, PromotionalCreditID: "pc1"}},
+		{"AppliedCollectedCredit", pricing.AppliedCollectedCredit{}, pricing.AppliedCollectedCredit{Currency: "EUR", Amount: &dec, InvoiceCurrency: "EUR", GrossAmount: &dec, ExchangeRate: &dec, CollectTransactionID: "tx1"}},
+		{"BillAdjustment", pricing.BillAdjustment{}, pricing.BillAdjustment{Amount: &dec, Type: pricing.AdjustmentTypeSavingsContract, Description: "discount", ContractID: "c1", SavingsPlanName: "plan", StartDateContract: &now, EndDateContract: &now, PriceAdjustmentRuleID: "r1", PriceAdjustmentRuleName: "rule"}},
+		{"Bill", billing.BillDto{}, bill},
+		{"BillingCostResource", costResourceZero, costResourceFilled},
+		{"BillingTopResourcePrice", topPriceZero, topPriceFilled},
+		{"BillingCostInfo", ciZero, ciFilled},
+		{"BillingCostOverview", costOverviewZero, costOverviewFilled},
+	} {
+		checkOpenAPISchemaShape(t, doc, tc.schema, tc.zero, tc.filled)
+	}
+
+	for _, tc := range []struct{ schema, field string }{
+		{"BillingIdentityValidation", "document"},
+		{"Bill", "taxRates"},
+		{"Bill", "resizeRates"},
+		{"Bill", "scopedRates"},
+		{"Bill", "planRates"},
+		{"BillItem", "metadata"},
+		{"BillItem", "timeUnits"},
+		{"BillItem", "appliedPricePlanRules"},
+		{"BillingSummary", "sub"},
+		{"BillingSummary", "affiliateId"},
+		{"BillingSummary", "identityValidationId"},
+		{"BillingSummary", "reseller"},
+		{"BillingSummary", "taxConfiguration"},
+		{"BillingSummary", "suspensionConfiguration"},
+		{"BillingSummary", "projectProvisioningQuota"},
+	} {
+		props, _ := openAPISchemaAt(t, doc, tc.schema)["properties"].(map[string]any)
+		if _, ok := props[tc.field]; ok {
+			t.Errorf("%s must not document internal field %q", tc.schema, tc.field)
+		}
+	}
+}
+
+// TestOpenAPIBillingReadOperations: every previously generic billing-profile and bill GET names its
+// typed answer, paging/cursor query parameters, content type, authentication and error responses.
+func TestOpenAPIBillingReadOperations(t *testing.T) {
+	var doc map[string]any
+	if err := json.Unmarshal(openAPIJSON, &doc); err != nil {
+		t.Fatal(err)
+	}
+	paths := doc["paths"].(map[string]any)
+	for _, tc := range []struct {
+		path        string
+		dataRef     string
+		list        bool
+		pagingRef   string
+		contentType string
+		query       []string
+	}{
+		{"/api/v1/billing-profile", "#/components/schemas/BillingSummary", true, "#/components/schemas/OffsetPaging", "application/json", []string{"limit", "offset"}},
+		{"/api/v1/billing-profile/countries", "#/components/schemas/BillingCountry", true, "#/components/schemas/OffsetPaging", "application/json", []string{"limit", "offset"}},
+		{"/api/v1/billing-profile/{billingProfileId}", "#/components/schemas/BillingSummary", false, "", "application/json", nil},
+		{"/api/v1/billing-profile/{billingProfileId}/restricted", "#/components/schemas/BillingProfileRestricted", false, "", "application/json", nil},
+		{"/api/v1/billing-profile/{billingProfileId}/validation", "#/components/schemas/BillingIdentityValidation", false, "", "application/json", nil},
+		{"/api/v1/bill/gateways", "#/components/schemas/InvoiceGateway", true, "#/components/schemas/OffsetPaging", "application/json", []string{"limit", "offset"}},
+		{"/api/v1/bill/{billingProfileId}", "#/components/schemas/Bill", true, "#/components/schemas/Paging", "application/json", []string{"limit", "offset", "after", "before"}},
+		{"/api/v1/bill/{billingProfileId}/cost-info", "#/components/schemas/BillingCostOverview", false, "", "application/json", nil},
+		{"/api/v1/bill/{billingProfileId}/{billId}", "#/components/schemas/Bill", false, "", "application/json", nil},
+		{"/api/v1/bill/{billingProfileId}/download/{billId}/statement", "", false, "", "application/pdf", nil},
+	} {
+		pathItem, ok := paths[tc.path].(map[string]any)
+		if !ok {
+			t.Errorf("GET %s: path is not documented", tc.path)
+			continue
+		}
+		op, ok := pathItem["get"].(map[string]any)
+		if !ok {
+			t.Errorf("GET %s: operation is not documented", tc.path)
+			continue
+		}
+		if _, ok := op["security"]; ok {
+			t.Errorf("GET %s: must inherit the bearer security requirement", tc.path)
+		}
+		responses := op["responses"].(map[string]any)
+		for _, status := range []string{"200", "401", "default"} {
+			if _, ok := responses[status]; !ok {
+				t.Errorf("GET %s: response %s is not documented", tc.path, status)
+			}
+		}
+		if ref := responses["401"].(map[string]any)["$ref"]; ref != "#/components/responses/Unauthorized" {
+			t.Errorf("GET %s: 401 = %v, want Unauthorized", tc.path, ref)
+		}
+		if ref := responses["default"].(map[string]any)["$ref"]; ref != "#/components/responses/Error" {
+			t.Errorf("GET %s: default = %v, want Error", tc.path, ref)
+		}
+		resp := responses["200"].(map[string]any)
+		if _, generic := resp["$ref"]; generic {
+			t.Errorf("GET %s: 200 is still the generic Success envelope", tc.path)
+		}
+		headers, _ := resp["headers"].(map[string]any)
+		if header, ok := headers["X-Proxcloud-Api-Level"].(map[string]any); !ok || header["$ref"] != "#/components/headers/ApiLevel" {
+			t.Errorf("GET %s: 200 does not declare the X-Proxcloud-Api-Level header", tc.path)
+		}
+		content, _ := resp["content"].(map[string]any)
+		media, ok := content[tc.contentType].(map[string]any)
+		if !ok {
+			t.Errorf("GET %s: 200 content type %q is not documented", tc.path, tc.contentType)
+			continue
+		}
+		schema := media["schema"].(map[string]any)
+		if tc.contentType == "application/pdf" {
+			if schema["type"] != "string" || schema["format"] != "binary" {
+				t.Errorf("GET %s: PDF schema = %v, want a binary string", tc.path, schema)
+			}
+		} else if tc.list {
+			props, _ := schema["properties"].(map[string]any)
+			data := props["data"].(map[string]any)
+			items := data["items"].(map[string]any)
+			if data["type"] != "array" || items["$ref"] != tc.dataRef {
+				t.Errorf("GET %s: data schema = %v, want array of %s", tc.path, data, tc.dataRef)
+			}
+			if ref := props["paging"].(map[string]any)["$ref"]; ref != tc.pagingRef {
+				t.Errorf("GET %s: paging schema = %v, want %s", tc.path, ref, tc.pagingRef)
+			}
+		} else {
+			props, _ := schema["properties"].(map[string]any)
+			if ref := props["data"].(map[string]any)["$ref"]; ref != tc.dataRef {
+				t.Errorf("GET %s: data schema = %v, want %s", tc.path, ref, tc.dataRef)
+			}
+		}
+
+		var gotQuery []string
+		if params, ok := op["parameters"].([]any); ok {
+			for _, raw := range params {
+				pm, _ := raw.(map[string]any)
+				if ref, ok := pm["$ref"].(string); ok {
+					parts := strings.Split(ref, "/")
+					components := doc["components"].(map[string]any)
+					parameters := components["parameters"].(map[string]any)
+					pm, _ = parameters[parts[len(parts)-1]].(map[string]any)
+				}
+				if pm["in"] == "query" {
+					gotQuery = append(gotQuery, fmt.Sprint(pm["name"]))
+				}
+			}
+		}
+		slices.Sort(gotQuery)
+		wantQuery := slices.Clone(tc.query)
+		slices.Sort(wantQuery)
+		if !slices.Equal(gotQuery, wantQuery) {
+			t.Errorf("GET %s: query parameters %v, want %v", tc.path, gotQuery, wantQuery)
+		}
+	}
+
+	// All GETs under the two read families are typed; no generic Success reference remains.
+	typed := 0
+	for p, raw := range paths {
+		if p != "/api/v1/bill" && !strings.HasPrefix(p, "/api/v1/bill/") &&
+			p != "/api/v1/billing-profile" && !strings.HasPrefix(p, "/api/v1/billing-profile/") {
+			continue
+		}
+		op, ok := raw.(map[string]any)["get"].(map[string]any)
+		if !ok {
+			continue
+		}
+		typed++
+		if _, generic := op["responses"].(map[string]any)["200"].(map[string]any)["$ref"]; generic {
+			t.Errorf("GET %s: still references the generic Success response", p)
+		}
+	}
+	if typed != 10 {
+		t.Errorf("typed billing-profile/bill read operations = %d, want 10", typed)
 	}
 }
 

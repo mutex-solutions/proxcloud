@@ -271,6 +271,252 @@
      "role": {"type": "string", "enum": ["OWNER", "MEMBER"], "description": "Project role: OWNER (project administration) or MEMBER."}
     }
    },
+   "BillingContact": {
+    "type": "object",
+    "properties": {
+     "name": {"type": "string"},
+     "email": {"type": "string"}
+    }
+   },
+   "BillingPricePlanConfiguration": {
+    "type": "object",
+    "required": ["pricePlanIds", "includePublicPricePlans"],
+    "properties": {
+     "pricePlanIds": {"type": "array", "items": {"type": "string"}},
+     "includePublicPricePlans": {"type": "boolean"},
+     "assignedSince": {"type": "object", "additionalProperties": {"type": "string", "format": "date-time"}},
+     "publicSince": {"type": "string", "format": "date-time"}
+    }
+   },
+   "BillingActivationConstraint": {
+    "type": "object",
+    "required": ["source"],
+    "properties": {
+     "source": {"type": "string"},
+     "passedAt": {"type": "string", "format": "date-time"}
+    }
+   },
+   "BillingSummary": {
+    "type": "object",
+    "required": ["fullName", "language", "company", "taxPayer", "paymentMode", "overwriteSuspension", "customInfo", "verifications", "hasBillingDetails"],
+    "properties": {
+     "id": {"type": "string"},
+     "organizationId": {"type": "string"},
+     "status": {"type": "string", "enum": ["NEW", "ACTIVE", "SUSPENDED", "SKIP"]},
+     "email": {"type": "string"},
+     "firstName": {"type": "string"},
+     "lastName": {"type": "string"},
+     "fullName": {"type": "string"},
+     "language": {"type": "string", "enum": ["RO", "EN"]},
+     "currency": {"type": "string"},
+     "company": {"type": "boolean"},
+     "companyName": {"type": "string"},
+     "vatCode": {"type": "string"},
+     "taxPayer": {"type": "boolean"},
+     "address": {"type": "string"},
+     "city": {"type": "string"},
+     "county": {"type": "string"},
+     "country": {"type": "string"},
+     "zipCode": {"type": "string"},
+     "phone": {"type": "string"},
+     "defaultCardId": {"type": "string"},
+     "paymentMode": {"type": "string", "enum": ["PREPAID", "POSTPAID"]},
+     "paymentGatewayId": {"type": "string"},
+     "overwriteSuspension": {"type": "boolean"},
+     "contacts": {"type": "array", "items": {"$ref": "#/components/schemas/BillingContact"}},
+     "pricePlanConfig": {"$ref": "#/components/schemas/BillingPricePlanConfiguration"},
+     "customInfo": {"type": "object", "additionalProperties": true},
+     "verifications": {"type": "array", "items": {}},
+     "activationConstraints": {"type": "array", "items": {"$ref": "#/components/schemas/BillingActivationConstraint"}},
+     "createdAt": {"type": "string", "format": "date-time"},
+     "updatedAt": {"type": "string", "format": "date-time"},
+     "activatedAt": {"type": "string", "format": "date-time"},
+     "balance": {"type": "number", "description": "Omitted when the figure could not be read."},
+     "accountCredit": {"type": "number", "description": "Omitted when the figure could not be read."},
+     "currentMonthUsage": {"type": "number", "description": "Omitted when the figure could not be read."},
+     "promotionalCredit": {"type": "number", "description": "Omitted when the figure could not be read."},
+     "hasBillingDetails": {"type": "boolean"},
+     "validationStatus": {"type": "string"}
+    }
+   },
+   "BillingProfileRestricted": {
+    "type": "object",
+    "required": ["billingProfileId", "restricted"],
+    "properties": {
+     "billingProfileId": {"type": "string"},
+     "restricted": {"type": "boolean"},
+     "reason": {"type": "string", "description": "Omitted when the profile is not restricted."}
+    }
+   },
+   "BillingIdentityValidation": {
+    "type": "object",
+    "description": "An empty object means the profile has no validation record. The submitted document is never returned.",
+    "properties": {
+     "id": {"type": "string"},
+     "sub": {"type": "string"},
+     "billingProfileId": {"type": "string"},
+     "country": {"type": "string"},
+     "status": {"type": "string"},
+     "createdAt": {"type": "string", "format": "date-time"},
+     "updatedAt": {"type": "string", "format": "date-time"}
+    }
+   },
+   "BillingCountry": {
+    "type": "object",
+    "required": ["name", "cca2", "cca3", "ccn3"],
+    "properties": {
+     "name": {"type": "string"},
+     "cca2": {"type": "string"},
+     "cca3": {"type": "string"},
+     "ccn3": {"type": "integer"}
+    }
+   },
+   "InvoiceGateway": {
+    "type": "object",
+    "required": ["metadata"],
+    "properties": {
+     "id": {"type": "string"},
+     "name": {"type": "string"},
+     "metadata": {"type": "object", "additionalProperties": true}
+    }
+   },
+   "BillItem": {
+    "type": "object",
+    "required": ["netAmount"],
+    "properties": {
+     "name": {"type": "string"},
+     "resourceId": {"type": "string"},
+     "resourceType": {"type": "string"},
+     "projectId": {"type": "string"},
+     "currency": {"type": "string"},
+     "netAmount": {"type": "number"}
+    }
+   },
+   "BillBillingCycle": {
+    "type": "object",
+    "properties": {
+     "startDate": {"type": "string", "format": "date-time"},
+     "endDate": {"type": "string", "format": "date-time"}
+    }
+   },
+   "AppliedAccountCredit": {
+    "type": "object",
+    "properties": {
+     "currency": {"type": "string"},
+     "amount": {"type": "number"},
+     "invoiceCurrency": {"type": "string"},
+     "grossAmount": {"type": "number"},
+     "exchangeRate": {"type": "number"},
+     "accountCreditId": {"type": "string"}
+    }
+   },
+   "AppliedPromotionalCredit": {
+    "type": "object",
+    "properties": {
+     "currency": {"type": "string"},
+     "amount": {"type": "number"},
+     "invoiceCurrency": {"type": "string"},
+     "grossAmount": {"type": "number"},
+     "exchangeRate": {"type": "number"},
+     "promotionalCreditId": {"type": "string"}
+    }
+   },
+   "AppliedCollectedCredit": {
+    "type": "object",
+    "properties": {
+     "currency": {"type": "string"},
+     "amount": {"type": "number"},
+     "invoiceCurrency": {"type": "string"},
+     "grossAmount": {"type": "number"},
+     "exchangeRate": {"type": "number"},
+     "collectTransactionId": {"type": "string"}
+    }
+   },
+   "BillAdjustment": {
+    "type": "object",
+    "properties": {
+     "amount": {"type": "number"},
+     "type": {"type": "string", "enum": ["SAVINGS_CONTRACT", "PRICE_ADJUSTMENT_RULE"]},
+     "description": {"type": "string"},
+     "contractId": {"type": "string"},
+     "savingsPlanName": {"type": "string"},
+     "startDateContract": {"type": "string", "format": "date-time"},
+     "endDateContract": {"type": "string", "format": "date-time"},
+     "priceAdjustmentRuleId": {"type": "string"},
+     "priceAdjustmentRuleName": {"type": "string"}
+    }
+   },
+   "Bill": {
+    "type": "object",
+    "required": ["items", "grossAmount", "netAmount", "unpaidGrossAmount", "year", "month"],
+    "properties": {
+     "id": {"type": "string"},
+     "status": {"type": "string", "enum": ["OPEN", "SENT", "PAID"]},
+     "items": {"type": "array", "items": {"$ref": "#/components/schemas/BillItem"}},
+     "billingCycle": {"$ref": "#/components/schemas/BillBillingCycle"},
+     "invoiceNumber": {"type": "string"},
+     "invoiceCurrency": {"type": "string"},
+     "billingProfileId": {"type": "string"},
+     "grossAmount": {"type": "number"},
+     "netAmount": {"type": "number"},
+     "unpaidGrossAmount": {"type": "number"},
+     "appliedAccountCredits": {"type": "array", "items": {"$ref": "#/components/schemas/AppliedAccountCredit"}},
+     "collectedAmounts": {"type": "array", "items": {"$ref": "#/components/schemas/AppliedCollectedCredit"}},
+     "appliedPromotionalCredits": {"type": "array", "items": {"$ref": "#/components/schemas/AppliedPromotionalCredit"}},
+     "adjustments": {"type": "array", "items": {"$ref": "#/components/schemas/BillAdjustment"}},
+     "year": {"type": "integer"},
+     "month": {"type": "integer"},
+     "sentAt": {"type": "string", "format": "date-time"},
+     "dueAt": {"type": "string", "format": "date-time"},
+     "createdAt": {"type": "string", "format": "date-time"},
+     "updatedAt": {"type": "string", "format": "date-time"}
+    }
+   },
+   "BillingCostResource": {
+    "type": "object",
+    "required": ["id", "type", "name", "data"],
+    "properties": {
+     "id": {"type": "string"},
+     "type": {"type": "string"},
+     "name": {"type": "string"},
+     "data": {"type": "object", "additionalProperties": true},
+     "createdAt": {"type": "string", "format": "date-time"}
+    }
+   },
+   "BillingTopResourcePrice": {
+    "type": "object",
+    "required": ["resource", "currentCost", "forecastedCost"],
+    "properties": {
+     "resource": {"$ref": "#/components/schemas/BillingCostResource"},
+     "currentCost": {"type": "number"},
+     "forecastedCost": {"type": "number"}
+    }
+   },
+   "BillingCostInfo": {
+    "type": "object",
+    "required": ["lastMonthCosts", "currentMonthCosts", "currentMonthCostsByType", "forecastedMonthEndCostsByType", "lastMonthCostsByType", "forecastedMonthEndCosts", "forecastApproximate", "forecastApproximateReasons", "forecastUnratedTypes", "topResourcePrices"],
+    "properties": {
+     "lastMonthCosts": {"type": "number"},
+     "currentMonthCosts": {"type": "number"},
+     "currentMonthCostsByType": {"type": "object", "additionalProperties": {"type": "number"}},
+     "forecastedMonthEndCostsByType": {"type": "object", "additionalProperties": {"type": "number"}},
+     "lastMonthCostsByType": {"type": "object", "additionalProperties": {"type": "number"}},
+     "forecastedMonthEndCosts": {"type": "number"},
+     "forecastApproximate": {"type": "boolean"},
+     "forecastApproximateReasons": {"type": "array", "items": {"type": "string"}},
+     "forecastUnratedTypes": {"type": "array", "items": {"type": "string"}},
+     "topResourcePrices": {"type": "array", "items": {"$ref": "#/components/schemas/BillingTopResourcePrice"}}
+    }
+   },
+   "BillingCostOverview": {
+    "type": "object",
+    "required": ["billingProfileCostInfo", "projects", "currency"],
+    "properties": {
+     "billingProfileCostInfo": {"$ref": "#/components/schemas/BillingCostInfo"},
+     "projects": {"type": "object", "additionalProperties": {"$ref": "#/components/schemas/BillingCostInfo"}},
+     "currency": {"type": "string"}
+    }
+   },
    "DatabasePlatformAccess": {
     "type": "object", "readOnly": true, "required": ["cidrs", "reason"],
     "properties": {
@@ -923,7 +1169,24 @@
     "operationId": "getBillGateways",
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Invoice gateways the client bill history can resolve a transaction against.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data", "paging"],
+         "properties": {
+          "data": {"type": "array", "items": {"$ref": "#/components/schemas/InvoiceGateway"}},
+          "paging": {"$ref": "#/components/schemas/OffsetPaging"}
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -934,6 +1197,10 @@
     },
     "tags": [
      "bill"
+    ],
+    "parameters": [
+     {"$ref": "#/components/parameters/OffsetListLimit"},
+     {"$ref": "#/components/parameters/OffsetListOffset"}
     ]
    }
   },
@@ -948,11 +1215,48 @@
       "schema": {
        "type": "string"
       }
+      },
+      {"$ref": "#/components/parameters/OffsetListLimit"},
+      {"$ref": "#/components/parameters/OffsetListOffset"},
+      {
+       "in": "query",
+       "name": "after",
+       "required": false,
+       "description": "Keyset cursor: return bills with ID before this marker (newest first).",
+       "schema": {
+        "type": "string"
+       }
+      },
+      {
+       "in": "query",
+       "name": "before",
+       "required": false,
+       "description": "Keyset cursor: return bills with ID after this marker.",
+       "schema": {
+        "type": "string"
+       }
      }
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Bills of the profile; the caller needs billing_profile:read_invoices on the owning organization. Without paging parameters the whole list answers with offset paging; with limit, offset, after or before it answers with cursor markers.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data", "paging"],
+         "properties": {
+          "data": {"type": "array", "items": {"$ref": "#/components/schemas/Bill"}},
+          "paging": {"$ref": "#/components/schemas/Paging"}
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -981,7 +1285,21 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Billing-profile cost overview and per-project breakdown; the caller needs billing_profile:read on the owning organization.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data"],
+         "properties": {"data": {"$ref": "#/components/schemas/BillingCostOverview"}}
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -1018,7 +1336,17 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Consumption-summary statement PDF for one bill of the profile; the caller needs billing_profile:download_invoices on the owning organization. A bill absent from this profile answers 404.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/pdf": {
+        "schema": {"type": "string", "format": "binary"}
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -1055,7 +1383,21 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "One bill of the profile; the caller needs billing_profile:read_invoices on the owning organization. A bill absent from this profile answers 404 not_found.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data"],
+         "properties": {"data": {"$ref": "#/components/schemas/Bill"}}
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -1093,7 +1435,24 @@
     "operationId": "getBillingProfile",
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Billing profiles visible to the caller: profiles of organizations where the caller holds billing_profile:read.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data", "paging"],
+         "properties": {
+          "data": {"type": "array", "items": {"$ref": "#/components/schemas/BillingSummary"}},
+          "paging": {"$ref": "#/components/schemas/OffsetPaging"}
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -1104,6 +1463,10 @@
     },
     "tags": [
      "billing-profile"
+    ],
+    "parameters": [
+     {"$ref": "#/components/parameters/OffsetListLimit"},
+     {"$ref": "#/components/parameters/OffsetListOffset"}
     ]
    },
    "post": {
@@ -1129,7 +1492,24 @@
     "operationId": "getBillingProfileCountries",
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Static billing country list.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data", "paging"],
+         "properties": {
+          "data": {"type": "array", "items": {"$ref": "#/components/schemas/BillingCountry"}},
+          "paging": {"$ref": "#/components/schemas/OffsetPaging"}
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -1140,6 +1520,10 @@
     },
     "tags": [
      "billing-profile"
+    ],
+    "parameters": [
+     {"$ref": "#/components/parameters/OffsetListLimit"},
+     {"$ref": "#/components/parameters/OffsetListOffset"}
     ]
    }
   },
@@ -1185,7 +1569,21 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Billing summary of one profile; the caller must be a member of the profile's own organization.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data"],
+         "properties": {"data": {"$ref": "#/components/schemas/BillingSummary"}}
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -1241,7 +1639,21 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Whether overdue bills payment-restrict the profile; the caller needs billing_profile:read on the owning organization.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data"],
+         "properties": {"data": {"$ref": "#/components/schemas/BillingProfileRestricted"}}
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -1270,7 +1682,21 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Identity validation of the profile; the caller needs billing_profile:read_invoices on the owning organization. An empty object means no validation record; the submitted document is never returned.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["data"],
+         "properties": {"data": {"$ref": "#/components/schemas/BillingIdentityValidation"}}
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
