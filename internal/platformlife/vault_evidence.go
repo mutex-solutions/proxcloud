@@ -292,10 +292,15 @@ func (j *VaultJobs) withVerifiedVaultSite(ctx context.Context, id, location, reg
 		// A session loss during the project operation suppresses the result.
 		// The project lock alone cannot prove the region did not enter restore.
 		final, err := j.Store.vaultJob(locked, id)
-		if err != nil || !final.ready(in, location, region, time.Now().UTC()) || final.Head != r.Head || final.LastGood != r.LastGood ||
-			*final.Site.Custody != *r.Site.Custody || final.Site.BreakGlassDigest != r.Site.BreakGlassDigest {
+		if err != nil || !final.sameReadyEvidence(r, in, location, region, time.Now().UTC()) {
 			return ErrVaultAccessClosed
 		}
 		return nil
 	})
+}
+
+func (r *vaultJobRecord) sameReadyEvidence(before *vaultJobRecord, in *Installation, location, region string, now time.Time) bool {
+	return r.ready(in, location, region, now) && r.Head == before.Head && r.LastGood == before.LastGood && r.LastGoodHead == before.LastGoodHead &&
+		*r.Site.Custody == *before.Site.Custody && r.Site.BreakGlassDigest == before.Site.BreakGlassDigest &&
+		r.Site.RuntimeKeyID == before.Site.RuntimeKeyID && r.Site.RuntimeBlob == before.Site.RuntimeBlob
 }

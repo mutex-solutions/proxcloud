@@ -38,6 +38,22 @@ func TestVaultEvidenceBindsSiteAndSecretBlob(t *testing.T) {
 	if rt, err := r.openMaterial(keys); err != nil || rt != m {
 		t.Fatal("sealed runtime did not open")
 	}
+	if !r.sameReadyEvidence(r, in, in.ServiceID, "site", now) {
+		t.Fatal("unchanged valid evidence refused after operation")
+	}
+	if (*vaultJobRecord)(nil).sameReadyEvidence(r, in, in.ServiceID, "site", now) {
+		t.Fatal("missing lock-session result accepted after operation")
+	}
+	changed := *r
+	changed.Recovery.Phase = vaultRecoveryPosting
+	if changed.sameReadyEvidence(r, in, in.ServiceID, "site", now) {
+		t.Fatal("recovery fence ignored after operation")
+	}
+	changed = *r
+	changed.Head.SHA256 = strings.Repeat("f", 64)
+	if changed.sameReadyEvidence(r, in, in.ServiceID, "site", now) {
+		t.Fatal("changed journal ignored after operation")
+	}
 	encoded, err := json.Marshal(r)
 	if err != nil || strings.Contains(string(encoded), m.Reader.SecretKey) || strings.Contains(string(encoded), m.EvidenceSecretID) {
 		t.Fatal("plaintext authority stored in protected evidence")

@@ -108,10 +108,11 @@ authenticated seal, a break-glass AppRole and a random challenge. The library
 encrypts to one public key after its full fingerprint matches the separately
 confirmed fingerprint. A successful answer consumes the pending challenge and
 returns a receipt bound to the installation, seal generation, recipient and
-kit digest. This proves access to the decrypted kit, not off-site storage,
-working AppRole permissions, or backup readiness. There is no download or
-activation route: the lifecycle owner must first verify the restricted role,
-authenticate and audit the operator, and persist the transition under lock.
+kit digest. Issuance checks the live pinned audit device, the exact break-glass
+policy and AppRole and the selected SecretID. The evidence producer stores only
+the challenge digest until confirmed; the protected receipt and challenge
+consumption are one write. The receipt proves access to the decrypted kit,
+not off-site storage or backup readiness. No admin issuance route ships here.
 
 `VaultMaintenanceClient` is a read-only integration for a **previously
 witnessed** workload. It compares live Kubernetes namespace, claim, PV and
@@ -158,8 +159,22 @@ shared platform-run advisory session, not a long SQL transaction. A lost
 session cannot commit a receipt; a persisted attempt prevents immediate
 transfer retry. The maintenance pass warns at six hours or after a failed
 attempt, and reports critical at twelve hours or with no valid first copy.
-There is no wired live runtime resolver, so the registered pass does not make
-Vault or S3 requests. Registration is not unlocked by the scheduler alone.
+The snapshot path leases a separate Bao snapshot token and measures the
+owned single-store disk before each part. `vault_space.go` ties fresh kubelet
+volume statistics to the installation's claim, CSI handle and bound PV. It
+charges the entire filesystem against the Vault budget, including versions,
+orphan parts and database data, and preserves a separate WAL margin and 15%
+floor. Growth also checks the Raft disk. Distributed, missing or stale readings
+do not establish space. These are conservative observations, not reservations.
+
+`WithVaultAccess` and `WithVaultRegistrationEvidence` require current custody,
+protected receipt and journal, pinned live cluster and audit, and re-read the
+regional lock session before returning. Registration also requires live
+headroom. The implemented optional online continuation contract uses an
+independent exact head check and compare-and-swap before policy mutation; no
+supplier is deployed. The regional disaster procedure instead calls for
+isolation and separately verified surviving history, replay or owner review.
+No implemented path reopens a restored site; these builds keep access closed.
 
 The journal intent remains closed until its exact append and idempotent
 mutation finish and the head is durably committed. A later recovery head
