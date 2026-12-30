@@ -902,12 +902,21 @@ func (h *Handler) refreshSandboxes(ctx context.Context, p *Project) {
 		if err != nil || es == nil || !es.IsSandbox() {
 			continue
 		}
-		ss, err := h.sandboxFor(es)
-		if err != nil {
-			continue
-		}
-		if _, err := providers.Reconcile(ctx, ss.SyncProvider(es.SandboxRegion(), p.ID), h.cloud, es.ID, time.Now().UTC()); err != nil {
-			slog.Warn("sandbox: live list refresh", "project", p.ID, "service", svcID, "err", err)
-		}
+		h.refreshSandboxService(ctx, p, es)
+	}
+}
+
+// Both list and detail use the same inventory: SANDBOX rows include template builds,
+// and a vanished sandbox must be archived with the sync provider's billing end time.
+func (h *Handler) refreshSandboxService(ctx context.Context, p *Project, es *externalservice.ExternalService) {
+	if h.sandboxFor == nil {
+		return
+	}
+	ss, err := h.sandboxFor(es)
+	if err != nil {
+		return
+	}
+	if _, err := providers.Reconcile(ctx, ss.SyncProvider(es.SandboxRegion(), p.ID), h.cloud, es.ID, time.Now().UTC()); err != nil {
+		slog.Warn("sandbox: live list refresh", "project", p.ID, "service", es.ID, "err", err)
 	}
 }

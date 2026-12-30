@@ -338,7 +338,6 @@ func (h *Handler) cloudGet(w http.ResponseWriter, r *http.Request) {
 	var networkIDs, securityGroupIDs any = "unavailable", "unavailable"
 	// Best-effort live refresh — never fail the read if the cloud is unreachable.
 	if es, eerr := h.esSvc.Get(r.Context(), cr.ServiceID); eerr == nil && es != nil {
-		reconciled := false // a list's read-through ran for the row: it is read again below
 		switch {
 		case es.IsProxmox() && cr.Type == cloud.TypeServer:
 			if ps, perr := h.pveFor(es); perr == nil {
@@ -349,25 +348,11 @@ func (h *Handler) cloudGet(w http.ResponseWriter, r *http.Request) {
 			if cc, ok := h.tryTenantClient(r.Context(), proj, cr.ServiceID); ok {
 				h.refreshBucket(r.Context(), cr, cc.GetBucketDetails)
 			}
-		case es.IsKamaji() && cr.Type == cloud.TypeKubernetesCluster:
-			// The list's read-through: without it the row is as old as the last services sync, and a node group
-			// change shows up to 15 minutes late.
-			h.refreshKamajiClusters(r.Context(), proj)
-			reconciled = true
-		case es.IsDbaas() && cr.Type == cloud.TypeDatabaseCluster:
-			// The list's read-through, for the row's own service: without it a new database reads PENDING until the
-			// next list or services sync (up to 15 minutes).
-			h.refreshDbaasService(r.Context(), proj, es)
-			reconciled = true
-		}
-		if reconciled {
-			if fresh, ferr := h.cloud.FindByID(r.Context(), cr.ID); ferr == nil {
-				// No row: the refresh found the resource gone and archived it. A failed re-read keeps the cached row.
-				if fresh == nil {
-					h.fail(w, httpx.NotFound("Resource not found"))
-					return
-				}
-				cr = fresh
+		default:
+			cr = h.readListedResource(r.Context(), proj, es, cr, h.cloud.FindByID)
+			if cr == nil {
+				h.fail(w, httpx.NotFound("Resource not found"))
+				return
 			}
 		}
 	}
@@ -390,6 +375,29 @@ func (h *Handler) cloudGet(w http.ResponseWriter, r *http.Request) {
 		server["networkIds"], server["securityGroupIds"] = networkIDs, securityGroupIDs
 	}
 	httpx.OK(w, *cr)
+}
+
+// For resources refreshed by a list, return the row after reconciliation, not the
+// snapshot that selected the provider. An archived row is gone; a failed read is not.
+func (h *Handler) readListedResource(ctx context.Context, p *Project, es *externalservice.ExternalService, cr *cloud.CloudResource, find func(context.Context, string) (*cloud.CloudResource, error)) *cloud.CloudResource {
+	switch {
+	case es.IsKamaji() && cr.Type == cloud.TypeKubernetesCluster:
+		h.refreshKamajiClusters(ctx, p)
+	case es.IsDbaas() && cr.Type == cloud.TypeDatabaseCluster:
+		h.refreshDbaasService(ctx, p, es)
+	case es.IsSandbox() && cr.Type == cloud.TypeSandbox:
+		h.refreshSandboxService(ctx, p, es)
+	default:
+		return cr
+	}
+	fresh, err := find(ctx, cr.ID)
+	if err != nil {
+		return cr
+	}
+	if !resourceOwnedBy(fresh, p.ID) {
+		return nil
+	}
+	return fresh
 }
 
 func showDatabaseDisks(rows []cloud.CloudResource) {

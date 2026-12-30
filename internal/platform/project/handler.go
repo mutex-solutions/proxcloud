@@ -539,8 +539,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/project/{id}/init", h.projectInit)
 	// POST /{id}/resource?type= → cached resources filtered by type.
 	r.Post("/project/{id}/resource", h.cloudResourceList)
-	// GET /{projectId}/cloud/{id} → one cached resource; a server, a bucket, a Kubernetes cluster and a database are
-	// refreshed from their provider first (cloudGet).
+	// GET /{projectId}/cloud/{id} → one cached resource, refreshed where supported (cloudGet).
 	r.Get("/project/{id}/cloud/{resourceId}", h.cloudGet)
 	r.Get("/project/{id}/cloud/{resourceId}/records", h.zoneRecords)
 	// cloud writes (project:cloud_resource:manage gated; INTERNAL network only).
