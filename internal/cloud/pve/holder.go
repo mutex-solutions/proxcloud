@@ -245,8 +245,14 @@ func (s *Service) keepServerVolumes(ctx context.Context, projectID, externalID s
 		defer release()
 	}
 	vm, err := s.ResolveVM(ctx, projectID, externalID)
-	if err != nil || vm == nil {
+	if err != nil {
 		return nil, err
+	}
+	if vm == nil {
+		if expected != nil {
+			return nil, conflictf("The server disappeared from the VM list while preparing to keep its volumes. Reload the page and try again")
+		}
+		return nil, nil
 	}
 	cfg, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
 	if err != nil {

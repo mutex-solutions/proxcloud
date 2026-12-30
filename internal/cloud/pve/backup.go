@@ -706,8 +706,21 @@ func (s *Service) RetireServer(ctx context.Context, projectID, externalID, backu
 		if err != nil {
 			return nil, err
 		}
-		if vm == nil && keepVolumes { // a confirmed absent VM has no disks to retain
-			return nil, nil
+		if vm == nil && keepVolumes {
+			// ResolveVM records absence in the operation's binding. Do not
+			// turn an earlier proven VM into a success based on the same
+			// filtered list. A fresh retry can confirm an initially absent VM.
+			vmid, _ := strconv.Atoi(externalID) // ResolveVM already accepted this ID.
+			if b := boundTo(ctx, vmid); b != nil && b.uuid != "" {
+				return nil, conflictf("The server disappeared from the VM list while preparing to keep its volumes. Reload the page and try again")
+			}
+			// For a request that started without proof of a VM, require
+			// two absent reads and refuse a VM that appears between them.
+			vm, err = s.ResolveVM(ctx, projectID, externalID)
+			if err != nil || vm == nil {
+				return nil, err
+			}
+			return nil, conflictf("The server disappeared from the VM list while preparing to keep its volumes. Reload the page and try again")
 		}
 		if vm != nil && backupStore != "" { // an absent VM has no archive the token could reach
 			if _, err := s.C.StorageContents(ctx, vm.Node, backupStore, "backup", vm.VMID); err != nil {

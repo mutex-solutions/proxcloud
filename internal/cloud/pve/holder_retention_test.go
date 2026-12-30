@@ -1,6 +1,7 @@
 package pve
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"net/http"
@@ -30,6 +31,7 @@ func TestRetireServerMediaPreflight(t *testing.T) {
 		{name: "null fresh read", first: valid, later: `{"data":null}`, want: "no config", keep: true},
 		{name: "disk missing from fresh read", first: valid, later: network, want: "disk configuration changed", keep: true},
 		{name: "boot role changes", first: valid, later: `{"data":{"smbios1":"uuid=owned","boot":"order=net0","scsi0":"z:vm-101-disk-0,size=8G"}}`, want: "disk configuration changed", keep: true},
+		{name: "volume ID changes with same role", first: valid, later: strings.Replace(valid, "vm-101-disk-0", "vm-101-disk-2", 1), want: "disk configuration changed", keep: true},
 		{name: "healthy boot disk", first: valid, keep: true},
 		{name: "equivalent reordered configuration", first: valid, later: `{"data":{"ide2":"z:vm-101-cloudinit,media=cdrom","scsi0":"z:vm-101-disk-0,media=disk,size=8G","smbios1":"uuid=owned"}}`, keep: true},
 		{name: "network only", first: network, keep: true},
@@ -131,6 +133,101 @@ func TestRetireServerMediaPreflight(t *testing.T) {
 			}
 			if err != nil || len(kept) != 0 || !slices.Equal(writes, wantWrites) || m.pending != nil {
 				t.Fatalf("kept=%v err=%v writes=%v want=%v pending=%v", kept, err, writes, wantWrites, m.pending)
+			}
+		})
+	}
+}
+
+func TestRetireServerKeepConfirmsAbsence(t *testing.T) {
+	const vm = "/api2/json/nodes/pve1/qemu/101"
+	for _, store := range []string{"", "nas-backup"} {
+		name := "no backup store"
+		if store != "" {
+			name = "with backup store"
+		}
+		t.Run(name, func(t *testing.T) {
+			for _, tc := range []struct {
+				name, want               string
+				omitAt, retireReads      int
+				stableGone, alreadyBound bool
+			}{
+				{"known VM temporarily omitted at preflight", "disappeared from the VM list", 2, 2, false, true},
+				{"known VM temporarily omitted at mover", "disappeared from the VM list", 4, 4, false, true},
+				{"known VM remains absent during this request", "disappeared from the VM list", 2, 2, true, true},
+				{"absent initially but appears on confirmation", "replaced by another one", 1, 2, false, false},
+				{"stable absence on fresh request", "", 1, 2, true, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					var mu sync.Mutex
+					listReads, backupReads := 0, 0
+					var writes []string
+					request := func(w http.ResponseWriter, r *http.Request) {
+						mu.Lock()
+						defer mu.Unlock()
+						switch r.Method + " " + r.URL.Path {
+						case "GET /api2/json/cluster/resources":
+							if r.URL.Query().Get("type") == "node" {
+								fmt.Fprint(w, `{"data":[{"type":"node","node":"pve1","status":"online"}]}`)
+								return
+							}
+							listReads++
+							if listReads == tc.omitAt || tc.stableGone && listReads > tc.omitAt {
+								fmt.Fprint(w, `{"data":[]}`)
+								return
+							}
+							fmt.Fprint(w, `{"data":[{"type":"qemu","vmid":101,"node":"pve1","pool":"tp-p1","status":"stopped"}]}`)
+						case "GET /api2/json/nodes/pve1/storage/nas-backup/content":
+							backupReads++
+							fmt.Fprint(w, `{"data":[]}`)
+						default:
+							writes = append(writes, r.Method+" "+r.URL.Path)
+							w.WriteHeader(http.StatusForbidden)
+						}
+					}
+					_, client := fakePVE(t, fakeRoutes{
+						"GET /api2/json/cluster/resources":                     request,
+						"GET /api2/json/nodes/pve1/storage/nas-backup/content": request,
+						"GET /api2/json/cluster/replication":                   say(`{"data":[]}`),
+						"GET /api2/json/cluster/ha/resources":                  say(`{"data":[]}`),
+						"GET " + vm + "/status/current":                        say(`{"data":{"status":"stopped"}}`),
+						"GET " + vm + "/config":                                say(`{"data":{"smbios1":"uuid=owned","scsi0":"z:vm-101-disk-0"}}`),
+						"POST " + vm + "/config":                               request,
+						"POST " + vm + "/status/stop":                          request,
+						"POST " + vm + "/move_disk":                            request,
+						"DELETE " + vm:                                         request,
+					})
+					m := newMemHolder()
+					s := &Service{C: client, PoolPrefix: "tp-", HolderOperations: m, HolderBudgets: smallHolderBudgets()}
+					ctx := BindVM(t.Context(), "101", func(context.Context, string) error { return nil })
+					if tc.alreadyBound {
+						if known, err := s.ResolveVM(ctx, "p1", "101"); err != nil || known == nil {
+							t.Fatalf("initial binding: vm=%v err=%v", known, err)
+						}
+					}
+					kept, err := s.RetireServer(ctx, "p1", "101", store, true)
+					if listReads != tc.retireReads {
+						t.Fatalf("list reads=%d; want %d", listReads, tc.retireReads)
+					}
+					if tc.want == "" {
+						if err != nil {
+							t.Fatalf("confirmed absence: err=%v", err)
+						}
+					} else {
+						wantConflict(t, err, tc.want)
+						if !tc.stableGone {
+							if live, err := s.ResolveVM(t.Context(), "p1", "101"); err != nil || live == nil {
+								t.Fatalf("next independent request should still see the VM: vm=%v err=%v", live, err)
+							}
+						}
+					}
+					wantBackup := 0
+					if store != "" && tc.omitAt == 4 {
+						wantBackup = 1
+					}
+					if backupReads != wantBackup || len(kept) != 0 || len(writes) != 0 || m.pending != nil {
+						t.Fatalf("backup reads=%d want=%d kept=%v writes=%v pending=%v", backupReads, wantBackup, kept, writes, m.pending)
+					}
+				})
 			}
 		})
 	}

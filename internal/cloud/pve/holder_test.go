@@ -324,6 +324,26 @@ func TestKeepServerVolumesAnswersWhereEachDiskWent(t *testing.T) {
 	if kept, err := s.KeepServerVolumes(context.Background(), "p1", "101"); err == nil || len(kept) != 0 {
 		t.Fatalf("kept = %+v, err = %v; want an error and no disk reported", kept, err)
 	}
+
+	// Iteration order is irrelevant: return the first disk moved, not the one refused, even with an error.
+	const two = `{"scsi0":"local-zfs:vm-101-disk-0","unused0":"local-zfs:vm-101-disk-1","unused1":"local-zfs:vm-101-disk-2"}`
+	var first string
+	moves := 0
+	s = volCluster(t, two, map[string][]url.Values{}, holder, fakeRoutes{movePath: func(w http.ResponseWriter, r *http.Request) {
+		moves++
+		if moves != 1 {
+			refuse(w, r)
+			return
+		}
+		_ = r.ParseForm()
+		first = r.PostForm.Get("disk")
+		fmt.Fprintf(w, `{"data":%q}`, volUPID)
+	}})
+	kept, err = s.KeepServerVolumes(t.Context(), "p1", "101")
+	wantedID := map[string]string{"unused0": "local-zfs:vm-101-disk-1", "unused1": "local-zfs:vm-101-disk-2"}[first]
+	if err == nil || moves != 2 || wantedID == "" || !slices.Equal(kept, []KeptVolume{{VolID: wantedID, Holder: 900, Slot: "unused1"}}) {
+		t.Fatalf("first=%q moves=%d kept=%+v err=%v; want only the successful move", first, moves, kept, err)
+	}
 }
 
 func TestKeepServerVolumesMedia(t *testing.T) {
