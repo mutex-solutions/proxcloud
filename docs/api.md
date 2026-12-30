@@ -3733,8 +3733,10 @@ one transaction, and refuses an organization's only owner (Admin API `409`, cons
 refusal changes nothing, except when the user became an organization's only owner while the delete ran: then the login
 is already gone; give the organization another owner and send the delete again. How to get past a refusal, and what a
 retry after a `502` or a failed database part does:
-[reference/users.md](../web/admin/src/docs/content/reference/users.md#delete-admin-apiv1usersid). The console also keeps
-refusing a user still named a project's owner (`400 User is in use for projects`).
+[reference/users.md](../web/admin/src/docs/content/reference/users.md#delete-admin-apiv1usersid). The console also refuses
+a user who holds `OWNER` in any project (`400 User is in use for projects`); creating the project is not enough to block
+deletion. If the user gains `OWNER` while the identity provider is removing the login, the database changes roll back.
+Hand over the role before retrying.
 
 A project delete (`DELETE /admin-api/v1/projects/{id}`) answers `202` and flags the project for the deletion job, as the
 console's delete-now does; a repeat is the same `202` with no write and no second audit event, and `GET` answers `404`

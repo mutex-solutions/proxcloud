@@ -208,12 +208,12 @@ func (h *Handler) userDelete(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, userNotFound(id))
 		return
 	}
-	inUse, err := h.repo.userInUse(r.Context(), u.Sub)
+	inUse, err := h.repo.orgs.OwnsAnyProject(r.Context(), u.Sub)
 	if httpx.WriteError(w, err) {
 		return
 	}
 	if inUse {
-		httpx.WriteError(w, httpx.BadRequest("User is in use for projects"))
+		httpx.WriteError(w, org.ErrProjectOwner)
 		return
 	}
 	// The only owner of an organization stays, as on the role change; the operator is told which one to hand over.
@@ -228,8 +228,8 @@ func (h *Handler) userDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The login first, asked outside any transaction so a slow answer holds no lock; then the memberships and the row
-	// in one transaction. A delete that stops after the login is finished by sending it again; one refused there (the user
-	// became an only owner meanwhile) once the organization has another owner.
+	// in one transaction. If the user gained project ownership or became an organization's only owner in the meantime,
+	// the rows stay intact: hand over the role and send the delete again.
 	if h.keycloak != nil {
 		if err := h.keycloak.DeleteUser(r.Context(), u.Sub); err != nil {
 			httpx.WriteError(w, httpx.NewError(http.StatusBadGateway, http.StatusBadGateway, err.Error()))
@@ -237,7 +237,7 @@ func (h *Handler) userDelete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	err = h.repo.db.WithTx(r.Context(), func(ctx context.Context) error {
-		if err := h.repo.orgs.LeaveAll(ctx, u.Sub); err != nil {
+		if err := h.repo.orgs.LeaveAllUnlessProjectOwner(ctx, u.Sub); err != nil {
 			return err
 		}
 		return h.repo.deleteUserByID(ctx, id)

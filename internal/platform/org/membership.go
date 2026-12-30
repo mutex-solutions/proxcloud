@@ -22,6 +22,9 @@ import (
 // ErrLastOwner refuses a removal or a role change that would leave an organization with no owner.
 var ErrLastOwner = httpx.BadRequest("An organization must keep at least one owner")
 
+// ErrProjectOwner refuses the operator console's deletion of a user who still owns a project.
+var ErrProjectOwner = httpx.BadRequest("User is in use for projects")
+
 // MemberCheck authorizes a membership write on the membership as it stands under the
 // organization's member lock, with a ctx that reads on the same transaction.
 type MemberCheck func(ctx context.Context, target *Member) error
@@ -272,22 +275,9 @@ func (r *Repo) RemoveMember(ctx context.Context, orgID, sub string) error {
 func (r *Repo) RemoveMemberChecked(ctx context.Context, orgID, sub string, check MemberCheck) (*Member, error) {
 	var was *Member
 	err := r.memberTx(ctx, orgID, func(ctx context.Context) error {
-		m, err := r.FindMember(ctx, orgID, sub)
+		m, err := r.removeOrgMembership(ctx, orgID, sub, check)
 		if err != nil {
 			return err
-		}
-		if m != nil {
-			if check != nil {
-				if err := check(ctx, m); err != nil {
-					return err
-				}
-			}
-			if err := r.keepsAnOwner(ctx, orgID, m); err != nil {
-				return err
-			}
-			if _, err := r.members.DeleteOne(ctx, pgdoc.M{"organizationId": orgID, "sub": sub}); err != nil {
-				return err
-			}
 		}
 		was = m
 		return r.DropProjectMemberships(ctx, orgID, sub)
@@ -296,6 +286,24 @@ func (r *Repo) RemoveMemberChecked(ctx context.Context, orgID, sub string, check
 		return nil, err
 	}
 	return was, nil
+}
+
+// removeOrgMembership removes just the organization membership under the caller's member lock.
+func (r *Repo) removeOrgMembership(ctx context.Context, orgID, sub string, check MemberCheck) (*Member, error) {
+	m, err := r.FindMember(ctx, orgID, sub)
+	if err != nil || m == nil {
+		return nil, err
+	}
+	if check != nil {
+		if err := check(ctx, m); err != nil {
+			return nil, err
+		}
+	}
+	if err := r.keepsAnOwner(ctx, orgID, m); err != nil {
+		return nil, err
+	}
+	_, err = r.members.DeleteOne(ctx, pgdoc.M{"organizationId": orgID, "sub": sub})
+	return m, err
 }
 
 // OnlyOwnerOf returns an organization sub is the only owner of, nil when there is none: LeaveAll refuses such a sub
@@ -322,10 +330,17 @@ func (r *Repo) OnlyOwnerOf(ctx context.Context, sub string) (*Organization, erro
 	return nil, nil
 }
 
-// LeaveAll removes sub from every organization it is a member of (RemoveMemberChecked, which takes
-// its projects with it) and from every other project, in one transaction: on ErrLastOwner from any
-// of them nothing is removed. Called inside a caller's WithTx it joins that transaction.
+// LeaveAll removes sub from every organization and project in one transaction. An organization's only owner stays.
 func (r *Repo) LeaveAll(ctx context.Context, sub string) error {
+	return r.leaveAll(ctx, sub, false)
+}
+
+// LeaveAllUnlessProjectOwner is the operator console's stricter delete: the cleanup itself must not remove an OWNER.
+func (r *Repo) LeaveAllUnlessProjectOwner(ctx context.Context, sub string) error {
+	return r.leaveAll(ctx, sub, true)
+}
+
+func (r *Repo) leaveAll(ctx context.Context, sub string, keepProjectOwners bool) error {
 	if sub == "" {
 		return nil
 	}
@@ -339,12 +354,56 @@ func (r *Repo) LeaveAll(ctx context.Context, sub string) error {
 		}
 		slices.Sort(ids) // member locks in one order, so two concurrent calls cannot deadlock
 		for _, id := range ids {
-			if _, err := r.RemoveMemberChecked(ctx, id, sub, nil); err != nil {
+			// Drop all project memberships together below, while the organization locks are still held.
+			if err := r.memberTx(ctx, id, func(ctx context.Context) error {
+				_, err := r.removeOrgMembership(ctx, id, sub, nil)
+				return err
+			}); err != nil {
 				return err
 			}
 		}
-		_, err = r.projects.PullFromArray(ctx, pgdoc.M{"memberships": pgdoc.M{"$contains": pgdoc.M{"sub": sub}}},
-			"memberships", pgdoc.M{"sub": sub})
-		return err
+		return removeUserProjectMemberships(ctx, r.projects, sub, keepProjectOwners)
 	})
+}
+
+type projectMembershipStore interface {
+	Exists(context.Context, pgdoc.M) (bool, error)
+	PullFromArray(context.Context, pgdoc.M, string, pgdoc.M) (int64, error)
+}
+
+func holdingMembership(match pgdoc.M) pgdoc.M {
+	return pgdoc.M{"memberships": pgdoc.M{"$contains": match}}
+}
+
+// OwnsAnyProject checks for the subject and OWNER on the same membership, not the project's historical creator.
+func (r *Repo) OwnsAnyProject(ctx context.Context, sub string) (bool, error) {
+	return ownsAnyProject(ctx, r.projects, sub)
+}
+
+func ownsAnyProject(ctx context.Context, projects projectMembershipStore, sub string) (bool, error) {
+	if sub == "" {
+		return false, nil
+	}
+	return projects.Exists(ctx, holdingMembership(pgdoc.M{"sub": sub, "role": "OWNER"}))
+}
+
+func removeUserProjectMemberships(ctx context.Context, projects projectMembershipStore, sub string, keepOwners bool) error {
+	member := pgdoc.M{"sub": sub}
+	match := member
+	if keepOwners {
+		// Match the role in the write itself: a MEMBER promoted since the provider call stays in the project.
+		match = pgdoc.M{"sub": sub, "role": "MEMBER"}
+	}
+	if _, err := projects.PullFromArray(ctx, holdingMembership(match), "memberships", match); err != nil {
+		return err
+	}
+	if keepOwners {
+		// Roll back every membership removal if there's an OWNER (or an unrecognized role) left.
+		if remains, err := projects.Exists(ctx, holdingMembership(member)); err != nil {
+			return err
+		} else if remains {
+			return ErrProjectOwner
+		}
+	}
+	return nil
 }

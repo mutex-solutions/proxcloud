@@ -9,7 +9,7 @@ import (
 
 // user_repo.go holds the domain finders the user admin surface needs that the generic crud.go helpers
 // don't cover: typed User decoding (so the User domain MarshalJSON — consent/customInfo always
-// present + computed `language` — applies on the wire) and the project-owner "in use" check.
+// present + computed `language` — applies on the wire) and project lookup.
 
 // userByID loads a user by id: a typed User, or (nil,nil) when absent. The
 // caller maps nil → the 404 "User with id %s not found ".
@@ -73,13 +73,4 @@ func (r *Repo) deleteUserByID(ctx context.Context, id string) error {
 // 404 "The project with id %s was not found. ").
 func (r *Repo) projectByID(ctx context.Context, id string) (pgdoc.M, error) {
 	return r.FindDoc(ctx, "project", id)
-}
-
-// userInUse reports whether
-// any project has the (deprecated) `owner` field equal to the sub.
-func (r *Repo) userInUse(ctx context.Context, sub string) (bool, error) {
-	if sub == "" {
-		return false, nil
-	}
-	return r.c("project").Exists(ctx, pgdoc.M{"owner": sub})
 }
