@@ -60,6 +60,15 @@ size, SHA-256 and sealed archive structure. No snapshot is written to disk or
 the portal database. The caller must provide the live space readings, verified
 cluster identity and lock. No scheduler or retention policy is active yet.
 
+`vault_restore.go` accepts only a protected snapshot receipt and the
+controller's proof of an isolated target, distinct volume, matching pin,
+generation and cluster, checked recovery kit and frozen source. It verifies
+the exact object version before an ordinary restore and checks it again
+while streaming. Failure after dispatch is uncertain, never a retry signal.
+`VaultFenceState.Next` requests owner review when both rollback sets may be
+stale or the journal cannot be trusted. It does not re-enable access. No
+controller issues this proof or opens a restore route yet.
+
 ## GitHub App and build state
 
 `internal/githubapp` speaks to GitHub.com only. `Check` tests an App key and

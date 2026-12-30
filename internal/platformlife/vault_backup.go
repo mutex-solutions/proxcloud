@@ -207,16 +207,25 @@ func (b *VaultBackup) upload(ctx context.Context, m *VaultSnapshot, src io.Reade
 	return nil
 }
 
-func (b *VaultBackup) verify(ctx context.Context, m VaultSnapshot, maxBytes int64) error {
+func (b *VaultBackup) version(ctx context.Context, m VaultSnapshot) (io.ReadCloser, error) {
 	get, err := b.reader.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(vaultBucket(b.id)), Key: &m.Object, VersionId: &m.Version})
 	if err != nil || get.Body == nil {
-		return ErrVaultBackup
+		return nil, ErrVaultBackup
 	}
-	defer get.Body.Close()
 	if aws.ToString(get.VersionId) != m.Version || aws.ToInt64(get.ContentLength) != m.Size {
-		return ErrVaultBackup
+		get.Body.Close()
+		return nil, ErrVaultBackup
 	}
-	return verifyVaultArchive(get.Body, m, maxBytes)
+	return get.Body, nil
+}
+
+func (b *VaultBackup) verify(ctx context.Context, m VaultSnapshot, maxBytes int64) error {
+	data, err := b.version(ctx, m)
+	if err != nil {
+		return err
+	}
+	defer data.Close()
+	return verifyVaultArchive(data, m, maxBytes)
 }
 
 // Verify compressed bytes as well as the pinned archive's structure. Never

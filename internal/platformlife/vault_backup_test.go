@@ -120,6 +120,11 @@ func (s *snapshotStoreFake) RoundTrip(r *http.Request) (*http.Response, error) {
 		body = s.buf.Bytes()
 		resp.Header.Set("X-Amz-Version-Id", "v1")
 		switch s.mode {
+		case "changed on restore":
+			if s.reads == 3 {
+				body = slices.Clone(body)
+				body[4] ^= 1
+			}
 		case "wrong version":
 			resp.Header.Set("X-Amz-Version-Id", "v2")
 		case "different bytes":
