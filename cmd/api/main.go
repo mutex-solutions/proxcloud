@@ -835,6 +835,11 @@ func run() error {
 					return err
 				}
 				adminAPIH.SetMetalDelivery(delivery.Advance)
+				if cfg.MetalWorkerCheckEnabled {
+					adminAPIH.SetMetalWorkerCheck(func(ctx context.Context, id string, in metal.WorkerCheck) (metal.WorkerReport, error) {
+						return projectH.MetalWorkerCheck(ctx, cfg.MetalIronicSite, id, in)
+					})
+				}
 			}
 		}
 	}
