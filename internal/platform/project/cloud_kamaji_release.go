@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
-	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 )
 
 const (
@@ -54,16 +53,13 @@ func (h *Handler) kamajiQueueRelease(ctx context.Context, serviceID, projectID, 
 }
 
 // KamajiFinalizeCluster is the release job's step: done when nothing of the cluster is left to release. A provider
-// that no longer exists has no management cluster to ask, so there is nothing this job can do.
+// that no longer exists cannot prove cleanup. Keep the original claims for reconciliation.
 func (h *Handler) KamajiFinalizeCluster(ctx context.Context, serviceID, projectID, clusterID string) (bool, error) {
 	es, err := h.esSvc.Get(ctx, serviceID)
-	if errors.Is(err, externalservice.ErrNotFound) {
-		return true, nil
-	}
 	if err != nil {
 		return false, err
 	}
-	if h.kamajiFor == nil {
+	if es == nil || !es.IsKamaji() || es.ID != serviceID || h.kamajiFor == nil {
 		return false, errors.New("managed kubernetes is not configured")
 	}
 	ks, err := h.kamajiFor(es)
@@ -117,7 +113,7 @@ func (r *KamajiReleaseRunner) Run(ctx context.Context) {
 //
 // One look is a few short reads and, when the cascade is over, the release. It is bounded to three quarters of the
 // lease and not renewed. Should the lease be lost all the same, a second acquisition repeats steps that are all
-// idempotent (a token already deleted counts as revoked), which is why this kind keeps no receipts.
+// idempotent. Registered lifecycle receipts live on the original row, not on the job.
 func (r *KamajiReleaseRunner) RunOnce(ctx context.Context) (bool, error) {
 	j, err := r.Jobs.ClaimKinds(ctx, kamajiReleaseLease, []string{durablejobs.KamajiRelease})
 	if err != nil || j == nil {

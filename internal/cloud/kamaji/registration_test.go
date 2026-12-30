@@ -17,6 +17,11 @@ type lifecycleFake struct {
 	posted       int
 }
 
+func (f *lifecycleFake) CheckClusterName(context.Context, string) error { return nil }
+func (f *lifecycleFake) ClusterObjectsLeft(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+
 func (f *lifecycleFake) ReserveCluster(_ context.Context, a cloud.ClusterLifecycle, row cloud.CloudResource) error {
 	if f.bad == "reserve" || f.posted != 0 {
 		return cloud.ErrClusterLifecycle

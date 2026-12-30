@@ -3,6 +3,7 @@ package billingresource
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/pkg/billingapi"
@@ -31,6 +32,19 @@ func TestKubernetesClusterBilling(t *testing.T) {
 	}
 
 	// Still provisioning (no endpoint yet) → not billed.
+	cr.ClusterMeter = &cloud.DatabaseDeleteMeter{PriorStatus: "READY"}
+	cr.Data["cluster"].(map[string]any)["status"] = "DELETING"
+	brs, _ = p.GetBillingInformation(t.Context(), billingapi.BillingContext{}, cr)
+	if !brs[0].NotEligibleForBilling || brs[0].SkipInterval {
+		t.Fatal("intent must hold watermark")
+	}
+	at := time.Now().UTC()
+	cr.ClusterMeter.AcceptedAt = &at
+	brs, _ = p.GetBillingInformation(t.Context(), billingapi.BillingContext{}, cr)
+	if brs[0].NotEligibleForBilling || !brs[0].DeletedAt.Equal(at) || brs[0].Values["status"] != "READY" || brs[0].Values["cp_replicas"] != float64(3) {
+		t.Fatal("lost final control-plane interval")
+	}
+	cr.ClusterMeter = nil
 	cr.Data = map[string]any{"cluster": map[string]any{"name": "new", "status": "PENDING"}}
 	brs, _ = p.GetBillingInformation(context.Background(), billingapi.BillingContext{}, cr)
 	if !brs[0].NotEligibleForBilling {

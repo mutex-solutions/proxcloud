@@ -3,7 +3,7 @@ package cloud
 import (
 	"context"
 	"errors"
-	"maps"
+	"reflect"
 	"strings"
 	"time"
 
@@ -27,9 +27,30 @@ type ClusterLifecycle struct {
 	MarkerUID      string            `json:"markerUid,omitempty"`
 	ApplicationUID string            `json:"applicationUid,omitempty"`
 	SecretUIDs     map[string]string `json:"secretUids,omitempty"`
+	Addresses      []string          `json:"addresses,omitempty"`
+	AddressStamp   time.Time         `json:"addressStamp,omitzero"`
+	AcceptedAt     *time.Time        `json:"acceptedAt,omitempty"`
+	ReleasedAt     *time.Time        `json:"releasedAt,omitempty"`
+	MarkerRevision string            `json:"markerRevision,omitempty"`
+	MarkerGoneAt   *time.Time        `json:"markerGoneAt,omitempty"`
 }
 
 var ErrClusterLifecycle = errors.New("cloud: cluster ownership or release cannot be verified")
+
+// A generic create or legacy cleanup may not take a registered identity,
+// including one whose tombstone is now only in history.
+func (r *Repo) CheckClusterName(ctx context.Context, id string) error {
+	for _, store := range []*pgdoc.Store{r.resources, r.history} {
+		exists, err := store.Exists(ctx, pgdoc.M{"externalId": id, "clusterLifecycle": pgdoc.M{"$exists": true}})
+		if err != nil {
+			return err
+		}
+		if exists {
+			return ErrClusterLifecycle
+		}
+	}
+	return nil
+}
 
 func (a ClusterLifecycle) matches(row *CloudResource) bool {
 	for _, v := range []string{a.RowID, a.ProjectID, a.ServiceID, a.ClusterID, a.ComputeID, a.ArgoNamespace, a.CreateID, a.Pool, a.Bridge} {
@@ -45,7 +66,7 @@ func (a ClusterLifecycle) Confirmed() bool {
 }
 
 func (r *Repo) ReserveCluster(ctx context.Context, a ClusterLifecycle, row CloudResource) error {
-	if !a.matches(&row) || a.MarkerUID != "" || a.ApplicationUID != "" || len(a.SecretUIDs) != 0 || row.CreatedAt == nil {
+	if !a.matches(&row) || a.DeleteID != "" || a.AcceptedAt != nil || a.ReleasedAt != nil || a.MarkerUID != "" || a.ApplicationUID != "" || len(a.SecretUIDs) != 0 || row.CreatedAt == nil {
 		return ErrClusterLifecycle
 	}
 	if err := pgdoc.RejectInheritedTransaction(ctx); err != nil {
@@ -81,7 +102,7 @@ func (r *Repo) ReserveCluster(ctx context.Context, a ClusterLifecycle, row Cloud
 
 // ConfirmCluster joins the transaction that hands the GPU hold to this row.
 func (r *Repo) ConfirmCluster(ctx context.Context, a ClusterLifecycle, data map[string]any) (*CloudResource, error) {
-	if !a.Confirmed() {
+	if !a.Confirmed() || a.DeleteID != "" || a.AcceptedAt != nil || a.ReleasedAt != nil || a.MarkerGoneAt != nil || a.MarkerRevision != "" {
 		return nil, ErrClusterLifecycle
 	}
 	var saved CloudResource
@@ -95,7 +116,7 @@ func (r *Repo) ConfirmCluster(ctx context.Context, a ClusterLifecycle, data map[
 			return ErrClusterLifecycle
 		}
 		if row.Cluster.Confirmed() {
-			if row.Cluster.MarkerUID != a.MarkerUID || row.Cluster.ApplicationUID != a.ApplicationUID || !maps.Equal(row.Cluster.SecretUIDs, a.SecretUIDs) {
+			if !reflect.DeepEqual(row.Cluster, &a) {
 				return ErrClusterLifecycle
 			}
 			saved = row.CloudResource
@@ -133,4 +154,9 @@ func (r *Repo) LookupClusterLifecycle(ctx context.Context, service, project, id 
 		return nil, ErrClusterLifecycle
 	}
 	return row.Cluster, nil
+}
+
+// ClusterNetworkHeld also covers the gap between address release and archive.
+func (r *Repo) ClusterNetworkHeld(ctx context.Context, project, compute, bridge string) (bool, error) {
+	return r.resources.Exists(ctx, pgdoc.M{"type": TypeKubernetesCluster, "projectId": project, "clusterLifecycle.computeId": compute, "clusterLifecycle.bridge": bridge})
 }

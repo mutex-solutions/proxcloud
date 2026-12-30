@@ -61,13 +61,17 @@ func (c *Client) GetServiceForCleanup(ctx context.Context, ns, name string) (map
 // callers use this inventory to decide whether deletion cleanup can proceed.
 func (c *Client) ListServices(ctx context.Context, ns string) ([]map[string]any, error) {
 	path := fmt.Sprintf(pathServices, url.PathEscape(ns))
+	return c.completeInventory(ctx, ns, path, "v1", "Service")
+}
+
+func (c *Client) completeInventory(ctx context.Context, ns, path, version, kind string) ([]map[string]any, error) {
 	query := url.Values{}
 	left, limit := max(c.maxList, maxAnswer), listPage
 	seenCursors, seenNames := map[string]bool{}, map[string]bool{}
 	var revision string
 	var services []map[string]any
 	expected := -1
-	incomplete := fmt.Errorf("kubernetes api: incomplete Service inventory in namespace %s", ns)
+	incomplete := fmt.Errorf("kubernetes api: incomplete %s inventory in namespace %s", kind, ns)
 	for {
 		query.Set("limit", strconv.Itoa(limit))
 		page, size, err := c.sendDecoded(ctx, http.MethodGet, path, query, nil, "", nil, min(left, maxAnswer), decodeServiceInventory)
@@ -86,7 +90,7 @@ func (c *Client) ListServices(ctx context.Context, ns string) ([]map[string]any,
 		meta, _ := page["metadata"].(map[string]any)
 		rv := strValue(meta["resourceVersion"])
 		items, itemsOK := page["items"].([]any)
-		if page["kind"] != "ServiceList" || page["apiVersion"] != "v1" || rv == "" || (revision != "" && revision != rv) || !itemsOK {
+		if page["kind"] != kind+"List" || page["apiVersion"] != version || rv == "" || (revision != "" && revision != rv) || !itemsOK {
 			return nil, incomplete
 		}
 		revision = rv
@@ -97,10 +101,10 @@ func (c *Client) ListServices(ctx context.Context, ns string) ([]map[string]any,
 			if name == "" || fields["namespace"] != ns || seenNames[name] {
 				return nil, incomplete
 			}
-			if kind, exists := svc["kind"]; exists && kind != "Service" {
+			if got, exists := svc["kind"]; exists && got != kind {
 				return nil, incomplete
 			}
-			if version, exists := svc["apiVersion"]; exists && version != "v1" {
+			if got, exists := svc["apiVersion"]; exists && got != version {
 				return nil, incomplete
 			}
 			if raw, exists := fields["labels"]; exists {
@@ -115,7 +119,10 @@ func (c *Client) ListServices(ctx context.Context, ns string) ([]map[string]any,
 				}
 			}
 			spec, _ := svc["spec"].(map[string]any)
-			if strValue(spec["type"]) == "" {
+			if kind == "Service" && strValue(spec["type"]) == "" {
+				return nil, incomplete
+			}
+			if kind != "Service" && (!volumeIdentifier(fields["uid"]) || !volumeIdentifier(fields["resourceVersion"])) {
 				return nil, incomplete
 			}
 			seenNames[name] = true

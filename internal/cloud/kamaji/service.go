@@ -89,6 +89,10 @@ type Service struct {
 	// An error (including unknown ownership) preserves every release claim.
 	WorkerReleaseGuard func(ctx context.Context, serviceID, projectID, clusterID, appUID string) error
 	LifecycleStore     LifecycleStore
+	ReleaseRegistered  func(context.Context, cloud.ClusterLifecycle) error
+	CheckRegistered    func(context.Context, cloud.ClusterLifecycle) error
+	CloseRegisteredCSI func(context.Context, cloud.ClusterLifecycle) error
+	ArchiveRegistered  func(context.Context, cloud.ClusterLifecycle, time.Time) error
 }
 
 const (
@@ -295,6 +299,14 @@ func (s *Service) CreateCluster(ctx context.Context, spec ClusterSpec, sec Clust
 // RecordCluster writes the marker before a create takes anything, so whatever it takes can be released by the sweep
 // even if the create dies halfway. CreateCluster writes the same marker again.
 func (s *Service) RecordCluster(ctx context.Context, projectID, clusterID, computeServiceID string) error {
+	if s.cfg.Lifecycle != nil {
+		return cloud.ErrClusterLifecycle
+	}
+	if s.LifecycleStore != nil {
+		if err := s.LifecycleStore.CheckClusterName(ctx, clusterID); err != nil {
+			return err
+		}
+	}
 	if err := s.EnsureProjectNamespace(ctx, projectID); err != nil {
 		return fmt.Errorf("kamaji: ensure namespace: %w", err)
 	}
@@ -309,6 +321,11 @@ func (s *Service) RecordCluster(ctx context.Context, projectID, clusterID, compu
 // AbandonCluster undoes a create that failed: it releases what the cluster took now, then its secrets. Any error leaves
 // the marker, and the sweep retries after the grace window.
 func (s *Service) AbandonCluster(ctx context.Context, projectID, clusterID, computeServiceID string) error {
+	if s.LifecycleStore != nil {
+		if err := s.LifecycleStore.CheckClusterName(ctx, clusterID); err != nil {
+			return err
+		}
+	}
 	if err := s.guardWorkers(ctx, projectID, clusterID, ""); err != nil {
 		return err
 	}
@@ -388,7 +405,8 @@ func (s *Service) FinalizeOrphans(ctx context.Context, projectID string) (int, e
 		return 0, err
 	}
 	pending, _, err := s.finalizeNamespace(ctx, ns, projectID, secrets, "")
-	return pending, err
+	more, sweepErr := s.sweepRegistered(ctx, projectID)
+	return pending + more, errors.Join(err, sweepErr)
 }
 
 // FinalizeCluster finishes ONE cluster whose delete was accepted (the release job, project.KamajiReleaseRunner): the
@@ -398,6 +416,15 @@ func (s *Service) FinalizeOrphans(ctx context.Context, projectID string) (int, e
 // sweep was first). Not done with no error: the cascade is still running. An error (the management cluster does not
 // answer, the release failed) releases nothing further and is safe to retry.
 func (s *Service) FinalizeCluster(ctx context.Context, projectID, clusterID string) (done bool, err error) {
+	if s.LifecycleStore != nil {
+		a, err := s.LifecycleStore.LookupClusterLifecycle(ctx, s.serviceID, projectID, clusterID)
+		if err != nil {
+			return false, err
+		}
+		if a != nil {
+			return s.resumeCluster(ctx, *a)
+		}
+	}
 	if err := s.guardWorkers(ctx, projectID, clusterID, ""); err != nil {
 		return false, err
 	}
@@ -445,7 +472,8 @@ func (s *Service) FinalizeAllOrphans(ctx context.Context) (int, error) {
 			errs = append(errs, err)
 		}
 	}
-	return pending, errors.Join(errs...)
+	more, sweepErr := s.sweepRegistered(ctx, "")
+	return pending + more, errors.Join(append(errs, sweepErr)...)
 }
 
 // finalizeNamespace reaps finished-cascade cluster secrets in one namespace. A secret is an
@@ -481,14 +509,23 @@ func (s *Service) finalizeNamespace(ctx context.Context, ns, projectID string, s
 			continue
 		}
 		if digStr(sec, "metadata", "annotations", clusterCreateAnnotation) != "" {
-			pending++
+			if s.LifecycleStore == nil {
+				pending++
+				continue
+			}
+			a, err := s.LifecycleStore.LookupClusterLifecycle(ctx, s.serviceID, projectID, cid)
+			if err != nil {
+				return pending + 1, reaped, err
+			}
+			if a == nil || !a.Confirmed() || a.CreateID != digStr(sec, "metadata", "annotations", clusterCreateAnnotation) {
+				pending++
+			}
 			continue
 		}
 		if s.LifecycleStore != nil {
-			if a, err := s.LifecycleStore.LookupClusterLifecycle(ctx, s.serviceID, projectID, cid); err != nil {
-				return pending + 1, reaped, err
-			} else if a != nil {
+			if err := s.LifecycleStore.CheckClusterName(ctx, cid); err != nil {
 				pending++
+				errs = append(errs, err)
 				continue
 			}
 		}
@@ -787,6 +824,15 @@ func (s *Service) liveApp(ctx context.Context, clusterID string) (map[string]any
 		return nil, fmt.Errorf("kamaji: cluster %s: %w", clusterID, ErrNoCluster)
 	case dig(app, "metadata", "deletionTimestamp") != nil:
 		return nil, fmt.Errorf("kamaji: cluster %s: %w: it is being deleted", clusterID, ErrNoCluster)
+	}
+	if s.LifecycleStore != nil {
+		a, err := s.LifecycleStore.LookupClusterLifecycle(ctx, s.serviceID, digStr(app, "metadata", "labels", LabelProject), clusterID)
+		if err != nil {
+			return nil, err
+		}
+		if a != nil && (a.DeleteID != "" || !a.Confirmed() || s.cfg.Lifecycle == nil || *s.cfg.Lifecycle != a.Target || !s.ownedApp(app, a)) || a == nil && digStr(app, "metadata", "annotations", clusterCreateAnnotation) != "" {
+			return nil, cloud.ErrClusterLifecycle
+		}
 	}
 	return app, nil
 }

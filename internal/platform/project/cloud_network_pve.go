@@ -261,6 +261,11 @@ func (h *Handler) pveDeleteNetwork(ctx context.Context, w http.ResponseWriter, e
 	}
 	netCfg := es.PVENetworkConfig()
 	return h.withSDNLock(ctx, w, ps, func() error {
+		if held, err := h.cloud.ClusterNetworkHeld(ctx, proj.ID, es.ID, cr.ExternalID); err != nil {
+			return err
+		} else if held {
+			return httpx.NewError(409, 409, "Network is held by a registered Kubernetes cluster")
+		}
 		if err := h.checkMetalVNet(ctx, es.ID, cr.ExternalID); err != nil {
 			return err
 		}

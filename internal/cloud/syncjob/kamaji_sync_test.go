@@ -81,6 +81,9 @@ type cleanupFixture struct {
 }
 
 func (f *cleanupFixture) UpdateIfUnchanged(_ context.Context, old, next *cloud.CloudResource) (bool, error) {
+	if old.ID == "registered" && (next.ObservedClusterUID != "app" || next.ObservedClusterTarget.Epoch != "epoch") {
+		return false, errors.New("lost provider generation")
+	}
 	if old.ID != next.ID || old.ServiceID != next.ServiceID || old.Data["status"] != "old" || next.Data["status"] != "new" {
 		return false, errors.New("lost original snapshot or changed identity")
 	}
@@ -89,8 +92,27 @@ func (f *cleanupFixture) UpdateIfUnchanged(_ context.Context, old, next *cloud.C
 }
 
 func (f *cleanupFixture) DeleteAndArchiveIfUnchanged(_ context.Context, old *cloud.CloudResource, _ time.Time) (bool, error) {
+	if old.ID == "held" {
+		return false, cloud.ErrClusterLifecycle
+	}
 	f.archives = append(f.archives, old.ID)
 	return true, nil
+}
+
+func TestDisabledProjectKamajiCleanupRetainsRegistration(t *testing.T) {
+	row := func(id string) cloud.CloudResource {
+		return cloud.CloudResource{ID: id, ExternalID: id, ProjectID: "p", ServiceID: "k", Type: cloud.TypeKubernetesCluster, Data: map[string]any{"status": "old"}}
+	}
+	before := []cloud.CloudResource{row("held"), row("registered"), row("gone")}
+	item := row("registered")
+	item.Data["status"] = "new"
+	item.ObservedClusterUID = "app"
+	item.ObservedClusterTarget.Epoch = "epoch"
+	f := new(cleanupFixture)
+	n, err := applyKamajiCleanup(t.Context(), f, before, []cloud.CloudResource{item}, time.Now(), 0)
+	if err != nil || n != 1 || len(f.archives) != 1 || f.archives[0] != "gone" {
+		t.Fatalf("n=%d err=%v operations=%+v", n, err, f)
+	}
 }
 
 func TestDisabledProjectKamajiCleanupUsesOnlyOriginalRows(t *testing.T) {

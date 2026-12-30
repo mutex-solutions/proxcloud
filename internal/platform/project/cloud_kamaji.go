@@ -224,12 +224,15 @@ func (h *Handler) kamajiDelete(ctx context.Context, es *externalservice.External
 	if err != nil {
 		return err
 	}
-	if err := ks.DeleteCluster(ctx, proj.ID, cr.ExternalID); err != nil {
+	registered, err := ks.DeleteClusterRow(ctx, proj.ID, cr)
+	if err != nil {
 		return err
 	}
 	h.kamajiQueueRelease(context.WithoutCancel(ctx), es.ID, proj.ID, cr.ExternalID)
-	if err := h.cloud.DeleteAndArchive(ctx, cr, time.Now().UTC()); err != nil {
-		return err
+	if !registered {
+		if err := h.cloud.DeleteAndArchive(ctx, cr, time.Now().UTC()); err != nil {
+			return err
+		}
 	}
 	h.dropClusterRegistryTokens(ctx, proj, cr)
 	h.dropClusterRegistryAttachments(ctx, cr)

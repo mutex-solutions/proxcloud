@@ -658,7 +658,16 @@ func (h *Handler) quota(ctx context.Context, c *call, addGiB int) error {
 // reserve runs fn, a quota check and the registry write it allows, under the project's lock, so concurrent creates,
 // copies and resizes cannot each pass on the same usage.
 func (h *Handler) reserve(ctx context.Context, c *call, fn func(ctx context.Context) error) error {
-	return h.Reg.Locked(ctx, "csigw-quota:"+c.cred.ComputeServiceID+"/"+c.cred.ProjectID, fn)
+	return h.Reg.Locked(ctx, "csigw-quota:"+c.cred.ComputeServiceID+"/"+c.cred.ProjectID, func(tc context.Context) error {
+		current, err := h.Reg.Credential(tc, c.cred.ID)
+		if err != nil {
+			return err
+		}
+		if !admissionMatches(c.cred, current) {
+			return conflict("cluster admission changed")
+		}
+		return fn(tc)
+	})
 }
 
 // onPVE reports whether store s on node already holds a disk called name, under any vmid directory.

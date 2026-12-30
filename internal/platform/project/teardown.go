@@ -158,6 +158,24 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 		for i := range resources {
 			res := &resources[i]
 			es, gerr := h.esSvc.Get(ctx, res.ServiceID)
+			if res.Type == cloud.TypeKubernetesCluster {
+				a, err := h.cloud.LookupClusterLifecycle(ctx, res.ServiceID, p.ID, res.ExternalID)
+				if err != nil {
+					return err
+				}
+				if a != nil {
+					if gerr != nil || es == nil || !es.IsKamaji() || h.kamajiFor == nil || a.RowID != res.ID || !a.Confirmed() {
+						return cloud.ErrClusterLifecycle
+					}
+					if err := h.kamajiDelete(ctx, es, p, res); err != nil {
+						return err
+					}
+					if !contains(kamajiServices, res.ServiceID) {
+						kamajiServices = append(kamajiServices, res.ServiceID)
+					}
+					continue
+				}
+			}
 			registered := false
 			if res.Type == cloud.TypeDatabaseCluster {
 				registration, err := h.cloud.DatabaseRegistration(ctx, res)
@@ -283,10 +301,12 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 	for _, svcID := range kamajiServices {
 		es, err := h.esSvc.Get(ctx, svcID)
 		if err != nil || es == nil || h.kamajiFor == nil {
+			kamajiPending++
 			continue
 		}
 		ks, err := h.kamajiFor(es)
 		if err != nil {
+			kamajiPending++
 			continue
 		}
 		pending, ferr := ks.FinalizeOrphans(ctx, p.ID)
@@ -300,6 +320,11 @@ func (h *Handler) TeardownProject(ctx context.Context, projectID string) error {
 				kamajiPending++
 			}
 		}
+	}
+	// CAPMOX still needs its pool, worker credentials and network while its
+	// finalizers run. No later teardown leg may remove those dependencies.
+	if kamajiPending > 0 {
+		return fmt.Errorf("teardown: %d managed Kubernetes releases pending", kamajiPending)
 	}
 	// dbaasCredFailed records that a project's limited backup user on the internal store could NOT be revoked, so
 	// its row was kept and the caller must be told deprovisioning is incomplete.

@@ -877,6 +877,7 @@ func historyOf(res *CloudResource, deletedAt time.Time) History {
 		ProjectID:       res.ProjectID,
 		DeletedAt:       &deletedAt,
 		DatabaseMeter:   res.DatabaseMeter,
+		ClusterMeter:    res.ClusterMeter,
 	}
 }
 

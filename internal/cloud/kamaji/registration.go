@@ -15,6 +15,7 @@ const clusterCreateAnnotation = "proxcloud.io/cluster-create-operation"
 var registeredID = regexp.MustCompile(`^pc-c-[0-9a-f]{8}$`)
 
 type LifecycleStore interface {
+	CheckClusterName(context.Context, string) error
 	ReserveCluster(context.Context, cloud.ClusterLifecycle, cloud.CloudResource) error
 	LookupClusterLifecycle(context.Context, string, string, string) (*cloud.ClusterLifecycle, error)
 }
@@ -71,11 +72,21 @@ func (s *Service) RegisterCluster(ctx context.Context, spec ClusterSpec, compute
 	if !ok || !registeredID.MatchString(spec.ID) || compute == "" || pool == "" || bridge == "" {
 		return nil, cloud.ErrClusterLifecycle
 	}
+	if err := s.guardWorkers(ctx, spec.ProjectID, spec.ID, ""); err != nil {
+		return nil, err
+	}
 	if app, err := s.api.GetApplication(ctx, s.cfg.ArgoNamespace, spec.ID); err != nil || app != nil {
 		return nil, cloud.ErrClusterLifecycle
 	}
 	if err := s.EnsureProjectNamespace(ctx, spec.ProjectID); err != nil {
 		return nil, err
+	}
+	if checker, ok := s.api.(interface {
+		ClusterObjectsLeft(context.Context, string, string) (bool, error)
+	}); !ok {
+		return nil, cloud.ErrClusterLifecycle
+	} else if left, err := checker.ClusterObjectsLeft(ctx, NamespaceFor(spec.ProjectID), spec.ID); err != nil || left {
+		return nil, cloud.ErrClusterLifecycle
 	}
 	a := &cloud.ClusterLifecycle{RowID: pgdoc.NewID(), ProjectID: spec.ProjectID, ServiceID: s.serviceID, ClusterID: spec.ID, ComputeID: compute, Target: *s.cfg.Lifecycle,
 		ArgoNamespace: s.cfg.ArgoNamespace, Pool: pool, Bridge: bridge, CreateID: pgdoc.NewID()}

@@ -36,7 +36,7 @@ func applyKamajiCleanup(ctx context.Context, store kamajiCleanupStore, before, l
 			if old.CreatedAt != nil && now.Sub(*old.CreatedAt) < grace {
 				continue
 			}
-			if _, err := store.DeleteAndArchiveIfUnchanged(ctx, old, now); err != nil {
+			if _, err := store.DeleteAndArchiveIfUnchanged(ctx, old, now); err != nil && !errors.Is(err, cloud.ErrClusterLifecycle) {
 				return updated, err
 			}
 			continue
@@ -46,6 +46,7 @@ func applyKamajiCleanup(ctx context.Context, store kamajiCleanupStore, before, l
 		}
 		next := *old
 		next.Data, next.UpdatedAt = item.Data, &now
+		next.ObservedClusterUID, next.ObservedClusterTarget = item.ObservedClusterUID, item.ObservedClusterTarget
 		changed, err := store.UpdateIfUnchanged(ctx, old, &next)
 		if err != nil {
 			return updated, err
