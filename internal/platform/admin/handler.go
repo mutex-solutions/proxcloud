@@ -309,6 +309,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.Get("/mail-outbox", h.mailOutboxOverview)
 		r.Get("/mail-outbox/{id}", h.mailOutboxStatus)
 		r.Get("/durable-jobs", h.durableStatus)
+		r.Get("/runners/fleet", h.runnerFleet)
 		// GHCR template updates (templateupdates.go): discovery + VM import jobs.
 		h.routeTemplateUpdates(r)
 		r.Post("/durable-jobs/{id}/replay", h.durableReplay)

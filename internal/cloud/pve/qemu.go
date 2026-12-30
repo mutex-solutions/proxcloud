@@ -148,6 +148,8 @@ type VMStatus struct {
 	MaxDisk   int64   `json:"maxdisk"`
 	Mem       int64   `json:"mem"`
 	Uptime    int64   `json:"uptime"`
+	DiskRead  *int64  `json:"diskread,omitempty"` // logical bytes; absent is not a zero sample
+	DiskWrite *int64  `json:"diskwrite,omitempty"`
 	Agent     int     `json:"agent"`
 	Template  int     `json:"template"`
 	HA        struct {

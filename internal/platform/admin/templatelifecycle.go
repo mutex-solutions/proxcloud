@@ -22,6 +22,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/templateupdates"
@@ -283,7 +284,19 @@ func (h *Handler) templateUpdatesWithdraw(w http.ResponseWriter, r *http.Request
 // its image when the provider's map moves on), and the node image of a managed-services platform. A Kubernetes
 // provider that names no Proxmox provider counts for every one. A read error refuses the delete.
 func (h *Handler) templateUsers(ctx context.Context, serviceID, node string, vmid int) ([]string, error) {
-	return h.templateUsersWithClusters(ctx, serviceID, node, vmid, nil)
+	users, err := h.templateUsersWithClusters(ctx, serviceID, node, vmid, nil)
+	if err != nil || h.cloud == nil {
+		return users, err
+	}
+	// LVM-thin does not expose the parent in a linked clone's volume name.
+	held, err := runners.NewStore(h.cloud.DB()).TemplateHeld(ctx, serviceID, node, vmid)
+	if err != nil {
+		return nil, err
+	}
+	if held {
+		users = append(users, "managed runner VM or reservation")
+	}
+	return users, nil
 }
 
 // A driver image may be named only in the live values. Share one read of each Kubernetes provider across the images on a page.

@@ -169,6 +169,7 @@ func Live(vms []VM) int {
 type VM struct {
 	ID         string    `json:"id"`
 	PoolID     string    `json:"poolId"`
+	Placement  Placement `json:"placement"`
 	State      string    `json:"state"`
 	BuildName  string    `json:"buildName"`
 	RunnerName string    `json:"runnerName"`
@@ -194,7 +195,7 @@ func (p Pool) jobLife() time.Duration { return time.Duration(p.LongestMinutes)*t
 // RecordClone is replay-safe for the same clone generation only. A VMID is
 // reusable and must not by itself identify a guest to destroy.
 func (v *VM) RecordClone(id int, uuid string) error {
-	if v.State != Starting || id <= 0 || uuid == "" || (v.VMID != 0 && (v.VMID != id || v.UUID != uuid)) {
+	if v.State != Starting || id <= 0 || (v.UUID != "" && (v.VMID != id || v.UUID != uuid)) || (uuid != "" && v.VMID != 0 && v.VMID != id) {
 		return ErrConflict
 	}
 	v.VMID = id

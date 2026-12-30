@@ -12,6 +12,8 @@ import (
 const (
 	TemplatePool     = "pc-templates"
 	TagTemplatePub   = "pc-public"
+	TagRunnerImage   = "pc-runner-image"
+	RunnerImageSlug  = "ubuntu-2404-runner"
 	TagTemplateImage = "pc-img-" // pc-img-<slug>: the catalog entry the template belongs to
 	// TagTemplateVersion is pc-v-<UTC yyyymmddhhmm>; fixed width, so the newest sorts last.
 	TagTemplateVersion = "pc-v-"
@@ -47,7 +49,7 @@ func DiscoverTemplates(rows []ClusterResource) []DiscoveredTemplate {
 			continue
 		}
 		slug := TagValue(r.Tags, TagTemplateImage)
-		if slug == "" {
+		if slug == "" || slug == RunnerImageSlug || hasTag(r.Tags, TagRunnerImage) {
 			continue
 		}
 		d := bySlug[slug]
@@ -77,6 +79,27 @@ func DiscoverTemplates(rows []ClusterResource) []DiscoveredTemplate {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Slug < out[j].Slug })
 	return out
+}
+
+// RunnerTemplate is the single resolver for placement and the last check
+// before cloning. An accidentally public or withdrawn runner image is unusable
+// on both paths. A copy on another node cannot serve a local linked clone.
+func RunnerTemplate(rows []ClusterResource, node string) (TemplateCopy, bool) {
+	var best TemplateCopy
+	for _, r := range rows {
+		if node == "" || r.Node != node || r.Type != "qemu" || r.Pool != TemplatePool || r.NodeDown || r.Template != 1 || r.Lock != "" || r.VMID <= 0 || r.MaxDisk <= 0 ||
+			!hasTag(r.Tags, TagRunnerImage) || hasTag(r.Tags, TagTemplatePub) || hasTag(r.Tags, TagTemplateWithdrawn) || TagValue(r.Tags, TagTemplateImage) != RunnerImageSlug {
+			continue
+		}
+		version := TagValue(r.Tags, TagTemplateVersion)
+		if len(version) != 12 || strings.Trim(version, "0123456789") != "" {
+			continue
+		}
+		if version > best.Version || version == best.Version && r.VMID > best.VMID {
+			best = TemplateCopy{VMID: r.VMID, Version: version, DiskGb: int((r.MaxDisk-1)>>30) + 1}
+		}
+	}
+	return best, best.VMID != 0
 }
 
 // Templates reads the tagged template catalog from the cluster.

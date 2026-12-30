@@ -159,6 +159,7 @@ type Admission struct {
 	Binding                         Binding
 	PoolLimit, SiteLimit, Effective int
 	ScaleSetID                      int64
+	Candidate                       Candidate
 }
 
 // ReserveOne serializes site-wide headroom, then rechecks the current pool
@@ -186,6 +187,14 @@ func (s *Store) ReserveOne(ctx context.Context, project, id string, a Admission)
 				return err
 			}
 			v, err = p.Reserve(pgdoc.NewID(), n, a.Effective, now)
+			if err != nil {
+				return err
+			}
+			var held []VM
+			if err = s.vms.Find(tc, pgdoc.M{"placement.serviceId": p.ServiceID, "placement.node": a.Candidate.Node, "state": pgdoc.M{"$ne": Gone}}, &held); err != nil {
+				return err
+			}
+			v.Placement, err = a.Candidate.place(*p, held)
 			if err != nil {
 				return err
 			}
