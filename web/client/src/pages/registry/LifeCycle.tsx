@@ -11,15 +11,12 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { ApiError, apiFetch, apiFetchEnvelope, type Paging } from "@/lib/api"
 import { fmtDateTime } from "@/lib/format"
-import { useAuth } from "@/lib/auth"
-import { useProject } from "@/lib/hooks"
-import { useOrg } from "@/pages/org/useOrg"
 import type {
   RegistryLifecycleDocument, RegistryLifecyclePolicy, RegistryLifecyclePreview, RegistryLifecycleRule,
   RegistryLifecycleRun, RegistryLifecycleRunDetails, RegistryLifecycleRunLine, RegistryLifecycleSettings,
 } from "@/lib/types"
 import { LoadError } from "./RegistryTokens"
-import { useLifecycle, type RegistryTarget } from "./useRegistry"
+import { useLifecycle, useManageRegistry, type RegistryTarget } from "./useRegistry"
 
 // Said beside the policies: the page cannot know what a cluster still runs from its own node.
 export const CLUSTER_WARNING =
@@ -102,6 +99,7 @@ function RuleEditor({ index, rule, onChange, onRemove, readOnly }: { index: numb
 }
 
 type PolicyEditorProps = {
+  mirror?: boolean
   title: string
   policy: RegistryLifecyclePolicy
   onChange: (policy: RegistryLifecyclePolicy) => void
@@ -111,7 +109,7 @@ type PolicyEditorProps = {
   readOnly: boolean
 }
 
-function PolicyEditor({ title, policy, onChange, onRemove, onMoveUp, onMoveDown, readOnly }: PolicyEditorProps) {
+function PolicyEditor({ title, policy, onChange, onRemove, onMoveUp, onMoveDown, readOnly, mirror }: PolicyEditorProps) {
   const id = useId()
   const rules = policy.rules ?? []
   const problem = policyProblem(policy)
@@ -119,7 +117,7 @@ function PolicyEditor({ title, policy, onChange, onRemove, onMoveUp, onMoveDown,
     <section className="space-y-4 border bg-card p-4" aria-label={title}>
       <div className="flex flex-wrap items-start justify-between gap-2">
         <h3 className="min-w-0 font-semibold wrap-anywhere">{title}</h3>
-        {!readOnly && (
+        {!readOnly && !mirror && (
           <div className="flex flex-wrap gap-1">
             <Button type="button" variant="ghost" size="sm" onClick={onMoveUp} disabled={!onMoveUp} aria-label={`Move up ${title}`}>Move up</Button>
             <Button type="button" variant="ghost" size="sm" onClick={onMoveDown} disabled={!onMoveDown} aria-label={`Move down ${title}`}>Move down</Button>
@@ -129,13 +127,13 @@ function PolicyEditor({ title, policy, onChange, onRemove, onMoveUp, onMoveDown,
           </div>
         )}
       </div>
-      <div className="grid gap-2 sm:max-w-sm">
+      {mirror ? <p className="text-sm text-muted-foreground">Only cached tags from this upstream. Remove all rules to switch cleanup off. Cleanup pauses when the mirror cannot fetch.</p> : <div className="grid gap-2 sm:max-w-sm">
         <Label htmlFor={`${id}-repos`}>Repositories</Label>
         <Input id={`${id}-repos`} value={policy.repositories} placeholder="ci/* or *" onChange={(e) => onChange({ ...policy, repositories: e.target.value })} readOnly={readOnly} className="font-mono" autoComplete="off" />
         <p className="text-xs text-muted-foreground">
           A repository name or a pattern with * (at most four). The first matching policy wins. Keep * below the policies for specific repositories.
         </p>
-      </div>
+      </div>}
       <div className="grid gap-2 sm:max-w-xl">
         <Label htmlFor={`${id}-protect`}>Protected tags</Label>
         <Input
@@ -239,12 +237,6 @@ function Runs({ pid, target }: { pid: string; target: RegistryTarget }) {
   )
 }
 
-// PUT lifecycle needs project:cloud_resource:manage, and a project OWNER holds it (rbac.Decide). The server enforces it;
-// this only keeps Save away from a reader.
-function canManageRegistry(perms: string[] | undefined, owner: boolean) {
-  return owner || (perms ?? []).some((p) => p === "*" || p === "project:*" || p === "project:cloud_resource:*" || p === "project:cloud_resource:manage")
-}
-
 type Draft = { document: RegistryLifecycleDocument; original: RegistryLifecycleDocument; revision: number }
 type Preview = RegistryLifecyclePreview & {
   document: RegistryLifecycleDocument
@@ -254,10 +246,7 @@ type Preview = RegistryLifecyclePreview & {
 
 export function LifeCycle({ pid, target }: { pid: string; target: RegistryTarget }) {
   const qc = useQueryClient()
-  const sub = useAuth().user?.profile.sub
-  const { project } = useProject(pid)
-  const { org } = useOrg(pid)
-  const canManage = canManageRegistry(org?.currentUserPermissions, !!project?.memberships?.some((m) => m.sub === sub && m.role === "OWNER"))
+  const canManage = useManageRegistry(pid)
   const lifecycle = useLifecycle(pid, target)
   const state = lifecycle.data
   const [draft, setDraft] = useState<Draft>()
@@ -299,12 +288,12 @@ export function LifeCycle({ pid, target }: { pid: string; target: RegistryTarget
   if (!state || !doc) return <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">Loading life cycle…</p>
   const conflict = save.error instanceof ApiError && save.error.status === 409
   const policies = doc.policies ?? []
-  const setPolicies = (next: RegistryLifecyclePolicy[]) => {
+  const setPolicies = (next: RegistryLifecyclePolicy[], mirrors = doc.mirrors) => {
     setSaved(null)
     runPreview.reset()
     if (!conflict) save.reset()
     setDraft((old) => ({
-      document: { ...(old?.document ?? state.document), policies: next.length ? next : undefined },
+      document: { ...(old?.document ?? state.document), mirrors, policies: next.length ? next : undefined },
       original: old?.original ?? state.document,
       revision: old?.revision ?? state.revision,
     }))
@@ -321,7 +310,8 @@ export function LifeCycle({ pid, target }: { pid: string; target: RegistryTarget
     setPolicies(next)
   }
   const dirty = !!draft && JSON.stringify(doc) !== JSON.stringify(draft.original)
-  const invalid = policies.map(policyProblem).find(Boolean)
+  const mirrorPolicies = Object.entries(doc.mirrors ?? {}).map(([host, policy]) => ({ host, policy: { ...policy, repositories: "*" } }))
+  const invalid = [...policies, ...mirrorPolicies.map((p) => p.policy)].map(policyProblem).find(Boolean)
   const canSave = canManage && dirty && !!preview && !invalid && !save.isPending && !conflict
   const failure = conflict
     ? "Someone else changed the life cycle rules. Copy any edits you want to keep, reload this page, then reapply your changes and preview again before saving."
@@ -362,6 +352,11 @@ export function LifeCycle({ pid, target }: { pid: string; target: RegistryTarget
 
       <section className="space-y-3" aria-label="Policies">
         <h3 className="font-semibold">Policies</h3>
+        {mirrorPolicies.map(({ host, policy }) => (
+          <PolicyEditor key={host} mirror title={`Mirror: ${host}`} policy={policy} readOnly={!canManage || save.isPending}
+            onChange={({ protect, rules }) => setPolicies(policies, { ...doc.mirrors, [host]: { protect, rules } })}
+            onRemove={() => setPolicies(policies, { ...doc.mirrors, [host]: {} })} />
+        ))}
         {policies.map((policy, index) => {
           const title = policy.repositories === "*" ? "Default policy" : `Policy for ${policy.repositories || "a repository"}`
           return (
@@ -418,7 +413,7 @@ export function LifeCycle({ pid, target }: { pid: string; target: RegistryTarget
                 <li key={`${r.repository}:${r.tag}:${i}`} className="py-2 text-sm">
                   <p className="font-mono wrap-anywhere">{r.repository}:{r.tag}</p>
                   <p className="text-xs text-muted-foreground">
-                    Policy {r.policy}, rule {r.rule} · {r.firstSeen ? "first seen" : "pushed"} {fmtDateTime(r.pushedAt)} · last pulled{" "}
+                    {r.mirrorId ? `Mirror ${r.mirrorId}` : `Policy ${r.policy}`}, rule {r.rule} · {r.firstSeen ? "first seen" : "pushed"} {fmtDateTime(r.pushedAt)} · last pulled{" "}
                     {r.lastPulledAt ? fmtDateTime(r.lastPulledAt) : "no pull recorded"}
                   </p>
                   {r.subject && <p className="text-xs text-muted-foreground wrap-anywhere">Signature for {r.subject}</p>}

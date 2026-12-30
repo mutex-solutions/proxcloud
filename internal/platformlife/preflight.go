@@ -562,11 +562,8 @@ func (p Preflight) Run(ctx context.Context) []Check {
 		if s.NodeImage.Mode == ImageBOM {
 			for _, c := range s.Clusters {
 				nodes = append(nodes, c.ControlPlane.Node)
-				for _, g := range c.NodeGroups {
-					nodes = append(nodes, g.Nodes...)
-				}
 			}
-			for _, g := range s.sandboxGroups() {
+			for _, g := range s.machineGroups() {
 				nodes = append(nodes, g.Nodes...)
 			}
 		}
@@ -841,11 +838,8 @@ func (p Preflight) bridge(ctx context.Context) Check {
 	nodes := []string{in.Spec.Seed.Node}
 	for _, c := range in.Spec.Clusters {
 		nodes = append(nodes, c.ControlPlane.Node)
-		for _, g := range c.NodeGroups {
-			nodes = append(nodes, g.Nodes...)
-		}
 	}
-	for _, g := range in.Spec.sandboxGroups() {
+	for _, g := range in.Spec.machineGroups() {
 		nodes = append(nodes, g.Nodes...)
 	}
 	nodes = slices.DeleteFunc(slices.Compact(slices.Sorted(slices.Values(nodes))), func(s string) bool { return s == "" })
@@ -903,6 +897,9 @@ func (p Preflight) tenantPath(ctx context.Context, site Site, zones []pve.SDNZon
 		for _, g := range c.NodeGroups {
 			plat = append(plat, g.Nodes...)
 		}
+	}
+	for _, g := range p.Installation.Spec.storageGroups() {
+		plat = append(plat, g.Nodes...)
 	}
 	plat = slices.DeleteFunc(slices.Compact(slices.Sorted(slices.Values(plat))), func(s string) bool { return s == "" })
 	if zonesErr != nil {

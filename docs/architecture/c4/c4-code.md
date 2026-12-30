@@ -24,6 +24,14 @@ no installed service, portal route, startup hook or default network traffic.
 The caller still owns authorization, audit, lifecycle and reservation of quota.
 Loopback mTLS fixtures exercise the contract, not a deployed OpenBao version.
 
+The [private one-voter chart](../../../deploy/charts/proxcloud-vault/README.md)
+renders only on explicit enable. `templates/_edge.tpl` admits the client's
+method/path shapes on private mTLS port 9445, selecting only an active voter.
+`server.yaml` uses an installation-specific retained Raft claim, a read-only
+seal mount and, only during bootstrap, a separate initialization file. Cilium
+restricts server ingress to the edge and egress to cluster DNS. No public
+listener, BOM selection, automatic initialization or HA is implied.
+
 ## GitHub App and build state
 
 `internal/githubapp` speaks to GitHub.com only. `Check` tests an App key and

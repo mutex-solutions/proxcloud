@@ -109,9 +109,23 @@ func (h *Handler) planLifecycle(ctx context.Context, p *Project, es *externalser
 	}); err != nil {
 		return lifecyclePlan{}, time.Time{}, err
 	}
+	mirrors, err := projectMirrors(ctx, db, es.ID, p.ID)
+	if err != nil {
+		return lifecyclePlan{}, time.Time{}, err
+	}
 	for repo, r := range s.repositories {
 		name := strings.TrimPrefix(repo, p.ID+"/")
-		policy, _ := doc.policy(name, "")
+		for _, m := range mirrors {
+			if registry.MirrorName(p.ID, repo, []string{m.Host}) != "" {
+				r.mirrorID, r.mirrorReady = m.Host, m.ready(cfg)
+				s.repositories[repo] = r
+				break
+			}
+		}
+		if r.mirrorID != "" && !r.mirrorReady {
+			continue
+		}
+		policy, _ := doc.policy(name, r.mirrorID)
 		if !registry.InProject(p.ID, repo) || strings.HasPrefix(name+"/", registry.FunctionsPath) || len(policy.Rules) == 0 {
 			continue
 		}
@@ -209,7 +223,9 @@ func (h *Handler) readLifecycleImages(ctx context.Context, es *externalservice.E
 			if err != nil && !isOCIStatus(err, http.StatusNotFound) {
 				return registryDown(err)
 			}
-			im.partial = im.partial || im.size == nil
+			// An upstream index deliberately includes platforms the mirror
+			// never downloaded. All locally readable parts still count.
+			im.partial = im.partial || im.size == nil && (r.mirrorID == "" || len(im.digests) == 0)
 			images[i] = im
 			return nil
 		})

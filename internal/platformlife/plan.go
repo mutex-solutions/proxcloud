@@ -365,6 +365,11 @@ func (in *Installation) storeEnableChange(b *BOM) []PlanChange {
 		slices.ContainsFunc(in.Status.Components, func(c ComponentStatus) bool { return isStoreComponent(c.Name) }) {
 		return nil
 	}
+	if s.distributed() {
+		return []PlanChange{{Cluster: ClusterName, Name: "object-store", To: fmt.Sprintf("distributed, tenant %d GiB/drive, internal %d GiB/drive, gateway %s", s.TenantSizeGiB, s.InternalCapacityGiB, s.GatewayIP),
+			Class: ClassAdded, Stage: stageWorkloadPlatform, Impact: "The run provisions a dedicated storage VM on each of four Proxmox hosts, " +
+				"starts two independent RustFS StatefulSets, and registers the tenant storage provider. Each StatefulSet makes one local claim per host. No data is migrated."}}
+	}
 	return []PlanChange{{Cluster: ClusterName, Name: "object-store", To: fmt.Sprintf("tenant store %d GiB, internal store %d GiB, gateway %s", s.TenantSizeGiB, s.InternalCapacityGiB, s.GatewayIP),
 		Class: ClassAdded, Stage: stageWorkloadPlatform, Impact: "The run creates a volume for each of the two stores, installs both RustFS stores and the services gateway, and registers " +
 			"the object storage provider; spec.tenants.attach applies to it. No machine is replaced. The sizes and the address cannot be changed afterwards."}}

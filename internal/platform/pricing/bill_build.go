@@ -135,11 +135,15 @@ func resizeInterval(resourceType, unit string) bool {
 	return false
 }
 
-// ResizeChangesRate reports whether this pass needs the variable-rate rule.
-// Decide at rating time: providers cannot tell which bill will be charged,
-// and sending VariableRate would lift the cap on older rating services too.
-func (bill *Bill) ResizeChangesRate(item *BillItem, unit string, results []PricePlanRuleResult) bool {
-	if !bill.ResizeRates || item == nil || !resizeInterval(item.ResourceType, unit) {
+// IntervalRateChanged reports whether this pass needs the variable-rate rule.
+// A plan change can lower the price even on a resource that never resizes.
+// Use the rules in effect when this bill opened, not the provider's version.
+func (bill *Bill) IntervalRateChanged(item *BillItem, unit string, results []PricePlanRuleResult) bool {
+	if item == nil || (unit != TimeUnitMinute && unit != TimeUnitHour) {
+		return false
+	}
+	resize := bill.ResizeRates && resizeInterval(item.ResourceType, unit)
+	if !resize && !bill.PlanRates {
 		return false
 	}
 	used := item.chargedUnits(unit)
@@ -152,6 +156,10 @@ func (bill *Bill) ResizeChangesRate(item *BillItem, unit string, results []Price
 	for _, result := range results {
 		n := decimal.NewFromInt(used)
 		if applyOverwriteTotal(result.PricePlanRule) {
+			if !resize {
+				// A usage total is not a per-unit price. Keep its existing cap.
+				return false
+			}
 			n = dOne
 		}
 		for _, a := range result.Amounts {
@@ -200,7 +208,7 @@ func (bill *Bill) updateBillItems(rc RatingContext, bc BillingContext, res *Bill
 		return
 	}
 	totalCap := getTotalCap(bc, rc.TimeUnit, results)
-	uncapped := rc.TimeUnit != TimeUnitMonth && (res.VariableRate || bill.ResizeChangesRate(item, rc.TimeUnit, results))
+	uncapped := rc.TimeUnit != TimeUnitMonth && (res.VariableRate || bill.IntervalRateChanged(item, rc.TimeUnit, results))
 	tagTimeUnit(item, rc.TimeUnit, results)
 	share := item.NetAmount
 	if own, shared := ownApplied(item, rc.TimeUnit, results); shared {

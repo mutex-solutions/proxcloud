@@ -1,0 +1,75 @@
+{{- if .Values.enabled }}
+{{- $name := printf "bao-%s-edge" .Values.installationID }}
+{{- $edge := dict "app" "proxcloud-vault-edge" "installation" .Values.installationID | toJson }}
+{{- $cfg := include "vault.privateEdge" . | trim }}
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: {{ $name }}, namespace: vault}
+data:
+  haproxy.cfg: |
+    {{- $cfg | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: {{ $name }}, namespace: vault}
+spec:
+  replicas: 1
+  selector: {matchLabels: {{ $edge }}}
+  template:
+    metadata:
+      labels: {{ $edge }}
+      annotations:
+        checksum/config: {{ $cfg | sha256sum | quote }}
+    spec:
+      nodeSelector: {node-restriction.kubernetes.io/proxcloud-node-group: system}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: haproxy
+          image: docker.io/library/haproxy@sha256:8c2b495613c8d6181021046ed1d4601f1b0639706d83fbe3d90d77cac09ddd6a
+          command: [haproxy, -W, -db, -f, /config/haproxy.cfg]
+          ports: [{name: private, containerPort: 9445}]
+          readinessProbe: {tcpSocket: {port: private}, periodSeconds: 5}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: config, mountPath: /config, readOnly: true}
+            - {name: tls, mountPath: /tls, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: {{ $name }}}
+        - name: tls
+          secret:
+            secretName: {{ $name }}-tls
+            defaultMode: 0440
+            items:
+              - {key: tls.crt, path: server.pem}
+              - {key: tls.key, path: server.pem.key}
+              - {key: client-ca.crt, path: client-ca.crt}
+              - {key: server-ca.crt, path: server-ca.crt}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: vault
+  annotations: {metallb.io/loadBalancerIPs: {{ .Values.address | quote }}}
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  allocateLoadBalancerNodePorts: false
+  loadBalancerSourceRanges: {{ .Values.portalSources | toJson }}
+  selector: {{ $edge }}
+  ports: [{name: private, port: 9445, targetPort: private}]
+{{- end }}

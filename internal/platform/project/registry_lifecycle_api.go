@@ -34,7 +34,7 @@ type lifecycleRequest struct {
 	Revision *int64             `json:"revision"`
 }
 
-func (h *Handler) lifecycleRequest(w http.ResponseWriter, r *http.Request, projectID string) (lifecycleRequest, bool) {
+func (h *Handler) lifecycleRequest(w http.ResponseWriter, r *http.Request, projectID, serviceID string) (lifecycleRequest, bool) {
 	var in lifecycleRequest
 	err := json.UnmarshalRead(http.MaxBytesReader(w, r.Body, 256<<10), &in, json.RejectUnknownMembers(true))
 	switch {
@@ -42,12 +42,30 @@ func (h *Handler) lifecycleRequest(w http.ResponseWriter, r *http.Request, proje
 		h.fail(w, httpx.BadRequest("Supply a life cycle document with valid rule names and integer limits"))
 	case r.Method == http.MethodPut && (in.Revision == nil || *in.Revision < 0):
 		h.fail(w, httpx.BadRequest("Supply the current revision, or 0 for the first change"))
-	case len(in.Document.Mirrors) != 0:
-		h.fail(w, httpx.BadRequest("Unknown mirror ID: this registry has no mirrors"))
 	default:
 		if err := in.Document.validate(projectID); err != nil {
 			h.fail(w, httpx.BadRequest(err.Error()))
 			return in, false
+		}
+		if len(in.Document.Mirrors) > 0 {
+			rows, err := projectMirrors(r.Context(), h.cloud.DB(), serviceID, projectID)
+			if err != nil {
+				h.fail(w, err)
+				return in, false
+			}
+			for id := range in.Document.Mirrors {
+				known := false
+				for _, m := range rows {
+					if m.Host == id {
+						known = true
+						break
+					}
+				}
+				if !known {
+					h.fail(w, httpx.BadRequest("Unknown mirror ID: "+id))
+					return in, false
+				}
+			}
 		}
 		return in, true
 	}
@@ -115,7 +133,7 @@ func (h *Handler) registryLifecyclePut(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	in, ok := h.lifecycleRequest(w, r, p.ID)
+	in, ok := h.lifecycleRequest(w, r, p.ID, es.ID)
 	if !ok {
 		return
 	}
@@ -153,23 +171,8 @@ func (h *Handler) registryLifecyclePut(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if settings.RunID != "" {
-			var run lifecycleRun
-			if found, err := db.C("registry_lifecycle_runs").Get(ctx, settings.RunID, &run); err != nil {
-				return err
-			} else if !found {
-				return errors.New("missing registry life cycle run")
-			}
-			if err := h.finishLifecycleRun(ctx, p, &run, "cancelled", now); err != nil {
-				return err
-			}
-		}
-		settings.Document, settings.RunID, settings.NextRunAt = *in.Document, "", nil
-		settings.Revision++
-		if len(settings.Document.Policies) != 0 {
-			settings.NextRunAt = new(now.Add(time.Hour))
-		}
-		if err := store.Upsert(ctx, settings.key(), &settings); err != nil {
+		settings.Document = *in.Document
+		if err := h.saveLifecycle(ctx, p, &settings, now); err != nil {
 			return err
 		}
 		ev := registryAudit(u, p, audit.ActionUpdate)
@@ -183,12 +186,35 @@ func (h *Handler) registryLifecyclePut(w http.ResponseWriter, r *http.Request) {
 	httpx.OK(w, settings)
 }
 
+// Call under the project's registry lock, in the same transaction as the
+// mirror change. A saved deletion list must not outlive a policy change.
+func (h *Handler) saveLifecycle(ctx context.Context, p *Project, settings *lifecycleSettings, now time.Time) error {
+	db := h.cloud.DB()
+	if settings.RunID != "" {
+		var run lifecycleRun
+		if found, err := db.C("registry_lifecycle_runs").Get(ctx, settings.RunID, &run); err != nil {
+			return err
+		} else if !found {
+			return errors.New("missing registry life cycle run")
+		}
+		if err := h.finishLifecycleRun(ctx, p, &run, "cancelled", now); err != nil {
+			return err
+		}
+	}
+	settings.RunID, settings.NextRunAt = "", nil
+	settings.Revision++
+	if len(settings.Document.Policies) != 0 || len(settings.Document.Mirrors) != 0 {
+		settings.NextRunAt = new(now.Add(time.Hour))
+	}
+	return db.C("registry_lifecycle").Upsert(ctx, settings.key(), settings)
+}
+
 func (h *Handler) registryLifecyclePreview(w http.ResponseWriter, r *http.Request) {
 	_, p, es, ok := h.projectRegistry(w, r, rbac.ProjectCloudResourceRead)
 	if !ok {
 		return
 	}
-	in, ok := h.lifecycleRequest(w, r, p.ID)
+	in, ok := h.lifecycleRequest(w, r, p.ID, es.ID)
 	if !ok {
 		return
 	}

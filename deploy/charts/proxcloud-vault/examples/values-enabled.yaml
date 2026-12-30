@@ -1,0 +1,7 @@
+enabled: true
+installationID: pi-1234abcd
+sealID: generation-1
+storageClass: platform-rwo
+privateHost: vault.az1.example.invalid
+address: 192.0.2.10
+portalSources: [192.0.2.20/32]

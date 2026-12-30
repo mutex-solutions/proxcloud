@@ -366,6 +366,7 @@ export type SandboxApiKey = { id: string; name: string; hint: string; createdAt:
 // The project's container registry (GET /project/{id}/registry). prefix is the project's part of every image name:
 // <host>/<prefix>/<repository>. usedBytes is the last count of the stored bytes, taken at measuredAt; without that the portal has no count.
 export type Registry = {
+  mirrors?: boolean
   host: string
   prefix: string
   state: "READY" | "UNAVAILABLE"
@@ -408,7 +409,7 @@ export type RegistryToken = {
   lastUsedAt?: string
 }
 // Container registry life cycle (section 13.2 of the design): one document per project and registry. An empty document
-// is Off: no rule deletes anything. The server does not accept nonempty mirror policies yet.
+// is Off: no rule deletes anything. Mirror policies are keyed by upstream host.
 export type RegistryLifecycleRule = {
   tags: string
   olderThanDays?: number
@@ -422,7 +423,7 @@ export type RegistryLifecyclePolicy = {
 }
 export type RegistryLifecycleDocument = {
   policies?: RegistryLifecyclePolicy[]
-  mirrors?: Record<string, never>
+  mirrors?: Record<string, Omit<RegistryLifecyclePolicy, "repositories">>
 }
 export type RegistryLifecycleRun = {
   id: string
@@ -453,6 +454,7 @@ export type RegistryLifecycleState = RegistryLifecycleSettings & {
   lastRun?: RegistryLifecycleRun
 }
 export type RegistryLifecycleRunLine = {
+  mirrorId?: string
   repository: string
   tag: string
   digest: string

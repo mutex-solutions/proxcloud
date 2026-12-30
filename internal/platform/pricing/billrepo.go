@@ -73,6 +73,16 @@ DO $$ BEGIN
    WHEN ((OLD.doc->'scopedRates') IS DISTINCT FROM (NEW.doc->'scopedRates'))
    EXECUTE FUNCTION bill_keep_scoped_rates();
  END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'bill'::regclass AND tgname = 'bill_keep_plan_rates') THEN
+  CREATE OR REPLACE FUNCTION bill_keep_plan_rates() RETURNS trigger LANGUAGE plpgsql AS $fn$
+  BEGIN
+   NEW.doc := jsonb_set_lax(NEW.doc, '{planRates}', OLD.doc->'planRates', true, 'delete_key');
+   RETURN NEW;
+  END $fn$;
+  CREATE TRIGGER bill_keep_plan_rates BEFORE UPDATE OF doc ON bill FOR EACH ROW
+   WHEN ((OLD.doc->'planRates') IS DISTINCT FROM (NEW.doc->'planRates'))
+   EXECUTE FUNCTION bill_keep_plan_rates();
+ END IF;
 END $$;`
 
 // createBill inserts a fresh OPEN bill for the cycle. invoiceCurrency = the billing profile's
@@ -83,6 +93,7 @@ func (r *Repo) createBill(ctx context.Context, billingProfileID string, cycleSta
 		Status:           BillStatusOpen,
 		ResizeRates:      true,
 		ScopedRates:      true,
+		PlanRates:        true,
 		BillingProfileID: billingProfileID,
 		InvoiceCurrency:  currency,
 		BillingCycle:     &BillBillingCycle{StartDate: &cs, EndDate: &ce},
