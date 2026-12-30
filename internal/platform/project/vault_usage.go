@@ -63,14 +63,20 @@ func (h *Handler) reconcileVaultBinding(ctx context.Context, saved vaultBindingR
 		return vault.ErrUnavailable
 	}
 	return db.WithTryAdvisoryLock(ctx, "vault:"+saved.ID, func(locked context.Context) error {
+		attempt := time.Now().UTC()
+		started, err := store.Begin(locked, b.ProjectID, b.ServiceID, attempt)
+		if err != nil || !started {
+			return err
+		}
+		failed := func(ctx context.Context) error { return store.Finish(ctx, b.ProjectID, b.ServiceID, attempt, nil) }
 		var evidence cloud.VaultUsageObservation
 		row, found, err := v.bindings.load(locked, saved.ID)
 		if err != nil || !found || row != saved || row.Phase != vaultReady {
-			return store.Invalidate(locked, b.ProjectID, b.ServiceID)
+			return failed(locked)
 		}
 		before, err := vaultUsageOwner(locked, db, saved)
 		if err != nil {
-			return store.Invalidate(locked, b.ProjectID, b.ServiceID)
+			return failed(locked)
 		}
 		observation, cancel := context.WithTimeout(locked, 45*time.Second)
 		defer cancel()
@@ -107,7 +113,7 @@ func (h *Handler) reconcileVaultBinding(ctx context.Context, saved vaultBindingR
 			return nil
 		})
 		if err != nil || evidence.Revision == "" {
-			if e := store.Invalidate(locked, b.ProjectID, b.ServiceID); e != nil {
+			if e := failed(locked); e != nil {
 				return e
 			}
 			return vault.ErrUnavailable
@@ -121,9 +127,9 @@ func (h *Handler) reconcileVaultBinding(ctx context.Context, saved vaultBindingR
 			}
 			after, err := vaultUsageOwner(tc, db, saved)
 			if err != nil || before.Scope != after.Scope || before.Tariff != after.Tariff || !before.StoppedAt.Equal(after.StoppedAt) {
-				return store.Invalidate(tc, b.ProjectID, b.ServiceID)
+				return failed(tc)
 			}
-			return store.Observe(tc, evidence)
+			return store.Finish(tc, b.ProjectID, b.ServiceID, attempt, &evidence)
 		})
 	})
 }
@@ -131,7 +137,11 @@ func (h *Handler) reconcileVaultBinding(ctx context.Context, saved vaultBindingR
 func vaultUsageOwner(ctx context.Context, db *pgdoc.DB, row vaultBindingRecord) (cloud.VaultUsageObservation, error) {
 	var out cloud.VaultUsageObservation
 	b, o := row.Namespace, row.Owner
-	var p Project
+	var p struct {
+		Project
+		VaultTransferID          string `json:"vaultTransferId"`
+		VaultBillingMoveRevision string `json:"vaultBillingMoveRevision"`
+	}
 	if ok, err := db.C("project").Get(ctx, b.ProjectID, &p); err != nil || !ok || !p.IsEnabled() || p.Deleting() || p.DisabledByOperator || p.OrganizationID != o.Organization || p.OrganizationID == "" {
 		return out, vault.ErrIdentity
 	}
@@ -143,12 +153,13 @@ func vaultUsageOwner(ctx context.Context, db *pgdoc.DB, row vaultBindingRecord) 
 		return out, vault.ErrIdentity
 	}
 	q := vaultRequest{project: b.ProjectID, service: b.ServiceID, location: o.Location}
-	t, on, err := vaultAttachment(&p, []projectProvider{{&service, o.Location}, {&location, o.Location}}, q)
+	t, on, err := vaultAttachment(&p.Project, []projectProvider{{&service, o.Location}, {&location, o.Location}}, q)
 	if err != nil || !on || !row.owned(t, o) || service.Status != externalservice.StatusPrivate || location.PVERegion() != o.Region {
 		return out, vault.ErrIdentity
 	}
 	var org struct {
-		Payer string `json:"billingProfileId"`
+		Payer                    string `json:"billingProfileId"`
+		VaultBillingMoveRevision string `json:"vaultBillingMoveRevision"`
 	}
 	if ok, err := db.C("organization").Get(ctx, p.OrganizationID, &org); err != nil || !ok {
 		return out, vault.ErrIdentity
@@ -175,7 +186,8 @@ func vaultUsageOwner(ctx context.Context, db *pgdoc.DB, row vaultBindingRecord) 
 		_, out.Tariff = profile.VaultPrice(plans, rules, time.Now().UTC())
 	}
 	out.Scope = cloud.VaultUsageScope{Project: p.ID, Service: service.ID, Region: o.Region, Payer: payer, Organization: p.OrganizationID,
-		Installation: o.Installation, Generation: b.ID, Cluster: o.Cluster, Seal: o.Seal}
+		Installation: o.Installation, Generation: b.ID, Cluster: o.Cluster, Seal: o.Seal,
+		Transfer: p.VaultTransferID, ProjectMove: p.VaultBillingMoveRevision, OrgMove: org.VaultBillingMoveRevision}
 	if p.BillingStoppedAt != nil {
 		out.StoppedAt = *p.BillingStoppedAt
 	}

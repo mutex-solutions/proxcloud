@@ -24,6 +24,9 @@ type VaultUsageScope struct {
 	Cluster      string `json:"clusterId"`
 	Seal         string `json:"sealId"`
 	Continuity   string `json:"continuityDigest"`
+	Transfer     string `json:"transferId,omitempty"`
+	ProjectMove  string `json:"projectPayerRevision,omitempty"`
+	OrgMove      string `json:"orgPayerRevision,omitempty"`
 }
 
 func (s VaultUsageScope) valid() bool {
@@ -93,12 +96,77 @@ func qualifyVaultHour(before, after VaultUsageObservation) *VaultUsageHour {
 	return &h
 }
 
+// Adjacent openings are bounded: at :50 we retain the opening for the hour
+// still in progress as well as the opening for the next hour. Missing an
+// expected opening or closing is itself a conservative break in continuity.
+type vaultHourWindow struct {
+	Start time.Time             `json:"start"`
+	Proof VaultUsageObservation `json:"proof"`
+}
+
+type vaultMeterCheckpoint struct {
+	Attempted time.Time         `json:"attemptedAt"`
+	Expires   time.Time         `json:"expiresAt"`
+	InFlight  bool              `json:"inFlight"`
+	Windows   []vaultHourWindow `json:"windows"`
+}
+
+func sameVaultObservation(a, b VaultUsageObservation) bool {
+	return a.Scope == b.Scope && a.Revision == b.Revision && a.Tariff == b.Tariff && a.StoppedAt.Equal(b.StoppedAt) && a.Secrets == b.Secrets && a.Keys == b.Keys
+}
+
+func (s *vaultMeterCheckpoint) begin(at time.Time) bool {
+	if at.IsZero() || !at.After(s.Attempted) {
+		return false
+	}
+	if s.InFlight || (!s.Expires.IsZero() && !at.Before(s.Expires)) {
+		s.Windows = nil
+	}
+	s.Attempted, s.InFlight = at.UTC(), true
+	return true
+}
+
+func (s *vaultMeterCheckpoint) finish(at time.Time, a *VaultUsageObservation) *VaultUsageHour {
+	if !s.InFlight || !s.Attempted.Equal(at) {
+		return nil
+	}
+	s.InFlight = false
+	if a == nil || a.Observed.Before(at) {
+		s.Windows, s.Expires = nil, time.Time{}
+		return nil
+	}
+	hour := a.Observed.UTC().Truncate(time.Hour)
+	var receipt *VaultUsageHour
+	var next []vaultHourWindow
+	for _, window := range s.Windows {
+		if !sameVaultObservation(window.Proof, *a) {
+			continue
+		}
+		if window.Start.Equal(hour.Add(-time.Hour)) {
+			receipt = qualifyVaultHour(window.Proof, *a)
+		}
+		if window.Start.Equal(hour) && len(next) == 0 {
+			next = append(next, window)
+		}
+	}
+	if a.Observed.Sub(hour) >= 40*time.Minute {
+		next = append(next, vaultHourWindow{hour.Add(time.Hour), *a})
+		s.Expires = hour.Add(time.Hour + 20*time.Minute)
+	} else if a.Observed.Sub(hour) < 20*time.Minute {
+		s.Expires = hour.Add(time.Hour)
+	} else {
+		next, s.Expires = nil, time.Time{} // an unscheduled midpoint does not close an hour
+	}
+	s.Windows = next
+	return receipt
+}
+
 type VaultUsageRepo struct{ db *pgdoc.DB }
 
 func NewVaultUsageRepo(db *pgdoc.DB) VaultUsageRepo { return VaultUsageRepo{db: db} }
 
 func (r VaultUsageRepo) Ensure(ctx context.Context) error {
-	for _, table := range []string{"vault_usage_observations", "vault_usage_pre_hour", "vault_usage_hours"} {
+	for _, table := range []string{"vault_usage_observations", "vault_usage_checkpoints", "vault_usage_hours"} {
 		if err := r.db.C(table).Ensure(ctx); err != nil {
 			return err
 		}
@@ -106,58 +174,48 @@ func (r VaultUsageRepo) Ensure(ctx context.Context) error {
 	return nil
 }
 
-// Observe is called with the existing project/service session lock, after a
-// successful live generation fence and exact metadata comparison. The last
-// successful display remains even when a later observation is uncertain.
-func (r VaultUsageRepo) Observe(ctx context.Context, a VaultUsageObservation) error {
-	if !a.Scope.valid() || a.Observed.IsZero() || a.Revision == "" || !vaultCounts(a.Secrets, a.Keys) {
+// Begin records intent before any live read. If a worker or lock session
+// disappears mid-sample, the next attempt cannot bridge that missed evidence.
+func (r VaultUsageRepo) Begin(ctx context.Context, project, service string, at time.Time) (bool, error) {
+	id := project + ":" + service
+	table := r.db.C("vault_usage_checkpoints")
+	var s vaultMeterCheckpoint
+	if _, err := table.Get(ctx, id, &s); err != nil || !s.begin(at) {
+		return false, err
+	}
+	return true, table.Upsert(ctx, id, s)
+}
+
+// Finish runs under the same project/service lock as Begin. A nil observation
+// acknowledges an uncertain sample without replacing the last-good display.
+func (r VaultUsageRepo) Finish(ctx context.Context, project, service string, at time.Time, a *VaultUsageObservation) error {
+	if a != nil && (!a.Scope.valid() || a.Scope.Project != project || a.Scope.Service != service || a.Observed.IsZero() || a.Observed.Before(at) || a.Revision == "" || !vaultCounts(a.Secrets, a.Keys)) {
 		return errors.New("invalid Vault metering observation")
 	}
-	a.ID = a.Scope.Project + ":" + a.Scope.Service
-	a.Observed = a.Observed.UTC()
+	id := project + ":" + service
 	return r.db.WithTx(ctx, func(tc context.Context) error {
-		last := r.db.C("vault_usage_observations")
-		pre := r.db.C("vault_usage_pre_hour")
-		var previous VaultUsageObservation
-		if found, err := last.GetForUpdate(tc, a.ID, &previous); err != nil || found && !a.Observed.After(previous.Observed) {
+		table := r.db.C("vault_usage_checkpoints")
+		var s vaultMeterCheckpoint
+		if found, err := table.GetForUpdate(tc, id, &s); err != nil || !found || !s.InFlight || !s.Attempted.Equal(at) {
 			return err
 		}
-		if found, err := pre.GetForUpdate(tc, a.ID, &previous); err != nil {
-			return err
-		} else if found {
-			if h := qualifyVaultHour(previous, a); h != nil {
-				hours := r.db.C("vault_usage_hours")
-				// Project lock also fences generation creation and all data mutations.
-				if exists, err := hours.Exists(tc, pgdoc.M{"_id": h.ID}); err != nil {
-					return err
-				} else if !exists {
-					if _, err := hours.InsertOne(tc, h); err != nil {
-						return err
-					}
-				}
-			}
-			// A successful intervening observation that disagrees is a fence,
-			// even if the original counts return before the hour closes.
-			if previous.Scope != a.Scope || previous.Revision != a.Revision || previous.Tariff != a.Tariff || !previous.StoppedAt.Equal(a.StoppedAt) {
-				if _, err := pre.DeleteByID(tc, a.ID); err != nil {
+		if h := s.finish(at, a); h != nil {
+			hours := r.db.C("vault_usage_hours")
+			if exists, err := hours.Exists(tc, pgdoc.M{"_id": h.ID}); err != nil {
+				return err
+			} else if !exists {
+				if _, err := hours.InsertOne(tc, h); err != nil {
 					return err
 				}
 			}
 		}
-		if a.Observed.Sub(a.Observed.Truncate(time.Hour)) >= 40*time.Minute {
-			if err := pre.Upsert(tc, a.ID, a); err != nil {
+		if a != nil {
+			if err := r.db.C("vault_usage_observations").Upsert(tc, id, a); err != nil {
 				return err
 			}
 		}
-		return last.Upsert(tc, a.ID, a)
+		return table.Upsert(tc, id, s)
 	})
-}
-
-// Invalidate retains the last good display but breaks any open proof window.
-// It uses the same project/service lock as Observe.
-func (r VaultUsageRepo) Invalidate(ctx context.Context, project, service string) error {
-	_, err := r.db.C("vault_usage_pre_hour").DeleteByID(ctx, project+":"+service)
-	return err
 }
 
 func (r VaultUsageRepo) Hours(ctx context.Context, payer, service string, from, until time.Time) ([]VaultUsageHour, error) {

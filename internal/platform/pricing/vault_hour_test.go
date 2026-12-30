@@ -1,7 +1,9 @@
 package pricing
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,6 +56,10 @@ func TestVaultExplicitHourlyTariff(t *testing.T) {
 	}
 	if len(b.Items) != 1 || b.Items[0].NetAmount.Round(6).String() != "0.016438" {
 		t.Fatalf("late hour regressed total: %+v", b.Items)
+	}
+	body, err := json.Marshal(b.Items[0].Metadata)
+	if err != nil || strings.Contains(string(body), `\u0000`) || strings.Count(b.Items[0].Metadata["metered_hours"].(string), "1") != 2 {
+		t.Fatal("hour bits are not JSONB-safe or did not deduplicate")
 	}
 	ScaleUpItems(b)
 	if b.Items[0].NetAmount.String() != "0.02" {

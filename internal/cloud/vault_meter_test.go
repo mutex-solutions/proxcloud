@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -8,7 +9,7 @@ import (
 
 func TestVaultUsageHourProof(t *testing.T) {
 	from := time.Date(2026, time.December, 31, 23, 0, 0, 0, time.UTC)
-	scope := VaultUsageScope{"project", "service", "region", "payer", "org", "install", "generation", "cluster", "seal", strings.Repeat("b", 64)}
+	scope := VaultUsageScope{Project: "project", Service: "service", Region: "region", Payer: "payer", Organization: "org", Installation: "install", Generation: "generation", Cluster: "cluster", Seal: "seal", Continuity: strings.Repeat("b", 64)}
 	before := VaultUsageObservation{Scope: scope, Observed: from.Add(-10 * time.Minute), Revision: "revision", Tariff: strings.Repeat("a", 64), Secrets: 10, Keys: 2}
 	end := before
 	end.Observed = from.Add(time.Hour + 5*time.Minute)
@@ -24,6 +25,9 @@ func TestVaultUsageHourProof(t *testing.T) {
 		edit func(*VaultUsageObservation)
 	}{
 		{"payer move", func(a *VaultUsageObservation) { a.Scope.Payer = "other" }},
+		{"project returns to same payer after move", func(a *VaultUsageObservation) { a.Scope.ProjectMove = "changed" }},
+		{"organization returns to same payer after move", func(a *VaultUsageObservation) { a.Scope.OrgMove = "changed" }},
+		{"project transferred back", func(a *VaultUsageObservation) { a.Scope.Transfer = "changed" }},
 		{"generation replacement", func(a *VaultUsageObservation) { a.Scope.Generation = "replacement" }},
 		{"service mismatch", func(a *VaultUsageObservation) { a.Scope.Service = "other" }},
 		{"restore fence changed", func(a *VaultUsageObservation) { a.Scope.Continuity = strings.Repeat("c", 64) }},
@@ -44,5 +48,62 @@ func TestVaultUsageHourProof(t *testing.T) {
 	before.Scope.Payer, end.Scope.Payer = "other", "other"
 	if second := qualifyVaultHour(before, end); second == nil || second.ID != first.ID {
 		t.Fatal("payer change may not allocate another receipt key")
+	}
+}
+
+func TestVaultMeterOrderedCadence(t *testing.T) {
+	base := time.Date(2026, time.December, 31, 21, 0, 0, 0, time.UTC)
+	scope := VaultUsageScope{Project: "project", Service: "service", Region: "region", Payer: "payer", Organization: "org", Installation: "install", Generation: "generation", Cluster: "cluster", Seal: "seal", Continuity: strings.Repeat("b", 64)}
+	baseSample := VaultUsageObservation{Scope: scope, Revision: "ledger", Tariff: strings.Repeat("a", 64), Secrets: 1}
+	// 21:50, 22:05, 22:50, 23:05, 23:50, 00:05, 00:50, 01:05 UTC.
+	minutes := []int{50, 65, 110, 125, 170, 185, 230, 245}
+	for _, tt := range []struct {
+		name              string
+		skip, fail, crash int
+		want              []int
+	}{
+		{"all observations", -1, -1, -1, []int{60, 120, 180}},
+		{"missing 22:50", 110, -1, -1, []int{180}},
+		{"missing 23:05", 125, -1, -1, []int{180}},
+		{"failed 23:50", -1, 170, -1, []int{60}},
+		{"failed 00:05", -1, 185, -1, []int{60}},
+		{"crashed at 23:50", -1, -1, 170, []int{60}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var s vaultMeterCheckpoint
+			var got []int
+			keys := map[string]bool{}
+			for _, minute := range minutes {
+				if minute == tt.skip {
+					continue
+				}
+				at := base.Add(time.Duration(minute) * time.Minute)
+				if !s.begin(at) {
+					t.Fatal("fresh attempt rejected")
+				}
+				if minute == tt.crash {
+					continue
+				}
+				a := baseSample
+				a.Observed = at.Add(time.Second)
+				var proof *VaultUsageObservation = &a
+				if minute == tt.fail {
+					proof = nil
+				}
+				if h := s.finish(at, proof); h != nil {
+					if keys[h.ID] {
+						t.Fatal("duplicate qualified hour")
+					}
+					keys[h.ID] = true
+					got = append(got, int(h.From.Sub(base)/time.Minute))
+				}
+				if s.begin(at.Add(-time.Minute)) || s.finish(at, proof) != nil || len(s.Windows) > 2 {
+					t.Fatal("stale attempt, duplicate completion, or unbounded window")
+				}
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("qualified %v; want %v", got, tt.want)
+			}
+		})
 	}
 }

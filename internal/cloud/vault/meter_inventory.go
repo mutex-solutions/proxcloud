@@ -15,15 +15,17 @@ func (n Namespace) MatchInventory(ctx context.Context, provisioner string, expec
 	return matchInventory(expectedPaths, expectedKeys, func(path string) ([]string, error) {
 		var result struct {
 			Data struct {
-				Keys []string `json:"keys"`
-				Next string   `json:"next"`
+				Keys      []string `json:"keys"`
+				Next      string   `json:"next"`
+				NextToken string   `json:"next_token"`
+				Truncated bool     `json:"truncated"`
 			} `json:"data"`
 		}
 		err := n.client.call(ctx, http.MethodGet, path+"?list=true", n.path, provisioner, nil, &result)
 		if err == ErrNotFound && (path == "secret/metadata" || path == "transit/keys") {
 			return []string{}, nil // Client.call validates the exact empty Bao reply for these routes.
 		}
-		if err != nil || result.Data.Keys == nil || result.Data.Next != "" {
+		if err != nil || result.Data.Keys == nil || result.Data.Next != "" || result.Data.NextToken != "" || result.Data.Truncated {
 			return nil, ErrUnavailable
 		}
 		return result.Data.Keys, nil

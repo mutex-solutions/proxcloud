@@ -284,6 +284,11 @@ func (s *Service) MoveProject(ctx context.Context, projectID string, write func(
 		if err != nil || toID == fromID {
 			return err
 		}
+		if s.d.VaultMetering {
+			if err := s.markVaultPayerMove(ctx, "project", projectID); err != nil {
+				return err
+			}
+		}
 		return s.settleMove(ctx, at, fromID, toID, []project.Project{*before})
 	})
 }
@@ -324,6 +329,11 @@ func (s *Service) MoveOrganization(ctx context.Context, orgID string, write func
 		after, err := s.d.Orgs.FindByID(ctx, orgID)
 		if err != nil || after == nil || after.BillingProfileID == before.BillingProfileID {
 			return err
+		}
+		if s.d.VaultMetering {
+			if err := s.markVaultPayerMove(ctx, "organization", orgID); err != nil {
+				return err
+			}
 		}
 		moved := all[:0]
 		for _, p := range all {

@@ -39,8 +39,12 @@ func VaultTariff(plans []PricePlan, rules []PricePlanRule, starts map[string]tim
 			continue
 		}
 		start := starts[p.ID]
-		if p.AccessMode == AccessPublic {
+		switch p.AccessMode {
+		case AccessPublic:
 			start = starts[""]
+		case AccessScoped:
+		default:
+			return nil, ""
 		}
 		if start.IsZero() || p.ActiveSince.IsZero() || start.After(latest) || p.ActiveSince.After(latest) {
 			return nil, ""
@@ -87,6 +91,15 @@ func rateVaultHour(eng *Engine, rc RatingContext, bill *Bill, rules []PricePlanR
 	if len(rules) != 1 || !validVaultRule(rules[0]) || rules[0].AssignedSince.After(*res.CreatedAt) {
 		return nil
 	}
+	for _, attr := range []struct {
+		name string
+		max  int64
+	}{{VaultSecretAttr, 100}, {VaultKeyAttr, 10}} {
+		n, ok := toDecimal(res.Values[attr.name])
+		if !ok || n.IsNegative() || n.GreaterThan(decimal.NewFromInt(attr.max)) || !n.Equal(n.Truncate(0)) {
+			return nil
+		}
+	}
 	results, err := eng.At(rc.CycleTimestamp).ApplyPricePlanRules(rules, res, TimeUnitHour)
 	if err != nil || len(results) != 1 || len(results[0].Amounts) != 2 {
 		return err
@@ -108,6 +121,9 @@ func rateVaultHour(eng *Engine, rc RatingContext, bill *Bill, rules []PricePlanR
 	id := "vault-month:" + res.ProjectID + ":" + service
 	var item *BillItem
 	var hours [744]byte
+	for i := range hours {
+		hours[i] = '0'
+	}
 	for i := range bill.Items {
 		found := &bill.Items[i]
 		if found.ResourceType == VaultType && found.ResourceID == id {
@@ -115,12 +131,17 @@ func rateVaultHour(eng *Engine, rc RatingContext, bill *Bill, rules []PricePlanR
 			if len(seen) != len(hours) || found.ProjectID != res.ProjectID || found.Metadata["service_id"] != service {
 				return nil // malformed prior item cannot authorize a second charge
 			}
+			for i := range len(seen) {
+				if seen[i] != '0' && seen[i] != '1' {
+					return nil
+				}
+			}
 			copy(hours[:], seen)
 			item = found
 			break
 		}
 	}
-	if hours[hour] != 0 {
+	if hours[hour] != '0' {
 		return nil
 	}
 	if item == nil {
