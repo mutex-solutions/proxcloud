@@ -202,6 +202,9 @@
 /api/v1/admin/platform/installations/{id}/seed-kubeconfig GET
 /api/v1/admin/platform/installations/{id}/store-acme-token PUT
 /api/v1/admin/platform/installations/{id}/tenant-path-probe GET POST
+/api/v1/admin/platform/installations/{id}/vault/attach POST
+/api/v1/admin/platform/installations/{id}/vault/prepare POST
+/api/v1/admin/platform/installations/{id}/vault/publish POST
 /api/v1/admin/price-adjustment-rules POST=create_price_adjustment_rule
 /api/v1/admin/price-adjustment-rules/price-plan/{pricePlanId} GET=list_price_adjustment_rules
 /api/v1/admin/price-adjustment-rules/{id} DELETE=delete_price_adjustment_rule GET PUT=update_price_adjustment_rule

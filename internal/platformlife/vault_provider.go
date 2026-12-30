@@ -29,9 +29,9 @@ func (in *Installation) VaultReleaseMatches() bool {
 	return n == 1
 }
 
-// StagedVaultProvider is a non-secret preview only. Do not write or attach
-// it to projects. Even a complete workload record does not prove custody or
-// a restorable snapshot. There is deliberately no active provider factory.
+// StagedVaultProvider returns a disabled, non-secret preview. Only the guarded
+// publisher may promote it after checking the exact release, recovery custody,
+// continuity, backup and physical headroom. A workload record alone is not proof.
 func (in *Installation) StagedVaultProvider(region string) (*externalservice.ExternalService, error) {
 	r := in.recordedVault()
 	if r == nil || !label.MatchString(region) || len(region) > 63 {

@@ -22,15 +22,13 @@ type vaultRegistrationEvidence interface {
 	WithVaultRegistrationEvidence(context.Context, string, string, string, func(context.Context, *platformlife.Installation) error) error
 }
 
-// Baselines without the full evidence implementation leave these POSTs closed.
+// Registration and capacity checks must use this handler's own platform store.
 func (h *Handler) SetVaultRegistration(j *platformlife.VaultJobs) {
 	h.vaultRegistration = nil
 	h.vaultSpace = nil
-	if impl, ok := any(j).(platformlife.VaultOnboardingSpace); j != nil && j.Store == h.platform && ok {
-		h.vaultSpace = impl
-	}
-	if impl, ok := any(j).(vaultRegistrationEvidence); j != nil && j.Store == h.platform && ok {
-		h.vaultRegistration = impl
+	if j != nil && h.platform != nil && j.Store == h.platform {
+		h.vaultSpace = j
+		h.vaultRegistration = j
 	}
 }
 
