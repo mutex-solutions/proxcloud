@@ -723,7 +723,7 @@ rules or cannot be checked yet; a credential outside `Authorization: Bearer`
 (another scheme, or a key in another header). A refused credential never reaches
 a toolset.
 
-That metadata document (served publicly, also at
+That metadata document (served publicly to `GET` and `HEAD`, also at
 `/.well-known/oauth-protected-resource/mcp`, where a client that builds the URL
 from the resource's path asks) advertises the one authorization server a client
 should use, the customer realm (none when `auth.main` is not set):

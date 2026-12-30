@@ -1,5 +1,5 @@
-/.well-known/oauth-protected-resource GET
-/.well-known/oauth-protected-resource/mcp GET
+/.well-known/oauth-protected-resource GET HEAD
+/.well-known/oauth-protected-resource/mcp GET HEAD
 /admin-api/v1/account_credits GET=list_account_credits POST=create_account_credit
 /admin-api/v1/account_credits/{id} DELETE=delete_account_credit GET=get_account_credit
 /admin-api/v1/billing_profiles GET=list_billing_profiles POST

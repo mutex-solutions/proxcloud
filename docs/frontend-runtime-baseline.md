@@ -54,8 +54,9 @@ and a Content-Security-Policy whose `script-src` allows no inline script or
 environment. One part needs Docker (`ConsoleRoutesTests`; skipped outside CI on a
 machine without it): `web/nginx.conf` is served by the nginx of the runtime
 stage's base image over three stand-in files, `nginx -t` must pass, and a table
-of paths must answer as a console should: `404` for `/mcp` and everything under
-`/.well-known/` (they belong to the API and the identity provider), the page for
+of paths must answer as a console should: `404` for `/mcp` (any case) and
+`/.well-known` itself or anything under it (they belong to the API and the identity
+provider), the page for
 the app's own routes and deep links, and files as before. It is not an execution
 of a built image or of a browser: the image's own busybox shell and its nginx
 serving the built files are what `web/test-public-file-modes.sh` checks, against
