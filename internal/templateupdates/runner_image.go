@@ -4,15 +4,16 @@ import (
 	"context"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/images"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 )
 
 // Source-controlled OCI manifest digest, set only after release qualification.
 // No unsigned setting, tag, or client-provided digest may open this gate.
-const reviewedRunnerArtifact = ""
+var reviewedRunnerArtifact = images.ReviewedRunnerArtifactDigest()
 
 func runnerReleaseAllowed(digest string) bool {
-	return digestRE.MatchString(digest) && digest == reviewedRunnerArtifact
+	return images.ReviewedRunnerArtifact(digest)
 }
 
 func importPublished(row pve.ClusterResource, p VMPayload) bool {
