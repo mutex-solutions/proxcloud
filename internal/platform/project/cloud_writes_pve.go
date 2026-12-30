@@ -2264,34 +2264,36 @@ func (h *Handler) pveCreatedVolume(ctx context.Context, es *externalservice.Exte
 	for attempt := 0; attempt < 6; attempt++ {
 		if attempt > 0 {
 			time.Sleep(2 * time.Second)
-			h.pveSyncVolumes(ctx, es, proj)
+			if found == nil {
+				h.pveSyncVolumes(ctx, es, proj)
+			}
 		}
-		var rows []cloud.CloudResource
-		if rows, err = h.cloud.FindByServiceProjectAndType(ctx, es.ID, proj.ID, cloud.TypeVolume); err != nil {
-			continue
-		}
-		err = errors.New("no row for the new disk")
-		for i := range rows {
-			vol, _ := rows[i].Data["volume"].(map[string]any)
-			if vol == nil || !is(&rows[i], vol) {
+		if found == nil {
+			var rows []cloud.CloudResource
+			if rows, err = h.cloud.FindByServiceProjectAndType(ctx, es.ID, proj.ID, cloud.TypeVolume); err != nil {
 				continue
 			}
-			if name == "" {
-				return &rows[i]
+			for i := range rows {
+				vol, _ := rows[i].Data["volume"].(map[string]any)
+				if vol != nil && is(&rows[i], vol) {
+					found = &rows[i]
+					break
+				}
 			}
-			// The named copy is written; rows[i] stays as stored, the answer should the write fail.
-			named := rows[i]
-			named.Data = maps.Clone(rows[i].Data)
-			nv := maps.Clone(vol)
-			nv[pve.VolumeLabel], nv["name"] = name, name
-			named.Data["volume"] = nv
-			now := time.Now().UTC()
-			named.UpdatedAt = &now
-			var saved *cloud.CloudResource
-			if saved, err = h.cloud.Insert(ctx, &named); err == nil {
-				return saved
+			if found == nil {
+				err = errors.New("no row for the new disk")
+				continue
 			}
-			found = &rows[i]
+		}
+		if name == "" {
+			return found
+		}
+		// Once selected, only this row can receive the label or serve as the create receipt.
+		var saved *cloud.CloudResource
+		if saved, err = h.cloud.SetVolumeName(ctx, found, pve.VolumeLabel, name); err == nil {
+			return saved
+		}
+		if errors.Is(err, cloud.ErrRowGone) {
 			break
 		}
 	}
