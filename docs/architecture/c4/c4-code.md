@@ -32,6 +32,14 @@ seal mount and, only during bootstrap, a separate initialization file. Cilium
 restricts server ingress to the edge and egress to cluster DNS. No public
 listener, BOM selection, automatic initialization or HA is implied.
 
+`internal/platformlife/vault.go` checks the optional BOM identity and wave,
+and maps a non-secret `RenderVault` to Argo chart values and the private client
+endpoint. `Applications` can render a synthetic preview only: `Spec` does not
+select the feature. Each portal source must be a single IPv4 host within the
+store admin fence. The selected BOM counts 1,280 MiB for voter and edge on
+each eligible system node. These are chart requests, not measured capacity,
+live address reservation or evidence that backups are available.
+
 ## GitHub App and build state
 
 `internal/githubapp` speaks to GitHub.com only. `Check` tests an App key and

@@ -67,6 +67,8 @@ type RenderInput struct {
 	StoreDistributedOperation string
 	// Registry is spec.registry with what was built of it; nil: the settings ask for none.
 	Registry *RenderRegistry
+	// Vault is a private render preview only. No Spec or runner selects it.
+	Vault *RenderVault
 	// Databases is spec.databases: which engines the databases provider offers. nil: PostgreSQL alone.
 	Databases *DatabasesSpec
 	// Etcd is what the tenants' etcd is rendered with. Not read below chart etcdChart of kamaji-etcd.
@@ -880,6 +882,9 @@ func componentPart(b *BOM, c Component, in RenderInput) (part, error) {
 		}
 		v, err := gatewayChartValues(b, c, in)
 		return part{values: v}, err
+	case "workload/" + FeatureVault:
+		v, err := vaultChartValues(b, c, in)
+		return part{values: v, pin: group}, err
 	case "workload/" + FeatureRegistry:
 		if in.Registry == nil {
 			return part{}, fmt.Errorf("platform: component %s/%s is rendered only with spec.registry enabled", c.Cluster, c.Name)
