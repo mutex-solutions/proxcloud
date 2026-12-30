@@ -1,0 +1,97 @@
+package vault
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"time"
+)
+
+const provisionerPolicy = "pc-vault-provisioner"
+
+// Only roles installed and checked by the project lifecycle are eligible.
+// Even a valid path segment from a caller is not a token role selector.
+func projectTokenRole(s string) bool {
+	switch s {
+	case "pc-kv-read", "pc-kv-write", "pc-kv-restore", "pc-transit-read", "pc-transit-write", "pc-transit-admin":
+		return true
+	}
+	return false
+}
+
+type issuedToken struct {
+	Auth struct {
+		Token            string   `json:"client_token"`
+		Accessor         string   `json:"accessor"`
+		Policies         []string `json:"policies"`
+		TokenPolicies    []string `json:"token_policies"`
+		IdentityPolicies []string `json:"identity_policies"`
+		Type             string   `json:"token_type"`
+		TTL              int      `json:"lease_duration"`
+		Renewable        *bool    `json:"renewable"`
+	} `json:"auth"`
+}
+
+// withIssued revokes on success, callback error, cancellation, panic or a
+// mismatching grant. A lost issuance response leaves only the configured TTL;
+// never retry issuance automatically or return the network diagnostic.
+func (c *Client) withIssued(ctx context.Context, namespace, issuer, policy string, maxTTL int, issued *issuedToken, use func(string) error) (err error) {
+	a := issued.Auth
+	if !c.validToken(a.Token) || a.Token == issuer {
+		return ErrIdentity
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if c.call(cleanup, http.MethodPost, "auth/token/revoke-self", namespace, a.Token, nil, nil) != nil {
+			err = ErrUnavailable
+		}
+	}()
+	if !c.validToken(a.Accessor) || a.Type != "service" || a.TTL < 1 || a.TTL > maxTTL || a.Renewable == nil || namespace != "" && *a.Renewable ||
+		!slices.Equal(a.Policies, []string{policy}) || !slices.Equal(a.TokenPolicies, []string{policy}) || len(a.IdentityPolicies) != 0 {
+		return ErrIdentity
+	}
+	return use(a.Token)
+}
+
+// WithProvisioner logs in to a root-namespace AppRole, never a root token.
+// The role must have a hard 300s explicit maximum, only its named policy,
+// no default policy and no renewal ACL. Tokens are never cached.
+func (c *Client) WithProvisioner(ctx context.Context, roleID, secretID string, use func(string) error) error {
+	return c.withRole(ctx, roleID, secretID, provisionerPolicy, 300, use)
+}
+
+// WithVaultEvidence and WithVaultSnapshot are distinct fixed-purpose AppRoles.
+// Neither accepts an arbitrary role policy, shares the provisioner token, or
+// grants restore authority. The snapshot TTL accommodates the backup budget.
+func (c *Client) WithVaultEvidence(ctx context.Context, roleID, secretID string, use func(string) error) error {
+	return c.withRole(ctx, roleID, secretID, "pc-vault-evidence", 300, use)
+}
+func (c *Client) WithVaultSnapshot(ctx context.Context, roleID, secretID string, use func(string) error) error {
+	return c.withRole(ctx, roleID, secretID, "pc-vault-snapshot-reader", 2700, use)
+}
+func (c *Client) withRole(ctx context.Context, roleID, secretID, policy string, maxTTL int, use func(string) error) error {
+	if use == nil || !clusterUUID.MatchString(roleID) || !clusterUUID.MatchString(secretID) || roleID == secretID {
+		return ErrInvalid
+	}
+	var grant issuedToken
+	if err := c.call(ctx, http.MethodPost, "auth/approle/login", "", "", map[string]string{"role_id": roleID, "secret_id": secretID}, &grant); err != nil {
+		return err
+	}
+	return c.withIssued(ctx, "", "", policy, maxTTL, &grant, use)
+}
+
+// WithProjectToken takes its only namespace selector from a verified handle.
+// Request a non-orphan, non-renewable 60s service token of one fixed role.
+// Both this callback and its parent are internal: never return either token.
+func (n Namespace) WithProjectToken(ctx context.Context, provisioner, role string, use func(string) error) error {
+	if n.client == nil || n.path == "" || !projectTokenRole(role) || !n.client.validToken(provisioner) || use == nil {
+		return ErrInvalid
+	}
+	var grant issuedToken
+	body := map[string]any{"policies": []string{role}, "ttl": "60s", "explicit_max_ttl": "60s", "renewable": false, "no_default_policy": true, "type": "service"}
+	if err := n.client.call(ctx, http.MethodPost, "auth/token/create/"+role, n.path, provisioner, body, &grant); err != nil {
+		return err
+	}
+	return n.client.withIssued(ctx, n.path, provisioner, role, 60, &grant, use)
+}

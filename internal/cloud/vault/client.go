@@ -97,7 +97,10 @@ func (c *Client) validToken(token string) bool {
 }
 
 func (c *Client) call(ctx context.Context, method, path, namespace, token string, in, out any) error {
-	if !c.validToken(token) {
+	// The single token-free POST is a root AppRole login on the pinned mTLS
+	// transport. Never turn an omitted token on any other request into a login.
+	login := method == http.MethodPost && path == "auth/approle/login" && namespace == "" && token == ""
+	if c == nil || c.http == nil || (!login && !c.validToken(token)) {
 		return ErrInvalid
 	}
 	var body io.Reader
@@ -112,7 +115,9 @@ func (c *Client) call(ctx context.Context, method, path, namespace, token string
 	if err != nil {
 		return ErrInvalid
 	}
-	req.Header.Set("X-Vault-Token", token)
+	if !login {
+		req.Header.Set("X-Vault-Token", token)
+	}
 	if namespace != "" {
 		req.Header.Set("X-Vault-Namespace", namespace)
 	}

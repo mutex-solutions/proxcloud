@@ -35,7 +35,10 @@ frontend private
   http-request deny deny_status 400 if snapshot { method POST } !{ req.hdr_val(content-length) gt 0 }
   http-request deny deny_status 400 if snapshot { method GET } { req.hdr_val(content-length) gt 0 }
   acl health url -m str /v1/sys/health
-  http-request deny deny_status 400 unless health or { req.fhdr_cnt(X-Vault-Token) eq 1 }
+  acl role_login url -m str /v1/auth/approle/login
+  http-request deny deny_status 400 unless health or role_login or { req.fhdr_cnt(X-Vault-Token) eq 1 }
+  http-request deny deny_status 400 if role_login { req.fhdr_cnt(X-Vault-Token) gt 0 }
+  http-request deny deny_status 400 if role_login !{ req.hdr_val(content-length) gt 0 }
   http-request deny deny_status 400 if health { req.fhdr_cnt(X-Vault-Token) gt 0 }
   http-request deny deny_status 400 if health { req.hdr_val(content-length) gt 0 }
   http-request deny deny_status 400 if { req.fhdr(X-Vault-Wrap-TTL) -m found } or { req.fhdr(X-Vault-Policy-Override) -m found }
@@ -47,6 +50,16 @@ frontend private
   acl root_scope req.fhdr_cnt(X-Vault-Namespace) eq 0
   acl child_scope req.fhdr_cnt(X-Vault-Namespace) eq 1
   acl child_name req.fhdr(X-Vault-Namespace) -m reg ^p-[0-9a-f]{24}-[0-9a-f]{24}$
+  acl scope_policy url_reg ^/v1/sys/policies/acl/pc-(kv-(read|write|restore)|transit-(read|write|admin))$
+  acl scope_role url_reg ^/v1/auth/token/roles/pc-(kv-(read|write|restore)|transit-(read|write|admin))$
+  acl scope_issue url_reg ^/v1/auth/token/create/pc-(kv-(read|write|restore)|transit-(read|write|admin))$
+  acl revoke_self url -m str /v1/auth/token/revoke-self
+  http-request set-var(txn.route) str(role-login) if root_scope role_login { method POST }
+  http-request set-var(txn.route) str(scope-policy) if child_scope child_name scope_policy { method GET POST }
+  http-request set-var(txn.route) str(scope-role) if child_scope child_name scope_role { method GET POST }
+  http-request set-var(txn.route) str(scope-issue) if child_scope child_name scope_issue { method POST }
+  http-request set-var(txn.route) str(revoke-self) if root_scope revoke_self { method POST }
+  http-request set-var(txn.route) str(revoke-self) if child_scope child_name revoke_self { method POST }
   acl namespaces url_reg ^/v1/sys/namespaces/p-[0-9a-f]{24}-[0-9a-f]{24}$
   acl engine url_reg ^/v1/(sys/mounts/(secret|transit)|secret/config|transit/config/keys)$
   acl kv url_reg ^/v1/secret/data/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7}$
