@@ -20,6 +20,7 @@ no installed service, portal route, startup hook or default network traffic.
 | `kv.go`: `Namespace.Read`, `Write`, `Restore` | Only a verified namespace supplies the header. Data calls take their own child token. Every write includes CAS; restore copies a historical value conditional on the last observed current version. Only an explicit `Reveal` returns fields. |
 | `engines.go`: `PrepareEngines` | Under the pending project's lock, recheck identity, inspect both [mounts](https://openbao.org/docs/api/system/mounts/), create only missing engines, then read back [KV v2](https://openbao.org/docs/api/secret/kv/kv-v2/) retention and CAS and the [Transit](https://openbao.org/docs/api/secret/transit/) no-upsert setting. Not a live drift repair. |
 | `transit.go`: `Key`, `CreateKey`, `RotateKey`, `Encrypt`, `Decrypt` | Reject missing or unsafe key flags. The caller serializes key changes; rotation checks versions before and after, not server-side CAS. Workloads send their own token only to the named operation. OpenBao handles all cryptography. |
+| `snapshot.go`: `Snapshot`, `RestoreSnapshot` | The root-scoped private [Raft API](https://openbao.org/docs/api/system/storage/raft/) streams a bounded gzip response to a synchronous reader and requires clean EOF. Restore uses an explicit length, distinct temporary authority and no forced fallback. Transport success cannot prove recovery. |
 
 The caller still owns authorization, audit, lifecycle and reservation of quota.
 Loopback mTLS fixtures exercise the contract, not a deployed OpenBao version.

@@ -29,7 +29,11 @@ frontend private
   http-request deny unless { ssl_fc_sni -i {{ .Values.privateHost }} } { req.fhdr_cnt(host) eq 1 } { req.fhdr(host) -i {{ .Values.privateHost }}:9445 }
   http-request return status 404 unless { url_beg /v1/ }
   http-request deny deny_status 400 if { req.fhdr(transfer-encoding) -m found } or { req.fhdr(upgrade) -m found }
-  http-request deny deny_status 413 if { req.hdr_val(content-length) gt 131072 }
+  acl snapshot url -m str /v1/sys/storage/raft/snapshot
+  http-request deny deny_status 413 if !snapshot { req.hdr_val(content-length) gt 131072 }
+  http-request deny deny_status 413 if snapshot { req.hdr_val(content-length) gt {{ mul .Values.sizeGiB 1073741824 }} }
+  http-request deny deny_status 400 if snapshot { method POST } !{ req.hdr_val(content-length) gt 0 }
+  http-request deny deny_status 400 if snapshot { method GET } { req.hdr_val(content-length) gt 0 }
   http-request deny deny_status 400 unless { req.fhdr_cnt(X-Vault-Token) eq 1 }
   http-request deny deny_status 400 if { req.fhdr(X-Vault-Wrap-TTL) -m found } or { req.fhdr(X-Vault-Policy-Override) -m found }
   http-request del-header Forwarded
@@ -48,6 +52,8 @@ frontend private
   acl rotate url_reg ^/v1/transit/keys/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}/rotate$
   acl operation url_reg ^/v1/transit/(encrypt|decrypt)/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$
   http-request set-var(txn.route) str(namespace) if root_scope namespaces { method GET POST }
+  http-request set-var(txn.route) str(snapshot) if root_scope snapshot { method GET }
+  http-request set-var(txn.route) str(restore) if root_scope snapshot { method POST }
   http-request set-var(txn.route) str(engine) if child_scope child_name engine { method GET POST }
   http-request set-var(txn.route) str(kv) if child_scope child_name kv { method GET POST }
   http-request set-var(txn.route) str(history) if child_scope child_name kv_history { method GET }
@@ -60,6 +66,7 @@ frontend private
 
 backend active
   option httpchk
+  http-request set-timeout server 30m if { var(txn.route) -m str snapshot restore }
   http-check send meth GET uri /v1/sys/health ver HTTP/1.1 hdr Host {{ $host }}
   http-check expect status 200
   server voter {{ $host }}.cluster.local:8200 resolvers cluster init-addr none resolve-prefer ipv4 ssl ca-file /tls/server-ca.crt verify required verifyhost {{ $host }} sni str({{ $host }}) check check-sni {{ $host }}

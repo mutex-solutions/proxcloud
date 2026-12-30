@@ -91,9 +91,13 @@ func newClient(host string, endpoint netip.AddrPort, ca, cert, key []byte) (*Cli
 
 func (c *Client) CloseIdleConnections() { c.http.CloseIdleConnections() }
 
+func (c *Client) validToken(token string) bool {
+	return c != nil && c.http != nil && len(token) > 0 && len(token) <= 8192 &&
+		strings.IndexFunc(token, func(r rune) bool { return r < '!' || r > '~' }) == -1
+}
+
 func (c *Client) call(ctx context.Context, method, path, namespace, token string, in, out any) error {
-	if c == nil || c.http == nil || len(token) == 0 || len(token) > 8192 ||
-		strings.IndexFunc(token, func(r rune) bool { return r < '!' || r > '~' }) != -1 {
+	if !c.validToken(token) {
 		return ErrInvalid
 	}
 	var body io.Reader

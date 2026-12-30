@@ -32,7 +32,9 @@ must verify ownership and supply these existing Secrets out of band:
 The private edge accepts only portal IPv4 `/32` sources, the recorded SNI
 and Host on port 9445, a verified client certificate and the method/path
 shapes implemented by `internal/cloud/vault`. It logs route labels, not
-URLs. There is no public 443 service, native handler, UI or OIDC callback.
+URLs. The root-scoped Raft route accepts a snapshot GET and ordinary restore
+POST, never forced restore. A snapshot reader must not have restore permission.
+There is no public 443 service, native handler, UI or OIDC callback.
 The server's [declarative file audit device](https://openbao.org/docs/configuration/audit/)
 writes to stdout, with retention controlled by the site's kubelet and log
 collection. Restrict namespace and log access to trusted platform operators.
