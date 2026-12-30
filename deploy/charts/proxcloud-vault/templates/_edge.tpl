@@ -78,6 +78,7 @@ frontend private
   acl evidence_lookup url -m str /v1/auth/approle/role/pc-vault-break-glass/secret-id/lookup
   acl engine url_reg ^/v1/(sys/mounts/(secret|transit)|secret/config|transit/config/keys)$
   acl empty_inventory url -m str /v1/secret/metadata?list=true /v1/transit/keys?list=true
+  acl nested_inventory url_reg ^/v1/secret/metadata/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,6}[?]list=true$
   acl kv url_reg ^/v1/secret/data/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7}$
   acl kv_history url_reg ^/v1/secret/data/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7}[?]version=[1-9][0-9]{0,19}$
   acl kv_metadata url_reg ^/v1/secret/metadata/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7}$
@@ -93,6 +94,7 @@ frontend private
   http-request set-var(txn.route) str(restore) if root_scope snapshot { method POST }
   http-request set-var(txn.route) str(engine) if child_scope child_name engine { method GET POST }
   http-request set-var(txn.route) str(inventory) if child_scope child_name empty_inventory { method GET }
+  http-request set-var(txn.route) str(inventory) if child_scope child_name nested_inventory { method GET }
   http-request set-var(txn.route) str(kv) if child_scope child_name kv { method GET POST }
   http-request set-var(txn.route) str(history) if child_scope child_name kv_history { method GET }
   http-request set-var(txn.route) str(metadata) if child_scope child_name kv_metadata { method GET }
