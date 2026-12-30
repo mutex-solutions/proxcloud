@@ -33,7 +33,7 @@ func mediaServerData(server map[string]any, r ClusterResource) {
 		return
 	}
 	if installed {
-		server["source"] = map[string]any{"type": "media", "profile": "bios", "compatible": MediaNIC(r.Tags) == "e1000", "attached": attached}
+		server["source"] = map[string]any{"type": "media", "profile": mediaHardwareOf(r.Tags).Profile, "compatible": MediaNIC(r.Tags) == "e1000", "attached": attached}
 		if !HasTag(r.Tags, mediaAgentTag) {
 			server["addressMode"] = "reserved"
 		}
@@ -46,6 +46,9 @@ func mediaServerData(server map[string]any, r ClusterResource) {
 		return map[string]any{"available": false, "reason": reason}
 	}
 	eject := capability(!attached, "Eject the installation media first")
+	if installed && MediaStateGiB(mediaHardwareOf(r.Tags).Profile) > 0 {
+		eject = capability(false, "This operation is not qualified for servers with firmware state")
+	}
 	server["capabilities"] = map[string]any{
 		"ejectMedia":    capability(attached && r.Status == "stopped" && r.Lock == "", "Stop the server with installation media attached"),
 		"resetPassword": capability(!installed || HasTag(r.Tags, mediaAgentTag), "Install and enable the guest agent or use the console"),
@@ -123,6 +126,9 @@ func (s *Service) mediaConfig(ctx context.Context, vm *ClusterResource) (VMConfi
 		return nil, err
 	}
 	next, err := s.C.GetVMConfig(ctx, vm.Node, vm.VMID)
+	if !sameInstallFirmware(cfg, next) {
+		return nil, conflictf("The server has pending firmware changes")
+	}
 	if err != nil || next.Str("digest") != cfg.Str("digest") || vmConfigUUID(next) != vmConfigUUID(cfg) || next.Str("lock") != "" || next.Str("tags") != cfg.Str("tags") || next.Str("boot") != cfg.Str("boot") || next.Str("sata4") != cfg.Str("sata4") || next.Str("sata5") != cfg.Str("sata5") || refuseAppliance(vm) != nil || IsWorkerVM(cfg.Str("tags")) || LBOfTags(cfg.Str("tags")) != "" || IsBuildName(cfg.Str("name")) {
 		return nil, conflictf("The server is busy or has pending configuration changes")
 	}
@@ -178,6 +184,18 @@ func (s *Service) beforeMediaStart(ctx context.Context, project string, vm *Clus
 		return err
 	}
 	tags := current.Str("tags")
+	if mediaStateOf(current) > 0 || MediaStateGiB(mediaHardwareOf(vm.Tags).Profile) > 0 {
+		if !(recovery && vm.Tags == "") && (mediaHardwareOf(tags) != mediaHardwareOf(vm.Tags) || mediaHolder(tags) != mediaHolder(vm.Tags)) {
+			return conflictf("The server firmware profile changed")
+		}
+		cfg, err := s.mediaConfig(ctx, vm)
+		if err != nil {
+			return err
+		}
+		if err := s.verifyInstalledState(ctx, vm.Node, vm.VMID, cfg); err != nil {
+			return err
+		}
+	}
 	if len(refs) == 0 && !HasTag(tags, mediaAttachedTag) && !HasTag(vm.Tags, mediaAttachedTag) && (!recovery || mediaHolder(vm.Tags) == "") {
 		return nil
 	}
@@ -258,7 +276,24 @@ func (s *Service) reconcileMedia(ctx context.Context, project string, vm *Cluste
 			return conflictf("ISO boot is unavailable; stop the server and eject the media")
 		}
 		nodes, err := s.C.MediaNodes(ctx, s.MediaStore)
-		if err != nil || !slices.ContainsFunc(nodes, func(n MediaNodeCheck) bool { return n.Node == vm.Node && n.Problem == "" }) {
+		if err != nil || !slices.ContainsFunc(nodes, func(n MediaNodeCheck) bool {
+			if n.Node != vm.Node || n.Problem != "" {
+				return false
+			}
+			hardware := mediaHardwareOf(tags)
+			if MediaServerID(tags) == "" {
+				// Rescue never changes the existing VM's firmware. It cannot
+				// bypass the S4 check just because it came from a template.
+				hardware.Compatible = disk == "sata0"
+				if cfg.Str("bios") == "ovmf" {
+					hardware.Profile = MediaUEFI
+				}
+				if cfg.Str("tpmstate0") != "" {
+					hardware.Profile = MediaWindows
+				}
+			}
+			return s.supportsMedia(n, hardware)
+		}) {
 			if change.Action != "recover" {
 				return conflictf("This node is not qualified for ISO boot; eject the media first")
 			}
@@ -315,6 +350,9 @@ func (s *Service) reconcileMedia(ctx context.Context, project string, vm *Cluste
 	if len(drop) > 0 || eject {
 		params["boot"] = "order=" + disk
 	}
+	if !eject && HasTag(tags, mediaWindowsTag) && !HasTag(tags, mediaCompatibleTag) && (change.Action == "BOOT_FROM_MEDIA" || strings.HasPrefix(cfg.Str("boot"), "order=sata4;") && len(drop) == 0) && refs["sata5"] == "" {
+		return conflictf("Attach a drivers ISO before booting the Windows installer with VirtIO SCSI")
+	}
 	if change.Action == "BOOT_FROM_MEDIA" {
 		params["boot"] = "order=sata4;" + disk
 	}
@@ -345,7 +383,7 @@ func (s *Service) reconcileMedia(ctx context.Context, project string, vm *Cluste
 		}
 	}
 	after, err := s.mediaConfig(ctx, vm)
-	if err != nil || vmConfigUUID(after) != vmConfigUUID(cfg) || bootSlot(after) != disk || HasTag(after.Str("tags"), mediaAttachedTag) != (len(keep) > 0) {
+	if err != nil || !sameInstallFirmware(cfg, after) || vmConfigUUID(after) != vmConfigUUID(cfg) || bootSlot(after) != disk || HasTag(after.Str("tags"), mediaAttachedTag) != (len(keep) > 0) {
 		return conflictf("Could not verify the server after the ISO change")
 	}
 	for _, slot := range []string{"sata4", "sata5"} {

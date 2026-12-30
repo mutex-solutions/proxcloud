@@ -61,6 +61,8 @@ frontend private
   http-request set-var(txn.route) str(revoke-self) if root_scope revoke_self { method POST }
   http-request set-var(txn.route) str(revoke-self) if child_scope child_name revoke_self { method POST }
   acl namespaces url_reg ^/v1/sys/namespaces/p-[0-9a-f]{24}-[0-9a-f]{24}$
+  acl evidence_read url -m str /v1/sys/audit /v1/sys/policies/acl/pc-vault-break-glass /v1/auth/approle/role/pc-vault-break-glass /v1/auth/approle/role/pc-vault-break-glass/role-id
+  acl evidence_lookup url -m str /v1/auth/approle/role/pc-vault-break-glass/secret-id/lookup
   acl engine url_reg ^/v1/(sys/mounts/(secret|transit)|secret/config|transit/config/keys)$
   acl empty_inventory url -m str /v1/secret/metadata?list=true /v1/transit/keys?list=true
   acl kv url_reg ^/v1/secret/data/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,7}$
@@ -71,6 +73,8 @@ frontend private
   acl rotate url_reg ^/v1/transit/keys/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}/rotate$
   acl operation url_reg ^/v1/transit/(encrypt|decrypt)/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$
   http-request set-var(txn.route) str(health) if root_scope health { method GET }
+  http-request set-var(txn.route) str(evidence) if root_scope evidence_read { method GET }
+  http-request set-var(txn.route) str(evidence) if root_scope evidence_lookup { method POST }
   http-request set-var(txn.route) str(namespace) if root_scope namespaces { method GET POST }
   http-request set-var(txn.route) str(snapshot) if root_scope snapshot { method GET }
   http-request set-var(txn.route) str(restore) if root_scope snapshot { method POST }

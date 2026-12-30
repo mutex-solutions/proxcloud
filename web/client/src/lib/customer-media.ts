@@ -14,10 +14,13 @@ export type CustomerMedia = {
   usedBy?: string[]
 }
 
+export type MediaHardware = { profile: "bios" | "uefi" | "windows11"; compatible: boolean }
+
 export type MediaCapabilities = {
   serviceId: string
   importEnabled: boolean
   installEnabled?: boolean
+  installHardware?: MediaHardware[]
   uploadEnabled?: boolean
   uploadChunkBytes?: number
   canManage: boolean

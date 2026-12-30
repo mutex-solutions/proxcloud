@@ -41,6 +41,7 @@ type vaultJobRecord struct {
 	Attempting        bool
 	Failure           string
 	Recovery          vaultRecovery
+	Site              *vaultSiteRecord `json:",omitempty"`
 }
 
 // Any nonempty phase is a durable fence. There is intentionally no automatic
@@ -130,32 +131,30 @@ func (s *Store) withVaultJob(ctx context.Context, id string, fn func(context.Con
 	return err
 }
 
-// VaultSnapshotRuntime describes installation-bound, live observations from a
-// trusted lifecycle resolver, not admin request data. The source and reader
-// token are for snapshots only; space is measured again on every part.
-type VaultSnapshotRuntime struct {
-	ClusterID, SealID, ServerVersion, Voter string
-	Backup                                  *VaultBackup
-	Source                                  snapshotSource
-	ReaderToken                             string
-	MaxBytes                                int64
-	Space                                   func(context.Context) (VaultSpace, error)
-}
-
 func (b *VaultBackup) boundTo(id, seal string) bool {
 	return b != nil && b.id == id && b.sealID == seal && b.writer != nil && b.reader != nil && b.reader != b.writer
 }
 
-func (rt VaultSnapshotRuntime) matches(state *vaultJobRecord) bool {
-	return rt.ClusterID == state.ClusterID && rt.SealID == state.SealID && rt.ServerVersion == "2.7.4" && rt.Voter == "bao-"+state.ID+"-0" &&
-		rt.Backup.boundTo(state.ID, state.SealID) && rt.Source != nil && rt.ReaderToken != "" && rt.MaxBytes > 0 && rt.MaxBytes <= vaultMaxSnapshot && rt.Space != nil
+// VaultContinuity is a single read/write contract for authority outside both
+// rollback sets. A successful Advance is a durable CAS from previous to next,
+// or an idempotent acknowledgement of an identical completed advance. A read
+// must require exact equality. Never back this interface with the portal
+// database, the same S3 bucket or a caller's assertion of freshness.
+type VaultContinuity interface {
+	Check(ctx context.Context, installationID, clusterID, sealID string, head VaultJournalHead) error
+	Advance(ctx context.Context, installationID, clusterID, sealID string, previous, next VaultJournalHead) error
 }
 
 type VaultJobs struct {
-	Store   *Store
-	Enabled bool // maintenance timers, not billing
-	Resolve func(context.Context, *Installation) (VaultSnapshotRuntime, error)
-	Log     *slog.Logger
+	Store      *Store
+	Enabled    bool // maintenance timers, not billing
+	Log        *slog.Logger
+	continuity VaultContinuity
+}
+
+// NewVaultJobs never synthesizes capacity or continuity observations.
+func NewVaultJobs(s *Store, enabled bool, log *slog.Logger, continuity VaultContinuity) *VaultJobs {
+	return &VaultJobs{Store: s, Enabled: enabled, Log: log, continuity: continuity}
 }
 
 // VaultJobHealth is safe to present to operators. Snapshot age is measured
@@ -258,7 +257,7 @@ func (j *VaultJobs) RunSnapshot(ctx context.Context, id string, force bool) erro
 		return ErrVaultRuntime
 	}
 	return j.Store.withVaultJob(ctx, id, func(ctx context.Context, in *Installation, r *vaultJobRecord) error {
-		if r == nil || r.closed() {
+		if r == nil || r.closed() || !r.matchesSite(in) || r.Site.Challenge != nil || !r.Site.Custody.matches(r.ID, r.SealID, time.Now().UTC()) {
 			return ErrVaultAccessClosed
 		}
 		timeout, cancel := context.WithTimeout(ctx, vaultAttemptTimeout)
@@ -266,25 +265,39 @@ func (j *VaultJobs) RunSnapshot(ctx context.Context, id string, force bool) erro
 		return r.runSnapshot(timeout, time.Now().UTC(), force,
 			func(ctx context.Context, r *vaultJobRecord) error { return j.Store.saveVaultJob(ctx, r) },
 			func(ctx context.Context, r *vaultJobRecord) (VaultSnapshot, error) {
-				if j.Resolve == nil {
+				rt, err := j.openVaultEvidence(ctx, in, r)
+				if err != nil {
 					return VaultSnapshot{}, ErrVaultRuntime
 				}
-				rt, err := j.Resolve(pgdoc.WithoutAdvisoryLockSession(ctx), in)
-				if err != nil || !rt.matches(r) {
+				defer rt.close()
+				if rt.verifyAudit(ctx) != nil {
 					return VaultSnapshot{}, ErrVaultRuntime
 				}
 				if rt.Backup.WalkFence(ctx, r.ClusterID, r.Head, ignoreVaultFence) != nil {
 					return VaultSnapshot{}, ErrVaultJournal
 				}
-				return rt.Backup.Save(ctx, rt.Source, rt.ReaderToken, r.ClusterID, rt.MaxBytes, func(ctx context.Context) (VaultSpace, error) {
+				maxBytes := min(vaultMaxSnapshot, int64(in.Spec.Vault.SizeGiB)<<30)
+				space := func(ctx context.Context) (VaultSpace, error) {
 					// Check that the database session still owns the in-flight
 					// checkpoint before touching a further part of the store.
 					current, err := j.Store.vaultJob(ctx, id)
 					if err != nil || !current.matches(in) || !current.Attempting || !current.LastAttempt.Equal(r.LastAttempt) {
 						return VaultSpace{}, ErrVaultJobsState
 					}
-					return rt.Space(pgdoc.WithoutAdvisoryLockSession(ctx))
-				})
+					return observeVaultStore(ctx, in, rt.Workload)
+				}
+				if !r.verifiedSnapshot() {
+					// The disk size is conservative for an installation with
+					// no previously verified largest snapshot measurement.
+					room, err := space(ctx)
+					if err != nil {
+						return VaultSnapshot{}, ErrVaultSpace
+					}
+					if _, err := room.RetentionDays(maxBytes); err != nil {
+						return VaultSnapshot{}, ErrVaultSpace
+					}
+				}
+				return rt.Backup.saveStream(ctx, (leasedVaultSnapshot{rt}).open, r.ClusterID, maxBytes, space)
 			})
 	})
 }

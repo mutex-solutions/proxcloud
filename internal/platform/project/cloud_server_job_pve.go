@@ -189,6 +189,17 @@ func (h *Handler) pveEnqueueServer(ctx context.Context, proj *Project, es *exter
 			return err
 		}
 		if m := stored.Req.Install; m != nil {
+			if h.pveReservations == nil || plan.ReservationID == "" {
+				return media.ErrState
+			}
+			var hold PVEReservation
+			found, err := h.pveReservations.col.GetForUpdate(tc, plan.ReservationID, &hold)
+			if err != nil {
+				return err
+			}
+			if !found || !installHoldOK(hold, stored, es.ID, proj.ID, now) {
+				return media.ErrState
+			}
 			live, err := h.svc.repo.findForUpdate(tc, proj.ID)
 			if err != nil {
 				return err
@@ -542,6 +553,14 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 			cr.ServiceID = es.ID
 			return h.finishServerJob(ctx, jobs, j, &b, row, cr, es, proj)
 		}
+		var hold PVEReservation
+		if h.pveReservations == nil || b.Plan.ReservationID == "" {
+			return retry("media_quota_unavailable", media.ErrState)
+		}
+		found, err := h.pveReservations.col.Get(ctx, b.Plan.ReservationID, &hold)
+		if err != nil || !found || !installHoldOK(hold, b.Plan, es.ID, proj.ID, time.Now().UTC().Add(pve.BuildingGrace())) {
+			return retry("media_quota_unavailable", err)
+		}
 	}
 
 	// What a run that stopped left.
@@ -571,7 +590,7 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 		case cr != nil:
 			cr.ServiceID = es.ID
 			return h.finishServerJob(ctx, jobs, j, &b, row, cr, es, proj)
-		case b.Plan.Req.Install != nil && b.vmUUID() != "":
+		case b.Plan.Req.Install != nil && b.VMID != 0:
 			return retry("media_build_unsettled", media.ErrState)
 		}
 		b.VMID = 0
@@ -603,6 +622,7 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 	plan := b.Plan
 	plan.Req.BuildName = b.BuildName
 	if plan.Req.Install != nil {
+		plan.Req.Install.HeadroomPct = es.PVEStorageHeadroomPct()
 		plan.Req.Publish = func(ctx context.Context) error {
 			b.Publishing = true
 			return jobs.Checkpoint(ctx, j, func(tc context.Context) error {

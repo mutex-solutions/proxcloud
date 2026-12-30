@@ -66,6 +66,8 @@ before relying on it, even if the first response already says so.
 
 The [customer ISO media routes](customer-iso.md#project-api) and [server installation actions](customer-iso.md#install-a-server) are provider-gated. API level 6 alone does not indicate that a provider can import or boot media. `SERVER` accepts `data.source.type: "media"` instead of `imageId` only with qualified media and a bootable storage profile. The stopped-server actions are `ATTACH_MEDIA`, `BOOT_FROM_MEDIA`, `EJECT_MEDIA` and `SET_GUEST_AGENT`.
 
+Choose a complete `hardware` pair from the selected provider's `GET /api/v1/project/{id}/media/capabilities` → `data.installHardware`. Do not infer profile support from an upload, a firmware name or the API level. A missing or empty list means installation is unavailable. See [ISO hardware profiles and quota](customer-iso.md#hardware-profiles-and-quota).
+
 The header says nothing about the release, which a project token cannot read. It is absent for an anonymous caller and
 on an answer that refuses the credential itself: a `401`, the `403` of an organization's sign-in rules, and the `403`
 or `404` a project token gets outside its project or its routes. A change that raises the level adds its row here in

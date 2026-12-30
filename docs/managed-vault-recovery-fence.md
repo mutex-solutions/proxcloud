@@ -1,0 +1,91 @@
+# Managed Vault: who may reopen a restored region?
+
+**Status: recovery cutover is not implemented. Keep the site closed.** A
+successful restore puts bytes back. It does not reinstate a customer's right
+to use an old token, login or grant. The v0.21 design (§6.1–6.2) makes export
+the only off-host backup operation; it does not require a new online witness
+on every normal read. It does require isolation before recovery and current
+authorization before cutover.
+
+## Minimum recovery procedure
+
+1. **Fence outside what is being restored.** Before starting a recovered
+   portal database, bucket or Bao target, isolate every region entry point,
+   including private maintenance access except for the restore operator.
+   Stop writes, issuance, billing sampling and scheduled jobs; keep the old
+   voters and their disks isolated. Verify the fence on every replica. A
+   `restore_posting` row in a restored database cannot fence an old running
+   portal by itself. If the region cannot be isolated, stop the recovery.
+2. **Identify the restore scope.** Record the installation, cluster, seal,
+   affected namespaces, snapshot and backups used. Determine separately
+   whether the portal DB or the versioned fence prefix is known untouched
+   from the actual recovery history. A typed acknowledgement, matching
+   numbers, an export hash or a valid seal is not that history. Unknown is
+   treated like both restored. Never accept a request-supplied journal head.
+3. **Verify, then choose the next task.** Use the protected head and exact
+   conditional journal records, including their installation and cluster,
+   digest chain and absence of a suffix. If an untouched journal is ahead,
+   verify that it extends the protected portal prefix before replay. A
+   verified equality with one known untouched source permits rebuilding
+   grants; it does **not** permit reads. Unknown, forked, missing or behind
+   history goes to **owner review**, not automatic replay or attaching old
+   namespaces. A past export proves a prefix existed, not that it was last.
+4. **Do not revive credentials.** Quarantine unrecognized namespaces.
+   Verify project binding and fresh generation, invalidate old sessions,
+   disable restored app logins, rotate service credentials and reconcile
+   revocations and deletion receipts before any cutover. For ambiguous
+   history, require fresh project-owner review of current membership and
+   reissue app credentials; do not reuse membership from the suspect DB as
+   proof of who the owner is. Verify audit writes and complete a new backup.
+   No automatic or manual “ready” flag substitutes for these checks.
+
+| Code seam | What it does today |
+| --- | --- |
+| `platformlife.VaultJobs.Restore` / `vaultJobRecord.restore` | Records `restore_posting` before the isolated POST. Success, failed POST, ambiguous result or lost final checkpoint all remain closed; no automatic retry or cutover. |
+| `VaultBackup.AppendFence` / `WalkFence` | Conditional append, exact readback and verification against a protected prefix. A consistent earlier prefix still verifies after both local copies roll back. |
+| `VaultFenceState.Next` | Chooses `owner_review`, `replay_journal` or `rebuild_grants`. None authorizes access. The `VaultRecoveryEvidence` argument is for a trusted recovery caller, not an HTTP request or proof that the sources were independently preserved. |
+| `Store.VaultAccessFence` / `VaultBackupReadiness` | Check local protected state only. Neither detects both local copies reverting together. No independent witness or recovery cutover producer is supplied here. |
+
+Before supporting a cutover, test restoration of the **portal DB itself**
+while ingress stays fenced, not just Raft restore. Test a lost posting result,
+shared rollback to a matching older head, a same-sequence fork, a journal
+ahead of the DB, a recreated item at the same path and an old app token. No
+read, issuance or job should resume on any replica while review is pending.
+
+## If automatic detection of out-of-band rollback is required
+
+This is a stronger requirement than operator-controlled regional recovery.
+Two identical earlier local copies contain no evidence that later state ever
+existed. The design specifies **no** independently provisioned backend for
+this purpose. Neither another prefix on the same RustFS cluster, a tenant
+bucket, a key-bearing cluster backup, the portal audit table nor a signed
+but old export qualifies. Keep a continuity supplier absent rather than
+installing a callback that returns success on local equality.
+
+A future authority would need all of the following **before** use:
+
+- An independently administered rollback domain and durable authenticated
+  enrollment bound to installation, cluster and seal. An absent enrollment
+  on a used site is quarantine, never first use. Define recovery and seal
+  rotation without resetting or forking history.
+- Strongly consistent reads and conditional advance from the exact previous
+  sequence **and digest** to its one verified successor. Readers cannot
+  advance the authority; ordinary writers cannot erase, rewind or rebind it.
+  Durable acknowledgement, uncertain responses and exact idempotent retry
+  must be specified by the backend. No custom signing format is necessary.
+- Cover every access-changing path. Under the regional lock: record the
+  pending intent, append and verify the journal, durably advance the
+  independent head **before the security effect**, then apply and settle the
+  portal head. Revalidate the lock before effects; an unknown result,
+  unanchored change, lost authority or unequal head keeps admission closed.
+  A delayed mirror after applying a revocation leaves an unsafe window.
+- Prove independent retention and recovery in a drill. The existing AWS SDK
+  v2 conditional append/readback in `vault_journal.go` and scoped clients in
+  `vault_retention.go` are useful building blocks for a *separate* suitably
+  provisioned service. The managed internal store is versioned and mutable
+  by its administrator; no Object Lock, off-site durability or independent
+  rollback protection is established by that code.
+
+No provider, access switch, new endpoint or deployment requirement is added
+by this note. Out-of-band shared rollback cannot be detected by the current
+implementation; if it cannot be excluded operationally, do not open the site.

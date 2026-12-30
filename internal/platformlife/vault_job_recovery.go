@@ -59,7 +59,7 @@ func (j *VaultJobs) AppendFence(ctx context.Context, id string, b *VaultBackup, 
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	return j.Store.withVaultJob(ctx, id, func(ctx context.Context, _ *Installation, r *vaultJobRecord) error {
-		if r == nil || !b.boundTo(id, r.SealID) || !r.Head.valid() || r.Recovery.Phase != "" {
+		if r == nil || !b.boundTo(id, r.SealID) || !r.Head.valid() || r.Recovery.Phase != "" || r.Site != nil && j.continuity == nil {
 			return ErrVaultAccessClosed
 		}
 		if r.busy(time.Now()) {
@@ -83,6 +83,12 @@ func (j *VaultJobs) finishFence(ctx context.Context, r *vaultJobRecord, b *Vault
 	return r.finishFence(ctx, e, func() (VaultJournalHead, error) {
 		head, err := b.AppendFence(ctx, r.ClusterID, r.Head, e)
 		if err != nil || b.WalkFence(ctx, r.ClusterID, head, ignoreVaultFence) != nil {
+			return VaultJournalHead{}, ErrVaultJournal
+		}
+		// Stage and verify the bucket record, then advance independent
+		// authority before any live mutation. An uncertain CAS leaves the
+		// protected intent closed; never rewind the anchor on retry.
+		if r.Site != nil && (j.continuity == nil || j.continuity.Advance(ctx, r.ID, r.ClusterID, r.SealID, r.Head, head) != nil) {
 			return VaultJournalHead{}, ErrVaultJournal
 		}
 		return head, nil
@@ -172,8 +178,9 @@ func (j *VaultJobs) Restore(ctx context.Context, id string, b *VaultBackup, p Va
 		return "", ErrVaultRestore
 	}
 	var action VaultRecoveryAction
-	err := j.Store.withVaultJob(ctx, id, func(ctx context.Context, _ *Installation, r *vaultJobRecord) error {
-		if r == nil || !r.verifiedSnapshot() || !b.boundTo(id, r.SealID) || !p.matches(r.LastGood) || target == nil || restoreToken == "" {
+	err := j.Store.withVaultJob(ctx, id, func(ctx context.Context, in *Installation, r *vaultJobRecord) error {
+		if !r.matchesSite(in) || !r.Site.Custody.matches(id, r.SealID, time.Now().UTC()) || r.Site.Challenge != nil ||
+			p.OldVolumeUID != in.Status.Vault.Workload.VolumeUID || !r.verifiedSnapshot() || !b.boundTo(id, r.SealID) || !p.matches(r.LastGood) || target == nil || restoreToken == "" {
 			return ErrVaultRestore
 		}
 		if r.busy(time.Now()) {

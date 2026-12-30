@@ -13,6 +13,7 @@ const OfferServerMedia = "server-media"
 // URL are source preferences, not proof that either is ready for customers.
 type PVEMedia struct {
 	Storage                           string
+	Profiles                          pve.MediaProfiles
 	StagingGiB, MaxGiB, MaxPerProject int
 	URLMaxHours                       int
 	Upload, URL                       bool
@@ -29,6 +30,29 @@ func (e *ExternalService) PVEMediaFenceConfig() pve.Config {
 
 func (e *ExternalService) PVEMediaSettings() PVEMedia {
 	m, _ := e.Config["media"].(map[string]any)
+	profiles := pve.MediaProfiles{BIOS: true}
+	if raw, configured := m["profiles"]; configured {
+		profiles = pve.MediaProfiles{}
+		var names []string
+		switch list := raw.(type) {
+		case []string:
+			names = list
+		case []any:
+			for _, v := range list {
+				names = append(names, str(v))
+			}
+		}
+		for _, name := range names {
+			switch name {
+			case pve.MediaBIOS:
+				profiles.BIOS = true
+			case pve.MediaUEFI:
+				profiles.UEFI = true
+			case pve.MediaWindows:
+				profiles.Windows = m["windows11"] == true
+			}
+		}
+	}
 	positive := func(key string, fallback int) int {
 		if n := intOf(m[key]); n > 0 {
 			return n
@@ -36,7 +60,8 @@ func (e *ExternalService) PVEMediaSettings() PVEMedia {
 		return fallback
 	}
 	return PVEMedia{
-		Storage: str(m["storage"]), StagingGiB: positive("stagingGiB", 0), MaxGiB: positive("maxGiB", 8),
+		Profiles: profiles,
+		Storage:  str(m["storage"]), StagingGiB: positive("stagingGiB", 0), MaxGiB: positive("maxGiB", 8),
 		MaxPerProject: positive("maxPerProject", 10), URLMaxHours: positive("urlMaxHours", 6),
 		Upload: m["upload"] != false, URL: m["url"] != false,
 	}

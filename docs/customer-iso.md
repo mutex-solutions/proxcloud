@@ -1,6 +1,6 @@
 # Customer ISO media
 
-**No Proxmox build is qualified yet.** URL imports, resumable browser uploads and server installation require the `server-media` offer. Enabling it requires S6 evidence that the Proxmox build opens customer media as raw, read-only CDs. A green general Proxmox connection test is not such proof.
+**No Proxmox build or installation profile is qualified yet.** URL imports, resumable browser uploads and server installation require the `server-media` offer. Enabling it requires S6 evidence that the Proxmox build opens customer media as raw, read-only CDs. Installation also needs S4 evidence for the exact build, firmware and device combination. A green general Proxmox connection test is not such proof.
 
 Configure a Proxmox provider's `config.media.storage` with a dedicated ISO-only storage ID, directory and backing path, distinct from `local`, Kubernetes bootstrap, server seeds, backups and image imports. A node-local directory store must be pinned to a single node; an NFS or CephFS store is shared. Check for aliases, symlinks and differently named mounts of the same backing storage at setup: API metadata alone cannot prove physical separation. Settings reserved for the media workflow are `stagingGiB`, `maxGiB` (default 8), `maxPerProject` (10), `urlMaxHours` (6), `url` and `upload` (both default true when the source is implemented).
 
@@ -21,7 +21,7 @@ Select a provider attached to the project using `x-service-id` or `?serviceId=` 
 | Method and path | Result |
 |---|---|
 | `GET /api/v1/project/{id}/media` | `200` with `data` listing the project's rows, including failed and checking rows. Ready catalog entries, if present, are included only when the offer is open; catalog claims and licence records are not returned. |
-| `GET /api/v1/project/{id}/media/capabilities` | `200` with `serviceId`, `importEnabled`, `installEnabled`, `uploadEnabled`, `uploadChunkBytes`, `canManage`, `maxGiB`, `maxPerProject`, `urlMaxHours` and `projectCount` in `data`. The count includes all project-owned rows across providers, not catalog entries. `canManage` is independent of the offer. `installEnabled` requires a qualified node with a bootable storage profile. The create job rechecks the selected files and placement. |
+| `GET /api/v1/project/{id}/media/capabilities` | `200` with `serviceId`, `importEnabled`, `installEnabled`, `installHardware`, `uploadEnabled`, `uploadChunkBytes`, `canManage`, `maxGiB`, `maxPerProject`, `urlMaxHours` and `projectCount` in `data`. The count includes all project-owned rows across providers, not catalog entries. `canManage` is independent of the offer. `installEnabled` requires an eligible manager and at least one qualified hardware combination on a node with bootable storage. The create job rechecks the selected files and placement. |
 | `POST /api/v1/project/{id}/media` | For URL import: `{"name":"Installer","url":"https://example.org/installer.iso","acceptedLicence":true}`. Waits for staging and the copy: `201` ready, `202` checking, or `422` failed when the copy finished with no file. For browser upload: send positive integer `sizeBytes` **instead of** `url`; `201` returns an `uploading` row without reading ISO bytes. Either source accepts an optional hex `sha256` of the uncompressed file. These responses return the row in `data`. |
 | `HEAD /api/v1/project/{id}/media/{mediaId}/content` | `204`, with `Upload-Offset` set to the last committed offset. Only the session creator, while still a project manager, can use the upload content/complete routes. |
 | `PUT /api/v1/project/{id}/media/{mediaId}/content?offset=N` | Stream one nonempty binary chunk with an exact `Content-Length`, at most 32 MiB and no more than the bytes remaining. `204` with the new `Upload-Offset`. An offset mismatch returns `409`; use HEAD before retrying. An oversized chunk is refused with `413`; on `429`, wait for `Retry-After`. Each chunk read has a five-minute deadline. |
@@ -56,7 +56,7 @@ Once the provider offers both compute and installation media, use `POST /api/v1/
 }
 ```
 
-Choose a bootable storage profile, or omit `rootVolume.type` to use the flavor or provider default. The disk must be at least the flavor size. Normal quota, storage capacity, firewall, security group, address and placement checks apply. `import`, `imageId`, login credentials, SSH keys, user data and metadata are mutually exclusive with this source. No seed or cloud-init drive is written, including when the operator has configured vendor data. BIOS uses `scsi0` and VirtIO networking, or `sata0` and e1000 with `compatible: true`. UEFI and Windows-specific profiles are not offered.
+Choose a bootable storage profile, or omit `rootVolume.type` to use the flavor or provider default. The disk must be at least the flavor size. Normal quota, storage capacity, firewall, security group, address and placement checks apply. `import`, `imageId`, login credentials, SSH keys, user data and metadata are mutually exclusive with this source. No seed or cloud-init drive is written, including when the operator has configured vendor data.
 
 `202` returns a `BUILD` server row. The durable job claims both files before attaching them, checks the exact cluster, storage backing, file inventory and qualified node, then configures the firewall before first start. If the rename or read-back is uncertain, the job looks for the same VM by UUID rather than replacing its disk. Unresolved claims may require operator investigation. Do not repeat a create after losing the response.
 
@@ -72,3 +72,19 @@ Send `{"action":"EJECT_MEDIA","data":{}}` or another action below to `POST /api/
 | `SET_GUEST_AGENT` | `{"installed":true}` | Enable or disable the agent device on an ISO-installed server. Install the software in the guest separately. Password reset requires the agent to answer. |
 
 Template rebuild is unavailable on ISO-installed servers. While media is attached, migration, protection, template rebuild and image capture are refused, including for shared stores until relocation has been qualified. Snapshots and backups retain their normal storage restrictions. On rollback or restore, the server stays stopped until customer CDs have been checked and reclaimed or dead references removed. The cleaner never removes the seed drive. Eject releases claims only after verifying the configuration; deleting a server releases claims but does not delete the media files.
+
+### Hardware profiles and quota
+
+Use one exact `{profile, compatible}` pair returned in `installHardware` for the selected provider. Never combine a profile from one entry with the device selection from another. A missing or empty list means no installation is available. The API and wizard recheck the selection; the list does not reserve a host or guarantee that the selected media is present on it.
+
+| Profile | Firmware and devices | Extra project disk quota |
+|---|---|---|
+| `bios` | SeaBIOS, no firmware disk | None |
+| `uefi` | OVMF, 4 MiB EFI variables disk without pre-enrolled keys | 1 GiB |
+| `windows11` | OVMF with pre-enrolled keys and a separate TPM 2.0 state disk. Minimum 2 vCPUs, 4096 MiB RAM and a 64 GiB boot disk. | 2 GiB |
+
+`compatible: true` selects SATA (`sata0`) and e1000. `false` selects VirtIO SCSI (`scsi0`) and VirtIO networking. The default is `false` except for `windows11`, which defaults to SATA. For Windows 11 with VirtIO SCSI, supply a distinct ready `driversMediaId`; load the storage driver from the second CD during setup. The portal neither supplies drivers nor grants Windows licences. The profile switch does not restrict which software you may install using a generic profile.
+
+Operators can narrow the qualified set with `config.media.profiles` (default `["bios"]`). Windows 11 requires both `"windows11"` in this list and the separate `config.media.windows11: true` opt-in. Neither setting qualifies a build. The physical S4 and S6 lists are both empty. The installer remains CD-first with stopped eject until S3 and S8 are verified.
+
+EFI and TPM each consume one rounded GiB of quota, separate from the requested root size. They are VM state, not detachable volumes or separate billing items. They remain after eject and are deleted with the VM. Migration, protection and image capture remain unavailable on these profiles even after eject. Recovery checks the firmware profile and required disks before replacing the VM configuration; unverified state prevents restart or cleanup and requires operator investigation.

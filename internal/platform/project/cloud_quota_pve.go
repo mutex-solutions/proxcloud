@@ -268,6 +268,10 @@ func pveUsageOf(rows []cloud.CloudResource, svcID string) pveQuotaDemand {
 		case cloud.TypeServer:
 			u.Servers++
 			if srv, ok := rows[i].Data["server"].(map[string]any); ok {
+				// EFI/TPM state stays with the VM and never gets a VOLUME row.
+				if source, _ := srv["source"].(map[string]any); source["type"] == "media" {
+					u.DiskGb += pve.MediaStateGiB(strAny(source["profile"]))
+				}
 				if fl, ok := srv["flavor"].(map[string]any); ok {
 					u.VCPUs += intAny(fl["vcpus"])
 					u.RAMMb += intAny(fl["ram"])

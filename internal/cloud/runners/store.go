@@ -2,6 +2,8 @@ package runners
 
 import (
 	"context"
+	"errors"
+	"reflect"
 	"strings"
 	"time"
 
@@ -156,13 +158,77 @@ func (s *Store) ConfirmSetRemoved(ctx context.Context, project, id string, set i
 	return err
 }
 
+func (s *Store) VerifySetQuiescent(ctx context.Context, expected Pool) error {
+	return s.locked(ctx, expected.ProjectID, expected.ID, func(tc context.Context, current *Pool) error {
+		if current.Config != expected.Config || current.Size != expected.Size || current.Binding != expected.Binding || current.ScaleSetID != expected.ScaleSetID || current.State != Paused || current.Stored != current.Acknowledged {
+			return ErrConflict
+		}
+		n, err := s.live(tc, current.ID)
+		if err != nil {
+			return err
+		}
+		if n != 0 {
+			return ErrConflict
+		}
+		return nil
+	})
+}
+
+// BeginSetCreate is the durable, one-shot intent. If the process goes away
+// before recording a receipt, no automated caller reissues the POST or frees
+// the local reservation. A same-name remote set does not prove its owner.
+func (s *Store) BeginSetCreate(ctx context.Context, expected Pool) error {
+	_, err := s.Change(ctx, expected.ProjectID, expected.ID, func(current *Pool, live int) error {
+		if current.Config != expected.Config || current.Size != expected.Size || current.Binding != expected.Binding || current.ScaleSetID != 0 || current.SetCreatePending || current.State != Paused || live != 0 || current.Stored != current.Acknowledged {
+			return ErrConflict
+		}
+		current.SetCreatePending = true
+		return nil
+	})
+	return err
+}
+
+// RecordSetCreated checkpoints a successful, positively identified provider
+// create without activating the pool. A different or reconfigured pool must
+// never adopt this set; no cursor may carry over to a new remote set.
+func (s *Store) RecordSetCreated(ctx context.Context, expected Pool, set int64) error {
+	_, err := s.Change(ctx, expected.ProjectID, expected.ID, func(current *Pool, live int) error {
+		if current.Config != expected.Config || current.Size != expected.Size || current.Binding != expected.Binding || current.ScaleSetID != 0 || !current.SetCreatePending || current.State != Paused || live != 0 || current.Stored != current.Acknowledged {
+			return ErrConflict
+		}
+		current.SetCreatePending = false
+		return current.ReplaceSet(set, live)
+	})
+	return err
+}
+
+// VerifyIdleRemoval proves the pre-deregistration snapshot still names an
+// unchanged idle VM in a draining pool.
+// Subsequent GitHub writes must still reject a runner that became busy.
+func (s *Store) VerifyIdleRemoval(ctx context.Context, expected Pool, v VM) error {
+	return s.locked(ctx, expected.ProjectID, expected.ID, func(tc context.Context, current *Pool) error {
+		if current.ScaleSetID != expected.ScaleSetID || current.Binding != expected.Binding || current.State != Draining {
+			return ErrConflict
+		}
+		var found VM
+		yes, err := s.vms.GetForUpdate(tc, v.ID, &found)
+		if err != nil {
+			return err
+		}
+		if !yes || found.PoolID != current.ID || found.State != Idle || !reflect.DeepEqual(found, v) {
+			return ErrConflict
+		}
+		return nil
+	})
+}
+
 func (s *Store) Delete(ctx context.Context, project, id string) error {
 	return s.locked(ctx, project, id, func(tc context.Context, p *Pool) error {
 		n, err := s.live(tc, id)
 		if err != nil {
 			return err
 		}
-		if p.State != Paused || n != 0 || p.Stored != p.Acknowledged || p.ScaleSetID != 0 {
+		if p.State != Paused || n != 0 || p.Stored != p.Acknowledged || p.ScaleSetID != 0 || p.SetCreatePending {
 			return ErrConflict
 		}
 		_, err = s.pools.DeleteByID(tc, id)
@@ -302,6 +368,23 @@ type Session interface {
 // the long poll. On a crash even after remote ACK the next owner first retries
 // that ACK from Stored, then advances the durable cursor in a separate commit.
 func (s *Store) PollOnce(ctx context.Context, project, id string, session Session) error {
+	return s.WithListener(ctx, project, id, func(work context.Context, p Pool) error {
+		return s.PollLocked(work, p, session)
+	})
+}
+
+type listenerLockKey struct{}
+type listenerLockScope struct {
+	store         *Store
+	pool, project string
+}
+
+// WithListener covers remote session open/close and set changes, not only the
+// poll. Contention never opens a second remote session on another replica.
+func (s *Store) WithListener(ctx context.Context, project, id string, fn func(context.Context, Pool) error) error {
+	if project == "" || id == "" {
+		return ErrNotFound
+	}
 	if err := s.ensureMeter(ctx); err != nil {
 		return err
 	}
@@ -310,67 +393,92 @@ func (s *Store) PollOnce(ctx context.Context, project, id string, session Sessio
 		if err != nil {
 			return err
 		}
-		if p.ScaleSetID <= 0 || session == nil {
+		return fn(context.WithValue(ctx, listenerLockKey{}, listenerLockScope{s, id, project}), p)
+	})
+}
+
+// PollLocked is for a caller that opened a remote session inside WithListener.
+func (s *Store) PollLocked(ctx context.Context, p Pool, session Session) error {
+	key := listenerLockScope{s, p.ID, p.ProjectID}
+	if ctx.Value(listenerLockKey{}) != key {
+		return ErrConflict
+	}
+	return pollMessage(ctx, p, session, s.persistMessage, func(ctx context.Context, p Pool) error {
+		_, err := s.Change(ctx, p.ProjectID, p.ID, func(current *Pool, _ int) error { return current.Acknowledge(p.ScaleSetID, p.Stored) })
+		return err
+	})
+}
+
+func pollMessage(ctx context.Context, p Pool, session Session, store func(context.Context, Pool, Message) error, acknowledge func(context.Context, Pool) error) error {
+	if p.ScaleSetID <= 0 || session == nil || p.Stored < p.Acknowledged || p.Acknowledged < 0 {
+		return ErrBlocked
+	}
+	if p.Stored == p.Acknowledged {
+		if p.State != Active && p.State != Draining {
 			return ErrBlocked
 		}
-		if p.Stored == p.Acknowledged {
-			if p.State != Active && p.State != Draining {
-				return ErrBlocked
-			}
-			capacity := p.Max
-			if p.State == Draining {
-				capacity = 0
-			}
-			m, err := session.Poll(ctx, p.ScaleSetID, p.Acknowledged, capacity)
-			if err != nil {
-				return err
-			}
-			if m.ID <= p.Acknowledged || m.ScaleSetID != p.ScaleSetID {
-				return ErrConflict
-			}
-			err = s.locked(ctx, project, id, func(tc context.Context, current *Pool) error {
-				if current.ScaleSetID != p.ScaleSetID || current.Stored != p.Stored {
-					return ErrConflict
-				}
-				// Only load records named by events and any previous owner of a
-				// started job. A statistics-only poll touches no VM history.
-				var vms []VM
-				var matches []pgdoc.M
-				for _, e := range m.Started {
-					matches = append(matches, pgdoc.M{"runnerName": e.RunnerName}, pgdoc.M{"job.runId": e.RunID, "job.jobId": e.JobID})
-				}
-				for _, e := range m.Completed {
-					matches = append(matches, pgdoc.M{"runnerName": e.RunnerName})
-				}
-				if len(matches) > 0 {
-					if err := s.vms.Find(tc, pgdoc.M{"poolId": id, "$or": matches}, &vms); err != nil {
-						return err
-					}
-				}
-				now := time.Now().UTC()
-				if err := current.Apply(m, vms, now); err != nil {
-					return err
-				}
-				for i := range vms {
-					if _, err = s.vms.Replace(tc, vms[i].ID, &vms[i]); err != nil {
-						return err
-					}
-					if err := s.archiveJob(tc, *current, vms[i], now); err != nil {
-						return err
-					}
-				}
-				_, err = s.pools.Replace(tc, id, current)
-				return err
-			})
-			if err != nil {
-				return err
-			}
-			p.Stored = m.ID
+		capacity := p.Max
+		if p.State == Draining {
+			capacity = 0
 		}
-		if err := session.Delete(ctx, p.ScaleSetID, p.Stored); err != nil {
+		m, err := session.Poll(ctx, p.ScaleSetID, p.Acknowledged, capacity)
+		if errors.Is(err, ErrNoMessage) {
+			return nil
+		}
+		if err != nil {
 			return err
 		}
-		_, err = s.Change(ctx, project, id, func(current *Pool, _ int) error { return current.Acknowledge(p.ScaleSetID, p.Stored) })
+		if m.ID <= p.Acknowledged || m.ScaleSetID != p.ScaleSetID {
+			return ErrConflict
+		}
+		if err := store(ctx, p, m); err != nil {
+			return err
+		}
+		p.Stored = m.ID
+	}
+	if err := session.Delete(ctx, p.ScaleSetID, p.Stored); err != nil {
+		return err
+	}
+	return acknowledge(ctx, p)
+}
+
+func (s *Store) persistMessage(ctx context.Context, p Pool, m Message) error {
+	return s.locked(ctx, p.ProjectID, p.ID, func(tc context.Context, current *Pool) error {
+		if current.ScaleSetID != p.ScaleSetID || current.Stored != p.Stored {
+			return ErrConflict
+		}
+		// Only load records named by events and previous owners of started jobs.
+		var vms []VM
+		var matches []pgdoc.M
+		for _, e := range m.Started {
+			matches = append(matches, pgdoc.M{"runnerName": e.RunnerName}, pgdoc.M{"job.runId": e.RunID, "job.jobId": e.JobID})
+		}
+		for _, e := range m.Completed {
+			matches = append(matches, pgdoc.M{"runnerName": e.RunnerName})
+		}
+		if len(matches) > 0 {
+			if err := s.vms.Find(tc, pgdoc.M{"poolId": p.ID, "$or": matches}, &vms); err != nil {
+				return err
+			}
+		}
+		now := time.Now().UTC()
+		if err := current.Apply(m, vms, now); err != nil {
+			return err
+		}
+		for i := range vms {
+			if saved, err := s.vms.Replace(tc, vms[i].ID, &vms[i]); err != nil {
+				return err
+			} else if !saved {
+				return ErrConflict
+			}
+			if err := s.archiveJob(tc, *current, vms[i], now); err != nil {
+				return err
+			}
+		}
+		saved, err := s.pools.Replace(tc, p.ID, current)
+		if err == nil && !saved {
+			return ErrConflict
+		}
 		return err
 	})
 }

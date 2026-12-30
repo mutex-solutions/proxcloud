@@ -66,13 +66,16 @@ func installFake(t *testing.T, b *buildCluster, routes fakeRoutes) (*Service, *d
 	t.Helper()
 	build := MediaBuild{"test", "only", "fake"}
 	old := mediaQualifiedBuilds
+	oldHardware := mediaQualifiedHardware
+	mediaQualifiedHardware = map[MediaBuild]map[MediaHardware]bool{build: {{MediaBIOS, false}: true, {MediaBIOS, true}: true}}
+	t.Cleanup(func() { mediaQualifiedHardware = oldHardware })
 	mediaQualifiedBuilds = map[MediaBuild]bool{build: true}
 	t.Cleanup(func() { mediaQualifiedBuilds = old })
 	ca := strings.Repeat("a", 64)
 	routes["GET /api2/json/storage"] = say(`{"data":[{"storage":"media","content":"iso","type":"dir","nodes":"pve1","path":"/mnt/iso"}]}`)
 	routes["GET /api2/json/nodes"] = say(`{"data":[{"node":"pve1","status":"online"}]}`)
 	routes["GET /api2/json/nodes/pve1/version"] = say(`{"data":{"version":"test","release":"only","repoid":"fake"}}`)
-	routes["GET /api2/json/nodes/pve1/storage"] = say(`{"data":[{"storage":"media","content":"iso","active":1,"enabled":1}]}`)
+	routes["GET /api2/json/nodes/pve1/storage"] = say(`{"data":[{"storage":"media","content":"iso","active":1,"enabled":1},{"storage":"disk","content":"images","active":1,"enabled":1,"total":107374182400,"avail":75161927680}]}`)
 	routes["GET /api2/json/nodes/pve1/certificates/info"] = say(fmt.Sprintf(`{"data":[{"filename":"pve-root-ca.pem","fingerprint":%q}]}`, ca))
 	routes["GET /api2/json/nodes/pve1/storage/media/content"] = say(fmt.Sprintf(`{"data":[{"volid":%q,"content":"iso","size":65536,"ctime":1000}]}`, testDisc))
 	s := b.service(t, routes)
@@ -82,6 +85,7 @@ func installFake(t *testing.T, b *buildCluster, routes fakeRoutes) (*Service, *d
 	}
 	f := &discFake{media.Row{ID: testDiscID, ServiceID: "provider", ProjectID: "p1", State: media.Ready, Size: 65536, SHA256: ca, Volume: testDisc, ClusterKey: ca, UsedBy: []string{testServerID}, Attempts: []media.Attempt{{Name: "pc-" + testDiscID + "-1.iso", Node: "pve1", Storage: "media", Size: 65536, CTime: 1000, Backing: backing, Settled: true}}}}
 	s.Media, s.ServiceID, s.MediaStore, s.MediaOpen = f, "provider", "media", func(context.Context) bool { return true }
+	s.MediaProfiles = MediaProfiles{BIOS: true}
 	req := buildReq
 	req.TemplateVMID, req.TemplateNode, req.Storage, req.TargetNode, req.Bridge = 0, "", "disk", "pve1", "private"
 	req.Install = &MediaInstall{Profile: "bios", ServerID: testServerID, Discs: []InstallDisc{{ID: testDiscID, Owner: "p1", Volume: testDisc}}}

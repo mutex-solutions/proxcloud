@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"slices"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
@@ -23,11 +24,12 @@ func parseMediaInstall(data map[string]any) (*pve.MediaInstall, *httpx.HTTPError
 	}
 	src, _ := data["source"].(map[string]any)
 	hw, _ := data["hardware"].(map[string]any)
-	bad := httpx.BadRequest("Choose ISO media by ID, BIOS hardware and a positive rootVolume.sizeGiB")
-	if src["type"] != "media" || strAny(src["mediaId"]) == "" || hw["profile"] != "bios" {
+	bad := httpx.BadRequest("Choose ISO media by ID, a supported hardware profile and a positive rootVolume.sizeGiB")
+	profile := strAny(hw["profile"])
+	if src["type"] != "media" || strAny(src["mediaId"]) == "" || !slices.Contains([]string{pve.MediaBIOS, pve.MediaUEFI, pve.MediaWindows}, profile) {
 		return nil, bad
 	}
-	m := &pve.MediaInstall{Profile: "bios", Discs: []pve.InstallDisc{{ID: strAny(src["mediaId"])}}}
+	m := &pve.MediaInstall{Profile: profile, Compatible: profile == pve.MediaWindows, Discs: []pve.InstallDisc{{ID: strAny(src["mediaId"])}}}
 	if v, ok := src["driversMediaId"]; ok {
 		if strAny(v) == "" || v == src["mediaId"] {
 			return nil, bad
@@ -53,7 +55,24 @@ func parseMediaInstall(data map[string]any) (*pve.MediaInstall, *httpx.HTTPError
 	if f, ok := rv["sizeGiB"].(float64); ok && float64(size) != f {
 		return nil, bad
 	}
+	if _, err := m.DiskDemand(size); err != nil {
+		return nil, bad
+	}
+	if profile == pve.MediaWindows {
+		if size < 64 {
+			return nil, httpx.BadRequest("The Windows 11 profile needs a boot disk of at least 64 GiB")
+		}
+		if !m.Compatible && len(m.Discs) != 2 {
+			return nil, httpx.BadRequest("Choose a separate drivers ISO for Windows on VirtIO SCSI")
+		}
+	}
 	return m, nil
+}
+
+func installHoldOK(r PVEReservation, plan pveServerPlan, service, project string, now time.Time) bool {
+	req := plan.Req
+	disk, err := req.Install.DiskDemand(req.Spec.DiskGb)
+	return err == nil && r.ID != "" && r.ID == plan.ReservationID && r.ServiceID == service && r.ProjectID == project && r.Node == req.TargetNode && r.VMID == 0 && r.Servers == 1 && r.DiskGb == disk && r.VCPUs == req.Spec.VCPUs && r.RAMMb == req.Spec.RAMMb && r.ExpiresAt.After(now)
 }
 
 func installPlacement(profile externalservice.PVEStorageProfile, caps map[string]pve.StorageCapability, nodes map[string]bool) (pvePlan, *httpx.HTTPError) {
@@ -73,21 +92,21 @@ func installPlacement(profile externalservice.PVEStorageProfile, caps map[string
 
 // This only advertises a provider capability. Planning and each job run
 // independently re-check the selected files, node and project membership.
-func (h *Handler) mediaInstallAvailable(ctx context.Context, es *externalservice.ExternalService) bool {
+func (h *Handler) mediaInstallHardware(ctx context.Context, es *externalservice.ExternalService) []pve.MediaHardware {
 	if es == nil || es.IsDisabled() || !es.Offered("compute") || !es.Offered(externalservice.OfferServerMedia) || h.pveFor == nil || h.mediaRepo == nil || h.serverJobs == nil || h.pveReservations == nil || h.pveFlavors == nil || h.sdnLock == nil {
-		return false
+		return nil
 	}
 	store, err := es.PVEMediaStore()
 	if err != nil {
-		return false
+		return nil
 	}
 	ps, err := h.pveFor(es)
 	if err != nil || ps == nil || ps.Media == nil || ps.MediaOpen == nil || !ps.MediaOpen(ctx) || ps.MediaStore != store || ps.C.MediaStoreProblem(ctx, store) != "" {
-		return false
+		return nil
 	}
 	checks, err := ps.C.MediaNodes(ctx, store)
 	if err != nil {
-		return false
+		return nil
 	}
 	nodes := map[string]bool{}
 	for _, n := range checks {
@@ -96,18 +115,21 @@ func (h *Handler) mediaInstallAvailable(ctx context.Context, es *externalservice
 		}
 	}
 	if len(nodes) == 0 {
-		return false
+		return nil
 	}
 	caps, err := ps.C.DetectStorage(ctx)
 	if err != nil {
-		return false
+		return nil
 	}
+	boot := map[string]bool{}
 	for _, profile := range es.PVEStorageProfiles() {
-		if _, err := installPlacement(profile, caps, nodes); err == nil {
-			return true
+		if pl, err := installPlacement(profile, caps, nodes); err == nil {
+			for node := range pl.allowed {
+				boot[node] = true
+			}
 		}
 	}
-	return false
+	return ps.InstallHardware(checks, boot)
 }
 
 // Claim both rows in a stable order inside the job transaction. A failed

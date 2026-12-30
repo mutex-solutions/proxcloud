@@ -4617,15 +4617,21 @@
       "properties": {"type": {"type": "string"}, "data": {"type": "object"}},
       "if": {"required": ["data"], "properties": {"type": {"const": "SERVER"}, "data": {"required": ["source"]}}},
       "then": {"properties": {"data": {
-       "description": "Proxmox only. Requires the server-media offer, S6-qualified node and bootable storage. Returns a durable BUILD row (202). Install via console, then stop and EJECT_MEDIA. No credentials or cloud-init.",
+       "description": "Proxmox only. Requires the server-media offer, S6-qualified node, exact S4-qualified installHardware entry and bootable storage. Returns a durable BUILD row (202). Install via console, then stop and EJECT_MEDIA. No credentials or cloud-init. UEFI reserves 1 GiB extra quota; Windows 11 reserves 2 GiB and requires 2 CPUs, 4096 MiB RAM and a 64 GiB disk.",
        "required": ["name", "flavorId", "source", "hardware", "rootVolume"],
        "anyOf": [{"required": ["networkInterfaces"]}, {"required": ["networkIds"]}],
+       "allOf": [
+        {"if": {"properties": {"hardware": {"properties": {"profile": {"const": "windows11"}}}}},
+         "then": {"properties": {"rootVolume": {"properties": {"sizeGiB": {"minimum": 64}}}}}},
+        {"if": {"properties": {"hardware": {"required": ["compatible"], "properties": {"profile": {"const": "windows11"}, "compatible": {"const": false}}}}},
+         "then": {"properties": {"source": {"required": ["driversMediaId"]}}}}
+       ],
        "properties": {
         "imageId": false, "import": false, "keyName": false, "adminPass": false, "adminUser": false, "userData": false, "metadata": false, "password": false, "sshKeys": false,
         "source": {"type": "object", "required": ["type", "mediaId"], "additionalProperties": false,
          "properties": {"type": {"const": "media"}, "mediaId": {"type": "string", "pattern": "^[0-9a-f]{24}$"}, "driversMediaId": {"type": "string", "pattern": "^[0-9a-f]{24}$"}}},
         "hardware": {"type": "object", "required": ["profile"], "additionalProperties": false,
-         "properties": {"profile": {"const": "bios"}, "compatible": {"type": "boolean", "default": false}}},
+         "properties": {"profile": {"enum": ["bios", "uefi", "windows11"]}, "compatible": {"type": "boolean", "description": "True uses SATA and e1000; false uses VirtIO SCSI and networking. Defaults to true for windows11, false otherwise. Windows 11 SCSI needs a distinct driversMediaId."}}},
         "rootVolume": {"type": "object", "required": ["sizeGiB"], "properties": {"sizeGiB": {"type": "integer", "minimum": 1}, "type": {"type": "string"}}}
        }
       }}}
@@ -5979,10 +5985,11 @@
     ],
     "responses": {
      "200": {"description": "Configured offer; does not reserve space or prove live node readiness.", "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {
-      "type": "object", "required": ["serviceId", "importEnabled", "installEnabled", "uploadEnabled", "uploadChunkBytes", "canManage", "maxGiB", "maxPerProject", "urlMaxHours", "projectCount"],
+      "type": "object", "required": ["serviceId", "importEnabled", "installEnabled", "installHardware", "uploadEnabled", "uploadChunkBytes", "canManage", "maxGiB", "maxPerProject", "urlMaxHours", "projectCount"],
       "properties": {
        "serviceId": {"type": "string"}, "importEnabled": {"type": "boolean"},
        "installEnabled": {"type": "boolean", "description": "True only for a manager on an eligible project with a qualified boot location. Not a reservation."},
+       "installHardware": {"type": "array", "uniqueItems": true, "description": "Exact qualified combinations. Missing or empty means no installation profiles are available.", "items": {"type": "object", "required": ["profile", "compatible"], "properties": {"profile": {"enum": ["bios", "uefi", "windows11"]}, "compatible": {"type": "boolean"}}}},
        "uploadEnabled": {"type": "boolean"}, "uploadChunkBytes": {"type": "integer", "const": 33554432},
        "canManage": {"type": "boolean", "description": "Current cloud resource management permission, independent of the import offer."},
        "maxGiB": {"type": "integer", "minimum": 1}, "maxPerProject": {"type": "integer", "minimum": 1},
