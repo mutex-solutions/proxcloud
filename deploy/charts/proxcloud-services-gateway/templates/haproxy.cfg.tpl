@@ -115,6 +115,12 @@ frontend tenant_https
   http-request set-var(txn.meter_id) uuid(4) if bucket_path
   http-request set-var(txn.meter_scope) str(bucket) if bucket_path !object_path
   http-request set-var(txn.meter_scope) str(object) if bucket_path object_path
+  {{- if $s3.meterEventHeader }}
+  # Never relay a store-supplied correlation value. Only our own transaction ID
+  # on an eligible successful bucket response is meaningful, not an identity proof.
+  http-after-response del-header X-ProxCloud-S3-Event-Id
+  http-after-response set-header X-ProxCloud-S3-Event-Id %[var(txn.meter_id)] if { var(txn.meter_id) -m found } { status 200:299 } !{ var(txn.method) -m str OPTIONS }
+  {{- end }}
   acl read_query url -m reg '^[^?]*[?]?$'
   # Strip values up to the next raw '&' before decoding names. Keep '=' as the end of each name;
   # an encoded '=' inside a name must not create that marker. Never change the signed request.

@@ -194,6 +194,18 @@ func (in *Installation) StorePagesProblems() []string {
 	if !s.enabled() || !s.PagesWithoutCookies {
 		return nil
 	}
+	return in.storeGatewayFeatureProblems("pagesWithoutCookies", storePagesChart)
+}
+
+func (in *Installation) StoreMeterHeaderProblems() []string {
+	s := in.Spec.ObjectStore
+	if !s.enabled() || !s.MeterEventHeader {
+		return nil
+	}
+	return in.storeGatewayFeatureProblems("meterEventHeader", "0.5.4")
+}
+
+func (in *Installation) storeGatewayFeatureProblems(field, minimum string) []string {
 	bom, err := bomOf(in)
 	if err != nil {
 		return nil
@@ -201,14 +213,14 @@ func (in *Installation) StorePagesProblems() []string {
 	has := "no gateway chart"
 	for _, c := range bom.Components {
 		if c.Cluster == ClusterWorkload && c.Name == servicesGateway {
-			if versionAtLeast(c.Chart.Version, storePagesChart) {
+			if versionAtLeast(c.Chart.Version, minimum) {
 				return nil
 			}
 			has = "gateway chart " + c.Chart.Version
 		}
 	}
-	return []string{fmt.Sprintf("spec.objectStore.pagesWithoutCookies: the platform's BOM (release %s) names %s, and this needs gateway chart %s or newer. "+
-		"Leave it off, upgrade the platform to a release that has it, then turn it on", bom.Release, has, storePagesChart)}
+	return []string{fmt.Sprintf("spec.objectStore.%s: the platform's BOM (release %s) names %s, and this needs gateway chart %s or newer. "+
+		"Leave it off, upgrade the platform to a release that has it, then turn it on", field, bom.Release, has, minimum)}
 }
 
 var (
