@@ -21,12 +21,78 @@ import (
 // RunnerGate resolves a stored, organization-admin-verified runners installation
 // and reads the group's effective policy by name. It must also require a ready
 // linked image, isolated network and healthy site. No App material crosses here.
-// For resume only, poolID identifies the existing pool whose scale set to read.
+// For resume and slot admission, poolID identifies the pool whose scale set to read.
 type RunnerGate interface {
 	ResolveRunner(ctx context.Context, projectID, poolID string, config runners.Config) (runners.Admission, error)
 }
 
 func (h *Handler) SetRunnerGate(g RunnerGate) { h.runnerGate = g }
+
+// ReserveRunner is the controller entry point, not an HTTP operation. Resolve
+// capacity under the same placement lease as a server or Kubernetes worker.
+// Re-read the project's usage gate under its quota lock, but do not ask for
+// another server on top of the pool's existing maximum reservation.
+func (h *Handler) ReserveRunner(ctx context.Context, projectID, poolID string) (runners.VM, error) {
+	if h.runnerGate == nil || h.sdnLock == nil || h.pveReservations == nil {
+		return runners.VM{}, runners.ErrBlocked
+	}
+	db := h.cloud.DB()
+	s := runners.NewStore(db)
+	p, err := s.Get(ctx, projectID, poolID)
+	if err != nil {
+		return runners.VM{}, err
+	}
+	if p.State != runners.Active {
+		return runners.VM{}, runners.ErrBlocked
+	}
+	work, release, err := h.placeLockRequest(ctx, p.ServiceID)
+	if err != nil {
+		return runners.VM{}, err
+	}
+	defer release()
+	a, err := h.runnerGate.ResolveRunner(work, projectID, poolID, p.Config)
+	if err != nil {
+		return runners.VM{}, runners.ErrBlocked
+	}
+	var vm runners.VM
+	err = db.WithTx(work, func(tc context.Context) error {
+		if err := db.LockXact(tc, pveQuotaLock(p.ServiceID, projectID)); err != nil {
+			return err
+		}
+		var proj Project
+		if ok, err := db.C("project").GetForUpdate(tc, projectID, &proj); err != nil || !ok || !proj.HasService(p.ServiceID) {
+			return runners.ErrBlocked
+		}
+		if err := h.sandboxBillingGate(tc, &proj); err != nil {
+			return err
+		}
+		var es externalservice.ExternalService
+		if ok, err := db.C("externalService").GetForUpdate(tc, p.ServiceID, &es); err != nil || !ok || !es.IsProxmox() || es.IsDisabled() {
+			return runners.ErrBlocked
+		}
+		if err := h.runnerReservation(tc, p); err != nil {
+			return err
+		}
+		var err error
+		vm, err = s.ReserveOne(tc, projectID, poolID, a)
+		return err
+	})
+	if err != nil {
+		return runners.VM{}, err
+	}
+	return vm, nil
+}
+
+func (h *Handler) runnerReservation(ctx context.Context, p runners.Pool) error {
+	row, err := h.cloud.FindByServiceIDAndExternalID(ctx, p.ServiceID, "runner-pool-"+p.ID)
+	if err != nil {
+		return err
+	}
+	if row == nil || row.ProjectID != p.ProjectID || row.Type != cloud.TypeRunnerPool || pveUsageOf([]cloud.CloudResource{*row}, p.ServiceID) != runnerDemand(p) {
+		return runners.ErrConflict
+	}
+	return nil
+}
 
 func (h *Handler) runnerRoutes(r chi.Router) {
 	const base = "/project/{id}/runner-pools"
@@ -162,7 +228,7 @@ func (h *Handler) runnerRequest(w http.ResponseWriter, r *http.Request, u *user.
 	if ferr != nil {
 		return nil, ferr
 	}
-	if fl.GPUCount != 0 {
+	if fl.GPUCount != 0 || fl.DiskGb <= 0 {
 		return nil, runners.ErrInvalid
 	}
 	size := runners.Size{VCPUs: fl.VCPUs, RAMMiB: fl.RAMMb, DiskGiB: fl.DiskGb}
@@ -172,9 +238,9 @@ func (h *Handler) runnerRequest(w http.ResponseWriter, r *http.Request, u *user.
 		if err := h.enforcePVEQuota(ctx, proj, es, d); err != nil {
 			return nil, err
 		}
-		return map[string]any{"runsOn": "runs-on: " + c.Name, "quota": d.byKey(), "standby": c.MinIdle, "jobDeadlineMinutes": c.LongestMinutes + 30, "admissionConfigured": h.runnerGate != nil}, nil
+		return map[string]any{"runsOn": "runs-on: " + c.Name, "quota": d.byKey(), "standby": c.MinIdle, "jobDeadlineMinutes": c.LongestMinutes + 30, "admissionConfigured": h.runnerGate != nil && h.pveReservations != nil && h.sdnLock != nil}, nil
 	}
-	if h.runnerGate == nil || h.pveReservations == nil {
+	if h.runnerGate == nil || h.pveReservations == nil || h.sdnLock == nil {
 		return nil, runners.ErrBlocked
 	}
 	setOwner := ""
@@ -190,6 +256,9 @@ func (h *Handler) runnerRequest(w http.ResponseWriter, r *http.Request, u *user.
 	}
 	p, err := runners.NewPool(id, proj.ID, c, size, a.Binding, a.PoolLimit, time.Now().UTC())
 	if err != nil {
+		return nil, err
+	}
+	if err := a.Candidate.Check(p); err != nil {
 		return nil, err
 	}
 	return h.runnerWrite(ctx, store, u, proj, op, old, p, es, a)
@@ -331,6 +400,11 @@ func (h *Handler) runnerWrite(ctx context.Context, s *runners.Store, u *user.Use
 		now := time.Now().UTC()
 		row := runnerRow(p, now)
 		action := audit.ActionUpdate
+		if op == "edit" || op == "resume" {
+			if err := h.runnerReservation(tc, old); err != nil {
+				return err
+			}
+		}
 		if op == "create" || op == "edit" {
 			if err := h.enforcePVEQuota(tc, &fresh, es, pveMissing(runnerDemand(p), runnerDemand(old))); err != nil {
 				return err

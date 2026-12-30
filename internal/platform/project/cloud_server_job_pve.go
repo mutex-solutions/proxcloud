@@ -46,6 +46,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
@@ -211,6 +212,12 @@ func (h *Handler) pveEnqueueServer(ctx context.Context, proj *Project, es *exter
 // ponytail: CPU, memory and spread group; a queued disk is not taken off its storage's free space. A create that builds in
 // its request (an appliance) counts next to its own VM until its row is written.
 func (h *Handler) pveQueuedServers(ctx context.Context, es *externalservice.ExternalService) (func(vms []pve.ClusterResource) []pve.ClusterResource, error) {
+	var slots []runners.VM
+	if h.cloud != nil && h.runnerGate != nil {
+		if err := h.cloud.DB().C("runner_vm").Find(ctx, pgdoc.M{"placement.serviceId": es.ID, "state": pgdoc.M{"$ne": runners.Gone}}, &slots); err != nil {
+			return nil, fmt.Errorf("the reserved runner VMs: %w", err)
+		}
+	}
 	var builds []pveServerBuild
 	if h.serverBuilds != nil {
 		if err := h.serverBuilds.Find(ctx, pgdoc.M{"serviceId": es.ID}, &builds); err != nil {
@@ -234,6 +241,11 @@ func (h *Handler) pveQueuedServers(ctx context.Context, es *externalservice.Exte
 		listed := map[int]pve.ClusterResource{}
 		for _, vm := range vms {
 			listed[vm.VMID] = vm
+		}
+		for _, slot := range slots {
+			if vm, pending := slot.Pending(listed); pending {
+				out = append(out, vm)
+			}
 		}
 		for _, m := range files {
 			vm := pve.ClusterResource{Type: "qemu", Node: m.Node, MaxCPU: float64(max(m.VCPUs, 2)), MaxMem: int64(max(m.RAMMb, 4096)) << 20}

@@ -386,6 +386,7 @@ export type UIMenu = {
 // cloudFeatures in internal/platform/project/clientcloud.go). An action whose flag is
 // absent is hidden — the backend would reject it.
 export type CloudFeature =
+  | "runnerPreview"
   | "serverSnapshots"
   | "volumeRetype"
   | "serverRebuild"

@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query"
 import { matchRoutes, NavLink, Outlet, useLocation, useNavigate, useParams } from "react-router-dom"
 import {
   Boxes, BarChart3, BookOpen, Camera, Check, ChevronsUpDown, Database, DatabaseZap, FileClock, FolderKanban, HardDrive,
-  Image, KeyRound, LayoutDashboard, MapPin, LogOut, Monitor, Moon, Network, Package, Scale,
+  Image, KeyRound, LayoutDashboard, MapPin, LogOut, Monitor, Moon, Network, Package, Scale, Workflow,
   ExternalLink, Search as SearchIcon, Server, Settings, Shield, ShieldCheck, SquareFunction, SquareTerminal, Sun, UserCircle, Users, Wallet, FolderTree, Globe } from "lucide-react"
 import { useEffect, useState } from "react"
 import { apiFetch } from "@/lib/api"
@@ -91,6 +91,7 @@ function navGroups(pid: string): Group[] {
         { to: `${p}/databases`, resourceType: "DATABASE_CLUSTER", label: "Databases", icon: DatabaseZap, service: "database" },
         { to: `${p}/sandboxes`, resourceType: "SANDBOX", label: "Sandboxes", icon: SquareTerminal, service: "sandbox" },
         { to: `${p}/functions`, resourceType: "FUNCTION", label: "Functions", icon: SquareFunction, service: "sandbox", functions: true },
+        { to: `${p}/runners`, label: "GitHub runners", icon: Workflow, service: "compute", cloudFeature: "runnerPreview", waitForMenu: true },
         { to: `${p}/registry`, resourceType: "REGISTRY", label: "Container registry", icon: Package, service: "registry", waitForMenu: true },
       ],
     },

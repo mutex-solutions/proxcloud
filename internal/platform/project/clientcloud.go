@@ -57,9 +57,13 @@ func (h *Handler) initUI(w http.ResponseWriter, r *http.Request) {
 	}
 	features := map[string][]string{}
 	var registries []string
+	mayPreviewRunners, previewErr := h.policy.HasProjectPermission(r.Context(), u.Sub, p, rbac.ProjectCloudResourceManage)
 	for _, id := range p.ServiceIDs() {
 		if es, err := h.esSvc.Get(r.Context(), id); err == nil && es != nil && !es.IsDisabled() {
 			features[es.ID] = cloudFeatures(es)
+			if es.IsProxmox() && previewErr == nil && mayPreviewRunners {
+				features[es.ID] = append(features[es.ID], "runnerPreview")
+			}
 			if h.offersFileServers(r.Context(), es) {
 				features[es.ID] = append(features[es.ID], "serverImport")
 			}

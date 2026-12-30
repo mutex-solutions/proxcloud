@@ -25,6 +25,14 @@ type Placement struct {
 	Version    string `json:"version"`
 	Storage    string `json:"storage"`
 	DiskGiB    int    `json:"diskGb"`
+	VCPUs      int    `json:"vcpus"`
+	RAMMiB     int    `json:"ramMb"`
+}
+
+// Check is the admission preflight. ReserveOne checks again with all holds.
+func (c Candidate) Check(p Pool) error {
+	_, err := c.place(p, nil)
+	return err
 }
 
 func (c Candidate) place(p Pool, held []VM) (Placement, error) {
@@ -54,7 +62,24 @@ func (c Candidate) place(p Pool, held []VM) (Placement, error) {
 	if creating >= c.MaxCreating || int64(p.Size.DiskGiB) > available {
 		return Placement{}, ErrBlocked
 	}
-	return Placement{ServiceID: p.ServiceID, Node: c.Node, TemplateID: image.VMID, Version: image.Version, Storage: store.Storage, DiskGiB: p.Size.DiskGiB}, nil
+	return Placement{ServiceID: p.ServiceID, Node: c.Node, TemplateID: image.VMID, Version: image.Version, Storage: store.Storage,
+		DiskGiB: p.Size.DiskGiB, VCPUs: p.Size.VCPUs, RAMMiB: p.Size.RAMMiB}, nil
+}
+
+// Pending adds only the difference between the reservation and the matching
+// clone. A reused VMID, foreign pool or offline node is not such a match.
+func (v VM) Pending(listed map[int]pve.ClusterResource) (pve.ClusterResource, bool) {
+	r := v.Placement
+	vm := pve.ClusterResource{Type: "qemu", Node: r.Node, Pool: VMGroup, MaxCPU: float64(r.VCPUs), MaxMem: int64(r.RAMMiB) << 20}
+	if v.State == Gone {
+		return vm, false
+	}
+	if actual, ok := listed[v.VMID]; ok && v.VMID > 0 && actual.Pool == VMGroup && actual.Node == r.Node && !actual.NodeDown &&
+		((v.BuildName != "" && actual.Name == v.BuildName) || (v.UUID != "" && v.RunnerName != "" && actual.Name == v.RunnerName)) {
+		vm.MaxCPU = max(0, vm.MaxCPU-actual.MaxCPU)
+		vm.MaxMem = max(0, vm.MaxMem-actual.MaxMem)
+	}
+	return vm, vm.MaxCPU > 0 || vm.MaxMem > 0
 }
 
 func (s *Store) TemplateHeld(ctx context.Context, service, node string, template int) (bool, error) {

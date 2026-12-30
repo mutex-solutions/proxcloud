@@ -63,6 +63,20 @@
    }
   },
   "schemas": {
+   "RunnerPoolConfig": {
+    "type": "object", "additionalProperties": false,
+    "required": ["name", "organization", "serviceId", "flavorId", "max"],
+    "properties": {
+     "name": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$"},
+     "organization": {"type": "string", "maxLength": 39},
+     "group": {"type": "string", "default": "Default", "maxLength": 100},
+     "serviceId": {"type": "string", "description": "Attached Proxmox provider."},
+     "flavorId": {"type": "string", "description": "Active CPU flavor slug."},
+     "minIdle": {"type": "integer", "minimum": 0, "default": 1, "description": "Must not exceed max."},
+     "max": {"type": "integer", "minimum": 1, "maximum": 1000},
+     "longestMinutes": {"type": "integer", "minimum": 1, "maximum": 7200, "default": 360}
+    }
+   },
    "DatabasePlatformAccess": {
     "type": "object", "readOnly": true, "required": ["cidrs", "reason"],
     "properties": {
@@ -6030,6 +6044,8 @@
    },
    "post": {
     "operationId": "postProjectByIdRunnerPools",
+    "description": "Reserve a paused pool. Requires private organization approval and site admission; disabled until configured.",
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RunnerPoolConfig"}}}},
     "parameters": [
      {
       "in": "path",
@@ -6059,6 +6075,8 @@
   "/api/v1/project/{id}/runner-pools/preview": {
    "post": {
     "operationId": "postProjectByIdRunnerPoolsPreview",
+    "description": "Check quota and produce a proposed runs-on label. Does not reserve capacity or contact GitHub.",
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RunnerPoolConfig"}}}},
     "parameters": [
      {
       "in": "path",
@@ -6158,6 +6176,8 @@
    },
    "put": {
     "operationId": "putProjectByIdRunnerPoolsByPool",
+    "description": "Replace sizing of a fully drained pool. Provider, organization, group and label are immutable.",
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RunnerPoolConfig"}}}},
     "parameters": [
      {
       "in": "path",

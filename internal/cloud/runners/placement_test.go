@@ -67,3 +67,38 @@ func TestRunnerDiskDelta(t *testing.T) {
 		t.Fatal("unknown should stay unknown")
 	}
 }
+
+func TestRunnerPending(t *testing.T) {
+	p := fixture(t)
+	v, err := p.Reserve("slot", 0, 1, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.Placement, err = candidate().place(p, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held, ok := v.Pending(nil); !ok || held.MaxMem != 8192<<20 || held.MaxCPU != 2 {
+		t.Fatal(held)
+	}
+	if v.RecordClone(123, "") != nil || v.Online(3) == nil {
+		t.Fatal("accepted number alone")
+	}
+	row := pve.ClusterResource{Pool: VMGroup, Node: "local", Name: v.BuildName, MaxCPU: 1, MaxMem: 1024 << 20}
+	if held, ok := v.Pending(map[int]pve.ClusterResource{123: row}); !ok || held.MaxMem != 7168<<20 || held.MaxCPU != 1 {
+		t.Fatal(held)
+	}
+	row.Name = "other"
+	if held, _ := v.Pending(map[int]pve.ClusterResource{123: row}); held.MaxCPU != 2 {
+		t.Fatal("reused number")
+	}
+	if v.RecordClone(123, "uuid") != nil {
+		t.Fatal("generation")
+	}
+	row.Name = v.RunnerName
+	row.MaxCPU = 2
+	row.MaxMem = 8192 << 20
+	if _, ok := v.Pending(map[int]pve.ClusterResource{123: row}); ok {
+		t.Fatal("counted whole VM twice")
+	}
+}

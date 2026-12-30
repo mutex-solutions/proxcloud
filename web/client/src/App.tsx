@@ -123,6 +123,7 @@ const router = createBrowserRouter([
           <Route path="databases/:resourceId" element={lazyPage(() => import("@/pages/platform/DatabaseDetailPage"))} />
           <Route path="sandboxes" element={lazyPage(() => import("@/pages/platform/SandboxesPage"))} />
           <Route path="functions" element={lazyPage(() => import("@/pages/platform/FunctionsPage"))} />
+          <Route path="runners" element={lazyPage(() => import("@/pages/platform/RunnersPage"))} />
           <Route path="registry" element={lazyPage(() => import("@/pages/registry/RegistryPage"))} />
 
           {/* Billing */}
