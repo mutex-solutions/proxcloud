@@ -1,7 +1,9 @@
 # The sign-in drill's identity providers (test/sso-drill/run.sh). Standard library only.
 #   :443  answers on Google's host names (accounts.google.com, oauth2.googleapis.com, openidconnect.googleapis.com,
 #         www.googleapis.com) with the drill's own certificate, so Keycloak's own Google provider runs unchanged.
-#   :80   an organization's own OIDC issuer (ORG_ISS), with a discovery document.
+#   :80   an organization's own OIDC issuer (ORG_ISS), with a discovery document, and a second one below /b.
+#         /saml/... is SAML metadata of one entity ID with the certificates the path names: signing, encryption, any
+#         (no use), or none. There is no SAML sign-in.
 # There is no account chooser: the drill posts the identity it wants as JSON (form field "claims") to the
 # authorization endpoint, and the code it gets back yields exactly those claims. Never run it anywhere else.
 import base64
@@ -46,6 +48,8 @@ def rsa_key(pem):
 
 N, E, D = rsa_key(open("/drill/sign.key").read())
 KLEN = (N.bit_length() + 7) // 8
+CERTS = ["".join(line for line in open(f).read().split("-----BEGIN CERTIFICATE-----")[1].splitlines() if "-----" not in line)
+         for f in ("/drill/tls.crt", "/drill/ca.pem")]
 KID = "drill-" + hashlib.sha256(str(N).encode()).hexdigest()[:12]
 
 
@@ -121,7 +125,24 @@ class Google(BaseHTTPRequestHandler):
 
 
 class Org(Google):
-    ISS = ORG_ISS
+    def do_GET(self):
+        if self.path.startswith("/saml/"):
+            keys = "".join('<md:KeyDescriptor%s><ds:KeyInfo><ds:X509Data><ds:X509Certificate>%s</ds:X509Certificate></ds:X509Data>'
+                           '</ds:KeyInfo></md:KeyDescriptor>' % ("" if use == "any" else ' use="%s"' % use, CERTS[i % 2])
+                           for i, use in enumerate(self.path[6:].split("/")) if use != "none")
+            return self.send(200, ('<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" '
+                                   'xmlns:ds="http://www.w3.org/2000/09/xmldsig#" entityID="%s/saml"><md:IDPSSODescriptor '
+                                   'protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">%s<md:SingleSignOnService '
+                                   'Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="%s/saml-sign-in"/>'
+                                   '</md:IDPSSODescriptor></md:EntityDescriptor>' % (ORG_ISS, keys, ORG_ISS)).encode())
+        return super().do_GET()
+
+    def parse_request(self):
+        ok = super().parse_request()
+        self.ISS = ORG_ISS
+        if ok and self.path.startswith("/b/"):
+            self.ISS, self.path = ORG_ISS + "/b", self.path[2:]
+        return ok
 
 
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

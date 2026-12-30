@@ -824,7 +824,7 @@ In the console the button is **Turn on high availability** on the cluster's page
 ### CPU of a hosted control plane
 
 From cluster chart 0.2.2 a hosted control plane requests a little CPU: 50m for each replica, or 140m where the `kamaji` machines of the platform
-[autoscale](managed-services.md#node-autoscaling), and there 135m on charts 0.2.0 and 0.2.1. The platform BOM pins 0.3.2 in 0.18.0 and 0.3.3 in 0.19.0, so new
+[autoscale](managed-services.md#node-autoscaling), and there 135m on charts 0.2.0 and 0.2.1. The platform BOM pins 0.3.2 in 0.18.0 and 0.3.3 in 0.19.0 and 0.19.1, so new
 clusters have the request, and existing ones get it with their platform update. A pod without a request gets what the others leave when its machine is busy, so those control planes
 get slow first. On test sites with two cores of 2.0 GHz for each `kamaji` machine, a cluster with one API server was away for up
 to 79 seconds while the platform's network agent was replaced beside it.
@@ -1082,7 +1082,7 @@ The setup scripts pick up `k8s-` NVIDIA mappings. Without a mapping for Kubernet
    look at the Deployment `capmox-system/capmox-controller-manager`, then call `PUT /api/v1/admin/service/<Kubernetes provider>/gpu-node-groups` with `{}`. The portal also goes by the platform BOM (`images.capmox`): on a managed platform by the
    one that its last run installed, on another site by the one of this release. While that names an older
    build, every new group is refused, whatever the key says. And cluster chart 0.3.3 or later as `config.argocd.chartVersion`; clusters
-   that exist take the platform update first. The BOMs from `0.19.0-rc.1` to `0.19.0` pin both. On a managed platform upgrade to a release with
+   that exist take the platform update first. The BOMs from `0.19.0-rc.1` to `0.19.1` pin both. On a managed platform upgrade to a release with
    both pins: changing the chart by hand does not upgrade CAPMOX, and every run sets the chart back to the one in its BOM.
 2. **The cards.** A mapping whose id begins with `k8s-`, with `"kubernetes": true` in the Proxmox provider's `gpus`
    ([Connect a cloud](../web/admin/src/docs/content/platform-admin/cloud/connect-a-cloud.md#cards-for-kubernetes-nodes)). Use an `nvidia-` model alias so the customer console offers it.
@@ -1265,6 +1265,23 @@ and the answer does not depend on it: when a delete fails, the answer is the sam
 are due are still deleted, the API log has a warning with the cluster's id, and the next node group edit or upgrade
 of that cluster tries again. Not deleted with the MachineDeployment: the removed group's machine and bootstrap
 templates and its MachineHealthCheck, which select nothing and go with the cluster.
+
+**Sign-in with OIDC.** `oidc` of a create and of `SET_OIDC` has `issuerUrl`, `clientId`, `usernameClaim`, `usernamePrefix`,
+`groupsClaim`, `groupsPrefix` and `signingAlgs`; an empty `issuerUrl` turns sign-in off. From v0.19.1 the portal checks each
+value and answers `400` with the name of the field, before anything is written:
+
+- `issuerUrl`: an `https` URL of at most 2048 characters without a user, a query or a fragment, as the API server asks.
+  `clientId` is required with it.
+- `clientId`, the claims and the prefixes: at most 256 letters, digits and characters of `._~:/?&=%+,@#-`, without spaces,
+  starting with a letter, a digit or one of `._/`. Only a prefix may end with a colon. `usernamePrefix` may be `-`, by which
+  the API server adds none.
+- Send both prefixes, and none with a colon at its end, for example `oidc-`. The cluster chart up to 0.3.4 writes a prefix
+  that ends with a colon, and so its own default `oidc:`, as a YAML key and not as an argument of the API server.
+- `signingAlgs`: a comma-separated list, without spaces, of at most nine of `RS256`, `RS384`, `RS512`, `ES256`, `ES384`,
+  `ES512`, `PS256`, `PS384` and `PS512`.
+
+A cluster that has another value keeps it and runs on; the check is made at the next `SET_OIDC` only. A `SET_OIDC` without
+`signingAlgs` keeps the stored list when the API server knows all of it, and otherwise goes back to `RS256`.
 
 **Two changes of one cluster.** Every change of a cluster reads its Application and writes all of it back. From
 v0.15.0 the read and the write are one step under a lock of the cluster (`k8s-app-<provider id>-<cluster id>`, a row of

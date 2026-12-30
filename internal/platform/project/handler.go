@@ -1174,7 +1174,7 @@ func (h *Handler) addUserToProject(w http.ResponseWriter, r *http.Request) {
 		Role    string `json:"role"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	p, err := h.svc.AddMember(r.Context(), proj.ID, req.UserSub, req.Role)
+	p, err := h.svc.AddMember(r.Context(), proj.ID, req.UserSub, req.Role, h.policy.OwnerCheck(u.Sub))
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -1191,7 +1191,7 @@ func (h *Handler) removeUserFromProject(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	p, err := h.svc.RemoveMember(r.Context(), proj.ID, r.URL.Query().Get("sub"))
+	p, err := h.svc.RemoveMember(r.Context(), proj.ID, r.URL.Query().Get("sub"), h.policy.OwnerCheck(u.Sub))
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -1212,7 +1212,7 @@ func (h *Handler) updateProjectMemberRole(w http.ResponseWriter, r *http.Request
 		Role string `json:"role"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	p, err := h.svc.UpdateMemberRole(r.Context(), proj.ID, chi.URLParam(r, "sub"), req.Role)
+	p, err := h.svc.UpdateMemberRole(r.Context(), proj.ID, chi.URLParam(r, "sub"), req.Role, h.policy.OwnerCheck(u.Sub))
 	if err != nil {
 		h.fail(w, err)
 		return

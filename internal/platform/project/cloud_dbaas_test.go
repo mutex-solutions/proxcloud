@@ -273,6 +273,24 @@ func TestDbaasSpecFromDataDay2Fields(t *testing.T) {
 	if _, err := dbaasSSOFields(map[string]any{"clientId": "dash"}); err == nil {
 		t.Error("sso without connectUrl must be rejected")
 	}
+	// Each value stays one value in the settings of Dashboards, quoted or not.
+	sso := func(k, v string) map[string]any {
+		d := map[string]any{"connectUrl": "https://id.example.com/.well-known/openid-configuration?p=a", "clientId": "dash", "scope": "openid profile email",
+			"baseRedirectUrl": "https://dash.example.com", "logoutUrl": "https://id.example.com/logout?a=b&c=d"}
+		d[k] = v
+		return d
+	}
+	for k, v := range map[string]string{"scope": "openid api://dash/read", "connectUrl": "https://[2001:db8::1]:8443/a?p=b", "baseRedirectUrl": "http://[2001:db8::2]"} {
+		if got, err := dbaasSSOFields(sso(k, v)); err != nil || len(got) != 5 || got[k] != v {
+			t.Errorf("sso.%s = %v, %v", k, got, err)
+		}
+	}
+	for k, v := range map[string]string{"connectUrl": "https://id.example.com\na: b", "clientId": "*dash", "scope": "openid a: b", "baseRedirectUrl": "dash.example.com",
+		"logoutUrl": "https://id.example.com/ #a"} {
+		if _, err := dbaasSSOFields(sso(k, v)); err == nil || !strings.Contains(err.Error(), "sso."+k) {
+			t.Errorf("sso.%s %q: %v", k, v, err)
+		}
+	}
 }
 
 func TestDbaasAccessFromData(t *testing.T) {

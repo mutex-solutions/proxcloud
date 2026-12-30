@@ -220,6 +220,21 @@ def kubernetes_gpu_acls(mappings, rows):
 CAPMOX_GIVES_GPUS = 5  # capmoxGivesGPUs of internal/platformlife/capmox.go
 
 
+def store_backup_providers(services, store):
+    """The rows of GET /admin/service that keep database backups in cnpg-backups on this site's own object store (store: what stage 45
+    recorded). Names can be changed, so a row is known by its bucket and endpoint. Not one of a managed-services installation, which has
+    a store of its own."""
+    urls = {str(store.get(k) or "").rstrip("/") for k in ("endpoint", "internalEndpoint")} - {""}
+    rows = []
+    for row in services or []:
+        config = row.get("config") or {}
+        backup = (config.get("database") or {}).get("backup") or {}
+        if (config.get("provider") == "dbaas" and backup.get("bucket") == "cnpg-backups" and backup.get("platformManaged") is not True
+                and str(backup.get("endpoint") or "").rstrip("/") in urls):
+            rows.append(row)
+    return rows
+
+
 def gpu_node_groups(services, deployment, name, compute):
     """May the portal hear that the nodes of the Kubernetes provider `name` get their GPUs (config.cluster.gpuNodeGroups)? {"id": its row}
     for yes, {"why": text} where the operator has to look, {} where there is nothing to say: the key is there, or the build ignores GPUs.
@@ -773,6 +788,7 @@ class FilterModule:
             "pc_acl_missing": pve_acl_missing,
             "pc_kubernetes_gpu_acls": kubernetes_gpu_acls,
             "pc_gpu_node_groups": gpu_node_groups,
+            "pc_store_backup_providers": store_backup_providers,
             "pc_boot_iso_problem": boot_iso_problem,
             "pc_iso_stores": iso_stores,
             "pc_visible_stores": visible_stores,

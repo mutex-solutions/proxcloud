@@ -231,6 +231,12 @@ func startRustFS(t *testing.T, env map[string]string) (context.Context, client.O
 		t.Fatalf("BOM images.rustfs = %q, want the digest-pinned RustFS 1.0.7 image", image)
 	}
 
+	return runRustFS(t, image, env)
+}
+
+// runRustFS is startRustFS for any image.
+func runRustFS(t *testing.T, image string, env map[string]string) (context.Context, client.ObjectStoreConfig) {
+	t.Helper()
 	ctx := budgetAfterPull(t, image, 5*time.Minute)
 	const rootAK, rootSK = "pctestrootaccess", "0123456789abcdef0123456789abcdef"
 	all := map[string]string{

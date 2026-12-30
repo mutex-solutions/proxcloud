@@ -332,7 +332,7 @@ func (s *Service) TeardownProjectNetworks(ctx context.Context, projectID string)
 		}
 		staged = true
 	}
-	return staged, s.setProjectIsolation(ctx, projectID, nil)
+	return staged, s.setProjectIsolation(ctx, projectID, "", nil)
 }
 
 // SubnetCIDRs lists every subnet CIDR on the cluster — all zones, all projects,
@@ -620,7 +620,16 @@ func managementEndpoints(allow, tenant []string) []string {
 	return out
 }
 
-// projectIsolationRules let a project's subnets reach each other and their own gateways.
+// projectIsolationRules let a project's subnets reach each other on every port, and of their own gateways DNS, DHCP and
+// ping alone. A gateway address is an address of the node in every zone where Proxmox holds the gateway, so what the IN
+// rules leave out (ssh, the Proxmox API, any other listener) falls to the IN DROP of the pool (isolationRules), or to
+// retainedGatewayDrops for a subnet outside it.
+// The IN rules decide nothing between two machines: Proxmox puts the datacenter's IN rules into the input chain of the
+// node (table inet, chain cluster-in) and a machine's own rules into another table (bridge proxmox-firewall-guests)
+// that never reads them; routed traffic is the forward chain's. Their destination is the subnets and not the gateway
+// addresses: the input chain only sees addresses of the node, and the sync path knows the subnets alone.
+// DHCP is the renewal, sent from the leased address. A machine without one asks as 0.0.0.0 to 255.255.255.255, which no
+// rule here ever matched, accept or drop: the node's own rules and policy decide it.
 func projectIsolationRules(projectID string, cidrs []string) []FirewallRule {
 	if len(cidrs) == 0 {
 		return nil // an empty source would mean "any"
@@ -629,7 +638,29 @@ func projectIsolationRules(projectID string, cidrs []string) []FirewallRule {
 	c := isolationComment + ":" + projectID
 	return []FirewallRule{
 		{Type: "forward", Action: "ACCEPT", Source: own, Dest: own, Enable: 1, Comment: c},
-		{Type: "in", Action: "ACCEPT", Source: own, Dest: own, Enable: 1, Comment: c},
+		{Type: "in", Action: "ACCEPT", Proto: "udp", Source: own, Dest: own, DPort: "53,67", Enable: 1, Comment: c},
+		{Type: "in", Action: "ACCEPT", Proto: "tcp", Source: own, Dest: own, DPort: "53", Enable: 1, Comment: c},
+		{Type: "in", Action: "ACCEPT", Proto: "icmp", Source: own, Dest: own, Enable: 1, Comment: c},
+	}
+}
+
+// retainedGatewayDrops close the project's gateways where the IN DROP of the pool (isolationRules) does not: a network
+// made under a former cidrPool keeps its range, and no provider-wide rule names it. None while every subnet is in the
+// pool. They name the ports projectIsolationRules leave out instead of all, so their place among the ACCEPTs decides
+// nothing: PVE adds a rule on top only, and one put back there cuts no DNS or DHCP.
+// ponytail: tcp and udp alone; a node service on another IP protocol stays with the node's policy on such a network.
+func retainedGatewayDrops(projectID, pool string, cidrs []string) []FirewallRule {
+	p, err := netip.ParsePrefix(pool)
+	if err != nil || !slices.ContainsFunc(cidrs, func(c string) bool {
+		n, err := netip.ParsePrefix(c)
+		return err == nil && !(p.Bits() <= n.Bits() && p.Contains(n.Addr()))
+	}) {
+		return nil
+	}
+	own, c := strings.Join(cidrs, ","), isolationComment+":"+projectID
+	return []FirewallRule{
+		{Type: "in", Action: "DROP", Proto: "tcp", Source: own, Dest: own, DPort: "1:52,54:65535", Enable: 1, Comment: c},
+		{Type: "in", Action: "DROP", Proto: "udp", Source: own, Dest: own, DPort: "1:52,54:66,68:65535", Enable: 1, Comment: c},
 	}
 }
 
@@ -647,7 +678,10 @@ func sameLiveRule(a, b FirewallRule) bool { return sameRule(a, b) && a.Enable ==
 // subnets; allow are the sandbox endpoints (isolationRules). Idempotent; call after a vnet of the project is created or
 // deleted, and from the sync job, which repairs drift and rolls a changed rule set out to projects
 // made before it. PVE adds a rule on top, and every step fails closed: DROPs go in before anything
-// is removed, and an ACCEPT is only ever replaced by adding it after the old one is gone.
+// is removed, and an ACCEPT that names a subnet the project no longer has goes before its replacement is added. One
+// that names only subnets the project has goes after it, so no traffic waits for the rule in between. That holds while
+// the provider-wide rules are current: when they change, rebuildIsolation puts the new DROPs above the ACCEPTs and
+// brings those back on top last.
 func (s *Service) ReconcileIsolation(ctx context.Context, projectID, pool string, blocked, sandbox []string, allow ...string) error {
 	return s.reconcileIsolation(ctx, projectID, pool, blocked, sandbox, nil, allow...)
 }
@@ -666,7 +700,7 @@ func (s *Service) reconcileIsolation(ctx context.Context, projectID, pool string
 	if verifiedCIDRs != nil {
 		cidrs := slices.Clone(*verifiedCIDRs)
 		slices.Sort(cidrs)
-		return s.setProjectIsolation(ctx, projectID, cidrs)
+		return s.setProjectIsolation(ctx, projectID, pool, cidrs)
 	}
 	vnets, err := s.C.ListSDNVnets(ctx)
 	if err != nil {
@@ -686,7 +720,7 @@ func (s *Service) reconcileIsolation(ctx context.Context, projectID, pool string
 		}
 	}
 	slices.Sort(cidrs)
-	return s.setProjectIsolation(ctx, projectID, cidrs)
+	return s.setProjectIsolation(ctx, projectID, pool, cidrs)
 }
 
 // ErrIsolationRefused marks the cases in which ReconcileProviderIsolation writes nothing on purpose and the next cycle
@@ -1131,14 +1165,19 @@ func sourceInPool(source string, pool *net.IPNet) bool {
 	return err == nil && pool.Contains(ip)
 }
 
-// setProjectIsolation makes the project's ACCEPT rules match cidrs (none = no rules).
-func (s *Service) setProjectIsolation(ctx context.Context, projectID string, cidrs []string) error {
+// setProjectIsolation makes the project's rules match cidrs (none = no rules). An ACCEPT to replace that names a
+// subnet outside cidrs is removed first; every other rule stays until the new ones are in place.
+func (s *Service) setProjectIsolation(ctx context.Context, projectID, pool string, cidrs []string) error {
 	rules, err := s.C.ListClusterFirewallRules(ctx)
 	if err != nil {
 		return err
 	}
-	missing := projectIsolationRules(projectID, cidrs)
+	missing := append(projectIsolationRules(projectID, cidrs), retainedGatewayDrops(projectID, pool, cidrs)...)
 	comment := isolationComment + ":" + projectID
+	within := func(list string) bool {
+		return !slices.ContainsFunc(strings.Split(list, ","), func(c string) bool { return !slices.Contains(cidrs, c) })
+	}
+	var replaced []FirewallRule
 	for _, r := range rules {
 		if r.Comment != comment {
 			continue
@@ -1147,12 +1186,21 @@ func (s *Service) setProjectIsolation(ctx context.Context, projectID string, cid
 			missing = slices.Delete(missing, i, i+1)
 			continue
 		}
+		if r.Action == "DROP" || within(r.Source) && within(r.Dest) {
+			replaced = append(replaced, r)
+			continue
+		}
 		if err := s.deleteClusterRule(ctx, r); err != nil {
 			return err
 		}
 	}
 	for _, r := range missing {
 		if err := s.C.AddClusterFirewallRule(ctx, r); err != nil {
+			return err
+		}
+	}
+	for _, r := range replaced {
+		if err := s.deleteClusterRule(ctx, r); err != nil {
 			return err
 		}
 	}

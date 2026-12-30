@@ -462,6 +462,7 @@ import time
 
 class Store(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
+    disable_nagle_algorithm = True
     seen = set()
 
     def do_GET(self):
@@ -476,6 +477,10 @@ class Store(BaseHTTPRequestHandler):
             self.wfile.write(b'H')
             time.sleep(15)
             self.wfile.write(b'TTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok')
+        elif self.path == '/bucket?chunked':
+            self.wfile.write(b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2ee0\r\n%s\r\n' % (b'z' * 12000))
+            time.sleep(0.0003)  # the end of the answer by itself, while the bandwidth limit still waits
+            self.wfile.write(b'0\r\n\r\n')
         elif self.path == '/bucket/error':
             self.wfile.write(b'HTTP/1.1 504 Gateway Timeout\r\nContent-Length: 5\r\n\r\nstore')
         elif self.path not in ('/', '/bucket/warm') and (self.path not in self.seen or self.path == '/bucket/silent'):
@@ -499,25 +504,28 @@ ThreadingHTTPServer(('', 9000), Store).serve_forever()
 """
 
 
+def start_slow_store(test, name, **s3):
+    """SLOW_STORE and a gateway of its own in front of it. Returns the name of the store's container."""
+    store = f"{NAME}-{name}-store"
+    test.addCleanup(docker, "rm", "-f", "-v", f"{NAME}-{name}", store, check=False)
+    docker("run", "-d", "--rm", "--name", store, "--network", NAME,
+           "--network-alias", f"objectstore-svc.{name}-store.svc.cluster.local",
+           "python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89",
+           "python", "-c", SLOW_STORE)
+    start_gateway(name, f"{name}-store", **s3)
+    for _ in range(60):
+        try:
+            if PagesFromBuckets.get(name, "/")[0] == 200:
+                return store
+        except OSError:
+            pass
+        time.sleep(0.2)
+    test.fail("the slow store did not start")
+
+
 class ReadTimeout(unittest.TestCase):
     def test_only_an_unanswered_object_read_is_retried_once(self):
-        store = NAME + "-slow-store"
-        self.addCleanup(docker, "rm", "-f", "-v", NAME + "-slow", store, check=False)
-        docker("run", "-d", "--rm", "--name", store, "--network", NAME,
-               "--network-alias", "objectstore-svc.slow-store.svc.cluster.local",
-               "python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89",
-               "python", "-c", SLOW_STORE)
-        start_gateway("slow", "slow-store")
-        for _ in range(60):
-            try:
-                if PagesFromBuckets.get("slow", "/")[0] == 200:
-                    break
-            except OSError:
-                pass
-            time.sleep(0.2)
-        else:
-            self.fail("the slow store did not start")
-
+        store = start_slow_store(self, "slow")
         context = ssl.create_default_context(cafile=str(CA))
 
         def send(method, path):
@@ -585,6 +593,26 @@ class ReadTimeout(unittest.TestCase):
                 else:
                     bodies = {"/bucket/paused": b"abc", "/bucket/error": b"store"}
                     self.assertEqual(data, bodies.get(path, b"" if method == "HEAD" else b"ok"))
+
+
+class StalledClient(unittest.TestCase):
+    def test_a_client_that_stops_reading_does_not_end_the_gateway(self):
+        # HAProxy 3.2.29 ended here within three seconds, by its own watchdog and with the connections of everybody. The
+        # answers go out in a burst until the buffers on the way are full. One then waits in HAProxy whole, with the timer of
+        # the bandwidth limit still set, and when that ran out the thread never came back (fixed in 3.2.30).
+        store = start_slow_store(self, "stalled", requestsPerSecond=10000)
+        context, count = ssl.create_default_context(cafile=str(CA)), 1000
+        for _ in range(16):  # one is often enough
+            raw = socket.create_connection(("127.0.0.1", PORTS["stalled"]), timeout=10)
+            client = context.wrap_socket(raw, server_hostname=HOST)
+            self.addCleanup(client.close)
+            client.sendall(f"GET /bucket?chunked HTTP/1.1\r\nHost: {HOST}\r\n\r\n".encode() * count)  # and reads nothing
+        time.sleep(6)
+        self.assertTrue(docker("ps", "-q", "--filter", f"name=^{NAME}-stalled$"), "the gateway ended")
+        self.assertEqual(PagesFromBuckets.get("stalled", "/")[0], 200)
+        # The control: the store was asked, and not for all of it, so answers do wait in the gateway.
+        asked = docker("logs", store).count("/bucket?chunked")
+        self.assertTrue(16 < asked < 16 * count, asked)
 
 
 class SlowBody(io.BytesIO):

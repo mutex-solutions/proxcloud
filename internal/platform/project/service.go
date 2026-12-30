@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -305,8 +306,7 @@ func (s *Service) Rename(ctx context.Context, sub, id, name string) (*Project, e
 	if p.Deleting() {
 		return nil, ErrProjectDeleting
 	}
-	p.Name = name
-	if err := s.repo.Save(ctx, p); err != nil {
+	if err := s.repo.rename(ctx, p, name); err != nil {
 		return nil, err
 	}
 	return p, nil
@@ -498,38 +498,99 @@ func (s *Service) CancelDeletion(ctx context.Context, id string) (*Project, erro
 	return s.SaveIfStatus(ctx, p, StatusScheduledForDeletion)
 }
 
-// AddMember adds a user to the project (with the org-membership and
-// project-state validations).
-func (s *Service) AddMember(ctx context.Context, projID, userSub, role string) (*Project, error) {
-	p, err := s.liveProject(ctx, projID)
+// ParseRole is the project role a request names: OWNER or MEMBER, and MEMBER when it names none.
+func ParseRole(role string) (string, error) {
+	switch role {
+	case "":
+		return RoleMember, nil
+	case RoleOwner, RoleMember:
+		return role, nil
+	}
+	return "", httpx.BadRequest("Role must be OWNER or MEMBER")
+}
+
+// OwnerCheck answers whether the caller may give, change or take away the project role OWNER, asked on the project as it is
+// stored when the write happens (Policy.OwnerCheck). nil is for a write with no caller to ask about.
+type OwnerCheck func(ctx context.Context, p *Project) error
+
+func (c OwnerCheck) allow(ctx context.Context, p *Project, roles ...string) error {
+	if c == nil || !slices.Contains(roles, RoleOwner) {
+		return nil
+	}
+	return c(ctx, p)
+}
+
+// changeMembers runs change on the stored project and saves the memberships it leaves, with the row and the members of its
+// organization locked: what change decides on, the caller's own role included, is still so when it is written. The locks are
+// taken in the order of every other membership write, the organization first.
+func (s *Service) changeMembers(ctx context.Context, projID string, change func(ctx context.Context, p *Project) error) (*Project, error) {
+	seen, err := s.liveProject(ctx, projID)
 	if err != nil {
 		return nil, err
 	}
-	u, err := s.users.FindBySub(ctx, userSub)
+	p := seen
+	write := func(ctx context.Context) error {
+		stored, err := s.repo.findForUpdate(ctx, projID)
+		if err != nil {
+			return err
+		}
+		if stored == nil || stored.OrganizationID != seen.OrganizationID {
+			return errProjectChanged
+		}
+		if stored.Deleting() {
+			return ErrProjectDeleting
+		}
+		p = stored
+		if err := change(ctx, p); err != nil {
+			return err
+		}
+		return s.repo.Save(ctx, p)
+	}
+	if seen.OrganizationID == "" {
+		err = s.repo.col.DB().WithTx(ctx, write)
+	} else {
+		err = s.orgRepo.InOrganization(ctx, seen.OrganizationID, write)
+	}
 	if err != nil {
-		return nil, err
-	}
-	if u == nil {
-		return nil, httpx.NotFound("User not found with sub: " + userSub)
-	}
-	om, err := s.orgRepo.FindMember(ctx, p.OrganizationID, u.Sub)
-	if err != nil {
-		return nil, err
-	}
-	if om == nil {
-		return nil, httpx.BadRequest("User must be a member of the organization before being added to a project")
-	}
-	if p.IsDisabled() {
-		return nil, httpx.BadRequest("Project is suspended. Cannot add user to project")
-	}
-	if p.IsMember(u.Sub) {
-		return nil, httpx.BadRequest("User is already added to project")
-	}
-	p.Memberships = append(p.Memberships, Membership{Sub: u.Sub, Role: role})
-	if err := s.repo.Save(ctx, p); err != nil {
 		return nil, err
 	}
 	return p, nil
+}
+
+// AddMember adds a user to the project (with the org-membership and
+// project-state validations).
+func (s *Service) AddMember(ctx context.Context, projID, userSub, role string, mayOwn OwnerCheck) (*Project, error) {
+	role, err := ParseRole(role)
+	if err != nil {
+		return nil, err
+	}
+	return s.changeMembers(ctx, projID, func(ctx context.Context, p *Project) error {
+		if err := mayOwn.allow(ctx, p, role); err != nil {
+			return err
+		}
+		u, err := s.users.FindBySub(ctx, userSub)
+		if err != nil {
+			return err
+		}
+		if u == nil {
+			return httpx.NotFound("User not found with sub: " + userSub)
+		}
+		om, err := s.orgRepo.FindMember(ctx, p.OrganizationID, u.Sub)
+		if err != nil {
+			return err
+		}
+		if om == nil {
+			return httpx.BadRequest("User must be a member of the organization before being added to a project")
+		}
+		if p.IsDisabled() {
+			return httpx.BadRequest("Project is suspended. Cannot add user to project")
+		}
+		if p.IsMember(u.Sub) {
+			return httpx.BadRequest("User is already added to project")
+		}
+		p.Memberships = append(p.Memberships, Membership{Sub: u.Sub, Role: role})
+		return nil
+	})
 }
 
 // AddMemberToOrgProjects propagates a new org member onto the organization's projects:
@@ -571,7 +632,7 @@ func (s *Service) AddMemberToOrgProjects(ctx context.Context, orgID, userSub str
 		if projects[i].IsMember(userSub) || projects[i].Deleting() {
 			continue
 		}
-		if _, err := s.AddMember(ctx, projects[i].ID, userSub, RoleMember); err != nil {
+		if _, err := s.AddMember(ctx, projects[i].ID, userSub, RoleMember, nil); err != nil {
 			slog.Error("add org member to project failed", "project", projects[i].ID, "sub", userSub, "err", err)
 		}
 	}
@@ -579,84 +640,72 @@ func (s *Service) AddMemberToOrgProjects(ctx context.Context, orgID, userSub str
 }
 
 // RemoveMember removes a user from the project.
-func (s *Service) RemoveMember(ctx context.Context, projID, sub string) (*Project, error) {
-	p, err := s.liveProject(ctx, projID)
-	if err != nil {
-		return nil, err
-	}
-	u, err := s.users.FindBySub(ctx, sub)
-	if err != nil {
-		return nil, err
-	}
-	if u == nil {
-		return nil, httpx.NotFound("User not found with sub: " + sub)
-	}
-	idx := -1
-	for i, m := range p.Memberships {
-		if m.Sub == u.Sub {
-			idx = i
-			break
+func (s *Service) RemoveMember(ctx context.Context, projID, sub string, mayOwn OwnerCheck) (*Project, error) {
+	return s.changeMembers(ctx, projID, func(ctx context.Context, p *Project) error {
+		u, err := s.users.FindBySub(ctx, sub)
+		if err != nil {
+			return err
 		}
-	}
-	if idx < 0 {
-		return nil, httpx.BadRequest("User is already removed from project")
-	}
-	if p.Memberships[idx].Role == RoleOwner {
-		// An owner who has left the project's organization is a leftover and goes like anyone else:
-		// refusing would leave the organization unable to take its own project back.
-		inOrg := p.OrganizationID == ""
-		if !inOrg {
-			om, err := s.orgRepo.FindMember(ctx, p.OrganizationID, u.Sub)
-			if err != nil {
-				return nil, err
+		if u == nil {
+			return httpx.NotFound("User not found with sub: " + sub)
+		}
+		idx := slices.IndexFunc(p.Memberships, func(m Membership) bool { return m.Sub == u.Sub })
+		if idx < 0 {
+			return httpx.BadRequest("User is already removed from project")
+		}
+		if err := mayOwn.allow(ctx, p, p.Memberships[idx].Role); err != nil {
+			return err
+		}
+		if p.Memberships[idx].Role == RoleOwner {
+			// An owner who has left the project's organization is a leftover and can go: refusing would leave
+			// the organization unable to take its own project back.
+			inOrg := p.OrganizationID == ""
+			if !inOrg {
+				om, err := s.orgRepo.FindMember(ctx, p.OrganizationID, u.Sub)
+				if err != nil {
+					return err
+				}
+				inOrg = om != nil
 			}
-			inOrg = om != nil
+			if inOrg {
+				return httpx.BadRequest("Project owner cannot be removed from project")
+			}
 		}
-		if inOrg {
-			return nil, httpx.BadRequest("Project owner cannot be removed from project")
-		}
-	}
-	p.Memberships = append(p.Memberships[:idx], p.Memberships[idx+1:]...)
-	if err := s.repo.Save(ctx, p); err != nil {
-		return nil, err
-	}
-	return p, nil
+		p.Memberships = slices.Delete(p.Memberships, idx, idx+1)
+		return nil
+	})
 }
 
 // UpdateMemberRole changes an existing project member's role. Project roles are only
 // OWNER (treated as project ADMIN by RBAC) or MEMBER; it refuses an unknown role and
 // won't demote the project's last remaining OWNER.
-func (s *Service) UpdateMemberRole(ctx context.Context, projID, sub, role string) (*Project, error) {
+func (s *Service) UpdateMemberRole(ctx context.Context, projID, sub, role string, mayOwn OwnerCheck) (*Project, error) {
 	if role != RoleOwner && role != RoleMember {
 		return nil, httpx.BadRequest("Role must be OWNER or MEMBER")
 	}
-	p, err := s.liveProject(ctx, projID)
-	if err != nil {
-		return nil, err
-	}
-	idx, owners := -1, 0
-	for i, m := range p.Memberships {
-		if m.Role == RoleOwner {
-			owners++
+	return s.changeMembers(ctx, projID, func(ctx context.Context, p *Project) error {
+		idx, owners := -1, 0
+		for i, m := range p.Memberships {
+			if m.Role == RoleOwner {
+				owners++
+			}
+			if m.Sub == sub {
+				idx = i
+			}
 		}
-		if m.Sub == sub {
-			idx = i
+		if idx < 0 {
+			return httpx.NotFound("User is not a member of this project")
 		}
-	}
-	if idx < 0 {
-		return nil, httpx.NotFound("User is not a member of this project")
-	}
-	if p.Memberships[idx].Role == role {
-		return p, nil
-	}
-	if p.Memberships[idx].Role == RoleOwner && owners <= 1 {
-		return nil, httpx.BadRequest("Project must keep at least one owner")
-	}
-	p.Memberships[idx].Role = role
-	if err := s.repo.Save(ctx, p); err != nil {
-		return nil, err
-	}
-	return p, nil
+		was := p.Memberships[idx].Role
+		if err := mayOwn.allow(ctx, p, was, role); err != nil {
+			return err
+		}
+		if was == RoleOwner && role != RoleOwner && owners <= 1 {
+			return httpx.BadRequest("Project must keep at least one owner")
+		}
+		p.Memberships[idx].Role = role
+		return nil
+	})
 }
 
 // Members resolves each membership to a ProjectUser profile; members without a
@@ -759,6 +808,15 @@ func (s *Service) moveToOrganization(ctx context.Context, p *Project, targetOrgI
 	if err != nil {
 		return err
 	}
+	// The members as they are now, under the locks: p was read before them.
+	stored, err := s.repo.findForUpdate(ctx, p.ID)
+	if err != nil {
+		return err
+	}
+	if stored == nil {
+		return errProjectChanged
+	}
+	p.Memberships = stored.Memberships
 	roleIn := make(map[string]string, len(members))
 	for i := range members {
 		roleIn[members[i].Sub] = members[i].Role()

@@ -352,7 +352,8 @@ class ServicesKubeconfig(unittest.TestCase):
                     self.assertEqual((d / 'asked').read_text().count('x'), asked)
                     self.assertEqual((d / 'services.kubeconfig').read_text(), 'kube')
         # make upgrade has no stage 50. The registry and the entry follow stage 55 on the same server.
-        for stage, use in (('55-sandbox-cluster.yml', '{{ kc }}'), ('60-register.yml', 'KUBECONFIG=/root/services.kubeconfig')):
+        for stage, use in (('47-backup-key.yml', 'KUBECONFIG: /root/services.kubeconfig'),
+                           ('55-sandbox-cluster.yml', '{{ kc }}'), ('60-register.yml', 'KUBECONFIG=/root/services.kubeconfig')):
             text = (PLAYBOOKS / stage).read_text()
             self.assertLess(0, text.find('include_tasks: tasks/services-kubeconfig.yml'))
             self.assertLess(text.find('include_tasks: tasks/services-kubeconfig.yml'), text.index(use), stage)

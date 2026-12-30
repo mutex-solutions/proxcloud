@@ -320,6 +320,9 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 	if p.OperatorDisabled && req.Enabled {
 		return nil, httpx.Forbidden("This identity provider was disabled by the platform operator")
 	}
+	if !p.sameSource(req.Protocol, strings.TrimSpace(req.DiscoveryURL), strings.TrimSpace(req.ClientID)) {
+		return nil, errSourceFixed
+	}
 	if req.EnforceSSO {
 		if !req.Enabled || p.OperatorDisabled {
 			return nil, httpx.BadRequest("Enforcing SSO needs an enabled identity provider")
@@ -375,21 +378,30 @@ func (s *Service) Put(ctx context.Context, actor *user.User, orgID string, req P
 		}
 	}
 
-	created, err := s.push(ctx, p, secret)
+	imported, err := s.metadata(ctx, p)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.orgs.InOrganization(ctx, orgID, func(ctx context.Context) error {
-		if err := s.repo.SaveProvider(ctx, p); err != nil || !begins {
+	if err := s.repo.exclusive(ctx, orgID, p.Alias, true, func(stored *Provider) error {
+		created, err := s.push(ctx, p, stored, imported, secret)
+		if err != nil {
 			return err
 		}
-		return s.revokeMemberTokens(ctx, p)
-	}); err != nil {
-		if created {
-			if delErr := s.kc.DeleteIdP(ctx, p.Alias); delErr != nil {
-				s.log.Error("sso: could not undo a keycloak instance", "alias", p.Alias, "err", delErr)
+		if err := s.orgs.InOrganization(ctx, orgID, func(ctx context.Context) error {
+			if err := s.repo.SaveProvider(ctx, p); err != nil || !begins {
+				return err
 			}
+			return s.revokeMemberTokens(ctx, p)
+		}); err != nil {
+			if created {
+				if delErr := s.kc.DeleteIdP(ctx, p.Alias); delErr != nil {
+					s.log.Error("sso: could not undo a keycloak instance", "alias", p.Alias, "err", delErr)
+				}
+			}
+			return err
 		}
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	s.invalidate()
@@ -409,33 +421,94 @@ func (s *Service) hasVerifiedDomain(ctx context.Context, orgID string) (bool, er
 	return slices.ContainsFunc(ds, func(d Domain) bool { return d.VerifiedAt != nil }), nil
 }
 
-// push writes the provider to Keycloak. created tells whether the instance is new.
-func (s *Service) push(ctx context.Context, p *Provider, secret string) (created bool, err error) {
+// errSourceFixed: accounts are linked to a provider's alias, so what stands behind the alias never changes. A removed
+// provider takes its links along, and the next one has a new alias, to which an existing account is linked only after a
+// sign-in to it (orgFirstLogin).
+var errSourceFixed = httpx.NewError(http.StatusConflict, http.StatusConflict,
+	"The protocol, metadata URL, client ID and issuer of an identity provider cannot be changed. Remove the provider and add it again")
+
+var errSaving = httpx.NewError(http.StatusConflict, http.StatusConflict,
+	"Another change of this identity provider was made at the same time. Try again")
+
+// issuerKey is the field of a Keycloak instance that names who signs: the OIDC issuer or the SAML entity ID.
+func issuerKey(protocol string) string {
+	if protocol == protoSAML {
+		return "idpEntityId"
+	}
+	return "issuer"
+}
+
+// signingCertificate is the field of a SAML instance with the certificates its answers are checked against, separated
+// by commas. Keycloak checks nothing unless validateSignature is "true", which its metadata import sets only when the
+// metadata names a certificate or asks for signed requests; with the check on and no certificate it refuses every answer.
+const signingCertificate = "signingCertificate"
+
+const noSigningCert = "names no signing certificate, which is needed to check who signed a sign-in. " +
+	"Publish the certificate in the metadata of your identity provider and try again"
+
+func hasSigningCert(v string) bool { return strings.Trim(v, ", \t\r\n") != "" }
+
+// metadata reads and checks what stands behind the provider's metadata URL, as the configuration of a Keycloak instance.
+// The tenant's server decides how long that takes, so it runs outside Repo.exclusive.
+func (s *Service) metadata(ctx context.Context, p *Provider) (map[string]string, error) {
 	doc, err := s.fetch.get(ctx, p.DiscoveryURL)
 	if err != nil {
-		return false, httpx.BadRequest("Identity provider metadata: " + err.Error())
+		return nil, httpx.BadRequest("Identity provider metadata: " + err.Error())
 	}
 	imported, err := s.kc.ImportConfig(ctx, p.Protocol, doc)
 	if err != nil {
 		s.log.Warn("sso: metadata import refused", "alias", p.Alias, "err", err)
-		return false, httpx.BadRequest("Identity provider metadata could not be parsed")
+		return nil, httpx.BadRequest("Identity provider metadata could not be parsed")
 	}
 	if len(imported) == 0 {
-		return false, httpx.BadRequest("Identity provider metadata could not be parsed")
+		return nil, httpx.BadRequest("Identity provider metadata could not be parsed")
+	}
+	if imported[issuerKey(p.Protocol)] == "" {
+		return nil, httpx.BadRequest("Identity provider metadata names no issuer or entity ID")
+	}
+	if p.Protocol == protoSAML && !hasSigningCert(imported[signingCertificate]) {
+		return nil, httpx.BadRequest("Identity provider metadata " + noSigningCert)
 	}
 	// These are the URLs Keycloak will call at login, chosen by the tenant through the document.
 	for _, key := range []string{"authorizationUrl", "tokenUrl", "userInfoUrl", "jwksUrl", "logoutUrl",
-		"singleSignOnServiceUrl", "singleLogoutServiceUrl"} {
+		"singleSignOnServiceUrl", "singleLogoutServiceUrl", "artifactResolutionServiceUrl"} {
 		if v := imported[key]; v != "" {
 			if err := s.fetch.checkURL(ctx, v); err != nil {
-				return false, httpx.BadRequest("Identity provider metadata: " + key + ": " + err.Error())
+				return nil, httpx.BadRequest("Identity provider metadata: " + key + ": " + err.Error())
 			}
 		}
+	}
+	return imported, nil
+}
+
+// push writes the provider to Keycloak, inside Repo.exclusive. created tells whether the instance is new. A configured
+// provider keeps its issuer, also when its instance is lost: metadata that names another one, or a lost instance whose
+// issuer was never recorded, is refused (errSourceFixed) and changes nothing.
+func (s *Service) push(ctx context.Context, p, stored *Provider, imported map[string]string, secret string) (created bool, err error) {
+	if stored == nil || !stored.savedAt().Equal(p.savedAt()) { // changed since p was read
+		return false, errSaving
 	}
 	rep := representation(p, imported, secret, s.orgFirstLogin(ctx))
 	existing, found, err := s.kc.GetIdP(ctx, p.Alias)
 	if err != nil {
 		return false, keycloakError(err)
+	}
+	key := issuerKey(p.Protocol)
+	if stored.Configured() {
+		issuer := stored.Issuer
+		if issuer == "" && found {
+			issuer = str(cfgOf(existing)[key])
+		}
+		if issuer != imported[key] {
+			return false, errSourceFixed
+		}
+	}
+	p.Issuer = imported[key]
+	if found && !stored.Configured() { // left by a first save that failed: it goes, with any link made to it
+		if err := s.kc.DeleteIdP(ctx, p.Alias); err != nil {
+			return false, keycloakError(err)
+		}
+		found = false
 	}
 	if found {
 		rep["internalId"] = existing["internalId"]
@@ -484,6 +557,7 @@ func representation(p *Provider, imported map[string]string, secret, firstLogin 
 		cfg[k] = v
 	}
 	cfg["syncMode"], cfg[showInAccount] = "FORCE", whenLinked
+	cfg["validateSignature"] = "true"
 	if p.Protocol == protoSAML {
 		cfg["nameIDPolicyFormat"] = "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress"
 		cfg["principalType"] = "SUBJECT"
@@ -494,7 +568,6 @@ func representation(p *Provider, imported map[string]string, secret, firstLogin 
 		cfg["defaultScope"] = p.Scopes
 		cfg["pkceEnabled"] = "true"
 		cfg["pkceMethod"] = "S256"
-		cfg["validateSignature"] = "true"
 		cfg["useJwksUrl"] = "true"
 	}
 	return map[string]any{
@@ -534,15 +607,20 @@ func (s *Service) Delete(ctx context.Context, actor *user.User, orgID string) er
 	if err != nil {
 		return err
 	}
-	if p.Configured() {
-		if err := s.kc.DeleteIdP(ctx, p.Alias); err != nil {
-			return keycloakError(err)
+	if err := s.repo.exclusive(ctx, orgID, p.Alias, false, func(stored *Provider) error {
+		if stored == nil {
+			return nil // another removal finished it
 		}
-	}
-	if err := s.users.ClearSSOAlias(ctx, p.Alias); err != nil {
-		return err
-	}
-	if err := s.repo.DeleteProvider(ctx, p.ID); err != nil {
+		if stored.Configured() {
+			if err := s.kc.DeleteIdP(ctx, p.Alias); err != nil {
+				return keycloakError(err)
+			}
+		}
+		if err := s.users.ClearSSOAlias(ctx, p.Alias); err != nil {
+			return err
+		}
+		return s.repo.DeleteProvider(ctx, p.ID)
+	}); err != nil {
 		return err
 	}
 	s.invalidate()
@@ -565,8 +643,12 @@ func (s *Service) Test(ctx context.Context, actor *user.User, orgID, protocol, r
 			return TestResult{Error: err.Error()}
 		}
 		if protocol == protoSAML {
-			if !strings.Contains(string(doc), "EntityDescriptor") {
+			imported, err := s.kc.ImportConfig(ctx, protoSAML, doc)
+			if err != nil || len(imported) == 0 {
 				return TestResult{Error: "not SAML metadata"}
+			}
+			if !hasSigningCert(imported[signingCertificate]) {
+				return TestResult{Error: "the metadata " + noSigningCert}
 			}
 			return TestResult{OK: true}
 		}
@@ -924,11 +1006,17 @@ func (s *Service) OperatorSetDisabled(ctx context.Context, actorSub, orgID strin
 	} else if gone {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, "SSO deletion has started; retry deleting it before configuring a new provider")
 	}
-	p.OperatorDisabled = disabled
-	if err := s.syncInstance(ctx, p, ""); err != nil {
-		return keycloakError(err)
-	}
-	if err := s.repo.SaveProvider(ctx, p); err != nil {
+	if err := s.repo.exclusive(ctx, orgID, p.Alias, false, func(stored *Provider) error {
+		if stored == nil {
+			return httpx.NotFound("SSO is not configured")
+		}
+		p = stored
+		p.OperatorDisabled = disabled
+		if err := s.syncInstance(ctx, p, ""); err != nil {
+			return keycloakError(err)
+		}
+		return s.repo.SaveProvider(ctx, p)
+	}); err != nil {
 		return err
 	}
 	s.invalidate()
@@ -970,7 +1058,9 @@ func (s *Service) OperatorReleaseDomain(ctx context.Context, actorSub, raw strin
 
 // syncInstance makes the instance's enabled match the database and, with firstLogin the realm job's flow,
 // moves an instance still on another flow (made before the realm had it) onto it. Never back. It also takes the
-// instance off the account console's list of providers to link.
+// instance off the account console's list of providers to link, and turns a SAML instance's check of signatures on.
+// One without a certificate has nothing to check with, so Keycloak then refuses its sign-ins: the log says so until
+// the provider is saved with metadata that names one.
 func (s *Service) syncInstance(ctx context.Context, p *Provider, firstLogin string) error {
 	rep, found, err := s.kc.GetIdP(ctx, p.Alias)
 	if err != nil {
@@ -982,8 +1072,17 @@ func (s *Service) syncInstance(ctx context.Context, p *Provider, firstLogin stri
 	move := firstLogin == flowFirstLogin && rep["firstBrokerLoginFlowAlias"] != flowFirstLogin
 	cfg := cfgOf(rep)
 	hide := cfg != nil && cfg[showInAccount] != whenLinked
-	if rep["enabled"] == p.Active() && !move && !hide {
+	unchecked := p.Protocol == protoSAML && cfg != nil && cfg["validateSignature"] != "true"
+	if p.Protocol == protoSAML && p.Active() && !hasSigningCert(str(cfg[signingCertificate])) {
+		s.log.Error("sso: an organization's SAML provider has no signing certificate, so Keycloak refuses its sign-ins: save it again "+
+			"once its metadata names one, or remove it", "alias", p.Alias, "organization", p.OrganizationID)
+	}
+	if rep["enabled"] == p.Active() && !move && !hide && !unchecked {
 		return nil
+	}
+	if unchecked {
+		s.log.Warn("sso: an organization's SAML provider did not check signatures; the check is turned on", "alias", p.Alias, "organization", p.OrganizationID)
+		cfg["validateSignature"] = "true"
 	}
 	rep["enabled"] = p.Active()
 	if hide { // made before the platform set it
@@ -1021,25 +1120,48 @@ func (s *Service) Reconcile(ctx context.Context) error {
 		if _, gone := retired[p.Alias]; gone || !p.Configured() {
 			continue
 		}
-		_, found, err := s.kc.GetIdP(ctx, p.Alias)
+		rep, found, err := s.kc.GetIdP(ctx, p.Alias)
 		switch {
 		case err != nil:
 			keep(err)
 			continue
 		case !found:
 			s.log.Warn("sso: recreating a missing keycloak instance", "alias", p.Alias)
-			_, err = s.push(ctx, p, s.crypt.Decrypt(p.ClientSecretEnc))
+			err = s.recreate(ctx, p)
 		default:
+			if issuer := str(cfgOf(rep)[issuerKey(p.Protocol)]); p.Issuer == "" && issuer != "" {
+				keep(s.repo.setIssuer(ctx, p.ID, issuer))
+			}
 			if firstLogin == "" {
 				firstLogin = s.orgFirstLogin(ctx)
 			}
-			err = s.syncInstance(ctx, p, firstLogin)
+			err = s.repo.exclusive(ctx, p.OrganizationID, p.Alias, true, func(stored *Provider) error {
+				if stored == nil { // removed since the list was read
+					return nil
+				}
+				return s.syncInstance(ctx, stored, firstLogin)
+			})
+			if errors.Is(err, errSaving) { // somebody changes it now: the next pass looks again
+				err = nil
+			}
 		}
 		keep(err)
 	}
 	keep(s.SyncMail(ctx)) // after the organization providers moved off the stock flow, which links by mail
 	keep(s.SweepForeignUsers(ctx, platform))
 	return firstErr
+}
+
+// recreate makes the lost instance of a configured provider again.
+func (s *Service) recreate(ctx context.Context, p *Provider) error {
+	imported, err := s.metadata(ctx, p)
+	if err != nil {
+		return err
+	}
+	return s.repo.exclusive(ctx, p.OrganizationID, p.Alias, true, func(stored *Provider) error {
+		_, err := s.push(ctx, p, stored, imported, s.crypt.Decrypt(p.ClientSecretEnc))
+		return err
+	})
 }
 
 // SweepForeignUsers deletes the Keycloak accounts that can never be used and hold an address against

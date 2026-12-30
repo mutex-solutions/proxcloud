@@ -133,6 +133,7 @@ func (s *Service) RollbackServerSnapshot(ctx context.Context, projectID, externa
 			}
 		}
 	}
+	// The firewall file is not part of a snapshot: the server's group rules stay as they are now.
 	up, err := s.C.RollbackSnapshot(ctx, vm.Node, vm.VMID, name)
 	if err == nil {
 		err = s.C.WaitTask(ctx, up)

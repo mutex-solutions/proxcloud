@@ -4,9 +4,15 @@ Use `cnpg.backup` in the `proxcloud` chart to send physical PostgreSQL base back
 
 ## Enable backups
 
+**Check the chart before enabling backups or upgrading.** The published `proxcloud` chart 0.19.1 and the v0.19.1 tag silently ignore `cnpg.backup`. Switching to either can stop existing backups. For [installer sites](install.md#day-2), check `spec.source.repoURL` and `spec.source.targetRevision` on the `proxcloud` Application in `argocd`, not just the API image tag.
+
+Render the exact target chart with your backup values before applying it. With `cnpg.backup.enabled: true`, expect an `ObjectStore`, the Barman plugin with `isWALArchiver: true` in the CNPG `Cluster`'s `spec.plugins`, and a `ScheduledBackup` unless `schedule` is empty. If anything is missing, stop. After each upgrade, [verify fresh WAL and a new completed base backup](#verify-the-first-backup-and-monitor-freshness).
+
+If you reuse the installer's `cnpg-backups` bucket, give the portal a separate prefix and its own key, not `cnpg-backups-svc`. If split-mode databases used that shared key in v0.19.0 or earlier, [change the old bucket key](install.md#the-key-of-the-backup-bucket) before writing portal backups there.
+
 1. On the **portal management cluster**, install the platform's Barman Cloud plugin (chart `plugin-barman-cloud` 0.8.1, plugin v0.15.1) in the CloudNativePG operator namespace. It requires cert-manager; wait until the plugin is ready and the `objectstores.barmancloud.cnpg.io` CRD is established. Use the pin in [the platform BOM](../deploy/platform/platform-bom.yaml), not a newer operator, sidecar or PostgreSQL image for this procedure.
 2. Give this portal its own bucket or prefix. Provision an S3 key that can list that location and read, write and delete its objects (Barman enforces retention). Create a Secret in the portal database namespace with keys `ACCESS_KEY_ID` and `ACCESS_SECRET_KEY` from your vault. For a private HTTPS CA, create a separate Secret with key `ca.crt` in the same namespace. The backups are not encrypted before they are sent, so the chart refuses an `http://` endpoint: anyone on the path could read the whole portal database. Only for a store on a network you trust, set `cnpg.backup.s3.allowInsecureEndpoint: true`.
-3. Add the following to your release values and reconcile the release. Only Secret names go in values. The endpoint can be omitted for AWS S3; omit `caCertSecret` when using a public CA. Use `pathStyle` for endpoints that require it.
+3. Add the following to your release values. **For an existing database, set `schedule: ""` on the first reconcile** (see below). Only Secret names go in values. The endpoint can be omitted for AWS S3; omit `caCertSecret` when using a public CA. Use `pathStyle` for endpoints that require it.
 
    ```yaml
    cnpg:
@@ -22,21 +28,24 @@ Use `cnpg.backup` in the `proxcloud` chart to send physical PostgreSQL base back
          pathStyle: true
    ```
 
-Enabling or disabling this rolls the database pods to add or remove the backup sidecar. Allow for an interruption on a single-instance database. **For an existing database**, first reconcile with `schedule: ""` so the old pods cannot receive a backup request before the sidecar rolls out. Confirm the new primary has the sidecar and is archiving WAL, then set the desired schedule and reconcile again. `immediate: true` schedules the first base backup when the schedule is created; don't wait for the next nightly run to check it.
+Reconcile the release. Enabling or disabling this rolls the database pods to add or remove the backup sidecar. Allow for an interruption on a single-instance database. An empty schedule keeps the old pods from receiving a backup request before the sidecar rolls out. Confirm the new primary has the sidecar and [verify WAL in the bucket](#verify-the-first-backup-and-monitor-freshness), then set the desired schedule and reconcile again. `immediate: true` schedules the first base backup when the schedule is created; don't wait for the next nightly run to check it.
 
 Barman retains a recovery window and can keep a base backup older than the window if it is needed to recover within it. Object Lock and versioning can preserve objects longer; do not expire live base backups or WAL ahead of Barman.
 
 ### Verify the first backup and monitor freshness
 
-For a portal named `proxcloud-pg` in namespace `proxcloud`, inspect the existing operator status:
+Argo CD `Synced` does not prove that backups are running. Check the object store for **new WAL segments** under `<destinationPath>/<cluster-name>/wals/` (`s3://cnpg-backups/portal/example-site/proxcloud-pg/wals/` in this example). Confirm that new segments keep arriving as the portal writes data.
+
+Once the schedule is set, check the CNPG status on the management cluster (here `proxcloud-pg` in namespace `proxcloud`):
 
 ```sh
-kubectl -n proxcloud get backups -l cnpg.io/cluster=proxcloud-pg --sort-by=.metadata.creationTimestamp
+kubectl -n proxcloud get backups.postgresql.cnpg.io -l cnpg.io/cluster=proxcloud-pg \
+  --sort-by=.metadata.creationTimestamp -o custom-columns=NAME:.metadata.name,PHASE:.status.phase
 kubectl -n proxcloud get objectstore proxcloud-pg-store \
   -o jsonpath='{.status.serverRecoveryWindow.proxcloud-pg}'
 ```
 
-Confirm the first `Backup` reaches `completed` and the bucket contains WAL. A failed backup shows its phase and error on the `Backup`; use `kubectl describe backup` for events. If it failed before the sidecar rolled out, or after you fix an S3 error, take another now with `kubectl cnpg backup -n proxcloud proxcloud-pg --method=plugin --plugin-name=barman-cloud.cloudnative-pg.io`. A missing `lastSuccessfulBackupTime` or one older than your schedule plus grace (for example, 26 hours for daily backups) means the base backup is stale. A `lastFailedBackupTime` newer than the success is a failure even if the success is still recent. Check the database's `pg_stat_archiver` or the object store for WAL progress as well; a fresh base backup alone does not prove continuous archiving.
+Confirm the new `Backup` reaches `completed`. A failed backup shows its phase and error on the `Backup`; use `kubectl describe backup` for events. If it failed before the sidecar rolled out, or after you fix an S3 error, take another now with `kubectl cnpg backup -n proxcloud proxcloud-pg --method=plugin --plugin-name=barman-cloud.cloudnative-pg.io`. A missing `lastSuccessfulBackupTime` or one older than your schedule plus grace (for example, 26 hours for daily backups) means the base backup is stale. A `lastFailedBackupTime` newer than the success is a failure even if the success is still recent. Check the database's `pg_stat_archiver` or the object store for WAL progress as well; a fresh base backup alone does not prove continuous archiving.
 
 If you already scrape the CNPG Prometheus endpoint, use the plugin's `barman_cloud_cloudnative_pg_io_last_available_backup_timestamp` and `barman_cloud_cloudnative_pg_io_last_failed_backup_timestamp` in your existing alerts. Alert on missing/zero success, `time() - last_available > 93600` for the daily example, or `last_failed > last_available` (the short names here refer to those timestamp metrics). Don't make a running database or API unready just because backup storage is down.
 
