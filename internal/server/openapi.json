@@ -2221,6 +2221,2416 @@
       "$ref": "#/components/schemas/SearchItemData"
      }
     }
+   },
+   "RunnerPoolSize": {
+    "type": "object",
+    "required": [
+     "vcpus",
+     "ramMb",
+     "diskGb"
+    ],
+    "properties": {
+     "vcpus": {
+      "type": "integer",
+      "minimum": 1
+     },
+     "ramMb": {
+      "type": "integer",
+      "minimum": 1
+     },
+     "diskGb": {
+      "type": "integer",
+      "minimum": 1
+     }
+    }
+   },
+   "RunnerPool": {
+    "type": "object",
+    "required": [
+     "id",
+     "name",
+     "organization",
+     "group",
+     "serviceId",
+     "flavorId",
+     "minIdle",
+     "max",
+     "longestMinutes",
+     "state",
+     "size",
+     "runsOn",
+     "assignedWaiting"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "organization": {
+      "type": "string"
+     },
+     "group": {
+      "type": "string"
+     },
+     "serviceId": {
+      "type": "string",
+      "description": "Attached Proxmox provider."
+     },
+     "flavorId": {
+      "type": "string",
+      "description": "Active CPU flavor slug."
+     },
+     "minIdle": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "max": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000
+     },
+     "longestMinutes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 7200
+     },
+     "state": {
+      "type": "string",
+      "description": "Runner pool lifecycle state."
+     },
+     "size": {
+      "$ref": "#/components/schemas/RunnerPoolSize"
+     },
+     "runsOn": {
+      "type": "string",
+      "description": "Proposed runs-on label."
+     },
+     "assignedWaiting": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "operation": {
+      "type": "string",
+      "enum": [
+       "RESUME_PENDING",
+       "DELETE_PENDING"
+      ],
+      "description": "Pending controller operation; absent when none is pending."
+     }
+    }
+   },
+   "RunnerPoolQuota": {
+    "type": "object",
+    "required": [
+     "servers",
+     "vcpus",
+     "ramMb",
+     "diskGb",
+     "networks",
+     "floatingIps"
+    ],
+    "properties": {
+     "servers": {
+      "type": "integer"
+     },
+     "vcpus": {
+      "type": "integer"
+     },
+     "ramMb": {
+      "type": "integer"
+     },
+     "diskGb": {
+      "type": "integer"
+     },
+     "networks": {
+      "type": "integer"
+     },
+     "floatingIps": {
+      "type": "integer"
+     }
+    }
+   },
+   "RunnerPoolPreview": {
+    "type": "object",
+    "required": [
+     "runsOn",
+     "quota",
+     "standby",
+     "jobDeadlineMinutes",
+     "admissionConfigured"
+    ],
+    "properties": {
+     "runsOn": {
+      "type": "string"
+     },
+     "quota": {
+      "$ref": "#/components/schemas/RunnerPoolQuota"
+     },
+     "standby": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "jobDeadlineMinutes": {
+      "type": "integer",
+      "minimum": 1
+     },
+     "admissionConfigured": {
+      "type": "boolean"
+     }
+    }
+   },
+   "RunnerPoolVM": {
+    "type": "object",
+    "required": [
+     "id",
+     "state",
+     "reservedAt",
+     "deadline"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "state": {
+      "type": "string"
+     },
+     "reservedAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "deadline": {
+      "type": "string",
+      "format": "date-time"
+     }
+    }
+   },
+   "RunnerJob": {
+    "type": "object",
+    "required": [
+     "runId",
+     "jobId",
+     "start",
+     "finish",
+     "completed",
+     "lost",
+     "deadline"
+    ],
+    "properties": {
+     "runId": {
+      "type": "integer",
+      "format": "int64"
+     },
+     "jobId": {
+      "type": "string"
+     },
+     "start": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "finish": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "completed": {
+      "type": "boolean"
+     },
+     "lost": {
+      "type": "boolean"
+     },
+     "deadline": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "verifiedStart": {
+      "type": "boolean"
+     },
+     "verifiedEnd": {
+      "type": "boolean"
+     }
+    }
+   },
+   "RunnerPoolJob": {
+    "type": "object",
+    "required": [
+     "vmId",
+     "job",
+     "provenMinutes"
+    ],
+    "properties": {
+     "vmId": {
+      "type": "string"
+     },
+     "job": {
+      "$ref": "#/components/schemas/RunnerJob"
+     },
+     "provenMinutes": {
+      "type": "integer"
+     }
+    }
+   },
+   "FunctionRegistryAuthRequest": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "username",
+     "password"
+    ],
+    "properties": {
+     "server": {
+      "type": "string",
+      "description": "Registry host[:port]; defaults to the image's registry when empty. Must match the image's registry."
+     },
+     "username": {
+      "type": "string",
+      "description": "Registry username; required."
+     },
+     "password": {
+      "type": "string",
+      "format": "password",
+      "description": "Registry password, write-only; required whenever registryAuth is set and never returned."
+     }
+    }
+   },
+   "FunctionRegistryAuth": {
+    "type": "object",
+    "required": [
+     "server",
+     "username"
+    ],
+    "properties": {
+     "server": {
+      "type": "string"
+     },
+     "username": {
+      "type": "string"
+     },
+     "version": {
+      "type": "string"
+     }
+    }
+   },
+   "FunctionRegistryAuthView": {
+    "type": "object",
+    "required": [
+     "server",
+     "username",
+     "setAt"
+    ],
+    "properties": {
+     "server": {
+      "type": "string"
+     },
+     "username": {
+      "type": "string"
+     },
+     "setAt": {
+      "type": "string",
+      "format": "date-time"
+     }
+    }
+   },
+   "FunctionImageFollowView": {
+    "type": "object",
+    "required": [
+     "tag",
+     "paused"
+    ],
+    "properties": {
+     "tag": {
+      "type": "string"
+     },
+     "paused": {
+      "type": "boolean"
+     }
+    }
+   },
+   "FunctionImageFollowRequest": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "tag"
+    ],
+    "properties": {
+     "tag": {
+      "type": "string",
+      "description": "Tag of the image's repository to follow."
+     },
+     "paused": {
+      "type": "boolean",
+      "default": false
+     }
+    }
+   },
+   "FunctionSourceRequest": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "linkId",
+     "repositoryId",
+     "branch"
+    ],
+    "properties": {
+     "linkId": {
+      "type": "string",
+      "description": "Installation ID from the project's builds selection."
+     },
+     "repositoryId": {
+      "type": "integer",
+      "format": "int64"
+     },
+     "branch": {
+      "type": "string"
+     },
+     "rootDir": {
+      "type": "string"
+     },
+     "dockerfile": {
+      "type": "string",
+      "default": "Dockerfile"
+     },
+     "autoDeploy": {
+      "type": "boolean"
+     }
+    }
+   },
+   "FunctionSourceView": {
+    "type": "object",
+    "required": [
+     "linkId",
+     "repositoryId",
+     "branch",
+     "rootDir",
+     "dockerfile",
+     "autoDeploy",
+     "repository",
+     "paused"
+    ],
+    "properties": {
+     "linkId": {
+      "type": "string"
+     },
+     "repositoryId": {
+      "type": "integer",
+      "format": "int64"
+     },
+     "branch": {
+      "type": "string"
+     },
+     "rootDir": {
+      "type": "string"
+     },
+     "dockerfile": {
+      "type": "string"
+     },
+     "autoDeploy": {
+      "type": "boolean"
+     },
+     "repository": {
+      "type": "string"
+     },
+     "paused": {
+      "type": "boolean"
+     },
+     "buildId": {
+      "type": "string"
+     },
+     "head": {
+      "type": "string"
+     },
+     "sourceError": {
+      "type": "string"
+     }
+    }
+   },
+   "FunctionNetwork": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+     "allowOut": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "denyOut": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "dnsServers": {
+      "type": [
+       "array",
+       "null"
+      ],
+      "items": {
+       "type": "string"
+      }
+     },
+     "allowInternet": {
+      "type": "boolean"
+     }
+    }
+   },
+   "FunctionPublicRateLimit": {
+    "type": "object",
+    "required": [
+     "rps",
+     "burst"
+    ],
+    "properties": {
+     "rps": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100000
+     },
+     "burst": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100000
+     }
+    }
+   },
+   "FunctionDeploymentRef": {
+    "type": "object",
+    "required": [
+     "id",
+     "seq",
+     "image"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "seq": {
+      "type": "integer"
+     },
+     "image": {
+      "type": "string"
+     },
+     "deployedAt": {
+      "type": "string",
+      "format": "date-time"
+     }
+    }
+   },
+   "FunctionView": {
+    "type": "object",
+    "required": [
+     "id",
+     "serviceId",
+     "name",
+     "image",
+     "port",
+     "cpuMillis",
+     "memoryMi",
+     "minInstances",
+     "idleSeconds",
+     "maxInstances",
+     "concurrency",
+     "exposure",
+     "host",
+     "url",
+     "status",
+     "instances",
+     "suspended"
+    ],
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "Function ID, fn- followed by 16 hex digits."
+     },
+     "serviceId": {
+      "type": "string",
+      "description": "Sandbox provider the function runs on."
+     },
+     "name": {
+      "type": "string"
+     },
+     "image": {
+      "type": "string"
+     },
+     "port": {
+      "type": "integer"
+     },
+     "cpuMillis": {
+      "type": "integer"
+     },
+     "memoryMi": {
+      "type": "integer"
+     },
+     "env": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string"
+      },
+      "description": "Environment values for callers who may manage the function; names only (empty values) for other readers."
+     },
+     "command": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "args": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "secretNames": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "secretsVersion": {
+      "type": "string"
+     },
+     "network": {
+      "$ref": "#/components/schemas/FunctionNetwork"
+     },
+     "minInstances": {
+      "type": "integer"
+     },
+     "idleSeconds": {
+      "type": "integer"
+     },
+     "maxInstances": {
+      "type": "integer"
+     },
+     "concurrency": {
+      "type": "integer"
+     },
+     "exposure": {
+      "type": "string",
+      "enum": [
+       "private",
+       "public"
+      ]
+     },
+     "auth": {
+      "type": "string",
+      "enum": [
+       "token",
+       "none"
+      ]
+     },
+     "publicRateLimit": {
+      "$ref": "#/components/schemas/FunctionPublicRateLimit"
+     },
+     "source": {
+      "$ref": "#/components/schemas/FunctionSourceView"
+     },
+     "host": {
+      "type": "string"
+     },
+     "url": {
+      "type": "string"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "DEPLOYING",
+       "READY",
+       "IDLE",
+       "SUSPENDED",
+       "FAILED",
+       "BUILDING"
+      ]
+     },
+     "reason": {
+      "type": "string",
+      "description": "What an unfinished rollout or start is waiting for."
+     },
+     "instances": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Ready instances, live."
+     },
+     "suspended": {
+      "type": "boolean"
+     },
+     "lastError": {
+      "type": "string"
+     },
+     "secretsSetAt": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string",
+       "format": "date-time"
+      },
+      "description": "When each secret name was last set; values are never shown."
+     },
+     "registryAuth": {
+      "$ref": "#/components/schemas/FunctionRegistryAuthView"
+     },
+     "tokenSetAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "imageFollow": {
+      "$ref": "#/components/schemas/FunctionImageFollowView"
+     },
+     "currentDeployment": {
+      "$ref": "#/components/schemas/FunctionDeploymentRef"
+     },
+     "lastActiveAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "createdAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "updatedAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "warning": {
+      "type": "string",
+      "description": "Advice on a change, such as a rollback that widens outbound rules."
+     }
+    }
+   },
+   "FunctionDeployment": {
+    "type": "object",
+    "required": [
+     "id",
+     "functionId",
+     "projectId",
+     "seq",
+     "image",
+     "port",
+     "cpuMillis",
+     "memoryMi",
+     "state"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "buildId": {
+      "type": "string"
+     },
+     "commit": {
+      "type": "string"
+     },
+     "functionId": {
+      "type": "string"
+     },
+     "projectId": {
+      "type": "string"
+     },
+     "seq": {
+      "type": "integer"
+     },
+     "image": {
+      "type": "string"
+     },
+     "port": {
+      "type": "integer"
+     },
+     "cpuMillis": {
+      "type": "integer"
+     },
+     "memoryMi": {
+      "type": "integer"
+     },
+     "env": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string"
+      }
+     },
+     "command": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "args": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "secretNames": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "secretsVersion": {
+      "type": "string"
+     },
+     "registryAuth": {
+      "$ref": "#/components/schemas/FunctionRegistryAuth"
+     },
+     "network": {
+      "$ref": "#/components/schemas/FunctionNetwork"
+     },
+     "imageDigest": {
+      "type": "string"
+     },
+     "registryId": {
+      "type": "string"
+     },
+     "pinning": {
+      "type": "boolean"
+     },
+     "unpin": {
+      "type": "boolean"
+     },
+     "rollbackOf": {
+      "type": "integer"
+     },
+     "state": {
+      "type": "string",
+      "enum": [
+       "DEPLOYING",
+       "ACTIVE",
+       "SUPERSEDED",
+       "FAILED"
+      ]
+     },
+     "message": {
+      "type": "string"
+     },
+     "createdAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "finishedAt": {
+      "type": "string",
+      "format": "date-time"
+     }
+    }
+   },
+   "FunctionCreateRequest": {
+    "type": "object",
+    "required": [
+     "name"
+    ],
+    "properties": {
+     "name": {
+      "type": "string",
+      "maxLength": 40,
+      "description": "Lowercase letters, digits or '-', starting with a letter and ending with a letter or digit."
+     },
+     "image": {
+      "type": "string",
+      "description": "Container image reference; required unless source is given."
+     },
+     "port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535,
+      "default": 8080
+     },
+     "cpuMillis": {
+      "type": "integer",
+      "minimum": 250,
+      "description": "CPU size allowed by the location."
+     },
+     "memoryMi": {
+      "type": "integer",
+      "minimum": 256,
+      "description": "Memory size allowed by the location."
+     },
+     "env": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string"
+      }
+     },
+     "command": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "args": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "secretNames": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Accepted and ignored; platform-managed."
+     },
+     "secretsVersion": {
+      "type": "string",
+      "description": "Accepted and ignored; platform-managed."
+     },
+     "registryAuth": {
+      "oneOf": [
+       {
+        "$ref": "#/components/schemas/FunctionRegistryAuthRequest"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "network": {
+      "oneOf": [
+       {
+        "$ref": "#/components/schemas/FunctionNetwork"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "minInstances": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "idleSeconds": {
+      "type": "integer",
+      "minimum": 60
+     },
+     "maxInstances": {
+      "type": "integer",
+      "minimum": 1
+     },
+     "concurrency": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000,
+      "default": 50
+     },
+     "exposure": {
+      "type": "string",
+      "enum": [
+       "private",
+       "public"
+      ],
+      "default": "private"
+     },
+     "auth": {
+      "type": "string",
+      "enum": [
+       "token",
+       "none"
+      ],
+      "default": "token"
+     },
+     "publicRateLimit": {
+      "oneOf": [
+       {
+        "$ref": "#/components/schemas/FunctionPublicRateLimit"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "gpu": {
+      "type": "object",
+      "description": "Not offered; refused when present."
+     },
+     "source": {
+      "oneOf": [
+       {
+        "$ref": "#/components/schemas/FunctionSourceRequest"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "secrets": {
+      "type": "object",
+      "additionalProperties": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "description": "Secret values by name; null removes a name on update."
+     }
+    }
+   },
+   "FunctionUpdateRequest": {
+    "type": "object",
+    "description": "Partial update of a function. Unmentioned fields keep their stored values; name cannot change.",
+    "properties": {
+     "name": {
+      "type": "string",
+      "maxLength": 40,
+      "description": "Lowercase letters, digits or '-', starting with a letter and ending with a letter or digit."
+     },
+     "image": {
+      "type": "string",
+      "description": "Container image reference; required unless source is given."
+     },
+     "port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535,
+      "default": 8080
+     },
+     "cpuMillis": {
+      "type": "integer",
+      "minimum": 250,
+      "description": "CPU size allowed by the location."
+     },
+     "memoryMi": {
+      "type": "integer",
+      "minimum": 256,
+      "description": "Memory size allowed by the location."
+     },
+     "env": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string"
+      }
+     },
+     "command": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "args": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "secretNames": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Accepted and ignored; platform-managed."
+     },
+     "secretsVersion": {
+      "type": "string",
+      "description": "Accepted and ignored; platform-managed."
+     },
+     "registryAuth": {
+      "oneOf": [
+       {
+        "$ref": "#/components/schemas/FunctionRegistryAuthRequest"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "network": {
+      "oneOf": [
+       {
+        "$ref": "#/components/schemas/FunctionNetwork"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "minInstances": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "idleSeconds": {
+      "type": "integer",
+      "minimum": 60
+     },
+     "maxInstances": {
+      "type": "integer",
+      "minimum": 1
+     },
+     "concurrency": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000,
+      "default": 50
+     },
+     "exposure": {
+      "type": "string",
+      "enum": [
+       "private",
+       "public"
+      ],
+      "default": "private"
+     },
+     "auth": {
+      "type": "string",
+      "enum": [
+       "token",
+       "none"
+      ],
+      "default": "token"
+     },
+     "publicRateLimit": {
+      "oneOf": [
+       {
+        "$ref": "#/components/schemas/FunctionPublicRateLimit"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "gpu": {
+      "type": "object",
+      "description": "Not offered; refused when present."
+     },
+     "source": {
+      "oneOf": [
+       {
+        "$ref": "#/components/schemas/FunctionSourceRequest"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "secrets": {
+      "type": "object",
+      "additionalProperties": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "description": "Secret values by name; null removes a name on update."
+     },
+     "imageFollow": {
+      "oneOf": [
+       {
+        "$ref": "#/components/schemas/FunctionImageFollowRequest"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    }
+   },
+   "FunctionRollbackRequest": {
+    "type": "object",
+    "required": [
+     "deploymentId"
+    ],
+    "properties": {
+     "deploymentId": {
+      "type": "string",
+      "description": "ID of a SUPERSEDED deployment to re-apply."
+     },
+     "registryAuth": {
+      "oneOf": [
+       {
+        "$ref": "#/components/schemas/FunctionRegistryAuthRequest"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    }
+   },
+   "FunctionActionRequest": {
+    "type": "object",
+    "required": [
+     "action"
+    ],
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "suspend",
+       "resume"
+      ]
+     }
+    }
+   },
+   "FunctionToken": {
+    "type": "object",
+    "required": [
+     "token",
+     "tokenSetAt"
+    ],
+    "properties": {
+     "token": {
+      "type": "string",
+      "description": "Caller token, shown once."
+     },
+     "tokenSetAt": {
+      "type": "string",
+      "format": "date-time"
+     }
+    }
+   },
+   "FunctionLogs": {
+    "type": "object",
+    "required": [
+     "logs"
+    ],
+    "properties": {
+     "logs": {
+      "type": "string"
+     }
+    }
+   },
+   "FunctionBuild": {
+    "type": "object",
+    "required": [
+     "id",
+     "state",
+     "trigger",
+     "repository",
+     "linkId",
+     "repositoryId",
+     "branch",
+     "rootDir",
+     "dockerfile",
+     "autoDeploy",
+     "commit",
+     "createdAt"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "state": {
+      "type": "string",
+      "enum": [
+       "QUEUED",
+       "BUILDING",
+       "BUILT",
+       "DEPLOYING",
+       "DEPLOYED",
+       "FAILED",
+       "SUPERSEDED"
+      ]
+     },
+     "trigger": {
+      "type": "string",
+      "description": "push or manual."
+     },
+     "repository": {
+      "type": "string"
+     },
+     "linkId": {
+      "type": "string"
+     },
+     "repositoryId": {
+      "type": "integer",
+      "format": "int64"
+     },
+     "branch": {
+      "type": "string"
+     },
+     "rootDir": {
+      "type": "string"
+     },
+     "dockerfile": {
+      "type": "string"
+     },
+     "autoDeploy": {
+      "type": "boolean"
+     },
+     "commit": {
+      "type": "string"
+     },
+     "digest": {
+      "type": "string"
+     },
+     "deploymentId": {
+      "type": "string"
+     },
+     "reason": {
+      "type": "string"
+     },
+     "createdAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "endedAt": {
+      "type": "string",
+      "format": "date-time"
+     }
+    }
+   },
+   "FunctionBuildRequested": {
+    "type": "object",
+    "required": [
+     "requested"
+    ],
+    "properties": {
+     "requested": {
+      "type": "boolean"
+     }
+    }
+   },
+   "FunctionBuildLogStage": {
+    "type": "object",
+    "required": [
+     "phase",
+     "text",
+     "truncated"
+    ],
+    "properties": {
+     "phase": {
+      "type": "string"
+     },
+     "text": {
+      "type": "string"
+     },
+     "truncated": {
+      "type": "boolean"
+     }
+    }
+   },
+   "FunctionBuildLogAttempt": {
+    "type": "object",
+    "required": [
+     "archived",
+     "lost",
+     "stages"
+    ],
+    "properties": {
+     "archived": {
+      "type": "boolean"
+     },
+     "lost": {
+      "type": "boolean"
+     },
+     "stages": {
+      "type": [
+       "array",
+       "null"
+      ],
+      "items": {
+       "$ref": "#/components/schemas/FunctionBuildLogStage"
+      }
+     }
+    }
+   },
+   "FunctionBuildLogs": {
+    "type": "object",
+    "required": [
+     "attempts"
+    ],
+    "properties": {
+     "attempts": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/FunctionBuildLogAttempt"
+      }
+     }
+    }
+   },
+   "SandboxAPIKey": {
+    "type": "object",
+    "required": [
+     "id",
+     "projectId",
+     "name",
+     "hint",
+     "createdAt"
+    ],
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "Key credential ID (SHA-256 of the secret), not the secret."
+     },
+     "projectId": {
+      "type": "string"
+     },
+     "serviceId": {
+      "type": "string",
+      "description": "Sandbox provider the key is bound to, when known."
+     },
+     "sub": {
+      "type": "string",
+      "description": "Subject ID of the member key owner."
+     },
+     "kind": {
+      "type": "string",
+      "const": "service_account"
+     },
+     "serviceAccountId": {
+      "type": "string"
+     },
+     "madeBy": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string",
+      "maxLength": 100
+     },
+     "hint": {
+      "type": "string"
+     },
+     "createdAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "lastUsedAt": {
+      "type": "string",
+      "format": "date-time"
+     }
+    }
+   },
+   "SandboxAPIKeyCreated": {
+    "type": "object",
+    "required": [
+     "id",
+     "key",
+     "name",
+     "hint",
+     "createdAt"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "key": {
+      "type": "string",
+      "pattern": "^e2b_[0-9a-f]{40}$",
+      "description": "The secret, returned once."
+     },
+     "name": {
+      "type": "string",
+      "maxLength": 100
+     },
+     "hint": {
+      "type": "string"
+     },
+     "createdAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "serviceId": {
+      "type": "string"
+     }
+    }
+   },
+   "SandboxAPIKeyRequest": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+     "name": {
+      "type": "string",
+      "maxLength": 100
+     }
+    }
+   },
+   "PausedSandbox": {
+    "type": "object",
+    "required": [
+     "sandboxId",
+     "serviceId",
+     "state",
+     "pausedAt",
+     "resumeAvailable",
+     "resumeUnavailableReason"
+    ],
+    "properties": {
+     "sandboxId": {
+      "type": "string"
+     },
+     "serviceId": {
+      "type": "string"
+     },
+     "state": {
+      "type": "string",
+      "description": "paused, pausing, stopping or resuming; empty state is reported as paused."
+     },
+     "pausedAt": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "date-time"
+     },
+     "resumeAvailable": {
+      "type": "boolean"
+     },
+     "resumeUnavailableReason": {
+      "type": "string"
+     }
+    }
+   },
+   "PausedSandboxResumeRequest": {
+    "type": "object",
+    "properties": {
+     "timeoutSeconds": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 300,
+      "description": "Lifetime after resume; 0 or omitted uses 300."
+     }
+    }
+   },
+   "PausedSandboxResumeResult": {
+    "type": "object",
+    "required": [
+     "sandboxId",
+     "resourceId"
+    ],
+    "properties": {
+     "sandboxId": {
+      "type": "string"
+     },
+     "resourceId": {
+      "type": "string"
+     }
+    }
+   },
+   "SandboxTemplateBuildResources": {
+    "type": "object",
+    "required": [
+     "buildCpu",
+     "buildMemoryGiB",
+     "buildDiskGiB"
+    ],
+    "properties": {
+     "buildCpu": {
+      "type": "integer"
+     },
+     "buildMemoryGiB": {
+      "type": "integer"
+     },
+     "buildDiskGiB": {
+      "type": "integer"
+     }
+    }
+   },
+   "SandboxTemplateGPU": {
+    "type": "object",
+    "required": [
+     "model",
+     "count"
+    ],
+    "properties": {
+     "model": {
+      "type": "string"
+     },
+     "count": {
+      "type": "integer"
+     }
+    }
+   },
+   "SandboxTemplateBuildStage": {
+    "type": "object",
+    "required": [
+     "phase",
+     "state"
+    ],
+    "properties": {
+     "phase": {
+      "type": "string"
+     },
+     "state": {
+      "type": "string"
+     },
+     "reason": {
+      "type": "string"
+     },
+     "message": {
+      "type": "string"
+     },
+     "exitCode": {
+      "type": "integer"
+     },
+     "signal": {
+      "type": "integer"
+     },
+     "cpu": {
+      "type": "string"
+     },
+     "memory": {
+      "type": "string"
+     },
+     "disk": {
+      "type": "string"
+     }
+    }
+   },
+   "SandboxTemplateDiagnostics": {
+    "type": "object",
+    "required": [
+     "revision"
+    ],
+    "properties": {
+     "revision": {
+      "type": "integer"
+     },
+     "stages": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/SandboxTemplateBuildStage"
+      }
+     },
+     "podReason": {
+      "type": "string"
+     },
+     "podMessage": {
+      "type": "string"
+     },
+     "warnings": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "logsUnavailable": {
+      "type": "boolean"
+     },
+     "truncated": {
+      "type": "boolean"
+     },
+     "archivedAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "cleanedAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "lastCaptureAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "terminalTail": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "lossReason": {
+      "type": "string"
+     }
+    }
+   },
+   "SandboxTemplateBuild": {
+    "type": "object",
+    "required": [
+     "buildID",
+     "status",
+     "mode",
+     "buildResources",
+     "tags"
+    ],
+    "properties": {
+     "buildID": {
+      "type": "string"
+     },
+     "status": {
+      "type": "string"
+     },
+     "reason": {
+      "type": "string"
+     },
+     "step": {
+      "type": "string"
+     },
+     "mode": {
+      "type": "string",
+      "enum": [
+       "build",
+       "import",
+       "snapshot"
+      ]
+     },
+     "source": {
+      "type": "string"
+     },
+     "image": {
+      "type": "string"
+     },
+     "digest": {
+      "type": "string"
+     },
+     "buildResources": {
+      "$ref": "#/components/schemas/SandboxTemplateBuildResources"
+     },
+     "diagnostics": {
+      "$ref": "#/components/schemas/SandboxTemplateDiagnostics"
+     },
+     "tags": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "startCmd": {
+      "type": "string"
+     },
+     "readyCmd": {
+      "type": "string"
+     },
+     "createdAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "finishedAt": {
+      "type": "string",
+      "format": "date-time"
+     }
+    }
+   },
+   "SandboxTemplate": {
+    "type": "object",
+    "required": [
+     "id",
+     "name",
+     "aliases",
+     "kind",
+     "mode",
+     "cpu",
+     "memoryGiB",
+     "status",
+     "ready",
+     "builds"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "serviceId": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "aliases": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "template",
+       "snapshot"
+      ]
+     },
+     "mode": {
+      "type": "string",
+      "enum": [
+       "build",
+       "import",
+       "snapshot"
+      ]
+     },
+     "source": {
+      "type": "string"
+     },
+     "image": {
+      "type": "string"
+     },
+     "digest": {
+      "type": "string"
+     },
+     "cpu": {
+      "type": "integer"
+     },
+     "memoryGiB": {
+      "type": "integer"
+     },
+     "gpu": {
+      "$ref": "#/components/schemas/SandboxTemplateGPU"
+     },
+     "sizeBytes": {
+      "type": "integer",
+      "format": "int64"
+     },
+     "sourceSandbox": {
+      "type": "string"
+     },
+     "status": {
+      "type": "string"
+     },
+     "ready": {
+      "type": "boolean"
+     },
+     "builds": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/SandboxTemplateBuild"
+      }
+     },
+     "createdAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "updatedAt": {
+      "type": "string",
+      "format": "date-time"
+     }
+    }
+   },
+   "SandboxTemplateReason": {
+    "type": "object",
+    "required": [
+     "code",
+     "message"
+    ],
+    "properties": {
+     "code": {
+      "type": "string"
+     },
+     "message": {
+      "type": "string"
+     }
+    }
+   },
+   "SandboxTemplateRuntimeCapabilities": {
+    "type": "object",
+    "required": [
+     "cpu",
+     "memoryGiB",
+     "maxCpu",
+     "maxMemoryGiB"
+    ],
+    "properties": {
+     "cpu": {
+      "type": "integer"
+     },
+     "memoryGiB": {
+      "type": "integer"
+     },
+     "maxCpu": {
+      "type": "integer"
+     },
+     "maxMemoryGiB": {
+      "type": "integer"
+     }
+    }
+   },
+   "SandboxTemplateBuildCapabilities": {
+    "type": "object",
+    "required": [
+     "cpu",
+     "memoryGiB",
+     "diskGiB",
+     "maxCpu",
+     "maxMemoryGiB",
+     "maxDiskGiB",
+     "maxConcurrent"
+    ],
+    "properties": {
+     "cpu": {
+      "type": "integer"
+     },
+     "memoryGiB": {
+      "type": "integer"
+     },
+     "diskGiB": {
+      "type": "integer"
+     },
+     "maxCpu": {
+      "type": "integer"
+     },
+     "maxMemoryGiB": {
+      "type": "integer"
+     },
+     "maxDiskGiB": {
+      "type": "integer"
+     },
+     "maxConcurrent": {
+      "type": "integer"
+     }
+    }
+   },
+   "SandboxTemplateCapabilities": {
+    "type": "object",
+    "required": [
+     "runtime",
+     "build",
+     "buildEnabled",
+     "managedImport",
+     "importEnabled",
+     "trustedWorkerAvailable",
+     "warmingEnabled",
+     "snapshotCaptureEnabled",
+     "savedLifecycleEnabled",
+     "savedLifecycleReason"
+    ],
+    "properties": {
+     "runtime": {
+      "$ref": "#/components/schemas/SandboxTemplateRuntimeCapabilities"
+     },
+     "build": {
+      "$ref": "#/components/schemas/SandboxTemplateBuildCapabilities"
+     },
+     "buildEnabled": {
+      "type": "boolean"
+     },
+     "baseBuildReason": {
+      "$ref": "#/components/schemas/SandboxTemplateReason"
+     },
+     "buildReason": {
+      "$ref": "#/components/schemas/SandboxTemplateReason"
+     },
+     "importReason": {
+      "$ref": "#/components/schemas/SandboxTemplateReason"
+     },
+     "snapshotCaptureReason": {
+      "$ref": "#/components/schemas/SandboxTemplateReason"
+     },
+     "managedImport": {
+      "type": "boolean"
+     },
+     "importEnabled": {
+      "type": "boolean"
+     },
+     "trustedWorkerAvailable": {
+      "type": "boolean"
+     },
+     "warmingEnabled": {
+      "type": "boolean"
+     },
+     "snapshotCaptureEnabled": {
+      "type": "boolean"
+     },
+     "savedLifecycleEnabled": {
+      "type": "boolean"
+     },
+     "savedLifecycleReason": {
+      "type": "string"
+     }
+    }
+   },
+   "SandboxTemplateImportRequest": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "source",
+     "name"
+    ],
+    "properties": {
+     "source": {
+      "type": "string",
+      "description": "Image reference to import, per the location's import policy."
+     },
+     "name": {
+      "type": "string",
+      "description": "Template name: 1-63 lowercase letters, digits, '.', '_' or '-'."
+     },
+     "aliases": {
+      "type": "array",
+      "maxItems": 19,
+      "items": {
+       "type": "string"
+      }
+     },
+     "tags": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+       "type": "string"
+      }
+     },
+     "cpuCount": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "memoryMB": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "user": {
+      "type": "string"
+     },
+     "workdir": {
+      "type": "string"
+     },
+     "startCmd": {
+      "type": "string"
+     },
+     "readyCmd": {
+      "type": "string"
+     },
+     "registry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "username",
+       "password"
+      ],
+      "properties": {
+       "username": {
+        "type": "string"
+       },
+       "password": {
+        "type": "string",
+        "format": "password"
+       }
+      }
+     }
+    }
+   },
+   "SandboxTemplateImportResult": {
+    "type": "object",
+    "required": [
+     "templateID",
+     "buildID",
+     "status",
+     "aliases",
+     "reused"
+    ],
+    "properties": {
+     "templateID": {
+      "type": "string"
+     },
+     "buildID": {
+      "type": "string"
+     },
+     "status": {
+      "type": "string"
+     },
+     "aliases": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "reused": {
+      "type": "boolean"
+     }
+    }
+   },
+   "SandboxTemplateAliasesRequest": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+     "aliases": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     }
+    }
+   },
+   "SandboxTemplateAliases": {
+    "type": "object",
+    "required": [
+     "aliases"
+    ],
+    "properties": {
+     "aliases": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     }
+    }
+   },
+   "SandboxTemplateWarmCoverage": {
+    "type": "object",
+    "required": [
+     "enabled",
+     "image",
+     "pool",
+     "pulled",
+     "total",
+     "ready",
+     "expiresAt"
+    ],
+    "properties": {
+     "enabled": {
+      "type": "boolean"
+     },
+     "image": {
+      "type": "string"
+     },
+     "pool": {
+      "type": "string"
+     },
+     "pulled": {
+      "type": "integer"
+     },
+     "total": {
+      "type": "integer"
+     },
+     "ready": {
+      "type": "boolean"
+     },
+     "expiresAt": {
+      "type": "string",
+      "format": "date-time"
+     }
+    }
+   },
+   "SandboxTemplateBuildStep": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "type",
+     "args"
+    ],
+    "properties": {
+     "type": {
+      "type": "string",
+      "enum": [
+       "RUN"
+      ]
+     },
+     "args": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2,
+      "items": {
+       "type": "string"
+      }
+     }
+    }
+   },
+   "SandboxTemplateBuildRequest": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "name",
+     "steps"
+    ],
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "cpuCount": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "memoryMB": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "steps": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": {
+       "$ref": "#/components/schemas/SandboxTemplateBuildStep"
+      }
+     },
+     "startCmd": {
+      "type": "string"
+     },
+     "readyCmd": {
+      "type": "string"
+     },
+     "buildCpu": {
+      "type": "integer"
+     },
+     "buildMemoryGiB": {
+      "type": "integer"
+     },
+     "buildDiskGiB": {
+      "type": "integer"
+     }
+    }
+   },
+   "SandboxTemplateBuildAccepted": {
+    "type": "object",
+    "required": [
+     "templateID",
+     "buildID",
+     "status"
+    ],
+    "properties": {
+     "templateID": {
+      "type": "string"
+     },
+     "buildID": {
+      "type": "string"
+     },
+     "status": {
+      "type": "string"
+     }
+    }
+   },
+   "SandboxTemplateBuildLogs": {
+    "type": "object",
+    "required": [
+     "templateID",
+     "buildID",
+     "status",
+     "reason",
+     "step",
+     "logs",
+     "nextLogsOffset",
+     "buildResources",
+     "diagnostics"
+    ],
+    "properties": {
+     "templateID": {
+      "type": "string"
+     },
+     "buildID": {
+      "type": "string"
+     },
+     "status": {
+      "type": "string"
+     },
+     "reason": {
+      "type": "string"
+     },
+     "step": {
+      "type": "string"
+     },
+     "logs": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "nextLogsOffset": {
+      "type": "integer"
+     },
+     "buildResources": {
+      "$ref": "#/components/schemas/SandboxTemplateBuildResources"
+     },
+     "diagnostics": {
+      "oneOf": [
+       {
+        "$ref": "#/components/schemas/SandboxTemplateDiagnostics"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    }
+   },
+   "GitHubRepository": {
+    "type": "object",
+    "required": [
+     "id",
+     "full_name",
+     "private",
+     "default_branch"
+    ],
+    "properties": {
+     "id": {
+      "type": "integer",
+      "format": "int64"
+     },
+     "full_name": {
+      "type": "string"
+     },
+     "private": {
+      "type": "boolean"
+     },
+     "default_branch": {
+      "type": "string"
+     }
+    }
+   },
+   "GitHubInstallation": {
+    "type": "object",
+    "required": [
+     "id",
+     "account",
+     "repositories"
+    ],
+    "properties": {
+     "id": {
+      "type": "integer",
+      "format": "int64"
+     },
+     "account": {
+      "type": "string"
+     },
+     "repositories": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/GitHubRepository"
+      }
+     }
+    }
+   },
+   "GitHubConnectRequest": {
+    "oneOf": [
+     {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "purpose"
+      ],
+      "properties": {
+       "purpose": {
+        "const": "builds"
+       },
+       "installed": {
+        "type": "boolean"
+       }
+      }
+     },
+     {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "purpose",
+       "organization"
+      ],
+      "properties": {
+       "purpose": {
+        "const": "runners"
+       },
+       "organization": {
+        "type": "string",
+        "maxLength": 39
+       },
+       "installed": {
+        "type": "boolean"
+       }
+      }
+     }
+    ]
+   },
+   "GitHubConnectResponse": {
+    "type": "object",
+    "required": [
+     "url"
+    ],
+    "properties": {
+     "url": {
+      "type": "string",
+      "description": "GitHub authorization URL to send the browser to."
+     }
+    }
+   },
+   "GitHubRunnerGrant": {
+    "type": "object",
+    "required": [
+     "purpose",
+     "organization"
+    ],
+    "properties": {
+     "purpose": {
+      "const": "runners"
+     },
+     "organization": {
+      "type": "string"
+     }
+    }
+   },
+   "GitHubBuildsGrant": {
+    "type": "object",
+    "required": [
+     "purpose",
+     "buildsEnabled",
+     "installations"
+    ],
+    "properties": {
+     "purpose": {
+      "const": "builds"
+     },
+     "buildsEnabled": {
+      "type": "boolean",
+      "description": "The project permits source selection and has a selected repository."
+     },
+     "installations": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/GitHubInstallation"
+      }
+     }
+    }
+   },
+   "GitHubCallbackRequest": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "state"
+    ],
+    "properties": {
+     "state": {
+      "type": "string",
+      "description": "Signed OAuth state from the connect flow; selects the project and purpose."
+     },
+     "code": {
+      "type": "string",
+      "description": "Authorization code for the exchange step."
+     },
+     "repositoryIds": {
+      "type": "array",
+      "items": {
+       "type": "integer",
+       "format": "int64"
+      }
+     }
+    }
+   },
+   "GitHubBuildsSelection": {
+    "type": "object",
+    "required": [
+     "projectId",
+     "installations"
+    ],
+    "properties": {
+     "projectId": {
+      "type": "string"
+     },
+     "installations": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/GitHubInstallation"
+      }
+     }
+    }
+   },
+   "GitHubBuildsSaved": {
+    "type": "object",
+    "required": [
+     "projectId",
+     "saved"
+    ],
+    "properties": {
+     "projectId": {
+      "type": "string"
+     },
+     "saved": {
+      "const": true
+     }
+    }
+   },
+   "GitHubRunnerCallback": {
+    "type": "object",
+    "required": [
+     "purpose",
+     "organization",
+     "projectId"
+    ],
+    "properties": {
+     "purpose": {
+      "const": "runners"
+     },
+     "organization": {
+      "type": "string"
+     },
+     "projectId": {
+      "type": "string"
+     }
+    }
+   },
+   "GitHubCallbackResponse": {
+    "oneOf": [
+     {
+      "$ref": "#/components/schemas/GitHubBuildsSelection"
+     },
+     {
+      "$ref": "#/components/schemas/GitHubBuildsSaved"
+     },
+     {
+      "$ref": "#/components/schemas/GitHubRunnerCallback"
+     }
+    ]
    }
   },
   "securitySchemes": {
@@ -3911,9 +6321,51 @@
   "/api/v1/github/callback": {
    "post": {
     "operationId": "postGithubCallback",
-    "description": "Exchange an authorization code for the verified repository list, or save selected repositoryIds. Requires the interactive session and state that started the connection.",
-    "responses": {"200":{"$ref":"#/components/responses/Success"},"401":{"$ref":"#/components/responses/Unauthorized"},"default":{"$ref":"#/components/responses/Error"}},
-    "tags": ["github"]
+    "description": "Exchange an authorization code for the verified repository list, or save selected repositoryIds. Requires the interactive session and state that started the connection. API tokens and project tokens cannot call this route. Project tokens cannot call this route.",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/GitHubCallbackRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Exchange an authorization code for the verified repository list, or save selected repositoryIds. Requires the interactive session and state that started the connection. API tokens and project tokens cannot call this route. Project tokens cannot call this route.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/GitHubCallbackResponse"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
    }
   },
   "/api/v1/init/{projectId}": {
@@ -6957,6 +9409,7 @@
   "/api/v1/project/{id}/functions": {
    "get": {
     "operationId": "getProjectByIdFunctions",
+    "description": "List functions. Use ?location= to keep only records of one Proxmox location. Project tokens need read level.",
     "parameters": [
      {
       "in": "path",
@@ -6965,11 +9418,43 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "in": "query",
+      "name": "location",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Only records of this Proxmox service's location."
      }
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Functions in the project's locations, or in the named location.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/FunctionView"
+           }
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -6984,6 +9469,7 @@
    },
    "post": {
     "operationId": "postProjectByIdFunctions",
+    "description": "Create a function and start its first deployment (or source build). Name the sandbox provider with x-service-id or ?serviceId= when the project has several. Project tokens need manage level.",
     "parameters": [
      {
       "in": "path",
@@ -6992,11 +9478,59 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "in": "query",
+      "name": "serviceId",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Sandbox provider id."
+     },
+     {
+      "in": "header",
+      "name": "x-service-id",
+      "required": false,
+      "description": "Sandbox provider id; wins over ?serviceId= when both name attached services.",
+      "schema": {
+       "type": "string"
+      }
      }
     ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/FunctionCreateRequest"
+       }
+      }
+     }
+    },
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Created function.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/FunctionView"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -7013,6 +9547,7 @@
   "/api/v1/project/{id}/functions/{fn}": {
    "delete": {
     "operationId": "deleteProjectByIdFunctionsByFn",
+    "description": "Stop and delete the function, its deployments and records. No response body. Project tokens need manage level.",
     "parameters": [
      {
       "in": "path",
@@ -7032,8 +9567,13 @@
      }
     ],
     "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
+     "202": {
+      "description": "Function deleted; no response body.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -7048,6 +9588,7 @@
    },
    "get": {
     "operationId": "getProjectByIdFunctionsByFn",
+    "description": "Read one function with live status and rollout reason. Project tokens need read level.",
     "parameters": [
      {
       "in": "path",
@@ -7068,7 +9609,27 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Function with live status and rollout reason.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/FunctionView"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -7083,6 +9644,7 @@
    },
    "patch": {
     "operationId": "patchProjectByIdFunctionsByFn",
+    "description": "Update a function. Name cannot change; image, size, env, secrets, registryAuth, port, command, args and network start a deployment, imageFollow changes the followed tag; scale settings apply without one. Project tokens need manage level.",
     "parameters": [
      {
       "in": "path",
@@ -7101,9 +9663,39 @@
       }
      }
     ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/FunctionUpdateRequest"
+       }
+      }
+     }
+    },
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Function after the update and any deployment started.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/FunctionView"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -7120,6 +9712,7 @@
   "/api/v1/project/{id}/functions/{fn}/action": {
    "post": {
     "operationId": "postProjectByIdFunctionsByFnAction",
+    "description": "Suspend or resume the function. Project tokens need manage level.",
     "parameters": [
      {
       "in": "path",
@@ -7138,9 +9731,39 @@
       }
      }
     ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/FunctionActionRequest"
+       }
+      }
+     }
+    },
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Function after the action.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/FunctionView"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -7158,30 +9781,7 @@
    "get": {
     "operationId": "getProjectByIdFunctionsByFnBuilds",
     "summary": "List the latest 20 GitHub builds for this function",
-    "parameters": [{"in":"path","name":"id","required":true,"schema":{"type":"string"}},{"in":"path","name":"fn","required":true,"schema":{"type":"string"}}],
-    "responses": {"200":{"$ref":"#/components/responses/Success"},"401":{"$ref":"#/components/responses/Unauthorized"},"default":{"$ref":"#/components/responses/Error"}},
-    "tags": ["project"]
-   },
-   "post": {
-    "operationId": "postProjectByIdFunctionsByFnBuilds",
-    "summary": "Resume the selected source and request the latest branch head",
-    "parameters": [{"in":"path","name":"id","required":true,"schema":{"type":"string"}},{"in":"path","name":"fn","required":true,"schema":{"type":"string"}}],
-    "responses": {"200":{"$ref":"#/components/responses/Success"},"401":{"$ref":"#/components/responses/Unauthorized"},"default":{"$ref":"#/components/responses/Error"}},
-    "tags": ["project"]
-   }
-  },
-  "/api/v1/project/{id}/functions/{fn}/builds/{build}/log": {
-   "get": {
-    "operationId": "getProjectByIdFunctionsByFnBuildsByBuildLog",
-    "summary": "Read archived build output by attempt and stage",
-    "parameters": [{"in":"path","name":"id","required":true,"schema":{"type":"string"}},{"in":"path","name":"fn","required":true,"schema":{"type":"string"}},{"in":"path","name":"build","required":true,"schema":{"type":"string"}}],
-    "responses": {"200":{"$ref":"#/components/responses/Success"},"401":{"$ref":"#/components/responses/Unauthorized"},"default":{"$ref":"#/components/responses/Error"}},
-    "tags": ["project"]
-   }
-  },
-  "/api/v1/project/{id}/functions/{fn}/deployments": {
-   "get": {
-    "operationId": "getProjectByIdFunctionsByFnDeployments",
+    "description": "List the latest 20 GitHub builds for this function. Requires a signed-in customer session; API tokens are refused. Project tokens cannot call this route.",
     "parameters": [
      {
       "in": "path",
@@ -7202,7 +9802,215 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Latest 20 GitHub builds for the function.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/FunctionBuild"
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   },
+   "post": {
+    "operationId": "postProjectByIdFunctionsByFnBuilds",
+    "summary": "Resume the selected source and request the latest branch head",
+    "description": "Resume the selected source and request the latest branch head. Requires a signed-in customer session; API tokens are refused. Project tokens cannot call this route.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "fn",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Build requested.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/FunctionBuildRequested"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   }
+  },
+  "/api/v1/project/{id}/functions/{fn}/builds/{build}/log": {
+   "get": {
+    "operationId": "getProjectByIdFunctionsByFnBuildsByBuildLog",
+    "summary": "Read archived build output by attempt and stage",
+    "description": "Read archived build output by attempt and stage. Requires a signed-in customer session; API tokens are refused. Project tokens cannot call this route.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "fn",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "build",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Archived build output by attempt and stage.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/FunctionBuildLogs"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
+   }
+  },
+  "/api/v1/project/{id}/functions/{fn}/deployments": {
+   "get": {
+    "operationId": "getProjectByIdFunctionsByFnDeployments",
+    "description": "List the function's rollout records, newest first; environment values are blanked for callers who may not manage functions. Project tokens need read level.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "fn",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Function deployments, newest first.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/FunctionDeployment"
+           }
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -7219,6 +10027,7 @@
   "/api/v1/project/{id}/functions/{fn}/logs": {
    "get": {
     "operationId": "getProjectByIdFunctionsByFnLogs",
+    "description": "Read the newest log lines of the function's current instances. Project tokens need read level.",
     "parameters": [
      {
       "in": "path",
@@ -7235,11 +10044,42 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "in": "query",
+      "name": "tail",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "default": 200
+      },
+      "description": "Number of lines; values above 5000 are capped at 5000."
      }
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Newest log lines of the function's current instances.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/FunctionLogs"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -7256,6 +10096,7 @@
   "/api/v1/project/{id}/functions/{fn}/rollback": {
    "post": {
     "operationId": "postProjectByIdFunctionsByFnRollback",
+    "description": "Re-apply the snapshot of a SUPERSEDED deployment as a new deployment; secrets stay current and registryAuth may be set or nulled. Project tokens need manage level.",
     "parameters": [
      {
       "in": "path",
@@ -7274,9 +10115,39 @@
       }
      }
     ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/FunctionRollbackRequest"
+       }
+      }
+     }
+    },
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Function after starting the rollback deployment.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/FunctionView"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -7293,6 +10164,7 @@
   "/api/v1/project/{id}/functions/{fn}/token": {
    "post": {
     "operationId": "postProjectByIdFunctionsByFnToken",
+    "description": "Mint the caller token of the function's public endpoint; replaces any previous token and is shown once. Takes no body. Project tokens cannot call this route.",
     "parameters": [
      {
       "in": "path",
@@ -7313,7 +10185,27 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Minted caller token and when it was set.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/FunctionToken"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -7330,38 +10222,131 @@
   "/api/v1/project/{id}/github": {
    "get": {
     "operationId": "getProjectByIdGithub",
-    "parameters": [{"in":"path","name":"id","required":true,"schema":{"type":"string"}},{"in":"query","name":"purpose","required":true,"schema":{"type":"string","enum":["builds","runners"]}}],
+    "description": "Read the current project grant for purpose=runners or purpose=builds. Requires a signed-in customer session; API tokens and project tokens cannot call this route. Project tokens cannot call this route.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "purpose",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "builds",
+        "runners"
+       ]
+      },
+      "description": "GitHub App purpose."
+     }
+    ],
     "responses": {
      "200": {
       "description": "The current project grant for the selected GitHub App purpose.",
-      "content": {"application/json": {"schema": {"type": "object", "required": ["data"], "properties": {"data": {"oneOf": [
-       {"type": "object", "required": ["purpose", "organization"], "properties": {
-        "purpose": {"const": "runners"}, "organization": {"type": "string"}
-       }},
-       {"type": "object", "required": ["purpose", "buildsEnabled", "installations"], "properties": {
-        "purpose": {"const": "builds"},
-        "buildsEnabled": {"type": "boolean", "description": "The project permits source selection and has a selected repository. Does not grant write permissions or indicate executor readiness."},
-        "installations": {"type": "array", "items": {"type": "object", "required": ["id", "account", "repositories"], "properties": {
-         "id": {"type": "integer", "format": "int64"}, "account": {"type": "string"},
-         "repositories": {"type": "array", "items": {"type": "object", "required": ["id", "full_name", "private", "default_branch"], "properties": {
-          "id": {"type": "integer", "format": "int64"}, "full_name": {"type": "string"}, "private": {"type": "boolean"}, "default_branch": {"type": "string"}
-         }}}
-        }}}
-       }}
-      ]}}}}}
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "oneOf": [
+            {
+             "$ref": "#/components/schemas/GitHubBuildsGrant"
+            },
+            {
+             "$ref": "#/components/schemas/GitHubRunnerGrant"
+            }
+           ]
+          }
+         }
+        }
+       }
+      }
      },
-     "401": {"$ref":"#/components/responses/Unauthorized"}, "default": {"$ref":"#/components/responses/Error"}
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
     },
-    "tags": ["project"]
+    "tags": [
+     "project"
+    ]
    }
   },
   "/api/v1/project/{id}/github/connect": {
    "post": {
     "operationId": "postProjectByIdGithubConnect",
-    "parameters": [{"in":"path","name":"id","required":true,"schema":{"type":"string"}}],
-    "requestBody": {"required":true,"content":{"application/json":{"schema":{"oneOf":[{"type":"object","required":["purpose"],"properties":{"purpose":{"const":"builds"},"installed":{"type":"boolean"}},"additionalProperties":false},{"type":"object","required":["purpose","organization"],"properties":{"purpose":{"const":"runners"},"organization":{"type":"string","maxLength":39},"installed":{"type":"boolean"}},"additionalProperties":false}]}}}},
-    "responses": {"200":{"$ref":"#/components/responses/Success"},"401":{"$ref":"#/components/responses/Unauthorized"},"default":{"$ref":"#/components/responses/Error"}},
-    "tags": ["project"]
+    "description": "Begin a GitHub App connection for builds or runners. Requires a signed-in customer session; API tokens and project tokens cannot call this route. Project tokens cannot call this route.",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/GitHubConnectRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "GitHub authorization URL.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/GitHubConnectResponse"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
    }
   },
   "/api/v1/project/{id}/gpu-capacity": {
@@ -8749,6 +11734,7 @@
   "/api/v1/project/{id}/runner-pools": {
    "get": {
     "operationId": "getProjectByIdRunnerPools",
+    "description": "List the project's runner pools. Project tokens cannot call this route.",
     "parameters": [
      {
       "in": "path",
@@ -8761,7 +11747,30 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Runner pools of the project.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/RunnerPool"
+           }
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -8776,8 +11785,7 @@
    },
    "post": {
     "operationId": "postProjectByIdRunnerPools",
-    "description": "Reserve a paused pool. Requires private organization approval and site admission; disabled until configured.",
-    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RunnerPoolConfig"}}}},
+    "description": "Reserve a paused pool. Requires private organization approval and site admission; disabled until configured. Project tokens cannot call this route.",
     "parameters": [
      {
       "in": "path",
@@ -8788,9 +11796,39 @@
       }
      }
     ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RunnerPoolConfig"
+       }
+      }
+     }
+    },
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Created paused runner pool.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/RunnerPool"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -8807,8 +11845,7 @@
   "/api/v1/project/{id}/runner-pools/preview": {
    "post": {
     "operationId": "postProjectByIdRunnerPoolsPreview",
-    "description": "Check quota and produce a proposed runs-on label. Does not reserve capacity or contact GitHub.",
-    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RunnerPoolConfig"}}}},
+    "description": "Check quota and produce a proposed runs-on label. Does not reserve capacity or contact GitHub. Project tokens cannot call this route.",
     "parameters": [
      {
       "in": "path",
@@ -8819,9 +11856,39 @@
       }
      }
     ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RunnerPoolConfig"
+       }
+      }
+     }
+    },
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Quota and label preview.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/RunnerPoolPreview"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -8838,6 +11905,7 @@
   "/api/v1/project/{id}/runner-pools/{pool}": {
    "delete": {
     "operationId": "deleteProjectByIdRunnerPoolsByPool",
+    "description": "Delete a quiescent runner pool, or request controller deletion. A pending operation answers 202 with no body. Project tokens cannot call this route.",
     "parameters": [
      {
       "in": "path",
@@ -8858,7 +11926,35 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Runner pool removed, or its pending operation acknowledged.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/RunnerPool"
+          }
+         }
+        }
+       }
+      }
+     },
+     "202": {
+      "description": "Deletion is pending on the controller; no response body.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -8873,6 +11969,7 @@
    },
    "get": {
     "operationId": "getProjectByIdRunnerPoolsByPool",
+    "description": "Read one runner pool. Project tokens cannot call this route.",
     "parameters": [
      {
       "in": "path",
@@ -8893,7 +11990,27 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Runner pool detail.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/RunnerPool"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -8908,8 +12025,7 @@
    },
    "put": {
     "operationId": "putProjectByIdRunnerPoolsByPool",
-    "description": "Replace sizing of a fully drained pool. Provider, organization, group and label are immutable.",
-    "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RunnerPoolConfig"}}}},
+    "description": "Replace sizing of a fully drained pool. Provider, organization, group and label are immutable. Project tokens cannot call this route.",
     "parameters": [
      {
       "in": "path",
@@ -8928,9 +12044,39 @@
       }
      }
     ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RunnerPoolConfig"
+       }
+      }
+     }
+    },
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Runner pool after resizing.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/RunnerPool"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -8947,6 +12093,7 @@
   "/api/v1/project/{id}/runner-pools/{pool}/drain": {
    "post": {
     "operationId": "postProjectByIdRunnerPoolsByPoolDrain",
+    "description": "Stop starting runners and drain the pool. Project tokens cannot call this route.",
     "parameters": [
      {
       "in": "path",
@@ -8967,7 +12114,27 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Runner pool after drain request.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/RunnerPool"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -8984,6 +12151,7 @@
   "/api/v1/project/{id}/runner-pools/{pool}/jobs": {
    "get": {
     "operationId": "getProjectByIdRunnerPoolsByPoolJobs",
+    "description": "List runner jobs recorded on the pool's VMs. Project tokens cannot call this route.",
     "parameters": [
      {
       "in": "path",
@@ -9004,7 +12172,30 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Runner pool jobs.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/RunnerPoolJob"
+           }
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -9021,6 +12212,7 @@
   "/api/v1/project/{id}/runner-pools/{pool}/resume": {
    "post": {
     "operationId": "postProjectByIdRunnerPoolsByPoolResume",
+    "description": "Request controller resume of a paused runner pool. A pending operation answers 202 with no body. Project tokens cannot call this route.",
     "parameters": [
      {
       "in": "path",
@@ -9041,7 +12233,35 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Runner pool, or the pending operation acknowledged.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/RunnerPool"
+          }
+         }
+        }
+       }
+      }
+     },
+     "202": {
+      "description": "Resume is pending on the controller; no response body.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -9058,6 +12278,7 @@
   "/api/v1/project/{id}/runner-pools/{pool}/vms": {
    "get": {
     "operationId": "getProjectByIdRunnerPoolsByPoolVms",
+    "description": "List non-gone VMs of the runner pool. Project tokens cannot call this route.",
     "parameters": [
      {
       "in": "path",
@@ -9078,7 +12299,30 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Runner pool VMs.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/RunnerPoolVM"
+           }
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -9283,6 +12527,7 @@
   "/api/v1/project/{id}/sandbox-api-keys": {
    "get": {
     "operationId": "getProjectByIdSandboxApiKeys",
+    "description": "List the project's member sandbox API keys without secrets. Use ?location= to keep one Proxmox location. Project tokens cannot call this route.",
     "parameters": [
      {
       "in": "path",
@@ -9291,11 +12536,43 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "in": "query",
+      "name": "location",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Only keys at this Proxmox location."
      }
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Member sandbox API keys without secrets.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/SandboxAPIKey"
+           }
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -9310,6 +12587,7 @@
    },
    "post": {
     "operationId": "postProjectByIdSandboxApiKeys",
+    "description": "Mint a member sandbox API key; the e2b_ secret is returned once. Name the sandbox provider with x-service-id or ?serviceId= when several are attached. Project tokens cannot call this route.",
     "parameters": [
      {
       "in": "path",
@@ -9318,11 +12596,59 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "in": "query",
+      "name": "serviceId",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Sandbox provider id."
+     },
+     {
+      "in": "header",
+      "name": "x-service-id",
+      "required": false,
+      "description": "Sandbox provider id; wins over ?serviceId= when both name attached services.",
+      "schema": {
+       "type": "string"
+      }
      }
     ],
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SandboxAPIKeyRequest"
+       }
+      }
+     }
+    },
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Minted key, including the secret returned once.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/SandboxAPIKeyCreated"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -9339,6 +12665,7 @@
   "/api/v1/project/{id}/sandbox-api-keys/{keyId}": {
    "delete": {
     "operationId": "deleteProjectByIdSandboxApiKeysByKeyId",
+    "description": "Revoke a member sandbox API key by credential ID; the key stops working immediately. Project tokens cannot call this route.",
     "parameters": [
      {
       "in": "path",
@@ -9359,7 +12686,27 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Key revoked; empty data envelope.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/EmptySuccess"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -9376,6 +12723,7 @@
   "/api/v1/project/{id}/sandbox-paused": {
    "get": {
     "operationId": "getProjectByIdSandboxPaused",
+    "description": "List paused sandboxes; tokens and saved sandbox data are never returned. Resume is currently unavailable. Project tokens need manage level.",
     "parameters": [
      {
       "in": "path",
@@ -9388,7 +12736,30 @@
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Paused sandboxes of the project.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/PausedSandbox"
+           }
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -9405,6 +12776,7 @@
   "/api/v1/project/{id}/sandbox-paused/{sandboxID}": {
    "delete": {
     "operationId": "deleteProjectByIdSandboxPausedBySandboxID",
+    "description": "Delete a paused sandbox; succeeds with 204 and no body. Project tokens need manage level.",
     "parameters": [
      {
       "in": "path",
@@ -9424,8 +12796,13 @@
      }
     ],
     "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
+     "204": {
+      "description": "Paused sandbox removed; no response body.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -9442,6 +12819,7 @@
   "/api/v1/project/{id}/sandbox-paused/{sandboxID}/resume": {
    "post": {
     "operationId": "postProjectByIdSandboxPausedBySandboxIDResume",
+    "description": "Resume a paused sandbox; timeoutSeconds defaults to 300. Project tokens need manage level.",
     "parameters": [
      {
       "in": "path",
@@ -9460,9 +12838,39 @@
       }
      }
     ],
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PausedSandboxResumeRequest"
+       }
+      }
+     }
+    },
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Resumed sandbox and its cloud resource.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/PausedSandboxResumeResult"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -9479,6 +12887,7 @@
   "/api/v1/project/{id}/sandbox-templates": {
    "get": {
     "operationId": "getProjectByIdSandboxTemplates",
+    "description": "List custom templates across locations, or for one named sandbox provider. Accepts ?location=, ?serviceId= and x-service-id. Project tokens need manage level.",
     "parameters": [
      {
       "in": "path",
@@ -9487,11 +12896,61 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "in": "query",
+      "name": "location",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Only templates at this Proxmox location."
+     },
+     {
+      "in": "query",
+      "name": "serviceId",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Sandbox provider id."
+     },
+     {
+      "in": "header",
+      "name": "x-service-id",
+      "required": false,
+      "description": "Sandbox provider id; wins over ?serviceId= when both name attached services.",
+      "schema": {
+       "type": "string"
+      }
      }
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Custom templates visible in the project.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/SandboxTemplate"
+           }
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -9508,6 +12967,7 @@
   "/api/v1/project/{id}/sandbox-templates/capabilities": {
    "get": {
     "operationId": "getProjectByIdSandboxTemplatesCapabilities",
+    "description": "Report template capabilities and the public reason for anything disabled. Project tokens need manage level.",
     "parameters": [
      {
       "in": "path",
@@ -9516,11 +12976,49 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "in": "query",
+      "name": "serviceId",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Sandbox provider id."
+     },
+     {
+      "in": "header",
+      "name": "x-service-id",
+      "required": false,
+      "description": "Sandbox provider id; wins over ?serviceId= when both name attached services.",
+      "schema": {
+       "type": "string"
+      }
      }
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Template build, import, snapshot and warming capabilities.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/SandboxTemplateCapabilities"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -9536,8 +13034,8 @@
   },
   "/api/v1/project/{id}/sandbox-templates/builds": {
    "post": {
-    "description": "Builds the first template of a project from the built-in base of the selected sandbox service, on a managed platform where the operator offers builds. Later builds start from a template of the project: POST /api/v1/project/{id}/sandbox-templates/{templateId}/builds.",
     "operationId": "postProjectByIdSandboxTemplatesBuilds",
+    "description": "Builds the first template of a project from the built-in base of the selected sandbox service, on a managed platform where the operator offers builds. Later builds start from a template of the project: POST /api/v1/project/{id}/sandbox-templates/{templateId}/builds. The sandbox service must be named with x-service-id or ?serviceId=. Project tokens need manage level.",
     "parameters": [
      {
       "in": "path",
@@ -9546,11 +13044,59 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "in": "query",
+      "name": "serviceId",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Sandbox provider id."
+     },
+     {
+      "in": "header",
+      "name": "x-service-id",
+      "required": false,
+      "description": "Sandbox provider id; wins over ?serviceId= when both name attached services.",
+      "schema": {
+       "type": "string"
+      }
      }
     ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SandboxTemplateBuildRequest"
+       }
+      }
+     }
+    },
     "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
+     "202": {
+      "description": "Managed build accepted.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/SandboxTemplateBuildAccepted"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -9567,6 +13113,7 @@
   "/api/v1/project/{id}/sandbox-templates/import": {
    "post": {
     "operationId": "postProjectByIdSandboxTemplatesImport",
+    "description": "Import an approved image as a template; returns 202 with the reservation or reused template. Project tokens need manage level.",
     "parameters": [
      {
       "in": "path",
@@ -9575,11 +13122,59 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "in": "query",
+      "name": "serviceId",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Sandbox provider id."
+     },
+     {
+      "in": "header",
+      "name": "x-service-id",
+      "required": false,
+      "description": "Sandbox provider id; wins over ?serviceId= when both name attached services.",
+      "schema": {
+       "type": "string"
+      }
      }
     ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SandboxTemplateImportRequest"
+       }
+      }
+     }
+    },
     "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
+     "202": {
+      "description": "Import accepted; poll template/build status.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/SandboxTemplateImportResult"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -9596,6 +13191,7 @@
   "/api/v1/project/{id}/sandbox-templates/{templateId}": {
    "delete": {
     "operationId": "deleteProjectByIdSandboxTemplatesByTemplateId",
+    "description": "Delete a template by ID, name or alias; deleting an alias removes only the alias. Project tokens need manage level.",
     "parameters": [
      {
       "in": "path",
@@ -9612,11 +13208,49 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "in": "query",
+      "name": "serviceId",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Sandbox provider id."
+     },
+     {
+      "in": "header",
+      "name": "x-service-id",
+      "required": false,
+      "description": "Sandbox provider id; wins over ?serviceId= when both name attached services.",
+      "schema": {
+       "type": "string"
+      }
      }
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Template removed; empty data envelope.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/EmptySuccess"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -9633,6 +13267,7 @@
   "/api/v1/project/{id}/sandbox-templates/{templateId}/aliases": {
    "delete": {
     "operationId": "deleteProjectByIdSandboxTemplatesByTemplateIdAliases",
+    "description": "Remove aliases from a template; returns the remaining names. Project tokens need manage level.",
     "parameters": [
      {
       "in": "path",
@@ -9649,11 +13284,59 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "in": "query",
+      "name": "serviceId",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Sandbox provider id."
+     },
+     {
+      "in": "header",
+      "name": "x-service-id",
+      "required": false,
+      "description": "Sandbox provider id; wins over ?serviceId= when both name attached services.",
+      "schema": {
+       "type": "string"
+      }
      }
     ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SandboxTemplateAliasesRequest"
+       }
+      }
+     }
+    },
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Template names after removing aliases.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/SandboxTemplateAliases"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -9668,6 +13351,7 @@
    },
    "post": {
     "operationId": "postProjectByIdSandboxTemplatesByTemplateIdAliases",
+    "description": "Add aliases to a template; returns the resulting names. Project tokens need manage level.",
     "parameters": [
      {
       "in": "path",
@@ -9684,11 +13368,59 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "in": "query",
+      "name": "serviceId",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Sandbox provider id."
+     },
+     {
+      "in": "header",
+      "name": "x-service-id",
+      "required": false,
+      "description": "Sandbox provider id; wins over ?serviceId= when both name attached services.",
+      "schema": {
+       "type": "string"
+      }
      }
     ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SandboxTemplateAliasesRequest"
+       }
+      }
+     }
+    },
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Template names after adding aliases.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/SandboxTemplateAliases"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -9705,6 +13437,7 @@
   "/api/v1/project/{id}/sandbox-templates/{templateId}/builds": {
    "post": {
     "operationId": "postProjectByIdSandboxTemplatesByTemplateIdBuilds",
+    "description": "Build a new template from a ready project template using bounded RUN steps. Project tokens need manage level.",
     "parameters": [
      {
       "in": "path",
@@ -9721,11 +13454,59 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "in": "query",
+      "name": "serviceId",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Sandbox provider id."
+     },
+     {
+      "in": "header",
+      "name": "x-service-id",
+      "required": false,
+      "description": "Sandbox provider id; wins over ?serviceId= when both name attached services.",
+      "schema": {
+       "type": "string"
+      }
      }
     ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SandboxTemplateBuildRequest"
+       }
+      }
+     }
+    },
     "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
+     "202": {
+      "description": "Managed build accepted.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/SandboxTemplateBuildAccepted"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -9742,6 +13523,7 @@
   "/api/v1/project/{id}/sandbox-templates/{templateId}/builds/{buildId}/logs": {
    "get": {
     "operationId": "getProjectByIdSandboxTemplatesByTemplateIdBuildsByBuildIdLogs",
+    "description": "Read a build's log page from logsOffset and its diagnostics. Project tokens need manage level.",
     "parameters": [
      {
       "in": "path",
@@ -9766,11 +13548,60 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "in": "query",
+      "name": "serviceId",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Sandbox provider id."
+     },
+     {
+      "in": "header",
+      "name": "x-service-id",
+      "required": false,
+      "description": "Sandbox provider id; wins over ?serviceId= when both name attached services.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "logsOffset",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 0,
+       "default": 0
+      },
+      "description": "Non-negative log-line offset."
      }
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Build log page and diagnostics.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/SandboxTemplateBuildLogs"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -9787,6 +13618,7 @@
   "/api/v1/project/{id}/sandbox-templates/{templateId}/prepare": {
    "get": {
     "operationId": "getProjectByIdSandboxTemplatesByTemplateIdPrepare",
+    "description": "Read warm coverage of a ready project template. Project tokens need manage level.",
     "parameters": [
      {
       "in": "path",
@@ -9803,11 +13635,49 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "in": "query",
+      "name": "serviceId",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Sandbox provider id."
+     },
+     {
+      "in": "header",
+      "name": "x-service-id",
+      "required": false,
+      "description": "Sandbox provider id; wins over ?serviceId= when both name attached services.",
+      "schema": {
+       "type": "string"
+      }
      }
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Warm coverage of a ready project template.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/SandboxTemplateWarmCoverage"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -9822,6 +13692,7 @@
    },
    "post": {
     "operationId": "postProjectByIdSandboxTemplatesByTemplateIdPrepare",
+    "description": "Prepare a ready project template's image for warming and return its coverage. Project tokens need manage level.",
     "parameters": [
      {
       "in": "path",
@@ -9838,11 +13709,49 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "in": "query",
+      "name": "serviceId",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Sandbox provider id."
+     },
+     {
+      "in": "header",
+      "name": "x-service-id",
+      "required": false,
+      "description": "Sandbox provider id; wins over ?serviceId= when both name attached services.",
+      "schema": {
+       "type": "string"
+      }
      }
     ],
     "responses": {
      "200": {
-      "$ref": "#/components/responses/Success"
+      "description": "Warm coverage after preparing a ready project template.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/SandboxTemplateWarmCoverage"
+          }
+         }
+        }
+       }
+      }
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
@@ -10191,90 +14100,247 @@
   "/api/v1/project/{id}/service-accounts/{accountId}/sandbox-api-keys": {
    "get": {
     "operationId": "getProjectByIdServiceAccountsByAccountIdSandboxApiKeys",
-    "tags": ["project"],
     "summary": "List service account sandbox API keys",
-    "description": "Requires a signed-in customer session and iam:manage in the project. Returns metadata only.",
+    "description": "Requires a signed-in customer session and iam:manage in the project. Returns metadata only. Project tokens cannot call this route.",
     "parameters": [
-     {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
-     {"name": "accountId", "in": "path", "schema": {"type": "string"}, "required": true},
-     {"name": "location", "in": "query", "schema": {"type": "string"}, "description": "Only credentials at this project location."}
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "accountId",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "location",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Only credentials at this project location."
+     }
     ],
     "responses": {
      "200": {
-      "description": "Success.",
+      "description": "Service account sandbox API keys without secrets.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
       "content": {
        "application/json": {
         "schema": {
          "type": "object",
-         "properties": {"data": {"type": "array", "items": {"$ref": "#/components/schemas/ServiceAccountSandboxKey"}}},
-         "required": ["data"]
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/ServiceAccountSandboxKey"
+           }
+          }
+         }
         }
        }
       }
      },
-     "401": {"$ref": "#/components/responses/Unauthorized"},
-     "default": {"$ref": "#/components/responses/Error"}
-    }
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
    },
    "post": {
     "operationId": "postProjectByIdServiceAccountsByAccountIdSandboxApiKeys",
-    "tags": ["project"],
     "summary": "Create a service account sandbox API key",
-    "description": "Requires a signed-in customer session and iam:manage in the project. The caller must also hold the cloud resource permissions the login grants. The project must have a sandbox provider. The secret is shown once and stays valid if its maker leaves. Read accounts cannot start or change sandboxes or obtain credentials that allow writing.",
+    "description": "Requires a signed-in customer session and iam:manage in the project. The caller must also hold the cloud resource permissions the login grants. The project must have a sandbox provider. The secret is shown once and stays valid if its maker leaves. Read accounts cannot start or change sandboxes or obtain credentials that allow writing. Project tokens cannot call this route.",
     "parameters": [
-     {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
-     {"name": "accountId", "in": "path", "schema": {"type": "string"}, "required": true},
-     {"name": "serviceId", "in": "query", "schema": {"type": "string"}, "description": "Name the provider when there are several."}
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "accountId",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "serviceId",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Name the provider when there are several."
+     },
+     {
+      "in": "header",
+      "name": "x-service-id",
+      "required": false,
+      "description": "Sandbox provider id; wins over ?serviceId= when both name attached services.",
+      "schema": {
+       "type": "string"
+      }
+     }
     ],
     "requestBody": {
      "required": false,
-     "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "properties": {"name": {"type": "string", "maxLength": 100}}}}}
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "name": {
+          "type": "string",
+          "maxLength": 100
+         }
+        },
+        "additionalProperties": false
+       }
+      }
+     }
     },
     "responses": {
      "200": {
-      "description": "Success.",
+      "description": "Created service account sandbox API key, including the secret returned once.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
       "content": {
        "application/json": {
         "schema": {
          "type": "object",
-         "properties": {"data": {"allOf": [{"$ref": "#/components/schemas/ServiceAccountSandboxKey"}, {"type": "object", "properties": {"key": {"type": "string", "pattern": "^e2b_sa_[0-9a-f]{40}$"}}, "required": ["key"]}]}},
-         "required": ["data"]
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "allOf": [
+            {
+             "$ref": "#/components/schemas/ServiceAccountSandboxKey"
+            },
+            {
+             "type": "object",
+             "required": [
+              "key"
+             ],
+             "properties": {
+              "key": {
+               "type": "string",
+               "pattern": "^e2b_sa_[0-9a-f]{40}$"
+              }
+             }
+            }
+           ]
+          }
+         }
         }
        }
       }
      },
-     "401": {"$ref": "#/components/responses/Unauthorized"},
-     "default": {"$ref": "#/components/responses/Error"}
-    }
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
    }
   },
   "/api/v1/project/{id}/service-accounts/{accountId}/sandbox-api-keys/{keyId}": {
    "delete": {
     "operationId": "deleteProjectByIdServiceAccountsByAccountIdSandboxApiKeysByKeyId",
-    "tags": ["project"],
     "summary": "Revoke a service account sandbox API key",
-    "description": "Requires a signed-in customer session and iam:manage in the project. Use the credential ID, not the secret. The key stops working immediately.",
+    "description": "Requires a signed-in customer session and iam:manage in the project. Use the credential ID, not the secret. The key stops working immediately. Project tokens cannot call this route.",
     "parameters": [
-     {"name": "id", "in": "path", "schema": {"type": "string"}, "required": true},
-     {"name": "accountId", "in": "path", "schema": {"type": "string"}, "required": true},
-     {"name": "keyId", "in": "path", "schema": {"type": "string"}, "required": true}
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "accountId",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "keyId",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
     ],
     "responses": {
      "200": {
-      "description": "Success.",
+      "description": "Credential revoked; empty data envelope.",
+      "headers": {
+       "X-Proxcloud-Api-Level": {
+        "$ref": "#/components/headers/ApiLevel"
+       }
+      },
       "content": {
        "application/json": {
         "schema": {
          "type": "object",
-         "properties": {"data": {"type": "object"}},
-         "required": ["data"]
+         "required": [
+          "data"
+         ],
+         "properties": {
+          "data": {
+           "$ref": "#/components/schemas/EmptySuccess"
+          }
+         }
         }
        }
       }
      },
-     "401": {"$ref": "#/components/responses/Unauthorized"},
-     "default": {"$ref": "#/components/responses/Error"}
-    }
+     "401": {
+      "$ref": "#/components/responses/Unauthorized"
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "tags": [
+     "project"
+    ]
    }
   },
   "/api/v1/project/{id}/vault": {
