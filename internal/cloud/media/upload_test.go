@@ -12,8 +12,17 @@ import (
 
 const simulatedUploadID = "0123456789abcdef01234567"
 
+func privateTempDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func TestUploadResumesAtDurableOffsetAndVerifiesISO(t *testing.T) {
-	root, _, err := UploadVolume(t.TempDir())
+	root, _, err := UploadVolume(privateTempDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +87,7 @@ func TestUploadResumesAtDurableOffsetAndVerifiesISO(t *testing.T) {
 }
 
 func TestUploadVolumeIdentityAndSymlinkRefusal(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateTempDir(t)
 	a, ida, err := UploadVolume(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +98,7 @@ func TestUploadVolumeIdentityAndSymlinkRefusal(t *testing.T) {
 		t.Fatalf("identity not stable: %q %q: %v", ida, idb, err)
 	}
 	b.Close()
-	c, idc, err := UploadVolume(t.TempDir())
+	c, idc, err := UploadVolume(privateTempDir(t))
 	if err != nil || idc == ida {
 		t.Fatalf("different volume considered equal: %q, %v", idc, err)
 	}
