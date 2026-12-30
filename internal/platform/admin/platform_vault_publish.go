@@ -25,6 +25,10 @@ type vaultRegistrationEvidence interface {
 // Baselines without the full evidence implementation leave these POSTs closed.
 func (h *Handler) SetVaultRegistration(j *platformlife.VaultJobs) {
 	h.vaultRegistration = nil
+	h.vaultSpace = nil
+	if impl, ok := any(j).(platformlife.VaultOnboardingSpace); j != nil && j.Store == h.platform && ok {
+		h.vaultSpace = impl
+	}
 	if impl, ok := any(j).(vaultRegistrationEvidence); j != nil && j.Store == h.platform && ok {
 		h.vaultRegistration = impl
 	}

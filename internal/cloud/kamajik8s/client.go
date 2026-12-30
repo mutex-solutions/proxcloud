@@ -424,6 +424,26 @@ func (c *Client) GetNamespace(ctx context.Context, name string) (map[string]any,
 	return c.get(ctx, pathNamespaces, name)
 }
 
+// CreateNamespaceUID uses POST, never apply: a conflict or lost response is
+// not permission to adopt the namespace. The caller must save this response
+// and compare an independent live read before creating any child objects.
+func (c *Client) CreateNamespaceUID(ctx context.Context, name string, labels map[string]string) (string, error) {
+	if !volumeNamespace.MatchString(name) {
+		return "", errors.New("invalid namespace name")
+	}
+	out, err := c.do(ctx, http.MethodPost, pathNamespaces, nil, map[string]any{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": name, "labels": toAny(labels)}}, "")
+	if err != nil {
+		return "", err
+	}
+	n, ns := metaNameNS(out)
+	m, _ := out["metadata"].(map[string]any)
+	uid, _ := m["uid"].(string)
+	if out["kind"] != "Namespace" || out["apiVersion"] != "v1" || n != name || ns != "" || uid == "" {
+		return "", errors.New("missing namespace creation acknowledgement")
+	}
+	return uid, nil
+}
+
 // ListNamespaces lists the namespaces matching labelSelector.
 func (c *Client) ListNamespaces(ctx context.Context, labelSelector string) ([]map[string]any, error) {
 	return c.list(ctx, pathNamespaces, labelSelector)

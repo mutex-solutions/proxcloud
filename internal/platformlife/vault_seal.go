@@ -17,7 +17,8 @@ import (
 var ErrVaultPreserved = errors.New("managed Vault state is present: this build cannot change or remove it; preserve the seal, storage and backups")
 
 type VaultStatus struct {
-	SealID string `json:"sealId"`
+	SealID     string          `json:"sealId"`
+	Onboarding VaultOnboarding `json:"onboarding,omitzero"`
 	// Workload is a protected record of independently witnessed identities,
 	// never populated from a discovery read. A seal-only legacy record stays closed.
 	Workload VaultWorkload `json:"workload,omitzero"`
@@ -159,6 +160,7 @@ func (before sealCheckpoint) check(keys *textcrypt.BlobKeys, run *Run, in *Insta
 		return nil
 	}
 	if before.recorded || before.hasSeal || run.Kind != RunApply || !after.hasStatus || !after.hasSeal ||
+		after.status.Onboarding != (VaultOnboarding{}) ||
 		after.status.Workload != (VaultWorkload{}) || after.provider != "" || after.seal.RuntimeTLS != (vaultCredentialBlob{}) || after.seal.Provisioner != (vaultCredentialBlob{}) ||
 		len(after.components)+len(after.volumes) > 0 || !in.Spec.ObjectStore.enabled() || in.Spec.ObjectStore.InternalCapacityGiB <= 0 {
 		return ErrVaultPreserved

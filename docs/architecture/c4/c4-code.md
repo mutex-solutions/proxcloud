@@ -103,6 +103,17 @@ blocks changes, including a queued Remove with generic data deletion consent.
 A chart-shaped Raft claim discovered in volume inventory also blocks Remove;
 this is not a complete offline disk inventory or permission to adopt a disk.
 
+The separate `vault/prepare` operator action is a fresh, single-voter
+preparation checkpoint. Under the installation lock it checks the installed
+BOM pin, actual internal-store space, absence of a Vault namespace, Argo
+Application and retained PVs, a free Service address and an eligible system
+node. It commits intent and a new sealed generation before a create-only
+namespace POST. Only the server's creation UID, confirmed by an independent
+read, advances the phase to `namespace_prepared`. An ambiguous POST requires
+operator reconciliation. Preparation does not allocate a PVC, install a seal
+mount, initialize OpenBao, or publish a provider. In particular, knowing a
+namespace name is not authority to send a key to its replacement.
+
 `platformlife/vault_custody.go` builds a binary OpenPGP recovery kit from the
 authenticated seal, a break-glass AppRole and a random challenge. The library
 encrypts to one public key after its full fingerprint matches the separately

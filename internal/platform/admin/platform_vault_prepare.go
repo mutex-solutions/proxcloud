@@ -1,0 +1,61 @@
+package admin
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platformlife"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
+)
+
+// Prepare is not an installation PUT or an Apply switch. This bounded first
+// operation commits intent before requesting a new, empty private namespace.
+func (h *Handler) platformVaultPrepare(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !h.platformGate(w, r, externalServiceManagePerm) {
+		return
+	}
+	rc := httpx.RC(r.Context())
+	if rc == nil || rc.Sub == "" || rc.PAT || rc.ProjectToken != nil || rc.SigV4KeyID != "" {
+		httpx.Err(w, 403, 403, "An operator session is required")
+		return
+	}
+	if h.audit == nil || h.vaultSpace == nil || h.maintenanceOff {
+		httpx.Err(w, 503, 503, "Vault preparation unavailable")
+		return
+	}
+	id := chi.URLParam(r, "id")
+	var req struct {
+		Rev     int64                  `json:"rev"`
+		Confirm string                 `json:"confirm"`
+		Vault   platformlife.VaultSpec `json:"vault"`
+	}
+	if !decodeStrictLimited(w, r, &req, 4096) {
+		return
+	}
+	if req.Rev < 1 || req.Confirm != "PREPARE FRESH VAULT "+id || !req.Vault.Enabled {
+		httpx.Err(w, 400, 400, "Invalid fresh Vault confirmation or settings")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	ev := audit.AdminEvent(rc.Sub, rc.Sub)
+	ev.Action, ev.EventContext, ev.ResourceType, ev.ResourceID, ev.Outcome = "VAULT_PREPARE_NAMESPACE", audit.ContextPlatform, "PLATFORM_VAULT", id, "INTENT"
+	ev.ResourceMetadata = map[string]any{"attemptId": pgdoc.NewID()}
+	if h.audit.Log(ctx, ev) != nil {
+		httpx.Err(w, 503, 503, "Vault audit unavailable")
+		return
+	}
+	result, err := h.platform.BeginVaultOnboarding(ctx, id, req.Rev, req.Vault, h.vaultSpace, func(tc context.Context) error { ev.Outcome = audit.OutcomeSuccess; return h.audit.Log(tc, ev) })
+	if err != nil {
+		ev.Outcome = audit.OutcomeFailure
+		_ = h.audit.Log(ctx, ev)
+		httpx.Err(w, 409, 409, "Vault preparation was not confirmed. Inspect installation state before retrying.")
+		return
+	}
+	httpx.OK(w, result)
+}
