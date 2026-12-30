@@ -16,6 +16,7 @@ type Extension = {
   defaultVersion: string
   missing: string[]
   unavailable?: string
+  runtimeNote?: string
 }
 
 type Catalog = { database: string; databases: string[]; extensions: Extension[] }
@@ -33,7 +34,7 @@ function ExtensionError({ error }: { error: Error }) {
       {details?.reason === "extensions_unreachable" && <>
         <p>Use the writer address under Connection to connect to the logical database yourself. Check the list first.</p>
         <code>SELECT name, default_version, installed_version FROM pg_available_extensions ORDER BY name;</code>
-        <p>Replace pg_trgm with the extension name. Run only the command you need.</p>
+        <p>This example is for pg_trgm. Do not substitute an extension that needs cluster startup configuration or a separate package.</p>
         <code>CREATE EXTENSION IF NOT EXISTS "pg_trgm";</code>
         <p>Disabling removes the extension’s functions, types and operators. Applications that use them will break.</p>
         <code>DROP EXTENSION "pg_trgm" RESTRICT;</code>
@@ -104,7 +105,7 @@ export function DatabaseExtensions({ identity, act, readStatistics }: Props) {
           {list.isError && database && <Button size="sm" variant="outline" onClick={() => setDatabase("")}>Back to default database</Button>}
         </div>
         {list.error ? <ExtensionError error={list.error} /> : catalog && <>
-          <p className="text-muted-foreground">Enable and Disable apply only to this logical database and do not restart it. Cluster-managed extensions are read-only here.</p>
+          <p className="text-muted-foreground">Enable and Disable apply only to this logical database and do not restart it. An installed version shows what is in this database, not whether a background worker or startup feature is running.</p>
           {readStatistics && <DatabaseQueryStatistics key={catalog.database} identity={identity} database={catalog.database} read={readStatistics} />}
           <ul className="divide-y">
             {catalog.extensions.map((item) => {
@@ -114,8 +115,9 @@ export function DatabaseExtensions({ identity, act, readStatistics }: Props) {
                 <li key={item.name} className="flex flex-wrap items-center justify-between gap-2 py-3">
                   <div className="min-w-0 flex-1 basis-52 [overflow-wrap:anywhere]">
                     <bdi className="font-mono font-medium">{item.name}</bdi>
-                    <span className="ml-2 text-xs">{enabled ? `Enabled · ${item.installedVersion}` : item.defaultVersion}</span>
+                    <span className="ml-2 text-xs">{enabled ? `Installed · ${item.installedVersion}` : item.defaultVersion ? `Packaged · ${item.defaultVersion}` : "Package not found"}</span>
                     <p className="text-muted-foreground"><bdi>{item.description}</bdi></p>
+                    {item.runtimeNote && <p className="text-xs">{item.runtimeNote}</p>}
                     {reason && <p className="text-xs">{reason}</p>}
                   </div>
                   {!reason && <Button size="sm" variant="outline" aria-label={`${enabled ? "Disable" : "Enable"} ${item.name}`}
@@ -132,7 +134,7 @@ export function DatabaseExtensions({ identity, act, readStatistics }: Props) {
               <DialogDescription>
                 {target.installedVersion
                   ? "This removes the extension’s functions, types and operators. Applications that use them will break. PostgreSQL will refuse if other database objects depend on them."
-                  : `PostgreSQL will install version ${target.defaultVersion} in its default schema.`}
+                  : `PostgreSQL will install version ${target.defaultVersion} in its default schema.${target.runtimeNote ? ` ${target.runtimeNote}` : ""}`}
               </DialogDescription>
             </DialogHeader>
             {target.missing.map((name) => (

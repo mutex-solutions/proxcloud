@@ -160,6 +160,19 @@ project except the endpoint. Billing therefore carries the full price on the
 once the endpoint appears the engine back-bills the current cycle's elapsed hours from
 creation.
 
+### PostgreSQL extension runtime matrix
+
+| Extension | What the platform offers | What remains unverified |
+|---|---|---|
+| `pg_stat_statements` | Creation-time PostgreSQL 18 opt-in. CloudNativePG owns preload and SQL reconciliation; the portal's on-demand sample excludes SQL text. | SQL inventory is not proof of instance-local statistics or of retention across failover. |
+| `pg_prewarm` | Manual SQL use only, version 1.2 on the digest-pinned PostgreSQL 18.7 standard-trixie profile with an amd64 writer. No worker, warmup, forced restart, or CloudNativePG reconciliation is requested. | The isolated container probe installed 1.2 and warmed catalog blocks manually without preload. The provisioned app role, failover, patch targets and physical restores were not certified by that probe. Requalify a new image rather than inheriting this cell. |
+| `pgaudit` | No portal audit configuration. The stock 18.7 probe loaded 18.1 and installed SQL objects, but used `pgaudit.log=none`. | Verify the exact image and CloudNativePG version's startup/SQL ownership, one rollout on all instances, sink access and tenant isolation, and audit selection without sensitive statements or parameters. Verify failover, disable behavior, backup and recovery before offering audit. |
+| `pg_cron` | Not packaged by the verified managed PostgreSQL image. FerretDB uses it internally for DocumentDB; that is a different image and not a customer offer. | Approve the exact package and target scheduler database; verify job ownership, connection budgets, failover, and a restore that keeps jobs paused until reviewed. |
+| PostGIS core | Previously probed with a separate image, not part of the stock managed PostgreSQL profile. No ImageVolume or new package is enabled here. | Verify compatible Kubernetes ImageVolume support and node runtime, signed exact image/OS/architecture artifacts and dependencies (including GEOS and data paths), all-instance mount and cold replacement, application queries/indexes, rollback and physical recovery. Certify dependencies individually before offering them. |
+
+The preload and package decisions above do not change the native PostgreSQL permissions of an existing cluster. An installed
+version is catalog state; it cannot certify that a runtime feature works. No chart versions or artifact pins change for this matrix.
+
 ### MariaDB LOCALES operator pilot
 
 Database chart `0.7.6` can load MariaDB’s bundled [LOCALES plugin](https://mariadb.com/docs/server/reference/data-types/string-data-types/character-sets/internationalization-and-localization/locales-plugin)

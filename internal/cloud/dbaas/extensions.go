@@ -21,9 +21,10 @@ import (
 // Extensions belong to the logical database, not the Application. An install
 // made through SQL must show up here too, even if its package is now missing.
 type Extensions struct {
-	Database   string      `json:"database"`
-	Databases  []string    `json:"databases"`
-	Extensions []Extension `json:"extensions"`
+	Database         string      `json:"database"`
+	Databases        []string    `json:"databases"`
+	Extensions       []Extension `json:"extensions"`
+	prewarmQualified bool
 }
 
 type Extension struct {
@@ -33,6 +34,33 @@ type Extension struct {
 	Description      string   `json:"description"`
 	Missing          []string `json:"missing"`
 	Unavailable      string   `json:"unavailable,omitempty"`
+	RuntimeNote      string   `json:"runtimeNote,omitempty"`
+}
+
+// These packages can appear through native SQL or in an image catalog without
+// being qualified for portal changes. Apply this policy independently of the
+// image's control files, the current login and observed install state.
+func extensionHold(name string) string {
+	switch name {
+	case "pgaudit":
+		return "Not offered. Requires cluster-wide startup configuration and a qualified audit log policy."
+	default:
+		return ""
+	}
+}
+
+func (result *Extensions) changeHold(e Extension, enable bool) string {
+	if reason := extensionHold(e.Name); reason != "" {
+		return reason
+	}
+	// Keep the mutation guard even if the catalog projection is incomplete.
+	if e.Name == "pg_stat_statements" && e.Unavailable == "" {
+		return "Managed by CloudNativePG for the whole cluster."
+	}
+	if enable && e.Name == prewarmName && e.InstalledVersion == "" && e.Unavailable == "" && (!result.prewarmQualified || e.DefaultVersion != prewarmVersion) {
+		return prewarmInstallHold
+	}
+	return e.Unavailable
 }
 
 // SupportsQueryStatistics reports whether the chart pin has the opt-in on the
@@ -49,10 +77,11 @@ func queryStatistics(values map[string]any) bool {
 // PostgreSQL does not keep failed installs in its catalog. Share only the
 // names refused with 55000, until the writer restarts and preloads can change.
 type extensionSession struct {
-	result  *Extensions
-	store   *pgdoc.Store
-	key     string
-	refused struct {
+	result       *Extensions
+	store        *pgdoc.Store
+	key          string
+	stockPrewarm func(context.Context) bool
+	refused      struct {
 		Started time.Time `json:"started"`
 		Names   []string  `json:"names"`
 	}
@@ -68,13 +97,15 @@ SELECT coalesce(a.name, e.extname), coalesce(a.default_version, ''), coalesce(e.
                      THEN 'Not available yet on this cluster. Query statistics can be enabled when creating a supported PostgreSQL database.'
                    WHEN e.oid IS NULL THEN 'Loaded, but not installed in this database yet. CloudNativePG manages this extension.'
                    ELSE 'Managed by CloudNativePG for the whole cluster.' END
-            WHEN coalesce(a.name, e.extname) = 'pgaudit' THEN 'Not available yet. This extension needs to load at startup.'
             WHEN coalesce(a.name, e.extname)::text = ANY($1::text[]) THEN 'Not available yet.'
             WHEN v.name IS NULL THEN 'Not available in this PostgreSQL image.'
             WHEN (current_user <> 'postgres' OR current_setting('is_superuser') <> 'on') AND NOT v.trusted
               THEN 'Only trusted extensions are available with this login.'
             WHEN e.oid IS NOT NULL AND NOT pg_has_role(e.extowner, 'USAGE') THEN 'Another role owns this extension.'
             WHEN e.oid IS NULL AND NOT has_database_privilege(current_database(), 'CREATE') THEN 'This login cannot create extensions in this database.'
+             ELSE '' END,
+       CASE WHEN coalesce(a.name, e.extname) = 'pg_prewarm'
+              THEN 'Manual cache warming does not require preload. Installing these SQL objects does not turn on automatic startup warming.'
             ELSE '' END
 FROM pg_available_extensions a FULL JOIN pg_extension e ON e.extname = a.name
 LEFT JOIN pg_available_extension_versions v ON v.name = a.name AND v.version = a.default_version
@@ -86,10 +117,21 @@ func (session *extensionSession) read(ctx context.Context, conn *pgx.Conn) error
 		return err
 	}
 	session.result.Extensions, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Extension])
+	if err != nil {
+		return err
+	}
 	if len(session.result.Extensions) > 1000 {
 		return errors.New("too many extensions")
 	}
-	return err
+	session.result.prewarmQualified = false
+	for i, e := range session.result.Extensions {
+		if e.Name == prewarmName && e.InstalledVersion == "" && e.DefaultVersion == prewarmVersion && e.Unavailable == "" &&
+			session.stockPrewarm != nil && session.stockPrewarm(ctx) && prewarmWriterQualified(ctx, conn) {
+			session.result.prewarmQualified = true
+		}
+		session.result.Extensions[i].Unavailable = session.result.changeHold(e, e.InstalledVersion == "")
+	}
+	return nil
 }
 
 // Extensions serves the three project actions. Never default the target of a
@@ -132,11 +174,18 @@ func (s *Service) Extensions(ctx context.Context, projectID, dbID, action string
 		}
 		defer release()
 	}
-	if err := s.extensionsReady(ctx, projectID, dbID); err != nil {
+	app, err := s.extensionApp(ctx, projectID, dbID)
+	if err != nil {
 		return result, err
 	}
 	result.Database = database
-	session := extensionSession{result: &result}
+	session := extensionSession{result: &result, stockPrewarm: func(ctx context.Context) bool {
+		if !prewarmProfile(app) {
+			return false
+		}
+		pods, err := s.api.ListPods(ctx, NamespaceFor(projectID), PodSelectorFor(EnginePostgreSQL, dbID))
+		return err == nil && prewarmPodsQualified(app, pods)
+	}}
 	conn, err := s.extensionConnection(ctx, projectID, dbID, &session, change)
 	if err == nil {
 		defer conn.Close(ctx)
@@ -158,11 +207,6 @@ func (s *Service) Extensions(ctx context.Context, projectID, dbID, action string
 			"ProxCloud could not reach the database or confirm its extensions. Read the list again before you repeat a change. If this stays, your operator can check Platform addresses under Platform setup, Network.").WithDetails(map[string]string{"reason": "extensions_unreachable"})
 	}
 	return result, err
-}
-
-func (s *Service) extensionsReady(ctx context.Context, projectID, dbID string) error {
-	_, err := s.extensionApp(ctx, projectID, dbID)
-	return err
 }
 
 func (s *Service) extensionApp(ctx context.Context, projectID, dbID string) (map[string]any, error) {
@@ -255,24 +299,28 @@ func (s *Service) extensionConnection(ctx context.Context, projectID, dbID strin
 	return conn, nil
 }
 
-func (session *extensionSession) change(ctx context.Context, conn *pgx.Conn, name string, enable bool, dependencies []string) error {
-	result := session.result
+// Plan the entire change before opening a write transaction. A held package
+// cannot be changed even when requested as a prerequisite of a different one.
+func (result *Extensions) changeOrder(name string, enable bool, dependencies []string) ([]string, error) {
 	byName := make(map[string]Extension, len(result.Extensions))
 	for _, e := range result.Extensions {
 		byName[e.Name] = e
 	}
 	target, ok := byName[name]
 	if !ok {
-		return httpx.NotFound("Extension not found in this database")
+		return nil, httpx.NotFound("Extension not found in this database")
+	}
+	if reason := result.changeHold(target, enable); reason != "" {
+		return nil, conflict(printable(name) + ": " + reason)
 	}
 	if enable {
 		for _, dep := range target.Missing {
 			if !slices.Contains(dependencies, dep) {
-				return conflict("Enable the required extension " + printable(dep) + " first, or select it as a dependency")
+				return nil, conflict("Enable the required extension " + printable(dep) + " first, or select it as a dependency")
 			}
 		}
 		if len(dependencies) != len(target.Missing) {
-			return conflict("The dependencies do not match. Refresh and try again")
+			return nil, conflict("The dependencies do not match. Refresh and try again")
 		}
 	}
 	// Use the catalog's order, not the request's. A failed install also
@@ -281,24 +329,47 @@ func (session *extensionSession) change(ctx context.Context, conn *pgx.Conn, nam
 	if enable {
 		order = append(slices.Clone(target.Missing), name)
 	}
+	for _, n := range order {
+		e, ok := byName[n]
+		if !ok || strings.ContainsRune(n, 0) {
+			return nil, conflict("Required extension not found in this database")
+		}
+		if reason := result.changeHold(e, enable); reason != "" {
+			return nil, conflict(printable(n) + ": " + reason)
+		}
+	}
+	return order, nil
+}
+
+func (session *extensionSession) change(ctx context.Context, conn *pgx.Conn, name string, enable bool, dependencies []string) error {
+	order, err := session.result.changeOrder(name, enable, dependencies)
+	if err != nil {
+		return err
+	}
 	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		// Check the writer again immediately before DDL; no extension startup
+		// settings or operator-managed SQL objects are changed here.
+		if enable && slices.Contains(order, prewarmName) && session.result.prewarmQualified &&
+			(!session.stockPrewarm(ctx) || !prewarmWriterQualified(ctx, tx)) {
+			return conflict(prewarmInstallHold)
+		}
 		// The image check clears the search path. Restore the PostgreSQL
 		// default only for DDL, never for reading the catalog.
 		if _, err := tx.Exec(ctx, `SET LOCAL search_path = "$user", public`); err != nil {
 			return err
 		}
 		for _, n := range order {
-			e, ok := byName[n]
-			if !ok || strings.ContainsRune(n, 0) {
-				return conflict("Required extension not found in this database")
-			}
-			if e.Unavailable != "" {
-				return conflict(printable(n) + ": " + e.Unavailable)
-			}
 			id := pgx.Identifier{n}.Sanitize()
 			stmt := "DROP EXTENSION " + id + " RESTRICT"
 			if enable {
 				stmt = "CREATE EXTENSION IF NOT EXISTS " + id
+				if n == prewarmName && session.result.prewarmQualified {
+					stmt += " VERSION '" + prewarmVersion + "'"
+				} else if n == prewarmName {
+					// An already installed native extension was listed outside the
+					// approved cell. Do not let CREATE recreate it if it was removed.
+					continue
+				}
 			}
 			if _, err := tx.Exec(ctx, stmt); err != nil {
 				return session.refusal(ctx, n, err)

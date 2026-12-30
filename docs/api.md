@@ -2130,6 +2130,10 @@ PostgreSQL `DATABASE_CLUSTER`. All three actions require `project:cloud_resource
 `data.result` contains `databases` (all logical database names except templates), `database` (the selected name) and
 `extensions` for that database. Each entry has `name`, `description`, `defaultVersion`, `installedVersion` (empty if not
 installed), `missing` (names of required extensions not yet installed) and, if no action is offered, `unavailable` (why).
+The installed version is SQL catalog state, not a claim that a startup feature is running. An optional `runtimeNote`
+explains this distinction for `pg_prewarm`. The API installs only `pg_prewarm` 1.2 on the known stock PostgreSQL 18.7
+standard-trixie image with all instances ready and an amd64 writer. It does not change automatic startup warming or update
+existing installs. `pgaudit` and `pg_stat_statements` cannot be changed through per-database extension actions.
 An explicit `database` needs no connection to any other database. Only a list can omit `database`; it defaults to the
 connection database, normally `app`, or `postgres` if that database is gone.
 

@@ -78,9 +78,11 @@ Open the PostgreSQL cluster, choose **Extensions**, then choose the **logical da
 
 These changes need no restart. Replicas follow the writer, and restoring a backup brings back the database’s installed extensions. With the `app` login only trusted extensions are available, and you cannot remove one owned by another role. Extensions that need preload are not controlled by these buttons.
 
+An **Installed** version shows SQL objects in this database, not a running startup feature. On the supported stock PostgreSQL 18.7 image with an amd64 writer, a login with sufficient privileges can install `pg_prewarm` 1.2 for manual cache warming. Installing it does not run a cache warmup or enable automatic startup warming. No database restart is requested.
+
 ### PostgreSQL query statistics
 
-If your location offers **PostgreSQL query statistics**, turn it on when creating an empty PostgreSQL 18 cluster. It is off by default and does not change existing clusters. CloudNativePG preloads `pg_stat_statements` on every instance and manages its SQL objects in connectable databases, including `template1`. The Extensions tab shows the selected database’s installed version when it is ready. `pgaudit` is not offered.
+If your location offers **PostgreSQL query statistics**, turn it on when creating an empty PostgreSQL 18 cluster. It is off by default and does not change existing clusters. CloudNativePG preloads `pg_stat_statements` on every instance and manages its SQL objects in connectable databases, including `template1`. The Extensions tab shows the selected database’s installed version when it is ready.
 
 In **Extensions**, select a logical database and choose **Read statistics**. The console shows up to ten query IDs ranked by total execution time on the writer, with calls and mean execution time. It does not read query text. To inspect query text directly in PostgreSQL, use the `pg_stat_statements` view; privileged database roles can see other users’ statements. Statistics are local to each instance, not replicated. The counts can change after failover and are not recovered as database data. A physical restore inherits the configuration; it does not let you enable statistics on a previously opted-out source.
 
