@@ -44,3 +44,34 @@ func TestRegistryMirrorConfiguration(t *testing.T) {
 		}
 	}
 }
+
+func TestMirrorDefaultAndPausedCleanup(t *testing.T) {
+	m := registryMirror{mirrorView: mirrorView{Host: "ghcr.io"}}
+	cfg := externalservice.RegistryConfig{Mirrors: externalservice.RegistryMirrors{Enabled: true, Anonymous: true, Hosts: []string{m.Host}}}
+	for _, status := range []int{200, 401, 403, 429, 503} {
+		m.record(&registry.MirrorReport{Status: status}, lifeNow)
+		if m.ready(cfg) != (status == 200) {
+			t.Error(status)
+		}
+		s := lifeSnapshot(lifeTag("old", 8*lifeDay), lifeTag("new", lifeDay))
+		r := s.repositories[lifeRepo]
+		r.mirrorID = m.Host
+		r.mirrorReady = m.ready(cfg)
+		s.repositories = map[string]lifecycleRepository{"p/mirror/ghcr.io/app": r}
+		doc := registryLifecycle{Mirrors: map[string]lifecyclePolicy{m.Host: defaultMirrorPolicy()}}
+		plan := lifePlan(t, doc, s)
+		if (len(plan.remove) == 1) != (status == 200) {
+			t.Fatalf("status %d: %+v", status, plan)
+		}
+		if len(plan.remove) > 0 {
+			l := lifecycleLineOf("p", plan.remove[0])
+			if l.Tag != "old" || l.MirrorID != m.Host || l.Policy != 0 {
+				t.Error(l)
+			}
+		}
+		doc.Mirrors[m.Host].Rules[0].NotPulledDays = new(30)
+		if len(lifePlan(t, doc, s).remove) > 0 {
+			t.Error("30-day rule ignored")
+		}
+	}
+}

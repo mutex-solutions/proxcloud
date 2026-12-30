@@ -1,0 +1,75 @@
+{{- if and .Values.enabled .Values.mirrors }}
+{{- $portal := split ":" (trimPrefix "https://" .Values.portalURL) }}
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: registry-mirror, namespace: registry}
+spec:
+  replicas: 1 # One set of concurrency limits and in-flight copies.
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: proxcloud-registry-mirror}}
+  template:
+    metadata:
+      labels: {app: proxcloud-registry-mirror}
+      annotations:
+        checksum/portal: {{ .Values.portalCA | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector: {node-restriction.kubernetes.io/proxcloud-node-group: system}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: worker
+          image: {{ .Values.images.front }}
+          args: [registry-mirror]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {memory: 512Mi}}
+          ports: [{name: resolve, containerPort: 8080}]
+          readinessProbe: {tcpSocket: {port: resolve}}
+          env:
+            - {name: REGISTRY_HOST, value: {{ .Values.host | quote }}}
+            - {name: REGISTRY_PORTAL_URL, value: {{ .Values.portalURL | quote }}}
+            - name: REGISTRY_MIRROR_KEY
+              valueFrom: {secretKeyRef: {name: registry-mirror, key: token}}
+            {{- if .Values.portalCA }}
+            - {name: SSL_CERT_FILE, value: /etc/registry/portal-ca.crt}
+          volumeMounts: [{name: config, mountPath: /etc/registry, readOnly: true}]
+      volumes: [{name: config, configMap: {name: registry}}]
+            {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: registry-mirror, namespace: registry}
+spec:
+  selector: {app: proxcloud-registry-mirror}
+  ports: [{name: resolve, port: 8080, targetPort: resolve}]
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata: {name: registry-mirror, namespace: registry}
+spec:
+  endpointSelector: {matchLabels: {app: proxcloud-registry-mirror}}
+  ingress:
+    - fromEndpoints: [{matchLabels: {app: proxcloud-registry}}]
+      toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  egress:
+    - toEndpoints: [{matchLabels: {"k8s:io.kubernetes.pod.namespace": kube-system, "k8s:k8s-app": kube-dns}}]
+      toPorts:
+        - ports: [{port: "53", protocol: ANY}]
+          rules: {dns: [{matchPattern: "*"}]}
+    - toEndpoints: [{matchLabels: {app: proxcloud-registry}}]
+      toPorts: [{ports: [{port: "8443", protocol: TCP}]}]
+    {{- if regexMatch `^[0-9.]+$` $portal._0 }}
+    - toCIDR: [{{ $portal._0 }}/32]
+    {{- else }}
+    - toFQDNs: [{matchName: {{ $portal._0 | quote }}}]
+    {{- end }}
+      toPorts: [{ports: [{port: {{ $portal._1 | default "443" | quote }}, protocol: TCP}]}]
+    - toCIDRSet:
+        - cidr: 0.0.0.0/0
+          except: [0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3]
+      toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+{{- end }}

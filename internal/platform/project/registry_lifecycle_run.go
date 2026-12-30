@@ -45,6 +45,7 @@ type lifecycleLine struct {
 	FirstSeen    bool       `json:"firstSeen,omitempty"`
 	LastPulledAt *time.Time `json:"lastPulledAt,omitempty"`
 	Policy       int        `json:"policy"`
+	MirrorID     string     `json:"mirrorId,omitempty"`
 	Rule         int        `json:"rule"`
 	Subject      string     `json:"subject,omitempty"`
 	Status       string     `json:"status,omitempty"`
@@ -52,7 +53,7 @@ type lifecycleLine struct {
 
 func lifecycleLineOf(project string, l lifecycleRemoval) lifecycleLine {
 	line := lifecycleLine{Repository: strings.TrimPrefix(l.repository, project+"/"), Tag: l.name, Digest: l.digest,
-		PushedAt: l.date(), FirstSeen: l.pushedAt.IsZero(), Policy: l.policy, Rule: l.rule, Subject: l.subject}
+		PushedAt: l.date(), FirstSeen: l.pushedAt.IsZero(), Policy: l.policy, MirrorID: l.mirrorID, Rule: l.rule, Subject: l.subject}
 	if !l.lastPulledAt.IsZero() {
 		line.LastPulledAt = &l.lastPulledAt
 	}
@@ -341,12 +342,26 @@ func (h *Handler) applyLifecycleLine(ctx context.Context, es *externalservice.Ex
 	if !found || row.Removed || row.Digest != l.Digest || !row.tag(c.PullsSince).date().Equal(l.PushedAt) {
 		return "kept", nil
 	}
-	reg, _, err := h.registryClient(es, registryAccess(repo, "pull", "delete"))
+	reg, cfg, err := h.registryClient(es, registryAccess(repo, "pull", "delete"))
 	if err != nil {
 		return "", err
 	}
 	// Recheck holds and pull notes, never re-rank the remaining tags.
-	notPulled := doc.Policies[l.Policy-1].Rules[l.Rule-1].NotPulledDays != nil && l.Subject == ""
+	policy, number := doc.policy(l.Repository, l.MirrorID)
+	if l.Policy != number || l.Rule < 1 || l.Rule > len(policy.Rules) {
+		return "kept", nil
+	}
+	if l.MirrorID != "" {
+		var m registryMirror
+		found, err := db.C("registry_mirrors").Get(ctx, es.ID+"/"+run.ProjectID+"/"+l.MirrorID, &m)
+		if err != nil {
+			return "", err
+		}
+		if !found || m.Host != l.MirrorID || !m.ready(cfg) || registry.MirrorName(run.ProjectID, repo, []string{m.Host}) == "" {
+			return "kept", nil
+		}
+	}
+	notPulled := policy.Rules[l.Rule-1].NotPulledDays != nil && l.Subject == ""
 	if notPulled || slices.ContainsFunc(needs, func(n registryNeed) bool { return n.repository == repo && n.digest != "" }) {
 		im, err := h.registryImage(ctx, reg, repo, l.Digest)
 		if isOCIStatus(err, http.StatusNotFound) {
@@ -355,7 +370,7 @@ func (h *Handler) applyLifecycleLine(ctx context.Context, es *externalservice.Ex
 		if err != nil {
 			return "", err
 		}
-		if im.partial || im.size == nil || slices.ContainsFunc(needs, func(n registryNeed) bool { return n.of(repo, registryTag{l.Tag, l.Digest}, im) }) {
+		if im.partial || im.size == nil && l.MirrorID == "" || slices.ContainsFunc(needs, func(n registryNeed) bool { return n.of(repo, registryTag{l.Tag, l.Digest}, im) }) {
 			return "kept", nil
 		}
 		if notPulled {

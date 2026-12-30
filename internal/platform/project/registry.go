@@ -242,7 +242,8 @@ func (h *Handler) registryGet(w http.ResponseWriter, r *http.Request) {
 		MeasuredAt            any    `json:"measuredAt,omitempty"`
 		QuotaGiB              int64  `json:"quotaGiB"`
 		Functions             bool   `json:"functions"` // the project's functions can run its images
-	}{Host: cfg.Host, Prefix: p.ID, State: "READY", QuotaGiB: cfg.QuotaBytes >> 30, Functions: cfg.Functions}
+		Mirrors               bool   `json:"mirrors,omitempty"`
+	}{Host: cfg.Host, Prefix: p.ID, State: "READY", QuotaGiB: cfg.QuotaBytes >> 30, Functions: cfg.Functions, Mirrors: cfg.Mirrors.Enabled}
 	if row != nil {
 		view.UsedBytes, view.MeasuredAt = registryUsedBytes(row), row.Data["measuredAt"]
 		view.TemplateBytes, view.RetainedTemplateBytes = row.Data["templateBytes"], row.Data["retainedTemplateBytes"]
@@ -876,6 +877,20 @@ func (h *Handler) deleteRegistryTag(ctx context.Context, es *externalservice.Ext
 	before, err := lifecycleClock(ctx, h.cloud.DB())
 	if err != nil {
 		return "", false, false, err
+	}
+	if strings.HasPrefix(repo, projectID+"/mirror/") {
+		rows, err := projectMirrors(ctx, h.cloud.DB(), es.ID, projectID)
+		if err != nil {
+			return "", false, false, err
+		}
+		for _, m := range rows {
+			if registry.MirrorName(projectID, repo, []string{m.Host}) != "" {
+				if err := h.removeMirrorTag(ctx, es.ID, repo, tag, reg, before); err != nil {
+					return "", false, false, err
+				}
+				return tag.digest, false, false, nil
+			}
+		}
 	}
 	c := registryCleanup{ID: es.ID + "/" + repo + "@" + tag.digest, ProjectID: projectID, ServiceID: es.ID, Repository: repo, Digests: im.digests, CreatedAt: before}
 	if err := h.registryCleanups().Upsert(ctx, c.ID, c); err != nil {

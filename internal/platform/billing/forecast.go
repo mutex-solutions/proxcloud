@@ -361,7 +361,7 @@ func ProjectMonthEnd(bills []pricing.Bill, in ForecastInput, now time.Time) *For
 		added := decimal.Zero
 		for _, rate := range sortedRates(res.Rates) {
 			units := unitsLeft(rate.TimeUnit, item, res.CreatedAt, res.ChargeFrom, monthStart, now, end)
-			variable := res.VariableRate || open.ResizeChangesRate(item, rate.TimeUnit, rate.Results)
+			variable := res.VariableRate || open.IntervalRateChanged(item, rate.TimeUnit, rate.Results)
 			add, held := pricing.ProjectedAccrual(in.Billing, rate.TimeUnit, rate.Results, item, units, variable)
 			if held {
 				mark(f.reasons, res.ProjectID, ForecastUsage)
@@ -572,7 +572,7 @@ func openBillItems(bills []pricing.Bill, monthStart, monthEnd time.Time) (*prici
 	}
 	out := map[itemKey]*pricing.BillItem{}
 	if open == nil {
-		return &pricing.Bill{ResizeRates: true}, out // the next charge will open it
+		return &pricing.Bill{ResizeRates: true, ScopedRates: true, PlanRates: true}, out // the next charge will open it
 	}
 	for j := range open.Items {
 		it := &open.Items[j]

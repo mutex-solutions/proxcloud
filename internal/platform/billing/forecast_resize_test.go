@@ -16,8 +16,52 @@ func TestForecastResizeRule(t *testing.T) {
 		t.Error("the oldest open bill still uses the old cap")
 	}
 	next, _ := openBillItems(bills, fcMonthEnd, fcMonthEnd.AddDate(0, 1, 0))
-	if !next.ResizeRates {
+	if !next.ResizeRates || !next.PlanRates {
 		t.Error("the coming month must use the new rule")
+	}
+}
+
+// A floating IP does not resize. Changing the plan after 240 hours at 1
+// leaves the item above a whole month at 0.30; this must not freeze it.
+func TestPlanRateChange(t *testing.T) {
+	for _, unit := range []string{pricing.TimeUnitHour, pricing.TimeUnitMinute} {
+		t.Run(unit, func(t *testing.T) {
+			step := time.Hour
+			if unit == pricing.TimeUnitMinute {
+				step = time.Minute
+			}
+			bc := pricing.BillingContext{TimeUnitLimits: map[string]int{unit: 720}}
+			r := &pricing.BillingResource{ResourceID: "ip", ResourceType: "floating_ip", CreatedAt: &fcMonthStart}
+			for _, current := range []bool{false, true} {
+				b := openBill()
+				b.ResizeRates, b.ScopedRates, b.PlanRates = true, true, current
+				charge := func(rate ForecastRate, units int) {
+					at := fcMonthStart.Add(time.Duration(units) * step)
+					rc := pricing.RatingContext{TimeUnit: unit, CycleTimestamp: at}
+					for range 2 {
+						pricing.SaveChargingToBill(rc, bc, &b, r, rate.Results, at)
+					}
+				}
+				first, cheaper := hourRate("public", "1"), hourRate("scoped", "0.30")
+				for _, rate := range []*ForecastRate{&first, &cheaper} {
+					rate.TimeUnit, rate.Results[0].PricePlanRule.TimeUnit = unit, unit
+				}
+				charge(first, 240)
+				in := ForecastInput{Billing: bc, Resources: []ForecastResource{{ResourceID: r.ResourceID, ResourceType: r.ResourceType, Rates: []ForecastRate{cheaper}}}}
+				f := ProjectMonthEnd([]pricing.Bill{b}, in, fcMonthStart.Add(240*step))
+				charge(cheaper, 241)
+				if !current {
+					decEq(t, "legacy forecast", f.Projected, "0")
+					decEq(t, "legacy charge", b.CalculateTotalAmount(), "240")
+					continue
+				}
+				decEq(t, "forecast", f.Projected, "144")
+				decEq(t, "first cheaper unit", b.CalculateTotalAmount(), "240.30")
+				charge(cheaper, 480)
+				charge(first, 721)
+				decEq(t, "return to public price, capped at 720 units", b.CalculateTotalAmount(), "552")
+			}
+		})
 	}
 }
 

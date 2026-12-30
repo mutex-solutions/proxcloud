@@ -5,8 +5,10 @@ import { emptyIssuer, serviceTLS, type IssuerRef, type ServiceTLS } from "./mana
 
 export const REGISTRY_TLS = ["acme-dns-cloudflare", "upload", "issuer"] as const
 export type RegistryTLSMode = typeof REGISTRY_TLS[number]
+type MirrorSettings = Partial<Record<"enabled" | "docker" | "github" | "quay" | "kubernetes" | "anyPublic" | "anonymous", boolean>> & { max?: number }
 
 export type RegistrySpec = {
+  mirrors?: MirrorSettings
   enabled: boolean
   host?: string; address?: string; sizeGiB?: number; defaultQuotaGiB?: number
   portalURL?: string; portalCA?: string
@@ -17,6 +19,7 @@ export type RegistrySpec = {
 export type RegistryStatus = { host: string; address: string; sizeGiB: number; defaultQuotaGiB: number; applied?: boolean }
 
 export type RegistryForm = {
+  mirrors?: MirrorSettings
   enabled: boolean
   host: string; address: string; sizeGiB: string; quotaGiB: string
   portalURL: string; portalCA: string
@@ -31,6 +34,7 @@ const DEFAULT_QUOTA_GIB = 10 // platformlife.registryQuotaGiB
 
 export function specToRegistryForm(s?: RegistrySpec): RegistryForm {
   return {
+    mirrors: s?.mirrors,
     enabled: s?.enabled === true,
     host: s?.host ?? "", address: s?.address ?? "", sizeGiB: s?.sizeGiB ? String(s.sizeGiB) : "", quotaGiB: String(s?.defaultQuotaGiB || DEFAULT_QUOTA_GIB),
     portalURL: s?.portalURL ?? "", portalCA: s?.portalCA ?? "",
@@ -45,7 +49,7 @@ export function registryFormToSpec(f: RegistryForm, prev?: RegistrySpec): Regist
   if (JSON.stringify({ ...f, price: undefined }) === JSON.stringify(specToRegistryForm(prev))) return prev
   const gib = (s: string) => (/^\d+$/.test(s.trim()) ? Number(s.trim()) : undefined) // JSON leaves an undefined key out
   return {
-    ...prev, enabled: f.enabled,
+    ...prev, enabled: f.enabled, mirrors: f.mirrors,
     host: f.host.trim().toLowerCase(), address: f.address.trim(), sizeGiB: gib(f.sizeGiB), defaultQuotaGiB: gib(f.quotaGiB),
     portalURL: f.portalURL.trim(), portalCA: f.portalCA.trim(),
     tls: serviceTLS(f),

@@ -663,8 +663,14 @@ resource free. If no rule matches or none prices a positive quantity, the waterm
 The next price covers the missed time, even after a resize. Two hours at 3 USD, two on a free
 flavor and one back at 3 USD cost 9 USD. With an unpriced flavor instead, the same five hours cost 15 USD.
 
-**Upgrade.** The rating service sets `resizeRates` (resize caps) and `scopedRates` (provider scope
-and zero prices) only when it opens a bill. Open and issued bills keep their original rules.
+**Plan changes.** On new bills a lower per-minute or per-hour price also applies to resources
+that cannot resize. For example, 240 hours at 1 USD followed by 480 at 0.30 USD cost 384 USD,
+even though the first 240 USD exceed a full month at the new price. The unit limit still applies.
+This does not split usage between different time units or change monthly fees or usage totals.
+
+**Upgrade.** The rating service sets `resizeRates` (resize caps), `scopedRates` (provider scope
+and zero prices) and `planRates` (interval price changes) only when it opens a bill.
+Open and issued bills keep their original rules.
 A discount can shrink on the next bill if it used to include other providers' items.
 The forecast counts from the open bill's watermark and uses the new rules for a month without a bill.
 As before, the forecast excludes adjustments. Buckets, registries and functions keep their existing
