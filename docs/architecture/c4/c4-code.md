@@ -52,6 +52,14 @@ blocks changes, including a queued Remove with generic data deletion consent.
 A chart-shaped Raft claim discovered in volume inventory also blocks Remove;
 this is not a complete offline disk inventory or permission to adopt a disk.
 
+`platformlife/vault_backup.go` uses the pinned store address on the internal
+TLS port 9444, with different write and verification principals. `Save` checks
+the budget, WAL reserve and 15% free floor before every known-length part.
+It returns a receipt only after reading the exact version back and matching
+size, SHA-256 and sealed archive structure. No snapshot is written to disk or
+the portal database. The caller must provide the live space readings, verified
+cluster identity and lock. No scheduler or retention policy is active yet.
+
 ## GitHub App and build state
 
 `internal/githubapp` speaks to GitHub.com only. `Check` tests an App key and
