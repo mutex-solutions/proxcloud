@@ -1,0 +1,163 @@
+package project
+
+import (
+	"context"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+)
+
+// The scope is derived from the two attachments, the project and the locked
+// installation. No request can supply the organization, cluster, seal or path.
+type vaultOwner struct {
+	Organization string `json:"organizationId"`
+	Installation string `json:"installationId"`
+	Location     string `json:"location"`
+	Region       string `json:"region"`
+	Cluster      string `json:"clusterId"`
+	Seal         string `json:"sealId"`
+}
+
+type vaultBindingRecord struct {
+	ID        string        `json:"id"`
+	Owner     vaultOwner    `json:"owner"`
+	Namespace vault.Binding `json:"namespace"`
+	Phase     string        `json:"phase"`
+}
+
+const (
+	vaultCreating    = "creating"
+	vaultConfiguring = "configuring"
+	vaultReady       = "ready"
+)
+
+type vaultBindings interface {
+	load(context.Context, string) (vaultBindingRecord, bool, error)
+	insertIntent(context.Context, vaultBindingRecord) error
+	advance(context.Context, vaultBindingRecord, vaultBindingRecord) error
+}
+
+type vaultBindingStore struct{ db *pgdoc.DB }
+
+func (s vaultBindingStore) load(ctx context.Context, id string) (vaultBindingRecord, bool, error) {
+	var row vaultBindingRecord
+	ok, err := s.db.C("vault_bindings").Get(ctx, id, &row)
+	return row, ok, err
+}
+
+// Both collections must be empty for this ID, not just the binding table.
+// The lock-owning session commits intent before the first creation attempt.
+func (s vaultBindingStore) insertIntent(ctx context.Context, row vaultBindingRecord) error {
+	if row.Phase != vaultCreating || row.Namespace.ID != "" {
+		return vault.ErrIdentity
+	}
+	var existing vaultLedger
+	if ok, err := s.db.C("vault_inventory").Get(ctx, row.ID, &existing); err != nil || ok {
+		return vault.ErrIdentity
+	}
+	_, err := s.db.C("vault_bindings").InsertOne(ctx, row)
+	return err
+}
+
+func (s vaultBindingStore) advance(ctx context.Context, old, next vaultBindingRecord) error {
+	return s.db.WithTx(ctx, func(ctx context.Context) error {
+		table := s.db.C("vault_bindings")
+		var current vaultBindingRecord
+		found, err := table.GetForUpdate(ctx, old.ID, &current)
+		if err != nil || !found || old != current || old.ID != next.ID || old.Owner != next.Owner || old.Namespace.Intent != next.Namespace.Intent {
+			return vault.ErrIdentity
+		}
+		switch {
+		case old.Phase == vaultCreating && old.Namespace.ID == "" && next.Phase == vaultConfiguring && next.Namespace.ID != "":
+		case old.Phase == vaultConfiguring && next.Phase == vaultReady && next.Namespace == old.Namespace && next.Namespace.ID != "":
+			// Insert, never upsert. An unexpected row (even an empty one) is a
+			// reconciliation issue. A crash cannot leave only one half published.
+			initial := struct {
+				ID string `json:"id"`
+				vaultLedger
+			}{next.ID, vaultLedger{Binding: next.Namespace, Secrets: map[string]vaultSlot{}, Keys: map[string]vaultSlot{}}}
+			if _, err := s.db.C("vault_inventory").InsertOne(ctx, initial); err != nil {
+				return vault.ErrIdentity
+			}
+		default:
+			return vault.ErrIdentity
+		}
+		if ok, err := table.Replace(ctx, next.ID, next); err != nil || !ok {
+			return vault.ErrUnavailable
+		}
+		return nil
+	})
+}
+
+// The setup implementation is bound to one already-verified installation and
+// provisioner login. Verify must be read-only, even for a repeated enable.
+type vaultNamespaceSetup interface {
+	create(context.Context, vault.Intent) (vault.Binding, error)
+	prepare(context.Context, vault.Binding) error
+	verify(context.Context, vault.Binding) error
+}
+
+func (r vaultBindingRecord) owned(t vaultTarget, owner vaultOwner) bool {
+	return r.ID == t.project+":"+t.service && r.Owner == owner && owner.Cluster != "" && owner.Seal != "" &&
+		owner.Installation == t.installation && owner.Region == t.region && owner.Location == t.location &&
+		r.Namespace.ProjectID == t.project && r.Namespace.ServiceID == t.service && r.Namespace.Valid()
+}
+
+// Only an explicit enable may create. A saved creating intent with no observed
+// ID is ambiguous, even if lookup would now report absence. Do not dispatch
+// twice or guess that a namespace with matching metadata belongs to us.
+func resolveVaultBinding(ctx context.Context, store vaultBindings, setup vaultNamespaceSetup, t vaultTarget, owner vaultOwner, enable bool) (vault.Binding, error) {
+	id := t.project + ":" + t.service
+	row, found, err := store.load(ctx, id)
+	if err != nil {
+		return vault.Binding{}, vault.ErrUnavailable
+	}
+	if !found {
+		if !enable {
+			return vault.Binding{}, vault.ErrNotFound
+		}
+		intent, err := vault.NewIntent(t.project, t.service)
+		if err != nil || owner.Installation == "" || owner.Installation != t.installation || owner.Cluster == "" || owner.Seal == "" || owner.Location != t.location || owner.Region != t.region {
+			return vault.Binding{}, vault.ErrIdentity
+		}
+		row = vaultBindingRecord{ID: id, Owner: owner, Namespace: vault.Binding{Intent: intent}, Phase: vaultCreating}
+		if store.insertIntent(ctx, row) != nil {
+			return vault.Binding{}, vault.ErrUnavailable
+		}
+		b, err := setup.create(ctx, intent)
+		if err != nil || b.Intent != intent || !b.Valid() {
+			return vault.Binding{}, vault.ErrUnavailable
+		}
+		next := row
+		next.Namespace = b
+		next.Phase = vaultConfiguring
+		if store.advance(ctx, row, next) != nil {
+			return vault.Binding{}, vault.ErrUnavailable
+		}
+		row = next
+	}
+	if !row.owned(t, owner) {
+		return vault.Binding{}, vault.ErrIdentity
+	}
+	switch row.Phase {
+	case vaultReady:
+		if err := setup.verify(ctx, row.Namespace); err != nil {
+			return vault.Binding{}, vault.ErrUnavailable
+		}
+	case vaultConfiguring:
+		if !enable {
+			return vault.Binding{}, vault.ErrConflict
+		}
+		if setup.prepare(ctx, row.Namespace) != nil || setup.verify(ctx, row.Namespace) != nil {
+			return vault.Binding{}, vault.ErrUnavailable
+		}
+		next := row
+		next.Phase = vaultReady
+		if store.advance(ctx, row, next) != nil {
+			return vault.Binding{}, vault.ErrUnavailable
+		}
+	default:
+		return vault.Binding{}, vault.ErrIdentity
+	}
+	return row.Namespace, nil
+}

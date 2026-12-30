@@ -121,8 +121,13 @@ type Namespace struct {
 	path   string
 }
 
+// Valid checks only the persisted shape, never live ownership.
+func (b Binding) Valid() bool {
+	return b.Intent.valid() && namespaceID.MatchString(b.ID) && b.ID != "root"
+}
+
 func (c *Client) VerifyNamespace(ctx context.Context, provisioner string, b Binding) (Namespace, error) {
-	if !b.Intent.valid() || !namespaceID.MatchString(b.ID) || b.ID == "root" {
+	if !b.Valid() {
 		return Namespace{}, ErrInvalid
 	}
 	got, err := c.lookup(ctx, provisioner, b.Intent)
