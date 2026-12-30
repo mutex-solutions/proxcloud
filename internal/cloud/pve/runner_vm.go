@@ -157,7 +157,7 @@ func (c *Client) runnerConfigOf(ctx context.Context, want RunnerVMIdentity) (Run
 		return RunnerObservation{}, nil, ErrRunnerVMIdentity
 	}
 	vols, err := c.StorageContents(ctx, want.Node, want.Store, "images", want.VMID)
-	if err != nil || len(vols) != 0 {
+	if err != nil || vols == nil || len(vols) != 0 {
 		return RunnerObservation{}, nil, errors.Join(ErrRunnerVMIdentity, err)
 	}
 	return RunnerObservation{Absent: true}, nil, nil
@@ -202,6 +202,9 @@ func (c *Client) PrepareRunnerVM(ctx context.Context, want RunnerVMIdentity, poo
 	}
 	params["digest"] = cfg.Str("digest")
 	up, err := c.SetVMConfig(ctx, want.Node, want.VMID, params)
+	if err == nil && up == "" {
+		err = ErrRunnerVMIdentity
+	}
 	if err == nil {
 		err = c.WaitTask(ctx, up)
 	}
@@ -217,6 +220,9 @@ func (c *Client) PrepareRunnerVM(ctx context.Context, want RunnerVMIdentity, poo
 			return err
 		}
 		up, err = c.ResizeDisk(ctx, want.Node, want.VMID, "scsi0", strconv.Itoa(diskGiB)+"G")
+		if err == nil && up == "" {
+			err = ErrRunnerVMIdentity
+		}
 		if err == nil {
 			err = c.WaitTask(ctx, up)
 		}

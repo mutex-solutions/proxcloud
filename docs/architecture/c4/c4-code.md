@@ -921,8 +921,10 @@ flowchart LR
   gate --> pool["runnerWrite: pool, quota row and audit in one commit"]:::impl
   pool --> hold["ReserveRunner: placement lease, quota lock, site and pool caps"]:::impl
   hold --> slot["runner_vm: STARTING through REMOVING hold capacity"]:::impl
-  slot -.-> worker["One-job VM worker"]:::planned
-  worker -.-> gone["ConfirmDeleted: matching VMID and UUID release slot"]:::impl
+  slot --> reconciler["Internal ReconcileRunnerVM: gated, stopped linked clone"]:::impl
+  reconciler --> pve["Private runner template → proxcloud-runners"]:::impl
+  reconciler --> gone["Release only after identity and disk cleanup are proven"]:::impl
+  pve -.-> worker["Qualified network, boot and one-job credential"]:::planned
 ```
 
 `Store.PollOnce` takes a separate listener lease per pool. `Pool.Apply` stores the

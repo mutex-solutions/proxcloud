@@ -62,7 +62,7 @@ func TestRunnerVMProviderPreparationAndGuardedCleanup(t *testing.T) {
 	identity := RunnerVMIdentity{Cluster: ca, Node: "pve1", Name: name, UUID: "owned", Store: "runner", VMID: 150}
 	var state sync.Mutex
 	cfg := VMConfig{"name": name, "smbios1": "uuid=owned", "scsihw": "virtio-scsi-single", "scsi0": "runner:vm-150-disk-0,size=8G", "digest": "config-generation"}
-	status, member, left := "stopped", true, false
+	status, member, left, unknown := "stopped", true, false, false
 	var configWrites, resizes, stops, deletes int
 	_, c := fakePVE(t, fakeRoutes{
 		"GET /api2/json/nodes/pve1/certificates/info": say(fmt.Sprintf(`{"data":[{"filename":"pve-root-ca.pem","fingerprint":%q}]}`, ca)),
@@ -85,6 +85,10 @@ func TestRunnerVMProviderPreparationAndGuardedCleanup(t *testing.T) {
 			}
 			if left {
 				fmt.Fprint(w, `{"data":[{"vmid":150,"volid":"runner:vm-150-disk-0"}]}`)
+				return
+			}
+			if unknown {
+				fmt.Fprint(w, `{"data":null}`)
 				return
 			}
 			fmt.Fprint(w, `{"data":[]}`)
@@ -172,10 +176,16 @@ func TestRunnerVMProviderPreparationAndGuardedCleanup(t *testing.T) {
 		t.Fatalf("absence incorrectly proven with disks left: %v", err)
 	}
 	state.Lock()
-	left = false
+	left, unknown = false, true
 	if configWrites != 1 || resizes != 1 || stops != 1 || deletes != 1 {
 		t.Errorf("writes: config=%d resize=%d stop=%d delete=%d", configWrites, resizes, stops, deletes)
 	}
+	state.Unlock()
+	if _, err := c.ObserveRunnerVM(ctx, identity); !errors.Is(err, ErrRunnerVMIdentity) {
+		t.Fatalf("unknown volume state counted as empty: %v", err)
+	}
+	state.Lock()
+	unknown = false
 	state.Unlock()
 	if ob, err := c.ObserveRunnerVM(ctx, identity); err != nil || !ob.Absent {
 		t.Fatalf("verified absence not recognized: %+v %v", ob, err)
