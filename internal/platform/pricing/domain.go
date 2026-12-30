@@ -39,10 +39,12 @@ const (
 
 // PricePlan is the pricePlan document.
 type PricePlan struct {
-	ID               string                     `json:"id,omitempty"`
-	Name             string                     `json:"name,omitempty"`
-	Enabled          bool                       `json:"enabled"`
-	AccessMode       string                     `json:"accessMode,omitempty"`
+	ID         string `json:"id,omitempty"`
+	Name       string `json:"name,omitempty"`
+	Enabled    bool   `json:"enabled"`
+	AccessMode string `json:"accessMode,omitempty"`
+	// ActiveSince is set when a plan is created or (re)enabled/published. Legacy plans have no inferred start.
+	ActiveSince      time.Time                  `json:"activeSince,omitzero"`
 	ServiceProviders []PricePlanServiceProvider `json:"serviceProviders,omitempty"`
 	CreatedAt        *time.Time                 `json:"createdAt,omitempty"`
 	UpdatedAt        *time.Time                 `json:"updatedAt,omitempty"`
@@ -71,15 +73,17 @@ type PricePlanServiceProvider struct {
 // PricePlanRule is the pricePlanRule document; FK pricePlanId
 // to PricePlan (rules are not embedded).
 type PricePlanRule struct {
-	ID           string                  `json:"id,omitempty"`
-	Name         string                  `json:"name,omitempty"`
-	TimeUnit     string                  `json:"timeUnit,omitempty"`
-	ResourceType string                  `json:"resourceType,omitempty"`
-	PricePlanID  string                  `json:"pricePlanId,omitempty"`
-	ApplyMethod  string                  `json:"applyMethod,omitempty"`
-	Prices       []PricePlanRulePrice    `json:"prices,omitempty"`
-	Filters      []PricePlanRuleFilter   `json:"filters,omitempty"`
-	Modifiers    []PricePlanRuleModifier `json:"modifiers,omitempty"`
+	// AssignedSince is resolution metadata, not a rule field editable by a client.
+	AssignedSince time.Time               `json:"-"`
+	ID            string                  `json:"id,omitempty"`
+	Name          string                  `json:"name,omitempty"`
+	TimeUnit      string                  `json:"timeUnit,omitempty"`
+	ResourceType  string                  `json:"resourceType,omitempty"`
+	PricePlanID   string                  `json:"pricePlanId,omitempty"`
+	ApplyMethod   string                  `json:"applyMethod,omitempty"`
+	Prices        []PricePlanRulePrice    `json:"prices,omitempty"`
+	Filters       []PricePlanRuleFilter   `json:"filters,omitempty"`
+	Modifiers     []PricePlanRuleModifier `json:"modifiers,omitempty"`
 }
 
 // PricePlanRulePrice (embedded): a priced attribute with graduated tiers.

@@ -178,7 +178,6 @@ func (s *Service) chargeProjectAt(ctx context.Context, profile *billing.BillingP
 	if err != nil {
 		return err
 	}
-	planIDs, includePublic := pricePlanConfig(profile)
 	for _, unit := range intervalUnits {
 		cutoff := ceilForTimeUnit(at, unit)
 		cycleStart, cycleEnd, _ := chargeCycle(cutoff, unit)
@@ -219,7 +218,7 @@ func (s *Service) chargeProjectAt(ctx context.Context, profile *billing.BillingP
 					continue
 				}
 			}
-			plans, rules, err := s.d.Pricing.ChargeRules(ctx, planIDs, includePublic, es.ID, intervalUnits...)
+			plans, rules, err := s.chargeRules(ctx, profile, es.ID, cycleStart, intervalUnits...)
 			if err != nil {
 				return err
 			}

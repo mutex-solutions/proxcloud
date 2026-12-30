@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"time"
 
 	"github.com/shopspring/decimal"
 
@@ -23,6 +24,7 @@ func (r *Repo) InsertPricePlanDoc(ctx context.Context, doc pgdoc.M) (pgdoc.M, er
 	delete(doc, "id")
 	delete(doc, "_id")
 	doc["_id"] = pgdoc.NewID()
+	doc["activeSince"] = time.Now().UTC()
 	if _, err := r.c(pricePlanCollection).InsertOne(ctx, doc); err != nil {
 		return nil, err
 	}

@@ -71,7 +71,11 @@ func SaveChargingToBill(rc RatingContext, bc BillingContext, bill *Bill, res *Bi
 	if item.AppliedPricePlanRules == nil {
 		item.AppliedPricePlanRules = []BillItemAppliedPricePlanRule{}
 	}
-	bill.updateBillItems(rc, bc, res, results, item)
+	if !res.NotEligibleForBilling && HasAssignmentStart(results) {
+		bill.rateAssigned(rc, bc, res, results, item)
+	} else {
+		bill.updateBillItems(rc, bc, res, results, item)
+	}
 	now := clockNow
 	item.UpdatedAt = &now
 }

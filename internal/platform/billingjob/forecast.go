@@ -58,7 +58,6 @@ func (s *Service) ForecastInput(ctx context.Context, profileID string, now time.
 	}
 	in.Billing = bc
 	cycleStart, _ := monthBounds(now)
-	planIDs, includePublic := pricePlanConfig(profile)
 	eng := s.d.Engine.At(now)
 	seen := 0
 	for i := range externalServices {
@@ -89,7 +88,7 @@ func (s *Service) ForecastInput(ctx context.Context, profileID string, now time.
 		}
 		rules := map[string][]pricing.PricePlanRule{}
 		for _, tu := range forecastTimeUnits {
-			_, rs, err := s.d.Pricing.ChargeRules(ctx, planIDs, includePublic, es.ID, tu)
+			_, rs, err := s.chargeRules(ctx, profile, es.ID, cycleStart, tu)
 			if err != nil {
 				return in, err
 			}

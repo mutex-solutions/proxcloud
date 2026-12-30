@@ -47,6 +47,41 @@ type Contact struct {
 type PricePlanConfiguration struct {
 	PricePlanIDs            []string `json:"pricePlanIds"`
 	IncludePublicPricePlans bool     `json:"includePublicPricePlans"`
+	// Server-owned starts of uninterrupted assignments. Absent on legacy profiles.
+	AssignedSince map[string]time.Time `json:"assignedSince,omitempty"`
+	PublicSince   *time.Time           `json:"publicSince,omitempty"`
+}
+
+// AssignPlans preserves the starts of continuing assignments, including an unknown legacy start.
+// Public selection is continuous across an empty list and a nonempty list with inclusion on.
+func (old PricePlanConfiguration) AssignPlans(ids []string, public bool, at time.Time) PricePlanConfiguration {
+	at = at.UTC()
+	next := PricePlanConfiguration{PricePlanIDs: []string{}, IncludePublicPricePlans: public, AssignedSince: map[string]time.Time{}}
+	prior := map[string]bool{}
+	for _, id := range old.PricePlanIDs {
+		prior[id] = true
+	}
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		next.PricePlanIDs = append(next.PricePlanIDs, id)
+		if !prior[id] {
+			next.AssignedSince[id] = at
+		} else if start, ok := old.AssignedSince[id]; ok {
+			next.AssignedSince[id] = start
+		}
+	}
+	if public || len(ids) == 0 {
+		if old.IncludePublicPricePlans || len(prior) == 0 {
+			next.PublicSince = old.PublicSince
+		} else {
+			next.PublicSince = &at
+		}
+	}
+	return next
 }
 
 // Owner is the minimal creator info billing needs (passed in by the org service
