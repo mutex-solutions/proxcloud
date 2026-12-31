@@ -9,6 +9,7 @@ package cephcred
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -53,9 +54,36 @@ func NewKeyRepo(db *pgdoc.DB, enc *textcrypt.Encryptor) *KeyRepo {
 	return &KeyRepo{col: db.C(s3KeyCollection), enc: enc}
 }
 
-// keyID is deterministic per (project, service, name) so a repeated create is an upsert, not a duplicate.
+// keyID is deterministic per (project, service, name): a name is one key.
 func keyID(projectID, serviceID, name string) string {
 	return projectID + "_" + serviceID + "_" + name
+}
+
+// ErrKeyExists: the project already has a key of that name on the service, or one is being created right now.
+var ErrKeyExists = errors.New("an S3 key with this name exists")
+
+// Create stores a new key with the access and secret key that issue makes at the object store. A name that is taken is
+// ErrKeyExists before issue runs: issue would replace the secret of the key that is in use. The row decides, so a user
+// left at the store by a create that was not stored does not block its name.
+func (r *KeyRepo) Create(ctx context.Context, k *S3Key, issue func(context.Context) (access, secret string, err error)) error {
+	id := keyID(k.ProjectID, k.ServiceID, k.Name)
+	held, err := r.col.DB().WithAdvisoryLock(ctx, "s3-key:"+id, true, func() error {
+		found, err := r.col.Exists(ctx, pgdoc.M{"_id": id})
+		if err != nil {
+			return err
+		}
+		if found {
+			return ErrKeyExists
+		}
+		if k.AccessKey, k.SecretKey, err = issue(ctx); err != nil {
+			return err
+		}
+		return r.Save(ctx, k)
+	})
+	if err == nil && !held {
+		return ErrKeyExists
+	}
+	return err
 }
 
 // Save upserts the key, encrypting the secret.

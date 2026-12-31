@@ -1,7 +1,6 @@
 package org
 
 import (
-	"encoding/json"
 	"net/http"
 	"slices"
 
@@ -125,7 +124,9 @@ func (h *RoleHandler) createRole(w http.ResponseWriter, r *http.Request) {
 		Description string   `json:"description"`
 		Permissions []string `json:"permissions"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if !httpx.Decode(w, r, &req) {
+		return
+	}
 	if err := h.policy.RequirePermissionsWithinOwn(r.Context(), u.Sub, orgID, req.Permissions); err != nil {
 		h.fail(w, err)
 		return
@@ -148,7 +149,9 @@ func (h *RoleHandler) updateRole(w http.ResponseWriter, r *http.Request) {
 		Description *string  `json:"description"`
 		Permissions []string `json:"permissions"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if !httpx.DecodeOptional(w, r, &req) {
+		return
+	}
 	cur, err := h.roleSvc.GetByID(r.Context(), orgID, chi.URLParam(r, "roleId"))
 	if httpx.IsAccessUnchecked(err) {
 		h.fail(w, httpx.AccessUnchecked(err))

@@ -267,8 +267,8 @@ func (h *Handler) organizationCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Require a non-null name; a missing name is a 400.
-	if req.Name == "" {
-		httpx.WriteError(w, httpx.BadRequest("Organization name must not be null"))
+	name, err := httpx.Name(req.Name)
+	if httpx.WriteError(w, err) {
 		return
 	}
 	if req.CreateBillingProfile && req.OwnerSub == "" {
@@ -293,7 +293,7 @@ func (h *Handler) organizationCreate(w http.ResponseWriter, r *http.Request) {
 		owner = o
 	}
 	// Build + save the org (customInfo defaults to {}) — both branches.
-	doc := pgdoc.M{"name": req.Name, "customInfo": pgdoc.M{}}
+	doc := pgdoc.M{"name": name, "customInfo": pgdoc.M{}}
 	if req.Description != "" {
 		doc["description"] = req.Description
 	}
@@ -362,7 +362,9 @@ func (h *Handler) organizationUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	before := maps.Clone(org)
 	if req.Name != nil {
-		org["name"] = *req.Name
+		if org["name"], err = httpx.Name(*req.Name); httpx.WriteError(w, err) {
+			return
+		}
 	}
 	if req.Description != nil {
 		org["description"] = *req.Description

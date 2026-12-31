@@ -6,7 +6,6 @@ package projectinvite
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -291,7 +290,9 @@ func (h *Handler) invite(w http.ResponseWriter, r *http.Request) {
 		Email     string `json:"email"`
 		ProjectID string `json:"projectId"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if !httpx.Decode(w, r, &req) {
+		return
+	}
 	// Authorize the caller on the TARGET project before minting an invite — without this a member
 	// of any project could mint invites into an arbitrary project by id.
 	proj, err := h.projectSvc.GetProjectByID(r.Context(), req.ProjectID)
@@ -302,6 +303,10 @@ func (h *Handler) invite(w http.ResponseWriter, r *http.Request) {
 	email := user.NormalEmail(req.Email)
 	if err := h.mayInvite(r.Context(), u.Sub, proj, email); err != nil {
 		httpx.WriteError(w, err)
+		return
+	}
+	if email == "" {
+		httpx.WriteError(w, httpx.BadRequest("email is required"))
 		return
 	}
 	inv, err := h.createInvite(r.Context(), u, email, req.ProjectID, false)
@@ -509,8 +514,7 @@ func (h *Handler) invitation(w http.ResponseWriter, r *http.Request, u *user.Use
 		return nil, false
 	}
 	inv, err := h.repo.ByToken(r.Context(), chi.URLParam(r, "token"))
-	if err != nil {
-		httpx.Err(w, http.StatusInternalServerError, http.StatusInternalServerError, err.Error())
+	if httpx.WriteError(w, err) {
 		return nil, false
 	}
 	if inv == nil {
@@ -586,8 +590,7 @@ func (h *Handler) accept(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	if err := h.repo.DeleteByEmailAndProjectID(ctx, email, projectID); err != nil {
-		httpx.Err(w, http.StatusInternalServerError, http.StatusInternalServerError, err.Error())
+	if err := h.repo.DeleteByEmailAndProjectID(ctx, email, projectID); httpx.WriteError(w, err) {
 		return
 	}
 	// Audit ACCEPT_INVITE on PROJECT_INVITE (project context, invite id, project name); the actor is the caller's sub.
@@ -613,8 +616,7 @@ func (h *Handler) decline(w http.ResponseWriter, r *http.Request) {
 	if inv != nil {
 		projectID, _ := inv["projectId"].(string)
 		email, _ := inv["email"].(string)
-		if err := h.repo.DeleteByEmailAndProjectID(r.Context(), email, projectID); err != nil {
-			httpx.Err(w, http.StatusInternalServerError, http.StatusInternalServerError, err.Error())
+		if err := h.repo.DeleteByEmailAndProjectID(r.Context(), email, projectID); httpx.WriteError(w, err) {
 			return
 		}
 		// Audit DELETE on PROJECT_INVITE for a declined invite.
@@ -655,8 +657,7 @@ func (h *Handler) mine(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	invs, err := h.repo.ByEmail(r.Context(), u.ProvenEmail())
-	if err != nil {
-		httpx.Err(w, http.StatusInternalServerError, http.StatusInternalServerError, err.Error())
+	if httpx.WriteError(w, err) {
 		return
 	}
 	out := make([]map[string]any, 0, len(invs))

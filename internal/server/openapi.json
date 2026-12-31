@@ -8159,7 +8159,7 @@
        "schema": {
         "type": "object",
         "required": ["name"],
-        "properties": {"name": {"type": "string", "minLength": 1, "description": "Organization name; must not be empty."}, "description": {"type": "string"}}
+        "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 255, "description": "Organization name: 1 to 255 characters on one line, without control characters. Spaces around it are cut."}, "description": {"type": "string"}}
        }
       }
      }
@@ -8240,7 +8240,7 @@
        "schema": {
         "type": "object",
         "properties": {
-         "name": {"type": "string", "description": "Omit or send an empty string to leave unchanged."},
+         "name": {"type": "string", "maxLength": 255, "description": "Omit or send an empty string to leave unchanged. Otherwise 1 to 255 characters on one line, without control characters. Spaces around it are cut."},
          "description": {"type": "string", "description": "Omit or send an empty string to leave unchanged."}
         }
        }
@@ -9251,7 +9251,7 @@
         "type": "object",
         "required": ["name", "organizationId"],
         "properties": {
-         "name": {"type": "string", "minLength": 1, "description": "Project name; must not be empty."},
+         "name": {"type": "string", "minLength": 1, "maxLength": 255, "description": "Project name: 1 to 255 characters on one line, without control characters. Spaces around it are cut."},
          "organizationId": {"type": "string", "description": "Organization that owns the project."},
          "memberSubs": {
           "type": "array",
@@ -14062,7 +14062,7 @@
        "schema": {
         "type": "object",
         "required": ["name"],
-        "properties": {"name": {"type": "string", "minLength": 1, "description": "New project name."}}
+        "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 255, "description": "New project name: 1 to 255 characters on one line, without control characters. Spaces around it are cut."}}
        }
       }
      }
@@ -14983,7 +14983,7 @@
      "401": {"$ref": "#/components/responses/Unauthorized"},
      "403": {"description": "Missing project:cloud_resource:api_access."},
      "404": {"description": "Project not found."},
-     "409": {"description": "Project is deleting or suspended, or the object store reported a quota conflict."},
+     "409": {"description": "A key with this name exists (rotate it for a new secret), the project is deleting or suspended, or the object store reported a quota conflict."},
      "503": {"description": "Cloud client or S3 keys not ready, or the object store is busy."},
      "default": {"$ref": "#/components/responses/Error"}
     }

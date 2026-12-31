@@ -48,8 +48,9 @@ func NewService(repo *Repo, orgRepo *org.Repo, b *billing.Repo, users *user.Repo
 // and flips to ENABLED only when billing is off or the org's billing profile is
 // ACTIVE. (Cloud bootstrap on ENABLED is deferred.)
 func (s *Service) CreateProject(ctx context.Context, creatorSub, name, orgID string, memberSubs []string) (*Project, error) {
-	if name == "" {
-		return nil, httpx.BadRequest("The project name must not be null ")
+	name, err := httpx.Name(name)
+	if err != nil {
+		return nil, err
 	}
 	o, err := s.orgRepo.FindByID(ctx, orgID)
 	if err != nil {
@@ -297,8 +298,12 @@ func (s *Service) ListForSub(ctx context.Context, sub string) ([]ProjectView, er
 	return views, nil
 }
 
-// Rename sets a new name.
+// Rename sets a new name (httpx.Name).
 func (s *Service) Rename(ctx context.Context, sub, id, name string) (*Project, error) {
+	name, err := httpx.Name(name)
+	if err != nil {
+		return nil, err
+	}
 	p, err := s.GetProject(ctx, sub, id)
 	if err != nil {
 		return nil, err

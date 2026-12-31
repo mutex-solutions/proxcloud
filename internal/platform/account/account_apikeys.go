@@ -19,7 +19,6 @@ import (
 	"crypto/md5"
 	"crypto/sha1"
 	"encoding/hex"
-	"encoding/json"
 	"net/http"
 	"time"
 
@@ -88,7 +87,9 @@ func (h *Handler) createAPIKey(w http.ResponseWriter, r *http.Request) {
 		Scope         string `json:"scope"`
 		ExpiresInDays int    `json:"expiresInDays"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if !httpx.DecodeOptional(w, r, &req) {
+		return
+	}
 	if len(req.Description) > maxPATDescription {
 		httpx.Err(w, http.StatusBadRequest, 400, "validation.size")
 		return
@@ -123,8 +124,7 @@ func (h *Handler) createAPIKey(w http.ResponseWriter, r *http.Request) {
 		expiresAt = &e
 		doc["expiresAt"] = e
 	}
-	if _, err := h.pat.InsertOne(r.Context(), doc); err != nil {
-		httpx.Err(w, http.StatusInternalServerError, 500, "internal.error")
+	if _, err := h.pat.InsertOne(r.Context(), doc); httpx.WriteError(w, err) {
 		return
 	}
 	h.apiKeyAudit(u, audit.ActionCreate, pk)
@@ -190,8 +190,7 @@ func (h *Handler) deleteAPIKey(w http.ResponseWriter, r *http.Request) {
 	}
 	id := chi.URLParam(r, "id")
 	deleted, err := h.pat.DeleteOne(r.Context(), pgdoc.M{"_id": id, "sub": u.Sub})
-	if err != nil {
-		httpx.Err(w, http.StatusInternalServerError, 500, "internal.error")
+	if httpx.WriteError(w, err) {
 		return
 	}
 	// Only audit a real revoke — an unknown / not-owned id is a silent no-op, so it must not emit

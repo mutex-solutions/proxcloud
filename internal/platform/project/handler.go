@@ -2,7 +2,6 @@ package project
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -1006,7 +1005,9 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		OrganizationID string   `json:"organizationId"`
 		MemberSubs     []string `json:"memberSubs"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if !httpx.Decode(w, r, &req) {
+		return
+	}
 	o, err := h.orgSvc.GetOrganizationForUser(r.Context(), req.OrganizationID, u.Sub)
 	if err != nil {
 		h.fail(w, err)
@@ -1126,7 +1127,9 @@ func (h *Handler) rename(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name string `json:"name"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if !httpx.Decode(w, r, &req) {
+		return
+	}
 	p, err := h.svc.Rename(r.Context(), u.Sub, proj.ID, req.Name)
 	if err != nil {
 		h.fail(w, err)
@@ -1161,7 +1164,9 @@ func (h *Handler) updateOrganization(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		OrganizationID string `json:"organizationId"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if !httpx.Decode(w, r, &req) {
+		return
+	}
 	// Validate the user is a member of the TARGET org, and may create projects there.
 	target, err := h.orgSvc.GetOrganizationForUser(r.Context(), req.OrganizationID, u.Sub)
 	if err != nil {
@@ -1266,7 +1271,9 @@ func (h *Handler) addUserToProject(w http.ResponseWriter, r *http.Request) {
 		UserSub string `json:"userSub"`
 		Role    string `json:"role"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if !httpx.Decode(w, r, &req) {
+		return
+	}
 	p, err := h.svc.AddMember(r.Context(), proj.ID, req.UserSub, req.Role, h.policy.OwnerCheck(u.Sub))
 	if err != nil {
 		h.fail(w, err)
@@ -1304,7 +1311,9 @@ func (h *Handler) updateProjectMemberRole(w http.ResponseWriter, r *http.Request
 	var req struct {
 		Role string `json:"role"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if !httpx.Decode(w, r, &req) {
+		return
+	}
 	p, err := h.svc.UpdateMemberRole(r.Context(), proj.ID, chi.URLParam(r, "sub"), req.Role, h.policy.OwnerCheck(u.Sub))
 	if err != nil {
 		h.fail(w, err)

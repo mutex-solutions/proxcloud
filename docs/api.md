@@ -50,6 +50,10 @@ envelope (`pkg/httpx/response.go`):
 - A single error is an object (not an array): `{ "errors": { "code": <int>, "message": "<key>" } }`.
 - A few endpoints return a bare object/list with no envelope (e.g.
   `account/details`, some affiliate reads) via `Raw`.
+- A body that is not valid JSON, or has a value of the wrong type, is a `400` and
+  changes nothing (`httpx.Decode`, `httpx.DecodeOptional`). The name of a project
+  or an organization follows `httpx.Name`: 1 to 255 characters on one line,
+  without control characters; the spaces around it are cut.
 
 ### Managed Vault setup
 

@@ -28,7 +28,7 @@ The project credentials have full access to every bucket in the project. Treat t
 
 ### Additional keys for apps and teammates
 
-You can also create **additional access keys** scoped to specific buckets — hand one to a backup job, a CDN, or a teammate without sharing the project credentials. A new key has **no access until you grant it a bucket**: open a bucket's **Settings → Access** and grant the key **Read**, **Read & write**, or **Full control**. Revoke it there too. Additional keys can be rotated and deleted independently, and deleting one removes its access from every bucket.
+You can also create **additional access keys** scoped to specific buckets — hand one to a backup job, a CDN, or a teammate without sharing the project credentials. A new key has **no access until you grant it a bucket**: open a bucket's **Settings → Access** and grant the key **Read**, **Read & write**, or **Full control**. Revoke it there too. Each key has its own name: a name that is in use is refused, and the key that holds it keeps working. Additional keys can be rotated and deleted independently, and deleting one removes its access from every bucket.
 
 ## Connect a client
 
