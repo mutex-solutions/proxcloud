@@ -112,6 +112,8 @@ func TestOrphanIPs(t *testing.T) {
 		{ServerID: project.LBAddressOwner("abc"), NIC: "net1", CreatedAt: at(-time.Hour)},
 		// No VM or missing-VM sample can release a Metal hold, even if one owner field is damaged.
 		alloc("metal:lease", "metal", time.Hour), alloc("metal:lease", "net0", time.Hour), alloc("101", "metal", time.Hour),
+		// A runner VM is not in the project's pool: its address is its slot's, whatever the project's inventory shows.
+		alloc("runner:slot", project.RunnerNIC, time.Hour),
 	}
 	listed := map[string]bool{"100": true, "103": true, "104": true, "105": true}
 	rows := map[string]*cloud.CloudResource{

@@ -73,6 +73,7 @@ export function RunnerPoolCard({ pid, pool: p, flavors, refresh }: { pid: string
     <p>Private group: {p.group} · Workflow label: <code>{p.runsOn}</code></p>
     <p>Size per VM: {p.size.vcpus} vCPUs · {p.size.ramMb} MiB RAM · {p.size.diskGb} GiB disk</p>
     <p>Idle target: {p.minIdle} · Maximum VM slots: {p.max} · Longest job: {p.longestMinutes} min</p>
+    {p.networkId && <p>Project network: <code>{p.networkId}</code>. Jobs can reach the servers of this project{p.networkMode === "project-dhcp" && " and can use their addresses"}. The network cannot be deleted while this pool uses it.</p>}
     <p>Assigned and waiting: {p.assignedWaiting}. This is not the total GitHub queue.</p>
     <div className="flex flex-wrap gap-2">
       {resume && <Button variant="outline" disabled={action.isPending} onClick={() => action.mutate('resume')}>Request resume</Button>}

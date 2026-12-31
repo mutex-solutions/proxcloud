@@ -1,6 +1,7 @@
 package pve
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"fmt"
@@ -21,6 +22,11 @@ type RunnerAttachment struct {
 	// Comma-separated additional IPv4 management, service and site-public prefixes.
 	// Completeness is established by the qualified site; an empty list is never accepted.
 	Deny string
+	// Project and VNet name the project network of a pool that asked for one; empty means RunnerVNet. Subnets are that
+	// network's and Open are the project's, both comma-separated and as they were when the slot got its lease.
+	Project, VNet, Subnets, Open string
+	// DHCP: that network's own server assigns the address, so IP is empty.
+	DHCP bool
 }
 
 const RunnerVNet = "pcrunnet"
@@ -43,12 +49,15 @@ func (a RunnerAttachment) Valid(slot, cluster, uuid string) bool {
 	ip, e1 := netip.ParseAddr(a.IP)
 	dns, e3 := netip.ParseAddr(a.Resolver)
 	mac, e4 := net.ParseMAC(a.MAC)
-	if !ok || e1 != nil || e3 != nil || e4 != nil || !ip.Is4() || !dns.Is4() || !dns.IsGlobalUnicast() || !s.Contains(ip) || ip == gw || ip == s.Addr() || !s.Contains(ip.Next()) || len(mac) != 6 || mac[0]&3 != 2 {
+	if !ok || !a.projectNetworkValid() || e3 != nil || e4 != nil || !dns.Is4() || !dns.IsGlobalUnicast() || len(mac) != 6 || mac[0]&3 != 2 {
+		return false
+	}
+	if !a.DHCP && (e1 != nil || !ip.Is4() || !s.Contains(ip) || ip == gw || ip == s.Addr() || !s.Contains(ip.Next())) {
 		return false
 	}
 	for _, x := range append(slices.Clone(runnerDeny), strings.Split(a.Deny, ",")...) {
 		prefix, err := netip.ParsePrefix(x)
-		if err != nil || !prefix.Addr().Is4() || prefix.Masked() != prefix || prefix.Contains(dns) {
+		if err != nil || !prefix.Addr().Is4() || prefix.Masked() != prefix || !a.DHCP && prefix.Contains(dns) {
 			return false
 		}
 	}
@@ -61,6 +70,11 @@ func (a RunnerAttachment) rules() []FirewallRule {
 		out = append(out, FirewallRule{Type: "out", Action: act, Dest: dest, Proto: proto, DPort: port, Enable: 1, Comment: "proxcloud:runner-egress"})
 	}
 	add("DROP", "::/0", "", "")
+	if a.Open != "" { // first match wins: the project's own networks lie inside the ranges below
+		for _, x := range strings.Split(a.Open, ",") {
+			add("ACCEPT", x, "", "")
+		}
+	}
 	for _, x := range append(slices.Clone(runnerDeny), strings.Split(a.Deny, ",")...) {
 		add("DROP", x, "", "")
 	}
@@ -74,8 +88,16 @@ func runnerRuleMatches(got, want FirewallRule, i int) bool {
 	want.Pos = i
 	return got == want
 }
-func runnerFenceOptions(o map[string]any) bool {
-	for k, v := range map[string]string{"enable": "1", "policy_in": "DROP", "policy_out": "DROP", "ipfilter": "1", "macfilter": "1", "dhcp": "0", "ndp": "0", "radv": "0"} {
+func (a RunnerAttachment) firewallOptions() map[string]string {
+	o := map[string]string{"enable": "1", "policy_in": "DROP", "policy_out": "DROP", "ipfilter": "1", "macfilter": "1", "dhcp": "0", "ndp": "0", "radv": "0"}
+	if a.DHCP {
+		o["dhcp"] = "1"
+	}
+	return o
+}
+
+func runnerFenceOptions(o map[string]any, want map[string]string) bool {
+	for k, v := range want {
 		if fmt.Sprint(o[k]) != v {
 			return false
 		}
@@ -83,6 +105,25 @@ func runnerFenceOptions(o map[string]any) bool {
 	return true
 }
 func (c *Client) runnerTopology(ctx context.Context, a RunnerAttachment, node string) error {
+	if a.VNet != "" {
+		n, err := c.RunnerNetwork(ctx, a.Project, a.VNet, a.CIDR, node)
+		if err != nil {
+			return err
+		}
+		if n.DHCP != a.DHCP || n.Gateway != a.Gateway {
+			return ErrRunnerVMIdentity
+		}
+	} else if err := c.runnerIsolatedTopology(ctx, a, node); err != nil {
+		return err
+	}
+	why, warn, err := c.FirewallNotEnforcing(ctx)
+	if err != nil || why != "" || warn != "" {
+		return ErrRunnerVMIdentity
+	}
+	return nil
+}
+
+func (c *Client) runnerIsolatedTopology(ctx context.Context, a RunnerAttachment, node string) error {
 	z, err := c.ListSDNZones(ctx)
 	if err != nil {
 		return err
@@ -117,17 +158,16 @@ func (c *Client) runnerTopology(ctx context.Context, a RunnerAttachment, node st
 	if sub.CIDR != a.CIDR || sub.Gateway != a.Gateway || sub.SNAT != 1 || sub.Pending != nil || sub.State != "" || len(sub.DHCPRange) != 0 {
 		return ErrRunnerVMIdentity
 	}
-	why, warn, err := c.FirewallNotEnforcing(ctx)
-	if err != nil || why != "" || warn != "" {
-		return ErrRunnerVMIdentity
-	}
 	return nil
 }
 
 func runnerNIC(a RunnerAttachment) string {
-	return "virtio=" + strings.ToUpper(a.MAC) + ",bridge=" + RunnerVNet + ",firewall=1"
+	return "virtio=" + strings.ToUpper(a.MAC) + ",bridge=" + cmp.Or(a.VNet, RunnerVNet) + ",firewall=1"
 }
 func runnerIP(a RunnerAttachment) string {
+	if a.DHCP {
+		return "ip=dhcp"
+	}
 	_, bits, _ := strings.Cut(a.CIDR, "/")
 	return "ip=" + a.IP + "/" + bits + ",gw=" + a.Gateway
 }
@@ -181,11 +221,14 @@ func (p RunnerBootProfile) config(cfg VMConfig, attached bool) bool {
 func (c *Client) runnerVMFence(ctx context.Context, p RunnerBootProfile) error {
 	w, a := p.Identity, p.Attachment
 	o, e := c.GetVMFirewallOptions(ctx, w.Node, w.VMID)
-	if e != nil || !runnerFenceOptions(o) {
+	if e != nil || !runnerFenceOptions(o, a.firewallOptions()) {
 		return &RunnerCheckError{"the VM's firewall options"}
 	}
 	entries, e := c.ListVMIPSetEntries(ctx, w.Node, w.VMID, "ipfilter-net0")
-	if e != nil || len(entries) != 1 || entries[0].NoMatch != 0 || strings.TrimSuffix(entries[0].CIDR, "/32") != a.IP {
+	if e != nil {
+		return &RunnerCheckError{"the VM's address filter"}
+	}
+	if missing, ok := a.missingFilter(entries); !ok || len(missing) != 0 {
 		return &RunnerCheckError{"the VM's address filter"}
 	}
 	rules, e := c.ListVMFirewallRules(ctx, w.Node, w.VMID)
@@ -293,7 +336,7 @@ func (c *Client) ArmRunnerBoot(ctx context.Context, p RunnerBootProfile, admit f
 	if _, err := check(); err != nil {
 		return err
 	}
-	if err := c.SetVMFirewallOptions(ctx, w.Node, w.VMID, map[string]string{"enable": "1", "policy_in": "DROP", "policy_out": "DROP", "ipfilter": "1", "macfilter": "1", "dhcp": "0", "ndp": "0", "radv": "0"}); err != nil {
+	if err := c.SetVMFirewallOptions(ctx, w.Node, w.VMID, a.firewallOptions()); err != nil {
 		return err
 	}
 	sets, err := c.ListVMIPSets(ctx, w.Node, w.VMID)
@@ -314,11 +357,15 @@ func (c *Client) ArmRunnerBoot(ctx context.Context, p RunnerBootProfile, admit f
 	if err != nil {
 		return err
 	}
-	if len(entries) == 0 {
+	missing, ok := a.missingFilter(entries)
+	if !ok {
+		return ErrRunnerVMIdentity
+	}
+	for _, cidr := range missing {
 		if _, err = check(); err != nil {
 			return err
 		}
-		if err = c.AddVMIPSetEntry(ctx, w.Node, w.VMID, "ipfilter-net0", a.IP+"/32"); err != nil {
+		if err = c.AddVMIPSetEntry(ctx, w.Node, w.VMID, "ipfilter-net0", cidr); err != nil {
 			return err
 		}
 	}

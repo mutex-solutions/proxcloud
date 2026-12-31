@@ -1229,6 +1229,9 @@ flowchart LR
   app["Dedicated organization proof and private group"]:::impl --> gate
   gate --> pool["runnerWrite: pool, quota row and audit in one commit"]:::impl
   pool --> controller["Default-off controller: reviewed admission + isolated leases"]:::impl
+  gate -->|"networkId: S4 per address mode"| net["Project network, held by the pool"]:::impl
+  net --> pool
+  net --> ipam["pvePublicIp: address owned by the slot, none with DHCP"]:::impl
   controller --> listener["Listener lease: private scale set, persist, ACK"]:::impl
   listener --> sdk["GitHub Actions scale-set SDK (pinned)"]:::impl
   listener --> hold

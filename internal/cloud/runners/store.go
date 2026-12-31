@@ -62,6 +62,13 @@ func (s *Store) Get(ctx context.Context, project, id string) (Pool, error) {
 	return p, nil
 }
 
+// NetworkHolder is the ID of a pool that names this project network, "" without one. A paused or empty pool counts.
+func (s *Store) NetworkHolder(ctx context.Context, service, network string) (string, error) {
+	var p Pool
+	_, err := s.pools.FindOne(ctx, pgdoc.M{"serviceId": service, "networkId": network}, &p)
+	return p.ID, err
+}
+
 // Create is for validated paused pools only. Runs-on labels route work at
 // organization scope, so two projects must not share one there.
 func (s *Store) Create(ctx context.Context, p Pool) error {

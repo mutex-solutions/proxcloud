@@ -31,6 +31,9 @@ test('quota feedback preserves bounded numeric evidence without echoing untruste
   assert.match(runnerHTTPError(409, 'Quota exceeded for ramMb: 1024 in use, 4096 requested, limit 2048'), /4096 requested, limit 2048/)
   assert.doesNotMatch(runnerHTTPError(409, 'Quota exceeded for ramMb: bearer secret'), /bearer secret/)
   assert.match(runnerHTTPError(503, 'remote provider output'), /Admission unavailable/)
+  const refusal = 'Runner network has DHCP, which this location does not offer for runners'
+  assert.equal(runnerHTTPError(409, refusal), refusal)
+  assert.doesNotMatch(runnerHTTPError(409, 'Runner network <b>secret</b>'), /secret/)
 })
 
 const pool = { id: 'r', name: 'build', organization: 'org', group: 'private', flavorId: 'small', serviceId: 'site', minIdle: 0, max: 3,
@@ -72,6 +75,13 @@ test('the sizing form offers at most 24 hours and explains the cutoff before a s
   assert.match(html, /30 more minutes/)
   assert.match(html, /cut off/)
   assert.match(html, /recorded as lost and is not billed/)
+})
+
+test('a pool on a project network says what its jobs can reach', () => {
+  const card = (extra) => render(RunnerPoolCard, { pid: 'p', pool: { ...pool, state: 'PAUSED', ...extra }, refresh: assert.fail })
+  assert.doesNotMatch(card({}), /Project network/)
+  assert.match(card({ networkId: 'v1', networkMode: 'project-static' }), /can reach the servers of this project\./)
+  assert.match(card({ networkId: 'v1', networkMode: 'project-dhcp' }), /can use their addresses/)
 })
 
 test('slot and job evidence is scoped to project and pool, escaped, and not an invoice', () => {

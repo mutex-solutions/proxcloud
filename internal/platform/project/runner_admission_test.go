@@ -45,6 +45,9 @@ func TestRunnerEvidenceRequiresEveryCaseAndExactPin(t *testing.T) {
 		{"site over address capacity", func(e *runnerEvidenceDoc) { e.Sites[0].SiteLimit = 128 }},
 		{"unapproved storage", func(e *runnerEvidenceDoc) { e.Sites[0].Nodes[0].StorageKind = "rbd" }},
 		{"empty deny list", func(e *runnerEvidenceDoc) { e.Sites[0].Network.Deny = "" }},
+		{"unknown network mode", func(e *runnerEvidenceDoc) {
+			e.Sites[0].Nodes[0].NetworkGates = []runnerGateProof{{ID: "S4(project)"}}
+		}},
 		{"nonpublic resolver", func(e *runnerEvidenceDoc) { e.Sites[0].Network.Resolver = "10.50.1.5" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

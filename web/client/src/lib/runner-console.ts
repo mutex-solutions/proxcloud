@@ -14,9 +14,9 @@ export function runnerAccess(data?: RunnerAccess) {
   return data?.purpose === "runners" && typeof data.organization === "string" ? data : undefined
 }
 
-export type RunnerPlan = { name: string; organization: string; group: string; serviceId: string; flavorId: string; minIdle: number; max: number; longestMinutes: number }
+export type RunnerPlan = { name: string; organization: string; group: string; serviceId: string; flavorId: string; minIdle: number; max: number; longestMinutes: number; networkId?: string }
 export type RunnerFlavor = { id: string; name: string; disk: number; extra_specs?: Record<string, string> }
-export type RunnerPool = RunnerPlan & { id: string; state: string; operation?: string; drainReason?: string; bootFailures?: number; runsOn: string; assignedWaiting: number; size: { vcpus: number; ramMb: number; diskGb: number } }
+export type RunnerPool = RunnerPlan & { id: string; state: string; operation?: string; drainReason?: string; bootFailures?: number; runsOn: string; assignedWaiting: number; networkMode?: string; size: { vcpus: number; ramMb: number; diskGb: number } }
 export type RunnerSlot = { id: string; state: string; reservedAt: string; deadline: string }
 export type RunnerJob = { vmId: string; job: { runId: number; jobId: string; completed: boolean; lost: boolean }; provenMinutes: number }
 
@@ -51,6 +51,8 @@ export function runnerHTTPError(status: number, message: string) {
   if (status === 409 && /^Quota exceeded for (servers|vcpus|ramMb|diskGb): \d+ in use, \d+ requested, limit \d+$/.test(message)) {
     return `${message}. Reduce the pool maximum or ask for more quota.`
   }
+  // Fixed sentences of the API about the chosen network. They tell what to change.
+  if ((status === 400 || status === 409) && /^Runner network [\w ,.:/()]+$/.test(message)) return message
   switch (status) {
     case 400: return 'The pool settings are invalid. Check the name, private group, size and limits.'
     case 401: case 403: return 'Access refused. Check your sign-in, project manage permission and billing status.'

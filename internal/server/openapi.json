@@ -109,7 +109,8 @@
      "flavorId": {"type": "string", "description": "Active CPU flavor slug."},
      "minIdle": {"type": "integer", "minimum": 0, "default": 1, "description": "Must not exceed max."},
      "max": {"type": "integer", "minimum": 1, "maximum": 1000},
-     "longestMinutes": {"type": "integer", "minimum": 1, "maximum": 1440, "default": 360, "description": "At most 24 hours. The VM is stopped 30 minutes after this limit. Keep the workflow's timeout-minutes at or below it."}
+     "longestMinutes": {"type": "integer", "minimum": 1, "maximum": 1440, "default": 360, "description": "At most 24 hours. The VM is stopped 30 minutes after this limit. Keep the workflow's timeout-minutes at or below it."},
+     "networkId": {"type": "string", "maxLength": 128, "description": "A network of this project on the same provider, by its `externalId` or resource ID. Jobs can then reach all the servers of the project. Omitted, the pool uses the isolated runner network of the site. The network cannot be removed while a pool names it."}
     }
    },
    "OffsetPaging": {
@@ -3141,6 +3142,18 @@
       "type": "integer",
       "minimum": 1,
       "description": "Consecutive boot timeouts. At three, new reservations back off; a ready runner clears the count."
+     },
+     "networkId": {
+      "type": "string",
+      "description": "The project network of the pool, by its `externalId`; absent on the isolated runner network."
+     },
+     "networkMode": {
+      "type": "string",
+      "enum": [
+       "project-dhcp",
+       "project-static"
+      ],
+      "description": "How the project network gave out addresses when the pool chose it. New VMs wait while that differs."
      },
      "drainReason": {
       "type": "string",

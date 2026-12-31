@@ -53,6 +53,7 @@ func TestOpenAPIProjectRuntimeShapes(t *testing.T) {
 			"minIdle": 1, "max": 2, "longestMinutes": 360, "state": "ACTIVE", "size": map[string]any{"vcpus": 2, "ramMb": 4096, "diskGb": 30},
 			"runsOn": "runs-on: pool", "assignedWaiting": 1, "operation": "RESUME_PENDING",
 			"bootFailures": 3, "drainReason": runners.DrainPublicGroup,
+			"networkId": "v1", "networkMode": runners.NetworkStatic,
 		}},
 		{"RunnerPoolQuota", zeroMap("servers", "vcpus", "ramMb", "diskGb", "networks", "floatingIps"), map[string]any{
 			"servers": 1, "vcpus": 2, "ramMb": 4096, "diskGb": 30, "networks": 0, "floatingIps": 0,

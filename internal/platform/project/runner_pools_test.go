@@ -20,7 +20,7 @@ func TestRunnerInput(t *testing.T) {
 		valid bool
 		floor int
 	}{
-		{"", true, 1}, {`,"minIdle":0`, true, 0}, {`,"minIdle":-1`, false, 0}, {`,"minIdle":5`, false, 0}, {`,"max":1`, false, 0}, {`,"installationId":12`, false, 0}, {`,"groupId":12`, false, 0}, {`,"projectId":"another"`, false, 0}, {`,"network":"tenant"`, false, 0}, {`,"longestMinutes":0`, false, 0}, {`,"longestMinutes":1441`, false, 0}, {`,"state":"ACTIVE"`, false, 0},
+		{"", true, 1}, {`,"minIdle":0`, true, 0}, {`,"minIdle":-1`, false, 0}, {`,"minIdle":5`, false, 0}, {`,"max":1`, false, 0}, {`,"installationId":12`, false, 0}, {`,"groupId":12`, false, 0}, {`,"projectId":"another"`, false, 0}, {`,"network":"tenant"`, false, 0}, {`,"networkMode":"project-dhcp"`, false, 0}, {`,"networkId":"v1"`, true, 1}, {`,"longestMinutes":0`, false, 0}, {`,"longestMinutes":1441`, false, 0}, {`,"state":"ACTIVE"`, false, 0},
 	} {
 		c, err := runnerConfig(httptest.NewRecorder(), httptest.NewRequest("POST", "/", strings.NewReader(runnerPayload+item.extra+"}")))
 		if (err == nil) != item.valid || item.valid && (c.MinIdle != item.floor || c.LongestMinutes != 360 || c.Group != "Default") {

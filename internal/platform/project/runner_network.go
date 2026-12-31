@@ -1,0 +1,181 @@
+package project
+
+import (
+	"context"
+	"log/slog"
+	"slices"
+	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/runners"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
+)
+
+// runner_network.go: runner pools on a network of their project. The default stays the site's isolated network.
+
+// checkRunnerNetwork refuses to take away a network or subnet that a runner pool names. The caller holds the SDN lock,
+// as runnerRequest does while it stores the pool.
+func (h *Handler) checkRunnerNetwork(ctx context.Context, serviceID, vnet string) error {
+	id, err := runners.NewStore(h.cloud.DB()).NetworkHolder(ctx, serviceID, vnet)
+	if err != nil {
+		return err
+	}
+	if id != "" {
+		return httpx.NewError(409, 409, "Network is in use by runner pool "+id)
+	}
+	return nil
+}
+
+// runnerNetworkOf resolves the customer's choice, a row or vnet ID, among the project's own networks on the provider.
+func (h *Handler) runnerNetworkOf(ctx context.Context, projectID, serviceID, ref string) (string, error) {
+	row, err := h.cloud.FindByServiceIDAndExternalID(ctx, serviceID, ref)
+	if err == nil && row == nil {
+		row, err = h.cloud.FindByID(ctx, ref)
+	}
+	if err != nil {
+		return "", err
+	}
+	if row == nil || row.ProjectID != projectID || row.ServiceID != serviceID || row.Type != cloud.TypeNetwork || row.ExternalID == "" {
+		return "", httpx.BadRequest("Runner network was not found in this project and location")
+	}
+	return row.ExternalID, nil
+}
+
+// runnerNetwork reads the network live, with the rules that keep it apart from other projects.
+func (h *Handler) runnerNetwork(ctx context.Context, projectID, serviceID, vnet, cidr string, nodes ...string) (pve.RunnerNetwork, error) {
+	es, err := h.esSvc.Get(ctx, serviceID)
+	if err != nil {
+		return pve.RunnerNetwork{}, err
+	}
+	ps, err := h.pveFor(es)
+	if err != nil {
+		return pve.RunnerNetwork{}, err
+	}
+	n, err := ps.C.RunnerNetwork(ctx, projectID, vnet, cidr, nodes...)
+	if err != nil {
+		return n, pveVolumeErr(err)
+	}
+	cfg := es.PVENetworkConfig()
+	if err := ps.CheckIsolation(ctx, cfg.CIDRPool, cfg.BlockedCIDRs, cfg.SandboxCIDRs, es.PVESandboxEndpoints()...); err != nil {
+		slog.Warn("runner network: project isolation is not verified", "serviceId", serviceID, "err", err)
+		return n, httpx.NewError(409, 409, "Runner network is not available: the isolation between projects is not verified in this location. Ask your operator")
+	}
+	return n, nil
+}
+
+func runnerNetworkMode(n pve.RunnerNetwork) string {
+	if n.DHCP {
+		return runners.NetworkDHCP
+	}
+	return runners.NetworkStatic
+}
+
+// chooseRunnerNetwork checks the choice of a pool that is created, edited or resumed. The caller holds the SDN lock.
+func (h *Handler) chooseRunnerNetwork(ctx context.Context, projectID string, c runners.Config) (string, error) {
+	site, ok := h.runnerSite(c)
+	if !ok {
+		return "", runners.ErrBlocked
+	}
+	n, err := h.runnerNetwork(ctx, projectID, c.ServiceID, c.NetworkID, "", site.nodeNames()...)
+	if err != nil {
+		return "", err
+	}
+	mode := runnerNetworkMode(n)
+	if site.networkUntil(mode, time.Now().UTC()).IsZero() {
+		if n.DHCP {
+			return "", httpx.NewError(409, 409, "Runner network has DHCP, which this location does not offer for runners")
+		}
+		return "", httpx.NewError(409, 409, "Runner network has fixed addresses, which this location does not offer for runners")
+	}
+	return mode, nil
+}
+
+// limitRunnerNetwork ends new work, not the pool, while its network cannot take a VM: no slot and no more jobs, but
+// running jobs are still completed and their VMs removed.
+func (h *Handler) limitRunnerNetwork(ctx context.Context, projectID, poolID string, c runners.Config, a *runners.Admission) {
+	if poolID == "" {
+		return // a pool that is created or edited: chooseRunnerNetwork, with the reason
+	}
+	var until time.Time
+	p, err := runners.NewStore(h.cloud.DB()).Get(ctx, projectID, poolID)
+	if site, ok := h.runnerSite(c); ok && err == nil {
+		// ponytail: the network must be on every host of the site; pass its hosts to the placement when sites need less
+		if n, err := h.runnerNetwork(ctx, projectID, c.ServiceID, c.NetworkID, "", site.nodeNames()...); err == nil && runnerNetworkMode(n) == p.NetworkMode {
+			until = site.networkUntil(p.NetworkMode, time.Now().UTC())
+		}
+	}
+	if until.IsZero() {
+		a.Effective, a.OpenUntil = 0, until
+	} else if until.Before(a.OpenUntil) {
+		a.OpenUntil = until
+	}
+}
+
+func (h *Handler) runnerSite(c runners.Config) (runnerSiteProof, bool) {
+	g, ok := h.runnerGate.(*qualifiedRunnerSite)
+	if !ok {
+		return runnerSiteProof{}, false
+	}
+	return g.reviewed(c.ServiceID, c.Organization)
+}
+
+// ProjectNetwork is the pool's network on the node of a placed VM, while the site offers its address mode.
+func (g *qualifiedRunnerSite) ProjectNetwork(ctx context.Context, p runners.Pool, v runners.VM) (pve.RunnerNetwork, error) {
+	site, ok := g.reviewed(p.ServiceID, p.Organization)
+	if !ok || p.NetworkID == "" || site.networkUntil(p.NetworkMode, time.Now().UTC()).IsZero() {
+		return pve.RunnerNetwork{}, runners.ErrBlocked
+	}
+	n, err := g.h.runnerNetwork(ctx, p.ProjectID, p.ServiceID, p.NetworkID, v.Attachment.CIDR, v.Placement.Node)
+	if err != nil {
+		return n, err
+	}
+	if runnerNetworkMode(n) != p.NetworkMode {
+		return n, runners.ErrBlocked
+	}
+	return n, nil
+}
+
+// networkGate is the S4 case of one project network mode in a site record.
+func networkGate(mode string) string { return "S4(" + mode + ")" }
+
+func knownNetworkGates(gates []runnerGateProof) bool {
+	seen := map[string]bool{}
+	for _, g := range gates {
+		if seen[g.ID] || g.ID != networkGate(runners.NetworkDHCP) && g.ID != networkGate(runners.NetworkStatic) {
+			return false
+		}
+		seen[g.ID] = true
+	}
+	return true
+}
+
+// networkUntil is when the site stops offering a project network mode; zero when one of its nodes does not qualify now.
+// Such a case ends only its own mode, unlike those in Gates.
+func (s runnerSiteProof) networkUntil(mode string, now time.Time) time.Time {
+	var until time.Time
+	for _, n := range s.Nodes {
+		i := slices.IndexFunc(n.NetworkGates, func(g runnerGateProof) bool { return g.ID == networkGate(mode) })
+		if i < 0 || !n.NetworkGates[i].valid(now) {
+			return time.Time{}
+		}
+		if end := n.NetworkGates[i].ValidUntil; until.IsZero() || end.Before(until) {
+			until = end
+		}
+	}
+	return until
+}
+
+func (s runnerSiteProof) networkTrial() bool {
+	return slices.ContainsFunc(s.Nodes, func(n runnerNodeProof) bool {
+		return slices.ContainsFunc(n.NetworkGates, func(g runnerGateProof) bool { return g.Result == "trial" })
+	})
+}
+
+func (s runnerSiteProof) nodeNames() []string {
+	out := make([]string, 0, len(s.Nodes))
+	for _, n := range s.Nodes {
+		out = append(out, n.Node)
+	}
+	return out
+}

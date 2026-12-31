@@ -57,6 +57,7 @@ type runnerNodeProof struct {
 	Manifest, Version, SmokeConfigDigest, ConfigDigest string
 	Template                                           int
 	Gates                                              []runnerGateProof
+	NetworkGates                                       []runnerGateProof `json:",omitempty"` // S4 per project network mode
 }
 
 type runnerGateProof struct {
@@ -99,7 +100,7 @@ func readRunnerEvidence(raw []byte, approved map[string]bool, pin func(string) b
 		switch {
 		case !ok:
 			return runnerEvidenceDoc{}, runners.Refused(fmt.Sprintf("site record %d is not approved, its commitment is %s", i+1, commitment), nil)
-		case !site.trialUntil().IsZero() && !mayTry:
+		case (!site.trialUntil().IsZero() || site.networkTrial()) && !mayTry:
 			return runnerEvidenceDoc{}, runners.Refused(fmt.Sprintf("site record %d has trial results, which only the operator's approvals file admits", i+1), nil)
 		case services[site.Service] || clusters[site.Cluster]:
 			return runnerEvidenceDoc{}, runners.Refused(fmt.Sprintf("site record %d repeats a provider or cluster", i+1), nil)
@@ -180,22 +181,26 @@ func (n runnerNodeProof) valid(pin func(string) bool, now time.Time) bool {
 	if !runnerProofName.MatchString(n.Node) || !runnerProofName.MatchString(n.Store) || !runnerProofRef.MatchString(n.ManagerVersion) ||
 		n.Template < 100 || n.Template > 999999999 || n.Template == pve.CSIControllerVMID || (n.StorageKind != "lvmthin" && n.StorageKind != "zfspool") ||
 		!runnerManifest.MatchString(n.Manifest) || !pin(n.Manifest) || !runnerProofVersion.MatchString(n.Version) ||
-		!runnerPVEDigest.MatchString(n.SmokeConfigDigest) || !runnerPVEDigest.MatchString(n.ConfigDigest) || len(n.Gates) != len(requiredRunnerGateCases) {
+		!runnerPVEDigest.MatchString(n.SmokeConfigDigest) || !runnerPVEDigest.MatchString(n.ConfigDigest) || len(n.Gates) != len(requiredRunnerGateCases) || !knownNetworkGates(n.NetworkGates) {
 		return false
 	}
 	seen := map[string]bool{}
 	for _, g := range n.Gates {
-		longest := 90 * 24 * time.Hour
-		if g.Result == "trial" {
-			longest = 14 * 24 * time.Hour
-		}
-		if seen[g.ID] || !slices.Contains(requiredRunnerGateCases, g.ID) || (g.Result != "pass" && g.Result != "trial") || !runnerProofRef.MatchString(g.ReviewRef) ||
-			g.MeasuredAt.IsZero() || g.MeasuredAt.After(now) || !g.ValidUntil.After(now) || g.ValidUntil.Sub(g.MeasuredAt) > longest {
+		if seen[g.ID] || !slices.Contains(requiredRunnerGateCases, g.ID) || !g.valid(now) {
 			return false
 		}
 		seen[g.ID] = true
 	}
 	return true
+}
+
+func (g runnerGateProof) valid(now time.Time) bool {
+	longest := 90 * 24 * time.Hour
+	if g.Result == "trial" {
+		longest = 14 * 24 * time.Hour
+	}
+	return (g.Result == "pass" || g.Result == "trial") && runnerProofRef.MatchString(g.ReviewRef) &&
+		!g.MeasuredAt.IsZero() && !g.MeasuredAt.After(now) && g.ValidUntil.After(now) && g.ValidUntil.Sub(g.MeasuredAt) <= longest
 }
 
 func reviewedRunnerAddressCapacity(n RunnerNetworkSettings) (int, bool) {

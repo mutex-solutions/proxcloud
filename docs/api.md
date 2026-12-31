@@ -375,6 +375,15 @@ and `longestMinutes` of a `PAUSED` pool with no pending `operation`. The pool ke
 changes by the difference. A running or pending pool answers `409`. `longestMinutes` is 1 to 1440 (24 hours) in every new
 request; a larger value answers `400`.
 
+### GitHub runner pool on a project network
+
+The body of a runner pool takes an optional `networkId`, a network of the same project and provider.
+Without it the pool uses the isolated runner network of the site. Pool reads return `networkId` and
+`networkMode` (`project-static` or `project-dhcp`). A network of another project or provider answers `400`; a network or an
+address mode that the location does not offer for runners answers `409`. While a pool names a
+network, deleting the network or one of its subnets answers `409`.
+See [pools on a project network](github-runners.md#pools-on-a-project-network).
+
 ### Bucket usage
 
 A `BUCKET` create on a provider that is `DISABLED` answers `409`; what is there can be read and deleted.

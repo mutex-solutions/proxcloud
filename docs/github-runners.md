@@ -30,7 +30,7 @@ the rest of GitHub's queue is invisible.
 All paths below are relative to `/api/v1/project/{id}/runner-pools` and require
 `project:cloud_resource:manage`, including reads. Only a group's **name** is
 accepted. The API refuses unknown fields such as installation IDs, raw group
-IDs, project network overrides and VM identities.
+IDs, network settings other than `networkId`, and VM identities.
 
 | Request | Result |
 |---|---|
@@ -47,6 +47,39 @@ IDs, project network overrides and VM identities.
 `sites` names every provider admitted at startup: `{"evidence": "pass"}` when all
 cases are measured, `{"evidence": "trial", "trialUntil": "..."}` while some are
 [on trial](#approve-the-image-and-the-site).
+
+### Pools on a project network
+
+By default a pool runs on the isolated runner network of the site, and its jobs reach
+no project. For jobs that need the servers of the project, name one of the
+project's networks on the same provider when you create the pool, or while you edit a
+paused one that has not been resumed yet:
+
+```json
+{"networkId": "pcn1a2b3"}
+```
+
+The value is the network's `externalId` or its resource ID. Another project's network,
+one on another provider, or a bridge name is refused with `400`. The answer shows
+`networkMode`: `project-static` when the platform assigns the addresses, `project-dhcp` when
+the network's DHCP server does.
+
+- **What the jobs reach:** all subnets of the project on that provider, on every port,
+  and the internet on TCP 80 and 443. Other private ranges stay closed, and
+  nothing connects to a runner VM. The servers' own security groups still apply.
+- **Who gets that access:** everybody who can start a workflow in the runner group's
+  repositories, pull requests from forks included if your GitHub settings let them run.
+- **Addresses:** without DHCP each VM holds one address of the network, from the same range as
+  servers, until its removal is proven. With DHCP it takes none from the platform, but a job
+  can send with the address of another machine on that network, as every server there can.
+- **Outbound access:** the network must let its machines reach GitHub. Keep outbound NAT on
+  unless the site's own router does it.
+- **Removal:** the network and its subnets cannot be deleted while a pool names it, even one that is
+  paused or has no VM (`409`, with the pool's ID). Delete the pool first.
+
+A network that changes from fixed addresses to DHCP, or the other way round, gets no
+new VMs. Create the pool again. The operator must have
+[measured each address mode](#approve-the-image-and-the-site); until then such a pool is refused.
 
 ## Connect an organization
 
@@ -301,6 +334,23 @@ test workflows meanwhile: with S4 on trial nobody has shown yet that a job canno
 reach your network. Afterwards replace each `trial` with the measured `pass` and
 approve the new record.
 
+**Project networks.** The cases above cover the isolated runner network only. To offer
+[pools on a project network](#pools-on-a-project-network), measure S4 again from a runner VM on such
+a network and add the result as `NetworkGates` to every node of the record. Each address mode is
+a case of its own:
+
+```json
+"NetworkGates": [
+  {"ID": "S4(project-static)", "Result": "pass", "ReviewRef": "review/2027-01-04", "MeasuredAt": "2027-01-04T10:00:00Z", "ValidUntil": "2027-04-01T10:00:00Z"},
+  {"ID": "S4(project-dhcp)", "Result": "trial", "ReviewRef": "review/2027-01-04", "MeasuredAt": "2027-01-04T10:00:00Z", "ValidUntil": "2027-01-18T10:00:00Z"}
+]
+```
+
+A mode that is missing on one node is refused on the whole site. The times are the same as for the other
+cases: 90 days for `pass`, 14 for `trial`. A mode whose time ends takes no new VMs and closes nothing else.
+The network must exist on every runner node, and the isolation rules between projects must be in
+the cluster firewall. A record without `NetworkGates` keeps its commitment.
+
 Keep the site file out of Git and deployment logs. Each site record needs an
 independent 256-bit random nonce. Its content cannot authorize itself: the
 runtime compares the versioned canonical record commitment against the approved
@@ -329,10 +379,12 @@ and an approved image. None are enabled by registration or by default.
 For a qualified site, `ReconcileRunnerVM` reserves a runner-only IPv4 lease
 for the exact slot, provider generation, cluster, VMID and SMBIOS UUID. The
 site must qualify the prepared `pcrunnet` in `pcrunzon` (simple, SNAT, no DHCP).
-This is not a project network. Before boot and handoff the
+A pool that names a project network gets its lease there instead: an
+address of the project's table, owned by the slot and not by the VMID, or with DHCP no address at all. Before boot and handoff the
 reconciler checks the current image, store, VM config, firewall state and the
-lease. Only one firewall-enabled NIC and its pinned /32 are accepted. Rules
-must match the fixed ordered drops for IPv6, non-public and site addresses and
+lease. Only one firewall-enabled NIC and its pinned /32 are accepted (with DHCP, the
+subnets of the network). Rules must match the fixed order: a drop for IPv6, the project's own subnets
+if the pool names a network, then drops for non-public and site addresses and
 for TCP port 25 (mail), then everything else on public IPv4 is open: SSH, NTP and
 an outside database work from a job. Both policies are DROP, so nothing comes in.
 Configuration readback is **not** evidence that packets are filtered on a

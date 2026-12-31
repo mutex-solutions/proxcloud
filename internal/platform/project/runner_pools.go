@@ -159,10 +159,11 @@ type runnerView struct {
 	Operation    runners.PoolControl `json:"operation,omitempty"`
 	DrainReason  runners.DrainReason `json:"drainReason,omitempty"`
 	BootFailures int                 `json:"bootFailures,omitempty"`
+	NetworkMode  string              `json:"networkMode,omitempty"`
 }
 
 func runnerSummary(p runners.Pool) runnerView {
-	return runnerView{p.Config, p.ID, p.State, p.Size, "runs-on: " + p.Name, p.Waiting(), p.Control, p.DrainReason, p.BootFailures}
+	return runnerView{p.Config, p.ID, p.State, p.Size, "runs-on: " + p.Name, p.Waiting(), p.Control, p.DrainReason, p.BootFailures, p.NetworkMode}
 }
 
 // RunnerJobView is the customer record, not the stored slot. Lifecycle
@@ -274,6 +275,11 @@ func (h *Handler) runnerRequest(w http.ResponseWriter, r *http.Request, u *user.
 		return nil, runners.ErrInvalid
 	}
 	size := runners.Size{VCPUs: fl.VCPUs, RAMMiB: fl.RAMMb, DiskGiB: fl.DiskGb}
+	if c.NetworkID != "" {
+		if c.NetworkID, err = h.runnerNetworkOf(ctx, proj.ID, c.ServiceID, c.NetworkID); err != nil {
+			return nil, err
+		}
+	}
 	if op == "preview" {
 		p := runners.Pool{Config: c, Size: size}
 		d := runnerDemand(p)
@@ -302,6 +308,20 @@ func (h *Handler) runnerRequest(w http.ResponseWriter, r *http.Request, u *user.
 	}
 	if err := a.Candidate.Check(p); err != nil {
 		return nil, err
+	}
+	if c.NetworkID != "" {
+		// The lock every network removal takes, held until the pool that names the network is stored.
+		unlock, err := h.lockSDN(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+		if p.NetworkMode, err = h.chooseRunnerNetwork(ctx, proj.ID, c); err != nil {
+			return nil, err
+		}
+		if op == "resume" && p.NetworkMode != old.NetworkMode {
+			return nil, httpx.NewError(409, 409, "Runner network now hands out addresses in another way. Create the pool again")
+		}
 	}
 	return h.runnerWrite(ctx, store, u, proj, op, old, p, es, a)
 }

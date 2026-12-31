@@ -272,6 +272,9 @@ func (h *Handler) pveDeleteNetwork(ctx context.Context, w http.ResponseWriter, e
 		if err := h.checkMigrationNetwork(ctx, es.ID, cr.ExternalID); err != nil {
 			return err
 		}
+		if err := h.checkRunnerNetwork(ctx, es.ID, cr.ExternalID); err != nil {
+			return err
+		}
 		// A handover that just released its hold is visible in the project pool.
 		inUse, err := ps.VnetInUse(ctx, proj.ID, cr.ExternalID)
 		if err != nil {
@@ -685,6 +688,9 @@ func (h *Handler) pveSubnetAction(w http.ResponseWriter, r *http.Request, u *use
 				return pveVolumeErr(err)
 			}
 		case "REMOVE_SUBNET":
+			if err := h.checkRunnerNetwork(ctx, es.ID, cr.ExternalID); err != nil {
+				return err
+			}
 			// Check under the same lock as a migration reserving its address.
 			held, err := h.publicIPs.InNetwork(ctx, es.ID, cr.ExternalID)
 			if err != nil {

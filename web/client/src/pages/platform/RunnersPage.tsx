@@ -5,9 +5,10 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { apiFetch, type CloudScope } from "@/lib/api"
-import { useCloudScope, useProjectId } from "@/lib/hooks"
+import { sameService, useCloudList, useCloudScope, useProjectId } from "@/lib/hooks"
 import { runnerAccess, runnerError, runnerProject, useRunnerAccess, type RunnerFlavor, type RunnerPlan, type RunnerPool } from "@/lib/runner-console"
 import { RunnerPoolCard, RunnerSizing } from "./RunnerPoolCard"
+import { isPrivateNetwork, networkName } from "@/pages/network/networkFields"
 
 type Preview = {
   runsOn: string; quota: { servers: number; vcpus: number; ramMb: number; diskGb: number }
@@ -63,7 +64,9 @@ function RunnerPools({ pid, scope, organization }: { pid: string; scope: CloudSc
       return (rows.result ?? []).flatMap(({ data }) => data?.disk && !data.extra_specs?.["pci_passthrough:alias"] ? [data] : [])
     },
   })
+  const networks = (useCloudList(pid, "NETWORK", "", false, scope).data ?? []).filter((r) => r.externalId && isPrivateNetwork(r) && sameService(r, scope))
   const [plan, setPlan] = useState<RunnerPlan>({ name: "", organization, group: "Default", serviceId: scope.serviceId, flavorId: "", minIdle: 1, max: 4, longestMinutes: 360 })
+  const network = networks.find((n) => n.externalId === plan.networkId)
   const preview = useMutation({ mutationFn: (body: RunnerPlan) => apiFetch<Preview>(`${base}/preview`, { method: "POST", body }) })
   const change = useMutation({
     mutationFn: (body: RunnerPlan) => apiFetch(base, { method: "POST", body }),
@@ -86,14 +89,21 @@ function RunnerPools({ pid, scope, organization }: { pid: string; scope: CloudSc
             <Input id={field} required value={plan[field]} onChange={(e) => setPlan({ ...plan, [field]: e.target.value })} />
           </div>)}
         <RunnerSizing id="runner" plan={plan} flavors={flavors.data} onChange={setPlan} />
+        <div className="grid gap-2"><Label htmlFor="runner-network">Network</Label>
+          <select id="runner-network" className="h-9 rounded-md border bg-background px-2 text-sm" value={plan.networkId ?? ""} onChange={(e) => setPlan({ ...plan, networkId: e.target.value || undefined })}>
+            <option value="">Isolated runner network</option>
+            {networks.map((n) => <option key={n.externalId} value={n.externalId}>Project network {networkName(n)}</option>)}
+          </select>
+        </div>
       </div>
+      {network && <p role="note" className="text-sm text-destructive">Everybody who can start a workflow in these repositories, pull requests from forks included if your GitHub settings let them run, can then reach the servers of this project{network.data?.network?.dhcp && " and can use their addresses"}.</p>}
       <p className="text-sm text-muted-foreground">Preview checks project quota only. It neither connects to GitHub nor reserves capacity. An idle target of zero keeps no standby VM; a job may wait for a cold start. A positive target does not guarantee a spare.</p>
       <Button className="justify-self-start" disabled={!flavors.isSuccess || preview.isPending || change.isPending}>Preview quota</Button>
       {result && <div role="status" className="grid gap-2 text-sm">
         <p>{result.quota.servers} VM slots · {result.quota.vcpus} vCPUs · {result.quota.ramMb} MiB RAM · {result.quota.diskGb} GiB disk</p>
         <p>Proposed label: <code>{result.runsOn}</code>. Job cutoff: {result.jobDeadlineMinutes} minutes. Keep workflow timeouts within {plan.longestMinutes} minutes.</p>
         {result.admissionConfigured === true ? <>
-          <p>Only allow trusted workflows. Jobs have root access in the guest. GitHub enforces private group access; policy changes may take five minutes to detect. Fork approval settings are not checked. Project networks are unavailable.</p>
+          <p>Only allow trusted workflows. Jobs have root access in the guest. GitHub enforces private group access; policy changes may take five minutes to detect. Fork approval settings are not checked.</p>
           <Button type="button" className="justify-self-start" disabled={!flavors.isSuccess || preview.isPending || change.isPending} onClick={() => change.mutate(plan)}>Reserve paused pool</Button>
         </> : <p>Preview only. This site has not enabled runner provisioning.</p>}
       </div>}

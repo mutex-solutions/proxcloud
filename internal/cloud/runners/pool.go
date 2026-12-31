@@ -33,6 +33,10 @@ const (
 	// MaxJobMinutes is the longest job a new plan may ask for. Validate keeps the older bound of five days, so that a pool
 	// stored with more can still drain, resume and be deleted.
 	MaxJobMinutes = 24 * 60
+
+	// Address modes of a project network. S4 is measured for each of them.
+	NetworkDHCP   = "project-dhcp"
+	NetworkStatic = "project-static"
 )
 
 var (
@@ -94,7 +98,7 @@ func Reason(err error) string {
 }
 
 // Config contains only tenant choices. IDs of installations, groups, scale sets
-// and VMs never come from the browser. Project network access is not offered.
+// and VMs never come from the browser.
 type Config struct {
 	Name           string `json:"name"`
 	Organization   string `json:"organization"`
@@ -104,13 +108,16 @@ type Config struct {
 	MinIdle        int    `json:"minIdle"`
 	Max            int    `json:"max"`
 	LongestMinutes int    `json:"longestMinutes"`
+	// NetworkID is a network of the project whose servers the jobs may reach. Empty, the default, is the site's
+	// isolated runner network. The pool holds the network against removal for as long as it names it.
+	NetworkID string `json:"networkId,omitempty"`
 }
 
 func DefaultConfig() Config { return Config{Group: "Default", MinIdle: 1, LongestMinutes: 360} }
 
 func (c Config) Validate() error {
 	if !label.MatchString(c.Name) || !label.MatchString(c.Organization) || strings.Contains(c.Organization, "_") || len(c.Organization) > 39 || strings.HasSuffix(c.Organization, "-") ||
-		strings.TrimSpace(c.Group) != c.Group || len(c.Group) == 0 || len(c.Group) > 100 || strings.ContainsAny(c.Group, "\n\r\x00") || c.ServiceID == "" || c.FlavorID == "" || c.MinIdle < 0 || c.MinIdle > c.Max || c.Max > 1000 || c.Max < 1 || c.LongestMinutes < 1 || c.LongestMinutes > 5*24*60 {
+		strings.TrimSpace(c.Group) != c.Group || len(c.Group) == 0 || len(c.Group) > 100 || strings.ContainsAny(c.Group, "\n\r\x00") || c.ServiceID == "" || c.FlavorID == "" || c.MinIdle < 0 || c.MinIdle > c.Max || c.Max > 1000 || c.Max < 1 || c.LongestMinutes < 1 || c.LongestMinutes > 5*24*60 || len(c.NetworkID) > 128 {
 		return ErrInvalid
 	}
 	return nil
@@ -157,6 +164,8 @@ type Pool struct {
 	ID        string `json:"id"`
 	ProjectID string `json:"projectId"`
 	Config
+	// NetworkMode is how NetworkID handed out addresses when it was chosen. VMs start only while that is so.
+	NetworkMode        string      `json:"networkMode,omitempty"`
 	Size               Size        `json:"size"`
 	Binding            Binding     `json:"binding"`
 	State              string      `json:"state"`

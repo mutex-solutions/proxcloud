@@ -175,6 +175,11 @@ func (p PublicIP) OwnedByMetal() bool {
 	return p.NIC == metal.AddressNIC || strings.HasPrefix(p.ServerID, "metal:")
 }
 
+// RunnerNIC marks an address of a one-job runner VM on a project network. Its owner is the slot (runnerAddressOwner):
+// the VM is not in the project's pool, so no inventory of the project can prove it gone, and its VMID comes back
+// within minutes. Only the slot's own release (runnerLeases) frees it.
+const RunnerNIC = "runner"
+
 // IsPublic: a public NIC's address, the billed kind. A net0 row is an address on the project's own
 // vnet (zones without DHCP) and costs nothing.
 func (p PublicIP) IsPublic() bool { return p.NIC == publicNIC }
@@ -282,7 +287,7 @@ func (r *PublicIPRepo) ReleaseProject(ctx context.Context, serviceID, projectID 
 // reallocated. A net0 row has nothing to guard: the export lists the subnet, which network delete guards. Whether a
 // cluster address can be on an export takes the project's providers to tell, so the guard decides that.
 func (r *PublicIPRepo) release(ctx context.Context, filter pgdoc.M) error {
-	filter = pgdoc.M{"$and": []pgdoc.M{filter, {"nic": pgdoc.M{"$ne": metal.AddressNIC}}}}
+	filter = pgdoc.M{"$and": []pgdoc.M{filter, {"nic": pgdoc.M{"$nin": []string{metal.AddressNIC, RunnerNIC}}}}}
 	del := func() error {
 		_, err := r.col.DeleteMany(ctx, filter)
 		return err

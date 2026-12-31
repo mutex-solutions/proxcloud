@@ -53,13 +53,13 @@ func TestRunnerAttachmentPolicy(t *testing.T) {
 		}
 	}
 	o := map[string]any{"enable": 1, "policy_in": "DROP", "policy_out": "DROP", "ipfilter": 1, "macfilter": 1, "dhcp": 0, "ndp": 0, "radv": 0}
-	if !runnerFenceOptions(o) {
+	if !runnerFenceOptions(o, a.firewallOptions()) {
 		t.Fatal("options")
 	}
 	for k := range o {
 		x := maps.Clone(o)
 		delete(x, k)
-		if runnerFenceOptions(x) {
+		if runnerFenceOptions(x, a.firewallOptions()) {
 			t.Fatal(k)
 		}
 	}
