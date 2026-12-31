@@ -5521,7 +5521,7 @@
   }
  },
  "info": {
-  "description": "The customer API of ProxCloud served under /api/v1 on the API port. Customer paths exclude operator routes under /api/v1/admin/**, internal provider callbacks under /api/v1/internal/**, the Admin API (/admin-api/v1), the E2B-compatible sandbox API (/e2b, documented at /e2b/openapi.json) and /mcp. Follow each operation's status and media type: not every response uses the data envelope. Some cloud payloads depend on the provider, resource type or action.",
+  "description": "The customer API of ProxCloud served under /api/v1 on the API port. Customer paths exclude operator routes under /api/v1/admin/**, internal provider callbacks under /api/v1/internal/**, the Admin API (/admin-api/v1), the E2B-compatible sandbox API (/e2b, documented at /e2b/openapi.json) and /mcp. Follow each operation's status and media type: not every response uses the data envelope. Some cloud payloads depend on the provider, resource type or action. Metal stock configuration is operator-only under /admin-api/v1 and is documented in docs/metal-delivery.md.",
   "title": "ProxCloud customer API",
   "version": "v1"
  },

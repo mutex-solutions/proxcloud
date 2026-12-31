@@ -3935,6 +3935,16 @@ A machine-to-machine surface (`internal/platform/adminapi`). Authenticated with 
   omitted on the last page).
 - **Error** responses: `{ "error": { "code": "<CODE>", "message": "<text>" } }`.
 
+### Metal stock
+
+When a rental site is configured, operators can set machine engine parameters
+(`PUT /metal/machines/{id}/engine`), set a project's rental limit
+(`PUT /metal/projects/{id}/limit`), and list stock (`GET /metal/stock`).
+These paths are relative to `/admin-api/v1`. A successful write returns `200`;
+an unknown machine or project returns `404`, and a conflicting machine state
+returns `409`. BMC credentials are write-only. See the [Metal stock
+setup](metal-delivery.md#rental-stock-setup) for request fields and stock rules.
+
 ### Keyset pagination
 
 Lists are keyset-paged by `_id` (`adminapi.go`):

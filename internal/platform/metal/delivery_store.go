@@ -11,7 +11,7 @@ import (
 
 // Called under the lease lock, including when routes are switched off. Once
 // adopted, no Stage A transition may bypass the stricter return proof chain.
-func stageAOnly(ctx context.Context, tx pgx.Tx, id string) error {
+func beforeDelivery(ctx context.Context, tx pgx.Tx, id string) error {
 	var managed bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM metal_deliveries WHERE lease_id=$1)`, id).Scan(&managed); err != nil {
 		return err
@@ -42,7 +42,8 @@ func (s *Store) deliveryCheckpoint(ctx context.Context, id string, e DeliveryEvi
 		if err != nil {
 			return err
 		}
-		if l.MachineID != e.MachineID || l.Generation != e.Generation || m.Identity.Site != e.Site {
+		if l.Mode != Dedicated || l.MachineID != e.MachineID || l.Generation != e.Generation || m.Identity.Site != e.Site ||
+			(m.NodeUUID != "" && m.NodeUUID != e.NodeUUID) {
 			return ErrConflict
 		}
 		if e.Revision < l.Revision {
@@ -118,12 +119,15 @@ func (s *Store) deliveryCheckpoint(ctx context.Context, id string, e DeliveryEvi
 		} // read Ironic with no transaction held
 		next, state := deliveryResult(phase, next, l.State, e.Step, outcome)
 		if state == Retired {
-			if err := s.releaseNetwork(ctx, tx, l); err != nil {
+			if err := s.retireDedicated(ctx, tx, l); err != nil {
 				return err
 			}
 		}
 		e.Phase, e.Outcome = next, outcome
 		if phase == "" {
+			if _, err := tx.Exec(ctx, `UPDATE metal_machines SET node_uuid=$2 WHERE id=$1`, m.ID, e.NodeUUID); err != nil {
+				return err
+			}
 			_, err = tx.Exec(ctx, `INSERT INTO metal_deliveries (lease_id,site,node_uuid,instance_uuid,phase) VALUES ($1,$2,$3,$4,$5)`, id, e.Site, e.NodeUUID, e.InstanceUUID, next)
 		} else {
 			_, err = tx.Exec(ctx, `UPDATE metal_deliveries SET phase=$2 WHERE lease_id=$1`, id, next)
@@ -135,7 +139,7 @@ func (s *Store) deliveryCheckpoint(ctx context.Context, id string, e DeliveryEvi
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE metal_leases SET state=$2,revision=$3 WHERE id=$1`, id, state, out.Revision)
+		_, err = tx.Exec(ctx, `UPDATE metal_leases SET assignment_state=$2,revision=$3 WHERE id=$1`, id, state, out.Revision)
 		applied = err == nil
 		return err
 	})

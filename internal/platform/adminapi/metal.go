@@ -6,15 +6,20 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/mutex-solutions/proxcloud/internal/config"
 	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
 )
 
 // SetMetal enables the operator-only ledger. The persisted deletion fence is
 // wired separately and is never disabled by removing the routes.
 func (h *Handler) SetMetal(store *metal.Store) { h.metal = store }
+
+// SetMetalStock mounts the stock routes only with a rental site configuration.
+func (h *Handler) SetMetalStock(site *config.MetalSite) { h.metalStock = site }
 
 func (h *Handler) SetMetalBind(f func(context.Context, string, metal.NetworkRequest, string) (metal.NetworkBinding, bool, error)) {
 	h.metalBind = f
@@ -40,6 +45,11 @@ func (h *Handler) routeMetal(r chi.Router) {
 	r.Route("/metal", func(r chi.Router) {
 		r.Get("/machines", h.metalMachines)
 		r.Post("/machines", h.metalEnroll)
+		if h.metalStock != nil && h.metalStock.Rental != nil {
+			r.Put("/machines/{id}/engine", h.metalConfigureEngine)
+			r.Put("/projects/{id}/limit", h.metalProjectLimit)
+			r.Get("/stock", h.metalListStock)
+		}
 		if h.metalQualify != nil {
 			r.Get("/qualifications", h.metalQualifications)
 			r.Post("/qualifications", h.metalQualifyNode)
@@ -168,6 +178,52 @@ func (h *Handler) metalMachines(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := h.metal.Machines(r.Context(), p.Marker, p.Limit+1)
+	if !metalError(w, err) {
+		items, next := pageOut(p, rows, func(m metal.Machine) string { return m.ID })
+		writeList(w, items, next)
+	}
+}
+
+func (h *Handler) metalConfigureEngine(w http.ResponseWriter, r *http.Request) {
+	var in metal.EngineSettings
+	if !metalBody(w, r, &in) {
+		return
+	}
+	if !slices.ContainsFunc(h.metalStock.Rental.Classes, func(c config.MetalClass) bool { return c.Slug == in.Class }) {
+		badRequest(w, "Unknown Metal class")
+		return
+	}
+	m, err := h.metal.ConfigureEngine(r.Context(), h.metalStock.Site, chi.URLParam(r, "id"), in, h.es)
+	if !metalError(w, err) {
+		h.logAdmin(r, "UPDATE", "METAL_MACHINE", m.ID, "")
+		writeEntity(w, m)
+	}
+}
+
+func (h *Handler) metalProjectLimit(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		MaxMachines *int32 `json:"max_machines"`
+	}
+	if !metalBody(w, r, &in) {
+		return
+	}
+	if in.MaxMachines == nil {
+		badRequest(w, "max_machines is required")
+		return
+	}
+	id := chi.URLParam(r, "id")
+	if !metalError(w, h.metal.SetProjectLimit(r.Context(), id, *in.MaxMachines)) {
+		h.logAdmin(r, "UPDATE", "METAL_PROJECT_LIMIT", id, "")
+		writeEntity(w, in)
+	}
+}
+
+func (h *Handler) metalListStock(w http.ResponseWriter, r *http.Request) {
+	p, ok := listParams(w, r)
+	if !ok {
+		return
+	}
+	rows, err := h.metal.Stock(r.Context(), h.metalStock.Site, p.Marker, p.Limit+1)
 	if !metalError(w, err) {
 		items, next := pageOut(p, rows, func(m metal.Machine) string { return m.ID })
 		writeList(w, items, next)

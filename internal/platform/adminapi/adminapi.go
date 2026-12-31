@@ -21,6 +21,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mutex-solutions/proxcloud/internal/config"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
@@ -57,6 +58,7 @@ type Handler struct {
 	// (project.Handler.MoveOrganizationBilling). nil → the write alone.
 	moveOrganization func(ctx context.Context, orgID, profileID string, write func(ctx context.Context) error) error
 	metal            *metal.Store // nil: do not expose the Metal operator routes
+	metalStock       *config.MetalSite
 	metalBind        func(context.Context, string, metal.NetworkRequest, string) (metal.NetworkBinding, bool, error)
 	metalQualify     func(context.Context, metal.QualificationRequest, string) (metal.Qualification, error)
 	metalIronic      func(context.Context, string, metal.IronicRequest, string) (metal.Receipt, bool, error)

@@ -27,7 +27,7 @@ func TestWorkerIntentClusterGuard(t *testing.T) {
 
 func TestWorkerIntentCancelExactGeneration(t *testing.T) {
 	r := WorkerIntentRequest{WorkerCheck: WorkerCheck{ProjectID: "p", ClusterRowID: "row", Generation: 3, Revision: 4}, ApplicationUID: "app1", RequestID: "intent1"}
-	l := Lease{ID: "l", Reservation: Reservation{ProjectID: "p", MachineID: "m"}, Generation: 3, Revision: 5, State: HandoverVerified}
+	l := Lease{Mode: Dedicated, ID: "l", Reservation: Reservation{ProjectID: "p", MachineID: "m"}, Generation: 3, Revision: 5, State: HandoverVerified}
 	h := WorkerIntent{WorkerIntentRequest: r, MachineID: "m", LeaseID: "l"}
 	in := CancelWorkerIntent{WorkerIntentRequest: r, NeverJoinedRef: "independent-1", NoAccessRef: "independent-2"}
 	if err := checkWorkerCancellation(l, h, in); err != nil {

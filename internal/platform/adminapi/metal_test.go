@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/mutex-solutions/proxcloud/internal/config"
 	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
@@ -178,6 +179,41 @@ func TestMetalQualifyOperatorGate(t *testing.T) {
 		router.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), rc)))
 		if w.Code != tc.want || called != (tc.want == 201) {
 			t.Errorf("%+v: %d %s called=%v", tc, w.Code, w.Body, called)
+		}
+	}
+}
+
+func TestMetalStockOperatorRoutes(t *testing.T) {
+	for _, tt := range []struct {
+		method, path, body string
+	}{
+		{"PUT", "/metal/machines/m/engine", `{"class":"not-offered","bmc_password":"write-only"}`},
+		{"PUT", "/metal/projects/p/limit", `{}`},
+		{"GET", "/metal/stock?limit=invalid", ""},
+	} {
+		for _, state := range []struct {
+			rental, operator bool
+			want             int
+		}{{false, true, 404}, {true, false, 403}, {true, true, 400}} {
+			h := NewHandler(nil, nil, nil, nil, nil, "ops", "control")
+			h.SetMetal(metal.New(nil))
+			site := &config.MetalSite{Site: "site"}
+			if state.rental {
+				site.Rental = &config.MetalRental{Classes: []config.MetalClass{{Slug: "standard"}}}
+			}
+			h.SetMetalStock(site)
+			router := chi.NewRouter()
+			h.Routes(router)
+			r := httptest.NewRequest(tt.method, tt.path, strings.NewReader(tt.body))
+			rc := &httpx.RequestContext{Sub: "tenant", Issuer: "tenant", Azp: "web"}
+			if state.operator {
+				rc = &httpx.RequestContext{Sub: "operator", Issuer: "ops", Azp: "control"}
+			}
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, r.WithContext(httpx.WithRC(r.Context(), rc)))
+			if w.Code != state.want || strings.Contains(w.Body.String(), "write-only") {
+				t.Errorf("%s %s (rental=%t operator=%t): status %d, want %d; password echoed: %t", tt.method, tt.path, state.rental, state.operator, w.Code, state.want, strings.Contains(w.Body.String(), "write-only"))
+			}
 		}
 	}
 }

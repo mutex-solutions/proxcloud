@@ -140,7 +140,7 @@ func (s *Store) CancelWorkerIntent(ctx context.Context, id string, in CancelWork
 }
 
 func checkWorkerCancellation(l Lease, hold WorkerIntent, in CancelWorkerIntent) error {
-	if hold.WorkerIntentRequest != in.WorkerIntentRequest || hold.LeaseID != l.ID || hold.ProjectID != l.ProjectID || hold.MachineID != l.MachineID || hold.Generation != l.Generation {
+	if l.Mode != Dedicated || hold.WorkerIntentRequest != in.WorkerIntentRequest || hold.LeaseID != l.ID || hold.ProjectID != l.ProjectID || hold.MachineID != l.MachineID || hold.Generation != l.Generation {
 		return ErrConflict
 	}
 	if hold.Cancellation != nil {

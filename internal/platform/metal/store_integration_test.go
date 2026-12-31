@@ -18,7 +18,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 )
 
-func metalFixture(t *testing.T) (context.Context, *pgdoc.DB, *metal.Store, *project.Repo, *project.Service) {
+func metalDB(t *testing.T) (context.Context, *pgdoc.DB) {
 	t.Helper()
 	dsn := os.Getenv("METAL_TEST_PG")
 	if dsn == "" {
@@ -45,12 +45,18 @@ func metalFixture(t *testing.T) (context.Context, *pgdoc.DB, *metal.Store, *proj
 		t.Fatal(err)
 	}
 	pgcfg.ConnConfig.RuntimeParams["search_path"] = schema
+	pgcfg.MaxConns = 16 // Keep the concurrent order test below PostgreSQL's connection cap.
 	pool, err := pgxpool.NewWithConfig(ctx, pgcfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	db := &pgdoc.DB{Pool: pool}
+	return ctx, &pgdoc.DB{Pool: pool}
+}
+
+func metalFixture(t *testing.T) (context.Context, *pgdoc.DB, *metal.Store, *project.Repo, *project.Service) {
+	t.Helper()
+	ctx, db := metalDB(t)
 	m := metal.New(db)
 	if err := m.Ensure(ctx); err != nil {
 		t.Fatal(err)

@@ -1,4 +1,4 @@
-// Package metal is the Stage A operator ledger, not a hardware or network controller.
+// Package metal records bare-metal inventory, assignments and their holds.
 package metal
 
 import (
@@ -38,9 +38,33 @@ type Enrollment struct {
 type Machine struct {
 	ID string `json:"id"`
 	Enrollment
-	EnrolledAt time.Time `json:"enrolled_at"`
-	EnrolledBy string    `json:"enrolled_by"`
+	EnrolledAt  time.Time  `json:"enrolled_at"`
+	EnrolledBy  string     `json:"enrolled_by"`
+	Class       string     `json:"class,omitempty"`
+	NodeUUID    string     `json:"node_uuid,omitempty"`
+	RootDisk    string     `json:"root_disk,omitempty"`
+	StockState  StockState `json:"stock_state"`
+	StockReason string     `json:"stock_reason,omitempty"`
 }
+
+type StockState string
+
+const (
+	StockEnrolled    StockState = "enrolled"
+	StockPreparing   StockState = "preparing"
+	StockAvailable   StockState = "available"
+	StockLeased      StockState = "leased"
+	StockCleaning    StockState = "cleaning"
+	StockQuarantined StockState = "quarantined"
+	StockRetired     StockState = "retired"
+)
+
+type AssignmentMode string
+
+const (
+	Dedicated AssignmentMode = "dedicated"
+	Rental    AssignmentMode = "rental"
+)
 
 type State string
 
@@ -50,6 +74,7 @@ const (
 	Returning        State = "returning"
 	Quarantined      State = "quarantined"
 	Retired          State = "retired"
+	Returned         State = "returned"
 )
 
 type Reservation struct {
@@ -62,11 +87,13 @@ type Reservation struct {
 type Lease struct {
 	ID string `json:"id"`
 	Reservation
-	Generation int64     `json:"generation"`
-	Revision   int64     `json:"revision"`
-	State      State     `json:"state"`
-	CreatedAt  time.Time `json:"created_at"`
-	CreatedBy  string    `json:"created_by"`
+	Generation  int64          `json:"generation"`
+	Revision    int64          `json:"revision"`
+	State       State          `json:"state"`
+	Mode        AssignmentMode `json:"assignment_mode"`
+	CreatedAt   time.Time      `json:"created_at"`
+	CreatedBy   string         `json:"created_by"`
+	rentalOrder *RentalSelection
 }
 
 type Action string

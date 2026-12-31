@@ -86,7 +86,7 @@ func (s *Store) networkHold(ctx context.Context, scope string, args ...any) (str
 	}
 	var id string
 	err := q.QueryRow(ctx, `SELECT b.lease_id FROM metal_network_bindings b JOIN metal_leases l ON l.id=b.lease_id
-WHERE l.state <> 'retired' AND b.service_id=$1 `+scope+` ORDER BY b.lease_id LIMIT 1`, args...).Scan(&id)
+WHERE `+activeLease+` AND b.service_id=$1 `+scope+` ORDER BY b.lease_id LIMIT 1`, args...).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -128,6 +128,9 @@ func (s *Store) BindNetwork(ctx context.Context, id string, in NetworkRequest, g
 		l, err := lease(tx.QueryRow(ctx, leases+` WHERE id=$1 AND project_id=$2 FOR UPDATE`, id, in.ProjectID))
 		if err != nil {
 			return err
+		}
+		if l.Mode != Dedicated {
+			return ErrConflict
 		}
 		out, err = scanBinding(tx.QueryRow(ctx, `SELECT binding FROM metal_network_bindings WHERE lease_id=$1`, id))
 		if err == nil {

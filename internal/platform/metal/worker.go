@@ -45,7 +45,7 @@ JOIN "pvePublicIp" ip ON ip.id=b.service_id||'/'||b.vnet||'/'||(b.binding->>'ip'
   AND ip.doc->>'serviceId'=b.service_id AND ip.doc->>'projectId'=l.project_id AND ip.doc->>'networkId'=b.vnet
   AND ip.doc->>'ip'=b.binding->>'ip' AND ip.doc->>'nic'=$6 AND ip.doc->>'serverId'=$7
 JOIN "project" p ON p.id=l.project_id AND p.doc->>'status'='ENABLED'
-WHERE l.id=$1 AND l.project_id=$2 AND l.generation=$3 AND l.revision=$4 AND d.site=$5 AND l.state='offline_handover_verified'`,
+WHERE l.id=$1 AND l.project_id=$2 AND l.generation=$3 AND l.revision=$4 AND d.site=$5 AND l.assignment_mode='dedicated' AND l.assignment_state='offline_handover_verified'`,
 		id, in.ProjectID, in.Generation, in.Revision, site, AddressNIC, AddressOwner(id)).Scan(&c.Binding, &c.MachineID, &c.Site, &c.ProxmoxNode)
 	if err != nil {
 		return WorkerCandidate{}, rowError(err)

@@ -23,12 +23,13 @@ const (
 type DeliveryPhase string
 
 const (
-	AwaitingBoot    DeliveryPhase = "awaiting_boot_proof"
-	Delivered       DeliveryPhase = "delivered"
-	ReturnHeld      DeliveryPhase = "return_held"
-	Isolated        DeliveryPhase = "isolated"
-	DeliveryHeld    DeliveryPhase = "quarantined"
-	DeliveryRetired DeliveryPhase = "permanently_retired"
+	AwaitingBoot     DeliveryPhase = "awaiting_boot_proof"
+	Delivered        DeliveryPhase = "delivered"
+	ReturnHeld       DeliveryPhase = "return_held"
+	Isolated         DeliveryPhase = "isolated"
+	DeliveryHeld     DeliveryPhase = "quarantined"
+	DeliveryRetired  DeliveryPhase = "permanently_retired"
+	DeliveryReturned DeliveryPhase = "returned"
 )
 
 // These are independent operator evidence references, not engine assertions.

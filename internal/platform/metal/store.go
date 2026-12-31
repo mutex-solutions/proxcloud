@@ -20,6 +20,9 @@ func New(db *pgdoc.DB) *Store { return &Store{db: db} }
 // Ensure is required even when the operator routes are off: saved holds still
 // protect project deletion. DDL is serialized across API replicas.
 func (s *Store) Ensure(ctx context.Context) error {
+	if err := s.db.C("project").Ensure(ctx); err != nil {
+		return err
+	}
 	return s.db.WithTx(ctx, func(ctx context.Context) error {
 		if err := s.db.LockXact(ctx, "schema:metal-a"); err != nil {
 			return err
@@ -76,7 +79,6 @@ CREATE TABLE IF NOT EXISTS metal_leases (
   created_by text NOT NULL,
   UNIQUE (project_id, request_id)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS metal_live_project ON metal_leases (project_id) WHERE state <> 'retired';
 CREATE TABLE IF NOT EXISTS metal_receipts (
   lease_id text NOT NULL REFERENCES metal_leases(id),
   revision bigint NOT NULL,
@@ -110,6 +112,10 @@ CREATE TABLE IF NOT EXISTS metal_worker_intents (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS metal_worker_lease_open ON metal_worker_intents (lease_id) WHERE cancelled IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS metal_worker_cluster_open ON metal_worker_intents (service_id,cluster_id) WHERE cancelled IS NULL;`)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, stockSchema)
 		return err
 	})
 }
@@ -117,12 +123,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS metal_worker_cluster_open ON metal_worker_inte
 type row interface{ Scan(...any) error }
 
 func machine(row row) (m Machine, err error) {
-	err = row.Scan(&m.ID, &m.Identity, &m.QualificationRef, &m.EnrolledAt, &m.EnrolledBy)
+	err = row.Scan(&m.ID, &m.Identity, &m.QualificationRef, &m.EnrolledAt, &m.EnrolledBy, &m.Class, &m.NodeUUID, &m.RootDisk, &m.StockState, &m.StockReason)
 	return m, rowError(err)
 }
 
 func lease(row row) (l Lease, err error) {
-	err = row.Scan(&l.ID, &l.ProjectID, &l.MachineID, &l.RequestID, &l.ApprovalRef, &l.Generation, &l.Revision, &l.State, &l.CreatedAt, &l.CreatedBy)
+	err = row.Scan(&l.ID, &l.ProjectID, &l.MachineID, &l.RequestID, &l.ApprovalRef, &l.Generation, &l.Revision, &l.State, &l.CreatedAt, &l.CreatedBy, &l.Mode, &l.rentalOrder)
 	return l, rowError(err)
 }
 
@@ -131,8 +137,9 @@ func receipt(row row) (r Receipt, err error) {
 	return r, rowError(err)
 }
 
-const machines = `SELECT id, identity, qualification_ref, enrolled_at, enrolled_by FROM metal_machines`
-const leases = `SELECT id, project_id, machine_id, request_id, approval_ref, generation, revision, state, created_at, created_by FROM metal_leases`
+const machines = `SELECT id, identity, qualification_ref, enrolled_at, enrolled_by, class, node_uuid, root_disk, stock_state, stock_reason FROM metal_machines`
+const leaseColumns = `id, project_id, machine_id, request_id, approval_ref, generation, revision, assignment_state, created_at, created_by, assignment_mode, rental_order`
+const leases = `SELECT ` + leaseColumns + ` FROM metal_leases`
 const receiptColumns = `revision, state, action, evidence_ref, observation, recorded_at, recorded_by, ironic, delivery`
 const receipts = `SELECT ` + receiptColumns + ` FROM metal_receipts`
 
@@ -157,7 +164,7 @@ func (s *Store) Enroll(ctx context.Context, in Enrollment, actor string) (Machin
 	if err != nil || !validID(in.QualificationRef) || actor == "" {
 		return Machine{}, ErrInvalid
 	}
-	m := Machine{ID: pgdoc.NewID(), Enrollment: in, EnrolledAt: time.Now().UTC(), EnrolledBy: actor}
+	m := Machine{ID: pgdoc.NewID(), Enrollment: in, EnrolledAt: time.Now().UTC(), EnrolledBy: actor, StockState: StockEnrolled}
 	err = s.db.WithTx(ctx, func(ctx context.Context) error {
 		tx, err := s.db.Tx(ctx)
 		if err != nil {
@@ -196,7 +203,7 @@ func (s *Store) lockProject(ctx context.Context, id string) (string, error) {
 	return p.Status, nil
 }
 
-// BlockingLease returns the live lease for the project, even for quarantined or
+// BlockingLease returns one active lease for the project, even for quarantined or
 // returning machines. A caller making a consequential project status change
 // must check under the project row lock in the same transaction as the change.
 // A read alone is suitable as a backstop after deletion is already committed.
@@ -212,7 +219,7 @@ func (s *Store) BlockingLease(ctx context.Context, projectID string) (string, er
 		q = tx
 	}
 	var id string
-	err := q.QueryRow(ctx, `SELECT id FROM metal_leases WHERE project_id=$1 AND state <> 'retired'`, projectID).Scan(&id)
+	err := q.QueryRow(ctx, `SELECT id FROM metal_leases WHERE project_id=$1 AND `+activeLease+` ORDER BY id LIMIT 1`, projectID).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -239,7 +246,7 @@ func (s *Store) Reserve(ctx context.Context, in Reservation, actor string) (Leas
 		}
 		l, err = lease(tx.QueryRow(ctx, leases+` WHERE project_id=$1 AND request_id=$2`, in.ProjectID, in.RequestID))
 		if err == nil {
-			if l.Reservation != in {
+			if l.Mode != Dedicated || l.Reservation != in {
 				return ErrConflict
 			}
 			return nil
@@ -250,18 +257,26 @@ func (s *Store) Reserve(ctx context.Context, in Reservation, actor string) (Leas
 		if status != "ENABLED" {
 			return fmt.Errorf("%w: project is not enabled", ErrConflict)
 		}
-		if _, err := machine(tx.QueryRow(ctx, machines+` WHERE id=$1 FOR UPDATE`, in.MachineID)); err != nil {
+		m, err := machine(tx.QueryRow(ctx, machines+` WHERE id=$1 FOR UPDATE`, in.MachineID))
+		if err != nil {
 			return err
+		}
+		if m.StockState != StockEnrolled || m.Class != "" {
+			return ErrConflict
 		}
 		var count int
 		err = tx.QueryRow(ctx, `SELECT card_count FROM metal_gpu_inventories WHERE machine_id=$1`, in.MachineID).Scan(&count)
 		if err := allowStageAReservation(count, err); err != nil {
 			return err
 		}
-		l, err = lease(tx.QueryRow(ctx, `INSERT INTO metal_leases (id, project_id, machine_id, request_id, approval_ref, state, created_at, created_by)
+		l, err = lease(tx.QueryRow(ctx, `INSERT INTO metal_leases (id, project_id, machine_id, request_id, approval_ref, assignment_state, created_at, created_by)
 VALUES ($1,$2,$3,$4,$5,'reserved',$6,$7)
-RETURNING id, project_id, machine_id, request_id, approval_ref, generation, revision, state, created_at, created_by`,
+RETURNING `+leaseColumns,
 			pgdoc.NewID(), in.ProjectID, in.MachineID, in.RequestID, in.ApprovalRef, time.Now().UTC(), actor))
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE metal_machines SET stock_state=$2 WHERE id=$1`, m.ID, StockLeased)
 		created = err == nil
 		return err
 	})
@@ -314,7 +329,7 @@ func (s *Store) Advance(ctx context.Context, id string, in Transition, actor str
 		if err != nil {
 			return err
 		}
-		if l.Generation != in.Generation {
+		if l.Mode != Dedicated || l.Generation != in.Generation {
 			return ErrConflict
 		}
 		if in.Revision < l.Revision {
@@ -327,7 +342,7 @@ func (s *Store) Advance(ctx context.Context, id string, in Transition, actor str
 		if in.Revision != l.Revision || in.Action == VerifyHandover && status != "ENABLED" {
 			return ErrConflict
 		}
-		if err := stageAOnly(ctx, tx, id); err != nil {
+		if err := beforeDelivery(ctx, tx, id); err != nil {
 			return err
 		}
 		m, err := machine(tx.QueryRow(ctx, machines+` WHERE id=$1`, l.MachineID))
@@ -339,7 +354,7 @@ func (s *Store) Advance(ctx context.Context, id string, in Transition, actor str
 			return err
 		}
 		if state == Retired {
-			if err := s.releaseNetwork(ctx, tx, l); err != nil {
+			if err := s.retireDedicated(ctx, tx, l); err != nil {
 				return err
 			}
 		}
@@ -350,7 +365,7 @@ RETURNING `+receiptColumns,
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE metal_leases SET revision=$2, state=$3 WHERE id=$1`, id, out.Revision, state)
+		_, err = tx.Exec(ctx, `UPDATE metal_leases SET revision=$2, assignment_state=$3 WHERE id=$1`, id, out.Revision, state)
 		applied = err == nil
 		return err
 	})

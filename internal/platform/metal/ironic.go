@@ -119,7 +119,7 @@ func (s *Store) checkIronic(ctx context.Context, id string, e IronicEvidence, ac
 			}
 			return err
 		}
-		if err := stageAOnly(ctx, tx, id); err != nil {
+		if err := beforeDelivery(ctx, tx, id); err != nil {
 			return err
 		}
 		if !commit {
@@ -131,7 +131,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING `+receiptColumns, id, l.Revision+1, s
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE metal_leases SET state=$2,revision=$3 WHERE id=$1`, id, state, out.Revision)
+		_, err = tx.Exec(ctx, `UPDATE metal_leases SET assignment_state=$2,revision=$3 WHERE id=$1`, id, state, out.Revision)
 		applied = err == nil
 		return err
 	})
@@ -142,7 +142,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING `+receiptColumns, id, l.Revision+1, s
 }
 
 func ironicFence(status string, l Lease, m Machine, e IronicEvidence) (replay bool, err error) {
-	if l.Generation != e.Generation || l.ProjectID != e.ProjectID || l.MachineID != e.MachineID || m.ID != e.MachineID || m.Identity.Site != e.Site {
+	if l.Mode != Dedicated || l.Generation != e.Generation || l.ProjectID != e.ProjectID || l.MachineID != e.MachineID || m.ID != e.MachineID || m.Identity.Site != e.Site {
 		return false, ErrConflict
 	}
 	if e.Revision < l.Revision {

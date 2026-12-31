@@ -828,6 +828,7 @@ func run() error {
 		if site := cfg.MetalSite; site != nil {
 			projectH.SetMetalSite(metal.Wiring{Site: site.Site, ServiceID: site.ServiceID, Bridge: site.Wire.Bridge, MTU: site.Wire.MTU, PortTemplate: site.Wire.PortTemplate, PortStorage: site.Wire.PortStorage})
 			adminAPIH.SetMetalQualify(projectH.QualifyMetalNode)
+			adminAPIH.SetMetalStock(site)
 		}
 		if cfg.MetalIronicSite != "" {
 			var reader *ironic.Client

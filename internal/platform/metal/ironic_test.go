@@ -50,7 +50,7 @@ func TestIronicDispositionNeverAuthorizesAction(t *testing.T) {
 
 func TestIronicAssignmentFence(t *testing.T) {
 	e := IronicEvidence{IronicRequest: testIronicRequest, Site: "site"}
-	l := Lease{Reservation: Reservation{ProjectID: "p", MachineID: "m"}, Generation: 8, Revision: 3, State: Reserved}
+	l := Lease{Mode: Dedicated, Reservation: Reservation{ProjectID: "p", MachineID: "m"}, Generation: 8, Revision: 3, State: Reserved}
 	m := Machine{ID: "m", Enrollment: Enrollment{Identity: Identity{Site: "site"}}}
 	for _, tc := range []struct {
 		change     func(*IronicEvidence)

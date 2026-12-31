@@ -1,6 +1,22 @@
 # Metal: operator-managed delivery and return
 
-The portal coordinates the handoff **after an independently managed installation**. It owns the assignment, address hold, delivery and return checkpoints. It does not install an image or connect a wire. Do not enable this on unqualified hardware. Turning it on is not evidence that the site's wire, power-off guard, image, disks or independent probes are qualified.
+The Stage A portal coordinates the handoff **after an independently managed installation**. It owns the assignment, address hold, delivery and return checkpoints. It does not install an image or connect a wire. Do not enable this on unqualified hardware. Turning it on is not evidence that the site's wire, power-off guard, image, disks or independent probes are qualified.
+
+## Rental stock setup
+
+With the Metal ledger enabled and a `rental` section in the [site file](metal-a.md#site-file-wire-and-engine), the following routes use the existing operator-only Admin API:
+
+| Route | Request and result |
+| --- | --- |
+| `PUT /admin-api/v1/metal/machines/{id}/engine` | Set `class` (a slug from the site file), `bmc_address` (the Redfish HTTPS origin), `bmc_username`, `bmc_password`, and `root_disk` (an enrolled disk serial). The machine must be enrolled and not yet mapped or assigned. The response omits the BMC login and address. |
+| `PUT /admin-api/v1/metal/projects/{id}/limit` | Set `max_machines` to a nonnegative integer. No limit record means the project is not approved for rentals. Zero blocks new rentals; lowering a limit never cancels existing rentals. Stage A's single dedicated assignment is separate. |
+| `GET /admin-api/v1/metal/stock` | List rental-configured machines for this site, including their class, stock state, and reason when present. Uses the Admin API's `marker` and `limit` pagination. |
+
+Configuration does not make a machine available. Only a verified clean can publish stock. A returning or quarantined rental continues to count against the project limit and retains its holds. After verified cleanup, the return transaction moves the machine back to `available` and releases the lease's address and active holds. The previous assignment remains in the ledger; the next assignment receives a new generation. The Stage A operator routes cannot return a rental to stock, and a retired Stage A machine never comes back. These stock routes do not expose customer ordering or perform hardware operations.
+
+**Upgrade:** Drain old API writers before applying this schema migration, even if the Metal routes are disabled. The upgrade preserves existing leases as dedicated assignments, including their generation, revision and holds. Older binaries cannot write the new lease states or recreate the old single-lease index. Do not restart old writers against the migrated database.
+
+## Stage A delivery
 
 **Entry.** Deploy this version on all writers before enabling `PROXCLOUD_METAL_DELIVERY_ENABLED=true` alongside the [Stage A ledger and its engine connection](metal-a.md) (the site file or a gateway). Do not roll back writers while a delivery exists. A gateway still allows only the selected node GET at Ironic API 1.93; allow `instance_uuid` in the projection. First hold the dedicated machine and its private address. While it is `manageable` and off, record a matching Stage A Ironic receipt; the latest such read for the lease must identify the managed node without discrepancy. Record the independent offline handover, including the whole identity and disk list. The external installation must preserve the node UUID and `metal-<machine_id>` name and set `instance_uuid` to the RFC 4122 UUIDv5 of `urn:proxcloud:metal:<lease_id>:<generation>` in the URL namespace. Do not infer the hardware identity from these tags.
 
