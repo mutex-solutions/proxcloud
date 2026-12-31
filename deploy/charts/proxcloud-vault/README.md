@@ -52,6 +52,17 @@ Never bootstrap a replacement for a missing disk. Retain the claim, server and
 its network fence until an approved data-removal flow confirms ownership.
 Coordinate TLS renewals with an edge rollout and a controlled voter restart.
 
+Give the fixed `pc-vault-provisioner` role `read` and `update` on
+`secret/metadata/*` and `read` on `transit/keys/+`, scoped to the managed
+project namespaces. The portal uses these permissions to stamp a new KV path
+with its opaque item ID and recover pending quota entries from metadata. Do
+not grant metadata updates to console or workload roles. Recovery never
+resubmits the secret write or key rotation. Keep portal and OpenBao clocks
+synchronized: recovery leaves an unstamped item pending if OpenBao reports it
+was created more than five minutes before the reservation. Inspect the
+`vault: inventory repair incomplete` warning for identity mismatches without
+logging the underlying paths, keys, or secret values.
+
 ## Separate workload edge (off by default)
 
 `native.enabled` on a one-voter, non-bootstrap render adds a **different**

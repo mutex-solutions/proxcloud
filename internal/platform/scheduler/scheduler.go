@@ -116,6 +116,8 @@ const (
 	BackupExpirySpec = "5 9/15 * * * *"
 	// VaultSnapshotsSpec checks six-hour due times and age alarms every 15 minutes.
 	VaultSnapshotsSpec = "5 12/15 * * * *"
+	// VaultPendingSpec checks pending inventory without billing.
+	VaultPendingSpec = "20 */5 * * * *"
 )
 
 // Job is a lock-guarded scheduled task.

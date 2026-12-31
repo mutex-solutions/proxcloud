@@ -2226,7 +2226,10 @@ func maintenanceJobs(dnsCreds *dnsnames.Credentials, dnsNames *dnsnames.Engine, 
 		jobs = append(jobs, scheduler.Job{Name: "platformLostMachines", Spec: scheduler.LostMachinesSpec, AtMostFor: time.Minute, AtLeastFor: 10 * time.Second, Fn: lostMachines.Pass})
 	}
 	if vaultJobs != nil {
-		jobs = append(jobs, scheduler.Job{Name: "vaultSnapshots", Spec: scheduler.VaultSnapshotsSpec, AtMostFor: 50 * time.Minute, AtLeastFor: 30 * time.Second, Fn: vaultJobs.Pass})
+		jobs = append(jobs,
+			scheduler.Job{Name: "vaultSnapshots", Spec: scheduler.VaultSnapshotsSpec, AtMostFor: 50 * time.Minute, AtLeastFor: 30 * time.Second, Fn: vaultJobs.Pass},
+			scheduler.Job{Name: "vaultPending", Spec: scheduler.VaultPendingSpec, AtMostFor: 4 * time.Minute, AtLeastFor: 10 * time.Second, Fn: projectH.ReconcilePendingVault},
+		)
 	}
 	return jobs
 }

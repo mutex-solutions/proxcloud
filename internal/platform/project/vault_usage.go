@@ -27,12 +27,21 @@ func (h *Handler) ReconcileVaultUsage(ctx context.Context) {
 		slog.Warn("vault meter: receipt store unavailable")
 		return
 	}
+	h.forReadyVaultBindings(ctx, func(row vaultBindingRecord) {
+		if err := h.reconcileVaultBinding(ctx, row, store); err != nil {
+			slog.Warn("vault meter: observation unverified", "project", row.Namespace.ProjectID, "service", row.Namespace.ServiceID)
+		}
+	})
+}
+
+func (h *Handler) forReadyVaultBindings(ctx context.Context, visit func(vaultBindingRecord)) {
+	db := h.cloud.DB()
 	// One pass is bounded by the maintenance job timeout. Stable keyset order
 	// avoids loading user documents and all namespace records at once.
 	for after := ""; ctx.Err() == nil; {
 		var rows []vaultBindingRecord
 		if err := db.C("vault_bindings").Find(ctx, pgdoc.M{"_id": pgdoc.M{"$gt": after}, "phase": vaultReady}, &rows, pgdoc.Sort(pgdoc.Asc("_id")), pgdoc.Limit(64)); err != nil {
-			slog.Warn("vault meter: binding inventory unavailable")
+			slog.Warn("vault: binding inventory unavailable")
 			return
 		}
 		if len(rows) == 0 {
@@ -42,9 +51,7 @@ func (h *Handler) ReconcileVaultUsage(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			if err := h.reconcileVaultBinding(ctx, row, store); err != nil {
-				slog.Warn("vault meter: observation unverified", "project", row.Namespace.ProjectID, "service", row.Namespace.ServiceID)
-			}
+			visit(row)
 		}
 		after = rows[len(rows)-1].ID
 	}
@@ -134,28 +141,39 @@ func (h *Handler) reconcileVaultBinding(ctx context.Context, saved vaultBindingR
 	})
 }
 
-func vaultUsageOwner(ctx context.Context, db *pgdoc.DB, row vaultBindingRecord) (cloud.VaultUsageObservation, error) {
-	var out cloud.VaultUsageObservation
+type vaultBoundProject struct {
+	Project
+	VaultTransferID          string `json:"vaultTransferId"`
+	VaultBillingMoveRevision string `json:"vaultBillingMoveRevision"`
+}
+
+func verifyVaultBindingOwner(ctx context.Context, db *pgdoc.DB, row vaultBindingRecord) (vaultBoundProject, error) {
+	var p vaultBoundProject
 	b, o := row.Namespace, row.Owner
-	var p struct {
-		Project
-		VaultTransferID          string `json:"vaultTransferId"`
-		VaultBillingMoveRevision string `json:"vaultBillingMoveRevision"`
-	}
-	if ok, err := db.C("project").Get(ctx, b.ProjectID, &p); err != nil || !ok || !p.IsEnabled() || p.Deleting() || p.DisabledByOperator || p.OrganizationID != o.Organization || p.OrganizationID == "" {
-		return out, vault.ErrIdentity
+	if ok, err := db.C("project").Get(ctx, b.ProjectID, &p); err != nil || !ok || p.ID != b.ProjectID || !p.IsEnabled() || p.Deleting() || p.DisabledByOperator || p.OrganizationID != o.Organization || p.OrganizationID == "" {
+		return p, vault.ErrIdentity
 	}
 	var service, location externalservice.ExternalService
 	if ok, err := db.C("externalService").Get(ctx, b.ServiceID, &service); err != nil || !ok {
-		return out, vault.ErrIdentity
+		return p, vault.ErrIdentity
 	}
 	if ok, err := db.C("externalService").Get(ctx, o.Location, &location); err != nil || !ok {
-		return out, vault.ErrIdentity
+		return p, vault.ErrIdentity
 	}
 	q := vaultRequest{project: b.ProjectID, service: b.ServiceID, location: o.Location}
 	t, on, err := vaultAttachment(&p.Project, []projectProvider{{&service, o.Location}, {&location, o.Location}}, q)
 	if err != nil || !on || !row.owned(t, o) || service.Status != externalservice.StatusPrivate || location.PVERegion() != o.Region {
-		return out, vault.ErrIdentity
+		return p, vault.ErrIdentity
+	}
+	return p, nil
+}
+
+func vaultUsageOwner(ctx context.Context, db *pgdoc.DB, row vaultBindingRecord) (cloud.VaultUsageObservation, error) {
+	var out cloud.VaultUsageObservation
+	b, o := row.Namespace, row.Owner
+	p, err := verifyVaultBindingOwner(ctx, db, row)
+	if err != nil {
+		return out, err
 	}
 	var org struct {
 		Payer                    string `json:"billingProfileId"`
@@ -185,7 +203,7 @@ func vaultUsageOwner(ctx context.Context, db *pgdoc.DB, row vaultBindingRecord) 
 		}
 		_, out.Tariff = profile.VaultPrice(plans, rules, time.Now().UTC())
 	}
-	out.Scope = cloud.VaultUsageScope{Project: p.ID, Service: service.ID, Region: o.Region, Payer: payer, Organization: p.OrganizationID,
+	out.Scope = cloud.VaultUsageScope{Project: p.ID, Service: b.ServiceID, Region: o.Region, Payer: payer, Organization: p.OrganizationID,
 		Installation: o.Installation, Generation: b.ID, Cluster: o.Cluster, Seal: o.Seal,
 		Transfer: p.VaultTransferID, ProjectMove: p.VaultBillingMoveRevision, OrgMove: org.VaultBillingMoveRevision}
 	if p.BillingStoppedAt != nil {

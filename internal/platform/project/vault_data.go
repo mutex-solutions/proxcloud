@@ -9,19 +9,21 @@ import (
 
 // The data plane never receives a root client, raw URL or caller headers.
 type vaultData interface {
-	History(context.Context, string, string) (vault.History, error)
+	vaultItemMetadata
 	SetDeleted(context.Context, string, string, uint64, bool) error
 	Read(context.Context, string, string, uint64) (vault.Secret, error)
 	Write(context.Context, string, string, uint64, map[string]string) (uint64, error)
 	Restore(context.Context, string, string, uint64, uint64) (uint64, error)
-	Key(context.Context, string, string) (vault.Key, error)
 	CreateKey(context.Context, string, string) (vault.Key, error)
 	RotateKey(context.Context, string, string, uint64) (vault.Key, error)
 	Encrypt(context.Context, string, string, []byte) (vault.Ciphertext, error)
 	Decrypt(context.Context, string, string, string) (vault.Plaintext, error)
 }
 
-func (l *vaultQuota) execute(ctx context.Context, ns vaultData, child string, q vaultRequest, a *vaultAudit) (vaultAnswer, error) {
+func (l *vaultQuota) execute(ctx context.Context, ns vaultData, child, service string, q vaultRequest, a *vaultAudit) (vaultAnswer, error) {
+	if err := l.repairSlot(ctx, ns, service, q, time.Now().UTC()); err != nil {
+		return nil, err
+	}
 	// An ordinary stale UI must not leave an otherwise usable key pending.
 	// RotateKey also checks again immediately before the mutation.
 	if q.action == vaultRotate {
@@ -82,7 +84,15 @@ func (l *vaultQuota) execute(ctx context.Context, ns vaultData, child string, q 
 	if err != nil {
 		return nil, err
 	}
-	if err := l.complete(ctx, q, slot); err != nil {
+	if q.action == vaultWrite && slot.Pending {
+		h, err := ns.History(ctx, service, q.path)
+		if err != nil {
+			return nil, err
+		}
+		if err := l.settleSecret(ctx, ns, service, q, slot, h); err != nil {
+			return nil, err
+		}
+	} else if err := l.complete(ctx, q, slot); err != nil {
 		return nil, err
 	}
 	if q.key != "" {

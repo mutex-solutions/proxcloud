@@ -49,9 +49,11 @@ type vaultLedger struct {
 }
 
 type vaultSlot struct {
-	ID        string    `json:"id"`
-	Pending   bool      `json:"pending"`
-	RotatedAt time.Time `json:"rotatedAt,omitempty"`
+	ID         string    `json:"id"`
+	Pending    bool      `json:"pending"`
+	ReservedAt time.Time `json:"reservedAt,omitzero"`
+	RotatedAt  time.Time `json:"rotatedAt,omitempty"`
+	CreatedAt  time.Time `json:"createdAt,omitzero"`
 }
 
 func (l vaultLedger) valid(b vault.Binding) bool {
@@ -145,8 +147,8 @@ func (l *vaultQuota) admit(ctx context.Context, q vaultRequest, now time.Time) (
 	default:
 		return slot, nil
 	}
-	slots[name] = slot
-	return slot, l.save(ctx, l.vaultLedger)
+	slot.ReservedAt = now
+	return slot, l.saveSlot(ctx, slots, name, slot)
 }
 
 func (l *vaultQuota) complete(ctx context.Context, q vaultRequest, slot vaultSlot) error {
@@ -154,10 +156,27 @@ func (l *vaultQuota) complete(ctx context.Context, q vaultRequest, slot vaultSlo
 		return nil
 	}
 	slot.Pending = false
+	slot.ReservedAt = time.Time{}
 	if q.key != "" {
-		l.Keys[q.key] = slot
-	} else {
-		l.Secrets[q.path] = slot
+		return l.saveSlot(ctx, l.Keys, q.key, slot)
 	}
-	return l.save(ctx, l.vaultLedger)
+	return l.saveSlot(ctx, l.Secrets, q.path, slot)
+}
+
+func (l *vaultQuota) saveSlot(ctx context.Context, slots map[string]vaultSlot, name string, slot vaultSlot) error {
+	old, existed := slots[name]
+	if slot.ID == "" {
+		delete(slots, name)
+	} else {
+		slots[name] = slot
+	}
+	if err := l.save(ctx, l.vaultLedger); err != nil {
+		if existed {
+			slots[name] = old
+		} else {
+			delete(slots, name)
+		}
+		return err
+	}
+	return nil
 }

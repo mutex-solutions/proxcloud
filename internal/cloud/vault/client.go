@@ -133,9 +133,10 @@ func (c *Client) call(ctx context.Context, method, path, namespace, token string
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return ErrDenied
 	case http.StatusNotFound:
-		// An empty Bao LIST may return 404 with an explicit empty error
+		// An empty Bao LIST or absent item returns an explicit empty error
 		// list. A proxy 404 or unknown endpoint is not proof of emptiness.
-		if method == http.MethodGet && namespace != "" && (path == "secret/metadata?list=true" || path == "transit/keys?list=true") {
+		if method == http.MethodGet && namespace != "" && (path == "secret/metadata?list=true" || path == "transit/keys?list=true" ||
+			strings.HasPrefix(path, "secret/metadata/") || strings.HasPrefix(path, "transit/keys/")) {
 			var empty struct{ Errors []string }
 			body, err := io.ReadAll(io.LimitReader(res.Body, 4097))
 			if err != nil || len(body) > 4096 || json.Unmarshal(body, &empty) != nil || empty.Errors == nil || len(empty.Errors) != 0 {

@@ -141,7 +141,7 @@ func TestTransitContract(t *testing.T) {
 	second := first
 	second.response = strings.Replace(keyJSON, `"latest_version":1`, `"latest_version":2`, 1)
 	c := script(t, "verified",
-		exchange{"GET", "transit/keys/demo", "manager", "", 404, ""},
+		exchange{"GET", "transit/keys/demo", "manager", "", 404, `{"errors":[]}`},
 		exchange{"POST", "transit/keys/demo", "manager", `{"type":"aes256-gcm96","derived":false,"exportable":false,"allow_plaintext_backup":false}`, 204, ""}, first,
 		first, first, exchange{"POST", "transit/keys/demo/rotate", "manager", "", 204, ""}, second, second,
 		exchange{"POST", "transit/encrypt/demo", "workload", `{"plaintext":"Zml4dHVyZQ=="}`, 200, `{"data":{"ciphertext":"vault:v2:opaque"}}`},

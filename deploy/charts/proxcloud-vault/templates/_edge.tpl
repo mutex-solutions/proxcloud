@@ -98,6 +98,7 @@ frontend private
   http-request set-var(txn.route) str(kv) if child_scope child_name kv { method GET POST }
   http-request set-var(txn.route) str(history) if child_scope child_name kv_history { method GET }
   http-request set-var(txn.route) str(metadata) if child_scope child_name kv_metadata { method GET }
+  http-request set-var(txn.route) str(metadata-stamp) if child_scope child_name kv_metadata { method POST }
   http-request set-var(txn.route) str(visibility) if child_scope child_name kv_visibility { method POST }
   http-request set-var(txn.route) str(key) if child_scope child_name key { method GET POST }
   http-request set-var(txn.route) str(rotate) if child_scope child_name rotate { method POST }

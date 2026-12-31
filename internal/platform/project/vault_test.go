@@ -208,11 +208,31 @@ func TestVaultDurableAuditBeforeRelease(t *testing.T) {
 
 type fixtureVaultData struct {
 	vaultData
-	write func(string, string, uint64, map[string]string) (uint64, error)
+	write   func(string, string, uint64, map[string]string) (uint64, error)
+	history func(string, string) (vault.History, error)
+	stamp   func(string, string, string) error
+	key     func(string, string) (vault.Key, error)
+	rotate  func(string, string, uint64) (vault.Key, error)
 }
 
 func (f fixtureVaultData) Write(_ context.Context, token, name string, cas uint64, fields map[string]string) (uint64, error) {
 	return f.write(token, name, cas, fields)
+}
+
+func (f fixtureVaultData) History(_ context.Context, token, path string) (vault.History, error) {
+	return f.history(token, path)
+}
+
+func (f fixtureVaultData) StampItem(_ context.Context, token, path, id string) error {
+	return f.stamp(token, path, id)
+}
+
+func (f fixtureVaultData) Key(_ context.Context, token, name string) (vault.Key, error) {
+	return f.key(token, name)
+}
+
+func (f fixtureVaultData) RotateKey(_ context.Context, token, name string, version uint64) (vault.Key, error) {
+	return f.rotate(token, name, version)
 }
 
 func TestVaultReservationAndCAS(t *testing.T) {
@@ -247,8 +267,23 @@ func TestVaultReservationAndCAS(t *testing.T) {
 		current++
 		return current, nil
 	}}
+	created := time.Now().UTC()
+	var stamped string
+	fake.history = func(token, path string) (vault.History, error) {
+		if token != "service" || path != q.path {
+			t.Fatal("wrong metadata scope")
+		}
+		return vault.History{Current: current, Versions: []vault.Version{{Number: current}}, ItemID: stamped, CreatedAt: created}, nil
+	}
+	fake.stamp = func(token, path, id string) error {
+		if token != "service" || path != q.path || stamped != "" || id != l.Secrets[path].ID {
+			t.Fatal("wrong metadata stamp")
+		}
+		stamped = id
+		return nil
+	}
 	var a vaultAudit
-	if _, err := l.execute(t.Context(), fake, "child", q, &a); err != nil || !slices.Equal(saves, []bool{true, false}) || a.item == "" {
+	if _, err := l.execute(t.Context(), fake, "child", "service", q, &a); err != nil || !slices.Equal(saves, []bool{true, false}) || a.item != stamped || !l.Secrets[q.path].CreatedAt.Equal(created) {
 		t.Fatal("reservation did not commit")
 	}
 	if _, err := l.admit(t.Context(), vaultRequest{action: vaultWrite, path: "next"}, time.Now()); err != vault.ErrConflict {
@@ -256,12 +291,12 @@ func TestVaultReservationAndCAS(t *testing.T) {
 	}
 	q.cas = 1
 	for _, want := range []error{nil, vault.ErrConflict} {
-		if _, err := l.execute(t.Context(), fake, "child", q, &a); err != want {
+		if _, err := l.execute(t.Context(), fake, "child", "service", q, &a); err != want {
 			t.Fatal("CAS not forwarded")
 		}
 	}
-	if len(saves) != 2 {
-		t.Fatal("update reserved again")
+	if len(saves) != 2 || l.Secrets[q.path].ID != stamped || !l.Secrets[q.path].CreatedAt.Equal(created) {
+		t.Fatal("update changed the reserved identity")
 	}
 	l.growth = false
 	if _, err := l.admit(t.Context(), q, time.Now()); err != vault.ErrUnavailable {
@@ -277,7 +312,7 @@ func TestVaultReservationAndCAS(t *testing.T) {
 	q.path = "pending"
 	q.cas = 0
 	fake.write = func(string, string, uint64, map[string]string) (uint64, error) { return 0, context.DeadlineExceeded }
-	if _, err := l.execute(t.Context(), fake, "child", q, &a); err == nil || !l.Secrets[q.path].Pending || len(vaultNames(l.Secrets)) != 1 {
+	if _, err := l.execute(t.Context(), fake, "child", "service", q, &a); err == nil || !l.Secrets[q.path].Pending || len(vaultNames(l.Secrets)) != 1 {
 		t.Fatal("lost pending reservation")
 	}
 	for _, q.path = range []string{"pending", "third"} {

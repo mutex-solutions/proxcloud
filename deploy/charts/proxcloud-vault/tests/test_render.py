@@ -154,6 +154,7 @@ class VaultChart(unittest.TestCase):
             self.assertRegex("/v1/auth/token/create/" + name, allowed["scope_issue"])
         self.assertNotRegex("/v1/auth/token/create/root", allowed["scope_issue"])
         self.assertIn("if child_scope child_name kv_metadata { method GET }", self.cfg)
+        self.assertIn("str(metadata-stamp) if child_scope child_name kv_metadata { method POST }", self.cfg)
         self.assertIn("if child_scope child_name kv_visibility { method POST }", self.cfg)
         for uri in ("/ui/", "/v1/sys/init", "/v1/secret/data/../other", "/v1/secret/data/x%2Fy",
                     "/v1/secret/data/a?version=1&version=2", "/v1/transit/keys/demo/config", "/v1/transit/export/x",

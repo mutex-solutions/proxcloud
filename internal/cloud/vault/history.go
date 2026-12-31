@@ -10,6 +10,11 @@ import (
 type History struct {
 	Current  uint64    `json:"currentVersion"`
 	Versions []Version `json:"versions"`
+
+	// Internal identity evidence, not part of the version history API.
+	ItemID           string    `json:"-"`
+	CreatedAt        time.Time `json:"-"`
+	HasOtherMetadata bool      `json:"-"`
 }
 
 type Version struct {
@@ -20,8 +25,10 @@ type Version struct {
 
 type historyResponse struct {
 	Data struct {
-		Current  uint64 `json:"current_version"`
-		Versions map[string]struct {
+		Current        uint64            `json:"current_version"`
+		CreatedAt      time.Time         `json:"created_time"`
+		CustomMetadata map[string]string `json:"custom_metadata"`
+		Versions       map[string]struct {
 			Deletion  *string `json:"deletion_time"`
 			Destroyed *bool   `json:"destroyed"`
 		} `json:"versions"`
@@ -33,7 +40,11 @@ func (r historyResponse) history() (History, error) {
 	if len(d.Versions) == 0 || len(d.Versions) > 10 || uint64(len(d.Versions)) > d.Current {
 		return History{}, ErrUnavailable
 	}
-	h := History{Current: d.Current}
+	id, stamped := d.CustomMetadata["pc_item"]
+	if stamped && !docID.MatchString(id) {
+		return History{}, ErrIdentity
+	}
+	h := History{Current: d.Current, ItemID: id, CreatedAt: d.CreatedAt, HasOtherMetadata: len(d.CustomMetadata) > 1 || (!stamped && len(d.CustomMetadata) != 0)}
 	for i := range len(d.Versions) {
 		n := d.Current - uint64(i)
 		v := d.Versions[strconv.FormatUint(n, 10)]
@@ -50,8 +61,8 @@ func (r historyResponse) history() (History, error) {
 	return h, nil
 }
 
-// History returns only the retained version numbers and state flags. Never
-// forward custom metadata or accept a caller-controlled metadata write.
+// History reads retained version state and identity without reading any values.
+// Only the retained version numbers and state flags are exposed in JSON.
 func (n Namespace) History(ctx context.Context, token, path string) (History, error) {
 	if !ValidPath(path) {
 		return History{}, ErrInvalid
@@ -61,6 +72,16 @@ func (n Namespace) History(ctx context.Context, token, path string) (History, er
 		return History{}, err
 	}
 	return r.history()
+}
+
+// StampItem requires the service provisioner ACL. Call only for a verified
+// new item under the project lock. Omit all CAS and retention settings.
+func (n Namespace) StampItem(ctx context.Context, provisioner, path, id string) error {
+	if !ValidPath(path) || !docID.MatchString(id) {
+		return ErrInvalid
+	}
+	return n.client.call(ctx, http.MethodPost, "secret/metadata/"+path, n.path, provisioner,
+		map[string]map[string]string{"custom_metadata": {"pc_item": id}}, nil)
 }
 
 // SetDeleted changes exactly one retained version. Destroyed or evicted

@@ -127,10 +127,10 @@ func (s *vaultSetup) verify(ctx context.Context, b vault.Binding) error {
 
 type vaultSession interface {
 	vaultNamespaceSetup
-	withChild(context.Context, func(vaultData, string) error) error
+	withChild(context.Context, func(vaultData, string, string) error) error
 }
 
-func (s *vaultSetup) withChild(ctx context.Context, use func(vaultData, string) error) error {
+func (s *vaultSetup) withChild(ctx context.Context, use func(vaultData, string, string) error) error {
 	if s.role == "" {
 		return vault.ErrDenied
 	}
@@ -138,7 +138,7 @@ func (s *vaultSetup) withChild(ctx context.Context, use func(vaultData, string) 
 		if child == "" || child == s.token {
 			return vault.ErrIdentity
 		}
-		return use(s.ns, child)
+		return use(s.ns, child, s.token)
 	})
 }
 
@@ -168,9 +168,9 @@ func (v *vaultProvider) serve(ctx context.Context, s vaultSession, t vaultTarget
 		return func() any { return map[string]any{"paths": paths} }, nil
 	}
 	var answer vaultAnswer
-	err = s.withChild(ctx, func(ns vaultData, child string) error {
+	err = s.withChild(ctx, func(ns vaultData, child, service string) error {
 		var e error
-		answer, e = quota.execute(ctx, ns, child, q, a)
+		answer, e = quota.execute(ctx, ns, child, service, q, a)
 		return e
 	})
 	if err != nil {

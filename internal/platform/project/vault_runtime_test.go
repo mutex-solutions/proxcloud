@@ -39,7 +39,7 @@ func (g *runtimeGateFixture) WithVaultProvisioner(_ context.Context, _ *platform
 	g.step("login")
 	return errors.New("private login error")
 }
-func (g *runtimeGateFixture) withChild(ctx context.Context, use func(vaultData, string) error) error {
+func (g *runtimeGateFixture) withChild(ctx context.Context, use func(vaultData, string, string) error) error {
 	if err := g.step("issue"); err != nil {
 		return err
 	}
@@ -49,7 +49,7 @@ func (g *runtimeGateFixture) withChild(ctx context.Context, use func(vaultData, 
 		}
 		return 3, g.step("mutation")
 	}}
-	if err := use(ns, "child"); err != nil {
+	if err := use(ns, "child", "service"); err != nil {
 		return err
 	}
 	return g.step("revoke")
