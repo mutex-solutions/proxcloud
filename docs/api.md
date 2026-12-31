@@ -86,6 +86,7 @@ before relying on it, even if the first response already says so.
 | 6 | Optional `data.expected` on `SET_NODE_GROUPS` and `UPDATE_CONFIG` protects a whole-set edit from overwriting a change since the last read |
 | 7 | [Create-key lookup](#creating-a-resource-once-idempotency-key) for the same caller and project. An unconfirmed registered cluster or database is `UNCERTAIN`, even when the response already includes a row ID. |
 | 8 | `data.securityGroupIds` on a Proxmox server create picks groups by exact ID; `ifServerUUID` with `ifNoBackups` on a server delete refuses a VM that is not the one you read ([IaC contract](iac.md)) |
+| 9 | [Scoped lifecycle reads](iac.md#deletion-and-adoption) distinguish registered cluster and database rows from final release; [project locations](#project-locations) advertise eligible load balancer offers. |
 
 The [customer ISO media routes](customer-iso.md#project-api) and [server installation actions](customer-iso.md#install-a-server) are provider-gated. API level 6 alone does not indicate that a provider can import or boot media. `SERVER` accepts `data.source.type: "media"` instead of `imageId` only with qualified media and a bootable storage profile. The stopped-server actions are `ATTACH_MEDIA`, `BOOT_FROM_MEDIA`, `EJECT_MEDIA` and `SET_GUEST_AGENT`.
 
@@ -276,6 +277,9 @@ Proxmox providers with no offerings, even if they have no rows. Each entry has i
 - `counts` gives the number of project rows by type and `TOTAL` for that location. It repeats on each provider at the
   same location: do not add these counts together. A missing type has zero rows. An entry without a location has
   project-wide counts. A type with rows can still be listed after the provider stops offering new ones.
+- `LOAD_BALANCER` is advertised once for the project's effective Proxmox region with compute and networking enabled
+  and the load-balancer offer open, even if the region has no display metadata. Use this for new orders only. Read
+  and manage an existing balancer by its verified project, service and resource row even if the offer has closed.
 
 `GET /api/v1/init/{projectId}` includes `menu.hiddenServices` when the operator hides services across the site.
 Keep these pages hidden even when they have rows. A service missing from `menu.items` for lack of an offering can
@@ -2469,7 +2473,25 @@ For an unregistered database the row can still disappear before cleanup ends.
 When the Application is present the portal checks its project, service and marker, then conditions the delete on
 the observed Application UID. A missing or changed marker prevents that delete. The cleanup sweep records a
 separate internal check of Kubernetes LoadBalancer Services before removing a bound marker. Neither `202` nor
-a later `404` proves release of an address, a disk or a backup. There is no new client-visible receipt or API level.
+a later `404` proves release of an address, a disk or a backup.
+
+Once every replica is at API level 9 or higher, check durable registration and teardown with
+`GET /api/v1/project/{id}/cloud/{resourceId}?lifecycle=true&serviceId={serviceId}&type={type}` and
+`type=DATABASE_CLUSTER` or `type=KUBERNETES_CLUSTER`. You can send `X-Service-Id` instead of `serviceId`;
+if you send both, they must agree. This read takes the normal project resource read permission, does not
+refresh the provider, and returns only `data: {projectId, id, serviceId, type, state}` and, for confirmed
+live clusters, the recorded `computeServiceId` of the workers. This is not the provider's current placement default.
+
+| `state` | Meaning |
+| --- | --- |
+| `LEGACY` | The live row has no lifecycle registration. |
+| `CREATE_UNCONFIRMED` | Creation was reserved but identity was not confirmed. |
+| `REGISTERED` | The live row has confirmed registration and no durable delete intent. |
+| `DELETING` | A registered delete intent is durable. Cleanup can still be pending even if `data.releaseVerifiedAt` is set on the ordinary row. |
+| `RELEASED` | The exact registered row was archived after its marker was verified absent. This does not certify physical storage erasure or backup removal. |
+
+The scoped read returns `404` for a mismatched scope, a missing row or an archive without final release evidence.
+Ordinary detail reads are unchanged and still return `404` for all archived rows.
 
 From v0.18.0 the row of a MariaDB database has `database.storage_restarts: true` when a larger disk restarts its instances: with
 several instances and backups, from chart 0.7.0 on. It goes by what the database runs with, also while `database.backup.policy`

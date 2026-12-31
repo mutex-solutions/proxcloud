@@ -14,9 +14,10 @@ the portal release. Do not assume that a particular provider version, registry e
    4 adds plan fields, 6 adds whole-set comparisons and 7 identifies the create-key lookup contract. Verify
    the job worker rollout separately. Level 7 does **not** attest to `converged`, `ifNoBackups`, volume UID
    qualification or registration of a specific database or cluster.
-3. Match the resource kind and region to one entry. Require an explicit service if ambiguous. Use that
-   entry's `serviceId` and `region` in `x-service-id` and `x-region-id`; `location` groups related services
-   but is not the target of a write. Compute and managed Kubernetes services can have different IDs.
+3. For a new order, match the resource kind and region to one entry. Require an explicit service if ambiguous.
+   Use that entry's `serviceId` and `region` in `x-service-id` and `x-region-id`; `location` groups related services
+   but is not the target of a write. Compute and managed Kubernetes services can have different IDs. Do not
+   reselect a service for a verified existing row when an offer closes or when discovery defaults change.
 4. Bind state to project and resource row ID, retaining type, service and external ID for comparison.
    `GET /api/v1/project/{project}/cloud/{row}` reads one row. `POST /api/v1/project/{project}/resource?type=SERVER`
    lists project rows; check the service on each result and read all pages. A 404 can also mean the caller
@@ -81,9 +82,17 @@ run a plan while the portal is being updated.
 
 [Registered databases](managed-dbaas.md#database-lifecycle-registration) and
 [registered VM-worker clusters](managed-k8s.md#optional-cluster-lifecycle-registration) keep `DELETING` through Kubernetes
-cleanup. `deleteAcceptedAt` is a billing cutoff; `releaseVerifiedAt` is not physical storage erasure. An
-unregistered database or unregistered Kubernetes row may disappear **before** teardown completes. Do not infer
-network release from that disappearance. Reconcile with the operator before removing dependencies.
+cleanup. Require API level 9 or higher on every replica before relying on the lifecycle read for import or teardown:
+`GET /api/v1/project/{project}/cloud/{row}?lifecycle=true&serviceId={service}&type={kind}`. Verify the returned
+`projectId`, `id`, `serviceId` and `type` before using `state`. A confirmed live Kubernetes row also returns
+its recorded `computeServiceId`. Resolve the bridge from the ordinary cluster detail on that compute service,
+not on the current default from discovery.
+
+`REGISTERED` identifies a confirmed live row. Keep the binding on `CREATE_UNCONFIRMED`; `LEGACY` does not
+support the registered cleanup contract. Keep dependencies while the row is `DELETING`, even if the ordinary
+row has `releaseVerifiedAt`. Only a matching `RELEASED` proves final marker removal, even if no earlier poll
+observed `DELETING`. Neither that nor the billing cutoff `deleteAcceptedAt` certifies physical storage erasure.
+Keep state on an unknown response, timeout or `404`: a legacy row may disappear before teardown is complete.
 
 For adoption, freeze competing writers, back up state, import only verified IDs, and require two consecutive
 empty plans before enabling writes. To stop management, retain the resources, remove their declarations and

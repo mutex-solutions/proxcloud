@@ -2001,6 +2001,17 @@
      "type": "object", "required": ["data"],
      "properties": {"data": {"$ref": "#/components/schemas/CloudResource"}}
     },
+    "ManagedLifecycleResponse": {
+     "type": "object", "required": ["data"],
+     "properties": {"data": {"type": "object", "additionalProperties": false,
+      "required": ["id", "projectId", "serviceId", "type", "state"], "properties": {
+       "id": {"type": "string"}, "projectId": {"type": "string"}, "serviceId": {"type": "string"},
+       "type": {"type": "string", "enum": ["DATABASE_CLUSTER", "KUBERNETES_CLUSTER"]},
+       "state": {"type": "string", "enum": ["LEGACY", "CREATE_UNCONFIRMED", "REGISTERED", "DELETING", "RELEASED"]},
+       "computeServiceId": {"type": "string", "description": "Recorded worker compute service of a confirmed live Kubernetes cluster."}
+      }
+     }}
+    },
     "CloudCollectionActionResponse": {
      "type": "object", "required": ["data"],
      "properties": {"data": {"type": "object", "required": ["result"], "properties": {
@@ -9614,14 +9625,21 @@
       "schema": {
        "type": "string"
       }
-     }
+     },
+     {"in": "query", "name": "lifecycle", "description": "Requires API level 9 or higher on every replica. True returns only durable registration or release state, without refreshing the live resource. Require an explicit managed resource type and service. Ordinary reads never return archived rows.", "schema": {"type": "boolean", "default": false}},
+     {"in": "query", "name": "type", "description": "Expected resource kind when lifecycle is true.", "schema": {"type": "string", "enum": ["DATABASE_CLUSTER", "KUBERNETES_CLUSTER"]}},
+     {"in": "query", "name": "serviceId", "description": "Expected provider when lifecycle is true; may instead be supplied through X-Service-Id.", "schema": {"type": "string", "minLength": 1}},
+     {"in": "header", "name": "X-Service-Id", "description": "Expected provider when lifecycle is true. Must agree with serviceId if both are sent.", "schema": {"type": "string", "minLength": 1}}
     ],
     "responses": {
       "200": {
-       "description": "Cloud resource, including managed database access lists and the freshness of Proxmox security group rules when supported.",
+       "description": "Cloud resource detail, or scoped registration and teardown status with lifecycle=true. RELEASED confirms final marker removal, not erasure of storage or backups.",
        "headers": {"X-Proxcloud-Api-Level": {"$ref":"#/components/headers/ApiLevel"}},
-       "content": {"application/json": {"schema": {"allOf": [
+       "content": {"application/json": {"schema": {"oneOf": [
+        {"$ref": "#/components/schemas/ManagedLifecycleResponse"},
+        {"allOf": [
         {"$ref": "#/components/schemas/CloudResourceResponse"},
+        {"not": {"properties": {"data": {"required": ["state"]}}}},
         {"properties": {"data": {"properties": {"data": {"properties": {
          "database": {"$ref": "#/components/schemas/DatabaseAccess"},
          "pveUUID": {"type":"string", "description":"Stored Proxmox VM UUID when known. For a SERVER, verify both attachment fields on this same detail read before using it as a deletion precondition."},
@@ -9639,8 +9657,10 @@
           "allowed_cidrs":{"type":"array", "items":{"type":"string"}}, "platform_access":{"$ref":"#/components/schemas/DatabasePlatformAccess"}
          }}
         }}}}}}
+        ]}
        ]}}}
      },
+      "400": {"$ref": "#/components/responses/Error"},
       "401": {
        "$ref": "#/components/responses/Unauthorized"
       },
@@ -12806,7 +12826,7 @@
   },
   "/api/v1/project/{id}/resource-types": {
    "get": {
-    "description": "List locations, counts and offered resource types. A project that is not enabled returns an empty list. A retained location may have no current offerings.",
+    "description": "List locations, counts and offered resource types. A project that is not enabled returns an empty list. LOAD_BALANCER is listed for new orders in the effective Proxmox region with compute and networking enabled and the load-balancer offer open, even without region display metadata. A retained location may have no current offerings; use the existing row and service to manage a resource.",
     "operationId": "getProjectByIdResourceTypes",
     "parameters": [
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},

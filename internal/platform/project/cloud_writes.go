@@ -338,6 +338,16 @@ func (h *Handler) cloudGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resourceID := chi.URLParam(r, "resourceId")
+	if q := r.URL.Query(); q.Has("lifecycle") {
+		if len(q["lifecycle"]) != 1 || (q.Get("lifecycle") != "true" && q.Get("lifecycle") != "false") {
+			h.fail(w, httpx.BadRequest("lifecycle must be a single true or false value"))
+			return
+		}
+		if q.Get("lifecycle") == "true" {
+			h.cloudGetLifecycle(w, r, proj.ID, resourceID)
+			return
+		}
+	}
 	cr, err := h.cloud.FindByID(r.Context(), resourceID)
 	if err != nil {
 		h.fail(w, err)
@@ -404,6 +414,36 @@ func (h *Handler) cloudGet(w http.ResponseWriter, r *http.Request) {
 		server["networkIds"], server["securityGroupIds"] = networkIDs, securityGroupIDs
 	}
 	httpx.OK(w, *cr)
+}
+
+func (h *Handler) cloudGetLifecycle(w http.ResponseWriter, r *http.Request, projectID, resourceID string) {
+	q := r.URL.Query()
+	kind := q.Get("type")
+	if len(q["type"]) != 1 || (kind != cloud.TypeDatabaseCluster && kind != cloud.TypeKubernetesCluster) {
+		h.fail(w, httpx.BadRequest("lifecycle requires type=DATABASE_CLUSTER or type=KUBERNETES_CLUSTER"))
+		return
+	}
+	headers, service := r.Header.Values("X-Service-Id"), q.Get("serviceId")
+	if len(headers) > 1 || len(q["serviceId"]) > 1 || q.Has("serviceId") && service == "" ||
+		len(headers) == 1 && (headers[0] == "" || q.Has("serviceId") && service != headers[0]) {
+		h.fail(w, httpx.BadRequest("lifecycle requires an unambiguous service"))
+		return
+	}
+	service = cmp.Or(r.Header.Get("X-Service-Id"), service)
+	if service == "" {
+		h.fail(w, httpx.BadRequest("lifecycle requires an explicit service"))
+		return
+	}
+	view, err := h.cloud.ReadManagedLifecycle(r.Context(), projectID, resourceID, service, kind)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	if view == nil {
+		h.fail(w, httpx.NotFound("Resource not found"))
+		return
+	}
+	httpx.OK(w, view)
 }
 
 // For resources refreshed by a list, return the row after reconciliation, not the

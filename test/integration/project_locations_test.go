@@ -337,6 +337,24 @@ func TestProjectLocations(t *testing.T) {
 			if len(places.Data) != 2 {
 				t.Errorf("another project's database kept a closed location: %+v", places)
 			}
+
+			// A legacy provider takes load-balancer orders without display metadata for its region.
+			set("externalService", "a", pgdoc.M{"config": pgdoc.M{"provider": "proxmox", "region": "r-a",
+				"services": pgdoc.M{"compute": pgdoc.M{"r-a": true}, "network": pgdoc.M{"r-a": true}}}})
+			set("externalService", "b", pgdoc.M{"config.services.compute.r-b": true, "config.services.network.r-b": true,
+				"config.notOffered": []string{"load-balancer"}})
+			get("/project/p1/resource-types", &places)
+			var offers [][2]string
+			for _, place := range places.Data {
+				for _, kind := range place.ResourceTypes {
+					if kind == cloud.TypeLoadBalancer {
+						offers = append(offers, [2]string{place.ServiceID, place.Region})
+					}
+				}
+			}
+			if !slices.Equal(offers, [][2]string{{"a", "r-a"}}) {
+				t.Errorf("load-balancer offers: got %v, want only a/r-a", offers)
+			}
 		})
 	}
 }

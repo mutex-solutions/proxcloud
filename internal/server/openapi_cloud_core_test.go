@@ -136,7 +136,11 @@ func TestOpenAPICloudCoreWireShapes(t *testing.T) {
 		{"detail still validates provider-specific fields", "get", "/{resourceId}", "200", []string{
 			`{"data":{"type":"SERVER","data":{"server":{"networkIds":{"net0":"my-net"},"securityGroupIds":"unavailable"}}}}`,
 			`{"data":{"type":"DATABASE_CLUSTER","data":{"database":{"allowed_cidrs":["192.0.2.1/32"],"platform_access":{"cidrs":[],"reason":"maintenance"}}}}}`,
-		}, []string{`{"data":{"data":{"server":{"networkIds":[]}}}}`, `{"data":{"data":{"database":{"allowed_cidrs":true}}}}`}},
+			`{"data":{"projectId":"p","id":"row","serviceId":"db","type":"DATABASE_CLUSTER","state":"RELEASED"}}`,
+			`{"data":{"projectId":"p","id":"row","serviceId":"k8s","type":"KUBERNETES_CLUSTER","state":"REGISTERED","computeServiceId":"pve"}}`,
+		}, []string{`{"data":{"data":{"server":{"networkIds":[]}}}}`, `{"data":{"data":{"database":{"allowed_cidrs":true}}}}`,
+			`{"data":{"id":"row","type":"DATABASE_CLUSTER","state":"RELEASED"}}`,
+			`{"data":{"projectId":"p","id":"row","serviceId":"db","type":"DATABASE_CLUSTER","state":"RELEASED","target":{}}}`}},
 		{"records are not an action envelope", "get", "/{resourceId}/records", "200", []string{
 			`{"data":[]}`, `{"data":[{"name":"example.test.","type":"A","records":[{"content":"192.0.2.1","disabled":false}],"managed":[{"owner":"another project","values":["192.0.2.1"]}]}]}`,
 		}, []string{`{"data":{"result":[]}}`, `{"data":[{"name":"example.test.","type":"A","records":[{"content":"192.0.2.1"}]}]}`}},

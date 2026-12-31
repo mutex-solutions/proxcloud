@@ -180,6 +180,30 @@ var serviceResourceTypes = map[string][]string{
 	"sandbox":      {cloud.TypeSandbox}, // gVisor sandboxes (the sandbox provider's only slug)
 }
 
+func regionResourceTypes(es *externalservice.ExternalService, region string, services map[string]any) []string {
+	seen := map[string]bool{}
+	types := []string{}
+	for name, regions := range services {
+		enabled, _ := regions.(map[string]any)
+		if enabled[region] != true {
+			continue
+		}
+		for _, kind := range serviceResourceTypes[name] {
+			if !seen[kind] {
+				seen[kind] = true
+				types = append(types, kind)
+			}
+		}
+	}
+	// Tenant load balancers need explicit Proxmox compute and network switches, not region display metadata.
+	if len(services) > 0 && !es.IsDisabled() && es.IsProxmox() && !seen[cloud.TypeLoadBalancer] &&
+		es.ServiceEnabledInRegion("compute", region) && es.ServiceEnabledInRegion("network", region) &&
+		es.Offered(createOffer[cloud.TypeLoadBalancer]) {
+		types = append(types, cloud.TypeLoadBalancer)
+	}
+	return types
+}
+
 // projectProviders resolves the same service links for lists and their counts. A disabled provider still names a
 // location, but its rows, like those of a missing or unassigned provider, are never excluded from a list.
 type projectProvider struct {
@@ -316,20 +340,7 @@ func (h *Handler) resourceTypes(w http.ResponseWriter, r *http.Request) {
 		}
 		for regionName, rcfgAny := range regions {
 			rcfg, _ := rcfgAny.(map[string]any)
-			seen := map[string]bool{}
-			types := []string{}
-			for svcName, regMapAny := range services {
-				regMap, _ := regMapAny.(map[string]any)
-				if en, _ := regMap[regionName].(bool); !en {
-					continue
-				}
-				for _, t := range serviceResourceTypes[svcName] {
-					if !seen[t] {
-						seen[t] = true
-						types = append(types, t)
-					}
-				}
-			}
+			types := regionResourceTypes(es, regionName, services)
 			if len(types) == 0 && !es.IsProxmox() && !retained {
 				continue
 			}
