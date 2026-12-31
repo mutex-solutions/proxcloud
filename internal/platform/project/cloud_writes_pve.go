@@ -1599,13 +1599,12 @@ func (h *Handler) pveClearGuardedMarks(ctx context.Context, remaining []pve.VMDi
 // new row, as before; no mark is left.
 // ponytail: a process that dies between here and pveUnmarkKept leaves the marks, as a retype or an attach that dies
 // leaves its own. So does a clear that fails after the follow and again when the delete returns, with the process
-// alive: each failure is logged as "pve delete: clear the move mark". Nothing ends such a mark by itself, at any
-// age. While one VOLUME row of a project is marked the project is unproved at every sync (pve.vmInventory.verify):
-// its volume reconcile is refused, and with it what docs/vm-inventory-safety.md lists under "What an unproved
-// inventory holds back", the provider's seed sweep included. A retried delete ends the mark when it succeeds (the
-// row is archived with the server's), and past MoveKeepFor also when it fails after this marking (it took the mark
-// over). With no retry the mark stays until the repair in that document. Have the reconcile take a mark past
-// MoveKeepFor for none, as providers.Reconcile does, when that happens on a site.
+// alive: each failure is logged as "pve delete: clear the move mark". The sync ends such a mark once it is past
+// MoveKeepFor and it is proved that nothing moves the disk (pve.SettleDeadMoves). Until then the project is unproved at
+// every sync (pve.vmInventory.verify): its volume reconcile is refused, and with it what docs/vm-inventory-safety.md
+// lists under "What an unproved inventory holds back", the provider's seed sweep included. A retried delete ends the
+// mark when it succeeds (the row is archived with the server's), and past MoveKeepFor also when it fails after this
+// marking (it took the mark over).
 func (h *Handler) pveMarkKept(ctx context.Context, ps *pve.Service, es *externalservice.ExternalService, proj *Project, serverExtID string, marked map[string]*keptMark, moves pve.VolumeMoves) error {
 	rows, err := h.cloud.FindByServiceProjectAndType(ctx, es.ID, proj.ID, cloud.TypeVolume)
 	if err != nil {

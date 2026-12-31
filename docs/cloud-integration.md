@@ -2140,8 +2140,9 @@ node), never started, tagged `pc-holder`, in the project pool, created on demand
   lists under "What an unproved inventory holds back", the provider's seed sweep included. The requests' own syncs
   still add and update rows. An API process that dies between a mark and its clear leaves the mark. So does a
   delete whose clear fails after the follow and again when the delete returns (the database refuses or cannot be
-  reached), with the process alive: each failure is logged as `pve delete: clear the move mark`. Nothing ends such a
-  mark by itself, at any age: the 3 hours end the 409, not the refusal. What ends it, and what to check before a
+  reached), with the process alive: each failure is logged as `pve delete: clear the move mark`. The services sync ends
+  such a mark once it is 3 hours old and it is proved that nothing moves the disk, and the row follows the disk where
+  the operation journal proves the move (`pve.SettleDeadMoves`). What it asks for, and what to check before a
   mark is removed by hand, is in
   [vm-inventory-safety.md](vm-inventory-safety.md#a-volume-row-left-marked-as-moving).
 

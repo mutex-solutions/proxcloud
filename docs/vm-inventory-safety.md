@@ -60,6 +60,22 @@ unlocked VM: from the page, the pool and the config, which must carry the same l
 
 Tests only: not run on a lab. How a project that waits is billed: [billing.md](billing.md#metering-staleness).
 
+## A volume operation that is open
+
+A type change, attach, detach, extend, delete or create of a volume, a server resize that grows the disk and a server's
+delete are journaled ([holder-operation-fencing.md](holder-operation-fencing.md)). While one is open it is not known
+where a disk is, so the project's VOLUME rows wait, and no address is released. Its servers and images do not wait: they
+are read as always, and the project is billed. The per-minute sampler goes on through a copy that takes hours.
+
+The 15-minute sync observes an open operation at its start and settles it once its task has ended, so one that an API
+process left behind when it died does not wait for somebody's next action. It sends nothing to Proxmox. While the
+operation is open, the sync stops at the project's volumes, with what the table below names.
+
+A holder VM that the API created and did not get to name before it died (`VM <vmid>`, no tag, no disk) does not hold the
+project either. It stays in the pool; remove it by hand after a look at its configuration.
+
+Tests only: not run on a lab.
+
 ## What an unproved inventory holds back
 
 One project's failed proof holds back what is decided from an absence in that project's inventory, and nothing else:
@@ -219,11 +235,26 @@ A VOLUME warning that contains `resource move is unresolved` names a row, by its
 (`movingSince`). A retype, an attach to another server and a server's delete that keeps its volumes set it while the
 disk changes volid, and clear it when they end ([cloud-integration.md](cloud-integration.md), Move marks). While it
 is set the project is unproved at every sync, with everything the table under "What an unproved inventory holds
-back" names. The mark of a move that runs goes with the move. A mark an API process left when it died stays, at any
-age: the 3 hours of `MoveKeepFor` only end the 409 a retype or an attach of that volume answers. So does a mark a
-server's delete could not clear, after its follow and again when it returned, with the process alive (the database
-refused or could not be reached): the API log then has `pve delete: clear the move mark`, with the volume and the
-error, once for each try that failed.
+back" names. The mark of a move that runs goes with the move. A mark can also be left behind: by an API process that
+died, or by a server's delete that could not clear it, after its follow and again when it returned (the database
+refused or could not be reached; the API log has `pve delete: clear the move mark`, with the volume and the error, once
+for each try that failed).
+
+**The sync ends a mark that was left behind**, never by its age alone. All of this must be true:
+
+- the mark is 3 hours old (`MoveKeepFor`; until then a retype or an attach of that volume answers 409);
+- the project has no open volume operation, and no request holds its volumes at that moment;
+- every node of the cluster is online, and none runs a task on the volume's VM or on a holder of the project;
+- the project's disks can be listed.
+
+The row then follows its disk, with its id, name and dates, if the operation journal proves where the disk went. If it
+does not, or the disk has a row there already, only the mark goes, and the same sync decides as for every other row: it
+keeps the row of a disk that is where the row says, and archives the row of one that is gone. The API log has `ended the
+move mark of a volume that nothing moves any more`. When something is missing, the log says at every sync
+`a volume's move mark is not ended`, with the reason: bring the node back, or wait for the task. The steps below are for
+a mark that stays all the same, for example because a node is gone for good.
+
+A row with a `uid` ([pve-volume-identity.md](pve-volume-identity.md)) is not part of this: its mark ends with its operation.
 
 Check first, and change nothing before both are answered:
 
@@ -262,7 +293,7 @@ After any of these the next sync decides from a proved inventory, as for every o
 a row whose volid is gone is archived, and the disk under its new volid has or gets a row of its own, with a new id.
 A row whose disk is where it says stays.
 
-Read from the code and run against a fake Proxmox API with PostgreSQL. Not verified on a lab.
+Run against a fake Proxmox API with PostgreSQL. Not verified on a lab.
 
 ### Volumes held after a restore
 

@@ -117,6 +117,23 @@ const holderColumns = `id::text,scope,owner::text,epoch,state,upid,proof,created
 func (r *HolderOperationRepo) Pending(ctx context.Context, scope string) (*HolderOperation, error) {
 	return scanHolder(r.db.Pool.QueryRow(ctx, `SELECT `+holderColumns+` FROM "pveHolderOperation" WHERE scope=$1 AND settled_at IS NULL`, scope))
 }
+
+// movesSince answers the disk moves and type changes of a scope that were proved done, oldest first. The journal keeps
+// settled rows, so this is where a disk went also when the process that moved it is gone.
+func (r *HolderOperationRepo) movesSince(ctx context.Context, scope string, since time.Time) ([]holderProof, error) {
+	rows, err := r.db.Pool.Query(ctx, `SELECT proof FROM "pveHolderOperation" WHERE scope=$1 AND state='SUCCEEDED'
+		AND proof->>'kind' IN ('move','retype') AND created_at >= $2 ORDER BY created_at, epoch`, scope, since)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (p holderProof, err error) {
+		var body []byte
+		if err = row.Scan(&body); err == nil {
+			err = json.Unmarshal(body, &p)
+		}
+		return p, err
+	})
+}
 func holderPending(op *HolderOperation) error {
 	return conflictf("Volume operation %s is unresolved (%s); an administrator must inspect holder-operation status. No retry was dispatched", op.ID, op.State)
 }

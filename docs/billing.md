@@ -814,6 +814,7 @@ sampler keeps its heartbeat going: that time is not written off, raises no alert
 
 **One project that cannot be proved waits alone.** The cluster answers, but one of the project's VMs
 is locked, sits on an offline node or cannot be read ([vm-inventory-safety.md](vm-inventory-safety.md)).
+An open volume operation, such as the copy of a type change, is no such cause: the project is billed through it.
 The other projects of the provider are metered and billed as always. The waiting project is kept in
 `meterState.unproved` with the last pass that proved it (`lastOkAt`) and the cause, and the rule above
 holds for it by itself:
