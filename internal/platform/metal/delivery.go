@@ -14,6 +14,7 @@ type DeliveryStep string
 const (
 	PrepareHandoff   DeliveryStep = "prepare_handoff"
 	ConfirmDelivery  DeliveryStep = "confirm_delivery"
+	ReportDrift      DeliveryStep = "report_drift"
 	RequestReturn    DeliveryStep = "request_return"
 	ConfirmIsolation DeliveryStep = "confirm_isolation"
 	RetireDelivery   DeliveryStep = "retire_delivery"
@@ -68,7 +69,7 @@ func (in *DeliveryRequest) validate(id, actor string) error {
 		return ErrInvalid
 	}
 	p := in.Proof
-	if in.Step == RequestReturn {
+	if in.Step == RequestReturn || in.Step == ReportDrift {
 		if p != nil {
 			return ErrInvalid
 		}
@@ -126,6 +127,15 @@ func nextDelivery(phase DeliveryPhase, lease State, step DeliveryStep) (Delivery
 		if phase == AwaitingBoot && lease == HandoverVerified {
 			return Delivered, nil
 		}
+	case ReportDrift:
+		// A report can only freeze an adopted assignment. It cannot adopt a
+		// machine, accept a return, or authorize retiring on earlier evidence.
+		if (phase == AwaitingBoot || phase == Delivered) && lease == HandoverVerified || phase == DeliveryHeld && lease == Quarantined {
+			return DeliveryHeld, nil
+		}
+		if (phase == ReturnHeld || phase == Isolated) && (lease == Returning || lease == Quarantined) {
+			return ReturnHeld, nil
+		}
 	case RequestReturn:
 		if (phase == AwaitingBoot || phase == Delivered) && lease == HandoverVerified || phase == DeliveryHeld && lease == Quarantined {
 			return ReturnHeld, nil
@@ -145,6 +155,9 @@ func nextDelivery(phase DeliveryPhase, lease State, step DeliveryStep) (Delivery
 // Preserve the authorized return and its last verified checkpoint on failure.
 // A retry needs a fresh proof and revision, not a second authorization.
 func deliveryResult(previous, next DeliveryPhase, state State, step DeliveryStep, outcome string) (DeliveryPhase, State) {
+	if step == ReportDrift {
+		return next, Quarantined // never a verified physical observation
+	}
 	if outcome != "verified" && outcome != "return_authorized" {
 		if previous == ReturnHeld || previous == Isolated {
 			return previous, Quarantined
@@ -187,8 +200,11 @@ func (c *DeliveryController) Advance(ctx context.Context, id string, in Delivery
 		return Receipt{}, false, err
 	}
 	e := DeliveryEvidence{DeliveryRequest: in, Site: c.site, InstanceUUID: DeliveryInstance(id, in.Generation)}
-	// Return is a local authorization, not conditional on Ironic reachability.
-	if in.Step == RequestReturn {
+	// Neither a return authorization nor a drift report needs a reachable engine.
+	switch in.Step {
+	case ReportDrift:
+		return c.store.deliveryCheckpoint(ctx, id, e, actor, "operator_reported_drift")
+	case RequestReturn:
 		return c.store.deliveryCheckpoint(ctx, id, e, actor, "return_authorized")
 	}
 	r, _, err := c.store.deliveryCheckpoint(ctx, id, e, actor, "")

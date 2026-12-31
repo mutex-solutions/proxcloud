@@ -84,7 +84,9 @@ func (s *Store) deliveryCheckpoint(ctx context.Context, id string, e DeliveryEvi
 		if err != nil {
 			return err
 		}
-		if e.Step != RequestReturn {
+		// A drift report may describe missing IPAM or uncertain wiring. Freeze
+		// even then: it never releases a worker, address, wire or assignment.
+		if e.Step != RequestReturn && e.Step != ReportDrift {
 			if e.Proof == nil || !m.Identity.equal(e.Proof.Identity) {
 				return ErrConflict
 			}
