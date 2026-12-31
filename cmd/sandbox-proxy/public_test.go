@@ -295,3 +295,29 @@ func TestPublicConnectionCap(t *testing.T) {
 		_ = c.Close()
 	}
 }
+
+// Headers above the limit are refused before the handler sees the request.
+func TestProxyHeaderLimit(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reached atomic.Int64
+	s := newProxyServer()
+	s.Handler = counted(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached.Add(1) }), new(atomic.Int64))
+	go func() { _ = serveOn(s, ln, 0) }()
+	defer func() { _ = s.Close() }()
+	for size, want := range map[int]int{32 << 10: http.StatusOK, 128 << 10: http.StatusRequestHeaderFieldsTooLarge} {
+		reached.Store(0)
+		req, _ := http.NewRequest(http.MethodGet, "http://"+ln.Addr().String(), nil)
+		req.Header.Set("X-Long", strings.Repeat("a", size))
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		if res.StatusCode != want || (reached.Load() == 1) != (want == http.StatusOK) {
+			t.Errorf("%d bytes: %d, handler reached %d times", size, res.StatusCode, reached.Load())
+		}
+	}
+}

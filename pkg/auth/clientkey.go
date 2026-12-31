@@ -120,9 +120,10 @@ func ReadOnlyPostPatterns() []*regexp.Regexp {
 	return append([]*regexp.Regexp(nil), patReadPosts...)
 }
 
-// patSecretReads are the GET routes that hand out a live credential: S3 keys, and the URL that ends the installation of
-// a physical server without a login. Read access to a project's resources must not become write access to them.
-var patSecretReads = regexp.MustCompile(`/(s3-credentials|s3-keys|baremetal/[^/]+/iso)(/|$)`)
+// patSecretReads are the GET routes that hand out a live credential: S3 keys, the URL that ends the installation of
+// a physical server without a login, and the kubeconfigs of the platform's own clusters. Read access must not become
+// write access.
+var patSecretReads = regexp.MustCompile(`/(s3-credentials|s3-keys|baremetal/[^/]+/iso|seed-kubeconfig|platform-kubeconfig)(/|$)`)
 
 // patReadAllowed reports whether a read-only PAT may make this request: safe methods except the
 // credential reads, plus the POST list and registry preview routes. Everything else, /mcp included (its tools can write), is

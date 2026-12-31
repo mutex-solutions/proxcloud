@@ -3,8 +3,11 @@ package job
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -104,5 +107,33 @@ func TestAdminJobEndpointsAskForAPermission(t *testing.T) {
 	})
 	if err != nil || n < 18 {
 		t.Fatalf("walked %d routes: %v", n, err)
+	}
+}
+
+// The operator who runs a job reads why it failed, and the log has it too. A failed lookup is no job: its error stays in the log.
+func TestAFailedJobIsAnsweredAndLogged(t *testing.T) {
+	var log strings.Builder
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	defer slog.SetDefault(old)
+	fail := errors.New("provider-one does not answer")
+	r := chi.NewRouter()
+	NewHandler(Runners{
+		Metrics:             func(context.Context) error { return fail },
+		CloudResourceExists: func(context.Context, string, string) (bool, error) { return false, fail },
+	}, func(http.ResponseWriter, *http.Request, string) bool { return true }).Routes(r)
+	for _, tc := range []struct{ method, path, message string }{
+		{http.MethodPost, "/admin/job/usage/metrics", fail.Error()},
+		{http.MethodGet, "/admin/job/cloud-resource", "internal.error"},
+	} {
+		log.Reset()
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), `"message":"`+tc.message+`"`) {
+			t.Errorf("%s: %d %s, want 500 %s", tc.path, rec.Code, rec.Body, tc.message)
+		}
+		if !strings.Contains(log.String(), fail.Error()) {
+			t.Errorf("%s: the log lacks the error: %q", tc.path, log.String())
+		}
 	}
 }

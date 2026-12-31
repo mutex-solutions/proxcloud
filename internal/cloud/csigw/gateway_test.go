@@ -907,3 +907,28 @@ func TestGatewayRecordsTheLastCall(t *testing.T) {
 		t.Fatal("written again within a minute")
 	}
 }
+
+// A refused value reaches the log and the audit event cut, however long the caller made it.
+func TestRefusalIsCut(t *testing.T) {
+	r := newRig(t)
+	var log strings.Builder
+	r.h.Log = slog.New(slog.NewTextHandler(&log, nil))
+	long := strings.Repeat("A", 60<<10)
+	for _, target := range []string{"/nodes/pve1/qemu/101/resize?disk=scsi1&size=" + long, "/nodes/" + long} {
+		r.audits = nil
+		log.Reset()
+		if rec := r.do(c1, "PUT", j+target, ""); rec.Code != http.StatusForbidden {
+			t.Fatalf("answer %d %.200s", rec.Code, rec.Body)
+		}
+		if len(r.audits) != 1 {
+			t.Fatalf("%d audit events", len(r.audits))
+		}
+		path, _ := r.audits[0].ResourceMetadata["path"].(string)
+		if msg := r.audits[0].ErrorMessage; msg == "" || len(msg) > 512 || path == "" || len(path) > 512 || log.Len() > 2048 {
+			t.Errorf("message %d bytes, path %d, log %d", len(msg), len(path), log.Len())
+		}
+	}
+	if n := NewServer("", nil).MaxHeaderBytes; n != 64<<10 {
+		t.Errorf("header limit %d", n)
+	}
+}

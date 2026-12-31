@@ -3,6 +3,7 @@ package admin
 import (
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -303,7 +304,7 @@ func (h *Handler) pdfTemplateDownload(w http.ResponseWriter, r *http.Request) {
 // pdfTemplatePreview loads the template (404 if absent; its TYPE picks the dummy data), then
 // Mustache-renders the RAW request body (the request-body string content) with the dummy data and
 // returns the HTML string. A render failure returns the "Template validation error: …" STRING with
-// HTTP 200. Requires read permission.
+// HTTP 200, a template beyond the limits of renderPDFTemplate a 400. Requires read permission.
 func (h *Handler) pdfTemplatePreview(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, pdfTemplateReadPerm) {
 		return
@@ -318,11 +319,77 @@ func (h *Handler) pdfTemplatePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t, _ := doc["type"].(string)
-	html, rerr := mustache.Render(string(body), pdfTemplateDummyData(t))
-	if rerr != nil {
-		html = "Template validation error: " + rerr.Error()
+	html, err := renderPDFTemplate(string(body), pdfTemplateDummyData(t))
+	if httpx.WriteError(w, err) {
+		return
 	}
 	httpx.OK(w, html)
+}
+
+const (
+	// pdfTemplateMaxDepth is how deep sections and dotted names may nest; the bundled templates need 2.
+	pdfTemplateMaxDepth = 4
+	// pdfTemplateMaxOutput bounds a rendered template, see pdfTemplateOutput.
+	pdfTemplateMaxOutput = 32 << 20
+)
+
+var errPDFTemplateTooLarge = httpx.BadRequest("The template is too large to render: use fewer or shorter sections")
+
+// renderPDFTemplate renders a template that came with a request. Every render of such a template goes through it: the
+// library's own Render reads partials from the files of this process and has no limit on its work. A template that does
+// not parse or render gives the "Template validation error: …" text, one beyond the limits a 400.
+func renderPDFTemplate(body string, data map[string]any) (string, error) {
+	tmpl, err := mustache.ParseStringPartials(body, &mustache.StaticProvider{})
+	if err != nil {
+		return "Template validation error: " + err.Error(), nil
+	}
+	if err := checkPDFTemplateTags(tmpl.Tags(), 1); err != nil {
+		return "", err
+	}
+	out := pdfTemplateOutput{left: pdfTemplateMaxOutput}
+	if err := tmpl.FRender(&out, data); errors.Is(err, errPDFTemplateTooLarge) {
+		return "", err
+	} else if err != nil {
+		return "Template validation error: " + err.Error(), nil
+	}
+	return out.String(), nil
+}
+
+// checkPDFTemplateTags refuses partials, and sections or dotted names nested too deep: the library walks both by
+// recursion, and a list inside itself multiplies the work with every level.
+func checkPDFTemplateTags(tags []mustache.Tag, depth int) error {
+	for _, tag := range tags {
+		if tag.Type() == mustache.Partial {
+			return httpx.BadRequest("A template cannot include another one: remove the {{> }} tags")
+		}
+		if strings.Count(tag.Name(), ".") > pdfTemplateMaxDepth {
+			return httpx.BadRequest(fmt.Sprintf("A name in the template has more than %d dots", pdfTemplateMaxDepth))
+		}
+		if tag.Type() != mustache.Section && tag.Type() != mustache.InvertedSection {
+			continue
+		}
+		if depth > pdfTemplateMaxDepth {
+			return httpx.BadRequest(fmt.Sprintf("Sections in the template are nested deeper than %d levels", pdfTemplateMaxDepth))
+		}
+		if err := checkPDFTemplateTags(tag.Tags(), depth+1); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// pdfTemplateOutput collects a rendered template and fails once left is used up. The library writes at least once for
+// each tag it passes, also an empty text, so the fixed price of a write bounds a render that puts out nothing.
+type pdfTemplateOutput struct {
+	strings.Builder
+	left int
+}
+
+func (o *pdfTemplateOutput) Write(p []byte) (int, error) {
+	if o.left -= len(p) + 32; o.left < 0 {
+		return 0, errPDFTemplateTooLarge
+	}
+	return o.Builder.Write(p)
 }
 
 // pdfTemplatePreviewPDF loads the template (404 if absent), then would render it to application/pdf
@@ -341,10 +408,10 @@ func (h *Handler) pdfTemplatePreviewPDF(w http.ResponseWriter, r *http.Request) 
 
 // pdfTemplateByID loads a template by id: the raw doc, or 404 "PDF Template not found with id:
 // <id>". Returns the doc still carrying `_id` (the caller shapes it before writing).
-func (h *Handler) pdfTemplateByID(r *http.Request, id string) (pgdoc.M, *httpx.HTTPError) {
+func (h *Handler) pdfTemplateByID(r *http.Request, id string) (pgdoc.M, error) {
 	doc, err := h.repo.FindDoc(r.Context(), pdfTemplateCollection, id)
 	if err != nil {
-		return nil, httpx.NewError(http.StatusInternalServerError, http.StatusInternalServerError, err.Error())
+		return nil, err
 	}
 	if doc == nil {
 		return nil, httpx.NotFound("PDF Template not found with id: " + id)

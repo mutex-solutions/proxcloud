@@ -483,7 +483,7 @@ func (h *Handler) projectSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.projectCloud.Sync(r.Context(), id, r.URL.Query().Get("serviceId")); err != nil {
-		httpx.WriteError(w, httpx.NewError(http.StatusInternalServerError, http.StatusInternalServerError, err.Error()))
+		httpx.WriteError(w, httpx.NewError(http.StatusInternalServerError, http.StatusInternalServerError, err.Error()).WithCause(err))
 		return
 	}
 	httpx.OK(w, shapeDoc(proj))

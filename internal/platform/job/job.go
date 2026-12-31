@@ -87,6 +87,11 @@ func (h *Handler) gated(permission string, serve http.HandlerFunc) http.HandlerF
 	}
 }
 
+// failed answers with the text of the job's error, which the operator who started the job needs, and logs it.
+func failed(w http.ResponseWriter, err error) {
+	httpx.WriteError(w, httpx.NewError(http.StatusInternalServerError, http.StatusInternalServerError, err.Error()).WithCause(err))
+}
+
 // servicesSync keeps the empty 202 for existing callers. Setup asks what this run found on one provider.
 func (h *Handler) servicesSync(w http.ResponseWriter, r *http.Request) {
 	if h.r.ServicesSync == nil {
@@ -96,7 +101,7 @@ func (h *Handler) servicesSync(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("serviceId")
 	_, ready, err := h.r.ServicesSync(r.Context(), id)
 	if err != nil {
-		httpx.Err(w, http.StatusInternalServerError, http.StatusInternalServerError, err.Error())
+		failed(w, err)
 		return
 	}
 	if id == "" {
@@ -122,7 +127,7 @@ func (h *Handler) charge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.r.Charge(r.Context(), tu); err != nil {
-		httpx.Err(w, http.StatusInternalServerError, http.StatusInternalServerError, err.Error())
+		failed(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
@@ -136,8 +141,7 @@ func (h *Handler) cloudResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ok, err := h.r.CloudResourceExists(r.Context(), r.URL.Query().Get("serviceId"), r.URL.Query().Get("externalId"))
-	if err != nil {
-		httpx.Err(w, http.StatusInternalServerError, http.StatusInternalServerError, err.Error())
+	if httpx.WriteError(w, err) {
 		return
 	}
 	if !ok {
@@ -155,7 +159,7 @@ func (h *Handler) run(fn func(context.Context) error) http.HandlerFunc {
 			return
 		}
 		if err := fn(r.Context()); err != nil {
-			httpx.Err(w, http.StatusInternalServerError, http.StatusInternalServerError, err.Error())
+			failed(w, err)
 			return
 		}
 		w.WriteHeader(http.StatusAccepted)
