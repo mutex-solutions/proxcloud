@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -45,14 +46,16 @@ func TestVaultClaimRouteFences(t *testing.T) {
 			if tc.identity != nil {
 				req = req.WithContext(httpx.WithRC(req.Context(), tc.identity))
 			}
-			w := httptest.NewRecorder()
-			h.platformVaultPrepareClaim(w, req)
-			if w.Code != tc.want || w.Header().Get("Cache-Control") != "no-store" {
-				t.Fatal(w.Code, w.Header())
+			for _, handle := range []http.HandlerFunc{h.platformVaultPrepareClaim, h.platformVaultEnrollNative} {
+				w := httptest.NewRecorder()
+				handle(w, req)
+				if w.Code != tc.want || w.Header().Get("Cache-Control") != "no-store" {
+					t.Fatal(w.Code, w.Header())
+				}
 			}
 		})
 	}
-	if !auditSkip("/api/v1/admin/platform/installations/pi-0123abcd/vault/prepare-claim") {
+	if !auditSkip("/api/v1/admin/platform/installations/pi-0123abcd/vault/prepare-claim") || !auditSkip("/api/v1/admin/platform/installations/pi-0123abcd/vault/enroll-native") {
 		t.Fatal("generic audit would capture response")
 	}
 }

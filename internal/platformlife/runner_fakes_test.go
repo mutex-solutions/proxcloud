@@ -1430,6 +1430,17 @@ func (f *fakeSeed) object(w http.ResponseWriter, r *http.Request) {
 		// it) is refused with 404. A DELETE already answers not-found there and stays as it is.
 		w.WriteHeader(http.StatusNotFound)
 		fmt.Fprint(w, `{"message":"the server could not find the requested resource"}`)
+	case r.Method == http.MethodPost && path == "/api/v1/namespaces/vault/secrets":
+		key := path + "/" + str(body, "metadata", "name")
+		if f.objs[key] != nil {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		f.uids++
+		body["metadata"].(map[string]any)["uid"] = fmt.Sprintf("90000000-0000-4000-b000-%012x", f.uids)
+		f.objs[key] = body
+		w.WriteHeader(http.StatusCreated)
+		answer(body)
 	case r.Method == http.MethodPost && strings.HasSuffix(path, "/persistentvolumeclaims"):
 		if d, ok := f.refuse[r.Method+" "+path]; ok {
 			w.WriteHeader(d.status)

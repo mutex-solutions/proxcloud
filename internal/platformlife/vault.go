@@ -92,6 +92,10 @@ func (n *VaultNativeSpec) memoryMiB() int {
 	return 0
 }
 
+func (n *VaultNativeSpec) values() map[string]any {
+	return map[string]any{"enabled": true, "publicAddress": n.PublicAddress, "portalAddress": n.PortalAddress, "portalHost": n.PortalHost, "tlsSecret": n.TLSSecret}
+}
+
 func (n *VaultNativeSpec) endpoints(id, host, private string) (netip.Addr, bool) {
 	public, _ := netip.ParseAddr(n.PublicAddress)
 	portal, _ := netip.ParseAddr(n.PortalAddress)
@@ -105,9 +109,13 @@ func (n *VaultNativeSpec) endpoints(id, host, private string) (netip.Addr, bool)
 			return netip.Addr{}, false
 		}
 	}
-	// Reserve both private topologies' Secret names, including seal generations
-	// not yet assigned during intent validation. Keep native.yaml in sync.
-	if suffix, ok := strings.CutPrefix(n.TLSSecret, "bao-"+id); ok {
+	// Neither the source certificate nor the output bundle may use a private
+	// workload identity. Keep the bundle exclusions in native.yaml in sync.
+	for _, name := range []string{n.PublicCertificateSecret, n.TLSSecret} {
+		suffix, ok := strings.CutPrefix(name, "bao-"+id)
+		if !ok {
+			continue
+		}
 		switch suffix {
 		case "-tls", "-edge-tls", "-bootstrap", "-ha-tls", "-ha-edge-tls", "-ha-bootstrap", "-peer-1-ha-tls", "-peer-2-ha-tls":
 			return netip.Addr{}, false
@@ -199,9 +207,7 @@ func vaultChartValues(b *BOM, c Component, in RenderInput) (map[string]any, erro
 		if public, ok := n.endpoints(in.ID, v.Host, v.Address); !ok || !pool.contains(public) || taken(n.PublicAddress) || taken(n.PortalAddress) {
 			return nil, errors.New("platform: invalid or occupied vault native endpoints or TLS references")
 		}
-		values["native"] = map[string]any{
-			"enabled": true, "publicAddress": n.PublicAddress, "portalAddress": n.PortalAddress, "portalHost": n.PortalHost, "tlsSecret": n.TLSSecret,
-		}
+		values["native"] = n.values()
 	}
 	return values, nil
 }

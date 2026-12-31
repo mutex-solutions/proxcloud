@@ -55,7 +55,12 @@ func (in *Installation) recordedVault() *RenderVault {
 		}
 		seen[uid] = true
 	}
-	r := &RenderVault{Host: w.Host, Address: w.Address, SizeGiB: w.SizeGiB, SealID: st.SealID, PortalSources: slices.Clone(v.PortalSources), Native: v.Native}
+	r := &RenderVault{Host: w.Host, Address: w.Address, SizeGiB: w.SizeGiB, SealID: st.SealID, PortalSources: slices.Clone(v.PortalSources)}
+	// Enrollment creates the edge's TLS Secret in a ready installation. Before
+	// that, the edge could not start and would hold every run at the Vault wave.
+	if st.Native.TLSSecretUID != "" {
+		r.Native = v.Native
+	}
 	if _, err := r.privateEndpoint(); err != nil {
 		return nil
 	}

@@ -109,12 +109,41 @@ private listener fallback.
 mTLS leaf and key), and `portal-ca.crt`. The edge leaf has one URI SAN:
 `spiffe://proxcloud/vault-edge/<installationID>`. Keep these keys out of all
 values and status. Use a separate name; private edge, voter, seal and
-bootstrap Secret names are reserved for both topologies. For renewal, prepare
-the replacement bundle under a new Secret name, roll the edge to that name,
-and have the lifecycle owner verify and record it before considering it ready.
-Do not delete the Secret in use to reuse its name. The immutable ConfigMap
-is named from its content; the Deployment mounts the new name when the
-config changes.
+bootstrap Secret names are reserved for both topologies. The immutable
+ConfigMap is named from its content; the Deployment mounts the new name
+when the config changes.
+
+#### Enroll or renew the native edge
+
+1. Prepare Vault with `vault.native` set. Use a release with a pinned Vault
+   chart and a recorded, post-bootstrap workload, and wait until the
+   installation is ready. Runs leave the edge out until the first enrollment
+   has created its TLS Secret. **Do not create that bundle by hand.**
+2. In the workload cluster's `vault` namespace, upload the public certificate
+   and matching key as `tls.crt` and `tls.key` in `publicCertificateSecret`,
+   or configure cert-manager to issue into that Secret. The leaf must cover
+   `vault.host`. Do not reuse the private Vault edge identity.
+3. In the **seed** cluster's `pc-platform` namespace, provision
+   `edgeClientTrustSecret` with the dedicated signing CA pair
+   `edge-client-ca.crt` and `edge-client-ca.key`, and `portal-ca.crt` for the
+   separate portal server CA. Restrict access to the signing key. Give the
+   [portal listener](../proxcloud/README.md#optional-private-listener-for-enrolled-vault-edges)
+   only the client CA certificate, not its key. The portal issues a client
+   leaf valid for up to two years, no later than the signing CA's expiry.
+4. Call [enroll-native](../../../docs/api.md#managed-vault-edge-enrollment)
+   using the configured `tlsSecret` name. A `202` means refresh the installation
+   revision and repeat with the **same** name after Argo CD reports Synced
+   and Healthy. Only `204` confirms the live edge. A lost create response
+   does not authorize using a Secret found by name; choose a fresh name if
+   there is no recorded creation UID.
+
+Before either leaf expires, or after a chart upgrade, update the source
+Secrets as needed and repeat step 4 with a **new** bundle name. The portal
+changes only the Application's native edge values. It never deletes or
+replaces a Secret. Native requests and new AppRole grants pause while the
+replacement is pending. After confirmation only the new client pin is
+accepted. A cert-manager renewal of the source alone does not rotate the
+immutable mount.
 
 The portal listener uses `PROXCLOUD_VAULT_NATIVE_ADDR` and file paths
 `PROXCLOUD_VAULT_NATIVE_TLS_CERT`, `PROXCLOUD_VAULT_NATIVE_TLS_KEY` and
@@ -125,7 +154,8 @@ admin, MCP, token-renewal, or generic proxy routes. Workloads post an AppRole
 login and read KV data using the bound `X-Vault-Namespace` and original
 short-lived token. Switching the chart or listener on does not activate the
 service: verified installation receipts, project adapters and live recovery
-and grant checks are required. Missing receipts are never adopted from a GET.
+and grant checks are required. Only the four stateless Argo CD objects can be
+recorded from verified reads during enrollment, never a Secret or Raft disk.
 
 ## Three-voter render contract (W2, not released)
 

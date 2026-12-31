@@ -3,11 +3,17 @@ package platformlife
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 )
 
 type nativeObjects map[string]map[string]any
@@ -27,7 +33,7 @@ func nativeFixture(t *testing.T) (*Installation, nativeObjects) {
 	uid := func(i int) string { return fmt.Sprintf("90000000-0000-4000-a000-%012x", i) }
 	spec := vaultNativeSpecFixture()
 	in.Spec.Vault.Native = spec
-	n := VaultNativeRecord{PublicAddress: spec.PublicAddress, PortalAddress: spec.PortalAddress, PortalHost: spec.PortalHost, ClientLeafSHA256: strings.Repeat("4", 64), ServiceUID: uid(1), DeploymentUID: uid(2), ConfigUID: uid(3), PolicyUID: uid(4), TLSSecretUID: uid(5), PodTemplateSHA256: strings.Repeat("9", 64)}
+	n := VaultNativeRecord{PublicAddress: spec.PublicAddress, PortalAddress: spec.PortalAddress, PortalHost: spec.PortalHost, TLSSecret: spec.TLSSecret, ClientLeafSHA256: strings.Repeat("4", 64), ServiceUID: uid(1), DeploymentUID: uid(2), ConfigUID: uid(3), PolicyUID: uid(4), TLSSecretUID: uid(5), PodTemplateSHA256: strings.Repeat("9", 64)}
 	in.Status.Vault.Native = n
 	cfg, ok := nativeConfig(in)
 	if !ok {
@@ -46,10 +52,10 @@ func nativeFixture(t *testing.T) (*Installation, nativeObjects) {
 	secret := obj("Secret", spec.TLSSecret, "vault", n.TLSSecretUID)
 	secret["immutable"] = true
 	s := obj("Service", name, "vault", n.ServiceUID)
-	s["spec"] = map[string]any{"type": "LoadBalancer", "allocateLoadBalancerNodePorts": false, "externalTrafficPolicy": "Local", "selector": labels, "ports": []any{map[string]any{"port": float64(443), "targetPort": "public"}}}
+	s["spec"] = map[string]any{"type": "LoadBalancer", "allocateLoadBalancerNodePorts": false, "externalTrafficPolicy": "Local", "selector": labels, "ports": []any{map[string]any{"port": float64(443), "targetPort": "public", "protocol": "TCP"}}}
 	s["status"] = map[string]any{"loadBalancer": map[string]any{"ingress": []any{map[string]any{"ip": n.PublicAddress}}}}
 	d := obj("Deployment", name, "vault", n.DeploymentUID)
-	tpl := map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"name": "native", "image": "docker.io/library/haproxy@sha256:8c2b495613c8d6181021046ed1d4601f1b0639706d83fbe3d90d77cac09ddd6a", "command": []any{"haproxy", "-W", "-db", "-f", "/config/haproxy.cfg"}}}, "automountServiceAccountToken": false, "volumes": []any{map[string]any{"configMap": map[string]any{"name": configName}}, map[string]any{"secret": map[string]any{"secretName": spec.TLSSecret}}}}}
+	tpl := map[string]any{"metadata": map[string]any{"labels": labels}, "spec": map[string]any{"containers": []any{map[string]any{"name": "native", "ports": []any{map[string]any{"name": "public", "containerPort": float64(8443), "protocol": "TCP"}}, "volumeMounts": []any{map[string]any{"name": "config", "mountPath": "/config", "readOnly": true}, map[string]any{"name": "tls", "mountPath": "/tls", "readOnly": true}}, "image": "docker.io/library/haproxy@sha256:8c2b495613c8d6181021046ed1d4601f1b0639706d83fbe3d90d77cac09ddd6a", "command": []any{"haproxy", "-W", "-db", "-f", "/config/haproxy.cfg"}}}, "automountServiceAccountToken": false, "volumes": []any{map[string]any{"name": "config", "configMap": map[string]any{"name": configName}}, map[string]any{"name": "tls", "secret": map[string]any{"secretName": spec.TLSSecret}}}}}
 	raw, _ := json.Marshal(tpl)
 	sum := sha256.Sum256(raw)
 	in.Status.Vault.Native.PodTemplateSHA256 = hex.EncodeToString(sum[:])
@@ -94,6 +100,174 @@ func TestVaultNativeWitness(t *testing.T) {
 			}
 			if err := verifyNativeEdge(t.Context(), in, obs); (err == nil) != (tc == "match") {
 				t.Fatalf("unexpected evidence result: %v", err)
+			}
+		})
+	}
+}
+
+// Use the real seed and workload clients. Only the Kubernetes API and the
+// release BOM are fixtures; the Secret and both leaf keys are made afresh.
+func nativeSite(t *testing.T) (*Installation, *Secrets, *fakeSeed, *fakeSeed) {
+	t.Helper()
+	in, obs := nativeFixture(t)
+	in.Status.Vault.Native = VaultNativeRecord{}
+	in.Rev, in.Status.Phase, in.Status.Providers = 1, PhaseReady, &ProviderIDs{Vault: "vault-provider"}
+	b := overrideCurrent(t, Embedded{SHA256: strings.Repeat("7", 64), BOM: vaultBOM(t)})
+	c := *b.Feature(FeatureVault)
+	now := time.Now()
+	in.Status.BOM = &BOMRef{Release: b.Release, SHA256: b.SHA256}
+	in.Status.Components = []ComponentStatus{{Name: c.Name, Cluster: c.Cluster, Version: c.Chart.Version, Digest: c.Chart.Digest, Managed: true, AppliedAt: &now}}
+	seed, wl := newFakeSeed(t, staticCA(t), func() string { return "" }), newFakeSeed(t, staticCA(t), func() string { return "" })
+	wl.sa = wlAdmin
+	in.Status.Seed = &SeedStatus{APIServer: seed.url, CACert: seed.caPEM()}
+	sec := &Secrets{ID: in.ID, SeedKubeconfig: &SeedKubeconfig{Token: runSA}}
+	kc, err := kamajik8s.BuildKubeconfig("wl", wl.url, []byte(wl.caPEM()), wlAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encode := base64.StdEncoding.EncodeToString
+	seed.put("/api/v1/namespaces/"+ClusterName+"/secrets/"+kubeconfigSecret, map[string]any{"data": map[string]any{"value": encode([]byte(kc))}})
+	ri := vaultInput(t)
+	ri.ID, ri.Vault, ri.Cluster.Endpoint = in.ID, in.recordedVault(), in.Spec.platformCluster().Endpoint
+	part, err := componentPart(b.BOM, c, ri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, err := renderApplication(b.BOM, ri, c, part, map[string]bool{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app["metadata"].(map[string]any)["resourceVersion"] = "1"
+	app["status"] = map[string]any{"health": map[string]any{"status": "Healthy"}, "sync": map[string]any{"status": "Synced", "revision": c.Chart.Version, "comparedTo": map[string]any{"source": cloneValue(dig(app, "spec", "source"))}}}
+	seed.put(appsPath+applicationName(c), app)
+	seed.unsynced[applicationName(c)] = true
+	for path, obj := range obs {
+		p := strings.Split(path, "/")
+		switch len(p) {
+		case 2:
+			wl.put("/api/v1/namespaces/"+p[1], obj)
+		case 3:
+			if p[0] != "secrets" {
+				wl.put("/api/v1/namespaces/vault/"+p[0]+"/"+p[2], obj)
+			}
+		case 5:
+			wl.put("/apis/"+p[0]+"/"+p[1]+"/namespaces/vault/"+p[2]+"/"+p[4], obj)
+		}
+	}
+	issue := func(host string, ca *vaultKeyPair) vaultKeyPair {
+		pair, err := vaultCertificate("fixture", host, ca, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pair
+	}
+	clientCA, portalCA := issue("", nil), issue("", nil)
+	public := issue(in.Spec.Vault.Host, &portalCA)
+	n := in.Spec.Vault.Native
+	wl.put("/api/v1/namespaces/vault/secrets/"+n.PublicCertificateSecret, map[string]any{"data": map[string]any{"tls.crt": encode(public.Cert), "tls.key": encode(public.Key)}})
+	seed.put("/api/v1/namespaces/"+ClusterName+"/secrets/"+n.EdgeClientTrustSecret, map[string]any{"data": map[string]any{"edge-client-ca.crt": encode(clientCA.Cert), "edge-client-ca.key": encode(clientCA.Key), "portal-ca.crt": encode(portalCA.Cert)}})
+	return in, sec, seed, wl
+}
+
+// Argo CD has compared and synced the source the Application has now.
+func syncNativeApp(app map[string]any) {
+	dig(app, "status", "sync", "comparedTo").(map[string]any)["source"] = cloneValue(dig(app, "spec", "source"))
+}
+
+func TestVaultNativeEnrollment(t *testing.T) {
+	for _, tc := range []string{"ok", "foreign namespace", "lost receipt", "private identity", "wrong public key", "shared signer", "wrong source", "wrong revision", "wrong config", "unapproved template", "unknown policy", "wrong service"} {
+		t.Run(tc, func(t *testing.T) {
+			ctx := t.Context()
+			in, sec, seed, wl := nativeSite(t)
+			b, _ := Current()
+			app := seed.obj(appsPath + applicationName(*b.Feature(FeatureVault)))
+			name := "bao-" + in.ID + "-native"
+			n := in.Spec.Vault.Native
+			dep := wl.obj("/apis/apps/v1/namespaces/vault/deployments/" + name)
+			switch tc {
+			case "foreign namespace":
+				wl.put("/api/v1/namespaces/vault", nil)
+			case "private identity":
+				n.PublicCertificateSecret = "bao-" + in.ID + "-edge-tls"
+			case "shared signer":
+				data := seed.obj("/api/v1/namespaces/" + ClusterName + "/secrets/" + n.EdgeClientTrustSecret)["data"].(map[string]any)
+				data["portal-ca.crt"] = data["edge-client-ca.crt"]
+			case "wrong public key":
+				delete(wl.obj("/api/v1/namespaces/vault/secrets/" + n.PublicCertificateSecret)["data"].(map[string]any), "tls.key")
+			case "wrong source":
+				dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)["bootstrap"] = true
+			case "wrong revision":
+				dig(app, "status", "sync").(map[string]any)["revision"] = "other"
+			case "wrong config":
+				cfg, _ := renderNativeConfig(in.Spec.Vault)
+				wl.obj("/api/v1/namespaces/vault/configmaps/" + nativeConfigName(name, cfg))["data"] = nil
+			case "unapproved template":
+				dig(dep, "spec", "template", "spec").(map[string]any)["hostNetwork"] = true
+			case "unknown policy":
+				wl.obj("/apis/cilium.io/v2/namespaces/vault/ciliumnetworkpolicies/" + name)["spec"] = nil
+			case "wrong service":
+				wl.obj("/api/v1/namespaces/vault/services/" + name)["status"] = nil
+			}
+			s, w := RollClients(ctx, in, sec)
+			checkpoint := func() error {
+				if tc == "lost receipt" {
+					return ErrVaultPreserved
+				}
+				return nil
+			}
+			// A run before enrollment must not render an edge that cannot start.
+			if dig(app, "spec", "source", "helm", "valuesObject", "native") != nil {
+				t.Fatal("edge rendered without its TLS Secret")
+			}
+			ready, err := enrollNativeEdge(ctx, in, b.BOM, s, w, n.TLSSecret, checkpoint)
+			if ready {
+				t.Fatal("ready before Argo CD synced the edge")
+			}
+			if err == nil {
+				app = seed.obj(appsPath + applicationName(*b.Feature(FeatureVault)))
+				if v := in.recordedVault(); v == nil || !sameJSON(dig(app, "spec", "source", "helm", "valuesObject", "native"), v.Native.values()) {
+					t.Fatal("the next run would render another edge")
+				}
+				syncNativeApp(app)
+				ready, err = enrollNativeEdge(ctx, in, b.BOM, s, w, n.TLSSecret, checkpoint)
+			}
+			if tc != "ok" {
+				if ready || err == nil || verifyNativeEdge(ctx, in, w) == nil {
+					t.Fatal("invalid enrollment authorized")
+				}
+				if tc == "lost receipt" {
+					in.Status.Vault.Native = VaultNativeRecord{}
+					if _, err := enrollNativeEdge(ctx, in, b.BOM, s, w, n.TLSSecret, func() error { return nil }); err == nil {
+						t.Fatal("adopted Secret after ambiguous create")
+					}
+				}
+				return
+			}
+			if err != nil || !ready || verifyNativeEdge(ctx, in, w) != nil {
+				t.Fatal("enrollment failed", err)
+			}
+			data, err := w.GetSecretData(ctx, FeatureVault, n.TLSSecret)
+			if err != nil || len(data) != 3 || len(data["public.pem"]) == 0 || len(data["portal-ca.crt"]) == 0 {
+				t.Fatal("bad bundle")
+			}
+			pair, err := tls.X509KeyPair(data["edge-client.pem"], data["edge-client.pem"])
+			if err != nil {
+				t.Fatal("missing client key")
+			}
+			trust, _ := s.GetSecretData(ctx, ClusterName, n.EdgeClientTrustSecret)
+			roots := x509.NewCertPool()
+			roots.AppendCertsFromPEM(trust["edge-client-ca.crt"])
+			leaf := pair.Leaf
+			sum := sha256.Sum256(leaf.Raw)
+			if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil || len(leaf.URIs) != 1 || leaf.URIs[0].String() != "spiffe://proxcloud/vault-edge/"+in.ID || len(leaf.ExtKeyUsage) != 1 || len(leaf.DNSNames) != 0 || hex.EncodeToString(sum[:]) != in.Status.Vault.Native.ClientLeafSHA256 {
+				t.Fatal("wrong edge identity")
+			}
+			dig(dep, "spec", "template", "metadata").(map[string]any)["annotations"] = map[string]any{"changed": "true"}
+			if verifyNativeEdge(ctx, in, w) == nil {
+				t.Fatal("admission accepted drift")
+			}
+			if _, err := enrollNativeEdge(ctx, in, b.BOM, s, w, n.TLSSecret, checkpoint); err == nil {
+				t.Fatal("same Secret re-enrolled drift")
 			}
 		})
 	}

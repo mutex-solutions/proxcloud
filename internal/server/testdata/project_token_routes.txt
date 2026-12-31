@@ -203,6 +203,7 @@
 /api/v1/admin/platform/installations/{id}/store-acme-token PUT
 /api/v1/admin/platform/installations/{id}/tenant-path-probe GET POST
 /api/v1/admin/platform/installations/{id}/vault/attach POST
+/api/v1/admin/platform/installations/{id}/vault/enroll-native POST
 /api/v1/admin/platform/installations/{id}/vault/prepare POST
 /api/v1/admin/platform/installations/{id}/vault/prepare-claim POST
 /api/v1/admin/platform/installations/{id}/vault/publish POST

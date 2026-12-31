@@ -14,9 +14,8 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
 )
 
-// Created-object UIDs and the dedicated edge client leaf fingerprint are
-// recorded by trusted lifecycle code, never supplied by a native caller. This
-// release does not adopt an existing edge or fabricate missing acknowledgments.
+// Only the Secret UID comes from a create response. The other objects are
+// Argo-managed and witnessed after sync. A Secret receipt alone is never ready.
 type VaultNativeRecord struct {
 	PublicAddress    string `json:"publicAddress"`
 	PortalAddress    string `json:"portalAddress"`
@@ -26,6 +25,7 @@ type VaultNativeRecord struct {
 	DeploymentUID    string `json:"deploymentUid"`
 	ConfigUID        string `json:"configUid"`
 	PolicyUID        string `json:"policyUid"`
+	TLSSecret        string `json:"tlsSecret"`
 	TLSSecretUID     string `json:"tlsSecretUid"`
 	// Digest of the lifecycle-approved Kubernetes Deployment template after
 	// API defaulting and admission; compare live, never learn it on a read.
@@ -40,7 +40,7 @@ func nativeConfig(in *Installation) (string, bool) {
 	}
 	n := in.Status.Vault.Native
 	v := in.Spec.Vault
-	if v.Native == nil || n.PublicAddress != v.Native.PublicAddress || n.PortalAddress != v.Native.PortalAddress || n.PortalHost != v.Native.PortalHost ||
+	if v.Native == nil || n.TLSSecret != v.Native.TLSSecret || n.PublicAddress != v.Native.PublicAddress || n.PortalAddress != v.Native.PortalAddress || n.PortalHost != v.Native.PortalHost ||
 		!sha256Hex.MatchString(n.ClientLeafSHA256) || !sha256Hex.MatchString(n.PodTemplateSHA256) {
 		return "", false
 	}
@@ -50,13 +50,15 @@ func nativeConfig(in *Installation) (string, bool) {
 	if in.Status.Vault.Workload.ClientCertSum == n.ClientLeafSHA256 {
 		return "", false
 	}
-	seen := map[string]bool{in.Status.Vault.Workload.SealSecretUID: true, in.Status.Vault.Workload.NamespaceUID: true}
-	for _, id := range []string{n.ServiceUID, n.DeploymentUID, n.ConfigUID, n.PolicyUID, n.TLSSecretUID} {
-		if !vaultClusterID.MatchString(id) || seen[id] {
-			return "", false
-		}
-		seen[id] = true
+	w := in.Status.Vault.Workload
+	if !vaultUUIDs(w.NamespaceUID, w.SealSecretUID, w.ClaimUID, w.VolumeUID, n.ServiceUID, n.DeploymentUID, n.ConfigUID, n.PolicyUID, n.TLSSecretUID) {
+		return "", false
 	}
+	return renderNativeConfig(v)
+}
+
+func renderNativeConfig(v *VaultSpec) (string, bool) {
+	n := v.Native
 	var b strings.Builder
 	if nativeConfigTemplate.Execute(&b, map[string]any{"Values": map[string]any{"privateHost": v.Host, "native": map[string]any{"portalHost": n.PortalHost, "portalAddress": n.PortalAddress}}}) != nil {
 		return "", false
@@ -109,54 +111,89 @@ func (s *Store) VaultNativeReady(ctx context.Context, in *Installation) error {
 	}
 	return verifyNativeEdge(ctx, in, wl)
 }
+
 func verifyNativeEdge(ctx context.Context, in *Installation, wl nativeInventory) error {
 	cfg, ok := nativeConfig(in)
 	if !ok || wl == nil {
 		return vault.ErrUnavailable
 	}
-	n := in.Status.Vault.Native
-	name := "bao-" + in.ID + "-native"
-	configName, secretName := nativeConfigName(name, cfg), in.Spec.Vault.Native.TLSSecret
-	labels := map[string]any{"app": "proxcloud-vault-native", "installation": in.ID}
-	match := func(o map[string]any, kind, name, ns, uid string) bool {
-		return o["kind"] == kind && str(o, "metadata", "namespace") == ns && str(o, "metadata", "name") == name && str(o, "metadata", "uid") == uid && dig(o, "metadata", "deletionTimestamp") == nil
+	observed := in.Status.Vault.Native
+	if inspectNativeEdge(ctx, in, wl, cfg, &observed) != nil || observed != in.Status.Vault.Native {
+		return vault.ErrUnavailable
 	}
+	return nil
+}
+
+func nativeNamespace(ctx context.Context, in *Installation, wl nativeInventory) bool {
 	ns, err := wl.GetNamespace(ctx, FeatureVault)
-	if err != nil || !match(ns, "Namespace", FeatureVault, "", in.Status.Vault.Workload.NamespaceUID) {
+	return err == nil && ns["kind"] == "Namespace" && str(ns, "metadata", "name") == FeatureVault && str(ns, "metadata", "namespace") == "" &&
+		str(ns, "metadata", "uid") == in.Status.Vault.Workload.NamespaceUID && dig(ns, "metadata", "deletionTimestamp") == nil
+}
+
+func nativeSecret(ctx context.Context, wl nativeInventory, n *VaultNativeRecord) (map[string]any, bool) {
+	secret, err := wl.GetCore(ctx, "secrets", FeatureVault, n.TLSSecret)
+	return secret, err == nil && secret["kind"] == "Secret" && str(secret, "metadata", "namespace") == FeatureVault && str(secret, "metadata", "name") == n.TLSSecret &&
+		vaultUUIDs(n.TLSSecretUID) && str(secret, "metadata", "uid") == n.TLSSecretUID && secret["immutable"] == true && dig(secret, "metadata", "deletionTimestamp") == nil
+}
+
+// Fill only the stateless Argo objects. Neither caller may infer the Secret
+// identity from a GET. Admission compares this observation without saving it.
+func inspectNativeEdge(ctx context.Context, in *Installation, wl nativeInventory, cfg string, n *VaultNativeRecord) error {
+	name := "bao-" + in.ID + "-native"
+	configName, secretName := nativeConfigName(name, cfg), n.TLSSecret
+	labels := map[string]any{"app": "proxcloud-vault-native", "installation": in.ID}
+	match := func(o map[string]any, kind, name string) bool {
+		return o["kind"] == kind && str(o, "metadata", "namespace") == FeatureVault && str(o, "metadata", "name") == name && vaultClusterID.MatchString(str(o, "metadata", "uid")) && dig(o, "metadata", "deletionTimestamp") == nil
+	}
+	if !nativeNamespace(ctx, in, wl) {
 		return vault.ErrUnavailable
 	}
 	cm, err := wl.GetCore(ctx, "configmaps", FeatureVault, configName)
-	if err != nil || !match(cm, "ConfigMap", configName, FeatureVault, n.ConfigUID) || cm["immutable"] != true || str(cm, "data", "haproxy.cfg") != cfg {
+	n.ConfigUID = str(cm, "metadata", "uid")
+	if err != nil || !match(cm, "ConfigMap", configName) || cm["immutable"] != true || !reflect.DeepEqual(cm["data"], map[string]any{"haproxy.cfg": cfg}) || cm["binaryData"] != nil {
 		return vault.ErrUnavailable
 	}
 	service, err := wl.GetCore(ctx, "services", FeatureVault, name)
+	n.ServiceUID = str(service, "metadata", "uid")
 	ports, _ := dig(service, "spec", "ports").([]any)
 	ips, _ := dig(service, "status", "loadBalancer", "ingress").([]any)
-	if err != nil || !match(service, "Service", name, FeatureVault, n.ServiceUID) || str(service, "spec", "type") != "LoadBalancer" || dig(service, "spec", "allocateLoadBalancerNodePorts") != false || str(service, "spec", "externalTrafficPolicy") != "Local" || !reflect.DeepEqual(dig(service, "spec", "selector"), labels) || len(ports) != 1 || dig(ports[0], "port") != float64(443) || dig(ports[0], "targetPort") != "public" || dig(ports[0], "nodePort") != nil || len(ips) != 1 || dig(ips[0], "ip") != n.PublicAddress {
+	if err != nil || !match(service, "Service", name) || str(service, "spec", "type") != "LoadBalancer" || dig(service, "spec", "allocateLoadBalancerNodePorts") != false || str(service, "spec", "externalTrafficPolicy") != "Local" || !reflect.DeepEqual(dig(service, "spec", "selector"), labels) || len(ports) != 1 || dig(ports[0], "port") != float64(443) || dig(ports[0], "targetPort") != "public" || dig(ports[0], "protocol") != "TCP" || dig(ports[0], "nodePort") != nil || len(ips) != 1 || dig(ips[0], "ip") != n.PublicAddress {
 		return vault.ErrUnavailable
 	}
 	dep, err := wl.GetCR(ctx, "apps", "v1", "deployments", FeatureVault, name)
-	if err != nil || !match(dep, "Deployment", name, FeatureVault, n.DeploymentUID) || !reflect.DeepEqual(dig(dep, "spec", "selector", "matchLabels"), labels) || dig(dep, "spec", "replicas") != float64(1) || dig(dep, "status", "updatedReplicas") != float64(1) || dig(dep, "status", "readyReplicas") != float64(1) || dig(dep, "status", "replicas") != float64(1) || dig(dep, "metadata", "generation") == nil || dig(dep, "metadata", "generation") != dig(dep, "status", "observedGeneration") {
+	n.DeploymentUID = str(dep, "metadata", "uid")
+	if err != nil || !match(dep, "Deployment", name) || !reflect.DeepEqual(dig(dep, "spec", "selector", "matchLabels"), labels) || dig(dep, "spec", "replicas") != float64(1) || dig(dep, "status", "updatedReplicas") != float64(1) || dig(dep, "status", "readyReplicas") != float64(1) || dig(dep, "status", "replicas") != float64(1) || dig(dep, "metadata", "generation") == nil || dig(dep, "metadata", "generation") != dig(dep, "status", "observedGeneration") {
 		return vault.ErrUnavailable
 	}
 	tpl := dig(dep, "spec", "template")
 	raw, err := json.Marshal(tpl)
 	h := sha256.Sum256(raw)
 	containers, _ := dig(tpl, "spec", "containers").([]any)
-	if err != nil || hex.EncodeToString(h[:]) != n.PodTemplateSHA256 || len(containers) != 1 || dig(containers[0], "name") != "native" || dig(containers[0], "image") != "docker.io/library/haproxy@sha256:8c2b495613c8d6181021046ed1d4601f1b0639706d83fbe3d90d77cac09ddd6a" || !reflect.DeepEqual(dig(containers[0], "command"), []any{"haproxy", "-W", "-db", "-f", "/config/haproxy.cfg"}) || dig(tpl, "spec", "automountServiceAccountToken") != false {
+	n.PodTemplateSHA256 = hex.EncodeToString(h[:])
+	if err != nil || len(containers) != 1 || dig(containers[0], "name") != "native" || dig(containers[0], "image") != "docker.io/library/haproxy@sha256:8c2b495613c8d6181021046ed1d4601f1b0639706d83fbe3d90d77cac09ddd6a" || !reflect.DeepEqual(dig(containers[0], "command"), []any{"haproxy", "-W", "-db", "-f", "/config/haproxy.cfg"}) || dig(tpl, "spec", "automountServiceAccountToken") != false {
+		return vault.ErrUnavailable
+	}
+	c := containers[0]
+	public, _ := dig(c, "ports").([]any)
+	if len(public) != 1 || dig(public[0], "name") != "public" || dig(public[0], "containerPort") != float64(8443) || dig(public[0], "protocol") != "TCP" ||
+		!reflect.DeepEqual(dig(tpl, "metadata", "labels"), labels) || dig(tpl, "spec", "hostNetwork") == true || dig(tpl, "spec", "initContainers") != nil ||
+		dig(c, "args") != nil || dig(c, "env") != nil || dig(c, "envFrom") != nil || dig(c, "lifecycle") != nil || dig(c, "securityContext", "privileged") == true ||
+		!sameJSON(dig(c, "volumeMounts"), []any{map[string]any{"name": "config", "mountPath": "/config", "readOnly": true}, map[string]any{"name": "tls", "mountPath": "/tls", "readOnly": true}}) {
 		return vault.ErrUnavailable
 	}
 	vols, _ := dig(tpl, "spec", "volumes").([]any)
-	if len(vols) != 2 || !slices.ContainsFunc(vols, func(v any) bool { return dig(v, "configMap", "name") == configName }) || !slices.ContainsFunc(vols, func(v any) bool { return dig(v, "secret", "secretName") == secretName }) {
+	if len(vols) != 2 || !slices.ContainsFunc(vols, func(v any) bool {
+		return dig(v, "name") == "config" && dig(v, "configMap", "name") == configName && dig(v, "configMap", "items") == nil
+	}) || !slices.ContainsFunc(vols, func(v any) bool { return dig(v, "name") == "tls" && dig(v, "secret", "secretName") == secretName }) {
 		return vault.ErrUnavailable
 	}
 	pol, err := wl.GetCR(ctx, "cilium.io", "v2", "ciliumnetworkpolicies", FeatureVault, name)
+	n.PolicyUID = str(pol, "metadata", "uid")
 	want := map[string]any{"endpointSelector": map[string]any{"matchLabels": labels}, "ingress": []any{map[string]any{"fromEntities": []any{"all"}, "toPorts": nativePorts("8443")}}, "egress": []any{map[string]any{"toCIDR": []any{n.PortalAddress + "/32"}, "toPorts": nativePorts("9446")}}}
-	if err != nil || !match(pol, "CiliumNetworkPolicy", name, FeatureVault, n.PolicyUID) || !reflect.DeepEqual(pol["spec"], want) || pol["specs"] != nil {
+	if err != nil || !match(pol, "CiliumNetworkPolicy", name) || !reflect.DeepEqual(pol["spec"], want) || pol["specs"] != nil {
 		return vault.ErrUnavailable
 	}
-	secret, err := wl.GetCore(ctx, "secrets", FeatureVault, secretName)
-	if err != nil || !match(secret, "Secret", secretName, FeatureVault, n.TLSSecretUID) || secret["immutable"] != true {
+	if _, ok := nativeSecret(ctx, wl, n); !ok {
 		return vault.ErrUnavailable
 	}
 	return nil

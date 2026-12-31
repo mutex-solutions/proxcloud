@@ -156,7 +156,14 @@ certificate must have exactly one installation URI SAN and match the recorded
 SHA-256 leaf fingerprint. AppRole login and KV data reads are dispatched to
 typed project operations. The raw request never becomes an upstream URL.
 The separate edge Deployment has neither a private backend nor store or
-provisioner credentials. `Store.VaultNativeReady` compares recorded UIDs,
+provisioner credentials. `Store.EnrollVaultNative` holds the installation
+and site locks while it issues a client leaf from the seed's dedicated CA,
+creates an immutable workload Secret and checkpoints its returned UID and
+leaf pin. Only after the pinned Application syncs can the operator action
+record the four stateless Argo CD object UIDs and admitted template digest.
+Runs render the edge only after that checkpoint, because it cannot start
+without the Secret. Enrollment and replacement patch only the verified
+Application's native values with a resource-version precondition. `Store.VaultNativeReady` compares recorded UIDs,
 rollout, exact portal-only HAProxy config and Cilium egress to live resources.
 A changed service or missing lifecycle witness fails closed. This does not
 replace the grant, session, custody, continuity or quota checks in the project.

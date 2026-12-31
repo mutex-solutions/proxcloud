@@ -13,16 +13,18 @@ import (
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
-func TestVaultAdmissionDuringSnapshotAndRecovery(t *testing.T) {
+func vaultTestDB(t *testing.T) *pgdoc.DB {
+	t.Helper()
 	ctx := t.Context()
 	pg, err := tcpostgres.Run(ctx, "postgres:17-alpine", tcpostgres.WithDatabase("vault"), tcpostgres.WithUsername("fixture"), tcpostgres.WithPassword("fixture"), tcpostgres.BasicWaitStrategies(),
 		testcontainers.CustomizeRequest(testcontainers.GenericContainerRequest{ContainerRequest: testcontainers.ContainerRequest{Name: "vault-admission-" + pgdoc.NewID()}}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer testcontainers.TerminateContainer(pg)
+	t.Cleanup(func() { _ = testcontainers.TerminateContainer(pg) })
 	dsn, err := pg.ConnectionString(ctx, "sslmode=disable")
 	if err != nil {
 		t.Fatal(err)
@@ -31,7 +33,13 @@ func TestVaultAdmissionDuringSnapshotAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close(ctx)
+	t.Cleanup(func() { db.Close(context.Background()) })
+	return db
+}
+
+func TestVaultAdmissionDuringSnapshotAndRecovery(t *testing.T) {
+	ctx := t.Context()
+	db := vaultTestDB(t)
 	s := NewStore(db, nil)
 	if err := s.Ensure(ctx); err != nil {
 		t.Fatal(err)
@@ -103,7 +111,7 @@ func TestVaultAdmissionDuringSnapshotAndRecovery(t *testing.T) {
 	}
 	// Exercise the actual job marker, nested project and shared regional
 	// locks and both witness checks without a live Bao server or bucket.
-	err = s.withVaultJob(ctx, in.ID, vaultTransfer, func(transfer context.Context, _ *Installation, job *vaultJobRecord) error {
+	err := s.withVaultJob(ctx, in.ID, vaultTransfer, func(transfer context.Context, _ *Installation, job *vaultJobRecord) error {
 		return job.runSnapshot(transfer, time.Now().UTC(), true, s.saveVaultJob, func(context.Context, *vaultJobRecord) (VaultSnapshot, error) {
 			var group sync.WaitGroup
 			entered, release := make(chan struct{}, 20), make(chan struct{})
@@ -187,5 +195,81 @@ func TestVaultAdmissionDuringSnapshotAndRecovery(t *testing.T) {
 	}
 	if err := read(ctx, func(string, string) error { t.Fatal("read during recovery"); return nil }); err != ErrVaultAccessClosed {
 		t.Fatal("case did not close access", err)
+	}
+}
+
+func TestVaultNativeEnrollmentAndRotation(t *testing.T) {
+	ctx := t.Context()
+	in, sec, seed, wl := nativeSite(t)
+	s := NewStore(vaultTestDB(t), textcrypt.New("fixture-native-enrollment-0123456789"))
+	if err := s.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.installations().Upsert(ctx, in.ID, in); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.secrets().Upsert(ctx, in.ID, s.seal(*sec, s.enc.Encrypt)); err != nil {
+		t.Fatal(err)
+	}
+	refresh := func() {
+		current, err := s.Get(ctx, in.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in = current
+	}
+	audit := func(context.Context, bool) error { return nil }
+	name := in.Spec.Vault.Native.TLSSecret
+	b, _ := Current()
+	app := func() map[string]any { return seed.obj(appsPath + applicationName(*b.Feature(FeatureVault))) }
+	if done, err := s.EnrollVaultNative(ctx, in.ID, in.Rev, name, audit); err != nil || done {
+		t.Fatal("expected the first rollout", err)
+	}
+	refresh()
+	if s.VaultNativeReady(ctx, in) == nil {
+		t.Fatal("open before the edge was verified")
+	}
+	syncNativeApp(app())
+	if done, err := s.EnrollVaultNative(ctx, in.ID, in.Rev, name, audit); err != nil || !done {
+		t.Fatal("initial enrollment", err)
+	}
+	refresh()
+	old := in.Status.Vault.Native
+	if s.VaultNativeReady(ctx, in) != nil || s.VaultEdgeIdentity(ctx, in.ID, old.ClientLeafSHA256) != nil {
+		t.Fatal("verified edge rejected")
+	}
+	if _, err := s.EnrollVaultNative(ctx, in.ID, 1, "stale", audit); err == nil {
+		t.Fatal("accepted stale revision")
+	}
+	const next = "next-edge-bundle"
+	if done, err := s.EnrollVaultNative(ctx, in.ID, in.Rev, next, audit); err != nil || done {
+		t.Fatal("expected pending rollout", err)
+	}
+	refresh()
+	ack := in.Status.Vault.Native
+	if ack.TLSSecretUID == "" || ack.TLSSecretUID == old.TLSSecretUID || ack.ClientLeafSHA256 == old.ClientLeafSHA256 || ack.DeploymentUID != "" || s.VaultNativeReady(ctx, in) == nil || s.VaultEdgeIdentity(ctx, in.ID, ack.ClientLeafSHA256) == nil {
+		t.Fatal("invalid pending receipt")
+	}
+	// Argo compares and rolls the Deployment to the new immutable mount.
+	syncNativeApp(app())
+	dep := wl.obj("/apis/apps/v1/namespaces/vault/deployments/bao-" + in.ID + "-native")
+	vols := dig(dep, "spec", "template", "spec", "volumes").([]any)
+	dig(vols[1], "secret").(map[string]any)["secretName"] = next
+	if _, err := s.EnrollVaultNative(ctx, in.ID, in.Rev, next, func(context.Context, bool) error { return ErrVaultUnavailable }); err == nil {
+		t.Fatal("lost success audit committed")
+	}
+	refresh()
+	if in.Status.Vault.Native != ack {
+		t.Fatal("failed commit changed receipt")
+	}
+	if done, err := s.EnrollVaultNative(ctx, in.ID, in.Rev, next, audit); err != nil || !done {
+		t.Fatal("rotation", err)
+	}
+	refresh()
+	if in.Spec.Vault.Native.TLSSecret != next || in.Status.Vault.Native.TLSSecretUID != ack.TLSSecretUID || s.VaultNativeReady(ctx, in) != nil || s.VaultEdgeIdentity(ctx, in.ID, ack.ClientLeafSHA256) != nil || s.VaultEdgeIdentity(ctx, in.ID, old.ClientLeafSHA256) == nil {
+		t.Fatal("wrong identity after rotation")
+	}
+	if wl.obj("/api/v1/namespaces/vault/secrets/"+name) == nil || wl.writeCount() != 2 {
+		t.Fatal("old Secret changed or new one recreated")
 	}
 }

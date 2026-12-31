@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"math/big"
+	"net/url"
 	"time"
 
 	"github.com/google/uuid"
@@ -157,7 +158,7 @@ func (m *vaultBootstrap) issueLeaves(in *Installation, now time.Time) error {
 
 // vaultCertificate makes an ECDSA P-256 pair: an authority without ca, else a
 // server certificate for host, or a client certificate without a host.
-func vaultCertificate(name, host string, ca *vaultKeyPair, now time.Time) (vaultKeyPair, error) {
+func vaultCertificate(name, host string, ca *vaultKeyPair, now time.Time, clientURI ...*url.URL) (vaultKeyPair, error) {
 	fail := func() (vaultKeyPair, error) { return vaultKeyPair{}, vault.ErrInvalid }
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -189,6 +190,8 @@ func vaultCertificate(name, host string, ca *vaultKeyPair, now time.Time) (vault
 		c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
 		if host != "" {
 			c.DNSNames, c.ExtKeyUsage = []string{host}, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+		} else {
+			c.URIs = clientURI
 		}
 	}
 	der, err := x509.CreateCertificate(rand.Reader, c, parent, &key.PublicKey, signer)

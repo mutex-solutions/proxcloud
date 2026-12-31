@@ -2941,13 +2941,37 @@ for the completed installation, supply:
 | `publicAddress` | A free workload MetalLB IPv4 VIP, separate from `vault.address`; workload DNS for `vault.host` must point here. |
 | `portalAddress` | A distinct IPv4 address that reaches the dedicated portal mTLS listener on port 9446. |
 | `portalHost` | The DNS name on that portal listener's server certificate, different from `vault.host`. |
-| `publicCertificateSecret` | Secret name for the public certificate and key for `vault.host`. |
-| `edgeClientTrustSecret` | Secret name for the dedicated edge client trust input. |
+| `publicCertificateSecret` | Workload `vault` Secret containing `tls.crt` and `tls.key` for `vault.host`. |
+| `edgeClientTrustSecret` | Seed `pc-platform` Secret containing the dedicated edge client signing pair and portal CA. |
 | `tlsSecret` | Name of the immutable Secret that enrollment mounts on the edge. Private edge, voter, seal and bootstrap names are reserved; use a fresh name for a replacement bundle. |
 
 Send only distinct Secret **names**, not certificates, keys or trust data.
 See the [workload chart](../deploy/charts/proxcloud-vault/README.md#separate-workload-edge-off-by-default)
 and [portal listener](../deploy/charts/proxcloud/README.md#optional-private-listener-for-enrolled-vault-edges).
+
+### Managed Vault edge enrollment
+
+`POST /api/v1/admin/platform/installations/{id}/vault/enroll-native` requires
+an interactive operator with `admin:service:manage`, maintenance enabled
+and the [native TLS inputs](../deploy/charts/proxcloud-vault/README.md#enroll-or-renew-the-native-edge).
+Use the installation's current revision and the selected bundle name:
+
+```json
+{"rev": 7, "tlsSecret": "vault-edge-tls-1", "confirm": "ENROLL VAULT EDGE pi-0123abcd vault-edge-tls-1"}
+```
+
+`confirm` must name the installation and the exact `tlsSecret`. Do not send
+UIDs, fingerprints, certificates or keys. The portal creates an immutable
+bundle, then checks Argo CD sync, the admitted Deployment, Service, policy,
+configuration and recorded namespace before accepting the client leaf.
+
+- `204`: enrolled. For renewal or a chart change, repeat with a fresh bundle
+  name. The old Secret is retained, not updated in place.
+- `202`: rollout pending. Refresh the revision and repeat with the same
+  name after sync. Native access stays closed until verification succeeds.
+- `409`: inspect the installation, certificate sources and sync status. A
+  conflicting Secret without a recorded creation UID is never adopted.
+- `503`: maintenance or audit unavailable. Inspect state before retrying.
 
 ### Platform setup — `/api/v1/admin/setup`
 
