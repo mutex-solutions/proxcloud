@@ -2,7 +2,7 @@
 
 Managed Vault is off by default. The operator prepares a regional OpenBao service, publishes a **private** provider, and attaches it explicitly to each project. The customer then enables a namespace in that location. These are separate actions; attaching a provider does not create data or start billing.
 
-**Availability:** The platform BOM of this release does not pin Vault, so the first action below answers `409`. The preparation and publication APIs exist, but the shipped setup cannot complete a fresh enrollment and serve customers. Use the checks below to tell where the path stops. A rendered chart, a Pending PVC or a successful Bao health check is not a ready Vault. The three-voter chart is a render preview, not an upgrade path. A one-voter deployment has no failover: restarting the voter interrupts service. New secret reads also stop if the portal is unavailable, even if Bao is healthy.
+**Availability:** The platform BOM of this release does not pin Vault, so the first action below answers `409`. The preparation and publication APIs exist, but the shipped setup cannot complete a fresh enrollment and serve customers. Use the checks below to tell where the path stops. A rendered chart, a Pending PVC or a successful Bao health check is not a ready Vault. Three voters cannot be completed in this version and are not an upgrade path from one ([details](managed-vault-raft-claim.md#three-voters)). A one-voter deployment has no failover: restarting the voter interrupts service. New secret reads also stop if the portal is unavailable, even if Bao is healthy.
 
 | Action | Stays unavailable while |
 | --- | --- |
@@ -44,7 +44,7 @@ The operator actions use an interactive session with service management permissi
 }
 ```
 
-`host` is the dedicated TLS name (`privateHost` in the chart), and `address` is the free workload MetalLB IPv4 address used for **portal-to-Bao** mTLS on port `9445`. `portalSources` lists distinct portal egress IPv4 `/32`s within the object-store admin fence and outside the MetalLB pool. The portal pins the private IP and verifies the TLS name; the private port never serves tenant traffic. `sizeGiB` is 16–4096 GiB per voter. `snapshotBudgetGiB` is a backup budget, not a chart volume size. It must hold six full copies of the Raft disk (a copy counts as 78 GiB at most) plus everything the internal store already holds, database backups included. The free space of the store must hold the same six copies after 15% and the WAL reserve (10% of the store, at least 4 GiB) are set aside. For a 16 GiB Raft disk that is 96 GiB: use a budget above that and an internal store larger than 128 GiB. No secret material goes into this request.
+`host` is the dedicated TLS name (`privateHost` in the chart), and `address` is the free workload MetalLB IPv4 address used for **portal-to-Bao** mTLS on port `9445`. `portalSources` lists distinct portal egress IPv4 `/32`s within the object-store admin fence and outside the MetalLB pool. The portal pins the private IP and verifies the TLS name; the private port never serves tenant traffic. `replicas` is 1; 3 only [prepares](managed-vault-raft-claim.md#three-voters) three voters. `sizeGiB` is 16–4096 GiB per voter. `snapshotBudgetGiB` is a backup budget, not a chart volume size. It must hold six full copies of the Raft disk (a copy counts as 78 GiB at most) plus everything the internal store already holds, database backups included. The free space of the store must hold the same six copies after 15% and the WAL reserve (10% of the store, at least 4 GiB) are set aside. For a 16 GiB Raft disk that is 96 GiB: use a budget above that and an internal store larger than 128 GiB. No secret material goes into this request.
 
 For a certificate source that the portal keeps for the public host, also add `vault.tls` to this request and name its Secret in `vault.native.publicCertificateSecret`. Neither can be changed after the namespace is prepared. Send the certificate or DNS token **between** the two preparation actions: see [public TLS and sign-in](managed-vault-public-tls.md#public-certificate).
 
@@ -65,7 +65,7 @@ The [Raft claim procedure](managed-vault-raft-claim.md) explains what the two ch
 
 ### Settings and Apply with a recorded Vault
 
-From the first action above until the onboarding phase is `running` or later, no settings are saved and no **Apply** starts, apart from the [placement repair](managed-vault-raft-claim.md). The `409 vault_preserved` names the phase and the action that goes on. Once the voter runs, both work again, also after an Apply that failed. The run renders Vault from its record and keeps its seal, provider and disk. These limits stay:
+From the first action above until the onboarding phase is `running` or later, no settings are saved and no **Apply** starts, apart from the [placement repair](managed-vault-raft-claim.md). The `409 vault_preserved` names the phase and the action that goes on. The phase `joining_voters` ([three voters](managed-vault-raft-claim.md#three-voters)) holds the platform too. Once the voter runs, both work again, also after an Apply that failed. The run renders Vault from its record and keeps its seal, provider and disk. These limits stay:
 
 - `spec.vault` cannot change. A save that leaves the block out keeps it.
 - The `system` group must keep a machine on the node that holds the Vault disk.

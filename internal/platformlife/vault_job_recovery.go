@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
@@ -266,7 +267,8 @@ func (j *VaultJobs) Restore(ctx context.Context, id string, b *VaultBackup, p Va
 		anchor, anchored := j.anchor().(vaultRecoveryDispatchAnchor)
 		if !anchored || !r.matchesSite(in) || r.Recovery.CaseID != evidence.CaseID || r.Recovery.Phase != vaultRecoveryFenced ||
 			!r.Site.Custody.matches(id, r.SealID, time.Now().UTC()) || r.Site.Challenge != nil ||
-			p.OldVolumeUID != in.Status.Vault.Workload.VolumeUID || !r.verifiedSnapshot() || !r.LastGood.Control.Valid() || !b.boundTo(id, r.SealID) || !p.matches(r.LastGood) || target == nil || restoreToken == "" {
+			p.OldVolumeUID != in.Status.Vault.Workload.VolumeUID ||
+			slices.ContainsFunc(in.Status.Vault.Workload.members(), func(m VaultMember) bool { return m.VolumeUID == p.TargetVolumeUID }) || !r.verifiedSnapshot() || !r.LastGood.Control.Valid() || !b.boundTo(id, r.SealID) || !p.matches(r.LastGood) || target == nil || restoreToken == "" {
 			return ErrVaultRestore
 		}
 		if r.busy(time.Now()) {

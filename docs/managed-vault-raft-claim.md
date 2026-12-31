@@ -2,7 +2,8 @@
 
 The namespace preparation action creates **only** the private namespace. A
 separate, operator-only `POST /api/v1/admin/platform/installations/{id}/vault/prepare-claim`
-requests the pending ordinal-zero PVC for a fresh one-voter installation. It
+requests the pending PVC of each voter for a fresh installation: one, or three
+with `replicas: 3` ([below](#three-voters)). It
 requires an interactive operator with external-service management permission,
 enabled platform and maintenance, audit, backup-space checks and an installed
 Vault chart pin. No automatic caller, new chart pin or provider is added.
@@ -50,7 +51,8 @@ portal checks the following under the installation lock:
   or `zfspool`) and fit the whole claim with at least 15% of its total
   capacity left free. Free space is not pooled or reserved.
 - The internal object store has room for the backups.
-- One Ready system machine has the CPU and memory left that the voter and its
+- One Ready system machine (with three voters: one on each of three Proxmox
+  hosts) has the CPU and memory left that the voter and its
   edge request (600m and 1280 MiB; the workload edge adds 100m and 128 MiB).
 
 Both preparation steps also check that the live `std` StorageClass is the stock
@@ -148,5 +150,26 @@ reads the volume back. These facts together replace the driver's answers:
 If one of them fails, no workload is recorded and the disk is left as it is.
 After the restart another cluster ID also stops the onboarding.
 
-A boot store that nodes share, three voters and a restore on a new disk do not
-go this way.
+A boot store that nodes share and a restore on a new disk do not go this way.
+
+## Three voters
+
+`"replicas": 3` in `vault/prepare` is only for a new installation, on three
+system hosts at the group's floor. A one-voter installation is never converted,
+and three voters are never reduced to one.
+
+- `prepare-claim` makes three claims and records the UID and version of each
+  answer. They are named `raft-bao-<installation>-ha-<set>-<n>`, where `<set>`
+  is `bao-<installation>`, `bao-<installation>-peer-1` or
+  `bao-<installation>-peer-2` and `<n>` is 0, 1 or 2. If one of the three is
+  uncertain, the phase stays `creating_raft_claim`.
+- `vault/continue` makes a certificate for each voter and starts the first one
+  as described above. Then the phase is `joining_voters` and the call answers
+  `409`: this version does not start the other two. Such a Vault cannot be
+  published and takes no logins, and the platform saves no settings and starts
+  no Apply in this phase. **Do not choose three voters for a site that
+  needs a Vault now.**
+- The disks of the voters must be on three different Proxmox hosts. The chart
+  keeps the voters apart by the node label `topology.kubernetes.io/zone`. The
+  workload record, the stored logins and the site evidence name all three.
+- A snapshot records the three voters and which of them was active.

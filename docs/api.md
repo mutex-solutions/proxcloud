@@ -3127,8 +3127,12 @@ still has [ISO files](customer-iso.md#operator-site-catalog), the official catal
 `POST /api/v1/admin/platform/installations/{id}/vault/prepare` takes `rev`,
 `confirm` (`PREPARE FRESH VAULT <installation ID>`), and `vault` settings. It
 requires an interactive operator session with service management permission.
-It prepares a fresh single-voter namespace; it does not bootstrap Vault or
-activate a listener. `POST .../vault/prepare-claim` then makes the disk claim.
+It prepares a fresh namespace; it does not bootstrap Vault or activate a
+listener. `POST .../vault/prepare-claim` then makes the disk claim of each voter.
+`vault.replicas` is `1` or `3` and cannot change later. With `3` the answer has
+`replicas: 3`, and `continue` stops with a `409` at the phase `joining_voters`:
+this version does not start the second and third voter, and settings and an Apply
+stay refused ([Three voters](managed-vault-raft-claim.md#three-voters)).
 
 `POST /api/v1/admin/platform/installations/{id}/vault/continue` takes
 `operation`, the ID from the answer of `prepare`, starts the voter and enrolls it. It

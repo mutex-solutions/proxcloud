@@ -48,7 +48,7 @@ func (j *VaultJobs) CheckVaultOnboardingSpace(ctx context.Context, in *Installat
 	return checkRaftRoom(ctx, in, wl)
 }
 
-// checkRaftRoom reads live whether the voter with its edge fits a system
+// checkRaftRoom reads live whether each voter with an edge fits a system
 // machine. The room for its disk is checked by vaultDiskPreflight.
 func checkRaftRoom(ctx context.Context, in *Installation, wl *kamajik8s.Client) error {
 	nodes, err := wl.ListNodes(ctx)
@@ -66,13 +66,15 @@ func checkRaftRoom(ctx context.Context, in *Installation, wl *kamajik8s.Client) 
 }
 
 // raftMemberProblem says why no system machine takes the voter with its edge:
-// counted is what the pods there request, as the scheduler does.
+// counted is what the pods there request, as the scheduler does. Three voters
+// need such a machine on each of three hosts.
 func raftMemberProblem(v *VaultSpec, nodes, pods []map[string]any) string {
 	needCPU, needMemory := int64(vaultMemberMilliCPU+vaultEdgeMilliCPU), int64(vaultMemberMiB+vaultEdgeMiB+v.Native.memoryMiB())<<20
 	if v.Native != nil {
 		needCPU += vaultEdgeMilliCPU
 	}
 	var left []string
+	hosts := map[string]bool{}
 	for _, n := range nodes {
 		if !freshSystemNode([]map[string]any{n}) {
 			continue
@@ -90,9 +92,19 @@ func raftMemberProblem(v *VaultSpec, nodes, pods []map[string]any) string {
 			}
 		}
 		if cpu >= needCPU && memory >= needMemory {
-			return ""
+			if hosts[str(n, "metadata", "labels", storeZoneKey)] = true; len(hosts) == v.voters() {
+				return ""
+			}
+			continue
 		}
 		left = append(left, fmt.Sprintf("%s has %dm and %d MiB", name, max(cpu, 0), max(memory, 0)>>20))
+	}
+	if v.threeVoters() {
+		problem := fmt.Sprintf("Each of the three voters with an edge requests %dm of CPU and %d MiB of memory on a system machine of its own Proxmox host. Hosts with such a machine that is Ready and takes pods: %d.", needCPU, needMemory>>20, len(hosts))
+		if len(left) != 0 {
+			problem += " Too little is left on the others: " + strings.Join(left, ", ") + "."
+		}
+		return problem
 	}
 	if len(left) == 0 {
 		return "No system machine of the platform cluster is Ready and takes pods."
@@ -151,11 +163,30 @@ func observeVaultGrowth(ctx context.Context, in *Installation, wl vaultSpaceClus
 	if err != nil || !store.fits(0, max(snapshotSize, int64(vaultPartBytes))) {
 		return false
 	}
+	return raftDisksHaveRoom(ctx, in, wl)
+}
+
+// raftDisksHaveRoom: every Raft disk that can be read has room, and those are a
+// quorum. Three voters still take writes while one of them is down.
+func raftDisksHaveRoom(ctx context.Context, in *Installation, wl vaultSpaceCluster) bool {
 	w := in.Status.Vault.Workload
-	use, err := observeVaultMount(ctx, wl, vaultMountIdentity{namespace: FeatureVault, claim: "raft-bao-" + in.ID + "-0", handle: w.VolumeHandle,
-		claimUID: w.ClaimUID, pvUID: w.VolumeUID, sizeGiB: w.SizeGiB})
+	names, members, measured := in.vaultNames(), w.members(), 0
 	capacity := int64(w.SizeGiB) * vaultGiB
-	return err == nil && use.Free >= capacity/100*15+vaultGiB && use.Free <= capacity && use.Used >= 0 && use.Used <= capacity-use.Free
+	for i, m := range members {
+		// The kubelet of a machine that is down does not answer, and reads wait for this.
+		one, cancel := context.WithTimeout(ctx, 5*time.Second)
+		use, err := observeVaultMount(one, wl, vaultMountIdentity{namespace: FeatureVault, claim: names.claim(i).Name(), handle: m.VolumeHandle,
+			claimUID: m.ClaimUID, pvUID: m.VolumeUID, sizeGiB: w.SizeGiB})
+		cancel()
+		if err != nil {
+			continue
+		}
+		if use.Free < capacity/100*15+vaultGiB || use.Free > capacity || use.Used < 0 || use.Used > capacity-use.Free {
+			return false
+		}
+		measured++
+	}
+	return measured > len(members)/2
 }
 
 func observeVaultMount(ctx context.Context, wl vaultSpaceCluster, identity vaultMountIdentity) (kamajik8s.ClaimUse, error) {

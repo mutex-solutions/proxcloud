@@ -48,7 +48,7 @@ func validVaultFingerprint(s string) bool {
 // backup evidence. Rediscovery cannot silently adopt a different cluster or
 // replace the original disk, even with the same generation string.
 func (r *vaultJobRecord) matchesSite(in *Installation) bool {
-	return r.matches(in) && r.Site != nil && in.recordedVault() != nil && r.ClusterID == in.Status.Vault.Workload.ClusterID &&
+	return r.matches(in) && r.Site != nil && in.completeVault() != nil && r.ClusterID == in.Status.Vault.Workload.ClusterID &&
 		r.Site.Location != "" && r.Site.Location == in.ServiceID && validVaultRegion(r.Site.Region) &&
 		strings.SplitN(in.Status.Vault.Workload.VolumeHandle, "/", 2)[0] == r.Site.Region &&
 		r.Site.WorkloadDigest == vaultWorkloadDigest(in)

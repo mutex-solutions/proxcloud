@@ -123,7 +123,7 @@ func TestVaultCaptureExpiryRequiresProtectedOwnership(t *testing.T) {
 		Head: VaultJournalHead{Sequence: 1, SHA256: strings.Repeat("a", 64)}}
 	_, err := b.saveStream(t.Context(), func(ctx context.Context, limit int64, consume func(io.Reader) error) error {
 		return archive.Snapshot(ctx, "reader", limit, consume)
-	}, r.ClusterID, 1<<20, roomForSnapshot, vault.RecoveryControl{}, func(_ context.Context, m VaultSnapshot) error {
+	}, r.ClusterID, vaultPeers{Voter: "bao-" + b.id + "-0"}, 1<<20, roomForSnapshot, vault.RecoveryControl{}, func(_ context.Context, m VaultSnapshot) error {
 		if m.Version == "" && fake.started != 0 || m.Version != "" && fake.reads != 0 {
 			t.Fatal("ownership was not checkpointed before S3 operation")
 		}

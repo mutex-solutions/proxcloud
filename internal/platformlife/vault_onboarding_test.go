@@ -7,8 +7,8 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 )
 
-func TestVaultFreshIntentOnlyOneVoter(t *testing.T) {
-	for _, what := range []string{"valid", "valid native", "native private edge Secret", "native seal Secret", "native HA voter Secret", "missing release", "HA", "retained seal", "orphan provider", "prior mount", "old request", "maintenance store missing", "foreign layout"} {
+func TestVaultFreshIntent(t *testing.T) {
+	for _, what := range []string{"valid", "valid native", "native private edge Secret", "native seal Secret", "native HA voter Secret", "missing release", "three voters on two hosts", "retained seal", "orphan provider", "prior mount", "old request", "maintenance store missing", "foreign layout"} {
 		t.Run(what, func(t *testing.T) {
 			in := vaultSpecFixture(t)
 			v := *in.Spec.Vault
@@ -35,7 +35,7 @@ func TestVaultFreshIntentOnlyOneVoter(t *testing.T) {
 				v.Native.TLSSecret = "bao-" + in.ID + "-peer-2-ha-tls"
 			case "missing release":
 				b = embedded(t)
-			case "HA":
+			case "three voters on two hosts":
 				v.Replicas = 3
 			case "retained seal":
 				sec.Vault = &VaultSeal{Generation: "old"}

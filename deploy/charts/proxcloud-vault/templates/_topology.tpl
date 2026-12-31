@@ -28,9 +28,12 @@ bao-{{ .Values.installationID }}{{ if eq (int .Values.replicas) 3 }}-ha{{ end }}
 {{- include "vault.memberName" . }}-{{ .index }}.{{ .service }}.vault.svc
 {{- end -}}
 
+{{/* The zone label names the Proxmox host: two machines can be on one host. */}}
 {{- define "vault.apart" -}}
 podAntiAffinity:
   requiredDuringSchedulingIgnoredDuringExecution:
     - labelSelector: {matchLabels: {{ . }}}
       topologyKey: kubernetes.io/hostname
+    - labelSelector: {matchLabels: {{ . }}}
+      topologyKey: topology.kubernetes.io/zone
 {{- end -}}

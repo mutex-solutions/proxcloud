@@ -40,7 +40,7 @@ func (b *VaultBackup) manifestMatches(m VaultSnapshot, maxBytes int64) bool {
 func vaultManifestMatches(id, seal string, m VaultSnapshot, maxBytes int64) bool {
 	if !vaultInstallationID.MatchString(id) || !vaultSealID.MatchString(seal) ||
 		m.InstallationID != id || m.SealID != seal || !vaultClusterID.MatchString(m.ClusterID) ||
-		m.ServerVersion != "2.7.4" || m.Voter != "bao-"+id+"-0" || m.TakenAt.IsZero() ||
+		m.ServerVersion != "2.7.4" || !m.votersMatch(id) || m.TakenAt.IsZero() ||
 		m.Version == "" || m.Version == "null" || len(m.Version) > 1024 || !sha256Hex.MatchString(m.SHA256) || m.Size < 1 || m.Size > maxBytes || maxBytes > vaultMaxSnapshot {
 		return false
 	}

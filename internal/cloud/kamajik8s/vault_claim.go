@@ -11,21 +11,48 @@ import (
 )
 
 // VaultClaimRequest is set by the installation journal. The caller cannot
-// choose a name, namespace, storage source, topology or initial volume.
+// choose a name, namespace, storage source, node or initial volume.
 type VaultClaimRequest struct {
 	InstallationID, Operation, NamespaceUID string
 	SizeGiB                                 int
+	HA                                      bool // one of three voters
+	Member                                  int  // ordinal of the voter
+	Slot                                    int  // the chart's dataSlot; 0 is the first disk
+}
+
+// Name is the claim that the chart's StatefulSet mounts for this voter and slot.
+func (r VaultClaimRequest) Name() string {
+	data, set := "raft", "bao-"+r.InstallationID
+	if r.HA {
+		data += "-" + set + "-ha"
+	}
+	if r.Slot > 0 {
+		data += "-r" + strconv.Itoa(r.Slot)
+	}
+	if r.Member > 0 {
+		set += "-peer-" + strconv.Itoa(r.Member)
+	}
+	return data + "-" + set + "-" + strconv.Itoa(r.Member)
+}
+
+// Labels are those that the chart selects this voter by.
+func (r VaultClaimRequest) Labels() map[string]any {
+	if r.HA {
+		return map[string]any{"app": "proxcloud-vault-ha", "installation": r.InstallationID, "member": strconv.Itoa(r.Member)}
+	}
+	return map[string]any{"app": "proxcloud-vault", "installation": r.InstallationID}
 }
 
 func (r VaultClaimRequest) valid() bool {
 	return storeClaimInstallation.MatchString(r.InstallationID) && storeClaimUUID(r.Operation) && storeClaimUUID(r.NamespaceUID) &&
-		r.Operation != r.NamespaceUID && r.SizeGiB >= 16 && r.SizeGiB <= 4096
+		r.Operation != r.NamespaceUID && r.SizeGiB >= 16 && r.SizeGiB <= 4096 &&
+		r.Slot >= 0 && r.Member >= 0 && (r.Member == 0 || r.HA && r.Member < 3)
 }
 
 func (r VaultClaimRequest) object() map[string]any {
 	return map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": map[string]any{
-		"name": "raft-bao-" + r.InstallationID + "-0", "namespace": "vault",
-		"labels":      map[string]any{"app": "proxcloud-vault", "installation": r.InstallationID},
+		"name": r.Name(), "namespace": "vault",
+		"labels":      r.Labels(),
 		"annotations": map[string]any{"helm.sh/resource-policy": "keep", "argocd.argoproj.io/sync-options": "Prune=false", "proxcloud.io/vault-operation": r.Operation, "proxcloud.io/namespace-uid": r.NamespaceUID},
 	}, "spec": storeClaimSpec(strconv.Itoa(r.SizeGiB) + "Gi")}
 }

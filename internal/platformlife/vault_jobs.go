@@ -397,14 +397,27 @@ func (j *VaultJobs) RunSnapshot(ctx context.Context, id string, force bool) erro
 					return VaultSnapshot{}, err
 				}
 				var control vault.RecoveryControl
+				names := in.vaultNames()
+				peers := vaultPeers{Voter: names.pod(0)}
 				if err := rt.Roles.WithVaultEvidence(ctx, rt.Material.EvidenceRoleID, rt.Material.EvidenceSecretID, func(token string) error {
 					var err error
 					control, err = rt.Client.CaptureRecoveryControl(ctx, token, r.LastGood.Control)
-					return err
+					if err != nil || !names.ha {
+						return err
+					}
+					servers, err := rt.Client.RaftServers(ctx, token)
+					if err != nil {
+						return err
+					}
+					var ok bool
+					if peers, ok = names.peers(servers); !ok {
+						return vault.ErrIdentity
+					}
+					return nil
 				}); err != nil {
 					return VaultSnapshot{}, ErrVaultRuntime
 				}
-				return rt.Backup.saveStream(ctx, (leasedVaultSnapshot{rt}).open, r.ClusterID, maxBytes, space, control,
+				return rt.Backup.saveStream(ctx, (leasedVaultSnapshot{rt}).open, r.ClusterID, peers, maxBytes, space, control,
 					func(ctx context.Context, m VaultSnapshot) error {
 						if err := r.recordVaultCapture(m); err != nil {
 							return err

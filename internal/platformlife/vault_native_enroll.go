@@ -92,7 +92,7 @@ func createNativeSecret(ctx context.Context, in *Installation, seed, wl *kamajik
 func nativeApplication(in *Installation, b *BOM, app map[string]any) (string, error) {
 	c := b.Feature(FeatureVault)
 	cluster := in.Spec.platformCluster()
-	ri := RenderInput{ID: in.ID, NetworkPrefix: in.Spec.Network.Prefix, SeedAPISources: in.Spec.Seed.APISources, ObjectStore: in.Spec.ObjectStore, Vault: in.recordedVault(), Cluster: RenderCluster{Endpoint: cluster.Endpoint, MetalLBRange: cluster.MetalLBRange}}
+	ri := RenderInput{ID: in.ID, NetworkPrefix: in.Spec.Network.Prefix, SeedAPISources: in.Spec.Seed.APISources, ObjectStore: in.Spec.ObjectStore, Vault: in.completeVault(), Cluster: RenderCluster{Endpoint: cluster.Endpoint, MetalLBRange: cluster.MetalLBRange}}
 	for _, g := range cluster.NodeGroups {
 		ri.Cluster.NodeGroups = append(ri.Cluster.NodeGroups, renderGroup(g))
 	}

@@ -41,15 +41,20 @@ func (in *Installation) vaultCredentialAAD(purpose string) ([]byte, error) {
 	if purpose == vaultBootstrapPurpose {
 		return in.vaultBootstrapAAD()
 	}
-	if in == nil || in.recordedVault() == nil || (purpose != vaultTLSPurpose && purpose != vaultLoginPurpose) {
+	if in == nil || in.completeVault() == nil || (purpose != vaultTLSPurpose && purpose != vaultLoginPurpose) {
 		return nil, vault.ErrIdentity
 	}
 	// Fixed v1 wire order. Later additions to VaultWorkload must not make an
 	// unchanged installation's existing blob unreadable after a binary upgrade.
+	// Three voters add the disks of the other two.
 	w := in.Status.Vault.Workload
-	return json.Marshal([]any{purpose, in.ID, in.ServiceID, in.Status.Vault.SealID,
+	aad := []any{purpose, in.ID, in.ServiceID, in.Status.Vault.SealID,
 		w.Host, w.Address, w.SizeGiB, w.ClusterID, w.NamespaceUID, w.ClaimUID,
-		w.VolumeUID, w.VolumeHandle, w.SealSecretUID, w.ServerCASum, w.ClientCertSum})
+		w.VolumeUID, w.VolumeHandle, w.SealSecretUID, w.ServerCASum, w.ClientCertSum}
+	if in.Spec.Vault.threeVoters() {
+		aad = append(aad, w.Peers)
+	}
+	return json.Marshal(aad)
 }
 func (in *Installation) sealVaultCredential(keys *textcrypt.BlobKeys, purpose string, material any) (vaultCredentialBlob, error) {
 	aad, err := in.vaultCredentialAAD(purpose)

@@ -29,6 +29,10 @@ type VaultWorkload struct {
 	SealSecretUID string `json:"sealSecretUid"`
 	ServerCASum   string `json:"serverCaSha256"`
 	ClientCertSum string `json:"clientCertSha256"`
+	// Only with three voters. The fields above then name the disk of the first
+	// one. Both stay out of a one-voter record, whose digest is stored evidence.
+	HAStage string                         `json:"haStage,omitempty"`
+	Peers   [vaultHAVoters - 1]VaultMember `json:"peers,omitzero"`
 }
 
 type vaultWorkloadReader interface {
@@ -45,18 +49,38 @@ func (in *Installation) recordedVault() *RenderVault {
 		return nil
 	}
 	w := st.Workload
-	if v.Host != w.Host || v.Address != w.Address || v.SizeGiB != w.SizeGiB || w.SizeGiB < 16 || w.SizeGiB > 4096 || v.Replicas < 0 || v.Replicas > 1 ||
-		!vaultClusterID.MatchString(w.ClusterID) || w.VolumeHandle == "" || !sha256Hex.MatchString(w.ServerCASum) || !sha256Hex.MatchString(w.ClientCertSum) {
+	if v.Host != w.Host || v.Address != w.Address || v.SizeGiB != w.SizeGiB || w.SizeGiB < 16 || w.SizeGiB > 4096 || !in.vaultTopologyKept() ||
+		!vaultClusterID.MatchString(w.ClusterID) || !sha256Hex.MatchString(w.ServerCASum) || !sha256Hex.MatchString(w.ClientCertSum) {
 		return nil
 	}
+	if v.threeVoters() && !slices.Contains(vaultStages, w.HAStage) || !v.threeVoters() && w.HAStage != "" {
+		return nil
+	}
+	members := w.members()
+	if slices.ContainsFunc(w.Peers[len(members)-1:], func(m VaultMember) bool { return m != VaultMember{} }) {
+		return nil
+	}
+	// Three voters are on three hosts, or the loss of one host stops two.
+	region, _ := vaultDiskHost(w.VolumeHandle)
+	uids, hosts := []string{w.NamespaceUID, w.SealSecretUID}, map[string]bool{}
+	for _, m := range members {
+		at, host := vaultDiskHost(m.VolumeHandle)
+		if m.VolumeHandle == "" || v.threeVoters() && (at != region || host == "" || hosts[host]) {
+			return nil
+		}
+		uids, hosts[host] = append(uids, m.ClaimUID, m.VolumeUID), true
+	}
 	seen := map[string]bool{}
-	for _, uid := range []string{w.NamespaceUID, w.ClaimUID, w.VolumeUID, w.SealSecretUID} {
+	for _, uid := range uids {
 		if !vaultClusterID.MatchString(uid) || seen[uid] {
 			return nil
 		}
 		seen[uid] = true
 	}
 	r := &RenderVault{Host: w.Host, Address: w.Address, SizeGiB: w.SizeGiB, TLS: v.TLS, SealID: st.SealID, PortalSources: slices.Clone(v.PortalSources)}
+	if v.threeVoters() {
+		r.Replicas, r.HAStage = vaultHAVoters, w.HAStage
+	}
 	// Enrollment creates the edge's TLS Secret in a ready installation. Before
 	// that, the edge could not start and would hold every run at the Vault wave.
 	if st.Native.TLSSecretUID != "" {
@@ -68,33 +92,38 @@ func (in *Installation) recordedVault() *RenderVault {
 	return r
 }
 
-// vaultNode is the Proxmox node that holds the recorded Vault disk, "" before
-// there is one: the handle is region/node/storage/disk.
-func (in *Installation) vaultNode() string {
+// vaultNodes are the Proxmox nodes that hold the recorded Vault disks, none
+// before there is one.
+func (in *Installation) vaultNodes() (nodes []string) {
 	if in.Status.Vault == nil {
-		return ""
+		return nil
 	}
-	parts := strings.Split(in.Status.Vault.Workload.VolumeHandle, "/")
-	if len(parts) < 4 {
-		return ""
+	for _, m := range in.Status.Vault.Workload.members() {
+		if _, node := vaultDiskHost(m.VolumeHandle); node != "" {
+			nodes = append(nodes, node)
+		}
 	}
-	return parts[1]
+	return nodes
 }
 
-// recordedVaultDisk: pv is the disk that the onboarding recorded, by every ID of it.
+// recordedVaultDisk: pv is a disk that the onboarding recorded, by every ID of it.
 func (in *Installation) recordedVaultDisk(pv map[string]any) bool {
-	w := in.Status.Vault.Workload
-	return str(pv, "metadata", "name") == "pvc-"+w.ClaimUID && str(pv, "metadata", "uid") == w.VolumeUID && dig(pv, "metadata", "deletionTimestamp") == nil &&
-		str(pv, "spec", "claimRef", "name") == "raft-bao-"+in.ID+"-0" && str(pv, "spec", "claimRef", "uid") == w.ClaimUID &&
-		str(pv, "spec", "csi", "driver") == csiDriver && str(pv, "spec", "csi", "volumeHandle") == w.VolumeHandle
+	for i, m := range in.Status.Vault.Workload.members() {
+		if str(pv, "metadata", "name") == "pvc-"+m.ClaimUID {
+			return str(pv, "metadata", "uid") == m.VolumeUID && dig(pv, "metadata", "deletionTimestamp") == nil &&
+				str(pv, "spec", "claimRef", "name") == in.vaultNames().claim(i).Name() && str(pv, "spec", "claimRef", "uid") == m.ClaimUID &&
+				str(pv, "spec", "csi", "driver") == csiDriver && str(pv, "spec", "csi", "volumeHandle") == m.VolumeHandle
+		}
+	}
+	return false
 }
 
 // vaultVolumes compares every volume of namespace vault with the record. A
-// Vault that runs has its recorded disk and no other; without one, a volume
+// Vault that runs has its recorded disks and no other; without one, a volume
 // that has the name of a voter's claim is a stop signal, never evidence that
 // it can be adopted. A data slot stands between the two parts: raft-r2-bao-pi-…
 func (in *Installation) vaultVolumes(pvs []map[string]any) error {
-	settled, found := in.vaultHeld() == nil, false
+	settled, found := in.vaultHeld() == nil, map[string]bool{}
 	for _, pv := range pvs {
 		if str(pv, "spec", "claimRef", "namespace") != FeatureVault {
 			continue
@@ -102,15 +131,20 @@ func (in *Installation) vaultVolumes(pvs []map[string]any) error {
 		claim := str(pv, "spec", "claimRef", "name")
 		switch {
 		case settled && in.recordedVaultDisk(pv):
-			found = true
+			found[str(pv, "metadata", "name")] = true
 		case settled:
 			return permanent(CodeVaultPreserved, "The volume %s of claim vault/%s is not the recorded disk of this platform's Vault. Find out what made it before the next Apply; do not delete the recorded one.", str(pv, "metadata", "name"), claim)
 		case strings.HasPrefix(claim, "raft-") && strings.Contains(claim, "bao-pi-"):
 			return permanent(CodeVaultPreserved, "%s", ErrVaultPreserved.Error())
 		}
 	}
-	if settled && !found {
-		return permanent(CodeVaultPreserved, "The platform cluster no longer has the recorded Vault disk, volume pvc-%s. No run goes on without it.", in.Status.Vault.Workload.ClaimUID)
+	if !settled {
+		return nil
+	}
+	for _, m := range in.Status.Vault.Workload.members() {
+		if !found["pvc-"+m.ClaimUID] {
+			return permanent(CodeVaultPreserved, "The platform cluster no longer has the recorded Vault disk, volume pvc-%s. No run goes on without it.", m.ClaimUID)
+		}
 	}
 	return nil
 }
@@ -135,41 +169,43 @@ func (x *acq) vaultDiskKept(ctx context.Context) error {
 	return err
 }
 
-// vaultChartBefore is the Vault component as it is recorded, while the voter
-// still runs a chart before the BOM's, else nil. A sync proves nothing: the
+// vaultChartBefore is the Vault component as it is recorded, while a voter
+// still runs a chart before the BOM's, and the pod of that voter, else nil. A sync proves nothing: the
 // chart updates OnDelete, so the voter takes it only when its pod is made again.
 //
 // Only the pod template is compared: a chart that changes just the voter's
 // ConfigMap needs a checksum of it in the template to be seen here.
-func (x *acq) vaultChartBefore(ctx context.Context) (*ComponentStatus, error) {
+func (x *acq) vaultChartBefore(ctx context.Context) (before *ComponentStatus, oldPod string, err error) {
 	c := x.bom.Feature(FeatureVault)
 	i := slices.IndexFunc(x.in.Status.Components, func(s ComponentStatus) bool { return s.Name == FeatureVault })
 	if c == nil || i < 0 {
-		return nil, nil
+		return nil, "", nil
 	}
 	row := x.in.Status.Components[i]
 	if row.Version == c.Chart.Version && row.Digest == c.Chart.Digest {
-		return nil, nil
+		return nil, "", nil
 	}
 	_, wl, err := x.clusters(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	name := "bao-" + x.in.ID
-	set, err := wl.GetCR(ctx, "apps", "v1", "statefulsets", FeatureVault, name)
-	if err != nil {
-		return nil, classify(CodeWorkloadUnreachable, err)
+	names := x.in.vaultNames()
+	for i := range x.in.Spec.Vault.voters() {
+		set, err := wl.GetCR(ctx, "apps", "v1", "statefulsets", FeatureVault, names.set(i))
+		if err != nil {
+			return nil, "", classify(CodeWorkloadUnreachable, err)
+		}
+		pod, err := wl.GetCore(ctx, "pods", FeatureVault, names.pod(i))
+		if err != nil {
+			return nil, "", classify(CodeWorkloadUnreachable, err)
+		}
+		revision := str(set, "status", "updateRevision")
+		if revision == "" || dig(set, "metadata", "generation") != dig(set, "status", "observedGeneration") || str(pod, "metadata", "labels", "controller-revision-hash") != revision ||
+			dig(pod, "metadata", "deletionTimestamp") != nil || condition(pod, "Ready") != "True" {
+			return &row, names.pod(i), nil
+		}
 	}
-	pod, err := wl.GetCore(ctx, "pods", FeatureVault, name+"-0")
-	if err != nil {
-		return nil, classify(CodeWorkloadUnreachable, err)
-	}
-	revision := str(set, "status", "updateRevision")
-	if revision != "" && dig(set, "metadata", "generation") == dig(set, "status", "observedGeneration") && str(pod, "metadata", "labels", "controller-revision-hash") == revision &&
-		dig(pod, "metadata", "deletionTimestamp") == nil && condition(pod, "Ready") == "True" {
-		return nil, nil
-	}
-	return &row, nil
+	return nil, "", nil
 }
 
 // VaultMaintenanceClient establishes private mTLS for maintenance, not tenant
@@ -215,22 +251,29 @@ func (in *Installation) verifyVaultMounts(ctx context.Context, wl vaultWorkloadR
 	if err != nil || !match(ns, "Namespace", FeatureVault, "", w.NamespaceUID) {
 		return ErrVaultPreserved
 	}
-	claim := "raft-bao-" + in.ID + "-0"
-	pvName := "pvc-" + w.ClaimUID
-	pvc, err := wl.GetCore(ctx, "persistentvolumeclaims", FeatureVault, claim)
-	if err != nil || !match(pvc, "PersistentVolumeClaim", claim, FeatureVault, w.ClaimUID) ||
-		str(pvc, "metadata", "labels", "installation") != in.ID || str(pvc, "metadata", "labels", "app") != "proxcloud-vault" ||
-		str(pvc, "spec", "volumeName") != pvName || str(pvc, "status", "phase") != "Bound" || str(pvc, "spec", "storageClassName") != "std" ||
-		!reflect.DeepEqual(dig(pvc, "spec", "accessModes"), []any{"ReadWriteOnce"}) || !storeQuantity(str(pvc, "spec", "resources", "requests", "storage"), r.SizeGiB) {
-		return ErrVaultPreserved
+	names := in.vaultNames()
+	for i, m := range w.members() {
+		req := names.claim(i)
+		claim, pvName := req.Name(), "pvc-"+m.ClaimUID
+		pvc, err := wl.GetCore(ctx, "persistentvolumeclaims", FeatureVault, claim)
+		if err != nil || !match(pvc, "PersistentVolumeClaim", claim, FeatureVault, m.ClaimUID) ||
+			str(pvc, "spec", "volumeName") != pvName || str(pvc, "status", "phase") != "Bound" || str(pvc, "spec", "storageClassName") != "std" ||
+			!reflect.DeepEqual(dig(pvc, "spec", "accessModes"), []any{"ReadWriteOnce"}) || !storeQuantity(str(pvc, "spec", "resources", "requests", "storage"), r.SizeGiB) {
+			return ErrVaultPreserved
+		}
+		for label, want := range req.Labels() {
+			if dig(pvc, "metadata", "labels", label) != want {
+				return ErrVaultPreserved
+			}
+		}
+		pv, err := wl.GetClusterScoped(ctx, "", "v1", "persistentvolumes", pvName)
+		if err != nil || !match(pv, "PersistentVolume", pvName, "", m.VolumeUID) || str(pv, "status", "phase") != "Bound" ||
+			str(pv, "spec", "claimRef", "uid") != m.ClaimUID || str(pv, "spec", "claimRef", "namespace") != FeatureVault || str(pv, "spec", "claimRef", "name") != claim ||
+			str(pv, "spec", "csi", "driver") != csiDriver || str(pv, "spec", "csi", "volumeHandle") != m.VolumeHandle || !storeQuantity(str(pv, "spec", "capacity", "storage"), r.SizeGiB) {
+			return ErrVaultPreserved
+		}
 	}
-	pv, err := wl.GetClusterScoped(ctx, "", "v1", "persistentvolumes", pvName)
-	if err != nil || !match(pv, "PersistentVolume", pvName, "", w.VolumeUID) || str(pv, "status", "phase") != "Bound" ||
-		str(pv, "spec", "claimRef", "uid") != w.ClaimUID || str(pv, "spec", "claimRef", "namespace") != FeatureVault || str(pv, "spec", "claimRef", "name") != claim ||
-		str(pv, "spec", "csi", "driver") != csiDriver || str(pv, "spec", "csi", "volumeHandle") != w.VolumeHandle || !storeQuantity(str(pv, "spec", "capacity", "storage"), r.SizeGiB) {
-		return ErrVaultPreserved
-	}
-	name := "bao-" + in.ID + "-seal-" + r.SealID
+	name := names.seal(r.SealID)
 	secret, err := wl.GetCore(ctx, "secrets", FeatureVault, name)
 	if err != nil || !match(secret, "Secret", name, FeatureVault, w.SealSecretUID) || secret["type"] != "Opaque" || secret["immutable"] != true {
 		return ErrVaultPreserved

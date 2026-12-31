@@ -187,7 +187,10 @@ recorded from verified reads during enrollment, never a Secret or Raft disk.
 Chart source keeps `enabled: false`; enabling the example alone
 still selects one voter. `replicas: 3` selects a **fresh topology**, not a
 scale operation. It requires an explicit `haStage`. Kubernetes 1.31 or newer
-supports the StatefulSet start ordinals used here. No stage is automated.
+supports the StatefulSet start ordinals used here. The portal makes the claims
+and certificates of all three members and runs the `seed` stage
+([Three voters](../../../docs/managed-vault-raft-claim.md#three-voters)); the
+other stages are not automated.
 
 | Stage | What renders | What a future lifecycle owner must verify before advancing |
 | --- | --- | --- |
@@ -206,12 +209,12 @@ edge Secret. The `9445` source fence and route allowlist do not widen. Peers
 alone gain access to `8200/8201` within this installation; no issuer, store
 or public listener is added.
 
-Voters require distinct Kubernetes nodes; two edges also require distinct
-nodes. A system machine can host one of each: allow at least 1,280 MiB and
+Voters require distinct Kubernetes nodes on distinct Proxmox hosts, which the
+node label `topology.kubernetes.io/zone` names; so do the two edges. A system machine can host one of each: allow at least 1,280 MiB and
 600m CPU for their requests **in addition** to existing workloads. Reserve
 three separate Raft claims (`3 × sizeGiB`). Go preview validation requires
 three system VMs at the autoscaler floor on at least three configured PVE
-hosts. Desired placements and hostname anti-affinity are **not** evidence of
+hosts. Desired placements and anti-affinity are **not** evidence of
 actual host or storage independence. Verify both plus free space before any
 availability claim. The voter PDB (`minAvailable: 2`) constrains voluntary
 evictions, not crashes, node loss or direct Pod deletion.
@@ -223,9 +226,9 @@ claim template; the HA claims, config, Secrets, policies and services do not
 reuse the single-voter ones. Direct Helm upgrades to an HA profile are
 refused; a live upgrade also checks the existing seed's governing service
 before accepting the single-voter profile. Offline Argo rendering cannot
-perform this read; neither path proves disk freshness. The product blocks all activation and changes to recorded
-state. Its single-claim verification, provider and maintenance code cannot
-authorize a three-member workload. A missing disk, key or identity means
+perform this read; neither path proves disk freshness. The portal refuses to turn
+a recorded one-voter workload into three. It gives no login, provider or backup
+to a three-member workload before all three disks are recorded. A missing disk, key or identity means
 stop; don't bootstrap a replacement.
 
 **Release gates still open:** prove the three-member S1 resource marks,

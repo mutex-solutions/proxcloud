@@ -185,11 +185,13 @@ method/path shapes on private mTLS port 9445, selecting only an active voter.
 `server.yaml` uses an installation-specific retained Raft claim, a read-only
 seal mount and, only during bootstrap, a separate initialization file. Cilium
 restricts single-voter ingress to the edge and egress to cluster DNS. A
-three-voter preview adds fixed-ordinal singleton StatefulSets in stages,
+three-voter render adds fixed-ordinal singleton StatefulSets in stages,
 separate claim identities, peer-only `8200/8201`, a quorum PDB and two private
-edges. Both voter and edge scheduling require separate hostnames within each
-role. This is a render boundary, not a live topology switch: the retained
-single-voter workload identity cannot authorize three claims. No public
+edges. Both voter and edge scheduling require separate hostnames and separate
+Proxmox hosts (the zone label) within each role. This is a render boundary, not a live topology switch: the retained
+single-voter workload identity cannot authorize three claims.
+`platformlife/vault_members.go` has the names of these objects, compared with
+the rendered chart in a test, and the record of each member's disk. No public
 listener, BOM selection, automatic initialization or proven HA is implied.
 
 `internal/server/vault_native.go` is a separate, optional TLS 1.3 listener,
@@ -259,8 +261,8 @@ blocks changes, including a queued Remove with generic data deletion consent.
 A chart-shaped Raft claim discovered in volume inventory also blocks Remove;
 this is not a complete offline disk inventory or permission to adopt a disk.
 
-The separate `vault/prepare` operator action is a fresh, single-voter
-preparation checkpoint. Under the installation lock it checks the installed
+The separate `vault/prepare` operator action is a fresh
+preparation checkpoint for one or three voters. Under the installation lock it checks the installed
 BOM pin, actual internal-store space, absence of a Vault namespace, Argo
 Application and retained PVs, a free Service address and an eligible system
 node. It commits intent and a new sealed generation before a create-only
@@ -273,7 +275,7 @@ namespace name is not authority to send a key to its replacement.
 The interactive admin `vault/prepare-claim` action calls
 `Store.PrepareVaultRaftClaim` after synchronous intent audit. Only an exact
 installation revision and namespace operation/UID can journal a POST for the
-single-voter PVC. Exact admitted spec, UID and revision must match on a second
+PVC of each voter. Exact admitted spec, UID and revision must match on a second
 read before `raft_claim_pending`. A stock WaitForFirstConsumer claim is not a
 disk allocation; neither PVC discovery nor PV binding promotes a workload.
 Before either intent, `vaultDiskPreflight` compares the saved system hosts
@@ -321,7 +323,9 @@ accepts the generated provisioner login and the evidence login reads the control
 data, the last request of `SelfInit`. Then it removes the first-start file,
 restarts the voter and requires the same cluster ID. Before it makes any key it
 repeats `vaultDiskPreflight`. `vault_space.go` reads whether a system machine has
-the CPU and memory for the voter, here and in both preparation steps.
+the CPU and memory for the voter, here and in both preparation steps. Of three
+voters it starts only the first and stops at `joining_voters`; `completeVault`
+keeps logins, evidence and the provider closed until all three disks are recorded.
 Then it enrolls the voter from the sealed set and ends in `awaiting_custody`:
 `SaveVaultProvisioner` stores the portal's TLS identity and login,
 `PrepareVaultBackupStore` makes the bucket and its two users, and

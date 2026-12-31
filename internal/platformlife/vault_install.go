@@ -1,6 +1,7 @@
 package platformlife
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -29,6 +30,8 @@ const (
 	vaultRunning           = "running"
 	vaultEnrolling         = "enrolling"
 	vaultAwaitingCustody   = "awaiting_custody"
+	// Three voters: the first one runs, the other two have only their claims.
+	vaultJoining = "joining_voters"
 )
 
 // VaultInstallStop is why an onboarding step does not go on. It names objects
@@ -246,7 +249,11 @@ func (s *Store) vaultOnboardingSite(ctx context.Context, in *Installation) (*BOM
 // native edge waits until the voter runs without its first-start file.
 func (in *Installation) newRenderVault(bootstrap bool) *RenderVault {
 	v := in.Spec.Vault
-	return &RenderVault{Host: v.Host, Address: v.Address, SizeGiB: v.SizeGiB, TLS: v.TLS, SealID: in.Status.Vault.SealID, PortalSources: slices.Clone(v.PortalSources), Bootstrap: bootstrap}
+	r := &RenderVault{Host: v.Host, Address: v.Address, SizeGiB: v.SizeGiB, TLS: v.TLS, SealID: in.Status.Vault.SealID, PortalSources: slices.Clone(v.PortalSources), Bootstrap: bootstrap}
+	if v.threeVoters() {
+		r.Replicas, r.HAStage = vaultHAVoters, cmp.Or(in.Status.Vault.Workload.HAStage, vaultStageSeed)
+	}
+	return r
 }
 
 func (v *vaultInstall) run(ctx context.Context) (VaultInstallProgress, error) {
@@ -271,6 +278,8 @@ func (v *vaultInstall) run(ctx context.Context) (VaultInstallProgress, error) {
 			step = v.enroll
 		case vaultAwaitingCustody:
 			return p, nil
+		case vaultJoining:
+			return p, VaultInstallStop("The first of the three voters runs. This version cannot start the other two, so this Vault is not ready. Keep the namespace and its claims.")
 		default:
 			return p, VaultInstallStop("An onboarding in phase " + p.Phase + " cannot continue: it needs a prepared Raft claim.")
 		}
@@ -296,8 +305,6 @@ func (v *vaultInstall) checkStoredKeys() error {
 	}
 	return nil
 }
-
-func (v *vaultInstall) name() string { return "bao-" + v.in.ID }
 
 func (v *vaultInstall) enter(ctx context.Context, phase string, set pgdoc.M) error {
 	next := v.in.Status.Vault.Onboarding
@@ -349,7 +356,7 @@ func (v *vaultInstall) prepare(ctx context.Context) (string, error) {
 // probePod has what admission rules of the chart's voter look at, and no volume.
 func (v *vaultInstall) probePod() map[string]any {
 	return map[string]any{"apiVersion": "v1", "kind": "Pod",
-		"metadata": map[string]any{"name": v.name() + "-admission", "namespace": FeatureVault, "labels": map[string]any{"app": "proxcloud-vault", "installation": v.in.ID}},
+		"metadata": map[string]any{"name": v.in.vaultNames().set(0) + "-admission", "namespace": FeatureVault, "labels": v.in.vaultNames().claim(0).Labels()},
 		"spec": map[string]any{
 			"nodeSelector": map[string]any{GroupLabel: GroupSystem}, "automountServiceAccountToken": false, "enableServiceLinks": false,
 			"securityContext": map[string]any{"runAsNonRoot": true, "runAsUser": 10001, "runAsGroup": 10001, "fsGroup": 10001, "seccompProfile": map[string]any{"type": "RuntimeDefault"}},
@@ -389,7 +396,7 @@ func (v *vaultInstall) apply(ctx context.Context, bootstrap bool) error {
 	return nil
 }
 
-// secrets creates the four Secrets of the first start.
+// secrets creates the Secrets of the first start, and the certificates of all voters.
 func (v *vaultInstall) secrets(ctx context.Context) error {
 	if _, err := v.sealSecret(ctx); err != nil {
 		return err
@@ -402,12 +409,22 @@ func (v *vaultInstall) secrets(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for suffix, data := range map[string]map[string][]byte{
-		"-tls":       {"tls.crt": m.Server.Cert, "tls.key": m.Server.Key},
-		"-edge-tls":  {"tls.crt": m.Edge.Cert, "tls.key": m.Edge.Key, "client-ca.crt": m.ClientCA.Cert, "server-ca.crt": m.ServerCA.Cert},
-		"-bootstrap": {"initialize.json": initialize},
-	} {
-		if _, err := v.secret(ctx, suffix, false, data); err != nil {
+	names := v.in.vaultNames()
+	files := map[string]map[string][]byte{
+		names.tls(0):      {"tls.crt": m.Server.Cert, "tls.key": m.Server.Key},
+		names.edgeTLS():   {"tls.crt": m.Edge.Cert, "tls.key": m.Edge.Key, "client-ca.crt": m.ClientCA.Cert, "server-ca.crt": m.ServerCA.Cert},
+		names.bootstrap(): {"initialize.json": initialize},
+	}
+	if names.ha {
+		for i, p := range m.Peers {
+			files[names.tls(i+1)] = map[string][]byte{"tls.crt": p.Cert, "tls.key": p.Key}
+		}
+		for i := range vaultHAVoters {
+			files[names.tls(i)]["ca.crt"] = m.ServerCA.Cert // a voter checks the one it joins
+		}
+	}
+	for name, data := range files {
+		if _, err := v.secret(ctx, name, false, data); err != nil {
 			return err
 		}
 	}
@@ -420,15 +437,14 @@ func (v *vaultInstall) sealSecret(ctx context.Context) (uid string, err error) {
 	}
 	id := v.in.Status.Vault.SealID
 	err = v.sec.Vault.withKey(v.keys, v.in.ID, id, func(key []byte) (err error) {
-		uid, err = v.secret(ctx, "-seal-"+id, true, map[string][]byte{"current.key": key})
+		uid, err = v.secret(ctx, v.in.vaultNames().seal(id), true, map[string][]byte{"current.key": key})
 		return err
 	})
 	return uid, err
 }
 
 // secret creates one Secret, or confirms that the one there is ours byte for byte.
-func (v *vaultInstall) secret(ctx context.Context, suffix string, immutable bool, data map[string][]byte) (string, error) {
-	name := v.name() + suffix
+func (v *vaultInstall) secret(ctx context.Context, name string, immutable bool, data map[string][]byte) (string, error) {
 	want := map[string]any{}
 	for k, b := range data {
 		want[k] = base64.StdEncoding.EncodeToString(b)
@@ -465,7 +481,7 @@ func (v *vaultInstall) verify(ctx context.Context) (string, error) {
 		return "", err
 	}
 	o := v.in.Status.Vault.Onboarding
-	pvc, err := v.wl.GetCore(ctx, "persistentvolumeclaims", FeatureVault, "raft-"+v.name()+"-0")
+	pvc, err := v.wl.GetCore(ctx, "persistentvolumeclaims", FeatureVault, v.in.vaultNames().claim(0).Name())
 	if err != nil {
 		return "", ErrVaultUnavailable
 	}
@@ -479,7 +495,7 @@ func (v *vaultInstall) verify(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", ErrVaultUnavailable
 	}
-	volumeUID, handle, ok := v.in.vaultDisk(v.es.PVERegion(), pvc, pv)
+	volumeUID, handle, ok := v.in.vaultDisk(v.es.PVERegion(), 0, pvc, pv)
 	if !ok {
 		return "", VaultInstallStop("The disk bound to the Raft claim is not the one the platform's storage driver makes for it. Nothing was recorded.")
 	}
@@ -517,6 +533,9 @@ func (v *vaultInstall) verify(ctx context.Context) (string, error) {
 	v.in.Status.Vault.Workload = VaultWorkload{Host: s.Host, Address: s.Address, SizeGiB: s.SizeGiB, ClusterID: cluster,
 		NamespaceUID: o.NamespaceUID, ClaimUID: o.ClaimUID, VolumeUID: volumeUID, VolumeHandle: handle, SealSecretUID: sealUID,
 		ServerCASum: sum(m.ServerCA.Cert), ClientCertSum: sum(m.Client.Cert)}
+	if s.threeVoters() {
+		v.in.Status.Vault.Workload.HAStage = vaultStageSeed
+	}
 	r := v.in.recordedVault()
 	if r == nil || v.in.verifyVaultMounts(ctx, v.wl, v.sec, v.keys, r) != nil {
 		v.in.Status.Vault.Workload = VaultWorkload{}
@@ -551,7 +570,8 @@ func (v *vaultInstall) removeBootstrap(ctx context.Context) (string, error) {
 	if err := v.apply(ctx, false); err != nil {
 		return "", err
 	}
-	set, err := v.wl.GetCR(ctx, "apps", "v1", "statefulsets", FeatureVault, v.name())
+	names := v.in.vaultNames()
+	set, err := v.wl.GetCR(ctx, "apps", "v1", "statefulsets", FeatureVault, names.set(0))
 	if err != nil {
 		return "", ErrVaultUnavailable
 	}
@@ -559,7 +579,7 @@ func (v *vaultInstall) removeBootstrap(ctx context.Context) (string, error) {
 		return v.waiting(ctx, "Waiting for Argo CD to take the first-start file out of the voter."), nil
 	}
 	// Only now: a pod of the old template could not start without the Secret.
-	secret := v.name() + "-bootstrap"
+	secret := names.bootstrap()
 	live, err := v.wl.GetCore(ctx, "secrets", FeatureVault, secret)
 	if err != nil {
 		return "", ErrVaultUnavailable
@@ -572,13 +592,13 @@ func (v *vaultInstall) removeBootstrap(ctx context.Context) (string, error) {
 			return "", ErrVaultUnavailable
 		}
 	}
-	pod, err := v.wl.GetCore(ctx, "pods", FeatureVault, v.name()+"-0")
+	pod, err := v.wl.GetCore(ctx, "pods", FeatureVault, names.pod(0))
 	if err != nil {
 		return "", ErrVaultUnavailable
 	}
 	// The chart updates OnDelete: the pod takes the new template only when it is made again.
 	if pod != nil && mountsBootstrap(pod) && dig(pod, "metadata", "deletionTimestamp") == nil {
-		if v.wl.DeleteCoreUID(ctx, "pods", FeatureVault, v.name()+"-0", str(pod, "metadata", "uid")) != nil {
+		if v.wl.DeleteCoreUID(ctx, "pods", FeatureVault, names.pod(0), str(pod, "metadata", "uid")) != nil {
 			return "", ErrVaultUnavailable
 		}
 	}
@@ -599,6 +619,9 @@ func (v *vaultInstall) removeBootstrap(ctx context.Context) (string, error) {
 		return v.waiting(ctx, "Waiting for the restarted voter to answer on its private address."), nil
 	case err != nil:
 		return "", VaultInstallStop("After its restart the voter is not the recorded Vault cluster. Keep the disk and look at the voter's log.")
+	}
+	if names.ha {
+		return "", v.enter(ctx, vaultJoining, pgdoc.M{})
 	}
 	chart, now := v.bom.Feature(FeatureVault), time.Now().UTC()
 	components := append(slices.Clone(v.in.Status.Components), ComponentStatus{Name: FeatureVault, Cluster: ClusterWorkload, Version: chart.Chart.Version, Digest: chart.Chart.Digest, AppliedAt: &now, Managed: true})
@@ -669,7 +692,7 @@ func (v *vaultInstall) waiting(ctx context.Context, what string) string {
 			what += " Argo CD: " + clip(strings.TrimSpace(state+" "+detail))
 		}
 	}
-	if pod, err := v.wl.GetCore(ctx, "pods", FeatureVault, v.name()+"-0"); err == nil {
+	if pod, err := v.wl.GetCore(ctx, "pods", FeatureVault, v.in.vaultNames().pod(0)); err == nil {
 		if c := cond(pod, "PodScheduled"); str(c, "status") == "False" {
 			what += " Kubernetes: " + clip(str(c, "message"))
 		}

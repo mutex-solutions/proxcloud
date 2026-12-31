@@ -3122,12 +3122,12 @@ func (x *acq) done(ctx context.Context) error {
 	if err := x.autoscalerDone(ctx); err != nil {
 		return err
 	}
-	before, err := x.vaultChartBefore(ctx)
+	before, oldPod, err := x.vaultChartBefore(ctx)
 	if err != nil {
 		return err
 	}
 	if before != nil {
-		x.doneNote = "The Vault voter still runs chart " + before.Version + ", so its record stays and applications cannot log in through the workload edge. Delete the pod vault/bao-" + x.in.ID + "-0 in a maintenance window and apply again."
+		x.doneNote = "The Vault voter still runs chart " + before.Version + ", so its record stays and applications cannot log in through the workload edge. Delete the pod vault/" + oldPod + " in a maintenance window and apply again."
 	}
 	return x.save(ctx, func(run *Run, in *Installation, _ *Secrets) {
 		now := time.Now().UTC()

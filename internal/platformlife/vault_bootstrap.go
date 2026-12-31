@@ -37,10 +37,11 @@ func (v vaultKeyPair) GoString() string { return v.String() }
 // the installation, and so does the recovery login: every snapshot holds it.
 // dropVaultBootstrap removes the rest when it has been used.
 type vaultBootstrap struct {
-	// The server authority signs the voter and the private edge. The client
+	// The server authority signs the voters and the private edge. The client
 	// authority signs only the portal: neither may stand in for the other.
 	ServerCA, ClientCA   vaultKeyPair
 	Server, Edge, Client vaultKeyPair
+	Peers                [vaultHAVoters - 1]vaultKeyPair `json:",omitzero"` // the second and third voter
 	Roles                vault.BootstrapRoles
 	Writer, Reader       S3Key
 	// Rotated holds the service logins that recovery case RecoveryCase gives
@@ -144,15 +145,21 @@ func (in *Installation) dropVaultBootstrap(keys *textcrypt.BlobKeys, sec *Secret
 // authorities. A renewal calls it again: the trust files stay as they are. Its
 // caller also records the new client certificate and seals the logins again.
 func (m *vaultBootstrap) issueLeaves(in *Installation, now time.Time) error {
-	for _, l := range []struct {
+	type leaf struct {
 		to         *vaultKeyPair
 		name, host string
 		ca         *vaultKeyPair
-	}{
-		{&m.Server, "voter " + in.ID, "bao-" + in.ID + "-0.bao-" + in.ID + ".vault.svc", &m.ServerCA},
+	}
+	names := in.vaultNames()
+	leaves := []leaf{
+		{&m.Server, "voter " + in.ID, names.host(0), &m.ServerCA},
 		{&m.Edge, "private edge " + in.ID, in.Spec.Vault.Host, &m.ServerCA},
 		{&m.Client, "portal " + in.ID, "", &m.ClientCA},
-	} {
+	}
+	for i := 1; i < in.Spec.Vault.voters(); i++ {
+		leaves = append(leaves, leaf{&m.Peers[i-1], "voter " + in.ID, names.host(i), &m.ServerCA})
+	}
+	for _, l := range leaves {
 		pair, err := vaultCertificate(l.name, l.host, l.ca, now)
 		if err != nil {
 			return err

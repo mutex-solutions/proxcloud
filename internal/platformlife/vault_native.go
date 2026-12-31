@@ -35,7 +35,7 @@ type VaultNativeRecord struct {
 var nativeConfigTemplate = template.Must(template.New("native").Option("missingkey=error").Parse(deploy.VaultNativeConfig))
 
 func nativeConfig(in *Installation) (string, bool) {
-	if in == nil || in.recordedVault() == nil {
+	if in == nil || in.completeVault() == nil {
 		return "", false
 	}
 	n := in.Status.Vault.Native

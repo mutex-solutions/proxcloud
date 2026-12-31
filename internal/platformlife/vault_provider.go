@@ -9,7 +9,7 @@ func (in *Installation) VaultReleaseMatches() bool {
 }
 
 func (in *Installation) vaultRuntimeMatches() bool {
-	if in == nil || in.Status.BOM == nil || in.Status.TargetBOM != nil || in.Status.Phase != PhaseReady && in.Status.Phase != PhaseApplying || in.recordedVault() == nil {
+	if in == nil || in.Status.BOM == nil || in.Status.TargetBOM != nil || in.Status.Phase != PhaseReady && in.Status.Phase != PhaseApplying || in.completeVault() == nil {
 		return false
 	}
 	b, ok := Lookup(in.Status.BOM.SHA256)
@@ -37,7 +37,7 @@ func (in *Installation) vaultRuntimeMatches() bool {
 // publisher may promote it after checking the exact release, recovery custody,
 // continuity, backup and physical headroom. A workload record alone is not proof.
 func (in *Installation) StagedVaultProvider(region string) (*externalservice.ExternalService, error) {
-	r := in.recordedVault()
+	r := in.completeVault()
 	if r == nil || !label.MatchString(region) || len(region) > 63 {
 		return nil, ErrVaultPreserved
 	}

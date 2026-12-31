@@ -12,7 +12,7 @@ type VaultSpec struct {
 	TLS               *StoreTLS        `json:"tls,omitempty"`
 	Address           string           `json:"address,omitempty"`
 	PortalSources     []string         `json:"portalSources,omitempty"`
-	Replicas          int              `json:"replicas,omitempty"` // omitted means one; three requires separate system placements
+	Replicas          int              `json:"replicas,omitempty"` // omitted means one; three only for a new workload, on three system hosts
 	SizeGiB           int              `json:"sizeGiB,omitempty"`
 	SnapshotBudgetGiB int              `json:"snapshotBudgetGiB,omitempty"`
 	Native            *VaultNativeSpec `json:"native,omitempty"`
@@ -60,13 +60,19 @@ func (in *Installation) validateVault(bad func(string, ...any), c ClusterSpec, p
 	if v.SizeGiB < 16 || v.SizeGiB > 4096 {
 		bad("spec.vault requires a 16–4096 GiB Raft disk per voter")
 	}
-	if v.Replicas == 3 && in.vaultRecorded() {
+	began := in.Status.Vault != nil && in.Status.Vault.Onboarding.Replicas == vaultHAVoters
+	if v.threeVoters() && !began && in.vaultRecorded() {
 		bad("spec.vault cannot switch or adopt a recorded workload as three voters")
 	}
-	if node := in.vaultNode(); node != "" && !slices.ContainsFunc(rollUnits(c), func(u rollUnit) bool {
-		return u.Group == GroupSystem && u.Node == node && u.Machines > 0
-	}) {
-		bad("spec.vault: the Vault disk is on node %s, so group %s must keep a machine there", node, GroupSystem)
+	if began && !v.threeVoters() {
+		bad("spec.vault.replicas must stay 3: a workload that began with three voters is not reduced")
+	}
+	for _, node := range in.vaultNodes() {
+		if !slices.ContainsFunc(rollUnits(c), func(u rollUnit) bool {
+			return u.Group == GroupSystem && u.Node == node && u.Machines > 0
+		}) {
+			bad("spec.vault: the Vault disk is on node %s, so group %s must keep a machine there", node, GroupSystem)
+		}
 	}
 	if !s.enabled() || v.SnapshotBudgetGiB < 1 || v.SnapshotBudgetGiB > s.InternalCapacityGiB {
 		bad("spec.vault.snapshotBudgetGiB must fit within the managed internal store")

@@ -21,6 +21,10 @@ type VaultOnboarding struct {
 	ClaimUID     string `json:"claimUid,omitempty"`
 	ClaimVersion string `json:"claimVersion,omitempty"`
 	ClaimGiB     int    `json:"claimGiB,omitempty"`
+	// Only for an installation that begins with three voters: 3, and the claims
+	// of the second and the third.
+	Replicas int                                  `json:"replicas,omitempty"`
+	Peers    [vaultHAVoters - 1]VaultClaimReceipt `json:"peers,omitzero"`
 }
 type VaultOnboardingSpace interface {
 	CheckVaultOnboardingSpace(context.Context, *Installation, *kamajik8s.Client) error
@@ -33,13 +37,14 @@ const (
 
 func vaultFreshSpec(in *Installation, sec *Secrets, v VaultSpec, b *BOM) error {
 	if in == nil || sec == nil || sec.ID != in.ID || !vaultInstallationID.MatchString(in.ID) || in.ProvisionedBy != ByPortal || !in.Installed() || in.Status.TargetBOM != nil || in.Status.Phase != PhaseReady ||
-		!in.Spec.ObjectStore.enabled() || !in.Status.StoreBootstrapDone || in.Status.Providers == nil || in.Status.Providers.ObjectStorage == "" || !v.Enabled || (v.Replicas != 0 && v.Replicas != 1) || sec.Vault != nil || in.vaultRecorded() || in.Spec.Vault.enabled() || b == nil {
+		!in.Spec.ObjectStore.enabled() || !in.Status.StoreBootstrapDone || in.Status.Providers == nil || in.Status.Providers.ObjectStorage == "" || !v.Enabled || sec.Vault != nil || in.vaultRecorded() || in.Spec.Vault.enabled() || b == nil {
 		return ErrVaultUnavailable
 	}
 	c := b.Feature(FeatureVault)
 	if c == nil || b.validateVaultComponent(*c) != nil {
 		return ErrVaultUnavailable
 	}
+	// Validate also wants three hosts for three voters.
 	next := *in
 	next.Spec.Vault = &v
 	if err := next.Validate(); err != nil {
@@ -112,7 +117,7 @@ func vaultFreshSpace(ctx context.Context, in *Installation, seed, wl *kamajik8s.
 	return vaultDiskPreflight(ctx, in, seed, wl, claimCap, capi)
 }
 
-// BeginVaultOnboarding starts an explicitly selected one-voter installation.
+// BeginVaultOnboarding starts an explicitly selected installation of one or three voters.
 // This phase creates NO PVC, pod, service, network listener or bootstrap file.
 // It cannot recover a lost disk, resume an unacknowledged object create, or
 // publish a provider. PrepareVaultRaftClaim and ContinueVaultInstall go on from it.
@@ -178,6 +183,9 @@ func (s *Store) BeginVaultOnboarding(ctx context.Context, id string, rev int64, 
 				return ErrVaultPreserved
 			}
 			operation = VaultOnboarding{Operation: uuid.NewString(), Phase: vaultNSIntent}
+			if v.threeVoters() {
+				operation.Replicas = vaultHAVoters
+			}
 			in.Status.Vault.Onboarding = operation
 			ok, err := s.secrets().SetByID(tc, id, pgdoc.M{"vault": sec.Vault, "updatedAt": time.Now().UTC()}, nil)
 			if err != nil || !ok {

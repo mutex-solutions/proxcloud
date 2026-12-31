@@ -59,7 +59,7 @@ func prepareVaultClaim(ctx context.Context, in *Installation, seed *kamajik8s.Cl
 		return fail()
 	}
 	v, o := in.Spec.Vault, in.Status.Vault.Onboarding
-	if o != (VaultOnboarding{Operation: o.Operation, NamespaceUID: o.NamespaceUID, Phase: vaultNamespaceReady}) || !vaultUUIDs(o.Operation, o.NamespaceUID) || v.Replicas != 0 && v.Replicas != 1 || v.SizeGiB < 16 || v.SizeGiB > 4096 || !vaultClaimNamespace(ctx, wl, in.ID, o) {
+	if o != (VaultOnboarding{Operation: o.Operation, NamespaceUID: o.NamespaceUID, Phase: vaultNamespaceReady, Replicas: o.Replicas}) || !vaultUUIDs(o.Operation, o.NamespaceUID) || !in.vaultTopologyKept() || v.SizeGiB < 16 || v.SizeGiB > 4096 || !vaultClaimNamespace(ctx, wl, in.ID, o) {
 		return fail()
 	}
 	inv, err := wl.ReadVolumeInventory(ctx, [2]string{FeatureVault, "kube-system"})
@@ -101,21 +101,28 @@ func prepareVaultClaim(ctx context.Context, in *Installation, seed *kamajik8s.Cl
 	if !vaultClaimNamespace(ctx, wl, in.ID, intent) || !classOK() {
 		return fail()
 	}
-	r := kamajik8s.VaultClaimRequest{InstallationID: in.ID, Operation: o.Operation, NamespaceUID: o.NamespaceUID, SizeGiB: v.SizeGiB}
-	ack, err := wl.CreateVaultClaim(ctx, r)
-	if err != nil || !vaultUUIDs(o.Operation, o.NamespaceUID, classID, ack.UID) || !storeVersion(ack.ResourceVersion) {
-		return fail()
+	next, uids := intent, []string{o.Operation, o.NamespaceUID, classID}
+	// The claims of three voters are all made now, so that each disk has its
+	// own receipt. A claim gets a disk only when its voter is scheduled.
+	for i := range v.voters() {
+		r := in.vaultNames().claim(i)
+		r.Operation, r.NamespaceUID, r.SizeGiB = o.Operation, o.NamespaceUID, v.SizeGiB
+		ack, err := wl.CreateVaultClaim(ctx, r)
+		if uids = append(uids, ack.UID); err != nil || !vaultUUIDs(uids...) || !storeVersion(ack.ResourceVersion) {
+			return fail()
+		}
+		got, err := wl.GetCore(ctx, "persistentvolumeclaims", FeatureVault, r.Name())
+		checked, e := r.ConfirmPending(got)
+		if err != nil || e != nil || checked != ack || !vaultClaimNamespace(ctx, wl, in.ID, intent) || !classOK() {
+			return fail()
+		}
+		if i == 0 {
+			next.ClaimUID, next.ClaimVersion = ack.UID, ack.ResourceVersion
+		} else {
+			next.Peers[i-1] = VaultClaimReceipt{ack.UID, ack.ResourceVersion}
+		}
 	}
-	got, err := wl.GetCore(ctx, "persistentvolumeclaims", FeatureVault, "raft-bao-"+in.ID+"-0")
-	checked, e := r.ConfirmPending(got)
-	if err != nil || e != nil || checked != ack || !vaultClaimNamespace(ctx, wl, in.ID, intent) {
-		return fail()
-	}
-	if !classOK() {
-		return fail()
-	}
-	next := intent
-	next.Phase, next.ClaimUID, next.ClaimVersion = vaultClaimPending, ack.UID, ack.ResourceVersion
+	next.Phase = vaultClaimPending
 	if err := save(intent, next); err != nil {
 		return fail()
 	}
@@ -135,7 +142,7 @@ func (q VaultClaimSelection) Valid() bool {
 
 func (q VaultClaimSelection) matches(id string, in *Installation) bool {
 	return q.Valid() && in != nil && in.ID == id && in.Rev == q.Revision && in.Status.Vault != nil &&
-		in.Status.Vault.Onboarding == (VaultOnboarding{Operation: q.Operation, NamespaceUID: q.NamespaceUID, Phase: vaultNamespaceReady})
+		in.Status.Vault.Onboarding == (VaultOnboarding{Operation: q.Operation, NamespaceUID: q.NamespaceUID, Phase: vaultNamespaceReady, Replicas: in.Status.Vault.Onboarding.Replicas})
 }
 
 // Only a confirmed namespace without any claim intent or workload can still

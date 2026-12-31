@@ -52,7 +52,7 @@ func TestVaultDiskOfThisClaim(t *testing.T) {
 				pv["spec"].(map[string]any)["persistentVolumeReclaimPolicy"] = "Retain"
 			}
 			want := mode == "match"
-			if volume, handle, ok := f.in.vaultDisk("az1", pvc, pv); ok != want || want && (volume != uid || handle != h) {
+			if volume, handle, ok := f.in.vaultDisk("az1", 0, pvc, pv); ok != want || want && (volume != uid || handle != h) {
 				t.Fatal("unexpected comparison")
 			}
 		})

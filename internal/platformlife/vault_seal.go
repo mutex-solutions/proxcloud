@@ -51,7 +51,7 @@ func (in *Installation) vaultRecorded() bool {
 }
 
 // vaultHeld is why no settings are saved and no Apply runs on a platform with a
-// recorded Vault, nil once its voter runs. It does not ask for the platform's
+// recorded Vault, nil once all its voters run. It does not ask for the platform's
 // phase: the retry of a failed Apply must pass as well. An open recovery is
 // not in this record (Store.vaultFenced).
 func (in *Installation) vaultHeld() error {
@@ -64,6 +64,8 @@ func (in *Installation) vaultHeld() error {
 		return VaultInstallStop("The Vault setup is at " + phase + ". Go on with vault/prepare-claim, then with vault/continue until the voter runs (phase " + vaultRunning + " or later). Until then no settings are saved and no run starts.")
 	case vaultClaimPending, vaultStarting, vaultVerifying, vaultRemovingBootstrap:
 		return VaultInstallStop("The Vault setup is at " + phase + ". Send vault/continue until the voter runs (phase " + vaultRunning + " or later). Until then no settings are saved and no run starts.")
+	case vaultJoining:
+		return VaultInstallStop("The Vault setup is at " + phase + ": the first of the three voters runs, and this version cannot start the other two. Keep the namespace and its claims. Until all three run no settings are saved and no run starts.")
 	case vaultNSIntent, vaultClaimIntent:
 		return VaultInstallStop("The Vault setup stopped at " + phase + ": the answer to a create was lost, so it cannot go on by itself. Keep what is there. Until this is cleared no settings are saved and no run starts.")
 	default:
@@ -78,7 +80,7 @@ func (in *Installation) vaultHeld() error {
 			return ErrVaultPreserved
 		}
 	}
-	if rows != 1 || in.recordedVault() == nil {
+	if rows != 1 || in.completeVault() == nil {
 		return ErrVaultPreserved
 	}
 	return nil

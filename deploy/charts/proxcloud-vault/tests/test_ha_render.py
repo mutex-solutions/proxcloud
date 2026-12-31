@@ -101,7 +101,7 @@ class ThreeVoters(unittest.TestCase):
             self.assertEqual(pod["spec"]["nodeSelector"], {"node-restriction.kubernetes.io/proxcloud-node-group": "system"})
             self.assertTrue(labels["matchLabels"].items() <= pod["metadata"]["labels"].items())
             self.assertEqual(pod["spec"]["affinity"]["podAntiAffinity"], {"requiredDuringSchedulingIgnoredDuringExecution": [
-                {"labelSelector": labels, "topologyKey": "kubernetes.io/hostname"}]})
+                {"labelSelector": labels, "topologyKey": key} for key in ("kubernetes.io/hostname", "topology.kubernetes.io/zone")]})
         policy = docs["CiliumNetworkPolicy", SERVICE]["spec"]
         ports = [{"ports": [{"port": p, "protocol": "TCP"} for p in ("8200", "8201")]}]
         self.assertEqual(policy["endpointSelector"], q)

@@ -45,7 +45,8 @@ type VaultSnapshot struct {
 	ClusterID      string                `json:"clusterId"`
 	SealID         string                `json:"sealId"`
 	ServerVersion  string                `json:"serverVersion"`
-	Voter          string                `json:"voter"`
+	Voter          string                `json:"voter"`           // the active one
+	Voters         [vaultHAVoters]string `json:"voters,omitzero"` // all, only with three
 	TakenAt        time.Time             `json:"takenAt"`
 	Object         string                `json:"object"`
 	Version        string                `json:"version"`
@@ -131,10 +132,10 @@ func (b *VaultBackup) Save(ctx context.Context, source snapshotSource, readerTok
 	}
 	return b.saveStream(ctx, func(ctx context.Context, limit int64, consume func(io.Reader) error) error {
 		return source.Snapshot(ctx, readerToken, limit, consume)
-	}, clusterID, maxBytes, space, vault.RecoveryControl{}, nil)
+	}, clusterID, vaultPeers{Voter: vaultNames{id: b.id}.pod(0)}, maxBytes, space, vault.RecoveryControl{}, nil)
 }
 
-func (b *VaultBackup) saveStream(ctx context.Context, stream func(context.Context, int64, func(io.Reader) error) error, clusterID string, maxBytes int64, space func(context.Context) (VaultSpace, error), control vault.RecoveryControl, record func(context.Context, VaultSnapshot) error) (VaultSnapshot, error) {
+func (b *VaultBackup) saveStream(ctx context.Context, stream func(context.Context, int64, func(io.Reader) error) error, clusterID string, peers vaultPeers, maxBytes int64, space func(context.Context) (VaultSpace, error), control vault.RecoveryControl, record func(context.Context, VaultSnapshot) error) (VaultSnapshot, error) {
 	if b == nil || b.writer == nil || b.reader == nil || b.writer == b.reader || stream == nil || !vaultClusterID.MatchString(clusterID) || maxBytes < 1 || maxBytes > vaultMaxSnapshot || space == nil {
 		return VaultSnapshot{}, ErrVaultBackup
 	}
@@ -143,7 +144,7 @@ func (b *VaultBackup) saveStream(ctx context.Context, stream func(context.Contex
 	stamp := time.Now().UTC()
 	var run [16]byte
 	rand.Read(run[:])
-	m := VaultSnapshot{InstallationID: b.id, SealID: b.sealID, ClusterID: clusterID, TakenAt: stamp, Control: control, ServerVersion: "2.7.4", Voter: "bao-" + b.id + "-0"}
+	m := VaultSnapshot{InstallationID: b.id, SealID: b.sealID, ClusterID: clusterID, TakenAt: stamp, Control: control, ServerVersion: "2.7.4", Voter: peers.Voter, Voters: peers.Voters}
 	m.Object = "snapshots/" + clusterID + "/" + b.sealID + "/" + stamp.Format("20060102T150405Z") + "-" + hex.EncodeToString(run[:]) + ".snap"
 	err := stream(ctx, maxBytes, func(stream io.Reader) error {
 		return b.upload(ctx, &m, stream, maxBytes, space, record)

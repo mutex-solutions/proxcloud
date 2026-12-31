@@ -33,7 +33,7 @@ type RenderVault struct {
 	PortalSources         []string
 	TLS                   *StoreTLS
 	Bootstrap             bool
-	Replicas              int // 0/1: existing single voter; 3: offline preview only
+	Replicas              int // 0/1: single voter; 3: with HAStage
 	HAStage               string
 	Native                *VaultNativeSpec
 }
@@ -204,7 +204,7 @@ func vaultChartValues(b *BOM, c Component, in RenderInput) (map[string]any, erro
 	}
 	if v.Replicas == 3 {
 		if v.HAStage != "seed" && v.HAStage != "join-one" && v.HAStage != "complete" || v.Bootstrap && v.HAStage != "seed" {
-			return nil, errors.New("platform: invalid stage or bootstrap for three-voter preview")
+			return nil, errors.New("platform: invalid stage or bootstrap for three voters")
 		}
 		values["replicas"], values["haStage"] = 3, v.HAStage
 	} else if v.HAStage != "" {
