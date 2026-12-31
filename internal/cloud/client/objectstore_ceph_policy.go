@@ -52,9 +52,20 @@ type policyStmt struct {
 // policyDoc holds statements VERBATIM. Only the ones ProxCloud owns (by Sid) are ever regenerated.
 // Id is modelled so a customer policy that carries one survives ProxCloud's read-modify-write cycles.
 type policyDoc struct {
-	Version   string            `json:"Version"`
-	ID        string            `json:"Id,omitempty"`
-	Statement []json.RawMessage `json:"Statement"`
+	Version   string     `json:"Version"`
+	ID        string     `json:"Id,omitempty"`
+	Statement statements `json:"Statement"`
+}
+
+// statements also reads the short form of a policy, one statement without a list. Ceph returns it as it was put.
+type statements []json.RawMessage
+
+func (s *statements) UnmarshalJSON(b []byte) error {
+	if strings.HasPrefix(string(b), "{") {
+		*s = statements{append(json.RawMessage(nil), b...)}
+		return nil
+	}
+	return json.Unmarshal(b, (*[]json.RawMessage)(s))
 }
 
 // sidOf reads a raw statement's Sid ("" when absent/unparseable).
@@ -201,48 +212,47 @@ func (b *cephBackend) websiteStmt(bucket string) policyStmt {
 	return b.anonymousReadStmt(bucket, sidWebsiteRead)
 }
 
-// setPublicRead flips the explicit "public bucket" state: a public-read ACL (so the bucket can be listed)
-// PLUS a policy statement granting anonymous s3:GetObject (so the objects can actually be read). The ACL
-// alone leaves every object 403 on S3 — the toggle would lie.
+// setPublicRead adds the statement of the explicit "public bucket" state, which lets everybody read the objects, or closes
+// the bucket: private takes out every statement that gives, or may give, something without a key, whoever wrote it. Key
+// grants, other statements and every Deny stay as they are in both directions.
 func (b *cephBackend) setPublicRead(ctx context.Context, bucket string, public bool) error {
 	doc, err := b.getPolicyDoc(ctx, bucket)
 	if err != nil {
 		return err
 	}
-	changed, website := false, false
 	if public {
 		doc.upsertStmt(b.anonymousReadStmt(bucket, sidPublicRead))
-		changed = true
-	} else {
-		changed = doc.removeStmt(sidPublicRead)
-		// Private means private: the website statement publishes the same objects and hasAnonymousReadStmt
-		// counts it, so leaving it would report success on a bucket that is still public.
-		website = doc.removeStmt(sidWebsiteRead)
+		return b.putPolicyDoc(ctx, bucket, doc)
 	}
-	if changed || website {
+	var kept statements
+	website := false
+	for _, s := range doc.Statement {
+		sid := sidOf(s)
+		website = website || sid == sidWebsiteRead
+		if sid != sidPublicRead && sid != sidWebsiteRead && !parseAccessStmt(s).gives(bucket) {
+			kept = append(kept, s)
+		}
+	}
+	if len(kept) < len(doc.Statement) {
+		doc.Statement = kept
 		if err := b.putPolicyDoc(ctx, bucket, doc); err != nil {
 			return err
 		}
 	}
 	if website {
-		return b.dropWebsiteConfig(ctx, bucket)
-	}
-	return nil
-}
-
-// hasAnonymousReadStmt reports whether the policy currently publishes the bucket's objects (either via the
-// explicit public toggle or because a static website is enabled).
-func (b *cephBackend) hasAnonymousReadStmt(ctx context.Context, bucket string) (bool, error) {
-	doc, err := b.getPolicyDoc(ctx, bucket)
-	if err != nil {
-		return false, err
-	}
-	for _, s := range doc.Statement {
-		if sid := sidOf(s); sid == sidPublicRead || sid == sidWebsiteRead {
-			return true, nil
+		if err := b.dropWebsiteConfig(ctx, bucket); err != nil {
+			return err
 		}
 	}
-	return false, nil
+	// Say "private" only when the store does.
+	access, err := b.BucketAccess(ctx, bucket)
+	if err != nil {
+		return err
+	}
+	if access.Public() {
+		return fmt.Errorf("%w: these statements are still there: %s", ErrBucketStillPublic, strings.Join(access.Statements, ", "))
+	}
+	return nil
 }
 
 // BucketPermission is the access level a project S3 key may be granted on ONE bucket.

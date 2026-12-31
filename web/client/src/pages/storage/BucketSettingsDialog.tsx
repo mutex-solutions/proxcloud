@@ -19,7 +19,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import {
-  useS3Keys, useBucketSettings, useBucketSettingsMutation, type BucketGrant, type CorsRule,
+  bucketAccessLabel, useS3Keys, useBucketSettings, useBucketSettingsMutation, type BucketGrant, type CorsRule,
 } from "@/lib/objectstore"
 
 const GiB = 1024 ** 3
@@ -112,8 +112,20 @@ export function BucketSettingsDialog({ pid, resourceId, bucketName, open, onOpen
         ) : isError ? (
           <p className="bg-muted p-4 text-sm text-muted-foreground">{(error as Error).message}</p>
         ) : !s ? null : (
-          // A live website stays closable where the provider no longer offers websites; the key returns to
-          // General when closing it removes the tab.
+          <>
+          {s.access?.state !== "private" ? (
+            <Alert variant={s.access?.state === "public" ? "destructive" : "default"}>
+              <ShieldAlert className="size-4" />
+              <AlertTitle>{s.access ? bucketAccessLabel(s.access) : "Access unknown"}</AlertTitle>
+              <AlertDescription>
+                {s.access
+                  ? `Without a key, by: ${s.access.statements.join(", ")}. To close it, open the bucket and switch public access off.`
+                  : "The object store did not say who can use this bucket without a key."}
+              </AlertDescription>
+            </Alert>
+          ) : null}
+          {/* A live website stays closable where the provider no longer offers websites; the key returns to
+              General when closing it removes the tab. */}
           <Tabs key={websiteTab ? "site" : "no-site"} defaultValue="general">
             <TabsList>
               <TabsTrigger value="general">General</TabsTrigger>
@@ -255,7 +267,7 @@ export function BucketSettingsDialog({ pid, resourceId, bucketName, open, onOpen
                   <AlertTitle>This bucket is public</AlertTitle>
                   <AlertDescription>
                     Every object in <strong>{bucketName}</strong> can be read by anyone on the internet. Turning the
-                    website off removes public access again.
+                    website off removes the statement the website added, not one of your own.
                   </AlertDescription>
                 </Alert>
               ) : (
@@ -295,7 +307,7 @@ export function BucketSettingsDialog({ pid, resourceId, bucketName, open, onOpen
               </div>
 
               {s.website?.enabled ? (
-                <Button variant="destructive" onClick={() => run("DISABLE_WEBSITE", undefined, "Website disabled; public access removed")}>
+                <Button variant="destructive" onClick={() => run("DISABLE_WEBSITE", undefined, "Website disabled")}>
                   Disable website
                 </Button>
               ) : (
@@ -541,6 +553,7 @@ export function BucketSettingsDialog({ pid, resourceId, bucketName, open, onOpen
               ) : null}
             </TabsContent>
           </Tabs>
+          </>
         )}
       </DialogContent>
     </Dialog>

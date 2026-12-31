@@ -10937,7 +10937,7 @@
     },
     "responses": {
      "200": {
-       "description": "This action runs against the owned row's provider. Most handlers return data.result (including scalar, list, resource or action-specific results); load balancer UPDATE_CONFIG and REPLACE_APPLIANCES return the updated row directly in data. A successful action does not always mean its backend operation has finished.",
+       "description": "This action runs against the owned row's provider. Most handlers return data.result (including scalar, list, resource or action-specific results); load balancer UPDATE_CONFIG and REPLACE_APPLIANCES return the updated row directly in data. The bucket actions IS_BUCKET_PUBLIC, MAKE_BUCKET_PUBLIC and MAKE_BUCKET_PRIVATE also return data.access; data.result is then false only for a bucket that is proven closed to callers without a key. A successful action does not always mean its backend operation has finished.",
        "headers": {"X-Proxcloud-Api-Level": {"$ref":"#/components/headers/ApiLevel"}},
        "content": {"application/json":{"schema":{"$ref":"#/components/schemas/CloudResourceActionResponse"}}}
      },

@@ -5,6 +5,7 @@ package integration
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -39,6 +40,8 @@ func TestMCPManagedObjectStorage(t *testing.T) {
 	policies := map[string]json.RawMessage{}
 	var bucketExists, nonempty, scannerDown, quotaDown bool
 	var quota int64
+	var policy string
+	var policyDown, policyStuck bool
 	var failedScannerReads, failedQuotaReads, changedSamples int
 	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -99,6 +102,25 @@ func TestMCPManagedObjectStorage(t *testing.T) {
 			}
 			fmt.Fprintf(w, `{"quota":%d}`, quota)
 		case "/fixture-bucket":
+			if r.URL.Query().Has("policy") {
+				switch {
+				case policyDown:
+					w.WriteHeader(http.StatusForbidden)
+					fmt.Fprint(w, `<Error><Code>AccessDenied</Code></Error>`)
+				case r.Method == http.MethodGet && policy == "":
+					w.WriteHeader(http.StatusNotFound)
+					fmt.Fprint(w, `<Error><Code>NoSuchBucketPolicy</Code></Error>`)
+				case r.Method == http.MethodGet:
+					fmt.Fprint(w, policy)
+				case policyStuck: // answers well and changes nothing
+				case r.Method == http.MethodPut:
+					body, _ := io.ReadAll(r.Body)
+					policy = string(body)
+				case r.Method == http.MethodDelete:
+					policy = ""
+				}
+				return
+			}
 			switch r.Method {
 			case http.MethodHead:
 				if !bucketExists {
@@ -376,6 +398,69 @@ func TestMCPManagedObjectStorage(t *testing.T) {
 		if !strings.Contains(string(bucketURLs), `"s3Apis":["`+endpoint+`/fixture-bucket"]`) {
 			t.Error("bucket API must advertise a path-style URL at the dashboard's data endpoint")
 		}
+	})
+	t.Run("public access", func(t *testing.T) {
+		set := func(doc string, down, stuck bool) {
+			mu.Lock()
+			policy, policyDown, policyStuck = doc, down, stuck
+			mu.Unlock()
+		}
+		// The policy is read and written over the data endpoint, which has no server in this fixture.
+		dataEndpoint := func(url string) {
+			if _, err := db.C("externalService").SetByID(ctx, "s3", pgdoc.M{"config.s3Endpoint": url}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		dataEndpoint(store.URL)
+		t.Cleanup(func() { set("", false, false); dataEndpoint(endpoint) })
+		act := func(action string, status int) (public bool, state, answer string) {
+			t.Helper()
+			body := rest(t, http.MethodPost, "p1/cloud/"+bucketID+"/action", `{"action":"`+action+`"}`, status)
+			var out struct {
+				Data struct {
+					Result bool
+					Access struct{ State string }
+				}
+			}
+			if err := json.Unmarshal(body, &out); err != nil {
+				t.Fatal(err)
+			}
+			return out.Data.Result, out.Data.Access.State, string(body)
+		}
+		const own = `{"Version":"2012-10-17","Statement":[
+			{"Sid":"Everybody","Effect":"Allow","Principal":"*","Action":["s3:GetObject"],"Resource":["arn:aws:s3:::fixture-bucket/*"]},
+			{"Sid":"Mine","Effect":"Allow","Principal":{"AWS":["pc-p1-app"]},"Action":["s3:GetObject"],"Resource":["arn:aws:s3:::fixture-bucket/*"]}]}`
+		if public, state, _ := act("IS_BUCKET_PUBLIC", 200); public || state != "private" {
+			t.Fatalf("no policy: %t %q", public, state)
+		}
+		set(own, false, false)
+		if public, state, answer := act("IS_BUCKET_PUBLIC", 200); !public || state != "public" || !strings.Contains(answer, "Everybody") {
+			t.Fatalf("a customer's own statement for everybody: %s", answer)
+		}
+		set(own, false, true)
+		if _, _, answer := act("MAKE_BUCKET_PRIVATE", 409); !strings.Contains(answer, "Everybody") {
+			t.Fatalf("the refusal must name the statement: %s", answer)
+		}
+		set(own, false, false)
+		if public, state, answer := act("MAKE_BUCKET_PRIVATE", 200); public || state != "private" {
+			t.Fatalf("made private: %s", answer)
+		}
+		mu.Lock()
+		left := policy
+		mu.Unlock()
+		if strings.Contains(left, "Everybody") || !strings.Contains(left, "Mine") {
+			t.Fatalf("policy after private: %s", left)
+		}
+		events := auditRows(t, db, audit.Filter{ProjectID: "p1", ResourceType: cloud.TypeBucket, Action: "CLOUD_RESOURCE_ACTION"}, 1)
+		if events[0].ResourceMetadata["verb"] != "MAKE_BUCKET_PRIVATE" {
+			t.Fatalf("audit: %+v", events[0])
+		}
+		if public, _, _ := act("MAKE_BUCKET_PUBLIC", 200); !public {
+			t.Fatal("made public")
+		}
+		// A store that does not say must never read as private.
+		set(own, true, false)
+		act("IS_BUCKET_PUBLIC", 503)
 	})
 	setProjectStatus := func(t *testing.T, status string) {
 		t.Helper()

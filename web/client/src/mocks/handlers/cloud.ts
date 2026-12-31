@@ -9,6 +9,7 @@ import {
 import { locations, publicNetworks } from "../fixtures/platform"
 
 const ok = (result: unknown = null) => ({ data: { result } })
+let bucketPublic = false
 
 const dbPorts: Record<string, number> = { postgresql: 5432, mysql: 3306, mariadb: 3306, valkey: 6379, ferretdb: 27017, opensearch: 9200, kafka: 9094 }
 
@@ -464,8 +465,12 @@ on("POST /project/:pid/cloud/:resourceId/action", ({ params, opts }) => {
       const folder = data?.folderName
       return ok(folder ? db.bucketObjects.filter((o) => !o.directory && o.name.startsWith(folder)) : db.bucketObjects)
     }
-    case "IS_BUCKET_PUBLIC": return ok(false)
-    case "MAKE_BUCKET_PUBLIC": case "MAKE_BUCKET_PRIVATE": return ok()
+    case "IS_BUCKET_PUBLIC": case "MAKE_BUCKET_PUBLIC": case "MAKE_BUCKET_PRIVATE": {
+      if (action !== "IS_BUCKET_PUBLIC") bucketPublic = action === "MAKE_BUCKET_PUBLIC"
+      return { data: { result: bucketPublic, access: bucketPublic
+        ? { state: "public", read: "yes", list: "no", write: "no", statements: ["ProxCloudPublicRead"] }
+        : { state: "private", read: "no", list: "no", write: "no", statements: [] } } }
+    }
     case "CREATE_FOLDER":
       db.bucketObjects.push({ name: `${data?.folderName ?? "folder"}/`, displayName: data?.folderName ?? "folder", directory: true })
       return ok()

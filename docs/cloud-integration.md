@@ -2781,7 +2781,12 @@ Beyond bucket + object CRUD, buckets expose an S3 feature surface:
 ProxCloud **owns** the bucket policy document and merges by `Sid`
 (`ProxCloudPublicWebsiteRead`, `ProxCloudPublicRead`, `ProxCloudGrant-<uid>`),
 preserving foreign statements byte-for-byte — so the website toggle and per-key
-grants never clobber each other or a customer's own statements.
+grants never clobber each other or a customer's own statements. The one exception is
+"make private": it removes every statement that gives, or may give, something to a
+caller without a key, whoever wrote it, and reads the policy back. What the portal shows
+as public comes from the whole policy, not from the Sids (`objectstore_access.go`). On
+Ceph the bucket ACL counts too; an object that a client published with an ACL of its own
+is not seen.
 
 **Not built** (blocked by infra, not code): server-side encryption (needs a
 KMS/Vault backend — `PutBucketEncryption` returns 200 but then bricks writes

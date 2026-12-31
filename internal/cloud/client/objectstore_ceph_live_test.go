@@ -180,21 +180,21 @@ func TestLiveCephAProvisionAndCRUD(t *testing.T) {
 	}
 
 	// --- ACL: private → public → private ---
-	if pub, err := proj.IsBucketPublic(ctx, bucket); err != nil {
-		t.Fatalf("IsBucketPublic: %v", err)
-	} else if pub {
+	if pub, err := proj.BucketAccess(ctx, bucket); err != nil {
+		t.Fatalf("BucketAccess: %v", err)
+	} else if pub.Public() {
 		t.Fatal("fresh bucket reported public")
 	}
 	if err := proj.SetBucketRead(ctx, bucket, ".r:*,.rlistings"); err != nil {
 		t.Fatalf("SetBucketRead(public): %v", err)
 	}
-	if pub, err := proj.IsBucketPublic(ctx, bucket); err != nil || !pub {
+	if pub, err := proj.BucketAccess(ctx, bucket); err != nil || !pub.Public() {
 		t.Fatalf("bucket not public after SetBucketRead: pub=%v err=%v", pub, err)
 	}
 	if err := proj.SetBucketRead(ctx, bucket, ""); err != nil {
 		t.Fatalf("SetBucketRead(private): %v", err)
 	}
-	if pub, _ := proj.IsBucketPublic(ctx, bucket); pub {
+	if pub, _ := proj.BucketAccess(ctx, bucket); pub.Public() {
 		t.Fatal("bucket still public after private")
 	}
 	t.Log("ACL public/private round-trip ok")

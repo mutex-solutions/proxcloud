@@ -533,6 +533,24 @@ hours it has not billed yet. For RustFS, `usageCountedAt` is the last `certified
 in seconds since 1970 by the store's clock. The field is absent until the portal sees a count. Neither bucket creation nor
 a sync sets an estimated time. See [sizes after a restart](cloud-integration.md#sizes-after-a-restart-of-a-rustfs-store).
 
+### Who can use a bucket without a key
+
+`POST /project/{id}/cloud/{resourceId}/action` with `IS_BUCKET_PUBLIC`, `MAKE_BUCKET_PUBLIC` or `MAKE_BUCKET_PRIVATE` answers
+`{result, access}`, read from the store: the whole bucket policy, whoever wrote it, and on Ceph also the bucket ACL.
+`GET_SETTINGS` has the same `access` in its result, and leaves it out when the store did not say.
+
+| Field | Meaning |
+|---|---|
+| `result` | `false` only when the bucket is proven private. `true` for `public` and for `custom`. |
+| `access.state` | `private`, `public`, or `custom`: the policy cannot be judged for sure (conditions, `NotPrincipal`, `NotAction`, `NotResource`, patterns in a principal, actions other than read, list and write), so the bucket may be public. |
+| `access.read`, `access.list`, `access.write` | `no`, `maybe` or `yes`. |
+| `access.statements` | The `Sid` of each statement that gives, or may give, something without a key (`statement 2 (no Sid)` for one without). |
+
+`MAKE_BUCKET_PRIVATE` removes what `access.statements` lists, also a customer's own statements, and switches a website off. Grants
+to keys, other statements and every `Deny` stay. It reads the policy back: `409` names the statements that are still there.
+`MAKE_BUCKET_PUBLIC` adds one statement that lets everybody read the objects and changes no other. When the store does not say who
+has access, the three actions answer `503`; before v0.20.0 `IS_BUCKET_PUBLIC` answered `false` then.
+
 ### Billing profile summary
 
 `GET /api/v1/project/{id}/billing` (MCP `get_project_billing`), the billing profile reads

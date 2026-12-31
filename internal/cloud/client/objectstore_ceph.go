@@ -96,6 +96,7 @@ type cephBackend struct {
 	uid             string // the project's RGW user id (default tenant)
 	quotaBytes      int64
 	bareUserGrants  bool // bucket-policy principals name users bare (RustFS) rather than by ARN (RGW)
+	ignoresACL      bool // the store keeps a bucket ACL but lets nobody in by it (RustFS 1.0.7)
 }
 
 // NewCephS3 builds a *client.Client backed by a Ceph RGW object store. When ProjectAccessKey is set, the S3 data client is built; otherwise it is an admin-only client
@@ -654,18 +655,8 @@ func (b *cephBackend) OpenObject(ctx context.Context, bucket, objectName string)
 	return obj, nil
 }
 
-// isBucketPublic reports whether the bucket's OBJECTS are anonymously readable. On S3 that is decided by
-// the bucket POLICY, not the ACL: a public-read ACL only allows listing the bucket. Checking the ACL alone
-// would report "public" for a bucket whose objects all 403.
-func (b *cephBackend) IsBucketPublic(ctx context.Context, bucket string) (bool, error) {
-	if err := b.needS3(); err != nil {
-		return false, err
-	}
-	return b.hasAnonymousReadStmt(ctx, bucket)
-}
-
-// setBucketRead flips public read on the bucket: the canned ACL (bucket listing) AND the anonymous
-// s3:GetObject policy statement (object reads). Empty acl = private, which removes both.
+// SetBucketRead flips public read on the bucket: the canned ACL (bucket listing) AND the anonymous
+// s3:GetObject policy statement (object reads). Empty acl = private, which closes every way in without a key.
 func (b *cephBackend) SetBucketRead(ctx context.Context, bucket, acl string) error {
 	if err := b.needS3(); err != nil {
 		return err

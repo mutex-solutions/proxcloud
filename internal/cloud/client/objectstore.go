@@ -57,7 +57,7 @@ type objectBackend interface {
 	SetBucketTags(ctx context.Context, bucket string, tags map[string]string) error
 
 	// Access.
-	IsBucketPublic(ctx context.Context, bucket string) (bool, error)
+	BucketAccess(ctx context.Context, bucket string) (BucketAccess, error)
 	SetBucketRead(ctx context.Context, bucket, acl string) error
 	GrantBucketAccess(ctx context.Context, bucket, uid string, p BucketPermission) error
 	RevokeBucketAccess(ctx context.Context, bucket, uid string) error

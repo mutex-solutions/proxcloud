@@ -110,7 +110,20 @@ Open a bucket's menu and choose **Settings**:
 
 By default a bucket is private — only your keys can read it. You can make a bucket's objects **publicly readable**, or serve it as a **static website**.
 
-Enabling a website turns the bucket into a public site served at its own address (`your-bucket.your-website-domain`), with an index document (e.g. `index.html`) and an optional error document. **This makes every object in the bucket readable by anyone on the internet** — the toggle says so, and disabling it removes public access again. Making the bucket private also turns its website off. Don't enable it on a bucket holding private data.
+Enabling a website turns the bucket into a public site served at its own address (`your-bucket.your-website-domain`), with an index document (e.g. `index.html`) and an optional error document. **This makes every object in the bucket readable by anyone on the internet** — the toggle says so, and disabling it removes the statement that did it. Making the bucket private also turns its website off. Don't enable it on a bucket holding private data.
+
+### Who can use your bucket without a key
+
+Open the bucket to see it, next to the **public access** switch. The console reads the bucket's whole policy, also statements you wrote yourself or set with an S3 client:
+
+- **Private** — nobody can do anything without a key.
+- **Public: read, list, write** — what anyone on the internet can do.
+- **Custom policy, may be public** — the policy has conditions or patterns that the console cannot judge for sure, or it gives everybody something other than read, list and write. Check it yourself under **Settings → Policy**.
+- **Access unknown** — the store did not answer. Try again.
+
+Switching public access off lists the policy statements it will remove, and asks first. It removes **every** statement that gives something without a key, also your own. Access granted to your keys and `Deny` statements stay. A statement that names both everybody and one of your keys goes as a whole, so grant that key again. If a `Deny` in your policy also stops your own key from changing the policy, switching off fails with the error of the store. Switching public access on keeps your statements. On Ceph an object that was published with its own object ACL is not shown here.
+
+> **If you ever set a bucket policy yourself, open that bucket once and look.** Earlier versions showed a bucket as private when only your own policy made it public, and switching public access off did not close it.
 
 ### If a page from a bucket has no cookies
 

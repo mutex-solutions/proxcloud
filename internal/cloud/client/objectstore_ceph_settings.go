@@ -90,6 +90,7 @@ type BucketSettings struct {
 	Tags          map[string]string   `json:"tags"`
 	Grants        []BucketGrant       `json:"grants"`
 	PolicyJSON    string              `json:"policyJson,omitempty"`
+	Access        *BucketAccess       `json:"access,omitempty"` // absent when the store did not answer: not known
 	Website       *BucketWebsite      `json:"website,omitempty"`
 	Caps          ObjectCaps          `json:"caps"`
 	IndexType     string              `json:"indexType,omitempty"`     // read-only
@@ -397,6 +398,9 @@ func (b *cephBackend) s3Settings(ctx context.Context, bucket string) (*BucketSet
 	}
 	if pol, err := b.GetBucketPolicyJSON(ctx, bucket); err == nil {
 		s.PolicyJSON = pol
+	}
+	if access, err := b.BucketAccess(ctx, bucket); err == nil {
+		s.Access = &access
 	}
 	return s, nil
 }
