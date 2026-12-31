@@ -67,3 +67,24 @@ func (h *Handler) bindWorkerIntent(w http.ResponseWriter, r *http.Request) {
 	}
 	writeEntity(w, out)
 }
+
+type workerDetacher func(ctx context.Context, leaseID, requestID string, in metal.DetachRequest, actor string) (metal.WorkerIntent, bool, error)
+
+func (h *Handler) SetMetalWorkerDetach(detach workerDetacher) { h.metalDetach = detach }
+
+// detachWorkerIntent answers 202 with the record of the detach, also to a repeat. The work follows.
+func (h *Handler) detachWorkerIntent(w http.ResponseWriter, r *http.Request) {
+	var in metal.DetachRequest
+	if !metalBody(w, r, &in) {
+		return
+	}
+	request := chi.URLParam(r, "request")
+	out, changed, err := h.metalDetach(r.Context(), chi.URLParam(r, "id"), request, in, h.actorEvent(r).Actor.ID)
+	if metalError(w, err) {
+		return
+	}
+	if changed {
+		h.logAdmin(r, "UPDATE", "METAL_WORKER_INTENT", request, "")
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"data": out})
+}

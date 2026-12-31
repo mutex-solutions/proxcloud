@@ -677,6 +677,16 @@ func TestDedicatedReturnBeforeWorkerDetach(t *testing.T) {
 		t.Fatal(err)
 	}
 	command := metal.DeliveryRequest{Step: metal.RequestReturn, IronicRequest: metal.IronicRequest{ProjectID: "p", MachineID: m.ID, Generation: l.Generation, Revision: 5, NodeUUID: node, EvidenceRef: "OPS-1"}}
+	set := func(state metal.WorkerState) {
+		if _, err := db.Pool.Exec(ctx, `UPDATE metal_worker_intents SET state=$1`, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(metal.WorkerActive) // a node can be drained only while its port is open
+	if _, _, err := c.Advance(ctx, l.ID, command, "operator"); !errors.Is(err, metal.ErrConflict) || !strings.Contains(err.Error(), "worker-intents/w/detach") {
+		t.Fatalf("the return of a node: %v", err)
+	}
+	set(metal.WorkerPlanned)
 	r, applied, err := c.Advance(ctx, l.ID, command, "operator")
 	if err != nil || !applied || r.State != metal.Returning || r.RecordedAt.IsZero() {
 		t.Fatalf("return with a worker: %+v %t %v", r, applied, err)

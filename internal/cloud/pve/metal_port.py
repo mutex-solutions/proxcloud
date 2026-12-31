@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 
-mode, mac, wire, ip, gateway, mtu = sys.argv[1:]
+mode, mac, wire, ip, gateway, mtu, *blocked = sys.argv[1:]
 
 
 def run(*args):
@@ -35,6 +35,8 @@ rules = [
     (a, 1, 'ip', f'dst_mac {mac} dst_ip {ip}', b),
     (a, 2, 'arp', f'arp_tip {ip}', b),
 ]
+# Cluster APIs of former bindings: every packet to them, also a fragment, before anything is let through.
+drops = [(b, 1, 'ip', f'dst_ip {addr}', None) for addr in blocked]
 if mode == 'install':
     subprocess.run(['systemctl', 'stop', 'systemd-networkd.socket', 'systemd-networkd.service'], check=False)
     run('sysctl', '-qw', 'net.ipv6.conf.all.disable_ipv6=1', 'net.ipv4.ip_forward=0')
@@ -43,12 +45,21 @@ if mode == 'install':
         run('ip', 'link', 'set', dev, 'mtu', mtu, 'up', 'promisc', 'on')
         subprocess.run(['tc', 'qdisc', 'del', 'dev', dev, 'clsact'], check=False)
         run('tc', 'qdisc', 'add', 'dev', dev, 'clsact')
-    for dev, pref, proto, keys, target in rules:
+    for dev, pref, proto, keys, target in drops + rules:
         action = ['mirred', 'egress', 'redirect', 'dev', target] if target else ['drop']
         run('tc', 'filter', 'add', 'dev', dev, 'ingress', 'protocol', proto, 'pref', str(pref),
             'flower', *keys.split(), 'action', *action)
     links = devices()
 
+
+def block(row):
+    # The address that a filter of the wire drops, whatever the port. The rule against DHCP has none.
+    found = re.search(r'(?m)^\s*dst_ip (\S+?)(?:/32)?\s*$', row)
+    if found and row.startswith('protocol ip pref 1 flower ') and 'gact action drop' in row and row.count('action order') == 1:
+        return found[1]
+
+
+blocks = []
 require(run('sysctl', '-n', 'net.ipv4.ip_forward').strip() == '0')
 for link in links.values():
     dev = link['ifname']
@@ -59,6 +70,9 @@ for link in links.values():
     # action on following lines. Inspect the kernel, not the unit file.
     text = run('tc', 'filter', 'show', 'dev', dev, 'ingress').lower()
     filters = [f for f in re.split(r'(?m)^filter ', text) if ' handle ' in f]
+    if dev == b:
+        blocks = [block(f) for f in filters if block(f)]
+        filters = [f for f in filters if not block(f)]
     want = [rule for rule in rules if rule[0] == dev]
     require(len(filters) == len(want) and not run('tc', 'filter', 'show', 'dev', dev, 'egress').strip())
     for row, (_, pref, proto, keys, target) in zip(filters, want):
@@ -67,6 +81,9 @@ for link in links.values():
         for k, v in zip(fields[::2], fields[1::2]):
             require(re.search(r'(?m)^\s*' + k + ' ' + re.escape(v) + r'(?:/32)?\s*$', row))
         require(f'mirred (egress redirect to device {target.lower()})' in row if target else 'gact action drop' in row)
+
+if mode == 'check' and sorted(blocks) != sorted(blocked):
+    sys.exit(3)  # everything else is as it must be
 
 if mode == 'seen':
     # Bounded wire-side delivery check. Inspect only Ethernet/IPv4 or ARP

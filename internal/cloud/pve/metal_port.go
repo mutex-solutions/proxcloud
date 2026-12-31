@@ -82,8 +82,10 @@ type MetalPort struct {
 	Maintenance *MetalMaintenance
 	// WorkerRules is read only when verifying or opening, never when isolating.
 	WorkerRules func(context.Context) (policy *MetalWorkerPortPolicy, partial bool, err error)
-	Admit       func(context.Context) error
-	Task        func(UPID) // optional: hears of every task that changes the port VM
+	// Blocked are the addresses of cluster APIs that the machine may no longer reach (FenceWorker).
+	Blocked func(context.Context) ([]string, error)
+	Admit   func(context.Context) error
+	Task    func(UPID) // optional: hears of every task that changes the port VM
 }
 
 // MetalMaintenance is all that a machine reaches, and is reached by, while it is inspected or erased.
@@ -120,6 +122,7 @@ var (
 	metalLease      = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 	metalWire       = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]{1,14}$`)
 	errPortIdentity = conflictf("Metal port VM ownership could not be verified")
+	errPortBlocks   = conflictf("The port VM does not block the cluster APIs of former bindings as recorded")
 )
 
 // portDrift names the failed check: a refusal must tell the operator what to repair.
@@ -498,7 +501,19 @@ func (v portVM) guestArgs() []string {
 	return []string{v.MAC, strings.ToLower(nicMAC(v.nics(true)[1])), v.IP, v.Gateway, strconv.Itoa(v.MTU)}
 }
 
+func (p MetalPort) guestArgs(ctx context.Context, v portVM) ([]string, error) {
+	if p.Blocked == nil {
+		return v.guestArgs(), nil
+	}
+	blocked, err := p.Blocked(ctx)
+	return append(v.guestArgs(), blocked...), err
+}
+
 func (p MetalPort) install(ctx context.Context, v portVM) error {
+	args, err := p.guestArgs(ctx, v)
+	if err != nil {
+		return err
+	}
 	// Deliberately transient and not enabled: no forwarding after a guest
 	// reboot until the controller has closed and qualified both links again.
 	unit := `[Unit]
@@ -506,7 +521,7 @@ Description=ProxCloud Metal port
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/bin/python3 -I /run/proxcloud-port.py install ` + strings.Join(v.guestArgs(), " ") + "\n"
+ExecStart=/usr/bin/python3 -I /run/proxcloud-port.py install ` + strings.Join(args, " ") + "\n"
 	if err := p.C.GuestWriteFile(ctx, p.Node, v.VMID, "/run/proxcloud-port.py", metalGuest); err != nil {
 		return err
 	}
@@ -525,10 +540,16 @@ ExecStart=/usr/bin/python3 -I /run/proxcloud-port.py install ` + strings.Join(v.
 }
 
 func (p MetalPort) guest(ctx context.Context, v portVM, mode string) (string, error) {
-	args := append([]string{"/usr/bin/python3", "-I", "-c", metalGuest, mode}, v.guestArgs()...)
-	exit, out, _, err := p.C.GuestRun(ctx, p.Node, v.VMID, 15*time.Second, args...)
+	args, err := p.guestArgs(ctx, v)
 	if err != nil {
 		return "", err
+	}
+	exit, out, _, err := p.C.GuestRun(ctx, p.Node, v.VMID, 15*time.Second, append([]string{"/usr/bin/python3", "-I", "-c", metalGuest, mode}, args...)...)
+	if err != nil {
+		return "", err
+	}
+	if exit == 3 {
+		return "", errPortBlocks
 	}
 	if exit != 0 {
 		return "", portDrift("the forwarding rules in the guest failed the " + mode + " step")
@@ -669,7 +690,15 @@ func (p MetalPort) verifyPortRules(ctx context.Context, v portVM, opts map[strin
 	}) {
 		return portDrift(checkGroup)
 	}
-	_, err = p.guest(ctx, v, "check")
+	return p.checkGuest(ctx, v)
+}
+
+// checkGuest is the guest's readback. A block that is missing or no longer wanted is no drift: it is put right in place.
+func (p MetalPort) checkGuest(ctx context.Context, v portVM) error {
+	_, err := p.guest(ctx, v, "check")
+	if errors.Is(err, errPortBlocks) {
+		return p.install(ctx, v)
+	}
 	return err
 }
 

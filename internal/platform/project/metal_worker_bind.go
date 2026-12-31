@@ -168,7 +168,7 @@ func (h *Handler) metalWorkerPortPolicy(ctx context.Context, hold metal.WorkerIn
 			return nil, false, metal.ErrConflict
 		}
 	}
-	return &pve.MetalWorkerPortPolicy{Workers: kamajiWorkerPart(rows), Endpoint: endpoint}, hold.State == metal.WorkerJoining, nil
+	return &pve.MetalWorkerPortPolicy{Workers: kamajiWorkerPart(rows), Endpoint: endpoint}, hold.State != metal.WorkerActive, nil
 }
 
 // Read back the worker Node labels and the workloads installed by the add-on

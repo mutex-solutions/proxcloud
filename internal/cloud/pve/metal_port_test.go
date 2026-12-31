@@ -25,6 +25,8 @@ type portFake struct {
 	volumes                                   []StorageContent // what is left under the VM's number
 	onOpen                                    func()           // runs before an accepted link-up, which then waits in queued
 	queued                                    func()
+	blocked                                   []string // cluster APIs that the guest drops, as its service was installed
+	guestExit, installs                       int
 }
 
 func (f *portFake) PortIdentity(context.Context, string) (*MetalPortIdentity, error) {
@@ -153,9 +155,20 @@ func newPortFake(t *testing.T) (*portFake, MetalPort) {
 			f.files[r.FormValue("file")] = r.FormValue("content")
 			reply(w, nil)
 		case "POST " + path + "/agent/exec":
+			_ = r.ParseForm()
+			switch cmd := r.Form["command"]; {
+			case slices.Contains(cmd, "-ec"):
+				_, args, _ := strings.Cut(f.files["/run/systemd/system/proxcloud-port.service"], " install ")
+				f.blocked, f.guestExit = strings.Fields(args)[5:], 0
+				f.installs++
+			case len(cmd) > 9 && cmd[4] == "check" && !slices.Equal(cmd[10:], f.blocked):
+				f.guestExit = 3
+			default:
+				f.guestExit = 0
+			}
 			reply(w, map[string]int{"pid": 1})
 		case "GET " + path + "/agent/exec-status":
-			reply(w, map[string]any{"exited": 1, "exitcode": map[bool]int{true: 1}[f.guestFail], "out-data": "1 1"})
+			reply(w, map[string]any{"exited": 1, "exitcode": max(map[bool]int{true: 1}[f.guestFail], f.guestExit), "out-data": "1 1"})
 		case "GET " + path + "/snapshot":
 			reply(w, []Snapshot{{Name: "current"}})
 		case "DELETE " + path:
@@ -522,14 +535,29 @@ def answer(args, text):
     if args[0]=='ip': return json.dumps(links)
     if args[0]=='sysctl': return '0'
     return filters[args[-2]] if args[-1]=='ingress' else ''
-def check(expected):
+def check(expected, code=1):
     with patch('subprocess.check_output',answer),patch('pathlib.Path.read_text',return_value='1'):
         try: runpy.run_path('metal_port.py')
-        except SystemExit as e: assert not expected and e.code==1
+        except SystemExit as e: assert not expected and e.code==code
         else: assert expected
 check(True)
 for field in ['src_mac','src_ip','arp_sha','arp_sip','src_port','Redirect']:
     saved=filters['b']; filters['b']=saved.replace(field,'missing'); check(False); filters['b']=saved
+# A block that is missing or left over is told apart from forwarding that is wrong.
+saved=filters['b']
+sys.argv.append('198.51.100.7')
+check(False, 3)
+filters['b']=flower('ip',1,'eth_type ipv4\n  dst_ip 198.51.100.7',None)+saved
+check(True)
+sys.argv.pop()
+check(False, 3)
+sys.argv.append('198.51.100.7')
+filters['b']=filters['b'].replace('src_ip','missing')
+check(False)
+filters['b']=flower('ip',4,'eth_type ipv4\n  dst_ip 198.51.100.7',None)+saved # behind the redirect it blocks nothing
+check(False)
+sys.argv.pop()
+filters['b']=saved
 links[1]['mtu']=1500
 check(False)
 `

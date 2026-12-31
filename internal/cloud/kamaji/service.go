@@ -89,6 +89,7 @@ type Service struct {
 	// An error (including unknown ownership) preserves every release claim.
 	WorkerReleaseGuard      func(ctx context.Context, serviceID, projectID, clusterID, appUID string) error
 	WorkerBindingGuard      func(ctx context.Context, serviceID, projectID, clusterID, appUID, requestID string) error
+	WorkerDetachGuard       func(ctx context.Context, serviceID, projectID, clusterID, appUID, requestID string) error
 	WorkerChartUpgradeGuard func(ctx context.Context, serviceID, projectID, clusterID, appUID string) error
 	LifecycleStore          LifecycleStore
 	ReleaseRegistered       func(context.Context, cloud.ClusterLifecycle) error
