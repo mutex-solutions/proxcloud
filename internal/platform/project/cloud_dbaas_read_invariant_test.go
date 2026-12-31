@@ -51,16 +51,29 @@ func (a *readInvariantAPI) GetApplication(context.Context, string, string) (map[
 	}
 	return copyReadInvariantApp(a.app), nil
 }
-func (a *readInvariantAPI) ApplyApplication(_ context.Context, app map[string]any) error {
+func (a *readInvariantAPI) MergePatchCR(_ context.Context, _, _, _, _, _ string, patch map[string]any) (map[string]any, error) {
 	a.applies++
-	a.lastApplied = copyReadInvariantApp(app)
-	// The API preserves server metadata/status; only requested metadata/spec are
-	// replaced here. This is not an atomic-concurrency or operator-fencing model.
-	for k, v := range a.lastApplied["metadata"].(map[string]any) {
-		a.app["metadata"].(map[string]any)[k] = v
+	// This is not an atomic-concurrency or operator-fencing model.
+	mergeApplication(a.app, copyReadInvariantApp(patch))
+	a.lastApplied = copyReadInvariantApp(a.app)
+	return copyReadInvariantApp(a.app), nil
+}
+
+// mergeApplication applies a JSON merge patch (RFC 7386), as the API server does.
+func mergeApplication(obj, patch map[string]any) {
+	for k, next := range patch {
+		part, isMap := next.(map[string]any)
+		if next == nil {
+			delete(obj, k)
+		} else if isMap {
+			if _, ok := obj[k].(map[string]any); !ok {
+				obj[k] = map[string]any{}
+			}
+			mergeApplication(obj[k].(map[string]any), part)
+		} else {
+			obj[k] = next
+		}
 	}
-	a.app["spec"] = a.lastApplied["spec"]
-	return nil
 }
 func (a *readInvariantAPI) ListCRs(_ context.Context, _, _, plural, _, _ string) ([]map[string]any, error) {
 	if plural != "mariadbs" {

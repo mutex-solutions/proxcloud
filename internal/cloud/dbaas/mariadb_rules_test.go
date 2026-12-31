@@ -442,14 +442,14 @@ func TestMariaDBStaging(t *testing.T) {
 		func() error { return svc.TriggerProjectBackup(t.Context(), spec.ProjectID, spec.ID, "20261224-120000") },
 	} {
 		svc.cfg.MariaDBStagingGi = 30 + i
-		if err := change(); err != nil || dig(values(), "mariadb", "stagingGi") != 30+i {
+		if err := change(); err != nil || dig(values(), "mariadb", "stagingGi") != float64(30+i) {
 			t.Errorf("an operator's store, change %d: %v, %v", i, err, values()["mariadb"])
 		}
 	}
 	api := newFakeAPI()
 	svc = olderDatabase(t, api, spec)
 	svc.cfg.MariaDBStagingGi = 40
-	if err := svc.SetBackup(t.Context(), spec.ProjectID, spec.ID, BackupSpec{Enabled: true, Schedule: "0 5 * * *"}); err != nil || dig(appValues(api.apps[key("argocd", spec.ID)]), "mariadb", "stagingGi") != 40 {
+	if err := svc.SetBackup(t.Context(), spec.ProjectID, spec.ID, BackupSpec{Enabled: true, Schedule: "0 5 * * *"}); err != nil || dig(appValues(api.apps[key("argocd", spec.ID)]), "mariadb", "stagingGi") != float64(40) {
 		t.Errorf("turned on: %v", err)
 	}
 	if _, _, _, values := mariaDB(t, "0.7.0", nil); values()["mariadb"] != nil {

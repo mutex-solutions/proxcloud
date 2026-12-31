@@ -606,6 +606,7 @@ sequenceDiagram
   `SET_AUTOSCALE` (below), and the day-2 set: `MANAGE_ACCESS {databases, users, roles?, expected?}`
   (declarative logical databases and users for postgresql / mariadb / valkey (users only) /
   opensearch; from v0.19.1 `true`, `false`, `yes`, `no`, `on`, `off`, `y`, `n` and `null` are no names, except on opensearch;
+  a postgresql user name cannot start with `pg_` or `cnpg_`, which PostgreSQL and CloudNativePG keep for their own roles;
   new passwords are returned once; with `expected: {databases, users}`, the lists as they were read, a change over other
   lists is a `409`), `RESET_USER_PASSWORD {username}`,
   `GET_LOGS {lines?}` (tail of every pod's engine log), `SET_PARAMETERS {parameters}` (the
@@ -841,7 +842,10 @@ only; the store stays wired so continuous archiving and point-in-time recovery k
 `CREATE_BACKUP` takes one now and `LIST_BACKUPS` reads the engine's backup objects live, newest first: `name`, `phase`,
 `createdAt`, `startedAt`, `finishedAt` and `error`, the operator's own text on why a run failed (empty when it did
 not fail). The console shows it under the run. For mariadb the list is the files in the store
-([below](#the-backups-of-a-mariadb-database)).
+([below](#the-backups-of-a-mariadb-database)). On postgresql, ferretdb and mysql, `CREATE_BACKUP` answers `409` while the
+backup asked for last is not completed: for an hour when it never began, for a day when it does not end. On a database chart
+before 0.8.1 each backup taken by hand, also the one before an upgrade or a change of the users, takes the one before it off
+the list. Its files stay in the store until the retention removes them.
 
 **A database made before its platform had object storage** (postgresql, ferretdb, mariadb, mysql) is not wired
 by enabling the store, and neither is a ferretdb, mariadb or mysql database made by `v0.16`, whose store took
@@ -1160,8 +1164,8 @@ was found in the operator's source and the chart, and matters only for a recover
   ingress fence does not admit. A backup then has no state at all, and the list shows `UNKNOWN` without an error. No restore
   starts either.
 - **mysql backups once both work:** with the weekly schedule a new database has none until the first Sunday,
-  because the daily incrementals fail without a full one. Each `CREATE_BACKUP` takes the one before it off the list, and
-  its files stay in the store: nothing expires them.
+  because the daily incrementals fail without a full one. Before chart 0.8.1 each `CREATE_BACKUP` takes the one before it off
+  the list. The files of a backup taken by hand stay in the store: nothing expires them.
 - **mysql restores once both work:** the operator looks in the new database's own empty folder, so the new database
   is `READY` and empty, and nothing in the portal says that the restore failed. With the right folder it never becomes
   ready, because the backup has the passwords of its source.

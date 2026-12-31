@@ -49,6 +49,7 @@ type fakeAPI struct {
 	failDelete  map[string]bool        // secret names whose DeleteSecret fails, and Applications whose delete does
 	onDelete    func(app string) error // runs in front of the delete of an Application; an error is its answer
 	onApps      func()                 // runs in front of a list of the Applications
+	posted      map[string]bool        // Applications that were made with a POST: its field manager keeps owning their keys
 }
 
 func newFakeAPI() *fakeAPI {
@@ -201,6 +202,9 @@ func (f *fakeAPI) ApplyApplication(_ context.Context, app map[string]any) error 
 	if old := f.apps[key(ns, name)]; app["status"] == nil && old["status"] != nil {
 		app["status"] = old["status"] // ArgoCD's: an apply does not touch it
 	}
+	if k := key(ns, name); f.posted[k] { // an apply does not remove a key that another manager owns
+		app = mergeInto(plainJSON(f.apps[k]).(map[string]any), app)
+	}
 	f.apps[key(ns, name)] = app
 	return nil
 }
@@ -254,11 +258,41 @@ func (f *fakeAPI) DeleteCR(_ context.Context, group, version, plural, ns, name s
 	return f.refuse
 }
 
-// MergePatchCR sets the finalizers of an Application, the only thing it is used for.
+// mergeInto applies a JSON merge patch (RFC 7386). What is equal already keeps its Go type, for the tests that compare it.
+func mergeInto(obj, patch map[string]any) map[string]any {
+	for k, next := range patch {
+		if next == nil {
+			delete(obj, k)
+		} else if part, ok := next.(map[string]any); ok {
+			has, _ := obj[k].(map[string]any)
+			if has == nil {
+				has = map[string]any{}
+			}
+			obj[k] = mergeInto(has, part)
+		} else if !reflect.DeepEqual(plainJSON(obj[k]), plainJSON(next)) {
+			obj[k] = next
+		}
+	}
+	return obj
+}
+
+// patchApplication is a change of the service, which names the kind.
+func (f *fakeAPI) patchApplication(ns, name string, patch map[string]any) (map[string]any, error) {
+	if f.failApply {
+		return nil, errors.New("patch failed")
+	}
+	f.ops = append(f.ops, "app:"+name)
+	return mergeInto(f.apps[key(ns, name)], patch), nil
+}
+
+// MergePatchCR changes an Application: as the service does, or its finalizers or the platform's addresses alone.
 func (f *fakeAPI) MergePatchCR(_ context.Context, _, _, plural, ns, name string, patch map[string]any) (map[string]any, error) {
 	app := f.apps[key(ns, name)]
 	if plural != "applications" || app == nil {
 		return nil, &kamajik8s.APIError{Status: 404, Message: "not found"}
+	}
+	if patch["kind"] == "Application" {
+		return f.patchApplication(ns, name, patch)
 	}
 	if network, ok := appValues(patch)["network"].(map[string]any); ok {
 		for _, field := range []string{"uid", "resourceVersion"} {
@@ -1381,19 +1415,31 @@ func (a revisionAPI) ApplyApplication(ctx context.Context, app map[string]any) e
 	return a.fakeAPI.ApplyApplication(ctx, app)
 }
 
+func (a revisionAPI) MergePatchCR(ctx context.Context, group, version, plural, ns, name string, patch map[string]any) (map[string]any, error) {
+	live, _ := a.apps[key(ns, name)]["metadata"].(map[string]any)
+	if rv := digStr(patch, "metadata", "resourceVersion"); rv != "" && (rv != digStr(live, "resourceVersion") || digStr(patch, "metadata", "uid") != digStr(live, "uid")) {
+		return nil, &kamajik8s.APIError{Status: 409, Message: "the object has been modified"}
+	}
+	app, err := a.fakeAPI.MergePatchCR(ctx, group, version, plural, ns, name, patch)
+	if err == nil {
+		app["metadata"].(map[string]any)["resourceVersion"] = digStr(live, "resourceVersion") + "1"
+	}
+	return app, err
+}
+
 // busyAPI is an API server on which ArgoCD writes the status between our read and our write, as often as left says.
 type busyAPI struct {
 	revisionAPI
 	left *int
 }
 
-func (a busyAPI) ApplyApplication(ctx context.Context, app map[string]any) error {
+func (a busyAPI) MergePatchCR(ctx context.Context, group, version, plural, ns, name string, patch map[string]any) (map[string]any, error) {
 	if *a.left > 0 {
 		*a.left--
-		live := a.apps[key(digStr(app, "metadata", "namespace"), digStr(app, "metadata", "name"))]["metadata"].(map[string]any)
+		live := a.apps[key(ns, name)]["metadata"].(map[string]any)
 		live["resourceVersion"] = digStr(live, "resourceVersion") + "1"
 	}
-	return a.revisionAPI.ApplyApplication(ctx, app)
+	return a.revisionAPI.MergePatchCR(ctx, group, version, plural, ns, name, patch)
 }
 
 // The chart update of a database does not fail because ArgoCD wrote the status at that moment. It ends when that goes on.

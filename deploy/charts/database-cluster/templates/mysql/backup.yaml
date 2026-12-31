@@ -17,6 +17,10 @@ metadata:
     {{- include "database-cluster.labels" . | nindent 4 }}
   annotations:
     argocd.argoproj.io/sync-wave: "1"
+    # The next run by hand renders another object, and this one stays: the list of backups is made of these objects. ArgoCD
+    # does not count it as a difference then, or the database would be out of sync, and deletes it with the Application.
+    argocd.argoproj.io/sync-options: Prune=false
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
 spec:
   clusterName: {{ $name }}
   storageName: proxcloud

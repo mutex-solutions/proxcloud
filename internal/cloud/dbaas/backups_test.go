@@ -672,12 +672,12 @@ func (v *versionedAPI) GetApplication(_ context.Context, ns, name string) (map[s
 	return app, nil
 }
 
-func (v *versionedAPI) ApplyApplication(ctx context.Context, app map[string]any) error {
-	if rv := digStr(app, "metadata", "resourceVersion"); rv != "" && rv != fmt.Sprint(v.version) {
-		return &kamajik8s.APIError{Status: http.StatusConflict, Message: "the object has been modified"}
+func (v *versionedAPI) MergePatchCR(ctx context.Context, group, version, plural, ns, name string, patch map[string]any) (map[string]any, error) {
+	if rv := digStr(patch, "metadata", "resourceVersion"); rv != "" && rv != fmt.Sprint(v.version) {
+		return nil, &kamajik8s.APIError{Status: http.StatusConflict, Message: "the object has been modified"}
 	}
 	v.version++
-	return v.fakeAPI.ApplyApplication(ctx, app)
+	return v.fakeAPI.MergePatchCR(ctx, group, version, plural, ns, name, patch)
 }
 
 // A schedule and a run by hand at the same moment, from two replicas of the portal: the later write is refused, on an

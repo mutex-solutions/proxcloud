@@ -34,11 +34,11 @@ func (a *optionAPI) GetSecretData(context.Context, string, string) (map[string][
 	return nil, fmt.Errorf("the database is away")
 }
 
-func (a *optionAPI) ApplyApplication(ctx context.Context, app map[string]any) error {
+func (a *optionAPI) MergePatchCR(ctx context.Context, group, version, plural, ns, name string, patch map[string]any) (map[string]any, error) {
 	if a.stale {
-		return &kamajik8s.APIError{Status: 409, Message: "the object has been modified"}
+		return nil, &kamajik8s.APIError{Status: 409, Message: "the object has been modified"}
 	}
-	return a.readInvariantAPI.ApplyApplication(ctx, app)
+	return a.readInvariantAPI.MergePatchCR(ctx, group, version, plural, ns, name, patch)
 }
 
 func optionFixture() (*Handler, *optionAPI, *Project, *externalservice.ExternalService, *cloud.CloudResource) {

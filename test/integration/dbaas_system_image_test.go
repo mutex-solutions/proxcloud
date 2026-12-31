@@ -185,6 +185,15 @@ func (a *systemImageAPI) ApplyApplication(_ context.Context, app map[string]any)
 	a.applied = app
 	return nil
 }
+func (a *systemImageAPI) MergePatchCR(ctx context.Context, _, _, _, ns, name string, patch map[string]any) (map[string]any, error) {
+	app, err := a.GetApplication(ctx, ns, name)
+	if err != nil {
+		return nil, err
+	}
+	applyMergePatch(app, patch)
+	a.applied = app
+	return app, nil
+}
 
 func TestSystemImageCheckReadsEveryMajor(t *testing.T) {
 	const id = "pc-d-abc12345"

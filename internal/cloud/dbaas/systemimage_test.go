@@ -414,9 +414,9 @@ type staleAPI struct {
 	applied map[string]any
 }
 
-func (f *staleAPI) ApplyApplication(_ context.Context, app map[string]any) error {
-	f.applied = app
-	return &kamajik8s.APIError{Status: 409, Message: "the object has been modified"}
+func (f *staleAPI) MergePatchCR(_ context.Context, _, _, _, _, _ string, patch map[string]any) (map[string]any, error) {
+	f.applied = patch
+	return nil, &kamajik8s.APIError{Status: 409, Message: "the object has been modified"}
 }
 
 func TestImageRebuildConsent(t *testing.T) {

@@ -1,7 +1,6 @@
 package dbaas
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -528,12 +527,16 @@ func (s *Service) restoreSource(ctx context.Context, engine, projectID, id strin
 	return kept, nil
 }
 
-// passwordLabels are the labels of a Secret with a password that can change later. mariadb-operator follows a change only
-// of a Secret with its own label; without it, it looks again after 10 hours or more.
+// passwordLabels are the labels of a Secret with a password that can change later. mariadb-operator and CloudNativePG
+// follow a change only of a Secret with a label of theirs; without it, they read the password again at some later time (10
+// hours or more for mariadb-operator), and until then the old one works and the new one does not.
 func (s *Service) passwordLabels(projectID, engine string) map[string]string {
 	labels := map[string]string{LabelProject: projectID, LabelService: s.serviceID, LabelManagedBy: ManagedByValue}
-	if engine == EngineMariaDB {
+	switch engine {
+	case EngineMariaDB:
 		labels[labelMariaDBWatch] = ""
+	case EnginePostgreSQL:
+		labels[labelCNPGReload] = "true"
 	}
 	return labels
 }
@@ -1584,10 +1587,14 @@ func (s *Service) TriggerBackup(ctx context.Context, dbID, stamp string) error {
 	if s.cfg.Backup.PlatformManaged {
 		return ErrBackupConflict // requires a project-scoped live check
 	}
-	return s.PatchDatabaseValues(ctx, dbID, func(values map[string]any) error {
+	return s.PatchDatabaseApp(ctx, dbID, func(app map[string]any) error {
+		values := appValues(app)
 		block, _ := values["backup"].(map[string]any)
 		if block == nil || block["enabled"] != true {
 			return fmt.Errorf("dbaas: backups are not enabled for this database")
+		}
+		if err := s.lastRunOver(ctx, app, stamp); err != nil {
+			return err
 		}
 		block["runAt"] = stamp
 		values["backup"] = block
@@ -1746,12 +1753,10 @@ func (s *Service) lbHost(ctx context.Context, ns, svcName string) (string, error
 	return "", nil
 }
 
-// PatchDatabaseApp mutates the database's Application (read → guard ownership → mutate → full
-// re-apply). The one reconcile path every post-create change goes through. Same SSA discipline
-// as kamaji's PatchClusterApp: the Application was created via server-side apply by this same
-// field manager, so a partial apply is an ownership retraction — every owned field absent from
-// the patch is REMOVED and the api server rejects the result with 422 (or silently drops the
-// resources-finalizer). Hence the full metadata + spec re-apply.
+// PatchDatabaseApp mutates the database's Application (read → guard ownership → mutate → merge patch of the difference).
+// The one reconcile path every post-create change goes through. Not a server-side apply: that removes a key only when no
+// other field manager owns it, and the one that made a registered database with a POST owns every key it had then. So a
+// backup schedule or a PostgreSQL option from the create would stay for ever. The patch names what is removed (mergePatch).
 //
 // A sync that still runs is ended when the spec changed: the chart puts backups in a later sync wave than the database,
 // and while a sync waits for the database to be healthy ArgoCD does not read a newer spec. A size that fits would never
@@ -1780,15 +1785,12 @@ func (s *Service) patchDatabaseApp(ctx context.Context, dbID string, options boo
 	if !managedBy(app) {
 		return fmt.Errorf("dbaas: database %s is not managed by proxcloud — refusing to modify", dbID)
 	}
-	meta := map[string]any{
-		"name":      dbID,
-		"namespace": s.cfg.ArgoNamespace,
-	}
-	// The whole spec is written back, so a change over a stale read would undo
-	// another one made since: an autoscale tick a backup policy, a resize a
-	// newer chart or system image. Keep the full SSA shape and require the same
-	// object and revision for every post-create edit, with or without a backup
-	// store. Never replay a callback with external effects.
+	meta := map[string]any{}
+	// A change was decided on what was read, so one over a stale read would
+	// undo or contradict another one made since: an autoscale tick a backup
+	// policy, a resize a newer chart or system image. Require the same object
+	// and revision for every post-create edit, with or without a backup store.
+	// Never replay a callback with external effects.
 	uid, rv := digStr(app, "metadata", "uid"), digStr(app, "metadata", "resourceVersion")
 	if uid != "" && rv != "" {
 		meta["uid"], meta["resourceVersion"] = uid, rv
@@ -1800,10 +1802,7 @@ func (s *Service) patchDatabaseApp(ctx context.Context, dbID string, options boo
 			return ErrBackupConflict
 		}
 	}
-	before, err := json.Marshal(app["spec"])
-	if err != nil {
-		return err
-	}
+	before := patchedParts(app)
 	held := s.holdForRepair(ctx, app)
 	runtime := postgresRuntime(appValues(app))
 	if err := mutate(app); err != nil {
@@ -1822,37 +1821,56 @@ func (s *Service) patchDatabaseApp(ctx context.Context, dbID string, options boo
 	if err := held(); err != nil {
 		return err
 	}
-	after, err := json.Marshal(app["spec"])
-	if err != nil {
-		return err
-	}
-	for _, k := range []string{"labels", "annotations", "finalizers"} {
-		if v := dig(app, "metadata", k); v != nil {
-			meta[k] = v
-		}
-	}
-	patch := map[string]any{
-		"apiVersion": "argoproj.io/v1alpha1",
-		"kind":       "Application",
-		"metadata":   meta,
-		"spec":       app["spec"],
-	}
-	err = s.api.ApplyApplication(ctx, patch)
-	var apiErr *kamajik8s.APIError
-	if errors.As(err, &apiErr) && apiErr.Status == 409 {
+	patch := mergePatch(before, patchedParts(app))
+	spec := patch["spec"]
+	changed, _ := patch["metadata"].(map[string]any)
+	maps.Copy(meta, changed)
+	patch["apiVersion"], patch["kind"], patch["metadata"] = "argoproj.io/v1alpha1", "Application", meta
+	_, err = s.api.MergePatchCR(ctx, "argoproj.io", "v1alpha1", "applications", s.cfg.ArgoNamespace, dbID, patch)
+	if kamajik8s.Conflict(err) || kamajik8s.NotFound(err) { // written, or deleted, since the read
 		return ErrBackupConflict
 	}
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(before, after) {
+	if spec != nil {
 		s.endSync(ctx, app, dbID)
 	}
 	return nil
 }
 
+// patchedParts are the parts of an Application that a change may touch, as plain JSON.
+func patchedParts(app map[string]any) map[string]any {
+	parts, _ := plainJSON(map[string]any{"spec": app["spec"], "metadata": map[string]any{
+		"labels": dig(app, "metadata", "labels"), "annotations": dig(app, "metadata", "annotations")}}).(map[string]any)
+	return parts
+}
+
+// mergePatch is the JSON merge patch (RFC 7386) that makes after of before, two plain JSON objects: only what differs, with
+// null for a key that is gone.
+func mergePatch(before, after map[string]any) map[string]any {
+	patch := map[string]any{}
+	for k, next := range after {
+		has, there := before[k]
+		if reflect.DeepEqual(has, next) && there {
+			continue
+		}
+		patch[k] = next
+		if next, ok := next.(map[string]any); ok {
+			has, _ := has.(map[string]any)
+			patch[k] = mergePatch(has, next)
+		}
+	}
+	for k := range before {
+		if _, kept := after[k]; !kept {
+			patch[k] = nil
+		}
+	}
+	return patch
+}
+
 // PatchDatabaseValues mutates the Application's helm values in place (RESIZE, SCALE_REPLICAS…):
-// same chart pin, same full re-apply.
+// same chart pin, same merge patch.
 func (s *Service) PatchDatabaseValues(ctx context.Context, dbID string, mutate func(values map[string]any) error) error {
 	return s.PatchDatabaseApp(ctx, dbID, func(app map[string]any) error {
 		values, _ := dig(app, "spec", "source", "helm", "valuesObject").(map[string]any)

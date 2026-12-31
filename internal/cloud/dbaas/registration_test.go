@@ -100,3 +100,46 @@ func TestRegisteredDatabaseCreation(t *testing.T) {
 		})
 	}
 }
+
+// The POST that makes a registered database owns every key it had then, so a server-side apply that leaves one out does not
+// remove it. A schedule and an option from the create go away all the same.
+func TestRegisteredDatabaseLosesWhatAChangeRemoves(t *testing.T) {
+	api, cfg, spec := newFakeAPI(), postgresTestConfig("0.8.0"), testSpec(EnginePostgreSQL, "18")
+	cfg.Backup = BackupConfig{Endpoint: "https://store.invalid", Bucket: "backups", AccessKey: "a", SecretKey: "s"}
+	spec.QueryStatistics = true
+	applyLive(t, api, BuildApplication(cfg, spec, "svc", "", BuildValues(cfg, spec)))
+	api.posted = map[string]bool{key("argocd", spec.ID): true}
+	values := func() map[string]any { return appValues(api.apps[key("argocd", spec.ID)]) }
+	if digStr(values(), "backup", "schedule") == "" || dig(values(), "postgresql", "queryStatistics") != true {
+		t.Fatalf("made with %v", values())
+	}
+	s := NewWithAPI(copyReadAPI{api}, cfg, "svc")
+	if err := s.SetBackup(t.Context(), spec.ProjectID, spec.ID, BackupSpec{Enabled: true, RetentionDays: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if left := dig(values(), "backup", "schedule"); left != nil {
+		t.Errorf("the schedule still runs: %v", left)
+	}
+	if err := s.patchDatabaseApp(t.Context(), spec.ID, true, func(app map[string]any) error {
+		delete(appValues(app)["postgresql"].(map[string]any), "queryStatistics")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if left := dig(values(), "postgresql", "queryStatistics"); left != nil {
+		t.Errorf("the query statistics stay on: %v", left)
+	}
+	if fins, _ := dig(api.apps[key("argocd", spec.ID)], "metadata", "finalizers").([]any); len(fins) != 1 {
+		t.Error("the finalizer is gone")
+	}
+}
+
+func TestMergePatch(t *testing.T) {
+	before := map[string]any{"same": 1.0, "gone": "x", "list": []any{1.0, 2.0}, "map": map[string]any{"keep": true, "gone": map[string]any{"a": 1.0}}, "scalar": "s"}
+	after := map[string]any{"same": 1.0, "list": []any{2.0}, "map": map[string]any{"keep": true, "new": map[string]any{}}, "scalar": map[string]any{"b": 2.0}}
+	want := map[string]any{"gone": nil, "list": []any{2.0}, "map": map[string]any{"gone": nil, "new": map[string]any{}}, "scalar": map[string]any{"b": 2.0}}
+	got := mergePatch(before, after)
+	if asJSON(t, got) != asJSON(t, want) || asJSON(t, mergeInto(before, got)) != asJSON(t, after) {
+		t.Errorf("patch %v", got)
+	}
+}

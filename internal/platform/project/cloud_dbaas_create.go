@@ -7,6 +7,7 @@ package project
 // applied.
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -127,6 +128,9 @@ func (h *Handler) checkRestore(r *http.Request, proj *Project, es *externalservi
 	db := source.Data["database"].(map[string]any)
 	created, _ := db["created_at"].(string)
 	ok, err := ds.CheckRestoreSource(r.Context(), es.ID, spec, created)
+	if refusal := new(httpx.HTTPError); errors.As(err, &refusal) {
+		return refusal
+	}
 	if err != nil {
 		return httpx.NewError(http.StatusServiceUnavailable, http.StatusServiceUnavailable, "restore: could not read the source database")
 	}
