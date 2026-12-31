@@ -67,8 +67,11 @@ set +f
 # an avatar): any https site, and any http site too on an installation that runs on plain HTTP.
 if [ "$ALLOW_INSECURE_AUTH" = true ]; then ANY_SITE="https: http:"; else ANY_SITE="https:"; fi
 
+FORM_ACTION="'self'"
 if [ "${PROXCLOUD_APP:-client}" = admin ]; then
-  # The operator console loads nothing from other sites and takes no payments.
+  # The manifest is posted directly to GitHub, without loading a third-party script.
+  FORM_ACTION="$FORM_ACTION https://github.com"
+  # The operator console takes no payments.
   SCRIPT_SRC="'self'"
   CONNECT_SRC="'self' $API_ORIGIN $ISSUER_ORIGIN$EXTRA_CONNECT"
   # The template preview is a srcdoc frame; nothing else is embedded.
@@ -87,7 +90,7 @@ fi
 
 # style-src 'unsafe-inline': the charts and the UI primitives set style attributes. Scripts get no
 # such exception: every script is a file of this image or of a payment provider named above.
-CSP="default-src 'self'; script-src $SCRIPT_SRC; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: $ANY_SITE; font-src 'self' data:; connect-src $CONNECT_SRC; frame-src $FRAME_SRC; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+CSP="default-src 'self'; script-src $SCRIPT_SRC; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: $ANY_SITE; font-src 'self' data:; connect-src $CONNECT_SRC; frame-src $FRAME_SRC; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action $FORM_ACTION; frame-ancestors 'none'"
 CSP="$(printf '%s' "$CSP" | tr -s ' ')"
 
 mkdir -p /etc/nginx/proxcloud

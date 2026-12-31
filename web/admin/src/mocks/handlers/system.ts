@@ -420,10 +420,19 @@ on("POST /admin/pdf-templates/:id/revert-to-default", ({ params }) => {
 // ─── Integrations ─────────────────────────────────────────────────────────────
 
 on("GET /admin/integrations", () => ({ data: db.integrations }))
+on("GET /admin/integrations/type/:type", ({ params }) => ({ data: db.integrations.filter((i) => i.thirdParty === params.type) }))
 on("GET /admin/integrations/stats", () => ({ data: db.integrationStats }))
 
 on("POST /admin/integrations", ({ opts }) => {
   const body = (opts.body ?? {}) as Doc
+  if (body.thirdParty === "GitHubApp") {
+    const id = `github-app-${body.config.purpose}`
+    if (db.integrations.some((i) => i.id === id)) throw new ApiError(409, 409, "GitHub App already registered")
+    const { purpose, appId, clientId, slug } = body.config
+    const item = { id, name: `GitHub App (${purpose})`, description: "", thirdParty: "GitHubApp", config: { purpose, appId, clientId, slug }, createdAt: new Date().toISOString() }
+    db.integrations.push(item)
+    return { data: item }
+  }
   const item = { id: db.nextId("int"), createdAt: new Date().toISOString(), ...body }
   db.integrations.push(item)
   const stat = db.integrationStats.find((s) => s.name === body.thirdParty)

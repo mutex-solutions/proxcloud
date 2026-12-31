@@ -1,9 +1,33 @@
-# Register an existing GitHub App
+# Register a GitHub App
 
 An operator with `admin:integration:manage` can save one GitHub.com App for
 each purpose. Registration does **not** enable builds or coding tasks, connect
 any projects or start a platform run. It is separate from the `GitHub` token
 used for template packages.
+
+## Create a builds App without copying credentials
+
+In **Managed services**, open the location's shared **Functions** settings.
+Save the draft before leaving for GitHub, then under **GitHub Builds** choose
+**Create GitHub App**. Confirm the name in GitHub and return in the same tab
+within 15 minutes. If your console session ended meanwhile, sign in again in
+that tab and the registration continues. The server validates the App and seals its credentials; the
+console only shows public registration status. Set `PROXCLOUD_SELF_UI_BASE_URL`
+and `PROXCLOUD_SELF_ADMIN_BASE_URL` to the respective HTTPS console origins.
+Exclude the `/github/builds/callback` query string and its referrer from any
+external proxy or ingress access logs.
+
+Registration is shared across locations. It does not authorize any location
+to run builds. Review the isolation warning, enable the project registry and
+functions, explicitly consent, save the settings, and run Check and Apply at
+that location. A failed Apply leaves the App registered: retry the platform
+run without creating another App. Disabling builds leaves ordinary functions,
+template RUN settings, and the App unchanged.
+
+## Use an existing GitHub App
+
+For builds, choose **Use an App I have** in the same panel to enter its public
+identity, OAuth client secret and private key. The credentials are write-only.
 
 Use different Apps. The `builds` App needs **Contents: read**. The `agents`
 App needs **Contents: write** and **Pull requests: write**. The separate

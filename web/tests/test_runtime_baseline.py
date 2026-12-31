@@ -111,6 +111,7 @@ class EntrypointTests(unittest.TestCase):
                 self.assertEqual(policy["default-src"], ["'self'"])
                 self.assertEqual(policy["object-src"], ["'none'"])
                 self.assertEqual(policy["frame-ancestors"], ["'none'"])
+                self.assertEqual(policy["form-action"], ["'self'"] + (["https://github.com"] if app == "admin" else []))
                 self.assertIn("'self'", policy["script-src"])
                 self.assertNotIn("'unsafe-inline'", policy["script-src"])
                 self.assertNotIn("'unsafe-eval'", policy["script-src"])
@@ -149,6 +150,7 @@ class ConsoleRoutesTests(unittest.TestCase):
         # The app's own routes, deep links included, fall back to the page as before.
         ("GET", "/", 200, "index.html"),
         ("GET", "/dashboard", 200, "index.html"),
+        ("GET", "/github/builds/callback?code=test-code&state=test-state", 200, "index.html"),
         ("GET", "/p/prj-aurora/servers", 200, "index.html"),
         ("GET", "/system/hmac-keys", 200, "index.html"),
         ("GET", "/docs/reference/mcp-server", 200, "index.html"),
@@ -206,6 +208,9 @@ class ConsoleRoutesTests(unittest.TestCase):
                 got, headers, body = ask(method, path)
                 self.assertEqual(got, status)
                 self.assertEqual(headers.get("X-Content-Type-Options"), "nosniff")  # every location includes the file
+                if path.startswith("/github/builds/callback?"):
+                    self.assertEqual(headers.get("Referrer-Policy"), "no-referrer")
+                    self.assertEqual(headers.get("Cache-Control"), "no-store")
                 if served:
                     self.assertEqual(body, self.FILES[served])
                 else:

@@ -14,8 +14,9 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
-import { apiFetch } from "@/lib/api"
+import { ApiError, apiFetch } from "@/lib/api"
 import { useAdminMe } from "@/lib/auth"
+import { githubBuildsAppsPath, githubBuildsManifestPath, takeGitHubBuildsReturn } from "@/lib/github-builds-return"
 import { fmtDateTime } from "@/lib/format"
 import { useAdminList } from "@/lib/hooks"
 import { hasPermission } from "@/lib/permissions"
@@ -861,6 +862,22 @@ function isInstallerManaged(p: ProviderRow, providers: ProviderRow[]) {
 
 export default function PlatformPage() {
   const [params, setParams] = useSearchParams()
+  const qc = useQueryClient()
+  useEffect(() => {
+    const result = takeGitHubBuildsReturn()
+    if (!result) return
+    const { installation, code, state } = result
+    if (!installation || !code || !state) {
+      toast.error("GitHub App registration was not completed. Start again from GitHub Builds.")
+      return
+    }
+    void apiFetch(`${githubBuildsManifestPath(installation)}/return`, { method: "POST", body: { code, state } }).then(
+      () => toast.success("GitHub App registered. Save consent and review Apply to enable builds at this location."),
+      (e: unknown) => toast.error(e instanceof ApiError && e.status === 409
+        ? "A builds App is already registered. Reload its status before making changes."
+        : "GitHub App registration could not be completed. Check its status before starting again."),
+    ).finally(() => qc.invalidateQueries({ queryKey: ["admin-list", githubBuildsAppsPath] }))
+  }, [qc])
   const list = useQuery({
     queryKey: [...PLATFORM_KEY, "installations"],
     // The signal ends a read that the operator left the page before: the next visit would take its answer for its own.

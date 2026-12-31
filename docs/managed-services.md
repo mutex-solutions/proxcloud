@@ -2371,6 +2371,17 @@ cluster, address, certificate or DNS name.
 | `enabled` | Build the function side. `false`, or no block, builds none of it. |
 | `portalURL` | The portal's API as `sandbox-proxy` reaches it, `https://host[:port]`. Empty: the save fills in the API's own base URL (`PROXCLOUD_SELF_API_BASE_URL`) and stores it. Plain `http` is refused: the proxy sends a bearer token there. With `separate` the host is an IPv4 address outside `nodeRange`, the cluster's `metallbRange` and the proxy address. |
 | `portalCA` | PEM certificates the proxy trusts the portal by, for a portal whose certificate no public authority signed. Public data. With `separate` the portal's certificate must name the address in `portalURL`. |
+| `builds` | Optional GitHub build settings: `enabled`, `acknowledgeSharedNode`, and `registryMirrors`. No block means no build consent. A missing or `null` mirror list uses `mirror.gcr.io`; `[]` disables mirrors. |
+
+**GitHub Builds** is a separate opt-in for each shared location that has
+functions and the project registry. **On this platform a build always runs on a
+machine of the platform cluster. gVisor is the one wall between a customer's
+Dockerfile and that machine.** Builds run customer code as root with internet
+access. Mirror operators can see requested image names. Register the read-only
+[builds App](github-app-registration.md) from the panel, accept the risk, save
+the settings, then check and review Apply. An App registration does not enable
+builds or start Apply. Retry a failed Apply with the same App. Disabling builds
+does not disable ordinary functions or template RUN builds.
 
 **The portal's certificate.** The proxy verifies the certificate the portal serves at `portalURL`
 for the URL's host, with its image's roots and `portalCA`. The save and the Check's row

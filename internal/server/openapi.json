@@ -16769,6 +16769,41 @@
     }
    }
   },
+  "/api/v1/admin/platform/installations/{id}/github-builds/manifest": {
+   "post": {
+    "summary": "Start GitHub builds App registration",
+    "description": "Requires an operator session with admin:service:manage and admin:integration:manage. Returns a fixed read-only GitHub.com App manifest and state (expires in 15 minutes). Post the serialized manifest as the manifest form field to https://github.com/settings/apps/new with the state query parameter. Does not enable builds or replace an existing App.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "responses": {
+     "200": {"description": "App manifest and operator- and installation-bound state.", "content": {"application/json": {"schema": {
+      "type": "object", "required": ["data"], "properties": {"data": {
+       "type": "object", "required": ["manifest", "state"], "properties": {"manifest": {"type": "object"}, "state": {"type": "string"}}
+      }}
+     }}}},
+     "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/api/v1/admin/platform/installations/{id}/github-builds/manifest/return": {
+   "post": {
+    "summary": "Finish GitHub builds App registration",
+    "description": "Requires the same operator session identity and the same installation as the start. Consumes state before converting the code. Saves a checked, encrypted App without changing site settings or starting an Apply.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+    "requestBody": {"required": true, "content": {"application/json": {"schema": {
+     "type": "object", "required": ["code", "state"], "additionalProperties": false,
+     "properties": {"code": {"type": "string", "maxLength": 100}, "state": {"type": "string", "maxLength": 128}}
+    }}}},
+    "responses": {
+     "200": {"description": "Saved integration, with public config and no credentials.", "content": {"application/json": {"schema": {
+      "type": "object", "required": ["data"], "properties": {"data": {"type": "object", "properties": {
+       "id": {"const": "github-app-builds"}, "thirdParty": {"const": "GitHubApp"}, "name": {"type": "string"}, "generation": {"type": "string"},
+       "config": {"type": "object", "properties": {"purpose": {"const": "builds"}, "appId": {"type": "integer"}, "clientId": {"type": "string"}, "slug": {"type": "string"}}}
+      }}}
+     }}}},
+     "400": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "default": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
   "/api/v1/admin/service/{id}": {
    "put": {
     "summary": "Update a provider (admin:service:manage)",

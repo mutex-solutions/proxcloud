@@ -81,6 +81,8 @@ func (h *Handler) routePlatform(r chi.Router) {
 	r.Get("/platform/installations/{id}", h.platformGet)
 	r.Put("/platform/installations/{id}", h.platformUpdate)
 	r.Put("/platform/installations/{id}/credentials", h.platformCredentials)
+	r.Post("/platform/installations/{id}/github-builds/manifest", h.githubManifestStart)
+	r.Post("/platform/installations/{id}/github-builds/manifest/return", h.githubManifestReturn)
 	r.Put("/platform/installations/{id}/certificates/{use}", h.platformCertificate)
 	r.Put("/platform/installations/{id}/store-acme-token", h.platformStoreACMEToken)
 	r.Get("/platform/installations/{id}/object-store-ca", h.platformStoreCA)

@@ -44,9 +44,10 @@ export type SandboxSpec = Partial<SandboxMachines> & {
   // function exists). portalURL is where sandbox-proxy reaches this ProxCloud's API (empty: the API fills in its own
   // PROXCLOUD_SELF_API_BASE_URL), portalCA the certificate it trusts for that (empty: a publicly trusted one). Offered
   // only by a release whose BOM pins a sandbox chart that has the function objects (bomOffersFunctions).
-  functions?: { enabled: boolean; portalURL?: string; portalCA?: string }
+  functions?: { enabled: boolean; portalURL?: string; portalCA?: string; builds?: FunctionBuildSpec }
   templates?: { imports?: { enabled?: boolean }; builds?: { enabled?: boolean } }
 }
+type FunctionBuildSpec = { enabled: boolean; acknowledgeSharedNode: boolean; registryMirrors?: string[] | null }
 export type Attach = "all" | "new" | "none"
 export const ATTACH_LABEL: Record<Attach, string> = {
   all: "All projects: the ones that exist and every new one",
@@ -82,7 +83,7 @@ export type Installation = {
     // token's Secret is in the cluster and again after the apply that took functions away.
     sandbox?: { placement: string; nodeRange: string; proxyAddress: string; count: number; certificate?: string; builtAt?: string
       autoscale?: BuiltAutoscale // the same for the separate sandbox cluster; count is then the maximum
-      functions?: { portalURL: string; portalCA?: string; tokenVersion: string }
+      functions?: { portalURL: string; portalCA?: string; tokenVersion: string; buildProbe?: { runId: string } }
       imports?: { worker: string; address: string; ready: boolean; buildsReady?: boolean } }
     tenantsAttach?: Attach // the choice the last run applied
     registryAttach?: Attach // the same for the registry's provider, which can come with a later run
@@ -170,7 +171,7 @@ export type BOM = {
   release: string; sha256: string
   kubernetes: { version: string; nodeImage: { package: string; tag: string; digest: string } }
   seed: { image: { package: string; tag: string; digest: string } }
-  images?: { sandboxImport?: string }
+  images?: { sandboxImport?: string; functionFetch?: string }
   tenantCharts?: { database?: { version: string } } // what the provider pins for new databases
   components: { name: string; cluster: string; group?: string; feature?: string; chart: { version: string; digest?: string } }[]
 }
@@ -304,7 +305,11 @@ export type SandboxForm = {
 }
 // The Functions tick under Sandboxes. stored: the settings read from the API hold a functions block, so the form
 // sends one back also when the tick is off (a block without it would keep the stored one).
-export type FunctionsForm = { enabled: boolean; portalURL: string; portalCA: string; stored: boolean }
+export type FunctionBuildForm = { enabled: boolean; acknowledgeSharedNode: boolean; mirrors: string | null }
+export type FunctionsForm = { enabled: boolean; portalURL: string; portalCA: string; stored: boolean; builds?: FunctionBuildForm }
+export const FUNCTION_BUILD_TRUST = "On this platform a build always runs on a machine of the platform cluster. gVisor is the one wall between a customer's Dockerfile and that machine."
+const FUNCTION_BUILD_MIRROR = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/
+const functionBuildMirrors = (text: string) => text.split(",").map((v) => v.trim()).filter(Boolean)
 
 const group = (cores: string, mem: string): GroupForm => ({ nodes: [], count: "1", autoscale: false, min: "", max: "", stored: false, cores, memoryGiB: mem, diskGiB: "40" })
 export const emptyForm: Form = {
@@ -598,9 +603,12 @@ function sandboxSpec(sb: SandboxForm): SandboxSpec | undefined {
 
 // No tick and nothing stored sends no functions key at all: the body is the one of a release without functions.
 function functionsSpec(fn: FunctionsForm): Pick<SandboxSpec, "functions"> {
-  if (!fn.enabled) return fn.stored ? { functions: { enabled: false } } : {}
+  const b = fn.builds
+  const builds = b && { enabled: fn.enabled && b.enabled, acknowledgeSharedNode: b.acknowledgeSharedNode,
+    registryMirrors: b.mirrors === null ? null : functionBuildMirrors(b.mirrors) }
+  if (!fn.enabled) return fn.stored || b ? { functions: { enabled: false, ...(builds ? { builds } : {}) } } : {}
   const ca = fn.portalCA.trim()
-  return { functions: { enabled: true, portalURL: fn.portalURL.trim(), ...(ca ? { portalCA: ca } : {}) } }
+  return { functions: { enabled: true, portalURL: fn.portalURL.trim(), ...(ca ? { portalCA: ca } : {}), ...(builds ? { builds } : {}) } }
 }
 
 export function specToForm(name: string, s: Spec): Form {
@@ -639,7 +647,12 @@ function sandboxForm(sb?: SandboxSpec): SandboxForm {
     tlsMode: sb.tls?.mode === "secret" ? "secret" : "selfsigned",
     imports: sb.templates?.imports?.enabled,
     builds: sb.templates?.builds?.enabled,
-    functions: { enabled: sb.functions?.enabled === true, portalURL: sb.functions?.portalURL ?? "", portalCA: sb.functions?.portalCA ?? "", stored: !!sb.functions },
+    functions: { enabled: sb.functions?.enabled === true, portalURL: sb.functions?.portalURL ?? "", portalCA: sb.functions?.portalCA ?? "", stored: !!sb.functions,
+      ...(sb.functions?.builds ? { builds: {
+        enabled: sb.functions.builds.enabled, acknowledgeSharedNode: sb.functions.builds.acknowledgeSharedNode,
+        mirrors: sb.functions.builds.registryMirrors?.join(", ") ?? null,
+      } } : {}),
+    },
   }
 }
 
@@ -837,6 +850,14 @@ export function validate(f: Form): Problem[] {
     if (sb.functions.enabled && sb.placement === "separate") bad("sbxFunctions", SEPARATE_FUNCTIONS_REFUSED)
     if (sb.functions.enabled) {
       if (!portalURL(sb.functions.portalURL)) bad("sbxFnUrl", "Portal URL: the https:// address sandbox-proxy reaches this ProxCloud at, such as https://cloud.example.org, with no query, fragment or credentials; empty takes this API's own address.")
+      const b = sb.functions.builds
+      if (b?.enabled) {
+        if (!f.registry.enabled || !b.acknowledgeSharedNode) bad("sbxFnBuilds", "GitHub builds need the project registry and explicit consent.")
+        const mirrors = functionBuildMirrors(b.mirrors ?? "")
+        if (mirrors.length > 4 || mirrors.some((m) => m.length > 253 || !FUNCTION_BUILD_MIRROR.test(m))) {
+          bad("sbxFnMirrors", "Enter up to four DNS names without credentials, paths or schemes.")
+        }
+      }
       const ca = sb.functions.portalCA.trim()
       if (ca && !/^-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----$/.test(ca)) bad("sbxFnCa", "Portal CA: one or more PEM certificates (-----BEGIN CERTIFICATE-----), or empty when the portal's certificate is publicly trusted.")
     }

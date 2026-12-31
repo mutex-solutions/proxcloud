@@ -189,6 +189,8 @@
 /api/v1/admin/platform/installations/{id} GET PUT
 /api/v1/admin/platform/installations/{id}/certificates/{use} PUT
 /api/v1/admin/platform/installations/{id}/credentials PUT
+/api/v1/admin/platform/installations/{id}/github-builds/manifest POST
+/api/v1/admin/platform/installations/{id}/github-builds/manifest/return POST
 /api/v1/admin/platform/installations/{id}/kubernetes-version POST
 /api/v1/admin/platform/installations/{id}/object-store-ca GET
 /api/v1/admin/platform/installations/{id}/plan GET

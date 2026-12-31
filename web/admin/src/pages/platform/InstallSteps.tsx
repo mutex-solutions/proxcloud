@@ -15,14 +15,17 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { ApiError, apiFetch } from "@/lib/api"
+import { useAdminMe } from "@/lib/auth"
+import { githubBuildsAppsPath, githubBuildsManifestPath } from "@/lib/github-builds-return"
+import { hasPermission } from "@/lib/permissions"
 import { fmtDate } from "@/lib/format"
 import { useAdminList } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
 import { CheckRows, CopyBlock, ErrorNote, LINK, StepCard } from "@/pages/setup/common"
 import { errMsg, fetchText, readProvider, setupStatusQuery, useClusterInfo } from "@/pages/setup/shared"
 import {
-  AUTOSCALE_HINT, CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomAutoscales, bomBuildsThree, bomServesPages, bomOffersFunctions, bomOffersIssuer, bomOffersRegistry, bomOffersSandboxes, bomSellsMariaDB, checkAction, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, mariadbCeiling, mariadbNow, mariadbOwnRoom, mariadbRoomTooLarge, plannedMemory, sandboxRoom, sellMariaDB, sizeVaries, specToForm, switchAutoscale, validate,
-  STORE_PRESERVED, bomOffersStore, type BOM, type Check, type Form, type GroupForm, type Installation, type MachineForm, type OperatorCertificate, type Plan, type Preset, type Problem, type SandboxForm, type SiteNode, type TenantProbe, type Upgrade, type UpgradePart,
+  AUTOSCALE_HINT, CAPI_TOKEN, CSI_TOKEN, ENROLL_PREFIX, GROUPS, PLATFORM_KEY, GROUP_USE, PRESETS, SHARED_GIVES_UP, TOKEN_SECRET, applyPreset, attachDefault, bomAutoscales, bomBuildsThree, bomServesPages, bomOffersFunctions, bomOffersIssuer, bomOffersRegistry, bomOffersSandboxes, bomSellsMariaDB, checkAction, enrollProblem, emptyForm, errCode, errProblems, formToSpec, FUNCTIONS_GIVE_UP, FUNCTION_BUILD_TRUST, chartAtLeast, SEPARATE_FUNCTIONS_REFUSED, gib, isConflict, mariadbCeiling, mariadbNow, mariadbOwnRoom, mariadbRoomTooLarge, plannedMemory, sandboxRoom, sellMariaDB, sizeVaries, specToForm, switchAutoscale, validate,
+  STORE_PRESERVED, bomOffersStore, type BOM, type Check, type Form, type FunctionBuildForm, type GroupForm, type Installation, type MachineForm, type OperatorCertificate, type Plan, type Preset, type Problem, type SandboxForm, type SiteNode, type TenantProbe, type Upgrade, type UpgradePart,
 } from "./model"
 import { PeerFences } from "@/pages/system/PeerFences"
 import { AttachChoice } from "./Tenants"
@@ -209,15 +212,113 @@ function SandboxCertificate({ installationId, stored, canManage }: { installatio
   )
 }
 
+function GitHubBuildSettings({ value, onChange, canManage, canEnable, ready, installationId, dirty, problems }: {
+  value?: FunctionBuildForm; onChange: (v: FunctionBuildForm) => void; canManage: boolean; canEnable: boolean
+  ready: boolean; installationId?: string; dirty: boolean; problems: Problem[]
+}) {
+  const { data: me } = useAdminMe()
+  const qc = useQueryClient()
+  const canRead = !!me && hasPermission(me.permissions, "admin:integration:read")
+  const canRegister = canManage && !!me && hasPermission(me.permissions, "admin:integration:manage")
+  const apps = useAdminList<{ id: string; config: { purpose: string; slug: string } }>(githubBuildsAppsPath, canRead)
+  const app = apps.data?.data?.find((row) => row.config?.purpose === "builds")
+  const [manual, setManual] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  const current = value ?? { enabled: false, acknowledgeSharedNode: false, mirrors: null }
+  const start = async () => {
+    if (!installationId) return
+    setBusy(true)
+    setError("")
+    try {
+      const { manifest, state } = await apiFetch<{ manifest: object; state: string }>(githubBuildsManifestPath(installationId), { method: "POST" })
+      const form = document.createElement("form")
+      form.method = "POST"
+      form.action = `https://github.com/settings/apps/new?${new URLSearchParams({ state })}`
+      const field = document.createElement("input")
+      field.type = "hidden"
+      field.name = "manifest"
+      field.value = JSON.stringify(manifest)
+      form.append(field)
+      document.body.append(form)
+      form.submit()
+      form.remove()
+    } catch (e) {
+      setError(errMsg(e))
+      setBusy(false)
+      void qc.invalidateQueries({ queryKey: ["admin-list", githubBuildsAppsPath] })
+    }
+  }
+  const register = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault()
+    const form = e.currentTarget
+    const fields = new FormData(form)
+    setBusy(true)
+    setError("")
+    try {
+      await apiFetch("/admin/integrations", { method: "POST", body: {
+        thirdParty: "GitHubApp",
+        config: { purpose: "builds", appId: Number(fields.get("appId")), clientId: fields.get("clientId"), slug: fields.get("slug") },
+        secret: { clientSecret: fields.get("clientSecret"), privateKey: fields.get("privateKey") },
+      } })
+      form.reset()
+      setManual(false)
+      toast.success("GitHub App registered. Save consent and review Apply to enable builds at this location.")
+    } catch (e) {
+      setError(e instanceof ApiError && e.status === 409 ? "A builds App is already registered." : "Could not register the builds App. Check its identity, private key and read-only permissions.")
+    } finally {
+      setBusy(false)
+      void qc.invalidateQueries({ queryKey: ["admin-list", githubBuildsAppsPath] })
+    }
+  }
+  const consentProblem = problems.find((p) => p.field === "sbxFnBuilds")
+  return (
+    <section aria-labelledby="sbxFnBuilds-title" className="space-y-2 border p-3">
+      <h4 id="sbxFnBuilds-title" className="text-sm font-medium">GitHub Builds</h4>
+      <p id="sbxFnBuilds-hint" className="text-sm text-muted-foreground">{FUNCTION_BUILD_TRUST} Builds run customer code as root inside gVisor and have internet access.</p>
+      <div className="flex items-start gap-2">
+        <Checkbox id="sbxFnBuilds" checked={current.enabled && current.acknowledgeSharedNode} disabled={!canManage || (!canEnable && !current.enabled)}
+          aria-describedby={consentProblem ? "sbxFnBuilds-hint sbxFnBuilds-error" : "sbxFnBuilds-hint"}
+          onCheckedChange={(v) => onChange({ ...current, enabled: v === true, acknowledgeSharedNode: v === true })} />
+        <Label htmlFor="sbxFnBuilds">I accept this risk and allow GitHub builds at this location</Label>
+      </div>
+      {consentProblem ? <p id="sbxFnBuilds-error" className="text-xs text-destructive">{consentProblem.message}</p> : null}
+      {!canEnable && !current.enabled ? <p className="text-xs text-muted-foreground">Enabling builds requires the project registry and a release with sandbox chart 0.3.1 or newer and the pinned fetch helper.</p> : null}
+      <Field id="sbxFnMirrors" label="Registry mirrors (optional)" value={current.mirrors ?? "mirror.gcr.io"} problems={problems}
+        disabled={!canManage || !current.enabled} onChange={(e) => onChange({ ...current, mirrors: e.target.value })}
+        hint="Comma-separated DNS names. A mirror can see requested image names. Clear the field to disable mirrors." />
+      <p className="text-sm" role="status">{app ? `Builds App registered: ${app.config.slug}.` : !canRead || apps.isError ? "Builds App status unavailable." : apps.isPending ? "Reading builds App status…" : "No builds App registered."}</p>
+      <p className="text-sm text-muted-foreground">{ready ? "The last Apply passed the build isolation probe." : "This location has no successful build isolation probe for its current Apply."} Registration is shared across locations and never enables builds. Save settings, run Check and review Apply for this location. If Apply fails, retry without registering again.</p>
+      {canRegister && !app ? <div className="flex flex-wrap gap-2">
+        <Button type="button" variant="outline" disabled={busy || !installationId || dirty} onClick={() => void start()}>Create GitHub App</Button>
+        <Button type="button" variant="outline" disabled={busy} onClick={() => { setManual(!manual); setError("") }}>Use an App I have</Button>
+        {!installationId || dirty ? <p className="w-full text-xs text-muted-foreground">Save your settings before leaving for GitHub.</p> : null}
+      </div> : null}
+      {canRegister && !app && manual ? (
+        <form className="grid gap-2" autoComplete="off" onSubmit={(e) => void register(e)}>
+          <Field id="sbxAppID" name="appId" label="App ID" type="number" min="1" max={Number.MAX_SAFE_INTEGER} required problems={[]} disabled={busy} />
+          <Field id="sbxAppClientID" name="clientId" label="Client ID" required problems={[]} disabled={busy} />
+          <Field id="sbxAppSlug" name="slug" label="App slug" required problems={[]} disabled={busy} />
+          <Field id="sbxAppSecret" name="clientSecret" label="Client secret" type="password" autoComplete="new-password" required problems={[]} disabled={busy} />
+          <Label htmlFor="sbxAppKey">Private key (PEM)</Label>
+          <Textarea id="sbxAppKey" name="privateKey" required disabled={busy} spellCheck={false} />
+          <Button type="submit" variant="outline" className="justify-self-start" disabled={busy}>Register existing App</Button>
+        </form>
+      ) : null}
+      {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
+    </section>
+  )
+}
+
 // The Sandboxes block of the settings: off, a node group of the platform cluster, or a cluster of its own. built is
 // what a run made (status.sandbox): from then on the placement only goes to Off, and the range and the proxy address
 // stay. Shown only for a release whose BOM has the sandbox chart, or when the stored settings already hold a block.
 // functionsOffered: the BOM pins a sandbox chart with the function objects, or the stored block already names
 // functions; without it nothing of functions is on the page and nothing of them is sent.
-function SandboxSettings({ value, onChange, nodes, problems, canManage, built, schedulerOff, functionsOffered, importsOffered, registryEnabled, installationId, certificate, autoscale }: {
+function SandboxSettings({ value, onChange, nodes, problems, canManage, built, schedulerOff, functionsOffered, importsOffered, registryEnabled, buildsOffered, buildsReady, draftDirty, installationId, certificate, autoscale }: {
   value: SandboxForm; onChange: (v: SandboxForm) => void; nodes: string[]; problems: Problem[]; canManage: boolean
   built?: NonNullable<Installation["status"]["sandbox"]>; schedulerOff: boolean; functionsOffered: boolean; importsOffered: boolean; registryEnabled: boolean
-  installationId?: string; certificate?: OperatorCertificate; autoscale: AutoscaleSite
+  buildsOffered: boolean; buildsReady: boolean; draftDirty: boolean; installationId?: string; certificate?: OperatorCertificate; autoscale: AutoscaleSite
 }) {
   const on = value.placement === "shared" || value.placement === "separate"
   const set = (next: Partial<SandboxForm>) => onChange({ ...value, ...next })
@@ -359,7 +460,7 @@ function SandboxSettings({ value, onChange, nodes, problems, canManage, built, s
               </p>
               <ul className="list-disc pl-5">{FUNCTIONS_GIVE_UP.map((line) => <li key={line}>{line}</li>)}</ul>
               <span className="mt-3 flex items-start gap-2">
-                <Checkbox id="sbxFunctions" className="mt-0.5" checked={fn.enabled} disabled={!canManage} aria-describedby="sbxFunctions-hint" onCheckedChange={(v) => setFn({ enabled: v === true })} />
+                <Checkbox id="sbxFunctions" className="mt-0.5" checked={fn.enabled} disabled={!canManage} aria-describedby="sbxFunctions-hint" onCheckedChange={(v) => setFn({ enabled: v === true, ...(v !== true && fn.builds ? { builds: { ...fn.builds, enabled: false, acknowledgeSharedNode: false } } : {}) })} />
                 <Label htmlFor="sbxFunctions" className="font-normal">Functions: I have read this, and tenants of this site may run functions on the sandbox machines.</Label>
               </span>
               <p id="sbxFunctions-hint" className="mt-1 text-xs text-muted-foreground">
@@ -382,6 +483,8 @@ function SandboxSettings({ value, onChange, nodes, problems, canManage, built, s
               </div>
             </div>
           ) : null}
+          {fn.enabled ? <GitHubBuildSettings value={fn.builds} onChange={(builds) => setFn({ builds })} canManage={canManage}
+            canEnable={registryEnabled && buildsOffered} ready={buildsReady} installationId={installationId} dirty={draftDirty} problems={problems} /> : null}
         </>
       ) : null}
     </>
@@ -792,7 +895,9 @@ export function SettingsStep({ installation, live, serviceId, multiple, canManag
         <SandboxSettings value={form.sandbox} onChange={(sandbox) => setForm({ ...form, sandbox })} nodes={nodes} problems={problems} canManage={canManage}
           built={installation?.status.sandbox} schedulerOff={!!installation?.schedulerNote} functionsOffered={bomOffersFunctions(bom.data) || form.sandbox.functions.stored}
           importsOffered={!!bom.data?.images?.sandboxImport || form.sandbox.imports !== undefined || form.sandbox.builds !== undefined} registryEnabled={form.registry.enabled}
-          installationId={installation?.id} certificate={installation?.certificates?.sandbox} autoscale={autoscale} />
+          buildsOffered={!!bom.data?.images?.functionFetch && chartAtLeast(bom.data.components.find((c) => c.feature === "sandbox")?.chart.version ?? "", [0, 3, 1])}
+          buildsReady={!!installation?.spec.sandbox?.functions?.builds?.enabled && installation.status.phase === "ready" && !!installation.lastRunId && installation.status.sandbox?.functions?.buildProbe?.runId === installation.lastRunId}
+          draftDirty={JSON.stringify(form) !== JSON.stringify(stored)} installationId={installation?.id} certificate={installation?.certificates?.sandbox} autoscale={autoscale} />
       ) : null}
 
       <H3>Storage</H3>

@@ -19,6 +19,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
+	"github.com/mutex-solutions/proxcloud/internal/githubapp"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
@@ -171,8 +172,10 @@ type Handler struct {
 	// githubCountFn overrides the GitHub integration count (tests only; nil = the repository).
 	githubCountFn func(ctx context.Context) (int64, error)
 	// Separate from the template PAT: production uses GitHub.com and the integration store.
-	githubAppCheck githubAppCheck
-	githubAppStore githubAppStore
+	githubAppCheck                              githubAppCheck
+	githubAppStore                              githubAppStore
+	githubAppConvert                            func(context.Context, githubapp.Purpose, string) (githubapp.Config, error)
+	githubAppAdminOrigin, githubAppClientOrigin string
 	// jobsScheduler is PROXCLOUD_JOBS_SCHEDULER_ENABLED (SetJobsScheduler): the setup status warns without it.
 	jobsScheduler bool
 	// apiBaseURL is PROXCLOUD_SELF_API_BASE_URL (SetAPIBaseURL): the setup status names it as the seed URL.

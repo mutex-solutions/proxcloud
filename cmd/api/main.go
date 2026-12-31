@@ -712,6 +712,7 @@ func run() error {
 	// gated live rating run turns it on.
 	// Admin handler (needs esSvc + region + the cloud-client factory for cloud-admin live reads).
 	adminH := admin.NewHandler(admin.NewRepo(pg), catalog.NewRepo(pg), users, addFundsSvc, pricingRepo, billingRepo, cloudRepo, platformconfig.NewRepo(pg), auditSvc, esSvc, cfg.DefaultRegion, cfg.Auth.Admin.IssuerURI, cfg.Auth.Admin.ClientID)
+	adminH.SetGitHubAppOrigins(cfg.Self.AdminBaseURL, cfg.Self.UIBaseURL)
 	adminH.SetMetalProviderHold(metalStore.BlockingProvider)
 	adminH.SetHmacEncryptor(enc)
 	adminH.SetMailOutbox(mailOutbox)

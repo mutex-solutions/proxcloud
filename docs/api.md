@@ -3229,6 +3229,20 @@ provider (`internal/platformlife`, collection `platformInstallation`, one per
 `admin:service:manage`. Refusals carry `errors.details.code` and, where there
 are several, `errors.details.problems`.
 
+- `POST /installations/{id}/github-builds/manifest`: start GitHub.com builds
+  App registration. No request body. Returns `{manifest, state}`; submit the
+  serialized manifest as a form field named `manifest` to
+  `https://github.com/settings/apps/new?state=<state>`. The server supplies the
+  callback addresses and a public App with read-only Contents and no webhook.
+- `POST /installations/{id}/github-builds/manifest/return`: exchange
+  `{code,state}` for a checked, sealed App registration. Returns the public
+  integration DTO, never either secret. Both endpoints also require
+  `admin:integration:manage` and an interactive operator session. State is
+  valid for 15 minutes, scoped to the operator and this installation, and
+  consumed before exchange. A duplicate App returns 409. Registration does
+  not change installation settings or launch Apply. Read existing public
+  registration with `GET /api/v1/admin/integrations/type/GitHubApp`
+  (`admin:integration:read`).
 - `GET|POST /installations`: list; create `{name, serviceId, provisionedBy?,
   layout?, preset?, spec}` in phase `draft`. `preset` (`homelab`, `standard` or `custom`; also on the PUT of an
   installation that is not installed yet) fills what
