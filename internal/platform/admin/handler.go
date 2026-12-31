@@ -25,6 +25,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
 	"github.com/mutex-solutions/proxcloud/internal/platform/catalog"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/metal"
 	"github.com/mutex-solutions/proxcloud/internal/platform/paging"
 	"github.com/mutex-solutions/proxcloud/internal/platform/platformconfig"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
@@ -94,6 +95,9 @@ type Handler struct {
 	activation        *billing.ActivationService // bp activate/suspend/resume orchestration (nil → 501)
 	projectCloud      *ProjectCloudOps           // live per-project cloud legs (nil → those endpoints stay 501)
 	metalProviderHold func(context.Context, string) (string, error)
+	// metalClasses are rented at metalSite and billed on the provider metalServiceID (SetMetalClasses).
+	metalServiceID, metalSite string
+	metalClasses              []metal.Class
 	// inviteToProject invites a user to a project (admin user-create projectIds loop).
 	inviteToProject func(ctx context.Context, u *user.User, email, projectID string) error
 	// keycloak makes and removes logins for operator-created users (SetKeycloak; nil = Create

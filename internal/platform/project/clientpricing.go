@@ -185,6 +185,10 @@ func (h *Handler) priceResource(ctx context.Context, projectID, esID, region str
 		DisplayPrice:        true,
 		BillingResourceType: billingResourceTypeFor(req.ResourceType),
 	}
+	// The charge always says which kind a server is, so a rule may filter on it. An estimate that does not is of a virtual one.
+	if _, said := values["is_bareMetal"]; !said && req.ResourceType == "instance" {
+		values["is_bareMetal"] = false
+	}
 	billingresource.StampLocation(br, region, esID)
 	res := pricing.FromAPIResource(br)
 
@@ -253,7 +257,7 @@ func (h *Handler) resourceValues(ctx context.Context, projectID, esID, region st
 }
 
 // instanceValuesFromServer builds the "instance" billing-resource attribute values (instance_type/
-// vcpus/ram_mb/ram_gb/root_disk_gb) from a cached SERVER cloud resource's flavor. nil if not a server.
+// vcpus/ram_mb/ram_gb/root_disk_gb) from a cached server's flavor, virtual or physical. nil if not a server.
 func instanceValuesFromServer(cr *cloud.CloudResource) map[string]any {
 	srv, ok := cr.Data["server"].(map[string]any)
 	if !ok {
@@ -266,6 +270,7 @@ func instanceValuesFromServer(cr *cloud.CloudResource) map[string]any {
 	vals := map[string]any{
 		"instance_type": strAny(cr.Data["flavorName"]),
 		"vcpus":         fl["vcpus"], "ram_mb": fl["ram"], "root_disk_gb": fl["disk"],
+		"is_bareMetal": cr.Type == cloud.TypeBaremetalServer,
 	}
 	if cloud.ServerIsVolumeBacked(cr.Data) {
 		vals["root_disk_gb"] = 0

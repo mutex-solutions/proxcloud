@@ -1050,6 +1050,10 @@ still use their existing HTTP statuses. While the job runs, delete and conflicti
 After a failed job, the server's `data.server.fault.message` describes what happened. The reported power
 state is not a guest health check.
 
+**A rented physical server is no virtual server.** Its row has the type `BAREMETAL_SERVER` and the shape of a `SERVER`, with
+the machine class as its flavor. It exists from the delivery to the return of the rental. A delete and every action of a
+virtual server answer `409` and change nothing.
+
 **A machine of a Kubernetes cluster is not deleted as a server (from v0.18.0).** The workers of a project's clusters are
 servers of the project. Deleting one there would take the node away without the cluster's knowledge, and nothing would
 replace it. The delete answers `409` and changes nothing, and so do the three actions that give the VM another disk,

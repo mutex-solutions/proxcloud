@@ -472,7 +472,7 @@ func mergeEndedResources(live, archived []*billingapi.BillingResource) []*billin
 	type key struct{ kind, id string }
 	ended := map[key]bool{}
 	for _, b := range archived {
-		if b != nil && (b.ResourceType == "database_cluster" || b.ResourceType == "kubernetes_cluster" || b.ResourceType == "volume" || b.ResourceType == "media") {
+		if b != nil && (b.ResourceType == "database_cluster" || b.ResourceType == "kubernetes_cluster" || b.ResourceType == "volume" || b.ResourceType == "media" || billingresource.IsMetalRental(b)) {
 			ended[key{b.ResourceType, b.ResourceID}] = true
 		}
 	}
@@ -485,7 +485,8 @@ func mergeEndedResources(live, archived []*billingapi.BillingResource) []*billin
 }
 
 // writeOffStale marks what a provider with stale state reports as not billed, the time written off,
-// and reports whether it marked anything. `at` is the moment the staleness is judged at.
+// and reports whether it marked anything. `at` is the moment the staleness is judged at. A rented physical server is never
+// marked: its delivery and its return are the portal's own records, not something Proxmox reports.
 func (s *Service) writeOffStale(ctx context.Context, es *externalservice.ExternalService, out []*billingapi.BillingResource, at time.Time) (bool, error) {
 	serviceID := es.ID
 	stale := false
@@ -495,6 +496,9 @@ func (s *Service) writeOffStale(ctx context.Context, es *externalservice.Externa
 			return false, err
 		}
 		for _, b := range out {
+			if billingresource.IsMetalRental(b) {
+				continue
+			}
 			// A time that began after `at` says nothing of what is judged at `at`: a project that stopped before it is
 			// owed the unit it stopped in, also when that unit's pass runs after the time.
 			b.Unobserved = slices.DeleteFunc(state.UnobservedOf(b.ProjectID), func(i billingapi.Interval) bool { return !i.From.Before(at) })

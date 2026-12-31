@@ -54,7 +54,9 @@ func (r *Repo) ensure(ctx context.Context) error {
 	if err := r.history.Ensure(ctx); err != nil {
 		return err
 	}
-	r.ensured.Store(true)
+	if pgdoc.RejectInheritedTransaction(ctx) == nil { // a caller's rollback takes the tables away again
+		r.ensured.Store(true)
+	}
 	return nil
 }
 

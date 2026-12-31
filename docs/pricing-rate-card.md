@@ -42,6 +42,25 @@ prices bundle CPU+RAM into the per-GPU rate, so either (a) accept our small prem
 component → set the GPU rate to headline − 0.64). The seed uses (a) with rates already
 set ~3–5% under RunPod headline; final calibration = operator decision at seeding.
 
+## Rented physical servers
+
+A rented physical server is an `instance` too, with `is_bareMetal` true and the slug of its machine class (the site file's
+`rental.classes`) as `instance_type`. A rule without a filter prices it like a virtual server: with the seed, a class of 64
+vCPUs and 256 GiB costs 64 × 0.008 + 256 × 0.004 = $1.536 an hour. Its disks are part of the class and are not billed as
+volumes.
+
+To give each class its own price:
+
+1. Add the filter `is_bareMetal eq false` to the rule that prices CPU and RAM (`Compute: CPU + RAM components` in a default plan). Without it both prices are charged.
+2. For each class add a rule for `instance`, per hour, with the filters `is_bareMetal eq true` and
+   `instance_type eq <class slug>`, and price the attribute `existence`: the amount is the price of one machine per hour.
+   A filter on `region` takes the name of the Metal site.
+3. Look at `GET /admin/service/{id}/unpriced-flavors` for the Proxmox provider of the site: it lists every class that no
+   enabled public rule prices.
+
+The charge runs from the delivery to the return, also while the machine is switched off. See
+[billing](billing.md#resource-types--billable-attributes).
+
 ## CPU VM benchmark (per month, 730 h)
 
 | Shape | Ours | DigitalOcean Basic | OVH b3 | AWS m7i |
@@ -244,6 +263,6 @@ one minute of four function sizes with every rule of the seed.
 2. `deploy/seed/price-plan-seed.json` holds the plan + rule bodies:
    `POST /api/v1/admin/price-plan`, then per rule `POST /api/v1/admin/price-plan/rule`
    (inject the returned plan id into each rule's `pricePlanId`).
-3. Verify with `GET /admin/service/{id}/unpriced-flavors` — it lists live flavors that
-   match NO enabled public rule (those would bill zero). GPU models without a seed rule
+3. Verify with `GET /admin/service/{id}/unpriced-flavors` — it lists live flavors and
+   classes of rented physical servers that match NO enabled public rule (those would bill zero). GPU models without a seed rule
    show up there.

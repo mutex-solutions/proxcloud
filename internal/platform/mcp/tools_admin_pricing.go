@@ -166,7 +166,7 @@ var adminPricingTools = []toolDef{
 	},
 	{
 		name:   "list_unpriced_flavors",
-		desc:   "The zero-billing guard: live flavors of a cloud provider that match no enabled public price rule (reason 'no rule') or whose GPUs match no GPU-aware rule (reason 'no gpu rule').",
+		desc:   "The zero-billing guard: live flavors, and classes of rented physical servers, of a cloud provider that match no enabled public price rule (reason 'no rule') or whose GPUs match no GPU-aware rule (reason 'no gpu rule').",
 		method: "GET",
 		path:   "/api/v1/admin/service/{id}/unpriced-flavors",
 		params: []param{{name: "id", typ: "string", desc: "Cloud provider (external service) id.", required: true, in: "path"}},

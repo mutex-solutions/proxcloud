@@ -189,6 +189,9 @@ func TestPVEUsageCountsAServersDiskOnce(t *testing.T) {
 		return cloud.CloudResource{ServiceID: svc, Type: cloud.TypeVolume, Data: map[string]any{"volume": map[string]any{"vmid": vmid, "size": size}}}
 	}
 	rows := []cloud.CloudResource{server("301"), server("302"), disk("s", float64(301), 12), disk("s", float64(301), 5), disk("other", float64(302), 50)}
+	rental := server("rental") // a physical server takes nothing of the virtual servers' quota
+	rental.Type = cloud.TypeBaremetalServer
+	rows = append(rows, rental)
 	if u := pveUsageOf(rows, "s"); u.Servers != 2 || u.DiskGb != 12+5+10 {
 		t.Fatalf("usage %+v: want 17 GB of 301's rows and 10 of 302", u)
 	}

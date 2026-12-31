@@ -177,6 +177,7 @@ attribute schema (`BillingResourceType`):
 | Resource type | Provider | Metered attributes (selected) | Not billed when |
 |---|---|---|---|
 | `instance` | `ServerProvider` (`server.go`) | `instance_type`, `ram_mb`, `ram_gb`, `vcpus`, `root_disk_gb`, `gpu_count`, `gpu_model`, `is_bareMetal`, `availability_zone`, `image`, `status` | server status `DELETED`/`ERROR`/`UNKNOWN`/`BUILD` (the Proxmox status is mapped by `pve.MapVMStatus`; a clone/create lock maps to `BUILD`). `BUILD` is billed back once the server is up; the time in the other three is written off (`skipInterval`). A stopped server is billed |
+| `instance` | `BaremetalProvider` (`baremetal.go`) | A rented physical server: the attributes above with `is_bareMetal` true, `instance_type` the slug of its machine class, `vcpus`, `ram_mb`, `ram_gb` and `root_disk_gb` of that class at the delivery, `region` the Metal site. One line per rental, from the verified delivery to the first authorized return. No status and no power state changes the charge, and it does not depend on the metering of the Proxmox provider. A virtual server has `is_bareMetal` false. [Prices](pricing-rate-card.md#rented-physical-servers) | before the delivery (an installation, also a failed one), after the return, and a machine in stock, cleaning or quarantine without a rental |
 | `instance_traffic` | `ServerProvider` | `incoming/outgoing × private/public × _traffic_mb`, `total_*_traffic_mb` (usage attrs, month to date, from `config.metrics.source`: `pve`, the Proxmox default, reads public-NIC counters every minute, and for an appliance of a load balancer pair one counter of its `net1` per balancer, however many VIPs it carries, so the pair's traffic is counted once; `prometheus` reads a compatible source hourly; `none` meters nothing; see `docs/jobs-scheduling.md`). A rule pricing them must be `OVERWRITE_TOTAL` on an hour or minute cadence (the admin API refuses anything else) | server ineligible |
 | `volume` | `VolumeProvider` (`volume.go`) | `size`, `bootable`, `type`, `status`, `availability_zone` | status `error`/`deleting`/`creating`/`error_deleting` (a legacy set: Proxmox volumes report only `in-use`/`available`) |
 | `floating_ip` | `FloatingIPProvider` (`floatingip.go`) | `existence` (typically a flat per-IP charge), `status`, `floating_network_id`. Rows derive from the public-IP allocations (`pvePublicIp`), one per allocation, billed from the moment of allocation. A load balancer pair's address (VIP) is an allocation of owner `lb:<id>` (`server_id` on the row), billed the same way; the VM inventory's orphan sweep never releases it, it goes with the balancer | — |
@@ -860,6 +861,9 @@ resources, and only those, are rated `NotEligibleForBilling` + `SkipInterval`: a
 running on a cluster nobody can see is billed at its last known count for 30 minutes at most, then
 written off until the sync lists the cluster again. Its sandboxes are read by their own job and do
 not depend on it. A provider the sync never stamped is not stale.
+
+A rented physical server is on the bill of a Proxmox provider but is no part of what Proxmox reports: its row starts and
+ends with the portal's own records of delivery and return. Neither a stale provider nor a stale project writes its time off.
 
 ### Charge-time bill adjustments
 

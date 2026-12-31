@@ -3,9 +3,10 @@ package admin
 // unpricedflavors.go — the silent-zero-billing guard. The pricing engine bills a resource
 // that matches NO rule as zero, without any error — so a (GPU) flavor shipped before its
 // price rule exists runs free. GET /admin/service/{id}/unpriced-flavors lists the live
-// flavors whose synthetic instance resource matches no rule of the service's enabled
-// PUBLIC plans on any time unit. Profile-SCOPED plans are ignored: the guard targets the
-// public default rate card. ADMIN_SERVICE_READ; cloud errors skip that region.
+// flavors, and the classes of rented physical servers, whose synthetic instance resource
+// matches no rule of the service's enabled PUBLIC plans on any time unit. Profile-SCOPED
+// plans are ignored: the guard targets the public default rate card. ADMIN_SERVICE_READ;
+// cloud errors skip that region.
 
 import (
 	"context"
@@ -51,7 +52,8 @@ func (h *Handler) unpricedFlavors(w http.ResponseWriter, r *http.Request) {
 	httpx.List(w, r, h.unpricedFlavorsOf(r.Context(), es))
 }
 
-// unpricedFlavorsOf lists the catalog flavors with a pricing gap on a provider (the setup status shows the same list).
+// unpricedFlavorsOf lists the catalog flavors, and the machine classes of the rental site, with a pricing gap on a provider
+// (the setup status shows the same list).
 func (h *Handler) unpricedFlavorsOf(ctx context.Context, es *externalservice.ExternalService) []UnpricedFlavor {
 	plans := pricing.SelectPricePlansForService(h.pricing.PlanSource(ctx), nil, true, es.ID)
 	rules := []pricing.PricePlanRule{}
@@ -86,6 +88,38 @@ func (h *Handler) unpricedFlavorsOf(ctx context.Context, es *externalservice.Ext
 	}
 	engine := pricing.NewEngine(nil)
 	out := []UnpricedFlavor{}
+	add := func(region, slug, name string, server *billingapi.BillingResource) {
+		model, _ := server.Values["gpu_model"].(string)
+		count, _ := server.Values["gpu_count"].(int)
+		res := pricing.FromAPIResource(server)
+		matchesAny := func(set []pricing.PricePlanRule) bool {
+			for _, tu := range pricePlanTimeUnits {
+				if rs, err := engine.ApplyPricePlanRules(set, res, tu); err == nil && len(rs) > 0 {
+					return true
+				}
+			}
+			return false
+		}
+		switch {
+		case !matchesAny(rules):
+			out = append(out, UnpricedFlavor{Region: region, ID: slug, Name: name,
+				GpuModel: model, GpuCount: count, Reason: "no rule"})
+		case count > 0 && !matchesAny(gpuRules):
+			out = append(out, UnpricedFlavor{Region: region, ID: slug, Name: name,
+				GpuModel: model, GpuCount: count, Reason: "no gpu rule"})
+		}
+	}
+	if es.ID != "" && es.ID == h.metalServiceID {
+		for _, c := range h.metalClasses {
+			// The charge's own provider makes the sample, as it does for a delivered rental.
+			sample, err := billingresource.BaremetalProvider{}.GetBillingInformation(ctx, billingapi.BillingContext{}, &cloud.CloudResource{Data: c.ServerData()})
+			if err != nil || len(sample) == 0 {
+				continue
+			}
+			billingresource.StampLocation(sample[0], h.metalSite, es.ID)
+			add(h.metalSite, c.Slug, c.Name, sample[0])
+		}
+	}
 	if h.pveFlavors != nil {
 		if fls, ferr := h.pveFlavors.List(ctx, false); ferr == nil {
 			for _, f := range fls {
@@ -101,23 +135,7 @@ func (h *Handler) unpricedFlavorsOf(ctx context.Context, es *externalservice.Ext
 					BillingResourceType: instanceType,
 				}
 				billingresource.StampLocation(server, es.PVERegionInEffect(h.defaultRegion), es.ID) // a rule can be for this site alone
-				res := pricing.FromAPIResource(server)
-				matchesAny := func(set []pricing.PricePlanRule) bool {
-					for _, tu := range pricePlanTimeUnits {
-						if rs, err := engine.ApplyPricePlanRules(set, res, tu); err == nil && len(rs) > 0 {
-							return true
-						}
-					}
-					return false
-				}
-				switch {
-				case !matchesAny(rules):
-					out = append(out, UnpricedFlavor{Region: es.PVERegion(), ID: f.Slug, Name: f.Slug,
-						GpuModel: model, GpuCount: count, Reason: "no rule"})
-				case count > 0 && !matchesAny(gpuRules):
-					out = append(out, UnpricedFlavor{Region: es.PVERegion(), ID: f.Slug, Name: f.Slug,
-						GpuModel: model, GpuCount: count, Reason: "no gpu rule"})
-				}
+				add(es.PVERegion(), f.Slug, f.Slug, server)
 			}
 		}
 	}

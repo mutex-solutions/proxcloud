@@ -1369,6 +1369,9 @@ func (h *Handler) pveApplianceGuard(ctx context.Context, es *externalservice.Ext
 	serverID := ""
 	server := (*cloud.CloudResource)(nil)
 	switch cr.Type {
+	case cloud.TypeBaremetalServer: // its external id names a rental, no VM
+		return httpx.NewError(http.StatusConflict, http.StatusConflict,
+			"This is a rented physical server. The actions of a virtual server do not apply to it, and only its return ends the rental")
 	case cloud.TypeLoadBalancer:
 		return lbClusterGuard(cr)
 	case cloud.TypeServer:

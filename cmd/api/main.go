@@ -862,6 +862,9 @@ func run() error {
 				return fmt.Errorf("invalid Metal Ironic controller configuration: %w", err)
 			}
 			adminAPIH.SetMetalIronic(controller.Reconcile)
+			if site := cfg.MetalSite; site != nil && site.Rental != nil {
+				adminH.SetMetalClasses(site.ServiceID, site.Site, metalClasses(site.Rental.Classes))
+			}
 			// A portal that looks at a restored database must not go on with a machine job: it erases disks.
 			if site := cfg.MetalSite; site != nil && site.Rental != nil && !cfg.Jobs.MaintenanceOff {
 				net := metalServiceNetwork(site.Rental.Service)
@@ -2195,6 +2198,14 @@ func run() error {
 	return nil
 }
 
+func metalClasses(list []config.MetalClass) []metal.Class {
+	out := make([]metal.Class, len(list))
+	for i, c := range list {
+		out[i] = metal.Class(c)
+	}
+	return out
+}
+
 func metalWiring(s *config.MetalSite) metal.Wiring {
 	return metal.Wiring{Site: s.Site, ServiceID: s.ServiceID, Bridge: s.Wire.Bridge, MTU: s.Wire.MTU, PortTemplate: s.Wire.PortTemplate, PortStorage: s.Wire.PortStorage}
 }
@@ -2936,6 +2947,7 @@ func templateCatalogConfig(cfg *config.Config, pg *pgdoc.DB, log func(audit.Audi
 func billingRegistry(metricsRepo *metrics.Repo) map[string]billingresource.Provider {
 	return map[string]billingresource.Provider{
 		cloud.TypeServer:            billingresource.NewServerProvider(metricsRepo),
+		cloud.TypeBaremetalServer:   billingresource.BaremetalProvider{},
 		cloud.TypeVolume:            billingresource.NewVolumeProvider(),
 		cloud.TypeFloatingIP:        billingresource.NewFloatingIPProvider(),
 		cloud.TypeImage:             billingresource.NewImageProvider(),

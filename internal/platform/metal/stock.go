@@ -154,10 +154,14 @@ ON CONFLICT (project_id) DO UPDATE SET max_machines=EXCLUDED.max_machines`, proj
 	})
 }
 
-// RentalSelection is the frozen payload for stock admission.
+// RentalSelection is the frozen order: a repeat with the same request ID must be equal to it. Install checks and uses
+// the fields after Class.
 type RentalSelection struct {
-	Site  string `json:"site"`
-	Class string `json:"class"`
+	Site   string `json:"site"`
+	Class  string `json:"class"`
+	Name   string `json:"name,omitempty"`    // host name
+	Image  string `json:"image,omitempty"`   // slug of the site file
+	SSHKey string `json:"ssh_key,omitempty"` // public
 }
 
 // ReserveClass joins an existing transaction so the order writer can hold the

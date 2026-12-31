@@ -93,8 +93,8 @@ DigitalOcean/OVH/AWS for the rest) ships in the repo: `docs/pricing-rate-card.md
 `deploy/seed/price-plan-seed.json`.
 
 **Guard:** a resource that matches no enabled rule bills **zero, silently**. The cloud
-provider's **GPU tab** lists *unpriced flavors* — live flavors matching no enabled public
-rule — check it after adding flavors or editing rules.
+provider's **GPU tab** lists *unpriced flavors* — live flavors, and classes of rented physical servers,
+matching no enabled public rule — check it after adding flavors or editing rules.
 
 ## Price adjustment rules
 

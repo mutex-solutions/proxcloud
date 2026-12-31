@@ -48,3 +48,15 @@ func TestMediaArchiveDuringMeter(t *testing.T) {
 		t.Fatal("charge only the archive when removal commits between reads")
 	}
 }
+
+func TestMetalReturnDuringMeter(t *testing.T) {
+	type br = billingapi.BillingResource
+	line := func(id string, metal bool) *br {
+		return &br{ResourceID: id, ResourceType: "instance", Values: map[string]any{"is_bareMetal": metal}}
+	}
+	ended, vm := line("rental", true), line("vm", false)
+	got := mergeEndedResources([]*br{line("rental", true), vm}, []*br{ended})
+	if len(got) != 2 || got[0] != vm || got[1] != ended {
+		t.Fatalf("a rental returned between the two reads: %+v", got)
+	}
+}

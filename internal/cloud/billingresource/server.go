@@ -15,7 +15,7 @@ import (
 // ServerProvider yields up
 // to two BillingResources for a SERVER — "instance" (compute attributes from the cloud data) and
 // "instance_traffic" (the month's network traffic from UsageMetrics). notEligibleForBilling
-// gating + the admin-configured per-attribute types are deferred.
+// gating + the admin-configured per-attribute types are deferred. A rented physical server is BaremetalProvider's.
 type ServerProvider struct {
 	usage *metrics.Repo
 	now   func() time.Time
