@@ -21,6 +21,9 @@ import (
 	pgp "github.com/ProtonMail/go-crypto/openpgp/v2"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
+	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
@@ -300,5 +303,89 @@ func TestVaultOperatorPath(t *testing.T) {
 				t.Fatal("key or login in the", name)
 			}
 		}
+	}
+
+	// A Remove needs the Vault out of service, a snapshot from after that, its export, and the number of projects.
+	runs := durablejobs.New(db)
+	row := must(in.StagedVaultProvider("az1"))
+	row.Status = externalservice.StatusPrivate
+	if err := errors.Join(runs.Ensure(ctx), db.C("externalService").Ensure(ctx), db.C("project").Ensure(ctx), db.C("vault_bindings").Ensure(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	provider := must(db.C("externalService").InsertOne(ctx, row))
+	must(db.C("project").InsertOne(ctx, pgdoc.M{"id": "p1", "name": "shop"}))
+	must(db.C("vault_bindings").InsertOne(ctx, pgdoc.M{"owner": pgdoc.M{"installationId": in.ID}, "namespace": pgdoc.M{"projectId": "p1"}}))
+	if ok, err := s.installations().SetByID(ctx, in.ID, pgdoc.M{"status.providers.vault": provider}, nil); err != nil || !ok {
+		t.Fatal(err)
+	}
+	remove := func(confirm string, deleteData bool) (*Run, error) {
+		return s.StartRun(ctx, runs, in.ID, RunRemove, "op", confirm, "", "", SeedBackup{}, RollRead{}, false, deleteData)
+	}
+	refused := func(confirm, says string) *VaultRemoveRefused {
+		t.Helper()
+		run, err := remove(confirm, true)
+		var why *VaultRemoveRefused
+		if run != nil || !errors.As(err, &why) || !errors.Is(err, ErrVaultPreserved) || !strings.Contains(err.Error(), says) || !slices.Equal(why.Projects, []string{"shop (p1)"}) {
+			t.Fatal("wrong refusal", err)
+		}
+		return why
+	}
+	growth := func() (grows bool) {
+		t.Helper()
+		if err := jobs.WithVaultAccess(ctx, in.ID, provider, in.ServiceID, "az1", func(_ context.Context, _ *Installation, g bool) error { grows = g; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		return grows
+	}
+	phase(vaultPublished)
+	refused("", "vault/withdraw")
+	if !growth() {
+		t.Fatal("the site has no room before the test")
+	}
+	stopped(jobs.WithdrawVault(ctx, in.ID, in.Rev+1, audit), "has changed")
+	lose = "withdraw_outcome"
+	if jobs.WithdrawVault(ctx, in.ID, in.Rev, audit) == nil || !growth() {
+		t.Fatal("withdrawn without its audit row")
+	}
+	lose = ""
+	var since time.Time
+	for range 2 {
+		if err := jobs.WithdrawVault(ctx, in.ID, in.Rev, audit); err != nil {
+			t.Fatal(err)
+		}
+		at := must(s.vaultWithdrawn(ctx, must(s.Get(ctx, in.ID))))
+		if at.IsZero() || !since.IsZero() && at != since {
+			t.Fatal("no time, or a repeat moved it", at)
+		}
+		since = at
+	}
+	if growth() {
+		t.Fatal("a request can still write after the withdrawal")
+	}
+	refused("", "vault/snapshot")
+	*bucket.snapshotStoreFake = snapshotStoreFake{t: t, id: in.ID, seal: in.Status.Vault.SealID} // it keeps one object
+	if err := jobs.RunSnapshot(ctx, in.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := phase(vaultOutOfService); !strings.Contains(got.Next, "vault/export") || !strings.Contains(got.Next, "vault/publish") {
+		t.Fatal(got.Next)
+	}
+	refused("", "vault/export")
+	if _, err := export(io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := remove("", false); !errors.Is(err, ErrVaultPreserved) || !errors.Is(err, ErrObjectStorePreserved) {
+		t.Fatal("no approval", err)
+	}
+	why := refused("remove "+in.Name, "deleteData")
+	if why.Confirm != "remove "+in.Name+" with the Vault of 1 project" || !strings.Contains(phase(vaultOutOfService).Next, why.Confirm) {
+		t.Fatal(why.Confirm)
+	}
+	run, err := remove(why.Confirm, true)
+	if err != nil || !run.DeleteData || run.Confirmed {
+		t.Fatal("an exported Vault still holds the Remove, or the phrase gave up the lost cluster", err)
+	}
+	if err := jobs.RunSnapshot(ctx, in.ID, true); err != ErrVaultBusy {
+		t.Fatal("a snapshot during the Remove", err)
 	}
 }

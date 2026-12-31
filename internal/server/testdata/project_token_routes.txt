@@ -218,6 +218,7 @@
 /api/v1/admin/platform/installations/{id}/vault/recovery GET POST
 /api/v1/admin/platform/installations/{id}/vault/recovery/continue POST
 /api/v1/admin/platform/installations/{id}/vault/snapshot POST
+/api/v1/admin/platform/installations/{id}/vault/withdraw POST
 /api/v1/admin/price-adjustment-rules POST=create_price_adjustment_rule
 /api/v1/admin/price-adjustment-rules/price-plan/{pricePlanId} GET=list_price_adjustment_rules
 /api/v1/admin/price-adjustment-rules/{id} DELETE=delete_price_adjustment_rule GET PUT=update_price_adjustment_rule

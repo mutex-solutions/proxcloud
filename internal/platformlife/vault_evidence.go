@@ -326,6 +326,11 @@ func (j *VaultJobs) withVaultSiteOperation(ctx context.Context, id, location, re
 		// Failure to measure headroom stops data growth, not reads. An old
 		// backup, successful health check or a quota cannot establish room.
 		growth := current.backupAllowsGrowth(time.Now().UTC()) && observeVaultGrowth(check, in, rt.Workload, current.LastGood.Size)
+		if op == vaultAdmission && growth {
+			// A request that waited for the lock while the Vault was withdrawn writes nothing.
+			withdrawn, err := j.Store.vaultWithdrawn(check, in)
+			growth = err == nil && withdrawn.IsZero()
+		}
 		if check.Err() != nil {
 			return ErrVaultAccessClosed
 		}

@@ -3175,6 +3175,9 @@ func (in *Installation) GaveConnection(es *externalservice.ExternalService, sec 
 	switch kind := es.Provider(); {
 	case kind == "sandbox": // the end of its data is told apart (SandboxProviderOff)
 		return true
+	case kind == FeatureVault: // it has no secret: the recorded ID and the host say which it is
+		p, v := in.Status.Providers, in.Status.Vault
+		return p != nil && p.Vault != "" && es.ID == p.Vault && v != nil && len(secret) == 0 && v.Workload.Host != "" && str(es.Config, "vault", "host") == v.Workload.Host
 	case sec.SeedKubeconfig == nil && !es.IsDisabled():
 		return false
 	case kind == "kamaji" || kind == "dbaas":

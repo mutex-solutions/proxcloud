@@ -279,6 +279,39 @@ func (v *vaultProvider) archiveRemoval(ctx context.Context, row vaultBindingReco
 	})
 }
 
+// EndVaultService settles every project of a Vault that went with its platform,
+// in the transaction that forgets it: each binding ends like a removal, with its
+// tombstone, and the provider leaves the projects.
+func EndVaultService(ctx context.Context, db *pgdoc.DB, installation, service, by string) error {
+	return db.WithTx(ctx, func(tx context.Context) error {
+		v, table := &vaultProvider{db: db}, db.C("vault_bindings")
+		if err := errors.Join(table.Ensure(tx), db.C(vaultTombstoneTable).Ensure(tx), db.C("vault_inventory").Ensure(tx)); err != nil {
+			return err
+		}
+		var rows []vaultBindingRecord
+		if err := table.Find(tx, pgdoc.M{"namespace.serviceId": service}, &rows, pgdoc.Sort(pgdoc.Asc("_id"))); err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if row.Owner.Installation != installation {
+				return vault.ErrIdentity
+			}
+			if !row.removing() {
+				if err := v.fenceRemoval(tx, row, nil, by); err != nil {
+					return err
+				}
+				row.Phase = vaultRemoving
+			}
+			if err := v.archiveRemoval(tx, row); err != nil {
+				return err
+			}
+		}
+		ref := pgdoc.M{"serviceId": service, "provider": "vault"}
+		_, err := db.C("project").PullFromArray(tx, pgdoc.M{"services": pgdoc.M{"$elemMatch": ref}}, "services", ref)
+		return err
+	})
+}
+
 // resumeRemoval finishes the journal entry of a deletion that stopped before the
 // binding had it. The entry was made for a confirmed removal, and only that one.
 func (v *vaultProvider) resumeRemoval(ctx context.Context, in *platformlife.Installation, region string, e platformlife.VaultFenceEntry) error {

@@ -4,9 +4,11 @@ package platformlife
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
@@ -43,8 +45,10 @@ func TestVaultAbandonRecords(t *testing.T) {
 				s.installations().DeleteByID(ctx, in.ID)
 				s.secrets().DeleteByID(ctx, in.ID)
 			}()
-			if _, _, err := s.Update(ctx, in.ID, in.Rev, false, same); phase != vaultNamespaceReady && err != ErrVaultPreserved {
-				t.Fatal("the settings were not held", err)
+			if phase != vaultRunning { // there an ordinary save passes and moves the revision
+				if _, _, err := s.Update(ctx, in.ID, in.Rev, false, same); phase != vaultNamespaceReady && !errors.Is(err, ErrVaultPreserved) {
+					t.Fatal("the settings were not held", err)
+				}
 			}
 			if err := s.vaultNeverPublished(ctx, in); err != nil {
 				t.Fatal(err)
@@ -95,6 +99,10 @@ func TestVaultAbandonRecords(t *testing.T) {
 	row := must(db.C("externalService").InsertOne(ctx, pgdoc.M{"config": map[string]any{"provider": FeatureVault, ProviderMarker: in.ID}}))
 	refused("provider row")
 	must(db.C("externalService").DeleteByID(ctx, row))
+	must(db.C("externalService").InsertOne(ctx, pgdoc.M{"config": map[string]any{"provider": FeatureVault, ProviderMarker: in.ID, externalservice.DataGoneKey: "2026-12-31T00:00:00Z"}}))
+	if err := s.vaultNeverPublished(ctx, in); err != nil {
+		t.Fatal("the provider of a platform that was removed holds its successor", err)
+	}
 	row = must(db.C("vault_bindings").InsertOne(ctx, pgdoc.M{"owner": map[string]any{"installationId": in.ID}}))
 	refused("binding")
 	must(db.C("vault_bindings").DeleteByID(ctx, row))

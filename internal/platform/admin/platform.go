@@ -114,6 +114,7 @@ func (h *Handler) routePlatform(r chi.Router) {
 	r.Post("/platform/installations/{id}/vault/recovery", h.platformVaultRecover)
 	r.Post("/platform/installations/{id}/vault/recovery/continue", h.platformVaultRecoverContinue)
 	r.Post("/platform/installations/{id}/vault/attach", h.platformVaultAttach)
+	r.Post("/platform/installations/{id}/vault/withdraw", h.platformVaultWithdraw)
 }
 
 func (h *Handler) platformBOM(w http.ResponseWriter, r *http.Request) {
@@ -163,6 +164,7 @@ func platformStoreErr(w http.ResponseWriter, err error) bool {
 	var refused *platformlife.UpgradeRefused
 	var noBackup *platformlife.SeedBackupMissing
 	var noRoll *platformlife.RollRefused
+	var keepsVault *platformlife.VaultRemoveRefused
 	switch {
 	case err == nil:
 		return false
@@ -180,6 +182,8 @@ func platformStoreErr(w http.ResponseWriter, err error) bool {
 		platformErr(w, http.StatusConflict, platformlife.CodeObjectStorePreserved, err.Error(), nil)
 	case errors.Is(err, platformlife.ErrRegistryPreserved):
 		platformErr(w, http.StatusConflict, platformlife.CodeRegistryPreserved, err.Error(), nil)
+	case errors.As(err, &keepsVault): // confirm: the phrase that starts the Remove
+		platformErr(w, http.StatusConflict, platformlife.CodeVaultPreserved, err.Error(), map[string]any{"projects": keepsVault.Projects, "confirm": keepsVault.Confirm})
 	case errors.Is(err, platformlife.ErrVaultPreserved):
 		platformErr(w, http.StatusConflict, platformlife.CodeVaultPreserved, platformlife.VaultRefusal(err, platformlife.ErrVaultPreserved).Error(), nil)
 	case errors.Is(err, platformlife.ErrVaultUnavailable):
@@ -1640,7 +1644,7 @@ func (h *Handler) PlatformDisable(ctx context.Context, in *platformlife.Installa
 		if len(kinds) > 0 && !slices.Contains(kinds, kind) || cfg[externalservice.DataGoneKey] != nil {
 			return false, nil
 		}
-		es := &externalservice.ExternalService{Status: str(row["status"]), Config: cfg, Secret: row["secret"]}
+		es := &externalservice.ExternalService{ID: id, Status: str(row["status"]), Config: cfg, Secret: row["secret"]}
 		// After a Remove the operator can give the sandbox provider another kubeconfig and switch it on again.
 		// A repeated Remove must leave it alone, without marking it as replaced.
 		if es.IsSandbox() && sec.SeedKubeconfig == nil && !es.IsDisabled() {
@@ -1654,6 +1658,9 @@ func (h *Handler) PlatformDisable(ctx context.Context, in *platformlife.Installa
 			}
 			took[id] = providerConnection(row)
 			return platformlife.DisableProvider(row), nil
+		}
+		if kind == platformlife.FeatureVault { // nobody can point it at a Vault of his own: a run that meets another row stops
+			return false, nil
 		}
 		if platformlife.TakenProvider(es) || es.IsDisabled() && (es.IsRustFS() || es.IsRegistry()) {
 			slog.Info("platform: cannot identify the disabled provider. Its resources stay billed", "serviceId", id, "installation", in.ID)

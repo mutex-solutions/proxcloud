@@ -3193,8 +3193,9 @@ second disk or new keys. A `409` carries the reason. The phases and checks are i
 Before the onboarding phase is `running` or later, `PUT /installations/{id}` and an Apply
 answer `409 vault_preserved` with the phase and the next action. After it they
 work as on any platform, with these exceptions, also `409 vault_preserved`: a
-changed `spec.vault` (an omitted one is kept), `deleteData`, a Remove and an open
-recovery case. See [settings and Apply](managed-vault.md#settings-and-apply-with-a-recorded-vault).
+changed `spec.vault` (an omitted one is kept), `deleteData` and an open
+recovery case. A Remove needs the Vault withdrawn and exported
+([how](managed-vault.md#remove-a-platform-that-has-a-vault)). See [settings and Apply](managed-vault.md#settings-and-apply-with-a-recorded-vault).
 
 `POST /api/v1/admin/platform/installations/{id}/vault/abandon` takes `rev` and
 `confirm` (`ABANDON VAULT <installation ID>`) and removes a Vault that was never
@@ -3212,6 +3213,7 @@ Under `/api/v1/admin/platform/installations/{id}/vault` the operator goes on fro
 | `POST /custody/confirm` | `answer`, the challenge inside the kit. `200` has `recipient`, `kitSha256` and `confirmedAt`. |
 | `POST /snapshot` | No body. `200` with `running: false` when the snapshot is verified, `202` with `running: true` while it goes on. |
 | `GET /export` | `200` is a tar stream with the trailer `X-Checksum-Sha256`. A stream that is cut off leaves no receipt. |
+| `POST /withdraw` | `rev` and `confirm` (`WITHDRAW VAULT <installation ID>`). Takes a published Vault out of service for a Remove, then answers like `/snapshot`. `/publish` undoes it. |
 
 All but the first need an interactive operator session with service management
 permission, maintenance and the audit log, and write their own audit events. A
@@ -4190,7 +4192,10 @@ are several, `errors.details.problems`.
   `deleteData: "delete the data"` is the operator's approval to delete the data of a stateful feature this run
   removes or switches off (without it `409 object_store_preserved` answers a Remove while anything is recorded of a
   store, and an apply whose settings no longer enable a recorded pair; `409 registry_preserved`, with the names of the
-  functions that run its images, a Remove while a container registry is recorded);
+  functions that run its images, a Remove while a container registry is recorded; `409 vault_preserved` a Remove while
+  a Vault is recorded). A Remove of a platform with a published Vault also needs its export: `details.projects` of the
+  `409 vault_preserved` names the projects that use it, and `details.confirm`, once nothing else is missing, is the
+  `confirm` to send ([steps](managed-vault.md#remove-a-platform-that-has-a-vault)). The approval is
   recorded on the run (`deleteData`) and as a change line in the audit entry. It changes nothing for an apply whose
   settings keep the store pair enabled; a Remove with the approval deletes the data. An apply that switches the stores
   off sets their provider `DISABLED` first. What was deleted is no longer billed

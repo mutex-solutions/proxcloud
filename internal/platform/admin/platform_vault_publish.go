@@ -165,7 +165,8 @@ func (h *Handler) commitVaultProvider(ctx context.Context, in *platformlife.Inst
 	preview.Config["services"] = map[string]any{"vault": map[string]any{region: true}}
 	rows := h.repo.c(externalServiceCollection)
 	var matches []externalservice.ExternalService
-	if err := rows.Find(ctx, pgdoc.M{"config.provider": "vault", "config." + platformlife.ProviderMarker: in.ID}, &matches); err != nil {
+	live := pgdoc.M{"$exists": false} // a row whose data is gone is of an earlier platform
+	if err := rows.Find(ctx, pgdoc.M{"config.provider": "vault", "config." + platformlife.ProviderMarker: in.ID, "config." + externalservice.DataGoneKey: live}, &matches); err != nil {
 		return "", err
 	}
 	pid := in.Status.Providers.Vault
@@ -176,8 +177,14 @@ func (h *Handler) commitVaultProvider(ctx context.Context, in *platformlife.Inst
 		var saved externalservice.ExternalService
 		found, err := rows.GetForUpdate(ctx, pid, &saved)
 		preview.ID = pid
+		returned := !attach && platformlife.ReturnVaultProvider(&saved)
 		if err != nil || !found || !reflect.DeepEqual(saved, *preview) {
 			return "", platformlife.ErrVaultPreserved
+		}
+		if returned {
+			if ok, err := rows.Replace(ctx, pid, saved); err != nil || !ok {
+				return "", platformlife.ErrVaultPreserved
+			}
 		}
 		return pid, nil
 	}
@@ -187,7 +194,7 @@ func (h *Handler) commitVaultProvider(ctx context.Context, in *platformlife.Inst
 	if err := h.repo.db.LockXact(ctx, "vault-host:"+in.Spec.Vault.Host); err != nil {
 		return "", err
 	}
-	occupied, err := rows.Count(ctx, pgdoc.M{"config.provider": "vault", "config.vault.host": in.Spec.Vault.Host})
+	occupied, err := rows.Count(ctx, pgdoc.M{"config.provider": "vault", "config.vault.host": in.Spec.Vault.Host, "config." + externalservice.DataGoneKey: live})
 	if err != nil || occupied != 0 {
 		return "", platformlife.ErrVaultPreserved
 	}

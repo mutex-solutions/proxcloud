@@ -282,7 +282,7 @@ func TestVaultPreparedPlacementRepair(t *testing.T) {
 			if store.vaultPlacementRepair(t.Context(), &old, &next, sec) != (mode == "restore" || mode == "restore autoscale") {
 				t.Fatal("wrong placement recovery decision")
 			}
-			if !errors.Is(next.dataRefusal(RunApply, false), ErrVaultPreserved) || next.dataRefusal(RunRemove, true) != ErrVaultPreserved || seed.writeCount() != 0 {
+			if !errors.Is(next.dataRefusal(RunApply, false), ErrVaultPreserved) || !errors.Is(next.dataRefusal(RunRemove, false), ErrVaultPreserved) || seed.writeCount() != 0 {
 				t.Fatal("placement repair opened the lifecycle or wrote the seed")
 			}
 		})

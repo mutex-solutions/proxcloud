@@ -15,10 +15,13 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/admin"
+	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/project"
 	"github.com/mutex-solutions/proxcloud/internal/platform/user"
+	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
+	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
 
 const vaultProject = "0123456789abcdef01234567"
@@ -221,4 +224,60 @@ func TestVaultProjectDeletionNeedsItsCounts(t *testing.T) {
 func conflict(err error) bool {
 	he := (*httpx.HTTPError)(nil)
 	return errors.As(err, &he) && he.Status == http.StatusConflict
+}
+
+// A Remove of the platform took the disks: every project's Vault ends with its tombstone, and nothing refers to the
+// provider any more.
+func TestVaultGoesWithItsPlatform(t *testing.T) {
+	db, repo, _ := vaultProjectFixture(t)
+	ctx := t.Context()
+	const installation = "pi-aabbccdd"
+	mustInsert(t, db, "externalService", pgdoc.M{"_id": "vault", "name": "site Vault", "type": "CLOUD", "status": "PRIVATE", "config": pgdoc.M{"provider": "vault",
+		platformlife.ProviderMarker: installation, "region": "az1", "vault": pgdoc.M{"host": "vault.example.invalid"}}})
+	h := admin.NewHandler(admin.NewRepo(db), nil, nil, nil, nil, nil, nil, nil, nil, externalservice.NewService(externalservice.NewRepo(db), textcrypt.New("test-key")), "", "", "")
+	row := func() (out externalservice.ExternalService) {
+		t.Helper()
+		if ok, err := db.C("externalService").Get(ctx, "vault", &out); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		return out
+	}
+	in := &platformlife.Installation{ID: installation}
+	in.Status.Providers = &platformlife.ProviderIDs{Vault: "vault"}
+	in.Status.Vault = &platformlife.VaultStatus{Workload: platformlife.VaultWorkload{Host: "other.example.invalid"}}
+	// Another Vault than the recorded one is neither taken nor marked as the operator's.
+	if took, err := h.PlatformDisable(ctx, in, &platformlife.Secrets{}); err != nil || len(took) != 0 || row().Status != "PRIVATE" || row().Config[platformlife.ProviderReplaced] != nil {
+		t.Fatal(took, err, row())
+	}
+	if err := h.PlatformVaultGone(ctx, installation, "vault", "op", time.Now()); !errors.Is(err, platformlife.ErrVaultPreserved) {
+		t.Fatal("ended a provider in service", err)
+	}
+	in.Status.Vault.Workload.Host = "vault.example.invalid"
+	if took, err := h.PlatformDisable(ctx, in, &platformlife.Secrets{}, "vault"); err != nil || took["vault"] == "" || row().Status != "DISABLED" {
+		t.Fatal(took, err, row())
+	}
+	if err := h.PlatformVaultGone(ctx, "pi-00000000", "vault", "op", time.Now()); !errors.Is(err, platformlife.ErrVaultPreserved) {
+		t.Fatal("ended the provider of another installation", err)
+	}
+	if err := h.PlatformVaultGone(ctx, installation, "vault", "op", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if es := row(); es.Status != "DISABLED" || es.Config[externalservice.DataGoneKey] == nil {
+		t.Fatal(es)
+	}
+	for _, table := range []string{"vault_bindings", "vault_inventory", "vault_sessions"} {
+		if n, err := db.C(table).Count(ctx, pgdoc.M{}); err != nil || n != 0 {
+			t.Error(table, n, err)
+		}
+	}
+	if n, err := db.C("vault_logins").Count(ctx, pgdoc.M{"state": "active"}); err != nil || n != 0 {
+		t.Error("a login is left", n, err)
+	}
+	var stones []pgdoc.M
+	if err := db.C("vault_removals").Find(ctx, pgdoc.M{}, &stones); err != nil || len(stones) != 1 || stones[0]["removedAt"] == nil || stones[0]["requestedBy"] != "op" {
+		t.Error("no tombstone", stones, err)
+	}
+	if p, err := repo.FindByID(ctx, vaultProject); err != nil || len(p.Services) != 0 {
+		t.Error("the project is still attached", p, err)
+	}
 }

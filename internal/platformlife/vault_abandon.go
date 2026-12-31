@@ -48,6 +48,9 @@ type vaultAbandon struct {
 	wl   vaultAbandonCluster
 	// disk returns the Proxmox node that still has the volume, "" when none has.
 	disk func(ctx context.Context, volume string) (string, error)
+	// platformGoes: a Remove deletes the whole cluster next, so only the disks are compared with the records.
+	platformGoes bool
+	retained     []VaultWorkload // the disks that recoveries left in the namespace
 	// users removes the backup users from the internal object store.
 	users func(context.Context) error
 	// begin commits the phase abandoning, clear the end: no Vault on this installation.
@@ -142,8 +145,8 @@ func (s *Store) vaultNeverPublished(ctx context.Context, in *Installation) error
 		return ErrVaultUnavailable
 	}
 	if in.Status.Providers != nil && in.Status.Providers.Vault != "" || bindings != 0 ||
-		slices.ContainsFunc(rows, func(es externalservice.ExternalService) bool {
-			return es.Provider() == FeatureVault && es.PlatformInstallation() == in.ID
+		slices.ContainsFunc(rows, func(es externalservice.ExternalService) bool { // one whose data is gone is of an earlier platform
+			return es.Provider() == FeatureVault && es.PlatformInstallation() == in.ID && es.Config[externalservice.DataGoneKey] == nil
 		}) ||
 		r != nil && (r.Head.Sequence > 1 || r.Recovery.Phase != "" || r.Pending != nil && r.Pending.Action != "genesis") {
 		return VaultInstallStop("This Vault was published, used or put into recovery, so it can hold customer data. It cannot be abandoned.")
@@ -167,7 +170,7 @@ func (a *vaultAbandon) run(ctx context.Context) (VaultInstallProgress, error) {
 	// Applications no finalizer: the objects stay until the namespace goes.
 	if app != nil {
 		if a.seed.DeleteApplicationUID(ctx, argoNamespace, vaultApplication, str(app, "metadata", "uid")) != nil {
-			return p, VaultInstallStop("Argo CD's Vault application could not be deleted. Abandon again.")
+			return p, VaultInstallStop("Argo CD's Vault application could not be deleted: " + a.again() + ".")
 		}
 		if app, err = a.seed.GetApplication(ctx, argoNamespace, vaultApplication); err != nil || app != nil {
 			p.Waiting = "Waiting for Argo CD's Vault application to go."
@@ -176,7 +179,7 @@ func (a *vaultAbandon) run(ctx context.Context) (VaultInstallProgress, error) {
 	}
 	if ns != nil {
 		if dig(ns, "metadata", "deletionTimestamp") == nil && a.wl.DeleteNamespaceUID(ctx, FeatureVault, str(ns, "metadata", "uid")) != nil {
-			return p, VaultInstallStop("The namespace vault could not be deleted. Abandon again.")
+			return p, VaultInstallStop("The namespace vault could not be deleted: " + a.again() + ".")
 		}
 		p.Waiting = "Waiting for Kubernetes to delete the namespace vault with everything in it."
 		return p, nil
@@ -187,15 +190,17 @@ func (a *vaultAbandon) run(ctx context.Context) (VaultInstallProgress, error) {
 	}
 	// Kubernetes forgets a disk that was still being made when its claim went,
 	// so the store itself is asked. Without a voter nothing asked for a disk.
-	if o := a.in.Status.Vault.Onboarding; o.ClaimUID != "" && a.started() {
-		disk := vaultDiskName(o.ClaimUID)
-		node, err := a.disk(ctx, disk)
-		if err != nil {
-			return p, VaultInstallStop("Proxmox could not confirm that the disk " + disk + " is gone: " + clip(err.Error()))
-		}
-		if node != "" {
-			p.Waiting = "Waiting for the disk " + disk + " to go from " + a.in.Spec.Storage.Boot + " on node " + node + "."
-			return p, nil
+	if a.started() {
+		for _, uid := range a.claims() {
+			disk := vaultDiskName(uid)
+			node, err := a.disk(ctx, disk)
+			if err != nil {
+				return p, VaultInstallStop("Proxmox could not confirm that the disk " + disk + " is gone: " + clip(err.Error()))
+			}
+			if node != "" {
+				p.Waiting = "Waiting for the disk " + disk + " to go from " + a.in.Spec.Storage.Boot + " on node " + node + "."
+				return p, nil
+			}
 		}
 	}
 	// A new onboarding makes new passwords, and the store never changes the one
@@ -214,9 +219,34 @@ var vaultApplication = applicationName(Component{Name: FeatureVault, Cluster: Cl
 // vaultDiskName is what the storage driver calls the disk of a claim.
 func vaultDiskName(claimUID string) string { return "vm-9999-pvc-" + claimUID }
 
+// claims are the UIDs of every claim that was recorded for a voter, also of the disks that recoveries left.
+func (a *vaultAbandon) claims() (uids []string) {
+	add := func(uid string) {
+		if uid != "" && !slices.Contains(uids, uid) {
+			uids = append(uids, uid)
+		}
+	}
+	for i := range vaultHAVoters {
+		add(a.in.Status.Vault.Onboarding.claim(i).ClaimUID)
+	}
+	for _, w := range append([]VaultWorkload{a.in.Status.Vault.Workload}, a.retained...) {
+		for _, m := range w.members() {
+			add(m.ClaimUID)
+		}
+	}
+	return uids
+}
+
 // started: the keys were made, which is committed before anything can use the claim.
 func (a *vaultAbandon) started() bool {
-	return a.sec.Vault != nil && a.sec.Vault.Bootstrap != (vaultCredentialBlob{})
+	return a.in.Status.Vault.Workload != (VaultWorkload{}) || a.sec.Vault != nil && a.sec.Vault.Bootstrap != (vaultCredentialBlob{})
+}
+
+func (a *vaultAbandon) again() string {
+	if a.platformGoes {
+		return "start the Remove again"
+	}
+	return "abandon again"
 }
 
 // survey returns what is left of this onboarding: the Application, the
@@ -227,7 +257,7 @@ func (a *vaultAbandon) survey(ctx context.Context) (app, ns map[string]any, volu
 	stop := func(what string) (map[string]any, map[string]any, string, error) {
 		return nil, nil, "", VaultInstallStop(what)
 	}
-	const byHand = " Nothing was deleted now. Look at it, and when it is not needed any more delete it yourself and abandon again."
+	byHand := " Nothing was deleted now. Look at it, and when it is not needed any more delete it yourself and " + a.again() + "."
 	if app, err = a.seed.GetApplication(ctx, argoNamespace, vaultApplication); err != nil {
 		return stop("Argo CD's applications could not be read.")
 	}
@@ -247,15 +277,17 @@ func (a *vaultAbandon) survey(ctx context.Context) (app, ns map[string]any, volu
 	if err != nil || inv == nil || inv.PVs == nil || inv.Claims == nil {
 		return stop("The volumes of the platform cluster could not be read completely.")
 	}
+	recorded := a.claims()
 	for _, pv := range inv.PVs {
 		if str(pv, "spec", "claimRef", "namespace") != FeatureVault {
 			continue
 		}
 		volume = str(pv, "metadata", "name")
+		claim := str(pv, "spec", "claimRef", "uid")
 		handle := strings.SplitN(str(pv, "spec", "csi", "volumeHandle"), "/", 4)
-		if o.ClaimUID == "" || str(pv, "spec", "claimRef", "uid") != o.ClaimUID || volume != "pvc-"+o.ClaimUID || str(pv, "spec", "csi", "driver") != csiDriver ||
-			len(handle) != 4 || handle[2] != a.in.Spec.Storage.Boot || handle[3] != vaultDiskName(o.ClaimUID) {
-			return stop("The volume " + volume + " belongs to the namespace vault, but it is not the disk of the claim this onboarding created." + byHand)
+		if !slices.Contains(recorded, claim) || volume != "pvc-"+claim || str(pv, "spec", "csi", "driver") != csiDriver ||
+			len(handle) != 4 || handle[2] != a.in.Spec.Storage.Boot || handle[3] != vaultDiskName(claim) {
+			return stop("The volume " + volume + " belongs to the namespace vault, but it is not the disk of a claim this onboarding created." + byHand)
 		}
 	}
 	if ns == nil || dig(ns, "metadata", "deletionTimestamp") != nil {
@@ -267,6 +299,9 @@ func (a *vaultAbandon) survey(ctx context.Context) (app, ns map[string]any, volu
 			continue
 		}
 		return stop("The claim vault/" + name + " is not one this onboarding recorded, and it can have a disk." + byHand)
+	}
+	if a.platformGoes {
+		return app, ns, volume, nil
 	}
 	for _, k := range []struct {
 		kind string
@@ -304,8 +339,8 @@ func (a *vaultAbandon) ourClaim(ctx context.Context, name, uid, volume string) b
 	if uid == "" || o.NamespaceUID == "" {
 		return false
 	}
-	if o.ClaimUID != "" {
-		return uid == o.ClaimUID && (volume == "" || volume == "pvc-"+uid)
+	if recorded := a.claims(); len(recorded) != 0 {
+		return slices.Contains(recorded, uid) && (volume == "" || volume == "pvc-"+uid)
 	}
 	if o.ClassUID == "" || volume != "" || a.started() || name != "raft-bao-"+a.in.ID+"-0" {
 		return false
@@ -350,22 +385,31 @@ func (in *Installation) removeVaultBackupUsers(ctx context.Context, root S3Key, 
 	return err
 }
 
-// clearVault ends the onboarding in one commit. The maintenance record is the
-// portal's head of the old journal: it is kept, under the old cluster's name.
+// archiveVaultJob keeps the maintenance record, the portal's head of the old
+// journal, under the old cluster's name.
+func (s *Store) archiveVaultJob(tc context.Context, id string) error {
+	r, err := s.vaultJob(tc, id)
+	if err != nil {
+		return ErrVaultPreserved
+	}
+	if r == nil {
+		return nil
+	}
+	r.ID = id + "/" + r.ClusterID
+	if _, err := s.vaultJobs().InsertOne(tc, r); err != nil {
+		return ErrVaultPreserved
+	}
+	if ok, err := s.vaultJobs().DeleteByID(tc, id); err != nil || !ok {
+		return ErrVaultPreserved
+	}
+	return nil
+}
+
+// clearVault ends the onboarding in one commit.
 func (s *Store) clearVault(ctx context.Context, in *Installation) error {
 	return s.DB.WithTx(ctx, func(tc context.Context) error {
-		r, err := s.vaultJob(tc, in.ID)
-		if err != nil {
-			return ErrVaultPreserved
-		}
-		if r != nil {
-			r.ID = in.ID + "/" + r.ClusterID
-			if _, err := s.vaultJobs().InsertOne(tc, r); err != nil {
-				return ErrVaultPreserved
-			}
-			if ok, err := s.vaultJobs().DeleteByID(tc, in.ID); err != nil || !ok {
-				return ErrVaultPreserved
-			}
+		if err := s.archiveVaultJob(tc, in.ID); err != nil {
+			return err
 		}
 		now, v := time.Now().UTC(), in.Status.Vault
 		ok, err := s.installations().SetFieldsOne(tc, pgdoc.M{"_id": in.ID, "rev": in.Rev, "status.vault.onboarding.phase": vaultAbandoning, "status.vault.onboarding.operation": v.Onboarding.Operation, "status.vault.sealId": v.SealID},

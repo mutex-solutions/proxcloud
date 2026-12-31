@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -136,6 +137,20 @@ func (s *Store) StartRun(ctx context.Context, jobs *durablejobs.Store, installat
 		if err := s.vaultFenced(tc, &in); err != nil {
 			return err
 		}
+		withVault := ""
+		if kind == RunRemove && in.vaultRecorded() {
+			var err error
+			if withVault, err = s.vaultRemovable(tc, &in); err != nil {
+				return err
+			}
+			if withVault != "" && confirm != withVault {
+				projects, err := s.vaultProjects(tc, in.ID)
+				if err != nil {
+					return ErrVaultUnavailable
+				}
+				return &VaultRemoveRefused{Reason: fmt.Sprintf("The Vault is exported. The Remove deletes every secret and key of these projects for good: start it with deleteData %q and confirm %q.", DeleteDataApproval, withVault), Projects: projects, Confirm: withVault}
+			}
+		}
 		if sb := in.Status.Sandbox; sb != nil && sb.Functions != nil && sb.Functions.BuildNamespace && (kind == RunRemove || !in.Spec.FunctionBuilds()) {
 			id := sandboxProviderID(&in)
 			if id != "" {
@@ -151,10 +166,10 @@ func (s *Store) StartRun(ctx context.Context, jobs *durablejobs.Store, installat
 		if kind == RunRemove && targetBOM != "" {
 			return ErrBadTarget
 		}
-		if kind == RunRemove && confirm != "" && confirm != "remove "+in.Name {
+		if kind == RunRemove && confirm != "" && confirm != "remove "+in.Name && confirm != withVault {
 			return ErrBadConfirm
 		}
-		run.Confirmed = confirm != ""
+		run.Confirmed = confirm != "" && confirm != withVault // that phrase says nothing about a cluster that does not answer
 		if st := in.Status.Sandbox; rotateWake && (st == nil || st.Functions == nil || in.Spec.functions() == nil) {
 			return ErrNoFunctionWake
 		}

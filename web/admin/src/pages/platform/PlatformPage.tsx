@@ -24,7 +24,7 @@ import { cn } from "@/lib/utils"
 import { CopyBlock, ErrorNote, LINK } from "@/pages/setup/common"
 import { errMsg, setupStatusQuery } from "@/pages/setup/shared"
 import { CheckStep, IdentitiesStep, ReviewStep, SettingsStep } from "./InstallSteps"
-import { ATTACH_LABEL, DELETE_DATA, GATE_LABEL, GROUPS, PLATFORM_KEY, STAGE_TITLE, REGISTRY_PRESERVED, STORE_PRESERVED, codeAction, errCode, hasRegistry, hasStoreResources, isConflict, isFunctionGate, isFunctionWarning, rolling, runActive, sizeVaries, stageNumbers, storeReason, type BOM, type Installation, type Plan, type Run, type SandboxGate, type Stage } from "./model"
+import { ATTACH_LABEL, DELETE_DATA, GATE_LABEL, GROUPS, PLATFORM_KEY, STAGE_TITLE, REGISTRY_PRESERVED, STORE_PRESERVED, VAULT_PRESERVED, codeAction, errCode, errConfirm, hasRegistry, hasStoreResources, isConflict, isFunctionGate, isFunctionWarning, rolling, runActive, sizeVaries, stageNumbers, storeReason, type BOM, type Installation, type Plan, type Run, type SandboxGate, type Stage } from "./model"
 import { proxmoxFormFromService } from "@/pages/system/proxmoxForm"
 import { BlockVolumeProviders } from "@/pages/system/BlockVolumes"
 import { useBlockVolumes } from "@/pages/system/useBlockVolumes"
@@ -683,17 +683,19 @@ function Ready({ installation, blocked, live, loading, error, canManage, provide
 
 // ask: open the field for the approval at once. Where a registry is recorded the server's refusal opens it, because that
 // answer names the functions that run its images.
-function RemoveDialog({ installation, stores: known, registry: knownRegistry, ask: askNow, open, onClose, onRemove, pending, error }: {
-  installation: Installation; stores: boolean; registry: boolean; ask: boolean; open: boolean; onClose: () => void; onRemove: (force: boolean, deleteData: boolean) => void; pending: boolean; error: unknown
+function RemoveDialog({ installation, stores: known, registry: knownRegistry, vault: knownVault, ask: askNow, open, onClose, onRemove, pending, error }: {
+  installation: Installation; stores: boolean; registry: boolean; vault: boolean; ask: boolean; open: boolean; onClose: () => void; onRemove: (force: boolean, deleteData: boolean, phrase: string) => void; pending: boolean; error: unknown
 }) {
   const [typed, setTyped] = useState("")
   const [force, setForce] = useState(false)
-  const want = `remove ${installation.name}`
+  const phrase = errConfirm(error)
+  const want = phrase || `remove ${installation.name}`
   // Recorded stores go with the platform, so the server wants its own approval. It also decides when this page's copy
   // knows of no store yet: its refusal opens the same field.
   const stores = known || errCode(error) === STORE_PRESERVED
   const registry = knownRegistry || errCode(error) === REGISTRY_PRESERVED
-  const ask = askNow || [STORE_PRESERVED, REGISTRY_PRESERVED].includes(errCode(error) ?? "")
+  const vault = knownVault || errCode(error) === VAULT_PRESERVED
+  const ask = askNow || [STORE_PRESERVED, REGISTRY_PRESERVED, VAULT_PRESERVED].includes(errCode(error) ?? "")
   const [approval, setApproval] = useState("")
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
@@ -710,7 +712,7 @@ function RemoveDialog({ installation, stores: known, registry: knownRegistry, as
             <Label htmlFor="remove-confirm">Type <span className="font-mono">{want}</span> to confirm</Label>
             <Input id="remove-confirm" className="font-mono" autoComplete="off" value={typed} onChange={(e) => setTyped(e.target.value)} />
           </div>
-          {stores || registry ? (
+          {stores || registry || vault ? (
             <div className="grid grid-cols-1 gap-1.5">
               <div id="remove-data-hint" className="grid gap-1.5 text-sm">
                 {stores ? (
@@ -723,6 +725,12 @@ function RemoveDialog({ installation, stores: known, registry: knownRegistry, as
                   <p>
                     <strong>The container registry is deleted with every image of every project.</strong> ProxCloud keeps no copy. Clusters and functions
                     that use these images cannot pull them again.
+                  </p>
+                ) : null}
+                {vault ? (
+                  <p>
+                    <strong>The Vault is deleted with every secret and key of every project.</strong> A published Vault has to be taken out of service and
+                    exported first. The answer to Remove names the step that is missing, and asks for the number of projects that lose their Vault.
                   </p>
                 ) : null}
                 {ask ? (
@@ -751,7 +759,7 @@ function RemoveDialog({ installation, stores: known, registry: knownRegistry, as
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Keep it</Button>
-          <Button variant="destructive" disabled={typed !== want || (ask && approval !== DELETE_DATA) || pending} onClick={() => onRemove(force, ask)}>{pending ? "Starting…" : "Remove"}</Button>
+          <Button variant="destructive" disabled={typed !== want || (ask && approval !== DELETE_DATA) || pending} onClick={() => onRemove(force, ask, phrase)}>{pending ? "Starting…" : "Remove"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -1119,12 +1127,13 @@ function PlatformLocation({ provider, stored, locations, providers, stale, onSel
             installation={stored}
             stores={stores}
             registry={registry}
+            vault={!!stored.status.vault}
             ask={run.data?.code === REGISTRY_PRESERVED || (stores && !hasRegistry(stored.status))}
             open={removing && canManage}
             onClose={() => setRemoving(false)}
             pending={start.isPending}
             error={start.variables?.kind === "remove" ? start.error : null}
-            onRemove={(force, deleteData) => start.mutate({ kind: "remove", ...(force ? { confirm: `remove ${stored.name}` } : {}), ...(deleteData ? { deleteData: DELETE_DATA } : {}) })}
+            onRemove={(force, deleteData, phrase) => start.mutate({ kind: "remove", ...(phrase || force ? { confirm: phrase || `remove ${stored.name}` } : {}), ...(deleteData ? { deleteData: DELETE_DATA } : {}) })}
           />
         ) : null}
       </div>

@@ -77,6 +77,7 @@ export type Installation = {
     components?: { name: string; cluster: string; version: string }[]
     volumes?: { component: string }[]
     etcd?: { members?: number; machines?: number; nodes?: number } // machines, nodes: where the three members ran when a run last ended the step
+    vault?: unknown // the records of the platform's Vault: there from its preparation until it is deleted
     storeClaims?: unknown // the claim journal of the two stores: there from the first claim a run sent, before any volume is recorded
     providers?: { kubernetes?: string; database?: string; sandbox?: string; registry?: string; vault?: string }
     registry?: RegistryStatus // the container registry a run built or began to
@@ -124,6 +125,8 @@ export const hasStoreResources = (status: Installation["status"]) =>
 // A run recorded a container registry or its volume: a Remove deletes the images and asks for the same approval.
 export const hasRegistry = (status: Installation["status"]) => !!(status.registry || status.volumes?.some((v) => v.component === "registry"))
 export const REGISTRY_PRESERVED = "registry_preserved"
+// A platform with a Vault: a Remove deletes it with the same approval, after it was taken out of service and exported.
+export const VAULT_PRESERVED = "vault_preserved"
 // What the operator types, and the API takes as deleteData, to delete the stores' data or the registry's images (platformlife.DeleteDataApproval).
 export const DELETE_DATA = "delete the data"
 // The code of the server's refusal: of a run start (409), of a Check row and in front of a line of plan.blocking.
@@ -264,6 +267,8 @@ export const GROUP_USE: Record<string, string> = {
 export const errCode = (e: unknown) => (e instanceof ApiError ? (e.details?.code as string | undefined) : undefined)
 // A 409 says the page's copy is behind (another session saved, or started a run): the caller reads it again.
 export const isConflict = (e: unknown) => e instanceof ApiError && e.status === 409
+// The phrase that starts a Remove when projects have a Vault on the platform; only the server knows how many.
+export const errConfirm = (e: unknown) => (e instanceof ApiError && e.details?.confirm ? String(e.details.confirm) : "")
 export const errProblems = (e: unknown): string[] => (e instanceof ApiError && Array.isArray(e.details?.problems) ? e.details.problems : [])
 
 export const runActive = (r?: Run) => !!r && ["queued", "running", "waiting", "cancelling"].includes(r.state)

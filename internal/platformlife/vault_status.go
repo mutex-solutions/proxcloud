@@ -2,6 +2,7 @@ package platformlife
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -18,6 +19,7 @@ const (
 	vaultBackupStale        = "backup_stale"
 	vaultReady              = "ready"
 	vaultPublished          = "published"
+	vaultOutOfService       = "withdrawn"
 )
 
 // VaultSiteStatus is what an operator may read of one Vault: names, numbers
@@ -78,7 +80,27 @@ func (j *VaultJobs) Status(ctx context.Context, id string) (VaultSiteStatus, err
 	if err != nil {
 		return VaultSiteStatus{}, err
 	}
-	return r.siteStatus(in, time.Now().UTC(), j.Enabled, r != nil && j.anchored(ctx, r)), nil
+	s := r.siteStatus(in, time.Now().UTC(), j.Enabled, r != nil && j.anchored(ctx, r))
+	if s.Phase != vaultPublished && s.Phase != vaultBackupStale {
+		return s, nil
+	}
+	if withdrawn, err := j.Store.vaultWithdrawn(ctx, in); err != nil {
+		return VaultSiteStatus{}, err
+	} else if !withdrawn.IsZero() {
+		confirm, err := j.Store.vaultRemovable(ctx, in)
+		if s.Phase, s.Next = vaultOutOfService, "Start the Remove with deleteData \""+DeleteDataApproval+"\""; err != nil {
+			if !errors.Is(err, ErrVaultPreserved) {
+				return VaultSiteStatus{}, err
+			}
+			s.Next = err.Error()
+		} else if confirm != "" {
+			s.Next += " and confirm \"" + confirm + "\"."
+		} else {
+			s.Next += "."
+		}
+		s.Next += " To put the Vault back into service instead, send vault/publish."
+	}
+	return s, nil
 }
 
 func (r *vaultJobRecord) siteStatus(in *Installation, now time.Time, enabled, anchored bool) VaultSiteStatus {
@@ -99,6 +121,8 @@ func (r *vaultJobRecord) siteStatus(in *Installation, now time.Time, enabled, an
 		switch o.Phase {
 		case vaultNamespaceReady:
 			s.Next = "Make the disk claim with vault/prepare-claim."
+		case vaultAbandoning:
+			s.Next = "The Vault is being deleted. Send vault/abandon again until it is done, or start the Remove of the platform again if a Remove began it."
 		case vaultNSIntent, vaultClaimIntent:
 			s.Next = "The cluster's answer to this step was lost or refused. Do not repeat it: compare the namespace vault with the saved record first."
 		}

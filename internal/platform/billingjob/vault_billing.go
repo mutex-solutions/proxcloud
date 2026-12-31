@@ -17,7 +17,7 @@ import (
 // cutoff can still be settled, including the last hour of an open prior month.
 // The explicit receipt itself remains an hourly charge, not a minute rate.
 func (s *Service) vaultCharges(ctx context.Context, profile *billing.BillingProfile, bc pricing.BillingContext, es *externalservice.ExternalService, start, end, observedBy time.Time) error {
-	if !s.d.VaultMetering || es.Type != externalservice.TypeCloud || es.Provider() != "vault" || es.Status != externalservice.StatusPrivate || es.OwningInstallation() == "" || es.Secret != nil || es.AttachToNewProjects() || es.Config[externalservice.DataGoneKey] != nil {
+	if !s.d.VaultMetering || !vaultCharged(es) {
 		return nil
 	}
 	region, _ := es.Config["region"].(string)
@@ -30,6 +30,13 @@ func (s *Service) vaultCharges(ctx context.Context, profile *billing.BillingProf
 		}
 	}
 	return nil
+}
+
+// vaultCharged: a provider that a Remove withdrew or ended has no new receipts,
+// and those it has are still due.
+func vaultCharged(es *externalservice.ExternalService) bool {
+	return es.Type == externalservice.TypeCloud && es.Provider() == "vault" && (es.Status == externalservice.StatusPrivate || es.Status == externalservice.StatusDisabled) &&
+		es.OwningInstallation() != "" && es.Secret == nil && !es.AttachToNewProjects()
 }
 
 func (s *Service) vaultChargeCycle(ctx context.Context, profile *billing.BillingProfile, bc pricing.BillingContext, es *externalservice.ExternalService, region string, from, until, observedBy time.Time) error {

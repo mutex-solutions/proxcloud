@@ -180,8 +180,8 @@ and three voters are never reduced to one.
 
 ## Abandon an onboarding
 
-While a Vault is recorded, the portal refuses every settings change, **Apply**
-and **Remove** of the installation. If an onboarding cannot go on, for example
+Until the voter runs, the portal refuses every settings change and **Apply** of
+the installation. If an onboarding cannot go on, for example
 because an answer was lost at `creating_namespace` or `creating_raft_claim`,
 take it back with
 `POST /api/v1/admin/platform/installations/{id}/vault/abandon` and

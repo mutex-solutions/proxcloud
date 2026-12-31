@@ -103,6 +103,10 @@ type Runner struct {
 	// that records that the stores are gone, so both are written or neither. The admin handler implements it. Nil in tests:
 	// no row is written.
 	DataGone func(ctx context.Context, installationID string, at time.Time, took map[string]string) error
+	// VaultGone ends the published Vault provider in the transaction that takes the Vault out of the installation, after its
+	// disks are gone: the row is marked like by DataGone, every project's binding becomes a tombstone and the provider is
+	// detached from the projects. The admin handler implements it. Nil in tests: no row is written.
+	VaultGone func(ctx context.Context, installationID, serviceID, actor string, at time.Time) error
 	// SandboxSite writes on the installation's Proxmox provider what makes its sync fence the sandbox machines
 	// (SandboxSite), or takes it away (a nil Config). ErrProviderConflict when the provider holds a sandbox pool or a
 	// sandbox network that is not this installation's. The same hook writes the memory held for autoscaled groups

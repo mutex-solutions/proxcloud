@@ -103,7 +103,8 @@ partial state, or after recovery. Investigate the original storage instead.
 ## After an abandoned onboarding
 
 [Abandoning an onboarding](managed-vault-raft-claim.md#abandon-an-onboarding)
-does not touch this mount. If no scope was prepared for the installation yet,
+does not touch this mount, and neither does the
+[Remove of a platform](managed-vault.md#remove-a-platform-that-has-a-vault). If no scope was prepared for the installation yet,
 keep the mount and the domain. If one was, it names the old cluster and seal,
 and the program refuses to replace it. Before you prepare the scope of the new
 onboarding, provide a new empty independent filesystem with its own marker, lock

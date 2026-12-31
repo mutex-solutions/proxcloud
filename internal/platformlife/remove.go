@@ -37,7 +37,7 @@ func (x *acq) note(ctx context.Context, items ...StageItem) error {
 
 func (x *acq) removeCluster(ctx context.Context) error {
 	st := x.in.Status.Seed
-	if x.sec.SeedKubeconfig == nil && len(x.in.Status.Clusters) == 0 && len(x.in.Status.Volumes) == 0 {
+	if x.sec.SeedKubeconfig == nil && len(x.in.Status.Clusters) == 0 && len(x.in.Status.Volumes) == 0 && !x.in.vaultRecorded() {
 		return errSkipped // no seed ever became ready, so nothing was built with it
 	}
 	if err := x.needCAPI(); err != nil {
@@ -52,6 +52,9 @@ func (x *acq) removeCluster(ctx context.Context) error {
 		gone = vm.absent || vm.foreign
 	}
 	if gone {
+		if x.in.vaultRecorded() {
+			return permanent(CodeVaultPreserved, "%s", errVaultUnreached.Error())
+		}
 		if len(x.in.Status.Clusters) == 0 && len(x.in.Status.Volumes) == 0 {
 			// An earlier Remove finished this part and then deleted the seed VM, or the apply never reached stage 7
 			// (which records the cluster) and the seed VM was deleted by hand: nothing is left to delete.
@@ -110,6 +113,14 @@ func (x *acq) removeCluster(ctx context.Context) error {
 				"is deleted. Look on the boot store for vm-*-pvc-* disks of the platform's own components (etcd of Kamaji) and delete them by hand."})
 		}
 		if err := x.note(ctx, items...); err != nil {
+			return err
+		}
+	}
+	if x.in.vaultRecorded() { // before anything else is deleted, and never on the confirmation alone
+		if wl == nil {
+			return permanent(CodeVaultPreserved, "%s", errVaultUnreached.Error())
+		}
+		if err := x.removeVault(ctx, seed, wl); err != nil {
 			return err
 		}
 	}

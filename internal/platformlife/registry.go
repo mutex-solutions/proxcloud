@@ -1050,7 +1050,9 @@ func asksForDeleteData(component string) bool {
 func (in *Installation) dataRefusal(kind string, approved bool) error {
 	switch {
 	case in.vaultRecorded() && kind != RunApply:
-		return ErrVaultPreserved
+		if in.Status.Vault == nil || !vaultUUIDs(in.Status.Vault.Onboarding.Operation) {
+			return ErrVaultPreserved
+		}
 	case in.vaultRecorded():
 		if err := in.vaultHeld(); err != nil {
 			return err
@@ -1062,6 +1064,13 @@ func (in *Installation) dataRefusal(kind string, approved bool) error {
 		return ErrVaultUnavailable
 	}
 	err := in.storeRefusal(kind, approved)
+	if kind == RunRemove && !approved && in.vaultRecorded() {
+		if err == nil {
+			err = errVaultRemove
+		} else {
+			err = fmt.Errorf("%w. And %w", errVaultRemove, err)
+		}
+	}
 	if kind == RunRemove && !approved && (in.Status.Registry != nil || in.registryMade()) {
 		if err == nil {
 			return ErrRegistryPreserved

@@ -365,6 +365,18 @@ the records only after Kubernetes and Proxmox both show that the disk is gone.
 `clearVault` keeps the maintenance record, and with it the journal head, under
 `<installation>/<cluster ID>`.
 
+`platformlife/vault_remove.go` lets a platform Remove take the Vault along.
+`WithdrawVault` (admin `vault/withdraw`) disables the published provider under the
+exclusive site lock and notes the time on its row; `ReturnVaultProvider` in the
+publisher undoes it. `vaultRemovable` is asked by `StartRun` and again by the stage
+`remove-cluster`: a snapshot from after that time, with the current journal, was
+exported, and the recovery kit is confirmed. `removeVault` then runs `vaultAbandon`
+for the recorded voters before anything else of the platform is deleted, and only
+with a seed and a platform cluster that answer. `sealCheckpoint.removes` allows a
+run these two writes and no other. In the last one `Runner.VaultGone`
+(`admin.PlatformVaultGone`, `project.EndVaultService`) marks the provider row as
+`platformDataGoneAt`, turns the bindings into tombstones and detaches the projects.
+
 `VaultMaintenanceClient` is a read-only integration for a **previously
 witnessed** workload. It compares live Kubernetes namespace, claim, PV and
 immutable seal Secret UIDs to the protected record; checks the CSI handle

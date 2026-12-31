@@ -807,7 +807,7 @@ func (h *Handler) externalServiceDelete(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 		stored, _ := existing["config"].(map[string]any)
-		if herr := vaultProviderEditErr(nil, stored); herr != nil {
+		if herr := vaultProviderEditErr(nil, stored); herr != nil && stored[externalservice.DataGoneKey] == nil {
 			return herr
 		}
 		if err := h.holdSiteZone(ctx, map[string]any{"provider": stored["provider"]}, stored); err != nil {
@@ -1544,7 +1544,8 @@ func kindChangeErr(c, stored map[string]any) *httpx.HTTPError {
 }
 
 // Vault is an installation reference, not a generic external upstream. Refuse
-// creating, converting, editing or deleting one before custody/backup cutover.
+// creating, converting, editing or deleting one. Only a row that a Remove left
+// behind, whose data is gone, can be deleted.
 func vaultProviderEditErr(next, stored map[string]any) *httpx.HTTPError {
 	if next["provider"] == platformlife.FeatureVault || stored["provider"] == platformlife.FeatureVault {
 		return httpx.NewError(http.StatusConflict, http.StatusConflict, platformlife.ErrVaultUnavailable.Error())

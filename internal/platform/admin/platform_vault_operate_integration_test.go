@@ -67,6 +67,7 @@ func TestVaultRoutesBeforeCustody(t *testing.T) {
 		{"POST", base + "/custody/confirm", `{"answer":"typed-answer"}`, "VAULT_CONFIRM_RECOVERY_KIT", "not confirmed"},
 		{"POST", base + "/snapshot", ``, "VAULT_SNAPSHOT", "No snapshot"},
 		{"GET", base + "/export", ``, "VAULT_EXPORT", "Nothing was exported"},
+		{"POST", base + "/withdraw", `{"rev":4,"confirm":"WITHDRAW VAULT ` + id + `"}`, "VAULT_WITHDRAW", "not published"},
 	} {
 		w := tuDo(r, tc.method, tc.path, tc.body, &httpx.RequestContext{Sub: "op", Issuer: "operator", Azp: "console"})
 		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), tc.says) || strings.Contains(w.Body.String(), "typed-answer") {
@@ -79,6 +80,11 @@ func TestVaultRoutesBeforeCustody(t *testing.T) {
 	}
 	for _, body := range []string{`{}`, `{"recipient":"key","fingerprint":"ab","confirm":"yes"}`, `{"recipient":"key","fingerprint":"ab","breakGlassRoleId":"x"}`} {
 		if w := tuDo(r, "POST", base+"/custody", body, &httpx.RequestContext{Sub: "op", Issuer: "operator", Azp: "console"}); w.Code != http.StatusBadRequest {
+			t.Error(body, w.Code)
+		}
+	}
+	for _, body := range []string{`{}`, `{"rev":4,"confirm":"WITHDRAW VAULT pi-99999999"}`} {
+		if w := tuDo(r, "POST", base+"/withdraw", body, &httpx.RequestContext{Sub: "op", Issuer: "operator", Azp: "console"}); w.Code != http.StatusBadRequest {
 			t.Error(body, w.Code)
 		}
 	}

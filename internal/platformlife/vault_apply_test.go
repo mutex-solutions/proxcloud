@@ -193,8 +193,8 @@ func TestVaultSettledGate(t *testing.T) {
 	if err := in.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if in.dataRefusal(RunRemove, true) != ErrVaultPreserved || !errors.Is(in.dataRefusal(RunApply, true), ErrVaultPreserved) {
-		t.Error("deleteData passed")
+	if in.dataRefusal(RunRemove, true) != nil || dataRefusalCode(in.dataRefusal(RunRemove, false)) != CodeVaultPreserved || !errors.Is(in.dataRefusal(RunApply, true), ErrVaultPreserved) {
+		t.Error("a Remove needs deleteData, an Apply refuses it")
 	}
 	// The disk is on pve1 and cannot follow the group to another node.
 	system := &in.Spec.Clusters[0].NodeGroups[0]

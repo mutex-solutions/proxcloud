@@ -13,8 +13,9 @@ import (
 )
 
 // Even explicit generic data deletion consent does not authorize abandoning a
-// Vault generation. Only AbandonVaultOnboarding ends one, before publication.
-var ErrVaultPreserved = errors.New("managed Vault state is present: it cannot be changed or removed this way; preserve the seal, storage and backups. A Vault that was never published can be abandoned with vault/abandon")
+// Vault generation. AbandonVaultOnboarding ends one before publication, and a
+// Remove after the export of a withdrawn one (vault_remove.go).
+var ErrVaultPreserved = errors.New("managed Vault state is present: it cannot be changed or removed this way; preserve the seal, storage and backups. A Vault that was never published can be abandoned with vault/abandon, a published one goes with a Remove after vault/withdraw and vault/export")
 
 type VaultStatus struct {
 	SealID     string            `json:"sealId"`
@@ -212,6 +213,9 @@ func (before sealCheckpoint) sameButChart(after sealCheckpoint) error {
 
 func (before sealCheckpoint) check(keys *textcrypt.BlobKeys, run *Run, in *Installation, sec *Secrets) error {
 	after := vaultCheckpoint(in, sec)
+	if before.id == in.ID && sec.ID == in.ID && before.removes(run, after) {
+		return nil
+	}
 	if !reflect.DeepEqual(before.spec, after.spec) {
 		return ErrVaultPreserved
 	}
