@@ -94,6 +94,44 @@ func TestLBPushOrder(t *testing.T) {
 	}
 }
 
+// A replace destroys the appliance that serves last, whatever keepalived ran on, and never while no other one is up to
+// take the address. Two appliances of which none is up can still be replaced, or a broken pair could not be repaired.
+func TestLBReplaceOrder(t *testing.T) {
+	serves := lbAppliance{ServerID: "serves", State: lbAppUp, HoldsVIP: true, KeepalivedHash: "k"}
+	standby := lbAppliance{ServerID: "standby", State: lbAppUp, KeepalivedHash: "k"}
+	fresh := lbAppliance{ServerID: "fresh", State: lbAppBuilding}
+	silent := lbAppliance{ServerID: "silent", State: lbAppDown, HoldsVIP: true, KeepalivedHash: "k"} // its agent; it may serve
+	broken := lbAppliance{ServerID: "broken", State: lbAppDown, KeepalivedHash: "k"}
+	for _, c := range []struct {
+		first, last lbAppliance
+		lastToo     bool // the last one may go before the first one is replaced
+	}{
+		{standby, serves, true},
+		{fresh, serves, false},
+		{broken, serves, false},
+		{fresh, silent, false},
+		{broken, standby, false},
+		{broken, fresh, true},
+	} {
+		for _, apps := range [][]lbAppliance{{c.first, c.last}, {c.last, c.first}} {
+			if got := lbReplaceOrder(pointers(apps)); got[0].ServerID != c.first.ServerID {
+				t.Errorf("%s goes before %s", got[0].ServerID, got[1].ServerID)
+			}
+			if first, last := lbMayDestroy(apps, c.first.ServerID), lbMayDestroy(apps, c.last.ServerID); !first || last != c.lastToo {
+				t.Errorf("%s may go: %v, %s: %v", c.first.ServerID, first, c.last.ServerID, last)
+			}
+		}
+	}
+	split := silent
+	split.ServerID = "split"
+	if !lbMayDestroy([]lbAppliance{silent, split}, "silent") {
+		t.Error("two appliances that are down and both hold the address cannot be replaced")
+	}
+	if lbMayDestroy([]lbAppliance{serves}, "serves") {
+		t.Error("the only appliance, which serves, may go")
+	}
+}
+
 // Each balancer needs one public address; the remaining quota follows its appliance count.
 func TestLBDemand(t *testing.T) {
 	fl := &pveflavor.Flavor{VCPUs: 1, RAMMb: 1024, DiskGb: 10}

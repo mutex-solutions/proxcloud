@@ -217,7 +217,7 @@ export function seedCloudResources(): CloudResource[] {
     // the loss of the node.
     res("LOAD_BALANCER", "web-lb", {
       loadbalancer: {
-        id: "a1b2c3d4e5f6", name: "web-lb", status: "ACTIVE", ha: true, serverId: "301", networkId: "v1", publicNetworkId: "vmbr1",
+        id: "a1b2c3d4e5f6", name: "web-lb", status: "ACTIVE", ha: true, replaceFault: "it was interrupted, for example by a restart of the portal", serverId: "301", networkId: "v1", publicNetworkId: "vmbr1",
         publicIp: "203.0.113.10", privateIp: "10.0.0.41", vips: ["203.0.113.10"],
         appliances: [
           { serverId: "301", node: "pve1", privateIp: "10.0.0.41", role: "BACKUP", state: "up" },

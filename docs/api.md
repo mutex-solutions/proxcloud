@@ -1621,8 +1621,12 @@ Load balancers on a Proxmox service (`type: LOAD_BALANCER`; [cloud-integration.m
   - The site has credentials of its own on the same routes below `/api/v1/admin` (`admin:service:manage`). Only providers
     with the `records` level can open the site zone. No project sees the site's credentials.
 - **`REPLACE_APPLIANCES`** (a pair only; `409` on a single VM, while it is still being created, or while a replace
-  runs): answers the row with `replacing` set and rebuilds the appliances one at a time, the standby first. A
-  delete answers `409` while it runs. Refused while the project is suspended, like any change.
+  runs): answers the row with `replacing` set and rebuilds the appliances one at a time: one that is not up first, the
+  one that holds the address last, and only while the other one is up to take the address. A delete answers `409` while
+  it runs. Refused while the project is suspended, like any change, and refused with the reason, before anything is
+  destroyed, when a new appliance could not be built: the flavor is not active, or the image or the public network is
+  not available. `replacing` goes when the replace ends, or at the next check of the load balancer after the portal
+  stopped in the middle of it. `replaceFault` then says why a replace stopped early, until the next one starts.
 - **`GET_HEALTH`** answers `result` (each member's state as HAProxy sees it, and for a UDP pool as the kernel's
   IPVS table holds it: `UP` in the table, `DOWN` taken out by its check; for a pair, the appliance holding the
   address) and, for a pair, `appliances` as just read. A member the stored configuration holds and the running

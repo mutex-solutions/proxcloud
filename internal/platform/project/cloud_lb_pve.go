@@ -114,6 +114,9 @@ type loadBalancer struct {
 	VIPs       []string      `json:"vips,omitempty"`  // public addresses, owned by the balancer (LBAddressOwner)
 	Appliances []lbAppliance `json:"appliances,omitempty"`
 	Replacing  string        `json:"replacing,omitempty"` // when REPLACE_APPLIANCES started, RFC 3339
+	// ReplaceFault is why the last replace stopped before its end, until the next one starts. StatusMessage is each
+	// pass's to write again, so it cannot keep it.
+	ReplaceFault string `json:"replaceFault,omitempty"`
 	// Cluster: the balancer of a Kubernetes cluster's Services (cloud_lb_cluster_pve.go). Its spec is the platform's,
 	// built from the state the cluster's controller sends; the tenant cannot change or delete it.
 	Cluster *lbCluster `json:"cluster,omitempty"`
