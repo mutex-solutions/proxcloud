@@ -1385,6 +1385,7 @@ func (h *Handler) e2bSnapshotCreate(w http.ResponseWriter, r *http.Request) {
 		h.e2bSnapshotFail(w, err)
 		return
 	}
+	h.templateAudit(c, "CLOUD_RESOURCE_CREATE", "", t)
 	e2bJSON(w, http.StatusCreated, map[string]any{"snapshotID": t.ID, "names": []string{t.Name}})
 }
 

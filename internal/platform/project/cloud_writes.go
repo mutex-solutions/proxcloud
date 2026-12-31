@@ -1510,6 +1510,7 @@ func (h *Handler) cloudAction(w http.ResponseWriter, r *http.Request) {
 			h.fail(w, err)
 			return
 		}
+		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", req.Action, cr)
 		url := strings.TrimRight(h.apiBaseURL, "/") + "/api/v1/download/" + tok.ID
 		httpx.OK(w, map[string]any{"result": map[string]any{"url": url}})
 		return
@@ -1530,6 +1531,7 @@ func (h *Handler) cloudAction(w http.ResponseWriter, r *http.Request) {
 			h.failBucketFeature(w, err)
 			return
 		}
+		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", req.Action, cr)
 		httpx.OK(w, map[string]any{"result": map[string]any{}})
 		return
 	case "ENABLE_WEBSITE":
@@ -1578,6 +1580,7 @@ func (h *Handler) cloudAction(w http.ResponseWriter, r *http.Request) {
 			h.failBucketFeature(w, err)
 			return
 		}
+		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", req.Action, cr)
 		h.refreshBucketCache(r.Context(), cc, cr)
 		httpx.OK(w, map[string]any{"result": map[string]any{}})
 		return
@@ -1597,6 +1600,7 @@ func (h *Handler) cloudAction(w http.ResponseWriter, r *http.Request) {
 			h.failBucketFeature(w, err)
 			return
 		}
+		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", req.Action, cr)
 		h.refreshBucketCache(r.Context(), cc, cr)
 		httpx.OK(w, map[string]any{"result": bucketResult(cr)})
 		return
@@ -1611,6 +1615,7 @@ func (h *Handler) cloudAction(w http.ResponseWriter, r *http.Request) {
 			h.fail(w, err)
 			return
 		}
+		h.cloudResourceAudit(u, proj, "CLOUD_RESOURCE_ACTION", req.Action, cr)
 		h.refreshBucketCache(r.Context(), cc, cr)
 		httpx.OK(w, map[string]any{"result": bucketResult(cr)})
 		return

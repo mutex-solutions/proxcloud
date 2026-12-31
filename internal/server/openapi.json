@@ -14887,7 +14887,7 @@
     "operationId": "getProjectByIdS3Keys",
     "tags": ["project"],
     "summary": "List extra S3 access keys",
-    "description": "Requires project:cloud_resource:api_access (not manage); read-scoped personal API tokens receive 401. Lists extra access keys (not the project's own credentials), oldest first, with secrets unless secrets=false. With several object-store services, select one with x-service-id or serviceId.",
+    "description": "Requires project:cloud_resource:api_access (not manage); read-scoped personal API tokens receive 401. Lists extra access keys (not the project's own credentials), oldest first, with secrets unless secrets=false. A list with secrets is recorded in the audit log. With several object-store services, select one with x-service-id or serviceId.",
     "parameters": [
      {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
      {

@@ -2776,7 +2776,9 @@ Beyond bucket + object CRUD, buckets expose an S3 feature surface:
   through explicit **bucket grants** (READ / READ_WRITE / FULL, via bucket
   policy). A create with a name that exists is a `409`; only a rotation replaces
   a secret. These endpoints require `project:cloud_resource:api_access`, not
-  `manage` — they hand out live credentials.
+  `manage` — they hand out live credentials. A list of the extra keys with their
+  secrets is therefore in the audit log; with `?secrets=false` it holds no secret
+  and is not.
 - **Bucket settings** (cloud actions on the BUCKET resource) — versioning, object
   lock (create-time, **GOVERNANCE only** so teardown can still purge), per-bucket
   quota, lifecycle, CORS, tagging, raw bucket-policy passthrough, read-only

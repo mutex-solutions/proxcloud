@@ -4,6 +4,7 @@ package project
 
 import (
 	"bufio"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -53,9 +55,14 @@ func TestBucketObjectRoutes(t *testing.T) {
 		defer mu.Unlock()
 		return objects[name]
 	}
+	var broken atomic.Bool
 	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key, object := strings.CutPrefix(r.URL.Path, "/b1/")
 		switch {
+		case broken.Load():
+			w.WriteHeader(http.StatusForbidden)
+		case r.Header.Get("X-Amz-Copy-Source") != "":
+			_, _ = io.WriteString(w, "<CopyObjectResult><ETag>x</ETag></CopyObjectResult>")
 		case r.Method == http.MethodPut && object && key != "":
 			b, err := io.ReadAll(r.Body)
 			if err != nil {
@@ -191,4 +198,101 @@ func TestBucketObjectRoutes(t *testing.T) {
 	if code, waited := send("stalled", 12, 3, 0); code != http.StatusRequestTimeout || waited > 10*time.Second || slices.Contains(names(), "stalled") {
 		t.Errorf("a sender that stopped: %d after %s, objects %v", code, waited, names())
 	}
+
+	// Each change of the objects and each download link is one event that names the action and the bucket. A read, and what
+	// the store refused, is none.
+	since := len(auditEvents(t, db, "p1", 10)) // so far seven uploads and three deletes: a folder is one event, not one per object
+	secrets := []string{"api/v1/download", "tenant-secret", "extra-secret"}
+	act := func(action string, want int) {
+		t.Helper()
+		code, body := post("/action", `{"action":"`+action+`","data":{"objectName":"slow","folderName":"new","metadata":{"a":"b"}}}`)
+		if code != want {
+			t.Fatalf("%s: %d %s, want %d", action, code, body, want)
+		}
+		if _, token, ok := strings.Cut(body, "/api/v1/download/"); ok {
+			secrets = append(secrets, strings.TrimRight(strings.TrimSpace(token), `"}`))
+		}
+	}
+	changes := []string{"CREATE_FOLDER", "UPDATE_OBJECT", "UPDATE_BUCKET_METADATA", "DOWNLOAD", "DELETE_OBJECT"}
+	for _, action := range changes {
+		act(action, http.StatusOK)
+	}
+	act("LIST_OBJECTS", http.StatusOK)
+	broken.Store(true)
+	for _, action := range []string{"CREATE_FOLDER", "UPDATE_OBJECT", "DELETE_OBJECT"} {
+		act(action, http.StatusInternalServerError)
+	}
+	if len(secrets) != 4 {
+		t.Fatalf("no download token in the answers: %v", secrets)
+	}
+	verbs := []string{}
+	for _, ev := range auditEvents(t, db, "p1", since+len(changes))[since:] {
+		if ev.Action != "CLOUD_RESOURCE_ACTION" || ev.ResourceID != "b1" || ev.Actor == nil || ev.Actor.ID != "alice" || ev.Outcome != audit.OutcomeSuccess {
+			t.Errorf("event %+v", ev)
+		}
+		verbs = append(verbs, fmt.Sprint(ev.ResourceMetadata["verb"]))
+	}
+	slices.Sort(verbs)
+	slices.Sort(changes)
+	if !slices.Equal(verbs, changes) {
+		t.Errorf("events for %v, want %v", verbs, changes)
+	}
+
+	// The extra S3 keys: an answer with their secrets is one event, one without a secret is none.
+	since += len(changes)
+	h.cephKeys = cephcred.NewKeyRepo(db, enc)
+	router.Get("/project/{id}/s3-keys", h.s3KeyList)
+	keys := func(query string, withSecret bool) {
+		t.Helper()
+		resp, err := http.Get(api.URL + "/project/p1/s3-keys" + query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if b, _ := io.ReadAll(resp.Body); resp.StatusCode != http.StatusOK || strings.Contains(string(b), "extra-secret") != withSecret {
+			t.Fatalf("s3-keys%s: %d %s", query, resp.StatusCode, b)
+		}
+	}
+	keys("", false)
+	if err := h.cephKeys.Save(ctx, &cephcred.S3Key{ProjectID: "p1", ServiceID: "s3", Name: "ci", RGWUID: "pc-p1-ci", AccessKey: "ak", SecretKey: "extra-secret"}); err != nil {
+		t.Fatal(err)
+	}
+	keys("?secrets=false", false)
+	keys("", true)
+	logged := auditEvents(t, db, "p1", since+1)
+	if ev := logged[since]; ev.Action != "CLOUD_RESOURCE_ACTION" || ev.ResourceID != "p1" || ev.Actor == nil || ev.Actor.ID != "alice" {
+		t.Errorf("the read of the secrets: %+v", ev)
+	}
+	raw, _ := json.Marshal(logged)
+	for _, secret := range secrets {
+		if strings.Contains(string(raw), secret) {
+			t.Errorf("an event holds %q", secret)
+		}
+	}
+}
+
+// auditEvents are the project's audit events, oldest first. They are written in the background: it waits until there
+// are want of them, and then a moment longer for one too many.
+func auditEvents(t *testing.T, db *pgdoc.DB, project string, want int) []audit.AuditEvent {
+	t.Helper()
+	read := func() []audit.AuditEvent {
+		var evs []audit.AuditEvent
+		if err := db.C("auditEvent").Find(t.Context(), pgdoc.M{"projectId": project}, &evs, pgdoc.Sort(pgdoc.Asc("timestamp"))); err != nil && !strings.Contains(err.Error(), "does not exist") {
+			t.Fatal(err)
+		}
+		return evs
+	}
+	for deadline := time.Now().Add(10 * time.Second); len(read()) < want && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond)
+	evs := read()
+	if len(evs) != want {
+		got := []string{}
+		for _, ev := range evs {
+			got = append(got, fmt.Sprint(ev.Action, " ", ev.ResourceMetadata["verb"], " ", ev.ResourceID))
+		}
+		t.Fatalf("%d audit events, want %d: %v", len(evs), want, got)
+	}
+	return evs
 }

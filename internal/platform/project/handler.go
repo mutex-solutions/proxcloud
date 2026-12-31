@@ -118,6 +118,7 @@ type Handler struct {
 	pveFor             func(es *externalservice.ExternalService) (*pve.Service, error)
 	mediaRepo          *media.Repo
 	mediaDir           string
+	mediaOpen          media.OpenURL // nil: safeurl.Open, as everywhere but in tests
 	mediaUploadEnabled bool
 	mediaUploadLife    context.Context
 	// pveFlavors is the Proxmox flavor catalog (SetPVEFlavors; nil = proxmox SERVER

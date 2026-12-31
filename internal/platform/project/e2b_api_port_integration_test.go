@@ -20,7 +20,9 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/sandbox"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
+	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/internal/registrypins"
 	"github.com/mutex-solutions/proxcloud/internal/sandboximport"
 )
@@ -133,7 +135,7 @@ func TestImportPortConcurrentAliasesTerminalBindingAndUnknownHold(t *testing.T) 
 	if err := registrypins.EnsureSchema(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	h := &Handler{sbTemplates: db.C("sandbox_templates"), sbBuildPinsDB: db, sandboxGates: func(context.Context, *externalservice.ExternalService) []sandbox.Gate {
+	h := &Handler{audit: audit.NewService(audit.NewRepo(db), nil), sbTemplates: db.C("sandbox_templates"), sbBuildPinsDB: db, sandboxGates: func(context.Context, *externalservice.ExternalService) []sandbox.Gate {
 		return []sandbox.Gate{{Name: "fixture", OK: true}}
 	}}
 	// Do not pre-create sandbox_templates: a direct import is the first template
@@ -152,7 +154,7 @@ func TestImportPortConcurrentAliasesTerminalBindingAndUnknownHold(t *testing.T) 
 		"provider": "sandbox", "platformInstallationId": "installation",
 		"sandbox": map[string]any{"mode": "separate", "templateRegistry": "registry.example.org/t"},
 	}}
-	caller := &e2bCaller{proj: &Project{ID: project, Status: StatusEnabled}, es: es, ss: sandbox.NewWithAPI(api, es.SandboxConfig(), es.ID)}
+	caller := &e2bCaller{user: &user.User{Sub: "alice"}, proj: &Project{ID: project, Status: StatusEnabled}, es: es, ss: sandbox.NewWithAPI(api, es.SandboxConfig(), es.ID)}
 	request := func(name, source string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", "/templates/import", strings.NewReader(fmt.Sprintf(`{"name":%q,"source":%q}`, name, source)))
 		r = r.WithContext(context.WithValue(ctx, e2bCtxKey{}, caller))
@@ -174,6 +176,13 @@ func TestImportPortConcurrentAliasesTerminalBindingAndUnknownHold(t *testing.T) 
 	wg.Wait()
 	if api.starts != 1 {
 		t.Fatalf("same import dispatched %d workers", api.starts)
+	}
+	imports := map[string]int{}
+	for _, ev := range auditEvents(t, db, project, 6) {
+		imports[fmt.Sprint(ev.Action, " ", ev.ResourceType, " ", ev.ResourceMetadata["verb"])]++
+	}
+	if imports["CLOUD_RESOURCE_CREATE SANDBOX_TEMPLATE IMPORT_TEMPLATE"] != 1 || imports["CLOUD_RESOURCE_ACTION SANDBOX_TEMPLATE IMPORT_TEMPLATE"] != 5 {
+		t.Fatalf("audit events of one import under six names: %v", imports)
 	}
 	var docs []sandboxTemplateDoc
 	if err := h.sbTemplates.Find(ctx, pgdoc.M{"projectId": project}, &docs); err != nil {

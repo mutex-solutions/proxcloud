@@ -17,11 +17,14 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 	"github.com/mutex-solutions/proxcloud/pkg/safeurl"
 )
@@ -343,7 +346,7 @@ func (h *Handler) createMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.Size != nil {
-		h.createMediaUpload(w, r, u.Sub, proj, es, in)
+		h.createMediaUpload(w, r, u, proj, es, in)
 		return
 	}
 	if !h.mediaLimits(es, 0).ImportEnabled {
@@ -378,7 +381,20 @@ func (h *Handler) createMedia(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, mediaUploadError(err))
 		return
 	}
+	h.mediaAudit(u, proj, result, audit.ActionCreate)
 	writeMediaResult(w, result)
+}
+
+// mediaAudit logs what a member did to an ISO of the project. The event never names the source URL: it can hold a
+// credential.
+func (h *Handler) mediaAudit(u *user.User, p *Project, row media.Row, action string) {
+	ev := newProjectEvent(u, p, action)
+	ev.ResourceType, ev.ResourceID, ev.ResourceDisplayName = cloud.TypeMedia, row.ID, row.Name
+	ev.ResourceMetadata = map[string]any{"serviceId": row.ServiceID, "source": row.Source, "sizeBytes": row.Size, "state": row.State}
+	if row.State == media.Failed && action != audit.ActionDelete {
+		ev.Outcome = audit.OutcomeFailure
+	}
+	h.audit.LogAsync(ev)
 }
 
 // detachedMedia is for a download that outlasts a closed page or a gateway timeout, but not an API drain. The stage
@@ -462,7 +478,7 @@ func (h *Handler) awaitMediaLock(ctx context.Context, id string, fn func(context
 // reserved for the pinned catalog importer; customer paths always pass a project.
 func (h *Handler) mediaURLStage(proj *Project, es *externalservice.ExternalService, row *media.Row) media.URLStage {
 	m := es.PVEMediaSettings()
-	return media.URLStage{Dir: h.mediaDir, Filename: "pc-iso-" + row.ID, MaxBytes: int64(m.MaxGiB) << 30,
+	return media.URLStage{Open: h.mediaOpen, Dir: h.mediaDir, Filename: "pc-iso-" + row.ID, MaxBytes: int64(m.MaxGiB) << 30,
 		Timeout: time.Duration(m.URLMaxHours) * time.Hour, Stall: time.Minute, Blocked: importAlso(es.PVENetworkConfig().BlockedCIDRs),
 		Reserve: func(ctx context.Context, volume, inode string, size int64) (func(context.Context) error, error) {
 			row.StageVolume, row.StageInode = volume, inode
@@ -748,7 +764,11 @@ func (h *Handler) deleteMedia(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "mediaId")
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Minute)
 	defer cancel()
-	if err := h.removeMedia(ctx, es, p.ID, id); err != nil {
+	row, err := h.mediaRepo.Get(ctx, es.ID, p.ID, id) // for the audit event: the delete takes the name with it
+	if err == nil {
+		err = h.removeMedia(ctx, es, p.ID, id)
+	}
+	if err != nil {
 		switch {
 		case errors.Is(err, media.ErrNotFound):
 			err = httpx.NotFound("ISO media not found")
@@ -760,6 +780,7 @@ func (h *Handler) deleteMedia(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
+	h.mediaAudit(u, p, row, audit.ActionDelete)
 	w.WriteHeader(http.StatusNoContent)
 }
 

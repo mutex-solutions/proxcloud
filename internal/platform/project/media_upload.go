@@ -14,8 +14,10 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
+	"github.com/mutex-solutions/proxcloud/internal/platform/user"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -46,7 +48,7 @@ func browserMediaRequired() error {
 	return httpx.Forbidden("Use a signed-in customer session for browser ISO uploads")
 }
 
-func (h *Handler) createMediaUpload(w http.ResponseWriter, r *http.Request, sub string, proj *Project, es *externalservice.ExternalService, in mediaCreateRequest) {
+func (h *Handler) createMediaUpload(w http.ResponseWriter, r *http.Request, u *user.User, proj *Project, es *externalservice.ExternalService, in mediaCreateRequest) {
 	if !mediaBrowserSession(r) {
 		h.fail(w, browserMediaRequired())
 		return
@@ -87,7 +89,7 @@ func (h *Handler) createMediaUpload(w http.ResponseWriter, r *http.Request, sub 
 	defer root.Close()
 	now := time.Now().UTC()
 	row := media.Row{ID: pgdoc.NewID(), ServiceID: es.ID, ProjectID: proj.ID, Region: es.PVERegion(), State: media.Fetching, Source: media.UploadSource, Name: in.Name,
-		AcceptedBy: sub, AcceptedAt: now, StageVolume: volume, StageDigest: in.SHA256, UploadStore: m.Storage,
+		AcceptedBy: u.Sub, AcceptedAt: now, StageVolume: volume, StageDigest: in.SHA256, UploadStore: m.Storage,
 		UploadRevision: es.ObservationGeneration, UploadUntil: now.Add(media.UploadIdle).Unix()}
 	// The file is created lazily by the first append, after the reservation
 	// commits. There is no create-time gap in which cleanup can miss a file.
@@ -95,6 +97,7 @@ func (h *Handler) createMediaUpload(w http.ResponseWriter, r *http.Request, sub 
 		h.fail(w, err)
 		return
 	}
+	h.mediaAudit(u, proj, row, audit.ActionCreate)
 	view := showMedia(row)
 	w.Header().Set("Cache-Control", "no-store")
 	httpx.Raw(w, http.StatusCreated, httpx.Response[mediaView]{Data: &view})
@@ -118,31 +121,31 @@ func (h *Handler) withMediaLock(ctx context.Context, id string, fn func(context.
 	return err
 }
 
-func (h *Handler) uploadAccess(w http.ResponseWriter, r *http.Request, mutate bool) (*Project, *externalservice.ExternalService, bool) {
+func (h *Handler) uploadAccess(w http.ResponseWriter, r *http.Request, mutate bool) (*user.User, *Project, *externalservice.ExternalService, bool) {
 	if !mediaBrowserSession(r) {
 		h.fail(w, browserMediaRequired())
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	u, ok := h.principal(w, r)
 	if !ok {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	p, ok := h.project(w, r, u, rbac.ProjectCloudResourceManage)
 	if !ok {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	if mutate {
 		if err := refuseNewUsage(p); err != nil {
 			h.fail(w, err)
-			return nil, nil, false
+			return nil, nil, nil, false
 		}
 	}
 	es, err := h.mediaProvider(r, p)
 	if err != nil {
 		h.fail(w, err)
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
-	return p, es, true
+	return u, p, es, true
 }
 
 func (h *Handler) openUploadRow(r *http.Request, ctx context.Context, es *externalservice.ExternalService, p *Project, id string) (media.Row, error) {
@@ -161,7 +164,7 @@ func (h *Handler) openUploadRow(r *http.Request, ctx context.Context, es *extern
 }
 
 func (h *Handler) headMediaUpload(w http.ResponseWriter, r *http.Request) {
-	p, es, ok := h.uploadAccess(w, r, false)
+	_, p, es, ok := h.uploadAccess(w, r, false)
 	if !ok {
 		return
 	}
@@ -208,7 +211,7 @@ func (h *Handler) openStagingVolume(row media.Row) (*os.Root, error) {
 }
 
 func (h *Handler) appendMediaUpload(w http.ResponseWriter, r *http.Request) {
-	p, es, ok := h.uploadAccess(w, r, true)
+	_, p, es, ok := h.uploadAccess(w, r, true)
 	if !ok {
 		return
 	}
@@ -300,7 +303,7 @@ func (h *Handler) appendMediaUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) completeMediaUpload(w http.ResponseWriter, r *http.Request) {
-	p, es, ok := h.uploadAccess(w, r, true)
+	u, p, es, ok := h.uploadAccess(w, r, true)
 	if !ok {
 		return
 	}
@@ -368,6 +371,7 @@ func (h *Handler) completeMediaUpload(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, mediaUploadError(err))
 		return
 	}
+	h.mediaAudit(u, p, result, "COMPLETE_UPLOAD")
 	w.Header().Set("Cache-Control", "no-store")
 	writeMediaResult(w, result)
 }
