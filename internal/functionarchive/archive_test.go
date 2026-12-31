@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -44,7 +45,7 @@ func TestArchive(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		h    tar.Header
-	}{{"parent", tar.Header{Name: "repo-sha/../outside"}}, {"absolute", tar.Header{Name: "/repo-sha/file"}}, {"different root", tar.Header{Name: "another/file"}}, {"duplicate", good}, {"symlink", tar.Header{Name: "repo-sha/link", Typeflag: tar.TypeSymlink, Linkname: "api"}}, {"hardlink", tar.Header{Name: "repo-sha/link", Typeflag: tar.TypeLink, Linkname: good.Name}}, {"pipe", tar.Header{Name: "repo-sha/pipe", Typeflag: tar.TypeFifo}}} {
+	}{{"parent", tar.Header{Name: "repo-sha/../outside"}}, {"absolute", tar.Header{Name: "/repo-sha/file"}}, {"different root", tar.Header{Name: "another/file"}}, {"duplicate", good}, {"absolute link", tar.Header{Name: "repo-sha/link", Typeflag: tar.TypeSymlink, Linkname: "/etc/passwd"}}, {"parent link", tar.Header{Name: "repo-sha/api/link", Typeflag: tar.TypeSymlink, Linkname: "../../outside"}}, {"root link", tar.Header{Name: "repo-sha", Typeflag: tar.TypeSymlink, Linkname: "api"}}, {"hardlink", tar.Header{Name: "repo-sha/link", Typeflag: tar.TypeLink, Linkname: good.Name}}, {"pipe", tar.Header{Name: "repo-sha/pipe", Typeflag: tar.TypeFifo}}} {
 		t.Run(tc.name, func(t *testing.T) {
 			if extract(bytes.NewReader(packed(t, good, tc.h)), t.TempDir(), "api", "Dockerfile", 1<<20, 8) == nil {
 				t.Fatal("accepted")
@@ -62,6 +63,67 @@ func TestArchive(t *testing.T) {
 	}
 	if extract(bytes.NewReader(data[:len(data)-4]), t.TempDir(), "api", "Dockerfile", 1<<20, 8) == nil {
 		t.Fatal("accepted corrupt gzip")
+	}
+}
+
+// The entries of a real archive of GitHub: a global header with the commit id, then owner-repo-sha/ with
+// modes 0775 and 0664, long names as PAX records, submodules as empty directories and symbolic links.
+func github(more ...tar.Header) []tar.Header {
+	const top = "owner-repo-7fd1a60/"
+	return append([]tar.Header{
+		{Name: "pax_global_header", Typeflag: tar.TypeXGlobalHeader, PAXRecords: map[string]string{"comment": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"}},
+		{Name: top, Typeflag: tar.TypeDir, Mode: 0775},
+		{Name: top + "Dockerfile", Typeflag: tar.TypeReg, Mode: 0664, Size: 4},
+		{Name: top + "run.sh", Typeflag: tar.TypeReg, Mode: 0775, Size: 4},
+		{Name: top + "submodule/", Typeflag: tar.TypeDir, Mode: 0775},
+		{Name: top + "docs/" + strings.Repeat("n", 200) + ".md", Typeflag: tar.TypeReg, Mode: 0664, Size: 4},
+		{Name: top + `unit/dev-disk-by\x2d1.swap`, Typeflag: tar.TypeReg, Mode: 0664, Size: 4},
+		{Name: top + "docs/run", Typeflag: tar.TypeSymlink, Mode: 0777, Linkname: "../run.sh"},
+		{Name: top + "vendored", Typeflag: tar.TypeSymlink, Mode: 0777, Linkname: "submodule/not-in-the-archive"},
+	}, more...)
+}
+
+func TestGitHubArchive(t *testing.T) {
+	dir := t.TempDir()
+	if err := extract(bytes.NewReader(packed(t, github()...)), dir, "", "Dockerfile", 1<<20, 20); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(filepath.Join(dir, "source/docs/run")); err != nil || st.Mode()&0111 == 0 {
+		t.Fatal("link to the executable file", st, err)
+	}
+	for _, name := range []string{"submodule", "docs/" + strings.Repeat("n", 200) + ".md", `unit/dev-disk-by\x2d1.swap`} {
+		if _, err := os.Stat(filepath.Join(dir, "source", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "source/pax_global_header")); err == nil {
+		t.Fatal("the global header became a file")
+	}
+}
+
+// Each link alone looks harmless; followed together, or written through, they leave the source.
+func TestArchiveLinksStayInside(t *testing.T) {
+	const top = "owner-repo-7fd1a60/"
+	link := func(name, target string) tar.Header {
+		return tar.Header{Name: top + name, Typeflag: tar.TypeSymlink, Mode: 0777, Linkname: target}
+	}
+	for name, more := range map[string][]tar.Header{
+		"chain":         {link("a/b/c/up", "../../.."), link("out", "a/b/c/up/../secret")},
+		"write through": {link("up", ".."), {Name: top + "up/escaped", Typeflag: tar.TypeReg, Mode: 0664, Size: 4}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if extract(bytes.NewReader(packed(t, github(more...)...)), dir, "", "Dockerfile", 1<<20, 20) == nil {
+				t.Fatal("accepted")
+			}
+			if _, err := os.Lstat(filepath.Join(dir, "escaped")); err == nil {
+				t.Fatal("wrote outside the source")
+			}
+		})
+	}
+	outside := github(link("Dockerfile.link", "../Dockerfile"))
+	if extract(bytes.NewReader(packed(t, outside...)), t.TempDir(), "", "Dockerfile.link", 1<<20, 20) == nil {
+		t.Fatal("accepted a Dockerfile outside the source")
 	}
 }
 func TestArchiveURL(t *testing.T) {

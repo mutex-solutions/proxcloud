@@ -299,9 +299,10 @@ An approved platform run makes that probe
 result by hand. The steps are under [Activate builds](#activate-builds). On a qualified shared site gVisor is the one wall between a customer's
 Dockerfile and a node of the platform cluster.
 
-The fetch helper rejects links (even internal symlinks), special archive entries,
+The fetch helper keeps symbolic links that stay inside the repository. It rejects
+a link that leaves it (absolute targets included), hard links, special archive entries,
 multiple top-level directories, over 100,000 entries and more than 1 GiB of
-compressed or expanded archive data. Only fetch receives the archive URL;
+compressed or expanded archive data. GitHub's archive has no submodule content. Only fetch receives the archive URL;
 only the trusted push stage gets the attempt login. Kaniko is pinned separately
 at the repository's known v1.29.4 digest. Its explicit confinement switches are
 the upstream [v1.29.4 feature flags](https://github.com/osscontainertools/kaniko/blob/v1.29.4/pkg/config/featureflags.go).
