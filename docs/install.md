@@ -369,6 +369,20 @@ installer/.venv/bin/python installer/tests/test_filters.py
 installer/.venv/bin/python installer/tests/test_identity_migration.py   # stage 10 against a fake Proxmox API, about 3 minutes
 ```
 
+### The certificate of Proxmox in a template build
+
+Stage 20, `make templates` and, for a new management VM (`placement: pve-vm`), stage 25 and `make mgmt-scale` check the
+certificate of Proxmox before they send the image token. With `pve.cluster_ca` they check it against that CA. Without it
+they accept only the certificate that preflight pinned in `generated/pve-fingerprint`. The certificate they check against
+is written to `generated/pve-ca.pem`; it is public.
+
+Stage 25 uses `pve.api_url`, stage 20 uses `pve.portal_api_url` where it is set. If that leads to another node than
+`pve.api_url`, the node has another certificate: set `pve.cluster_ca`.
+
+In stage 20 Packer also checks the name. The host in `pve.portal_api_url` (else `pve.api_url`) must be in the certificate of the
+node that answers. A certificate that Proxmox made holds the node's name and its address. For a shared address or another
+name, give the nodes a certificate that has it.
+
 ### Access over plain HTTP
 
 `ingress.tls: none` is for a lab or a management network you trust. A browser has no WebCrypto outside a secure context, so the consoles would refuse to sign in: the installer sets `allowInsecureAuth` on both consoles, which makes them log in without PKCE, and stops requiring PKCE on the Keycloak clients; credentials cross the network in the clear. Use `acme` or a TLS Secret on anything else.
@@ -517,6 +531,12 @@ a CNI that enforces policies. The installer does not apply one, since the ranges
 - **Installer's admin key:** `proxcloud-api admin-key create -description installer`, run in the API pod by stage 60, mints an Admin-API SigV4 key directly in PostgreSQL. It needs database access and no login, which is what makes it usable before the first operator exists. Stage 60 registers the provider and runs the first-run seed (`deploy/seed/seed-operator.py`) with it; no client takes the password grant. Delete it from the admin console (API keys) if you do not want to keep it, and remove `generated/admin-api-key.json`.
 - **Operator login:** user `keycloak.operator.username` in realm `proxcloud-admin`, password in `generated/operator-password`. That realm has no self-registration, because every login in it is an administrator.
 - **Customers:** realm `proxcloud`, with self-registration on.
+
+**The system journal.** Up to v0.20.0-rc.1 the installer's modules wrote their arguments to the system journal of the host they ran
+on: your control host and the management server. Among them are the installer's Proxmox token (or its login ticket) and, where the
+site uses them, the PowerDNS and TrueNAS API keys. They no longer do. Old entries stay in the journal: if other people
+can read it, or it is forwarded to a log server, replace these credentials in Proxmox, PowerDNS and TrueNAS and in the site's vault.
+A run with `ARGS=-vvv` prints them on the screen: do not share that output.
 
 ## Split mode: managed Kubernetes and databases
 

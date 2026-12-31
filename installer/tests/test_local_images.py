@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
 """The version stage 35 stamps into the API image it builds, rendered from the real variables in throwaway repositories, what
 stage 40 says about the update check, which only published images have a key for, which sites it asks about RabbitMQ,
-whose yes stage 20 wants before it builds an OS template with the NVIDIA driver inside, and which template stages 45 and 56 clone.
+whose yes stage 20 wants before it builds an OS template with the NVIDIA driver inside, which certificate of Proxmox the image pipeline trusts, and which template stages 45 and 56 clone.
 
 Run with the installer venv: python installer/tests/test_local_images.py
 """
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import socketserver
+import ssl
 import subprocess
 import tempfile
+import threading
 import unittest
 
 from ansible.parsing.dataloader import DataLoader
@@ -97,6 +102,61 @@ class DriverLicenceTests(unittest.TestCase):
             self.assertEqual("--accept-nvidia-licence" in argv(name, os=both, accept_nvidia_licence=True), name.endswith("-nvidia"), name)
             self.assertNotIn("--accept-nvidia-licence", argv(name, os=both))
         self.assertEqual(argv("debian-13")[-3:], ["--keep", "2", "--if-missing"])  # as before
+
+
+class TemplateTrustTests(unittest.TestCase):
+    """Stages 20 and 25 hand images/build.py the certificate that Proxmox is checked against."""
+
+    def setUp(self):
+        self.tasks = DataLoader().load_from_file(str(PLAYBOOKS / "tasks/pve-ca.yml"))
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+
+    def test_the_pinned_certificate_and_no_other(self):
+        cert, key = self.dir / "cert.pem", self.dir / "key.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=pve1",
+                        "-keyout", str(key), "-out", str(cert)], check=True, capture_output=True)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), socketserver.BaseRequestHandler)
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        task = next(t for t in self.tasks if t["name"] == "Read the pinned certificate")
+        variables = {"pc": {"pve": {"api_url": "https://127.0.0.1:%d" % server.server_address[1]}}, "pc_gen": str(self.dir)}
+
+        def read(pin):
+            (self.dir / "pve-fingerprint").write_text(pin + "\n")
+            shell = Templar(loader=DataLoader(), variables=variables).template(task["ansible.builtin.shell"])
+            return subprocess.run(["/bin/bash", "-c", shell], capture_output=True, text=True)
+        digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest().upper()
+        pin = ":".join(digest[i:i + 2] for i in range(0, 64, 2))
+        self.assertEqual((read(pin).returncode, read(pin).stdout), (0, cert.read_text()))
+        other = read("00" + pin[2:] if pin[:2] != "00" else "11" + pin[2:])
+        self.assertEqual((other.returncode, other.stdout), (1, ""))
+
+    def test_the_ca_of_the_site_else_the_pinned_certificate(self):
+        write = self.tasks[-1]["ansible.builtin.copy"]
+        for ca, expected in ((None, "PINNED\n"), ("CLUSTER CA\n", "CLUSTER CA\n")):
+            variables = {"pc": {"pve": {"cluster_ca": ca}}, "pc_pve_cert": {"skipped": True} if ca else {"stdout": "PINNED"}}
+            self.assertEqual(Templar(loader=DataLoader(), variables=variables).template(write["content"]), expected)
+
+    def test_every_run_of_the_image_pipeline_gets_it(self):
+        written, callers = self.tasks[-1]["ansible.builtin.copy"]["dest"], []
+        for book in sorted(PLAYBOOKS.rglob("*.yml")):
+            plays = yaml.safe_load(book.read_text())
+            tasks = [t for p in plays if isinstance(p, dict) for t in p.get("tasks") or [p]] if isinstance(plays, list) else []
+            for i, task in enumerate(tasks):
+                if not re.search(r"build\.py'", json.dumps(task)):
+                    continue
+                callers.append(book.name)
+                before = tasks[:i]
+                self.assertIn("tasks/pve-ca.yml", [t.get("ansible.builtin.include_tasks") for t in before], book.name)
+                files = [written] + [t["ansible.builtin.copy"]["dest"] for t in before if t.get("ansible.builtin.copy", {}).get("src") == written]
+                self.assertEqual(task.get("environment", {}).get("PVE_CA_FILE"), files[-1], book.name)
+        self.assertEqual(callers, ["20-templates.yml", "25-mgmt-vms.yml"])
 
 
 class TemplateChoiceTests(unittest.TestCase):

@@ -20,6 +20,7 @@
         quiet: true
     - name: Log in
       ansible.builtin.include_tasks: tasks/pve-login.yml
+    - ansible.builtin.include_tasks: tasks/pve-ca.yml
     - name: Decide the nodes
       ansible.builtin.set_fact:
         pc_template_nodes: "{{ pc_nodes | pc_template_nodes(pc_default_shared | bool, pc.templates.per_node) }}"
@@ -47,6 +48,11 @@
         src: "{{ pc_repo_root }}/images/"
         dest: /tmp/proxcloud-images/
         mode: preserve
+    - name: Copy the certificate that Proxmox is checked against
+      ansible.builtin.copy:
+        src: "{{ pc_gen }}/pve-ca.pem"
+        dest: /tmp/proxcloud-images/pve-ca.pem
+        mode: "0644"
     - name: Build a template
       # ponytail: serial, one build VM IP; a per-node parallel build needs a pool of IPs.
       ansible.builtin.command:
@@ -60,6 +66,7 @@
               + (['--accept-nvidia-licence'] if item[0].endswith('-nvidia') and pc.templates.accept_nvidia_licence is true else []) }}
       environment:
         PVE_URL: "{{ pc_portal_pve_url }}"
+        PVE_CA_FILE: /tmp/proxcloud-images/pve-ca.pem
         PVE_TOKEN_ID: images@pve!packer
         PVE_TOKEN_SECRET: "{{ lookup('ansible.builtin.file', pc_gen ~ '/token-packer') }}"
       register: pc_build

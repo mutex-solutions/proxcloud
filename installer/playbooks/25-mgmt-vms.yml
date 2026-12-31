@@ -51,6 +51,9 @@
         quiet: true
       loop: "{{ pc_mgmt_configs.results }}"
       loop_control: {label: "{{ item.item.key }}"}
+    - name: Settle what the certificate of Proxmox is checked against
+      when: range(vm_cfg.vmid_base, vm_cfg.vmid_base + vm_cfg.servers) | list | difference(pc_mgmt_existing | list) | length > 0
+      ansible.builtin.include_tasks: tasks/pve-ca.yml
     - name: Ensure a base template for each new VM
       when: vm_cfg.vmid_base + item not in pc_mgmt_existing
       ansible.builtin.command:
@@ -60,6 +63,7 @@
               '--bridge', vm_cfg.bridge, '--vlan', vm_cfg.vlan | string] }}
       environment:
         PVE_URL: "{{ pc.pve.api_url }}"
+        PVE_CA_FILE: "{{ pc_gen }}/pve-ca.pem"
         PVE_TOKEN_ID: images@pve!packer
         PVE_TOKEN_SECRET: "{{ lookup('ansible.builtin.file', pc_gen ~ '/token-packer') }}"
       changed_when: false

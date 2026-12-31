@@ -924,7 +924,7 @@ for i, arg in enumerate(args):
     if arg in ('-d', '--data-urlencode'):
         key, value = args[i+1].split('=', 1)
         params[key] = value
-s['events'].append({'method': method, 'url': url, 'params': params})
+s['events'].append({'method': method, 'url': url, 'params': params, 'ca': args[args.index('--cacert') + 1] if '--cacert' in args else None})
 data = None
 match = re.search(r'/nodes/([^/]+)/qemu/(\d+)', url)
 if '/cluster/resources?' in url:
@@ -992,7 +992,7 @@ print(json.dumps({'data': data}))
 import json, os, sys
 from pathlib import Path
 path = Path(os.environ['STATE']); s = json.loads(path.read_text())
-s['events'].append({'make': dict({key: os.environ.get(key) for key in ('PROXMOX_VLAN','PROXMOX_ISO_POOL','PROXMOX_STORAGE_POOL','ISO_FILE')}, target=sys.argv[-1], vars=json.loads(Path(os.environ['PACKER_VAR_FILES']).read_text()))})
+s['events'].append({'make': dict({key: os.environ.get(key) for key in ('SSL_CERT_FILE','PROXMOX_VLAN','PROXMOX_ISO_POOL','PROXMOX_STORAGE_POOL','ISO_FILE')}, target=sys.argv[-1], vars=json.loads(Path(os.environ['PACKER_VAR_FILES']).read_text()))})
 path.write_text(json.dumps(s))
 if os.environ.get('FAIL') == 'make': sys.exit(37)
 assert Path('Makefile').read_text() == '# reviewed object fixture\n', 'Build must use pinned object bytes'
@@ -1070,6 +1070,19 @@ else:
                     self.assertIn("pc-k8s-1-35-10", vm["tags"].split(";"))
                     self.assertIn("pc-k8s-os-" + os_slug, vm["tags"].split(";"))
                 self.assertTrue(result.stdout.rstrip().endswith("1.35.10=test-node=9200,other-node=9201"))
+
+    def test_the_certificate_of_proxmox_is_checked_against_the_given_ca(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ca = Path(tmp).resolve() / "a ca.pem"
+            ca.write_text("")
+            for given, used in ((str(ca), str(ca)), ("", None)):
+                result, state = self.run_pipeline(extra_env={"PVE_CA_FILE": given})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual({e["ca"] for e in state["events"] if "url" in e}, {used})
+                self.assertEqual([e["make"]["SSL_CERT_FILE"] for e in state["events"] if "make" in e], [used])
+            result, state = self.run_pipeline(extra_env={"PVE_CA_FILE": str(ca) + ".absent"})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(state["events"], [])
 
     def test_invalid_os_pin_and_cached_ref_fail_before_api_or_build(self):
         cases = [{"K8S_OS": value} for value in ("debian-12", "debian-13", "ubuntu-2604\n", "ubuntu-2404;BAD", "")]

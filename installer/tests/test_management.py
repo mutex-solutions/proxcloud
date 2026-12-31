@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -166,6 +167,59 @@ class Preflight(unittest.TestCase):
                     self.assertEqual('TASK [Ensure a base template' in out, not said, out)
                     self.assertEqual(writes, [] if said else ['/nodes/pve%d/qemu/900%d/%s' % (i, i, w) for i in (1, 2)
                                                               for w in ('config', 'resize', 'status/start')])
+            finally:
+                server.shutdown()
+                thread.join()
+
+    def test_stage_25_reads_base_templates_from_a_proxmox_with_its_own_certificate(self):
+        """The real images/build.py against a certificate this machine does not trust: pinned by preflight, or signed by pve.cluster_ca."""
+        seen = []
+
+        class PVE(BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.headers['Authorization'])
+                body = json.dumps({'data': [{'type': 'qemu', 'vmid': 9100, 'name': 'pc-base-debian-13-pve1', 'template': 1}]}).encode()
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        stage = yaml.safe_load((PLAYBOOKS / '25-mgmt-vms.yml').read_text().replace('include_tasks: tasks/', 'include_tasks: %s/tasks/' % PLAYBOOKS))[0]
+        names = [t.get('name') for t in stage['tasks']]
+        last = names.index('Ensure a base template for each new VM')
+        stage['tasks'] = stage['tasks'][last - 1:last + 1] + [{'ansible.builtin.debug': {'msg': "BASE={{ pc_bases.results[0].stdout }}"}}]
+        with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), PVE) as server:
+            d = Path(tmp)
+
+            def openssl(*args):
+                return subprocess.run(['openssl', *args], cwd=d, check=True, capture_output=True, text=True).stdout
+            openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=Cluster CA', '-keyout', 'ca.key', '-out', 'ca.pem')
+            openssl('req', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=pve1', '-keyout', 'leaf.key', '-out', 'leaf.csr')
+            openssl('x509', '-req', '-in', 'leaf.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial', '-days', '2', '-out', 'leaf.pem')
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(d / 'leaf.pem', d / 'leaf.key')
+            server.socket = context.wrap_socket(server.socket, server_side=True)
+            server.handle_error = lambda *a: None  # openssl s_client only reads the certificate
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                (d / 'token-packer').write_text('secret')
+                pin = openssl('x509', '-in', 'leaf.pem', '-noout', '-fingerprint', '-sha256').split('=')[1]
+                vm = dict(servers=1, vmid_base=9001, nodes=['pve1'], storage='local-lvm', bridge='vmbr0', vlan=0, os='debian-13')
+                for ca, pinned, works in [(None, pin, True), ((d / 'ca.pem').read_text(), '', True), (None, 'AA:BB', False)]:
+                    (d / 'pve-fingerprint').write_text(pinned)
+                    (d / 'pve-ca.pem').unlink(missing_ok=True)
+                    seen.clear()
+                    result = ansible(d, {}, [stage], pc_gen=tmp, pc_repo_root=str(INSTALLER.parent), pc_nodes=['pve1'], pc_import_storage='local',
+                                     pc_mgmt_existing={}, pc={'pve': {'api_url': 'https://127.0.0.1:%d' % server.server_port, 'cluster_ca': ca},
+                                                              'mgmt': {'placement': 'pve-vm', 'vm': vm}})
+                    out = result.stdout + result.stderr
+                    self.assertEqual(result.returncode, 0 if works else 2, out)
+                    self.assertEqual('BASE=9100' in out, works, out)
+                    self.assertEqual(seen, ['PVEAPIToken=images@pve!packer=secret'] if works else [])
             finally:
                 server.shutdown()
                 thread.join()

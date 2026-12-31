@@ -301,6 +301,8 @@ install can build them (off by default, not verified on a lab), see [managed-ser
 
    ```sh
    # Set PVE_URL, PVE_TOKEN_ID, PVE_TOKEN_SECRET and PVE_NODES privately first.
+   # The cluster CA, copied from /etc/pve/pve-root-ca.pem of a node:
+   export PVE_CA_FILE=$HOME/pve-root-ca.pem
    PVE_BUILD_NETWORK_MODE=static \
    PVE_TEMPLATE_STORAGE=template-disks PVE_ISO_STORAGE=installer-isos PVE_BRIDGE=vmbr0 \
    PVE_BUILD_VLAN=0 BUILD_IP=192.0.2.40/24 BUILD_GATEWAY=192.0.2.1 \

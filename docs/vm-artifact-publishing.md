@@ -47,7 +47,7 @@ With no build target named, the job shares the concurrency group `vm-templates-p
 
 ### Build target
 
-The optional input `environment` names the cluster that holds the template, as it does for the two template workflows ([images/README.md](<../images/README.md>), "A second build target"). Blank, the export job uses the environment `vm-artifact-export`, which holds the settings of the first cluster, and that cluster's group, `vm-templates-pve-build-1`. A name makes the job use that GitHub environment instead, with its secrets and variables (`EXPORT_VLAN`, `EXPORT_SOURCE_MOUNT`). A secret the environment lacks is empty, and the `config` stage refuses a missing one; a variable it lacks still comes from the repository. The `plan` stage checks the name as data before any secret is read: 1 to 64 letters, digits, `-` or `_`, and not `vm-artifact-export` itself (named, it would run outside the group of the cluster it reads; leave the input blank instead). The publisher, the attestation and the evidence record do not depend on it.
+The optional input `environment` names the cluster that holds the template, as it does for the two template workflows ([images/README.md](<../images/README.md>), "A second build target"). Blank, the export job uses the environment `vm-artifact-export`, which holds the settings of the first cluster, and that cluster's group, `vm-templates-pve-build-1`. A name makes the job use that GitHub environment instead, with its secrets and variables (`EXPORT_VLAN`, `EXPORT_SOURCE_MOUNT`, `PVE_CA_FILE`). A secret the environment lacks is empty, and the `config` stage refuses a missing one; a variable it lacks still comes from the repository. The `plan` stage checks the name as data before any secret is read: 1 to 64 letters, digits, `-` or `_`, and not `vm-artifact-export` itself (named, it would run outside the group of the cluster it reads; leave the input blank instead). The publisher, the attestation and the evidence record do not depend on it.
 
 What a named target must have before an export from it can pass the `copy` step, beside the [secrets](#what-the-owner-sets) of this page in its environment (two test addresses on its own network, `EXPORT_VLAN`, and all the others):
 
@@ -180,6 +180,7 @@ None of these may consist of 16 or fewer hexadecimal characters or occur in the 
 |---|---|
 | `EXPORT_VLAN` | **New.** The VLAN of the cold-boot network, 1 to 4094; unset or `0` means untagged. Set it to the value of the secret `PVE_BUILD_VLAN` of the template builds. It must be a variable: as a secret it would be masked and would hide job outputs. As an environment variable it is still not readable from a fork pull request |
 | `EXPORT_SOURCE_MOUNT` | Optional. The read-only mount of the template storage on the runner. Default `/srv/pc-ci-images` |
+| `PVE_CA_FILE` | The path on the runner of the cluster CA's PEM file, against which the job checks the [certificate of Proxmox](<../images/README.md#the-certificate-of-proxmox>). Not needed where the runner trusts the certificate anyway |
 
 `PVE_BUILD_VLAN`, `BUILD_IP` and `BUILD_DHCP_RANGE` are not used by this workflow. The clone VMIDs 9290 to 9299 are reserved for the cold boot; a template in that range is refused.
 

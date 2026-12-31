@@ -310,6 +310,7 @@ def prepare(capi, run, env):
     if (b["network_adapters"][0].get("vlan_tag") != "{{user `vlan_tag`}}" or doc["variables"].get("vlan_tag") != "{{env `PROXMOX_VLAN`}}"):
         fail("image-builder template does not expose the pinned VLAN input")
     b["pool"] = env.get("TEMPLATE_POOL", "pc-templates")
+    b["insecure_skip_tls_verify"] = False  # upstream: true
     if "boot_iso" not in b:
         b["boot_iso"] = {"iso_file": b.pop("iso_file"), "unmount": True}
         for key in ("iso_url", "iso_checksum", "iso_storage_pool", "unmount_iso"):

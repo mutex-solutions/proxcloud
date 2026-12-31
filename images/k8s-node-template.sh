@@ -9,6 +9,7 @@
 # PVE_BUILD_NETWORK_MODE=static attaches a private local NoCloud seed ISO; no DHCP or
 # inbound seed HTTP server is required. The script default remains dhcp for compatibility.
 # Static needs BUILD_IP (host CIDR), BUILD_GATEWAY, BUILD_NAMESERVER and xorriso.
+# PVE_CA_FILE is the PEM file of the cluster CA; without it the system must trust the certificate of Proxmox.
 # DHCP_RANGE starts optional host dnsmasq only in explicit dhcp mode; see images/README.md.
 set -euo pipefail
 umask 077
@@ -53,7 +54,9 @@ os_tag="pc-k8s-os-$K8S_OS"
 first="${PVE_NODES%% *}"
 api="${PVE_URL%/}/api2/json"
 
-pve() { curl -fsSk -H "Authorization: PVEAPIToken=$PVE_TOKEN_ID=$PVE_TOKEN_SECRET" "$@"; }
+# The build runs in another directory; a path that does not exist ends the script here.
+if [ -n "${PVE_CA_FILE:-}" ]; then PVE_CA_FILE="$(realpath -e -- "$PVE_CA_FILE")"; fi
+pve() { curl -fsS ${PVE_CA_FILE:+--cacert "$PVE_CA_FILE"} -H "Authorization: PVEAPIToken=$PVE_TOKEN_ID=$PVE_TOKEN_SECRET" "$@"; }
 
 wait_task() { # node upid [seconds]; explicit checks also apply when caller handles failure.
   local up st status deadline=$((SECONDS + ${3:-600}))
@@ -281,7 +284,7 @@ if [ -z "$existing" ]; then
     PACKER_LOG=0 PACKER_LOG_PATH= PACKER_DEBUG=0 DEBUG= \
     IB_VERSION="$IMAGE_BUILDER_REF-$IMAGE_BUILDER_COMMIT" \
     PACKER_BIN="$(command -v packer)" \
-    make --silent -o set-ssh-password "build-proxmox-$K8S_OS" >"$RUN_DIR/build.log" 2>&1; then
+    env ${PVE_CA_FILE:+SSL_CERT_FILE="$PVE_CA_FILE"} make --silent -o set-ssh-password "build-proxmox-$K8S_OS" >"$RUN_DIR/build.log" 2>&1; then
     echo 'Image-builder failed; detailed output remains in private run state (not public logs)' >&2
     KEEP_PRIVATE_RUN=1
     exit 1

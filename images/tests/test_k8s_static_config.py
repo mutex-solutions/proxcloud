@@ -34,7 +34,7 @@ def environment(os_slug="ubuntu-2604"):
 def upstream(capi):
     file = capi / "packer/proxmox/packer.json.tmpl"
     file.parent.mkdir(parents=True)
-    file.write_text(json.dumps({"builders": [{"network_adapters": [{"vlan_tag": "{{user `vlan_tag`}}"}], "iso_file": "{{user `iso_file`}}", "http_directory": "http-seed", "boot_command": ["http://{{ .HTTPIP }}:{{ .HTTPPort }}"]}], "variables": {"vlan_tag": "{{env `PROXMOX_VLAN`}}", "ssh_password": "$SSH_PASSWORD"}, "provisioners": [{"type": "ansible", "playbook_file": "firstboot.yml"}, {"type": "shell", "inline": ["sudo reboot"], "expect_disconnect": True}, {"type": "ansible", "pause_before": "10s", "playbook_file": "node.yml"}, {"type": "goss"}, {"type": "shell", "expect_disconnect": True, "inline": ["sudo shutdown"]}]}))
+    file.write_text(json.dumps({"builders": [{"network_adapters": [{"vlan_tag": "{{user `vlan_tag`}}"}], "insecure_skip_tls_verify": True, "iso_file": "{{user `iso_file`}}", "http_directory": "http-seed", "boot_command": ["http://{{ .HTTPIP }}:{{ .HTTPPort }}"]}], "variables": {"vlan_tag": "{{env `PROXMOX_VLAN`}}", "ssh_password": "$SSH_PASSWORD"}, "provisioners": [{"type": "ansible", "playbook_file": "firstboot.yml"}, {"type": "shell", "inline": ["sudo reboot"], "expect_disconnect": True}, {"type": "ansible", "pause_before": "10s", "playbook_file": "node.yml"}, {"type": "goss"}, {"type": "shell", "expect_disconnect": True, "inline": ["sudo shutdown"]}]}))
     for os_slug, image in config.K8S_IMAGES.items():
         shutil.copyfile(FIXTURES / (os_slug + ".json"), file.parent / (os_slug + ".json"))
         seed = file.parent / ("linux/ubuntu/http/" + image["release"] + "/user-data.tmpl")
@@ -69,6 +69,7 @@ class StaticPreparationTests(unittest.TestCase):
                 self.assertIn("  network:", (run / "seed/user-data").read_text())
                 self.assertIn("mirror-selection:", (run / "seed/user-data").read_text())
                 after = json.loads((capi / "packer/proxmox/packer.json").read_text())
+                self.assertIs(after["builders"][0]["insecure_skip_tls_verify"], False)  # Upstream does not check Proxmox.
                 expected = before["provisioners"][:-1]
                 expected[2]["pause_before"] = "90s"  # Existing reconnect grace, not a shutdown delay.
                 # Ubuntu 26.04 only: the node gets 24.04's value of the AppArmor sysctl back (Launchpad 2172640), written

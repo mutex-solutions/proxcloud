@@ -8,7 +8,8 @@ point serves the pipeline (.github/workflows/vm-templates.yml) and the installer
 An OS without a cloud image (a catalog entry with "iso") is installed from its release ISO instead of cloned:
 ISO -> Packer (packer/iso) -> tags -> smoke test -> prune.
 
-Reads PVE_URL, PVE_TOKEN_ID, PVE_TOKEN_SECRET; the rest comes from flags, see --help.
+Reads PVE_URL, PVE_TOKEN_ID, PVE_TOKEN_SECRET and PVE_CA_FILE (the PEM file of the cluster CA; without it the
+certificate of Proxmox must be one the system trusts); the rest comes from flags, see --help.
 """
 import argparse
 import datetime
@@ -152,11 +153,25 @@ NVIDIA_NOTICE = ("The NVIDIA driver is NVIDIA's software. NVIDIA's licence appli
                  "https://www.nvidia.com/en-us/drivers/nvidia-license/")
 
 
+def tls_context():
+    """What checks the certificate of Proxmox. PVE_CA_FILE holds the cluster CA, or the one certificate the API presents:
+    then the chain is checked and the name is not, because nodes are addressed by IP or by a shared address, as in the
+    portal (internal/cloud/pve/client.go). Without it: the CAs of the system, and the name."""
+    ca = os.environ.get("PVE_CA_FILE")
+    ctx = ssl.create_default_context(cafile=ca or None)
+    if ca:
+        ctx.check_hostname = False
+        # Python 3.13 refuses a CA without the keyUsage extension, and the CA that Proxmox makes has none.
+        ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT
+        ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN  # the default of 3.13; accepts the certificate itself
+    return ctx
+
+
 class PVE:
     def __init__(self):
         self.base = os.environ["PVE_URL"].rstrip("/") + "/api2/json"
         self.auth = "PVEAPIToken=%s=%s" % (os.environ["PVE_TOKEN_ID"], os.environ["PVE_TOKEN_SECRET"])
-        self.ctx = ssl._create_unverified_context()
+        self.ctx = tls_context()
 
     def call(self, method, path, **params):
         data = urllib.parse.urlencode(params).encode() if params else None
@@ -166,6 +181,11 @@ class PVE:
                 return json.load(r).get("data")
         except urllib.error.HTTPError as e:
             raise SystemExit("%s %s: %s %s %s" % (method, path, e.code, e.reason, e.read()[:400].decode(errors="replace")))
+        except urllib.error.URLError as e:
+            if isinstance(e.reason, ssl.SSLCertVerificationError):
+                raise SystemExit("the certificate of Proxmox is not trusted (%s): PVE_CA_FILE must name the PEM file of the "
+                                 "cluster CA, images/README.md" % e.reason.verify_message)
+            raise
 
     def wait(self, node, upid):
         while True:
@@ -413,9 +433,13 @@ def packer(a, base_vmid, vmid, name, version, iso=None):
         PKR_VAR_nameserver=a.nameserver or a.build_gateway,
     )
 
+    # Packer checks the certificate of Proxmox too, and the name in it. Not for init, which downloads the plugins.
+    ca = os.environ.get("PVE_CA_FILE")
+    trust = {"SSL_CERT_FILE": os.path.abspath(ca)} if ca else {}
+
     def run(directory, variables, *options):
         subprocess.run(["packer", "init", "."], cwd=directory, env=variables, check=True, stdout=sys.stderr)  # stdout is the JSON manifest
-        subprocess.run(["packer", "build", *options, "."], cwd=directory, env=variables, check=True, stdout=sys.stderr)
+        subprocess.run(["packer", "build", *options, "."], cwd=directory, env=dict(variables, **trust), check=True, stdout=sys.stderr)
 
     d = os.path.join(HERE, "packer")
     if iso:

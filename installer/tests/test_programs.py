@@ -5,6 +5,7 @@ finds the management VMs of mgmt.placement=pve-vm. No cluster, no network.
 
 Run with the installer venv: python installer/tests/test_programs.py
 """
+import configparser
 import io
 import json
 import os
@@ -244,6 +245,15 @@ class ManagementHostTests(unittest.TestCase):
                     checked.add(target)
                     self.assertTrue(known, "make %s: %s" % (target, book))
         self.assertEqual(checked, {"install", "templates", "upgrade", "services", "add-node", "mgmt-scale", "backup-key", "gateway-move"})
+
+
+class JournalTests(unittest.TestCase):
+    def test_modules_do_not_write_their_arguments_to_the_journal(self):
+        """`uri` does not hide its headers, and they carry the Proxmox token, the Keycloak token and API keys."""
+        config = configparser.ConfigParser()
+        config.read(INSTALLER / "ansible.cfg")
+        self.assertTrue(config.getboolean("defaults", "no_target_syslog", fallback=False))
+        self.assertIn("ANSIBLE_CONFIG=$(CURDIR)/ansible.cfg", (INSTALLER / "Makefile").read_text())
 
 
 if __name__ == "__main__":

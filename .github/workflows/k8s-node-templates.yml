@@ -59,6 +59,7 @@ jobs:
       K8S_VERSION: ${{ inputs.version }}
       K8S_OS: ${{ inputs.os || 'ubuntu-2604' }}
       PVE_URL: ${{ secrets.PVE_URL }}
+      PVE_CA_FILE: ${{ vars.PVE_CA_FILE }}
       PVE_NODES: ${{ secrets.PVE_NODES }}
       PVE_TEMPLATE_STORAGE: ${{ secrets.PVE_TEMPLATE_STORAGE }}
       PVE_ISO_STORAGE: ${{ secrets.PVE_ISO_STORAGE }}

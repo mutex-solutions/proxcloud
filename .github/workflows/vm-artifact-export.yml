@@ -113,12 +113,14 @@ jobs:
           EXPORT_TEST_ADDRESSES: ${{ secrets.EXPORT_TEST_ADDRESSES }}
           EXPORT_VLAN: ${{ vars.EXPORT_VLAN || '0' }}
           EXPORT_SOURCE_MOUNT: ${{ vars.EXPORT_SOURCE_MOUNT || '/srv/pc-ci-images' }}
+          PVE_CA_FILE: ${{ vars.PVE_CA_FILE }}
         run: exec python3 -m vm_export.pipeline config
       - name: Guarded cleanup of what an earlier run left on the lab
         env:
           PVE_URL: ${{ secrets.PVE_URL }}
           PVE_TOKEN_ID: ${{ secrets.PVE_TOKEN_ID }}
           PVE_TOKEN_SECRET: ${{ secrets.PVE_TOKEN_SECRET }}
+          PVE_CA_FILE: ${{ vars.PVE_CA_FILE }}
         run: exec python3 -m vm_export.pipeline recover
       - name: Pull the pinned tool image by digest (no stored registry credential)
         run: exec python3 -m vm_export.pipeline tools
@@ -137,6 +139,7 @@ jobs:
           EXPORT_TEST_ADDRESSES: ${{ secrets.EXPORT_TEST_ADDRESSES }}
           EXPORT_VLAN: ${{ vars.EXPORT_VLAN || '0' }}
           EXPORT_SOURCE_MOUNT: ${{ vars.EXPORT_SOURCE_MOUNT || '/srv/pc-ci-images' }}
+          PVE_CA_FILE: ${{ vars.PVE_CA_FILE }}
         run: exec python3 -m vm_export.pipeline copy
       - name: Inventory in a read-only capsule
         run: exec python3 -m vm_export.pipeline inventory
@@ -161,6 +164,7 @@ jobs:
           EXPORT_TEST_ADDRESSES: ${{ secrets.EXPORT_TEST_ADDRESSES }}
           EXPORT_VLAN: ${{ vars.EXPORT_VLAN || '0' }}
           EXPORT_SOURCE_MOUNT: ${{ vars.EXPORT_SOURCE_MOUNT || '/srv/pc-ci-images' }}
+          PVE_CA_FILE: ${{ vars.PVE_CA_FILE }}
         run: exec python3 -m vm_export.pipeline coldboot
       - name: Bundle the three files and re-check them as the publisher will
         id: bundle
@@ -195,6 +199,7 @@ jobs:
           PVE_URL: ${{ secrets.PVE_URL }}
           PVE_TOKEN_ID: ${{ secrets.PVE_TOKEN_ID }}
           PVE_TOKEN_SECRET: ${{ secrets.PVE_TOKEN_SECRET }}
+          PVE_CA_FILE: ${{ vars.PVE_CA_FILE }}
         run: exec python3 -m vm_export.pipeline recover
       - name: Delete the private copy, the scratch and every work file
         if: always()

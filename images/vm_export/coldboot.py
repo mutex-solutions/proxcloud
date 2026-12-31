@@ -34,8 +34,8 @@ Scope of the snapshots: only guests the token can SEE (the pool) and only the on
 held by a guest outside the pool or by a physical host is invisible here: the addresses must be reserved
 for this job.
 
-TLS: the connection is build.PVE's, which does not verify the PVE certificate today (build.py uses an
-unverified context); the result records pve_tls_verified so that this is visible.
+TLS: the connection is build.PVE's, which checks the PVE certificate against PVE_CA_FILE or the CAs of the system;
+the result records pve_tls_verified.
 """
 import argparse
 import base64
