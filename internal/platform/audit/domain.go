@@ -33,6 +33,9 @@ const (
 	ActionAcceptInvite = "ACCEPT_INVITE"
 	ActionRevokeInvite = "REVOKE_INVITE"
 	ActionDeny         = "DENY"
+	ActionRun          = "RUN"
+
+	ActionCancelDeletion = "CANCEL_DELETION"
 
 	ResourceUser             = "USER"
 	ResourceOrganization     = "ORGANIZATION"

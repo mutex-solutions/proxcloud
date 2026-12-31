@@ -278,6 +278,6 @@ func (h *Handler) accountCreditDelete(w http.ResponseWriter, r *http.Request) {
 	if httpx.WriteError(w, err) {
 		return
 	}
-	// TODO(audit): write an admin audit event when an account credit is deleted.
+	audit.RecordSnapshots(r.Context(), existing, nil)
 	httpx.OK(w, "Successful operation")
 }

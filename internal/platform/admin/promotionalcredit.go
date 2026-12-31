@@ -191,7 +191,9 @@ func (h *Handler) promoCreditDelete(w http.ResponseWriter, r *http.Request) {
 		if _, err := h.repo.DeleteDoc(r.Context(), promotionalCreditColl, id); httpx.WriteError(w, err) {
 			return
 		}
-		// TODO(audit): write a DELETE admin audit event for the credit.
+		audit.RecordSnapshots(r.Context(), existing, nil)
+	} else {
+		audit.NoEvent(r.Context())
 	}
 	httpx.OK(w, "Successful operation")
 }

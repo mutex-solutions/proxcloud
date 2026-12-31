@@ -8,8 +8,7 @@ package admin
 // response envelopes.
 //
 // Every endpoint gates on ADMIN_ORGANIZATION_MANAGE_ROLES (admin:organization:manage_roles). The
-// create/update/delete should write async admin audit events — deferred this pass
-// (// TODO(audit)); the persisted state + responses are faithful, which is what the admin UI drives.
+// audit event of a create/update/delete is auditMiddleware's; recordRole gives it the role.
 //
 // RESPONSE SHAPE: the endpoints return the role DTO (NOT the raw stored doc). The DTO
 // adds `expandedPermissions` (the role's permission patterns expanded, key set)
@@ -219,7 +218,7 @@ func (h *Handler) organizationRoleCreate(w http.ResponseWriter, r *http.Request)
 	if httpx.WriteError(w, err) {
 		return
 	}
-	// TODO(audit): write an async admin audit event for the role creation.
+	recordRole(r.Context(), roleDocID(saved), nil, saved)
 	httpx.OK(w, organizationRoleDto(saved))
 }
 
@@ -267,7 +266,7 @@ func (h *Handler) organizationRoleUpdate(w http.ResponseWriter, r *http.Request)
 	}
 	// UPDATE ORGANIZATION_ROLE: record a field-level diff of the before/after snapshots.
 	after, _ := h.repo.FindDoc(r.Context(), organizationRoleCollection, roleID)
-	audit.RecordSnapshots(r.Context(), before, after)
+	recordRole(r.Context(), roleID, before, after)
 	httpx.OK(w, organizationRoleDto(existing))
 }
 
@@ -296,8 +295,15 @@ func (h *Handler) organizationRoleDelete(w http.ResponseWriter, r *http.Request)
 	if _, err := h.repo.DeleteDoc(r.Context(), organizationRoleCollection, roleID); httpx.WriteError(w, err) {
 		return
 	}
-	// TODO(audit): write an async admin audit event for the role deletion.
+	recordRole(r.Context(), roleID, existing, nil)
 	httpx.OK(w, "Successful operation")
+}
+
+// recordRole names the role in the audit event of the request, with what it was before and after (nil: there was, or is,
+// none).
+func recordRole(ctx context.Context, id string, before, after pgdoc.M) {
+	audit.RecordResource(ctx, audit.ResourceOrganizationRole, id)
+	audit.RecordSnapshots(ctx, before, after)
 }
 
 // roleDocID returns the stored doc's id as a string (the `_id` hex id, or a raw `id`/`_id`

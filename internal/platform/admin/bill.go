@@ -369,8 +369,10 @@ func (h *Handler) billDelete(w http.ResponseWriter, r *http.Request) {
 		if httpx.WriteError(w, err) {
 			return
 		}
+		audit.RecordSnapshots(r.Context(), found, nil)
+	} else {
+		audit.NoEvent(r.Context())
 	}
-	// TODO(audit): write an admin audit event for the bill deletion (DELETE BILL, resourceId=id).
 	httpx.OK(w, "Successful operation")
 }
 

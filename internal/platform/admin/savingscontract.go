@@ -299,14 +299,18 @@ func (h *Handler) savingsContractDelete(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	id := chi.URLParam(r, "id")
-	err := h.billing.WithSavingsContractMutation(r.Context(), id, func(tc context.Context) error {
-		_, err := h.repo.DeleteDoc(tc, savingsContractCollection, id)
+	var existing pgdoc.M
+	err := h.billing.WithSavingsContractMutation(r.Context(), id, func(tc context.Context) (err error) {
+		if existing, err = h.repo.FindDoc(tc, savingsContractCollection, id); err != nil {
+			return err
+		}
+		_, err = h.repo.DeleteDoc(tc, savingsContractCollection, id)
 		return err
 	})
 	if httpx.WriteError(w, err) {
 		return
 	}
-	// TODO(audit): write an organization-scoped admin audit event when a contract is deleted.
+	audit.RecordSnapshots(r.Context(), existing, nil)
 	// The handler returns no body → HTTP 200, empty body.
 	w.WriteHeader(http.StatusOK)
 }

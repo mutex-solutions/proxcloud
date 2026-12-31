@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -30,7 +31,7 @@ var volatileSnapshotKeys = map[string]bool{
 var sensitiveSnapshotKeys = map[string]bool{
 	"secret": true, "secretKey": true, "password": true, "adminPassword": true,
 	"payload": true, "privateKey": true, "apiKey": true, "token": true,
-	"clientSecret": true, "accessKey": true, "hmacKeyId": true,
+	"clientSecret": true, "client_secret": true, "accessKey": true, "hmacKeyId": true,
 	// the managed-services platform's credentials (platformlife.Secrets), should one ever reach a snapshot
 	"kubeconfig": true, "seedKubeconfig": true, "k3sToken": true, "bootstrapToken": true, "caKey": true,
 }
@@ -191,11 +192,41 @@ func sanitize(v any) any {
 		decimal.Decimal, time.Time, json.Number:
 		return scalarString(v)
 	default:
-		if b, err := json.Marshal(v); err == nil {
-			return string(b)
+		b, err := json.Marshal(v)
+		if err != nil {
+			return fmt.Sprintf("%v", v)
 		}
-		return fmt.Sprintf("%v", v)
+		dec := json.NewDecoder(bytes.NewReader(b))
+		dec.UseNumber()
+		var plain any
+		if dec.Decode(&plain) == nil && dropSensitive(plain) {
+			b, _ = json.Marshal(plain)
+		}
+		return string(b)
 	}
+}
+
+// dropSensitive removes the sensitive keys from a decoded JSON value, at every level, and reports whether there were any:
+// an object that is there on one side only is stored whole.
+func dropSensitive(v any) (found bool) {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, e := range x {
+			if sensitiveSnapshotKeys[k] {
+				delete(x, k)
+				found = true
+			} else if dropSensitive(e) {
+				found = true
+			}
+		}
+	case []any:
+		for _, e := range x {
+			if dropSensitive(e) {
+				found = true
+			}
+		}
+	}
+	return found
 }
 
 // --- request-scoped capture: a handler records before/after snapshots; the audit middleware reads
@@ -209,6 +240,8 @@ type snapshotHolder struct {
 	set           bool
 	noEvent       bool
 	action        string
+	resourceType  string
+	resourceID    string
 }
 
 // WithSnapshotCapture returns a context carrying a fresh snapshot holder + the holder (the caller —
@@ -244,6 +277,17 @@ func RecordAction(ctx context.Context, action string) {
 		h.action = action
 	}
 }
+
+// RecordResource names what a mutation handler changed where the route's path does not say it (a role of an organization is
+// not the organization): the middleware writes it as the event's resource.
+func RecordResource(ctx context.Context, resourceType, id string) {
+	if h, _ := ctx.Value(ctxKeyDiff{}).(*snapshotHolder); h != nil {
+		h.resourceType, h.resourceID = resourceType, id
+	}
+}
+
+// Resource is what the handler gave RecordResource, "" without one.
+func (h *snapshotHolder) Resource() (resourceType, id string) { return h.resourceType, h.resourceID }
 
 // Action is what the handler gave RecordAction, "" without one.
 func (h *snapshotHolder) Action() string { return h.action }

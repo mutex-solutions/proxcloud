@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
 	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
@@ -95,7 +96,7 @@ func failed(w http.ResponseWriter, err error) {
 // servicesSync keeps the empty 202 for existing callers. Setup asks what this run found on one provider.
 func (h *Handler) servicesSync(w http.ResponseWriter, r *http.Request) {
 	if h.r.ServicesSync == nil {
-		httpx.Accepted(w)
+		h.accepted(w, r)
 		return
 	}
 	id := r.URL.Query().Get("serviceId")
@@ -123,7 +124,7 @@ func (h *Handler) charge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.r.Charge == nil {
-		w.WriteHeader(http.StatusAccepted)
+		h.accepted(w, r)
 		return
 	}
 	if err := h.r.Charge(r.Context(), tu); err != nil {
@@ -155,7 +156,7 @@ func (h *Handler) cloudResource(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) run(fn func(context.Context) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if fn == nil {
-			w.WriteHeader(http.StatusAccepted)
+			h.accepted(w, r)
 			return
 		}
 		if err := fn(r.Context()); err != nil {
@@ -166,6 +167,8 @@ func (h *Handler) run(fn func(context.Context) error) http.HandlerFunc {
 	}
 }
 
+// accepted answers for a trigger that runs nothing, so the audit log gets no event of it.
 func (h *Handler) accepted(w http.ResponseWriter, r *http.Request) {
+	audit.NoEvent(r.Context())
 	w.WriteHeader(http.StatusAccepted)
 }

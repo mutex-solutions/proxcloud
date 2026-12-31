@@ -102,6 +102,7 @@ func (h *Handler) organizationCreateBillingProfile(w http.ResponseWriter, r *htt
 		if httpx.WriteError(w, derr) {
 			return
 		}
+		audit.NoEvent(r.Context())
 		httpx.OK(w, dto)
 		return
 	}
@@ -138,6 +139,7 @@ func (h *Handler) organizationCreateBillingProfile(w http.ResponseWriter, r *htt
 	if httpx.WriteError(w, err) {
 		return
 	}
+	audit.RecordResource(r.Context(), "BILLING_PROFILE", bpID)
 	httpx.OK(w, dto)
 }
 
