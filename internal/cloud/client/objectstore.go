@@ -112,7 +112,8 @@ var ErrProjectQuotaExceeded = errors.New("cloud: project object storage quota ex
 // ErrBucketNotEmpty is S3's refusal to delete a bucket that still holds objects.
 var ErrBucketNotEmpty = errors.New("cloud: the bucket is not empty; delete its objects first")
 
-// ErrObjectStoreBusy is RustFS answering 503 on its quota API for too long: its scanner has not caught up.
+// ErrObjectStoreBusy is RustFS answering 503: on its quota API for too long, because its scanner has not caught up, or to
+// an upload, as it does to the first ones after a quota was set.
 var ErrObjectStoreBusy = errors.New("cloud: object storage is busy, please try again")
 
 // ErrInvalidBucketSetting marks a value of a bucket setting that no store takes: the caller's mistake, named in the text.

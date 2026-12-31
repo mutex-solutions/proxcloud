@@ -336,9 +336,14 @@ class GatewayTest(unittest.TestCase):
                     not any(p.search(path) for p in patterns["reserved"] + patterns["ambiguous"]))
 
         for path in ("/rustfs/admin/v3", "/minio/admin", "/console", "/rustfs/console/", "/metrics", "/healthz",
-                     "/api/v1", "/browser/", "/admin", "//bucket", "/bucket/../other", "/bucket/%2E/other"):
+                     "/api/v1", "/browser/", "/admin", "//bucket", "/bucket/../other", "/bucket/%2E/other",
+                     # Decoded once more, these are a dot segment, a slash, a backslash or a NUL.
+                     "/bucket/%252e%252e/other", "/bucket/.%252E", "/bucket/%25%32%65%2e/other", "/bucket/%252%65./a",
+                     "/bucket/a%252fb", "/bucket/a%25%32%46b", "/bucket/a%255Cb", "/bucket/a%25%35cb", "/bucket/a%2500",
+                     "/bucket/a%25%30%30", "/bucket/a%2fb", "/bucket/a%5cb", "/bucket/a%00", "/bucket/a\\b"):
             self.assertFalse(allowed(path), path)
-        for path in ("/my-bucket", "/my.bucket/some%20key", "/bucket/a//b", "/bucket/rustfs/admin"):
+        for path in ("/my-bucket", "/my.bucket/some%20key", "/bucket/a//b", "/bucket/rustfs/admin", "/bucket/100%25.pdf",
+                     "/bucket/100%25", "/bucket/%25/a", "/bucket/a%2525b", "/bucket/a%2520b", "/bucket/a%252eb"):
             self.assertTrue(allowed(path), path)
 
     def test_admin_frontends_and_service(self):

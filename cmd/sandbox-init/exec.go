@@ -19,6 +19,7 @@ import (
 func runExec(limit time.Duration, argv []string) int {
 	c := exec.Command(argv[0], argv[1:]...)
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	_, c.Env = splitEnv(os.Environ()) // as envd's commands: without the sandbox's access token and the cluster's address
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := c.Start(); err != nil {
 		fmt.Fprintln(os.Stderr, sandboxenv.ExecFailedPrefix+err.Error())

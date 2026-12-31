@@ -39,6 +39,17 @@ func TestRunExecAnswersWithTheCommandsOwnCode(t *testing.T) {
 	}
 }
 
+// A command sees the image's and the caller's variables, not the sandbox's own.
+func TestRunExecHidesTheSandboxsOwnEnvironment(t *testing.T) {
+	t.Setenv("PROXCLOUD_ENVD_ACCESS_TOKEN", "token")
+	t.Setenv("KUBERNETES_SERVICE_HOST", "192.0.2.1")
+	t.Setenv("CALLERS", "a b")
+	check := `[ "$CALLERS" = "a b" ] && [ -n "$PATH" ] && ! env | grep -E '^(PROXCLOUD|KUBERNETES)_'`
+	if code := runExec(time.Minute, []string{"sh", "-c", check}); code != 0 {
+		t.Fatalf("exit code %d: the command sees the sandbox's own variables, or not its caller's", code)
+	}
+}
+
 func TestExecModeNeedsALimitAndACommandAndIsNeverPID1(t *testing.T) {
 	for _, tc := range []struct {
 		args []string

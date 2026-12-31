@@ -1,6 +1,6 @@
 # Managed-services gateway: S3
 
-Chart 0.5.4 is **off by default**. `enabled: false` renders no objects. A tag `proxcloud-services-gateway-v<version>`
+Chart 0.5.5 is **off by default**. `enabled: false` renders no objects. A tag `proxcloud-services-gateway-v<version>`
 publishes it via `.github/workflows/helm.yml` to the same OCI repository as the other charts. The platform BOM pins one
 published version, and a run enables it with `spec.objectStore`. Installing the chart by hand is not supported.
 
@@ -86,8 +86,10 @@ checks its listener, not S3 availability.
   must be a literal lower-case bucket name. The `reserved` ACLs in [the configuration](templates/haproxy.cfg.tpl)
   reserve whole first components, including `rustfs`, `minio`, `console`, `admin` and diagnostic paths. Keep these
   names out of bucket allocation. Recheck the list against the upstream routes at every pin. Dot segments, encoded
-  separators, encoded percent signs, NUL, backslashes and raw fragments are refused rather than normalized. Other
-  escapes and repeated slashes inside keys are kept. Some otherwise valid S3 keys are therefore not supported.
+  separators, NUL, backslashes and raw fragments are refused rather than normalized. Other escapes and repeated slashes
+  inside keys are kept. From chart 0.5.5 a key can have a percent sign (`100%.pdf`), which 0.5.4 and older refuse. It is
+  still refused where decoding the path twice would give one of the above: keys with the text `%2f`, `%5c` or `%00`, or
+  with `%2e` as a dot segment. These valid S3 keys are therefore not supported.
 - `s3.maxBodyBytes` (1–1,073,741,824; default 64 MiB) bounds **each request**, including multipart parts. Use multipart
   for larger objects. Upgrades are refused. Timeouts are 10 s for headers and keep-alive, 5 s for connection and queue,
   60 s for client/server inactivity (not total upload duration).

@@ -445,6 +445,32 @@ func TestChartKeepsEarlierBackupsByHand(t *testing.T) {
 	}
 }
 
+// The ScheduledBackup owns the backups that it made, and Kubernetes deletes them with it. So it stays without a schedule,
+// suspended and under the same name, and runs again with the next one (chart 0.8.2).
+func TestChartKeepsScheduledBackupsWithoutASchedule(t *testing.T) {
+	cfg := testConfig()
+	cfg.Backup = BackupConfig{Endpoint: "https://s3.example", Bucket: "b", AccessKey: "a", SecretKey: "s"}
+	for _, engine := range []string{EnginePostgreSQL, EngineFerretDB} {
+		spec := chartSpec(engine, 1)
+		for _, tc := range []struct {
+			schedule, cron string
+			suspend        any
+		}{{DefaultBackupSchedule, "0 " + DefaultBackupSchedule, nil}, {"", "0 0 0 1 1 *", true}} {
+			values := BuildValues(cfg, spec)
+			values["backup"] = backupValues(cfg, engine, spec.ID, spec.ProjectID, BackupSpec{Enabled: true, Schedule: tc.schedule, RetentionDays: 7})
+			var got map[string]any
+			for _, d := range renderChart(t, values) {
+				if d["kind"] == "ScheduledBackup" {
+					got = d
+				}
+			}
+			if digStr(got, "metadata", "name") != spec.ID+"-schedule" || digStr(got, "spec", "schedule") != tc.cron || dig(got, "spec", "suspend") != tc.suspend {
+				t.Errorf("%s with schedule %q: %v", engine, tc.schedule, got)
+			}
+		}
+	}
+}
+
 // A CloudNativePG Cluster of one instance carries no disruption budget (chart 0.5.2): its budget allows no eviction,
 // so a drain of its node would wait without limit. With more instances the budget stays (the key is absent).
 func TestChartSingleInstanceHasNoPDB(t *testing.T) {

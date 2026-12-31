@@ -158,5 +158,7 @@ type: application
 #
 # 0.8.2 no longer opens the ports between the pods of a kafka (9090, 9091) or an opensearch (9300), nor the unused 9093, to
 # every pod of the cluster: the NetworkPolicy leaves them to the database's own pods and the operators. Nothing restarts for
-# it, but the bump replaces a mariadb's proxies as usual; the other engines render what 0.8.1 did.
+# it, but the bump replaces a mariadb's proxies as usual. A postgresql or ferretdb without a backup schedule keeps its
+# ScheduledBackup, suspended: it owns the objects of the backups it made, and they left the list of backups with it. The
+# other engines, and these two with a schedule, render what 0.8.1 did.
 version: 0.8.2

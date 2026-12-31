@@ -261,6 +261,26 @@ class DefaultClient(unittest.TestCase):
         self.assertEqual(caught.exception.response["Error"]["Code"], "EntityTooLarge")
         self.assertIn(str(MAX), caught.exception.response["Error"]["Message"])
 
+    def test_names_with_a_percent_sign(self):
+        # The store decodes a name once: each goes to the object of that name and to no other one, in no other bucket.
+        self.s3.create_bucket(Bucket="percent")
+        self.s3.create_bucket(Bucket="other")
+        names = ["100%.pdf", "%", "50%25", "a%20b", "a%2eb", "dir%/100%/x", "%41"]
+        for name in names:
+            with self.subTest(name):
+                self.s3.put_object(Bucket="percent", Key=name, Body=name.encode())
+                self.assertEqual(self.s3.get_object(Bucket="percent", Key=name)["Body"].read(), name.encode())
+                self.s3.copy_object(Bucket="percent", Key=f"copy/{name}", CopySource={"Bucket": "percent", "Key": name})
+                self.s3.delete_object(Bucket="percent", Key=f"copy/{name}")
+        def keys(bucket):
+            return [o["Key"] for o in self.s3.list_objects_v2(Bucket=bucket).get("Contents", [])]
+        self.assertEqual(sorted(keys("percent")), sorted(names))
+        for name in ("%2e%2e/other/x", "..%2fother%2fx", "a%5cb", "a%00b", "%2e/x"):
+            with self.subTest(name), self.assertRaises(ClientError) as caught:
+                self.s3.put_object(Bucket="percent", Key=name, Body=b"x")
+            self.assertEqual(caught.exception.response["Error"]["Code"], "AccessDenied")
+        self.assertEqual((sorted(keys("percent")), keys("other")), (sorted(names), []))
+
     def test_a_refused_upload_does_not_break_the_next_request(self):
         # The client waits for "100 Continue", so it never sends the refused body and keeps the connection if it may.
         for name, bucket, key, size in (("size", "bucket", "key", MAX + 1), ("path", "bucket", "a/../b", 5),

@@ -94,6 +94,7 @@ rclone check ./folder mystore:my-bucket/folder
 
 - **An upload fails with `An error occurred ()` or a plain 400.** Your operator's S3 gateway is older than your client. Set `AWS_REQUEST_CHECKSUM_CALCULATION=when_required` in the environment, or `request_checksum_calculation = when_required` in `~/.aws/config`, and try again. Newer gateways do not need it, and it does no harm there.
 - **`EntityTooLarge`.** The operator limits the size of one request, often to 64 MiB. Larger objects must be sent in parts below that size. The AWS CLI and boto3's `upload_file` do this on their own; `put-object` does not.
+- **`AccessDenied` for one object, although the key has access.** On some platforms a name cannot contain a backslash or the text `%2f`, `%5c` or `%00`, or have `.` or `..` between slashes. On older ones it cannot have a percent sign at all. Give the object another name.
 - **`SlowDown`.** Too many requests at once from your address. Wait and retry, or lower the client's concurrency.
 - **A certificate error.** Your operator may use a private certificate authority. Ask for its CA file, then set `AWS_CA_BUNDLE=/path/to/ca.pem` for the AWS CLI and boto3, or pass `--ca-cert /path/to/ca.pem` to rclone.
 - **The host name `my-bucket.your-s3-endpoint` is not found.** The client puts the bucket in the host name. Switch it to path-style addressing.
