@@ -1431,7 +1431,7 @@ kubectl get application <cluster-id> -n argocd -o jsonpath='{.status.health}{"\n
 
 | Symptom | Look at |
 |---|---|
-| Create answers `409 Could not mint the cluster's Proxmox tokens: the operator must fix a permission of the portal on Proxmox first. Nothing was created, and trying again does not help until then.` | Proxmox refused the portal token an ACL row for the cluster's token (a 403). The tenant's message names no path on purpose. The path is in Proxmox's own words, `Permission check failed (<path>, <privileges>)`, in two places: the operator's **Audit** page, on the `CLOUD_RESOURCE_CREATE` event with outcome `FAILURE` (`internalReason`), and the API log line `backend request failed` with the same request id as the answer's `X-Request-Id`. The usual cause is an ACL row of the portal's own on that store or zone, which hides the mint role its parent passes down: run the managed-services script again, then the Check ([proxmox-permissions.md](proxmox-permissions.md#a-row-of-the-portals-own-on-a-store-or-a-zone)). Until v0.8.0 this was a `502 The compute backend is unavailable` with no audit event. |
+| Create answers `409 Could not mint the cluster's Proxmox tokens: the operator must fix a permission of the portal on Proxmox first. Nothing was created, and trying again does not help until then.` | Proxmox refused the portal token an ACL row for the cluster's token (a 403), or its token policy sets or asks for an end date ([datacenter options](proxmox-permissions.md#datacenter-options)). The tenant's message names no path on purpose. The path is in Proxmox's own words, `Permission check failed (<path>, <privileges>)`, in two places: the operator's **Audit** page, on the `CLOUD_RESOURCE_CREATE` event with outcome `FAILURE` (`internalReason`), and the API log line `backend request failed` with the same request id as the answer's `X-Request-Id`. The usual cause is an ACL row of the portal's own on that store or zone, which hides the mint role its parent passes down: run the managed-services script again, then the Check ([proxmox-permissions.md](proxmox-permissions.md#a-row-of-the-portals-own-on-a-store-or-a-zone)). Until v0.8.0 this was a `502 The compute backend is unavailable` with no audit event. |
 | Create answers `502 The compute backend is unavailable. Try again later.` | Proxmox did not answer, or failed for another reason than a permission. The reason is in the same two places. |
 | Machines stuck, CAPMOX logs `not authorized to access endpoint` | On a machine in `Deleting`, with `cannot find vm with id <n>`: the number has a VM that the token may not read. That proves neither that the machine's VM is gone nor that a right is missing. Build `v0.9.2-pc.4` asks the machine's pool and finishes the machine when the pool does not list the number; for a machine that was deleted right after its clone it waits a minute first. When the machine stays, the line before the error says why. `it is in the machine's pool`: the VM is there and the token lacks `VM.Audit` on it, so give it its row back. `its pool does not say`: the reason follows, and a 403 is a missing `Pool.Audit`. `how its clone ended is not known` or `names no pool`: the provider cannot tell, so end the deletion by hand, as on an earlier build ([A worker that does not join](#a-worker-that-does-not-join), "To end such a deletion by hand"). On any other machine PVE refused the cluster's token. The PVE access log (`/var/log/pveproxy/access.log`) names the call. `GET /cluster/status` answering 403 is normal and ignored ([proxmox-permissions.md](proxmox-permissions.md#managed-kubernetes)). A refused clone is checked against the template's NICs too. |
 | `error waiting for agent` for a few minutes | Normal while the clone boots. |
@@ -1805,7 +1805,7 @@ so a name is taken once), a VM when it is in the cluster's pool with its `pc-k8s
 every call, since PVE reuses a freed vmid at once), a task when the gateway
 answered with its UPID. A crafted `volumeHandle`, NodeID or StorageClass is only an input it checks; another cluster's disk
 does not even show in a listing, so a delete of it is a no-op and an attach finds nothing. (v0.23.0 reads a store from
-`GET /storage`, which the gateway does not serve yet: with it no volume could be made, so the cluster chart stays below.) It refuses replication,
+`GET /storage`, which the gateway does not serve yet: with it no volume could be made, so the cluster chart stays below.) It refuses the copy of a disk, replication,
 `/cluster/nextid`, VM create, migrate and `/access/ticket`, and records every refusal in the audit log. It calls PVE with
 one token per provider ([proxmox-permissions.md](proxmox-permissions.md#the-csi-gateway-token)).
 
@@ -1827,7 +1827,11 @@ attached).
   attacher, provisioner and resizer, each with the Kamaji admin kubeconfig (`admin.svc`, the in-cluster address, so the
   API allowlist does not apply). Leases and storage capacity objects stay in the tenant's `csi-proxmox`; the lease names
   depend on the driver name only. The tenant keeps the node plugin, the CSIDriver and the StorageClasses, with the
-  upstream controller at 0 replicas and no config Secret. Snapshots are not offered.
+  upstream controller at 0 replicas and no config Secret.
+- **Volume clones and snapshots are not available.** Proxmox takes the copy of a disk from the login `root@pam` alone, never
+  from an API token, so no role opens it. A PersistentVolumeClaim with another claim or a snapshot as its `dataSource` stays
+  `Pending`, with `volume clones and snapshots are not available on this platform` in its events. Make an empty volume and
+  copy the files with a pod that mounts both.
 - The tenant's disks are VOLUME rows of the project (`data.volume.k8sCluster`), from the registry, at the size PVE
   reports, and bill like volumes from the disk's creation. The portal refuses to delete or change them itself (409):
   the PersistentVolumeClaim owns them. The sync's reconcile leaves a `creating` row alone for 15 minutes; after that it

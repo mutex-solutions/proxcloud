@@ -19,7 +19,6 @@ variable "token_secret" {
 variable "node" { type = string }
 variable "vmid" { type = number }
 variable "name" { type = string }
-variable "tags" { type = string }
 variable "storage" { type = string }
 variable "iso_storage" { type = string }
 variable "iso_file" { type = string }
@@ -50,7 +49,8 @@ source "proxmox-iso" "omarchy" {
   vm_name                  = var.name
   template_name            = var.name
   template_description     = "ProxCloud OS template, see images/README.md"
-  tags                     = var.tags
+  // No `tags` here: Proxmox checks the tags of a create on /vms/<id>, before the VM is in the pool, and the build
+  // token has rights in the pool alone. build.py writes them when Packer is done.
   pool                     = "pc-templates"
   // The size of upstream's own example VM. It is the build VM only: a server gets its flavor's cores and memory.
   cores                    = 4

@@ -54,7 +54,6 @@ type Volume struct {
 	Node             string     `json:"node"`
 	VolID            string     `json:"volid"`
 	SizeBytes        int64      `json:"sizeBytes"`
-	SourceID         string     `json:"sourceId,omitempty"`
 	State            string     `json:"state"`
 	CreatedAt        *time.Time `json:"createdAt,omitempty"`
 	DeletedAt        *time.Time `json:"deletedAt,omitempty"`
@@ -68,7 +67,7 @@ func VolumeID(serviceID, storage, name string) string { return serviceID + "/" +
 type Task struct {
 	ID        string    `json:"id"`
 	ClusterID string    `json:"clusterId"`
-	Kind      string    `json:"kind"` // attach, copy, delete, resize
+	Kind      string    `json:"kind"` // attach, delete, resize
 	VolumeID  string    `json:"volumeId,omitempty"`
 	SizeBytes int64     `json:"sizeBytes,omitempty"`
 	Done      bool      `json:"done,omitempty"`

@@ -2403,6 +2403,9 @@ func TestAnAPIServerThatStartsIsTriedAgain(t *testing.T) {
 	if err := classify(CodeSeedCloneFailed, &pve.APIError{Status: 401}); !strings.HasPrefix(err.Error(), CodeSeedCloneFailed) || err.(*stageErr).kind != kindFail {
 		t.Errorf("a Proxmox 401 must stay a refusal: %v", err)
 	}
+	if err := asAccess(pve.ErrTokenPolicy); err.(*stageErr).kind != kindFail || !strings.Contains(err.Error(), "token-policy") {
+		t.Errorf("a token policy is the operator's to change, no retry helps: %v", err)
+	}
 }
 
 // A machine Cluster API has made but CAPMOX has not cloned yet has no VMID: its item and the message say "no VM".

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -30,18 +31,35 @@ func (c *Client) CreateUser(ctx context.Context, userid, comment string) error {
 	return err
 }
 
+// ErrTokenPolicy: Proxmox would give the token an end date, or refuses one without. Nothing renews the portal's tokens, so
+// what uses one would stop on that day.
+var ErrTokenPolicy = errors.New("the datacenter token policy of Proxmox (token-policy in the datacenter options) must allow API tokens without an expiration date")
+
 // CreateAPIToken mints a token for a user. Returns the full token id + secret —
 // the secret is shown exactly once by PVE, so the caller must persist it.
 // privsep=true keeps the token's rights bounded by its own ACLs, not the user's.
+// A token that Proxmox gave an end date is deleted again: ErrTokenPolicy.
 func (c *Client) CreateAPIToken(ctx context.Context, userid, tokenName string) (tokenID, secret string, err error) {
 	form := formVals{"privsep": "1"}.values()
 	var out struct {
 		FullTokenID string `json:"full-tokenid"`
 		Value       string `json:"value"`
+		Info        struct {
+			Expire json.Number `json:"expire"`
+		} `json:"info"`
 	}
 	path := "/access/users/" + url.PathEscape(userid) + "/token/" + url.PathEscape(tokenName)
 	if err := c.post(ctx, path, form, &out); err != nil {
+		if strings.Contains(err.Error(), "datacenter token policy") {
+			err = fmt.Errorf("%w: %w", ErrTokenPolicy, err)
+		}
 		return "", "", err
+	}
+	if e := out.Info.Expire; e != "" && e != "0" {
+		if err := c.DeleteAPIToken(context.WithoutCancel(ctx), userid, tokenName); err != nil {
+			return "", "", fmt.Errorf("%w; the token %s was made with one and could not be deleted: %w", ErrTokenPolicy, out.FullTokenID, err)
+		}
+		return "", "", ErrTokenPolicy
 	}
 	return out.FullTokenID, out.Value, nil
 }

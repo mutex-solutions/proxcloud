@@ -2,13 +2,17 @@ package project
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamaji"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
 	"github.com/mutex-solutions/proxcloud/internal/platform/pveflavor"
+	"github.com/mutex-solutions/proxcloud/pkg/httpx"
 )
 
 // Addresses come from the top of the range, the taken ones skipped, and a range too small is refused.
@@ -263,6 +267,16 @@ func TestKamajiSiblingOnTheOtherProxmox(t *testing.T) {
 	} {
 		if got := kamajiSiblingGap(proj, compute, clusters, c.rows, "").Servers; got != c.want {
 			t.Errorf("%s: %d servers held, want %d", name, got, c.want)
+		}
+	}
+}
+
+// A token policy on Proxmox is the operator's to change: the tenant is told so, not to try again later.
+func TestTokenPolicyIsTheOperatorsToFix(t *testing.T) {
+	err := fmt.Errorf("mint: %w", pve.ErrTokenPolicy)
+	for name, got := range map[string]*httpx.HTTPError{"cluster token": kamajiMintErr(err), "gateway token": kamajiGatewayErr(err)} {
+		if got.Status != http.StatusConflict || got.Msg != kamajiMintRefused {
+			t.Errorf("%s: %d %s", name, got.Status, got.Msg)
 		}
 	}
 }

@@ -573,10 +573,10 @@ var (
 	sizeRe   = regexp.MustCompile(`^([0-9]{1,12})([KMGT]?)$`)
 )
 
-// diskName is what the plugin may call a disk of this cluster: vm-<controllerVmId>-pvc-<uuid> for a volume,
-// vm-<controllerVmId>-snapshot-<uuid> for a snapshot, .raw/.qcow2 on file-based stores.
-func diskName(cvmid int, kinds string) *regexp.Regexp {
-	return regexp.MustCompile(fmt.Sprintf(`^vm-%d-(%s)-%s(\.raw|\.qcow2)?$`, cvmid, kinds, uuidPart))
+// diskName is what the plugin may call a disk of this cluster: vm-<controllerVmId>-pvc-<uuid>, .raw/.qcow2 on file-based
+// stores.
+func diskName(cvmid int) *regexp.Regexp {
+	return regexp.MustCompile(fmt.Sprintf(`^vm-%d-pvc-%s(\.raw|\.qcow2)?$`, cvmid, uuidPart))
 }
 
 // sizeBytes reads PVE's size syntax: a number of KiB, or with a K, M, G or T suffix.
@@ -655,8 +655,8 @@ func (h *Handler) quota(ctx context.Context, c *call, addGiB int) error {
 	return err
 }
 
-// reserve runs fn, a quota check and the registry write it allows, under the project's lock, so concurrent creates,
-// copies and resizes cannot each pass on the same usage.
+// reserve runs fn, a quota check and the registry write it allows, under the project's lock, so concurrent creates
+// and resizes cannot each pass on the same usage.
 func (h *Handler) reserve(ctx context.Context, c *call, fn func(ctx context.Context) error) error {
 	return h.Reg.Locked(ctx, "csigw-quota:"+c.cred.ComputeServiceID+"/"+c.cred.ProjectID, func(tc context.Context) error {
 		current, err := h.Reg.Credential(tc, c.cred.ID)
@@ -706,7 +706,7 @@ func (h *Handler) contentCreate(ctx context.Context, c *call) (json.RawMessage, 
 		return nil, deny("vmid must be %d", c.cred.ControllerVMID)
 	}
 	name := c.params.Get("filename")
-	if !diskName(c.cred.ControllerVMID, "pvc").MatchString(name) {
+	if !diskName(c.cred.ControllerVMID).MatchString(name) {
 		return nil, deny("filename %s is not a volume name of this cluster", name)
 	}
 	size, ok := sizeBytes(c.params.Get("size"))
@@ -752,7 +752,7 @@ func (h *Handler) contentCreate(ctx context.Context, c *call) (json.RawMessage, 
 }
 
 // unused refuses a name the store on node already has a disk under. Such a disk has no row (the row was looked up
-// first): an older disk, another cluster's from before the gateway, which a create or copy must not take over.
+// first): an older disk, another cluster's from before the gateway, which a create must not take over.
 func (h *Handler) unused(ctx context.Context, c *call, node, s, name string) error {
 	if _, found, err := h.onPVE(ctx, c, node, s, name); err != nil {
 		return err
@@ -795,72 +795,10 @@ func (h *Handler) existing(v *Volume, c *call) (json.RawMessage, error) {
 
 func diskOf(c *call) string { return strings.Join(c.seg[5:], "/") }
 
-// #6 POST /nodes/{n}/storage/{s}/content/{disk}: a copy (clone or snapshot) of an owned disk into a new name of the cluster.
-func (h *Handler) contentCopy(ctx context.Context, c *call) (json.RawMessage, error) {
-	ctx = context.WithoutCancel(ctx)
-	n, s := c.seg[1], c.seg[3]
-	if err := c.only("target", "target_node"); err != nil {
-		return nil, err
-	}
-	if err := c.need("target"); err != nil {
-		return nil, err
-	}
-	src, err := h.owned(ctx, c, s+":"+diskOf(c), StateReady)
-	if err != nil {
-		return nil, err
-	}
-	if err := h.onNode(ctx, c, src, n); err != nil {
-		return nil, err
-	}
-	target := c.params.Get("target")
-	name, ok := baseName(c.cred.ControllerVMID, target)
-	if !ok || !diskName(c.cred.ControllerVMID, "pvc|snapshot").MatchString(name) {
-		return nil, deny("target %s is not a volume name of this cluster", target)
-	}
-	node := n
-	if tn := c.params.Get("target_node"); tn != "" {
-		if _, err := h.store(ctx, c, tn, s); err != nil {
-			return nil, err
-		}
-		node = tn
-	}
-	id := VolumeID(c.cred.ComputeServiceID, s, name)
-	if v, err := h.Reg.Volume(ctx, id); err != nil {
-		return nil, err
-	} else if v != nil {
-		return nil, conflict("volume name is taken")
-	}
-	if err := h.unused(ctx, c, node, s, name); err != nil {
-		return nil, err
-	}
-	now := time.Now().UTC()
-	v := &Volume{ID: id, ClusterID: c.cred.ID, ProjectID: c.cred.ProjectID, ComputeServiceID: c.cred.ComputeServiceID,
-		Storage: s, Node: node, VolID: s + ":" + target, SizeBytes: src.SizeBytes, SourceID: src.ID,
-		State: StateCreating, CreatedAt: &now}
-	if err := h.reserve(ctx, c, func(ctx context.Context) error {
-		if err := h.quota(ctx, c, gibUp(src.SizeBytes)); err != nil {
-			return err
-		}
-		return h.Reg.InsertVolume(ctx, v)
-	}); errors.Is(err, ErrExists) {
-		return nil, conflict("volume name is taken")
-	} else if err != nil {
-		return nil, err
-	}
-	raw, err := c.gw.Raw(ctx, http.MethodPost, c.path(), c.params)
-	var ae *pve.APIError
-	if errors.As(err, &ae) {
-		// PVE refused it, so no task runs: the name is free again.
-		if derr := h.Reg.DeleteVolume(ctx, id); derr != nil {
-			h.log().Error("csi gateway: row of a refused copy left", "volume", id, "err", derr)
-		}
-		return nil, err
-	} else if err != nil {
-		// A lost answer: the task may be writing the disk. The row stays creating for the reconciler.
-		return nil, err
-	}
-	// ponytail: a copy task that fails leaves the row creating; the registry reconciler drops it once PVE has no disk.
-	return raw, h.task(ctx, c, raw, "copy", id, 0)
+// #6 POST /nodes/{n}/storage/{s}/content/{disk}: a copy of a disk, for a PVC made from another one or a snapshot. Proxmox
+// declares no permission on that call, which leaves it to root@pam's own login: it refuses every token, whatever its role.
+func (h *Handler) contentCopy(context.Context, *call) (json.RawMessage, error) {
+	return nil, deny("volume clones and snapshots are not available on this platform")
 }
 
 // #7 DELETE /nodes/{n}/storage/{s}/content/{disk}
@@ -1226,8 +1164,6 @@ func (h *Handler) finish(ctx context.Context, t *Task, ok bool) error {
 	case t.Kind == "delete" && ok:
 		return h.setState(ctx, t.VolumeID, StateDeleted)
 	case t.Kind == "delete":
-		return h.setState(ctx, t.VolumeID, StateReady)
-	case t.Kind == "copy" && ok:
 		return h.setState(ctx, t.VolumeID, StateReady)
 	case t.Kind == "resize" && ok:
 		return h.Reg.UpdateVolume(ctx, t.VolumeID, pgdoc.M{"sizeBytes": t.SizeBytes})

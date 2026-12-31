@@ -85,6 +85,50 @@ func TestMintClusterTokens(t *testing.T) {
 	}
 }
 
+// Proxmox (libpve-access-control 9.2.2 and later) mints under the datacenter's token policy: with a default lifetime the
+// answer is a good token that ends one day, without one the mint is refused. Neither may give the portal a token.
+func TestTokenPolicyRefusesTheMint(t *testing.T) {
+	const minted = `"full-tokenid":"csi@pve!pc-c-1","value":"s"`
+	for name, tc := range map[string]struct {
+		status  int
+		body    string
+		ok      bool
+		deletes int
+	}{
+		"no policy":         {200, `{"data":{"info":{"privsep":"1"},` + minted + `}}`, true, 0},
+		"no end":            {200, `{"data":{"info":{"privsep":"1","expire":0},` + minted + `}}`, true, 0},
+		"default lifetime":  {200, `{"data":{"info":{"privsep":"1","expire":1798675200},` + minted + `}}`, false, 1},
+		"end as a string":   {200, `{"data":{"info":{"privsep":"1","expire":"1798675200"},` + minted + `}}`, false, 1},
+		"require an expiry": {500, `{"data":null}`, false, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			deletes := 0
+			_, c := fakePVE(t, map[string]func(http.ResponseWriter, *http.Request){
+				"POST /api2/json/access/users/csi@pve/token/pc-c-1": func(w http.ResponseWriter, r *http.Request) {
+					if tc.status != 200 { // Proxmox says why in the status line.
+						conn, _, _ := w.(http.Hijacker).Hijack()
+						fmt.Fprintf(conn, "HTTP/1.1 %d generating token failed: the datacenter token policy requires an expiration date\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", tc.status, len(tc.body), tc.body)
+						_ = conn.Close()
+						return
+					}
+					fmt.Fprint(w, tc.body)
+				},
+				"DELETE /api2/json/access/users/csi@pve/token/pc-c-1": func(w http.ResponseWriter, r *http.Request) {
+					deletes++
+					fmt.Fprint(w, `{"data":null}`)
+				},
+			})
+			id, secret, err := c.CreateAPIToken(context.Background(), "csi@pve", "pc-c-1")
+			if tc.ok && (err != nil || id != "csi@pve!pc-c-1" || secret != "s") || !tc.ok && (!errors.Is(err, ErrTokenPolicy) || id+secret != "") {
+				t.Errorf("%q %q %v", id, secret, err)
+			}
+			if deletes != tc.deletes {
+				t.Errorf("%d deletes, want %d", deletes, tc.deletes)
+			}
+		})
+	}
+}
+
 func TestIsCSIDisk(t *testing.T) {
 	for id, want := range map[string]bool{
 		"local-zfs:vm-9999-pvc-0f0e":             true,
