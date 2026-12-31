@@ -250,6 +250,7 @@ func TestDefaultGroupRules(t *testing.T) {
 
 func TestServerSecurityGroups(t *testing.T) {
 	const groups = `{"data":[
+		{"group":"gfake","comment":"st:p1:gdb01"},
 		{"group":"gweb1","comment":"st:p1:web"},
 		{"group":"gdb01","comment":"st:p1:db"},
 		{"group":"gfor1","comment":"st:p2:admin"},
@@ -263,6 +264,7 @@ func TestServerSecurityGroups(t *testing.T) {
 	}{
 		{"by name", []string{"web"}, []string{"gweb1"}, ""},
 		{"by id, deduped", []string{"gdb01", "db", "web"}, []string{"gdb01", "gweb1"}, ""},
+		{"by id, not the group named like it", []string{"gdb01"}, []string{"gdb01"}, ""},
 		{"another project's group", []string{"web", "admin"}, nil, "admin"},
 		{"another project's id", []string{"gfor1"}, nil, "gfor1"},
 		{"unmanaged group", []string{"gunm1"}, nil, "gunm1"},

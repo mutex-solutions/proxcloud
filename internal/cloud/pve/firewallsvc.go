@@ -973,7 +973,7 @@ func (s *Service) EnsureDefaultSecurityGroup(ctx context.Context, projectID, cid
 }
 
 // ServerSecurityGroups resolves a server create's group refs (ids or display
-// names) to owned group ids; no refs → the project's default group.
+// names) to owned group ids; an id wins over another group's display name. No refs → the project's default group.
 func (s *Service) ServerSecurityGroups(ctx context.Context, projectID string, refs []string, cidrPool string) ([]string, error) {
 	if len(refs) == 0 {
 		id, err := s.EnsureDefaultSecurityGroup(ctx, projectID, cidrPool)
@@ -991,9 +991,15 @@ func (s *Service) ServerSecurityGroups(ctx context.Context, projectID string, re
 		found := ""
 		for _, g := range groups {
 			pid, name, ok := aliasProject(g.Comment)
-			if ok && pid == projectID && (g.Group == ref || name == ref) {
-				found = g.Group
+			if !ok || pid != projectID {
+				continue
+			}
+			if g.Group == ref {
+				found = ref
 				break
+			}
+			if name == ref && found == "" {
+				found = g.Group
 			}
 		}
 		if found == "" {

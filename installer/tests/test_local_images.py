@@ -228,6 +228,25 @@ class RevisionTests(unittest.TestCase):
         (self.root / "internal/a.go").write_text("package b\n")
         self.assertEqual(render(self.root)[0], sha)
 
+    def test_an_embedded_image_record_is_a_source(self):
+        """The API image embeds files of images/ (deploy/Dockerfile)."""
+        record = self.root / "images/runner-release/published-v1.json"
+        record.parent.mkdir(parents=True)
+        record.write_text("{}\n")
+        sha = self.commit()
+        self.git("tag", "v0.17.0")
+        revision, release, _ = render(self.root)
+        self.assertEqual(revision, "v0.17.0")
+        record.write_text('{"changed": true}\n')
+        revision, changed, _ = render(self.root)
+        self.assertEqual(revision, sha)
+        record.write_text('{"changed": 2}\n')
+        again = render(self.root)[1]
+        record.write_text("{}\n")
+        (self.root / "images/k8s-node-cleanup.sh").write_text("true\n")
+        added = render(self.root)[1]
+        self.assertEqual(len({release, changed, again, added}), 4)  # each is another image
+
     def test_the_commit_after_a_release_is_not_the_release(self):
         self.commit()
         self.git("tag", "v0.17.0")

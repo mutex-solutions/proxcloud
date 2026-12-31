@@ -3366,7 +3366,8 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 			groupID = strAny(data["securityGroupName"])
 		}
 		// Accept the cache id too.
-		if g := h.projectRow(ctx, proj, cloud.TypeSecurityGroup, groupID); g != nil {
+		g := h.projectRow(ctx, proj, cloud.TypeSecurityGroup, groupID)
+		if g != nil {
 			if herr := h.otherLocationErr(ctx, proj, es, g); herr != nil {
 				h.fail(w, herr)
 				return true
@@ -3375,6 +3376,10 @@ func (h *Handler) pveSecurityGroupAction(w http.ResponseWriter, r *http.Request,
 		}
 		// The console names the group by its display name.
 		ids, gerr := ps.ServerSecurityGroups(ctx, proj.ID, []string{groupID}, es.PVENetworkConfig().CIDRPool)
+		// A row names one group: when that one is gone, a group whose display name looks like its id is not it.
+		if g != nil && gerr == nil && ids[0] != groupID {
+			gerr = &pve.SecurityGroupNotFoundError{Ref: groupID}
+		}
 		var notFound *pve.SecurityGroupNotFoundError
 		if errors.As(gerr, &notFound) {
 			h.fail(w, httpx.BadRequest("Security group not found: "+notFound.Ref))

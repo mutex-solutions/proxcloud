@@ -247,6 +247,17 @@ are, and an empty `csiGatewayTokenId` clears both.
 | Metal site file | `PROXCLOUD_METAL_SITE_FILE` | through `api.extraEnv` and `api.extraVolumes` | — | Path of the JSON file with the wire settings and the install engine of the one Metal location ([its fields](metal-a.md#site-file-wire-and-engine)). Needs the ledger. A missing or wrong field refuses startup and is named. |
 | Metal engine gateway | `PROXCLOUD_METAL_IRONIC_SITE`, `PROXCLOUD_METAL_IRONIC_GATEWAY_SOCKET` | through `api.extraEnv` | — | A site name and the Unix socket of your own read-only gateway, instead of the site file. Together with the site file they refuse startup. |
 
+### Function builds from GitHub
+
+All four are off when unset. Give every API replica the same values.
+
+| Concern | env | Helm value | Default | Meaning |
+|---------|-----|-----------|---------|---------|
+| Repository linking | `PROXCLOUD_GITHUB_BUILDS_LINK_PROJECTS` | through `api.extraEnv` | — (no project) | Comma-separated exact project IDs that may link a GitHub repository ([setup](github-app-registration.md#offer-repository-selection-to-a-project-builds-app-only)). Needs the secret-encryption key. |
+| Build queue | `PROXCLOUD_GITHUB_BUILD_PROJECTS` | through `api.extraEnv` | — (no project) | Comma-separated exact project IDs whose functions may follow a branch ([queue](github-app-registration.md#preview-queue-a-function-from-a-branch)). An ID that is not in the row above refuses startup. |
+| Build executor | `PROXCLOUD_GITHUB_BUILD_EXECUTOR` | through `api.extraEnv` | `false` | Exactly `true` lets queued builds start on a [qualified site](function-build-qualification.md). Off, builds that run are still followed to their end. |
+| Build isolation references | `PROXCLOUD_FUNCTION_BUILD_CANARIES` | through `api.extraEnv` | — (no site qualifies) | JSON object from installation ID to the site's seven [test listeners](function-build-qualification.md#fixed-reference-inventory), at most 64 KiB. Read where the platform runs execute; an invalid value refuses startup there. |
+
 ### Scheduled jobs (billing / metrics crons)
 
 The **scheduler and debug triggers are off by default**: a fresh deploy creates

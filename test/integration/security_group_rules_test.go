@@ -138,7 +138,9 @@ type sgRig struct {
 	router  http.Handler
 	handler *project.Handler
 	rowID   string
-	retry   string // the Retry-After of the last act's answer
+	// groupRow is the row of group gaaa where rowID is a server's (newServerRig).
+	groupRow string
+	retry    string // the Retry-After of the last act's answer
 }
 
 func newSGRig(t *testing.T) *sgRig {

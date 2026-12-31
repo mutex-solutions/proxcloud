@@ -26,6 +26,7 @@ type vmFW struct {
 	mu      sync.Mutex
 	groups  []string // the group each rule references, position = index
 	digests []string // the digest each delete carried
+	listed  []any    // the firewall groups of the cluster; nil = web (gaaa) and db (gbbb)
 	// onDelete runs once before a delete is checked: an attach that gets in between the portal's read and its delete.
 	onDelete func()
 }
@@ -55,6 +56,10 @@ func (f *vmFW) service(t *testing.T) *pve.Service {
 		write(w, map[string]any{"status": "running", "name": "web"})
 	})
 	mux.HandleFunc("GET /api2/json/cluster/firewall/groups", func(w http.ResponseWriter, _ *http.Request) {
+		if f.listed != nil {
+			write(w, f.listed)
+			return
+		}
 		write(w, []any{map[string]any{"group": "gaaa", "comment": "st:p1:web"}, map[string]any{"group": "gbbb", "comment": "st:p1:db"}})
 	})
 	// No rule names the members of a group here: an attach and a detach ask, and go on as before.
@@ -116,7 +121,7 @@ func newServerRig(t *testing.T) (*sgRig, *vmFW) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.rowID = row.ID
+	g.groupRow, g.rowID = g.rowID, row.ID
 	return g, fake
 }
 
@@ -157,6 +162,30 @@ func TestSecurityGroupDetachSendsTheListDigest(t *testing.T) {
 	fake.attach("gaaa")
 	if code, body := g.act("REMOVE_SECURITY_GROUP", `{"securityGroup":"gaaa"}`); code != http.StatusOK || !slices.Equal(fake.refs(), []string{"gbbb"}) {
 		t.Fatalf("detach of a group referenced twice: %d %s, references %v, want gbbb alone", code, body, fake.refs())
+	}
+}
+
+// A tenant names a group freely, also like the id of another one of the project. The id, or the id of the row, stays
+// the id: the namesake is neither taken off nor put on, also when the group itself is gone from Proxmox.
+func TestServerSecurityGroupActionsIgnoreANameThatLooksLikeTheID(t *testing.T) {
+	g, fake := newServerRig(t)
+	namesake := map[string]any{"group": "gccc", "comment": "st:p1:gaaa"}
+	fake.listed = []any{namesake, map[string]any{"group": "gaaa", "comment": "st:p1:web"}}
+	fake.attach("gccc")
+	for _, ref := range []string{g.groupRow, "gaaa"} {
+		fake.attach("gaaa")
+		if code, body := g.act("REMOVE_SECURITY_GROUP", `{"securityGroup":"`+ref+`"}`); code != http.StatusOK || !slices.Equal(fake.refs(), []string{"gccc"}) {
+			t.Fatalf("detach of %s: %d %s, references %v, want gccc alone", ref, code, body, fake.refs())
+		}
+	}
+	fake.listed = []any{namesake}
+	for _, action := range []string{"ADD_SECURITY_GROUP", "REMOVE_SECURITY_GROUP"} {
+		if code, body := g.act(action, `{"securityGroup":"`+g.groupRow+`"}`); code != http.StatusBadRequest || !strings.Contains(body, "Security group not found") {
+			t.Errorf("%s of a group that is gone: %d %s, want 400", action, code, body)
+		}
+	}
+	if got := fake.refs(); !slices.Equal(got, []string{"gccc"}) {
+		t.Errorf("references = %v, want gccc alone", got)
 	}
 }
 

@@ -901,7 +901,8 @@ disk-file imports. It needs [API level](#api-level) 8: an older API ignores the 
 
 A group is put on a server and taken off it with the server actions
 `ADD_SECURITY_GROUP` and `REMOVE_SECURITY_GROUP` (the resource is the `SERVER`;
-data `securityGroup`: the group's id, cache id or name). Both answer `409` on a
+data `securityGroup`: the group's id, cache id or name; an id wins over another
+group's name, and a cache id whose group is gone from Proxmox is a `400`). Both answer `409` on a
 worker node of a Kubernetes cluster (its one group is the cluster's) and on a
 load balancer's server (its rules are the listeners'); the second refusal is
 also made inside `pve.Service.AttachSecurityGroup`, for every caller. From v0.19.1
@@ -3372,7 +3373,14 @@ are several, `errors.details.problems`.
   refused while the certificate the portal serves at `portalURL` does not verify for the URL's host with the system's
   roots and `portalCA` (the save opens one TLS connection there; the Check's row `functions-portal` says the same);
   a portal that does not answer the API is not refused for it. A PUT whose `spec.sandbox` names no
-  `functions` keeps the stored block. Once a run built functions (`status.sandbox.functions {portalURL, portalCA,
+  `functions` keeps the stored block. `spec.sandbox.functions.builds` (`{enabled, acknowledgeSharedNode, registryMirrors}`)
+  asks a run to qualify the site for builds of functions from GitHub ([function-build-qualification.md](function-build-qualification.md)).
+  `enabled: true` also needs `acknowledgeSharedNode: true`: a build runs on a machine of the platform cluster, with gVisor as the
+  one wall between a customer's Dockerfile and that machine. It needs functions on, placement `shared`, the project registry
+  (`spec.registry`) and an installed BOM with sandbox chart 0.3.1 or newer and the pinned fetch helper; else the save is refused
+  (`400 invalid_installation`). `registryMirrors` are at most four DNS names that builds pull public base images through:
+  left out, `mirror.gcr.io`; `[]`, none. A `functions` without `builds` keeps the stored one; `builds.enabled: false` stops new builds.
+  Once a run built functions (`status.sandbox.functions {portalURL, portalCA,
   tokenVersion}`, `portalCA` as its sha256; the token itself is in no answer), `enabled: false` with sandboxes
   that stay is refused while the
   sandbox provider's own functions block (`config.sandbox.functions.enabled`) is on: `409 functions_block_on`; and
