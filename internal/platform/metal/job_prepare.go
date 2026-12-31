@@ -40,7 +40,7 @@ var machineSteps = map[string]machineStep{
 	stepConnect:    {run: (*machineRun).connect, next: stepInspect, limit: 30 * time.Minute},
 	stepInspect:    {run: (*machineRun).inspect, next: stepErase, limit: 90 * time.Minute},
 	stepErase:      {run: (*machineRun).erase, next: stepVerify, limit: 7 * 24 * time.Hour}, // big disks without secure erase take days
-	stepVerify:     {run: (*machineRun).verify, next: stepOff, limit: 90 * time.Minute},
+	stepVerify:     {run: (*machineRun).verify, next: stepBIOSPlan, limit: 90 * time.Minute},
 	stepOff:        {run: (*machineRun).powerOff, next: stepDisconnect, limit: 15 * time.Minute, opt: always},
 	stepDisconnect: {run: (*machineRun).disconnect, next: stepPublish, limit: 30 * time.Minute, opt: always},
 	stepPublish:    {run: (*machineRun).publish, next: stepAvailable, limit: 15 * time.Minute, commit: (*machineRun).toStock},
@@ -503,38 +503,9 @@ func (r *machineRun) erase(ctx context.Context) error {
 		}
 		return waiting("the erase of every disk")
 	}
-	n, err := r.record(ctx)
+	end, err := r.cleaned(ctx, "the erase of every disk", "the erase failed")
 	if err != nil {
 		return err
-	}
-	switch {
-	case n.Provision == "cleaning" || n.Provision == "clean wait":
-		return waiting("the erase of every disk")
-	case n.Provision == "clean failed":
-		return r.failed(ctx, "the erase failed")
-	case n.Provision != "manageable":
-		return refuse("the engine's record went to state %q", n.Provision)
-	case n.Pending || n.Maintenance:
-		return waiting("the engine is busy with the machine or cannot reach its BMC")
-	}
-	events, err := r.Engine.History(ctx, n.UUID)
-	if err != nil {
-		return err
-	}
-	if !slices.ContainsFunc(events, func(e ironic.Event) bool { return e.ID == w.Mark }) && w.Mark != "" {
-		return goTo(stepInspect) // the history no longer reaches back to the request: erase again
-	}
-	var end *ironic.Event
-	for _, e := range events {
-		if e.ID == w.Mark {
-			break
-		}
-		if e.Failed() {
-			return refuse("the erase failed. Entry %s of the engine's node history has the cause", e.ID)
-		}
-		if e.Type == ironic.ManualCleanEnd && end == nil {
-			end = &e
-		}
 	}
 	if end == nil { // the request got lost, or nothing proves its result. An erase may be repeated.
 		return goTo(stepInspect)
@@ -544,6 +515,46 @@ func (r *machineRun) erase(ctx context.Context) error {
 		r.m.Disks[serial] = proof
 	}
 	return nil
+}
+
+// cleaned follows the clean that this step asked for. nil means that the engine is idle and nothing proves an end: the
+// request got lost, or the history no longer reaches back to it.
+func (r *machineRun) cleaned(ctx context.Context, what, failure string) (*ironic.Event, error) {
+	w := &r.m.work
+	n, err := r.record(ctx)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case n.Provision == "cleaning" || n.Provision == "clean wait":
+		return nil, waiting(what)
+	case n.Provision == "clean failed":
+		return nil, r.failed(ctx, failure)
+	case n.Provision != "manageable":
+		return nil, refuse("the engine's record went to state %q", n.Provision)
+	case n.Pending || n.Maintenance:
+		return nil, waiting("the engine is busy with the machine or cannot reach its BMC")
+	}
+	events, err := r.Engine.History(ctx, n.UUID)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(events, func(e ironic.Event) bool { return e.ID == w.Mark }) && w.Mark != "" {
+		return nil, nil
+	}
+	var end *ironic.Event
+	for _, e := range events {
+		if e.ID == w.Mark {
+			break
+		}
+		if e.Failed() {
+			return nil, refuse("%s. Entry %s of the engine's node history has the cause", failure, e.ID)
+		}
+		if e.Type == ironic.ManualCleanEnd && end == nil {
+			end = &e
+		}
+	}
+	return end, nil
 }
 
 func (r *machineRun) powerOff(ctx context.Context) error {

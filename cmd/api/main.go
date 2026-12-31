@@ -882,6 +882,7 @@ func run() error {
 					Lease: cfg.Jobs.LeaseDuration, Poll: 5 * time.Second, Wait: 10 * time.Second, Workers: 4, Log: log,
 				}
 				adminAPIH.SetMetalMaintenance(maintainer)
+				adminAPIH.SetMetalBIOS(maintainer)
 				mmCtx, stopMM := context.WithCancel(ctx)
 				mmDone := make(chan struct{})
 				go func() { defer close(mmDone); maintainer.Run(mmCtx) }()

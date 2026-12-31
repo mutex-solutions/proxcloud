@@ -117,7 +117,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS metal_worker_cluster_open ON metal_worker_inte
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, stockSchema+maintenanceSchema+portSchema)
+		_, err = tx.Exec(ctx, stockSchema+maintenanceSchema+portSchema+biosSchema)
 		return err
 	})
 }

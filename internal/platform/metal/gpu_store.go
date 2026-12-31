@@ -74,11 +74,19 @@ func (s *Store) RecordGPUInventory(ctx context.Context, id string, i GPUInventor
 			return err
 		}
 		var leased bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM metal_leases WHERE machine_id=$1)`, id).Scan(&leased); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM metal_leases WHERE machine_id=$1 AND `+activeLease+`)`, id).Scan(&leased); err != nil {
 			return err
 		}
 		if leased {
-			return fmt.Errorf("%w: inventory must precede the first lease", ErrConflict)
+			return fmt.Errorf("%w: the machine is assigned", ErrConflict)
+		}
+		// The record can never be changed, so one that the agent contradicts must not become final.
+		if b, err := scanBIOS(tx.QueryRow(ctx, biosRows, id)); err == nil && b.Hardware != nil {
+			if wrong := b.Hardware.differs(i); wrong != "" {
+				return fmt.Errorf("%w: %s", ErrConflict, wrong)
+			}
+		} else if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
 		}
 		out = GPURecord[GPUInventory]{i, time.Now().UTC(), actor}
 		if _, err = tx.Exec(ctx, `INSERT INTO metal_gpu_inventories(machine_id,card_count,evidence_ref,receipt) VALUES ($1,$2,$3,$4)`, id, len(i.Cards), i.EvidenceRef, out); err != nil {

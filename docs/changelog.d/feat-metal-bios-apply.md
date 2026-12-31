@@ -1,0 +1,3 @@
+### Added
+
+- Operators can [apply a recorded BIOS profile to a physical server in stock](../metal-gpu-profiles.md#change-the-bios-of-a-machine). The portal reads all BIOS attributes and PCI cards of a server while it prepares it, shows the difference first, and after a confirmation writes only the attributes that differ. It then starts the server again and reads back every attribute; one that moved without being named puts the server in quarantine. A revert brings back the values found before the first change. Each later preparation restores an applied profile. A server without accelerator cards gets its hardware record without operator input.

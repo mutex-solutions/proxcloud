@@ -146,6 +146,7 @@ class IronicPackagingTest(unittest.TestCase):
         self.assertTrue(portal.getboolean('json_rpc', 'client_use_ssl'))
         self.assertTrue(conductor['pxe']['images_path'].startswith('/shared/state/'))
         self.assertTrue(conductor['pxe']['instance_master_path'].startswith('/shared/state/'))
+        self.assertIn('ipa-inspection-collectors=default,logs,pci-devices', conductor['redfish']['kernel_append_params'].split())
         media = (files / 'media.conf').read_text()
         self.assertIn('Options None', media)
         self.assertNotIn('Options Indexes', media)

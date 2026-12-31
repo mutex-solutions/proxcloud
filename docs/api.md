@@ -4433,6 +4433,13 @@ engine and the portal differ, `GET /metal/stock` carries the differences in `eng
 sentences) beside `data`, and new work of the site waits. See the [Metal stock
 setup](metal-delivery.md#rental-stock-setup) for request fields and stock rules.
 
+With the Metal profiles on, `GET /metal/machines/{id}/bios` answers the BIOS attributes, the hardware draft, the
+applied profile and the last changes (`404` before the first preparation). `POST /metal/machines/{id}/bios` with
+`profile` and `version` answers `200` with the differences; with `confirm: true` and `evidence_ref` it starts the change
+and answers `202`. `POST /metal/machines/{id}/bios/revert` does the same for the values found before the first change.
+Both answer `409` with the reason when the machine is not in stock or the BIOS does not take the values. See
+[Metal BIOS profiles](metal-gpu-profiles.md#change-the-bios-of-a-machine).
+
 ### Keyset pagination
 
 Lists are keyset-paged by `_id` (`adminapi.go`):

@@ -53,7 +53,8 @@ type fakeEngine struct {
 	named    string            // an operator's name for the nodes of other machines; "" = the portal's
 	ordered  map[string]any    // the last request to install
 	firmware string
-	drop     int    // accept this many inspections and erases without doing them
+	drop     int // accept this many inspections and erases without doing them
+	bios     fakeBIOS
 	step     func() // before and after every request that changes something
 }
 
@@ -160,10 +161,12 @@ func (e *fakeEngine) serve(w http.ResponseWriter, r *http.Request) {
 		e.calls = append(e.calls, call)
 		answer(200, e.node)
 	case path == "GET "+id+"/inventory":
-		answer(200, map[string]any{"plugin_data": map[string]any{}, "inventory": map[string]any{"system_vendor": map[string]any{"serial_number": e.serial},
+		answer(200, map[string]any{"plugin_data": map[string]any{"pci_devices": e.bios.pci}, "inventory": map[string]any{"system_vendor": e.bios.vendor(e.serial), "cpu": map[string]any{"model_name": "Test CPU @ 2 GHz", "socket_count": 2},
 			"interfaces": []any{map[string]any{"mac_address": strings.ToUpper(e.mac)}}, "disks": e.disks}})
 	case path == "GET "+id+"/history":
 		answer(200, map[string]any{"history": e.history})
+	case path == "GET "+id+"/bios":
+		answer(200, map[string]any{"bios": e.bios.list()})
 	case path == "DELETE "+id+"/maintenance":
 		e.calls = append(e.calls, "end maintenance")
 		e.node["maintenance"], e.node["fault"] = false, nil
@@ -181,7 +184,9 @@ func (e *fakeEngine) serve(w http.ResponseWriter, r *http.Request) {
 	case path == "PUT "+id+"/states/provision":
 		target := in["target"].(string)
 		if target == "clean" && fmt.Sprint(in["clean_steps"]) != "[map[interface:deploy step:erase_devices]]" {
-			e.t.Errorf("clean steps %v", in["clean_steps"])
+			if target = e.bios.request(in["clean_steps"]); target == "" {
+				e.t.Errorf("clean steps %v", in["clean_steps"])
+			}
 		}
 		e.calls = append(e.calls, target)
 		if e.drop > 0 && target != "manage" {
@@ -239,7 +244,7 @@ func (e *fakeEngine) request(target string) {
 				if state == "enroll" {
 					e.state(state, nil)
 				}
-				if target == "clean" {
+				if strings.HasPrefix(target, "clean") {
 					e.node["maintenance"], e.node["fault"] = true, "clean failure"
 				}
 				return // the machine stays on
@@ -272,6 +277,12 @@ func (e *fakeEngine) request(target string) {
 	case "clean":
 		e.state("cleaning", "manageable")
 		e.soon = []func(){busy("clean wait"), end(func() { e.event("manual_cleaning_end", "INFO"); e.deploy = nil })}
+	case "clean: read BIOS": // without the agent, so the machine stays off
+		e.state("cleaning", "manageable")
+		e.soon = []func(){end(func() { e.event("manual_cleaning_end", "INFO") })}
+	case "clean: write BIOS":
+		e.state("cleaning", "manageable")
+		e.soon = []func(){busy("clean wait"), end(func() { e.bios.write(); e.event("manual_cleaning_end", "INFO") })}
 	case "provide":
 		e.state("cleaning", "available")
 		e.soon = []func(){func() { e.state("available", nil) }}

@@ -5,9 +5,10 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
-// GPUInventory is a complete operator-recorded snapshot, not an Ironic probe.
+// GPUInventory is a complete snapshot that the operator recorded. For a machine without cards the machine job records it.
 // An explicit empty cards array is a CPU-only attestation; null is unknown.
 type GPUInventory struct {
 	Identity         Identity                 `json:"identity"`
@@ -114,12 +115,23 @@ func idsValid(values ...string) bool {
 	}
 	return true
 }
-func (p GPUPlatform) valid() bool {
-	return idsValid(p.Manufacturer, p.Model, p.BIOSVersion, p.BMCVersion, p.CPUGeneration) && p.Sockets >= 1 && p.Sockets <= 16
+
+// valid lets a machine without cards leave out what the agent does not report: nothing depends on it there.
+func (p GPUPlatform) valid(cards int) bool {
+	for _, optional := range []string{p.BMCVersion, p.CPUGeneration} {
+		if !validID(optional) && (cards > 0 || optional != "") {
+			return false
+		}
+	}
+	return idsValid(p.Manufacturer, p.Model, p.BIOSVersion) && p.Sockets >= 1 && p.Sockets <= 16
 }
 func finite(v string, allowed ...string) bool { return slices.Contains(allowed, v) }
+
+// cpuOnly is the role of a profile for machines without cards.
+const cpuOnly = "cpu_only"
+
 func roleOK(v string) bool {
-	return finite(v, "single_node_inference", "multi_node_training", "gpu_storage")
+	return finite(v, "single_node_inference", "multi_node_training", "gpu_storage", cpuOnly)
 }
 func widthOK(w int) bool { return w == 1 || w == 2 || w == 4 || w == 8 || w == 16 || w == 32 }
 
@@ -129,7 +141,7 @@ func (i *GPUInventory) canonical() error {
 		return err
 	}
 	i.Identity = id
-	if !validID(i.EvidenceRef) || !i.Platform.valid() || i.Cards == nil || len(i.Cards) > 64 || len(i.Attributes) > 64 || !finite(i.BIOSInterface, "redfish", "ipmi", "none", "unknown") || i.RegistryRef != "" && !validID(i.RegistryRef) {
+	if !validID(i.EvidenceRef) || !i.Platform.valid(len(i.Cards)) || i.Cards == nil || len(i.Cards) > 64 || len(i.Attributes) > 64 || !finite(i.BIOSInterface, "redfish", "ipmi", "none", "unknown") || i.RegistryRef != "" && !validID(i.RegistryRef) {
 		return ErrInvalid
 	}
 	seen, bus := map[string]bool{}, map[string]bool{}
@@ -157,11 +169,23 @@ func (i *GPUInventory) canonical() error {
 
 func (p GPUProfile) valid() bool {
 	for k, v := range p.Settings {
-		if !idsValid(k, v) {
+		// Makers use spaces, slashes and brackets in values.
+		if !validID(k) || v == "" || len(v) > 256 || strings.ContainsFunc(v, func(c rune) bool { return !unicode.IsPrint(c) }) {
 			return false
 		}
 	}
-	return idsValid(p.Name, p.CardModel, p.Firmware, p.BaselineRef, p.RecoveryRef) && p.Version > 0 && p.Version <= 2147483647 && roleOK(p.Role) && p.Platform.valid() && p.CardCount >= 1 && p.CardCount <= 64 && pciID.MatchString(p.PCIID) && p.LinkGeneration >= 1 && p.LinkGeneration <= 7 && widthOK(p.LinkWidth) && p.FabricRequired != nil && len(p.Settings) > 0 && len(p.Settings) <= 64
+	cards := idsValid(p.CardModel, p.Firmware) && p.CardCount >= 1 && p.CardCount <= 64 && pciID.MatchString(p.PCIID) && p.LinkGeneration >= 1 && p.LinkGeneration <= 7 && widthOK(p.LinkWidth)
+	if p.Role == cpuOnly {
+		cards = p.CardModel == "" && p.Firmware == "" && p.CardCount == 0 && p.PCIID == "" && p.LinkGeneration == 0 && p.LinkWidth == 0 && p.FabricRequired != nil && !*p.FabricRequired
+	}
+	return cards && idsValid(p.Name, p.BaselineRef, p.RecoveryRef) && p.Version > 0 && p.Version <= 2147483647 && roleOK(p.Role) && p.Platform.valid(p.CardCount) && p.FabricRequired != nil && len(p.Settings) > 0 && len(p.Settings) <= 512
+}
+
+// fits says that every card is the one the profile was made for.
+func (p GPUProfile) fits(cards []GPUCard) bool {
+	return len(cards) == p.CardCount && !slices.ContainsFunc(cards, func(c GPUCard) bool {
+		return c.Model != p.CardModel || c.Firmware != p.Firmware || c.PCIID != p.PCIID
+	})
 }
 
 func (q *ProfileCheck) canonical() error {
@@ -200,11 +224,9 @@ func compareProfile(i GPUInventory, p GPUProfile, q ProfileCheck) ProfileResult 
 			return r
 		}
 	}
-	for _, card := range i.Cards {
-		if card.Model != p.CardModel || card.Firmware != p.Firmware || card.PCIID != p.PCIID {
-			r.Outcome = "card_model_or_firmware_mismatch"
-			return r
-		}
+	if !p.fits(i.Cards) {
+		r.Outcome = "card_model_or_firmware_mismatch"
+		return r
 	}
 	r.Attributes = map[string]AttributeComparison{}
 	different := false

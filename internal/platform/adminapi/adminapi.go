@@ -68,6 +68,7 @@ type Handler struct {
 	metalPort        func(context.Context, string, metal.PortRequest, string) (metal.Port, bool, error)
 	metalStep        func(context.Context, string, func() (metal.Receipt, bool, error)) (metal.Receipt, bool, error)
 	metalProfiles    *metal.Store
+	metalBIOS        MetalBIOS
 	metalWorker      func(context.Context, string, metal.WorkerCheck) (metal.WorkerReport, error)
 	metalIntent      workerIntentWriter
 }

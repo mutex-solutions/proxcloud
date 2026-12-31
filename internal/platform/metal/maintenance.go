@@ -73,6 +73,7 @@ type maintenanceWork struct {
 	Identified  bool       `json:"identified,omitempty"` // an inspection found the enrolled machine behind this BMC
 	Inspected   string     `json:"inspected,omitempty"`  // that inspection, by the engine's clock
 	InspectedAt time.Time  `json:"inspectedAt,omitzero"` // and by ours
+	BIOS        *biosOrder `json:"bios,omitempty"`       // what the operator asked for, nil = nothing
 	OffRef      string     `json:"offRef,omitempty"`     // the BMC said off, after a request of ours
 	WireRef     string     `json:"wireRef,omitempty"`    // the last wire that was closed or opened, and read back
 	Machine     bool       `json:"machine,omitempty"`    // the installed system used its address on the wire
@@ -88,7 +89,7 @@ type Maintenance struct {
 	Address     string     `json:"agent_address"`
 	StartedAt   time.Time  `json:"started_at"`
 	StartedBy   string     `json:"started_by"`
-	EvidenceRef string     `json:"evidence_ref,omitempty"` // of the release from quarantine that started it
+	EvidenceRef string     `json:"evidence_ref,omitempty"` // of the operator's request that started it
 	EndedAt     *time.Time `json:"ended_at,omitempty"`
 	Progress
 	work maintenanceWork

@@ -42,6 +42,7 @@ A job of the portal then does one step at a time. It saves each request before i
 | `inspect` | The agent boots. Chassis serial, system ID, data MAC and the whole disk list must equal the enrolled identity. |
 | `erase` | At most 30 minutes after that inspection the disk list is compared again, then the engine erases all disks. Large disks without secure erase can take days. |
 | `verify` | A second inspection finds the same disks again. Each disk then has `erase_ref`, the entry of the engine's node history that ended the erase, and `confirmed_at`. |
+| `bios_plan` | The BIOS attributes and PCI devices are saved. An [applied BIOS profile](metal-gpu-profiles.md#change-the-bios-of-a-machine) that is no longer in place is written once more and verified (`bios_apply`, `bios_boot`, `bios_verify`). |
 | `power_off`, `disconnect`, `publish` | The machine is off, its port VM is deleted, and stock state, agent address and hold change in one transaction. |
 
 The engine state `available` is never used and proves nothing. The erase follows the engine's and the disks' own means; check a sample of the disks of a new model independently.

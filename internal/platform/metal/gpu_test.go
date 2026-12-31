@@ -71,3 +71,26 @@ func TestGPUClassificationAndDuplicateEvidence(t *testing.T) {
 		t.Fatal("same report counted twice")
 	}
 }
+
+func TestGPUProfileWithoutCards(t *testing.T) {
+	no := false
+	p := GPUProfile{Name: "cpu", Version: 1, Role: "cpu_only", Platform: GPUPlatform{Manufacturer: "acme", Model: "rack", BIOSVersion: "bios1", Sockets: 2}, FabricRequired: &no, Settings: map[string]string{"Power": "Per Watt (OS)"}, BaselineRef: "b", RecoveryRef: "r"}
+	if !p.valid() {
+		t.Fatal("refused a profile for a machine without cards")
+	}
+	for name, alter := range map[string]func(*GPUProfile){
+		"another role":  func(p *GPUProfile) { p.Role = "gpu_storage" },
+		"a card":        func(p *GPUProfile) { p.CardCount = 1 },
+		"control chars": func(p *GPUProfile) { p.Settings = map[string]string{"Power": "a\nb"} },
+		"empty value":   func(p *GPUProfile) { p.Settings = map[string]string{"Power": ""} },
+	} {
+		q := p
+		if alter(&q); q.valid() {
+			t.Errorf("accepted %s", name)
+		}
+	}
+	_, g, _ := gpuFixture()
+	if g.Platform.BMCVersion = ""; g.valid() {
+		t.Error("accepted cards without a BMC version")
+	}
+}
