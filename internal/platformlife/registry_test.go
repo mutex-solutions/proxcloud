@@ -343,7 +343,7 @@ func TestRegistryAndGatewayPinnedCharts(t *testing.T) {
 		}
 		return objects
 	}
-	was, now := render(old, "0.1.0", "0.4.2"), render(nil, "0.3.1", "0.5.5")
+	was, now := render(old, "0.1.0", "0.4.2"), render(nil, "0.3.2", "0.5.5")
 	const dep = "Deployment/registry"
 	front := func(objects map[string]map[string]any) map[string]any {
 		return dig(objects[dep], "spec", "template", "spec", "containers").([]any)[0].(map[string]any)
@@ -358,7 +358,7 @@ func TestRegistryAndGatewayPinnedCharts(t *testing.T) {
 	}
 	issuer := &StoreTLS{Mode: StoreTLSIssuer, IssuerRef: IssuerRef{Kind: "ClusterIssuer", Name: "site"}}
 	in.Spec.ObjectStore.TLS, in.Spec.Registry.TLS = issuer, issuer
-	render(nil, "0.3.1", "0.5.5")
+	render(nil, "0.3.2", "0.5.5")
 }
 
 // A move from each version of upgradeFrom to this build's chart gives the registry another image of the front and nothing
@@ -367,7 +367,8 @@ func TestRegistryAndGatewayPinnedCharts(t *testing.T) {
 func TestRegistryChartMoveChangesOnlyTheFront(t *testing.T) {
 	helm := helmBin(t)
 	c := *embedded(t).Feature(FeatureRegistry)
-	charts := map[string]Chart{}
+	// No release pins 0.3.1: this is the chart as its tag published it.
+	charts := map[string]Chart{"0.3.1": {Repo: c.Chart.Repo, Name: c.Chart.Name, Version: "0.3.1", Digest: "sha256:dba2cda04523155b40d3c603935067b4e4611f8c2e6c9d1715b9aa743afb30c4"}}
 	for _, old := range must(Previous()) {
 		if o := old.Feature(FeatureRegistry); o != nil {
 			charts[o.Chart.Version] = o.Chart
@@ -383,7 +384,7 @@ func TestRegistryChartMoveChangesOnlyTheFront(t *testing.T) {
 	for _, from := range c.UpgradeFrom {
 		old, ok := charts[from]
 		if !ok {
-			t.Fatalf("no kept BOM pins registry chart %s", from)
+			t.Fatalf("no kept BOM pins registry chart %s, and the test does not name it", from)
 		}
 		moves = append(moves, chartMove{from, old, c.Chart.Version, pinnedChart(t, c.Chart)})
 	}
@@ -454,7 +455,7 @@ func TestRegistryMoveFromTheLastCandidate(t *testing.T) {
 			t.Fatalf("%s: row %d, effect %d", name, i, e)
 		}
 		row := up.Changes[i]
-		if row.From != "0.3.0" || row.To != "0.3.1" || !strings.Contains(row.Impact, "up to 20 seconds") || strings.Contains(row.Impact, "mirror worker") != st.Mirrors.Enabled {
+		if row.From != "0.3.0" || row.To != "0.3.2" || !strings.Contains(row.Impact, "up to 20 seconds") || strings.Contains(row.Impact, "mirror worker") != st.Mirrors.Enabled {
 			t.Errorf("%s: %+v", name, row)
 		}
 		if got := up.Effects[e]; !got.Interrupts || got.What != row.Impact {

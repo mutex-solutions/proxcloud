@@ -139,7 +139,7 @@ func thirdPartyRefused(c PlanChange) bool {
 // both provider images, the tenant cluster chart, the platform cluster's own chart, the three platform chart rows, evictAfterSeconds, the gateway, registry and sandbox charts change, and workload/vault is added (rendered only with spec.vault).
 // From either 0.19.0 candidate, 0.19.0 or 0.19.1 the release record, images.clusterctl, images.capmox, the records of the two tenant charts, the
 // platform cluster's own chart, the platform chart's three rows, the Kamaji chart pair and the gateway, registry and sandbox charts change, and workload/vault is added.
-// From 0.20.0-rc.1 the release record, the record of the database chart, workload/services-gateway (0.5.4 to 0.5.5), workload/registry (0.3.0 to 0.3.1) and workload/vault (0.5.0 to 0.5.1) change. None of these upgrades replaces a machine.
+// From 0.20.0-rc.1 the release record, the record of the database chart, workload/services-gateway (0.5.4 to 0.5.5), workload/registry (0.3.0 to 0.3.2), workload/vault (0.5.0 to 0.5.1) and workload/sandbox (0.3.2 to 0.3.3) change. None of these upgrades replaces a machine.
 // The plan of the three before 0.17.0-rc.1 is
 // the release, images.clusterctl and images.capmox (from -pc.1), the rows of the cluster and database charts, the eight rows as class chart, the platform chart's three, the services gateway, the sandbox chart, workload/registry, workload/vault and workload/mariadb-operator, which 0.17.0 added (class added from every
 // earlier BOM, rendered only with mariadb in spec.databases.engines; the pair gate holds back moves, not additions). Every
@@ -152,7 +152,7 @@ func thirdPartyRefused(c PlanChange) bool {
 // line, the two rows of the machines roll (kubernetes.version and kubernetes.nodeImage) and the five rows of the seed's
 // k3s with images.kubeVip, images.clusterctl and images.capmox (class provider image, from no image). Beyond those they
 // differ per BOM: the tenant chart to 0.3.5 record only and seed/pc-platform, the platform's
-// own cluster chart to 0.3.5 as class chart (no machine is replaced, TestUpgradeRollsNoMachine), from every BOM; workload/sandbox, the sandbox chart to 0.3.2, class added
+// own cluster chart to 0.3.5 as class chart (no machine is replaced, TestUpgradeRollsNoMachine), from every BOM; workload/sandbox, the sandbox chart to 0.3.3, class added
 // from a BOM without it and class chart from 0.12.0-rc.1 on (TestSandboxChartMovePlansByPlacement); and the three rows of
 // the platform chart, to 0.1.11, from every BOM. A newly kept BOM needs its line.
 func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
@@ -192,7 +192,7 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 	} {
 		switch {
 		case release == "0.20.0-rc.1":
-			rows[release] = []string{"/release", "/tenantCharts.database", gateway, registry, vault}
+			rows[release] = []string{"/release", "/tenantCharts.database", gateway, registry, vault, sandbox}
 		case strings.HasPrefix(release, "0.19."):
 			rows[release] = slices.Concat([]string{"/release", "/images.clusterctl", "/images.capmox", platform, "/tenantCharts.database"}, withKamaji, []string{gateway, registry, vault, sandbox})
 		case strings.HasPrefix(release, "0.18."):
@@ -254,10 +254,10 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 				(had != nil && (c.Class != ClassChart || c.From != had.Chart.Version))) {
 				t.Errorf("%s: want vault 0.5.1 added or upgraded: %+v", b.Release, c)
 			}
-			if had := b.Feature(FeatureRegistry); row == registry && (c.To != "0.3.1" || c.Blocking != "" || c.Stage != stageWorkloadPlatform ||
+			if had := b.Feature(FeatureRegistry); row == registry && (c.To != "0.3.2" || c.Blocking != "" || c.Stage != stageWorkloadPlatform ||
 				(had == nil && (c.Class != ClassAdded || c.From != "" || !strings.Contains(c.Impact, "spec.registry): nothing is synced for it"))) ||
 				(had != nil && (c.Class != ClassChart || c.From != had.Chart.Version))) {
-				t.Errorf("%s: want registry 0.3.1 added or upgraded: %+v", b.Release, c)
+				t.Errorf("%s: want registry 0.3.2 added or upgraded: %+v", b.Release, c)
 			}
 			if row == "/tenantCharts.database" && (c.Class != ClassRecordOnly || !strings.Contains(c.To, "/database-cluster:0.8.2@") || !strings.Contains(c.Impact, "replaces the proxies of a MariaDB database")) {
 				t.Errorf("%s: want the record of database chart 0.8.2, and what its move does to a MariaDB: %+v", b.Release, c)
@@ -276,10 +276,10 @@ func TestPreviousBOMsMoveWithTheKubernetesBump(t *testing.T) {
 			if c.Name == etcdCPU && (c.Class != ClassChart || c.From != "" || c.To != "50m" || c.Blocking != "" || c.Stage != stageWorkloadPlatform) {
 				t.Errorf("%s: %s is class %s, %q to %q at stage %s (%q), want chart to 50m at stage workload-platform", b.Release, row, c.Class, c.From, c.To, c.Stage, c.Blocking)
 			}
-			if had := b.Feature(FeatureSandbox); row == "workload/sandbox" && (c.To != "0.3.2" || c.Blocking != "" ||
+			if had := b.Feature(FeatureSandbox); row == "workload/sandbox" && (c.To != "0.3.3" || c.Blocking != "" ||
 				(had == nil && (c.Class != ClassAdded || c.From != "" || !strings.Contains(c.Impact, "only when the settings ask for it"))) ||
-				(had != nil && (c.Class != ClassChart || c.From != had.Chart.Version || !slices.Contains([]string{"0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.2.7", "0.3.0"}, c.From) || c.Stage != stageWorkloadPlatform))) {
-				t.Errorf("%s: %s is class %s, %s to %s (%q, %q), want added from a BOM without the chart and chart from 0.1.0, 0.2.1, 0.2.2, 0.2.3, 0.2.4, 0.2.5, 0.2.6, 0.2.7 or 0.3.0, to 0.3.2, not refused", b.Release, row, c.Class, c.From, c.To, c.Blocking, c.Impact)
+				(had != nil && (c.Class != ClassChart || c.From != had.Chart.Version || !slices.Contains([]string{"0.1.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.2.7", "0.3.0", "0.3.2"}, c.From) || c.Stage != stageWorkloadPlatform))) {
+				t.Errorf("%s: %s is class %s, %s to %s (%q, %q), want added from a BOM without the chart and chart from 0.1.0, 0.2.1, 0.2.2, 0.2.3, 0.2.4, 0.2.5, 0.2.6, 0.2.7, 0.3.0 or 0.3.2, to 0.3.3, not refused", b.Release, row, c.Class, c.From, c.To, c.Blocking, c.Impact)
 			}
 			if from := b.TenantCharts.Kubernetes.Version; c.Name == "tenantCharts.kubernetes" && (c.Class != ClassRecordOnly ||
 				!strings.Contains(c.From, "/proxmox-kamaji-cluster:"+from+"@") || !strings.Contains(c.To, "/proxmox-kamaji-cluster:0.3.5@")) {

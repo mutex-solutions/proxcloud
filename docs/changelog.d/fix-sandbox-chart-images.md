@@ -5,4 +5,4 @@
   that has had no request for two minutes. The move to this chart restarts the `node-setup` pods, one sandbox machine at a time, and
   replaces the proxy's replicas, one at a time: a connection to a sandbox or a function that is still open about two minutes later is
   cut once. From a chart below 0.3.2 the agent-sandbox controller restarts too. Running sandboxes and functions stay. The upgrade plan
-  says so. No platform release pins this chart yet.
+  says so.
