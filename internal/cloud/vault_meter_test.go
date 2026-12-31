@@ -107,3 +107,51 @@ func TestVaultMeterOrderedCadence(t *testing.T) {
 		})
 	}
 }
+
+func TestVaultMeterWalkCrossesCutoff(t *testing.T) {
+	midnight := time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC)
+	sample := VaultUsageObservation{
+		Scope: VaultUsageScope{Project: "p", Service: "s", Payer: "payer", Organization: "org", Region: "region",
+			Installation: "site", Generation: "gen", Cluster: "cluster", Seal: "seal", Continuity: strings.Repeat("b", 64)},
+		Revision: "ledger", Tariff: strings.Repeat("a", 64), Secrets: 1,
+	}
+	for _, tc := range []struct {
+		name          string
+		start, finish time.Duration
+		wantHour      bool
+	}{
+		{"late opening completes before midnight", -2 * time.Second, -time.Second, true},
+		{"opening finishes at midnight", -time.Second, 0, false},
+		{"opening finishes after midnight", -time.Second, time.Second, false},
+		{"walk started before opening window", -20*time.Minute - time.Second, -20 * time.Minute, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var meter vaultMeterCheckpoint
+			walk := func(start, finish time.Duration) *VaultUsageHour {
+				t.Helper()
+				at := midnight.Add(start)
+				if !meter.begin(at) {
+					t.Fatal("new sample rejected")
+				}
+				a := sample
+				a.Observed = midnight.Add(finish)
+				return meter.finish(at, &a)
+			}
+			walk(-70*time.Minute, -70*time.Minute+time.Second) // 22:50 opens the last hour of December
+			walk(-55*time.Minute, -55*time.Minute+time.Second) // 23:05
+			if h := walk(tc.start, tc.finish); h != nil {
+				t.Fatalf("late walk substituted for the closing sample: %+v", h)
+			}
+			for _, minute := range []int{5, 50, 65, 110, 125} {
+				at := time.Duration(minute) * time.Minute
+				h := walk(at, at+time.Second)
+				// A missed 23:50 invalidates both adjacent hours. A fresh
+				// 00:50 opening must still qualify 01:00–02:00 normally.
+				want := minute == 125 || (tc.wantHour && (minute == 5 || minute == 65))
+				if (h != nil) != want || h != nil && !h.Until.Equal(midnight.Add(at-5*time.Minute)) {
+					t.Fatalf("minute %d: receipt %+v, want qualified=%t", minute, h, want)
+				}
+			}
+		})
+	}
+}

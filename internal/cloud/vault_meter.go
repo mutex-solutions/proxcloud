@@ -136,6 +136,15 @@ func (s *vaultMeterCheckpoint) finish(at time.Time, a *VaultUsageObservation) *V
 		return nil
 	}
 	hour := a.Observed.UTC().Truncate(time.Hour)
+	// The entire inventory walk must be inside one sampling window. A late
+	// :50 walk finishing at :00 is not a fresh closing observation. Keep
+	// the verified count for display, but break both adjacent hour proofs.
+	opening := !at.Before(hour.Add(40 * time.Minute))
+	closing := !at.Before(hour) && a.Observed.Before(hour.Add(20*time.Minute))
+	if !opening && !closing {
+		s.Windows, s.Expires = nil, time.Time{}
+		return nil
+	}
 	var receipt *VaultUsageHour
 	var next []vaultHourWindow
 	for _, window := range s.Windows {
@@ -149,13 +158,11 @@ func (s *vaultMeterCheckpoint) finish(at time.Time, a *VaultUsageObservation) *V
 			next = append(next, window)
 		}
 	}
-	if a.Observed.Sub(hour) >= 40*time.Minute {
+	if opening {
 		next = append(next, vaultHourWindow{hour.Add(time.Hour), *a})
 		s.Expires = hour.Add(time.Hour + 20*time.Minute)
-	} else if a.Observed.Sub(hour) < 20*time.Minute {
-		s.Expires = hour.Add(time.Hour)
 	} else {
-		next, s.Expires = nil, time.Time{} // an unscheduled midpoint does not close an hour
+		s.Expires = hour.Add(time.Hour)
 	}
 	s.Windows = next
 	return receipt
