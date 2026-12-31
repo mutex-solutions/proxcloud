@@ -45,7 +45,7 @@ type Extension struct {
 func extensionHold(name string) string {
 	switch name {
 	case "pgaudit":
-		return "Not available yet. Requires cluster-wide startup configuration and a qualified audit log policy."
+		return "Not offered. Requires cluster-wide startup configuration and a qualified audit log policy."
 	default:
 		return ""
 	}
@@ -106,9 +106,9 @@ SELECT coalesce(a.name, e.extname), coalesce(a.default_version, ''), coalesce(e.
             WHEN v.name IS NULL THEN 'Not available in this PostgreSQL image.'
             WHEN (current_user <> 'postgres' OR current_setting('is_superuser') <> 'on') AND NOT v.trusted
               THEN 'Only trusted extensions are available with this login.'
-             WHEN e.oid IS NOT NULL AND NOT pg_has_role(e.extowner, 'USAGE') THEN 'Another role owns this extension.'
+            WHEN e.oid IS NOT NULL AND NOT pg_has_role(e.extowner, 'USAGE') THEN 'Another role owns this extension.'
             WHEN e.oid IS NULL AND NOT has_database_privilege(current_database(), 'CREATE') THEN 'This login cannot create extensions in this database.'
-             ELSE '' END,
+            ELSE '' END,
        CASE WHEN coalesce(a.name, e.extname) = 'pg_prewarm'
               THEN 'Manual cache warming does not require preload. Installing these SQL objects does not turn on automatic startup warming.'
              ELSE '' END,
@@ -217,6 +217,7 @@ func (s *Service) Extensions(ctx context.Context, projectID, dbID, action string
 				if rerr := session.read(ctx, conn); rerr != nil {
 					slog.WarnContext(ctx, "dbaas: an extension changed, its list could not be read again", "database", dbID, "error", serverError(rerr))
 					result.Extensions = nil
+					result.QueryStatistics = ""
 				}
 			}
 		}
