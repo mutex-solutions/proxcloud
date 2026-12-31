@@ -318,7 +318,7 @@ func TestServicesGatewayMoveInThePlan(t *testing.T) {
 	}
 	cur := copyBOM(embedded(t))
 	c := comp(t, cur, ClusterWorkload, servicesGateway)
-	if c.Chart.Version != "0.5.2" || !slices.Equal(c.UpgradeFrom, []string{"0.3.1", "0.3.2", "0.3.3", "0.4.0", "0.4.2", "0.5.1"}) {
+	if c.Chart.Version != "0.5.4" || !slices.Equal(c.UpgradeFrom, []string{"0.3.1", "0.3.2", "0.3.3", "0.4.0", "0.4.2", "0.5.1", "0.5.2"}) {
 		t.Fatalf("the BOM pins gateway chart %s, upgradeFrom %v", c.Chart.Version, c.UpgradeFrom)
 	}
 	row := func(in *Installation) *PlanChange {

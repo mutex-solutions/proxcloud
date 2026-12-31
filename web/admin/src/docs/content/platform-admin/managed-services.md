@@ -313,6 +313,11 @@ On a platform release before 0.18.0 an object store stops counting once one of i
 
 ### What stops for customers
 
+**To a 0.20 release, from 0.19.x.** Upgrade the portal first, then each installation. What the new chart versions do to the services you run:
+
+- **Object storage:** gateway 0.5.4 replaces its two pods one at a time. New requests can fail for a few seconds. A pod has 295 seconds to finish open transfers. Retry any that are cut. The stores keep running.
+- **Databases:** no existing database restarts or changes. New databases get chart 0.8.0, with query statistics for PostgreSQL 18 and plugins for MariaDB 11.8. To give an existing database the new chart, use `bump-chart`. For MariaDB that replaces its proxies: open connections are closed once and clients must reconnect.
+
 **To 0.19.1.** Updating the portal alone keeps the platform's installed charts. Upgrade each installation separately. Confirm with `upgrade <name> to 0.19.1`.
 
 **From 0.19.0, 0.19.0-rc.1 or 0.19.0-rc.2** with unchanged settings, only object storage is touched: gateway 0.5.2 replaces its two pods one at a time, for a newer HAProxy. New requests can fail for a few seconds. A pod has 295 seconds to finish open transfers. Retry any that are cut. The stores, the registry, the sandboxes and all other services keep running.

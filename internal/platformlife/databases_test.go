@@ -183,6 +183,18 @@ func TestDatabaseEngineRender(t *testing.T) {
 	}
 }
 
+// The published chart that this release pins for new databases has the repaired HAProxy in front of MariaDB.
+func TestPinnedDatabaseChartRunsTheRepairedProxy(t *testing.T) {
+	helm, c := helmBin(t), embedded(t).TenantCharts.Database
+	out, err := exec.Command(helm, "template", "db", pinnedChart(t, c), "-n", "pc-demo", "-f", "../../deploy/charts/database-cluster/examples/values-mariadb.yaml").CombinedOutput()
+	if err != nil {
+		t.Fatalf("helm template: %v\n%s", err, out)
+	}
+	if want := "image: docker.io/library/haproxy:3.0.35-alpine@sha256:64918ebfb847619ea5017d8fda99a4da860684a1f02e371b56ae4b686298f174"; !strings.Contains(string(out), want) {
+		t.Errorf("database chart %s does not run %s", c.Version, want)
+	}
+}
+
 // The room for the copies of a MariaDB backup follows the disk of the dbaas machines on an adopted provider, as long as a run
 // wrote the figure that is there. One set by hand stays, and one that was taken away is written again. A platform without
 // MariaDB writes nothing.

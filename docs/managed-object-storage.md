@@ -35,7 +35,7 @@ below; `adminSources`, `caCert` and `host` exist for the API (`docs/api.md`).
 | `caCert` | Optional PEM bundle the portal verifies the gateway certificate against when it is not from a public CA (written to the `rustfs` provider row as `config.caCert`). |
 | `tls` | The gateway's certificate source: `mode`, and `acmeEmail` for the ACME mode (below). |
 | `pagesWithoutCookies` | `true`: a web page opened from a bucket runs without cookies ([below](#pages-from-buckets)). Absent is off. The form has it on for a new pair. Needs gateway chart 0.4.0 or newer in the platform's release; a save is refused without it. |
-| `meterEventHeader` | API opt-in, default off. Include `X-ProxCloud-S3-Event-Id` on eligible successful tenant bucket responses for [independent observation](s3-verified-periods.md#prepare-a-draft-from-two-site-archives). Requires gateway chart 0.5.4 or newer in the platform BOM; publishing and pinning the new chart is separate. No charge or measurement is enabled by the header. |
+| `meterEventHeader` | API opt-in, default off. Include `X-ProxCloud-S3-Event-Id` on eligible successful tenant bucket responses for [independent observation](s3-verified-periods.md#prepare-a-draft-from-two-site-archives). Requires gateway chart 0.5.4 or newer in the platform's release, as `main` pins it; a save is refused without it. No charge or measurement is enabled by the header. |
 
 When you enable object storage or change its settings, the API checks the claim sizes, storage profile and gateway
 settings before saving. In particular, `spec.objectStore.host` must be `s3.<site domain>` in lower case, such as
@@ -222,7 +222,7 @@ To stop new buckets without losing usage updates, use [New resources](cloud-inte
 
 ### Request and egress metering preview
 
-The services gateway chart source from 0.5.3 emits `s3_usage` records on the tenant frontend. An operator can archive raw HAProxy stdout from **both replicas** and replay an export for one specific managed RustFS provider. Use only trusted exports; do not accept uploads from customers. Strip any log-collector envelope before replay. Records contain no object key, client IP, headers or signed query parameters. Earlier gateway versions lack the required ID and timestamp and cannot be backfilled from their access logs. Publishing and pinning the new chart is separate from this preview.
+The services gateway chart from 0.5.3 on emits `s3_usage` records on the tenant frontend. An operator can archive raw HAProxy stdout from **both replicas** and replay an export for one specific managed RustFS provider. Use only trusted exports; do not accept uploads from customers. Strip any log-collector envelope before replay. Records contain no object key, client IP, headers or signed query parameters. Earlier gateway versions lack the required ID and timestamp and cannot be backfilled from their access logs. The BOM of `main` pins 0.5.4; a platform gets it with its upgrade to a release that has this pin.
 
 #### Run s3-meter
 
