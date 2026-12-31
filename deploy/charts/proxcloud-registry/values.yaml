@@ -11,9 +11,9 @@ mirrors: false       # Requires Secret registry-mirror (key: token) and a mirror
 imageReportClaim: "" # Optional existing claim of registry-exported reports. Mounted read-only; no report producer is installed.
 
 images:
-  # The front: cmd/sandbox-proxy, subcommand registry-front, built by docker.yml from main. An enabled render and the
+  # The front: cmd/sandbox-proxy, subcommand registry-front, built by docker.yml from main or a release branch. An enabled render and the
   # publish job both refuse an image without a digest.
-  front: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:dev-a77da90@sha256:2225a68604a0791844ed816baf66efb084942843fbd73868af3690492c0d193e
+  front: ghcr.io/mutex-solutions/proxcloud-sandbox-proxy:dev-cb0b68e@sha256:dc765aaf74282be7064aff7fc80d548c44005dfde85c018cf2cae296a6889c11
   zot: ghcr.io/project-zot/zot-minimal-linux-amd64:v2.1.24@sha256:d471b023e81a1654d0c8bc85034d6424a50186af06aeb4f3ea75b69cb75d6568
 
 tls:
