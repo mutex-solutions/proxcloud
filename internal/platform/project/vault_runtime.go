@@ -83,8 +83,8 @@ type vaultSetup struct {
 func (*vaultSetup) String() string   { return "[redacted]" }
 func (*vaultSetup) GoString() string { return "[redacted]" }
 
-func (s *vaultSetup) create(ctx context.Context, i vault.Intent) (vault.Binding, error) {
-	return s.client.CreateNamespace(ctx, s.token, i)
+func (s *vaultSetup) reconcile(ctx context.Context, i vault.Intent) (vault.Binding, error) {
+	return s.client.ReconcileNamespace(ctx, s.token, i)
 }
 
 func (s *vaultSetup) prepare(ctx context.Context, b vault.Binding) error {
@@ -217,31 +217,37 @@ func (v *vaultProvider) run(ctx context.Context, t vaultTarget, q vaultRequest, 
 			if err != nil || found && !row.owned(t, owner) {
 				return vault.ErrUnavailable
 			}
-			if q.action == vaultOverview && (!found || row.Phase == vaultConfiguring) {
-				summary := vaultSummary{State: "disabled", Service: t.service, Location: t.location}
-				if growth && vaultRights(f, vaultEnable) == nil {
-					// Never offer a second generation over orphaned inventory. For a
-					// retry only verify the recorded namespace; GET must not install
-					// missing engines, change roles, issue a child or write intent.
-					if v.hasInventory == nil {
-						return vault.ErrUnavailable
-					}
-					if exists, err := v.hasInventory(locked, id); err != nil || exists {
-						return vault.ErrUnavailable
-					}
-					if found && (v.verifyPending == nil || v.verifyPending(locked, in, row.Namespace) != nil) {
-						return vault.ErrUnavailable
-					}
-					summary.CanEnable = true
+			pending := found && row.Phase != vaultReady
+			canOffer := growth && vaultRights(f, vaultEnable) == nil
+			if q.action == vaultOverview && canOffer && (!found || pending) || q.action == vaultEnable && pending {
+				// Never start or resume setup over unexpected inventory.
+				if v.hasInventory == nil {
+					return vault.ErrUnavailable
+				}
+				if exists, err := v.hasInventory(locked, id); err != nil || exists {
+					return vault.ErrUnavailable
+				}
+			}
+			if q.action == vaultOverview && (!found || pending) {
+				summary := vaultSummary{State: "disabled", Service: t.service, Location: t.location, CanEnable: canOffer}
+				if pending {
+					summary.State = vaultPending
+				}
+				// GET never reconciles an ID-less intent. An acknowledged ID can
+				// only be checked read-only; POST rechecks before any writes.
+				if canOffer && row.Phase == vaultConfiguring && (v.verifyPending == nil || v.verifyPending(locked, in, row.Namespace) != nil) {
+					return vault.ErrUnavailable
 				}
 				answer = func() any { return summary }
 				return nil
 			}
-			if !found && q.action != vaultEnable {
-				return vault.ErrNotFound
-			}
-			if found && row.Phase != vaultReady && (q.action != vaultEnable || row.Phase != vaultConfiguring) {
-				return vault.ErrConflict
+			if q.action != vaultEnable {
+				if !found {
+					return vault.ErrNotFound
+				}
+				if pending {
+					return vault.ErrConflict
+				}
 			}
 			return v.login.WithVaultProvisioner(locked, in, func(client *vault.Client, token string) error {
 				if client == nil || token == "" {

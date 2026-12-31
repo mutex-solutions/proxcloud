@@ -51,6 +51,20 @@ envelope (`pkg/httpx/response.go`):
 - A few endpoints return a bare object/list with no envelope (e.g.
   `account/details`, some affiliate reads) via `Raw`.
 
+### Managed Vault setup
+
+`GET /api/v1/project/{id}/vault?serviceId=…&location=…` returns `disabled`,
+`pending` or `ready`. Pending means setup was recorded but the namespace is
+not ready for secret or key operations. It does not expose namespace details.
+The overview does not create or configure a namespace.
+
+If `canEnable` is `true`, an eligible interactive customer may send `{}` to
+`POST /api/v1/project/{id}/vault/enable` with the same service and location.
+The server rechecks access and site readiness and resumes the saved generation
+if there is one. A refused or unconfirmed request is not proof of failure;
+check the overview before another explicit attempt. The server never replaces
+an unexpected namespace or inventory row.
+
 ### API level
 
 For CLI and provider behavior across reads, creates and deletion, see the [IaC contract](iac.md).

@@ -37,7 +37,8 @@ func NewIntent(project, service string) (Intent, error) {
 	return Intent{ProjectID: project, ServiceID: service, Path: "p-" + project + "-" + hex.EncodeToString(generation[:])}, nil
 }
 
-func (i Intent) valid() bool {
+// Valid checks the shape of a namespace creation intent, not live ownership.
+func (i Intent) Valid() bool {
 	prefix := "p-" + i.ProjectID + "-"
 	return docID.MatchString(i.ProjectID) && serviceID.MatchString(i.ServiceID) &&
 		len(i.Path) == len(prefix)+24 && i.Path[:len(prefix)] == prefix && docID.MatchString(i.Path[len(prefix):])
@@ -84,18 +85,17 @@ func (c *Client) lookup(ctx context.Context, provisioner string, intent Intent) 
 	return result.binding(intent)
 }
 
-// CreateNamespace is only for the first attempt. A lost response or an
-// existing path without a recorded ID requires operator reconciliation;
-// never overwrite metadata, adopt the path or recreate a missing binding.
-func (c *Client) CreateNamespace(ctx context.Context, provisioner string, intent Intent) (Binding, error) {
-	if !intent.valid() {
+// ReconcileNamespace resolves a durable, ID-less creation intent under the
+// installation and project fences. Only a matching namespace at its random
+// path counts; an authenticated not-found permits a POST to that same path.
+// A validated POST acknowledgement can accompany a readback error. Persist
+// its ID but do not proceed on error; engine setup must recheck that exact ID.
+func (c *Client) ReconcileNamespace(ctx context.Context, provisioner string, intent Intent) (Binding, error) {
+	if !intent.Valid() {
 		return Binding{}, ErrInvalid
 	}
-	if _, err := c.lookup(ctx, provisioner, intent); err != ErrNotFound {
-		if err == nil {
-			err = ErrIdentity
-		}
-		return Binding{}, err
+	if found, err := c.lookup(ctx, provisioner, intent); err != ErrNotFound {
+		return found, err
 	}
 	metadata := map[string]string{"pc_project": intent.ProjectID, "pc_service": intent.ServiceID}
 	var created namespaceResponse
@@ -107,8 +107,10 @@ func (c *Client) CreateNamespace(ctx context.Context, provisioner string, intent
 	if err != nil {
 		return Binding{}, err
 	}
+	// Keep the acknowledged ID even when readback fails, so the caller can
+	// pin the pending record to that ID and still stop provisioning.
 	if _, err := c.VerifyNamespace(ctx, provisioner, expected); err != nil {
-		return Binding{}, err
+		return expected, err
 	}
 	return expected, nil
 }
@@ -123,7 +125,7 @@ type Namespace struct {
 
 // Valid checks only the persisted shape, never live ownership.
 func (b Binding) Valid() bool {
-	return b.Intent.valid() && namespaceID.MatchString(b.ID) && b.ID != "root"
+	return b.Intent.Valid() && namespaceID.MatchString(b.ID) && b.ID != "root"
 }
 
 func (c *Client) VerifyNamespace(ctx context.Context, provisioner string, b Binding) (Namespace, error) {

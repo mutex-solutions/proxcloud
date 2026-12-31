@@ -17,19 +17,20 @@ export function EnablePanel({info, target, makeClient, onReady, lock, refresh}: 
     return () => {attempt.cancel(); attemptRef.current = undefined}
   }, [info, makeClient, pid, serviceId, location])
   const offered = enableOffered(info, target)
+  const pending = info.state === 'pending'
   const sending = step === 'sending'
   return <section className="max-w-xl space-y-3 rounded-md border p-4" aria-label="Vault setup">
-    <h2 className="font-semibold">Managed Vault is disabled in this location.</h2>
+    <h2 className="font-semibold">{pending ? 'Managed Vault setup is pending.' : 'Managed Vault is disabled in this location.'}</h2>
     {offered && (step === 'idle' ? <>
       <p className="text-sm">You can start or continue namespace setup for this project. Checking status does not change the namespace.</p>
-      <Button onClick={() => setStep('review')}>Enable for project…</Button>
+      <Button onClick={() => setStep('review')}>{pending ? 'Resume setup…' : 'Enable for project…'}</Button>
     </> : <>
-      <p>Enable a Vault namespace for this project at the following location?</p>
+      <p>{pending ? 'Resume Vault setup for this project at the following location?' : 'Enable a Vault namespace for this project at the following location?'}</p>
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 text-sm"><dt>Project</dt><dd>{info.pid}</dd><dt>Location</dt><dd>{info.location}</dd><dt>Vault service</dt><dd>{info.serviceId}</dd></dl>
       <div className="flex gap-2"><Button disabled={sending} onClick={() => {
         if (step !== 'review' || !attemptRef.current) return
         setStep('sending'); void attemptRef.current.submit(onReady, lock)
-      }}>Confirm enable</Button><Button variant="outline" disabled={sending} onClick={() => setStep('idle')}>Cancel</Button></div>
+      }}>{pending ? 'Confirm resume' : 'Confirm enable'}</Button><Button variant="outline" disabled={sending} onClick={() => setStep('idle')}>Cancel</Button></div>
       {sending && <p role="status">Waiting for the project API to confirm setup…</p>}
     </>)}
     {step === 'idle' && <Button variant="outline" onClick={refresh}>Check status</Button>}

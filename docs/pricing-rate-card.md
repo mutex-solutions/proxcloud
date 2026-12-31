@@ -175,6 +175,41 @@ once a registry exists. A price added later, or raised from 0, counts from then 
 stay free (a separate rating service has to know `skipInterval` for that, see [billing.md](billing.md)).
 `internal/platform/pricing/seed_registry_test.go` holds the seed to the value and the name.
 
+## Managed Vault
+
+Vault meters one unit per stored secret path or Transit key per hour. Suggested
+USD monthly rates are $0.40 per secret and $1.00 per key. At 730 hours, 10 paths
+and two keys cost $6.00. No rule is added by default; explicit zero is a valid rate.
+
+After publishing a provider, open **System → Managed services**, select its
+installation, and find **Managed Vault pricing**. It shows the public rate or
+lets an authorized operator add one. Enter both monthly amounts, or leave a
+field blank to add no rule.
+
+The form writes one flat hourly `ADD_TO_TOTAL` rule in an enabled public plan
+that applies to the Vault provider. The seeded public rate card works with
+standard billing profiles. Hours metered without a rate are not charged later.
+Check all applicable plans before adding it: overlapping or malformed hourly
+rules are not charged. To set the suggested rates in a USD site, call
+`POST /api/v1/admin/price-plan/rule` with the following body (replace
+`pricePlanId`). This requires `admin:price_plan:manage`.
+
+```json
+{
+  "name": "Managed Vault (per secret and key)",
+  "pricePlanId": "your-public-plan-id",
+  "resourceType": "vault",
+  "timeUnit": "hour",
+  "applyMethod": "ADD_TO_TOTAL",
+  "prices": [
+    {"attributeName": "secret_count", "tiers": [{"value": "0.000547945"}]},
+    {"attributeName": "key_count", "tiers": [{"value": "0.001369863"}]}
+  ],
+  "filters": [],
+  "modifiers": []
+}
+```
+
 ## Functions: the sandbox price
 
 The seed's rule `function: CPU + RAM per minute` holds the same pair as the sandbox rule, `vcpus` **0.00142** and

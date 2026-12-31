@@ -74,7 +74,7 @@ export type Installation = {
     volumes?: { component: string }[]
     etcd?: { members?: number; machines?: number; nodes?: number } // machines, nodes: where the three members ran when a run last ended the step
     storeClaims?: unknown // the claim journal of the two stores: there from the first claim a run sent, before any volume is recorded
-    providers?: { kubernetes?: string; database?: string; sandbox?: string; registry?: string }
+    providers?: { kubernetes?: string; database?: string; sandbox?: string; registry?: string; vault?: string }
     registry?: RegistryStatus // the container registry a run built or began to
     databaseEngines?: string[] // the engines whose operator a run began to install
     // What a run built for spec.sandbox; certificate is sandbox-proxy's self-signed one (PEM), for clients to trust.

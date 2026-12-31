@@ -16,10 +16,10 @@ no installed service, implicit project enable or default network traffic.
 | Boundary | Invariant |
 | --- | --- |
 | `client.go`: `New`, `call` | The installation supplies the IP, DNS name, CA and client identity for private mTLS on 9445. No proxy, ambient credentials or redirects. Bounded responses and fixed errors keep URLs and upstream diagnostics out of errors. |
-| `namespace.go`: `NewIntent`, `CreateNamespace`, `VerifyNamespace` | Persist the fresh path under the project lock before create. Read back the [OpenBao namespace](https://openbao.org/docs/api/system/namespaces/) and persist its ID. Reconcile against both plus project and service metadata. A pre-existing path without a recorded ID requires operator intervention. |
+| `namespace.go`: `NewIntent`, `ReconcileNamespace`, `VerifyNamespace` | Persist the random path under the project lock before create. Reconcile a matching [OpenBao namespace](https://openbao.org/docs/api/system/namespaces/) at that exact path with project and service metadata; only not-found permits a POST to the same path. Once an ID is acknowledged, pin it and verify it before setup. |
 | `kv.go`: `Namespace.Read`, `Write`, `Restore` | Only a verified namespace supplies the header. Data calls take their own child token. Every write includes CAS; restore copies a historical value conditional on the last observed current version. Only an explicit `Reveal` returns fields. |
 | `engines.go`: `PrepareEngines` | Under the pending project's lock, recheck identity, inspect both [mounts](https://openbao.org/docs/api/system/mounts/), create only missing engines, then read back [KV v2](https://openbao.org/docs/api/secret/kv/kv-v2/) retention and CAS and the [Transit](https://openbao.org/docs/api/secret/transit/) no-upsert setting. Not a live drift repair. |
-| `project/vault_binding.go`: `resolveVaultBinding` | A first enable persists a random generation before namespace creation. No second dispatch on an ambiguous create. Setup resumes only from a saved namespace ID, and publishes the `ready` binding and its empty inventory in one transaction. A ready namespace gets `VerifyEngines` reads, never implicit repairs. |
+| `project/vault_binding.go`: `resolveVaultBinding` | A first enable persists a random generation before namespace creation. A retry reconciles the saved path, or verifies the saved ID if one is known. A failed readback does not authorize engine changes. Setup publishes the `ready` binding and its empty inventory in one transaction. A ready namespace gets `VerifyEngines` reads, never implicit repairs. |
 | `project_policy.go`: `PrepareProjectPolicies`, `VerifyProjectPolicy` | Six fixed child ACLs and token roles. A missing role can be created only during setup. Any mismatch stops provisioning or issuance, including a wildcard grant, default policy, renewal or a changed 60-second ceiling. |
 | `workload.go`, `workload_session.go` | A generated AppRole reads one validated KV leaf, not sibling names. Verify the exact ACL, RoleID, finite SecretID and credential metadata. Accept only a service token with that one policy and a five-minute ceiling. Deletion uses the credential accessor and verified role identity. |
 | `transit.go`: `Key`, `CreateKey`, `RotateKey`, `Encrypt`, `Decrypt` | Reject missing or unsafe key flags. The caller serializes key changes; rotation checks versions before and after, not server-side CAS. Workloads send their own token only to the named operation. OpenBao handles all cryptography. |
@@ -52,8 +52,9 @@ verification, quota, scoped login, operation and revocation. Missing evidence
 blocks access. `POST /enable` needs Vault admin plus cloud manage, an existing
 attachment, and independently measured storage headroom. `GET` reports
 `canEnable` only with those checks, no existing inventory, and either no binding
-or a configuring binding whose generation and live namespace ID match. It
-never creates or repairs a namespace. The deployment does
+or a pending binding in this project and location. If a pending binding has an
+acknowledged ID, the overview verifies it read-only. It never creates or repairs
+a namespace. The deployment does
 not supply an active provider or assume that headroom. Generic teardown stops
 on a Vault attachment or a remaining Vault resource, not a namespace delete.
 

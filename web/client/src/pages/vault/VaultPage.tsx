@@ -74,7 +74,7 @@ function Checked({target, token, lock, refresh}: {target: Target; token: string;
     return () => controller.abort()
   }, [makeClient, lock])
   if (!info) return <p role="status">Checking Vault readiness…</p>
-  if (info.state === 'disabled') return <EnablePanel info={info} target={target} makeClient={makeClient} lock={lock} refresh={refresh}
+  if (info.state !== 'ready') return <EnablePanel info={info} target={target} makeClient={makeClient} lock={lock} refresh={refresh}
     onReady={ready => setProof({source: makeClient, info: ready})} />
   const ops = {info, makeClient, lock}
   return <>

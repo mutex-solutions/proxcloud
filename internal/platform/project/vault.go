@@ -130,7 +130,7 @@ type vaultSummary struct {
 // Recheck both permissions at the final membership read. The site decision
 // can only be reduced here; no permission by itself enables an installation.
 func (s vaultSummary) current(now rbac.Facts) vaultSummary {
-	s.CanEnable = s.CanEnable && s.State == "disabled" && vaultRights(now, vaultEnable) == nil
+	s.CanEnable = s.CanEnable && (s.State == "disabled" || s.State == vaultPending) && vaultRights(now, vaultEnable) == nil
 	return s
 }
 

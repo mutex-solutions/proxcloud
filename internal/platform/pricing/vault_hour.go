@@ -16,8 +16,8 @@ const (
 	VaultKeyAttr    = "key_count"
 )
 
-// VaultTariff chooses a single explicitly selected, flat hourly rule. A plan
-// is not an entitlement to bill when its assignment/activation is unknown.
+// VaultTariff chooses a single flat hourly rule from already-selected plans.
+// Public plans can have legacy start clocks; scoped plans require both clocks.
 // Decline both partial and overlapping rates, including generic existence.
 func VaultTariff(plans []PricePlan, rules []PricePlanRule, starts map[string]time.Time, latest time.Time) (*PricePlanRule, string) {
 	var result *PricePlanRule
@@ -43,10 +43,13 @@ func VaultTariff(plans []PricePlan, rules []PricePlanRule, starts map[string]tim
 		case AccessPublic:
 			start = starts[""]
 		case AccessScoped:
+			if start.IsZero() || p.ActiveSince.IsZero() {
+				return nil, ""
+			}
 		default:
 			return nil, ""
 		}
-		if start.IsZero() || p.ActiveSince.IsZero() || start.After(latest) || p.ActiveSince.After(latest) {
+		if start.After(latest) || p.ActiveSince.After(latest) {
 			return nil, ""
 		}
 		// Include both uninterrupted clocks so remove/re-add with exactly the

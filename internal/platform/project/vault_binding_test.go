@@ -14,6 +14,9 @@ type vaultBindingFixture struct {
 	row    vaultBindingRecord
 	events []string
 	fail   string
+	live   vault.Binding
+	posts  int
+	rows   int
 }
 
 func (f *vaultBindingFixture) step(name string) error {
@@ -44,13 +47,30 @@ func (f *vaultBindingFixture) advance(_ context.Context, old, next vaultBindingR
 		return vault.ErrConflict
 	}
 	f.row = next
+	if next.Phase == vaultReady {
+		f.rows++
+	}
 	return nil
 }
-func (f *vaultBindingFixture) create(_ context.Context, i vault.Intent) (vault.Binding, error) {
+func (f *vaultBindingFixture) reconcile(_ context.Context, i vault.Intent) (vault.Binding, error) {
 	if f.row.Namespace.Intent != i || f.row.Phase != vaultCreating {
 		return vault.Binding{}, vault.ErrIdentity
 	}
-	return vault.Binding{Intent: i, ID: "namespace"}, f.step("create")
+	if err := f.step("lookup"); err != nil {
+		return vault.Binding{}, err
+	}
+	if f.live.ID != "" {
+		return f.live, nil
+	}
+	if err := f.step("create"); err != nil {
+		return vault.Binding{}, err
+	}
+	f.posts++
+	f.live = vault.Binding{Intent: i, ID: "namespace"}
+	if err := f.step("ack"); err != nil {
+		return f.live, err
+	}
+	return f.live, nil
 }
 func (f *vaultBindingFixture) prepare(_ context.Context, b vault.Binding) error {
 	if f.row.Namespace != b || f.row.Phase != vaultConfiguring {
@@ -76,7 +96,7 @@ func TestVaultBindingResumeAndReadOnlyRecheck(t *testing.T) {
 	}
 	f.events = nil
 	f.fail = "prepare"
-	if _, err := resolve(true); err != vault.ErrUnavailable || !slices.Equal(f.events, []string{"load", "intent", "create", vaultConfiguring, "prepare"}) {
+	if _, err := resolve(true); err != vault.ErrUnavailable || !slices.Equal(f.events, []string{"load", "intent", "lookup", "create", "ack", vaultConfiguring, "prepare"}) {
 		t.Fatal("missing checkpoint before setup", f.events)
 	}
 	pending := f.row
@@ -145,27 +165,49 @@ func TestVaultBindingRejectsIncompleteOwnershipBeforeLookup(t *testing.T) {
 	}
 }
 
-func TestVaultBindingDoesNotRetryAmbiguousCreate(t *testing.T) {
+func TestVaultBindingResumesInterruptedEnable(t *testing.T) {
 	target := vaultTarget{vaultProjectID, "vault", "pve", "az1", "pi-aabbccdd"}
 	owner := vaultOwner{"org", target.installation, target.location, target.region, "cluster", "seal"}
-	for _, fail := range []string{"load", "intent", "create", vaultConfiguring, "verify", vaultReady} {
-		f := &vaultBindingFixture{fail: fail}
-		if _, err := resolveVaultBinding(t.Context(), f, f, target, owner, true); err != vault.ErrUnavailable || f.row.Phase == vaultReady {
-			t.Errorf("%s: published or unsanitized", fail)
-		}
-		if fail == "load" || fail == "intent" {
-			if slices.Contains(f.events, "create") {
-				t.Fatal("dispatched without durable intent")
+	for _, fail := range []string{"load", "intent", "create", "lost response", "ack", vaultConfiguring, "prepare", "verify", vaultReady} {
+		t.Run(fail, func(t *testing.T) {
+			f := &vaultBindingFixture{fail: fail}
+			if fail == "lost response" {
+				f.fail = "create"
 			}
-			continue
-		}
-		if fail == "create" || fail == vaultConfiguring {
+			resolve := func(enable bool) (vault.Binding, error) {
+				return resolveVaultBinding(t.Context(), f, f, target, owner, enable)
+			}
+			if _, err := resolve(true); err != vault.ErrUnavailable || f.rows != 0 {
+				t.Fatalf("failed setup published inventory: %v", err)
+			}
 			prior := f.row
-			f.fail = ""
-			f.events = nil
-			if _, err := resolveVaultBinding(t.Context(), f, f, target, owner, true); err != vault.ErrIdentity || prior != f.row || !slices.Equal(f.events, []string{"load"}) {
-				t.Fatal("ambiguous create retried")
+			if fail == "load" || fail == "intent" {
+				if prior.ID != "" || f.posts != 0 || slices.Contains(f.events, "lookup") {
+					t.Fatal("contacted backend without durable intent")
+				}
+				return
 			}
-		}
+			if fail == "ack" && (prior.Phase != vaultConfiguring || prior.Namespace != f.live || slices.Contains(f.events, "prepare")) {
+				t.Fatal("failed readback did not pin the acknowledgement and stop setup")
+			}
+			if fail == "lost response" {
+				f.posts++
+				f.live = vault.Binding{Intent: prior.Namespace.Intent, ID: "namespace"}
+			}
+			if _, err := resolve(false); err != vault.ErrConflict || f.row != prior {
+				t.Fatal("read changed pending setup")
+			}
+			f.fail = "lookup"
+			if prior.Phase == vaultCreating {
+				if _, err := resolve(true); err != vault.ErrUnavailable || f.row != prior || f.rows != 0 {
+					t.Fatal("uncertain lookup advanced pending setup")
+				}
+			}
+			f.fail = ""
+			b, err := resolve(true)
+			if err != nil || b != f.live || b.Intent != prior.Namespace.Intent || f.row.Phase != vaultReady || f.posts != 1 || f.rows != 1 {
+				t.Fatalf("retry did not finish the original generation exactly once: %v %v", err, f.events)
+			}
+		})
 	}
 }

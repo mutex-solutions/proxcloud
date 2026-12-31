@@ -1,6 +1,6 @@
 // Vault deliberately does not use apiFetch (401 replay, raw errors), Query or mutation caches.
 export type Target = { pid: string; serviceId: string; location: string }
-export type Overview = Target & { state: 'ready' | 'disabled'; canRead: boolean; canWrite: boolean; canAdmin: boolean; canEnable?: true;
+export type Overview = Target & { state: 'ready' | 'disabled' | 'pending'; canRead: boolean; canWrite: boolean; canAdmin: boolean; canEnable?: true;
   secretCount: number; secretLimit: number; keyCount: number; keyLimit: number }
 export type Version = { version: number; deleted: boolean; destroyed: boolean }
 export type Key = { name: string; latestVersion: number; minDecryptionVersion: number }
@@ -52,15 +52,15 @@ export function parseFields(text: string) {
 }
 export function overview(v: unknown, target: Target): Overview {
   if (!record(v) || !target.pid || !target.location || !target.serviceId || v.serviceId !== target.serviceId || v.location !== target.location ||
-    (v.state !== 'ready' && v.state !== 'disabled') || typeof v.canRead !== 'boolean' || typeof v.canWrite !== 'boolean' || typeof v.canAdmin !== 'boolean' ||
+    (v.state !== 'ready' && v.state !== 'disabled' && v.state !== 'pending') || typeof v.canRead !== 'boolean' || typeof v.canWrite !== 'boolean' || typeof v.canAdmin !== 'boolean' ||
     !count(v.secretCount) || !count(v.secretLimit) || !count(v.keyCount) || !count(v.keyLimit)) throw new VaultError()
   return { ...target, state: v.state, canRead: v.canRead, canWrite: v.canWrite, canAdmin: v.canAdmin, secretCount: v.secretCount,
     secretLimit: v.secretLimit, keyCount: v.keyCount, keyLimit: v.keyLimit,
-    ...(v.state === 'disabled' && v.canEnable === true ? {canEnable: true} : {}) }
+    ...(v.state !== 'ready' && v.canEnable === true ? {canEnable: true} : {}) }
 }
 // This is the project API's joint authorization + readiness decision, not a local role calculation.
 export function enableOffered(info: Overview, target: Target) {
-  return info.state === 'disabled' && info.canEnable === true && info.pid === target.pid &&
+  return (info.state === 'disabled' || info.state === 'pending') && info.canEnable === true && info.pid === target.pid &&
     info.serviceId === target.serviceId && info.location === target.location
 }
 const validVersion = (v: unknown): v is Version => record(v) && positive(v.version) && typeof v.deleted === 'boolean' && typeof v.destroyed === 'boolean'

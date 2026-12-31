@@ -71,8 +71,26 @@ func TestCreateReadbackMustMatch(t *testing.T) {
 	body, _ := json.Marshal(map[string]any{"custom_metadata": metadata})
 	path := "sys/namespaces/" + i.Path
 	c := script(t, "", exchange{"GET", path, "control", "", 404, ""}, exchange{"POST", path, "control", string(body), 200, string(first)}, exchange{"GET", path, "control", "", 200, string(second)})
-	if _, err := c.CreateNamespace(t.Context(), "control", i); err != ErrIdentity {
-		t.Error("accepted replaced namespace")
+	if ack, err := c.ReconcileNamespace(t.Context(), "control", i); err != ErrIdentity || ack != (Binding{i, "first"}) {
+		t.Error("accepted replacement or lost original acknowledgement")
+	}
+}
+
+func TestReconcileNamespaceDoesNotPostAfterUnprovenLookup(t *testing.T) {
+	i, _ := NewIntent(project, "r1")
+	foreign, _ := json.Marshal(identity{ID: "foreign", Path: i.Path + "/", Metadata: map[string]string{"pc_project": project, "pc_service": "other"}})
+	path := "sys/namespaces/" + i.Path
+	for _, tc := range []struct {
+		code     int
+		response string
+		want     error
+	}{
+		{403, "", ErrDenied}, {503, "", ErrUnavailable}, {200, string(foreign), ErrIdentity},
+	} {
+		c := script(t, "", exchange{"GET", path, "control", "", tc.code, tc.response})
+		if got, err := c.ReconcileNamespace(t.Context(), "control", i); got != (Binding{}) || err != tc.want {
+			t.Errorf("lookup status %d: returned binding or wrong error: %v", tc.code, err)
+		}
 	}
 }
 

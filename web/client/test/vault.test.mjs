@@ -114,6 +114,8 @@ test('onboarding requires an explicit joint authorization decision; neither atta
   for (const canEnable of [undefined,false,0,1,'true',{}]) assert.doesNotMatch(render({...eligible,canEnable,canAdmin:true}), /Enable for project/)
   for (const field of ['pid','serviceId','location']) assert.doesNotMatch(render(eligible,{...target,[field]:'other'}), /Enable for project/)
   assert.doesNotMatch(render({...eligible,state:'ready'}), /Enable for project/)
+  assert.match(render({...eligible,state:'pending'}), /setup is pending.*Resume setup/)
+  assert.doesNotMatch(render({...eligible,state:'pending',canEnable:false}), /Resume setup/)
 })
 
 test('one explicit confirmation rechecks only the selected scope, then POSTs exactly {} once', async t => {
@@ -125,7 +127,7 @@ test('one explicit confirmation rechecks only the selected scope, then POSTs exa
     methods.push(req.method)
     if (req.method === 'GET') {
       assert.equal(pathname,`/api/v1/project/${target.pid}/vault`); assert.equal(req.body,undefined)
-      return Response.json({data:eligible})
+      return Response.json({data:{...eligible,state:'pending'}})
     }
     assert.equal(pathname,`/api/v1/project/${target.pid}/vault/enable`); assert.equal(req.headers['Content-Type'],'application/json'); assert.equal(req.body,'{}')
     return Response.json({data:info})

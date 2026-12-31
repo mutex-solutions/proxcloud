@@ -6,8 +6,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/platform/pricing"
 )
 
-// VaultPrice is used by both metering and native rating. A missing assignment
-// clock does not establish an uninterrupted entitlement to a rate.
+// VaultPrice is used by both metering and native rating with already-selected plans.
 func (p *BillingProfile) VaultPrice(plans []pricing.PricePlan, rules []pricing.PricePlanRule, at time.Time) (*pricing.PricePlanRule, string) {
 	if p == nil || p.PricePlanConfig == nil {
 		return nil, ""

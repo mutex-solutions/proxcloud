@@ -206,12 +206,12 @@ func TestNamespaceLifecycleAndConcurrentCAS(t *testing.T) {
 		}
 	})
 	ctx := t.Context()
-	b, err := c.CreateNamespace(ctx, "control", intent)
+	b, err := c.ReconcileNamespace(ctx, "control", intent)
 	if err != nil || b.ID != "5q39x" {
 		t.Fatal("create and readback failed", err)
 	}
-	if _, err := c.CreateNamespace(ctx, "control", intent); err != ErrIdentity {
-		t.Fatal("adopted an existing path")
+	if got, err := c.ReconcileNamespace(ctx, "control", intent); err != nil || got != b {
+		t.Fatal("did not reconcile the original namespace", err)
 	}
 	ns, err := c.VerifyNamespace(ctx, "control", b)
 	if err != nil {
@@ -326,7 +326,7 @@ func TestInvalidInputsNeverReachBackend(t *testing.T) {
 	}
 	i, _ := NewIntent(project, "s1")
 	i.Path += "/nested"
-	if _, err := c.CreateNamespace(t.Context(), "control", i); err != ErrInvalid {
+	if _, err := c.ReconcileNamespace(t.Context(), "control", i); err != ErrInvalid {
 		t.Error("accepted bad intent")
 	}
 	ctx, cancel := context.WithCancel(t.Context())

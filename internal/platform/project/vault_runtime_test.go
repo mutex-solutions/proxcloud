@@ -164,10 +164,14 @@ func TestVaultOverviewEnableEligibility(t *testing.T) {
 				return nil
 			}
 			answer, err := v.run(t.Context(), g.target, q, f, &a)
-			if g.row != before || slices.Contains(g.events, "login") || slices.Contains(g.events, "intent") || slices.Contains(g.events, "create") || slices.Contains(g.events, "prepare") {
+			if g.row != before || slices.Contains(g.events, "login") || slices.Contains(g.events, "intent") || slices.Contains(g.events, "lookup") || slices.Contains(g.events, "create") || slices.Contains(g.events, "prepare") {
 				t.Fatal("GET provisioned or changed state")
 			}
-			want := mode == "absent" || mode == "retry"
+			want := mode == "absent" || mode == "retry" || mode == "creating"
+			wantState := "disabled"
+			if before.ID != "" {
+				wantState = vaultPending
+			}
 			if err != nil {
 				if want || answer != nil {
 					t.Error("unexpected refusal or staged result")
@@ -175,7 +179,7 @@ func TestVaultOverviewEnableEligibility(t *testing.T) {
 				return
 			}
 			s := answer().(vaultSummary)
-			if s.State != "disabled" || s.Service != q.service || s.Location != q.location || s.CanEnable != want || s.Admin {
+			if s.State != wantState || s.Service != q.service || s.Location != q.location || s.CanEnable != want || s.current(f).CanEnable != want || s.Admin {
 				t.Fatal("wrong projection")
 			}
 			if mode == "retry" && !slices.Contains(g.events, "check") {
@@ -186,6 +190,19 @@ func TestVaultOverviewEnableEligibility(t *testing.T) {
 				t.Fatal("retained permission after reduction")
 			}
 		})
+	}
+}
+
+func TestVaultResumeRefusesUnexpectedInventory(t *testing.T) {
+	v, g, owner, f := runtimeFixture()
+	q := vaultRequest{project: g.target.project, service: g.target.service, location: g.target.location, action: vaultEnable}
+	i, _ := vault.NewIntent(q.project, q.service)
+	g.row = vaultBindingRecord{ID: q.project + ":" + q.service, Owner: owner, Namespace: vault.Binding{Intent: i}, Phase: vaultCreating}
+	v.hasInventory = func(context.Context, string) (bool, error) { return true, nil }
+	a := vaultAudit{event: audit.ClientUserEvent("test", ""), service: q.service, attempt: pgdoc.NewID(), log: func(_ context.Context, e audit.AuditEvent) error { return g.step(e.Outcome) }}
+	a.event.OrganizationID, a.event.ProjectID, a.event.Action = owner.Organization, q.project, q.action
+	if answer, err := v.run(t.Context(), g.target, q, f, &a); err != vault.ErrUnavailable || answer != nil || slices.Contains(g.events, "login") {
+		t.Fatalf("resume should stop before contacting the namespace: %v %v", err, g.events)
 	}
 }
 

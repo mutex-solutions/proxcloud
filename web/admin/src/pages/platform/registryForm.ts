@@ -79,27 +79,37 @@ export function registryFixed(status?: { registry?: RegistryStatus; volumes?: { 
 
 // ── The price ─────────────────────────────────────────────────────────────────
 
-type Rule = { name?: string; resourceType?: string; timeUnit?: string; prices?: { attributeName?: string; tiers?: { from?: unknown; to?: unknown; value?: number | string }[] }[]; filters?: unknown[] | null; modifiers?: unknown[] | null }
+type Rule = { name?: string; resourceType?: string; timeUnit?: string; applyMethod?: string; prices?: { attributeName?: string; tiers?: { from?: unknown; to?: unknown; value?: number | string }[] }[]; filters?: unknown[] | null; modifiers?: unknown[] | null }
 type Plan = { id: string; name?: string; enabled?: boolean; accessMode?: string; serviceProviders?: { serviceId?: string }[] | null }
 export type PlanRule = Rule & { planName: string }
 // rules: every rule for the registry in the plans that every customer is billed by; all of them are charged. own: those in
 // plans for named billing profiles (access SCOPED). planId: the plan a new price goes into, absent when no plan can take one.
 export type RegistryPrice = { planId?: string; planName?: string; rules: PlanRule[]; own: PlanRule[]; currency: string }
 
-const HOURS = 730 // a month, as the price list counts it (docs/pricing-rate-card.md)
+export const HOURS = 730 // a month, as the price list counts it (docs/pricing-rate-card.md)
+
+type GetPrice = <T>(path: string) => Promise<T>
+
+export async function coveringPricePlans(get: GetPrice, providerId?: string) {
+  const plans = await get<Plan[]>("/admin/price-plan")
+  return plans.filter((p) => p.enabled && (!p.serviceProviders?.length || p.serviceProviders.some((s) => !!providerId && s.serviceId === providerId)))
+}
+
+export async function readPlanRates(get: GetPrice, plans: Plan[], resourceType: string) {
+  return (await Promise.all(plans.map(async (p) => (await get<Rule[]>(`/admin/price-plan/${encodeURIComponent(p.id)}/rule`))
+    .filter((r) => r.resourceType?.toLowerCase() === resourceType).map((r) => ({ ...r, planName: p.name ?? p.id }))))).flat()
+}
 
 // readRegistryPrice looks where the charge looks (registryRates in internal/platform/admin/registryprice.go): in the enabled
 // plans for every provider or for the registry's own.
-export async function readRegistryPrice(get: <T>(path: string) => Promise<T>, providerId?: string): Promise<RegistryPrice> {
-  const [plans, billing] = await Promise.all([
-    get<Plan[]>("/admin/price-plan"),
+export async function readRegistryPrice(get: GetPrice, providerId?: string): Promise<RegistryPrice> {
+  const [covering, billing] = await Promise.all([
+    coveringPricePlans(get, providerId),
     get<{ baseCurrency?: string }>("/admin/billing/configuration/current").catch(() => undefined), // then no price is proposed
   ])
-  const covering = plans.filter((p) => p.enabled && (!p.serviceProviders?.length || p.serviceProviders.some((s) => !!providerId && s.serviceId === providerId)))
-  const rulesOf = async (mode: string) => (await Promise.all(covering.filter((p) => p.accessMode === mode).map(async (p) =>
-    (await get<Rule[]>(`/admin/price-plan/${p.id}/rule`)).filter((r) => r.resourceType?.toLowerCase() === "registry").map((r) => ({ ...r, planName: p.name ?? p.id }))))).flat()
-  const [rules, own] = await Promise.all([rulesOf("PUBLIC"), rulesOf("SCOPED")])
-  const first = covering.find((p) => p.accessMode === "PUBLIC")
+  const publicPlans = covering.filter((p) => p.accessMode === "PUBLIC")
+  const [rules, own] = await Promise.all([readPlanRates(get, publicPlans, "registry"), readPlanRates(get, covering.filter((p) => p.accessMode === "SCOPED"), "registry")])
+  const first = publicPlans[0]
   return { planId: first?.id, planName: first?.name, rules, own, currency: billing?.baseCurrency ?? "" }
 }
 
