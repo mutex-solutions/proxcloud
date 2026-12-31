@@ -112,7 +112,14 @@ func (s *Store) CancelWorkerIntent(ctx context.Context, id string, in CancelWork
 		if err != nil {
 			return err
 		}
-		if err := checkWorkerCancellation(l, out, in); err != nil {
+		// Isolating the machine must not take away the way to end the plan: a detach is no change of the hold.
+		held := l
+		var detached int64
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM metal_receipts WHERE lease_id=$1 AND revision>$2 AND action=$3`, id, in.Revision, DetachPort).Scan(&detached); err != nil {
+			return err
+		}
+		held.Revision -= detached
+		if err := checkWorkerCancellation(held, out, in); err != nil {
 			return err
 		}
 		if out.Cancellation != nil {

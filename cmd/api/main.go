@@ -834,6 +834,7 @@ func run() error {
 			adminAPIH.SetMetalProfiles(metalStore)
 		}
 		adminAPIH.SetMetalBind(projectH.BindMetalNetwork)
+		adminAPIH.SetMetalPort(projectH.ChangeMetalPort, projectH.MetalStep)
 		if site := cfg.MetalSite; site != nil {
 			projectH.SetMetalSite(metalWiring(site))
 			adminAPIH.SetMetalQualify(projectH.QualifyMetalNode)
@@ -861,7 +862,8 @@ func run() error {
 				return fmt.Errorf("invalid Metal Ironic controller configuration: %w", err)
 			}
 			adminAPIH.SetMetalIronic(controller.Reconcile)
-			if site := cfg.MetalSite; site != nil && site.Rental != nil {
+			// A portal that looks at a restored database must not go on with a machine job: it erases disks.
+			if site := cfg.MetalSite; site != nil && site.Rental != nil && !cfg.Jobs.MaintenanceOff {
 				net := metalServiceNetwork(site.Rental.Service)
 				maintainer := &metal.Maintainer{
 					Store: metalStore, Jobs: jobStore, Engine: reader, Wiring: metalWiring(site), Network: net, Decrypt: enc.Decrypt,
@@ -1357,6 +1359,21 @@ func run() error {
 			log.Warn("shutdown: power task runner did not return; its jobs resume elsewhere")
 		}
 	}()
+	// The ports of physical machines (docs/metal-a.md), also with the Metal routes off. A portal that looks at a restored
+	// database must not touch them: their real portal does.
+	if !cfg.Jobs.MaintenanceOff {
+		mpCtx, stopMP := context.WithCancel(ctx)
+		mpDone := make(chan struct{})
+		go func() { defer close(mpDone); projectH.RunMetalPorts(mpCtx) }()
+		defer func() {
+			stopMP()
+			select {
+			case <-mpDone:
+			case <-time.After(cfg.Server.ShutdownGrace):
+				log.Warn("shutdown: a Metal port pass did not return; the next one goes on from its saved stage")
+			}
+		}()
+	}
 	runnerApprovals, err := project.LoadRunnerApprovals(cfg.Server.GitHubRunnerApprovalsFile)
 	if err != nil {
 		log.Error("GitHub runner approvals file refused; nothing in it is approved", "err", err)

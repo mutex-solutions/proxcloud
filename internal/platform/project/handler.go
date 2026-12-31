@@ -130,6 +130,7 @@ type Handler struct {
 	publicIPs    *PublicIPRepo
 	metalNetwork *metal.Store
 	metalSite    *metal.Wiring // SetMetalSite; nil = no Metal site file
+	metalWake    chan struct{} // starts a pass over the ports before the next tick
 	// idempotency remembers creates that carried an Idempotency-Key (nil refuses keyed requests);
 	// idempotencyMAC keys the HMAC of their bodies.
 	idempotency    *pgdoc.Store

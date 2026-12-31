@@ -131,7 +131,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING `+receiptColumns, id, l.Revision+1, s
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE metal_leases SET assignment_state=$2,revision=$3 WHERE id=$1`, id, state, out.Revision)
+		err = saveLease(ctx, tx, id, state, out.Revision)
 		applied = err == nil
 		return err
 	})

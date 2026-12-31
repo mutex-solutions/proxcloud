@@ -113,6 +113,11 @@ func (s *Store) deliveryCheckpoint(ctx context.Context, id string, e DeliveryEvi
 			if !found || address.ProjectID != l.ProjectID || address.Owner != AddressOwner(id) || address.NIC != AddressNIC || address.IP != b.IP || address.ServiceID != b.ServiceID || address.VNet != b.VNet {
 				return ErrConflict
 			}
+			if e.Step != ConfirmDelivery { // every other proof says that the machine reaches nothing
+				if err := portClosed(ctx, tx, id); err != nil {
+					return err
+				}
+			}
 		}
 		if outcome == "" {
 			return nil
@@ -139,7 +144,7 @@ func (s *Store) deliveryCheckpoint(ctx context.Context, id string, e DeliveryEvi
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE metal_leases SET assignment_state=$2,revision=$3 WHERE id=$1`, id, state, out.Revision)
+		err = saveLease(ctx, tx, id, state, out.Revision)
 		applied = err == nil
 		return err
 	})

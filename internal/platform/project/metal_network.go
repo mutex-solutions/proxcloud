@@ -14,7 +14,9 @@ import (
 )
 
 // SetMetalNetwork wires the VNet deletion fence, even when the binding API is off.
-func (h *Handler) SetMetalNetwork(s *metal.Store) { h.metalNetwork = s }
+func (h *Handler) SetMetalNetwork(s *metal.Store) {
+	h.metalNetwork, h.metalWake = s, make(chan struct{}, 1)
+}
 
 func (h *Handler) checkMetalVNet(ctx context.Context, serviceID, vnet string) error {
 	if h.metalNetwork == nil {
@@ -78,8 +80,7 @@ func (h *Handler) BindMetalNetwork(ctx context.Context, id string, in metal.Netw
 	if !h.metalProviderOK(proj, es, m.Identity.Site) {
 		return metal.NetworkBinding{}, false, metal.ErrConflict
 	}
-	netCfg := es.PVENetworkConfig()
-	if !metalSubnetEligible(netCfg, in) {
+	if !metalSubnetEligible(es.PVENetworkConfig(), in) {
 		return metal.NetworkBinding{}, false, metal.ErrConflict
 	}
 	row, err := h.cloud.FindByServiceIDAndExternalID(ctx, in.ServiceID, in.VNet)
@@ -93,16 +94,8 @@ func (h *Handler) BindMetalNetwork(ctx context.Context, id string, in metal.Netw
 	if err != nil {
 		return metal.NetworkBinding{}, false, httpx.NewError(503, 503, "Metal network readback is unavailable")
 	}
-	if h.metalSite != nil { // without a site file there is no wire of ours to qualify and nothing to open
-		if err := h.checkMetalQualified(ctx, es, ps, m.Identity); err != nil {
-			return metal.NetworkBinding{}, false, err
-		}
-	}
-	if err := ps.CheckMetalVNet(ctx, in.ProjectID, in.VNet, in.CIDR, m.Identity.ProxmoxNode); err != nil {
-		return metal.NetworkBinding{}, false, pveVolumeErr(err)
-	}
-	if err := ps.CheckIsolation(ctx, netCfg.CIDRPool, netCfg.BlockedCIDRs, netCfg.SandboxCIDRs, es.PVESandboxEndpoints()...); err != nil {
-		return metal.NetworkBinding{}, false, httpx.NewError(409, 409, "Metal binding requires verified provider isolation rules")
+	if err := h.checkMetalNetwork(ctx, es, ps, in, m.Identity); err != nil {
+		return metal.NetworkBinding{}, false, err
 	}
 	cidr, gw, first, last, static, err := ps.VnetStaticPoolFor(ctx, in.VNet, in.CIDR)
 	if err != nil {

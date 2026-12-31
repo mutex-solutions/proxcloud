@@ -117,7 +117,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS metal_worker_cluster_open ON metal_worker_inte
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, stockSchema+maintenanceSchema)
+		_, err = tx.Exec(ctx, stockSchema+maintenanceSchema+portSchema)
 		return err
 	})
 }
@@ -367,7 +367,7 @@ RETURNING `+receiptColumns,
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE metal_leases SET revision=$2, assignment_state=$3 WHERE id=$1`, id, out.Revision, state)
+		err = saveLease(ctx, tx, id, state, out.Revision)
 		applied = err == nil
 		return err
 	})

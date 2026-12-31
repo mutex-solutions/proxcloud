@@ -1,6 +1,8 @@
 # Metal Stage A: operator ledger
 
-This ledger prepares assignments for a dedicated-machine pilot. An operator can reserve a private VNet address in portal IPAM after a read-only Proxmox check. Neither the binding nor a handover receipt qualifies a site, attaches a server, configures a NIC, opens forwarding, changes power, or authorizes going live.
+This ledger prepares assignments for a dedicated-machine pilot. An operator can reserve a private VNet address in portal IPAM after a read-only Proxmox check, and then [attach the machine](#attach-and-detach-the-machine) to that network. Neither the binding nor a handover receipt qualifies a site, attaches a server, opens forwarding, changes power, or authorizes going live.
+
+The whole way of one machine: [wire command on the node](#set-up-the-wire-on-a-node), [qualify the node](#qualify-a-node), [enrol the machine and make the lease](#record-an-assignment), [hold an address](#optional-hold-one-private-ipv4-address), verify the offline handover, [attach](#attach-and-detach-the-machine), check, detach or begin the return, retire.
 
 ## Enable the ledger
 
@@ -144,10 +146,10 @@ Routes below are relative to `/admin-api/v1/metal`. Use the normal Admin API `da
 
 | Action | Prerequisite | Result |
 | --- | --- | --- |
-| `verify_offline_handover` | `reserved`, project still enabled; observation matches the complete enrolled `identity`, with `powered_off`, `forwarding_closed` and `previous_path_gone` all explicitly true | `offline_handover_verified`; no network or delivery action |
-| `quarantine` | `reserved`, `offline_handover_verified` or `returning`; evidence reference for the uncertainty | `quarantined`; hold remains in force |
-| `begin_return` | `reserved`, `offline_handover_verified` or `quarantined`; evidence reference for authorized cleanup/reconciliation | `returning`; hold remains in force, nothing is shut down or erased by the API |
-| `retire` | `returning`; complete matched identity and offline observation, plus `sanitization_refs` with one nonempty report reference for every enrolled disk serial and no extra disks | `retired`; the live project hold ends; this machine is never returned to stock |
+| `verify_offline_handover` | `reserved`, project still enabled; observation matches the complete enrolled `identity`, with `powered_off`, `forwarding_closed` and `previous_path_gone` all explicitly true | `offline_handover_verified`; no network or delivery action. Only now can the machine be attached |
+| `quarantine` | `reserved`, `offline_handover_verified` or `returning`; evidence reference for the uncertainty | `quarantined`; hold remains in force and the port is closed |
+| `begin_return` | `reserved`, `offline_handover_verified` or `quarantined`; evidence reference for authorized cleanup/reconciliation | `returning`; hold remains in force and the port is closed. The API shuts down and erases nothing |
+| `retire` | `returning`; complete matched identity and offline observation, plus `sanitization_refs` with one nonempty report reference for every enrolled disk serial and no extra disks | `retired`; the port VM is deleted, then the address is released and the live project hold ends; this machine is never returned to stock. Refused while the port is not confirmed closed |
 
 An observation is a trusted operator assertion about externally collected proof, not a provider measurement. On missing or conflicting proof, quarantine and keep the lease. There is no timeout, forced release, tenant action, rental, automatic cleanup, or return to stock. Keep pending evidence in the operator's approved system and record only its references. The ledger performs no billing.
 
@@ -159,9 +161,45 @@ A first success returns `201` with the observed gateway. `GET /leases/{id}/netwo
 
 The address remains held on return, quarantine, disable and when the API flag is turned off. It blocks VNet deletion and subnet changes; provider deletion and operator changes of provider network/connection identity are fenced. VM orphan cleanup cannot release it. Only evidence-backed permanent retirement releases the matching IPAM row, in the same transaction. If ownership cannot be confirmed, retirement fails: reconcile instead of deleting the IPAM row. Do not roll back any API or cleanup worker to a version without these guards while a binding is open.
 
+## Attach and detach the machine
+
+A small VM on the qualified node, the port VM, carries the frames between the machine's wire and the VNet of the project. This needs the [site file](#site-file-wire-and-engine) and the [requirements below](#stage-a-port-vm-requirements). Leave the machine powered off until the port is confirmed open.
+
+1. Run `proxcloud-wire-guard` on the node. It must print `OK`. The portal cannot see the rule on the node, so your evidence for the attach is the record of this check.
+2. `POST /leases/{id}/port` with `project_id`, `generation`, the current `revision`, `action: "attach"` and a unique `evidence_ref`. The lease must be `offline_handover_verified` and hold an address. With the [delivery workflow](metal-delivery.md), attach after `prepare_handoff`: a machine that is already `delivered` cannot be attached again. The portal checks project, node qualification, VNet and isolation rules at once and answers `409` with the reason when one fails.
+3. `201` means that the wish is recorded, not that the port is open. A background pass starts at once: it clones the port VM, starts it with both links down, checks everything again and then opens the links. Read `GET /leases/{id}/port` until `stage_seen` is `customer` and `verified` is `true`. Then switch the machine on.
+4. `action: "detach"` closes the port and keeps the VM, the address and the lease. A detach of a delivered machine is the first step of its return.
+
+| Field of the port | Meaning |
+| --- | --- |
+| `stage_wanted` | `customer` or `closed`: what you or the ledger decided |
+| `stage_seen` | The last stage that was read back from Proxmox: `customer`, `closed`, or `deleted` during a retirement |
+| `verified` | `true` only when the last check confirmed `stage_seen`. Never rely on a stage without it |
+| `fault` | Why the portal closed the port |
+| `check_error` | Why the last check confirmed nothing |
+| `last_task`, `checked_at`, `node`, `vmid` | The last Proxmox task for this port, the time of the last check, and where the port VM is |
+| `lease_revision` | The revision for your next request |
+
+`begin_return`, `quarantine`, a drift report and a return request want the port closed in the same transaction, whatever the port does at that moment. An exact retry of a port request returns the present port with `200`.
+
+Every 30 seconds each API replica looks at the saved ports; one replica works on a port at a time. This also runs while the Metal routes are off, but not with `PROXCLOUD_JOBS_MAINTENANCE_ENABLED=false`. It is a second look, not a protection of the wire: the guard on the node is that.
+
+### What a fault means
+
+- **The port was changed outside the portal.** Another bridge, filter, group or forwarding rule, a stopped or missing port VM (also after a restart of the node), or links that somebody opened or closed. The port is closed and the lease is `quarantined`, with a `port_fault` receipt. There is no way back to an open port: find the cause, then `begin_return`.
+- **The project is not enabled.** The port is closed and the lease keeps its state. It opens again after new checks when the project is enabled, unless you detach it.
+- **`verified` is `false` with a `check_error`.** Treat the machine as not isolated.
+  - *Proxmox did not answer.* Nothing is changed and nothing is released. If you must be sure, isolate the wire at the switch.
+  - *A check refused to open the port.* The links stay down. Correct the cause. The portal tries again after five minutes; a new attach request tries at once.
+  - *The port could not be closed.* The reason names what to repair in Proxmox, see [below](#when-an-operation-is-refused). The portal tries again on every pass.
+
+The API log has an error line for each new fault: `Metal port changed outside the portal` or `Metal port is not verified`.
+
+The checks of an open port do not repeat the node qualification. Detach the machines of a node before you upgrade its Proxmox packages, then test and qualify it again.
+
 ## Stage A port VM requirements
 
-The Proxmox provider supports a dedicated port VM. **The ledger routes above do not start or attach it.** Neither a saved address nor a successful node qualification opens a wire. Leave the physical machine powered off and isolated until the attachment controller has verified the path.
+Neither a saved address nor a successful node qualification opens a wire. Only an attach does.
 
 - Reserve the `proxcloud-metal` pool for ports. The provider's project pool prefix must not match that name. Do not move ports into project pools, add them to HA or backup jobs, or clone them. A `pc-metal-` tag does not exempt a project VM from quota or billing.
 - Publish a NIC-free Debian 13 template on the pinned node with the QEMU guest agent, Python 3, systemd and `iproute2` (`tc` with `flower` and `mirred`). Use a single `scsi0` system disk on block storage, with at most the generated `ide2` cloud-init drive. Allow 1 vCPU and 512 MiB per port. The VM does not start automatically.
@@ -175,7 +213,7 @@ The machine is not yet a member of the default security group for rules that nam
 
 The refusal names the check that failed. A recorded port blocks release of its address until its deletion is verified. A delete can be repeated: once the VM and its disks are gone, the next try releases the port.
 
-- **A configuration change is pending.** The port can be neither opened nor deleted. Revert the pending change on the VM's Hardware or Options tab in Proxmox, then try again.
+- **A configuration change is pending.** The port can be neither opened nor deleted, and an open port VM is stopped. Revert the pending change on the VM's Hardware or Options tab in Proxmox, then try again.
 - **The ownership could not be verified.** The provider, pool, node, generation, creation stamp, UUID or disks differ from the saved record. Isolate the wire at the switch and find out what changed. Do not adopt or destroy a VM by number or tag alone.
 - **The VM is gone but its storage is not confirmed free.** Look at the volumes named `vm-<number>-…` on the named storage. Remove one only if it belonged to the port, then repeat the delete.
 - **Another VM took the number of a deleted port.** Move that VM to another number, for example with a backup and restore, then repeat the delete.

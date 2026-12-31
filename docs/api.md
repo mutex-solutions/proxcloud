@@ -4246,6 +4246,17 @@ A machine-to-machine surface (`internal/platform/adminapi`). Authenticated with 
   omitted on the last page).
 - **Error** responses: `{ "error": { "code": "<CODE>", "message": "<text>" } }`.
 
+### Metal port
+
+`POST /metal/leases/{id}/port` (`project_id`, `generation`, `revision`, `action` =
+`attach` or `detach`, `evidence_ref`) records whether a leased physical machine
+shall reach the network of its project: `201`, or `200` for an exact retry, with
+the port. The change itself runs in the background. `GET /metal/leases/{id}/port`
+shows `stage_wanted`, `stage_seen`, `verified`, `fault` and `check_error`; `404`
+when the lease has no port. A stale revision, a lease in another state or a failed
+check is `409`. The routes are there with `PROXCLOUD_METAL_A_ENABLED`; an attach
+also needs the site file. See the [Metal guide](metal-a.md#attach-and-detach-the-machine).
+
 ### Metal stock
 
 When a rental site is configured, operators can set machine engine parameters

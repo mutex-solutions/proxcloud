@@ -280,3 +280,42 @@ func TestMetalMaintenanceRoutes(t *testing.T) {
 		}
 	}
 }
+
+// A tenant reaches neither route, and every change of a lease goes through the step that also handles its port.
+func TestMetalPortOperatorGate(t *testing.T) {
+	for _, tc := range []struct {
+		on, op     bool
+		path, body string
+		want       int
+	}{
+		{false, true, "port", `{}`, 404}, {true, false, "port", `{}`, 403},
+		{true, true, "port", `{"action":"attach","stage":"customer"}`, 400},
+		{true, true, "port", `{"action":"attach","evidence_ref":"OPS-1"}`, 201},
+		{true, true, "transitions", `{"action":"retire"}`, 409},
+	} {
+		h := NewHandler(nil, nil, nil, nil, nil, "ops", "control")
+		h.SetMetal(metal.New(nil))
+		called := false
+		if tc.on {
+			h.SetMetalPort(func(_ context.Context, id string, in metal.PortRequest, actor string) (metal.Port, bool, error) {
+				called = id == "l1" && in.Action == "attach" && in.EvidenceRef == "OPS-1" && actor != ""
+				return metal.Port{LeaseID: id, Wanted: metal.PortCustomer, Seen: metal.PortClosed}, true, nil
+			}, func(_ context.Context, id string, _ func() (metal.Receipt, bool, error)) (metal.Receipt, bool, error) {
+				called = id == "l1"
+				return metal.Receipt{}, false, metal.ErrPortRemains
+			})
+		}
+		router := chi.NewRouter()
+		h.Routes(router)
+		req := httptest.NewRequest("POST", "/metal/leases/l1/"+tc.path, strings.NewReader(tc.body))
+		rc := &httpx.RequestContext{Sub: "tenant", Issuer: "tenant", Azp: "web"}
+		if tc.op {
+			rc = &httpx.RequestContext{Sub: "operator", Issuer: "ops", Azp: "control"}
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req.WithContext(httpx.WithRC(req.Context(), rc)))
+		if w.Code != tc.want || called != (tc.want == 201 || tc.want == 409) || tc.want == 201 && !strings.Contains(w.Body.String(), `"stage_seen":"closed","verified":false`) {
+			t.Errorf("%+v: %d %s called=%v", tc, w.Code, w.Body, called)
+		}
+	}
+}

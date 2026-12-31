@@ -48,6 +48,20 @@ func (h *Handler) SetMetalDelivery(f func(context.Context, string, metal.Deliver
 	h.metalDelivery = f
 }
 
+// SetMetalPort mounts the port routes. step runs every change of a lease, so that a retirement first deletes its port VM
+// and a return closes the port at once.
+func (h *Handler) SetMetalPort(change func(context.Context, string, metal.PortRequest, string) (metal.Port, bool, error),
+	step func(context.Context, string, func() (metal.Receipt, bool, error)) (metal.Receipt, bool, error)) {
+	h.metalPort, h.metalStep = change, step
+}
+
+func (h *Handler) stepMetal(ctx context.Context, id string, step func() (metal.Receipt, bool, error)) (metal.Receipt, bool, error) {
+	if h.metalStep == nil {
+		return step()
+	}
+	return h.metalStep(ctx, id, step)
+}
+
 func (h *Handler) routeMetal(r chi.Router) {
 	if h.metal == nil {
 		return
@@ -94,6 +108,10 @@ func (h *Handler) routeMetal(r chi.Router) {
 			r.Get("/leases/{id}/worker-intents/{request}", h.readWorkerIntent)
 			r.Post("/leases/{id}/worker-intents/{request}/cancel", h.cancelWorkerIntent)
 		}
+		if h.metalPort != nil {
+			r.Get("/leases/{id}/port", h.metalGetPort)
+			r.Post("/leases/{id}/port", h.metalChangePort)
+		}
 		if h.metalBind != nil {
 			r.Get("/leases/{id}/network", h.metalGetNetwork)
 			r.Post("/leases/{id}/network", h.metalBindNetwork)
@@ -107,7 +125,10 @@ func (h *Handler) metalAdvanceDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
-	out, applied, err := h.metalDelivery(r.Context(), id, in, h.actorEvent(r).Actor.ID)
+	actor := h.actorEvent(r).Actor.ID
+	out, applied, err := h.stepMetal(r.Context(), id, func() (metal.Receipt, bool, error) {
+		return h.metalDelivery(r.Context(), id, in, actor)
+	})
 	if metalError(w, err) {
 		return
 	}
@@ -125,7 +146,10 @@ func (h *Handler) metalReconcileIronic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
-	receipt, applied, err := h.metalIronic(r.Context(), id, in, h.actorEvent(r).Actor.ID)
+	actor := h.actorEvent(r).Actor.ID
+	receipt, applied, err := h.stepMetal(r.Context(), id, func() (metal.Receipt, bool, error) {
+		return h.metalIronic(r.Context(), id, in, actor)
+	})
 	if metalError(w, err) {
 		return
 	}
@@ -175,6 +199,31 @@ func (h *Handler) metalBindNetwork(w http.ResponseWriter, r *http.Request) {
 		writeCreated(w, b)
 	} else {
 		writeEntity(w, b)
+	}
+}
+
+func (h *Handler) metalGetPort(w http.ResponseWriter, r *http.Request) {
+	p, err := h.metal.Port(r.Context(), chi.URLParam(r, "id"))
+	if !metalError(w, err) {
+		writeEntity(w, p)
+	}
+}
+
+func (h *Handler) metalChangePort(w http.ResponseWriter, r *http.Request) {
+	var in metal.PortRequest
+	if !metalBody(w, r, &in) {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	p, applied, err := h.metalPort(r.Context(), id, in, h.actorEvent(r).Actor.ID)
+	if metalError(w, err) {
+		return
+	}
+	if applied {
+		h.logAdmin(r, "UPDATE", "METAL_LEASE", id, "")
+		writeCreated(w, p)
+	} else {
+		writeEntity(w, p)
 	}
 }
 
@@ -389,7 +438,10 @@ func (h *Handler) metalAdvance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
-	receipt, applied, err := h.metal.Advance(r.Context(), id, in, h.actorEvent(r).Actor.ID)
+	actor := h.actorEvent(r).Actor.ID
+	receipt, applied, err := h.stepMetal(r.Context(), id, func() (metal.Receipt, bool, error) {
+		return h.metal.Advance(r.Context(), id, in, actor)
+	})
 	if metalError(w, err) {
 		return
 	}

@@ -178,7 +178,11 @@ func addressID(b NetworkBinding) string { return b.ServiceID + "/" + b.VNet + "/
 func (s *Store) releaseNetwork(ctx context.Context, tx pgx.Tx, l Lease) error {
 	var b NetworkBinding
 	var port bool
-	err := tx.QueryRow(ctx, `SELECT binding, port_identity IS NOT NULL FROM metal_network_bindings WHERE lease_id=$1 FOR UPDATE`, l.ID).Scan(&b, &port)
+	if err := portClosed(ctx, tx, l.ID); err != nil {
+		return err
+	}
+	err := tx.QueryRow(ctx, `SELECT binding, port_identity IS NOT NULL OR EXISTS (SELECT FROM metal_ports p WHERE p.lease_id=b.lease_id AND p.seen <> 'deleted')
+FROM metal_network_bindings b WHERE lease_id=$1 FOR UPDATE`, l.ID).Scan(&b, &port)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil // a ledger-only assignment never held an address
 	}
@@ -186,7 +190,10 @@ func (s *Store) releaseNetwork(ctx context.Context, tx pgx.Tx, l Lease) error {
 		return err
 	}
 	if port {
-		return fmt.Errorf("%w: delete the Metal port before releasing its address", ErrConflict)
+		return ErrPortRemains
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM metal_ports WHERE lease_id=$1`, l.ID); err != nil {
+		return err
 	}
 	if b.LeaseID != l.ID || b.ProjectID != l.ProjectID || b.Generation != l.Generation {
 		return fmt.Errorf("%w: Metal binding identity cannot be confirmed", ErrConflict)

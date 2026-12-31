@@ -13,7 +13,7 @@ var _ pve.MetalPortJournal = (*Store)(nil)
 func (s *Store) PortIdentity(ctx context.Context, leaseID string) (*pve.MetalPortIdentity, error) {
 	var id *pve.MetalPortIdentity
 	err := s.db.Pool.QueryRow(ctx, `SELECT b.port_identity FROM metal_network_bindings b JOIN metal_leases l ON l.id=b.lease_id
-WHERE b.lease_id=$1 AND l.assignment_state NOT IN ('retired','returned') AND l.generation::text=b.binding->>'generation'`, leaseID).Scan(&id)
+WHERE b.lease_id=$1 AND l.`+activeLease+` AND l.generation::text=b.binding->>'generation'`, leaseID).Scan(&id)
 	return id, rowError(err)
 }
 

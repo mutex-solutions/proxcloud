@@ -81,6 +81,7 @@ type MetalPort struct {
 	// never to a project.
 	Maintenance *MetalMaintenance
 	Admit       func(context.Context) error
+	Task        func(UPID) // optional: hears of every task that changes the port VM
 }
 
 // MetalMaintenance is all that a machine reaches, and is reached by, while it is inspected or erased.
@@ -124,7 +125,8 @@ func portDrift(check string) error {
 	return conflictf("Metal port does not match the assignment: %s", check)
 }
 
-func (p MetalPort) validate(ctx context.Context) error {
+// Validate checks the assignment itself and that the node answers as part of its cluster.
+func (p MetalPort) Validate(ctx context.Context) error {
 	mac, err := net.ParseMAC(p.MAC)
 	ip, _ := netip.ParseAddr(p.IP)
 	gw, _ := netip.ParseAddr(p.Gateway)
@@ -133,13 +135,21 @@ func (p MetalPort) validate(ctx context.Context) error {
 	if m := p.Maintenance; m != nil {
 		project, bridge = p.ProjectID == "" && len(m.Allow) > 0 && m.Conductor.IsValid() && m.Conductor.Bits() > 0, metalWire
 	}
-	if p.Service == nil || p.Journal == nil || p.MetalPortSpec.ServiceID == "" || p.MetalPortSpec.ServiceID != p.Service.ServiceID ||
+	if p.Service == nil || p.Journal == nil {
+		return errPortIdentity
+	}
+	// No answer is not another cluster: only the second may be taken for drift.
+	ca := p.C.ClusterCAFingerprint(ctx, p.Node)
+	if ca == "" {
+		return fmt.Errorf("pve: node %s did not report the certificate of its cluster", p.Node)
+	}
+	if p.MetalPortSpec.ServiceID == "" || p.MetalPortSpec.ServiceID != p.Service.ServiceID ||
 		strings.HasPrefix(MetalPortPool, p.PoolPrefix) || !metalLease.MatchString(p.LeaseID) || p.Generation <= 0 || !project ||
 		p.Node == "" || p.Template == "" || p.Storage == "" || p.ClusterCA == "" || !metalWire.MatchString(p.WireBridge) ||
 		!bridge.MatchString(p.VNet) || p.WireBridge == p.VNet || p.WireVLAN < 1 || p.WireVLAN > 4094 || p.MTU < 1280 || p.MTU > 9216 ||
 		err != nil || len(mac) != 6 || mac[0]&1 != 0 || mac.String() != p.MAC || p.MAC == "00:00:00:00:00:00" ||
 		nerr != nil || !network.Addr().Is4() || network.Masked() != network || ip == gw || !network.Contains(ip) || !network.Contains(gw) ||
-		p.C.ClusterCAFingerprint(ctx, p.Node) != p.ClusterCA {
+		ca != p.ClusterCA {
 		return errPortIdentity
 	}
 	return nil
@@ -276,7 +286,7 @@ func (p MetalPort) read(ctx context.Context, id MetalPortIdentity, fresh bool) (
 }
 
 func (p MetalPort) owned(ctx context.Context) (portVM, error) {
-	if err := p.validate(ctx); err != nil {
+	if err := p.Validate(ctx); err != nil {
 		return portVM{}, err
 	}
 	id, err := p.Journal.PortIdentity(ctx, p.LeaseID)
@@ -319,6 +329,9 @@ func (p MetalPort) wait(ctx context.Context, up UPID, err error) error {
 	}
 	if up == "" {
 		return portDrift("Proxmox accepted a change without a task")
+	}
+	if p.Task != nil {
+		p.Task(up)
 	}
 	return p.C.WaitTask(ctx, up)
 }
@@ -431,7 +444,7 @@ func (p MetalPort) prepare(ctx context.Context, id MetalPortIdentity) (portVM, e
 
 // EnsurePort never starts an unrecorded clone or restarts with a link up.
 func (p MetalPort) EnsurePort(ctx context.Context) error {
-	if err := p.validate(ctx); err != nil {
+	if err := p.Validate(ctx); err != nil {
 		return err
 	}
 	id, err := p.Journal.PortIdentity(ctx, p.LeaseID)
@@ -599,14 +612,14 @@ func (p MetalPort) verify(ctx context.Context, v portVM, opts map[string]string)
 	if len(rules) != 1 || rules[0].Type != "group" || rules[0].Enable != 1 || rules[0].Iface != "" {
 		return portDrift(checkGroup)
 	}
-	group, err := p.ownedGroup(ctx, p.ProjectID, rules[0].Action)
+	groups, err := p.C.ListFirewallGroups(ctx)
 	if err != nil {
 		return err
 	}
-	if group == nil {
-		return portDrift(checkGroup)
-	}
-	if _, name, ok := aliasProject(group.Comment); !ok || name != DefaultSecurityGroupName {
+	if !slices.ContainsFunc(groups, func(g FirewallGroup) bool {
+		owner, name, ok := aliasProject(g.Comment)
+		return g.Group == rules[0].Action && ok && owner == p.ProjectID && name == DefaultSecurityGroupName
+	}) {
 		return portDrift(checkGroup)
 	}
 	_, err = p.guest(ctx, v, "check")
@@ -673,7 +686,7 @@ func (p MetalPort) close(ctx context.Context) (portVM, error) {
 		}
 		return v, portDrift(checkPending)
 	}
-	if v.links(v.live, true) {
+	if v.isolated() {
 		return v, nil
 	}
 	params := map[string]string{}
@@ -689,7 +702,7 @@ func (p MetalPort) close(ctx context.Context) (portVM, error) {
 	if readErr != nil {
 		return v, errors.Join(err, readErr)
 	}
-	if err == nil && after.settled() && len(nicKeys(after.live)) == 2 && linkDown(after.live.Str("net0")) && linkDown(after.live.Str("net1")) {
+	if err == nil && after.settled() && after.isolated() {
 		return after, nil
 	}
 	if after.running {
@@ -699,7 +712,13 @@ func (p MetalPort) close(ctx context.Context) (portVM, error) {
 	return after, errors.Join(portDrift("the links were not confirmed down"), err)
 }
 
-func linkDown(nic string) bool { return strings.Contains(","+nic+",", ",link_down=1,") }
+// isolated: every link is down, whatever a NIC was changed to. That is enough to close and to delete. An open needs the
+// exact NICs.
+func (v portVM) isolated() bool {
+	return !slices.ContainsFunc(nicKeys(v.live), func(nic string) bool {
+		return !strings.Contains(","+v.live.Str(nic)+",", ",link_down=1,")
+	})
+}
 
 // checkServiceBridge refuses a service network that is a network of a project.
 func (p MetalPort) checkServiceBridge(ctx context.Context) error {
@@ -832,7 +851,7 @@ func (p MetalPort) Seen(ctx context.Context) (machine, gateway bool, err error) 
 // gone reports the recorded port and whether its VM and disks are proven absent, as for a runner VM. A volume that is
 // left keeps the port recorded: the number alone does not say whose it is.
 func (p MetalPort) gone(ctx context.Context) (id *MetalPortIdentity, gone bool, err error) {
-	if err := p.validate(ctx); err != nil {
+	if err := p.Validate(ctx); err != nil {
 		return nil, false, err
 	}
 	id, err = p.Journal.PortIdentity(ctx, p.LeaseID)
@@ -897,7 +916,7 @@ func (p MetalPort) destroy(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if !v.settled() || !v.links(v.live, true) {
+	if !v.settled() || !v.isolated() {
 		return portDrift(checkClosed)
 	}
 	if err := p.noHA(ctx, v); err != nil {
@@ -920,7 +939,7 @@ func (p MetalPort) destroy(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if v.running || !v.settled() || !v.links(v.live, true) {
+	if v.running || !v.settled() || !v.isolated() {
 		return portDrift(checkClosed)
 	}
 	up, err := p.C.DeleteVMConfigDisks(ctx, p.Node, v.VMID)

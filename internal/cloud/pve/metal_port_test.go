@@ -128,7 +128,7 @@ func newPortFake(t *testing.T) (*portFake, MetalPort) {
 			if r.FormValue("digest") != "digest" {
 				t.Error("missing config fence")
 			}
-			if !linkDown(r.FormValue("net0")) || !linkDown(r.FormValue("net1")) {
+			if !(portVM{live: VMConfig{"net0": r.FormValue("net0"), "net1": r.FormValue("net1")}}).isolated() {
 				f.opens++
 				if f.onOpen != nil {
 					f.onOpen()
@@ -370,6 +370,47 @@ type journalDownAfterSave struct{ *portFake }
 func (j journalDownAfterSave) SavePortIdentity(ctx context.Context, id MetalPortIdentity) error {
 	j.readFail = true
 	return j.portFake.SavePortIdentity(ctx, id)
+}
+
+// Only an answer may be judged: drift is a ConflictError, anything else says nothing about the port. A port that was
+// changed by hand can be closed and deleted, and a closed one gets no further write.
+func TestMetalPortObserveDriftOrNoAnswer(t *testing.T) {
+	ctx := t.Context()
+	f, p := newPortFake(t)
+	var tasks int
+	p.Task = func(UPID) { tasks++ }
+	if err := errors.Join(p.EnsurePort(ctx), p.SetStage(ctx, PortCustomer)); err != nil || tasks == 0 {
+		t.Fatal(tasks, err)
+	}
+	var drift *ConflictError
+	f.grpNote["g1234567"] = OwnershipAlias("other", DefaultSecurityGroupName)
+	if _, err := p.Observe(ctx); !errors.As(err, &drift) {
+		t.Fatalf("the group of another project: %v", err)
+	}
+	f.grpNote["g1234567"] = OwnershipAlias("p", DefaultSecurityGroupName)
+	down := p
+	down.Service = &Service{C: p.C, ServiceID: p.Service.ServiceID, PoolPrefix: p.PoolPrefix}
+	var err error
+	if down.C, err = New(Config{APIURL: "http://127.0.0.1:1", TokenID: "test@pve!test", Secret: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := down.Observe(ctx); err == nil || errors.As(err, &drift) {
+		t.Fatalf("no answer was taken for drift: %v", err)
+	}
+	f.vms[210].cfg["net0"] = strings.Replace(f.vms[210].cfg.Str("net0"), "bridge=vtenant", "bridge=vother", 1)
+	if _, err := p.Observe(ctx); !errors.As(err, &drift) {
+		t.Fatalf("another bridge: %v", err)
+	}
+	if err := p.SetStage(ctx, PortClosed); err != nil {
+		t.Fatal(err)
+	}
+	tasks = 0
+	if err := p.SetStage(ctx, PortClosed); err != nil || tasks != 0 {
+		t.Fatalf("closed twice with %d tasks: %v", tasks, err)
+	}
+	if err := p.Delete(ctx); err != nil || f.deletes != 1 {
+		t.Fatalf("delete: %v", err)
+	}
 }
 
 // Proxmox can apply an accepted link-up after the caller has gone. The port must still end closed.
