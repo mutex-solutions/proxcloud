@@ -54,6 +54,49 @@ func TestVaultAppRequestAndRights(t *testing.T) {
 	}
 }
 
+func TestVaultGeneratedGrantRequests(t *testing.T) {
+	_, _, _, f := runtimeFixture()
+	f.Patterns = []string{rbac.VaultAdmin, rbac.VaultRead, rbac.ProjectCloudResourceAPIAcc}
+	for _, tc := range []struct {
+		path, grant  string
+		valid, write bool
+	}{
+		{"shop/db", `{"kind":"kv-path","update":true}`, true, true},
+		{"shop", `{"kind":"kv-prefix","list":true}`, true, false},
+		{"shop", `{"kind":"kv-prefix","read":true,"update":true}`, true, true},
+		{"key", `{"kind":"transit","encrypt":true}`, true, true},
+		{"key", `{"kind":"transit","decrypt":true}`, true, false},
+		{"shop/db", `{"kind":"kv-path","list":true}`, false, false},
+		{"shop/*", `{"kind":"kv-prefix","read":true}`, false, false},
+		{"shop/db", `{"kind":"transit","encrypt":true}`, false, false},
+		{"key", `{"kind":"transit","read":true,"decrypt":true}`, false, false},
+		{"shop", `{"kind":"kv-prefix","read":null}`, false, false},
+		{"shop", `{"kind":"kv-prefix","read":true,"read":false}`, false, false},
+		{"shop", `{"kind":"kv-prefix","read":true,"policy":"raw"}`, false, false},
+		{"shop", `{}`, false, false},
+	} {
+		for _, action := range []string{vaultAppCreate, vaultAppPreview} {
+			r := httptest.NewRequest("POST", "/?serviceId=store&location=pve", strings.NewReader(`{"name":"orders","path":"`+tc.path+`","grant":`+tc.grant+`}`))
+			r.Header.Set("Content-Type", "application/json")
+			q := vaultRequest{project: vaultProjectID, action: action}
+			if err := q.parse(r); (err == nil) != tc.valid {
+				t.Fatalf("%s %s: %v", action, tc.grant, err)
+			}
+			if !tc.valid {
+				continue
+			}
+			if denied := q.rights(f) != nil; denied != tc.write {
+				t.Errorf("%s %s: wrong delegation decision", action, tc.grant)
+			}
+			writer := f
+			writer.Patterns = append(slices.Clone(f.Patterns), rbac.VaultWrite)
+			if q.rights(writer) != nil {
+				t.Errorf("%s %s: writer denied", action, tc.grant)
+			}
+		}
+	}
+}
+
 func TestVaultKubernetesRequestAndRights(t *testing.T) {
 	const account = `{"clusterId":"row-1","namespace":"shop","serviceAccount":"eso"}`
 	for body, want := range map[string]bool{
@@ -104,7 +147,7 @@ func TestVaultAppSessionCurrentGrant(t *testing.T) {
 	l := vaultLogin{ID: vaultRandomID(), Scope: row, Epoch: appEpoch(p), Item: q.Secrets["orders/db"].ID, Path: "orders/db", Name: "orders", Creator: "actor", Credential: vaultRandomID(), State: loginActive, Role: "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa", Accessor: "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb", Days: 90, Expires: now.Add(time.Hour)}
 	const token = "synthetic-session-token"
 	s := vaultSessionRow{ID: appDigest(token), PublicID: vaultRandomID(), Kind: vaultAppSession, Scope: row, LoginID: l.ID, Credential: l.Credential, Item: l.Item, Accessor: "synthetic-accessor", Expires: now.Add(5 * time.Minute)}
-	if !l.matches(row, q) || !s.allows(l, l.Path, now) || s.allows(l, "orders/cache", now) || s.allows(l, l.Path, s.Expires) {
+	if !l.matches(row, q) || !s.allows(l, now) || s.allows(l, s.Expires) || len(l.Grant.Capabilities(l.Path, "secret/data/orders/cache")) != 0 {
 		t.Fatal("wrong path or expiry decision")
 	}
 	b, id, err := pgdoc.Marshal(s)
@@ -122,14 +165,14 @@ func TestVaultAppSessionCurrentGrant(t *testing.T) {
 	} {
 		other := l
 		mutate(&other)
-		if s.allows(other, l.Path, now) {
+		if s.allows(other, now) {
 			t.Fatal("stale or blocked login revived")
 		}
 	}
 	k8s := l
 	k8s.Kind, k8s.Accessor, k8s.Audience = loginKubernetes, "", loginAudience(l.ID)
 	k8s.Workload = vaultWorkload{ClusterID: "row-1", Namespace: "shop", ServiceAccount: "eso", AccountUID: "uid-eso"}
-	if !k8s.matches(row, q) || !k8s.active(now) || !s.allows(k8s, l.Path, now) {
+	if !k8s.matches(row, q) || !k8s.active(now) || !s.allows(k8s, now) {
 		t.Fatal("Kubernetes login refused")
 	}
 	for name, mutate := range map[string]func(*vaultLogin){
@@ -238,7 +281,7 @@ func TestVaultAppCreateProjection(t *testing.T) {
 			}
 			checked := false
 			can := appIssuanceEligible(f, row, quota, mode != "growth", func() bool { checked = true; return mode != "no proof" }) && count < 20
-			if can != (mode == "eligible") || checked != (mode == "eligible" || mode == "no proof" || mode == "full") {
+			if can != (mode == "eligible" || mode == "no paths" || mode == "pending") || checked != (mode == "eligible" || mode == "no proof" || mode == "full" || mode == "no paths" || mode == "pending") {
 				t.Fatal("unexpected workload admission")
 			}
 			view := vaultAppListView{Logins: []vaultLoginView{}, CanCreateApp: can}

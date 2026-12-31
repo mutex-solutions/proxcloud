@@ -26,9 +26,9 @@ path "secret/data/checkout/demo" {
 
 ## Enrol an account
 
-A Vault administrator enrols one service account for one existing secret, in the console (**Application logins → New application login… → Kubernetes service account**) or with `POST /api/v1/project/{id}/vault/approles` and `kubernetes: {clusterId, namespace, serviceAccount}` ([API](api.md#managed-vault-application-logins)). This also needs the right to manage cloud resources, because the portal reads inside the cluster. It writes nothing there.
+For this example, a Vault administrator enrols one service account with read access to one existing secret, in the console (**Application logins → New application login… → Kubernetes service account**) or with `POST /api/v1/project/{id}/vault/approles` and `kubernetes: {clusterId, namespace, serviceAccount}` ([API](api.md#managed-vault-application-logins)). This also needs the right to manage cloud resources, because the portal reads inside the cluster. It writes nothing there.
 
-The portal goes through the same journaled steps as for an AppRole login: it creates a policy that reads this one path and a role with only that policy, and reads both back. It issues no SecretID. The answer and the login list show the role (the login ID), the audience, which is different for every login, and the Vault namespace. None of them is a secret.
+The portal goes through the same journaled steps as for an AppRole login: it creates the generated policy and a role with only that policy, and reads both back. The policy can also grant a KV prefix or a named Transit key; this example uses exact read. It issues no SecretID. The answer and the login list show the role (the login ID), the audience, which is different for every login, and the Vault namespace. None of them is a secret.
 
 Revoking the login blocks it and its sessions first and then removes the role and the policy. A transfer or suspension of the project, a new Vault generation, and a secret deleted and created again at the same path end the login as well. Other logins are not affected.
 

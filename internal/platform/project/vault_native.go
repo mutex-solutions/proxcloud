@@ -30,10 +30,10 @@ func appDigest(token string) string {
 	h := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(h[:])
 }
-func (s vaultSessionRow) allows(l vaultLogin, path string, now time.Time) bool {
+func (s vaultSessionRow) allows(l vaultLogin, now time.Time) bool {
 	return !s.Blocked && s.Human == nil && (s.Kind == vaultAppSession || s.Kind == "" && s.PublicID == "") &&
 		s.Scope == l.Scope && s.LoginID == l.ID && s.Credential == l.Credential && s.Item == l.Item &&
-		s.Accessor != "" && path == l.Path && s.Expires.After(now) && !s.Expires.After(l.Expires) && l.active(now)
+		s.Accessor != "" && s.Grant == l.Grant && (s.Path == l.Path || s.Path == "" && s.Grant == (vault.AppPolicy{})) && s.Expires.After(now) && !s.Expires.After(l.Expires) && l.active(now)
 }
 
 func (v *vaultProvider) cleanupApp(ctx context.Context, n vault.Namespace, parent string, l vaultLogin) error {
@@ -218,7 +218,7 @@ func (v *vaultProvider) recordedLogin(ctx context.Context, row vaultBindingRecor
 		return vaultLogin{}, vault.ErrDenied
 	}
 	a.event.Actor = &audit.AuditActor{Type: "VAULT_APP", ID: rows[0].ID}
-	a.item = rows[0].Item
+	a.item = rows[0].ID
 	return rows[0], nil
 }
 
@@ -271,7 +271,7 @@ func (h *Handler) nativeLogin(ctx context.Context, installation, namespace, kind
 		}
 		policy = l.grant().PolicyName()
 		a.appSession = &vaultSessionRow{ID: appDigest(session.Token()), PublicID: vaultRandomID(), Kind: vaultAppSession, Scope: row,
-			LoginID: l.ID, Credential: l.Credential, Item: l.Item, Accessor: session.Accessor(), Expires: expires}
+			LoginID: l.ID, Credential: l.Credential, Item: l.Item, Path: l.Path, Grant: l.Grant, Accessor: session.Accessor(), Expires: expires}
 		return nil
 	})
 	if err != nil || time.Until(expires) < time.Second || session.Token() == "" {
@@ -289,7 +289,7 @@ func (h *Handler) nativeLogin(ctx context.Context, installation, namespace, kind
 }
 
 // vaultHolder is the checked holder of one recorded token: a person, or an
-// application with the login that its one path comes from.
+// application with its current fixed grant.
 type vaultHolder struct {
 	provider *vaultProvider
 	quota    *vaultQuota
@@ -304,14 +304,12 @@ type vaultHolder struct {
 // person tells the two kinds apart. withNativeSession has checked the kind.
 func (s *vaultHolder) person() bool { return s.session.Human != nil }
 
-// item is the inventory item that the holder may read at this path.
+func (s *vaultHolder) appAllows(path, cap string) bool {
+	return slices.Contains(s.login.Grant.Capabilities(s.login.Path, path), cap)
+}
+
+// item only returns committed inventory items; callers check the grant first.
 func (s *vaultHolder) item(path string) (string, error) {
-	if !s.person() {
-		if path != s.login.Path {
-			return "", vault.ErrDenied
-		}
-		return s.login.Item, nil
-	}
 	slot, ok := s.quota.Secrets[path]
 	if !ok || slot.Pending {
 		return "", vault.ErrNotFound
@@ -348,7 +346,7 @@ func (h *Handler) withNativeSession(ctx context.Context, installation, namespace
 			return h.checkHumanSession(c, s.session, row, epoch, right)
 		}
 		l := &s.login
-		if found, err := v.db.C(vaultLoginTable).Get(c, s.session.LoginID, l); err != nil || !found || !l.matches(row, quota) || l.Epoch != epoch || !s.session.allows(*l, l.Path, time.Now()) {
+		if found, err := v.db.C(vaultLoginTable).Get(c, s.session.LoginID, l); err != nil || !found || !l.matches(row, quota) || l.Epoch != epoch || !s.session.allows(*l, time.Now()) {
 			return vault.ErrDenied
 		}
 		a.event.Actor = &audit.AuditActor{Type: "VAULT_APP", ID: l.ID}
@@ -366,6 +364,9 @@ func (h *Handler) VaultAppRead(ctx context.Context, installation, namespace, tok
 	}
 	var result vault.Secret
 	err := h.withNativeSession(ctx, installation, namespace, vaultNativeRead, token, func(c context.Context, s *vaultHolder) error {
+		if !s.person() && !s.appAllows("secret/data/"+path, "read") {
+			return vault.ErrDenied
+		}
 		var err error
 		if s.audit.item, err = s.item(path); err != nil {
 			return err
@@ -412,8 +413,8 @@ func (h *Handler) VaultNativeRevoke(ctx context.Context, installation, namespace
 	})
 }
 
-// VaultNativeHistory and VaultNativeList are for persons only: a login covers
-// the value at one path, not its history or its siblings.
+// VaultNativeHistory is for persons only. A workload can list a directory
+// if granted, but never read the version history metadata.
 func (h *Handler) VaultNativeHistory(ctx context.Context, installation, namespace, token, path string) (vault.History, error) {
 	if !vault.ValidPath(path) {
 		return vault.History{}, vault.ErrDenied
@@ -440,11 +441,20 @@ func (h *Handler) VaultNativeHistory(ctx context.Context, installation, namespac
 // from the same inventory as the console. A directory ends with a slash.
 func (h *Handler) VaultNativeList(ctx context.Context, installation, namespace, token, dir string) ([]string, error) {
 	var out []string
-	err := h.withNativeSession(ctx, installation, namespace, vaultNativeList, token, func(_ context.Context, s *vaultHolder) error {
-		if !s.person() {
+	err := h.withNativeSession(ctx, installation, namespace, vaultNativeList, token, func(c context.Context, s *vaultHolder) error {
+		if !s.person() && !s.appAllows("secret/metadata/"+dir, "list") {
 			return vault.ErrDenied
 		}
-		if out = vaultChildren(s.quota.Secrets, dir); len(out) == 0 {
+		out = vaultChildren(s.quota.Secrets, dir)
+		if !s.person() && len(out) > 0 {
+			// Restrict the provider's answer to committed inventory children.
+			keys, err := s.ns.ListKV(c, token, dir)
+			if err != nil {
+				return err
+			}
+			out = slices.DeleteFunc(out, func(key string) bool { return !slices.Contains(keys, key) })
+		}
+		if len(out) == 0 {
 			return vault.ErrNotFound
 		}
 		return nil
@@ -457,8 +467,8 @@ func (h *Handler) VaultNativeList(ctx context.Context, installation, namespace, 
 
 // VaultNativeChange runs a write or a Transit request as the same operation of
 // the console: one lock, rate, inventory and audit action for both, but the
-// caller's own token at Vault. It is for persons only: a login covers no more
-// than the value at one path. The answer is the data of the reply, or nil.
+// caller's own token at Vault. Workload grants allow only CAS updates to
+// existing secrets and named Transit operations, not creation or deletion.
 func (h *Handler) VaultNativeChange(ctx context.Context, installation, namespace, token, operation, name string, body []byte) (any, error) {
 	q, err := nativeChange(operation, name, body)
 	if err != nil {
@@ -467,7 +477,21 @@ func (h *Handler) VaultNativeChange(ctx context.Context, installation, namespace
 	var answer vaultAnswer
 	err = h.withNativeSession(ctx, installation, namespace, q.action, token, func(c context.Context, s *vaultHolder) error {
 		if !s.person() {
-			return vault.ErrDenied
+			switch q.action {
+			case vaultWrite:
+				if q.cas == 0 || !s.appAllows("secret/data/"+q.path, "update") {
+					return vault.ErrDenied
+				}
+				if _, err := s.item(q.path); err != nil {
+					return err
+				}
+			case vaultEncrypt, vaultDecrypt:
+				if !s.appAllows("transit/"+operation+"/"+q.key, "update") {
+					return vault.ErrDenied
+				}
+			default:
+				return vault.ErrDenied
+			}
 		}
 		s.audit.item, s.audit.version = cmp.Or(s.quota.Secrets[q.path].ID, s.quota.Keys[q.key].ID), q.version
 		var err error
@@ -568,7 +592,13 @@ func (h *Handler) VaultNativeCapabilities(ctx context.Context, installation, nam
 }
 
 func (s *vaultHolder) capabilities(path string) []string {
-	if name, ok := strings.CutPrefix(path, "secret/data/"); ok && vault.ValidPath(name) && (s.person() || name == s.login.Path) {
+	if !s.person() {
+		if caps := s.login.Grant.Capabilities(s.login.Path, path); len(caps) > 0 {
+			return caps
+		}
+		return []string{"deny"}
+	}
+	if name, ok := strings.CutPrefix(path, "secret/data/"); ok && vault.ValidPath(name) {
 		if s.write {
 			return []string{"create", "read", "update"}
 		}

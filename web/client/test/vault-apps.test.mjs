@@ -50,6 +50,20 @@ test('list projects metadata only and treats omitted or malformed capability as 
   }
 })
 
+test('review displays the server-generated policy for a prefix grant', async t => {
+  const wanted = {...draft,path:'demo',grant:{kind:'kv-prefix',list:true}}
+  const policy = 'path "secret/metadata/demo/*" { capabilities = ["list"] }'
+  const mock = t.mock.method(globalThis,'fetch',async(url,o) => {
+    assert.match(new URL(url).pathname,/\/approles\/preview$/)
+    assert.equal(o.method,'POST')
+    assert.deepEqual(JSON.parse(o.body),wanted)
+    return answer({policy})
+  })
+  assert.equal(await client().previewApp(rights,empty,[],wanted),policy)
+  assert.equal(mock.mock.callCount(),1)
+  assert.equal(validAppDraft({...wanted,grant:{kind:'kv-path',list:true}},empty,paths),false)
+})
+
 test('rechecks eligibility and sends one scoped create containing only metadata; no credential-bearing URL',async t=>{
   const methods = []
   t.mock.method(globalThis,'fetch',async(url,o)=>{

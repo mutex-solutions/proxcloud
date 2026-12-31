@@ -27,6 +27,7 @@ const (
 	vaultEnable        = "VAULT_ENABLE"
 	vaultRemove        = "VAULT_REMOVE"
 	vaultAppList       = "VAULT_APP_LIST"
+	vaultAppPreview    = "VAULT_APP_PREVIEW"
 	vaultAppCreate     = "VAULT_APP_CREATE"
 	vaultToken         = "VAULT_TOKEN"
 	vaultAppReplace    = "VAULT_APP_REPLACE"
@@ -64,6 +65,7 @@ func (h *Handler) vaultRoutes(r chi.Router) {
 	r.Post(base+"/enable", h.vaultRoute(vaultEnable))
 	r.Post(base+"/remove", h.vaultRoute(vaultRemove))
 	r.Get(base+"/approles", h.vaultRoute(vaultAppList))
+	r.Post(base+"/approles/preview", h.vaultRoute(vaultAppPreview))
 	r.Post(base+"/approles", h.vaultRoute(vaultAppCreate))
 	r.Post(base+"/token", h.vaultRoute(vaultToken))
 	r.Post(base+"/approles/{loginId}/replace", h.vaultRoute(vaultAppReplace))
@@ -96,7 +98,7 @@ func vaultPermission(action string) string {
 		return rbac.VaultRead
 	case vaultWrite, vaultRestore, vaultDelete, vaultUndo, vaultEncrypt:
 		return rbac.VaultWrite
-	case vaultEnable, vaultRemove, vaultCreate, vaultRotate, vaultKeyConfig, vaultKeyDelete, vaultAppList, vaultAppCreate, vaultAppReplace, vaultAppRevoke, vaultSessionList, vaultSessionRevoke, vaultDestroy, vaultForget:
+	case vaultEnable, vaultRemove, vaultCreate, vaultRotate, vaultKeyConfig, vaultKeyDelete, vaultAppList, vaultAppPreview, vaultAppCreate, vaultAppReplace, vaultAppRevoke, vaultSessionList, vaultSessionRevoke, vaultDestroy, vaultForget:
 		return rbac.VaultAdmin
 	}
 	return ""
@@ -111,6 +113,7 @@ type vaultRequest struct {
 	ciphertext                         string
 	sessionID, loginID, appName        string
 	appEpoch                           string
+	grant                              vault.AppPolicy
 	days, overlapHours                 int
 	write                              bool
 	removal                            *vaultCounts  // nil: detach a Vault that was never enabled
@@ -124,7 +127,7 @@ func (q vaultRequest) rights(f rbac.Facts) error {
 	if err := vaultRights(f, q.action); err != nil {
 		return err
 	}
-	if q.workload != (vaultWorkload{}) && !rbac.Decide(f, rbac.ProjectCloudResourceManage).Allowed {
+	if !appGrantAllowed(f, q.grant) || q.workload != (vaultWorkload{}) && !rbac.Decide(f, rbac.ProjectCloudResourceManage).Allowed {
 		return vault.ErrDenied
 	}
 	return nil
@@ -230,7 +233,11 @@ func (q *vaultRequest) parse(r *http.Request) error {
 	if err != nil || len(data) > max || !utf8.Valid(data) {
 		return vault.ErrInvalid
 	}
-	obj, err := vaultObject(data, 4)
+	limit := 4
+	if q.action == vaultAppCreate || q.action == vaultAppPreview {
+		limit = 5
+	}
+	obj, err := vaultObject(data, limit)
 	if err != nil {
 		return err
 	}
@@ -247,12 +254,34 @@ func (q *vaultRequest) parse(r *http.Request) error {
 				return vault.ErrInvalid
 			}
 		}
-	case vaultAppCreate:
+	case vaultAppCreate, vaultAppPreview:
 		q.days = 90
-		if !read("path", &q.path) || !vault.ValidPath(q.path) || !read("name", &q.appName) || !vault.ValidKey(q.appName) {
+		if !read("path", &q.path) || !read("name", &q.appName) || !vault.ValidKey(q.appName) {
 			return vault.ErrInvalid
 		}
 		if _, ok := obj["days"]; ok && (!read("days", &q.days) || q.days < 1 || q.days > 365) {
+			return vault.ErrInvalid
+		}
+		if raw, ok := obj["grant"]; ok {
+			delete(obj, "grant")
+			grant, err := vaultObject(raw, 6)
+			if err != nil || json.Unmarshal(grant["kind"], &q.grant.Kind) != nil || q.grant.Kind == "" {
+				return vault.ErrInvalid
+			}
+			delete(grant, "kind")
+			for k, dst := range map[string]*bool{"read": &q.grant.Read, "list": &q.grant.List, "update": &q.grant.Update, "encrypt": &q.grant.Encrypt, "decrypt": &q.grant.Decrypt} {
+				if value, ok := grant[k]; ok {
+					if json.Unmarshal(value, dst) != nil {
+						return vault.ErrInvalid
+					}
+					delete(grant, k)
+				}
+			}
+			if len(grant) != 0 {
+				return vault.ErrInvalid
+			}
+		}
+		if !q.grant.Valid(q.path) {
 			return vault.ErrInvalid
 		}
 		if raw, ok := obj["kubernetes"]; ok {

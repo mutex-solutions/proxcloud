@@ -34,6 +34,8 @@ type vaultSessionRow struct {
 	LoginID    string             `json:"loginId,omitempty"`
 	Credential string             `json:"credential,omitempty"`
 	Item       string             `json:"item,omitempty"`
+	Path       string             `json:"path,omitempty"`
+	Grant      vault.AppPolicy    `json:"grant,omitzero"`
 	Human      *vaultHuman        `json:"human,omitempty"`
 }
 

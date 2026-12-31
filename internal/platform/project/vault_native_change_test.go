@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -80,7 +81,7 @@ type changeUpstream struct {
 func (u *changeUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	path, token := strings.TrimPrefix(r.URL.Path, "/v1/"), r.Header.Get("X-Vault-Token")
+	path, token := strings.TrimPrefix(r.URL.RequestURI(), "/v1/"), r.Header.Get("X-Vault-Token")
 	var in map[string]any
 	if r.ContentLength > 0 && json.NewDecoder(r.Body).Decode(&in) != nil {
 		u.t.Error("invalid request")
@@ -273,7 +274,7 @@ func TestVaultNativeChangesPostgres(t *testing.T) {
 			t.Errorf("%s and %s at %d: native %v, console %d", name, other, cas, fromNative, fromConsole)
 		}
 	}
-	for cas := 2; cas < 10; cas++ {
+	for cas := 2; cas < 9; cas++ {
 		race("orders/db", cas, "orders/db")
 	}
 	if code := console("orders/second", 0); code != 200 {
@@ -293,6 +294,55 @@ func TestVaultNativeChangesPostgres(t *testing.T) {
 		if ok, err := inventory.Replace(ctx, scope.ID, slots); err != nil || !ok {
 			t.Fatal(err)
 		}
+	}
+
+	// The same native endpoints enforce a workload's immutable grant before dispatch.
+	grant := func(path, item string, policy vault.AppPolicy) {
+		t.Helper()
+		login, session := f.login, f.app
+		login.Path, login.Item, login.Grant = path, item, policy
+		session.Path, session.Item, session.Grant = path, item, policy
+		if ok, err := f.db.C(vaultLoginTable).Replace(ctx, login.ID, login); !ok || err != nil {
+			t.Fatal("save grant", err)
+		}
+		if ok, err := f.db.C(vaultSessionTable).Replace(ctx, session.ID, session); !ok || err != nil {
+			t.Fatal("save session", err)
+		}
+	}
+	used()
+	grant("orders", "orders", vault.AppPolicy{Kind: vault.AppKVPrefix, List: true, Update: true})
+	up.mu.Lock()
+	up.rows["secret/metadata/orders?list=true"] = map[string][]string{"keys": {"db", "second", "foreign"}}
+	up.mu.Unlock()
+	fresh()
+	if list, err := h.VaultNativeList(ctx, id, namespace, appToken, "orders"); err != nil || !slices.Equal(list, []string{"db", "second"}) {
+		t.Fatal("prefix list did not intersect committed inventory", list, err)
+	}
+	if _, err := h.VaultNativeList(ctx, id, namespace, appToken, ""); err != vault.ErrDenied {
+		t.Fatal("prefix grant allowed parent LIST", err)
+	}
+	if _, err := h.VaultAppRead(ctx, id, namespace, appToken, "orders/db", 0); err != vault.ErrDenied {
+		t.Fatal("update-only grant could read", err)
+	}
+	check(appToken, "write", "orders/db", put(0), "", vault.ErrDenied)
+	check(appToken, "write", "orders-mirror/db", put(9), "", vault.ErrDenied)
+	check(appToken, "write", "orders/db", put(9), `{"deletion_time":"","destroyed":false,"version":10}`, nil)
+	grant("orders", ledger.Keys["orders"].ID, vault.AppPolicy{Kind: vault.AppTransit, Encrypt: true})
+	check(appToken, "encrypt", "orders", plain, `{"ciphertext":"vault:v1:ZGVtbw=="}`, nil)
+	check(appToken, "decrypt", "orders", sealed, "", vault.ErrDenied)
+	check(appToken, "encrypt", "other", plain, "", vault.ErrDenied)
+	if n := used(); n["POST secret/data "+appToken] != 1 || n["POST transit/encrypt "+appToken] != 1 || len(n) != 2 {
+		t.Error("wrong native workload data requests", n)
+	}
+	// The portal refuses a session whose login has since changed, even for lookup.
+	changed := f.login
+	changed.Path, changed.Item = "orders", ledger.Keys["orders"].ID
+	changed.Grant = vault.AppPolicy{Kind: vault.AppTransit, Encrypt: true, Decrypt: true}
+	if ok, err := f.db.C(vaultLoginTable).Replace(ctx, changed.ID, changed); !ok || err != nil {
+		t.Fatal("save changed grant", err)
+	}
+	if _, err := h.VaultNativeSession(ctx, id, namespace, appToken); err != vault.ErrDenied {
+		t.Fatal("session survived grant change", err)
 	}
 
 	// Without space only what stores nothing new goes on.

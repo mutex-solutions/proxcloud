@@ -32,6 +32,7 @@ async function open(page: Page, permissions: string[], missing = "") {
     if (path === "/project/p1/vault") {
       return ok({ ...VAULT, state: "ready", canRead: true, canWrite: true, canAdmin: true, secretCount: 1, secretLimit: 10, keyCount: 0, keyLimit: 10 })
     }
+    if (path === "/project/p1/vault/approles/preview") return ok({ policy: 'path "secret/data/shop/db" { capabilities = ["read"] }' })
     if (path === "/project/p1/vault/approles") return ok({ logins: [], canCreateApp: true })
     if (path === "/project/p1/vault/secrets") return ok({ paths: ["shop/db"] })
     return path.startsWith("/project/p1/resource") ? ok([]) : gone()
@@ -66,6 +67,7 @@ test("only the 404 of a new login keeps the panel open", async ({ page }) => {
   await page.getByRole("textbox", { name: "Login name" }).fill("checkout")
   await page.getByRole("combobox", { name: "Exact secret path" }).selectOption("shop/db")
   await page.getByRole("button", { name: "Review grant" }).click()
+  await expect(page.getByLabel("Generated Vault policy")).toContainText('secret/data/shop/db')
   await page.getByRole("button", { name: "Confirm and issue credential" }).click()
   await expect(page.getByText("Not found. Check the names")).toBeVisible()
   await expect(page.getByRole("button", { name: "List application logins" })).toBeVisible()

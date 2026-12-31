@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -16,20 +17,118 @@ const AppTokenMaxSeconds = 300
 type AppGrant struct {
 	ID, CredentialID, Path string
 	Days                   int
+	Grant                  AppPolicy
 	// NoSecret: the portal checks the workload itself, so nobody is given a SecretID.
 	NoSecret bool
 }
 
+const (
+	AppKVPath   = "kv-path"
+	AppKVPrefix = "kv-prefix"
+	AppTransit  = "transit"
+)
+
+// AppPolicy is a fixed set of choices, never customer-supplied ACL text.
+// The zero value is the legacy exact-path reader, including its original ACL.
+type AppPolicy struct {
+	Kind    string `json:"kind"`
+	Read    bool   `json:"read,omitempty"`
+	List    bool   `json:"list,omitempty"`
+	Update  bool   `json:"update,omitempty"`
+	Encrypt bool   `json:"encrypt,omitempty"`
+	Decrypt bool   `json:"decrypt,omitempty"`
+}
+
+func (p AppPolicy) Valid(path string) bool {
+	switch p.Kind {
+	case "":
+		return p == (AppPolicy{}) && ValidPath(path)
+	case AppKVPath:
+		return ValidPath(path) && !p.Encrypt && !p.Decrypt && !p.List && (p.Read || p.Update)
+	case AppKVPrefix:
+		return ValidPath(path+"/a") && !p.Encrypt && !p.Decrypt && (p.Read || p.List || p.Update)
+	case AppTransit:
+		return ValidKey(path) && !p.Read && !p.List && !p.Update && (p.Encrypt || p.Decrypt)
+	}
+	return false
+}
+
+type appRule struct {
+	path string
+	caps []string
+}
+
+func (p AppPolicy) rules(path string) []appRule {
+	if !p.Valid(path) {
+		return nil
+	}
+	var rules []appRule
+	var data []string
+	if p.Read || p.Kind == "" {
+		data = append(data, "read")
+	}
+	if p.Update {
+		data = append(data, "update")
+	}
+	if p.Kind == AppKVPrefix {
+		path += "/*"
+	}
+	if len(data) > 0 {
+		rules = append(rules, appRule{"secret/data/" + path, data})
+	}
+	if p.List {
+		rules = append(rules, appRule{"secret/metadata/" + path, []string{"list"}})
+	}
+	if p.Encrypt {
+		rules = append(rules, appRule{"transit/encrypt/" + path, []string{"update"}})
+	}
+	if p.Decrypt {
+		rules = append(rules, appRule{"transit/decrypt/" + path, []string{"update"}})
+	}
+	return rules
+}
+
+// ACL is both the read-only preview and the exact text installed and verified.
+func (p AppPolicy) ACL(path string) string {
+	rules := p.rules(path)
+	if len(rules) == 0 {
+		return ""
+	}
+	var lines []string
+	for _, r := range rules {
+		lines = append(lines, `path "`+r.path+`" { capabilities = ["`+strings.Join(r.caps, `", "`)+`"] }`)
+	}
+	return strings.Join(lines, "\n") + revokeOwnToken
+}
+
+// Capabilities projects the same rules onto the closed native route set.
+func (p AppPolicy) Capabilities(target, path string) []string {
+	if name, ok := strings.CutPrefix(path, "secret/data/"); ok && !ValidPath(name) {
+		return nil
+	}
+	if name, ok := strings.CutPrefix(path, "secret/metadata/"); ok {
+		if !ValidPath(strings.TrimSuffix(name, "/")) {
+			return nil
+		}
+		// Bao treats LIST targets as directories, even without a trailing slash.
+		path = strings.TrimSuffix(path, "/") + "/"
+	}
+	for _, r := range p.rules(target) {
+		if base, glob := strings.CutSuffix(r.path, "*"); (glob && strings.HasPrefix(path, base)) || path == r.path {
+			return r.caps
+		}
+	}
+	return nil
+}
+
 func (g AppGrant) valid() bool {
-	return docID.MatchString(g.ID) && docID.MatchString(g.CredentialID) && g.ID != g.CredentialID && ValidPath(g.Path) && g.Days >= 1 && g.Days <= 365
+	return docID.MatchString(g.ID) && docID.MatchString(g.CredentialID) && g.ID != g.CredentialID && g.Grant.Valid(g.Path) && g.Days >= 1 && g.Days <= 365
 }
 func (g AppGrant) name() string   { return "pc-app-" + g.ID }
 func (g AppGrant) role() string   { return "auth/approle/role/" + g.name() }
 func (g AppGrant) policy() string { return "sys/policies/acl/" + g.name() }
-func (g AppGrant) acl() string {
-	return `path "secret/data/` + g.Path + `" { capabilities = ["read"] }` + revokeOwnToken
-}
-func (g AppGrant) ttl() int { return g.Days * 86400 }
+func (g AppGrant) acl() string    { return g.Grant.ACL(g.Path) }
+func (g AppGrant) ttl() int       { return g.Days * 86400 }
 
 // PolicyName is what a client shows as the policy of its token.
 func (g AppGrant) PolicyName() string { return g.name() }

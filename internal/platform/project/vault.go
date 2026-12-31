@@ -71,7 +71,7 @@ func vaultRights(f rbac.Facts, action string) error {
 	if f.Token != nil || key == "" || !d.Allowed || (action == vaultRestore && !rbac.Decide(f, rbac.VaultRead).Allowed) ||
 		(action == vaultMetadata && !rbac.Decide(f, rbac.ProjectCloudResourceRead).Allowed) ||
 		(action == vaultToken && !rbac.Decide(f, rbac.ProjectCloudResourceAPIAcc).Allowed) ||
-		((action == vaultAppCreate || action == vaultAppReplace) && (!rbac.Decide(f, rbac.VaultRead).Allowed || !rbac.Decide(f, rbac.ProjectCloudResourceAPIAcc).Allowed)) ||
+		((action == vaultAppCreate || action == vaultAppPreview || action == vaultAppReplace) && (!rbac.Decide(f, rbac.VaultRead).Allowed || !rbac.Decide(f, rbac.ProjectCloudResourceAPIAcc).Allowed)) ||
 		((action == vaultEnable || action == vaultRemove) && !rbac.Decide(f, rbac.ProjectCloudResourceManage).Allowed) {
 		return vault.ErrDenied
 	}
@@ -344,11 +344,12 @@ func (h *Handler) runVault(r *http.Request, rc *httpx.RequestContext, q vaultReq
 	if err != nil || current == nil || current.OrganizationID != p.OrganizationID || !current.IsEnabled() || current.DisabledByOperator {
 		return nil, vault.ErrUnavailable
 	}
-	if (q.action == vaultToken || q.action == vaultAppCreate || q.action == vaultAppReplace || q.action == vaultAppList || q.action == vaultSessionList || q.action == vaultSessionRevoke) && q.appEpoch != appEpoch(current) {
+	if (q.action == vaultToken || q.action == vaultAppCreate || q.action == vaultAppReplace || q.action == vaultAppPreview || q.action == vaultAppList || q.action == vaultSessionList || q.action == vaultSessionRevoke) && q.appEpoch != appEpoch(current) {
 		return nil, vault.ErrUnavailable
 	}
 	now, err := h.policy.facts(ctx, u.Sub, current)
-	if err != nil || now.MembershipID != f.MembershipID || q.rights(now) != nil {
+	if err != nil || now.MembershipID != f.MembershipID || q.rights(now) != nil ||
+		a.staged != nil && !appGrantAllowed(now, a.staged.row.Grant) {
 		return nil, vault.ErrUnavailable
 	}
 	providers, err = providersFor(r, current)

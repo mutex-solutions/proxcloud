@@ -64,7 +64,7 @@ func (h *Handler) SetVaultRuntime(jobs *platformlife.VaultJobs) {
 func vaultReadOnly(action string) bool {
 	switch action {
 	case vaultOverview, vaultMetadata, vaultPaths, vaultVersions, vaultReveal, vaultKeys, vaultEncrypt, vaultDecrypt,
-		vaultAppList, vaultSessionList, vaultNativeLogin, vaultNativeRead, vaultNativeLookup, vaultNativeMeta, vaultNativeList, vaultNativeCaps:
+		vaultAppList, vaultAppPreview, vaultSessionList, vaultNativeLogin, vaultNativeRead, vaultNativeLookup, vaultNativeMeta, vaultNativeList, vaultNativeCaps:
 		return true
 	}
 	return false
@@ -265,6 +265,15 @@ func (v *vaultProvider) run(ctx context.Context, t vaultTarget, q vaultRequest, 
 	}
 	if q.action == vaultForget {
 		return v.forgetItem(ctx, t, q, a)
+	}
+	if q.action == vaultAppPreview {
+		return a.dispatch(ctx, func() (vaultAnswer, error) {
+			policy := q.grant.ACL(q.path)
+			if policy == "" {
+				return nil, vault.ErrInvalid
+			}
+			return func() any { return map[string]string{"policy": policy} }, nil
+		})
 	}
 	if q.action == vaultAppList || q.action == vaultAppCreate || q.action == vaultAppReplace || q.action == vaultAppRevoke {
 		return a.dispatch(ctx, func() (vaultAnswer, error) { return v.manageApps(ctx, t, q, f, a) })

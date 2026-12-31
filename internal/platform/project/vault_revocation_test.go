@@ -173,6 +173,9 @@ func TestVaultRevocationsPostgres(t *testing.T) {
 	h := Handler{vaultProvider: &v}
 	a := vaultAudit{event: audit.ClientUserEvent("owner", ""), log: func(context.Context, audit.AuditEvent) error { return nil }}
 	a.event.OrganizationID = owner.Organization
+	if _, err := db.C("organization_members").InsertOne(ctx, pgdoc.M{"organizationId": owner.Organization, "sub": "owner"}); err != nil {
+		t.Fatal(err)
+	}
 
 	t.Run("session blocked just after a pass", func(t *testing.T) {
 		h.RetryVaultRevocations(ctx)
@@ -276,7 +279,7 @@ func TestVaultRevocationsPostgres(t *testing.T) {
 		if saved.Expires.Before(time.Now().AddDate(0, 0, 29)) || saved.Expires.After(time.Now().AddDate(0, 0, 30)) {
 			t.Fatal("wrong lifetime", saved.Expires)
 		}
-		want, _ := json.Marshal(vaultLoginView{ID: saved.ID, Name: "eso", Path: "orders/db", State: loginActive, Expires: saved.Expires, Kubernetes: &vaultKubernetesView{
+		want, _ := json.Marshal(vaultLoginView{ID: saved.ID, Name: "eso", Path: "orders/db", State: loginActive, Expires: saved.Expires, Policy: saved.Grant.ACL(saved.Path), Kubernetes: &vaultKubernetesView{
 			ClusterID: "row-1", Namespace: "shop", ServiceAccount: "eso", Role: saved.ID, Audience: saved.Audience, VaultNamespace: scope.Namespace.Path}})
 		if string(made) != string(want) || strings.Contains(string(made), handle("a", saved.ID)) || strings.Contains(string(made), "uid-") {
 			t.Fatal("wrong answer", string(made))
@@ -385,7 +388,7 @@ func TestVaultRevocationsPostgres(t *testing.T) {
 		reads := func(l vaultLogin, session string) bool {
 			var s vaultSessionRow
 			ok, err := sessions.Get(ctx, session, &s)
-			return err == nil && ok && s.allows(l, l.Path, time.Now())
+			return err == nil && ok && s.allows(l, time.Now())
 		}
 		if _, err := manage(vaultRequest{action: vaultAppCreate, path: "orders/db", appName: "checkout", days: 1}); err != nil {
 			t.Fatal(err)

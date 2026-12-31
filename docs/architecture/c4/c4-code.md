@@ -105,19 +105,23 @@ absence. Two fixed inventory queries refuse a nonempty mount before first
 publication. Only the provisioner may delete a namespace, at its exact path.
 
 `project/vault_access.go` adds `GET/POST /approles` and `POST /approles/{loginId}/revoke`
-or `/replace`. Only an interactive Vault admin can manage these grants. Creation also requires
-Vault read and cloud API rights. A verified grant journal must advance before
-the portal authorizes issuance or blocks a login. The generated policy permits
-one existing KV leaf, not a prefix. Each grant binds the opaque inventory ID,
-organization, transfer stamp, last suspension and namespace generation. The
+or `/replace`, plus `POST /approles/preview` for the generated ACL. Only an
+interactive Vault admin can manage these grants. Creation also requires Vault
+read and cloud API rights, plus Vault write for update or encrypt. A verified
+grant journal must advance before the portal authorizes issuance or blocks a
+login. Generated ACLs separate KV data, metadata LIST and named Transit
+operations. Exact KV and Transit grants bind the opaque inventory ID; KV prefix
+grants bind the directory. All grants bind the organization, transfer stamp,
+last suspension and namespace generation. Native sessions must match the
+current fixed grant. The list flags creators who are no longer members without
+changing the grant. The
 portal limits each binding to 20 outstanding logins. Only the login list reports
 `canCreateApp`, after checking current rights, journal support, native ingress,
-namespace, storage growth, a committed KV leaf and spare login capacity. A false
+namespace, storage growth and spare login capacity. A false
 result does not prevent cleanup. The portal stores the credential
 accessor, never the SecretID. Success audit and activation share a transaction;
 the SecretID is returned once. A failed or lost result requires inspection and
-revocation, not replay. A replacement is a new login row with the same name and
-path. The commit that activates it also shortens the expiry of the old row to
+revocation, not replay. A replacement is a new login row with the same name and grant. The commit that activates it also shortens the expiry of the old row to
 the chosen overlap (at most 24 hours) or blocks it, so every read of the old
 credential stops by that time. Maintenance then removes its role and sessions.
 The pair counts as one login. A Kubernetes login has no SecretID and refuses it.

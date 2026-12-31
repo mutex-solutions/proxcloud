@@ -110,7 +110,7 @@ func (h *Handler) vaultRemindersDue(ctx context.Context, row vaultBindingRecord,
 			continue
 		}
 		for _, l := range logins {
-			if days := l.listView(row, quota, epoch, now).ExpiryWarningDays; days != 0 {
+			if days := l.listView(row, quota, epoch, now, false).ExpiryWarningDays; days != 0 {
 				due = append(due, vaultReminderDue{mailoutbox.VaultReminder{LoginID: l.ID, CredentialID: l.Credential, Days: days,
 					Expires: l.Expires.UTC(), UserID: m.Sub, Address: m.Email}, p.ID, p.Name, l.Name})
 			}

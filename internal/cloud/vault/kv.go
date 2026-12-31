@@ -26,6 +26,21 @@ func ValidPath(path string) bool {
 	return true
 }
 
+// ListKV checks the workload token on a named directory's metadata endpoint.
+func (n Namespace) ListKV(ctx context.Context, token, dir string) ([]string, error) {
+	if n.path == "" || !ValidPath(dir) {
+		return nil, ErrInvalid
+	}
+	var list struct{ Data struct{ Keys []string } }
+	if err := n.client.call(ctx, http.MethodGet, "secret/metadata/"+dir+"?list=true", n.path, token, nil, &list); err != nil {
+		return nil, err
+	}
+	if list.Data.Keys == nil {
+		return nil, ErrUnavailable
+	}
+	return list.Data.Keys, nil
+}
+
 // ValidFields lets the portal reject invalid input before reserving a slot.
 func ValidFields(fields map[string]string) bool {
 	if len(fields) == 0 || len(fields) > 64 {

@@ -121,6 +121,69 @@ func (f nativeFixture) handler(client *vault.Client) *Handler {
 		esSvc: externalservice.NewService(externalservice.NewRepo(f.db), textcrypt.New("")), vaultProvider: f.v, vaultGuard: func(context.Context, *httpx.RequestContext) error { return nil }}
 }
 
+func TestVaultListFlagsDepartedCreatorPostgres(t *testing.T) {
+	ctx := t.Context()
+	f := vaultNativeFixture(t)
+	l := f.login
+	l.Path, l.Item, l.Grant = "orders", "orders", vault.AppPolicy{Kind: vault.AppKVPrefix, Update: true}
+	logins := f.db.C(vaultLoginTable)
+	if ok, err := logins.Replace(ctx, l.ID, l); !ok || err != nil {
+		t.Fatal("save prefix grant", err)
+	}
+	creator := f.member
+	creator.ID, creator.Sub = pgdoc.NewID(), l.Creator
+	members := f.db.C("organization_members")
+	if _, err := members.InsertOne(ctx, creator); err != nil {
+		t.Fatal(err)
+	}
+	scope := f.scope
+	rows := map[string]any{
+		"sys/namespaces/" + scope.Namespace.Path: map[string]any{"id": scope.Namespace.ID, "path": scope.Namespace.Path + "/", "custom_metadata": map[string]string{"pc_project": scope.Namespace.ProjectID, "pc_service": scope.Namespace.ServiceID}},
+		"sys/mounts/secret":                      map[string]any{"type": "kv", "options": map[string]string{"version": "2"}},
+		"sys/mounts/transit":                     map[string]any{"type": "transit"},
+		"secret/config":                          map[string]any{"max_versions": 10, "cas_required": true, "delete_version_after": "0s"},
+		"transit/config/keys":                    map[string]bool{"disable_upsert": true},
+	}
+	f.handler(revocationClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data := rows[strings.TrimPrefix(r.URL.Path, "/v1/")]
+		if r.Method != http.MethodGet || data == nil {
+			t.Error("unexpected provider call", r.Method, r.URL.Path)
+			w.WriteHeader(404)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+	})))
+	_, _, _, rights := runtimeFixture()
+	rights.Patterns = []string{rbac.VaultAdmin, rbac.VaultRead, rbac.ProjectCloudResourceAPIAcc}
+	a := vaultAudit{event: audit.ClientUserEvent(f.member.Sub, "")}
+	a.event.OrganizationID = scope.Owner.Organization
+	list := func() vaultLoginView {
+		t.Helper()
+		answer, err := f.v.manageApps(ctx, f.g.target, vaultRequest{action: vaultAppList, appEpoch: l.Epoch}, rights, &a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return answer().(vaultAppListView).Logins[0]
+	}
+	if got := list(); got.CreatorDeparted || got.CanReplace || got.Policy != l.Grant.ACL(l.Path) {
+		t.Fatalf("wrong view while creator belongs: %+v", got)
+	}
+	if _, err := members.DeleteByID(ctx, creator.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.v.manageApps(ctx, f.g.target, vaultRequest{action: vaultAppReplace, loginID: l.ID}, rights, &a); err != vault.ErrDenied {
+		t.Fatal("replacement allowed without source grant rights", err)
+	}
+	rights.Patterns = append(rights.Patterns, rbac.VaultWrite)
+	if got := list(); !got.CreatorDeparted || !got.CanReplace || got.State != loginActive {
+		t.Fatalf("departed creator should be flagged for rotation without blocking the login: %+v", got)
+	}
+	var saved vaultLogin
+	if ok, err := logins.Get(ctx, l.ID, &saved); !ok || err != nil || saved.Creator != l.Creator || saved.Grant != l.Grant || saved.State != l.State {
+		t.Fatal("view changed project grant or its creator", err)
+	}
+}
+
 // Every native read with a person's and an application's token.
 func TestVaultNativeSessionsPostgres(t *testing.T) {
 	ctx := t.Context()

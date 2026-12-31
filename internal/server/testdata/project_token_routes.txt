@@ -591,6 +591,7 @@
 /api/v1/project/{id}/service-accounts/{accountId}/sandbox-api-keys/{keyId} DELETE
 /api/v1/project/{id}/vault GET
 /api/v1/project/{id}/vault/approles GET POST
+/api/v1/project/{id}/vault/approles/preview POST
 /api/v1/project/{id}/vault/approles/{loginId}/replace POST
 /api/v1/project/{id}/vault/approles/{loginId}/revoke POST
 /api/v1/project/{id}/vault/destroy POST

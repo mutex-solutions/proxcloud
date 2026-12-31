@@ -137,15 +137,20 @@ not cached.
 
 ### Managed Vault application logins
 
-Under `/api/v1/project/{id}/vault`, a signed-in customer with `vault:admin` manages read-only logins for workloads. The `serviceId` and `location` query parameters are required. Personal access tokens, project tokens and MCP cannot use these routes.
+Under `/api/v1/project/{id}/vault`, a signed-in customer with `vault:admin` manages scoped logins for workloads. The `serviceId` and `location` query parameters are required. Personal access tokens, project tokens and MCP cannot use these routes.
 
-- `GET /approles` returns `data.logins` and `data.canCreateApp`. It never returns a credential. A login shows `lastUsedAt` (the last sign-in), `replacedBy` on the old login of a pair, and `canReplace` when a replacement is possible now.
-- `POST /approles` takes `name`, `path` (one existing secret) and optional `days` (1 to 365, default 90). It also requires `vault:read` and `project:cloud_resource:api_access`. The answer has `roleId` and `secretId`, once.
-- `POST /approles` with `kubernetes: {clusterId, namespace, serviceAccount}` grants the secret to one service account instead and also requires `project:cloud_resource:manage`. `clusterId` is the resource ID of a managed cluster of the project in the location of the Vault. The portal records which cluster, namespace and account it found there. The answer is the login with `kubernetes.role`, `kubernetes.audience` and `kubernetes.vaultNamespace`, which are not credentials and stay in the list. The workload [logs in](#managed-vault-workload-endpoint) with a token of that account.
-- `POST /approles/{loginId}/replace` with `{"overlapHours":0}` to `{"overlapHours":24}` replaces the credential of an active login that has a SecretID, with the same rights as creating one. It issues a new login with the name, path and lifetime in days of the old one, and answers like `POST /approles` plus `previousExpiresAt`. The old credential and its sessions stop at that time, which is never later than the expiry they had; with `0` they stop now. The pair counts as one of the 20 logins. While the old credential still works, another replacement of the name answers `409`, and so does a login for a Kubernetes service account.
+- `GET /approles` returns `data.logins` and `data.canCreateApp`. It never returns a credential. A login shows `lastUsedAt` (the last sign-in), `replacedBy` on the old login of a pair, `canReplace` when a replacement is possible now, the generated `policy`, and `creatorDeparted: true` when the creator no longer belongs to the organization. Departure does not disable the project’s login; rotate it if needed.
+- `POST /approles` takes `name`, `path`, optional `days` (1 to 365, default 90), and an optional `grant` object. It also requires `vault:read` and `project:cloud_resource:api_access`; `update` and `encrypt` require `vault:write`. The answer has `roleId` and `secretId`, once.
+  - Omit `grant` for read-only access to one existing KV secret.
+  - `{"kind":"kv-path","read":true}` or `{"kind":"kv-path","update":true}` grants read, update, or both on one existing secret. No LIST is granted.
+  - `{"kind":"kv-prefix","read":true,"list":true,"update":true}` grants any selected capabilities below `path`, a non-root directory without a trailing slash. `list` starts at that directory, not its parent; read and update cover descendants, not a secret at the directory name itself.
+  - `{"kind":"transit","encrypt":true,"decrypt":true}` grants either or both operations for the existing key named in `path`.
+- `POST /approles/preview` takes the same body and checks the same rights, but only renders `data.policy`. It does not create a login or check that the target exists. The service verifies this generated ACL when it installs the login.
+- `POST /approles` with `kubernetes: {clusterId, namespace, serviceAccount}` grants the same scoped access to one service account instead and also requires `project:cloud_resource:manage`. `clusterId` is the resource ID of a managed cluster of the project in the location of the Vault. The portal records which cluster, namespace and account it found there. The answer is the login with `kubernetes.role`, `kubernetes.audience` and `kubernetes.vaultNamespace`, which are not credentials and stay in the list. The workload [logs in](#managed-vault-workload-endpoint) with a token of that account.
+- `POST /approles/{loginId}/replace` with `{"overlapHours":0}` to `{"overlapHours":24}` replaces the credential of an active login that has a SecretID, with the same rights as creating one. It issues a new login with the name, grant and lifetime in days of the old one, and answers like `POST /approles` plus `previousExpiresAt`. The old credential and its sessions stop at that time, which is never later than the expiry they had; with `0` they stop now. The pair counts as one of the 20 logins. While the old credential still works, another replacement of the name answers `409`, and so does a login for a Kubernetes service account.
 - `POST /approles/{loginId}/revoke` accepts `{}` and ends either kind with its sessions.
 
-A binding holds 20 logins of both kinds together. A name that is in use answers `409`; a path, cluster, namespace or account that does not exist answers `404`. A login does not pass to a secret, namespace or account that is made again under the same name.
+A binding holds 20 logins of both kinds together. A name that is in use answers `409`; a path, cluster, namespace or account that does not exist answers `404`. A login bound to an exact secret or key does not pass to a replacement item of the same name. Directory grants cover later committed descendants. A login does not pass to a recreated namespace or service account.
 
 ### Managed Vault command line token
 
@@ -168,9 +173,9 @@ The address of `vault.host` serves OpenBao clients: the Agent, the `bao` command
 |---|---|
 | `POST` or `PUT /v1/auth/approle/login` with `role_id` and `secret_id` | A token for at most five minutes. It cannot be renewed: log in again. |
 | `POST` or `PUT /v1/auth/kubernetes/login` with `role` (the login ID) and `jwt`, at most 8 KiB | The same, for the enrolled service account. `jwt` is a token of the account for exactly the audience of the login. The portal asks the enrolled cluster to review it at each login. `503`: that cluster or Vault does not answer. |
-| `GET /v1/secret/data/{path}`, optionally `?version=N` | One live version. An application token reads only the path of its login. |
+| `GET /v1/secret/data/{path}`, optionally `?version=N` | One live version, subject to the workload’s KV read grant. |
 | `GET /v1/secret/metadata/{path}` | Versions with their times and state, for the token of a person only |
-| `GET /v1/secret/metadata?list=true` or `/v1/secret/metadata/{directory}?list=true` | Names in one directory, for the token of a person only |
+| `GET /v1/secret/metadata?list=true` or `/v1/secret/metadata/{directory}?list=true` | Names in one directory. A workload needs `list` on that directory or an ancestor prefix covered by its grant; it cannot list above its prefix. |
 | `POST` or `PUT /v1/secret/data/{path}` with `data` and `options.cas` | `version`, the new one. `data` holds strings only. `cas` is required: `0` creates the secret, else it is the current version. |
 | `POST` or `PUT /v1/secret/delete/{path}` or `/v1/secret/undelete/{path}` with `versions` | `204`. The list names one version. |
 | `POST` or `PUT /v1/transit/encrypt/{key}` with `plaintext` in base64 | `ciphertext`. The key must exist: this request never creates one. |
@@ -180,7 +185,7 @@ The address of `vault.host` serves OpenBao clients: the Agent, the `bao` command
 | `POST` or `PUT /v1/sys/capabilities-self` with `path` or `paths` (at most 32) | What the token can do at each path through this endpoint |
 | `POST` or `PUT /v1/auth/token/revoke-self` | `204`. Ends this token, not its login |
 
-Changes and Transit requests are for the token of a person only. All but decryption need a token issued with `write`, and the person must still have `vault:write`. They share the rate, the limits of the project and the audit log with the console. Two writers with the same `cas`, or for the last free secret, have one winner; the other one gets `409`. When the location is short of space, a write answers `503`.
+Workloads can update committed secrets within their grant with a nonzero `cas`, or encrypt and decrypt on their granted key. They cannot create secrets, delete versions or manage keys. For people, KV changes and encryption need a token issued with `write`, and the person must still have `vault:write`. They share the rate, the limits of the project and the audit log with the console. Two writers with the same `cas`, or for the last free secret, have one winner; the other one gets `409`. When the location is short of space, a write answers `503`.
 
 A body is JSON of at most 64 KiB, with `Content-Type: application/json` or none; unknown members answer `400`. Any other route, method or query answers `404`: no `PATCH`, permanent deletion, key management, token renewal, wrapping, leases, other mounts or namespaces. `403` covers an unknown, ended or revoked token and a path or change outside its grant. Retry `429` and `503` with a delay. After an unclear answer to a write, read the version history first.
 

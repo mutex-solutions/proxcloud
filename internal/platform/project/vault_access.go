@@ -9,6 +9,7 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/audit"
+	"github.com/mutex-solutions/proxcloud/internal/platform/org"
 	"github.com/mutex-solutions/proxcloud/internal/platform/rbac"
 	"github.com/mutex-solutions/proxcloud/internal/platformlife"
 )
@@ -35,7 +36,7 @@ const (
 )
 
 // No SecretID or session token is persisted. Item is the opaque inventory
-// identity, so a later incarnation of the same path needs a new grant. A
+// identity for an exact path or key, and the directory itself for a prefix. A
 // Kubernetes login names one account of one cluster instead of a SecretID.
 type vaultLogin struct {
 	ID           string             `json:"id"`
@@ -44,6 +45,7 @@ type vaultLogin struct {
 	Name         string             `json:"name"`
 	Path         string             `json:"path"`
 	Item         string             `json:"item"`
+	Grant        vault.AppPolicy    `json:"grant,omitzero"`
 	Creator      string             `json:"creator"`
 	Credential   string             `json:"credential"`
 	Days         int                `json:"days"`
@@ -74,7 +76,7 @@ func appEpoch(p *Project) string {
 }
 
 func (l vaultLogin) grant() vault.AppGrant {
-	return vault.AppGrant{ID: l.ID, CredentialID: l.Credential, Path: l.Path, Days: l.Days, NoSecret: l.Kind == loginKubernetes}
+	return vault.AppGrant{ID: l.ID, CredentialID: l.Credential, Path: l.Path, Days: l.Days, Grant: l.Grant, NoSecret: l.Kind == loginKubernetes}
 }
 func (l vaultLogin) validKind() bool {
 	if l.Kind == loginKubernetes {
@@ -82,11 +84,35 @@ func (l vaultLogin) validKind() bool {
 	}
 	return l.Kind == "" && l.Workload == vaultWorkload{} && l.Audience == ""
 }
+
+// Exact grants cannot follow a deleted and recreated item. A directory grant
+// follows the named directory, but individual operations still use inventory.
+func appGrantItem(quota *vaultQuota, grant vault.AppPolicy, path string) string {
+	if !grant.Valid(path) {
+		return ""
+	}
+	if grant.Kind == vault.AppKVPrefix {
+		return path
+	}
+	slot := quota.Secrets[path]
+	if grant.Kind == vault.AppTransit {
+		slot = quota.Keys[path]
+	}
+	if slot.Pending || !vaultObjectID.MatchString(slot.ID) {
+		return ""
+	}
+	return slot.ID
+}
+
+func appGrantAllowed(f rbac.Facts, grant vault.AppPolicy) bool {
+	return !grant.Update && !grant.Encrypt || rbac.Decide(f, rbac.VaultWrite).Allowed
+}
+
 func (l vaultLogin) matches(row vaultBindingRecord, quota *vaultQuota) bool {
-	slot, ok := quota.Secrets[l.Path]
-	return l.validKind() && l.Scope == row && row.Phase == vaultReady && quota.Binding == row.Namespace && ok && !slot.Pending && slot.ID == l.Item &&
-		vaultObjectID.MatchString(l.Item) && vaultObjectID.MatchString(l.ID) && vaultObjectID.MatchString(l.Credential) && l.Credential != l.ID &&
-		l.Epoch != "" && vault.ValidKey(l.Name) && vault.ValidPath(l.Path) && l.Days >= 1 && l.Days <= 365
+	return l.validKind() && l.Scope == row && row.Phase == vaultReady && quota.Binding == row.Namespace &&
+		l.Item != "" && appGrantItem(quota, l.Grant, l.Path) == l.Item &&
+		vaultObjectID.MatchString(l.ID) && vaultObjectID.MatchString(l.Credential) && l.Credential != l.ID &&
+		l.Epoch != "" && vault.ValidKey(l.Name) && l.Days >= 1 && l.Days <= 365
 }
 func (l vaultLogin) active(now time.Time) bool {
 	handles := appUUID.MatchString(l.Role) && (l.Kind == loginKubernetes && l.Accessor == "" ||
@@ -95,15 +121,18 @@ func (l vaultLogin) active(now time.Time) bool {
 }
 
 type vaultLoginView struct {
-	ID                string               `json:"id"`
-	Name              string               `json:"name"`
-	Path              string               `json:"path"`
-	State             string               `json:"state"`
-	Expires           time.Time            `json:"expiresAt,omitzero"`
-	ExpiryWarningDays int                  `json:"expiryWarningDays,omitempty"`
-	LastUsed          time.Time            `json:"lastUsedAt,omitzero"`
-	ReplacedBy        string               `json:"replacedBy,omitempty"`
-	CanReplace        bool                 `json:"canReplace,omitempty"`
+	ID                string    `json:"id"`
+	Name              string    `json:"name"`
+	Path              string    `json:"path"`
+	State             string    `json:"state"`
+	Expires           time.Time `json:"expiresAt,omitzero"`
+	ExpiryWarningDays int       `json:"expiryWarningDays,omitempty"`
+	LastUsed          time.Time `json:"lastUsedAt,omitzero"`
+	ReplacedBy        string    `json:"replacedBy,omitempty"`
+	CanReplace        bool      `json:"canReplace,omitempty"`
+	CreatorDeparted   bool      `json:"creatorDeparted,omitempty"`
+	Policy            string    `json:"policy,omitempty"`
+	grant             vault.AppPolicy
 	Kubernetes        *vaultKubernetesView `json:"kubernetes,omitempty"`
 }
 
@@ -125,11 +154,11 @@ type vaultAppListView struct {
 // This projection can only narrow the result of verified site admission.
 // Listing and revocation stay available without the optional native ingress.
 func (view vaultAppListView) current(f rbac.Facts) vaultAppListView {
-	if !f.OrgMember || f.MembershipID == "" || vaultRights(f, vaultAppCreate) != nil {
-		view.CanCreateApp = false
-		for i := range view.Logins {
-			view.Logins[i].CanReplace = false
-		}
+	eligible := f.OrgMember && f.MembershipID != "" && vaultRights(f, vaultAppCreate) == nil
+	view.CanCreateApp = view.CanCreateApp && eligible
+	for i := range view.Logins {
+		login := &view.Logins[i]
+		login.CanReplace = login.CanReplace && eligible && appGrantAllowed(f, login.grant)
 	}
 	return view
 }
@@ -139,12 +168,7 @@ func appIssuanceEligible(f rbac.Facts, scope vaultBindingRecord, quota *vaultQuo
 		vaultRights(f, vaultAppCreate) != nil || scope.Phase != vaultReady || !scope.Namespace.Valid() || quota == nil || !quota.valid(scope.Namespace) {
 		return false
 	}
-	for _, slot := range quota.Secrets {
-		if !slot.Pending {
-			return prove != nil && prove()
-		}
-	}
-	return false
+	return prove != nil && prove()
 }
 
 func (l vaultLogin) view(now time.Time) vaultLoginView {
@@ -155,7 +179,7 @@ func (l vaultLogin) view(now time.Time) vaultLoginView {
 	if state == loginActive && !l.active(now) {
 		state = "expired"
 	}
-	view := vaultLoginView{ID: l.ID, Name: l.Name, Path: l.Path, State: state, Expires: l.Expires, LastUsed: l.LastUsed, ReplacedBy: l.ReplacedBy}
+	view := vaultLoginView{ID: l.ID, Name: l.Name, Path: l.Path, State: state, Expires: l.Expires, LastUsed: l.LastUsed, ReplacedBy: l.ReplacedBy, Policy: l.Grant.ACL(l.Path), grant: l.Grant}
 	if l.Kind == loginKubernetes {
 		view.Kubernetes = &vaultKubernetesView{ClusterID: l.Workload.ClusterID, Namespace: l.Workload.Namespace, ServiceAccount: l.Workload.ServiceAccount,
 			Role: l.ID, Audience: l.Audience, VaultNamespace: l.Scope.Namespace.Path}
@@ -166,11 +190,12 @@ func (l vaultLogin) view(now time.Time) vaultLoginView {
 // The list is a snapshot, not a notification queue. A refresh replaces the
 // earlier warning rather than emitting another event. Only a currently usable
 // grant on this inventory item and project epoch can carry a warning.
-func (l vaultLogin) listView(scope vaultBindingRecord, quota *vaultQuota, epoch string, now time.Time) vaultLoginView {
+func (l vaultLogin) listView(scope vaultBindingRecord, quota *vaultQuota, epoch string, now time.Time, creatorDeparted bool) vaultLoginView {
 	if l.Epoch != epoch {
 		l.State = loginBlocked
 	}
 	view := l.view(now)
+	view.CreatorDeparted = creatorDeparted
 	if now.IsZero() || l.ReplacedBy != "" || !l.active(now) || !l.matches(scope, quota) {
 		return view
 	}
@@ -199,7 +224,7 @@ type stagedVaultApp struct {
 // Never extend a shorter original expiry, even during a long overlap.
 func (l *vaultLogin) replace(next vaultLogin, hours int, now time.Time) error {
 	if hours < 0 || hours > 24 || !l.active(now) || l.ReplacedBy != "" || next.Replaces != l.ID || next.ID == l.ID ||
-		next.Scope != l.Scope || next.Epoch != l.Epoch || next.Name != l.Name || next.Path != l.Path || next.Item != l.Item || next.Days != l.Days ||
+		next.Scope != l.Scope || next.Epoch != l.Epoch || next.Name != l.Name || next.Path != l.Path || next.Item != l.Item || next.Grant != l.Grant || next.Days != l.Days ||
 		next.Role == l.Role || next.Credential == l.Credential || next.Accessor == l.Accessor {
 		return vault.ErrConflict
 	}
@@ -318,14 +343,14 @@ func (v *vaultProvider) apps(ctx context.Context, row vaultBindingRecord) ([]vau
 }
 
 func (v *vaultProvider) manageApps(ctx context.Context, t vaultTarget, q vaultRequest, f rbac.Facts, a *vaultAudit) (vaultAnswer, error) {
-	if v.db == nil || a.event.Actor == nil || a.event.Actor.ID == "" || vaultRights(f, q.action) != nil {
+	if v.db == nil || a.event.Actor == nil || a.event.Actor.ID == "" || q.rights(f) != nil {
 		return nil, vault.ErrDenied
 	}
-	org := a.event.OrganizationID
+	organization := a.event.OrganizationID
 	var answer vaultAnswer
 	if q.action == vaultAppList {
 		err := v.admit(ctx, t, q.action, func(ctx context.Context, in *platformlife.Installation, growth bool) error {
-			scope, quota, err := v.appScope(ctx, t, org, in)
+			scope, quota, err := v.appScope(ctx, t, organization, in)
 			if err != nil {
 				return err
 			}
@@ -339,9 +364,18 @@ func (v *vaultProvider) manageApps(ctx context.Context, t vaultTarget, q vaultRe
 			})
 			now := time.Now().UTC()
 			views := make([]vaultLoginView, 0, len(rows))
+			departed := make(map[string]bool)
+			members := org.NewRepo(v.db)
 			for _, l := range rows {
-				view := l.listView(scope, quota, q.appEpoch, now)
-				view.CanReplace = eligible && l.Kind == "" && names[l.Name] == 1 && l.ReplacedBy == "" && view.State == loginActive && l.matches(scope, quota)
+				if _, seen := departed[l.Creator]; !seen && l.Creator != "" {
+					member, err := members.FindMember(ctx, organization, l.Creator)
+					if err != nil {
+						return vault.ErrUnavailable
+					}
+					departed[l.Creator] = member == nil
+				}
+				view := l.listView(scope, quota, q.appEpoch, now, departed[l.Creator])
+				view.CanReplace = eligible && appGrantAllowed(f, l.Grant) && l.Kind == "" && names[l.Name] == 1 && l.ReplacedBy == "" && view.State == loginActive && l.matches(scope, quota)
 				views = append(views, view)
 			}
 			answer = func() any { return vaultAppListView{Logins: views, CanCreateApp: eligible && len(names) < 20} }
@@ -379,7 +413,10 @@ func (v *vaultProvider) manageApps(ctx context.Context, t vaultTarget, q vaultRe
 			return nil, vault.ErrNotFound
 		}
 		if replacing {
-			q.appName, q.path, q.days = previous.Name, previous.Path, previous.Days
+			q.appName, q.path, q.days, q.grant = previous.Name, previous.Path, previous.Days, previous.Grant
+			if !appGrantAllowed(f, q.grant) {
+				return nil, vault.ErrDenied
+			}
 		} else {
 			selected = previous
 		}
@@ -397,7 +434,7 @@ func (v *vaultProvider) manageApps(ctx context.Context, t vaultTarget, q vaultRe
 		kind, audience = loginKubernetes, loginAudience(change.SubjectID)
 	}
 	prepare := func(ctx context.Context, in *platformlife.Installation, growth bool) error {
-		scope, quota, err := v.appScope(ctx, t, org, in)
+		scope, quota, err := v.appScope(ctx, t, organization, in)
 		if err != nil {
 			return err
 		}
@@ -410,8 +447,8 @@ func (v *vaultProvider) manageApps(ctx context.Context, t vaultTarget, q vaultRe
 		if !growth || !v.nativeReady(ctx, in) {
 			return vault.ErrUnavailable
 		}
-		slot, ok := quota.Secrets[q.path]
-		if !ok || slot.Pending {
+		item := appGrantItem(quota, q.grant, q.path)
+		if item == "" {
 			return vault.ErrNotFound
 		}
 		_, names, err := v.apps(ctx, scope)
@@ -426,7 +463,7 @@ func (v *vaultProvider) manageApps(ctx context.Context, t vaultTarget, q vaultRe
 		} else if len(names) >= 20 || names[q.appName] != 0 {
 			return vault.ErrConflict
 		}
-		selected = vaultLogin{ID: change.SubjectID, Scope: scope, Epoch: q.appEpoch, Name: q.appName, Path: q.path, Item: slot.ID, Credential: vaultRandomID(), Days: q.days, Creator: a.event.Actor.ID, State: loginPending,
+		selected = vaultLogin{ID: change.SubjectID, Scope: scope, Epoch: q.appEpoch, Name: q.appName, Path: q.path, Item: item, Grant: q.grant, Credential: vaultRandomID(), Days: q.days, Creator: a.event.Actor.ID, State: loginPending,
 			Kind: kind, Workload: workload, Audience: audience}
 		if replacing {
 			selected.Replaces = previous.ID
@@ -441,7 +478,7 @@ func (v *vaultProvider) manageApps(ctx context.Context, t vaultTarget, q vaultRe
 		return err
 	}
 	apply := func(ctx context.Context, in *platformlife.Installation, growth bool) error {
-		scope, quota, err := v.appScope(ctx, t, org, in)
+		scope, quota, err := v.appScope(ctx, t, organization, in)
 		if err != nil || selected.Scope != scope || selected.ID != change.SubjectID {
 			return vault.ErrIdentity
 		}
@@ -488,7 +525,7 @@ func (v *vaultProvider) manageApps(ctx context.Context, t vaultTarget, q vaultRe
 		selected.State = loginBlocked
 	}
 	err := v.access.WithVaultAccess(ctx, t.installation, t.service, t.location, t.region, func(ctx context.Context, in *platformlife.Installation, growth bool) error {
-		scope, quota, err := v.appScope(ctx, t, org, in)
+		scope, quota, err := v.appScope(ctx, t, organization, in)
 		if err != nil || scope != selected.Scope {
 			return vault.ErrIdentity
 		}

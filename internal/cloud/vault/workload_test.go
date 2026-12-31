@@ -16,6 +16,46 @@ const (
 	fixtureAppAccessor = "cccccccc-cccc-4ccc-cccc-cccccccccccc"
 )
 
+func TestAppPolicyMatrix(t *testing.T) {
+	for _, tt := range []struct {
+		name, path, acl string
+		grant           AppPolicy
+		allows          map[string]string
+		denies          []string
+	}{
+		{"legacy reader", "shop/db", `path "secret/data/shop/db" { capabilities = ["read"] }`, AppPolicy{},
+			map[string]string{"secret/data/shop/db": "read"}, []string{"secret/data/shop/api", "secret/metadata/shop", "secret/metadata/shop/db"}},
+		{"exact update", "shop/db", `path "secret/data/shop/db" { capabilities = ["update"] }`, AppPolicy{Kind: AppKVPath, Update: true},
+			map[string]string{"secret/data/shop/db": "update"}, []string{"secret/data/shop/db/another", "secret/delete/shop/db", "secret/metadata/shop"}},
+		{"prefix", "shop/orders", `path "secret/data/shop/orders/*" { capabilities = ["read", "update"] }
+path "secret/metadata/shop/orders/*" { capabilities = ["list"] }`, AppPolicy{Kind: AppKVPrefix, Read: true, List: true, Update: true},
+			map[string]string{"secret/data/shop/orders/db": "read update", "secret/metadata/shop/orders": "list", "secret/metadata/shop/orders/inner/": "list"},
+			[]string{"secret/data/shop/orders", "secret/data/shop/orders/", "secret/data/shop/orders-old/db", "secret/metadata/shop", "secret/metadata/shop/orders-old", "secret/data/shop/orders/../else", "secret/delete/shop/orders/db"}},
+		{"list only", "shop", `path "secret/metadata/shop/*" { capabilities = ["list"] }`, AppPolicy{Kind: AppKVPrefix, List: true},
+			map[string]string{"secret/metadata/shop/": "list"}, []string{"secret/data/shop/db", "secret/metadata/"}},
+		{"encrypt", "orders", `path "transit/encrypt/orders" { capabilities = ["update"] }`, AppPolicy{Kind: AppTransit, Encrypt: true},
+			map[string]string{"transit/encrypt/orders": "update"}, []string{"transit/decrypt/orders", "transit/encrypt/another", "transit/keys/orders"}},
+		{"decrypt", "orders", `path "transit/decrypt/orders" { capabilities = ["update"] }`, AppPolicy{Kind: AppTransit, Decrypt: true},
+			map[string]string{"transit/decrypt/orders": "update"}, []string{"transit/encrypt/orders", "transit/decrypt/another", "transit/keys/orders"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.grant.ACL(tt.path); got != tt.acl+revokeOwnToken {
+				t.Fatalf("wrong policy: %s", got)
+			}
+			for path, want := range tt.allows {
+				if got := strings.Join(tt.grant.Capabilities(tt.path, path), " "); got != want {
+					t.Errorf("%s: %s, want %s", path, got, want)
+				}
+			}
+			for _, path := range tt.denies {
+				if got := tt.grant.Capabilities(tt.path, path); len(got) != 0 {
+					t.Errorf("%s unexpectedly got %v", path, got)
+				}
+			}
+		})
+	}
+}
+
 func TestRemoveUnrecordedApp(t *testing.T) {
 	for _, mode := range []string{"no mount", "nothing", "policy only", "complete", "foreign policy", "foreign role", "other mount", "unavailable"} {
 		t.Run(mode, func(t *testing.T) {
@@ -256,7 +296,7 @@ func TestVaultAppGrantAndSession(t *testing.T) {
 
 // The portal checks the workload itself: a role and a policy, never a SecretID.
 func TestGrantWithoutSecret(t *testing.T) {
-	g := AppGrant{ID: strings.Repeat("a", 24), CredentialID: strings.Repeat("b", 24), Path: "shop/db", Days: 90, NoSecret: true}
+	g := AppGrant{ID: strings.Repeat("a", 24), CredentialID: strings.Repeat("b", 24), Path: "shop", Days: 90, Grant: AppPolicy{Kind: AppKVPrefix, Read: true, List: true}, NoSecret: true}
 	rows := map[string]map[string]any{"sys/auth": {}}
 	secrets, logins := 0, 0
 	n := Namespace{path: "scope", client: &Client{origin: "https://fixture.invalid/v1/", http: &http.Client{Transport: historyTransport(func(r *http.Request) (*http.Response, error) {
@@ -307,7 +347,7 @@ func TestGrantWithoutSecret(t *testing.T) {
 	if _, err := n.IssueApp(t.Context(), "parent", g); err != ErrInvalid || len(rows["sys/auth"]) != 0 {
 		t.Fatal("issued a SecretID", err)
 	}
-	if role, err := n.CreateApp(t.Context(), "parent", g); err != nil || role != fixtureRoleID || rows[g.policy()]["policy"] != g.acl() {
+	if role, err := n.CreateApp(t.Context(), "parent", g); err != nil || role != fixtureRoleID || rows[g.policy()]["policy"] != g.Grant.ACL(g.Path) {
 		t.Fatal("no role or another policy", role, err)
 	}
 	if _, err := n.CreateApp(t.Context(), "parent", g); err != ErrIdentity {
