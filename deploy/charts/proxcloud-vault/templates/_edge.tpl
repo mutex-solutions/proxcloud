@@ -76,6 +76,10 @@ frontend private
   acl namespaces url_reg ^/v1/sys/namespaces/p-[0-9a-f]{24}-[0-9a-f]{24}$
   acl evidence_read url -m str /v1/sys/audit /v1/sys/policies/acl/pc-vault-break-glass /v1/auth/approle/role/pc-vault-break-glass /v1/auth/approle/role/pc-vault-break-glass/role-id
   acl evidence_lookup url -m str /v1/auth/approle/role/pc-vault-break-glass/secret-id/lookup
+  acl control_kv url -m str /v1/pc-vault-control-kv/data/canary?version=1
+  acl control_transit url -m str /v1/pc-vault-control-transit/encrypt/canary /v1/pc-vault-control-transit/decrypt/canary
+  acl service_ids url_reg ^/v1/auth/approle/role/pc-vault-(provisioner|evidence|snapshot-reader)/secret-id[?]list=true$
+  acl service_rotate url_reg ^/v1/auth/approle/role/pc-vault-(provisioner|evidence|snapshot-reader)/(custom-secret-id|secret-id/lookup|secret-id-accessor/destroy)$
   acl membership url -m str /v1/sys/storage/raft/configuration /v1/sys/storage/raft/autopilot/state
   acl engine url_reg ^/v1/(sys/mounts/(secret|transit)|secret/config|transit/config/keys)$
   acl empty_inventory url -m str /v1/secret/metadata?list=true /v1/transit/keys?list=true
@@ -91,6 +95,10 @@ frontend private
   http-request set-var(txn.route) str(health) if root_scope health { method GET }
   http-request set-var(txn.route) str(evidence) if root_scope evidence_read { method GET }
   http-request set-var(txn.route) str(evidence) if root_scope evidence_lookup { method POST }
+  http-request set-var(txn.route) str(recovery-control) if root_scope control_kv { method GET }
+  http-request set-var(txn.route) str(recovery-control) if root_scope control_transit { method POST }
+  http-request set-var(txn.route) str(recovery-login) if root_scope service_ids { method GET }
+  http-request set-var(txn.route) str(recovery-login) if root_scope service_rotate { method POST }
   http-request set-var(txn.route) str(membership) if root_scope membership { method GET }
   http-request set-var(txn.route) str(namespace) if root_scope namespaces { method GET POST }
   http-request set-var(txn.route) str(snapshot) if root_scope snapshot { method GET }

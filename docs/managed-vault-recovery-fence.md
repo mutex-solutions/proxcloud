@@ -24,7 +24,16 @@ selects a less restrictive recovery or access mode.
    from the actual recovery history. A typed acknowledgement, matching
    numbers, an export hash or a valid seal is not that history. Unknown is
    treated like both restored. Never accept a request-supplied journal head.
-3. **Verify, then choose the next task.** Use the protected head and exact
+3. **Verify, then choose the next task.** On the isolated voter, confirm the
+   original cluster ID, unseal and audit sink. Read the exact saved KV
+   control version and decrypt the pre-snapshot Transit control ciphertext
+   from the protected receipt. Both checks use installation-owned test data,
+   not customer data. A different value, a missing control or a failed
+   decryption stops recovery without another POST. Use the same two checks
+   after a one-voter patch while mutations and issuance are still frozen. Each
+   snapshot repeats them with the control of the last verified snapshot and
+   is not taken if they fail.
+   Use the protected head and exact
    conditional journal records, including their installation and cluster,
    digest chain and absence of a suffix. If an untouched journal is ahead,
    verify that it extends the protected portal prefix before replay. A
@@ -53,6 +62,34 @@ while ingress stays fenced, not just Raft restore. Test a lost posting result,
 shared rollback to a matching older head, a same-sequence fork, a journal
 ahead of the DB, a recreated item at the same path and an old app token. No
 read, issuance or job should resume on any replica while review is pending.
+
+## Service credentials during recovery
+
+A snapshot brings back the SecretIDs of its time. The restore therefore gives
+the restored voter new ones for its three service logins
+(`pc-vault-provisioner`, `pc-vault-evidence`, `pc-vault-snapshot-reader`):
+
+1. Before the restore, the portal makes the new SecretIDs and saves them
+   sealed with the recovery case. A repeat of the same case uses the same ones.
+2. When the original cluster answers on the restored voter, the portal logs in
+   as `pc-vault-recovery`, adds each new SecretID, proves that the login works
+   with exactly its own policy, and then removes every other SecretID of that
+   login.
+3. With the new evidence login it checks the audit sink and the two controls
+   of step 3 above. Only then do the new logins replace the stored ones. If
+   something fails, the stored logins stay and the site stays closed.
+
+`pc-vault-recovery` is made with the installation and can do nothing but this.
+It cannot change a policy, the break-glass login or itself. The portal keeps
+its SecretID sealed and uses it only in a recovery case. It does not change,
+because every kept snapshot and export needs it: treat a leak of it like a
+leak of the provisioner login and keep the private edge closed to others.
+
+The ordinary break-glass login can only reissue the provisioner SecretID. Do
+not widen its policy and do not use the restore token for this. To remove a
+SecretID does not end a token that it has issued: keep access closed until the
+longest lease is over (45 minutes). Take a fresh verified snapshot before a
+cutover.
 
 ## Requirements for independent rollback detection
 

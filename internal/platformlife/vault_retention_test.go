@@ -3,6 +3,7 @@ package platformlife
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"reflect"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
 )
 
 func TestVaultBackupRetentionAndAge(t *testing.T) {
@@ -92,5 +94,65 @@ func TestVaultBackupScopedProvisioning(t *testing.T) {
 		return errors.New("private diagnostic")
 	}); b != nil || err != ErrVaultBackup {
 		t.Error("failed provisioning returned client or raw error")
+	}
+}
+
+func TestVaultCaptureExpiryRequiresProtectedOwnership(t *testing.T) {
+	b, fake := testVaultBackup(t, "different bytes")
+	archive := snapshotArchive(t, 4000, true)
+	r := vaultJobRecord{ID: b.id, SealID: b.sealID, ClusterID: testVaultCluster, RetentionDays: 1,
+		Head: VaultJournalHead{Sequence: 1, SHA256: strings.Repeat("a", 64)}}
+	_, err := b.saveStream(t.Context(), func(ctx context.Context, limit int64, consume func(io.Reader) error) error {
+		return archive.Snapshot(ctx, "reader", limit, consume)
+	}, r.ClusterID, 1<<20, roomForSnapshot, vault.RecoveryControl{}, func(_ context.Context, m VaultSnapshot) error {
+		if m.Version == "" && fake.started != 0 || m.Version != "" && fake.reads != 0 {
+			t.Fatal("ownership was not checkpointed before S3 operation")
+		}
+		return r.recordVaultCapture(m)
+	})
+	if err != ErrVaultBackup || len(r.Captures) != 1 || r.Captures[0].Version != "v1" {
+		t.Fatal("lost ownership of the completed version when readback failed", err)
+	}
+	old := r.Captures[0]
+	later := old.TakenAt.Add(24 * time.Hour)
+	// No copy was ever verified: a failed one must not stay for ever.
+	if soon := old.TakenAt.Add(vaultAttemptTimeout); !r.captureExpired(old, soon) || r.captureExpired(old, soon.Add(-time.Second)) {
+		t.Fatal("unverified version did not honor the interruption timeout")
+	}
+	r.LastGood, r.LastGoodHead = old.VaultSnapshot, r.Head
+	r.keepVerifiedCapture(r.LastGood)
+	if old = r.Captures[0]; len(r.Captures) != 1 || !old.Verified {
+		t.Fatal("replaced last good copy not kept for the window")
+	}
+	if r.captureExpired(old, later) {
+		t.Fatal("last good snapshot can expire")
+	}
+	pos := len(r.LastGood.Object) - len(".snap") - 1
+	replacement := "a"
+	if r.LastGood.Object[pos] == 'a' {
+		replacement = "b"
+	}
+	r.LastGood.Object = r.LastGood.Object[:pos] + replacement + ".snap"
+	if !r.captureExpired(old, later) || r.captureExpired(old, later.Add(-time.Second)) {
+		t.Fatal("retention did not honor the saved window")
+	}
+	orphan := old
+	orphan.Version, orphan.Size, orphan.SHA256, orphan.Verified = "", 0, "", false
+	if !r.captureExpired(orphan, later) || r.captureExpired(orphan, old.TakenAt.Add(vaultAttemptTimeout-time.Second)) {
+		t.Fatal("abandoned upload did not honor the interruption timeout")
+	}
+	other := old
+	other.Object = "fence/entry"
+	if r.captureExpired(other, later) {
+		t.Fatal("expiry crossed into the journal")
+	}
+	r.Captures = nil
+	r.keepVerifiedCapture(old.VaultSnapshot)
+	if len(r.Captures) != 1 || r.Captures[0] != old {
+		t.Fatal("copy from before retention not recorded")
+	}
+	r.Recovery.Phase = vaultRecoveryFenced
+	if r.captureExpired(old, later) || r.captureExpired(orphan, later) {
+		t.Fatal("expiry ran during recovery")
 	}
 }

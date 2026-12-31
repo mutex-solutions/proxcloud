@@ -14,7 +14,7 @@ func bootstrapRoles() BootstrapRoles {
 	id := func(n int) AppRole {
 		return AppRole{fmt.Sprintf("10000000-0000-4000-a000-%012d", n), fmt.Sprintf("20000000-0000-4000-a000-%012d", n)}
 	}
-	return BootstrapRoles{id(1), id(2), id(3), id(4)}
+	return BootstrapRoles{id(1), id(2), id(3), id(4), id(5)}
 }
 
 func TestVaultSelfInit(t *testing.T) {
@@ -37,18 +37,21 @@ func TestVaultSelfInit(t *testing.T) {
 	if err := d.Decode(&file); err != nil || len(file.Initialize) != 1 {
 		t.Fatal("unexpected file", err)
 	}
-	sent := map[string]map[string]any{}
+	sent, last := map[string]map[string]any{}, ""
 	for _, one := range file.Initialize[0].Platform.Request {
 		for _, r := range one {
 			if r.Operation != "update" || sent[r.Path] != nil {
 				t.Error("unexpected or repeated request", r.Path)
 			}
-			sent[r.Path] = r.Data
+			sent[r.Path], last = r.Data, r.Path
 		}
 	}
-	// AppRole, and policy, role, RoleID and SecretID of four logins. No audit device, seal or token request.
-	if len(sent) != 17 || sent["sys/auth/approle"]["type"] != "approle" {
+	// AppRole, five for the control data, and policy, role, RoleID and SecretID of five logins. No audit device, seal or token request.
+	if len(sent) != 26 || sent["sys/auth/approle"]["type"] != "approle" {
 		t.Fatal("unexpected requests", len(sent))
+	}
+	if last != controlData {
+		t.Fatal("control data can reach the KV mount before it is ready; the last request is", last)
 	}
 	for name, l := range map[string]struct {
 		login AppRole
@@ -56,6 +59,7 @@ func TestVaultSelfInit(t *testing.T) {
 	}{
 		provisionerPolicy: {bootstrapRoles().Provisioner, 300}, evidencePolicy: {bootstrapRoles().Evidence, 300},
 		snapshotPolicy: {bootstrapRoles().Snapshot, 2700}, BreakGlassRole: {bootstrapRoles().BreakGlass, 300},
+		recoveryPolicy: {bootstrapRoles().Recovery, 300},
 	} {
 		role := sent["auth/approle/role/"+name]
 		if sent["auth/approle/role/"+name+"/role-id"]["role_id"] != l.login.RoleID || sent["auth/approle/role/"+name+"/custom-secret-id"]["secret_id"] != l.login.SecretID ||
@@ -146,16 +150,25 @@ func TestVaultBootstrapPoliciesCoverTheClient(t *testing.T) {
 		},
 		evidenceACL: {
 			"sys/audit": {"read", "sudo"}, "sys/policies/acl/" + BreakGlassRole: {"read"},
+			controlData: {"read"}, controlEncrypt: {"update"}, controlDecrypt: {"update"},
 			bg: {"read"}, bg + "/role-id": {"read"}, bg + "/secret-id/lookup": {"update"},
 			"sys/storage/raft/configuration": {"read"}, "sys/storage/raft/autopilot/state": {"read"},
 			"auth/token/revoke-self": {"update"},
 		},
-		snapshotACL: {snapshotPath: {"read"}, "auth/token/revoke-self": {"update"}},
+		snapshotACL:   {snapshotPath: {"read"}, "auth/token/revoke-self": {"update"}},
+		recoveryACL(): {"auth/token/revoke-self": {"update"}},
 	}
 	for _, p := range projectPolicies {
 		allowed[provisionerACL][ns+"sys/policies/acl/"+p.name] = []string{"read", "update"}
 		allowed[provisionerACL][ns+"auth/token/roles/"+p.name] = []string{"read", "update"}
 		allowed[provisionerACL][ns+"auth/token/create/"+p.name] = []string{"update", "sudo"}
+	}
+	for _, name := range []string{provisionerPolicy, evidencePolicy, snapshotPolicy} {
+		role := "auth/approle/role/" + name
+		allowed[recoveryACL()][role+"/secret-id/"] = []string{"list"}
+		for _, op := range []string{"/custom-secret-id", "/secret-id/lookup", "/secret-id-accessor/destroy"} {
+			allowed[recoveryACL()][role+op] = []string{"update"}
+		}
 	}
 	for acl, paths := range allowed {
 		for path, capabilities := range paths {
@@ -169,8 +182,10 @@ func TestVaultBootstrapPoliciesCoverTheClient(t *testing.T) {
 	denied := map[string][]string{
 		provisionerACL: {snapshotPath, "sys/audit", "sys/policies/acl/" + provisionerPolicy, "sys/policies/acl/pc-app-x", bg, bg + "/secret-id", "auth/token/create", "sys/auth/approle",
 			"secret/metadata/shop/db", ns + ns + "secret/metadata/shop/db", ns + "secret/data/shop/db", ns + "secret/delete/shop/db", ns + "secret/destroy/shop/db", ns + "transit/decrypt/x", ns + "transit/keys/demo/rotate", ns + "transit/keys/demo/config", ns + "sys/policies/acl/other", ns + "auth/token/create", ns + "auth/token/create/root", ns + ns + "secret/config"},
-		evidenceACL: {snapshotPath, bg + "/secret-id", "sys/namespaces/x", ns + "secret/config", "sys/storage/raft/remove-peer"},
+		evidenceACL: {snapshotPath, controlKey, controlKV + "/metadata/canary", bg + "/secret-id", "sys/namespaces/x", ns + "secret/config", "sys/storage/raft/remove-peer"},
 		snapshotACL: {snapshotPath + "-force", "sys/audit", "sys/storage/raft/configuration"},
+		recoveryACL(): {snapshotPath, controlData, "sys/audit", "sys/policies/acl/" + provisionerPolicy, "auth/approle/role/" + provisionerPolicy, "auth/approle/role/" + provisionerPolicy + "/role-id",
+			bg + "/secret-id", bg + "/custom-secret-id", "auth/approle/role/" + recoveryPolicy + "/custom-secret-id", "auth/token/create", ns + "secret/config"},
 	}
 	for acl, paths := range denied {
 		for _, path := range paths {

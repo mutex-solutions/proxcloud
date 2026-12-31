@@ -148,6 +148,12 @@ class VaultChart(unittest.TestCase):
         self.assertIn("acl snapshot url -m str /v1/sys/storage/raft/snapshot\n", self.cfg)
         self.assertNotIn("snapshot-force", self.cfg)
         self.assertIn("str(membership) if root_scope membership { method GET }\n", self.cfg)
+        self.assertIn("acl control_kv url -m str /v1/pc-vault-control-kv/data/canary?version=1\n", self.cfg)
+        self.assertIn("acl control_transit url -m str /v1/pc-vault-control-transit/encrypt/canary /v1/pc-vault-control-transit/decrypt/canary\n", self.cfg)
+        self.assertIn("str(recovery-control) if root_scope control_kv { method GET }\n", self.cfg)
+        self.assertIn("str(recovery-control) if root_scope control_transit { method POST }\n", self.cfg)
+        self.assertIn("str(recovery-login) if root_scope service_ids { method GET }\n", self.cfg)
+        self.assertIn("str(recovery-login) if root_scope service_rotate { method POST }\n", self.cfg)
         self.assertEqual(self.cfg.count("acl membership "), 1)
         self.assertEqual(set(re.findall(r"/v1/sys/storage\S*", self.cfg)), {
             "/v1/sys/storage/raft/snapshot", "/v1/sys/storage/raft/configuration", "/v1/sys/storage/raft/autopilot/state"})
@@ -160,12 +166,21 @@ class VaultChart(unittest.TestCase):
 
     def test_private_route_shapes(self):
         allowed = dict(re.findall(r"acl (\w+) url_reg (.+)", self.cfg))
-        self.assertEqual(set(allowed), {"namespaces", "engine", "kv", "kv_history", "kv_metadata", "kv_visibility", "kv_destroy", "nested_inventory", "key", "key_action", "operation", "scope_policy", "scope_role", "scope_issue", "app_config", "app_id", "app_credential"})
+        self.assertEqual(set(allowed), {"namespaces", "engine", "kv", "kv_history", "kv_metadata", "kv_visibility", "kv_destroy", "nested_inventory", "key", "key_action", "operation", "scope_policy", "scope_role", "scope_issue", "app_config", "app_id", "app_credential", "service_ids", "service_rotate"})
         self.assertIn("if child_scope child_name role_login { method POST }", self.cfg)
         self.assertIn("if child_scope child_name app_credential { method POST }", self.cfg)
         base = "/v1/auth/approle/role/pc-app-" + "a" * 24
         self.assertRegex(base + "/secret-id-accessor/destroy", allowed["app_credential"])
         self.assertNotRegex(base + "/custom-secret-id", allowed["app_credential"])
+        # A restored voter gets new service logins, never another break-glass or recovery one.
+        for role in ("provisioner", "evidence", "snapshot-reader"):
+            base = "/v1/auth/approle/role/pc-vault-" + role
+            self.assertRegex(base + "/secret-id?list=true", allowed["service_ids"])
+            for path in ("/custom-secret-id", "/secret-id/lookup", "/secret-id-accessor/destroy"):
+                self.assertRegex(base + path, allowed["service_rotate"])
+        for uri in (base, base + "/role-id", base + "/secret-id", base.replace("snapshot-reader", "break-glass") + "/custom-secret-id",
+                    base.replace("snapshot-reader", "recovery") + "/custom-secret-id"):
+            self.assertFalse(any(re.fullmatch(pattern, uri) for pattern in allowed.values()))
         self.assertIn("if root_scope role_login { method POST }", self.cfg)
         self.assertIn("if role_login { req.fhdr_cnt(X-Vault-Token) gt 0 }", self.cfg)
         self.assertIn("if child_scope child_name scope_issue { method POST }", self.cfg)

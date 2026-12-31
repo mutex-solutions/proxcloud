@@ -34,7 +34,8 @@ func (v vaultKeyPair) GoString() string { return v.String() }
 // vaultBootstrap is everything a new installation needs before its first voter
 // runs. It is made once for one onboarding operation and kept sealed, so a
 // retry installs the same identities. The two authorities stay for the life of
-// the installation; dropVaultBootstrap removes the rest when it has been used.
+// the installation, and so does the recovery login: every snapshot holds it.
+// dropVaultBootstrap removes the rest when it has been used.
 type vaultBootstrap struct {
 	// The server authority signs the voter and the private edge. The client
 	// authority signs only the portal: neither may stand in for the other.
@@ -42,6 +43,10 @@ type vaultBootstrap struct {
 	Server, Edge, Client vaultKeyPair
 	Roles                vault.BootstrapRoles
 	Writer, Reader       S3Key
+	// Rotated holds the service logins that recovery case RecoveryCase gives
+	// the restored voter. See prepareRecoveryLogins.
+	RecoveryCase string               `json:",omitempty"`
+	Rotated      vault.BootstrapRoles `json:",omitzero"`
 }
 
 func (vaultBootstrap) String() string     { return "[private Vault bootstrap]" }
@@ -70,7 +75,7 @@ func (in *Installation) prepareVaultBootstrap(keys *textcrypt.BlobKeys, sec *Sec
 	if !in.Spec.Vault.enabled() || in.Status.Vault.Workload != (VaultWorkload{}) || sec.Vault.RuntimeTLS != (vaultCredentialBlob{}) || sec.Vault.Provisioner != (vaultCredentialBlob{}) {
 		return m, ErrVaultPreserved
 	}
-	for _, r := range []*vaultAppRole{&m.Roles.Provisioner, &m.Roles.Evidence, &m.Roles.Snapshot, &m.Roles.BreakGlass} {
+	for _, r := range []*vaultAppRole{&m.Roles.Provisioner, &m.Roles.Evidence, &m.Roles.Snapshot, &m.Roles.BreakGlass, &m.Roles.Recovery} {
 		*r = vaultAppRole{RoleID: uuid.NewString(), SecretID: uuid.NewString()}
 	}
 	for _, k := range []struct {
@@ -122,7 +127,8 @@ func (in *Installation) dropVaultBootstrap(keys *textcrypt.BlobKeys, sec *Secret
 	if err := in.openVaultCredential(keys, vaultBootstrapPurpose, sec.Vault.Bootstrap, &m); err != nil {
 		return err
 	}
-	kept := vaultBootstrap{ServerCA: m.ServerCA, ClientCA: m.ClientCA}
+	kept := vaultBootstrap{ServerCA: m.ServerCA, ClientCA: m.ClientCA, RecoveryCase: m.RecoveryCase, Rotated: m.Rotated}
+	kept.Roles.Recovery = m.Roles.Recovery
 	if !confirmed {
 		kept.Roles.BreakGlass = m.Roles.BreakGlass
 	}

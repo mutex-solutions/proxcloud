@@ -225,10 +225,15 @@ func TestVaultBackupFailureNeverPublishes(t *testing.T) {
 }
 
 func TestVaultBackupSpace(t *testing.T) {
-	s := VaultSpace{Capacity: 1000, Free: 251, WALReserve: 100, Budget: 200, Used: 99}
+	s := VaultSpace{Capacity: 1000, Free: 351, WALReserve: 100, Budget: 200, Used: 99}
 	if !s.fits(100, 1) || s.fits(100, 2) || s.fits(101, 1) {
 		t.Error("budget or spare floor")
 	}
+	s.Free--
+	if s.fits(100, 1) {
+		t.Error("ignored in-flight part bytes when sampled physical space lagged")
+	}
+	s.Free = 251
 	s.Capacity++
 	if s.fits(0, 1) {
 		t.Error("did not round safety margin up")

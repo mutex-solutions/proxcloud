@@ -23,6 +23,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
 )
 
 const (
@@ -40,16 +41,17 @@ var (
 // recovery. The lifecycle owner must store it outside the bucket. No fields
 // are derived from an untrusted object name, response body or ETag.
 type VaultSnapshot struct {
-	InstallationID string    `json:"installationId"`
-	ClusterID      string    `json:"clusterId"`
-	SealID         string    `json:"sealId"`
-	ServerVersion  string    `json:"serverVersion"`
-	Voter          string    `json:"voter"`
-	TakenAt        time.Time `json:"takenAt"`
-	Object         string    `json:"object"`
-	Version        string    `json:"version"`
-	Size           int64     `json:"size"`
-	SHA256         string    `json:"sha256"`
+	InstallationID string                `json:"installationId"`
+	ClusterID      string                `json:"clusterId"`
+	SealID         string                `json:"sealId"`
+	ServerVersion  string                `json:"serverVersion"`
+	Voter          string                `json:"voter"`
+	TakenAt        time.Time             `json:"takenAt"`
+	Object         string                `json:"object"`
+	Version        string                `json:"version"`
+	Size           int64                 `json:"size"`
+	SHA256         string                `json:"sha256"`
+	Control        vault.RecoveryControl `json:"control,omitzero"`
 }
 
 // VaultSpace describes one fresh observation, including other workloads and
@@ -66,7 +68,7 @@ func (s VaultSpace) fits(written, next int64) bool {
 	}
 	// Round 15% up without overflowing multiplication.
 	spare := s.Capacity/100*15 + (s.Capacity%100*15+99)/100
-	return s.Free >= spare && s.Free-spare >= s.WALReserve && next <= s.Free-spare-s.WALReserve && next <= s.Budget-s.Used-written
+	return s.Free >= spare && s.Free-spare >= s.WALReserve && next <= s.Free-spare-s.WALReserve-written && next <= s.Budget-s.Used-written
 }
 
 type snapshotSource interface {
@@ -129,10 +131,10 @@ func (b *VaultBackup) Save(ctx context.Context, source snapshotSource, readerTok
 	}
 	return b.saveStream(ctx, func(ctx context.Context, limit int64, consume func(io.Reader) error) error {
 		return source.Snapshot(ctx, readerToken, limit, consume)
-	}, clusterID, maxBytes, space)
+	}, clusterID, maxBytes, space, vault.RecoveryControl{}, nil)
 }
 
-func (b *VaultBackup) saveStream(ctx context.Context, stream func(context.Context, int64, func(io.Reader) error) error, clusterID string, maxBytes int64, space func(context.Context) (VaultSpace, error)) (VaultSnapshot, error) {
+func (b *VaultBackup) saveStream(ctx context.Context, stream func(context.Context, int64, func(io.Reader) error) error, clusterID string, maxBytes int64, space func(context.Context) (VaultSpace, error), control vault.RecoveryControl, record func(context.Context, VaultSnapshot) error) (VaultSnapshot, error) {
 	if b == nil || b.writer == nil || b.reader == nil || b.writer == b.reader || stream == nil || !vaultClusterID.MatchString(clusterID) || maxBytes < 1 || maxBytes > vaultMaxSnapshot || space == nil {
 		return VaultSnapshot{}, ErrVaultBackup
 	}
@@ -141,14 +143,14 @@ func (b *VaultBackup) saveStream(ctx context.Context, stream func(context.Contex
 	stamp := time.Now().UTC()
 	var run [16]byte
 	rand.Read(run[:])
-	m := VaultSnapshot{InstallationID: b.id, SealID: b.sealID, ClusterID: clusterID, TakenAt: stamp, ServerVersion: "2.7.4", Voter: "bao-" + b.id + "-0"}
+	m := VaultSnapshot{InstallationID: b.id, SealID: b.sealID, ClusterID: clusterID, TakenAt: stamp, Control: control, ServerVersion: "2.7.4", Voter: "bao-" + b.id + "-0"}
 	m.Object = "snapshots/" + clusterID + "/" + b.sealID + "/" + stamp.Format("20060102T150405Z") + "-" + hex.EncodeToString(run[:]) + ".snap"
 	err := stream(ctx, maxBytes, func(stream io.Reader) error {
-		return b.upload(ctx, &m, stream, maxBytes, space)
+		return b.upload(ctx, &m, stream, maxBytes, space, record)
 	})
 	if err != nil {
-		if errors.Is(err, ErrVaultSpace) {
-			return VaultSnapshot{}, ErrVaultSpace
+		if errors.Is(err, ErrVaultSpace) || errors.Is(err, ErrVaultJobsState) || errors.Is(err, ErrVaultRetention) {
+			return VaultSnapshot{}, err
 		}
 		return VaultSnapshot{}, ErrVaultBackup
 	}
@@ -158,7 +160,7 @@ func (b *VaultBackup) saveStream(ctx context.Context, stream func(context.Contex
 	return m, nil
 }
 
-func (b *VaultBackup) upload(ctx context.Context, m *VaultSnapshot, src io.Reader, limit int64, space func(context.Context) (VaultSpace, error)) error {
+func (b *VaultBackup) upload(ctx context.Context, m *VaultSnapshot, src io.Reader, limit int64, space func(context.Context) (VaultSpace, error), record func(context.Context, VaultSnapshot) error) error {
 	bucket := vaultBucket(b.id)
 	var uploadID *string
 	defer func() {
@@ -185,6 +187,12 @@ func (b *VaultBackup) upload(ctx context.Context, m *VaultSnapshot, src io.Reade
 			return ErrVaultSpace
 		}
 		if uploadID == nil {
+			// Reserve the exact random key before S3 can create an upload.
+			if record != nil {
+				if err := record(ctx, *m); err != nil {
+					return err
+				}
+			}
 			up, err := b.writer.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{Bucket: &bucket, Key: &m.Object, ContentType: aws.String("application/gzip")})
 			if err != nil || aws.ToString(up.UploadId) == "" {
 				return ErrVaultBackup
@@ -213,6 +221,10 @@ func (b *VaultBackup) upload(ctx context.Context, m *VaultSnapshot, src io.Reade
 		return ErrVaultBackup
 	}
 	m.SHA256 = hex.EncodeToString(hash.Sum(nil))
+	// Record ownership of this exact version even if readback fails.
+	if record != nil {
+		return record(ctx, *m)
+	}
 	return nil
 }
 

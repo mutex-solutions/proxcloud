@@ -1,8 +1,11 @@
 package vault
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
-// Root namespace ACLs of the four fixed logins. OpenBao gets them once, with
+// Root namespace ACLs of the five fixed logins. OpenBao gets them once, with
 // its first start: no login may change them later. "+/" is one project
 // namespace; OpenBao wants sudo for a token in a child namespace and for a new
 // login method. To settle a pending slot the provisioner reads and stamps the
@@ -32,7 +35,10 @@ path "+/sys/auth/approle" { capabilities = ["create", "update", "sudo"] }
 path "+/auth/approle/role/pc-app-*" { capabilities = ["create", "read", "update", "delete"] }` + revokeOwnToken
 
 	// The two Raft reads are the voter list and how far each voter is behind.
-	evidenceACL = `path "sys/audit" { capabilities = ["read", "sudo"] }
+	evidenceACL = `path "` + controlData + `" { capabilities = ["read"] }
+path "` + controlEncrypt + `" { capabilities = ["update"] }
+path "` + controlDecrypt + `" { capabilities = ["update"] }
+path "sys/audit" { capabilities = ["read", "sudo"] }
 path "sys/storage/raft/configuration" { capabilities = ["read"] }
 path "sys/storage/raft/autopilot/state" { capabilities = ["read"] }
 path "sys/policies/acl/` + BreakGlassRole + `" { capabilities = ["read"] }
@@ -43,8 +49,25 @@ path "auth/approle/role/` + BreakGlassRole + `/secret-id/lookup" { capabilities 
 	snapshotACL = `path "` + snapshotPath + `" { capabilities = ["read"] }` + revokeOwnToken
 )
 
+// recoveryACL lets the recovery login replace the credentials of the three
+// service logins, and nothing else: not their policies, not break-glass and
+// not itself. Every kept snapshot holds it, so it also opens a restored voter
+// whose service logins are older than the portal's.
+func recoveryACL() string {
+	var b strings.Builder
+	for _, name := range []string{provisionerPolicy, evidencePolicy, snapshotPolicy} {
+		id := `path "auth/approle/role/` + name + `/`
+		b.WriteString(id + `custom-secret-id" { capabilities = ["update"] }
+` + id + `secret-id/" { capabilities = ["list"] }
+` + id + `secret-id/lookup" { capabilities = ["update"] }
+` + id + `secret-id-accessor/destroy" { capabilities = ["update"] }
+`)
+	}
+	return b.String() + strings.TrimPrefix(revokeOwnToken, "\n")
+}
+
 // BootstrapRoles are the logins of a new installation.
-type BootstrapRoles struct{ Provisioner, Evidence, Snapshot, BreakGlass AppRole }
+type BootstrapRoles struct{ Provisioner, Evidence, Snapshot, BreakGlass, Recovery AppRole }
 
 // SelfInit renders the one-use initialize.json of a new installation: OpenBao
 // runs these requests when it first starts on an empty disk and revokes its
@@ -56,7 +79,13 @@ func (r BootstrapRoles) SelfInit() ([]byte, error) {
 		Path      string         `json:"path"`
 		Data      map[string]any `json:"data"`
 	}
-	requests := []map[string]request{{"approle": {"update", "sys/auth/approle", map[string]any{"type": "approle"}}}}
+	requests := []map[string]request{
+		{"approle": {"update", "sys/auth/approle", map[string]any{"type": "approle"}}},
+		{"control-kv": {"update", "sys/mounts/" + controlKV, map[string]any{"type": "kv", "options": map[string]string{"version": "2"}}}},
+		{"control-transit": {"update", "sys/mounts/" + controlTransit, map[string]any{"type": "transit"}}},
+		{"control-transit-config": {"update", controlTransit + "/config/keys", map[string]any{"disable_upsert": true}}},
+		{"control-key": {"update", controlKey, map[string]any{"type": keyType, "exportable": false, "allow_plaintext_backup": false}}},
+	}
 	seen := map[string]bool{}
 	for _, l := range []struct {
 		name, acl string
@@ -67,6 +96,7 @@ func (r BootstrapRoles) SelfInit() ([]byte, error) {
 		{evidencePolicy, evidenceACL, evidenceTTL, r.Evidence},
 		{snapshotPolicy, snapshotACL, snapshotTTL, r.Snapshot},
 		{BreakGlassRole, BreakGlassPolicy, breakGlassTTL, r.BreakGlass},
+		{recoveryPolicy, recoveryACL(), recoveryTTL, r.Recovery},
 	} {
 		if !l.login.valid() || seen[l.login.RoleID] || seen[l.login.SecretID] {
 			return nil, ErrInvalid
@@ -83,5 +113,9 @@ func (r BootstrapRoles) SelfInit() ([]byte, error) {
 			map[string]request{l.name + "-secret-id": {"update", role + "/custom-secret-id", map[string]any{"secret_id": l.login.SecretID}}},
 		)
 	}
+	// Last on purpose: OpenBao finishes a new KV v2 mount in the background and
+	// refuses writes to it until then. One refused request here leaves a disk
+	// that never starts again, and the requests above give it the time.
+	requests = append(requests, map[string]request{"control-data": {"update", controlData, map[string]any{"options": map[string]int{"cas": 0}, "data": map[string]string{"marker": controlValue}}}})
 	return json.Marshal(map[string]any{"initialize": []any{map[string]any{"platform": map[string]any{"request": requests}}}})
 }

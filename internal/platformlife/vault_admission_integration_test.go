@@ -5,16 +5,27 @@ package platformlife
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/pkg/textcrypt"
 )
+
+type storeRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f storeRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func vaultTestDB(t *testing.T) *pgdoc.DB {
 	t.Helper()
@@ -40,7 +51,7 @@ func vaultTestDB(t *testing.T) *pgdoc.DB {
 func TestVaultAdmissionDuringSnapshotAndRecovery(t *testing.T) {
 	ctx := t.Context()
 	db := vaultTestDB(t)
-	s := NewStore(db, nil)
+	s := NewStore(db, textcrypt.New(""))
 	if err := s.Ensure(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -74,6 +85,84 @@ func TestVaultAdmissionDuringSnapshotAndRecovery(t *testing.T) {
 			time.Sleep(5 * time.Millisecond)
 		}
 	}
+	t.Run("expiry removes only recorded versions and reserved uploads", func(t *testing.T) {
+		sec := &Secrets{ID: in.ID, StoreRoots: &StoreRoots{Internal: &S3Key{AccessKey: "store-root", SecretKey: "fixture-root-secret"}}, Vault: &VaultSeal{Generation: r.SealID}}
+		if _, err := s.secrets().InsertOne(ctx, sec); err != nil {
+			t.Fatal(err)
+		}
+		job := *r
+		job.RetentionDays, job.Attempting, job.LastAttempt = 1, true, time.Now().UTC()
+		capture := func(age time.Duration, run, version string) VaultSnapshot {
+			m := r.LastGood
+			m.TakenAt, m.Version = time.Now().UTC().Add(-age), version
+			m.Object = "snapshots/" + m.ClusterID + "/" + m.SealID + "/" + m.TakenAt.Format("20060102T150405Z") + "-" + strings.Repeat(run, 32) + ".snap"
+			if version == "" {
+				m.Size, m.SHA256 = 0, ""
+			}
+			return m
+		}
+		old, orphan, young, running := capture(25*time.Hour, "1", "old"), capture(time.Hour, "2", ""), capture(23*time.Hour, "3", "young"), capture(time.Minute, "4", "")
+		failed, failedNow := capture(time.Hour, "5", "failed"), capture(time.Minute, "6", "failed-now")
+		job.Captures = []vaultCapture{{old, true}, {orphan, false}, {failed, false}, {young, true}, {running, false}, {failedNow, false}, {r.LastGood, false}}
+		if err := s.saveVaultJob(ctx, &job); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := s.saveVaultJob(ctx, r); err != nil {
+				t.Fatal(err)
+			}
+		}()
+		goodStatus, writes := 404, []string{}
+		store := s3.New(s3.Options{BaseEndpoint: aws.String("https://store.invalid"), Region: storeRegion, UsePathStyle: true, RetryMaxAttempts: 1,
+			Credentials: credentials.NewStaticCredentialsProvider("scoped", "scoped", ""),
+			HTTPClient: &http.Client{Transport: storeRoundTrip(func(req *http.Request) (*http.Response, error) {
+				key, q := strings.TrimPrefix(req.URL.Path, "/"+vaultBucket(in.ID)+"/"), req.URL.Query()
+				root := strings.Contains(req.Header.Get("Authorization"), "Credential=store-root/")
+				resp := &http.Response{StatusCode: 204, Header: http.Header{}, Body: http.NoBody, Request: req}
+				switch {
+				case req.Method == "HEAD" && !root && key == r.LastGood.Object && q.Get("versionId") == r.LastGood.Version:
+					resp.StatusCode, resp.ContentLength = goodStatus, r.LastGood.Size
+					resp.Header.Set("x-amz-version-id", r.LastGood.Version)
+					resp.Header.Set("Content-Length", fmt.Sprint(r.LastGood.Size))
+				case req.Method == "GET" && root && q.Has("uploads") && q.Get("prefix") == orphan.Object:
+					resp.StatusCode = 200
+					resp.Body = io.NopCloser(strings.NewReader(`<ListMultipartUploadsResult><Upload><Key>` + orphan.Object + `</Key><UploadId>u1</UploadId></Upload><Upload><Key>` + orphan.Object + `x</Key><UploadId>u2</UploadId></Upload></ListMultipartUploadsResult>`))
+				case req.Method == "DELETE" && root:
+					writes = append(writes, key+" "+q.Get("versionId")+q.Get("uploadId"))
+				default:
+					t.Error("unexpected store request", req.Method, req.URL, root)
+				}
+				return resp, nil
+			})}})
+		b := &VaultBackup{id: in.ID, sealID: r.SealID, writer: store, reader: s3.New(store.Options())}
+		if err := jobs.expireVaultCaptures(ctx, in, &job, b); err != ErrVaultRetention {
+			t.Fatal("no warning while the last verified copy is missing", err)
+		}
+		// Leftovers of failed attempts must not wait for a good copy.
+		if want := []string{orphan.Object + " u1", failed.Object + " failed"}; !slices.Equal(writes, want) {
+			t.Fatal("wrong deletes while the last verified copy is missing", writes)
+		}
+		goodStatus = 200
+		if err := jobs.expireVaultCaptures(ctx, in, &job, b); err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{orphan.Object + " u1", failed.Object + " failed", old.Object + " old"}; !slices.Equal(writes, want) {
+			t.Fatal("wrong deletes", writes)
+		}
+		saved, err := s.vaultJob(ctx, in.ID)
+		if err != nil || len(saved.Captures) != 4 || !saved.Captures[0].Verified || saved.Captures[0].Object != young.Object || saved.Captures[1].Object != running.Object {
+			t.Fatal("wrong captures left", err)
+		}
+
+		// New logins of a restore are stored beside, not instead of, the rest.
+		sec.Vault.Bootstrap, sec.Vault.Provisioner = vaultCredentialBlob{"k", "b"}, vaultCredentialBlob{"k", "p"}
+		if err := s.saveRecoveryLogins(ctx, sec); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.Secrets(ctx, in.ID); err != nil || *got.Vault != *sec.Vault || got.StoreRoots.Internal.AccessKey != "store-root" {
+			t.Fatal("recovery logins not stored", err)
+		}
+	})
 	t.Run("project waiters leave ordinary locks and snapshots available", func(t *testing.T) {
 		const key = "vault:project-0"
 		var group sync.WaitGroup

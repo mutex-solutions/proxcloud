@@ -137,6 +137,7 @@ func TestVaultBootstrapCertificates(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := vaultBootstrap{ServerCA: m.ServerCA, ClientCA: m.ClientCA}
+		want.Roles.Recovery = m.Roles.Recovery
 		if !confirmed {
 			want.Roles.BreakGlass = m.Roles.BreakGlass
 		}

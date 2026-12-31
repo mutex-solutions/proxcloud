@@ -34,10 +34,15 @@ must verify ownership and supply these existing Secrets out of band:
 The portal makes this material once per onboarding operation and keeps it
 sealed (`internal/platformlife/vault_bootstrap.go`): one authority for the
 voter and the private edge, another one only for the portal's client
-certificate, and four AppRoles in `initialize.json`. Certificates last two
+certificate, and five AppRoles in `initialize.json`. Certificates last two
 years; the kept authorities (ten years) sign the next ones, so the CA files
-do not change on renewal. The four root policies cannot be changed after the
-first start, because no login may write them.
+do not change on renewal. The five root policies cannot be changed after the
+first start, because no login may write them. The same file makes the control
+data of the installation: one KV version in `pc-vault-control-kv` and one
+Transit key in `pc-vault-control-transit`, no customer data. The portal checks
+them before each snapshot and after a restore. The fifth AppRole,
+`pc-vault-recovery`, can only replace the SecretIDs of the provisioner, the
+evidence and the snapshot login on a restored voter.
 
 The private edge accepts only portal IPv4 `/32` sources, the recorded SNI
 and Host on port 9445, a verified client certificate and the method/path

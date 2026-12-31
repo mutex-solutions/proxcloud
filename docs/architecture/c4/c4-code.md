@@ -275,11 +275,12 @@ not off-site storage or backup readiness. No admin issuance route ships here.
 
 `platformlife/vault_bootstrap.go` makes what a new installation needs before
 its first voter runs: a server authority for the voter and the private edge, a
-separate client authority for the portal, their leaves, four AppRoles and the
+separate client authority for the portal, their leaves, five AppRoles and the
 two backup store keys. The set is sealed with `BlobKeys` under the
 installation, seal generation and onboarding operation, so a retry gets the
 same identities. `dropVaultBootstrap` keeps only the authorities (they sign
-renewed leaves) and, until custody is confirmed, the break-glass login.
+renewed leaves), the recovery login with what a recovery case made and, until
+custody is confirmed, the break-glass login.
 `vault.BootstrapRoles.SelfInit` renders `initialize.json` with the root
 policies next to the client calls that need them.
 
@@ -319,13 +320,18 @@ the budget, WAL reserve and 15% free floor before every known-length part.
 It returns a receipt only after reading the exact version back and matching
 size, SHA-256 and sealed archive structure. No snapshot is written to disk or
 the portal database. The caller must provide live space readings and verified
-cluster identity. No retention policy is active yet.
+cluster identity. The maintenance job retains exact version ownership in the
+protected portal record; the backup writer and reader have no delete authority.
 
 `vault_restore.go` accepts only a protected snapshot receipt and the
 controller's proof of an isolated target, distinct volume, matching pin,
 generation and cluster, checked recovery kit and frozen source. It verifies
 the exact object version before an ordinary restore and checks it again
-while streaming. Failure after dispatch is uncertain, never a retry signal.
+while streaming. Once the pinned cluster is active, `vault_recovery_logins.go`
+gives it new service SecretIDs through the recovery login, which can do only
+that. With the new evidence login it checks the audit sink, reads the saved
+synthetic KV version and decrypts the pre-snapshot Transit control. A failure
+after dispatch is uncertain, never a retry signal.
 `VaultFenceState.Next` requests owner review when both rollback sets may be
 stale or the journal cannot be trusted. It does not re-enable access. No
 controller issues this proof or opens a restore route yet.
@@ -358,7 +364,11 @@ owned single-store disk before each part. `vault_space.go` ties fresh kubelet
 volume statistics to the installation's claim, CSI handle and bound PV. It
 charges the entire filesystem against the Vault budget, including versions,
 orphan parts and database data, and preserves a separate WAL margin and 15%
-floor. Growth also checks the Raft disk. Distributed, missing or stale readings
+floor. Once it has selected a retention window, maintenance expires only
+exact checkpointed versions and aged multipart uploads at reserved keys.
+It checks for the last verified version before deleting an older version.
+Expiry cannot touch `fence/` or run with an open recovery case. Growth also
+checks the Raft disk. Distributed, missing or stale readings
 do not establish space. These are conservative observations, not reservations.
 
 `WithVaultAccess` and `WithVaultRegistrationEvidence` require current custody,
@@ -404,7 +414,8 @@ snapshots and abort multipart uploads; the reader can list the one bucket,
 read the journal and fetch specific snapshot versions. Neither policy grants
 delete or lifecycle changes. `RetentionDays` admits one to seven whole days
 of four copies plus two working slots; `Health` marks six-hour due and
-twelve-hour critical thresholds. These are checks, not active expiry jobs.
+twelve-hour critical thresholds. `expireVaultCaptures` runs before each capture
+with the internal store's provisioner key.
 
 ## GitHub App and build state
 

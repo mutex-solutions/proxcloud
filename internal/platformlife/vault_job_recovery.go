@@ -8,6 +8,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
@@ -256,7 +257,7 @@ func (j *VaultJobs) BeginVaultRecovery(ctx context.Context, id, caseID string) e
 // after the durable posting checkpoint are closed, including a successful
 // restore that needs journal replay or grant rebuild. No phase cuts over.
 func (j *VaultJobs) Restore(ctx context.Context, id string, b *VaultBackup, p VaultRestoreProof, evidence VaultRecoveryEvidence,
-	target snapshotRestorer, restoreToken string) (VaultRecoveryAction, error) {
+	target *vault.Client, restoreToken string) (VaultRecoveryAction, error) {
 	if j == nil {
 		return "", ErrVaultRestore
 	}
@@ -265,7 +266,7 @@ func (j *VaultJobs) Restore(ctx context.Context, id string, b *VaultBackup, p Va
 		anchor, anchored := j.anchor().(vaultRecoveryDispatchAnchor)
 		if !anchored || !r.matchesSite(in) || r.Recovery.CaseID != evidence.CaseID || r.Recovery.Phase != vaultRecoveryFenced ||
 			!r.Site.Custody.matches(id, r.SealID, time.Now().UTC()) || r.Site.Challenge != nil ||
-			p.OldVolumeUID != in.Status.Vault.Workload.VolumeUID || !r.verifiedSnapshot() || !b.boundTo(id, r.SealID) || !p.matches(r.LastGood) || target == nil || restoreToken == "" {
+			p.OldVolumeUID != in.Status.Vault.Workload.VolumeUID || !r.verifiedSnapshot() || !r.LastGood.Control.Valid() || !b.boundTo(id, r.SealID) || !p.matches(r.LastGood) || target == nil || restoreToken == "" {
 			return ErrVaultRestore
 		}
 		if r.busy(time.Now()) {
@@ -283,15 +284,25 @@ func (j *VaultJobs) Restore(ctx context.Context, id string, b *VaultBackup, p Va
 			return ErrVaultRestore
 		}
 		defer backup.closeIdleConnections()
+		// Made and saved before the one restore attempt, so that no crash can
+		// leave a restored voter with logins that nobody knows.
+		sec, err := j.Store.Secrets(ctx, id)
+		if err != nil {
+			return ErrVaultRestore
+		}
+		logins, err := in.prepareRecoveryLogins(j.Store.Keys, sec, evidence.CaseID, material)
+		if err != nil || j.Store.saveRecoveryLogins(ctx, sec) != nil {
+			return ErrVaultRestore
+		}
 		independentHead, err := anchor.RecoveryHead(ctx, id, r.ClusterID, r.SealID, evidence.CaseID)
 		if err != nil || !independentHead.valid() || independentHead != r.Recovery.IndependentlyFenced {
 			return ErrVaultAccessClosed
 		}
 		var workErr error
-		workCtx, cancel := context.WithTimeout(ctx, 65*time.Minute)
+		workCtx, cancel := context.WithTimeout(ctx, 70*time.Minute)
 		defer cancel()
 		action, workErr = r.restore(workCtx, time.Now().UTC(), p.TargetVolumeUID, j.Store.saveVaultJob, func() error {
-			return backup.restoreIsolated(workCtx, r.LastGood, p, target, restoreToken, func(dispatchCtx context.Context) error {
+			if err := backup.restoreIsolated(workCtx, r.LastGood, p, target, restoreToken, func(dispatchCtx context.Context) error {
 				// The local posting checkpoint is on the lock-owning DB session.
 				// Re-read it after readback and before consuming the independent
 				// permit. A locally rolled-back copy cannot reissue that permit.
@@ -304,7 +315,15 @@ func (j *VaultJobs) Restore(ctx context.Context, id string, b *VaultBackup, p Va
 				return guardVaultRestoreDispatch(dispatchCtx, checkPosting, func() error {
 					return anchor.consumeRecoveryDispatch(dispatchCtx, id, r.ClusterID, r.SealID, evidence.CaseID, independentHead, dispatch)
 				})
-			})
+			}); err != nil {
+				return err
+			}
+			if verifyRestoredVault(workCtx, target, logins, r.ClusterID, r.LastGood.Control) != nil ||
+				in.useRecoveryLogins(j.Store.Keys, sec, logins, &material) != nil || j.Store.saveRecoveryLogins(workCtx, sec) != nil ||
+				r.sealMaterial(j.Store.Keys, material) != nil {
+				return ErrVaultRestoreUncertain
+			}
+			return nil
 		}, func() VaultRecoveryAction {
 			return r.recoveryAction(evidence, independentHead, func(best, previous VaultJournalHead) bool {
 				return backup.walkFence(workCtx, r.ClusterID, best, previous, ignoreVaultFence) == nil

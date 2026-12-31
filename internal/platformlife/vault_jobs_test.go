@@ -67,6 +67,9 @@ func TestVaultJobsSnapshotKeepsLastGood(t *testing.T) {
 	if err := r.runSnapshot(ctx, time.Now().UTC(), true, save, capture); err != nil || !disk.LastGood.TakenAt.After(old.TakenAt) || disk.LastGoodHead != head || disk.Failure != "" || disk.Attempting {
 		t.Fatalf("verified capture not committed: %v", err)
 	}
+	if len(disk.Captures) != 1 || disk.Captures[0] != (vaultCapture{old, true}) {
+		t.Fatal("replaced last good copy not kept for the retention window")
+	}
 	last := disk.LastGood
 	failedCommit := func(ctx context.Context, r *vaultJobRecord) error {
 		if !r.Attempting {

@@ -12,9 +12,11 @@ const (
 	provisionerPolicy = "pc-vault-provisioner"
 	evidencePolicy    = "pc-vault-evidence"
 	snapshotPolicy    = "pc-vault-snapshot-reader"
+	recoveryPolicy    = "pc-vault-recovery"
 	provisionerTTL    = 300
 	evidenceTTL       = 300
 	snapshotTTL       = 2700
+	recoveryTTL       = 300
 )
 
 // AppRole is one login of the installation, never a value for a status or log.

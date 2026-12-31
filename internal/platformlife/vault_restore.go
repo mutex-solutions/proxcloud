@@ -44,6 +44,10 @@ func vaultManifestMatches(id, seal string, m VaultSnapshot, maxBytes int64) bool
 		m.Version == "" || m.Version == "null" || len(m.Version) > 1024 || !sha256Hex.MatchString(m.SHA256) || m.Size < 1 || m.Size > maxBytes || maxBytes > vaultMaxSnapshot {
 		return false
 	}
+	return vaultSnapshotKeyMatches(m, seal)
+}
+
+func vaultSnapshotKeyMatches(m VaultSnapshot, seal string) bool {
 	prefix := "snapshots/" + m.ClusterID + "/" + seal + "/" + m.TakenAt.UTC().Format("20060102T150405Z") + "-"
 	if !strings.HasPrefix(m.Object, prefix) || !strings.HasSuffix(m.Object, ".snap") || len(m.Object) != len(prefix)+32+len(".snap") {
 		return false

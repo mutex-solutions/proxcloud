@@ -205,7 +205,7 @@ locks:
 | `certificatePlaces` | `35 * * * * *` | every minute at :35 | 5m / 10s | Compares the content each certificate has now with the one each place was last seen with, and asks the places that are behind again: a load balancer every five minutes (each replica of the API counts for itself, so with three of them it may be three times), any other place every minute. Up to eight load balancers and eight other places are asked side by side. A run ends when all it asked have answered, three minutes at most for one load balancer, and the next one begins after that. So a certificate that was replaced arrives also when the portal stopped in between or an appliance could not take it for the two minutes after the change. It looks at nothing but certificates: a load balancer that has those of now gets no call, whatever else is wrong with it (looked at again once its lock is free, since another replica may have brought them), and neither has one whose certificates are from before 0.18. Bringing one starts an appliance that is stopped; one of a pair is then looked at again every 20 seconds until the pair is whole, six times at most. A project that is not enabled gets nothing until it is. A certificate that was made for an owner and has no use left is deleted. **After a restore** of a copy that was taken while a load balancer was behind on an uploaded certificate, this brings the certificate of then: start such a copy with this switch off and compare first. One that the portal got waits for the job `certificates`. Then each place of it is looked at once more, since what the database says of it is of before: a load balancer that serves it gets no push |
 | `databaseSweep` | `5 4/15 * * * *` | every 15 minutes, at :04 | 14m / 30s | Finishes the deletes of managed databases: once a database's Application and load balancer are gone and its last pod has stopped (a MariaDB's volumes go before that), the volumes of a MariaDB database, its secrets and, after the last one, the project's namespace on the database cluster, and the day on which its backups leave the platform's own store. Also puts back the password of a MariaDB reset that nobody finished ([managed-dbaas.md](managed-dbaas.md)). Until v0.18.0 the services sync did this, so on a site with the scheduler off nothing did |
 | `backupExpiry` | `5 9/15 * * * *` | every 15 minutes, at :09 | 14m / 30s | Gives every project's backup bucket on the platform's own store the lifecycle rules that end deleted files, and takes back those of deleted databases whose files are gone ([managed-dbaas.md](managed-dbaas.md#when-backup-files-leave-the-store)). It writes only where something is missing or over, two minutes at most for each provider, in a new order each time. On an operator's store with `config.database.backup.adminApiUrl` it keeps one backup user for each project and that project's key in the Secrets of its databases instead, five minutes at most for each provider ([managed-dbaas.md](managed-dbaas.md#one-key-for-each-project-on-an-operators-store)). Any other store of the operator's own gets no request |
-| `vaultSnapshots` | `5 12/15 * * * *` | every 15 minutes, starting at :12 | 50m / 30s | Only on a managed-services portal. Resumes interrupted journal changes (logins and forgotten secret paths), checks recorded Vault installations for six-hour backup deadlines and reports critical at twelve hours or when no verified receipt exists. Without a trusted scoped runtime and live capacity source, this build reports health but does not contact Vault or the store. It does not expire snapshots |
+| `vaultSnapshots` | `5 12/15 * * * *` | every 15 minutes, starting at :12 | 50m / 30s | Only on a managed-services portal. Resumes interrupted journal changes (logins and forgotten secret paths), checks recorded Vault installations for six-hour backup deadlines and reports critical at twelve hours or when no verified receipt exists. With verified runtime and capacity, captures snapshots and expires eligible versions and abandoned uploads. A recovery fence stops both capture and expiry |
 | `vaultPending` | `20 */5 * * * *` | every 5 minutes at second :20 | 4m / 10s | On managed-services portals, reconcile pending Vault quota slots from verified metadata whether or not billing is enabled. A confirmed absence releases the slot only after at least one minute. |
 | `vaultRevocations` | `25 * * * * *` | every minute at :25 | 1m / 10s | Only on a managed-services portal. Retries blocked Vault sessions and logins independently of snapshots. Each pass tries up to 100 sessions and 32 logins, least recently attempted first |
 | `vaultReminders` | `15 8 * * * *` | every hour at :08 | 10m / 30s | Only on a managed-services portal. Queues one mail for each member who administers Vault in a project (`vault:admin`), 14 days and 1 day before one of its application logins expires, and delivers the queued ones. Right before a mail goes out it checks again that the login is active and not replaced, that the project has not been transferred, and that the recipient still administers it. It needs the mail server of the portal and an encryption key of 32 characters or more; until both are there nothing is queued. A mail the server refuses for now is tried again an hour later, eight times at most ([mail-outbox-safety-limits.md](mail-outbox-safety-limits.md#vault-login-reminders)) |
@@ -223,6 +223,28 @@ locks:
   written and server builds go on. To read the data before anything is written, keep the API stopped and query the
   database. Afterwards turn this switch on again, and the scheduler too if it was on before the restore.
 - The update check is not one of them; it has [a switch of its own](update-check.md).
+
+#### Managed Vault backup retention
+
+At the first capture, Vault saves the longest retention window that fits: one
+through seven days, at four scheduled snapshots per day plus room for an
+in-flight copy and a pre-change copy. Before a snapshot has been measured, size
+for the Raft disk (capped at the snapshot transfer limit). A 16 GiB Raft disk
+needs at least **96 GiB of unused snapshot budget**; seven days needs 480 GiB.
+The internal store also needs that much free physical space beyond its 15%
+floor and WAL reserve (10% of capacity or 4 GiB, whichever is larger). Existing
+filesystem use, including database backups and unfinished uploads, counts
+against the configured budget. The job checks space again before each part.
+
+Expiry runs in bounded batches before capture. It deletes only recorded, exact
+S3 versions older than the saved window, and only if the last verified copy
+is still present. A version that failed its check after the upload is no
+usable backup: it goes 46 minutes after its attempt began, also when no copy
+was verified yet. Expiry also aborts multipart uploads of that age at keys
+reserved by an interrupted capture. It never touches the fence journal or runs during
+recovery. A completed object whose exact version was never recorded is not
+safe to delete automatically. Backups are versioned, not immutable; keep a
+verified export off the site for disaster recovery.
 
 ### The charge job specifically
 

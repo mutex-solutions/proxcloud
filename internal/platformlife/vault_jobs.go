@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
@@ -37,6 +38,8 @@ type vaultJobRecord struct {
 	Pending           *VaultFenceEntry `json:",omitempty"`
 	LastGood          VaultSnapshot
 	LastGoodHead      VaultJournalHead
+	RetentionDays     int            `json:",omitempty"`
+	Captures          []vaultCapture `json:",omitempty"`
 	LastExport        VaultExportReceipt
 	LastAttempt       time.Time
 	Attempting        bool
@@ -330,7 +333,7 @@ func (j *VaultJobs) RunSnapshot(ctx context.Context, id string, force bool) erro
 				if rt.Backup.WalkFence(ctx, r.ClusterID, r.Head, ignoreVaultFence) != nil {
 					return VaultSnapshot{}, ErrVaultJournal
 				}
-				maxBytes := min(vaultMaxSnapshot, int64(in.Spec.Vault.SizeGiB)<<30)
+				maxBytes := min(vaultMaxSnapshot, int64(in.Spec.Vault.SizeGiB)*vaultGiB)
 				space := func(ctx context.Context) (VaultSpace, error) {
 					// Check that the database session still owns the in-flight
 					// checkpoint before touching a further part of the store.
@@ -340,18 +343,48 @@ func (j *VaultJobs) RunSnapshot(ctx context.Context, id string, force bool) erro
 					}
 					return observeVaultStore(ctx, in, rt.Workload)
 				}
-				if !r.verifiedSnapshot() {
+				if r.RetentionDays == 0 {
 					// The disk size is conservative for an installation with
 					// no previously verified largest snapshot measurement.
 					room, err := space(ctx)
 					if err != nil {
 						return VaultSnapshot{}, ErrVaultSpace
 					}
-					if _, err := room.RetentionDays(maxBytes); err != nil {
+					days, err := room.RetentionDays(maxBytes)
+					if err != nil {
 						return VaultSnapshot{}, ErrVaultSpace
 					}
+					r.RetentionDays = days
+					if err := j.Store.saveVaultJob(ctx, r); err != nil {
+						return VaultSnapshot{}, err
+					}
 				}
-				return rt.Backup.saveStream(ctx, (leasedVaultSnapshot{rt}).open, r.ClusterID, maxBytes, space)
+				if err := j.expireVaultCaptures(ctx, in, r, rt.Backup); errors.Is(err, ErrVaultRetention) {
+					// Expiry can lag, including when the old last-good version
+					// disappeared. Capture can repair that if live space permits.
+					log := j.Log
+					if log == nil {
+						log = slog.Default()
+					}
+					log.Warn("vault snapshot expiry did not complete", "installation", id)
+				} else if err != nil {
+					return VaultSnapshot{}, err
+				}
+				var control vault.RecoveryControl
+				if err := rt.Roles.WithVaultEvidence(ctx, rt.Material.EvidenceRoleID, rt.Material.EvidenceSecretID, func(token string) error {
+					var err error
+					control, err = rt.Client.CaptureRecoveryControl(ctx, token, r.LastGood.Control)
+					return err
+				}); err != nil {
+					return VaultSnapshot{}, ErrVaultRuntime
+				}
+				return rt.Backup.saveStream(ctx, (leasedVaultSnapshot{rt}).open, r.ClusterID, maxBytes, space, control,
+					func(ctx context.Context, m VaultSnapshot) error {
+						if err := r.recordVaultCapture(m); err != nil {
+							return err
+						}
+						return j.Store.saveVaultJob(ctx, r)
+					})
 			})
 	})
 }
@@ -373,6 +406,10 @@ func (r *vaultJobRecord) runSnapshot(ctx context.Context, now time.Time, force b
 	switch {
 	case errors.Is(err, ErrVaultSpace):
 		r.Failure, err = "space_unavailable", ErrVaultSpace
+	case errors.Is(err, ErrVaultRetention):
+		r.Failure, err = "retention_unavailable", ErrVaultRetention
+	case errors.Is(err, ErrVaultJobsState):
+		return err
 	case errors.Is(err, ErrVaultRuntime):
 		r.Failure, err = "runtime_unavailable", ErrVaultRuntime
 	case errors.Is(err, ErrVaultJournal):
@@ -381,6 +418,9 @@ func (r *vaultJobRecord) runSnapshot(ctx context.Context, now time.Time, force b
 		!vaultManifestMatches(r.ID, r.SealID, m, vaultMaxSnapshot) || !m.TakenAt.After(r.LastGood.TakenAt):
 		r.Failure, err = "snapshot_failed", ErrVaultBackup
 	default:
+		if r.verifiedSnapshot() {
+			r.keepVerifiedCapture(r.LastGood)
+		}
 		r.Failure, r.LastGood, r.LastGoodHead = "", m, r.Head
 	}
 	// Cancellation must not publish a receipt. A failed write leaves the

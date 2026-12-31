@@ -2,10 +2,16 @@ package platformlife
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/client"
 )
 
@@ -96,4 +102,156 @@ func (in *Installation) prepareVaultBackupStore(ctx context.Context, root, write
 		}
 	}
 	return b, nil
+}
+
+var ErrVaultRetention = errors.New("vault: snapshot expiry unavailable")
+
+// vaultCapture is a reserved upload key, or the exact version that came of it.
+// Verified is set when a later copy replaces it as the last good one. One that
+// never became the last good copy failed its readback: no restore can use it.
+type vaultCapture struct {
+	VaultSnapshot
+	Verified bool `json:",omitempty"`
+}
+
+func (r *vaultJobRecord) recordVaultCapture(m VaultSnapshot) error {
+	if m.Version == "" {
+		if len(r.Captures) >= 256 {
+			return ErrVaultRetention
+		}
+		r.Captures = append(r.Captures, vaultCapture{VaultSnapshot: m})
+		return nil
+	}
+	if n := len(r.Captures); n > 0 && r.Captures[n-1].Object == m.Object && r.Captures[n-1].Version == "" &&
+		m.ClusterID == r.ClusterID && vaultManifestMatches(r.ID, r.SealID, m, vaultMaxSnapshot) {
+		r.Captures[n-1].VaultSnapshot = m
+		return nil
+	}
+	return ErrVaultJobsState
+}
+
+// keepVerifiedCapture gives a replaced last good copy the whole window. One
+// from an installation that predates retention has no record yet.
+func (r *vaultJobRecord) keepVerifiedCapture(m VaultSnapshot) {
+	i := slices.IndexFunc(r.Captures, func(c vaultCapture) bool { return c.Object == m.Object && c.Version == m.Version })
+	if i < 0 {
+		i, r.Captures = len(r.Captures), append(r.Captures, vaultCapture{VaultSnapshot: m})
+	}
+	r.Captures[i].Verified = true
+}
+
+// Only protected exact versions are eligible. An interrupted transfer owns
+// its reserved key, not any completed version whose response was lost. An
+// unverified version goes as soon as its attempt is over: kept for the whole
+// window, repeated failures would fill the records and the budget.
+func (r *vaultJobRecord) captureExpired(m vaultCapture, now time.Time) bool {
+	if r.closed() || r.RetentionDays < 1 || r.RetentionDays > 7 || m.InstallationID != r.ID || m.ClusterID != r.ClusterID || m.SealID != r.SealID ||
+		m.TakenAt.IsZero() || m.Object == r.LastGood.Object || !vaultSnapshotKeyMatches(m.VaultSnapshot, r.SealID) {
+		return false
+	}
+	age := now.Sub(m.TakenAt)
+	switch {
+	case m.Version == "":
+		return age >= vaultAttemptTimeout && m.Size == 0 && m.SHA256 == ""
+	case !vaultManifestMatches(r.ID, r.SealID, m.VaultSnapshot, vaultMaxSnapshot):
+		return false
+	case !m.Verified:
+		return age >= vaultAttemptTimeout
+	}
+	return r.verifiedSnapshot() && age >= time.Duration(r.RetentionDays)*24*time.Hour
+}
+
+func (j *VaultJobs) expireVaultCaptures(ctx context.Context, in *Installation, r *vaultJobRecord, b *VaultBackup) error {
+	now := time.Now().UTC()
+	if !slices.ContainsFunc(r.Captures, func(m vaultCapture) bool { return r.captureExpired(m, now) }) {
+		return nil
+	}
+	// Lifecycle authority stays with the provisioner. Neither the writer
+	// nor the reader can delete any version, even in the snapshot prefix.
+	sec, err := j.Store.Secrets(ctx, in.ID)
+	if err != nil || sec == nil || sec.StoreRoots == nil || sec.StoreRoots.Internal == nil {
+		return ErrVaultRetention
+	}
+	root := sec.StoreRoots.Internal
+	if root.AccessKey == "" || root.SecretKey == "" {
+		return ErrVaultRetention
+	}
+	opts := b.writer.Options()
+	opts.Credentials = credentials.NewStaticCredentialsProvider(root.AccessKey, root.SecretKey, "")
+	store := s3.New(opts)
+	bucket := vaultBucket(r.ID)
+	ownsAttempt := func() bool {
+		current, err := j.Store.vaultJob(ctx, in.ID)
+		return err == nil && current.matchesSite(in) && !current.closed() && current.Attempting && current.LastAttempt.Equal(r.LastAttempt) &&
+			current.LastGood == r.LastGood && j.anchored(ctx, current)
+	}
+	// Only the store requests are timed. A slow store delays expiry; it must
+	// not end a check or save of the record, which would end the snapshot too.
+	storeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var lag error
+	checkedGood := false
+	// Bound each pass even when many transfers were abandoned. Retry a lost
+	// expiry checkpoint against the same version, never an unversioned key.
+	for i, n := 0, 0; i < len(r.Captures) && n < 8; {
+		m := r.Captures[i]
+		// Older verified copies may be the best ones when the last good one is
+		// gone. The rest still goes, or it could block the capture that
+		// repairs this.
+		if !r.captureExpired(m, now) || m.Verified && lag != nil {
+			i++
+			continue
+		}
+		if m.Verified && !checkedGood {
+			good := r.LastGood
+			h, err := b.reader.HeadObject(storeCtx, &s3.HeadObjectInput{Bucket: &bucket, Key: &good.Object, VersionId: &good.Version})
+			if err != nil || aws.ToString(h.VersionId) != good.Version || aws.ToInt64(h.ContentLength) != good.Size {
+				lag = ErrVaultRetention
+				continue
+			}
+			checkedGood = true
+		}
+		n++
+		if m.Version != "" {
+			if !ownsAttempt() {
+				return ErrVaultJobsState
+			}
+			if _, err := store.DeleteObject(storeCtx, &s3.DeleteObjectInput{Bucket: &bucket, Key: &m.Object, VersionId: &m.Version}); err != nil {
+				return ErrVaultRetention
+			}
+		} else if err := abortVaultOrphans(storeCtx, store, bucket, m.Object, ownsAttempt); err != nil {
+			return err
+		}
+		r.Captures = slices.Delete(r.Captures, i, i+1)
+		if err := j.Store.saveVaultJob(ctx, r); err != nil {
+			return err
+		}
+	}
+	return lag
+}
+
+func abortVaultOrphans(ctx context.Context, store *s3.Client, bucket, key string, ownsAttempt func() bool) error {
+	out, err := store.ListMultipartUploads(ctx, &s3.ListMultipartUploadsInput{Bucket: &bucket, Prefix: &key, MaxUploads: aws.Int32(4)})
+	if err != nil || len(out.Uploads) > 4 {
+		return ErrVaultRetention
+	}
+	for _, u := range out.Uploads {
+		if aws.ToString(u.Key) != key {
+			continue
+		}
+		if id := aws.ToString(u.UploadId); len(id) == 0 || len(id) > 1024 {
+			return ErrVaultRetention
+		}
+		if !ownsAttempt() {
+			return ErrVaultJobsState
+		}
+		var missing *types.NoSuchUpload
+		if _, err := store.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{Bucket: &bucket, Key: &key, UploadId: u.UploadId}); err != nil && !errors.As(err, &missing) {
+			return ErrVaultRetention
+		}
+	}
+	if aws.ToBool(out.IsTruncated) {
+		return ErrVaultRetention
+	}
+	return nil
 }
