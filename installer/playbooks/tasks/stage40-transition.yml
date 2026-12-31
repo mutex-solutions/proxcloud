@@ -56,6 +56,7 @@
         cmd: "tasks/stage40-check.py ready {{ ns | quote }}"
         executable: python3
       changed_when: false
+    # No test of metadata.generation: an Application has no status subresource, so each status write of Argo CD raises it.
     - name: Remove only the synchronous policy while retaining the previous pin, chart and database instances
       when: pc_stage40_previous == 'database'
       ansible.builtin.command:
@@ -70,7 +71,7 @@
           - --type=json
           - >-
             --patch=[{"op":"test","path":"/metadata/uid","value":{{ pc_stage40_old_app.metadata.uid | to_json }}},
-             {"op":"test","path":"/metadata/generation","value":{{ pc_stage40_old_app.metadata.generation | to_json }}},
+             {"op":"test","path":"/spec/source/helm/valuesObject/cnpg/synchronous","value":{{ pc_stage40_old_app.spec.source.helm.valuesObject.cnpg.synchronous | to_json }}},
              {"op":"test","path":"/metadata/annotations/proxcloud.io~1database-stage","value":"database"},
              {"op":"remove","path":"/spec/source/helm/valuesObject/cnpg/synchronous"},
              {"op":"replace","path":"/metadata/annotations/proxcloud.io~1database-stage","value":"releasing"}]

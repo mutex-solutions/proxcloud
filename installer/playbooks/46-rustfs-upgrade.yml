@@ -67,7 +67,7 @@
           register: pc_rb
         - name: Wait for the rollback
           ansible.builtin.include_tasks: tasks/pve-wait.yml
-          vars: {wait_upid: "{{ pc_rb.json.data }}", wait_node: "{{ node }}"}
+          vars: {wait_upid: "{{ pc_rb.json.data }}"}
 
     - name: Snapshot
       when: not rollback
@@ -80,7 +80,7 @@
         - name: Wait for the removal
           when: pc_has_snap | bool
           ansible.builtin.include_tasks: tasks/pve-wait.yml
-          vars: {wait_upid: "{{ pc_snapdel.json.data }}", wait_node: "{{ node }}"}
+          vars: {wait_upid: "{{ pc_snapdel.json.data }}"}
         - name: Take the snapshot
           ansible.builtin.uri:
             url: "{{ vm_api }}/snapshot"
@@ -91,7 +91,7 @@
           register: pc_snap
         - name: Wait for the snapshot
           ansible.builtin.include_tasks: tasks/pve-wait.yml
-          vars: {wait_upid: "{{ pc_snap.json.data }}", wait_node: "{{ node }}"}
+          vars: {wait_upid: "{{ pc_snap.json.data }}"}
 
 - name: Install and verify
   hosts: rustfs

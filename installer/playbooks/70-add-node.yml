@@ -93,7 +93,7 @@
     - name: Wait for SDN
       when: joined
       ansible.builtin.include_tasks: tasks/pve-wait.yml
-      vars: {wait_upid: "{{ pc_sdn.json.data }}", wait_node: "{{ pc_nodes[0] }}"}
+      vars: {wait_upid: "{{ pc_sdn.json.data }}"}
     - name: Check the node firewall and the storages
       ansible.builtin.uri: {url: "{{ pc_api }}/nodes/{{ pc_node }}/{{ item }}"}
       loop: [firewall/options, storage]
