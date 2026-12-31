@@ -170,12 +170,12 @@ func pveQuotaMetrics(limits map[string]any, u, reserved pveQuotaDemand) (*comput
 		return m
 	}
 	return &computeQuota{
-			Instances: metric("servers", u.Servers, reserved.Servers),
-			Cores:     metric("vcpus", u.VCPUs, reserved.VCPUs),
-			RAMMb:     metric("ramMb", u.RAMMb, reserved.RAMMb),
-		}, &storageQuota{
-			Gigabytes: metric("diskGb", u.DiskGb, reserved.DiskGb),
-		}
+		Instances: metric("servers", u.Servers, reserved.Servers),
+		Cores:     metric("vcpus", u.VCPUs, reserved.VCPUs),
+		RAMMb:     metric("ramMb", u.RAMMb, reserved.RAMMb),
+	}, &storageQuota{
+		Gigabytes: metric("diskGb", u.DiskGb, reserved.DiskGb),
+	}
 }
 
 // quotaUsage reports the ProxCloud-managed quota (GPU + resource keys) with usage
