@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
@@ -32,20 +33,30 @@ type Attempt struct {
 	Settled                            bool
 }
 
+// A claim outlives the create job if publication is uncertain. The build
+// name includes a fresh nonce per attempt; neither a VMID nor a tag is unique.
+type BuildClaim struct {
+	ProjectID string `json:"projectId"`
+	ServerID  string `json:"serverId"`
+	Name      string `json:"name"`
+}
+
 // Row's internal fields (including UPID and the staging path) are never sent to
 // a project. Never store a project import URL; it could be a signed URL.
 // Only a catalog release can identify a fixed, public source.
 type Row struct {
-	ID        string   `json:"id"`
-	ServiceID string   `json:"serviceId"`
-	ProjectID string   `json:"projectId"`
-	Name      string   `json:"name"`
-	State     string   `json:"state"`
-	Size      int64    `json:"sizeBytes"`
-	Offset    int64    `json:"offset"`
-	SHA256    string   `json:"sha256,omitempty"`
-	Source    string   `json:"source"`
-	UsedBy    []string `json:"usedBy,omitempty"`
+	ID          string       `json:"id"`
+	ServiceID   string       `json:"serviceId"`
+	ProjectID   string       `json:"projectId"`
+	Region      string       `json:"region,omitempty"`
+	Name        string       `json:"name"`
+	State       string       `json:"state"`
+	Size        int64        `json:"sizeBytes"`
+	Offset      int64        `json:"offset"`
+	SHA256      string       `json:"sha256,omitempty"`
+	Source      string       `json:"source"`
+	UsedBy      []string     `json:"usedBy,omitempty"`
+	BuildClaims []BuildClaim `json:"buildClaims,omitempty"`
 	// An accepted attach can land after a lost HTTP response. Neither an
 	// empty config nor an elapsed lease proves that writer is done.
 	PendingAttach     map[string]string  `json:"pendingAttach,omitempty"`
@@ -66,6 +77,18 @@ type Row struct {
 	CatalogReleaseID  string             `json:"catalogReleaseId,omitempty"` // identifies admission, not verified provenance
 	CatalogProvenance *CatalogProvenance `json:"catalogProvenance,omitempty"`
 	CatalogLicence    *CatalogLicence    `json:"catalogLicence,omitempty"`
+}
+
+// Meter projects only a provider-confirmed copy. A delete request does not end
+// billing: the file can still be present until removal is confirmed.
+func (r Row) Meter() *cloud.CloudResource {
+	if r.ProjectID == "" || r.Source == CatalogSource || r.ID == "" || r.ServiceID == "" ||
+		r.State != Ready && r.State != Deleting || r.ReadyAt.IsZero() || r.Volume == "" || r.Size <= 0 || r.InFlight() {
+		return nil
+	}
+	id := "media-" + r.ID
+	return &cloud.CloudResource{ID: id, ExternalID: id, ServiceID: r.ServiceID, ProjectID: r.ProjectID, Region: r.Region,
+		Type: cloud.TypeMedia, CreatedAt: &r.ReadyAt, Data: map[string]any{"name": r.Name, "sizeBytes": r.Size}}
 }
 
 func (r Row) QuotaBytes() int64 {
@@ -90,8 +113,13 @@ func (r Row) InFlight() bool {
 
 type Repo struct{ col *pgdoc.Store }
 
-func NewRepo(db *pgdoc.DB) *Repo                 { return &Repo{col: db.C("pveCustomerMedia")} }
-func (r *Repo) Ensure(ctx context.Context) error { return r.col.Ensure(ctx) }
+func NewRepo(db *pgdoc.DB) *Repo { return &Repo{col: db.C("pveCustomerMedia")} }
+func (r *Repo) Ensure(ctx context.Context) error {
+	if err := r.col.Ensure(ctx); err != nil {
+		return err
+	}
+	return cloud.NewRepo(r.col.DB()).Ensure(ctx)
+}
 
 func (r *Repo) List(ctx context.Context, filter pgdoc.M) ([]Row, error) {
 	rows := []Row{}
@@ -174,55 +202,120 @@ func (r *Repo) Edit(ctx context.Context, serviceID, projectID, id string, apply 
 	return row, err
 }
 
+func (row *Row) addClaim(server string) error {
+	if server == "" || !row.CustomerReady() {
+		return ErrState
+	}
+	if !slices.Contains(row.UsedBy, server) {
+		row.UsedBy = append(row.UsedBy, server)
+	}
+	return nil
+}
+
+func (row *Row) dropClaim(server string) {
+	row.UsedBy = slices.DeleteFunc(row.UsedBy, func(s string) bool { return s == server })
+	row.BuildClaims = slices.DeleteFunc(row.BuildClaims, func(b BuildClaim) bool { return b.ServerID == server })
+}
+
+// BindBuild moves the claim to this attempt under the same lock as its job
+// checkpoint. A sweep of the previous attempt cannot free it; if one already
+// did, the job claims the disc again.
+func (row *Row) BindBuild(b BuildClaim) error {
+	if b.ProjectID == "" || b.ServerID == "" || b.Name == "" || row.ProjectID != "" && row.ProjectID != b.ProjectID {
+		return ErrState
+	}
+	if !slices.Contains(row.UsedBy, b.ServerID) {
+		if err := row.addClaim(b.ServerID); err != nil {
+			return err
+		}
+	}
+	row.BuildClaims = slices.DeleteFunc(row.BuildClaims, func(old BuildClaim) bool { return old.ServerID == b.ServerID })
+	row.BuildClaims = append(row.BuildClaims, b)
+	return nil
+}
+
+// BuildDiscs lists the discs a server build of the project has claimed.
+func (r *Repo) BuildDiscs(ctx context.Context, service, project string) ([]Row, error) {
+	return r.List(ctx, pgdoc.M{"serviceId": service, "buildClaims": pgdoc.M{"$contains": pgdoc.M{"projectId": project}}})
+}
+
+// BuildGone follows confirmed destruction of an unfinished VM. Match the
+// exact attempt again under each disc's lock, including on shared catalog rows.
+func (r *Repo) BuildGone(ctx context.Context, service, project, name string) error {
+	if service == "" || project == "" || name == "" {
+		return ErrState
+	}
+	rows, err := r.List(ctx, pgdoc.M{"serviceId": service, "buildClaims": pgdoc.M{"$contains": pgdoc.M{"projectId": project, "name": name}}})
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if row.ProjectID != "" && row.ProjectID != project {
+			continue
+		}
+		_, err := r.Edit(ctx, service, row.ProjectID, row.ID, func(cur *Row) error {
+			for _, b := range cur.BuildClaims {
+				if b.ProjectID == project && b.Name == name && cur.PendingAttach[b.ServerID] == "" {
+					cur.dropClaim(b.ServerID)
+					break
+				}
+			}
+			return nil
+		})
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+	}
+	return nil
+}
+
 // Claim serializes against delete. A VM writer must acquire this before any
 // config task; release only once the reference is proven absent.
 func (r *Repo) Claim(ctx context.Context, serviceID, owner, id, server string, add bool) error {
-	if server == "" {
-		return ErrState
-	}
 	_, err := r.Edit(ctx, serviceID, owner, id, func(row *Row) error {
 		if add {
-			if !row.CustomerReady() {
-				return ErrState
-			}
-			if !slices.Contains(row.UsedBy, server) {
-				row.UsedBy = append(row.UsedBy, server)
-			}
-		} else {
-			if row.PendingAttach[server] != "" {
-				return ErrState
-			}
-			row.UsedBy = slices.DeleteFunc(row.UsedBy, func(s string) bool { return s == server })
+			return row.addClaim(server)
 		}
+		if server == "" || row.PendingAttach[server] != "" {
+			return ErrState
+		}
+		row.dropClaim(server)
 		return nil
 	})
 	return err
 }
 
-// AttachIntent brackets only the actual attach POST. Claim precedes intent;
-// the operation nonce prevents a late acknowledgement clearing a newer one.
+// AttachIntent claims the disc and records the nonce together immediately before
+// the POST. A late acknowledgement cannot clear a newer operation.
 func (r *Repo) AttachIntent(ctx context.Context, service, owner, id, server, nonce string, begin bool) error {
 	_, err := r.Edit(ctx, service, owner, id, func(row *Row) error {
-		if nonce == "" || row.State != Ready || !slices.Contains(row.UsedBy, server) {
-			return ErrState
-		}
-		if begin {
-			if !row.CustomerReady() || row.PendingAttach[server] != "" {
-				return ErrState
-			}
-			if row.PendingAttach == nil {
-				row.PendingAttach = map[string]string{}
-			}
-			row.PendingAttach[server] = nonce
-		} else {
-			if row.PendingAttach[server] != nonce {
-				return ErrState
-			}
-			delete(row.PendingAttach, server)
-		}
-		return nil
+		return row.AttachIntent(server, nonce, begin)
 	})
 	return err
+}
+
+func (row *Row) AttachIntent(server, nonce string, begin bool) error {
+	if nonce == "" || server == "" || row.State != Ready {
+		return ErrState
+	}
+	if !begin {
+		if row.PendingAttach[server] != nonce || !slices.Contains(row.UsedBy, server) {
+			return ErrState
+		}
+		delete(row.PendingAttach, server)
+		return nil
+	}
+	if row.PendingAttach[server] != "" {
+		return ErrState
+	}
+	if err := row.addClaim(server); err != nil {
+		return err
+	}
+	if row.PendingAttach == nil {
+		row.PendingAttach = map[string]string{}
+	}
+	row.PendingAttach[server] = nonce
+	return nil
 }
 
 // ReleaseExcept follows a verified current + pending config. The caller
@@ -254,7 +347,7 @@ func (r *Repo) releaseClaims(ctx context.Context, service, project, server strin
 				return ErrState
 			}
 			delete(current.PendingAttach, server)
-			current.UsedBy = slices.DeleteFunc(current.UsedBy, func(id string) bool { return id == server })
+			current.dropClaim(server)
 			return nil
 		})
 		if err != nil && !errors.Is(err, ErrNotFound) {
@@ -265,25 +358,43 @@ func (r *Repo) releaseClaims(ctx context.Context, service, project, server strin
 }
 
 func (r *Repo) Delete(ctx context.Context, serviceID, owner, id string) error {
+	return r.deleteProject(ctx, serviceID, owner, id, "", time.Time{})
+}
+
+// DeleteStored is only called after the provider confirmed this exact volume
+// is gone. The last charge and the disappearance of its live row commit together.
+func (r *Repo) DeleteStored(ctx context.Context, row Row, goneAt time.Time) error {
+	if row.Volume == "" || goneAt.IsZero() {
+		return ErrState
+	}
+	return r.deleteProject(ctx, row.ServiceID, row.ProjectID, row.ID, row.Volume, goneAt)
+}
+
+func (r *Repo) deleteProject(ctx context.Context, serviceID, owner, id, goneVolume string, goneAt time.Time) error {
 	if owner == "" {
 		return ErrState // the project path never deletes catalog rows
 	}
-	return r.delete(ctx, serviceID, owner, id, func(row *Row) error {
+	return r.delete(ctx, serviceID, owner, id, goneAt, func(row *Row) error {
 		if row.HasClaims() {
 			return ErrInUse
 		}
-		if row.State != Deleting || row.InFlight() || row.StagingBytes != 0 || row.Volume != "" {
+		if row.State != Deleting || row.InFlight() || row.StagingBytes != 0 || row.Volume != goneVolume {
 			return fmt.Errorf("%w: files or reservations remain", ErrState)
 		}
 		return nil
 	})
 }
 
-func (r *Repo) delete(ctx context.Context, serviceID, owner, id string, check func(*Row) error) error {
+func (r *Repo) delete(ctx context.Context, serviceID, owner, id string, goneAt time.Time, check func(*Row) error) error {
 	return r.col.DB().WithTx(ctx, func(ctx context.Context) error {
 		row, err := r.Edit(ctx, serviceID, owner, id, check)
 		if err != nil {
 			return err
+		}
+		if meter := row.Meter(); meter != nil {
+			if err := cloud.NewRepo(r.col.DB()).ArchiveMedia(ctx, meter, goneAt); err != nil {
+				return err
+			}
 		}
 		_, err = r.col.DeleteByID(ctx, row.ID)
 		return err

@@ -720,6 +720,18 @@ func (r *Repo) findAll(ctx context.Context, filter pgdoc.M) ([]CloudResource, er
 	return out, nil
 }
 
+// ArchiveMedia records the last interval in the ISO deletion transaction.
+// Its live meter comes from the library, not a second cloudResource row.
+func (r *Repo) ArchiveMedia(ctx context.Context, meter *CloudResource, at time.Time) error {
+	if meter.Type != TypeMedia || meter.ID == "" || meter.ProjectID == "" || meter.ServiceID == "" || at.IsZero() {
+		return errors.New("cloud: invalid ISO meter")
+	}
+	h := historyOf(meter, at)
+	h.ID = meter.ID
+	_, err := r.history.InsertOne(ctx, h)
+	return err
+}
+
 // DeleteAndArchive hard-deletes the resource from `cloudResource` then archives it into
 // `cloudResourceHistory`. The archive is idempotent per
 // cloudResourceId. `now` is the archive (deletedAt) timestamp — pass time.Now().UTC().

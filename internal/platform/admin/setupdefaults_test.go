@@ -37,6 +37,9 @@ func TestSeedDefaultsLoad(t *testing.T) {
 		if r.PricePlanID != "" {
 			t.Fatalf("rule %q keeps the file's plan id placeholder", r.Name)
 		}
+		if r.ResourceType == "media" && r.Name != "Project ISO storage" {
+			t.Errorf("media rule renamed to %q: seed-operator.py matches rules by name", r.Name)
+		}
 	}
 }
 
@@ -56,7 +59,7 @@ func ruleTypes(rules []pricePlanRuleReq) (types []string, gpu int) {
 // The rules an install gets: the base types always, GPU rules with a GPU mapping, share, bucket and registry rules with such a
 // provider, and never the managed-service rules of the file.
 func TestDefaultRules(t *testing.T) {
-	base := []string{"floating_ip", "image", "instance", "instance_traffic", "server_protection", "server_snapshot", "volume"}
+	base := []string{"floating_ip", "image", "instance", "instance_traffic", "media", "server_protection", "server_snapshot", "volume"}
 	tests := []struct {
 		name                         string
 		gpu, share, bucket, registry bool
@@ -140,7 +143,7 @@ func TestPlanDefaults(t *testing.T) {
 		{"fresh compose install, no provider yet", defaultsState{Flavors: map[string]bool{}, Currency: "USD", PlatformID: "seed"},
 			map[string]string{defaultsFlavors: stateTodo, defaultsPricePlan: stateTodo, defaultsQuota: stateBlocked, defaultsRegion: stateBlocked},
 			func(t *testing.T, w defaultsWrite, _ []defaultsItem) {
-				if len(w.Flavors) != 3 || w.Plan["enabled"] != true || w.Plan["accessMode"] != "PUBLIC" || len(w.Rules) != 7 || w.Quota != nil || w.Region != nil {
+				if len(w.Flavors) != 3 || w.Plan["enabled"] != true || w.Plan["accessMode"] != "PUBLIC" || len(w.Rules) != 8 || w.Quota != nil || w.Region != nil {
 					t.Fatalf("write: %d flavors, plan %v, %d rules, quota %v, region %v", len(w.Flavors), w.Plan, len(w.Rules), w.Quota, w.Region)
 				}
 			}},
@@ -208,15 +211,15 @@ func TestPlanDefaults(t *testing.T) {
 		{"GPU mappings bring the GPU rules", withProvider(map[string]any{"gpus": map[string]any{"gpu-a": map[string]any{"alias": "nvidia-4090"}}}),
 			map[string]string{defaultsPricePlan: stateTodo},
 			func(t *testing.T, w defaultsWrite, _ []defaultsItem) {
-				if len(w.Rules) != 14 {
-					t.Fatalf("%d rules, want the 7 base and 7 GPU ones", len(w.Rules))
+				if len(w.Rules) != 15 {
+					t.Fatalf("%d rules, want the 8 base and 7 GPU ones", len(w.Rules))
 				}
 			}},
 		{"GPUs for Kubernetes alone bring the GPU rules", withProvider(map[string]any{"gpus": map[string]any{"k8s-4090": map[string]any{"alias": "nvidia-4090", "kubernetes": true}}}),
 			map[string]string{defaultsPricePlan: stateTodo},
 			func(t *testing.T, w defaultsWrite, _ []defaultsItem) {
-				if len(w.Rules) != 14 {
-					t.Fatalf("%d rules, want the 7 base and 7 GPU ones", len(w.Rules))
+				if len(w.Rules) != 15 {
+					t.Fatalf("%d rules, want the 8 base and 7 GPU ones", len(w.Rules))
 				}
 			}},
 		{"quota merge keeps GPU limits and set values", withProvider(map[string]any{"provisioning": map[string]any{"quota": map[string]any{"gpu": gpuLimits, "servers": float64(50)}}}),

@@ -5,6 +5,7 @@ package integration
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"strings"
@@ -13,8 +14,10 @@ import (
 
 	"github.com/shopspring/decimal"
 
+	"github.com/mutex-solutions/proxcloud/deploy/seed"
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/metrics"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
@@ -75,6 +78,7 @@ func newUnratedFixture(t *testing.T, config pgdoc.M) *unratedFixture {
 		Registry: map[string]billingresource.Provider{
 			"FLAT_TEST": flatProvider{}, cloud.TypeServer: billingresource.NewServerProvider(metrics.NewRepo(db)),
 			cloud.TypeVolume: billingresource.NewVolumeProvider(),
+			cloud.TypeMedia:  billingresource.MediaProvider{},
 		},
 		Now: func() time.Time { return f.now },
 	})
@@ -150,6 +154,76 @@ func (f *unratedFixture) wantBilled(what, profileID string, in time.Time, want s
 }
 
 func oct(day, h, m int) time.Time { return time.Date(2026, 10, day, h, m, 0, 0, time.UTC) }
+
+func TestBillingProjectISO(t *testing.T) {
+	ctx := t.Context()
+	f := newUnratedFixture(t, nil)
+	profile := f.profile(billing.StatusActive)
+	pid := mustInsertID(t, f.db, "project", pgdoc.M{"status": project.StatusEnabled, "billingProfileId": profile,
+		"services": []any{pgdoc.M{"serviceId": "svc-x"}}})
+	var plan struct{ Rules []pricing.PricePlanRule }
+	if err := json.Unmarshal(seed.PricePlan, &plan); err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range plan.Rules {
+		if rule.ResourceType == "media" || rule.ResourceType == "image" {
+			rule.PricePlanID = "pp"
+			mustInsert(t, f.db, "pricePlanRule", rule)
+		}
+	}
+	lib := media.NewRepo(f.db)
+	if err := lib.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ready := oct(10, 10, 15)
+	iso := media.Row{ID: "iso", ProjectID: pid, ServiceID: "svc-x", Region: "west", State: media.Ready, Name: "installer",
+		Source: "url", Volume: "store:iso/pc-iso-1.iso", Size: (1 << 30) + 1, ReadyAt: ready, AcceptedAt: oct(10, 8, 0),
+		Attempts: []media.Attempt{{Settled: true, Size: (1 << 30) + 1}}}
+	for _, change := range []func(*media.Row){
+		func(*media.Row) {},
+		func(r *media.Row) { r.ID, r.ProjectID, r.Source = "catalog", "", media.CatalogSource },
+		func(r *media.Row) { r.ID, r.ServiceID = "other-service", "elsewhere" },
+		func(r *media.Row) { r.ID, r.ProjectID = "other-project", "elsewhere" },
+		func(r *media.Row) { r.ID, r.State, r.StagingBytes = "stage", media.Fetching, 8<<30 },
+		func(r *media.Row) {
+			r.ID, r.State, r.Attempts = "unsettled", media.Checking, []media.Attempt{{Size: 8 << 30}}
+		},
+		func(r *media.Row) { r.ID, r.State, r.ReadyAt = "failed", media.Failed, time.Time{} },
+	} {
+		row := iso
+		change(&row)
+		if err := lib.Insert(ctx, &row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.hourly(oct(10, 11, 0), oct(10, 11, 0))
+	f.wantBilled("two rounded GiB from readiness", profile, ready, "0.000136")
+	// Neither starting a delete nor a mismatched provider confirmation ends the meter.
+	deleting, err := lib.Edit(ctx, iso.ServiceID, pid, iso.ID, (*media.Row).BeginDelete)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong := deleting
+	wrong.Volume = "store:iso/other.iso"
+	if err := lib.DeleteStored(ctx, wrong, oct(10, 11, 40)); !errors.Is(err, media.ErrState) {
+		t.Fatalf("wrong volume: %v", err)
+	}
+	f.hourly(oct(10, 12, 0))
+	f.wantBilled("delete not confirmed", profile, ready, "0.000272")
+	gone := oct(10, 12, 10)
+	if err := lib.DeleteStored(ctx, deleting, gone); err != nil {
+		t.Fatal(err)
+	}
+	history, err := f.cloud.FindArchivedSince(ctx, pid, iso.ServiceID, ready)
+	if err != nil || len(history) != 1 || history[0].Type != cloud.TypeMedia || !history[0].CreatedAt.Equal(ready) || !history[0].DeletedAt.Equal(gone) || history[0].Region != iso.Region {
+		t.Fatalf("ISO archive: %+v, %v", history, err)
+	}
+	f.hourly(oct(10, 13, 0), oct(10, 13, 0), oct(10, 14, 0))
+	f.wantBilled("one final partial hour", profile, ready, "0.000408")
+	if bills := billsOf(t, f.db, profile); len(bills) != 1 || len(bills[0].Items) != 1 || bills[0].Items[0].ResourceType != "media" {
+		t.Fatal("live and archived ISO must share one media item")
+	}
+}
 
 // H1. A project created at 10:05 and scheduled for deletion at 10:20 is torn down at 10:26, before any
 // hourly pass saw it. No later pass lists it, so the hour it ran was never charged. The deletion job

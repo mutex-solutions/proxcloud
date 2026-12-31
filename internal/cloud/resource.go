@@ -21,6 +21,7 @@ const (
 	TypeVolumeBackup         = "VOLUME_BACKUP"
 	TypeVolumeSnapshot       = "VOLUME_SNAPSHOT"
 	TypeImage                = "IMAGE"
+	TypeMedia                = "MEDIA" // project ISO storage, projected from the media library for billing only
 	TypeKeypair              = "KEYPAIR"
 	TypeDNSZone              = "DNS_ZONE"
 	TypeKubernetesCluster    = "KUBERNETES_CLUSTER"

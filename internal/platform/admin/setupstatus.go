@@ -488,6 +488,8 @@ func readSetupPrices(ctx context.Context, cloud []externalservice.ExternalServic
 		}
 		var typ, region string
 		switch {
+		case es.IsProxmox() && es.Offered(externalservice.OfferServerMedia):
+			typ, region = "media", es.PVERegion()
 		case es.IsKamaji():
 			typ, region = "kubernetes_cluster", es.KamajiRegion()
 		case es.IsDbaas():

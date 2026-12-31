@@ -105,7 +105,7 @@ func TestAdminSetupDefaults_ApplyTwice(t *testing.T) {
 		}
 	}
 	first := setupDefaultsCounts(t, db)
-	if first["flavor"] != 3 || first["pricePlan"] != 1 || first["pricePlanRule"] != 7 || first["platformConfiguration"] != 1 {
+	if first["flavor"] != 3 || first["pricePlan"] != 1 || first["pricePlanRule"] != 8 || first["platformConfiguration"] != 1 {
 		t.Fatalf("after the first apply: %v", first)
 	}
 	var plan struct {
@@ -116,7 +116,7 @@ func TestAdminSetupDefaults_ApplyTwice(t *testing.T) {
 	if _, err := db.C("pricePlan").FindOne(ctx, pgdoc.M{}, &plan); err != nil || !plan.Enabled || plan.AccessMode != "PUBLIC" {
 		t.Fatalf("plan: %+v %v", plan, err)
 	}
-	if n, _ := db.C("pricePlanRule").Count(ctx, pgdoc.M{"pricePlanId": plan.ID}); n != 7 {
+	if n, _ := db.C("pricePlanRule").Count(ctx, pgdoc.M{"pricePlanId": plan.ID}); n != 8 {
 		t.Fatalf("%d rules point at the plan", n)
 	}
 	var svc struct {
@@ -203,7 +203,7 @@ func TestAdminSetupDefaults_ConcurrentAppliesGiveOnePlan(t *testing.T) {
 		}
 		winners += c
 	}
-	if got := setupDefaultsCounts(t, db); winners != 1 || got["pricePlan"] != 1 || got["pricePlanRule"] != 7 || got["flavor"] != 3 {
+	if got := setupDefaultsCounts(t, db); winners != 1 || got["pricePlan"] != 1 || got["pricePlanRule"] != 8 || got["flavor"] != 3 {
 		t.Fatalf("%d applies created the plan; counts %v", winners, got)
 	}
 }

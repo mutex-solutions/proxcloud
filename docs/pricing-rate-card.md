@@ -20,6 +20,7 @@ which are per `minute`. The seed (`deploy/seed/price-plan-seed.json`) carries th
 | Volume | volume | — | `size` | $0.000137 / GB / hr (≈$0.10/GB-mo) |
 | Public IP | floating_ip | — | `existence` | $0.005 / hr |
 | Project image | image | — | `size_gb` | $0.000068 / GB / hr (≈$0.05/GB-mo) |
+| Project ISO storage | media | — | `size_gb` | $0.000068 / GiB / hr, rounded up per [confirmed project ISO](customer-iso.md#storage-charges) |
 | Server snapshots | server_snapshot | — | `size_gb` | $0.000034 / provisioned GB / snapshot / hr (≈$0.025/GB-mo). **Placeholder, not benchmarked:** the owner sets it. It rates the server's disk size per snapshot, not the snapshot's real usage, so it sits at half the image rate |
 | Server protection | server_protection | — | `size_gb` | $0.00014 / replicated GB / hr |
 | Managed Kubernetes | kubernetes_cluster | — | `existence` | $0.10 / control plane / hr (workers bill as servers) |

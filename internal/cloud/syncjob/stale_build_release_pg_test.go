@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -44,7 +45,7 @@ func sweepPG(t *testing.T) *pgdoc.DB {
 
 // staleBuildPVE is a cluster with one unfinished create, vm 500 in project p1's pool, older than any create can be.
 // destroyed runs once, when the poll of the destroy's task answers that it finished.
-func staleBuildPVE(t *testing.T, destroyed func()) *pve.Service {
+func staleBuildPVE(t *testing.T, destroyed func()) (*pve.Service, string) {
 	t.Helper()
 	name := "pc-build-" + strconv.FormatInt(time.Now().Add(-pve.BuildingGrace()-time.Minute).Unix(), 10) + "-" + hex.EncodeToString([]byte("sweep!"))
 	const stopUPID, deleteUPID = "UPID:pve1:0:0:0:qmstop:500:u:", "UPID:pve1:0:0:0:qmdestroy:500:u:"
@@ -74,7 +75,7 @@ func staleBuildPVE(t *testing.T, destroyed func()) *pve.Service {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &pve.Service{C: c, ServiceID: "s", PoolPrefix: "pc-"}
+	return &pve.Service{C: c, ServiceID: "s", PoolPrefix: "pc-"}, name
 }
 
 // A swept build's addresses are freed right after its destroy, whatever happens to the sync's context then, and only
@@ -117,7 +118,7 @@ func TestSweptBuildAddressesFreedRightAfterTheDestroy(t *testing.T) {
 		insert(alloc("p2", "v2", "10.0.1.5", "net0", hourAgo))      // not this project's
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		s := staleBuildPVE(t, func() { destroyed(cancel) })
+		s, _ := staleBuildPVE(t, func() { destroyed(cancel) })
 		j := New(nil, nil, nil, nil).WithPublicIPInventory(ips)
 		j.removeStaleBuilds(ctx, s, &project.Project{ID: "p1"}, &externalservice.ExternalService{ID: "s"})
 	}
@@ -134,4 +135,39 @@ func TestSweptBuildAddressesFreedRightAfterTheDestroy(t *testing.T) {
 			t.Fatalf("allocations of vm 500 left = %s, want the new create's and p2's", got)
 		}
 	})
+}
+
+func TestSweptBuildReleasesOnlyItsInstallDiscs(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	lib := media.NewRepo(sweepPG(t))
+	if err := lib.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s, name := staleBuildPVE(t, cancel)
+	s.Media = lib
+	for _, owner := range []string{"p1", ""} {
+		row := media.Row{ID: "disc-" + owner, ProjectID: owner, ServiceID: "s", State: media.Ready, UsedBy: []string{"failed", "retry"}}
+		for _, claim := range []media.BuildClaim{{ProjectID: "p1", ServerID: "failed", Name: name}, {ProjectID: "p1", ServerID: "retry", Name: "another-build"}} {
+			if err := row.BindBuild(claim); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := lib.Insert(ctx, &row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := lib.BuildGone(ctx, "s", "p2", name); err != nil {
+		t.Fatal(err)
+	}
+	if row, err := lib.Get(ctx, "s", "", "disc-"); err != nil || len(row.UsedBy) != 2 {
+		t.Fatalf("unrelated sweep changed catalog claims: %v %v", row.UsedBy, err)
+	}
+	New(nil, nil, nil, nil).removeStaleBuilds(ctx, s, &project.Project{ID: "p1"}, &externalservice.ExternalService{ID: "s"})
+	for _, owner := range []string{"p1", ""} {
+		row, err := lib.Get(t.Context(), "s", owner, "disc-"+owner)
+		if err != nil || len(row.UsedBy) != 1 || row.UsedBy[0] != "retry" || len(row.BuildClaims) != 1 {
+			t.Fatalf("owner %q: claims %v after sweep: %v", owner, row.UsedBy, err)
+		}
+	}
 }

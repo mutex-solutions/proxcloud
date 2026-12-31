@@ -155,15 +155,6 @@ var loadSeed = sync.OnceValues(func() (*seedDefaults, error) {
 	return &sd, nil
 })
 
-// defaultRuleTypes are the resource types every Proxmox install bills. The file also prices managed Kubernetes,
-// databases and sandboxes; this apply adds none of those rules and nothing else does: the operator adds them to the
-// plan when the service is offered. A resource no rule matches is charged nothing, so a platform's sandbox provider
-// is refused live until a sandbox rule exists (sandboxUnpriced).
-var defaultRuleTypes = map[string]bool{
-	"instance": true, "instance_traffic": true, "volume": true, "floating_ip": true, "image": true,
-	"server_snapshot": true, "server_protection": true,
-}
-
 // isGPURule reports a rule that prices GPUs: it prices gpu_count or filters on gpu_model (the same test as the
 // unpriced-flavors guard).
 func isGPURule(r pricePlanRuleReq) bool {
@@ -187,11 +178,12 @@ func isGPURule(r pricePlanRuleReq) bool {
 
 // defaultRules picks the rules an install gets: the base types always, GPU rules only when a provider maps GPUs,
 // share, bucket and registry rules only when such a provider exists. A rule for something the install cannot sell is noise in
-// the rate table the operator has to confirm.
+// the rate table the operator has to confirm. Operators add managed Kubernetes, database and sandbox rules when
+// they offer those services. A resource no rule matches is charged nothing (see sandboxUnpriced).
 func defaultRules(rules []pricePlanRuleReq, gpu, share, bucket, registry bool) []pricePlanRuleReq {
 	var out []pricePlanRuleReq
 	for _, r := range rules {
-		keep := defaultRuleTypes[r.ResourceType]
+		keep := seed.DefaultRuleTypes[r.ResourceType]
 		switch {
 		case r.ResourceType == "share":
 			keep = share

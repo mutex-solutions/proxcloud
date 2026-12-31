@@ -39,3 +39,12 @@ func TestVolumeUIDArchiveDuringMeter(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestMediaArchiveDuringMeter(t *testing.T) {
+	type br = billingapi.BillingResource
+	ended := &br{ResourceID: "iso", ResourceType: "media"}
+	got := mergeEndedResources([]*br{{ResourceID: "iso", ResourceType: "media"}}, []*br{ended})
+	if len(got) != 1 || got[0] != ended {
+		t.Fatal("charge only the archive when removal commits between reads")
+	}
+}

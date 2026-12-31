@@ -2864,6 +2864,7 @@ func billingRegistry(metricsRepo *metrics.Repo) map[string]billingresource.Provi
 		cloud.TypeVolume:            billingresource.NewVolumeProvider(),
 		cloud.TypeFloatingIP:        billingresource.NewFloatingIPProvider(),
 		cloud.TypeImage:             billingresource.NewImageProvider(),
+		cloud.TypeMedia:             billingresource.MediaProvider{},
 		cloud.TypeKubernetesCluster: billingresource.NewKubernetesClusterProvider(),
 		cloud.TypeDatabaseCluster:   billingresource.NewDatabaseClusterProvider(),
 		cloud.TypeBucket:            billingresource.NewBucketProvider(),

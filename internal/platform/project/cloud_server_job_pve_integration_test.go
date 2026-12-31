@@ -23,6 +23,7 @@ import (
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
@@ -1733,5 +1734,62 @@ func TestServerCreateJobLeaseAndStop(t *testing.T) {
 	}
 	if held, err := h.publicIPs.ForServer(ctx, "svc", got.ExternalID); err != nil || len(held) != 1 {
 		t.Fatalf("server %d holds %+v (%v), want its one address", id, held, err)
+	}
+}
+
+// The sweep freed a waiting create's disc and the project removed it: the create ends at once and gives back the other
+// disc and its quota, instead of running until its attempts are used up.
+func TestServerCreateJobEndsWhenItsDiscIsGone(t *testing.T) {
+	ctx := t.Context()
+	db, jobs := serverJobDB(ctx, t, map[string]int{"p1": 1})
+	if _, err := db.C("project").SetByID(ctx, "p1", pgdoc.M{"services": []any{pgdoc.M{"serviceId": "svc"}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(&buildFake{vms: map[int]*buildFakeVM{}, tasks: map[string]int{}})
+	defer srv.Close()
+	h := serverJobHandler(ctx, t, db, jobs, srv.URL)
+	lib := media.NewRepo(db)
+	if err := lib.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h.SetPVEMedia(lib, "")
+	for _, id := range []string{"drivers", "installer"} {
+		if err := lib.Insert(ctx, &media.Row{ID: id, ProjectID: "p1", ServiceID: "svc", State: media.Ready}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row, reservation := queueServerJob(ctx, t, h, "p1", "web-1", func(p *pveServerPlan) {
+		p.Req.TemplateVMID, p.Req.TemplateNode, p.Req.ImageSlug = 0, "", ""
+		p.Req.Install = &pve.MediaInstall{Profile: pve.MediaBIOS, Discs: []pve.InstallDisc{{ID: "installer", Owner: "p1"}, {ID: "drivers", Owner: "p1"}}}
+		if _, err := db.C("pveQuotaReservation").SetByID(ctx, p.ReservationID, pgdoc.M{"node": "pve1"}, nil); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if disc, err := lib.Get(ctx, "svc", "p1", "drivers"); err != nil || len(disc.UsedBy) != 1 || disc.UsedBy[0] != row.ID {
+		t.Fatalf("the queued create holds its discs: %+v %v", disc, err)
+	}
+	if _, err := db.C("pveCustomerMedia").DeleteByID(ctx, "installer"); err != nil {
+		t.Fatal(err)
+	}
+	job, err := jobs.ClaimKinds(ctx, time.Minute, []string{durablejobs.ServerCreate})
+	if err != nil || job == nil {
+		t.Fatalf("claim: %v %v", job, err)
+	}
+	if err := h.runServerJob(ctx, jobs, job); err != nil {
+		t.Fatal(err)
+	}
+	var state, code string
+	if err := db.Pool.QueryRow(ctx, `SELECT state,coalesce(last_error,'') FROM durable_job WHERE id::text=$1`, row.Data["jobId"]).Scan(&state, &code); err != nil || state != "dead" || code != "media_gone" {
+		t.Fatalf("job %s %s: %v", state, code, err)
+	}
+	got, err := h.cloud.FindByID(ctx, row.ID)
+	if err != nil || got == nil || got.Data["server"].(map[string]any)["status"] != "ERROR" {
+		t.Fatalf("row %+v: %v", got, err)
+	}
+	if disc, err := lib.Get(ctx, "svc", "p1", "drivers"); err != nil || disc.HasClaims() || len(disc.BuildClaims) != 0 {
+		t.Fatalf("the other disc stays claimed: %+v %v", disc, err)
+	}
+	if n, _ := db.C("pveQuotaReservation").Count(ctx, pgdoc.M{"_id": reservation}); n != 0 {
+		t.Fatal("the quota stays held")
 	}
 }

@@ -55,8 +55,8 @@ func TestDefaultQuotaMatchesSeedOperator(t *testing.T) {
 	}
 }
 
-// seed-operator.py writes the rules of the per-minute types into a seeded site's plan: the sandbox and the function
-// rules carry the price decided on 2026-11-28, and a type missing here is a type the site bills nothing for.
+// The installer seeds the Platform setup base rules plus service-specific rules.
+// A type missing here is a type the site bills nothing for.
 func TestSeedOperatorRuleTypes(t *testing.T) {
 	src, err := os.ReadFile("seed-operator.py")
 	if err != nil {
@@ -70,7 +70,11 @@ func TestSeedOperatorRuleTypes(t *testing.T) {
 	for _, q := range regexp.MustCompile(`"([a-z_]+)"`).FindAllSubmatch(m[1], -1) {
 		types[string(q[1])] = true
 	}
-	for _, want := range []string{"sandbox", "sandbox_snapshot", "function", "registry"} {
+	required := []string{"bucket", "share", "sandbox", "sandbox_snapshot", "function", "registry"}
+	for typ := range DefaultRuleTypes {
+		required = append(required, typ)
+	}
+	for _, want := range required {
 		if !types[want] {
 			t.Errorf("RULE_TYPES %v has no %q", types, want)
 		}

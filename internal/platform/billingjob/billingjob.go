@@ -173,7 +173,7 @@ func (s *Service) Prepare(ctx context.Context) error {
 	if s.prepared {
 		return nil
 	}
-	for _, table := range []string{"billingConfiguration", "billingProfile", "externalService", "organization", "project", "pricePlan", "pricePlanRule", "priceAdjustmentRule", "savingsContract", "cloudResource", "cloudResourceHistory", "usageMetrics", "meterState"} {
+	for _, table := range []string{"billingConfiguration", "billingProfile", "externalService", "organization", "project", "pricePlan", "pricePlanRule", "priceAdjustmentRule", "savingsContract", "cloudResource", "cloudResourceHistory", "pveCustomerMedia", "usageMetrics", "meterState"} {
 		if err := s.d.DB.C(table).Ensure(ctx); err != nil {
 			return err
 		}
@@ -472,7 +472,7 @@ func mergeEndedResources(live, archived []*billingapi.BillingResource) []*billin
 	type key struct{ kind, id string }
 	ended := map[key]bool{}
 	for _, b := range archived {
-		if b != nil && (b.ResourceType == "database_cluster" || b.ResourceType == "kubernetes_cluster" || b.ResourceType == "volume") {
+		if b != nil && (b.ResourceType == "database_cluster" || b.ResourceType == "kubernetes_cluster" || b.ResourceType == "volume" || b.ResourceType == "media") {
 			ended[key{b.ResourceType, b.ResourceID}] = true
 		}
 	}

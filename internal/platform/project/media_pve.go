@@ -352,7 +352,7 @@ func (h *Handler) createMedia(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err) // don't contact the source when S6 gates every node
 		return
 	}
-	row := media.Row{ID: pgdoc.NewID(), ServiceID: es.ID, ProjectID: proj.ID, State: media.Fetching, Source: media.URLSource, Name: in.Name,
+	row := media.Row{ID: pgdoc.NewID(), ServiceID: es.ID, ProjectID: proj.ID, Region: es.PVERegion(), State: media.Fetching, Source: media.URLSource, Name: in.Name,
 		AcceptedBy: u.Sub, AcceptedAt: time.Now().UTC()}
 	stage := h.mediaURLStage(proj, es, &row)
 	stage.URL, stage.SHA256, stage.Compression, stage.PackedSHA256 = in.URL, in.SHA256, in.Compression, in.PackedSHA256
@@ -661,7 +661,7 @@ func (h *Handler) settleMedia(ctx context.Context, c *pve.Client, row media.Row,
 			r.State, r.Size = media.Failed, 0
 		} else {
 			r.Attempts[0].CTime = int64(file.CTime)
-			r.State, r.Volume, r.Node, r.ReadyAt = media.Ready, file.VolID, a.Node, time.Now().UTC()
+			r.State, r.Volume, r.Node, r.ReadyAt, r.Size = media.Ready, file.VolID, a.Node, time.Now().UTC(), file.Size
 		}
 		return nil
 	}
@@ -760,15 +760,19 @@ func (h *Handler) removeMediaLocked(ctx context.Context, es *externalservice.Ext
 	if err != nil {
 		return err
 	}
-	if err := h.removeMediaCopy(ctx, ps.C, row); err != nil {
+	if err := removeMediaCopy(ctx, ps.C, row); err != nil {
 		return err
+	}
+	if row.Volume != "" {
+		return h.mediaRepo.DeleteStored(ctx, row, time.Now().UTC())
 	}
 	return h.mediaRepo.Delete(ctx, es.ID, projectID, id)
 }
 
 // removeMediaCopy runs under the operation and provider locks after the row
 // enters Deleting. A retry after a successful DELETE observes the file absent.
-func (h *Handler) removeMediaCopy(ctx context.Context, c *pve.Client, row media.Row) error {
+// The row keeps its volume: a project row bills until DeleteStored ends it.
+func removeMediaCopy(ctx context.Context, c *pve.Client, row media.Row) error {
 	if row.Volume == "" {
 		return nil
 	}
@@ -794,8 +798,7 @@ func (h *Handler) removeMediaCopy(ctx context.Context, c *pve.Client, row media.
 			return media.ErrState
 		}
 	}
-	_, err = h.mediaRepo.Edit(ctx, row.ServiceID, row.ProjectID, row.ID, func(r *media.Row) error { r.Volume = ""; return nil })
-	return err
+	return nil
 }
 
 func (h *Handler) removeProjectMedia(ctx context.Context, es *externalservice.ExternalService, projectID string) error {

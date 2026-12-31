@@ -254,7 +254,7 @@ const sandboxUnpricedNote = "No enabled public price plan that bills this provid
 // sandboxUnpriced is why a platform's sandbox provider may not be live for its prices: "" while a rule prices sandbox
 // minutes, sandboxUnpricedNote otherwise. The charge rates a resource that matches no rule as nothing and says
 // nothing (unpricedflavors.go), and the default price plan of the Platform setup defaults has no sandbox rule
-// (defaultRuleTypes), so without this a site would give sandbox minutes away without knowing. Like the unpriced
+// (defaultRules), so without this a site would give sandbox minutes away without knowing. Like the unpriced
 // flavors guard it reads the enabled public plans that cover the provider, on any time unit; a plan scoped to single
 // billing profiles is not counted. A plan store that cannot be read counts as no rule. The installer's sandbox
 // providers are not asked: their sites went live before this check and are left as they are.

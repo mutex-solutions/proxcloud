@@ -190,7 +190,7 @@ func catalogMediaFake(t *testing.T, cfg VMConfig) (*Service, *discFake) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &discFake{media.Row{ID: testDiscID, ServiceID: "provider", State: media.Ready, Size: 65536, SHA256: sum, Volume: testDisc, ClusterKey: sum,
+	f := &discFake{row: media.Row{ID: testDiscID, ServiceID: "provider", State: media.Ready, Size: 65536, SHA256: sum, Volume: testDisc, ClusterKey: sum,
 		UsedBy: []string{testServerID}, Attempts: []media.Attempt{{Name: "pc-" + testDiscID + "-1.iso", Node: "pve1", Storage: "media", Size: 65536, CTime: 1000, Backing: backing, Settled: true}}}}
 	s.Media, s.MediaStore, s.MediaOpen = f, "media", func(context.Context) bool { return true }
 	s.MediaProfiles = MediaProfiles{BIOS: true}
@@ -262,6 +262,19 @@ func TestMediaInstallRestoreCannotStartWithUnverifiedCD(t *testing.T) {
 	_, err := b.s.RestoreServerBackup(t.Context(), "p1", "101", "nas-backup", "nas-backup:backup/old", heldVolumes)
 	if err == nil || b.restored == nil || b.started != 0 {
 		t.Fatalf("restore err=%v restored=%v starts=%d", err, b.restored, b.started)
+	}
+}
+
+func TestRescueAttachRechecksStoppedBeforeClaim(t *testing.T) {
+	cfg := mediaConfigFixture()
+	cfg["tags"] = TagManaged
+	running := true // started between admission and the final status read
+	s, f := mediaLifecycleFake(t, &buildCluster{}, cfg, &running, false)
+	f.row.UsedBy = nil
+	vm := &ClusterResource{Node: "pve1", VMID: 500}
+	err := s.reconcileMedia(t.Context(), "p1", vm, cfg, MediaChange{Action: "ATTACH_MEDIA", ServerID: testServerID, Slot: "sata4", MediaID: testDiscID})
+	if err == nil || !strings.Contains(err.Error(), "Stop the server") || f.row.HasClaims() || cfg.Str("sata4") != "" {
+		t.Fatalf("failed precheck: err=%v claims=%v pending=%v", err, f.row.UsedBy, f.row.PendingAttach)
 	}
 }
 

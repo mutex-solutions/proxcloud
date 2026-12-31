@@ -113,8 +113,8 @@ func TestAdminSetupStatus_StandaloneObjectStore(t *testing.T) {
 
 func TestAdminSetupStatus_UnpricedProviders(t *testing.T) {
 	db, call := setupStatusEnv(t, map[string][]pgdoc.M{
-		"externalService": {{"_id": "svc-pve", "name": "lab", "type": "CLOUD", "status": "PUBLIC", "config": pgdoc.M{
-			"provider": "proxmox", "region": "lab", "attachToNewProjects": true,
+		"externalService": {{"_id": "svc-pve", "name": "Lab svc-pve", "type": "CLOUD", "status": "PUBLIC", "config": pgdoc.M{
+			"provider": "proxmox", "region": "lab", "media": pgdoc.M{"offered": true, "storage": "customer-iso"}, "attachToNewProjects": true,
 			"network":      pgdoc.M{"defaultZone": "lab", "zones": pgdoc.M{"lab": pgdoc.M{"kind": "simple"}}, "cidrPool": "192.0.2.0/24"},
 			"capabilities": pgdoc.M{"detectedAt": "2026-11-01T00:00:00Z"}, "defaultStorageProfile": "std",
 			"storageProfiles": pgdoc.M{"std": pgdoc.M{"storages": pgdoc.M{"*": "local-zfs"}}},
@@ -182,7 +182,7 @@ func TestAdminSetupStatus_UnpricedProviders(t *testing.T) {
 	}
 	want := map[string]string{"k8s": "kubernetes_cluster", "db": "database_cluster", "store": "bucket", "second": "bucket", "images": "registry"}
 	check(want)
-	if counts := setupDefaultsCounts(t, db); counts["pricePlan"] != 1 || counts["pricePlanRule"] != 7 {
+	if counts := setupDefaultsCounts(t, db); counts["pricePlan"] != 1 || counts["pricePlanRule"] != 8 {
 		t.Fatalf("status changed the defaults: %v", counts)
 	}
 	var plan pricing.PricePlan
@@ -192,6 +192,15 @@ func TestAdminSetupStatus_UnpricedProviders(t *testing.T) {
 	prices := func(attribute, value string) []any {
 		return []any{pgdoc.M{"attributeName": attribute, "tiers": []any{pgdoc.M{"value": value}}}}
 	}
+	// An older public plan needs an explicit rule, not another public plan.
+	if _, err := db.C("pricePlanRule").DeleteMany(t.Context(), pgdoc.M{"pricePlanId": plan.ID, "resourceType": "media"}); err != nil {
+		t.Fatal(err)
+	}
+	want["svc-pve"] = "media"
+	check(want)
+	insert("pricePlanRule", pgdoc.M{"pricePlanId": plan.ID, "resourceType": "media", "timeUnit": "hour", "prices": prices("size_gb", "0.000068")})
+	delete(want, "svc-pve")
+	check(want)
 	for _, plan := range []pgdoc.M{
 		{"_id": "disabled", "enabled": false, "accessMode": "PUBLIC"},
 		{"_id": "private", "enabled": true, "accessMode": "SCOPED"},

@@ -18,23 +18,25 @@ const testDisc = "media:iso/pc-" + testDiscID + "-1.iso"
 const testServerID = "abcdef0123456789abcdef01"
 const mediaVM = "/api2/json/nodes/pve1/qemu/500"
 
-type discFake struct{ row media.Row }
+type discFake struct {
+	row  media.Row
+	gone []string // builds whose claims were released
+}
 
 func (f *discFake) AttachIntent(ctx context.Context, service, owner, id, server, nonce string, begin bool) error {
 	if _, err := f.Get(ctx, service, owner, id); err != nil {
 		return err
 	}
-	if !slices.Contains(f.row.UsedBy, server) {
-		return media.ErrState
-	}
-	if begin {
-		f.row.PendingAttach = map[string]string{server: nonce}
-	} else if f.row.PendingAttach[server] == nonce {
-		delete(f.row.PendingAttach, server)
-	} else {
-		return media.ErrState
-	}
+	return f.row.AttachIntent(server, nonce, begin)
+}
+
+func (f *discFake) BuildGone(_ context.Context, _, _, name string) error {
+	f.gone = append(f.gone, name)
 	return nil
+}
+
+func (f *discFake) BuildDiscs(context.Context, string, string) ([]media.Row, error) {
+	return []media.Row{f.row}, nil
 }
 
 func (f *discFake) ReleaseExcept(ctx context.Context, service, project, server string, keep []string) error {
@@ -86,7 +88,7 @@ func installFake(t *testing.T, b *buildCluster, routes fakeRoutes) (*Service, *d
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &discFake{media.Row{ID: testDiscID, ServiceID: "provider", ProjectID: "p1", State: media.Ready, Size: 65536, SHA256: ca, Volume: testDisc, ClusterKey: ca, UsedBy: []string{testServerID}, Attempts: []media.Attempt{{Name: "pc-" + testDiscID + "-1.iso", Node: "pve1", Storage: "media", Size: 65536, CTime: 1000, Backing: backing, Settled: true}}}}
+	f := &discFake{row: media.Row{ID: testDiscID, ServiceID: "provider", ProjectID: "p1", State: media.Ready, Size: 65536, SHA256: ca, Volume: testDisc, ClusterKey: ca, UsedBy: []string{testServerID}, Attempts: []media.Attempt{{Name: "pc-" + testDiscID + "-1.iso", Node: "pve1", Storage: "media", Size: 65536, CTime: 1000, Backing: backing, Settled: true}}}}
 	s.Media, s.ServiceID, s.MediaStore, s.MediaOpen = f, "provider", "media", func(context.Context) bool { return true }
 	s.MediaProfiles = MediaProfiles{BIOS: true}
 	req := buildReq

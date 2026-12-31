@@ -1603,6 +1603,11 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=15.74221 items=1
     rule-function-minute vcpus=0.28721 last="1"
     rule-function-hour existence=11.37 last="1"
     rule-function-hour vcpus=1.149 last="1"
+-- the profile of the ISO
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=0.05276 items=1
+  media media-iso-eq name="installer" net=0.05276 minute=1 hour=0 month=0 marks=2026-10-31T23:59:00Z|2026-10-31T23:58:10Z|-
+    rule-media-minute existence=0.0439 last="1"
+    rule-media-minute size_gb=0.00886 last="2"
 == pass 18: minute at 2026-11-01T00:00:03Z (the closing minute pass: 00:00 on the 1st bills October)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5856.3431693050482341 items=18
   bucket bkt name="bkt" net=39.58448 minute=1072 hour=8 month=0 marks=2026-11-01T00:00:00Z|2026-10-31T14:00:00Z|-
@@ -1704,6 +1709,11 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=15.74221 items=1
     rule-function-minute vcpus=0.28721 last="1"
     rule-function-hour existence=11.37 last="1"
     rule-function-hour vcpus=1.149 last="1"
+-- the profile of the ISO
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=0.10552 items=1
+  media media-iso-eq name="installer" net=0.10552 minute=2 hour=0 month=0 marks=2026-11-01T00:00:00Z|2026-10-31T23:58:10Z|-
+    rule-media-minute existence=0.0878 last="1"
+    rule-media-minute size_gb=0.01772 last="2"
 == pass 19: hour at 2026-11-01T00:00:06Z (the closing hour pass)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=6257.6931693050482341 items=18
   bucket bkt name="bkt" net=61.47448 minute=1072 hour=18 month=0 marks=2026-11-01T00:00:00Z|2026-11-01T00:00:00Z|-
@@ -1805,6 +1815,13 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=15.74221 items=1
     rule-function-minute vcpus=0.28721 last="1"
     rule-function-hour existence=11.37 last="1"
     rule-function-hour vcpus=1.149 last="1"
+-- the profile of the ISO
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5.50952 items=1
+  media media-iso-eq name="installer" net=5.50952 minute=2 hour=1 month=0 marks=2026-11-01T00:00:00Z|2026-11-01T00:00:00Z|-
+    rule-media-minute existence=0.0878 last="1"
+    rule-media-minute size_gb=0.01772 last="2"
+    rule-media-hour existence=4.49 last="1"
+    rule-media-hour size_gb=0.914 last="2"
 == pass 20: minute at 2026-11-01T00:01:03Z (the first minute pass of November)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=6257.6931693050482341 items=18
   bucket bkt name="bkt" net=61.47448 minute=1072 hour=18 month=0 marks=2026-11-01T00:00:00Z|2026-11-01T00:00:00Z|-
@@ -1955,6 +1972,17 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=15.74221 items=1
     rule-function-hour existence=11.37 last="1"
     rule-function-hour vcpus=1.149 last="1"
 bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=0 items=0
+-- the profile of the ISO
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5.50952 items=1
+  media media-iso-eq name="installer" net=5.50952 minute=2 hour=1 month=0 marks=2026-11-01T00:00:00Z|2026-11-01T00:00:00Z|-
+    rule-media-minute existence=0.0878 last="1"
+    rule-media-minute size_gb=0.01772 last="2"
+    rule-media-hour existence=4.49 last="1"
+    rule-media-hour size_gb=0.914 last="2"
+bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=0.05276 items=1
+  media media-iso-eq name="installer" net=0.05276 minute=1 hour=0 month=0 marks=2026-11-01T00:01:00Z|2026-11-01T00:00:00Z|-
+    rule-media-minute existence=0.0439 last="1"
+    rule-media-minute size_gb=0.00886 last="2"
 == pass 21: hour at 2026-11-01T01:00:06Z (the first hour pass of November)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=6257.6931693050482341 items=18
   bucket bkt name="bkt" net=61.47448 minute=1072 hour=18 month=0 marks=2026-11-01T00:00:00Z|2026-11-01T00:00:00Z|-
@@ -2136,6 +2164,19 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=15.74221 items=1
     rule-function-hour existence=11.37 last="1"
     rule-function-hour vcpus=1.149 last="1"
 bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=0 items=0
+-- the profile of the ISO
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5.50952 items=1
+  media media-iso-eq name="installer" net=5.50952 minute=2 hour=1 month=0 marks=2026-11-01T00:00:00Z|2026-11-01T00:00:00Z|-
+    rule-media-minute existence=0.0878 last="1"
+    rule-media-minute size_gb=0.01772 last="2"
+    rule-media-hour existence=4.49 last="1"
+    rule-media-hour size_gb=0.914 last="2"
+bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=5.45676 items=1
+  media media-iso-eq name="installer" net=5.45676 minute=1 hour=1 month=0 marks=2026-11-01T00:01:00Z|2026-11-01T01:00:00Z|-
+    rule-media-minute existence=0.0439 last="1"
+    rule-media-minute size_gb=0.00886 last="2"
+    rule-media-hour existence=4.49 last="1"
+    rule-media-hour size_gb=0.914 last="2"
 == pass 22: month at 2026-11-01T01:00:09Z (the month pass of November)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=6257.6931693050482341 items=18
   bucket bkt name="bkt" net=61.47448 minute=1072 hour=18 month=0 marks=2026-11-01T00:00:00Z|2026-11-01T00:00:00Z|-
@@ -2347,6 +2388,21 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=15.74221 items=1
     rule-function-hour existence=11.37 last="1"
     rule-function-hour vcpus=1.149 last="1"
 bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=0 items=0
+-- the profile of the ISO
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5.50952 items=1
+  media media-iso-eq name="installer" net=5.50952 minute=2 hour=1 month=0 marks=2026-11-01T00:00:00Z|2026-11-01T00:00:00Z|-
+    rule-media-minute existence=0.0878 last="1"
+    rule-media-minute size_gb=0.01772 last="2"
+    rule-media-hour existence=4.49 last="1"
+    rule-media-hour size_gb=0.914 last="2"
+bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=559.05676 items=1
+  media media-iso-eq name="installer" net=559.05676 minute=1 hour=1 month=1 marks=2026-11-01T00:01:00Z|2026-11-01T01:00:00Z|2026-11-01T00:00:00Z
+    rule-media-minute existence=0.0439 last="1"
+    rule-media-minute size_gb=0.00886 last="2"
+    rule-media-hour existence=4.49 last="1"
+    rule-media-hour size_gb=0.914 last="2"
+    rule-media-month existence=461 last="1"
+    rule-media-month size_gb=92.6 last="2"
 == pass 23: minute at 2026-11-01T01:02:03Z (November goes on)
 bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=6257.6931693050482341 items=18
   bucket bkt name="bkt" net=61.47448 minute=1072 hour=18 month=0 marks=2026-11-01T00:00:00Z|2026-11-01T00:00:00Z|-
@@ -2558,3 +2614,18 @@ bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=15.74221 items=1
     rule-function-hour existence=11.37 last="1"
     rule-function-hour vcpus=1.149 last="1"
 bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=0 items=0
+-- the profile of the ISO
+bill 2026-10-01T00:00:00Z..2026-11-01T00:00:00Z OPEN total=5.50952 items=1
+  media media-iso-eq name="installer" net=5.50952 minute=2 hour=1 month=0 marks=2026-11-01T00:00:00Z|2026-11-01T00:00:00Z|-
+    rule-media-minute existence=0.0878 last="1"
+    rule-media-minute size_gb=0.01772 last="2"
+    rule-media-hour existence=4.49 last="1"
+    rule-media-hour size_gb=0.914 last="2"
+bill 2026-11-01T00:00:00Z..2026-12-01T00:00:00Z OPEN total=562.27512 items=1
+  media media-iso-eq name="installer" net=562.27512 minute=62 hour=1 month=1 marks=2026-11-01T01:02:00Z|2026-11-01T01:00:00Z|2026-11-01T00:00:00Z
+    rule-media-minute existence=2.7218 last="1"
+    rule-media-minute size_gb=0.54932 last="2"
+    rule-media-hour existence=4.49 last="1"
+    rule-media-hour size_gb=0.914 last="2"
+    rule-media-month existence=461 last="1"
+    rule-media-month size_gb=92.6 last="2"

@@ -517,6 +517,8 @@ func (r *ServerJobRunner) CleanupDead(ctx context.Context) (did bool, err error)
 	return true, h.failServerJob(ctx, r.Jobs, j, &b, row, serverCreateFailed, "cleaned_up")
 }
 
+var errInstallDiscGone = errors.New("an installation disc of the create is gone")
+
 // runServerJob is one run of a server create.
 func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *durablejobs.Job) error {
 	var p serverJobPayload
@@ -654,9 +656,24 @@ func (h *Handler) runServerJob(ctx context.Context, jobs *durablejobs.Store, j *
 		if err := h.gpuCheckpoint(tc, &b, "attempt"); err != nil {
 			return err
 		}
+		if m := b.Plan.Req.Install; m != nil {
+			claim := media.BuildClaim{ProjectID: b.ProjectID, ServerID: m.ServerID, Name: b.BuildName}
+			for _, disc := range installDiscs(m) {
+				if _, err := h.mediaRepo.Edit(tc, b.ServiceID, disc.Owner, disc.ID, func(row *media.Row) error {
+					return row.BindBuild(claim)
+				}); errors.Is(err, media.ErrState) || errors.Is(err, media.ErrNotFound) {
+					return errInstallDiscGone
+				} else if err != nil {
+					return err
+				}
+			}
+		}
 		_, err := h.serverBuilds.SetByID(tc, b.ID, pgdoc.M{"buildName": b.BuildName, "vmid": 0, "started": b.Started}, nil)
 		return err
-	}); err != nil {
+	}); errors.Is(err, errInstallDiscGone) {
+		// The sweep freed the discs of a build this job left past its grace, and one was removed since.
+		return h.failServerJob(ctx, jobs, j, &b, row, "An installation ISO is no longer available. Choose another one and try again", "media_gone")
+	} else if err != nil {
 		return err
 	}
 	plan := b.Plan

@@ -11283,6 +11283,7 @@
   "/api/v1/project/{id}/media": {
    "get": {
     "operationId": "listProjectMedia", "tags": ["project"], "summary": "List project installation media and visible catalog entries",
+    "description": "The media storage meter counts the confirmed uncompressed size of each project ISO rounded up to whole GiB until provider removal is confirmed. Catalog entries, staging and unconfirmed copies do not count.",
     "parameters": [
      {"in": "path", "name": "id", "required": true, "schema": {"type": "string"}},
      {"in": "header", "name": "x-service-id", "schema": {"type": "string"}},

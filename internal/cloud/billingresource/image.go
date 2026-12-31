@@ -50,3 +50,25 @@ func imageType() *billingapi.BillingResourceType {
 		{Name: "display_name", Type: "string"},
 	}}
 }
+
+// MediaProvider prices a confirmed, immutable project ISO separately from images.
+type MediaProvider struct{}
+
+func (MediaProvider) Type() string { return cloud.TypeMedia }
+
+func (MediaProvider) GetBillingInformation(_ context.Context, _ billingapi.BillingContext, cr *cloud.CloudResource) ([]*billingapi.BillingResource, error) {
+	gb := sizeGB(cr.Data["sizeBytes"])
+	if cr.ProjectID == "" || cr.CreatedAt == nil || cr.CreatedAt.IsZero() || gb == 0 {
+		return nil, nil
+	}
+	return []*billingapi.BillingResource{{
+		ResourceID: cr.ID, ProjectID: cr.ProjectID, ResourceType: "media", BillingResourceType: mediaType(),
+		Values: map[string]any{"size_gb": gb, "display_name": str(cr.Data["name"])},
+	}}, nil
+}
+
+func mediaType() *billingapi.BillingResourceType {
+	return &billingapi.BillingResourceType{ResourceType: "media", Attributes: []billingapi.ResourceAttribute{
+		{Name: "size_gb", Type: "number"}, {Name: "display_name", Type: "string"},
+	}}
+}

@@ -31,7 +31,8 @@ INSERT INTO "pricePlanRule" (id, doc) VALUES
 ('6a4e63e8aa5e5eed10000010', '{"name":"Public egress:1 TiB free, then $0.01/GB","timeUnit":"hour","resourceType":"instance_traffic","pricePlanId":"6a4e63e8aa5e5eed10000001","applyMethod":"OVERWRITE_TOTAL","prices":[{"attributeName":"outgoing_public_traffic_mb","tiers":[{"from":"0","to":"1048576","value":"0"},{"from":"1048576","value":"0.00001"}]}],"filters":[],"modifiers":[]}'),
 ('6a4e63e8aa5e5eed10000011', '{"name":"Block storage","timeUnit":"hour","resourceType":"volume","pricePlanId":"6a4e63e8aa5e5eed10000001","applyMethod":"ADD_TO_TOTAL","prices":[{"attributeName":"size","tiers":[{"value":"0.000137"}]}],"filters":[],"modifiers":[]}'),
 ('6a4e63e8aa5e5eed10000012', '{"name":"Public IP","timeUnit":"hour","resourceType":"floating_ip","pricePlanId":"6a4e63e8aa5e5eed10000001","applyMethod":"ADD_TO_TOTAL","prices":[{"attributeName":"existence","tiers":[{"value":"0.005"}]}],"filters":[],"modifiers":[]}'),
-('6a4e63e8aa5e5eed10000013', '{"name":"Project image storage","timeUnit":"hour","resourceType":"image","pricePlanId":"6a4e63e8aa5e5eed10000001","applyMethod":"ADD_TO_TOTAL","prices":[{"attributeName":"size_gb","tiers":[{"value":"0.000068"}]}],"filters":[],"modifiers":[]}')
+('6a4e63e8aa5e5eed10000013', '{"name":"Project image storage","timeUnit":"hour","resourceType":"image","pricePlanId":"6a4e63e8aa5e5eed10000001","applyMethod":"ADD_TO_TOTAL","prices":[{"attributeName":"size_gb","tiers":[{"value":"0.000068"}]}],"filters":[],"modifiers":[]}'),
+('6a4e63e8aa5e5eed10000024', '{"name":"Project ISO storage","timeUnit":"hour","resourceType":"media","pricePlanId":"6a4e63e8aa5e5eed10000001","applyMethod":"ADD_TO_TOTAL","prices":[{"attributeName":"size_gb","tiers":[{"value":"0.000068"}]}],"filters":[],"modifiers":[]}')
 ON CONFLICT (id) DO NOTHING;
 
 -- Managed Kubernetes CONTROL-PLANE fee (kubernetes_cluster, priced per cp_replicas).

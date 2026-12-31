@@ -204,7 +204,7 @@ Operator console, **System**, **Platform setup** (`/setup`): one tab per step, e
    **about 5 min** after Import.
 6. **Catalog and pricing.** Review the three flavors, the default quota and the rate table ("Public rate card",
    placeholder hourly rates), confirm the rates, **Apply** (4 items in about 1 s). The default plan always includes
-   `instance`, `instance_traffic`, `volume`, `floating_ip`, `image`, `server_snapshot` and `server_protection`.
+   `instance`, `instance_traffic`, `volume`, `floating_ip`, `image`, `media`, `server_snapshot` and `server_protection`.
    It adds GPU rules only if a Proxmox provider maps GPUs, `share` only if a TrueNAS provider exists, `bucket`
    only if an object storage provider exists and `registry` only if a container registry exists when you apply.
    Applying again leaves an existing plan alone.

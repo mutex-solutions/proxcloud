@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
+	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/pkg/billingapi"
 )
 
@@ -28,6 +30,17 @@ func GetBillingResources(ctx context.Context, repo *cloud.Repo, registry map[str
 	resources, err := repo.FindByProjectAndService(ctx, projectID, serviceID)
 	if err != nil {
 		return nil, err
+	}
+	if registry[cloud.TypeMedia] != nil && projectID != "" {
+		rows, err := media.NewRepo(repo.DB()).List(ctx, pgdoc.M{"projectId": projectID, "serviceId": serviceID, "state": pgdoc.M{"$in": []string{media.Ready, media.Deleting}}})
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if meter := row.Meter(); meter != nil {
+				resources = append(resources, *meter)
+			}
+		}
 	}
 	out := []*billingapi.BillingResource{}
 	for i := range resources {

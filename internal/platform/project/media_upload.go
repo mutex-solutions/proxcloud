@@ -86,7 +86,7 @@ func (h *Handler) createMediaUpload(w http.ResponseWriter, r *http.Request, sub 
 	}
 	defer root.Close()
 	now := time.Now().UTC()
-	row := media.Row{ID: pgdoc.NewID(), ServiceID: es.ID, ProjectID: proj.ID, State: media.Fetching, Source: media.UploadSource, Name: in.Name,
+	row := media.Row{ID: pgdoc.NewID(), ServiceID: es.ID, ProjectID: proj.ID, Region: es.PVERegion(), State: media.Fetching, Source: media.UploadSource, Name: in.Name,
 		AcceptedBy: sub, AcceptedAt: now, StageVolume: volume, StageDigest: in.SHA256, UploadStore: m.Storage,
 		UploadRevision: es.ObservationGeneration, UploadUntil: now.Add(media.UploadIdle).Unix()}
 	// The file is created lazily by the first append, after the reservation

@@ -26,5 +26,6 @@ func Catalog() []*billingapi.BillingResourceType {
 		functionType(),
 		registryType(),
 		vaultType(),
+		mediaType(),
 	}
 }

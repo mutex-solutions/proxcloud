@@ -81,6 +81,9 @@ func TestMediaRecovery(t *testing.T) {
 	defer site.Close()
 	h := serverJobHandler(ctx, t, db, jobs, site.URL)
 	repo := media.NewRepo(db)
+	if err := repo.Ensure(ctx); err != nil { // as cmd/api does at startup
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -275,5 +278,12 @@ func TestMediaRecovery(t *testing.T) {
 	recover()
 	if _, err := repo.Get(ctx, es.ID, present.ProjectID, present.ID); !errors.Is(err, media.ErrNotFound) {
 		t.Fatalf("delete not resumed: %v", err)
+	}
+	// Both files were stored, but only the removed one has an end to bill.
+	if get(known).Meter() == nil {
+		t.Fatal("recovered copy is not billed")
+	}
+	if n, err := db.C("cloudResourceHistory").Count(ctx, pgdoc.M{"cloudResourceId": "media-" + present.ID}); err != nil || n != 1 {
+		t.Fatalf("final storage charge recorded %d times: %v", n, err)
 	}
 }

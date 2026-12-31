@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 	"github.com/mutex-solutions/proxcloud/internal/durablejobs"
 )
 
@@ -1012,6 +1013,36 @@ func TestRemoveStaleBuilds(t *testing.T) {
 			t.Fatalf("calls = %d, err = %v", calls, err)
 		}
 	})
+}
+
+// The release with a build's destroy can fail or be cut off: a later sweep repeats it, but only for a build past its
+// grace that no VM shows by name or tag and whose disc no guest refers to.
+func TestRemoveStaleBuildsReleasesDiscsOfALostBuild(t *testing.T) {
+	old := newBuildName(time.Now().Add(-buildingGrace - time.Minute))
+	for _, c := range []struct {
+		name, build, project, vmName, tags, cd string
+		released, fails                        bool
+	}{
+		{name: "gone", build: old, project: "p1", vmName: "web-1", released: true},
+		{name: "a create may still be at work", build: newBuildName(time.Now()), project: "p1", vmName: "web-1"},
+		{name: "another project's claim", build: old, project: "p2", vmName: "web-1"},
+		{name: "its server was published", build: old, project: "p1", vmName: "web-1", tags: mediaServerPrefix + testServerID},
+		{name: "a guest still has the disc", build: old, project: "p1", vmName: "web-1", cd: testDisc + ",media=cdrom", fails: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := (&buildCluster{}).service(t, fakeRoutes{
+				"GET /api2/json/cluster/resources":           say(fmt.Sprintf(`{"data":[{"id":"qemu/500","type":"qemu","vmid":500,"node":"pve1","pool":"tp-p1","name":%q,"tags":%q}]}`, c.vmName, c.tags)),
+				"GET /api2/json/nodes/pve1/qemu/500/config":  say(fmt.Sprintf(`{"data":{"name":%q,"sata4":%q}}`, c.vmName, c.cd)),
+				"GET /api2/json/nodes/pve1/qemu/500/pending": say(`{"data":[]}`),
+			})
+			f := &discFake{row: media.Row{Volume: testDisc, BuildClaims: []media.BuildClaim{{ProjectID: c.project, ServerID: testServerID, Name: c.build}}}}
+			s.Media = f
+			err := s.RemoveStaleBuilds(t.Context(), "p1", nil)
+			if (err != nil) != c.fails || (len(f.gone) == 1 && f.gone[0] == c.build) != c.released {
+				t.Fatalf("released %v, err %v", f.gone, err)
+			}
+		})
+	}
 }
 
 // A rebuild's donor that the rebuild could not destroy goes once no rebuild can still use it, from its own pool only.

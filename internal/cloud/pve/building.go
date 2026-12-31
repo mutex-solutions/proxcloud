@@ -29,7 +29,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -309,6 +311,45 @@ func (s *Service) RemoveStaleBuilds(ctx context.Context, projectID string, remov
 		slog.Warn("pve: removed a server whose create never finished", "vmid", r.VMID, "name", r.Name, "node", r.Node, "pool", pool, "since", since.UTC())
 		if removed != nil {
 			removed(r.VMID, vmUUID, began)
+		}
+		if s.Media != nil {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			err := s.Media.BuildGone(cleanup, s.ServiceID, projectID, r.Name)
+			cancel()
+			if err != nil {
+				problems = append(problems, fmt.Errorf("pve: release installation media of removed build %s: %w", r.Name, err))
+			}
+		}
+	}
+	if s.Media != nil {
+		problems = append(problems, s.releaseLostBuilds(ctx, projectID, rows))
+	}
+	return errors.Join(problems...)
+}
+
+// releaseLostBuilds frees the installation media of builds that are gone but were not released with their destroy (the
+// process stopped, the database failed, or PVE finished the destroy after it was given up on). Past the grace, no VM of
+// vms may have the build's name or its server's tag, and no guest may refer to the disc's file.
+func (s *Service) releaseLostBuilds(ctx context.Context, projectID string, vms []ClusterResource) error {
+	discs, err := s.Media.BuildDiscs(ctx, s.ServiceID, projectID)
+	if err != nil {
+		return fmt.Errorf("pve: read the installation media of unfinished builds: %w", err)
+	}
+	var problems []error
+	for _, d := range discs {
+		for _, b := range d.BuildClaims {
+			since, ok := buildingSince(b.Name)
+			if !ok || b.ProjectID != projectID || d.Volume == "" || time.Since(since) < buildingGrace ||
+				slices.ContainsFunc(vms, func(r ClusterResource) bool { return r.Name == b.Name || MediaServerID(r.Tags) == b.ServerID }) {
+				continue
+			}
+			err := s.C.MediaUnreferenced(ctx, path.Base(d.Volume))
+			if err == nil {
+				err = s.Media.BuildGone(ctx, s.ServiceID, projectID, b.Name)
+			}
+			if err != nil {
+				problems = append(problems, fmt.Errorf("pve: release installation media of lost build %s: %w", b.Name, err))
+			}
 		}
 	}
 	return errors.Join(problems...)

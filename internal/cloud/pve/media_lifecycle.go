@@ -366,14 +366,13 @@ func (s *Service) reconcileMedia(ctx context.Context, project string, vm *Cluste
 				}
 			}
 			if present {
-				if err := s.Media.Claim(ctx, s.ServiceID, r.ProjectID, id, change.ServerID, true); err != nil {
-					return conflictf("The ISO is no longer ready")
-				}
-				keep = append(keep, id)
 				if adding {
 					attachOwner = r.ProjectID
 					params[slot] = r.Volume + ",media=cdrom"
+				} else if err := s.Media.Claim(ctx, s.ServiceID, r.ProjectID, id, change.ServerID, true); err != nil {
+					return conflictf("The ISO is no longer ready")
 				}
+				keep = append(keep, id)
 				continue
 			}
 			if change.Action != "recover" && change.Action != "" {

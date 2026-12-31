@@ -45,6 +45,8 @@ type MediaLibrary interface {
 	Get(context.Context, string, string, string) (media.Row, error)
 	Claim(context.Context, string, string, string, string, bool) error
 	AttachIntent(context.Context, string, string, string, string, string, bool) error
+	BuildGone(context.Context, string, string, string) error
+	BuildDiscs(context.Context, string, string) ([]media.Row, error)
 	ReleaseExcept(context.Context, string, string, string, []string) error
 }
 

@@ -103,7 +103,10 @@ func (h *Handler) removeCatalogMediaLocked(ctx context.Context, es *externalserv
 		if err != nil {
 			return err
 		}
-		if err := h.removeMediaCopy(ctx, ps.C, row); err != nil {
+		if err := removeMediaCopy(ctx, ps.C, row); err != nil {
+			return err
+		}
+		if _, err := h.mediaRepo.Edit(ctx, es.ID, "", row.ID, func(r *media.Row) error { r.Volume = ""; return nil }); err != nil {
 			return err
 		}
 	}

@@ -28,3 +28,31 @@ func TestMediaQuotaRetainsUnsettledAndStagedHolds(t *testing.T) {
 		}
 	}
 }
+
+// A sweep can free the build of a job that is still alive: its next attempt
+// claims the disc again, unless the project is deleting it.
+func TestBindBuildClaimsAgainAfterASweep(t *testing.T) {
+	claim := BuildClaim{ProjectID: "project", ServerID: "server", Name: "second"}
+	row := Row{ProjectID: "project", State: Ready}
+	if err := row.BindBuild(claim); err != nil || len(row.UsedBy) != 1 || len(row.BuildClaims) != 1 || row.BuildClaims[0] != claim {
+		t.Fatalf("%v: %+v", err, row)
+	}
+	row = Row{ProjectID: "project", State: Deleting}
+	if err := row.BindBuild(claim); err != ErrState || row.HasClaims() || len(row.BuildClaims) != 0 {
+		t.Fatalf("%v: %+v", err, row)
+	}
+}
+
+func TestAttachIntentClaimsOnceAndRetainsUncertainWrites(t *testing.T) {
+	row := Row{ProjectID: "project", State: Ready, UsedBy: []string{"other"}}
+	if err := row.AttachIntent("server", "first", true); err != nil {
+		t.Fatal(err)
+	}
+	if row.AttachIntent("server", "second", true) == nil || row.AttachIntent("server", "second", false) == nil ||
+		row.PendingAttach["server"] != "first" || len(row.UsedBy) != 2 || row.BeginDelete() != ErrInUse {
+		t.Fatal("an unconfirmed attach must retain its original intent and both claims")
+	}
+	if row.AttachIntent("server", "first", false) != nil || len(row.PendingAttach) != 0 || len(row.UsedBy) != 2 {
+		t.Fatal("acknowledgement should clear only the matching intent")
+	}
+}

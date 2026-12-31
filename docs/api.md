@@ -3097,7 +3097,9 @@ It answers one result per requested item, with `state` `created`, `skipped`
   default's name that is disabled or not public blocks the item instead of
   getting a twin.
 - **Rules.** The plan gets the rules for `instance`, `instance_traffic`,
-  `volume`, `floating_ip`, `image`, `server_snapshot` and `server_protection`.
+  `volume`, `floating_ip`, `image`, `media`, `server_snapshot` and `server_protection`.
+  For existing plans, add one hourly `media` rule named `Project ISO storage`
+  on `size_gb` at the image rate for [confirmed project ISOs](customer-iso.md#storage-charges).
   GPU rules are added only when a Proxmox provider maps GPUs (`config.gpus`),
   the `share` rule only when a TrueNAS provider exists, the `bucket` rule only
   when an object-store provider exists, the `registry` rule only when a
@@ -3146,7 +3148,8 @@ does not block go-live.
 
 - **Public prices.** `catalog` includes one `attention` item (`unpriced:<serviceId>`) per Kubernetes, database,
   object storage or container registry provider without a price rule for `kubernetes_cluster`, `database_cluster`,
-  `bucket` or `registry` respectively. This includes PRIVATE providers and standalone stores, even without a saved Proxmox provider.
+  `bucket` or `registry` respectively. A Proxmox provider offering `server-media` is checked for a `media` rule.
+  This includes PRIVATE providers and standalone stores, even without a saved Proxmox provider.
   Only DISABLED providers are skipped. An enabled PUBLIC plan must cover that service ID or be unscoped. Any time
   unit counts. The rule must price `existence` or a numeric resource attribute with at least one tier. A price of
   zero counts. Filters on `service_id` and `region` must match the provider. Other filters, such as `engine`, do

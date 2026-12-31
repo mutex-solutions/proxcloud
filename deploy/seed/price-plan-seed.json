@@ -313,6 +313,25 @@
       "modifiers": []
     },
     {
+      "name": "Project ISO storage",
+      "timeUnit": "hour",
+      "resourceType": "media",
+      "pricePlanId": "<PLAN_ID>",
+      "applyMethod": "ADD_TO_TOTAL",
+      "prices": [
+        {
+          "attributeName": "size_gb",
+          "tiers": [
+            {
+              "value": "0.000068"
+            }
+          ]
+        }
+      ],
+      "filters": [],
+      "modifiers": []
+    },
+    {
       "name": "Managed Kubernetes control plane",
       "timeUnit": "hour",
       "resourceType": "kubernetes_cluster",

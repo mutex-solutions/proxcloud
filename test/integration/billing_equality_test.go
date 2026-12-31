@@ -18,6 +18,7 @@ import (
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/billingresource"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/metrics"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/billing"
@@ -166,7 +167,7 @@ func TestBillingEquality(t *testing.T) {
 	// (so a unit that moved from one rule to another cannot cancel out), on `existence` plus one of the
 	// type's own attributes where it has one; and a usage total (OVERWRITE_TOTAL) on the traffic.
 	mustInsert(t, db, "pricePlan", pricing.PricePlan{ID: "pp", Enabled: true, AccessMode: pricing.AccessPublic})
-	primes := []int64{2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 127, 131, 137, 139, 149, 151, 157, 163, 167, 173, 179, 181, 191, 193, 197, 199, 211, 223, 227, 229, 233, 239, 241, 251, 257, 263, 269, 271, 277, 281, 283, 293, 307, 311, 313, 317, 331, 337, 347, 349, 353, 359, 367, 373, 379, 383, 389, 397, 401, 409, 419, 421, 431, 433}
+	primes := []int64{2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 127, 131, 137, 139, 149, 151, 157, 163, 167, 173, 179, 181, 191, 193, 197, 199, 211, 223, 227, 229, 233, 239, 241, 251, 257, 263, 269, 271, 277, 281, 283, 293, 307, 311, 313, 317, 331, 337, 347, 349, 353, 359, 367, 373, 379, 383, 389, 397, 401, 409, 419, 421, 431, 433, 439, 443, 449, 457, 461, 463}
 	next := 0
 	price := func(exp int32) *decimal.Decimal {
 		d := decimal.New(primes[next], exp)
@@ -177,7 +178,7 @@ func TestBillingEquality(t *testing.T) {
 		"instance": "vcpus", "volume": "size", "image": "size_gb", "kubernetes_cluster": "cp_replicas",
 		"database_cluster": "vcpus_total", "bucket": "size_gb", "share": "quota_gb", "server_protection": "size_gb",
 		"server_snapshot": "size_gb", "sandbox": "vcpus", "sandbox_snapshot": "size_gb", "function": "vcpus",
-		"registry": "size_gb",
+		"registry": "size_gb", "media": "size_gb",
 	}
 	catalog := slices.DeleteFunc(billingresource.Catalog(), func(typ *billingapi.BillingResourceType) bool {
 		return slices.Contains([]string{pricing.S3PeriodType, billingresource.RunnerType, "vault"}, typ.ResourceType)
@@ -217,6 +218,7 @@ func TestBillingEquality(t *testing.T) {
 			cloud.TypeVolume:            billingresource.NewVolumeProvider(),
 			cloud.TypeFloatingIP:        billingresource.NewFloatingIPProvider(),
 			cloud.TypeImage:             billingresource.NewImageProvider(),
+			cloud.TypeMedia:             billingresource.MediaProvider{},
 			cloud.TypeKubernetesCluster: billingresource.NewKubernetesClusterProvider(),
 			cloud.TypeDatabaseCluster:   billingresource.NewDatabaseClusterProvider(),
 			cloud.TypeBucket:            billingresource.NewBucketProvider(),
@@ -228,6 +230,7 @@ func TestBillingEquality(t *testing.T) {
 		},
 	})
 
+	var isoProfile string
 	var got strings.Builder
 	n := 0
 	// pass runs one charge and records every bill. The provider's heartbeat is a minute old unless
@@ -247,6 +250,9 @@ func TestBillingEquality(t *testing.T) {
 		got.WriteString(dumpBills(t, db, profileID, names))
 		got.WriteString("-- the profile of the function\n")
 		got.WriteString(dumpBills(t, db, profile2, names))
+		if isoProfile != "" {
+			got.WriteString("-- the profile of the ISO\n" + dumpBills(t, db, isoProfile, names))
+		}
 	}
 	const fresh, stale = time.Minute, 31 * time.Minute
 	minute, hour, month := pricing.TimeUnitMinute, pricing.TimeUnitHour, pricing.TimeUnitMonth
@@ -279,8 +285,14 @@ func TestBillingEquality(t *testing.T) {
 	pass(minute, at(12, 7, 2), "the archived row again", fresh)
 	pass(hour, at(13, 0, 2), "the archived row on an hour pass", fresh)
 	pass(hour, at(14, 0, 2), "and again", fresh)
-	pass(minute, at(23, 59, 2), "the last minute pass inside the month", fresh)
 
+	// A separate profile keeps all existing bill lines unchanged. Its ISO is
+	// confirmed just before the closing passes and stays through the new month.
+	isoProfile = mustInsertID(t, db, "billingProfile", pgdoc.M{"status": billing.StatusActive, "currency": "USD", "pricePlanConfig": pgdoc.M{"includePublicPricePlans": true}})
+	isoProject := mustInsertID(t, db, "project", pgdoc.M{"status": project.StatusEnabled, "billingProfileId": isoProfile, "services": []any{pgdoc.M{"serviceId": "svc-pve"}}})
+	mustInsert(t, db, "pveCustomerMedia", media.Row{ID: "iso-eq", ProjectID: isoProject, ServiceID: "svc-pve", Name: "installer",
+		State: media.Ready, Source: "url", Size: 1<<30 + 1, ReadyAt: at(23, 58, 10), Volume: "store:iso/pc-iso-eq-1.iso"})
+	pass(minute, at(23, 59, 2), "the last minute pass inside the month", fresh)
 	pass(minute, at(24, 0, 3), "the closing minute pass: 00:00 on the 1st bills October", fresh)
 	pass(hour, at(24, 0, 6), "the closing hour pass", fresh)
 	pass(minute, at(24, 1, 3), "the first minute pass of November", fresh)
@@ -288,7 +300,7 @@ func TestBillingEquality(t *testing.T) {
 	pass(month, at(25, 0, 9), "the month pass of November", fresh)
 	pass(minute, at(25, 2, 3), "November goes on", fresh)
 
-	// Every catalog type has an item on the October bill: a type added later needs a row here.
+	// Every recurring catalog type has an item on the October bill: a type added later needs a row here.
 	for _, typ := range catalog {
 		if !strings.Contains(got.String(), "\n  "+typ.ResourceType+" ") {
 			t.Errorf("no bill item of type %s: the fixture must have a row for every billable type", typ.ResourceType)

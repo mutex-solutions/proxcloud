@@ -54,6 +54,14 @@ For a copy without a task ID, sign in with `admin:service:manage`:
 
 A lost task ID requires complete task visibility (`Sys.Audit` on `/` and every cluster node). A running or unverifiable task, changed site, incomplete listing or contradictory result returns `409` and retains the hold. Restore access and inspect again. A known task that is no longer readable is not a lost-ID case.
 
+## Storage charges
+
+A project ISO starts billing when Proxmox confirms the copy. The `media` meter rounds each file's uncompressed size up to whole GiB. A file of 1 GiB plus one byte counts as 2 GiB. Staging space, unconfirmed copies and catalog media are free. Ejecting a disc or deleting its server does not stop storage charges. Delete the file from the library; billing ends when the provider confirms the file is gone, including the last partial hour.
+
+New default plans price `media` at the project image rate (`0.000068` USD per GiB-hour). Setup flags an enabled ISO offer without a public media price. A rule added later can charge earlier storage in the open billing cycle.
+
+For an existing plan, open **System → Price plans** and add or edit one hourly `media` rule on `size_gb` at your image rate. Name it exactly `Project ISO storage`. Do not create a second public plan or rerun `seed-operator.py` to add the rule. The script matches rules by name: it overwrites rates for matching names and can add a second charge if your rule has a different name.
+
 ## Operator site catalog
 
 The site can import the approved **OPNsense 26.7 DVD for amd64**. The API downloads it over HTTPS from the upstream release directory and checks the packed SHA-256, the unpacked ISO's SHA-256, and the detached signature against the release key published in the [OPNsense release announcement](https://github.com/opnsense/changelog/blob/master/community/26.7/26.7). No bytes reach Proxmox unless all checks pass. The site, not ProxCloud, obtains and stores the installer. The ISO and its notices are unchanged; this is not a preinstalled appliance or an endorsement by the publisher. Update the installed system to the current supported patch release before putting it into service.
@@ -102,7 +110,7 @@ Once the provider offers both compute and installation media, use `POST /api/v1/
 
 Choose a bootable storage profile, or omit `rootVolume.type` to use the flavor or provider default. The disk must be at least the flavor size. Normal quota, storage capacity, firewall, security group, address and placement checks apply. `import`, `imageId`, login credentials, SSH keys, user data and metadata are mutually exclusive with this source. No seed or cloud-init drive is written, including when the operator has configured vendor data.
 
-`202` returns a `BUILD` server row. The durable job claims both files before attaching them, checks the exact cluster, storage backing, file inventory and qualified node, then configures the firewall before first start. If the rename or read-back is uncertain, the job looks for the same VM by UUID rather than replacing its disk. Unresolved claims may require operator investigation. Do not repeat a create after losing the response.
+`202` returns a `BUILD` server row. The durable job claims both files before attaching them, checks the exact cluster, storage backing, file inventory and qualified node, then configures the firewall before first start. If the rename or read-back is uncertain, the job looks for the same VM by UUID rather than replacing its disk. When cleanup confirms that an unfinished VM was destroyed, it releases only the discs claimed by that build. If that release fails, the next sync repeats it once no guest refers to the ISO. A failed job alone does not release them. Do not repeat a create after losing the response.
 
 Install through the graphical console. On either the console or server page, find **Set these in the guest**. Match the adapter by MAC address and select DHCP where shown. For a static adapter, enter the reserved address and prefix, and any gateway, DNS servers and MTU shown. Leave the gateway blank if none is configured. If you attach or detach a public IP, apply the updated settings in the guest; rebooting does not apply them automatically. The panel remains available after you enable the guest agent. An address stays **Reserved** on its configured adapter until the agent reports that address on the same MAC, even if another adapter reports it.
 
@@ -112,7 +120,7 @@ Send `{"action":"EJECT_MEDIA","data":{}}` or another action below to `POST /api/
 
 | Action | `data` | Effect |
 |---|---|---|
-| `ATTACH_MEDIA` | `{"mediaId":"0123456789abcdef01234567","slot":"sata4"}` | Attach to an empty installer (`sata4`) or driver (`sata5`) slot, also for rescue on a normal server. |
+| `ATTACH_MEDIA` | `{"mediaId":"0123456789abcdef01234567","slot":"sata4"}` | Attach to an empty installer (`sata4`) or driver (`sata5`) slot, also for rescue on a normal server. A failed precheck does not reserve the new disc. An unconfirmed write keeps it reserved. |
 | `BOOT_FROM_MEDIA` | `{}` | Put `sata4` before the actual boot disk. Does not start the server. |
 | `EJECT_MEDIA` | `{}` | Remove both customer CDs and boot from disk. Available with the offer closed if the store identity is unchanged. |
 | `SET_GUEST_AGENT` | `{"installed":true}` | Enable or disable the agent device on an ISO-installed server. Install the software in the guest separately. Password reset requires the agent to answer. |

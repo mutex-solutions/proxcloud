@@ -214,7 +214,7 @@ func (r *Row) BeginCatalogDelete() error {
 // DeleteCatalog removes the settled journal only after the caller, holding the
 // operation lock, has verified absence or removed the original provider copy.
 func (r *Repo) DeleteCatalog(ctx context.Context, service, id string) error {
-	return r.delete(ctx, service, "", id, func(row *Row) error {
+	return r.delete(ctx, service, "", id, time.Time{}, func(row *Row) error {
 		if row.HasClaims() {
 			return ErrInUse
 		}

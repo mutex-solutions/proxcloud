@@ -2,11 +2,13 @@ package project
 
 import (
 	"context"
+	"errors"
 	"math"
 	"slices"
 	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud"
+	"github.com/mutex-solutions/proxcloud/internal/cloud/media"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/pve"
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 	"github.com/mutex-solutions/proxcloud/internal/platform/externalservice"
@@ -132,15 +134,18 @@ func (h *Handler) mediaInstallHardware(ctx context.Context, es *externalservice.
 	return ps.InstallHardware(checks, boot)
 }
 
-// Claim both rows in a stable order inside the job transaction. A failed
-// second claim rolls back the first, the server row and the job together.
-func (h *Handler) claimInstall(ctx context.Context, service string, m *pve.MediaInstall, add bool) error {
+// Take both disc locks in the same order at admission and at job checkpoints.
+func installDiscs(m *pve.MediaInstall) []pve.InstallDisc {
 	discs := slices.Clone(m.Discs)
 	if len(discs) == 2 && discs[0].ID > discs[1].ID {
 		discs[0], discs[1] = discs[1], discs[0]
 	}
-	for _, d := range discs {
-		if err := h.mediaRepo.Claim(ctx, service, d.Owner, d.ID, m.ServerID, add); err != nil {
+	return discs
+}
+
+func (h *Handler) claimInstall(ctx context.Context, service string, m *pve.MediaInstall, add bool) error {
+	for _, d := range installDiscs(m) {
+		if err := h.mediaRepo.Claim(ctx, service, d.Owner, d.ID, m.ServerID, add); err != nil && (add || !errors.Is(err, media.ErrNotFound)) {
 			return err
 		}
 	}
