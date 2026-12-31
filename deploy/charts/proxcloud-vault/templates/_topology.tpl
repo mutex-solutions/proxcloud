@@ -38,7 +38,8 @@ podAntiAffinity:
       topologyKey: topology.kubernetes.io/zone
 {{- end -}}
 
-{{/* server.json of one voter. The pod template has its checksum: a change of it needs a restart. */}}
+{{/* server.json of one voter. The pod template has its checksum: a change of it needs a restart.
+     Without max_lease_ttl OpenBao cuts every application login to 32 days; one can be asked for 365. */}}
 {{- define "vault.serverConfig" -}}
 {{- $id := .root.Values.installationID }}
 {{- $i := .index }}
@@ -48,6 +49,7 @@ podAntiAffinity:
 {
   "ui": {{ .root.Values.ui.enabled }},
   "disable_mlock": true,
+  "max_lease_ttl": "8760h",
   "api_addr": "https://{{ $host }}:8200",
   "cluster_addr": "https://{{ $host }}:8201",
   "storage": {"raft": {"path": "/data", "node_id": "{{ $name }}-{{ $i }}"{{ if gt $i 0 }},

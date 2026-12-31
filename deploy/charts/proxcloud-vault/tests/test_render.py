@@ -95,6 +95,8 @@ class VaultChart(unittest.TestCase):
         self.assertEqual(conf["storage"], {"raft": {"node_id": self.name + "-0", "path": "/data"}})
         self.assertEqual(conf["seal"], [{"static": {"current_key_id": EXAMPLE["sealID"], "current_key": "file:///seal/current.key"}}])
         self.assertFalse(conf["ui"])
+        # OpenBao cuts a login to 32 days without it. The portal offers up to 365.
+        self.assertEqual(conf["max_lease_ttl"], "8760h")
         # OpenBao reads "options" as a third block label, and does not start, when it is the only field.
         self.assertEqual(conf["audit"], [{"file": {"to-stdout": {"description": "container log", "options": {"file_path": "stdout", "log_raw": "false"}}}}])
         self.assertEqual(self.docs["Service", self.name]["spec"]["clusterIP"], "None")
