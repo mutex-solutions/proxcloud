@@ -71,6 +71,8 @@ type vaultVoter interface {
 	ActiveCluster(context.Context) (string, error)
 	VerifyActive(context.Context, string) error
 	WithProvisioner(context.Context, string, string, func(string) error) error
+	WithVaultEvidence(context.Context, string, string, func(string) error) error
+	CaptureRecoveryControl(context.Context, string, vault.RecoveryControl) (vault.RecoveryControl, error)
 	CloseIdleConnections()
 }
 
@@ -200,6 +202,9 @@ func (in *Installation) newRenderVault(bootstrap bool) *RenderVault {
 }
 
 func (v *vaultInstall) run(ctx context.Context) (VaultInstallProgress, error) {
+	if err := v.checkStoredKeys(); err != nil {
+		return VaultInstallProgress{Phase: v.in.Status.Vault.Onboarding.Phase}, err
+	}
 	for {
 		p := VaultInstallProgress{Phase: v.in.Status.Vault.Onboarding.Phase}
 		var step func(context.Context) (string, error)
@@ -222,6 +227,22 @@ func (v *vaultInstall) run(ctx context.Context) (VaultInstallProgress, error) {
 			return p, err
 		}
 	}
+}
+
+// checkStoredKeys refuses keys that an earlier build made without the recovery
+// login, before a step creates or changes anything with them.
+func (v *vaultInstall) checkStoredKeys() error {
+	if v.sec.Vault.Bootstrap == (vaultCredentialBlob{}) {
+		return nil
+	}
+	m, err := v.in.prepareVaultBootstrap(v.keys, v.sec, time.Now())
+	if err != nil {
+		return err
+	}
+	if m.Roles.Recovery == (vault.AppRole{}) {
+		return VaultInstallStop("An earlier build made the keys of this onboarding, without the recovery login that a restore needs. This onboarding cannot go on, and this call changed nothing.")
+	}
+	return nil
 }
 
 func (v *vaultInstall) name() string { return "bao-" + v.in.ID }
@@ -382,8 +403,10 @@ func (v *vaultInstall) secret(ctx context.Context, suffix string, immutable bool
 	return uid, nil
 }
 
-// verify records the workload once the disk is the one of our claim and the
-// voter takes the login that only our first-start file creates.
+// verify records the workload once the disk is the one of our claim, the voter
+// takes the login that only our first-start file creates, and the last request
+// of that file is done. The next phase restarts the voter: OpenBao refuses to
+// open a disk again on which its first start was cut off.
 func (v *vaultInstall) verify(ctx context.Context) (string, error) {
 	sealUID, err := v.sealSecret(ctx)
 	if err != nil {
@@ -431,6 +454,12 @@ func (v *vaultInstall) verify(ctx context.Context) (string, error) {
 	case err != nil:
 		return v.waiting(ctx, "Waiting for the voter's first start to finish."), nil
 	}
+	switch err := firstStartDone(ctx, c, m.Roles.Evidence); {
+	case errors.Is(err, vault.ErrIdentity):
+		return "", VaultInstallStop("The control data in the voter is not what its first start writes. Nothing was recorded.")
+	case err != nil:
+		return v.waiting(ctx, "Waiting for the voter's first start to write its control data, which it does last. If this stays for minutes, look at the voter's log."), nil
+	}
 	sum := func(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 	s := v.in.Spec.Vault
 	v.in.Status.Vault.Workload = VaultWorkload{Host: s.Host, Address: s.Address, SizeGiB: s.SizeGiB, ClusterID: cluster,
@@ -446,6 +475,15 @@ func (v *vaultInstall) verify(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return "", nil
+}
+
+// firstStartDone reads what vault.BootstrapRoles.SelfInit writes last, and uses
+// its Transit key, with the login that may.
+func firstStartDone(ctx context.Context, c vaultVoter, evidence vault.AppRole) error {
+	return c.WithVaultEvidence(ctx, evidence.RoleID, evidence.SecretID, func(token string) error {
+		_, err := c.CaptureRecoveryControl(ctx, token, vault.RecoveryControl{})
+		return err
+	})
 }
 
 // removeBootstrap takes the first-start file away and proves that the voter

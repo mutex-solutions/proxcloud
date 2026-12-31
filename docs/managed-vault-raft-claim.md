@@ -91,11 +91,20 @@ request may be sent again after the cause is removed.
 | --- | --- |
 | `raft_claim_pending` | Check the namespace, that Argo CD has no Vault application, the placement and room above and that the cluster admits the voter's pod. Make the keys, certificates and logins once and store them encrypted. |
 | `starting_voter` | Create the Secrets for the seal, the voter, the edge and the first start, or confirm that the ones there are ours byte for byte. Apply only the Vault application; no platform run starts. |
-| `verifying_voter` | Check the disk (below), read the cluster ID and record the workload. |
+| `verifying_voter` | Check the disk (below), read the cluster ID, wait until the first start has written its control data and record the workload. |
 | `removing_bootstrap` | Render without the first-start file, delete its Secret, restart the voter once and check that it is the same cluster. Record the component. |
 | `running` | Nothing more to do here. The Vault is not published and takes no customers yet. |
 
 An interrupted call resumes: it makes no second claim and no new keys.
+
+The control data is the last thing that the first start writes. Until it can be
+read and its Transit key works, the call answers `waiting` and does not restart
+the voter: OpenBao does not open a disk again on which its first start was cut
+off. If this lasts for minutes, look at the voter's log.
+
+If a build from before the recovery login made the keys of an onboarding, the
+answer is a `409` that says so, and the call creates nothing. A Vault with those
+keys could never be restored, and the portal does not replace them.
 
 ## Why the disk is taken for new
 

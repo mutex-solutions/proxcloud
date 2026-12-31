@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/cloud/kamajik8s"
 	"github.com/mutex-solutions/proxcloud/internal/cloud/vault"
@@ -152,6 +153,9 @@ func (f *installFixture) DeleteCoreUID(_ context.Context, plural, _, name, uid s
 	}
 	delete(f.core, key)
 	if plural == "pods" {
+		if f.unfinished() {
+			f.t.Error("restarted the voter before its first start had ended")
+		}
 		f.pod()
 		if f.mode == "new cluster after restart" {
 			f.cluster = diskOp
@@ -168,6 +172,9 @@ func (f *installFixture) GetApplication(context.Context, string, string) (map[st
 func (f *installFixture) ApplyApplication(_ context.Context, app map[string]any) error {
 	values := dig(app, "spec", "source", "helm", "valuesObject")
 	bootstrap := dig(values, "bootstrap")
+	if bootstrap != true && f.unfinished() {
+		f.t.Error("took the first-start file away before the first start had ended")
+	}
 	f.app, f.applied = app, append(f.applied, bootstrap)
 	name := "bao-" + f.disk.in.ID
 	volumes := []any{map[string]any{"name": "seal"}}
@@ -236,6 +243,33 @@ func (f *installFixture) WithProvisioner(_ context.Context, role, secret string,
 		return vault.ErrInvalid // OpenBao answers 400 to an unknown role
 	}
 	return use("token")
+}
+
+// unfinished: the voter answers, but its first start has not written the control data.
+func (f *installFixture) unfinished() bool {
+	return f.mode == "no evidence login" || f.mode == "no control data"
+}
+func (f *installFixture) WithVaultEvidence(_ context.Context, role, secret string, use func(string) error) error {
+	in, sec := f.load()
+	var m vaultBootstrap
+	if err := in.openVaultCredential(f.keys, vaultBootstrapPurpose, sec.Vault.Bootstrap, &m); err != nil {
+		return err
+	}
+	if f.mode == "no evidence login" || role != m.Roles.Evidence.RoleID || secret != m.Roles.Evidence.SecretID {
+		return vault.ErrInvalid
+	}
+	return use("evidence")
+}
+func (f *installFixture) CaptureRecoveryControl(_ context.Context, token string, last vault.RecoveryControl) (vault.RecoveryControl, error) {
+	switch {
+	case token != "evidence" || last != (vault.RecoveryControl{}):
+		return vault.RecoveryControl{}, vault.ErrDenied
+	case f.mode == "no control data":
+		return vault.RecoveryControl{}, vault.ErrNotFound
+	case f.mode == "other control data":
+		return vault.RecoveryControl{}, vault.ErrIdentity
+	}
+	return vault.RecoveryControl{Version: 1, Ciphertext: "vault:v1:fixture"}, nil
 }
 func (f *installFixture) CloseIdleConnections() {}
 
@@ -309,7 +343,7 @@ func TestVaultInstallStops(t *testing.T) {
 	for mode, phase := range map[string]string{
 		"no room": vaultClaimPending, "admission": vaultClaimPending, "foreign application": vaultClaimPending, "other namespace": vaultClaimPending,
 		"foreign secret": vaultStarting,
-		"other handle":   vaultVerifying, "other claimRef": vaultVerifying, "replaced claim": vaultVerifying, "old disk": vaultVerifying, "other server": vaultVerifying,
+		"other handle":   vaultVerifying, "other claimRef": vaultVerifying, "replaced claim": vaultVerifying, "old disk": vaultVerifying, "other server": vaultVerifying, "other control data": vaultVerifying,
 		"new cluster after restart": vaultRemovingBootstrap,
 	} {
 		t.Run(mode, func(t *testing.T) {
@@ -351,6 +385,51 @@ func TestVaultInstallStops(t *testing.T) {
 	f.commit(in, sec)
 	if _, err := f.call(); err == nil {
 		t.Fatal("went on from an uncertain claim")
+	}
+}
+
+// A restart during the first start leaves a disk that OpenBao never opens again.
+func TestVaultInstallWaitsForTheWholeFirstStart(t *testing.T) {
+	f := newInstallFixture(t, "")
+	for _, f.mode = range []string{"no evidence login", "no control data"} {
+		for range 2 {
+			p, err := f.call()
+			if in, _ := f.load(); err != nil || p.Phase != vaultVerifying || !strings.Contains(p.Waiting, "control data") || in.Status.Vault.Onboarding.Phase != vaultVerifying || in.Status.Vault.Workload != (VaultWorkload{}) {
+				t.Fatal("did not wait with nothing recorded", f.mode, p, err)
+			}
+		}
+	}
+	f.mode = ""
+	if p, err := f.call(); err != nil || p.Phase != vaultRemovingBootstrap {
+		t.Fatal("did not restart after the last request", p, err)
+	}
+	if p, err := f.call(); err != nil || p.Phase != vaultRunning {
+		t.Fatal("did not go on after the last request", p, err)
+	}
+}
+
+// Keys that an earlier build stored have no recovery login.
+func TestVaultInstallRefusesKeysOfAnEarlierBuild(t *testing.T) {
+	for _, phase := range []string{vaultStarting, vaultVerifying, vaultRemovingBootstrap} {
+		f := newInstallFixture(t, "")
+		in, sec := f.load()
+		m, err := in.prepareVaultBootstrap(f.keys, sec, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.Roles.Recovery = vaultAppRole{}
+		if sec.Vault.Bootstrap, err = in.sealVaultCredential(f.keys, vaultBootstrapPurpose, m); err != nil {
+			t.Fatal(err)
+		}
+		in.Status.Vault.Onboarding.Phase = phase
+		f.commit(in, sec)
+		var stop VaultInstallStop
+		if p, err := f.call(); !errors.As(err, &stop) || !strings.Contains(err.Error(), "recovery login") || p.Phase != phase {
+			t.Error("no clear refusal", phase, p, err)
+		}
+		if len(f.created) != 0 || len(f.applied) != 0 {
+			t.Error("created something first", phase, f.created, f.applied)
+		}
 	}
 }
 

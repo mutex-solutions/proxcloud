@@ -303,7 +303,8 @@ policies next to the client calls that need them.
 platform-run lock, one committed phase at a time and without a platform run. It
 applies only the Vault Application, checks the bound disk against the claim UID
 (`vault_disk_binding.go`), and records `VaultWorkload` only after the voter
-accepts the generated provisioner login. Then it removes the first-start file,
+accepts the generated provisioner login and the evidence login reads the control
+data, the last request of `SelfInit`. Then it removes the first-start file,
 restarts the voter and requires the same cluster ID. Before it makes any key it
 repeats `vaultDiskPreflight`. `vault_space.go` reads whether a system machine has
 the CPU and memory for the voter, here and in both preparation steps.

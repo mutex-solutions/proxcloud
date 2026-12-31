@@ -115,7 +115,8 @@ func (r BootstrapRoles) SelfInit() ([]byte, error) {
 	}
 	// Last on purpose: OpenBao finishes a new KV v2 mount in the background and
 	// refuses writes to it until then. One refused request here leaves a disk
-	// that never starts again, and the requests above give it the time.
+	// that never starts again, and the requests above give it the time. The
+	// installation also takes this one as the proof that all of them are done.
 	requests = append(requests, map[string]request{"control-data": {"update", controlData, map[string]any{"options": map[string]int{"cas": 0}, "data": map[string]string{"marker": controlValue}}}})
 	return json.Marshal(map[string]any{"initialize": []any{map[string]any{"platform": map[string]any{"request": requests}}}})
 }
