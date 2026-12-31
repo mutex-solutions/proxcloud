@@ -21,16 +21,13 @@ type mediaCatalogStore interface {
 	AcknowledgeCatalogLicence(context.Context, string, string, string) (media.Row, error)
 }
 
-type catalogMediaRemove func(context.Context, *externalservice.ExternalService, string) error
-
-func (h *Handler) SetMediaCatalog(repo *media.Repo, remove catalogMediaRemove) {
-	h.mediaCatalog, h.removeCatalogMedia = repo, remove
+func (h *Handler) SetMediaCatalog(repo *media.Repo) {
+	h.mediaCatalog = repo
 }
 
 func (h *Handler) routeMediaCatalog(r chi.Router) {
 	r.Get("/service/{id}/media-catalog", h.listMediaCatalog)
 	r.Put("/service/{id}/media-catalog/{mediaId}/licence", h.acknowledgeMediaCatalogLicence)
-	r.Delete("/service/{id}/media-catalog/{mediaId}", h.deleteMediaCatalog)
 }
 
 type catalogMediaView struct {
@@ -138,21 +135,6 @@ func (h *Handler) acknowledgeMediaCatalogLicence(w http.ResponseWriter, r *http.
 	httpx.OK(w, viewCatalogMedia(row, !es.IsDisabled() && es.Offered(externalservice.OfferServerMedia)))
 }
 
-func (h *Handler) deleteMediaCatalog(w http.ResponseWriter, r *http.Request) {
-	es := h.mediaCatalogProvider(w, r, "admin:service:manage")
-	if es == nil {
-		return
-	}
-	if h.removeCatalogMedia == nil {
-		httpx.Err(w, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "Site media catalog cleanup unavailable")
-		return
-	}
-	if writeCatalogError(w, h.removeCatalogMedia(r.Context(), es, chi.URLParam(r, "mediaId"))) {
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
 func writeCatalogError(w http.ResponseWriter, err error) bool {
 	const conflict = http.StatusConflict
 	switch {
@@ -160,8 +142,6 @@ func writeCatalogError(w http.ResponseWriter, err error) bool {
 		err = httpx.NotFound("Catalog ISO not found")
 	case errors.Is(err, media.ErrCatalogUnverified):
 		err = httpx.NewError(conflict, conflict, "No approved release matches this catalog ISO")
-	case errors.Is(err, media.ErrInUse):
-		err = httpx.NewError(conflict, conflict, "The catalog ISO is in use or has an unresolved attachment")
 	case errors.Is(err, media.ErrState):
 		err = httpx.NewError(conflict, conflict, "The catalog ISO has an active or unverified storage operation")
 	}

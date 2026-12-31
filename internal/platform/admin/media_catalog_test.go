@@ -21,7 +21,6 @@ func TestMediaCatalogRoutesDoNotReachStoreWithoutOperator(t *testing.T) {
 	for _, test := range []struct{ method, path string }{
 		{"GET", "/service/site/media-catalog"},
 		{"PUT", "/service/site/media-catalog/row/licence"},
-		{"DELETE", "/service/site/media-catalog/row"},
 	} {
 		for _, rc := range []*httpx.RequestContext{nil, {Sub: "tenant", Issuer: "tenant-issuer"},
 			{Sub: "tenant", Issuer: "operator-issuer", Azp: "operator-client", ProjectToken: &httpx.ProjectToken{ProjectID: "tenant"}}} {
@@ -35,6 +34,16 @@ func TestMediaCatalogRoutesDoNotReachStoreWithoutOperator(t *testing.T) {
 				t.Fatalf("%s %s: unauthorized status %d", test.method, test.path, w.Code)
 			}
 		}
+	}
+}
+
+func TestMediaCatalogNoRemovalWithoutTrustedImportReceipt(t *testing.T) {
+	r := chi.NewRouter()
+	(&Handler{}).routeMediaCatalog(r)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/service/site/media-catalog/row", nil))
+	if w.Code != http.StatusNotFound && w.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("unexpected catalog deletion route: %d", w.Code)
 	}
 }
 
@@ -63,7 +72,7 @@ func TestMediaCatalogOperatorViewAndRefusalsDoNotExposeClaims(t *testing.T) {
 	for _, test := range []struct {
 		err  error
 		code int
-	}{{media.ErrNotFound, 404}, {media.ErrCatalogUnverified, 409}, {media.ErrInUse, 409}, {media.ErrState, 409}} {
+	}{{media.ErrNotFound, 404}, {media.ErrCatalogUnverified, 409}, {media.ErrState, 409}} {
 		w := httptest.NewRecorder()
 		if !writeCatalogError(w, test.err) || w.Code != test.code || strings.Contains(w.Body.String(), "private-") {
 			t.Fatalf("err=%v result=%d %s", test.err, w.Code, w.Body.String())

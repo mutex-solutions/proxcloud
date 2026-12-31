@@ -50,9 +50,8 @@ Use the provider's ID in the operator API below. These routes never change a pro
 |---|---|
 | `GET /api/v1/admin/service/{id}/media-catalog` | `admin:service:read`. Lists site-owned rows, including hidden ones, with a boolean `inUse`. Does not return which servers or projects hold claims, storage/task identifiers, or the source URL. |
 | `PUT /api/v1/admin/service/{id}/media-catalog/{mediaId}/licence` | Signed-in operator with `admin:service:manage`; send `{"acceptedLicence":true}` after reading the licence for that artifact. Records the operator and time. A row without approved provenance returns `409`; the acknowledgement is not permission from the rights holder. |
-| `DELETE /api/v1/admin/service/{id}/media-catalog/{mediaId}` | `admin:service:manage`. Explicitly remove an unclaimed site-owned row only after the existing storage and VM reference checks. Works with the offer closed. `409` for an active claim, unresolved attachment, or unverified storage operation. A project-owned row or row from another site is not found here. |
 
-Legacy catalog rows are hidden and cannot acquire new claims. The portal does not automatically eject them. An exact, already-mounted and claimed disc can remain attached during normal boot or recovery if the existing provider, node and storage checks still pass. An unverified reference requires manual review. Use explicit stopped eject before deleting a claimed catalog ISO.
+Legacy catalog rows are hidden and cannot acquire new claims. The portal does not automatically eject them. An exact, already-mounted and claimed disc can remain attached during normal boot or recovery if the existing provider, node and storage checks still pass. An unverified reference requires manual review. An operator can inspect the catalog but cannot delete its files: a row without a project, even one with a matching digest and no active claims, is not proof that the portal created the storage object.
 
 ## Install a server
 

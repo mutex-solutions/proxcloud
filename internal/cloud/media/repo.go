@@ -32,7 +32,8 @@ type Attempt struct {
 }
 
 // Row's internal fields (including UPID and the staging path) are never sent to
-// a project. No source URL is stored; it could be a signed URL.
+// a project. Never store a project import URL; it could be a signed URL.
+// Only a catalog release can identify a fixed, public source.
 type Row struct {
 	ID        string   `json:"id"`
 	ServiceID string   `json:"serviceId"`
@@ -244,6 +245,9 @@ func (r *Repo) releaseClaims(ctx context.Context, service, project, server strin
 }
 
 func (r *Repo) Delete(ctx context.Context, serviceID, owner, id string) error {
+	if owner == "" {
+		return ErrState // no trusted catalog storage receipt yet
+	}
 	return r.col.DB().WithTx(ctx, func(ctx context.Context) error {
 		row, err := r.Edit(ctx, serviceID, owner, id, func(row *Row) error {
 			if row.HasClaims() {

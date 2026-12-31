@@ -64,15 +64,22 @@ func TestMediaCatalogDeleteFencesAllClaimsAndUncertainWrites(t *testing.T) {
 		}
 	}
 	for _, r := range []Row{
-		{State: Checking}, {State: Ready, StagingBytes: 128}, {State: Ready, Attempts: []Attempt{{Settled: false}}},
+		{ProjectID: "p", State: Checking}, {ProjectID: "p", State: Ready, StagingBytes: 128}, {ProjectID: "p", State: Ready, Attempts: []Attempt{{Settled: false}}},
 	} {
 		if err := r.BeginDelete(); !errors.Is(err, ErrState) {
 			t.Fatalf("uncertain row allowed for deletion: %+v, %v", r, err)
 		}
 	}
 	r := Row{ID: "legacy", State: Ready}
-	if err := r.BeginDelete(); err != nil || r.State != Deleting || r.CustomerReady() {
-		t.Fatalf("operator cannot clean up an unclaimed legacy row: %+v, %v", r, err)
+	if err := r.BeginDelete(); !errors.Is(err, ErrState) || r.State != Ready || r.CustomerReady() {
+		t.Fatalf("unclaimed legacy row treated as portal-owned: %+v, %v", r, err)
+	}
+	if err := (&Repo{}).Delete(t.Context(), "site", "", r.ID); !errors.Is(err, ErrState) {
+		t.Fatalf("ownerless delete reached the store: %v", err)
+	}
+	r.ProjectID = "p"
+	if err := r.BeginDelete(); err != nil || r.State != Deleting {
+		t.Fatalf("project cleanup refused: %+v, %v", r, err)
 	}
 }
 

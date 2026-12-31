@@ -600,20 +600,12 @@ func (h *Handler) deleteMedia(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) removeMedia(ctx context.Context, es *externalservice.ExternalService, projectID, id string) error {
+	if projectID == "" {
+		return media.ErrState
+	}
 	return h.withMediaLock(ctx, id, func(ctx context.Context) error {
 		return h.removeMediaLocked(ctx, es, projectID, id)
 	})
-}
-
-// RemoveCatalogMedia is wired only to the operator provider-manage handler.
-// The empty owner is fixed here, never supplied by an API caller.
-func (h *Handler) RemoveCatalogMedia(ctx context.Context, es *externalservice.ExternalService, id string) error {
-	if h.mediaRepo == nil {
-		return mediaUnavailable()
-	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
-	defer cancel()
-	return h.removeMedia(ctx, es, "", id)
 }
 
 func (h *Handler) removeMediaLocked(ctx context.Context, es *externalservice.ExternalService, projectID, id string) error {
@@ -624,23 +616,20 @@ func (h *Handler) removeMediaLocked(ctx context.Context, es *externalservice.Ext
 	if row.HasClaims() {
 		return media.ErrInUse
 	}
-	if row.ProjectID != "" && row.Source == media.UploadSource && len(row.Attempts) == 0 {
+	if row.Source == media.UploadSource && len(row.Attempts) == 0 {
 		return h.removeUnpushedUploadLocked(ctx, row)
 	}
-	if row.ProjectID != "" && row.Source == media.UploadSource && row.StagingBytes != 0 {
+	if row.Source == media.UploadSource && row.StagingBytes != 0 {
 		if err := h.cleanUploadStage(ctx, row, nil); err != nil {
 			return err
 		}
 	}
-	var ps *pve.Service
-	if row.State == media.Checking || row.Volume != "" {
-		if h.pveFor == nil {
-			return mediaUnavailable()
-		}
-		ps, err = h.pveFor(es)
-		if err != nil || ps == nil || ps.C == nil {
-			return mediaUnavailable()
-		}
+	if h.pveFor == nil {
+		return mediaUnavailable()
+	}
+	ps, err := h.pveFor(es)
+	if err != nil || ps == nil || ps.C == nil {
+		return mediaUnavailable()
 	}
 	if row.State == media.Checking {
 		if _, err = h.settleMedia(ctx, ps.C, row); err != nil {
@@ -656,12 +645,6 @@ func (h *Handler) removeMediaLocked(ctx context.Context, es *externalservice.Ext
 			return media.ErrState
 		}
 		a := row.Attempts[0]
-		if row.ProjectID == "" {
-			store, err := es.PVEMediaStore()
-			if err != nil || a.Storage != store || a.Name != "pc-"+row.ID+"-1.iso" || a.Size != row.Size || a.CTime <= 0 || a.Backing == "" {
-				return media.ErrState // no manual-volume adoption or deletion
-			}
-		}
 		if row.ClusterKey == "" || row.ClusterKey != ps.C.MediaClusterKey(ctx, a.Node) {
 			return media.ErrState
 		}
@@ -673,12 +656,10 @@ func (h *Handler) removeMediaLocked(ctx context.Context, es *externalservice.Ext
 		if err != nil || file != nil && (file.Size != a.Size || int64(file.CTime) != a.CTime || file.SHA256 != "" && !strings.EqualFold(file.SHA256, row.SHA256)) {
 			return media.ErrState
 		}
-		// For catalog rows a configured reference is meaningful even when
-		// the file is currently absent: don't discard the only receipt.
-		if (file != nil || row.ProjectID == "") && ps.C.MediaUnreferenced(ctx, a.Name) != nil {
-			return media.ErrState
-		}
 		if file != nil {
+			if err := ps.C.MediaUnreferenced(ctx, a.Name); err != nil {
+				return media.ErrState
+			}
 			if err := ps.C.DeleteStorageVolume(ctx, a.Node, a.Storage, "iso/"+a.Name); err != nil {
 				return media.ErrState
 			}

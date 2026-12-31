@@ -105,7 +105,8 @@ func (r *Row) BeginDelete() error {
 	if r.HasClaims() {
 		return ErrInUse
 	}
-	if r.InFlight() || r.StagingBytes != 0 || r.State != Ready && r.State != Failed && r.State != Deleting {
+	// Release provenance identifies content, not ownership of a storage object.
+	if r.ProjectID == "" || r.InFlight() || r.StagingBytes != 0 || r.State != Ready && r.State != Failed && r.State != Deleting {
 		return ErrState
 	}
 	r.State = Deleting

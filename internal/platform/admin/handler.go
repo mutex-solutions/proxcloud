@@ -117,10 +117,9 @@ type Handler struct {
 	// spread finds the clusters whose workers cannot all reach each other (nil → the cluster list does not say it).
 	spread SpreadFinder
 	// pveFlavors is the Proxmox flavor catalog (nil in tests → the surface 503s).
-	pveFlavors         *pveflavor.Repo
-	mediaCatalog       mediaCatalogStore
-	removeCatalogMedia catalogMediaRemove
-	pay                *billing.PayService // bill record-payment (nil → 501)
+	pveFlavors   *pveflavor.Repo
+	mediaCatalog mediaCatalogStore
+	pay          *billing.PayService // bill record-payment (nil → 501)
 	// forecaster projects the profile cost-info month-end forecast (SetForecaster; nil = the
 	// forecast stays the current cost, flagged approximate).
 	forecaster billing.Forecaster

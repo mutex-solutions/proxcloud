@@ -1,1 +1,3 @@
-Site catalog ISOs are hidden from projects until their release provenance is approved and an operator acknowledges the licence. Operators can inspect hidden rows and remove unclaimed entries; there is no official ISO import source yet.
+### Fixed
+
+- Site catalog ISOs require an approved release and an operator licence acknowledgement before projects can select them. Operators can inspect hidden rows. Existing, verified mounts keep their claims. No official import source or catalog file deletion is enabled.
