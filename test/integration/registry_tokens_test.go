@@ -96,6 +96,18 @@ func (f *regFixture) mint(sub, proj, body string) (id, token string) {
 	return env.Data.ID, env.Data.Token
 }
 
+// buildLogin stores a build of the function whose attempt runs, as the build worker does, and answers the attempt's login.
+func (f *regFixture) buildLogin(proj, fn, attempt string) (token string) {
+	f.t.Helper()
+	mustInsert(f.t, f.db, "function_builds", pgdoc.M{"_id": "build-" + attempt, "projectId": proj, "functionId": fn, "state": "BUILDING",
+		"openAttempt": attempt, "attempts": []pgdoc.M{{"id": attempt, "dispatchedAt": time.Now().UTC()}}})
+	token, err := f.h.IssueRegistryToken(f.t.Context(), proj, proj+"/functions/"+fn, "proxcloud-b-"+attempt, time.Now().Add(time.Hour), attempt)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return token
+}
+
 // pass asks the token service, without any session. On a refusal claims is nil and msg the sentence.
 func (f *regFixture) pass(user, password, service string, scopes ...string) (code int, pass, msg string, claims *registry.Claims) {
 	f.t.Helper()
@@ -268,10 +280,7 @@ func TestRegistryTokenRoutes(t *testing.T) {
 		t.Fatalf("stored: %v %v %v", found, err, row)
 	}
 	f.mint(sbxB, "pb", `{"name":"other","push":false}`)
-	build, err := f.h.IssueRegistryToken(t.Context(), "pa", "pa/functions/fn-1", "proxcloud-b-1", time.Now().Add(time.Hour), "att-1")
-	if err != nil {
-		t.Fatal(err)
-	}
+	build := f.buildLogin("pa", "fn-1", "att-1")
 	code, body := f.do(sbxA, http.MethodGet, path, "")
 	var list struct{ Data []pgdoc.M }
 	if json.Unmarshal([]byte(body), &list) != nil || code != http.StatusOK || len(list.Data) != 1 || list.Data[0]["id"] != id || list.Data[0]["push"] != true ||
@@ -382,12 +391,9 @@ func TestRegistryTokenService(t *testing.T) {
 	const fn = "fn-0123456789abcdef"
 	repo := "pa/functions/" + fn
 	refuse("a customer pushes below functions/", "x", push, regHost, scopeOf(repo, "pull,push"), http.StatusForbidden, "platform's builds")
-	build, err := f.h.IssueRegistryToken(ctx, "pa", repo, "proxcloud-b-1", time.Now().Add(time.Hour), "att-1")
-	if err != nil {
-		t.Fatal(err)
-	}
+	build := f.buildLogin("pa", fn, "att-1")
 	code, _, msg, c = f.pass("x", build, regHost, scopeOf(repo, "pull,push"))
-	if code != http.StatusOK || c.Portal.Kind != registry.KindBuild || c.Portal.Tag != "proxcloud-b-1" {
+	if code != http.StatusOK || c.Portal.Kind != registry.KindBuild || c.Portal.Tag != "proxcloud-b-att-1" {
 		t.Fatalf("a build: %d %s %+v", code, msg, c)
 	}
 	refuse("a build elsewhere", "x", build, regHost, app, http.StatusForbidden, "no access")
@@ -679,10 +685,7 @@ func TestRegistryTokensUnderRequiredSSO(t *testing.T) {
 	mustInsert(t, f.db, "cloudResource", pgdoc.M{"_id": "k", "projectId": "pa", "type": cloud.TypeKubernetesCluster, "serviceId": "k8s", "externalId": "pa-c"})
 	mustInsert(t, f.db, "registry_tokens", pgdoc.M{"_id": hashOf(cluster), "projectId": "pa", "kind": registry.KindCluster, "serviceId": "k8s", "refId": "pa-c"})
 	mustInsert(t, f.db, "functions", pgdoc.M{"_id": fn, "projectId": "pa"})
-	build, err := f.h.IssueRegistryToken(ctx, "pa", "pa/functions/"+fn, "b-1", time.Now().Add(time.Hour), "att-1")
-	if err != nil {
-		t.Fatal(err)
-	}
+	build := f.buildLogin("pa", fn, "att-1")
 	_, boss := f.mint(sbxA, "pa", `{"name":"boss"}`)
 	_, guests := f.mint(guest, "pa", `{"name":"guest"}`)
 	_, other := f.mint(sbxB, "pb", `{"name":"other"}`)

@@ -28,8 +28,12 @@ func TestKubernetesPlatformCIDRs(t *testing.T) {
 	if _, err := services.SetByID(t.Context(), "pve", pgdoc.M{"config.platformAccess": pgdoc.M{"cidrs": []string{"192.0.2.20/32"}}}, nil); err != nil {
 		t.Fatal(err)
 	}
-	// The same region alone does not make this a maintenance address of the Kubernetes provider.
-	if code, body := r.call(http.MethodGet, "/project/p1/service", ""); code != 200 || strings.Contains(body, "192.0.2.20/32") {
+	// The Kubernetes provider names no Proxmox: the project's clusters go to pve, and pve's addresses reach them. Another
+	// Proxmox provider in the same region adds none.
+	mustInsert(t, r.db, "externalService", pgdoc.M{"_id": "other", "name": "other", "type": externalservice.TypeCloud, "status": externalservice.StatusPublic,
+		"config": pgdoc.M{"provider": "proxmox", "regions": pgdoc.M{"r1": pgdoc.M{}}, "platformAccess": pgdoc.M{"cidrs": []string{"192.0.2.30/32"}}}})
+	if code, body := r.call(http.MethodGet, "/project/p1/service", ""); code != 200 || !strings.Contains(body, `"platform_access":{"cidrs":["192.0.2.20/32"]`) ||
+		strings.Contains(body, "192.0.2.30/32") {
 		t.Fatalf("unbound provider: %d %s", code, body)
 	}
 	if _, err := services.SetByID(t.Context(), "k8s", pgdoc.M{"config.cluster.proxmoxServiceId": "pve", "config.argocd.chartVersion": "0.1.10"}, nil); err != nil {

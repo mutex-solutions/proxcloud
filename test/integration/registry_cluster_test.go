@@ -326,9 +326,7 @@ func TestRegistryCustomerWritesNeedAChoice(t *testing.T) {
 	if f.api.writes != 0 || len(f.tokens("pa")) != 0 {
 		t.Fatal("an unnamed request changed the Secret or tokens")
 	}
-	if _, err := f.h.IssueRegistryToken(t.Context(), "pa", "pa/functions/fn-1", "build", time.Now().Add(time.Hour), "att"); err != nil {
-		t.Fatal(err)
-	}
+	f.buildLogin("pa", "fn-1", "att")
 	if rows := f.tokens("pa"); len(rows) != 1 || rows[0]["registryId"] != nil {
 		t.Fatal("build logins must not name a registry")
 	}

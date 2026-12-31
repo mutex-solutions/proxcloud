@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
@@ -199,9 +198,7 @@ func TestProviderOfferRegistry(t *testing.T) {
 	if ok, err := f.db.C("externalService").SetByID(t.Context(), "reg", pgdoc.M{"config.notOffered": []string{"registry"}}, nil); err != nil || !ok {
 		t.Fatal(err)
 	}
-	if _, err := f.h.IssueRegistryToken(t.Context(), "pb", "pb/functions/fn-1", "build", time.Now().Add(time.Hour), "att"); err != nil {
-		t.Fatal(err)
-	}
+	f.buildLogin("pb", "fn-1", "att")
 	if code, out := f.do(sbxB, "POST", "/project/pb/registry/tokens", `{"name":"first"}`); code != 403 || !strings.Contains(out, "not offered") {
 		t.Errorf("first token: %d %s", code, out)
 	}

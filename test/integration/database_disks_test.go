@@ -161,6 +161,13 @@ func TestDatabaseDiskReadingAndItsRow(t *testing.T) {
 			during()
 			return v, nil
 		})
+	// A list answers from the rows for two seconds after its last refresh. The read of one database always refreshes.
+	refresh := func() {
+		t.Helper()
+		if code, body := call(http.MethodGet, "/project/p1/cloud/"+made.ID, ""); code != http.StatusOK {
+			t.Fatal(code, body)
+		}
+	}
 	read := func(percent int64) {
 		t.Helper()
 		volume = dbaas.VolumeUse{Used: percent << 26, Free: (100 - percent) << 26}
@@ -173,6 +180,7 @@ func TestDatabaseDiskReadingAndItsRow(t *testing.T) {
 	admin.NewHandler(admin.NewRepo(db), nil, nil, nil, nil, nil, rows, nil, nil, nil, "", iss, cid).Routes(router)
 	expect := func(when, state string, size float64) {
 		t.Helper()
+		refresh()
 		operator := func(method, path, _ string) (int, string) {
 			req := httptest.NewRequest(method, path, nil)
 			w := httptest.NewRecorder()
@@ -240,7 +248,7 @@ func TestDatabaseDiskReadingAndItsRow(t *testing.T) {
 		kube.change(func() {
 			kube.apps[made.ExternalID]["spec"].(map[string]any)["source"].(map[string]any)["helm"].(map[string]any)["valuesObject"].(map[string]any)["storage"].(map[string]any)["sizeGi"] = 20
 		})
-		dbList(t, call)
+		refresh()
 	}
 	read(100)
 	expect("a reading that a growth overtook", "unknown", 20)
@@ -288,6 +296,7 @@ func TestDatabaseDiskReadingAndItsRow(t *testing.T) {
 		} else {
 			phase("Cluster in healthy state")
 		}
+		refresh()
 		d := dbList(t, call)[0].Data.Database
 		if disk, _ := d["disk"].(map[string]any); disk["state"] != "full" || disk["message"] != nil || (d["disk_full"] == true) != stopped || (d["status_message"] != nil) != stopped {
 			t.Errorf("stopped %v: %v", stopped, d)
