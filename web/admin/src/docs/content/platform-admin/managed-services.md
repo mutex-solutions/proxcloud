@@ -231,13 +231,25 @@ The [Managed Vault operator guide](https://github.com/mutex-solutions/proxcloud/
 
 The section **Managed Vault** of the installation shows the state and opens one step after the other:
 
-1. Prepare the namespace, then the disk claim. Applications can sign in to Vault only if you tick the workload edge here.
-2. Start the voter. The page repeats the step while the cluster works, and says when the continuity storage needs you.
+1. Choose one or three voters and prepare the namespace, then the disk claim. Three voters need three system machines on three Proxmox hosts. The number cannot change later. Applications can sign in to Vault only if you tick the workload edge here.
+2. Start the voter. With three, the others follow one after the other. The page repeats the step while the cluster works, and says when the continuity storage needs you.
 3. Download the recovery kit with your OpenPGP public key and confirm its challenge. Only this file opens the backups: keep it outside the site.
 4. Take the first snapshot, publish, and attach the projects that may use it.
 5. Export the last backup and keep it outside the site, apart from the recovery kit.
 
-Each step that cannot be undone asks for a typed phrase. After a failed step, upload or download, or when the installation was changed elsewhere, press **Read the status again** first. An unpublished Vault can be abandoned, which deletes its disk. Recovery and three voters are not handled on this page: the section shows their state and links to the procedure.
+Each step that cannot be undone asks for a typed phrase. After a failed step, upload or download, or when the installation was changed elsewhere, press **Read the status again** first. An unpublished Vault can be abandoned, which deletes its disks.
+
+**Three voters.** The section shows each voter with its machine and Proxmox host, which one is active and whether it has caught up. After an apply with a new Vault chart press **Restart the voters**. The page restarts one at a time and says what it waits for.
+
+**Restore a snapshot.** Customers have no access while a recovery case is open, and what was written after the snapshot is lost.
+
+1. Open **Restore a snapshot**, choose the snapshot, enter the challenge from the recovery kit and tick what was not put back from a copy. The typed phrase closes Vault for every project.
+2. Press **Continue the recovery**. The page repeats the step and stops when the restore or the last backup goes on in the background. Press it again until the case is finished.
+3. Look at **Last recovery**: it names the restored snapshot, how long Vault was closed and the projects that stay closed for a review.
+
+Before the first **Continue the recovery** you can still use **Abandon the recovery**: Vault opens again and nothing is lost. A Vault with three voters cannot be restored in this version: the page shows the refusal, and Vault stays open. See the [recovery procedure](https://github.com/mutex-solutions/proxcloud/blob/main/docs/managed-vault-recovery-fence.md#restore-a-snapshot-on-a-new-disk).
+
+**Before you remove the platform.** Open **Take this Vault out of service**: no project can use its Vault from then on, and a last snapshot is taken. When the status asks for the export, press **Export the last backup** and keep the file outside the site. Then press **Remove managed services**. **Publish again** puts the Vault back into service instead.
 
 ### Managed Vault pricing
 
