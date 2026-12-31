@@ -15,9 +15,62 @@ import (
 	"github.com/mutex-solutions/proxcloud/internal/pgdoc"
 )
 
+const (
+	// buildClusterTimeout bounds one call to a location's cluster, so that one
+	// that does not answer leaves time in the pass for the others.
+	buildClusterTimeout = 12 * time.Second
+	// buildLostAfter: the pod waited at most four minutes for a machine and its
+	// own deadline ended it. Nothing is left to watch where no read works.
+	buildLostAfter = sandbox.BuildTimeout + 5*time.Minute
+	// buildCleanupLimit ends the wait for a cluster that never comes back.
+	buildCleanupLimit = 24 * time.Hour
+)
+
+// buildWait is why a queued build does not start. The project's members read
+// the reason on the build; the cause is for the operator's log only.
+type buildWait struct {
+	reason string
+	cause  error
+}
+
+func (w *buildWait) Error() string { return w.reason }
+
+const (
+	buildWaitsStarts   = "waiting: the operator has switched build starts off"
+	buildWaitsLocation = "waiting: this location does not offer builds to this project; ask the operator"
+	buildWaitsSite     = "waiting: the location cannot start a build now; it is tried again"
+	buildWaitsRetry    = "waiting: the last attempt did not finish; the next one follows"
+	buildWaitsTurn     = "waiting for other builds: a location runs one at a time, and a project can run 2 and start 20 an hour"
+)
+
+func (h *Handler) noteBuildWait(ctx context.Context, b *buildRecord, was string, err error) {
+	var wait buildWait
+	if w := (*buildWait)(nil); errors.As(err, &w) {
+		wait = *w
+	}
+	if wait.reason == was {
+		return
+	}
+	set, unset := pgdoc.M{"reason": wait.reason}, []string(nil)
+	if wait.reason == "" {
+		set, unset = nil, []string{"reason"}
+	}
+	stored, err := h.buildStore().SetFieldsOne(ctx, pgdoc.M{"_id": b.ID, "state": string(functionBuildQueued)}, set, unset)
+	if err == nil && stored && wait.cause != nil {
+		slog.Warn("function builds: "+wait.reason, "build", b.ID, "service", b.ServiceID, "err", wait.cause)
+	}
+}
+
 // A pass spends a bounded amount of time on each phase. Rotate blocked
 // records behind others without changing their creation or attempt clocks.
 func (h *Handler) advanceBuilds(ctx context.Context) {
+	if h.buildExecutor != nil && h.buildLimit <= 0 {
+		filter := pgdoc.M{"projectId": pgdoc.M{"$in": slices.Collect(maps.Keys(h.buildProjects))}, "state": string(functionBuildQueued), "reason": pgdoc.M{"$ne": buildWaitsStarts}}
+		if _, err := h.buildStore().SetFields(ctx, filter, pgdoc.M{"reason": buildWaitsStarts}, nil); err != nil {
+			slog.Warn("function builds: queue unavailable")
+		}
+		return
+	}
 	for _, state := range []functionBuildState{functionBuildBuilt, functionBuildQueued} {
 		if h.buildExecutor == nil || h.buildLimit <= 0 || h.regTokens == nil {
 			return
@@ -44,9 +97,11 @@ func (h *Handler) advanceBuilds(ctx context.Context) {
 			if state == functionBuildBuilt {
 				err = h.deployBuild(ctx, &fn, b)
 			} else {
+				was := b.Reason
 				err = h.launchAttempt(ctx, &fn, b)
+				h.noteBuildWait(ctx, b, was, err)
 			}
-			if err != nil && err != errBuildDeferred {
+			if wait := (*buildWait)(nil); err != nil && err != errBuildDeferred && !errors.As(err, &wait) {
 				slog.Warn("function builds: transition deferred", "build", b.ID, "state", state)
 			}
 		}
@@ -62,23 +117,31 @@ const functionBuildAdmissionLock = "function-builds:site"
 // attempt and a pending usage row *before* asking for any credentials.
 func (h *Handler) launchAttempt(ctx context.Context, fn *functionDoc, b *buildRecord) error {
 	c, err := h.buildCaller(ctx, fn)
-	if err != nil {
-		return err
+	var reg, host string
+	if err == nil {
+		reg, host, err = h.buildRegistry(ctx, fn, c.proj)
 	}
-	reg, host, err := h.buildRegistry(ctx, fn, c.proj)
+	if err == errBuildDeferred {
+		return &buildWait{reason: buildWaitsLocation}
+	}
 	if err != nil {
 		return err
 	}
 	b.RegistryID, b.RegistryHost = reg, host
 	if !b.admit(fn, nil, h.buildLimit, time.Now().UTC()) {
-		return errBuildDeferred
+		return &buildWait{reason: buildWaitsRetry}
 	}
 	proposed := b.job()
-	if enabled, _ := h.buildOffer(ctx, proposed); !enabled {
+	if enabled, off := h.buildOffer(ctx, proposed); off {
+		return &buildWait{reason: buildWaitsLocation}
+	} else if !enabled {
 		return errBuildDeferred
 	}
-	if err := h.buildExecutor.Fence(ctx, proposed); err != nil {
-		return errBuildDeferred
+	fence, stop := context.WithTimeout(ctx, buildClusterTimeout)
+	err = h.buildExecutor.Fence(fence, proposed)
+	stop()
+	if err != nil {
+		return &buildWait{reason: buildWaitsSite, cause: err}
 	}
 	var client *githubapp.Client
 	var installation int64
@@ -117,7 +180,7 @@ func (h *Handler) launchAttempt(ctx context.Context, fn *functionDoc, b *buildRe
 			return err
 		}
 		if !current.admit(cur, rows, h.buildLimit, now) {
-			return errBuildDeferred
+			return &buildWait{reason: buildWaitsTurn}
 		}
 		if n := len(current.Attempts); n > 1 {
 			previous := &current.Attempts[n-2]
@@ -210,7 +273,7 @@ func (h *Handler) watchBuilds(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		watch, cancel := context.WithTimeout(ctx, 12*time.Second)
+		watch, cancel := context.WithTimeout(ctx, buildClusterTimeout+8*time.Second)
 		if err := h.watchAttempt(watch, &rows[i]); err != nil {
 			slog.Warn("function builds: observation deferred", "build", rows[i].ID)
 		}
@@ -222,9 +285,17 @@ func (h *Handler) watchAttempt(ctx context.Context, b *buildRecord) error {
 	if b.activeAttempt() == nil {
 		return errBuildDeferred
 	}
-	o, err := h.buildExecutor.Observe(ctx, job)
+	read, cancel := context.WithTimeout(ctx, buildClusterTimeout)
+	o, err := h.buildExecutor.Observe(read, job)
+	cancel()
 	if err != nil {
-		return err
+		if ctx.Err() != nil || time.Since(job.DispatchedAt) < buildLostAfter {
+			return err
+		}
+		// Close it as a pod that is gone: it is billed up to the last read that
+		// saw it run, and no longer holds the location, its project or a Remove.
+		slog.Warn("function builds: attempt lost, its cluster cannot be read", "build", b.ID, "service", b.ServiceID, "err", err)
+		o = FunctionBuildObservation{AttemptID: job.AttemptID, PodUID: job.PodUID, Destination: job.Destination, Missing: true}
 	}
 	_, disabled := h.buildOffer(ctx, job)
 	now := time.Now().UTC()

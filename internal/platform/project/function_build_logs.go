@@ -2,6 +2,7 @@ package project
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -82,7 +83,9 @@ func (h *Handler) cleanBuilds(ctx context.Context) {
 			continue
 		}
 		if a.ArchivedAt == nil {
-			stages, err := h.buildExecutor.Logs(ctx, job)
+			read, cancel := context.WithTimeout(ctx, buildClusterTimeout)
+			stages, err := h.buildExecutor.Logs(read, job)
+			cancel()
 			logs, complete := archiveBuildLogs(stages)
 			lost := err != nil || !complete
 			if lost && now.Sub(*a.EndedAt) < buildCaptureGrace {
@@ -90,8 +93,17 @@ func (h *Handler) cleanBuilds(ctx context.Context) {
 			}
 			a.Log, a.Lost, a.ArchivedAt = logs, lost, &now
 		} else {
-			if now.Sub(*a.EndedAt) < buildPodGrace || h.buildExecutor.Cleanup(ctx, job) != nil {
+			if now.Sub(*a.EndedAt) < buildPodGrace {
 				continue
+			}
+			write, cancel := context.WithTimeout(ctx, buildClusterTimeout)
+			err := h.buildExecutor.Cleanup(write, job)
+			cancel()
+			if err != nil && now.Sub(*a.EndedAt) < buildCleanupLimit {
+				continue
+			}
+			if err != nil { // the pod ended by its own deadline and its login has expired
+				slog.Warn("function builds: gave up the cleanup of an attempt, its cluster cannot be read", "build", b.ID, "service", b.ServiceID, "err", err)
 			}
 			a.CleanedAt, b.CleanupPending = &now, false
 		}

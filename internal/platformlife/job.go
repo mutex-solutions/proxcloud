@@ -151,7 +151,10 @@ func (s *Store) StartRun(ctx context.Context, jobs *durablejobs.Store, installat
 				return &VaultRemoveRefused{Reason: fmt.Sprintf("The Vault is exported. The Remove deletes every secret and key of these projects for good: start it with deleteData %q and confirm %q.", DeleteDataApproval, withVault), Projects: projects, Confirm: withVault}
 			}
 		}
-		if sb := in.Status.Sandbox; sb != nil && sb.Functions != nil && sb.Functions.BuildNamespace && (kind == RunRemove || !in.Spec.FunctionBuilds()) {
+		// A Remove with the phrase about a cluster that does not answer does not wait for its builds: the build worker
+		// closes their attempts without it.
+		lost := kind == RunRemove && confirm == "remove "+in.Name
+		if sb := in.Status.Sandbox; !lost && sb != nil && sb.Functions != nil && sb.Functions.BuildNamespace && (kind == RunRemove || !in.Spec.FunctionBuilds()) {
 			id := sandboxProviderID(&in)
 			if id != "" {
 				open, e := s.DB.C("function_builds").Exists(tc, pgdoc.M{"serviceId": id, "$or": []pgdoc.M{{"openAttempt": pgdoc.M{"$exists": true}}, {"cleanupPending": true}}})
@@ -159,7 +162,7 @@ func (s *Store) StartRun(ctx context.Context, jobs *durablejobs.Store, installat
 					return e
 				}
 				if open {
-					return &UpgradeRefused{Reasons: []string{"Function builds are still open or awaiting exact-UID cleanup. Disable build starts and wait for the worker before applying or removing this site."}}
+					return &UpgradeRefused{Reasons: []string{"Function builds still run here or wait for their cleanup. Switch builds off for this site in its settings and try again in a few minutes. If its cluster does not answer, start the Remove with confirm \"remove " + in.Name + "\", which does not wait for them."}}
 				}
 			}
 		}

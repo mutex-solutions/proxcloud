@@ -3689,7 +3689,7 @@ The stages of a Remove list what happened, and the list stays on the finished ru
 
 **The option "Go on even when the seed VM is gone or the platform cluster does not answer"** sends
 the typed text to the API as well: `{"kind":"remove","confirm":"remove <name>"}` (another text is
-refused with `400 invalid_confirmation`). It changes two cases:
+refused with `400 invalid_confirmation`). It changes three cases:
 
 - **The seed VM is gone** (or the VM at its VMID is no longer this installation's). Without the
   option the run fails `seed_lost`. With it, Cluster API cannot be asked, so the run deletes, with
@@ -3704,8 +3704,11 @@ refused with `400 invalid_confirmation`). It changes two cases:
   then cannot read the platform's volumes again either and deletes the recorded ones; when none
   was recorded, the stage shows an item `volumes` in state `not checked`: look on the boot store
   for `vm-*-pvc-*` disks of the platform's own components.
+- **Function builds still run on the site or wait for their cleanup.** Without the option the Remove
+  is refused `409`. With it, the Remove starts; a build that runs is lost, and is charged only
+  through the last time it was seen running.
 
-In both cases ProxCloud cannot see tenant clusters or databases on the platform: any that exist lose
+In the first two cases ProxCloud cannot see tenant clusters or databases on the platform: any that exist lose
 their control planes and volumes with the machines. Tenant worker VMs live in the projects' pools
 and are not deleted by this; delete those clusters from the projects first where you can.
 
